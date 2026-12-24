@@ -591,20 +591,14 @@ msgstr "記憶體上限"
 msgid "In use by Android and DSA"
 msgstr "Android 和 DSA 使用中"
 
-msgid "{0} private + {1} shared, counted once"
-msgstr "專用 {0} + 共用 {1}（只計一次）"
+msgid "{0} private + {1} shared"
+msgstr "專用 {0} + 共用 {1}"
 
 msgid "{0} private. What processes share could not be counted."
 msgstr "專用 {0}。無法計算處理程序共用的記憶體。"
 
-msgid "Private is what each process has alone. Shared is what several processes use together, counted once; a list of processes leaves it out or counts it for each."
-msgstr "專用是每個處理程序單獨擁有的記憶體。共用是多個處理程序一起使用的記憶體，只計一次；處理程序清單會略去它，或在每個處理程序中都計一次。"
-
-msgid "Files beside it"
-msgstr "未計入的檔案"
-
-msgid "Parts of Android's files in this computer's cache. It drops them when it needs the room, so the total leaves them out."
-msgstr "這部電腦快取中的部分 Android 檔案。需要空間時電腦會捨棄它們，因此不計入總數。"
+msgid "Private is what each process has alone. Shared is what several processes use together; a list of processes leaves it out or counts it for each."
+msgstr "專用是每個處理程序單獨擁有的記憶體。共用是多個處理程序一起使用的記憶體；處理程序清單會略去它，或在每個處理程序中都計一次。"
 
 msgid "Android's system"
 msgstr "Android 的系統"

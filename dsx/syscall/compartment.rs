@@ -506,6 +506,13 @@ impl Thread<'_> {
         left
     }
 
+    /// How often the code left the compartment since this was asked before, for something that is
+    /// answered here and that [`Thread::run`] does not tell.
+    #[cfg(feature = "counts")]
+    pub fn left_for_host(&self) -> u64 {
+        self.host.left_for_host()
+    }
+
     /// The values of `registers`, in their order.
     pub fn get(&self, registers: &[Reg]) -> Result<Vec<u64>, Error> {
         self.host.get(registers)

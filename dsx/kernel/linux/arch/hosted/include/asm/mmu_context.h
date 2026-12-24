@@ -35,10 +35,14 @@ void hosted_host_pages_dup(struct mm_struct *oldmm, struct mm_struct *mm);
 /* Has the host map the devices' memory a child's maker had, before the child runs (kernel/device.c). */
 void hosted_devices_inherit(void);
 
+/* Has the host's process of `mm` write to none of the pages that fork made its child's too. */
+void hosted_space_forked(struct mm_struct *mm);
+
 /* The pages of `oldmm` are `mm`'s as well now, until either writes to them. */
 static inline int arch_dup_mmap(struct mm_struct *oldmm, struct mm_struct *mm)
 {
 	oldmm->context.forked = true;
+	hosted_space_forked(oldmm);
 	mm->context.vdso = oldmm->context.vdso;
 	hosted_host_pages_dup(oldmm, mm);
 	return 0;

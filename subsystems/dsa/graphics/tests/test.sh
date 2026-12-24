@@ -133,6 +133,11 @@ mkdir -p "$out"
     "$here/graphics_memory_test.cpp" -o "$out/graphics_memory_test"
 "$out/graphics_memory_test"
 
+# A guest process's files of the device for it, over a kernel whose renderer comes and goes.
+"$cxx" -std=c++17 -O2 -Wall -Wextra -Werror -pthread -I"$include" \
+    "$here/graphics_memory_device_test.cpp" -o "$out/graphics_memory_device_test"
+"$out/graphics_memory_device_test"
+
 # How a guest's buffer is made where its memory may be a grant of the shared graphics memory:
 # with the host-allocation handle type only where that costs it no memory type (patch 0055).
 "$cxx" -std=c++17 -O2 -Wall -Wextra -Werror -I"$include" \
@@ -159,6 +164,12 @@ mkdir -p "$out"
 "$cxx" -std=c++17 -O2 -Wall -Wextra -Werror -pthread -I"$include" \
     "$here/trim_wake_test.cpp" -o "$out/trim_wake_test"
 "$out/trim_wake_test"
+
+# Which guest processes have something in the renderer, so an idle one does not end under them
+# (host patch 0061).
+"$cxx" -std=c++17 -O2 -Wall -Wextra -Werror -I"$include" \
+    "$here/graphics_holders_test.cpp" -o "$out/graphics_holders_test"
+"$out/graphics_holders_test"
 
 # The memory heaps and types the host renderer reports to the guest (patch 0051).
 "$cxx" -std=c++17 -O2 -Wall -Wextra -Werror -I"$include" \

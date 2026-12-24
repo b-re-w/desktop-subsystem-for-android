@@ -197,7 +197,8 @@ pub fn remove_user_files(root: &UserRoot, programs: &Path) -> Vec<String> {
 /// downloaded setup files (which [`remove_downloaded_images`] and [`remove_downloaded_updates`]
 /// remove): the settings, the logs, the `tmp` folder, the uncompressed copies of the system disk
 /// the kernel reads (`kernel-disks`), the direct-mapped mode's system disks of earlier releases
-/// and their trace switch files. A `users` folder, where the first releases kept each user's Android disk, stays,
+/// and their trace switch files, and what was kept of the boots of each user's Android that ended
+/// (dumps and log lines, which hold what their apps did). The rest of the `users` folder, where the first releases kept each user's Android disk, stays,
 /// since a disk that could not be moved into its user's profile is still there. Returns what
 /// could not be removed.
 pub fn remove_machine_files(root: &MachineRoot) -> Vec<String> {
@@ -209,6 +210,11 @@ pub fn remove_machine_files(root: &MachineRoot) -> Vec<String> {
         root.direct_mapped(),
     ];
     paths.extend(root.old_trace_markers());
+    let users = std::fs::read_dir(root.users())
+        .into_iter()
+        .flatten()
+        .flatten();
+    paths.extend(users.map(|user| root.user_crash_dir(&user.file_name().to_string_lossy())));
     paths
         .iter()
         .filter_map(|path| remove_entry(path).err())

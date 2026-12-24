@@ -3,6 +3,6 @@ obj-y := census.o init.o fault.o host.o own.o pressure.o records.o refused.o spa
 obj-$(CONFIG_HOSTED_X86_64) += maccess_x86_64.o
 obj-$(CONFIG_HOSTED_ARM64) += maccess_arm64.o code_arm64.o
 obj-$(CONFIG_HOSTED_TEST_MEMORY) += lists_test.o records_test.o report_test.o refused_test.o
-obj-$(CONFIG_HOSTED_TEST_MEMORY) += small_test.o table_test.o
+obj-$(CONFIG_HOSTED_TEST_MEMORY) += small_test.o table_test.o end_test.o
 obj-$(CONFIG_PAGE_REPORTING) += lists.o report.o small.o
 obj-$(CONFIG_HOSTED_PROCESS_STATES) += state.o

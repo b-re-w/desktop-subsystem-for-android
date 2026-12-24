@@ -260,19 +260,13 @@ Nếu bcdedit hiển thị "hypervisorlaunchtype Off", hãy chạy "bcdedit /set
     <value>Android không chạy, nên không chiếm bộ nhớ trên PC này.</value>
   </data>
   <data name="Memory_Split" xml:space="preserve">
-    <value>{0} riêng + {1} dùng chung, tính một lần</value>
+    <value>{0} riêng + {1} dùng chung</value>
   </data>
   <data name="Memory_SplitUnknown" xml:space="preserve">
     <value>{0} riêng. Không đếm được phần các tiến trình dùng chung.</value>
   </data>
   <data name="Memory_Meaning" xml:space="preserve">
-    <value>Riêng là phần chỉ một tiến trình có, chính là phần Trình quản lý Tác vụ hiển thị. Dùng chung là phần nhiều tiến trình cùng dùng, tính một lần; Trình quản lý Tác vụ bỏ qua phần này.</value>
-  </data>
-  <data name="MemoryFilesCard.Header" xml:space="preserve">
-    <value>Tệp ngoài tổng</value>
-  </data>
-  <data name="MemoryFilesCard.Description" xml:space="preserve">
-    <value>Các phần tệp của Android trong bộ nhớ đệm của máy tính này. Máy bỏ chúng đi khi cần chỗ, nên không tính vào tổng.</value>
+    <value>Riêng là phần chỉ một tiến trình có, chính là phần Trình quản lý Tác vụ hiển thị. Dùng chung là phần nhiều tiến trình cùng dùng; Trình quản lý Tác vụ bỏ qua phần này.</value>
   </data>
   <data name="MemoryPart_apps" xml:space="preserve">
     <value>Ứng dụng</value>

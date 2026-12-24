@@ -4,8 +4,8 @@
 //! [--folder <name>=<path>]...
 //! [--offered <place> | --service-offered <place>] [--link <name>=<place>]...
 //! [--service-link <name>=<place>]... [--link-memory <name>=<read|write>]... [--memory <MiB>]
-//! [--power-button] [--orders] [--first-files <archive>] [<the devices' names>]...
-//! [--disk-key <disk>]... <kernel image> [command line]`. The process ends with the code the kernel
+//! [--power-button] [--orders] [--crash-watch] [--first-files <archive>] [<the devices' names>]...
+//! [--disk-key <disk>]... [--last-lines <file>] <kernel image> [command line]`. The process ends with the code the kernel
 //! halted with, or with another of [`code`]'s after saying why. Each subsystem ships this program under its
 //! own name ([`crate::programs::kernel`]).
 //!
@@ -38,7 +38,9 @@
 //! writing too: it is given those pieces of memory and nothing else (`dsx_kernel::links::lent`).
 //!
 //! `--memory` says how much memory the kernel has, 64 MiB when it is not given. The host computer
-//! gives a page when it is first used. `--first-files` names an archive of the guest's first
+//! gives a page when it is first used. On Linux `--memory-in` names a folder of a file system in
+//! memory to have it in, which `--inside` gives by itself where there is a `--device`; without one
+//! the guest has no such device. `--first-files` names an archive of the guest's first
 //! files, which the kernel unpacks before it starts its first program.
 //!
 //! `--disk-key` says that the kernel's writable disk of that name is encrypted, and that its key
@@ -46,6 +48,12 @@
 //! first, in the order the options are given. Whoever starts this program writes them into the
 //! pipe it gives it, so the key is never in a file or on a command line. The kernel takes it as
 //! it adds the disk, and this process forgets it then.
+//!
+//! `--crash-watch` says that whoever started this program keeps a record when it ends wrongly: the
+//! word it is to say comes first on the input, before the keys ([`crate::crash`]).
+//!
+//! `--last-lines` names a file that the guest's programs' last lines go in, and that the last
+//! boot's are in ([`crate::last_lines`]).
 //!
 //! With `--power-button` the end of this program's input is the machine's power button: the
 //! kernel is asked to power off, which ends the guest's programs and writes what is not on its
@@ -61,6 +69,10 @@
 //! them is named with options of each host's own (`kernel_main.mingw.rs`,
 //! `kernel_main.linux.rs`): what the log calls the guest, the guest's sound in the host's mixer,
 //! and where the host's services that follow each app's sound are.
+//!
+//! `--system-folder <name>=<path>` names a folder of the host's own system for the guest to mount,
+//! which the guest only reads, such as the one a driver's libraries are in; `--device <path>`
+//! names a node of the host's driver that the kernel serves a device of the guest's from.
 //!
 //! With `--inside` it starts itself again in the host's container of that name, which lets
 //! the kernel and its guest processes read the folders of this program, of the guest program
@@ -87,7 +99,6 @@ use dsx_kernel::links::{Keeper, Program};
 use dsx_kernel::start::EVERY_DRIVE;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
 
 /// What the kernel's program was started with.
 pub struct Command {
@@ -100,15 +111,26 @@ pub struct Command {
     pub guest_program: Option<PathBuf>,
     /// The host's folders the kernel mounts, by name.
     pub folders: Vec<(String, PathBuf)>,
+    /// Folders of the host's own system for the guest to mount, by name, which it only reads.
+    pub system: Vec<(String, PathBuf)>,
+    /// Nodes of the host's drivers that the kernel serves devices of the guest's from.
+    pub nodes: Vec<PathBuf>,
     /// Where the host's program that offers more folders answers, and who runs it.
     pub offered: Option<(String, Keeper)>,
     /// The host's programs the guest connects to.
     pub links: Vec<Program>,
     /// The kernel's memory, in MiB.
     pub memory: usize,
+    /// The folder of a file system in memory to have it in, on a host that needs one.
+    pub memory_in: Option<PathBuf>,
     pub power_button: bool,
     /// The input is orders ([`crate::orders`]), and not typed for the console.
     pub orders: bool,
+    /// The program that started this one keeps a record when it ends wrongly: the word it is to
+    /// say comes first on the input ([`crate::crash`]).
+    pub crash_watch: bool,
+    /// The file of the last lines ([`crate::last_lines`]).
+    pub last_lines: Option<String>,
     /// The archive of the guest's first files.
     pub first_files: Option<OsString>,
     /// The encrypted disks, whose keys come on the input in this order.
@@ -132,11 +154,16 @@ impl Command {
             user: None,
             guest_program: None,
             folders: Vec::new(),
+            system: Vec::new(),
+            nodes: Vec::new(),
             offered: None,
             links: Vec::new(),
             memory: 64,
+            memory_in: None,
             power_button: false,
             orders: false,
+            crash_watch: false,
+            last_lines: None,
             first_files: None,
             disk_keys: Vec::new(),
             names: host::names(),
@@ -161,6 +188,9 @@ impl Command {
                     .and_then(|size| size.to_str()?.parse().ok())
                     .filter(|size| (1..=1 << 20).contains(size))
                     .map(|size| command.memory = size),
+                Some("--memory-in") => arguments
+                    .next()
+                    .map(|folder| command.memory_in = Some(folder.into())),
                 Some("--power-button") => {
                     command.power_button = true;
                     Some(())
@@ -169,6 +199,14 @@ impl Command {
                     command.orders = true;
                     Some(())
                 }
+                Some(crate::crash::OPTION) => {
+                    command.crash_watch = true;
+                    Some(())
+                }
+                Some(crate::last_lines::OPTION) => arguments
+                    .next()
+                    .and_then(|file| file.into_string().ok())
+                    .map(|file| command.last_lines = Some(file)),
                 Some("--first-files") => arguments
                     .next()
                     .map(|file| command.first_files = Some(file)),
@@ -215,7 +253,11 @@ impl Command {
                         lent.push((name.to_owned(), access));
                         Some(())
                     }),
-                Some("--folder") => arguments
+                Some("--device") => arguments
+                    .next()
+                    .and_then(|node| std::path::absolute(node).ok())
+                    .map(|node| command.nodes.push(node)),
+                Some(kind @ ("--folder" | "--system-folder")) => arguments
                     .next()
                     .as_deref()
                     .and_then(|folder| folder.to_str()?.split_once('='))
@@ -225,7 +267,11 @@ impl Command {
                         } else {
                             std::path::absolute(path).ok()?
                         };
-                        command.folders.push((name.to_owned(), path));
+                        let of_its_kind = match kind {
+                            "--folder" => &mut command.folders,
+                            _ => &mut command.system,
+                        };
+                        of_its_kind.push((name.to_owned(), path));
                         Some(())
                     }),
                 _ => match next {
@@ -236,6 +282,10 @@ impl Command {
             known?;
         };
         command.rest = arguments.collect();
+        // Both are between this program and the one that started it, and not for the run inside.
+        if (command.crash_watch || command.last_lines.is_some()) && command.inside.is_some() {
+            return None;
+        }
         // Without a container this program is whoever started it.
         if command.user.is_some() && command.inside.is_none() {
             return None;
@@ -265,11 +315,12 @@ impl Command {
 pub fn usage(name: &str) -> String {
     format!(
         "usage: {name} [--inside <container> [--as <user>]] [--guest-program <path>] \
-         [--folder <name>=<path>]... [--offered <place> | --service-offered <place>] \
+         [--folder <name>=<path>]... [--system-folder <name>=<path>]... [--device <path>]... \
+         [--offered <place> | --service-offered <place>] \
          [--link <name>=<place>]... \
          [--service-link <name>=<place>]... [--link-memory <name>=<read|write>]... \
-         [--memory <MiB>] [--power-button] [--orders] \
-         [--first-files <archive>] {} [--disk-key <disk>]... <kernel image> [command line]",
+         [--memory <MiB>] [--memory-in <folder>] [--power-button] [--orders] [--crash-watch] \
+         [--first-files <archive>] {} [--disk-key <disk>]... [--last-lines <file>] <kernel image> [command line]",
         host::NAME_USAGE
     )
 }
@@ -282,6 +333,10 @@ struct Reaches<'a> {
     first_files: Option<&'a Path>,
     /// What the devices read of the host's ([`host::read_by_devices`]).
     devices: Option<&'a Path>,
+    /// Folders of the host's system for the guest to mount.
+    system: &'a [(String, PathBuf)],
+    /// Nodes of the host's drivers.
+    nodes: &'a [PathBuf],
     /// Where the host's service answers that says which app each output plays, and that is told
     /// where the guest's programs listen.
     services: [Option<&'a str>; 3],
@@ -302,6 +357,8 @@ fn inside(
         guest_program,
         first_files,
         devices,
+        system,
+        nodes,
         services,
         offered,
     } = reaches;
@@ -321,11 +378,27 @@ fn inside(
     .filter_map(Path::parent)
     .chain(devices)
     .collect();
+    // Where the container has files of its own, those of the system are shown in it. Elsewhere
+    // every program of the host reads them already, one in the container too.
+    let shown = |paths| {
+        if host::OWN_FILES {
+            paths
+        } else {
+            Default::default()
+        }
+    };
+    read.extend(shown(Vec::from_iter(
+        system.iter().map(|(_, path)| path.as_path()),
+    )));
+    let nodes = shown(Vec::from_iter(nodes.iter().map(|path| path.as_path())));
+    // The driver behind a node uses programs' memory by its address: the kernel's memory is where
+    // what the driver still holds can be taken out of it.
+    let memory_in = host::KERNEL_MEMORY.filter(|_| !nodes.is_empty());
     // Each folder once: what is let in is taken back the same number of times.
     read.sort();
     read.dedup();
     let programs = read.into_iter();
-    let shared_paths = shared.iter().map(|(_, path)| path.as_path());
+    let shared_paths = (shared.iter().map(|(_, path)| path.as_path())).chain(nodes);
     // No host lets a container into every drive: they are offered.
     if (shared_paths.clone()).any(|path| path.as_os_str() == EVERY_DRIVE) {
         return Err(std::io::Error::new(
@@ -351,6 +424,10 @@ fn inside(
         arguments.push("--folder".to_owned());
         arguments.push(format!("{name}={}", path.display()));
     }
+    for (name, path) in system {
+        arguments.push("--system-folder".to_owned());
+        arguments.push(format!("{name}={}", path.display()));
+    }
     for program in links {
         arguments.push(match program.keeper {
             Keeper::User => "--link".to_owned(),
@@ -372,6 +449,10 @@ fn inside(
     if let Some(files) = &first_files {
         arguments.push("--first-files".to_owned());
         arguments.push(files.to_string_lossy().into_owned());
+    }
+    if let Some(folder) = memory_in {
+        arguments.push("--memory-in".to_owned());
+        arguments.push(folder.to_owned());
     }
     arguments.extend_from_slice(machine);
     arguments.push(image.to_string_lossy().into_owned());
@@ -406,18 +487,29 @@ fn inside(
     Ok(ended)
 }
 
-/// How long the service's question waits for the kernel to say which processes the guest has: one
-/// that runs says it at once.
+/// How long the service's question waits for the kernel to say which processes the guest has, and
+/// for these to say which pages of files they hold: those that run say it at once.
 const CENSUS_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// What the guest's memory is now, each page once: what the kernel's memory takes of the host's,
 /// what the kernel uses it for, and what each guest process on this host runs.
-fn kernel_memory(guests: &crate::guests::Guests) -> dsx_protocol::host_api::types::KernelMemory {
+fn kernel_memory(
+    guests: &'static crate::guests::Guests,
+) -> dsx_protocol::host_api::types::KernelMemory {
     use dsx_protocol::host_api::types::{GuestProcess, KernelMemory, KernelMemoryUse};
     let told = dsx_kernel::start::census(CENSUS_WAIT).unwrap_or_default();
     let hosts = guests.host_ids();
+    let files = guests.files_held(CENSUS_WAIT).transpose();
+    if let Err(why) = &files {
+        eprintln!("kernel memory: a guest process did not say which files it holds: {why}");
+    }
+    // Without the files, what is shared is not known, and no part of it is said to be all.
+    let taken = files.is_ok().then(|| guests.taken()).flatten();
     KernelMemory {
-        in_use_kb: guests.taken().map(|bytes| bytes >> 10),
+        in_use_kb: taken.map(|bytes| {
+            let pieces = bytes >> 10;
+            told.figures.map_or(pieces, |has| has.in_use(pieces))
+        }),
         used_for: told.figures.map(|has| KernelMemoryUse {
             shared_memory_kb: has.shared_memory,
             files_kb: has.files,
@@ -429,7 +521,7 @@ fn kernel_memory(guests: &crate::guests::Guests) -> dsx_protocol::host_api::type
             lent_kb: has.lent,
             free_kb: has.free,
         }),
-        files_in_place_kb: told.figures.map_or(0, |has| has.files_in_place),
+        files_in_place_kb: files.ok().flatten().map_or(0, |bytes| bytes >> 10),
         processes: (told.processes.into_iter())
             .filter_map(|process| {
                 Some(GuestProcess {
@@ -535,13 +627,8 @@ fn take_orders(guests: &crate::guests::Guests) {
     }
 }
 
-/// The whole life of the kernel's process that `program` names.
-pub fn run(program: &Kernel<'_>) -> ExitCode {
-    crate::ended::end(ended(program))
-}
-
-/// Runs what the arguments say, and gives the code to end with.
-fn ended(program: &Kernel<'_>) -> u32 {
+/// The whole life of the kernel's process that `program` names: the code it is to end with.
+pub fn run(program: &Kernel<'_>) -> u32 {
     use crate::guests::Guests;
     use dsx_kernel::start::{host_refused, run_image, Connect, Ended, Options, StartError};
     use std::io::Write;
@@ -568,12 +655,17 @@ fn ended(program: &Kernel<'_>) -> u32 {
     let Command {
         inside: container,
         user,
-        folders,
+        mut folders,
+        mut system,
+        nodes,
         offered,
         links,
         memory,
+        memory_in,
         power_button,
         orders,
+        crash_watch,
+        last_lines,
         first_files,
         disk_keys,
         names,
@@ -607,6 +699,8 @@ fn ended(program: &Kernel<'_>) -> u32 {
                 guest_program: &guest_program,
                 first_files: first_files.as_deref().map(Path::new),
                 devices: host::read_by_devices(&names),
+                system: &system,
+                nodes: &nodes,
                 services: [
                     names.app_audio.as_deref(),
                     names.listening_ports.as_deref(),
@@ -623,6 +717,13 @@ fn ended(program: &Kernel<'_>) -> u32 {
                 code::NOT_RUN.into()
             }
         };
+    }
+    // The word comes before the keys, and all that this process says of its end after it.
+    if crash_watch {
+        if let Err(why) = crate::crash::follow(std::io::stdin().lock()) {
+            eprintln!("what to say of a crash did not come on the input: {why}");
+            return code::NOT_RUN.into();
+        }
     }
     let command_line = rest
         .first()
@@ -653,6 +754,14 @@ fn ended(program: &Kernel<'_>) -> u32 {
         dsx_kernel::start::give_disk_key(disk, key);
         key.fill(0);
     }
+    // Without them the guest runs as well.
+    let last_lines = last_lines.map_or(0, |file| {
+        crate::last_lines::map(&file, std::io::stdin().lock()).unwrap_or_else(|why| {
+            eprintln!("the last lines of the guest's programs are not kept: {why}");
+            0
+        })
+    });
+    folders.append(&mut system);
     let devices = devices::Devices::new();
     let build = format!("{} {}", program.name, program.version);
     let listening = (names.listening_ports.clone())
@@ -662,6 +771,7 @@ fn ended(program: &Kernel<'_>) -> u32 {
         map_range: 1 << 30,
         // The kernel's records of so many pages take a quarter of the range above.
         file_room: 16 << 30,
+        memory_in,
         command_line,
         // As many processors as the host has, in all its groups, each a thread of this process.
         processors: dsx_kernel::processors::count(),
@@ -677,8 +787,18 @@ fn ended(program: &Kernel<'_>) -> u32 {
         // Its other processors may wait for ever for the one that is gone.
         on_fault: Some(|fault| {
             eprintln!("{fault}");
-            crate::ended::end(fault_code(&fault).into())
+            let ended = fault_code(&fault).into();
+            crate::crash::fall(ended, 0, fault.stack);
+            crate::ended::end(ended)
         }),
+        // A kernel that panicked said why on its console; its memory goes when this returns.
+        on_halt: Some(|halted, stack| {
+            if halted == code::PANICKED.into() {
+                let ended = halt_code(code::PANICKED.into(), host_refused());
+                crate::crash::fall(ended, 0, stack);
+            }
+        }),
+        last_lines,
     };
     // Each piece is written through at once, so what the kernel said last is not lost if it
     // takes the process down.
@@ -687,7 +807,6 @@ fn ended(program: &Kernel<'_>) -> u32 {
         let _ = out.write_all(text);
         let _ = out.flush();
     };
-    let build = format!("{} {}", program.name, program.version);
     let memory_place = names.kernel_memory.clone();
     devices.serve(&build, names);
     // The guests live as long as the process, as does what tells of their memory.
@@ -711,6 +830,13 @@ fn ended(program: &Kernel<'_>) -> u32 {
         answer_kernel_memory(place, build, move || kernel_memory(guests));
     }
     host::tell_memory_when_asked(Box::new(move || {
+        #[cfg(feature = "settle-dump")]
+        guests.say_spent(|| {
+            let told = dsx_kernel::start::census(CENSUS_WAIT).unwrap_or_default();
+            (told.processes.into_iter())
+                .map(|process| (process.space, (process.pid, process.name)))
+                .collect()
+        });
         let held = guests.memory();
         eprintln!(
             "memory: the kernel's own {} KiB, shared with guest processes {} KiB, \
@@ -728,10 +854,10 @@ fn ended(program: &Kernel<'_>) -> u32 {
         }
         Err(why) => {
             eprintln!("{why}");
-            u32::from(match why {
-                StartError::Image(_) => code::UNUSABLE,
-                _ => code::NOT_RUN,
-            })
+            match why {
+                StartError::Image(_) => code::UNUSABLE.into(),
+                _ => code::NOT_RUN.into(),
+            }
         }
     }
 }
@@ -740,10 +866,9 @@ fn ended(program: &Kernel<'_>) -> u32 {
 /// host refused what this kernel panics without.
 fn halt_code(halted: u32, host_refused: bool) -> u32 {
     if host_refused && halted == code::PANICKED.into() {
-        code::HOST_REFUSED.into()
-    } else {
-        halted
+        return code::HOST_REFUSED.into();
     }
+    halted
 }
 
 fn fault_code(fault: &Fault) -> u8 {
@@ -759,11 +884,10 @@ mod tests {
 
     #[test]
     fn fr14_nfr5_a_kernel_the_host_had_no_memory_for_does_not_end_as_its_own_failure() {
-        let [halted, panicked, refused] =
-            [code::HALTED, code::PANICKED, code::HOST_REFUSED].map(u32::from);
-        assert_eq!(halt_code(panicked, true), refused);
-        assert_eq!(halt_code(panicked, false), panicked);
-        assert_eq!(halt_code(halted, true), halted);
+        let ends = |halted: u8, refused| halt_code(halted.into(), refused);
+        assert_eq!(ends(code::PANICKED, true), code::HOST_REFUSED.into());
+        assert_eq!(ends(code::PANICKED, false), code::PANICKED.into());
+        assert_eq!(ends(code::HALTED, true), code::HALTED.into());
         let of = |kind| {
             fault_code(&Fault {
                 kind,

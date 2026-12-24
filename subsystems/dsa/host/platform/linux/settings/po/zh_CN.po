@@ -591,20 +591,14 @@ msgstr "内存限制"
 msgid "In use by Android and DSA"
 msgstr "Android 和 DSA 正在使用"
 
-msgid "{0} private + {1} shared, counted once"
-msgstr "专用 {0} + 共享 {1}（只计一次）"
+msgid "{0} private + {1} shared"
+msgstr "专用 {0} + 共享 {1}"
 
 msgid "{0} private. What processes share could not be counted."
 msgstr "专用 {0}。无法统计进程共享的内存。"
 
-msgid "Private is what each process has alone. Shared is what several processes use together, counted once; a list of processes leaves it out or counts it for each."
-msgstr "专用是每个进程单独拥有的内存。共享是多个进程一起使用的内存，只计一次；进程列表会略去它，或在每个进程中都计一次。"
-
-msgid "Files beside it"
-msgstr "未计入的文件"
-
-msgid "Parts of Android's files in this computer's cache. It drops them when it needs the room, so the total leaves them out."
-msgstr "这台计算机缓存中的部分 Android 文件。需要空间时计算机会丢弃它们，因此不计入总数。"
+msgid "Private is what each process has alone. Shared is what several processes use together; a list of processes leaves it out or counts it for each."
+msgstr "专用是每个进程单独拥有的内存。共享是多个进程一起使用的内存；进程列表会略去它，或在每个进程中都计一次。"
 
 msgid "Android's system"
 msgstr "Android 的系统"

@@ -273,6 +273,7 @@ impl<S: Subsystem> Client<S> {
             TaskRequest::CaptionGeometry { bands } => self.set_caption_geometry(bands),
             TaskRequest::WindowsShown { shown } => self.set_windows_shown(*shown),
             TaskRequest::TasksShown { task_ids } => self.set_tasks_shown(task_ids),
+            TaskRequest::GraphicsWaits { process_ids } => self.set_graphics_waits(process_ids),
             TaskRequest::DisplayVsync {
                 since_vblank,
                 period,

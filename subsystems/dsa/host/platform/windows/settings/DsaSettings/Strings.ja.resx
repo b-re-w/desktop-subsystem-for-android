@@ -260,19 +260,13 @@ bcdedit に「hypervisorlaunchtype Off」と表示される場合は、管理者
     <value>Android は実行されていないため、この PC のメモリを使用していません。</value>
   </data>
   <data name="Memory_Split" xml:space="preserve">
-    <value>専用 {0} + 共有 {1} (1 回だけ計算)</value>
+    <value>専用 {0} + 共有 {1}</value>
   </data>
   <data name="Memory_SplitUnknown" xml:space="preserve">
     <value>専用 {0}。プロセスが共有している量は計算できませんでした。</value>
   </data>
   <data name="Memory_Meaning" xml:space="preserve">
-    <value>専用は各プロセスだけが持つ分で、タスク マネージャーが示すのはこれです。共有は複数のプロセスが一緒に使う分で、1 回だけ数えます。タスク マネージャーはこれを省きます。</value>
-  </data>
-  <data name="MemoryFilesCard.Header" xml:space="preserve">
-    <value>合計に入れないファイル</value>
-  </data>
-  <data name="MemoryFilesCard.Description" xml:space="preserve">
-    <value>このコンピューターのキャッシュにある Android のファイルの一部です。場所が必要になるとすぐ捨てられるので、合計には入れません。</value>
+    <value>専用は各プロセスだけが持つ分で、タスク マネージャーが示すのはこれです。共有は複数のプロセスが一緒に使う分です。タスク マネージャーはこれを省きます。</value>
   </data>
   <data name="MemoryPart_apps" xml:space="preserve">
     <value>アプリ</value>

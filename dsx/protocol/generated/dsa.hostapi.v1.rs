@@ -382,6 +382,15 @@ pub struct SetTasksShown {
     #[prost(int32, repeated, tag = "1")]
     pub task_ids: ::prost::alloc::vec::Vec<i32>,
 }
+/// Says which processes of the caller's guest the window manager's graphics renderer waits for
+/// before it ends while Android rests (see the control protocol's GraphicsWaits). The window
+/// manager sends it on each change, with the whole list. The service passes it to a guest that
+/// is up, and to one that connects again.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SetGraphicsWaits {
+    #[prost(uint32, repeated, tag = "1")]
+    pub process_ids: ::prost::alloc::vec::Vec<u32>,
+}
 /// Says whether the caller's window manager can turn the host's three- and four-finger touch
 /// gestures off (Settings.touch_gestures_off): `state` is "unsupported", "available" or
 /// "failed", and `problem` says why while it is "failed". The window manager sends it when
@@ -2048,6 +2057,10 @@ pub struct Task {
     /// shape, and turns between portrait and landscape.
     #[prost(bool, tag = "42")]
     pub non_resizeable: bool,
+    /// The user ID the task's app runs as in Android (see the control protocol's
+    /// TaskUpdated.uid); 0 when not known.
+    #[prost(uint32, tag = "43")]
+    pub uid: u32,
 }
 /// An app overlay window: a window an app adds over other apps with Android's "display over
 /// other apps" permission, such as floating lyrics or a chat head. A window manager shows it in
@@ -2610,14 +2623,16 @@ pub struct KernelMemoryUse {
 pub struct KernelMemory {
     /// The kernel's memory that takes room of the host's. All of it is memory the host shares
     /// between processes, also what the kernel alone uses, so no process's private memory has it.
-    /// Unset where the host itself counts what processes share.
+    /// Unset where the host itself counts what processes share, and when a process did not say in
+    /// time which pages of files it holds: what is shared is then not known.
     #[prost(uint64, optional, tag = "1")]
     pub in_use_kb: ::core::option::Option<u64>,
     /// Unset when the kernel did not say in time.
     #[prost(message, optional, tag = "2")]
     pub used_for: ::core::option::Option<KernelMemoryUse>,
-    /// The pages of files of the host that processes of the guest have in their memory in place,
-    /// each once. They are the host's file cache, which it drops without writing them.
+    /// The pages of files of the host that processes of the guest hold in its RAM, each once. They
+    /// are the host's file cache, which it drops without writing them. 0 where the host itself
+    /// counts them.
     #[prost(uint64, tag = "3")]
     pub files_in_place_kb: u64,
     #[prost(message, repeated, tag = "4")]
@@ -2668,8 +2683,8 @@ pub struct MemoryBreakdown {
     /// nobody could count it: the total is then without it.
     #[prost(uint64, optional, tag = "3")]
     pub shared_kb: ::core::option::Option<u64>,
-    /// The pages of files beside the total: the host drops them when something else needs the
-    /// room, and reads them again.
+    /// Of shared_kb, the pages of Android's files that its processes hold: the host drops them when
+    /// something else needs the room, and reads them again.
     #[prost(uint64, tag = "4")]
     pub files_kb: u64,
     /// Of shared_kb, what the kernel holds and does not use.
@@ -4638,7 +4653,7 @@ pub struct Request {
     pub id: u64,
     #[prost(
         oneof = "request::Body",
-        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 49, 14, 15, 16, 17, 20, 47, 845, 21, 25, 26, 22, 23, 24, 27, 29, 30, 31, 46, 32, 33, 34, 28, 35, 36, 39, 38, 45, 48, 822, 824, 716, 70, 71, 37, 120, 121, 122, 123, 200, 72, 73, 74, 80, 81, 41, 42, 43, 44, 300, 301, 302, 303, 90, 310, 320, 321, 322, 330, 331, 332, 400, 401, 402, 340, 341, 342, 343, 350, 351, 620, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 649, 650, 648, 660, 661, 680, 681, 700, 701, 702, 710, 715, 717, 740, 741, 760, 761, 762, 763, 764, 765, 766, 767, 768, 769, 800, 810, 820, 821, 840, 841, 842, 843, 844, 870"
+        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 49, 14, 15, 16, 17, 20, 47, 845, 846, 21, 25, 26, 22, 23, 24, 27, 29, 30, 31, 46, 32, 33, 34, 28, 35, 36, 39, 38, 45, 48, 822, 824, 716, 70, 71, 37, 120, 121, 122, 123, 200, 72, 73, 74, 80, 81, 41, 42, 43, 44, 300, 301, 302, 303, 90, 310, 320, 321, 322, 330, 331, 332, 400, 401, 402, 340, 341, 342, 343, 350, 351, 620, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 649, 650, 648, 660, 661, 680, 681, 700, 701, 702, 710, 715, 717, 740, 741, 760, 761, 762, 763, 764, 765, 766, 767, 768, 769, 800, 810, 820, 821, 840, 841, 842, 843, 844, 870"
     )]
     pub body: ::core::option::Option<request::Body>,
 }
@@ -4686,6 +4701,8 @@ pub mod request {
         SetTasksShown(super::SetTasksShown),
         #[prost(message, tag = "845")]
         SetDisplayVsync(super::SetDisplayVsync),
+        #[prost(message, tag = "846")]
+        SetGraphicsWaits(super::SetGraphicsWaits),
         #[prost(message, tag = "21")]
         FreezeSession(super::FreezeSession),
         #[prost(message, tag = "25")]

@@ -1701,85 +1701,85 @@
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Privat ist, was jeder Prozess allein hat. Gemeinsam ist, was mehrere Prozesse zusammen nutzen, einmal gezählt; eine Prozessliste lässt es weg oder zählt es bei jedem."
+            "value": "Privat ist, was jeder Prozess allein hat. Gemeinsam ist, was mehrere Prozesse zusammen nutzen; eine Prozessliste lässt es weg oder zählt es bei jedem."
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Private is what each process has alone. Shared is what several processes use together, counted once; a list of processes leaves it out or counts it for each."
+            "value": "Private is what each process has alone. Shared is what several processes use together; a list of processes leaves it out or counts it for each."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Privada es la que tiene cada proceso para él solo. Compartida es la que varios procesos usan juntos, contada una vez; una lista de procesos la omite o la cuenta en cada uno."
+            "value": "Privada es la que tiene cada proceso para él solo. Compartida es la que varios procesos usan juntos; una lista de procesos la omite o la cuenta en cada uno."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Privée : ce que chaque processus a pour lui seul. Partagée : ce que plusieurs processus utilisent ensemble, compté une fois ; une liste de processus l'omet ou le compte pour chacun."
+            "value": "Privée : ce que chaque processus a pour lui seul. Partagée : ce que plusieurs processus utilisent ensemble ; une liste de processus l'omet ou le compte pour chacun."
           }
         },
         "id": {
           "stringUnit": {
             "state": "translated",
-            "value": "Pribadi adalah milik satu proses saja. Bersama adalah yang dipakai beberapa proses, dihitung sekali; daftar proses melewatkannya atau menghitungnya di setiap proses."
+            "value": "Pribadi adalah milik satu proses saja. Bersama adalah yang dipakai beberapa proses; daftar proses melewatkannya atau menghitungnya di setiap proses."
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Privata è quella che ogni processo ha per sé. Condivisa è quella che più processi usano insieme, contata una volta; un elenco dei processi la omette o la conta per ciascuno."
+            "value": "Privata è quella che ogni processo ha per sé. Condivisa è quella che più processi usano insieme; un elenco dei processi la omette o la conta per ciascuno."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "専用は各プロセスだけが持つ分です。共有は複数のプロセスが一緒に使う分で、1 回だけ数えます。プロセスの一覧はこれを省くか、プロセスごとに数えます。"
+            "value": "専用は各プロセスだけが持つ分です。共有は複数のプロセスが一緒に使う分です。プロセスの一覧はこれを省くか、プロセスごとに数えます。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "전용은 각 프로세스가 혼자 쓰는 메모리입니다. 공유는 여러 프로세스가 함께 쓰는 메모리로 한 번만 셉니다. 프로세스 목록은 이것을 빼거나 프로세스마다 셉니다."
+            "value": "전용은 각 프로세스가 혼자 쓰는 메모리입니다. 공유는 여러 프로세스가 함께 쓰는 메모리입니다. 프로세스 목록은 이것을 빼거나 프로세스마다 셉니다."
           }
         },
         "pt-BR": {
           "stringUnit": {
             "state": "translated",
-            "value": "Privada é a que cada processo tem só para si. Compartilhada é a que vários processos usam juntos, contada uma vez; uma lista de processos a deixa de fora ou a conta em cada um."
+            "value": "Privada é a que cada processo tem só para si. Compartilhada é a que vários processos usam juntos; uma lista de processos a deixa de fora ou a conta em cada um."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Частная память есть только у одного процесса. Общей пользуются несколько процессов вместе, она посчитана один раз; список процессов её не показывает или считает у каждого."
+            "value": "Частная память есть только у одного процесса. Общей пользуются несколько процессов вместе; список процессов её не показывает или считает у каждого."
           }
         },
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Özel, her işlemin yalnız kendisinin olan bellektir. Paylaşılan, birkaç işlemin birlikte kullandığı bellektir ve bir kez sayılır; işlem listeleri onu atlar ya da her işlemde sayar."
+            "value": "Özel, her işlemin yalnız kendisinin olan bellektir. Paylaşılan, birkaç işlemin birlikte kullandığı bellektir; işlem listeleri onu atlar ya da her işlemde sayar."
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Riêng là phần chỉ một tiến trình có. Dùng chung là phần nhiều tiến trình cùng dùng, tính một lần; danh sách tiến trình bỏ qua phần này hoặc tính ở từng tiến trình."
+            "value": "Riêng là phần chỉ một tiến trình có. Dùng chung là phần nhiều tiến trình cùng dùng; danh sách tiến trình bỏ qua phần này hoặc tính ở từng tiến trình."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "专用是每个进程单独拥有的内存。共享是多个进程一起使用的内存，只计一次；进程列表会略去它，或在每个进程中都计一次。"
+            "value": "专用是每个进程单独拥有的内存。共享是多个进程一起使用的内存；进程列表会略去它，或在每个进程中都计一次。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "專用是每個處理程序單獨擁有的記憶體。共用是多個處理程序一起使用的記憶體，只計一次；處理程序清單會略去它，或在每個處理程序中都計一次。"
+            "value": "專用是每個處理程序單獨擁有的記憶體。共用是多個處理程序一起使用的記憶體；處理程序清單會略去它，或在每個處理程序中都計一次。"
           }
         }
       }
@@ -1968,85 +1968,85 @@
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "{0} privat + {1} gemeinsam, einmal gezählt"
+            "value": "{0} privat + {1} gemeinsam"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "{0} private + {1} shared, counted once"
+            "value": "{0} private + {1} shared"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "{0} privada + {1} compartida, contada una vez"
+            "value": "{0} privada + {1} compartida"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "{0} privée + {1} partagée, comptée une fois"
+            "value": "{0} privée + {1} partagée"
           }
         },
         "id": {
           "stringUnit": {
             "state": "translated",
-            "value": "{0} pribadi + {1} bersama, dihitung sekali"
+            "value": "{0} pribadi + {1} bersama"
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "{0} privata + {1} condivisa, contata una volta"
+            "value": "{0} privata + {1} condivisa"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "専用 {0} + 共有 {1} (1 回だけ計算)"
+            "value": "専用 {0} + 共有 {1}"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "전용 {0} + 공유 {1}(한 번만 셈)"
+            "value": "전용 {0} + 공유 {1}"
           }
         },
         "pt-BR": {
           "stringUnit": {
             "state": "translated",
-            "value": "{0} privada + {1} compartilhada, contada uma vez"
+            "value": "{0} privada + {1} compartilhada"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "{0} частной + {1} общей, посчитанной один раз"
+            "value": "{0} частной + {1} общей"
           }
         },
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "{0} özel + {1} paylaşılan, bir kez sayıldı"
+            "value": "{0} özel + {1} paylaşılan"
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "{0} riêng + {1} dùng chung, tính một lần"
+            "value": "{0} riêng + {1} dùng chung"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "专用 {0} + 共享 {1}（只计一次）"
+            "value": "专用 {0} + 共享 {1}"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "專用 {0} + 共用 {1}（只計一次）"
+            "value": "專用 {0} + 共用 {1}"
           }
         }
       }
@@ -2136,184 +2136,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "專用 {0}。無法計算處理程序共用的記憶體。"
-          }
-        }
-      }
-    },
-    "MemoryFilesCard.Description": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Teile von Android-Dateien im Cache dieses Computers. Er verwirft sie, sobald er den Platz braucht, deshalb zählen sie nicht mit."
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Parts of Android's files in this computer's cache. It drops them when it needs the room, so the total leaves them out."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Partes de los archivos de Android en la caché de este equipo. Las descarta cuando necesita el espacio, por eso no están en el total."
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Parties des fichiers d'Android dans le cache de cet ordinateur. Il les abandonne quand il a besoin de la place ; elles ne sont donc pas dans le total."
-          }
-        },
-        "id": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Bagian file Android di cache komputer ini. Komputer membuangnya saat memerlukan ruang, jadi tidak masuk jumlah."
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Parti dei file di Android nella cache di questo computer. Le scarta quando gli serve spazio, quindi non sono nel totale."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "このコンピューターのキャッシュにある Android のファイルの一部です。場所が必要になるとすぐ捨てられるので、合計には入れません。"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "이 컴퓨터의 캐시에 있는 Android 파일의 일부입니다. 자리가 필요하면 컴퓨터가 바로 비우므로 합계에 넣지 않습니다."
-          }
-        },
-        "pt-BR": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Partes dos arquivos do Android no cache deste computador. Ele as descarta quando precisa do espaço, por isso não estão no total."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Части файлов Android в кэше этого компьютера. Он отбрасывает их, когда нужно место, поэтому в сумму они не входят."
-          }
-        },
-        "tr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Bu bilgisayarın önbelleğindeki Android dosyalarının parçaları. Bilgisayar yere gereksinince bunları bırakır, bu yüzden toplamda yoklar."
-          }
-        },
-        "vi": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Các phần tệp của Android trong bộ nhớ đệm của máy tính này. Máy bỏ chúng đi khi cần chỗ, nên không tính vào tổng."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "这台计算机缓存中的部分 Android 文件。需要空间时计算机会丢弃它们，因此不计入总数。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "這部電腦快取中的部分 Android 檔案。需要空間時電腦會捨棄它們，因此不計入總數。"
-          }
-        }
-      }
-    },
-    "MemoryFilesCard.Header": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Dateien daneben"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Files beside it"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Archivos aparte"
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Fichiers à part"
-          }
-        },
-        "id": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "File di luar jumlah"
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "File a parte"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "合計に入れないファイル"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "합계에 넣지 않은 파일"
-          }
-        },
-        "pt-BR": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Arquivos à parte"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Файлы отдельно"
-          }
-        },
-        "tr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ayrıca dosyalar"
-          }
-        },
-        "vi": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Tệp ngoài tổng"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "未计入的文件"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "未計入的檔案"
           }
         }
       }

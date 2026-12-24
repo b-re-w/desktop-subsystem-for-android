@@ -6,6 +6,15 @@
 
 struct mm_struct;
 
+/* The kernel's free memory, in pages (/proc/hosted_free says what each is). */
+struct hosted_reported {
+	unsigned long small;
+	unsigned long waiting;
+	unsigned long told;
+};
+
+void hosted_report_free(struct hosted_reported *free);
+
 /* Has the free pages that the processors keep for themselves join the rest (mm/lists.c). */
 void hosted_lists_give_back(void);
 /* Keeps the processors from holding many (mm/lists.c). */
@@ -13,6 +22,18 @@ void hosted_lists_bound(void);
 
 /* Has a round of reports follow, as when a large block was freed (mm/report.c). */
 void hosted_report_round(void);
+
+/*
+ * Free pages in blocks smaller than a piece of 64 KiB (mm/census.c): how many still have the host's
+ * memory, and how many the host has back although the piece they are in is still there. `told` is
+ * how many the host was told of, whatever became of the piece.
+ */
+struct hosted_free {
+	unsigned long held;
+	unsigned long back;
+	unsigned long told;
+};
+void hosted_free_count(struct hosted_free *free);
 
 /* Tells the host of the free blocks below 2^`order` pages, if that was asked for (mm/small.c). */
 void hosted_small_give_back(unsigned int order);

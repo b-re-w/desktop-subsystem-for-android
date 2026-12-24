@@ -49,6 +49,7 @@ use crate::guest_address::GuestAddress;
 use crate::pipe::{
     current_user_only_sddl, given_stream, NamedPipeListener, OwnedHandle, SameUserPipeConnector,
 };
+use crate::render_gpu::GpuRequest;
 use crate::vulkan_driver::{self, DriverOutcome};
 
 /// What the renderer calls itself in its handshake.
@@ -428,14 +429,12 @@ pub fn run(args: &[String], renderer: Option<&'static dsx_gfx_sys::EntryPoints>)
     // before gfxstream loads the loader, and nowhere else. The loader is kept to the GPU's own
     // driver where that finds the GPU, so another GPU's driver is never loaded here.
     let vulkan = vulkan_driver_of(&start);
-    let (found, select, drivers) = vulkan_driver::look_for(vulkan, &request_of(&start));
-    let mut plan = vulkan_driver::plan(vulkan, &found, &request_of(&start));
-    if let Some(select) = select.as_deref() {
+    let asked = request_of(&start);
+    let (found, select, drivers) = vulkan_driver::look_for(vulkan, &asked);
+    let mut plan = vulkan_driver::plan(vulkan, &found, &asked);
+    if let (Some(select), GpuRequest::Luid(luid)) = (select.as_deref(), &asked) {
         if vulkan_driver::keep_only(&mut plan, select) {
-            link.note(&format!(
-                "the renderer loads only the Vulkan driver of the GPU it renders on ({select}); \
-                 no other GPU's driver is loaded"
-            ));
+            link.note(&vulkan_driver::narrowed_note(&found, select, *luid));
         }
     }
     for (name, value) in &plan.env {
@@ -531,9 +530,11 @@ pub fn run(args: &[String], renderer: Option<&'static dsx_gfx_sys::EntryPoints>)
     // A lost device reaches the window manager the moment the renderer finds it, not when the
     // window manager's own Direct3D device fails, which on the owner's PC was 13 s later.
     let watched = Arc::clone(&adapter);
+    let holding = Arc::clone(&adapter);
     if let Err(why) = follow_device_state(
         Arc::clone(&link),
         Box::new(move || (watched.device_losses(), watched.device_generation())),
+        Box::new(move || holding.guest_holders()),
         |changed| adapter.on_device_state(changed),
     ) {
         link.note(&format!(

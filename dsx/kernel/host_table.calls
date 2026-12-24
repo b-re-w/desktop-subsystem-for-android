@@ -89,6 +89,10 @@ call space_open(queue_at: u64, queue_pages: u64) -> u64
 call space_close(space: u64, shared: u64)
 call space_map(space: u64, guest: u64, pages: u64, at: u64, access: u32)
 call space_unmap(space: u64, guest: u64, pages: u64)
+/// The process of `space` may not write what it has in the `pages` pages from `guest` any more.
+/// Every page stays where it is, and none comes where none is. A process that forks has this for
+/// its own pages, wherever each of them lies.
+call space_read_only(space: u64, guest: u64, pages: u64)
 /// A thread of a guest process, as the host runs it. guest_open gives a new one in
 /// `space`, or 0 when the host cannot run one; guest_close ends one.
 ///
@@ -575,12 +579,29 @@ call code_written(at: u64, length: u64)
 /// HOSTED_IRQ_GUEST in the first processor's word and guests_woken gives `task` once: 0 when it
 /// keeps `task` from now on, 2 when it kept it already.
 call guest_wait(thread: u64, task: u64) -> u64
+/// The nanoseconds guest thread `thread`, which was let go and asked, ran since the kernel last
+/// called, as the host counted them: at `times` those in its own code, then those in the host's
+/// kernel. No processor of the kernel's was with the thread, so no tick found it.
+call guest_ran(thread: u64, times: words_out)
 /// The kernel wants guest thread `thread`, which was let go, back before it asks by itself: the
 /// host takes it out of its code, or out of a call the host's kernel makes for it, and it asks.
 call guest_take(thread: u64)
 /// The tasks whose threads asked since the kernel last called, as many as `capacity` at
 /// `tasks`. How many; those left over come with the next call.
 call guests_woken(tasks: words_out, capacity: u64) -> u64
+/// The nanoseconds that the host process of guest thread `thread` ran on the host's processors
+/// until now, all its threads together, as the host counts them: 0 when it is gone. Only where
+/// some calls pass (passes).
+call guest_clock(thread: u64) -> u64
+/// Has the host set HOSTED_IRQ_GUEST in the first processor's word, and guests_rung give `owner`,
+/// once the host process of guest thread `thread` ran for `at` nanoseconds (guest_clock). It does
+/// so once, and in place of what was asked for `owner` and that process before. With 0 for `at`
+/// it does nothing for `owner` any more. 0, or a negative error number, and then it says nothing.
+/// Only where some calls pass (passes).
+call guest_alarm(thread: u64, owner: u64, at: u64) -> i64
+/// The owners guest_alarm named whose time came since the kernel last called, as many as
+/// `capacity` at `owners`. How many; those left over come with the next call.
+call guests_rung(owners: words_out, capacity: u64) -> u64
 /// The process of guest thread `thread` holds the host's open file or shared object `object`
 /// among its own descriptors, for a call device_start has the thread make with it. Its number
 /// there, or a negative error number. It is there until device_drop.
@@ -729,10 +750,18 @@ call space_state(space: u64, state: u64)
 /// Whether the guest's programs are to rest now: 1 or 0. The host sets HOSTED_IRQ_FREEZE in the first
 /// processor's word when it changes.
 call frozen() -> u64
+/// The kernel is done with the `length` bytes, whole pages, of its memory at byte `at`, which
+/// guest processes have in theirs: they are not to count as the kernel's process's. What is in
+/// them stays, and the kernel has them again as it next touches them.
+call page_rest(at: u64, length: u64)
+/// Where the memory for the programs' last lines is (struct hosted_last_lines), which the program that
+/// started the kernel's process holds too. 0 without any.
+value last_lines u64
 /// The entries at `page_owners` are there by the part, each of which speaks of 1 <<
 /// `page_owners_shift` bytes of the kernel's memory. `page_owners_there` has a byte for each part,
 /// 1 for one that is there. The pages that any other speaks of are the kernel's, and nobody touches
-/// their entries, so that the host needs no memory for them.
+/// their entries, so that the host needs no memory for them. HOSTED_OWNERS_HELD is one the host had
+/// no memory for as device_holds spoke of a page in it: each of its pages counts as held then.
 ///
 /// page_owners_ready has the part of the page at `at` be there, and returns 0 when the host has
 /// no memory for it. The parts that speak of nothing but the `length` bytes from `at`, which are
@@ -758,3 +787,44 @@ call memory_ended(pid: u64, adj: i64, name: text, length: u64)
 /// The number of the host's group of processors that the kernel's processor `processor` runs in, below
 /// 65536: 0 for each where the host puts its processors in no groups.
 call processor_group(processor: u32) -> u32
+/// Gives the program that serves connection `link` the host's own descriptor of the GPU's object
+/// `object`, with the `length` bytes at `bytes`, in one piece after everything sent before. 0, or a
+/// negative error number: -EAGAIN while what was sent before is not on its way, after which the host
+/// sets HOSTED_IRQ_LINK and names the connection in link_news once it is; -EOPNOTSUPP for a program
+/// or a host that takes no descriptor.
+call link_give(link: u64, object: u64, bytes: bytes, length: u64) -> i64
+/// Memory of a guest's program that a program of the host elsewhere uses where it is. link_lend
+/// has the program that serves connection `link` have the `count` pages at the physical addresses
+/// in `pages`, which the guest's program has one after the other from `address` on, and which the
+/// kernel keeps pinned. Only the program that was told the 2 words at `key` is reached with them.
+/// 0, or a negative error number: -EOPNOTSUPP for a program or a host that borrows no memory. The
+/// pages are the program's too from then on, until it lets go of them or ends: link_shares_gone
+/// then gives `cookie`. When the program cannot be reached with them, link_shares_gone gives it
+/// as well, and the connection ends.
+call link_lend(link: u64, address: u64, pages: words, count: u64, key: words, cookie: u64) -> i64
+/// The nodes of the host's that are no render nodes and that guest processes may use, those of
+/// NVIDIA's driver, as text of `capacity` bytes at most at `text`: a line with the driver's
+/// major version, then for each node a line "<number> <module> <minor> <access> <name>": what
+/// device_open takes for it, the driver's module as /proc/devices names it, its minor number
+/// there, its access in octal, and its path under /dev. The text's length, 0 where there is no
+/// such driver, or a negative error number.
+call device_others(text: text_out, capacity: u64) -> i64
+/// What that driver says of itself in its file `index` under /proc/driver/nvidia, as text of
+/// `capacity` bytes at most at `text`: a line with the file's path there, then the file. The
+/// text's length, or a negative error number: -ENOENT after the last file.
+call device_note(index: u64, text: text_out, capacity: u64) -> i64
+/// Reads (`write` 0) or writes `length` bytes at `bytes` from `address` of the process of `space`,
+/// in a range device_map mapped there, where device_window gives nothing: a driver that has its
+/// memory for the process that mapped it alone. 1, or 0 when the host did not.
+call device_reach(space: u64, address: u64, bytes: bytes_out, length: u64, write: u64) -> u64
+/// The process of `space` has a driver of the host's use memory by its address, and the driver may
+/// hold more of the process's memory than the kernel knows of, for longer. Said before the first
+/// such request; what the process is given from then on counts too. The `pages` pages at the
+/// physical address `at`, which may be none, are some it has already. The entry of each such page
+/// of the kernel's memory says HOSTED_PAGE_HELD, and page_drop then has what the driver holds leave
+/// the kernel's memory before it returns: the page is another one of the host's from then on.
+call device_holds(space: u64, at: u64, pages: u64)
+/// What guest_ran would write at `times` by now for guest thread `thread`, which was let go, also
+/// while it runs on. It takes nothing, and never says more than guest_ran does later. Both are 0 for
+/// a thread that is not away. Only where some calls pass (passes).
+call guest_runs(thread: u64, times: words_out)

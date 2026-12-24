@@ -61,8 +61,6 @@ public final class MemoryViewModel: ObservableObject {
         return text.format("Memory_Split", Format.size(report.privateKb), Format.size(shared))
     }
 
-    public var hasFiles: Bool { (report?.filesKb ?? 0) > 0 }
-    public var files: String { Format.size(report?.filesKb ?? 0) }
 
     /// Whether the report says nothing of the user's Android runs: the service, which runs for
     /// the whole Mac, does not count.

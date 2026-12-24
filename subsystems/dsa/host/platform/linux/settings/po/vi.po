@@ -591,20 +591,14 @@ msgstr "Giới hạn bộ nhớ"
 msgid "In use by Android and DSA"
 msgstr "Android và DSA đang dùng"
 
-msgid "{0} private + {1} shared, counted once"
-msgstr "{0} riêng + {1} dùng chung, tính một lần"
+msgid "{0} private + {1} shared"
+msgstr "{0} riêng + {1} dùng chung"
 
 msgid "{0} private. What processes share could not be counted."
 msgstr "{0} riêng. Không đếm được phần các tiến trình dùng chung."
 
-msgid "Private is what each process has alone. Shared is what several processes use together, counted once; a list of processes leaves it out or counts it for each."
-msgstr "Riêng là phần chỉ một tiến trình có. Dùng chung là phần nhiều tiến trình cùng dùng, tính một lần; danh sách tiến trình bỏ qua phần này hoặc tính ở từng tiến trình."
-
-msgid "Files beside it"
-msgstr "Tệp ngoài tổng"
-
-msgid "Parts of Android's files in this computer's cache. It drops them when it needs the room, so the total leaves them out."
-msgstr "Các phần tệp của Android trong bộ nhớ đệm của máy tính này. Máy bỏ chúng đi khi cần chỗ, nên không tính vào tổng."
+msgid "Private is what each process has alone. Shared is what several processes use together; a list of processes leaves it out or counts it for each."
+msgstr "Riêng là phần chỉ một tiến trình có. Dùng chung là phần nhiều tiến trình cùng dùng; danh sách tiến trình bỏ qua phần này hoặc tính ở từng tiến trình."
 
 msgid "Android's system"
 msgstr "Hệ thống của Android"

@@ -298,7 +298,7 @@ static int __init records_test(void)
 	missing = max(missing, use_at_once());
 	if (missing)
 		failed = true;
-	if (!hosted_tables_size || hosted_tables_size > 8 * SZ_1M)
+	if (!hosted_tables_size || hosted_tables_size > 3 * SZ_1M)
 		failed = true;
 	pr_info("hosted_memory: %s: %lu of %lu pages at the start, %lu record pages there, %ld of %lu given back, %lu records wrong, %lu page blocks not walked, %lu blocks without records, %lu bytes of tables\n",
 		failed ? "FAILED" : "PASSED", max_pfn, all, there, given, wanted, wrong,

@@ -35,6 +35,7 @@ pub mod view;
 // host so their rules run in tests anywhere; the keyboard layout comes from libxkbcommon, Linux
 // only.
 pub mod seat_keys;
+pub mod seat_pen;
 pub mod seat_pointer;
 pub mod text_input_v3;
 #[cfg(target_os = "linux")]

@@ -260,19 +260,13 @@ Zeigt bcdedit „hypervisorlaunchtype Off“, führen Sie „bcdedit /set hyperv
     <value>Android wird nicht ausgeführt und belegt daher keinen Arbeitsspeicher auf diesem PC.</value>
   </data>
   <data name="Memory_Split" xml:space="preserve">
-    <value>{0} privat + {1} gemeinsam, einmal gezählt</value>
+    <value>{0} privat + {1} gemeinsam</value>
   </data>
   <data name="Memory_SplitUnknown" xml:space="preserve">
     <value>{0} privat. Was Prozesse gemeinsam nutzen, ließ sich nicht zählen.</value>
   </data>
   <data name="Memory_Meaning" xml:space="preserve">
-    <value>Privat ist, was jeder Prozess allein hat; das zeigt der Task-Manager. Gemeinsam ist, was mehrere Prozesse zusammen nutzen, einmal gezählt; der Task-Manager lässt es weg.</value>
-  </data>
-  <data name="MemoryFilesCard.Header" xml:space="preserve">
-    <value>Dateien daneben</value>
-  </data>
-  <data name="MemoryFilesCard.Description" xml:space="preserve">
-    <value>Teile von Android-Dateien im Cache dieses Computers. Er verwirft sie, sobald er den Platz braucht, deshalb zählen sie nicht mit.</value>
+    <value>Privat ist, was jeder Prozess allein hat; das zeigt der Task-Manager. Gemeinsam ist, was mehrere Prozesse zusammen nutzen; der Task-Manager lässt es weg.</value>
   </data>
   <data name="MemoryPart_apps" xml:space="preserve">
     <value>Apps</value>

@@ -298,9 +298,11 @@ pub fn run(args: &[String], renderer: Option<&'static EntryPoints>) -> ! {
     // while the renderer makes its device again.
     if let Some(renderer) = &renderer {
         let watched = Arc::clone(renderer);
+        let holding = Arc::clone(renderer);
         if let Err(why) = follow_device_state(
             Arc::clone(&link),
             Box::new(move || (watched.device_losses(), watched.device_generation())),
+            Box::new(move || holding.guest_holders()),
             |changed| renderer.on_device_state(changed),
         ) {
             link.note(&format!(

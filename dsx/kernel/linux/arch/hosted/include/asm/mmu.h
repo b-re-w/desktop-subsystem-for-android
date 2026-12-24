@@ -5,6 +5,7 @@
 #include <linux/spinlock_types.h>
 #include <linux/types.h>
 
+struct task_struct;
 struct xarray;
 
 /*
@@ -25,10 +26,20 @@ typedef struct {
 	/* Whether a process was made by fork from this one, and may share pages with it. */
 	bool forked;
 	/*
+	 * The task that makes a process by fork from this one, once the host was told that nothing the
+	 * two share is written any more (mm/space.c), until that holds. NULL otherwise.
+	 */
+	struct task_struct *forking;
+	/*
 	 * Whether the process is a child made by fork whose maker had a device's memory mapped, and
 	 * has yet to have it mapped too (kernel/device.c).
 	 */
 	bool devices_due;
+	/*
+	 * Whether a driver of the host's may hold pages it has, more than this kernel knows of
+	 * (mm/own.c).
+	 */
+	bool device_holds;
 	/* The pieces of memory that hold its pages alone (mm/own.c), under their own lock. */
 	struct list_head pieces;
 	/* Its pages that a plain get_user_pages() took and that are held (mm/own.c), or NULL. */

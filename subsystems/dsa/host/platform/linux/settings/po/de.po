@@ -591,20 +591,14 @@ msgstr "Speicherlimit"
 msgid "In use by Android and DSA"
 msgstr "Von Android und DSA belegt"
 
-msgid "{0} private + {1} shared, counted once"
-msgstr "{0} privat + {1} gemeinsam, einmal gezählt"
+msgid "{0} private + {1} shared"
+msgstr "{0} privat + {1} gemeinsam"
 
 msgid "{0} private. What processes share could not be counted."
 msgstr "{0} privat. Was Prozesse gemeinsam nutzen, ließ sich nicht zählen."
 
-msgid "Private is what each process has alone. Shared is what several processes use together, counted once; a list of processes leaves it out or counts it for each."
-msgstr "Privat ist, was jeder Prozess allein hat. Gemeinsam ist, was mehrere Prozesse zusammen nutzen, einmal gezählt; eine Prozessliste lässt es weg oder zählt es bei jedem."
-
-msgid "Files beside it"
-msgstr "Dateien daneben"
-
-msgid "Parts of Android's files in this computer's cache. It drops them when it needs the room, so the total leaves them out."
-msgstr "Teile von Android-Dateien im Cache dieses Computers. Er verwirft sie, sobald er den Platz braucht, deshalb zählen sie nicht mit."
+msgid "Private is what each process has alone. Shared is what several processes use together; a list of processes leaves it out or counts it for each."
+msgstr "Privat ist, was jeder Prozess allein hat. Gemeinsam ist, was mehrere Prozesse zusammen nutzen; eine Prozessliste lässt es weg oder zählt es bei jedem."
 
 msgid "Android's system"
 msgstr "System von Android"

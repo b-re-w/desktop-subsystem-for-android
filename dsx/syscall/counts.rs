@@ -1,0 +1,352 @@
+//! Where a guest thread's time goes, counted in the memory of its channel, for a kernel made to
+//! be tested (the feature `counts`).
+//!
+//! A request passes three stretches: from when the thread asks until the kernel's side has it,
+//! until that side answers, and until the thread has the answer. Both sides write when each one
+//! ends into the channel, on the host's one clock, and the thread adds them up. A side that
+//! slept had to be woken by the other, which is counted apart: it is what the host's scheduler
+//! takes, not the kernel. The kernel's process reads the sums of a thread at any time and asks it
+//! nothing, so looking changes nothing.
+
+use super::host;
+use super::Request;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+
+/// What a thread asks for, as the sums keep them apart: system calls, touches of memory that is
+/// not there, and all else (a change it applied, a stop, its frame).
+pub const KINDS: usize = 3;
+/// How many calls, by their numbers, a thread counts one by one. Those of any other number are
+/// among its calls only.
+pub const NUMBERS: usize = 48;
+/// The host's processors that are told apart. Those past them are counted on the last.
+pub const PROCESSORS: usize = 64;
+/// An answer that took longer waited for something that happened, and is no work of the kernel's.
+pub const LONG: u64 = 1_000_000;
+
+/// The sums of one kind of request, in this order. Times are in nanoseconds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(usize)]
+pub enum Sum {
+    /// The requests.
+    #[default]
+    Asked,
+    /// Until the kernel's side had them, where it was awake.
+    Taken,
+    /// Those whose taker slept, and the time until it had them.
+    TakerWoken,
+    TakenWoken,
+    /// Until the answer, where that took no longer than [`LONG`].
+    Worked,
+    /// Those that waited for something, and that time.
+    Waits,
+    Waited,
+    /// Until the thread had the answer, where it was awake.
+    Back,
+    /// Those whose thread slept, and the time from the answer until it went on.
+    ThreadWoken,
+    BackWoken,
+}
+const SUMS: usize = 10;
+
+/// What a thread does between requests, and what it did for its process. Times are in
+/// nanoseconds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(usize)]
+pub enum Work {
+    /// How often its code was let run, how long, and how often it left the compartment for
+    /// something the host's process answers itself (`cpuid`, a page attached late, a stop that
+    /// was for another).
+    Runs,
+    Ran,
+    LeftForHost,
+    /// The passes that applied the kernel's changes to the address space, the changes, and the
+    /// time, with that spent waiting for the address space.
+    Passes,
+    Changes,
+    Applied,
+    Locked,
+    /// The hypervisor's calls in those passes, each with its time.
+    Attached,
+    Attaching,
+    Detached,
+    Detaching,
+    Settled,
+    Settling,
+    Released,
+    Releasing,
+    /// The pieces of the kernel's memory it named as having no page of, and those it let go of as
+    /// the kernel had it.
+    NamedIdle,
+    LetGo,
+    /// What the passes asked the host itself for, each with its time: a piece of the kernel's
+    /// memory mapped and unmapped, detached pages of it let go of, pages of the process's own made
+    /// and dropped, and a view of a file made and gone.
+    Given,
+    Giving,
+    Took,
+    Taking,
+    Rested,
+    Resting,
+    Made,
+    Making,
+    Dropped,
+    Dropping,
+    Viewed,
+    Viewing,
+    Unviewed,
+    Unviewing,
+    /// The calls in the passes, of either kind, that took so long that they waited for something,
+    /// and their time, which is in that of their kind too.
+    Slow,
+    Slowly,
+}
+const WORKS: usize = 33;
+
+#[repr(C)]
+struct Number {
+    /// The call's number and one, 0 for a place nobody has.
+    call: AtomicU64,
+    times: AtomicU64,
+    /// Until the thread went on, all stretches together, of answers no longer than [`LONG`].
+    took: AtomicU64,
+}
+
+/// What the channel's memory keeps. Fresh memory is all zeroes: nothing yet.
+#[repr(C)]
+pub(super) struct Kept {
+    asked_at: AtomicU64,
+    taken_at: AtomicU64,
+    answered_at: AtomicU64,
+    /// The kernel's side slept before it took the request.
+    taker_slept: AtomicU64,
+    /// When the thread first asked, its number on the host, and the guest's number of it, where a
+    /// call of its own said it.
+    began: AtomicU64,
+    host_thread: AtomicU64,
+    guest_thread: AtomicU64,
+    sums: [[AtomicU64; SUMS]; KINDS],
+    works: [AtomicU64; WORKS],
+    asked_on: [AtomicU32; PROCESSORS],
+    taken_on: [AtomicU32; PROCESSORS],
+    numbers: [Number; NUMBERS],
+}
+
+fn add(to: &AtomicU64, more: u64) {
+    to.fetch_add(more, Ordering::Relaxed);
+}
+
+/// The numbers of `gettid` and `set_tid_address`, which return the thread's own.
+const OWN_NUMBER: [u64; 2] = if cfg!(target_arch = "aarch64") {
+    [178, 96]
+} else {
+    [186, 218]
+};
+
+/// What the thread asked, kept until the answer is there.
+#[derive(Clone, Copy)]
+pub(super) struct Asking {
+    kind: usize,
+    call: Option<u64>,
+    /// The kernel's side takes it when it has something for the thread, not at once: the time
+    /// until then is a wait.
+    waits: bool,
+}
+
+impl Asking {
+    pub(super) fn of(request: &Request) -> Self {
+        let (kind, call) = match request {
+            Request::Syscall(call) | Request::Broke { call, .. } => (0, Some(call.number)),
+            Request::Memory { .. } | Request::Refused { .. } => (1, None),
+            _ => (2, None),
+        };
+        Self {
+            kind,
+            call,
+            waits: matches!(request, Request::Spawned),
+        }
+    }
+}
+
+impl Kept {
+    /// The thread asks now. Before the request can be seen.
+    pub(super) fn asks(&self) {
+        let now = host::now();
+        if self.began.load(Ordering::Relaxed) == 0 {
+            self.host_thread.store(host::thread(), Ordering::Relaxed);
+            self.began.store(now, Ordering::Relaxed);
+        }
+        self.asked_on[host::processor() % PROCESSORS].fetch_add(1, Ordering::Relaxed);
+        self.asked_at.store(now, Ordering::Relaxed);
+    }
+
+    /// The kernel's side has the request, for which it `slept` or not.
+    pub(super) fn takes(&self, slept: bool) {
+        self.taken_on[host::processor() % PROCESSORS].fetch_add(1, Ordering::Relaxed);
+        self.taker_slept.store(slept.into(), Ordering::Relaxed);
+        self.taken_at.store(host::now(), Ordering::Relaxed);
+    }
+
+    /// The kernel's side answers now. Before the answer can be seen.
+    pub(super) fn answers(&self) {
+        self.answered_at.store(host::now(), Ordering::Relaxed);
+    }
+
+    /// The thread has the answer to `asking`, for which it `slept` or not. `result` is what a
+    /// call returned.
+    pub(super) fn has(&self, asking: Asking, slept: bool, result: Option<u64>) {
+        let now = host::now();
+        let [asked, taken, answered] = [&self.asked_at, &self.taken_at, &self.answered_at]
+            .map(|at| at.load(Ordering::Relaxed));
+        let sums = &self.sums[asking.kind];
+        let sum = |which: Sum, more: u64| add(&sums[which as usize], more);
+        sum(Sum::Asked, 1);
+        let there = taken.saturating_sub(asked);
+        if asking.waits {
+            sum(Sum::Waits, 1);
+            sum(Sum::Waited, there);
+        } else if self.taker_slept.load(Ordering::Relaxed) == 0 {
+            sum(Sum::Taken, there);
+        } else {
+            sum(Sum::TakerWoken, 1);
+            sum(Sum::TakenWoken, there);
+        }
+        let worked = answered.saturating_sub(taken);
+        let long = worked > LONG;
+        if long {
+            sum(Sum::Waits, 1);
+            sum(Sum::Waited, worked);
+        } else {
+            sum(Sum::Worked, worked);
+        }
+        let back = now.saturating_sub(answered);
+        if slept {
+            sum(Sum::ThreadWoken, 1);
+            sum(Sum::BackWoken, back);
+        } else {
+            sum(Sum::Back, back);
+        }
+        let Some(call) = asking.call else {
+            return;
+        };
+        if let Some(number) = result.filter(|_| OWN_NUMBER.contains(&call)) {
+            self.guest_thread.store(number, Ordering::Relaxed);
+        }
+        // Only this thread takes places, so one that is free is still free when it is taken.
+        let place = (self.numbers.iter())
+            .find(|one| [0, call + 1].contains(&one.call.load(Ordering::Relaxed)));
+        if let Some(place) = place {
+            place.call.store(call + 1, Ordering::Relaxed);
+            add(&place.times, 1);
+            add(&place.took, there + back + if long { 0 } else { worked });
+        }
+    }
+
+    pub(super) fn did(&self, work: Work, more: u64) {
+        add(&self.works[work as usize], more);
+    }
+
+    pub(super) fn read(&self) -> Counts {
+        let word = |of: &AtomicU64| of.load(Ordering::Relaxed);
+        let half = |of: &AtomicU32| u64::from(of.load(Ordering::Relaxed));
+        Counts {
+            began: word(&self.began),
+            host_thread: word(&self.host_thread),
+            guest_thread: word(&self.guest_thread),
+            sums: std::array::from_fn(|kind| std::array::from_fn(|at| word(&self.sums[kind][at]))),
+            works: std::array::from_fn(|at| word(&self.works[at])),
+            asked_on: std::array::from_fn(|at| half(&self.asked_on[at])),
+            taken_on: std::array::from_fn(|at| half(&self.taken_on[at])),
+            numbers: (self.numbers.iter())
+                .take_while(|one| word(&one.call) != 0)
+                .map(|one| (word(&one.call) - 1, (word(&one.times), word(&one.took))))
+                .collect(),
+        }
+    }
+}
+
+/// A thread's sums at one moment, or those of several together, or what came to them between two
+/// moments.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Counts {
+    /// When the thread first asked, on the host's clock, 0 if it never did, and its number there.
+    pub began: u64,
+    pub host_thread: u64,
+    /// The guest's number of the thread, 0 where it never asked for it.
+    pub guest_thread: u64,
+    sums: [[u64; SUMS]; KINDS],
+    works: [u64; WORKS],
+    /// How often it asked on each of the host's processors, and how often it was heard on each.
+    pub asked_on: [u64; PROCESSORS],
+    pub taken_on: [u64; PROCESSORS],
+    /// By a call's number: how many, and the time they took.
+    pub numbers: std::collections::BTreeMap<u64, (u64, u64)>,
+}
+
+impl Default for Counts {
+    fn default() -> Self {
+        Self {
+            began: 0,
+            host_thread: 0,
+            guest_thread: 0,
+            sums: [[0; SUMS]; KINDS],
+            works: [0; WORKS],
+            asked_on: [0; PROCESSORS],
+            taken_on: [0; PROCESSORS],
+            numbers: Default::default(),
+        }
+    }
+}
+
+impl Counts {
+    pub fn sum(&self, kind: usize, which: Sum) -> u64 {
+        self.sums[kind][which as usize]
+    }
+
+    pub fn work(&self, which: Work) -> u64 {
+        self.works[which as usize]
+    }
+
+    /// The time in which the thread kept somebody busy or was on its way, in nanoseconds: all but
+    /// its waits for something to happen.
+    pub fn busy(&self) -> u64 {
+        const TIMES: [Sum; 5] = [
+            Sum::Taken,
+            Sum::TakenWoken,
+            Sum::Worked,
+            Sum::Back,
+            Sum::BackWoken,
+        ];
+        let asked = (0..KINDS).flat_map(|kind| TIMES.map(|which| self.sum(kind, which)));
+        asked.sum::<u64>() + self.work(Work::Ran) + self.work(Work::Applied)
+    }
+
+    fn with(&self, other: &Counts, join: impl Fn(u64, u64) -> u64) -> Counts {
+        let mut all = self.clone();
+        let theirs = (other.sums.iter().flatten())
+            .chain(&other.works)
+            .chain(&other.asked_on)
+            .chain(&other.taken_on);
+        let ours = (all.sums.iter_mut().flatten())
+            .chain(&mut all.works)
+            .chain(&mut all.asked_on)
+            .chain(&mut all.taken_on);
+        for (ours, theirs) in ours.zip(theirs) {
+            *ours = join(*ours, *theirs);
+        }
+        for (number, (times, took)) in &other.numbers {
+            let one = all.numbers.entry(*number).or_default();
+            *one = (join(one.0, *times), join(one.1, *took));
+        }
+        all
+    }
+
+    /// Both together.
+    pub fn and(&self, other: &Counts) -> Counts {
+        self.with(other, |one, two| one + two)
+    }
+
+    /// What came since `before`, an earlier reading of the same thread.
+    pub fn since(&self, before: &Counts) -> Counts {
+        self.with(before, |now, then| now.saturating_sub(then))
+    }
+}

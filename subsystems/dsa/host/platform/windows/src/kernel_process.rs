@@ -56,6 +56,7 @@ use dsa_protocol::auth::BootSecret;
 use dsx_memory::host_facts::HostFacts;
 use dsx_process::contain::{Contained, Container, Reachable};
 use dsx_process::hypervisor::Unusable;
+use dsx_process::last_lines;
 use dsx_process::sign::Signing;
 use windows_sys::Win32::System::Pipes::CreatePipe;
 
@@ -190,6 +191,9 @@ pub struct KernelLauncher {
 
 struct Running {
     kernel: Arc<Contained>,
+    /// The folder of the user's disk, whose volume `volume_watch` watches once Android has booted.
+    user_folder: Option<PathBuf>,
+    volume_watch: Option<crate::volume_watch::VolumeWatch>,
     /// What opens the files of the user's shared folders for the kernel, as long as it runs.
     _sharing: Option<KernelSharing>,
     /// What makes the user's sign-in for a proxy that asks for it, as long as the kernel runs.
@@ -199,6 +203,12 @@ struct Running {
     _reachable: Reachable,
     /// What lets the container into the folders it needs, taken back when this goes.
     _admitted: Admitted,
+}
+
+/// The folder of the user's disk among the `folders` a kernel is given.
+fn user_folder(folders: &[KernelFolder]) -> Option<PathBuf> {
+    let user = |folder: &&KernelFolder| folder.name == dsa_host_core::hosted_boot::USER_FOLDER;
+    folders.iter().find(user).map(|folder| folder.path.clone())
 }
 
 /// The folders a container was let into, which are closed to it again when this is dropped, but
@@ -336,6 +346,7 @@ fn arguments(
     shares: bool,
     by_service: bool,
     data_disk: bool,
+    last_lines: bool,
     graphics_memory: bool,
 ) -> Vec<String> {
     // The devices the kernel's process uses itself, under the names the user knows.
@@ -379,6 +390,8 @@ fn arguments(
         links: &links(id, by_service, graphics_memory),
         names: &names,
         data_disk,
+        // Only the service writes in its folder: it gives the kernel's process the open file.
+        last_lines: last_lines.then_some(last_lines::ON_INPUT),
     })
 }
 
@@ -429,6 +442,12 @@ impl KernelLauncher {
     /// computer of another kind would.
     pub fn with_hypervisor(mut self, usable: fn() -> Result<(), Unusable>) -> KernelLauncher {
         self.hypervisor = usable;
+        self
+    }
+
+    /// Has what stays of each boot kept in `records`.
+    pub fn with_records(mut self, records: dsa_host_core::crash_record::Records) -> KernelLauncher {
+        self.record.keep_in(records);
         self
     }
 
@@ -520,7 +539,7 @@ impl KernelLauncher {
                 &crate::machine_user_folder::folder_sddl(&self.user),
             )?;
         }
-        let more = checked + &(self.bootconfig)(&vm);
+        let more = checked + &(self.bootconfig)(&vm) + &self.record.bootconfig();
         boot.files = Some(write_boot_initrd(
             &initrd,
             properties.as_deref(),
@@ -528,6 +547,7 @@ impl KernelLauncher {
             &more,
             &first_files,
         )?);
+        let last_lines = self.record.begin_lines(&self.console).is_some();
         let arguments = arguments(
             &self.guest_program,
             &vm,
@@ -537,6 +557,7 @@ impl KernelLauncher {
             self.shares.is_some(),
             by_service,
             data_disk_key.is_some(),
+            last_lines,
             self.graphics.is_some(),
         );
 
@@ -585,7 +606,8 @@ impl KernelLauncher {
         let no_pipe = |why| format!("the kernel's console could not be made: {why}");
         let (mut printed, output) = pipe().map_err(no_pipe)?;
         let (input, mut orders) = pipe().map_err(no_pipe)?;
-        // The key is the first of the input, which the pipe holds until the kernel reads it.
+        self.record.watch(&mut orders)?;
+        // The key is next on the input, which the pipe holds until the kernel reads it.
         if let Some(key) = &data_disk_key {
             orders
                 .write_all(key.bytes())
@@ -603,6 +625,7 @@ impl KernelLauncher {
         // The thread that reads what the kernel prints is there before the program runs, so
         // there is nothing after it that can fail and leave it running with nobody to end it.
         let run = self.record.started(console, data);
+        let started = run.clone();
         let (follow, followed) = std::sync::mpsc::channel::<(Arc<Contained>, BootFolder)>();
         let reader = move || {
             // None comes when the program could not be started.
@@ -614,7 +637,9 @@ impl KernelLauncher {
             while let Ok(read @ 1..) = printed.read(&mut bytes) {
                 // It prints once it has read its first files, and needs them no more.
                 boot = None;
-                run.printed(&bytes[..read]);
+                for fallen in run.printed(&bytes[..read]) {
+                    run.fell(&fallen, &kernel);
+                }
             }
             let code = kernel.wait().map_err(|why| why.to_string());
             drop(boot);
@@ -630,6 +655,10 @@ impl KernelLauncher {
             .start_into(&self.program, &words, &input, &output)
             .map_err(|why| format!("{} could not be started: {why}", self.program.display()))?;
         self.slot.set_process(kernel.id());
+        started.runs();
+        if let Some(Err(why)) = started.with_lines(|lines| lines.give(&kernel, &mut orders)) {
+            eprintln!("the end of Android's log will not be kept: {why}");
+        }
         // The kernel's end is the only one left to write with, so reading ends when it does.
         drop((input, output));
         self.orders.begin(orders);
@@ -638,6 +667,8 @@ impl KernelLauncher {
         let _ = follow.send((Arc::clone(&kernel), boot));
         Ok(Running {
             kernel,
+            user_folder: user_folder(&folders),
+            volume_watch: None,
             _sharing: sharing,
             _signing: signing,
             _reachable: reachable,
@@ -672,6 +703,7 @@ impl GuestLauncher for KernelLauncher {
         let Some(running) = &self.running else {
             return Ok(());
         };
+        self.record.stopping();
         running
             .kernel
             .end()
@@ -739,6 +771,22 @@ impl GuestLauncher for KernelLauncher {
 
     fn notify_exit(&mut self, exit: GuestExit) -> bool {
         self.record.notify_exit(&self.id, exit)
+    }
+
+    fn watch_disk_volume(&mut self, changed: dsa_host_core::host_volume::VolumeChanged) {
+        let Some(running) = &mut self.running else {
+            return;
+        };
+        let Some(folder) = &running.user_folder else {
+            return;
+        };
+        match crate::volume_watch::VolumeWatch::start(folder, changed) {
+            Ok(watch) => running.volume_watch = Some(watch),
+            Err(why) => eprintln!(
+                "disk: the volume of Android's data cannot be watched, so Android sees a change \
+                 of its free space only at its own look, once a minute: {why}"
+            ),
+        }
     }
 
     fn diagnostics(&mut self) -> Option<String> {
@@ -821,17 +869,6 @@ impl GuestLauncher for KernelLauncher {
     }
 
     fn memory_growth_failed(&mut self, _why: &str) {}
-
-    /// The kernel answers what is free on Android's data disk with what is free on the host's
-    /// volume, each time a program asks. So nothing has to be told, watched or made smaller
-    /// afterwards: the disk's files are the host's own.
-    fn disk_facts(&mut self) -> Option<dsa_host_core::disk_room::DiskFacts> {
-        None
-    }
-
-    fn watch_disk_volume(&mut self, _changed: dsa_host_core::disk_room::VolumeChanged) {}
-
-    fn guest_disk_space(&mut self, _space: &dsa_host_core::disk_room::GuestSpace) {}
 }
 
 #[cfg(test)]

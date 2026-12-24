@@ -25,11 +25,14 @@
 //! roots in its stores beside what an administrator put there, and those installed roots are
 //! the policy's and the legacy list's.
 //!
-//! A change to any of these keys wakes the watcher (`RegNotifyChangeKeyValue` on the key, or on
-//! its nearest existing parent while it does not exist yet).
+//! A change to any of these keys, or to the root program's list, wakes the watcher
+//! (`RegNotifyChangeKeyValue` on the key, or on its nearest existing parent while it does not
+//! exist yet).
 
 use dsx_base::hex::encode as hex;
-use std::time::Duration;
+use std::sync::Arc;
+
+use dsx_transport::{Closer, Stop};
 
 use crate::host_certificates::{self, source, FoundCertificate, HostRootStore};
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, HANDLE, WAIT_FAILED};
@@ -46,7 +49,9 @@ use windows_sys::Win32::System::Registry::{
     HKEY_LOCAL_MACHINE, HKEY_USERS, KEY_NOTIFY, KEY_READ, REG_NOTIFY_CHANGE_LAST_SET,
     REG_NOTIFY_CHANGE_NAME,
 };
-use windows_sys::Win32::System::Threading::{CreateEventW, WaitForMultipleObjects};
+use windows_sys::Win32::System::Threading::{
+    CreateEventW, SetEvent, WaitForMultipleObjects, INFINITE,
+};
 
 /// Where Windows keeps the list of Microsoft's Trusted Root Program, under HKLM.
 const ROOT_PROGRAM_KEY: &str = r"SOFTWARE\Microsoft\SystemCertificates\AuthRoot\AutoUpdate";
@@ -191,8 +196,13 @@ impl HostRootStore for WindowsRootStore {
         }))
     }
 
-    fn wait_for_change(&self, timeout: Duration) {
-        wait_for_registry_change(&stores(&self.sid), timeout);
+    fn follow(&self, stop: &Stop, changed: &mut dyn FnMut()) -> Result<(), String> {
+        let mut keys: Vec<(bool, String)> = stores(&self.sid)
+            .into_iter()
+            .map(|store| (store.machine, store.path))
+            .collect();
+        keys.push((true, ROOT_PROGRAM_KEY.to_string()));
+        follow_keys(&keys, stop, changed)
     }
 }
 
@@ -426,63 +436,115 @@ fn microsoft_root(context: *const CERT_CONTEXT) -> bool {
     checked != 0 && status.dwError == 0
 }
 
-/// Waits until a key of `stores` changes, or `timeout` passes. A store's key that does not exist
-/// yet is followed through its nearest parent that does, so a store made later wakes it too.
-fn wait_for_registry_change(stores: &[Store], timeout: Duration) {
-    let mut keys = Vec::new();
-    let mut events: Vec<HANDLE> = Vec::new();
-    for store in stores {
-        let mut path = store.path.as_str();
-        let key = loop {
-            if let Some(key) = Key::open(store.machine, path, KEY_NOTIFY) {
-                break Some(key);
-            }
-            match path.rfind('\\') {
-                Some(at) => path = &path[..at],
-                None => break None,
-            }
-        };
-        let Some(key) = key else { continue };
-        // SAFETY: an unnamed manual-reset event, closed below.
+/// An unnamed manual-reset event, closed when dropped.
+struct Event(HANDLE);
+
+// SAFETY: an event's handle is set and waited for from any thread.
+unsafe impl Send for Event {}
+// SAFETY: as above.
+unsafe impl Sync for Event {}
+
+impl Event {
+    fn new() -> Result<Event, String> {
+        // SAFETY: an event of this value's own.
         let event = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
         if event.is_null() {
-            continue;
+            return Err(format!("an event: {}", std::io::Error::last_os_error()));
         }
-        // SAFETY: an open key and an event; the notification fires once.
+        Ok(Event(event))
+    }
+}
+
+impl Drop for Event {
+    fn drop(&mut self) {
+        // SAFETY: the event this value made.
+        unsafe { CloseHandle(self.0) };
+    }
+}
+
+/// The key at `path`, or the nearest of its parents that exists, up to the hive's own root, with
+/// its path.
+fn nearest_key(machine: bool, path: &str) -> Option<(Key, &str)> {
+    let mut path = path;
+    loop {
+        if let Some(key) = Key::open(machine, path, KEY_NOTIFY) {
+            return Some((key, path));
+        }
+        if path.is_empty() {
+            return None;
+        }
+        path = path.rfind('\\').map_or("", |at| &path[..at]);
+    }
+}
+
+/// Asks Windows to set the returned event once the key at `path` or anything below it changes,
+/// or, while it does not exist, once a key is made where it would be. The key must stay open.
+fn ask_for_change(machine: bool, path: &str) -> Result<(Key, Event), String> {
+    loop {
+        let (key, found) =
+            nearest_key(machine, path).ok_or_else(|| format!("{path} cannot be opened"))?;
+        let event = Event::new()?;
+        // SAFETY: an open key and an event; the notification comes once.
         let code = unsafe {
             RegNotifyChangeKeyValue(
                 key.0,
-                1,
+                i32::from(found == path),
                 REG_NOTIFY_CHANGE_NAME | REG_NOTIFY_CHANGE_LAST_SET,
-                event,
+                event.0,
                 1,
             )
         };
         if code != ERROR_SUCCESS {
-            // SAFETY: the event made above.
-            unsafe { CloseHandle(event) };
-            continue;
+            return Err(format!(
+                "{found}: {}",
+                std::io::Error::from_raw_os_error(code as i32)
+            ));
         }
-        keys.push(key);
-        events.push(event);
+        // A key made between the look and the question would go unheard, so it looks again.
+        if nearest_key(machine, path).is_some_and(|(_, now)| now == found) {
+            return Ok((key, event));
+        }
     }
-    if events.is_empty() {
-        std::thread::sleep(timeout);
-        return;
+}
+
+/// Calls `changed` now and each time one of `keys` (in the computer's hive or in the users')
+/// changed, until `stop`.
+fn follow_keys(
+    keys: &[(bool, String)],
+    stop: &Stop,
+    changed: &mut dyn FnMut(),
+) -> Result<(), String> {
+    let stopped = Arc::new(Event::new()?);
+    let set = Arc::clone(&stopped);
+    let _stopping = stop.close_on_stop(Closer::new(move || {
+        // SAFETY: an event the closure keeps.
+        unsafe { SetEvent(set.0) };
+    }));
+    // All are asked for before the first read, and one that fired again before the next, so what
+    // changes during a read is told after it.
+    let mut asked = keys
+        .iter()
+        .map(|(machine, path)| ask_for_change(*machine, path))
+        .collect::<Result<Vec<_>, _>>()?;
+    while !stop.is_stopped() {
+        changed();
+        let mut events: Vec<HANDLE> = asked.iter().map(|(_, event)| event.0).collect();
+        events.push(stopped.0);
+        // SAFETY: events this function keeps while it waits.
+        let result =
+            unsafe { WaitForMultipleObjects(events.len() as u32, events.as_ptr(), 0, INFINITE) };
+        if result == WAIT_FAILED {
+            return Err(format!(
+                "waiting for a change: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        let fired = result as usize;
+        if let (Some(asked), Some((machine, path))) = (asked.get_mut(fired), keys.get(fired)) {
+            *asked = ask_for_change(*machine, path)?;
+        }
     }
-    let deadline = dsx_base::wait::deadline_after(Some(timeout));
-    let result = dsx_base::wait::wait_until_deadline(deadline, |millis| {
-        // SAFETY: events this function made; a change to any key signals its event.
-        unsafe { WaitForMultipleObjects(events.len() as u32, events.as_ptr(), 0, millis) }
-    });
-    if result == WAIT_FAILED {
-        std::thread::sleep(timeout.min(Duration::from_secs(5)));
-    }
-    for event in events {
-        // SAFETY: the events made above.
-        unsafe { CloseHandle(event) };
-    }
-    drop(keys);
+    Ok(())
 }
 
 #[cfg(test)]
@@ -514,6 +576,29 @@ mod tests {
                 source::USER_GROUP_POLICY,
             ]
         );
+    }
+
+    #[test]
+    fn nfr3_the_wait_for_a_change_ends_with_its_stop_and_reads_nothing_on_a_clock() {
+        let stop = Stop::new();
+        let (tell, heard) = std::sync::mpsc::channel();
+        let follower = {
+            let stop = stop.clone();
+            std::thread::spawn(move || {
+                // A key nobody has: followed through the nearest parent there is.
+                let keys = [(
+                    true,
+                    r"SOFTWARE\Classes\dsx-hal-test-no-such-key\x".to_string(),
+                )];
+                follow_keys(&keys, &stop, &mut || {
+                    let _ = tell.send(());
+                })
+            })
+        };
+        let long = std::time::Duration::from_secs(30);
+        heard.recv_timeout(long).expect("the first read never came");
+        stop.stop();
+        follower.join().unwrap().unwrap();
     }
 
     #[test]

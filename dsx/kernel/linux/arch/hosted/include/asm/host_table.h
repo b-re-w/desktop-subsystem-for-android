@@ -61,6 +61,12 @@ struct hosted_host {
 	void (*space_map)(unsigned long space, unsigned long guest, unsigned long pages, unsigned long at, unsigned int access);
 	void (*space_unmap)(unsigned long space, unsigned long guest, unsigned long pages);
 	/*
+	 * The process of `space` may not write what it has in the `pages` pages from `guest` any more.
+	 * Every page stays where it is, and none comes where none is. A process that forks has this for
+	 * its own pages, wherever each of them lies.
+	 */
+	void (*space_read_only)(unsigned long space, unsigned long guest, unsigned long pages);
+	/*
 	 * A thread of a guest process, as the host runs it. guest_open gives a new one in
 	 * `space`, or 0 when the host cannot run one; guest_close ends one.
 	 *
@@ -675,6 +681,12 @@ struct hosted_host {
 	 */
 	unsigned long (*guest_wait)(unsigned long thread, unsigned long task);
 	/*
+	 * The nanoseconds guest thread `thread`, which was let go and asked, ran since the kernel last
+	 * called, as the host counted them: at `times` those in its own code, then those in the host's
+	 * kernel. No processor of the kernel's was with the thread, so no tick found it.
+	 */
+	void (*guest_ran)(unsigned long thread, unsigned long *times);
+	/*
 	 * The kernel wants guest thread `thread`, which was let go, back before it asks by itself: the
 	 * host takes it out of its code, or out of a call the host's kernel makes for it, and it asks.
 	 */
@@ -684,6 +696,25 @@ struct hosted_host {
 	 * `tasks`. How many; those left over come with the next call.
 	 */
 	unsigned long (*guests_woken)(unsigned long *tasks, unsigned long capacity);
+	/*
+	 * The nanoseconds that the host process of guest thread `thread` ran on the host's processors
+	 * until now, all its threads together, as the host counts them: 0 when it is gone. Only where
+	 * some calls pass (passes).
+	 */
+	unsigned long (*guest_clock)(unsigned long thread);
+	/*
+	 * Has the host set HOSTED_IRQ_GUEST in the first processor's word, and guests_rung give `owner`,
+	 * once the host process of guest thread `thread` ran for `at` nanoseconds (guest_clock). It does
+	 * so once, and in place of what was asked for `owner` and that process before. With 0 for `at`
+	 * it does nothing for `owner` any more. 0, or a negative error number, and then it says nothing.
+	 * Only where some calls pass (passes).
+	 */
+	long (*guest_alarm)(unsigned long thread, unsigned long owner, unsigned long at);
+	/*
+	 * The owners guest_alarm named whose time came since the kernel last called, as many as
+	 * `capacity` at `owners`. How many; those left over come with the next call.
+	 */
+	unsigned long (*guests_rung)(unsigned long *owners, unsigned long capacity);
 	/*
 	 * The process of guest thread `thread` holds the host's open file or shared object `object`
 	 * among its own descriptors, for a call device_start has the thread make with it. Its number
@@ -897,10 +928,22 @@ struct hosted_host {
 	 */
 	unsigned long (*frozen)(void);
 	/*
+	 * The kernel is done with the `length` bytes, whole pages, of its memory at byte `at`, which
+	 * guest processes have in theirs: they are not to count as the kernel's process's. What is in
+	 * them stays, and the kernel has them again as it next touches them.
+	 */
+	void (*page_rest)(unsigned long at, unsigned long length);
+	/*
+	 * Where the memory for the programs' last lines is (struct hosted_last_lines), which the program that
+	 * started the kernel's process holds too. 0 without any.
+	 */
+	unsigned long last_lines;
+	/*
 	 * The entries at `page_owners` are there by the part, each of which speaks of 1 <<
 	 * `page_owners_shift` bytes of the kernel's memory. `page_owners_there` has a byte for each part,
 	 * 1 for one that is there. The pages that any other speaks of are the kernel's, and nobody touches
-	 * their entries, so that the host needs no memory for them.
+	 * their entries, so that the host needs no memory for them. HOSTED_OWNERS_HELD is one the host had
+	 * no memory for as device_holds spoke of a page in it: each of its pages counts as held then.
 	 *
 	 * page_owners_ready has the part of the page at `at` be there, and returns 0 when the host has
 	 * no memory for it. The parts that speak of nothing but the `length` bytes from `at`, which are
@@ -931,6 +974,61 @@ struct hosted_host {
 	 * 65536: 0 for each where the host puts its processors in no groups.
 	 */
 	unsigned int (*processor_group)(unsigned int processor);
+	/*
+	 * Gives the program that serves connection `link` the host's own descriptor of the GPU's object
+	 * `object`, with the `length` bytes at `bytes`, in one piece after everything sent before. 0, or a
+	 * negative error number: -EAGAIN while what was sent before is not on its way, after which the host
+	 * sets HOSTED_IRQ_LINK and names the connection in link_news once it is; -EOPNOTSUPP for a program
+	 * or a host that takes no descriptor.
+	 */
+	long (*link_give)(unsigned long link, unsigned long object, const void *bytes, unsigned long length);
+	/*
+	 * Memory of a guest's program that a program of the host elsewhere uses where it is. link_lend
+	 * has the program that serves connection `link` have the `count` pages at the physical addresses
+	 * in `pages`, which the guest's program has one after the other from `address` on, and which the
+	 * kernel keeps pinned. Only the program that was told the 2 words at `key` is reached with them.
+	 * 0, or a negative error number: -EOPNOTSUPP for a program or a host that borrows no memory. The
+	 * pages are the program's too from then on, until it lets go of them or ends: link_shares_gone
+	 * then gives `cookie`. When the program cannot be reached with them, link_shares_gone gives it
+	 * as well, and the connection ends.
+	 */
+	long (*link_lend)(unsigned long link, unsigned long address, const unsigned long *pages, unsigned long count, const unsigned long *key, unsigned long cookie);
+	/*
+	 * The nodes of the host's that are no render nodes and that guest processes may use, those of
+	 * NVIDIA's driver, as text of `capacity` bytes at most at `text`: a line with the driver's
+	 * major version, then for each node a line "<number> <module> <minor> <access> <name>": what
+	 * device_open takes for it, the driver's module as /proc/devices names it, its minor number
+	 * there, its access in octal, and its path under /dev. The text's length, 0 where there is no
+	 * such driver, or a negative error number.
+	 */
+	long (*device_others)(char *text, unsigned long capacity);
+	/*
+	 * What that driver says of itself in its file `index` under /proc/driver/nvidia, as text of
+	 * `capacity` bytes at most at `text`: a line with the file's path there, then the file. The
+	 * text's length, or a negative error number: -ENOENT after the last file.
+	 */
+	long (*device_note)(unsigned long index, char *text, unsigned long capacity);
+	/*
+	 * Reads (`write` 0) or writes `length` bytes at `bytes` from `address` of the process of `space`,
+	 * in a range device_map mapped there, where device_window gives nothing: a driver that has its
+	 * memory for the process that mapped it alone. 1, or 0 when the host did not.
+	 */
+	unsigned long (*device_reach)(unsigned long space, unsigned long address, void *bytes, unsigned long length, unsigned long write);
+	/*
+	 * The process of `space` has a driver of the host's use memory by its address, and the driver may
+	 * hold more of the process's memory than the kernel knows of, for longer. Said before the first
+	 * such request; what the process is given from then on counts too. The `pages` pages at the
+	 * physical address `at`, which may be none, are some it has already. The entry of each such page
+	 * of the kernel's memory says HOSTED_PAGE_HELD, and page_drop then has what the driver holds leave
+	 * the kernel's memory before it returns: the page is another one of the host's from then on.
+	 */
+	void (*device_holds)(unsigned long space, unsigned long at, unsigned long pages);
+	/*
+	 * What guest_ran would write at `times` by now for guest thread `thread`, which was let go, also
+	 * while it runs on. It takes nothing, and never says more than guest_ran does later. Both are 0 for
+	 * a thread that is not away. Only where some calls pass (passes).
+	 */
+	void (*guest_runs)(unsigned long thread, unsigned long *times);
 };
 
 #endif

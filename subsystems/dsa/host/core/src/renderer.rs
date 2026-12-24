@@ -35,8 +35,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use dsa_protocol::renderer::types::{
-    envelope::Body, DeviceState, GuestStreamKind, MemoryReport, Note, RendererLog, Role, Start,
-    Started, Stop, Target, TargetRequest,
+    envelope::Body, DeviceState, GraphicsHolder, GraphicsHolders, GuestStreamKind, MemoryReport,
+    Note, RendererLog, Role, Start, Started, Stop, Target, TargetRequest,
 };
 use dsa_protocol::renderer::{
     decode_body, local_hello, renderer_connect, send_on, window_manager_accept,
@@ -49,7 +49,7 @@ use crate::memory::{floor_line, mib, FloorMemory, HeldMemory, RendererMemory};
 use crate::queue::Bell;
 
 // What the renderer counts is the shared core's; the paths here stay as they were.
-pub use dsx_hal::renderer_memory::{Allocations, GuestDevice, RendererOwners};
+pub use dsx_hal::renderer_memory::{Allocations, GuestDevice, GuestHolder, RendererOwners};
 
 /// The renderer's program name, without the platform's extension.
 pub const RENDERER_PROGRAM: &str = "dsa-gfx";
@@ -739,6 +739,10 @@ pub trait RendererWanted: Send + Sync {
     /// Rings `bell` each time [`wanted`](RendererWanted::wanted) may have changed. A closed
     /// bell is let go.
     fn ring_on_want_change(&self, bell: &Bell);
+    /// Called each time the thread that watches a running renderer looks, the moment
+    /// [`changes_at`](RendererWanted::changes_at) gave among them: for what that moment
+    /// changes besides whether the renderer is wanted.
+    fn settle(&self);
 }
 
 /// A renderer that is always wanted: [`supervise`].
@@ -754,6 +758,8 @@ impl RendererWanted for Always {
     }
 
     fn ring_on_want_change(&self, _bell: &Bell) {}
+
+    fn settle(&self) {}
 }
 
 impl RendererWanted for SharedPresence {
@@ -765,6 +771,9 @@ impl RendererWanted for SharedPresence {
     }
     fn ring_on_want_change(&self, bell: &Bell) {
         self.ring_on_change(bell);
+    }
+    fn settle(&self) {
+        SharedPresence::settle(self);
     }
 }
 
@@ -821,6 +830,7 @@ fn watch_life(wakes: &Wakes<'_>, shared: &LifeShared, closer: Option<Closer>) {
         if shared.ended.load(Ordering::SeqCst) {
             return;
         }
+        wakes.wanted.settle();
         if wakes.stopping() || !wakes.wanted.wanted() {
             break;
         }
@@ -1121,13 +1131,14 @@ pub fn spawn_supervisor(
         .spawn(move || supervise(&mut *launcher, &*handler, &build, &stop))
 }
 
-/// A handler that ends `presence`'s probe once the first renderer has started, or could not.
-struct EndsProbe {
+/// A handler that tells `presence` of the renderer: that the first one has started, or could
+/// not, which ends the probe, and what the guest's processes have in the one that runs.
+struct TellsPresence {
     inner: Arc<dyn RendererHandler>,
     presence: Arc<SharedPresence>,
 }
 
-impl RendererHandler for EndsProbe {
+impl RendererHandler for TellsPresence {
     fn start(&self) -> Start {
         self.inner.start()
     }
@@ -1136,9 +1147,14 @@ impl RendererHandler for EndsProbe {
         self.presence.probe_done();
     }
     fn message(&self, body: Body, link: &RendererLink) {
-        self.inner.message(body, link)
+        match body {
+            Body::GraphicsHolders(held) => self.presence.hold(held.holders),
+            body => self.inner.message(body, link),
+        }
     }
     fn disconnected(&self) {
+        // What the guest had in it is gone with it.
+        self.presence.hold(Vec::new());
         self.inner.disconnected()
     }
     fn log(&self, line: &str) {
@@ -1163,7 +1179,7 @@ pub fn spawn_supervisor_for(
     presence: Arc<SharedPresence>,
 ) -> std::io::Result<thread::JoinHandle<()>> {
     presence.probe();
-    let handler = EndsProbe {
+    let handler = TellsPresence {
         inner: handler,
         presence: Arc::clone(&presence),
     };
@@ -1468,8 +1484,11 @@ pub struct WindowManagerLink {
     targets: Pending<Target>,
     gone: AtomicBool,
     ended: AtomicBool,
-    /// Set when the renderer's device state or the link changed since the thread that tells
-    /// the window manager last looked; that thread sleeps on `device_wake` until it is.
+    /// How many times another window manager took the renderer over: each knows nothing yet.
+    taken_over: AtomicU64,
+    /// Set when the renderer's device state, what the guest's processes have in the renderer,
+    /// or the link changed since the thread that tells the window manager last looked; that
+    /// thread sleeps on `device_wake` until it is.
     device_changed: Mutex<bool>,
     device_wake: Condvar,
 }
@@ -1482,14 +1501,16 @@ impl WindowManagerLink {
             targets: Pending::new(),
             gone: AtomicBool::new(false),
             ended: AtomicBool::new(false),
+            taken_over: AtomicU64::new(0),
             device_changed: Mutex::new(false),
             device_wake: Condvar::new(),
         })
     }
 
-    /// The renderer's device was found lost or made again: wakes the thread
-    /// [`follow_device_state`] started, which tells the window manager. Cheap and never
-    /// blocks for long, so the renderer calls it on the thread that changed the counts.
+    /// The renderer's device was found lost or made again, or what the guest's processes have
+    /// in the renderer changed: wakes the thread [`follow_device_state`] started, which tells
+    /// the window manager. Cheap and never blocks for long, so the renderer calls it on the
+    /// thread that changed either.
     pub fn device_changed(&self) {
         let mut changed = self
             .device_changed
@@ -1533,6 +1554,7 @@ impl WindowManagerLink {
         *current = sender;
         self.targets.reopen();
         self.gone.store(false, Ordering::Relaxed);
+        self.taken_over.fetch_add(1, Ordering::Relaxed);
         drop(current);
         // A change while no window manager was connected goes to this one.
         self.device_changed();
@@ -1802,6 +1824,43 @@ impl DeviceWatch {
     }
 }
 
+/// What the window manager was last told the guest's processes have in the renderer.
+#[derive(Debug, Default)]
+struct HoldersWatch {
+    told: Vec<GuestHolder>,
+    /// The [`WindowManagerLink::taken_over`] of the window manager that was told.
+    to: u64,
+}
+
+impl HoldersWatch {
+    /// The processes `holders` have something, and the window manager is the `to`th to take the
+    /// renderer over: what to send, or `None` when it knows. A new one takes no process to have
+    /// anything.
+    fn look(&mut self, holders: Vec<GuestHolder>, to: u64) -> Option<GraphicsHolders> {
+        if self.to != to {
+            *self = HoldersWatch {
+                told: Vec::new(),
+                to,
+            };
+        }
+        if self.told == holders {
+            return None;
+        }
+        self.told = holders;
+        Some(GraphicsHolders {
+            holders: (self.told.iter())
+                .map(|holder| GraphicsHolder {
+                    process_id: holder.pid,
+                    process_name: holder.name.clone(),
+                    uid: holder.uid,
+                    device: holder.device,
+                    color_buffers: holder.color_buffers,
+                })
+                .collect(),
+        })
+    }
+}
+
 /// The window manager's line for a renderer's DeviceState.
 pub fn describe_device_state(state: &DeviceState) -> String {
     if state.losses > state.generation {
@@ -1851,7 +1910,8 @@ pub fn device_resets(state: &DeviceState) -> u64 {
 /// Tells the window manager on `link` of the renderer's device, as `read` gives its counts
 /// (losses, then generation), each time the renderer says they changed, until the link ends. A
 /// change while no window manager is connected is told to the one that takes the renderer
-/// over.
+/// over. It is told of the guest's processes that have something in the renderer the same way,
+/// as `holders` lists them; the renderer makes the same call when they change.
 ///
 /// `listen` hands the renderer the call it makes when it finds its device lost or has made it
 /// again ([`WindowManagerLink::device_changed`]); it returns false when the renderer cannot
@@ -1860,6 +1920,7 @@ pub fn device_resets(state: &DeviceState) -> u64 {
 pub fn follow_device_state(
     link: Arc<WindowManagerLink>,
     read: Box<dyn Fn() -> (u64, u64) + Send>,
+    holders: Box<dyn Fn() -> Vec<GuestHolder> + Send>,
     listen: impl FnOnce(Box<dyn Fn() + Send + Sync>) -> bool,
 ) -> std::io::Result<thread::JoinHandle<()>> {
     let woken = Arc::clone(&link);
@@ -1875,6 +1936,7 @@ pub fn follow_device_state(
         .name("dsa-gfx-device-state".into())
         .spawn(move || {
             let mut watch = DeviceWatch::new();
+            let mut held = HoldersWatch::default();
             while !looking.is_ended() {
                 if !looking.is_gone() {
                     let (losses, generation) = read();
@@ -1883,6 +1945,14 @@ pub fn follow_device_state(
                             // Not heard: told again once a window manager is back.
                             watch = DeviceWatch::new();
                         }
+                    }
+                    // Read before the list: a window manager that comes in between is told
+                    // on the next look, which its coming wakes.
+                    let to = looking.taken_over.load(Ordering::Relaxed);
+                    if let Some(list) = held.look(holders(), to) {
+                        // Not heard by a window manager that is gone: the next one is told
+                        // from the start.
+                        looking.send(Body::GraphicsHolders(list));
                     }
                 }
                 looking.wait_device_change();
@@ -2021,6 +2091,7 @@ mod tests {
         let thread = follow_device_state(
             Arc::clone(&link),
             Box::new(move || *read_counts.lock().unwrap()),
+            Box::new(Vec::new),
             move |changed| {
                 *listener.lock().unwrap() = Some(changed);
                 true
@@ -2045,6 +2116,62 @@ mod tests {
     }
 
     #[test]
+    fn nfr5_who_holds_the_renderer_is_told_on_each_change_and_to_each_window_manager() {
+        let (frames, sent) = std::sync::mpsc::channel();
+        let link = WindowManagerLink::new(Box::new(ToTest(frames)));
+        let app = GuestHolder {
+            pid: 40,
+            name: "com.example.app".into(),
+            uid: 10_101,
+            device: true,
+            color_buffers: true,
+        };
+        let holding = Arc::new(Mutex::new(Vec::new()));
+        let listed = Arc::clone(&holding);
+        let thread = follow_device_state(
+            Arc::clone(&link),
+            Box::new(|| (0, 0)),
+            Box::new(move || listed.lock().unwrap().clone()),
+            |_| true,
+        )
+        .expect("the thread starts");
+        let told = |sent: &std::sync::mpsc::Receiver<Vec<u8>>| {
+            let frame = sent
+                .recv_timeout(Duration::from_secs(5))
+                .expect("the list is told");
+            match decode_body(&frame) {
+                Ok(Body::GraphicsHolders(list)) => (list.holders.into_iter())
+                    .map(|holder| {
+                        assert!(holder.device && holder.color_buffers);
+                        (holder.process_id, holder.process_name, holder.uid)
+                    })
+                    .collect::<Vec<_>>(),
+                other => panic!("expected the holders, got {other:?}"),
+            }
+        };
+        let told_app = (40, "com.example.app".to_string(), 10_101);
+        *holding.lock().unwrap() = vec![app];
+        link.device_changed();
+        assert_eq!(
+            told(&sent),
+            std::slice::from_ref(&told_app),
+            "the first word: none held before"
+        );
+
+        // Another window manager takes the renderer over, and knows of nobody.
+        link.lost();
+        let (frames, next) = std::sync::mpsc::channel();
+        link.attach(Box::new(ToTest(frames)));
+        assert_eq!(told(&next), [told_app]);
+        *holding.lock().unwrap() = Vec::new();
+        link.device_changed();
+        assert_eq!(told(&next), [], "the last one let go");
+        assert!(sent.try_recv().is_err() && next.try_recv().is_err());
+        link.close();
+        thread.join().expect("the thread ends with the link");
+    }
+
+    #[test]
     fn nfr3_the_device_state_thread_reads_nothing_until_the_renderer_calls() {
         // A quiet renderer's device-state thread sleeps: it reads the counts once when it
         // starts and then only when woken.
@@ -2058,6 +2185,7 @@ mod tests {
                 counted.fetch_add(1, Ordering::SeqCst);
                 (0, 0)
             }),
+            Box::new(Vec::new),
             |_| true,
         )
         .expect("the thread starts");
@@ -2083,7 +2211,12 @@ mod tests {
     fn nfr5_a_renderer_that_cannot_say_starts_no_device_state_thread_for_nothing() {
         let (frames, _sent) = std::sync::mpsc::channel();
         let link = WindowManagerLink::new(Box::new(ToTest(frames)));
-        let refused = follow_device_state(Arc::clone(&link), Box::new(|| (0, 0)), |_| false);
+        let refused = follow_device_state(
+            Arc::clone(&link),
+            Box::new(|| (0, 0)),
+            Box::new(Vec::new),
+            |_| false,
+        );
         assert!(refused.is_err());
         link.close();
     }

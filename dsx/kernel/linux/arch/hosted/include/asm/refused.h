@@ -44,6 +44,13 @@ void hosted_refused_ask(bool must);
  */
 void hosted_room_came(void);
 
+/*
+ * Asks the host to end the processes of programs that ended which nobody asked it for yet, and
+ * whether it still is to be asked for one (mm/space.c). Their memory is on its way.
+ */
+void hosted_spaces_end(void);
+bool hosted_spaces_ending(void);
+
 /* What memory_room() says: none, there is, or a process that ends still has it. */
 #define HOSTED_ROOM_NONE	0UL
 #define HOSTED_ROOM_THERE	1UL

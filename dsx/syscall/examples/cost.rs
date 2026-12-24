@@ -7,6 +7,13 @@
 //! with and without reading the call's registers, and the time of one hand-off to another
 //! process and back, which is what it costs when the guest's kernel is another process: once
 //! with two events, and once through a channel, whose sides stay awake between close calls.
+//!
+//! Then the same channel with its two sides on processors that lie near each other or far apart,
+//! which says what the host's choice of a processor for each costs a call.
+//!
+//! Last comes work that leaves for nothing, as this program's own code and in a compartment:
+//! integer steps, and reads of one word in each page of more and more memory. The difference is
+//! what the hypervisor's second set of page tables costs each address a processor looks up.
 
 #[cfg(not(all(windows, target_arch = "x86_64")))]
 fn main() {
@@ -20,13 +27,20 @@ fn main() {
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod windows {
+    use dsx_memory::Peer;
     use dsx_syscall::x86_64::{Reg, Value};
     use dsx_syscall::{Access, Call, Channel, Compartment, Exit, Pages, Request, SyscallTrap};
-    use std::time::Duration;
-    use std::time::Instant;
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::System::SystemInformation::{
+        GetSystemCpuSetInformation, SYSTEM_CPU_SET_INFORMATION, SYSTEM_CPU_SET_INFORMATION_0_0,
+    };
     use windows_sys::Win32::System::Threading::{
-        CreateEventW, SetEvent, SignalObjectAndWait, WaitForSingleObject, INFINITE,
+        CreateEventW, GetCurrentThread, SetEvent, SetThreadSelectedCpuSets, SignalObjectAndWait,
+        WaitForSingleObject, INFINITE,
     };
 
     const CODE_AT: u64 = 0x40_0000;
@@ -39,7 +53,8 @@ mod windows {
         match arguments.as_slice() {
             [] => {}
             [name] => return answer(name),
-            handles => return serve(handles),
+            [_, spin, set] => return serve(spin, set),
+            _ => panic!("no such arguments"),
         }
         if !Compartment::available() {
             eprintln!("this computer's hypervisor is off");
@@ -65,27 +80,254 @@ mod windows {
         );
         println!(
             "the same through a channel:           {:>7.0} ns",
-            channel(Channel::SPIN)
+            channel(Channel::SPIN, None)
         );
         println!(
             "a channel whose sides sleep at once:  {:>7.0} ns",
-            channel(Duration::ZERO)
+            channel(Duration::ZERO, None)
         );
+        println!("where the two sides of a channel run:   awake   sleep at once");
+        for (place, [ours, theirs]) in places() {
+            let [awake, asleep] =
+                [Channel::SPIN, Duration::ZERO].map(|spin| channel(spin, Some((ours, theirs))));
+            println!("{place:<37} {awake:>7.0} {asleep:>15.0} ns");
+        }
+        println!("one core's plain work, ns a step:        here   in a compartment");
+        for work in WORKS {
+            let (here, inside) = plain(work);
+            println!("{:<37} {here:>8.3} {inside:>18.3}", work.0);
+        }
     }
 
-    /// Nanoseconds for one call through a channel to another process and back.
-    fn channel(spin: Duration) -> f64 {
-        let channel = Channel::create(spin).expect("a channel");
-        let mut other = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(channel.handles().map(|handle| handle.to_string()))
-            .arg(spin.as_micros().to_string())
+    /// Plain work that asks nobody for anything: what it is, the bytes of memory it walks, 0 for
+    /// a loop of integer steps, and how many steps it makes.
+    type Work = (&'static str, usize, u64);
+    const WORKS: [Work; 4] = [
+        ("integer steps", 0, 400_000_000),
+        ("a word in each 4 KiB of 2 MiB", 2 << 20, 20_000_000),
+        ("a word in each 4 KiB of 32 MiB", 32 << 20, 20_000_000),
+        ("a word in each 4 KiB of 256 MiB", 256 << 20, 20_000_000),
+    ];
+
+    /// The code of [`plain`], the same bytes here and in a compartment: `rdi` steps, each one
+    /// that waits for the step before. With `rsi` 0 they are integer steps. Else each reads the
+    /// word at `rsi`, which says where the next one is.
+    ///
+    ///   test rsi, rsi; jz 2f; 1: mov rsi, [rsi]; dec rdi; jnz 1b; jmp 3f;
+    ///   2: dec rdi; jnz 2b; 3: ret
+    const STEPS: [u8; 24] = [
+        0x48, 0x85, 0xF6, 0x74, 0x0A, 0x48, 0x8B, 0x36, 0x48, 0xFF, 0xCF, 0x75, 0xF8, 0xEB, 0x05,
+        0x48, 0xFF, 0xCF, 0x75, 0xFB, 0xC3, 0xCC, 0xCC, 0xCC,
+    ];
+
+    /// Nanoseconds for one step of `work` as this program's own code, and in a compartment over
+    /// the same memory.
+    fn plain((_, bytes, steps): Work) -> (f64, f64) {
+        use windows_sys::Win32::System::Memory::{
+            VirtualAlloc, VirtualFree, MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_EXECUTE_READWRITE,
+        };
+        const STACK: u64 = 0x50_0000;
+        const WALKED: u64 = 0x1000_0000;
+        let mut memory = Pages::new(bytes.max(4096));
+        // A ring through one word of each page. The next page is a fixed odd number of pages on,
+        // so that no prefetcher sees a stride it follows, and the word is in another line of
+        // each page, so that the pages do not share one set of the cache.
+        let pages = bytes / 4096;
+        let base = memory.bytes_mut().as_mut_ptr();
+        let word = |page: usize| page * 4096 + page % 61 * 64;
+        let ring = |at: u64| {
+            for page in 0..pages {
+                let next = at + word((page + 2531) % pages) as u64;
+                // SAFETY: a page of `memory`, which is `pages` pages long; the word is inside it.
+                unsafe { base.add(word(page)).cast::<u64>().write(next) };
+            }
+        };
+        // SAFETY: memory of this function's own, as long as the code it is given.
+        let code = unsafe {
+            VirtualAlloc(
+                std::ptr::null(),
+                4096,
+                MEM_RESERVE | MEM_COMMIT,
+                PAGE_EXECUTE_READWRITE,
+            )
+        };
+        assert!(!code.is_null(), "memory for the code");
+        // SAFETY: as above. The code keeps to the registers and the memory it is given.
+        let run = unsafe {
+            std::ptr::copy_nonoverlapping(STEPS.as_ptr(), code.cast(), STEPS.len());
+            std::mem::transmute::<*mut core::ffi::c_void, unsafe extern "sysv64" fn(u64, u64)>(code)
+        };
+        ring(base as u64);
+        let first = if pages == 0 { 0 } else { base as u64 };
+        // SAFETY: the ring's words are in `memory` alone, which nothing else uses meanwhile.
+        let here = unsafe {
+            run(steps / 20, first);
+            let start = Instant::now();
+            run(steps, first);
+            start.elapsed()
+        };
+        // SAFETY: allocated above, and not run any more.
+        unsafe { VirtualFree(code, 0, MEM_RELEASE) };
+
+        ring(WALKED);
+        // call rax; syscall; jmp back to the syscall
+        let mut text = Pages::new(4096);
+        text.bytes_mut()[..6].copy_from_slice(&[0xFF, 0xD0, 0x0F, 0x05, 0xEB, 0xFC]);
+        text.bytes_mut()[0x100..0x100 + STEPS.len()].copy_from_slice(&STEPS);
+        let mut stack = Pages::new(4096);
+        let compartment = Compartment::new(SyscallTrap::Target).expect("a compartment");
+        // SAFETY: the pages outlive the compartment's use of them in this function.
+        unsafe {
+            for (at, pages, access) in [
+                (CODE_AT, &mut text, Access::READ_EXECUTE),
+                (STACK, &mut stack, Access::READ_WRITE),
+                (WALKED, &mut memory, Access::READ_WRITE),
+            ] {
+                let len = pages.len();
+                (compartment.attach(at, pages.bytes_mut().as_mut_ptr(), len, access))
+                    .expect("attached");
+            }
+        }
+        let inside = |steps: u64| {
+            let first = if pages == 0 { 0 } else { WALKED };
+            let mut thread = compartment
+                .thread(CODE_AT, STACK + 0x800)
+                .expect("a thread");
+            thread
+                .set(&[
+                    (Reg::Rax, Value::Word(CODE_AT + 0x100)),
+                    (Reg::Rdi, Value::Word(steps)),
+                    (Reg::Rsi, Value::Word(first)),
+                ])
+                .expect("its registers");
+            let start = Instant::now();
+            assert_eq!(thread.run().expect("it runs"), Exit::Syscall);
+            start.elapsed()
+        };
+        inside(steps / 20);
+        let inside = inside(steps);
+        let each = |took: Duration| took.as_nanos() as f64 / steps as f64;
+        (each(here), each(inside))
+    }
+
+    /// The host's processors, each with the number of its CPU set: what a program may ask the
+    /// scheduler to prefer for a thread. Unlike an affinity it takes no processor from anybody.
+    fn sets() -> Vec<SYSTEM_CPU_SET_INFORMATION_0_0> {
+        let mut length = 0;
+        // SAFETY: with no room, the call only says how much it needs. No process is named.
+        unsafe {
+            GetSystemCpuSetInformation(
+                std::ptr::null_mut(),
+                0,
+                &mut length,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        let one = std::mem::size_of::<SYSTEM_CPU_SET_INFORMATION>();
+        let mut sets = vec![SYSTEM_CPU_SET_INFORMATION::default(); length as usize / one];
+        // SAFETY: the buffer has room for `length` bytes; each entry is one structure long.
+        let read = unsafe {
+            GetSystemCpuSetInformation(
+                sets.as_mut_ptr(),
+                length,
+                &mut length,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        assert_ne!(read, 0, "the computer's processors");
+        // SAFETY: the system knows no other kind of entry, and wrote each.
+        (sets.iter())
+            .map(|set| unsafe { set.Anonymous.CpuSet })
+            .collect()
+    }
+
+    /// The places of the two sides that are told apart, those of them this computer has.
+    fn places() -> Vec<(&'static str, [u32; 2])> {
+        let sets = sets();
+        let fastest = sets
+            .iter()
+            .map(|set| set.EfficiencyClass)
+            .max()
+            .unwrap_or(0);
+        let fast = |set: &&SYSTEM_CPU_SET_INFORMATION_0_0| set.EfficiencyClass == fastest;
+        // Not the first, which the system's own interrupts prefer.
+        let Some(own) = sets.iter().filter(fast).nth(2).or(sets.first()) else {
+            return Vec::new();
+        };
+        let slow = |set: &&SYSTEM_CPU_SET_INFORMATION_0_0| set.EfficiencyClass != fastest;
+        let first_slow = sets.iter().find(slow);
+        let pair = |one: Option<&SYSTEM_CPU_SET_INFORMATION_0_0>,
+                    other: Option<&SYSTEM_CPU_SET_INFORMATION_0_0>| {
+            Some([one?.Id, other?.Id])
+        };
+        [
+            ("both on one processor", pair(Some(own), Some(own))),
+            (
+                "the two of one fast core",
+                pair(
+                    Some(own),
+                    (sets.iter()).find(|set| set.CoreIndex == own.CoreIndex && set.Id != own.Id),
+                ),
+            ),
+            (
+                "two fast cores",
+                pair(
+                    Some(own),
+                    (sets.iter().filter(fast)).find(|set| set.CoreIndex != own.CoreIndex),
+                ),
+            ),
+            ("a fast core and a slow one", pair(Some(own), first_slow)),
+            (
+                "two slow cores",
+                pair(first_slow, sets.iter().filter(slow).nth(1)),
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(place, sets)| Some((place, sets?)))
+        .collect()
+    }
+
+    /// Has the calling thread prefer the processor of `set`, or none.
+    fn prefer(set: Option<u32>) {
+        let sets = set.as_slice();
+        // SAFETY: the call reads as many numbers as it is told, and none for none.
+        let done = unsafe {
+            SetThreadSelectedCpuSets(GetCurrentThread(), sets.as_ptr(), sets.len() as u32)
+        };
+        assert_ne!(done, 0, "a preferred processor");
+    }
+
+    /// Nanoseconds for one call through a channel to another process and back. `on` is the CPU
+    /// set of this side and of the other.
+    fn channel(spin: Duration, on: Option<(u32, u32)>) -> f64 {
+        let channel = Arc::new(Channel::create(spin).expect("a channel"));
+        let mut other = Command::new(std::env::current_exe().unwrap())
+            .args(["serve", &spin.as_micros().to_string()])
+            .arg(on.map_or("any".to_string(), |(_, theirs)| theirs.to_string()))
+            .stdin(Stdio::piped())
             .spawn()
             .expect("the other process");
+        // The process inherits nothing: it is given handles of its own once it is there, and is
+        // told their values on its input.
+        let peer = Peer::of(&other).expect("the other process");
+        let handles = (channel.handles()).map(|handle| peer.give(handle).expect("a handle for it"));
+        let mut input = other.stdin.take().expect("its input");
+        writeln!(input, "{} {} {}", handles[0], handles[1], handles[2]).expect("told");
+        // A call to a process that is gone has no answer: when it ends, the channel is closed.
+        let watched = channel.clone();
+        let watch = std::thread::spawn(move || {
+            let ended = other.wait();
+            watched.close();
+            ended
+        });
         let call = Call {
             number: 39,
             arguments: [0; 6],
             next: 0,
         };
+        prefer(on.map(|(ours, _)| ours));
         for _ in 0..1000 {
             channel.call(call).expect("an answer");
         }
@@ -94,19 +336,25 @@ mod windows {
             channel.call(call).expect("an answer");
         }
         let elapsed = start.elapsed();
+        prefer(None);
         channel.close();
-        let _ = other.wait();
+        let ended = watch.join().expect("the watch").expect("its end");
+        assert!(ended.success(), "the other process: {ended}");
         elapsed.as_nanos() as f64 / ROUNDS as f64
     }
 
     /// The other process of [`channel`]: answers each call until the channel closes.
-    fn serve(arguments: &[String]) {
-        let number = |index: usize| arguments[index].parse::<u64>().expect("a number");
-        let handles = [number(0), number(1), number(2)].map(|handle| handle as usize);
-        // SAFETY: the handles were inherited from the process that made the channel, for this
-        // process alone.
-        let channel = unsafe { Channel::open(handles, Duration::from_micros(number(3))) }
-            .expect("the channel");
+    fn serve(spin: &str, set: &str) {
+        prefer(set.parse().ok());
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line).expect("the handles");
+        let handles: Vec<usize> = (line.split_whitespace())
+            .map(|handle| handle.parse().expect("a handle"))
+            .collect();
+        let handles = handles.try_into().expect("three handles");
+        let spin = Duration::from_micros(spin.parse().expect("a number"));
+        // SAFETY: the process that made the channel gave this one the handles, for it alone.
+        let channel = unsafe { Channel::open(handles, spin) }.expect("the channel");
         while let Some(Request::Syscall(call)) = channel.next() {
             channel.answer(call.number);
         }

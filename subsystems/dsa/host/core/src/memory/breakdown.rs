@@ -1,25 +1,30 @@
 //! The memory of a user's Android by what it is: apps by their names, Android's own services,
 //! its kernel by what the kernel uses its memory for, and DSA's programs on the host.
 //!
-//! The total is what each process has alone and, once, what processes share. The host says the
-//! first of each process: on Windows its private working set, the column Task Manager shows.
-//! The second is the kernel's memory. Its process makes it as memory the host shares between
-//! processes, so it is in no process's private memory, also where the kernel alone uses it, and
-//! the kernel's process says how much of it takes room of the host's
+//! The total is what each process has alone and, each page once, what processes share and the pages
+//! of files they hold. The host says the first of each process: on Windows its private working
+//! set, the column Task Manager shows. The second is the kernel's memory. Its process makes it as
+//! memory the host shares between processes, so it is in no process's private memory, also where
+//! the kernel alone uses it, and the kernel's process says how much of it takes room of the host's
 //! ([`KernelMemory`]). Where the host says itself which process shows which memory
 //! (macOS), it counts what they share instead ([`Shared`]).
 //!
 //! The total is too high by pages of the kernel's memory that nobody wrote yet: the kernel's
 //! process has it from the host in pieces of 64 KiB and hears nothing of a single page. What the
-//! kernel does not use of them is a row of its own ("held_free"). It is too high too by what
-//! the host moved from the RAM to its paging file, and too low by memory that only programs of
-//! the host share with each other and by the graphics driver's own.
+//! kernel does not use of them and has not given back is a row of its own ("held_free"). It is too
+//! high too by what the host moved from the RAM to its paging file, and too low by memory that only
+//! programs of the host share with each other and by the graphics driver's own.
 //!
-//! In neither number is program code: the pages of DSA's programs, of their libraries and of
-//! the host's, which every process that runs them shares with the host's cache of those files.
-//! They are files the host has anyway or drops, and no process alone keeps them. The pages of
-//! the guest's files that are on the host's disks are the same, and stand beside the total
-//! (`files_kb`).
+//! The third (`files_kb`) is the pages of Android's files on the host's disks that its processes
+//! hold. They are the host's cache of those files, which it can drop without writing them, but a
+//! page that a process holds is in use to the host like any other, so the total has it. What the
+//! host's cache keeps of them that no process holds is free to the host, and is in no number. They
+//! are part of what is shared: with that cache, and mostly with other processes. When a process
+//! does not say which it holds, what is shared is not counted, and that is said.
+//!
+//! In no number is the code of DSA's own programs, of their libraries and of the host's, which
+//! every process that runs them shares with the host's cache of those files. On Linux the code of
+//! the guest's processes' own program, a few MiB, is among the files.
 
 use std::collections::BTreeMap;
 
@@ -43,8 +48,9 @@ pub struct Measured {
 /// What processes share, each page once, in KiB, as the host says it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Shared {
-    pub kb: u64,
-    /// Clean pages of files, which are beside the total.
+    /// Memory. `None` where the guest's kernel's process says it.
+    pub kb: Option<u64>,
+    /// Clean pages of files, which are in no process's private memory.
     pub files_kb: u64,
 }
 
@@ -464,15 +470,27 @@ pub fn breakdown(measured: &Measured, apps: &[AppName]) -> MemoryBreakdown {
             _ => of_system.push(row),
         }
     }
-    let shared_kb = (measured.shared.map(|shared| shared.kb))
+    let kernel_kb = (measured.shared.and_then(|shared| shared.kb))
         .or_else(|| kernel.and_then(|kernel| kernel.in_use_kb));
     let used_for = kernel.and_then(|kernel| kernel.used_for.as_ref());
-    let mut kernels = kernel_rows(shared_kb.unwrap_or(0), used_for);
+    let mut kernels = kernel_rows(kernel_kb.unwrap_or(0), used_for);
     let free_kb = (kernels.iter())
         .find(|row| row.about == "held_free")
         .map_or(0, |row| row.size_kb);
     if !of_kernel.pids.is_empty() {
         kernels.push(of_kernel);
+    }
+    // Without the kernel's part of it, what is shared is not counted.
+    let files_kb = kernel_kb.map_or(0, |_| match measured.shared {
+        Some(shared) => shared.files_kb,
+        None => kernel.map_or(0, |kernel| kernel.files_in_place_kb),
+    });
+    let shared_kb = kernel_kb.map(|kb| kb + files_kb);
+    if files_kb > 0 {
+        of_system.push(MemoryRow {
+            size_kb: files_kb,
+            ..described("file_pages")
+        });
     }
     let parts = [
         (MemoryPart::Apps, of_apps),
@@ -484,8 +502,7 @@ pub fn breakdown(measured: &Measured, apps: &[AppName]) -> MemoryBreakdown {
         total_kb: private_kb + shared_kb.unwrap_or(0),
         private_kb,
         shared_kb,
-        files_kb: (measured.shared.map(|shared| shared.files_kb))
-            .unwrap_or_else(|| kernel.map_or(0, |kernel| kernel.files_in_place_kb)),
+        files_kb,
         free_kb,
         parts: (parts.into_iter())
             .filter(|(_, rows)| !rows.is_empty())
@@ -539,15 +556,14 @@ fn presence_word(row: &MemoryRow) -> Option<&'static str> {
 /// What the numbers mean, as every place that shows them says it.
 pub const MEANING: &str =
     "Private is what each process has alone. Shared is what several processes \
-                           use together, counted once; a list of processes leaves it out or counts \
-                           it for each.";
+    use together; a list of processes leaves it out or counts it for each.";
 
 /// The report `dsa memory` prints of `memory`.
 pub fn report(memory: &MemoryBreakdown) -> String {
     let mut text = format!("Memory in use: {} MiB\n", mib(memory.total_kb));
     text.push_str(&match memory.shared_kb {
         Some(shared) => format!(
-            "  {} MiB private + {} MiB shared, counted once\n  {MEANING}\n",
+            "  {} MiB private + {} MiB shared\n  {MEANING}\n",
             mib(memory.private_kb),
             mib(shared)
         ),
@@ -556,12 +572,6 @@ pub fn report(memory: &MemoryBreakdown) -> String {
             mib(memory.private_kb)
         ),
     });
-    if memory.files_kb > 0 {
-        text.push_str(&format!(
-            "  {} MiB of files beside it, which this computer drops when it needs the room\n",
-            mib(memory.files_kb)
-        ));
-    }
     if memory.parts.is_empty() {
         text.push_str("  no process of this Android is running\n");
     }
@@ -604,7 +614,7 @@ pub fn log_fields(memory: &MemoryBreakdown) -> String {
     let shared = match memory.shared_kb {
         Some(kb) => format!(
             "sections in use {} MiB, free inside sections {} MiB",
-            mib(kb),
+            mib(kb - memory.files_kb),
             mib(memory.free_kb)
         ),
         None => "sections in use not counted".into(),

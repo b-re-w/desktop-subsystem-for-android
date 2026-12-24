@@ -163,10 +163,7 @@ pub const LARGEST_ROWS: usize = 3;
 pub fn memory_split(memory: &Memory) -> String {
     let private = size_kb(memory.private_kb);
     match memory.shared_kb {
-        Some(shared) => trf(
-            "{0} private + {1} shared, counted once",
-            &[&private, &size_kb(shared)],
-        ),
+        Some(shared) => trf("{0} private + {1} shared", &[&private, &size_kb(shared)]),
         None => trf(
             "{0} private. What processes share could not be counted.",
             &[&private],

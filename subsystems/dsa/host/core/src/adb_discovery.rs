@@ -18,21 +18,23 @@
 //! something changed: the list, the server's end, developer mode, the setting, or Android's
 //! state.
 //!
-//! While no server runs, the host hears one start. No operating system tells when a program
-//! starts listening on a loopback port, but an adb server that starts connects to the ports
-//! emulators use for adb, once each: the odd ports from 5555 to 5585 on `127.0.0.1`, unless the
-//! user's `ADB_EMU` is `0` or `ADB_LOCAL_TRANSPORT_MAX_PORT` ends the scan earlier (adb's
-//! `client/main.cpp`, which starts the scan before the server listens, and its
-//! `client/transport_emulator.cpp`). So while it waits for a server, the platform listens on
-//! [`SERVER_START_PROBE_PORT`] and turns each connection away as a closed port would, which
-//! rings the watch ([`AdbServerStarts`]). On Linux a starting server also writes a file once it
-//! listens, and the platform hears that write instead of holding a port. The port is held only while no server runs, so an
-//! emulator started next to a running server keeps its usual port. Where the platform cannot
-//! listen there (the port is taken, the user turned the scan off, or the platform cannot turn a
-//! connection away without accepting it), the host looks again after a pause instead
-//! ([`SERVER_LOOK_INTERVAL`]), and says why once. Where the system refuses to let the platform
-//! hear at all, the host does not look on the clock: it says why, and that `adb connect` attaches
-//! DSA ([`NotHeard`]).
+//! While no server runs, the host hears one start. How is the platform's ([`AdbServerStarts`]):
+//!
+//! - Where the operating system tells that a port has begun to listen (macOS 14 and later), that.
+//! - Where a file is written by each server once it listens (Linux), that file.
+//! - Otherwise an adb server that starts connects to the ports emulators use for adb, once each:
+//!   the odd ports from 5555 to 5585 on `127.0.0.1`, unless the user's `ADB_EMU` is `0` or
+//!   `ADB_LOCAL_TRANSPORT_MAX_PORT` ends the scan earlier (adb's `client/main.cpp`, which starts
+//!   the scan before the server listens, and its `client/transport_emulator.cpp`). So while it
+//!   waits for a server, the platform listens on one of them ([`server_start_probe_ports`]) and
+//!   turns each connection away as a closed port would, which rings the watch. The port is held
+//!   only while no server runs, so an emulator started next to a running server keeps its usual
+//!   port.
+//!
+//! Where none can be done ([`SERVER_LOOK_INTERVAL`] names each case), the host looks again
+//! after a pause, and says why once. Where the system refuses to let the platform hear at all,
+//! the host does not look on the clock: it says why, and that `adb connect` attaches DSA
+//! ([`NotHeard`]).
 //!
 //! A user who runs `adb disconnect` means it. When DSA was attached as a ready device, the
 //! same server instance still runs, and DSA is gone from its list, the host leaves it alone
@@ -65,9 +67,20 @@ pub const ADB_SERVER_PORT_VARIABLE: &str = "ANDROID_ADB_SERVER_PORT";
 /// How long the host waits before it looks for an adb server again while none runs and the
 /// platform cannot hear one start ([`AdbServerStarts`]): a look is one loopback connection that
 /// is refused. While a server runs nothing is looked at on a timer.
+///
+/// The cases, each one that leaves nothing every server does as it starts:
+///
+/// - **Windows, with the emulator scan turned off** for the user or the computer (`ADB_EMU` is
+///   `0`, or `ADB_LOCAL_TRANSPORT_MAX_PORT` ends the scan before its first port). Windows tells
+///   no program that a port has begun to listen. The log a server keeps is not enough: it is
+///   opened before the server listens, nothing need follow in it, and a server run with
+///   `nodaemon` keeps none.
+/// - **Windows, with all sixteen ports of the scan taken**, so there is none to listen on.
+/// - **macOS, when the kernel does not tell of ports** (before macOS 14, or kept from users)
+///   **and adb's log cannot be followed** either.
 pub const SERVER_LOOK_INTERVAL: Duration = Duration::from_secs(2);
 
-/// The loopback port the host listens on, while no adb server runs, to hear one start: the
+/// The loopback port the host listens on first, while no adb server runs, to hear one start: the
 /// adb port of the second emulator. A starting server connects to the emulator ports in
 /// order, and on Windows each one nothing listens on takes it about two seconds, so this port
 /// is reached about two seconds after the server starts, long after it listens itself. The
@@ -102,6 +115,20 @@ pub fn emulator_scan_reaches(adb_emu: Option<&str>, scan_end: Option<&str>, port
         .unwrap_or(EMULATOR_SCAN_LAST);
     let port = u32::from(port);
     port >= EMULATOR_SCAN_FIRST && port <= last && (port - EMULATOR_SCAN_FIRST) % 2 == 0
+}
+
+/// The ports a platform may listen on to hear an adb server start, the best one first, of those
+/// a server started with these values of `ADB_EMU` and `ADB_LOCAL_TRANSPORT_MAX_PORT` connects
+/// to. [`SERVER_START_PROBE_PORT`] is the best. When something else has it, a later one does as
+/// well: the scan goes on past a port that answers and past one that does not. The first emulator's port is the last choice, for the reason given
+/// there. None when the scan is off.
+pub fn server_start_probe_ports(adb_emu: Option<&str>, scan_end: Option<&str>) -> Vec<u16> {
+    let first = EMULATOR_SCAN_FIRST as u16;
+    (SERVER_START_PROBE_PORT..=EMULATOR_SCAN_LAST as u16)
+        .step_by(2)
+        .chain([first])
+        .filter(|port| emulator_scan_reaches(adb_emu, scan_end, *port))
+        .collect()
 }
 
 /// The mDNS service type adb browses for.
@@ -205,9 +232,10 @@ impl Drop for Instance {
 pub type AdbServerLink = Arc<dyn Fn() -> io::Result<Box<dyn AdbServerStream>> + Send + Sync>;
 
 /// Rings the bell it is given each time an adb server starts on this computer, for as long as
-/// the value it returns is kept: the platform listens on [`SERVER_START_PROBE_PORT`] and turns
-/// each connection away as a closed port would, so the starting server sees nothing there, or it
-/// hears something else a server does as it starts.
+/// the value it returns is kept: the operating system tells the platform that a port began to
+/// listen, or it follows a file each server writes as it starts, or it listens on
+/// one of [`server_start_probe_ports`] and turns each connection away as a closed port would, so the
+/// starting server sees nothing there.
 /// `Err` says why it cannot, and what the watch does instead.
 pub type AdbServerStarts = Arc<dyn Fn(Bell) -> Result<Box<dyn Send>, NotHeard> + Send + Sync>;
 

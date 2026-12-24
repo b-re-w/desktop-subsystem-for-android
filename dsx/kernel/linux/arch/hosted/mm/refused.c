@@ -173,7 +173,14 @@ bool hosted_commit_records(unsigned long address, unsigned long length)
 
 unsigned long hosted_room(unsigned long length)
 {
-	return hosted_test_refuses() ? HOSTED_ROOM_NONE : hosted_host->memory_room(length);
+	bool ending = hosted_spaces_ending();
+	unsigned long room;
+
+	if (hosted_test_refuses())
+		return HOSTED_ROOM_NONE;
+	room = hosted_host->memory_room(length);
+	/* The host cannot know of a process that it was not asked to end yet. */
+	return room == HOSTED_ROOM_NONE && ending ? HOSTED_ROOM_COMING : room;
 }
 
 void hosted_room_came(void)
@@ -322,6 +329,7 @@ bool hosted_refusal_step(gfp_t gfp, unsigned int order, struct hosted_refusal *r
 	}
 	if (once)
 		return true;
+	hosted_spaces_end();
 	room = hosted_room(length);
 	if (room != HOSTED_ROOM_NONE && refusal->waited < MOST_TRIES) {
 		refusal->waited++;

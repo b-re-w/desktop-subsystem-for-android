@@ -161,6 +161,12 @@ impl ConsoleFile {
         Ok(folders)
     }
 
+    /// Opens the file to read what the boots before left, guarded as for writing.
+    pub fn read(&self) -> Result<File, String> {
+        let _folders = self.guard()?;
+        plain_file::read(&self.path)
+    }
+
     /// Opens the file for a boot that `header` begins, moving a large one aside first.
     fn open(&self, header: &str) -> Result<File, String> {
         let _folders = self.guard()?;

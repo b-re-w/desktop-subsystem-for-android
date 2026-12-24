@@ -9,7 +9,7 @@
 /// (`kernel::start_line`): `channel` holds its three sockets (the trap's, the control's
 /// and the files'), `stops` the table of passed descriptors and the bell, and `own_at` where the
 /// host's pages of the process are.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Start {
     /// The process's handle of the piece of the pool that holds its queue of changes. It is
     /// given every other piece it reaches through that queue.
@@ -29,6 +29,9 @@ pub struct Start {
     /// else, as its maker did: bit n is command 1 << n. None but on Linux, where the host's
     /// kernel makes the guest's barriers.
     pub barriers: u64,
+    /// What the host's hypervisor gives every compartment of this computer, which the kernel's
+    /// process asked once for all of them. Empty where there is nothing to ask.
+    pub platform: Vec<u64>,
 }
 
 impl Start {
@@ -50,7 +53,9 @@ impl Start {
             self.own_at,
             self.barriers,
         ];
-        let mut line = values.map(|value| value.to_string()).join(" ");
+        let values = values.iter().chain(&self.platform);
+        let values: Vec<String> = values.map(u64::to_string).collect();
+        let mut line = values.join(" ");
         line.push('\n');
         line
     }
@@ -61,8 +66,9 @@ impl Start {
             .split_ascii_whitespace()
             .map(|value| value.parse().ok())
             .collect::<Option<_>>()?;
+        let (fixed, platform) = values.split_at_checked(14)?;
         let [pool, pool_len, call, kernel, caller, control_call, control_kernel, control_caller, marks, asked, changes_at, changes_pages, own_at, barriers] =
-            values[..]
+            *fixed
         else {
             return None;
         };
@@ -80,6 +86,7 @@ impl Start {
             changes_pages,
             own_at,
             barriers,
+            platform: platform.to_vec(),
         })
     }
 }
@@ -100,8 +107,15 @@ mod tests {
             changes_pages: 2,
             own_at: 0x7FF0_0000_0000,
             barriers: 1 << 4,
+            platform: Vec::new(),
         };
-        assert_eq!(Start::from_line(&start.to_line()), Some(start));
+        let told = Start {
+            platform: vec![0x410F_D4F0, 40],
+            ..start.clone()
+        };
+        for start in [start, told] {
+            assert_eq!(Start::from_line(&start.to_line()), Some(start));
+        }
         assert_eq!(Start::from_line("1\n"), None);
         assert_eq!(Start::from_line("1 2 3 4 5 6 7\n"), None);
         assert_eq!(Start::from_line("1 2 3 4 5 6 7 8 9\n"), None);

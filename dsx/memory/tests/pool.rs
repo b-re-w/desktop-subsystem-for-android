@@ -35,6 +35,33 @@ fn held(pool: &Pool, at: u64, pages: u64) -> usize {
         .count()
 }
 
+/// What the kernel's process puts in a page that programs share is in the memory of those
+/// programs, and the kernel's process holds none of it once it is done with the page.
+#[test]
+fn fr51_a_page_the_kernel_filled_for_programs_is_in_their_memory_alone() {
+    let pool = Pool::create(4 * VIEW).unwrap();
+    pool.commit(0, VIEW).unwrap();
+    pool.write(0, &[5; 4 * PAGE as usize]).unwrap();
+    let program = opened(&pool);
+    let mut byte = [0];
+    for page in 0..4 {
+        program.read(page * PAGE, &mut byte).unwrap();
+    }
+    assert_eq!((held(&pool, 0, 4), held(&program, 0, 4)), (4, 4));
+    // The pages in the middle, and not the ones beside them.
+    pool.rest(PAGE, 2 * PAGE).unwrap();
+    assert_eq!((held(&pool, 0, 4), held(&program, 0, 4)), (2, 4));
+    assert_eq!(held(&pool, PAGE, 2), 0);
+    program.write(PAGE, &[6]).unwrap();
+    // What is in them is the same for both, and the kernel has them again when it reads them.
+    pool.read(PAGE, &mut byte).unwrap();
+    assert_eq!(byte, [6]);
+    pool.read(2 * PAGE, &mut byte).unwrap();
+    assert_eq!(byte, [5]);
+    assert!(pool.rest(1, PAGE).is_err());
+    assert!(pool.rest(pool.len(), PAGE).is_err());
+}
+
 /// The host counts what is committed against all it can ever give, so a pool takes only what is
 /// used, and gives back what there is of a range that is there only in part.
 #[test]
@@ -107,6 +134,37 @@ fn nfr1_a_piece_that_is_free_as_a_whole_goes_back_with_its_commit() {
         "a piece made again is told apart from the one before"
     );
     assert_eq!(pool.committed(), 63 * VIEW);
+}
+
+/// The pieces beside one that a process has come and go in the same free addresses, on either side
+/// and in any order, and the one it has stays as it is. Given again, it has its bytes.
+#[test]
+fn fr48_the_neighbours_of_a_piece_come_and_go_without_it() {
+    let pool = Pool::create(8 * VIEW).unwrap();
+    pool.commit(0, 8 * VIEW).unwrap();
+    pool.write(3 * VIEW, b"three").unwrap();
+    let there = Pool::open(pool.len()).unwrap();
+    let three = |when: &str| {
+        let mut read = [0; 5];
+        there.read(3 * VIEW, &mut read).unwrap();
+        assert_eq!(&read, b"three", "{when}");
+    };
+    give(&pool, &there, VIEW);
+    give(&pool, &there, 3 * VIEW);
+    there.take(VIEW).unwrap();
+    assert_eq!(mapped(&there, 8), 1);
+    give(&pool, &there, 2 * VIEW);
+    give(&pool, &there, 4 * VIEW);
+    three("between two new neighbours");
+    there.take(3 * VIEW).unwrap();
+    assert_eq!(mapped(&there, 8), 2);
+    give(&pool, &there, 3 * VIEW);
+    three("given again between them");
+    there.take(4 * VIEW).unwrap();
+    there.take(2 * VIEW).unwrap();
+    three("alone again");
+    there.take(3 * VIEW).unwrap();
+    assert_eq!(mapped(&there, 8), 0);
 }
 
 /// A process that opened the pool maps the pieces it is given and nothing else of it.

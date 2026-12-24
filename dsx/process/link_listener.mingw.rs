@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
 //! The place as a named pipe: owned by the user, open to nobody else but the container it is for,
-//! and closed to other computers. The first instance is made as the first of its name, so no other program has the
-//! name already.
+//! and closed to other computers. The first instance is made as the first of its name, so no other
+//! program has the name already.
 
 use super::Carries;
 use crate::service_pipe::ServicePipe;

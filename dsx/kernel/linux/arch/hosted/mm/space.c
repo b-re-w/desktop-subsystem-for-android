@@ -17,9 +17,11 @@
 #include <linux/pagemap.h>
 #include <linux/pgtable.h>
 #include <linux/sched.h>
+#include <linux/slab.h>
 #include <linux/spinlock.h>
 #include <linux/string.h>
 #include <linux/vmstat.h>
+#include <linux/workqueue.h>
 
 #include <asm/host.h>
 #include <asm/mmu_context.h>
@@ -27,6 +29,7 @@
 #include <asm/pass.h>
 #include <asm/pgtable.h>
 #include <asm/processor.h>
+#include <asm/refused.h>
 #include <asm/state.h>
 #include <asm/tlbflush.h>
 
@@ -34,7 +37,9 @@ int init_new_context(struct task_struct *task, struct mm_struct *mm)
 {
 	spin_lock_init(&mm->context.lock);
 	mm->context.forked = false;
+	mm->context.forking = NULL;
 	mm->context.devices_due = false;
+	mm->context.device_holds = false;
 	INIT_LIST_HEAD(&mm->context.pieces);
 	mm->context.held = NULL;
 	mm->context.passes = NULL;
@@ -62,16 +67,109 @@ int init_new_context(struct task_struct *task, struct mm_struct *mm)
 	return -ENOMEM;
 }
 
+/* An address space whose last user is gone, until the host was asked to end its process. */
+struct ending {
+	struct work_struct work;
+	/* In `endings`, until somebody asks. */
+	struct list_head node;
+	unsigned long space;
+	unsigned long queue;
+	bool shared;
+};
+
+static void space_end(unsigned long space, unsigned long queue, bool shared)
+{
+	/* The host lets go of the pages before the kernel has them back. */
+	hosted_host->space_close(space, shared);
+	free_pages(queue, HOSTED_QUEUE_ORDER);
+}
+
+static LIST_HEAD(endings);
+static DEFINE_SPINLOCK(endings_lock);
+/* How many the host was not asked for yet, or is being asked for. */
+static atomic_t endings_left = ATOMIC_INIT(0);
+
+/* `ending` is off the list, and nobody else's. */
+static void ending_done(struct ending *ending)
+{
+	space_end(ending->space, ending->queue, ending->shared);
+	kfree(ending);
+	/* The host knows by now that the process leaves (memory_room()), or there was none. */
+	atomic_dec(&endings_left);
+	hosted_room_came();
+}
+
+static void space_ends(struct work_struct *work)
+{
+	struct ending *ending = container_of(work, struct ending, work);
+	unsigned long flags;
+
+	spin_lock_irqsave(&endings_lock, flags);
+	list_del(&ending->node);
+	spin_unlock_irqrestore(&endings_lock, flags);
+	ending_done(ending);
+}
+
+/*
+ * Whoever the host refuses memory asks for the ends that wait for a kernel thread itself: there may
+ * be none to do it, and a new one needs memory too.
+ */
+void hosted_spaces_end(void)
+{
+	struct ending *ending, *next;
+	unsigned long flags;
+	LIST_HEAD(mine);
+
+	spin_lock_irqsave(&endings_lock, flags);
+	list_for_each_entry_safe(ending, next, &endings, node)
+		/* One whose work has begun is that thread's. */
+		if (cancel_work(&ending->work))
+			list_move_tail(&ending->node, &mine);
+	spin_unlock_irqrestore(&endings_lock, flags);
+	list_for_each_entry_safe(ending, next, &mine, node)
+		ending_done(ending);
+}
+
+bool hosted_spaces_ending(void)
+{
+	return atomic_read(&endings_left) > 0;
+}
+
+/*
+ * The last hold on the address space of a process that ended is its task's own, and goes in the
+ * switch to the task that runs next on the processor. That is often the maker, which the end just
+ * woke. The host takes long to end a process, up to many milliseconds, and nobody waits for it: so
+ * a kernel thread asks for it, and the next task runs at once.
+ *
+ * Until then the host's process is there, and the pages of its own that others share stay readable
+ * in it: whoever wants one before has it brought, as from any process that lives.
+ */
 void destroy_context(struct mm_struct *mm)
 {
+	struct ending *ending;
+	unsigned long flags;
+
 	if (!mm->context.space)
 		return;
 	hosted_held_end(mm);
 	hosted_own_pieces_end(mm);
 	hosted_pass_end(mm);
-	/* The host lets go of the pages before the kernel has them back. */
-	hosted_host->space_close(mm->context.space, mm->context.forked);
-	free_pages(mm->context.queue, HOSTED_QUEUE_ORDER);
+	ending = kmalloc(sizeof(*ending), GFP_NOWAIT | __GFP_NOWARN);
+	if (ending) {
+		INIT_WORK(&ending->work, space_ends);
+		ending->space = mm->context.space;
+		ending->queue = mm->context.queue;
+		ending->shared = mm->context.forked;
+		atomic_inc(&endings_left);
+		/* Whoever finds it in the list finds its work queued, or begun. */
+		spin_lock_irqsave(&endings_lock, flags);
+		list_add_tail(&ending->node, &endings);
+		queue_work(system_unbound_wq, &ending->work);
+		spin_unlock_irqrestore(&endings_lock, flags);
+	} else {
+		/* Short of memory, what the process has is wanted back now. */
+		space_end(mm->context.space, mm->context.queue, mm->context.forked);
+	}
 	mm->context.space = 0;
 	mm->context.queue = 0;
 	hosted_small_ended(mm);
@@ -307,6 +405,38 @@ static pte_t entry_of(pmd_t *pmd, unsigned long address)
 	return pte;
 }
 
+/* Whether the kernel holds the page of `pte` for a device or a call of the host's. */
+static bool pinned(pte_t pte)
+{
+	return !pte_special(pte) && pfn_valid(pte_pfn(pte)) &&
+	       folio_maybe_dma_pinned(page_folio(pte_page(pte)));
+}
+
+int ptep_test_and_clear_young(struct vm_area_struct *vma, unsigned long address, pte_t *ptep)
+{
+	pte_t pte = ptep_get(ptep);
+
+	if (!pte_young(pte))
+		return 0;
+	if (!pinned(pte))
+		set_pte_at(vma->vm_mm, address, ptep, pte_mkold(pte));
+	return 1;
+}
+
+#ifdef CONFIG_TRANSPARENT_HUGEPAGE
+int pmdp_test_and_clear_young(struct vm_area_struct *vma, unsigned long address, pmd_t *pmdp)
+{
+	pmd_t pmd = pmdp_get(pmdp);
+
+	if (!pmd_young(pmd))
+		return 0;
+	/* A table's own entry has no page of the process's to hold. */
+	if (!pmd_leaf(pmd) || !pinned(hosted_huge_pte(pmd, address & PMD_MASK)))
+		set_pmd_at(vma->vm_mm, address, pmdp, pmd_mkold(pmd));
+	return 1;
+}
+#endif
+
 static bool unused(pte_t pte)
 {
 	return (pte_val(pte) & _PAGE_PRESENT) && !pte_young(pte);
@@ -331,16 +461,21 @@ bool hosted_page_attached(struct mm_struct *mm, unsigned long address, unsigned 
 #define AROUND	(64UL << 10)
 
 /*
- * A process made by fork has its maker's pages in its tables, each marked as not used by it,
- * so each would come to the kernel as a fault of its own. One fault costs far more than
- * attaching a page with another, so the pages around the one it used count as used too, as
- * they do when a process touches a page of a file. When memory runs short, the kernel may
+ * A process made by fork has its maker's pages in its tables, each marked as not used by it, and
+ * the kernel marks pages so too when it looks which of them are used. Each would come to the kernel
+ * as a fault of its own. One fault costs far more than attaching a page with another, so the pages
+ * around the one it used count as used too, as they do when a process touches a page of a file:
+ * also when that one was not in the tables itself until now. When memory runs short, the kernel may
  * therefore take such a page for one in use once, until it looks again.
+ *
+ * Only pages that are in the tables are attached, so no page comes to be by it. The host hears of
+ * those from the first to the last that was not attached, and of the page itself.
  */
 void hosted_space_around(struct vm_area_struct *vma, unsigned long address)
 {
 	unsigned long start = max(ALIGN_DOWN(address, AROUND), vma->vm_start);
 	unsigned long end = min(ALIGN_DOWN(address, AROUND) + AROUND, vma->vm_end);
+	unsigned long from = address & PAGE_MASK, to = from + PAGE_SIZE;
 	struct mm_struct *mm = vma->vm_mm;
 	pmd_t *pmd = table_of(mm, address);
 	pte_t *first, *pte;
@@ -351,12 +486,20 @@ void hosted_space_around(struct vm_area_struct *vma, unsigned long address)
 	if (first) {
 		unsigned long at = start;
 
-		for (pte = first; at < end; at += PAGE_SIZE, pte++)
-			if (unused(ptep_get(pte)))
-				set_pte(pte, pte_mkyoung(ptep_get(pte)));
+		for (pte = first; at < end; at += PAGE_SIZE, pte++) {
+			if (!unused(ptep_get(pte)))
+				continue;
+			set_pte(pte, pte_mkyoung(ptep_get(pte)));
+			from = min(from, at);
+			to = max(to, at + PAGE_SIZE);
+		}
 		pte_unmap_unlock(first, lock);
+	} else {
+		/* A huge page: its entry is the one of them all. */
+		from = start;
+		to = end;
 	}
-	hosted_space_sync(mm, start, end);
+	hosted_space_sync(mm, from, to);
 }
 
 /*
@@ -523,9 +666,61 @@ void flush_tlb_all(void)
 	hosted_not_yet("flush_tlb_all");
 }
 
+/* The host's process writes nothing from `start` to `end` any more. */
+static void not_written(struct mm_struct *mm, unsigned long start, unsigned long end)
+{
+	if (start == end)
+		return;
+	/* Whoever read an entry before it changed has told of it by then. */
+	spin_lock(&mm->context.lock);
+	hosted_host->space_read_only(mm->context.space, start, (end - start) >> PAGE_SHIFT);
+	spin_unlock(&mm->context.lock);
+}
+
+/*
+ * A fork has taken from the tables of `mm` the right to write every page that is its child's too
+ * now. That is all it changed there, so that is all the host hears: a range at a time, however many
+ * pages are in it and wherever each of them lies. To tell it of the tables would be a call for each
+ * run of pages that lie together, also for all those that nobody could write before.
+ *
+ * Called with both address spaces locked, so that nobody else changes the entries meanwhile but for
+ * those who take pages away and say so themselves. The fork flushes all of `mm` next.
+ */
+void hosted_space_forked(struct mm_struct *mm)
+{
+	unsigned long start = 0, end = 0;
+	struct vm_area_struct *vma;
+	VMA_ITERATOR(vmi, mm, 0);
+
+	if (!mm->context.space)
+		return;
+	for_each_vma(vmi, vma) {
+		/* What is written for all who map it stays so, and these the child does not have. */
+		if (!is_cow_mapping(vma->vm_flags) ||
+		    (vma->vm_flags & (VM_DONTCOPY | VM_WIPEONFORK)))
+			continue;
+		/* It has no page of its own to write. */
+		if (!vma->anon_vma && !(vma->vm_flags & (VM_PFNMAP | VM_MIXEDMAP)))
+			continue;
+		if (vma->vm_start != end) {
+			not_written(mm, start, end);
+			start = vma->vm_start;
+		}
+		end = vma->vm_end;
+	}
+	not_written(mm, start, end);
+	mm->context.forking = current;
+}
+
 /* All of a process's memory is gone through and told of again: /proc/vmstat counts how often. */
 void flush_tlb_mm(struct mm_struct *mm)
 {
+	/* The host was told of what a fork changed: it only has to hold now. */
+	if (mm->context.forking == current) {
+		mm->context.forking = NULL;
+		hosted_host->space_settle(mm->context.space);
+		return;
+	}
 	count_vm_tlb_event(NR_TLB_LOCAL_FLUSH_ALL);
 	take_away(mm, 0, TASK_SIZE);
 }

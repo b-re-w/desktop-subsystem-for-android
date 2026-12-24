@@ -136,6 +136,12 @@ data class TaskSnapshot(
      * app's task. The host is not told it.
      */
     val activityPackages: Set<String> = emptySet(),
+    /**
+     * The Linux user ID the app of [packageName] runs as, the user's part included; 0 when the
+     * package manager does not say. An app names its processes as it likes, so the host tells
+     * which of the guest's processes are the task's app's by it.
+     */
+    val uid: Int = 0,
 ) {
     /** Whether the task's app asks to fill the screen, in either way. */
     val fullscreen: Boolean get() = fullscreenRequest != FullScreenRequest.NONE

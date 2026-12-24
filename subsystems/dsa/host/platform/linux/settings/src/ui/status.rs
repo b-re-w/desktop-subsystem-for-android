@@ -297,13 +297,20 @@ pub fn memory(ctx: &Shared) -> gtk::Widget {
     let refresh = icon_button("view-refresh-symbolic", &tr("Refresh"));
     totals.set_header_suffix(Some(&refresh));
     let (total_row, total_label) = value_row(&tr("In use by Android and DSA"), "");
+    // What the total is made of stands under it.
+    let split_label = gtk::Label::builder().wrap(true).xalign(1.0).build();
+    split_label.add_css_class("dim-label");
+    split_label.add_css_class("caption");
+    total_row.remove(&total_label);
+    let total = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    total.set_valign(gtk::Align::Center);
+    total.append(&total_label);
+    total.append(&split_label);
+    total_row.add_suffix(&total);
     totals.add(&total_row);
-    let meaning = action_row(&tr("Private is what each process has alone. Shared is what several processes use together, counted once; a list of processes leaves it out or counts it for each."), "");
+    let meaning = action_row(&tr("Private is what each process has alone. Shared is what several processes use together; a list of processes leaves it out or counts it for each."), "");
     meaning.add_css_class("dim-label");
     totals.add(&meaning);
-    let (files_row, files_label) = value_row(&tr("Files beside it"), "");
-    files_row.set_subtitle_words(&tr("Parts of Android's files in this computer's cache. It drops them when it needs the room, so the total leaves them out."));
-    totals.add(&files_row);
     let stopped = action_row(
         &tr("Android is not running, so it takes no memory on this computer."),
         "",
@@ -357,8 +364,7 @@ pub fn memory(ctx: &Shared) -> gtk::Widget {
                 page.show_failure(&tr("The memory could not be measured"), r.as_ref().err());
                 let Ok(memory) = r else {
                     total_label.set_label("");
-                    total_row.set_subtitle_words("");
-                    files_row.set_visible(false);
+                    split_label.set_label("");
                     stopped.set_visible(false);
                     for part in parts.iter() {
                         part.update(None);
@@ -366,9 +372,7 @@ pub fn memory(ctx: &Shared) -> gtk::Widget {
                     return;
                 };
                 total_label.set_label(&view::size_kb(memory.total_kb));
-                total_row.set_subtitle_words(&view::memory_split(&memory));
-                files_label.set_label(&view::size_kb(memory.files_kb));
-                files_row.set_visible(memory.files_kb > 0);
+                split_label.set_label(&view::memory_split(&memory));
                 stopped.set_visible(!view::android_running(&memory));
                 for part in parts.iter() {
                     part.update(memory.parts.iter().find(|p| p.part == part.part));

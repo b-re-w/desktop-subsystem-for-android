@@ -408,6 +408,14 @@ message SetTasksShown {
   repeated int32 task_ids = 1;
 }
 
+// Says which processes of the caller's guest the window manager's graphics renderer waits for
+// before it ends while Android rests (see the control protocol's GraphicsWaits). The window
+// manager sends it on each change, with the whole list. The service passes it to a guest that
+// is up, and to one that connects again.
+message SetGraphicsWaits {
+  repeated uint32 process_ids = 1;
+}
+
 // Says whether the caller's window manager can turn the host's three- and four-finger touch
 // gestures off (Settings.touch_gestures_off): `state` is "unsupported", "available" or
 // "failed", and `problem` says why while it is "failed". The window manager sends it when
@@ -1897,6 +1905,9 @@ message Task {
   // TaskUpdated.non_resizeable): its window changes size only from its corners, keeping its
   // shape, and turns between portrait and landscape.
   bool non_resizeable = 42;
+  // The user ID the task's app runs as in Android (see the control protocol's
+  // TaskUpdated.uid); 0 when not known.
+  uint32 uid = 43;
 }
 
 // An app overlay window: a window an app adds over other apps with Android's "display over
@@ -2376,12 +2387,14 @@ message KernelMemoryUse {
 message KernelMemory {
   // The kernel's memory that takes room of the host's. All of it is memory the host shares
   // between processes, also what the kernel alone uses, so no process's private memory has it.
-  // Unset where the host itself counts what processes share.
+  // Unset where the host itself counts what processes share, and when a process did not say in
+  // time which pages of files it holds: what is shared is then not known.
   optional uint64 in_use_kb = 1;
   // Unset when the kernel did not say in time.
   KernelMemoryUse used_for = 2;
-  // The pages of files of the host that processes of the guest have in their memory in place,
-  // each once. They are the host's file cache, which it drops without writing them.
+  // The pages of files of the host that processes of the guest hold in its RAM, each once. They
+  // are the host's file cache, which it drops without writing them. 0 where the host itself
+  // counts them.
   uint64 files_in_place_kb = 3;
   repeated GuestProcess processes = 4;
 }
@@ -2442,8 +2455,8 @@ message MemoryBreakdown {
   // What processes share, each page once, which the host's task list leaves out. Unset when
   // nobody could count it: the total is then without it.
   optional uint64 shared_kb = 3;
-  // The pages of files beside the total: the host drops them when something else needs the
-  // room, and reads them again.
+  // Of shared_kb, the pages of Android's files that its processes hold: the host drops them when
+  // something else needs the room, and reads them again.
   uint64 files_kb = 4;
   // Of shared_kb, what the kernel holds and does not use.
   uint64 free_kb = 5;
@@ -4214,6 +4227,7 @@ message Request {
     SetWindowsShown set_windows_shown = 20;
     SetTasksShown set_tasks_shown = 47;
     SetDisplayVsync set_display_vsync = 845;
+    SetGraphicsWaits set_graphics_waits = 846;
     FreezeSession freeze_session = 21;
     WatchLinks watch_links = 25;
     OpenFile open_file = 26;

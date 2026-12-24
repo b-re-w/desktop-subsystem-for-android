@@ -101,9 +101,9 @@ DSX_GFX_EXPORT int dsx_gfx_simulate_device_loss(void);
 DSX_GFX_EXPORT uint64_t dsx_gfx_device_generation(void);
 DSX_GFX_EXPORT uint64_t dsx_gfx_device_losses(void);
 
-/* Calls cb(context) each time dsx_gfx_device_losses or dsx_gfx_device_generation changes, on
- * the renderer thread that changed it, so the embedder reads them then rather than looking
- * again and again. The call must return at once (wake a thread, nothing more). NULL stops it.
+/* Calls cb(context) each time dsx_gfx_device_losses or dsx_gfx_device_generation changes, or what
+ * dsx_gfx_get_guest_holders lists, on the renderer thread that changed it, so the embedder reads
+ * them then rather than looking again and again. The call must return at once (wake a thread, nothing more). NULL stops it.
  * It may be set before dsx_gfx_init. */
 typedef void (*dsx_gfx_device_state_fn)(void* context);
 DSX_GFX_EXPORT void dsx_gfx_set_device_state_callback(dsx_gfx_device_state_fn cb, void* context);
@@ -359,6 +359,25 @@ typedef struct dsx_gfx_guest_device {
  * says in `total` how many there are. Returns 0 on success, -1 when the renderer is not
  * running. */
 DSX_GFX_EXPORT int dsx_gfx_get_guest_devices(dsx_gfx_guest_device* devices,
+                                             uint32_t capacity,
+                                             uint32_t* total);
+
+/* A guest process that has something in the renderer it goes on with: a Vulkan device, or a
+ * ColorBuffer it opened, whose content (a hardware bitmap's, a video frame's) may exist nowhere
+ * else. `pid`, `uid` and `name` are who the process said it is; `uid` is 0 when it did not say.
+ * An embedder that would end an idle renderer looks here first. */
+typedef struct dsx_gfx_guest_holder {
+    uint32_t pid;
+    uint32_t uid;
+    int32_t device;        /* 1 while it has a device */
+    int32_t color_buffers; /* 1 while it has a ColorBuffer open */
+    char name[52];
+} dsx_gfx_guest_holder;
+
+/* Fills `holders` with up to `capacity` guest processes that have something in the renderer, and
+ * says in `total` how many there are. One that never said who it is (the hwcomposer) is not
+ * listed. Returns 0; it may be called at any time. */
+DSX_GFX_EXPORT int dsx_gfx_get_guest_holders(dsx_gfx_guest_holder* holders,
                                              uint32_t capacity,
                                              uint32_t* total);
 

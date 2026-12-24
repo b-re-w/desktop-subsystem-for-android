@@ -591,20 +591,14 @@ msgstr "メモリの上限"
 msgid "In use by Android and DSA"
 msgstr "Android と DSA が使用中"
 
-msgid "{0} private + {1} shared, counted once"
-msgstr "専用 {0} + 共有 {1} (1 回だけ計算)"
+msgid "{0} private + {1} shared"
+msgstr "専用 {0} + 共有 {1}"
 
 msgid "{0} private. What processes share could not be counted."
 msgstr "専用 {0}。プロセスが共有している量は計算できませんでした。"
 
-msgid "Private is what each process has alone. Shared is what several processes use together, counted once; a list of processes leaves it out or counts it for each."
-msgstr "専用は各プロセスだけが持つ分です。共有は複数のプロセスが一緒に使う分で、1 回だけ数えます。プロセスの一覧はこれを省くか、プロセスごとに数えます。"
-
-msgid "Files beside it"
-msgstr "合計に入れないファイル"
-
-msgid "Parts of Android's files in this computer's cache. It drops them when it needs the room, so the total leaves them out."
-msgstr "このコンピューターのキャッシュにある Android のファイルの一部です。場所が必要になるとすぐ捨てられるので、合計には入れません。"
+msgid "Private is what each process has alone. Shared is what several processes use together; a list of processes leaves it out or counts it for each."
+msgstr "専用は各プロセスだけが持つ分です。共有は複数のプロセスが一緒に使う分です。プロセスの一覧はこれを省くか、プロセスごとに数えます。"
 
 msgid "Android's system"
 msgstr "Android のシステム"

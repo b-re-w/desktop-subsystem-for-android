@@ -36,6 +36,7 @@ fn main() -> ExitCode {
         map_range: 1 << 30,
         // It is there to run programs, and none runs here.
         file_room: 0,
+        memory_in: None,
         command_line,
         // As many processors as the host has, in all its groups, each a thread of this process.
         processors: dsx_kernel::processors::count(),
@@ -50,6 +51,8 @@ fn main() -> ExitCode {
             eprintln!("{fault}");
             std::process::exit(3)
         }),
+        on_halt: None,
+        last_lines: 0,
     };
     // Each piece is written through at once, so what the kernel said last is not lost if it
     // takes the process down.

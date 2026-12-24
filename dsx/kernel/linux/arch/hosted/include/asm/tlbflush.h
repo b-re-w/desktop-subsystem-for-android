@@ -30,8 +30,8 @@ bool hosted_page_unused(struct mm_struct *mm, unsigned long address);
 bool hosted_page_attached(struct mm_struct *mm, unsigned long address, unsigned int access);
 
 /*
- * The process used the page at `address`, which the tables already held: attach it, and with
- * it the pages around it that the tables hold too.
+ * The process used the page at `address`, which the tables hold now: attach it, and with it the
+ * pages around it that they hold and the process has not.
  */
 void hosted_space_around(struct vm_area_struct *vma, unsigned long address);
 /*

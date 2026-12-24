@@ -7,7 +7,8 @@
 //! - A frame a guest client sends goes to the host. A task's bounds or its end
 //!   (`TaskUpdated`, `TaskRemoved`) also go to every listener in the other guest processes,
 //!   because the hwcomposer groups layers by the task bounds the agent reports.
-//! - A listener whose process has died is dropped.
+//! - A listener whose process has died is dropped. When it was the agent's, every task it
+//!   reported ends: the host and the listeners are told `TaskRemoved` for each.
 //! - The daemon keeps the latest state of each live task (its `TaskUpdated` and its
 //!   `TaskFrames`) and the latest `AppInfo` of each app with a live task. A listener that
 //!   subscribes later, such as a restarted hwcomposer, is told the tasks already there, and
@@ -86,12 +87,12 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use dsa_protocol::control::envelope::Body;
 use dsa_protocol::control::{
     AddonImage, AddonImagePart, AddonImageRead, ArmTranslationState, BluetoothUse, Envelope,
-    FileSharing, GappsState, GoogleDeviceId, GuestBoot, GuestDiskSpace, GuestMemory,
+    FileSharing, GappsState, GoogleDeviceId, GraphicsWaits, GuestBoot, GuestMemory,
     GuestSharedMemory, HostCertificates, LocationRequest, PowerHintKind, RootElevationConfig,
+    TaskRemoved,
 };
 
 use crate::arm_translation::ArmTranslation;
-use crate::data_disk::DataDisk;
 use crate::gamepad::GamepadDevices;
 use crate::gapps::Gapps;
 use crate::guest_mouse::{GuestMouse, MouseCall, MouseError};
@@ -271,6 +272,8 @@ struct State {
     shown_tasks: Option<std::collections::BTreeSet<i32>>,
     /// The host's last `TasksShown`, for a client that subscribes after it.
     tasks_shown_frame: Option<Vec<u8>>,
+    /// The host's last `GraphicsWaits`, for an agent that starts after it.
+    graphics_waits_frame: Option<Vec<u8>>,
     /// The host's last `CaptionCompat`, for a client that subscribes after it: the host sends
     /// it as soon as it connects, which is before the agent has started.
     caption_compat_frame: Option<Vec<u8>>,
@@ -469,7 +472,6 @@ pub struct Router {
     /// The guest's mouse, which the host's mouse moves.
     guest_mouse: Option<Arc<GuestMouse>>,
     /// Hands the host's room to /data, and says how /data stands.
-    data_disk: Option<Arc<DataDisk>>,
     /// Drives the kernel's su guard for the host's root elevation config.
     root_elevation: Option<RootElevationSwitch>,
     /// The su relay, which the host's su decisions answer.
@@ -538,7 +540,6 @@ impl Router {
             gamepads: None,
             key_map_touches: None,
             guest_mouse: None,
-            data_disk: None,
             root_elevation: None,
             su_relay: None,
             diagnostics: Mutex::new(None),
@@ -736,51 +737,6 @@ impl Router {
         }
     }
 
-    /// Hands the host's messages about /data's space to `disk`, which answers the host itself.
-    pub fn on_data_disk(mut self, disk: Arc<DataDisk>) -> Router {
-        self.data_disk = Some(disk);
-        self
-    }
-
-    /// The guest wrote to the host's volume outside /data (zram's backing disk): the host is
-    /// told how /data stands, so it gives the room its volume has left.
-    pub fn disk_written_elsewhere(&self) {
-        if let Some(disk) = &self.data_disk {
-            disk.tell_host();
-        }
-    }
-
-    /// Android's own writes took a step of the room the host last gave /data (the
-    /// kernel's free space watch fired): the host is told how /data stands, so its answer
-    /// comes from the volume as it is now.
-    pub fn disk_free_space_taken(&self) {
-        if let Some(disk) = &self.data_disk {
-            disk.tell_host();
-        }
-    }
-
-    /// Takes the host's message about /data's space `body`, and says whether it was one. A
-    /// guest without the handler answers the host's question with why, so the host leaves its
-    /// free space as it is.
-    fn data_disk_message(&self, body: &Body) -> bool {
-        if let Some(disk) = &self.data_disk {
-            return disk.handle(body);
-        }
-        match body {
-            Body::GuestDiskSpaceQuery(_) => {
-                let _ = self.to_host.send(dsa_protocol::encode(&Envelope {
-                    body: Some(Body::GuestDiskSpace(GuestDiskSpace {
-                        error: "this guest does not size /data to the host's volume".into(),
-                        ..GuestDiskSpace::default()
-                    })),
-                }));
-                true
-            }
-            Body::GuestDiskRoom(_) => true,
-            _ => false,
-        }
-    }
-
     /// Acts on the host's game controller message `body`, and says whether it was one. A guest
     /// without gamepad devices drops them: no client of the channel acts on them.
     fn gamepad_message(&self, body: &Body) -> bool {
@@ -923,7 +879,10 @@ impl Router {
             }
         }
         // After the tasks, so the client knows the tasks it names.
-        if let Some(frame) = &state.tasks_shown_frame {
+        for frame in [&state.tasks_shown_frame, &state.graphics_waits_frame]
+            .into_iter()
+            .flatten()
+        {
             if listener.deliver(frame) == Delivery::Gone {
                 return id;
             }
@@ -951,8 +910,47 @@ impl Router {
         }
     }
 
+    /// Task `task_id` has ended: it is forgotten, and its app with its last task.
+    fn forget_task(state: &mut State, task_id: i32) {
+        if let Some(task) = state.tasks.remove(&task_id) {
+            let closed = !state.tasks.values().any(|t| t.package == task.package);
+            if closed {
+                state.apps.remove(&task.package);
+            }
+        }
+    }
+
+    /// Ends every task whose last reporter is gone. The host and every listener are told of each.
+    ///
+    /// The agent goes when Android's framework restarts, and its tasks go with it. Nobody else
+    /// says so: a task left here would stay with the hwcomposer for good, which gives the layers
+    /// of a new task with the same bounds to the old one, and the new task's window stays empty.
+    /// When only the agent went, the next one reports the tasks that are still there.
+    fn end_unreported_tasks(&self, state: &mut State) {
+        let ended: Vec<i32> = state
+            .tasks
+            .iter()
+            .filter(|(_, task)| {
+                matches!(&task.updated, Some((sender, _))
+                    if !state.listeners.iter().any(|s| s.peer == *sender))
+            })
+            .map(|(task_id, _)| *task_id)
+            .collect();
+        for task_id in ended {
+            Self::forget_task(state, task_id);
+            let frame = dsa_protocol::encode(&Envelope {
+                body: Some(Body::TaskRemoved(TaskRemoved { task_id })),
+            });
+            state.deliver(&frame, None);
+            let _ = self.to_host.send(frame);
+        }
+    }
+
     fn tell_host_of_departures(&self, state: &mut State) {
         if state.agent_left() {
+            // Before the host hears that the agent is gone, so it keeps no display for a task
+            // the hwcomposer lets go of now.
+            self.end_unreported_tasks(state);
             let _ = self.to_host.send(state.boot_report());
             // The agent that passed the key map's touches on is gone, and their lifts with it.
             if let Some(touchscreen) = &self.key_map_touches {
@@ -1107,10 +1105,6 @@ impl Router {
             if self.gamepad_message(body) {
                 return;
             }
-            // For the daemon alone: it hands the host's room to /data.
-            if self.data_disk_message(body) {
-                return;
-            }
         }
         if let Some(Body::TasksShown(shown)) = &body {
             // The agent trims the app of a task the user cannot see; a client that subscribes
@@ -1128,6 +1122,7 @@ impl Router {
             // host has said this: a client that subscribes later is told the last word.
             Some(Body::CaptionCompat(_)) => state.caption_compat_frame = Some(frame.to_vec()),
             Some(Body::CaptionGeometry(_)) => state.caption_geometry_frame = Some(frame.to_vec()),
+            Some(Body::GraphicsWaits(_)) => state.graphics_waits_frame = Some(frame.to_vec()),
             // The display only grows, so the last size is the largest.
             Some(Body::DisplaySize(_)) => state.display_size_frame = Some(frame.to_vec()),
             Some(Body::ScreenState(screen)) => {
@@ -1241,6 +1236,15 @@ impl Router {
         state.host_memory_low = false;
         // It says again which task windows it shows.
         state.shown_tasks = None;
+        // It says again what its renderer waits for, if anything: what the last one waited for
+        // is taken back.
+        if state.graphics_waits_frame.take().is_some() {
+            let none = dsa_protocol::encode(&Envelope {
+                body: Some(Body::GraphicsWaits(GraphicsWaits::default())),
+            });
+            state.deliver(&none, None);
+            self.tell_host_of_departures(&mut state);
+        }
         let _ = self.to_host.send(state.boot_report());
         for frame in state.power_modes.values() {
             let _ = self.to_host.send(frame.clone());
@@ -1379,6 +1383,9 @@ impl Router {
                     SendError::NotAllowed(format!("only the agent may say it is connected: {why}"))
                 })?;
                 if state.agent != Some(sender) {
+                    // The death of the agent before may not have been heard of yet. Its tasks
+                    // stay then, with their windows: this one was told of them as it subscribed,
+                    // and ends those that no longer run.
                     state.agent = Some(sender);
                     let _ = self.to_host.send(state.boot_report());
                     // A new agent hears what the stack holds for an app now, nothing included,
@@ -1395,12 +1402,7 @@ impl Router {
                 state.deliver(&frame, Some(sender));
             }
             Some(Body::TaskRemoved(removed)) => {
-                if let Some(task) = state.tasks.remove(&removed.task_id) {
-                    let closed = !state.tasks.values().any(|t| t.package == task.package);
-                    if closed {
-                        state.apps.remove(&task.package);
-                    }
-                }
+                Self::forget_task(&mut state, removed.task_id);
                 state.deliver(&frame, Some(sender));
             }
             Some(Body::AppInfo(app)) => {

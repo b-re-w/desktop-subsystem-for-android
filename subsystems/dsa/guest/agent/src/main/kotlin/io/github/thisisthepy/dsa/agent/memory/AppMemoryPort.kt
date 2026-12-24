@@ -9,10 +9,20 @@ enum class TrimLevel {
     BACKGROUND,
 }
 
-/** Sends an app a memory trim although Android shows its task ([HiddenApps]). */
+/** Has the framework let go of what an app, or the agent itself, holds and can make again. */
 fun interface AppMemoryPort {
-    /** Sends the main process of [packageName] the trim [level]. Throws with the reason when it is not sent. */
+    /**
+     * Sends the main process of [packageName] the trim [level] although Android shows its task
+     * ([HiddenApps]). Throws with the reason when it is not sent.
+     */
     fun trim(packageName: String, level: TrimLevel)
+
+    /**
+     * Lets go of what the agent's own process draws with (its Vulkan device, and what it
+     * uploaded to it), if the process is one of [processIds]. It makes them again with the next
+     * window it draws.
+     */
+    fun releaseOwnGraphics(processIds: Set<Int>) = Unit
 
     companion object {
         val NONE = AppMemoryPort { _, _ -> }

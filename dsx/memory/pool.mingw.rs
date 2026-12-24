@@ -35,7 +35,7 @@ use windows_sys::Win32::System::Memory::{
     PAGE_READONLY, PAGE_READWRITE, SEC_RESERVE,
 };
 use windows_sys::Win32::System::ProcessStatus::{
-    QueryWorkingSetEx, PSAPI_WORKING_SET_EX_INFORMATION,
+    K32QueryWorkingSetEx, PSAPI_WORKING_SET_EX_INFORMATION,
 };
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
@@ -526,7 +526,7 @@ impl Section {
                 .collect();
             // SAFETY: the records are this function's, of the size given.
             let told = unsafe {
-                QueryWorkingSetEx(
+                K32QueryWorkingSetEx(
                     GetCurrentProcess(),
                     asked.as_mut_ptr().cast(),
                     (asked.len() * size_of::<PSAPI_WORKING_SET_EX_INFORMATION>()) as u32,

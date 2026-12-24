@@ -106,6 +106,10 @@ pub fn carry_out(channel: &Channel, thread: &mut dyn Thread, mut request: Reques
             Reply::SetExtended { at, len } => Request::ExtendedSet {
                 taken: thread.set_extended(at, len),
             },
+            // A thread with no compartment reads and writes the pool itself.
+            Reply::WantState | Reply::SetState { .. } => {
+                return After::Lost("the kernel asked for the state of a compartment's thread")
+            }
             // A program of the host cannot give its own threads the processor's debug registers:
             // the kernel's process gives them from outside.
             Reply::SetDebug(_) | Reply::SetDebugPairs(_) => Request::DebugSet { taken: false },
@@ -147,9 +151,13 @@ pub fn carry_out(channel: &Channel, thread: &mut dyn Thread, mut request: Reques
                 }
                 Request::Done(thread.narrow(&narrowed, all_threads))
             }
-            // Threads start, and names and proxies are answered, through the process's control
-            // channel, never through a thread's own.
-            Reply::Spawn(_) | Reply::Names(_) | Reply::Proxy(_) | Reply::Release(_) => {
+            // Threads start, and names, proxies and what the process holds are answered, through the
+            // process's control channel, never through a thread's own.
+            Reply::Spawn(_)
+            | Reply::Names(_)
+            | Reply::Proxy(_)
+            | Reply::Files(_)
+            | Reply::Release(_) => {
                 return After::Lost("the kernel asked a thread what only the process does")
             }
             Reply::End => return After::End,

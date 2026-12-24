@@ -195,6 +195,10 @@ pub trait Spaces: Sync {
     /// Nothing is at `guest` for `pages` pages any more.
     fn unmap(&self, space: u64, guest: u64, pages: u64);
 
+    /// The process may not write what it has in the `pages` pages from `guest` any more. Every
+    /// page stays where it is, and none comes.
+    fn read_only(&self, space: u64, guest: u64, pages: u64);
+
     /// The kernel took pages away from the space, or some of what a process may do with them,
     /// and needs it to be so now: it uses the pages for something else next. When this
     /// returns, every change before it holds for every thread of the space, also for one
@@ -258,6 +262,18 @@ pub trait Spaces: Sync {
         Waited::Asked
     }
 
+    /// The nanoseconds `thread` ran while it was away, in its own code and in the host's kernel,
+    /// since this was last asked: [`Spaces::wait`] said that it asked. No processor of the kernel's
+    /// was with it, so the kernel saw nothing of them. 0 on a host that lets no thread go.
+    fn ran(&self, thread: u64) -> [u64; 2];
+
+    /// What [`Spaces::ran`] would give by now for `thread`, which is away, also while it runs on. It
+    /// takes nothing, and is never more than what [`Spaces::ran`] gives later. 0 for a thread that is
+    /// not away.
+    fn runs(&self, _thread: u64) -> [u64; 2] {
+        [0; 2]
+    }
+
     /// The kernel wants `thread`, which is away, back before it asks by itself: the host takes
     /// it out of its code, or out of a call the host's kernel makes for it, and it asks then.
     fn take(&self, _thread: u64) {}
@@ -268,8 +284,28 @@ pub trait Spaces: Sync {
         0
     }
 
+    /// The nanoseconds the host process of `thread` ran until now, all its threads together, as the
+    /// host counts them. 0 when it is gone, and on a host that lets no thread go.
+    fn clock(&self, _thread: u64) -> u64 {
+        0
+    }
+
+    /// Has [`Spaces::rung`] give `owner` once the host process of `thread` ran for `at` nanoseconds
+    /// ([`Spaces::clock`]), after what [`Spaces::on_wake`] gave was called. It does so once, and in
+    /// place of what was asked for `owner` and that process before; with 0 for `at`, never. 0, or a
+    /// negative error number.
+    fn alarm(&self, _thread: u64, _owner: u64, _at: u64) -> i64 {
+        NOT_SUPPORTED
+    }
+
+    /// The owners whose time came since the kernel last called, as many as fit in `owners`. How
+    /// many; those left over come with the next call.
+    fn rung(&self, _owners: &mut [u64]) -> usize {
+        0
+    }
+
     /// What the host calls once a task waits no more ([`Spaces::wait`]): it has the kernel ask
-    /// [`Spaces::woken`] which. Called once, before any thread runs.
+    /// [`Spaces::woken`] and [`Spaces::rung`] which. Called once, before any thread runs.
     fn on_wake(&self, _wake: Box<dyn Fn() + Send + Sync>) {}
 
     /// Whether a process that the kernel let go of has not ended yet: its memory is still to come
@@ -375,6 +411,31 @@ pub trait Spaces: Sync {
     /// The process of `space` has nothing of a file that [`Spaces::map_file`] mapped in the
     /// `length` bytes from `address` any more, once [`Spaces::settle`] returned.
     fn unmap_file(&self, _space: u64, _address: u64, _length: u64) {}
+
+    /// Reads (`write` false) or writes `len` bytes at `bytes` from the address `address` of the
+    /// process of `space`, in a range where it has a device's memory ([`Spaces::map_file`]),
+    /// which the kernel has no page of and the device gives this process nothing of. `false` when
+    /// the host did not.
+    ///
+    /// # Safety
+    ///
+    /// `bytes` is valid for `len` bytes, for reading or for writing as `write` says.
+    unsafe fn device_bytes(
+        &self,
+        _space: u64,
+        _address: u64,
+        _bytes: *mut u8,
+        _len: u64,
+        _write: bool,
+    ) -> bool {
+        false
+    }
+
+    /// The process of `space` has a driver of the host's use memory by its address from now on, so
+    /// the driver may hold any page of the kernel's that the process has: the `pages` pages from
+    /// byte `at`, which it has already, and all it is given after. As such a page is free
+    /// ([`Spaces::drop_pages`]), what the driver may hold leaves the kernel's memory.
+    fn device_holds(&self, _space: u64, _at: u64, _pages: u64) {}
 
     /// The process of guest thread `thread` holds `file` among its own descriptors, where no
     /// descriptor of the guest's is, for a call the thread then makes with it
@@ -539,7 +600,7 @@ impl State {
 pub const NARROWED_WORDS: usize = 8;
 
 /// EOPNOTSUPP negated, for a host that passes no call.
-const NOT_SUPPORTED: i64 = -95;
+pub(crate) const NOT_SUPPORTED: i64 = -95;
 
 /// A thread's registers as the kernel keeps them: its `struct pt_regs`, in the order the
 /// processor's programs and debuggers know, then its thread pointers. On x86-64 those are the
@@ -734,6 +795,8 @@ impl Spaces for NoSpaces {
 
     fn unmap(&self, _space: u64, _guest: u64, _pages: u64) {}
 
+    fn read_only(&self, _space: u64, _guest: u64, _pages: u64) {}
+
     fn settle(&self, _space: u64) {}
 
     fn forget_file(&self, _file: u32) {}
@@ -746,6 +809,11 @@ impl Spaces for NoSpaces {
     }
 
     fn thread_close(&self, _thread: u64) {}
+
+    /// No thread runs, and none is away.
+    fn ran(&self, _thread: u64) -> [u64; 2] {
+        [0; 2]
+    }
 
     fn run(
         &self,
@@ -916,6 +984,14 @@ impl Spaces for Recorded {
         }
     }
 
+    fn read_only(&self, space: u64, guest: u64, pages: u64) {
+        if let Some(held) = self.record().open.get_mut(&space) {
+            for (_, page) in held.range_mut(guest..guest + pages * PAGE) {
+                page.access = page.access.unwritten();
+            }
+        }
+    }
+
     // A record runs no code.
     fn settle(&self, _space: u64) {}
 
@@ -929,6 +1005,11 @@ impl Spaces for Recorded {
     }
 
     fn thread_close(&self, _thread: u64) {}
+
+    /// No thread runs, and none is away.
+    fn ran(&self, _thread: u64) -> [u64; 2] {
+        [0; 2]
+    }
 
     fn run(
         &self,

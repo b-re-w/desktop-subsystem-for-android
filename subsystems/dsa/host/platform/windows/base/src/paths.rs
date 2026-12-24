@@ -208,6 +208,11 @@ impl MachineRoot {
     pub fn user_dir(&self, sid: &str) -> PathBuf {
         join(&self.0, &["users", sid])
     }
+    /// Where what stays of each boot of the user's Android is kept: how it ended, the last lines of
+    /// its log and the dumps of programs that ended wrongly.
+    pub fn user_crash_dir(&self, sid: &str) -> PathBuf {
+        join(&self.0, &["users", sid, "crash"])
+    }
     /// The user's add-on disk, in a folder that holds nothing else, which the kernel's process
     /// is let into.
     pub fn user_addon_disk(&self, sid: &str) -> PathBuf {

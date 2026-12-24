@@ -12,6 +12,9 @@ mod host;
 #[cfg(target_os = "macos")]
 pub use host::meet;
 use std::io::Result;
+#[cfg(windows)]
+use std::os::windows::io::AsHandle;
+#[cfg(not(windows))]
 use std::process::Child;
 
 /// A process this one started.
@@ -19,9 +22,16 @@ pub struct Peer(host::Peer);
 
 impl Peer {
     /// The process `child` is. The peer stays usable after `child` is waited for or dropped.
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
     pub fn of(child: &Child) -> Result<Self> {
         host::Peer::of(child).map(Self)
+    }
+
+    /// The process that `process` is a handle of, with every right. The peer stays usable after
+    /// the handle is closed.
+    #[cfg(windows)]
+    pub fn of(process: &impl AsHandle) -> Result<Self> {
+        host::Peer::of(process.as_handle()).map(Self)
     }
 
     /// Gives the peer a handle of its own to what this process's `handle` names, with the

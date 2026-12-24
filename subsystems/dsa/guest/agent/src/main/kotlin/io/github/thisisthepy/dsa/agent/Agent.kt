@@ -1190,6 +1190,7 @@ class Agent(
     }
 
     private fun onFrame(frame: ByteArray) {
+        if (inheritedTask(frame)) return
         if (input(frame)) return
         if (memoryRequest(frame)) return
         if (stopRequest(frame)) return
@@ -1198,6 +1199,29 @@ class Agent(
         if (deviceNameSync.handle(frame)) return
         if (linksOrFiles(frame)) return
         if (handleRequest(frame)) requestRefresh()
+    }
+
+    /**
+     * Takes over a task the daemon still has from an agent before this one, whose death it has
+     * not heard of. The host shows its window: that stays when the task runs still, and closes
+     * once this agent has read the tasks and it is not among them. False for any other frame.
+     */
+    private fun inheritedTask(frame: ByteArray): Boolean {
+        val envelope = try {
+            Envelope.parseFrom(frame)
+        } catch (e: InvalidProtocolBufferException) {
+            return false
+        }
+        if (envelope.bodyCase != Envelope.BodyCase.TASK_UPDATED) return false
+        val task = envelope.taskUpdated
+        if (task.hasOverlay()) {
+            overlays.inherit(task.taskId)
+            reportOverlays()
+        } else {
+            reporter.inherit(task.taskId)
+            requestRefresh()
+        }
+        return true
     }
 
     /**
@@ -1406,8 +1430,9 @@ class Agent(
 
     /**
      * What the trims of the apps the user cannot see and the way back from speed follow: which
-     * task windows the user can see, whether any window is shown, and the host's power. Each
-     * frame goes on to whatever else acts on it.
+     * task windows the user can see, whether any window is shown, and the host's power. And
+     * the processes the host's renderer waits for before it ends. Each frame goes on to
+     * whatever else acts on it.
      */
     private fun appMemoryFrame(envelope: Envelope) {
         try {
@@ -1417,6 +1442,10 @@ class Agent(
                     speedUndo.screen(envelope.screenState.on)
                 }
                 Envelope.BodyCase.TASKS_SHOWN -> hiddenApps.shown(envelope.tasksShown.taskIdsList.toSet())
+                Envelope.BodyCase.GRAPHICS_WAITS -> envelope.graphicsWaits.processIdsList.toSet().let {
+                    cachedProcesses?.waitedFor(it)
+                    appMemory.releaseOwnGraphics(it)
+                }
                 Envelope.BodyCase.POWER_STATE -> envelope.powerState.let {
                     speedUndo.power(it.acOnline, it.batteryPresent, it.powerSaver)
                 }

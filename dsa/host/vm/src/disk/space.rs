@@ -42,8 +42,8 @@
 //!
 //! The rules are here, once; a host supplies the volume's numbers and runs the disk calls.
 
-/// The rules the session follows the host volume by, which the host core keeps.
-pub use dsa_host_core::disk_room::*;
+/// The rules by which a VM's guest is told of the host volume.
+pub use super::room::*;
 
 /// What the user's disk holds besides `/data`'s partition: the partition tables at both ends,
 /// `misc` (1 MiB) and `metadata` (64 MiB), each aligned to 1 MiB, rounded up.
