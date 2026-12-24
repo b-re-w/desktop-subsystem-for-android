@@ -14,6 +14,9 @@
 //! It also checks that adbd runs only while the user's developer mode is on: not before it is
 //! turned on, stopped when it is turned off, and started again with it.
 //!
+//! adb gets in whether it had its key before Android started or makes it when the test connects,
+//! as the job has it.
+//!
 //! It also checks that `screencap` shows what the GPU drew: the guest driver copies a
 //! capture's drawing back from the host for the CPU that reads it, so no capture may come back
 //! blank. When one does, the screen is still read from screenrecord so the checks above run,
@@ -994,6 +997,9 @@ fn fr34_settings_opens_with_a_large_title_that_folds_and_lists_its_rows_in_round
         "data_disk_size_gb": 8,
     });
     std::fs::write(&config, settings.to_string()).unwrap();
+    let key_before_start = std::env::var_os("HOME")
+        .is_some_and(|home| Path::new(&home).join(".android/adbkey.pub").exists());
+    eprintln!("adb has a key before Android starts: {key_before_start}");
     let service = Service::spawn(
         Command::new(env!("CARGO_BIN_EXE_dsa-linux-hostd"))
             .arg("--config")
@@ -1092,7 +1098,7 @@ fn fr34_settings_opens_with_a_large_title_that_folds_and_lists_its_rows_in_round
     }
 
     // Verified boot: adbd authenticates every client and the guest has no prompt to approve one,
-    // so adb got in above with the key the service gave the boot. The boot's state and its vbmeta
+    // so adb got in above with the key the service gave Android. The boot's state and its vbmeta
     // digest are the service's: green and locked from a service built with DSA's key, orange and
     // unlocked from one built without it, as here unless the build was given the key.
     let state = if dsa_host_vm::verified_boot::BUILT_IN_KEY.is_some() {
@@ -1122,8 +1128,14 @@ fn fr34_settings_opens_with_a_large_title_that_folds_and_lists_its_rows_in_round
             if lines.get(2) != Some(&"1") {
                 failures.push(format!("ro.adb.secure is {:?}, not 1", lines.get(2)));
             }
-            if lines.get(3).is_none_or(|key| key.is_empty()) {
-                failures.push("the boot carries no adb key from the service".into());
+            // With a key before Android's start, the boot carries it. Without one, adb made it
+            // since, and got in above all the same.
+            let carried = lines.get(3).is_some_and(|key| !key.is_empty());
+            if carried != key_before_start {
+                failures.push(format!(
+                    "adb had a key before Android started: {key_before_start}, and the boot \
+                     carries one from the service: {carried}"
+                ));
             }
             // The link that has the key in front of adbd whenever it starts.
             if lines.get(4) != Some(&"/data/misc/adb/dsa_adb_keys") {

@@ -430,7 +430,9 @@ aapt2 from the Android SDK's build-tools for the system screen overlays.
   guest has no SystemUI to show the approval prompt, so the host passes the user's adb public key
   (`adbkey.pub` in their `.android` folder) in each boot's bootconfig, and `dsa-adb.rc` has init
   write it into `/data/misc/adb/dsa_adb_keys` at each boot, before anything can start adbd.
-  `/adb_keys`, which adbd reads first, is a link to that file. The framework's own list
+  `/adb_keys`, which adbd reads first, is a link to that file. adb makes the key the first time
+  it runs, which may be later, so the host sends the key again before each connection it lets
+  through to adbd: dsa-channeld leaves it in `/dev/dsa_adb` and init copies it into that file. The framework's own list
   (`/data/misc/adb/adb_keys`) is left to the framework, which drops keys that were not used for a
   week.
   The host bridges that port to `127.0.0.1:58526` (the `adb-port` setting), so

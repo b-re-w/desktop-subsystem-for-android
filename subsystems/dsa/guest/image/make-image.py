@@ -4360,6 +4360,8 @@ def adb_key_problems(names, read, info):
                         "and asks for an authorisation no screen can give")
     elif f"write {ADB_KEYS_FILE} ${{ro.boot.dsa.adb_key}}" not in read(ADB_RC).decode():
         problems.append(f"{ADB_RC} does not write the user's adb key to {ADB_KEYS_FILE}")
+    elif f"copy {ADB_KEY_DIR}/key {ADB_KEYS_FILE}" not in read(ADB_RC).decode():
+        problems.append(f"{ADB_RC} does not take a key adb made after Android started")
     if ADB_KEYS_LINK not in names:
         problems.append(f"the image has no {ADB_KEYS_LINK}, so adbd never reads the user's adb key")
     elif (not stat.S_ISLNK(info(ADB_KEYS_LINK).external_attr >> 16)
@@ -5728,6 +5730,15 @@ BOOT_PROPERTY_CONTEXT = f"{BOOT_PROPERTY} u:object_r:dsa_boot_prop:s0 exact bool
 # dsa-channeld.rc starts and stops adbd to match.
 ADB_PROPERTY = "vendor.dsa.adb"
 ADB_PROPERTY_CONTEXT = f"{ADB_PROPERTY} u:object_r:dsa_adb_prop:s0 exact bool"
+# The user's adb key while Android runs: dsa-channeld leaves it in ADB_KEY_DIR and sets the first to a
+# new value, and init answers with the same value in the second once the key is where adbd reads it
+# (dsa-adb.rc, adb.cil).
+ADB_KEY_DIR = "/dev/dsa_adb"
+ADB_KEY_CONTEXT = f"{ADB_KEY_DIR}(/.*)? u:object_r:dsa_adb_key_file:s0"
+ADB_KEY_PROPERTY_CONTEXTS = {
+    name: f"{name} u:object_r:dsa_adb_key_prop:s0 exact string"
+    for name in ["vendor.dsa.adb_key", "vendor.dsa.adb_key_in_place"]
+}
 # dsa-channeld sets this as the host says: which host folders are mounted in the shared
 # storage. dsa-channeld.rc runs the mounts when it changes (files.cil).
 SHARES_PROPERTY = "vendor.dsa.shares"
@@ -7095,6 +7106,7 @@ def update_vendor_file_contexts(fc_text, channeld=False, hwcomposer=False, power
         entries.append((f"{KEYMINT_KEY_DIR}(", KEYMINT_KEY_CONTEXT))
         # The host's root certificates, which the daemon writes and every domain reads.
         entries.append((f"{CACERTS_DIR}(", CACERTS_CONTEXT))
+        entries.append((f"{ADB_KEY_DIR}(", ADB_KEY_CONTEXT))
     if hwcomposer:
         entries.append((r"/vendor/bin/hw/dsa-hwcomposer", HWCOMPOSER_CONTEXT))
     if power:
@@ -7179,7 +7191,8 @@ def update_vendor_property_contexts(text):
         lines.append(GRAPHICS_MEMORY_PROPERTY_CONTEXT)
     if not any(line.split()[:1] == [PRINT_DOCUMENTS_PROPERTY] for line in lines):
         lines.append(PRINT_DOCUMENTS_PROPERTY_CONTEXT)
-    for name, context in {**GAPPS_COMPILE_PROPERTY_CONTEXTS, **APP_MEMORY_PROPERTY_CONTEXTS}.items():
+    for name, context in {**GAPPS_COMPILE_PROPERTY_CONTEXTS, **APP_MEMORY_PROPERTY_CONTEXTS,
+                          **ADB_KEY_PROPERTY_CONTEXTS}.items():
         if not any(line.split()[:1] == [name] for line in lines):
             lines.append(context)
     return "\n".join(lines) + "\n"

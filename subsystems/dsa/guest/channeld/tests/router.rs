@@ -843,6 +843,39 @@ fn fr20_developer_mode_reaches_the_switch_and_then_the_agent() {
 }
 
 #[test]
+fn fr36_the_users_adb_key_goes_to_init_and_only_the_daemon_says_it_is_there() {
+    use dsa_guest_channeld::adb_key::AdbKeys;
+    use dsa_protocol::control::{AdbKey, AdbKeyInPlace};
+    let (router, host) = router();
+    let put = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&put);
+    let router = router.on_adb_key(Arc::new(AdbKeys::new(move |key| {
+        seen.lock().unwrap().push(key.to_string());
+        Ok(())
+    })));
+    let agent = Arc::new(Recorder::default());
+    router.subscribe(AGENT, agent.clone());
+    host.try_iter().count();
+
+    let key = "a".repeat(700);
+    router.from_host(&frame(Body::AdbKey(AdbKey {
+        public_key: key.clone(),
+    })));
+    let there = frame(Body::AdbKeyInPlace(AdbKeyInPlace {
+        public_key: key.clone(),
+        error: String::new(),
+    }));
+    assert_eq!(
+        host.recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap(),
+        there
+    );
+    assert_eq!(*put.lock().unwrap(), vec![key]);
+    assert!(agent.frames().is_empty(), "no client hears of the key");
+    assert!(router.from_guest(AGENT, there).is_err());
+}
+
+#[test]
 fn fr26_each_device_port_the_host_listens_on_reaches_the_count_and_no_client() {
     let (router, _host) = router();
     let counted = Arc::new(Mutex::new(Vec::new()));

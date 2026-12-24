@@ -4386,6 +4386,7 @@ class GuestMemoryTests(unittest.TestCase):
             + make_image.PRINT_DOCUMENTS_PROPERTY_CONTEXT + "\n"
             + "".join(context + "\n" for context in make_image.GAPPS_COMPILE_PROPERTY_CONTEXTS.values())
             + "".join(context + "\n" for context in make_image.APP_MEMORY_PROPERTY_CONTEXTS.values())
+            + "".join(context + "\n" for context in make_image.ADB_KEY_PROPERTY_CONTEXTS.values())
         )
         self.assertEqual(make_image.update_vendor_property_contexts(all_of_them), all_of_them)
 
@@ -5922,6 +5923,29 @@ class DeveloperModeTests(unittest.TestCase):
         source = Path(make_image.__file__).read_text()
         self.assertIn('zout.writestr(ADB_RC, (HERE / "dsa-adb.rc").read_bytes())', source)
         self.assertIn("zout.writestr(link_entry(ADB_KEYS_LINK), ADB_KEYS_FILE)", source)
+
+    def test_fr36_a_key_adb_made_after_the_start_is_put_in_place_by_init_which_then_says_so(self):
+        rc = (Path(__file__).with_name("dsa-adb.rc")).read_text()
+        self.assertIn("on property:vendor.dsa.adb_key=*\n"
+                      "    copy /dev/dsa_adb/key /data/misc/adb/dsa_adb_keys\n"
+                      "    chown system shell /data/misc/adb/dsa_adb_keys\n"
+                      "    chmod 0640 /data/misc/adb/dsa_adb_keys\n"
+                      "    setprop vendor.dsa.adb_key_in_place ${vendor.dsa.adb_key}\n", rc)
+        self.assertIn(f"    mkdir {make_image.ADB_KEY_DIR} 0755 system system\n", rc)
+        contexts = make_image.update_vendor_property_contexts("").splitlines()
+        for name in ("vendor.dsa.adb_key", "vendor.dsa.adb_key_in_place"):
+            self.assertIn(f"{name} u:object_r:dsa_adb_key_prop:s0 exact string", contexts)
+        self.assertIn(make_image.ADB_KEY_CONTEXT,
+                      make_image.update_vendor_file_contexts("", channeld=True).splitlines())
+        # Only init writes adbd's file, and only the daemon what init copies there.
+        policy = "\n".join(path.read_text() for path in (Path(__file__).parent / "sepolicy").glob("*.cil"))
+        def who(kind, perm):
+            rules = re.findall(rf"\(allow (\S+) {kind} \((?:file|property_service) \(([^)]*)\)", policy)
+            return {name for name, perms in rules if perm in perms.split()}
+        self.assertEqual(who("adb_keys_file", "write"), {"init"})
+        self.assertIn("(allow dsa_channeld adb_keys_file (dir (search)))", policy)
+        self.assertEqual(who("dsa_adb_key_file", "write"), {"dsa_channeld"})
+        self.assertEqual(who("dsa_adb_key_prop", "set"), {"dsa_channeld", "init"})
 
     def test_fr36_adbd_is_led_to_the_users_key_by_a_link_in_the_root_folder(self):
         def problems(link, config):

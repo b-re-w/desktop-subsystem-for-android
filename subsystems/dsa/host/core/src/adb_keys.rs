@@ -9,10 +9,16 @@
 //! init writes it where adbd reads it before anything can start adbd (`dsa-adb.rc`). The service's
 //! log says at each start whether Android was given a key, never the key itself.
 //!
+//! A user may have no key yet when Android starts: adb makes one the first time its server runs,
+//! before that server takes any request. So whoever connects to developer mode's port with adb has
+//! a key by then, and the host gives the guest the key there is ([`current`]) at each such
+//! connection, before it lets the connection through to adbd
+//! ([`Session::set_adb_key`](crate::session::Session::set_adb_key)). The connection must wait for
+//! it: adb keeps one that adbd did not accept as unauthorized, and does not try it again.
+//!
 //! The key is public: what adb proves is that it holds the private half, which never leaves the
-//! user's folder. A user without a key yet (adb makes one the first time it runs) has none to
-//! give; the key adb makes then is given from the next start of Android. Developer mode off
-//! still stops adbd.
+//! user's folder. Nothing a connection says names a key: the only one given is what the service
+//! reads in the user's own folder. Developer mode off still stops adbd.
 
 use std::path::{Path, PathBuf};
 
@@ -48,6 +54,13 @@ pub fn key_files(home: &Path, android_user_home: Option<&Path>) -> Vec<PathBuf> 
     files
 }
 
+/// The key in the first of `files` that holds one now.
+pub fn current(files: &[PathBuf]) -> Option<String> {
+    files
+        .iter()
+        .find_map(|file| public_key(&std::fs::read_to_string(file).ok()?))
+}
+
 /// The bootconfig line that gives the guest the key in the first of `files` that holds one;
 /// nothing when none does. Says which in the service's log.
 pub fn bootconfig(files: &[PathBuf]) -> String {
@@ -80,8 +93,8 @@ fn given(files: &[PathBuf]) -> (String, String) {
         missed.push("the user's home folder is not known".into());
     }
     let said = format!(
-        "adb key: this start gives Android no key, so adb stays unauthorized until Android starts \
-         again with one, which adb makes the first time it runs ({})",
+        "adb key: this start gives Android no key; adb makes one the first time it runs, and \
+         Android gets it when adb connects ({})",
         missed.join("; ")
     );
     (String::new(), said)
@@ -111,6 +124,10 @@ mod tests {
             format!("androidboot.dsa.adb_key = \"{}\"\n", key())
         );
         assert_eq!(bootconfig(&[dir.join("none")]), "");
+        // adb made the key after the start, and the user removed it since.
+        assert_eq!(current(&files), Some(key()));
+        std::fs::remove_file(&files[1]).unwrap();
+        assert_eq!(current(&files), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -45,6 +45,8 @@
 //!   ([`Router::on_developer_mode`]), which has init start or stop adbd, and then to the agent,
 //!   which has Android's own adb setting agree. A guest boots with it off; the host says when it
 //!   is on.
+//! - The host's `AdbKey` stops here: init puts the user's adb key where adbd finds it
+//!   ([`Router::on_adb_key`]), and the host hears when it is there.
 //! - The host's `DevicePortListening` stops here: it goes to the platform's count of the
 //!   host's device ports ([`Router::on_device_port`]), which the guest's HALs wait on.
 //! - The host's `PowerOff` goes to the agent alone, which has Android shut down. With
@@ -80,6 +82,7 @@
 //! rules run and are tested on any platform. The binder service in `binder` is a thin layer
 //! that turns calls into these.
 
+use crate::adb_key::AdbKeys;
 use crate::to_host::ToHost;
 use std::collections::BTreeMap;
 use std::sync::mpsc::Sender;
@@ -87,8 +90,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use dsa_protocol::control::envelope::Body;
 use dsa_protocol::control::{
-    AddonImage, AddonImagePart, AddonImageRead, ArmTranslationState, BluetoothUse, Envelope,
-    FileSharing, GappsState, GoogleDeviceId, GraphicsWaits, GuestBoot, GuestMemory,
+    AdbKeyInPlace, AddonImage, AddonImagePart, AddonImageRead, ArmTranslationState, BluetoothUse,
+    Envelope, FileSharing, GappsState, GoogleDeviceId, GraphicsWaits, GuestBoot, GuestMemory,
     GuestSharedMemory, HostCertificates, LocationRequest, PowerHintKind, RootElevationConfig,
     TaskRemoved,
 };
@@ -447,6 +450,8 @@ pub struct Router {
     /// Says whether a caller is the Bluetooth HAL.
     bluetooth_hal_check: Option<CallerCheck>,
     developer_mode: Option<DeveloperModeSwitch>,
+    /// Gives adbd the user's adb key, as the host sends it.
+    adb_keys: Option<Arc<AdbKeys>>,
     /// Counts the device ports the host starts listening on, for the HALs that wait on it.
     device_port: Option<DevicePortSwitch>,
     /// Powers the VM off through init, as the host asks.
@@ -529,6 +534,7 @@ impl Router {
             agent_check: Box::new(agent_check),
             bluetooth_hal_check: None,
             developer_mode: None,
+            adb_keys: None,
             device_port: None,
             power_off: None,
             file_sharing: None,
@@ -556,6 +562,12 @@ impl Router {
     /// when they turn it off.
     pub fn on_developer_mode(mut self, switch: impl Fn(bool) + Send + Sync + 'static) -> Router {
         self.developer_mode = Some(Box::new(switch));
+        self
+    }
+
+    /// Hands the user's adb key to `keys`, and its answer to the host.
+    pub fn on_adb_key(mut self, keys: Arc<AdbKeys>) -> Router {
+        self.adb_keys = Some(keys);
         self
     }
 
@@ -833,6 +845,34 @@ impl Router {
         }
     }
 
+    /// Has adbd accept the user's adb key `key`, and tells the host once it does. init writes
+    /// it, so another thread waits for that, and the host's other messages are not held up.
+    fn adb_key(&self, key: String) {
+        let answer = |answer| {
+            dsa_protocol::encode(&Envelope {
+                body: Some(Body::AdbKeyInPlace(answer)),
+            })
+        };
+        let refused = |key, why: String| {
+            let _ = self.to_host.send(answer(AdbKeyInPlace {
+                public_key: key,
+                error: why,
+            }));
+        };
+        let Some(keys) = self.adb_keys.clone() else {
+            return refused(key, "this guest has no adb to give a key".into());
+        };
+        let (to_host, given) = (self.to_host.clone(), key.clone());
+        let spawned = std::thread::Builder::new()
+            .name("dsa-adb-key".into())
+            .spawn(move || {
+                let _ = to_host.send(answer(keys.take(&given)));
+            });
+        if let Err(why) = spawned {
+            refused(key, format!("no thread for it: {why}"));
+        }
+    }
+
     /// Whether the agent is connected.
     pub fn agent_connected(&self) -> bool {
         self.lock().agent.is_some()
@@ -1043,6 +1083,10 @@ impl Router {
             // init starts or stops adbd first; the agent hears of it as well, and has the
             // framework agree.
             self.set_developer_mode(mode.on);
+        }
+        if let Some(Body::AdbKey(key)) = body {
+            self.adb_key(key.public_key);
+            return;
         }
         if let Some(Body::DevicePortListening(listening)) = &body {
             // For the daemon alone: the HALs hear of it through the count.
@@ -1317,6 +1361,11 @@ impl Router {
             Some(Body::GappsState(_)) => {
                 return Err(SendError::NotAllowed(
                     "where the Google apps stand is the daemon's to say".to_string(),
+                ))
+            }
+            Some(Body::AdbKeyInPlace(_)) => {
+                return Err(SendError::NotAllowed(
+                    "whether adb's key is in place is the daemon's to say".to_string(),
                 ))
             }
             Some(Body::ArmTranslationState(_)) => {
