@@ -39,17 +39,20 @@ pub struct Figures {
     pub per_processor: u64,
     /// What programs of the host are lent.
     pub lent: u64,
-    /// Free blocks too small for the host to take back.
+    /// Free blocks too small to go back to the host by themselves, and not given back yet.
     pub free: u64,
     /// The pages of files of the host that programs of the guest have in place, which are none of
     /// the kernel's memory.
     pub files_in_place: u64,
+    /// Free blocks the host has back although the piece of memory they are in is still there. A
+    /// host that counts pieces counts them as the kernel's ([`Figures::in_use`]).
+    pub given_back: u64,
 }
 
 impl Figures {
     /// The kernel's words, in the order of `mm/census.c`. `None` for any other number of them.
     fn from_words(words: &[u64]) -> Option<Self> {
-        let &[shared_memory, files, names, records, page_tables, stacks, per_processor, lent, free, files_in_place] =
+        let &[shared_memory, files, names, records, page_tables, stacks, per_processor, lent, free, files_in_place, given_back] =
             words
         else {
             return None;
@@ -65,7 +68,15 @@ impl Figures {
             lent,
             free,
             files_in_place,
+            given_back,
         })
+    }
+
+    /// What the kernel's memory takes of the host's, in KiB, when the pieces of it that are there
+    /// are `pieces`: a piece stays for as long as one of its pages is in use, and the host has the
+    /// memory of the free ones it was told of.
+    pub fn in_use(&self, pieces: u64) -> u64 {
+        pieces.saturating_sub(self.given_back)
     }
 }
 

@@ -11,9 +11,9 @@
 //!
 //! The total is too high by pages of the kernel's memory that nobody wrote yet: the kernel's
 //! process has it from the host in pieces of 64 KiB and hears nothing of a single page. What the
-//! kernel does not use of them is a row of its own ("held_free"). It is too high too by what
-//! the host moved from the RAM to its paging file, and too low by memory that only programs of
-//! the host share with each other and by the graphics driver's own.
+//! kernel does not use of them and has not given back is a row of its own ("held_free"). It is too
+//! high too by what the host moved from the RAM to its paging file, and too low by memory that only
+//! programs of the host share with each other and by the graphics driver's own.
 //!
 //! In neither number is program code: the pages of DSA's programs, of their libraries and of
 //! the host's, which every process that runs them shares with the host's cache of those files.

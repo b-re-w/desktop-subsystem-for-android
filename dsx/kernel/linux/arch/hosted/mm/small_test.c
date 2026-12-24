@@ -4,7 +4,8 @@
  *
  * Every other of many pages is freed, so that none joins another. The host has them back after a
  * pass, which the end of an address space asks for that had a real share of the pages of processes,
- * and not one that had a few. Then what was written to them is gone.
+ * and not one that had a few. Then what was written to them is gone, and the count of free pages the
+ * host still holds memory for has them no more.
  */
 
 #include <linux/gfp.h>
@@ -17,6 +18,7 @@
 #include <linux/slab.h>
 #include <linux/vmstat.h>
 
+#include <asm/host.h>
 #include <asm/report.h>
 
 #define PAGES	((unsigned int)(SZ_4M >> PAGE_SHIFT))
@@ -44,7 +46,9 @@ static int __init small_test(void)
 	struct page **pages = kvcalloc(PAGES, sizeof(*pages), GFP_KERNEL);
 	unsigned long share = global_node_page_state(NR_ANON_MAPPED) / 16 + PAGES;
 	unsigned long before, few, much, dropped = 0, marked = 0, freed = 0;
+	struct hosted_free first, then;
 	unsigned int at;
+	bool counted;
 
 	if (!pages)
 		return -ENOMEM;
@@ -62,7 +66,12 @@ static int __init small_test(void)
 			freed++;
 		}
 	few = one_ends(1);
+	hosted_free_count(&first);
 	much = one_ends(share);
+	hosted_free_count(&then);
+	/* Where the host counts by the page there is nothing it has to be told. */
+	counted = then.held + freed / 4 * 3 <= first.held &&
+		  (hosted_host->memory_ready ? then.back >= first.back + freed / 4 * 3 : !then.back);
 	for (at = 0; at < PAGES; at++) {
 		if (!pages[at])
 			continue;
@@ -74,11 +83,12 @@ static int __init small_test(void)
 		}
 	}
 	/* Something else may have some of them by now. */
-	pr_info("hosted_small: %s: of %lu pages freed one by one the host has %lu back, %lu of them marked (passes %lu, %lu, %lu)\n",
+	pr_info("hosted_small: %s: of %lu pages freed one by one the host has %lu back, %lu of them marked (passes %lu, %lu, %lu; counted as held %lu, then %lu, as back %lu, then %lu)\n",
 		freed && few == before && much > before && dropped >= freed / 4 * 3 &&
-				marked >= freed / 4 * 3 ?
+				marked >= freed / 4 * 3 && counted ?
 			"PASSED" : "FAILED",
-		freed, dropped, marked, before, few, much);
+		freed, dropped, marked, before, few, much, first.held, then.held, first.back,
+		then.back);
 	kvfree(pages);
 	return 0;
 }

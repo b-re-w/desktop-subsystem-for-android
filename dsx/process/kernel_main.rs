@@ -417,7 +417,10 @@ fn kernel_memory(guests: &crate::guests::Guests) -> dsx_protocol::host_api::type
     let told = dsx_kernel::start::census(CENSUS_WAIT).unwrap_or_default();
     let hosts = guests.host_ids();
     KernelMemory {
-        in_use_kb: guests.taken().map(|bytes| bytes >> 10),
+        in_use_kb: guests.taken().map(|bytes| {
+            let pieces = bytes >> 10;
+            told.figures.map_or(pieces, |has| has.in_use(pieces))
+        }),
         used_for: told.figures.map(|has| KernelMemoryUse {
             shared_memory_kb: has.shared_memory,
             files_kb: has.files,

@@ -14,6 +14,16 @@ void hosted_lists_bound(void);
 /* Has a round of reports follow, as when a large block was freed (mm/report.c). */
 void hosted_report_round(void);
 
+/*
+ * Free pages in blocks smaller than a piece of 64 KiB (mm/census.c): how many still have the host's
+ * memory, and how many the host has back although the piece they are in is still there.
+ */
+struct hosted_free {
+	unsigned long held;
+	unsigned long back;
+};
+void hosted_free_count(struct hosted_free *free);
+
 /* Tells the host of the free blocks below 2^`order` pages, if that was asked for (mm/small.c). */
 void hosted_small_give_back(unsigned int order);
 #ifdef CONFIG_PAGE_REPORTING

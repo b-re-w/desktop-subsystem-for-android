@@ -16,9 +16,11 @@
 #include <linux/cpumask.h>
 #include <linux/cred.h>
 #include <linux/log2.h>
+#include <linux/memory_hotplug.h>
 #include <linux/mm.h>
 #include <linux/mmzone.h>
 #include <linux/page-flags.h>
+#include <linux/pageblock-flags.h>
 #include <linux/percpu.h>
 #include <linux/pid.h>
 #include <linux/pid_namespace.h>
@@ -35,6 +37,7 @@
 #include <asm/host.h>
 #include <asm/host_table.h>
 #include <asm/hosted_link.h>
+#include <asm/report.h>
 
 /* What census_done() gets, in its order (dsx/kernel/census.rs, Figures), in KiB. */
 enum {
@@ -46,8 +49,9 @@ enum {
 	FIGURE_STACKS,		/* the threads' stacks in the kernel */
 	FIGURE_PER_CPU,
 	FIGURE_LENT,		/* memory that programs of the host share (net/link.c) */
-	FIGURE_FREE,		/* free blocks too small for the host to take back */
+	FIGURE_FREE,		/* free blocks too small to go back by themselves (mm/small.c) */
 	FIGURE_IN_PLACE,	/* pages of files of the host that programs have (fs/places.c) */
+	FIGURE_BACK,		/* such blocks that the host has back, in pieces that are there */
 	FIGURES
 };
 
@@ -145,21 +149,60 @@ static void count_owned(unsigned long *owned, unsigned long *files, unsigned lon
 	} while (count == OWNED_ROOM);
 }
 
-/* Free pages in blocks too small to be given back (mm/report.c), those a processor keeps too. */
-static unsigned long free_pages_held(void)
+/* Whether the host counts the piece of 64 KiB with page `pfn` as the kernel's. */
+static bool piece_there(unsigned long pfn)
 {
+	const unsigned long *ready = hosted_host->memory_ready;
+
+	/* Without such pieces the host counts by the page, and has what went back out of it. */
+	return ready && test_bit(pfn >> (HOSTED_READY_SHIFT - PAGE_SHIFT), ready);
+}
+
+/*
+ * Blocks that are smaller than a piece go back too, in a pass now and then (mm/small.c), and the
+ * mark of a block says that it did. The host has the memory behind such a block, and the piece it
+ * is in stays, so who counts pieces has to be told of it. What a processor keeps is free and held.
+ *
+ * The records are read as they are, without the zone's lock: a block that is taken meanwhile makes
+ * the count wrong by that block. A large free block is one step, so this looks at the pages in use
+ * and at little else.
+ */
+void hosted_free_count(struct hosted_free *free)
+{
+	unsigned long end = PFN_DOWN(hosted_host->memory_size), pfn, pages;
 	unsigned int order, whole = ilog2(HOSTED_SHARE_PIECE) - PAGE_SHIFT;
-	unsigned long pages = 0;
 	struct zone *zone;
 	int cpu;
 
-	for_each_populated_zone(zone) {
-		for (order = 0; order < whole; order++)
-			pages += READ_ONCE(zone->free_area[order].nr_free) << order;
-		for_each_online_cpu(cpu)
-			pages += READ_ONCE(per_cpu_ptr(zone->per_cpu_pageset, cpu)->count);
+	*free = (struct hosted_free){};
+	for (pfn = 0; pfn < end; pfn += pages) {
+		struct page *page = pfn_to_page(pfn);
+
+		pages = 1;
+		if (IS_ALIGNED(pfn, pageblock_nr_pages)) {
+			cond_resched();
+			/* Inside a free block, and its records may not be there. */
+			if (!pfn_to_online_page(pfn)) {
+				pages = pageblock_nr_pages;
+				continue;
+			}
+		}
+		if (!PageBuddy(page))
+			continue;
+		order = READ_ONCE(page_private(page));
+		if (order > MAX_PAGE_ORDER || !IS_ALIGNED(pfn, 1UL << order))
+			continue;
+		pages = 1UL << order;
+		if (order >= whole)
+			continue;
+		if (!PageReported(page))
+			free->held += pages;
+		else if (piece_there(pfn))
+			free->back += pages;
 	}
-	return pages;
+	for_each_populated_zone(zone)
+		for_each_online_cpu(cpu)
+			free->held += READ_ONCE(per_cpu_ptr(zone->per_cpu_pageset, cpu)->count);
 }
 
 static unsigned long less(unsigned long all, unsigned long part)
@@ -170,6 +213,7 @@ static unsigned long less(unsigned long all, unsigned long part)
 static void census(struct work_struct *work)
 {
 	unsigned long figures[FIGURES], files = 0, shared = 0, *owned;
+	struct hosted_free free;
 	char *name = kmalloc(NAME_ROOM, GFP_KERNEL);
 
 	hosted_host->census_begin();
@@ -196,8 +240,10 @@ static void census(struct work_struct *work)
 	figures[FIGURE_STACKS] = global_node_page_state(NR_KERNEL_STACK_KB);
 	figures[FIGURE_PER_CPU] = KIB(pcpu_nr_pages());
 	figures[FIGURE_LENT] = hosted_link_lent() >> 10;
-	figures[FIGURE_FREE] = KIB(free_pages_held());
+	hosted_free_count(&free);
+	figures[FIGURE_FREE] = KIB(free.held);
 	figures[FIGURE_IN_PLACE] = KIB(hosted_places_mapped());
+	figures[FIGURE_BACK] = KIB(free.back);
 	hosted_host->census_done(figures, FIGURES);
 }
 static DECLARE_WORK(census_work, census);
