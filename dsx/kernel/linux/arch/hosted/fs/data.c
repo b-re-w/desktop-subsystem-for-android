@@ -155,7 +155,7 @@ struct data_inode {
 	unsigned long host;
 	/* The same open through the host's cache, for parts of pages: 0 until one is written. */
 	unsigned long through;
-	/* How long the host's file is, once it was opened. */
+	/* How long the host's file is, once it was opened, with what is being written at its end. */
 	loff_t host_end;
 	bool known;
 	/* The host's file past the page of the end holds nothing that a file held. */
@@ -672,6 +672,23 @@ static int data_read_pages(struct inode *inode, unsigned long host, pgoff_t inde
 }
 
 /*
+ * The host's file of `inode` is about to be written from `pos` up to `end`, past its own end. What it
+ * then has before `pos` was never written, and takes no room on the host's disk. The end counts as
+ * moved from here on, so that whoever writes further on leaves alone what is written here. The
+ * caller holds host_lock.
+ */
+static long data_extend(struct data_inode *di, loff_t pos, loff_t end)
+{
+	long answer = 0;
+
+	if (di->host_end < pos)
+		answer = hosted_host->file_skip(di->host, di->host_end, pos, end - pos);
+	if (!answer && di->host_end < end)
+		WRITE_ONCE(di->host_end, end);
+	return answer;
+}
+
+/*
  * Encrypts the `count` pages from `page` and writes them to the host's file of `inode` from
  * file position `pos`. Their plain bytes are lost. `locked` says the caller holds host_lock.
  */
@@ -690,6 +707,15 @@ static int data_put_pages(struct inode *inode, unsigned long host, loff_t pos,
 		if (err)
 			return err;
 	}
+	if (READ_ONCE(di->host_end) < pos + length) {
+		if (!locked)
+			mutex_lock(&di->host_lock);
+		put = data_extend(di, pos, pos + length);
+		if (!locked)
+			mutex_unlock(&di->host_lock);
+		if (put)
+			return put;
+	}
 	put = hosted_host->file_write(host, pos, page_address(page), length);
 	if (put < 0)
 		return put;
@@ -697,8 +723,6 @@ static int data_put_pages(struct inode *inode, unsigned long host, loff_t pos,
 		return -ENOSPC;
 	if (!locked)
 		mutex_lock(&di->host_lock);
-	if (di->host_end < pos + length)
-		di->host_end = pos + length;
 	if (!di->unsynced)
 		first = di->unsynced = true;
 	if (!locked)

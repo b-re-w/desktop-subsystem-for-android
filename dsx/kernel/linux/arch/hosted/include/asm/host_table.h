@@ -1042,6 +1042,13 @@ struct hosted_host {
 	 * else may write there meanwhile.
 	 */
 	long (*file_fill)(unsigned long open, unsigned long at, unsigned long length);
+	/*
+	 * Says that `length` bytes of an open file are about to be written at byte `at`, past byte `from`,
+	 * up to which the file held something. Nothing is written between the two, and the host's disk
+	 * has no room for that part. Nobody else writes after `from` until it returns, and the file may be
+	 * longer then.
+	 */
+	long (*file_skip)(unsigned long open, unsigned long from, unsigned long at, unsigned long length);
 };
 
 #endif

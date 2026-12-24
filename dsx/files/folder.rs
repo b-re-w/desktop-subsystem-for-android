@@ -693,14 +693,25 @@ impl Folders {
         let open = self.known(open)?;
         let file = open.file()?;
         let before = match open.direct {
-            true => Some(file.metadata().map_err(number_of)?.len()),
+            true => Some(file.metadata().map_err(number_of)?),
             false => None,
         };
         (open.opener).change_open(file, &open.path, Change::Length(size))?;
-        match before {
-            Some(before) => host::keep_holes(file, before).map_err(number_of),
-            None => Ok(()),
+        let Some(before) = before else {
+            return Ok(());
+        };
+        if size == 0 {
+            host::emptied(file, &open.holes, &before);
         }
+        host::keep_holes(file, before.len()).map_err(number_of)
+    }
+
+    /// Says that `length` bytes are about to be written at `at`, and nothing of what is before them
+    /// from `from` on, where the file has held nothing yet: that part takes no room on the disk.
+    /// Nobody else writes after `from` before this returns, and the file may be longer then.
+    pub fn skip(&self, open: u64, from: u64, at: u64, length: u64) -> Result<(), Errno> {
+        let open = self.known(open)?;
+        host::skip(open.file()?, &open.holes, from, at, length).map_err(number_of)
     }
 
     /// Returns when what was written to an open file, or the names in an open folder, are on
