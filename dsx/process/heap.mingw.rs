@@ -2,6 +2,10 @@
 //!
 //! Windows keeps what a heap's blocks gave up for the next ones: some of each size it has seen,
 //! and up to about 4 MiB of whole pages. A process that rests has no next ones for a long time.
+//!
+//! That is the heap of x86_64. On ARM64 a process has Windows' other kind, the segment heap, which
+//! gives back by itself what it kept, about a second after its blocks were freed. What it has for
+//! each MiB of addresses that blocks were ever in, some 14 KiB, it never gives back.
 
 use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::System::Memory::{
@@ -11,7 +15,8 @@ use windows_sys::Win32::System::SystemServices::{
     HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION, HEAP_OPTIMIZE_RESOURCES_INFORMATION,
 };
 
-/// Gives the host back what this process's heap keeps and has no block in. It takes less than a
+/// Gives the host back what this process's heap keeps and has no block in. On ARM64 those are the
+/// pages of large blocks, and the heap itself has those of small ones follow. It takes less than a
 /// tenth of a millisecond, for which a thread that asks for a block waits.
 pub fn give_back() {
     // SAFETY: the call takes nothing, and the heap is there for as long as the process.
@@ -43,6 +48,7 @@ unsafe fn give_back_of(heap: HANDLE) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::{Duration, Instant};
     use windows_sys::Win32::System::Memory::{
         HeapAlloc, HeapCreate, HeapDestroy, HeapFree, HeapSummary, HEAP_SUMMARY,
     };
@@ -61,8 +67,9 @@ mod tests {
             };
             let kept = HeapAlloc(heap, 0, 100).cast::<u8>();
             kept.write_bytes(7, 100);
+            const COUNT: usize = 300;
             for size in [256, 4096, 64 << 10] {
-                let blocks: Vec<_> = (0..300).map(|_| HeapAlloc(heap, 0, size)).collect();
+                let blocks: Vec<_> = (0..COUNT).map(|_| HeapAlloc(heap, 0, size)).collect();
                 for block in blocks {
                     assert!(!block.is_null());
                     HeapFree(heap, 0, block);
@@ -71,11 +78,25 @@ mod tests {
             let before = committed();
             assert!(before > 1 << 20, "the heap keeps {before} bytes");
             give_back_of(heap);
+            // The segment heap keeps up to 16 KiB for each MiB that blocks were in, and gives back
+            // the pages of small ones when nobody used them for about a second. The other heap
+            // has given back all of it here.
+            let small = COUNT * (256 + 4096);
+            let records = (64 << 10) + (small + COUNT * (64 << 10)) / 64;
             let after = committed();
             assert!(
-                after < 256 << 10,
+                after <= records + small,
                 "it still keeps {after} of {before} bytes"
             );
+            let since = Instant::now();
+            while committed() > records {
+                assert!(
+                    since.elapsed() < Duration::from_secs(20),
+                    "it goes on keeping {} of {before} bytes",
+                    committed()
+                );
+                std::thread::sleep(Duration::from_millis(50));
+            }
             assert_eq!(std::slice::from_raw_parts(kept, 100), [7; 100]);
             // It serves as before, and has nothing to give back a second time.
             let again = HeapAlloc(heap, 0, 4096);
