@@ -342,6 +342,31 @@ void hosted_guest_away_queued(struct futex_vector *queued, unsigned int count)
 	guest_away(&current->thread, AWAY_SIGNALS, queued, count);
 }
 
+bool hosted_space_wait(unsigned long until)
+{
+	unsigned long space = current->mm->context.space;
+	unsigned long waited;
+
+	for (;;) {
+		set_current_state(TASK_KILLABLE | TASK_NOLOAD);
+		/* The host holds the task while it keeps it, for the interrupt that wakes it. */
+		get_task_struct(current);
+		waited = hosted_host->space_wait(space, until, (unsigned long)current);
+		if (waited != HOSTED_WAIT_KEPT)
+			put_task_struct(current);
+		if (waited == HOSTED_WAIT_ASKED)
+			break;
+		if (fatal_signal_pending(current)) {
+			if (hosted_host->space_wait_over((unsigned long)current))
+				put_task_struct(current);
+			break;
+		}
+		schedule();
+	}
+	__set_current_state(TASK_RUNNING);
+	return waited == HOSTED_WAIT_ASKED;
+}
+
 void hosted_guest_interrupt(void)
 {
 	unsigned long tasks[16];

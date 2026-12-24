@@ -15,7 +15,7 @@
 
 use dsx_kernel::owners::Owner;
 use dsx_kernel::spaces::{
-    Left, Registers, Spaces, Told, Waited, NARROWED_WORDS, REGISTERS, SP, WORD_SET,
+    Left, Registers, Spaces, Told, Until, Waited, NARROWED_WORDS, REGISTERS, SP, WORD_SET,
 };
 use dsx_memory::{Access, Change, Changes, Pool, PAGE, VIEW};
 use dsx_process::guests::{Begins, Guests, Host, Process};
@@ -201,6 +201,8 @@ struct Manner {
     /// Whether the process was stopped for good, and stands since.
     halted: AtomicBool,
     stands: AtomicBool,
+    /// How often a thread was to leave its code.
+    kicked: AtomicU64,
     /// What to call when a process asked or stands.
     on_asked: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
 }
@@ -305,7 +307,8 @@ impl Process for FakeProcess {
     }
 
     fn thread(&self) -> std::io::Result<Arc<Channel>> {
-        Err(std::io::ErrorKind::Unsupported.into())
+        // One that never says anything.
+        Ok(Arc::new(Channel::create(Channel::SPIN)?))
     }
 
     fn halt(&self) {
@@ -369,7 +372,9 @@ impl Process for FakeProcess {
         self.channel.close();
     }
 
-    fn stop(&self, _place: u32) {}
+    fn stop(&self, _place: u32) {
+        self.manner.kicked.fetch_add(1, Ordering::SeqCst);
+    }
 
     fn give_level(&self, _level: Level) -> std::io::Result<()> {
         Ok(())
@@ -803,4 +808,51 @@ fn nfr5_a_task_goes_on_without_its_thread_once_the_process_stands() {
     pool.read(OWN, &mut brought).unwrap();
     assert_eq!(brought, [9; 8]);
     assert_eq!(manner.ended.load(Ordering::SeqCst), 0);
+}
+
+/// A thread's code runs on while another one has every thread of the process narrowed: the kernel's
+/// processor goes on at once, and only the other one's task waits, until the thread left its code or the
+/// task is killed.
+#[test]
+fn nfr5_a_thread_that_stays_in_its_code_keeps_only_the_task_that_narrows_it() {
+    const TASK: u64 = 5;
+    let manner = Arc::new(Manner::default());
+    manner.free.store(true, Ordering::SeqCst);
+    let (guests, made) = guest_on::<true>(&manner, &[16 * PAGE, 17 * PAGE]);
+    // The channel is that of the process made last.
+    let (space, thread) = made[1];
+    let channel = (manner.channel.lock().unwrap().clone()).expect("the process was started");
+    guests.on_wake(Box::new(|| ()));
+    assert!(guests.place_thread_host(thread, THREAD_AT));
+    let other = guests.thread_open(space).unwrap();
+    let narrows = || guests.pass_narrow(other, &[1; NARROWED_WORDS], false, false, true);
+    let waits = |space, task| guests.wait_space(space, Until::Out, task);
+    let mut tasks = [0; 2];
+
+    narrows();
+    assert_eq!(waits(space, TASK), Waited::Asked, "it is not in its code");
+    assert_eq!(runs(&guests, &manner, thread, true), Left::Syscall);
+    // It has its answer, and is silent from then on.
+    let mut registers: Registers = [0; REGISTERS];
+    let left = guests.run(0, thread, &mut registers, true, &AtomicU64::new(0));
+    assert_eq!(left, Left::Away);
+
+    assert_eq!(manner.kicked.load(Ordering::SeqCst), 0);
+    narrows();
+    assert_eq!(manner.kicked.load(Ordering::SeqCst), 1);
+    assert_eq!(waits(made[0].0, TASK), Waited::Asked, "another process");
+    assert_eq!(waits(space, TASK), Waited::Kept);
+    assert_eq!(waits(space, TASK), Waited::Held);
+    assert!(guests.wait_space_no_more(TASK), "it was killed");
+    assert!(!guests.wait_space_no_more(TASK));
+    assert_eq!(waits(space, TASK), Waited::Kept);
+    let heard = || (manner.on_asked.lock().unwrap().as_ref()).expect("somebody hears")();
+    heard();
+    assert_eq!(guests.woken(&mut tasks), 0, "its code still runs");
+    // A closed channel counts as having asked.
+    channel.close();
+    heard();
+    assert_eq!((guests.woken(&mut tasks), tasks[0]), (1, TASK));
+    assert!(!guests.wait_space_no_more(TASK));
+    assert_eq!(waits(space, TASK), Waited::Asked);
 }

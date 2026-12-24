@@ -504,6 +504,12 @@ static void narrow(unsigned long *narrowed, bool all, bool all_threads)
 		rcu_read_unlock();
 	}
 	hosted_host->pass_narrow(thread->guest, narrowed, all ? HOSTED_NARROW_ALL : 0, all_threads);
+	/*
+	 * No thread makes a call that the filter refuses once the call that set it returned. One that does
+	 * not leave its code keeps only this task, which is of its own process, until that is killed.
+	 */
+	if (all_threads)
+		hosted_space_wait(HOSTED_SPACE_OUT);
 }
 
 /*

@@ -555,7 +555,8 @@ struct hosted_host {
 	 * Guest thread `thread`, and with `all_threads` every thread of its process, sends the calls
 	 * `narrowed` names (HOSTED_NARROWED_WORDS words, as pass_judge says them), and those `ways`
 	 * names (HOSTED_NARROW_*), to this kernel from before it runs on. A thread never sends fewer
-	 * than it did.
+	 * than it did. Those of the other threads whose code runs are taken out of it, and space_wait says when
+	 * they are.
 	 */
 	void (*pass_narrow)(unsigned long thread, const unsigned long *narrowed, unsigned long ways, unsigned long all_threads);
 	/*
@@ -952,6 +953,15 @@ struct hosted_host {
 	 * Only where threads are let go (HOSTED_LEFT_AWAY).
 	 */
 	void (*space_stop)(unsigned long space);
+	/*
+	 * The kernel's task `task` is about to wait for the threads of address space `space` as `until` says
+	 * (HOSTED_SPACE_*), and guests_woken gives it back as for guest_wait, whose answers these are.
+	 * space_wait_over says that `task` waits no more all the same: 1 when the host kept it still, and does not
+	 * give it any more. Only where threads are let go (HOSTED_LEFT_AWAY); elsewhere there is nothing to wait
+	 * for.
+	 */
+	unsigned long (*space_wait)(unsigned long space, unsigned long until, unsigned long task);
+	unsigned long (*space_wait_over)(unsigned long task);
 };
 
 #endif

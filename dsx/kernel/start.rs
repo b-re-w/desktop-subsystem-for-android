@@ -30,7 +30,8 @@ use crate::networks::{Network, Networks};
 use crate::pressure::{Pressure, Stall};
 use crate::shown::Shown;
 use crate::spaces::{
-    Left, NoSpaces, Registers, Spaces, State, Told, Waited, DEBUG_WORDS, KEY_WORDS, NARROWED_WORDS,
+    Left, NoSpaces, Registers, Spaces, State, Told, Until, Waited, DEBUG_WORDS, KEY_WORDS,
+    NARROWED_WORDS,
 };
 use crate::time::{processor, set_processor, Shared, Time};
 use dsx_files::folder::{About, Errno, Folders};
@@ -2885,17 +2886,46 @@ const WAIT_KEPT: u64 = 0;
 const WAIT_ASKED: u64 = 1;
 const WAIT_HELD: u64 = 2;
 
+impl Waited {
+    /// As the kernel has it.
+    fn word(self) -> u64 {
+        match self {
+            Waited::Kept => WAIT_KEPT,
+            Waited::Asked => WAIT_ASKED,
+            Waited::Held => WAIT_HELD,
+        }
+    }
+}
+
+/// What the kernel's `space_wait` waits for (`HOSTED_SPACE_*`).
+const SPACE_OUT: u64 = 0;
+
+kernel_abi! {
+fn space_wait(space: u64, until: u64, task: u64) -> u64 {
+    let until = match until {
+        SPACE_OUT => Until::Out,
+        _ => return WAIT_ASKED,
+    };
+    match (spaces(), space.checked_sub(1)) {
+        (Some(spaces), Some(space)) => spaces.wait_space(space, until, task).word(),
+        _ => WAIT_ASKED,
+    }
+}
+}
+
+kernel_abi! {
+fn space_wait_over(task: u64) -> u64 {
+    u64::from(spaces().is_some_and(|spaces| spaces.wait_space_no_more(task)))
+}
+}
+
 kernel_abi! {
 fn guest_wait(thread: u64, task: u64) -> u64 {
     let waited = match (spaces(), thread.checked_sub(1)) {
         (Some(spaces), Some(thread)) => spaces.wait(thread, task),
         _ => Waited::Asked,
     };
-    match waited {
-        Waited::Kept => WAIT_KEPT,
-        Waited::Asked => WAIT_ASKED,
-        Waited::Held => WAIT_HELD,
-    }
+    waited.word()
 }
 }
 

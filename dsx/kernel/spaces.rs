@@ -262,6 +262,19 @@ pub trait Spaces: Sync {
     /// it out of its code, or out of a call the host's kernel makes for it, and it asks then.
     fn take(&self, _thread: u64) {}
 
+    /// The kernel's task `task` is about to wait for the threads of `space`, as `until` says, and is given
+    /// back as by [`Spaces::wait`], whose answers these are: [`Waited::Asked`] when there is nothing to wait
+    /// for.
+    fn wait_space(&self, _space: u64, _until: Until, _task: u64) -> Waited {
+        Waited::Asked
+    }
+
+    /// `task` waits no more, though what [`Spaces::wait_space`] kept it for is not over. `true` when it was
+    /// kept still: [`Spaces::woken`] does not give it then.
+    fn wait_space_no_more(&self, _task: u64) -> bool {
+        false
+    }
+
     /// None of the kernel's tasks runs the code of `space` any more, and some of them wait for threads of
     /// it that are away: the host stops its process for good and those tasks are woken as if the threads
     /// had asked, once none of its code runs. The process's memory stays until the space is closed.
@@ -709,6 +722,13 @@ pub enum Left {
     },
     /// The host cannot run the thread any more.
     Gone,
+}
+
+/// What a task of the kernel's waits for in a whole process ([`Spaces::wait_space`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Until {
+    /// Each thread that [`Spaces::pass_narrow`] took out of its code for another one has left it.
+    Out,
 }
 
 /// What [`Spaces::wait`] says of a thread that is away.

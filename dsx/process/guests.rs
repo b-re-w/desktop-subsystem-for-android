@@ -51,7 +51,7 @@ use crate::priority::{Level, Speed};
 use crate::registers::{self, from_frame, to_frame};
 use dsx_kernel::owners::{Owner, Owners};
 use dsx_kernel::spaces::{
-    self, Left, Registers, Spaces, State, Told, DEBUG_WORDS, KEY_WORDS, NARROWED_WORDS,
+    self, Left, Registers, Spaces, State, Told, Until, DEBUG_WORDS, KEY_WORDS, NARROWED_WORDS,
 };
 use dsx_memory::slots::Places;
 use dsx_memory::{Access, Change, Changes, Pool, PAGE, VIEW};
@@ -676,8 +676,6 @@ struct Thread<P> {
     tagged: Option<bool>,
     /// What it was told and has not said yet that it did ([`Guests::tell`]).
     telling: Option<Telling>,
-    /// What it asked when it was taken out of its code to be told, until the kernel hears it.
-    said: Option<Request>,
     /// The pages the kernel copied for it that its process takes out of the kernel's memory with what
     /// is mapped next, before the thread runs on ([`Guests::own_copy`]).
     copies: Vec<u64>,
@@ -715,10 +713,9 @@ impl<P: Process> Thread<P> {
     /// What the thread left its code for. Of a breakpoint it met, all the host knows. One that was
     /// let go (`away`) has asked, and is not waited for.
     fn next(&mut self, away: bool) -> Option<Request> {
-        let request = match self.said.take() {
-            Some(said) => said,
-            None if away => self.asked()?,
-            None => self.channel.next()?,
+        let request = match away {
+            true => self.asked()?,
+            false => self.channel.next()?,
         };
         Some(match (&self.debug, self.place) {
             (Some(words), Some(place)) => self.guest.met(place, words, request),
@@ -856,6 +853,15 @@ struct Away<P> {
     /// It does what it was told before its code runs on ([`Guests::tell`]), which waits for nothing:
     /// it is not taken out of that.
     told: bool,
+    /// It was taken out of its code for another thread, which goes on once it asked ([`Until::Out`]).
+    taken: bool,
+}
+
+/// A task of the kernel's that waits for the threads of a process ([`Spaces::wait_space`]).
+struct Waiter<P> {
+    guest: Arc<P>,
+    until: Until,
+    task: u64,
 }
 
 impl<P: Process> Away<P> {
@@ -876,6 +882,30 @@ struct AwaysHeld<P> {
     threads: BTreeMap<u64, Away<P>>,
     /// Tasks whose threads asked, for [`Spaces::woken`].
     woken: VecDeque<u64>,
+    waiters: Vec<Waiter<P>>,
+}
+
+impl<P: Process> AwaysHeld<P> {
+    /// Whether nothing is left that a task waits for in the process `guest`.
+    fn is_over(&self, guest: &Arc<P>, until: Until) -> bool {
+        match until {
+            Until::Out => !(self.threads.values())
+                .any(|away| away.taken && !away.asked && Arc::ptr_eq(&away.guest, guest)),
+        }
+    }
+
+    /// Gives back the tasks that wait for nothing any more. Whether there are any.
+    fn look_at_waiters(&mut self) -> bool {
+        let waiters = std::mem::take(&mut self.waiters);
+        let count = waiters.len();
+        for waiter in waiters {
+            match self.is_over(&waiter.guest, waiter.until) {
+                true => self.woken.push_back(waiter.task),
+                false => self.waiters.push(waiter),
+            }
+        }
+        self.waiters.len() < count
+    }
 }
 
 impl<P: Process> Aways<P> {
@@ -884,6 +914,7 @@ impl<P: Process> Aways<P> {
             held: Mutex::new(AwaysHeld {
                 threads: BTreeMap::new(),
                 woken: VecDeque::new(),
+                waiters: Vec::new(),
             }),
             wake: OnceLock::new(),
         }
@@ -895,13 +926,14 @@ impl<P: Process> Aways<P> {
     fn rung(&self) {
         let woke = {
             let mut held = locked(&self.held);
-            let AwaysHeld { threads, woken } = &mut *held;
+            let AwaysHeld { threads, woken, .. } = &mut *held;
             let before = woken.len();
             for away in (threads.values_mut()).filter(|it| !it.asked && it.back()) {
                 away.asked = true;
                 woken.extend(away.task.take());
             }
-            woken.len() > before
+            let woke = woken.len() > before;
+            held.look_at_waiters() || woke
         };
         if woke {
             self.wake();
@@ -912,6 +944,18 @@ impl<P: Process> Aways<P> {
         if let Some(wake) = self.wake.get() {
             wake();
         }
+    }
+
+    /// `thread` is away no more: it is the kernel's again, or gone.
+    fn over(&self, thread: u64) -> Option<Away<P>> {
+        let mut held = locked(&self.held);
+        let away = held.threads.remove(&thread);
+        let woke = held.look_at_waiters();
+        drop(held);
+        if woke {
+            self.wake();
+        }
+        away
     }
 
     /// Whether `thread` was let go, and the kernel has not taken what it asked since. Whoever holds
@@ -1276,6 +1320,7 @@ impl<H: Host> Guests<H> {
                     asked: false,
                     code: false,
                     told: false,
+                    taken: false,
                 },
             );
             known.channel.let_go(reply);
@@ -1314,6 +1359,7 @@ impl<H: Host> Guests<H> {
                         asked: false,
                         code: false,
                         told: true,
+                        taken: false,
                     },
                 );
                 known.channel.will_ring();
@@ -1325,34 +1371,16 @@ impl<H: Host> Guests<H> {
         }
     }
 
-    /// Takes `thread`, whose guest's code runs without the kernel, out of it. What it says then is kept
-    /// for the kernel's next look, and its task is woken for that. A thread that asked already waits for
-    /// the kernel, and one in a call that the kernel had it make comes back to it by itself.
-    fn take_out(&self, thread: u64, known: &mut Thread<H::Process>) {
-        let runs = {
-            let held = locked(&self.aways.held);
-            let away = held.threads.get(&thread);
-            away.filter(|away| away.code && !away.asked && !away.channel.asked())
-                .map(|away| (away.guest.clone(), away.place))
-        };
-        let Some((guest, place)) = runs else {
-            return;
-        };
-        guest.stop(place);
-        // Its process has ended, when there is none: the kernel hears that from its channel.
-        known.said = known.channel.next();
-        let task = {
-            let mut held = locked(&self.aways.held);
-            let AwaysHeld { threads, woken } = &mut *held;
-            let task = threads.get_mut(&thread).and_then(|away| {
-                away.asked = true;
-                away.task.take()
-            });
-            woken.extend(task);
-            task
-        };
-        if task.is_some() {
-            self.aways.wake();
+    /// Takes `thread`, whose guest's code runs without the kernel, out of it, and does not wait until it
+    /// asks: its bell says that it did, and whoever waits for it is told then ([`Until::Out`]). A thread
+    /// that asked already waits for the kernel, and one in a call that the kernel had it make comes back to
+    /// it by itself. The caller holds the thread.
+    fn take_out(&self, thread: u64) {
+        let mut held = locked(&self.aways.held);
+        let away = held.threads.get_mut(&thread);
+        if let Some(away) = away.filter(|it| it.code && !it.asked && !it.back()) {
+            away.taken = true;
+            away.guest.stop(away.place);
         }
     }
 
@@ -3096,7 +3124,6 @@ impl<H: Host> Spaces for Guests<H> {
             narrow: None,
             tagged: None,
             telling: None,
-            said: None,
             copies: Vec::new(),
         };
         if self.host.host_thread_pages() == 0 {
@@ -3131,7 +3158,7 @@ impl<H: Host> Spaces for Guests<H> {
             self.let_go_copies(space, copies);
             let known = locked(&known);
             // Not before the thread is held: whoever holds it asks one that was not let go.
-            locked(&self.aways.held).threads.remove(&thread);
+            self.aways.over(thread);
             known.channel.reply(Reply::End);
             known.guest.thread_ended(&known.channel, known.host_at);
         }
@@ -3174,7 +3201,7 @@ impl<H: Host> Spaces for Guests<H> {
         }
         // A thread that was let go and asked: what it asked is taken first, and nothing is
         // answered before.
-        let away = locked(&self.aways.held).threads.remove(&thread);
+        let away = self.aways.over(thread);
         if away.is_some() && known.telling.is_none() {
             return known.came_back(registers, true);
         }
@@ -3235,6 +3262,7 @@ impl<H: Host> Spaces for Guests<H> {
                     asked: false,
                     code: true,
                     told: false,
+                    taken: false,
                 },
             );
             known.channel.let_go(reply);
@@ -3255,7 +3283,7 @@ impl<H: Host> Spaces for Guests<H> {
 
     fn wait(&self, thread: u64, task: u64) -> spaces::Waited {
         let mut held = locked(&self.aways.held);
-        let AwaysHeld { threads, woken } = &mut *held;
+        let AwaysHeld { threads, woken, .. } = &mut *held;
         let Some(away) = threads.get_mut(&thread) else {
             return spaces::Waited::Asked;
         };
@@ -3281,6 +3309,34 @@ impl<H: Host> Spaces for Guests<H> {
         if let Some(away) = (held.threads.get(&thread)).filter(|away| !away.asked && !away.told) {
             away.guest.stop(away.place);
         }
+    }
+
+    fn wait_space(&self, space: u64, until: Until, task: u64) -> spaces::Waited {
+        let Some(guest) = self.process_of(space) else {
+            return spaces::Waited::Asked;
+        };
+        let mut held = locked(&self.aways.held);
+        let kept = held.waiters.iter().position(|it| it.task == task);
+        if held.is_over(&guest, until) {
+            if let Some(kept) = kept {
+                let kept = held.waiters.swap_remove(kept);
+                held.woken.push_back(kept.task);
+                drop(held);
+                self.aways.wake();
+            }
+            return spaces::Waited::Asked;
+        }
+        if kept.is_some() {
+            return spaces::Waited::Held;
+        }
+        held.waiters.push(Waiter { guest, until, task });
+        spaces::Waited::Kept
+    }
+
+    fn wait_space_no_more(&self, task: u64) -> bool {
+        let mut held = locked(&self.aways.held);
+        let kept = held.waiters.iter().position(|it| it.task == task);
+        kept.map(|kept| held.waiters.swap_remove(kept)).is_some()
     }
 
     fn stop(&self, space: u64) {
@@ -3560,7 +3616,7 @@ impl<H: Host> Spaces for Guests<H> {
         };
         // Held before it counts as back: until its answer is taken, nobody else asks it anything.
         let known = locked(&known);
-        let away = locked(&self.aways.held).threads.remove(&thread);
+        let away = self.aways.over(thread);
         let done = match away {
             Some(_) => (known.asked()).and_then(|request| known.known(request, done)),
             None => known.answer(done),
@@ -3624,7 +3680,8 @@ impl<H: Host> Spaces for Guests<H> {
         if !all_threads {
             return;
         }
-        // The others hear of it before their code runs on: it is made to wait, where it runs now.
+        // The others hear of it before their code runs on. Each is taken out of it, where it runs now,
+        // and the kernel's task waits for that ([`Until::Out`]), not this processor.
         let others: Vec<Known<H::Process>> = (self.held().threads.iter())
             .filter(|&(&other, &(whose, _))| other != thread && whose == space)
             .map(|(&other, (_, known))| (other, known.clone()))
@@ -3632,7 +3689,7 @@ impl<H: Host> Spaces for Guests<H> {
         for (other, known) in others {
             let mut known = locked(&known);
             known.narrows(more);
-            self.take_out(other, &mut known);
+            self.take_out(other);
         }
     }
 

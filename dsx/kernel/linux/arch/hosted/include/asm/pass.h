@@ -67,6 +67,12 @@ bool hosted_device_bytes(struct vm_area_struct *vma, unsigned long address, void
 			 unsigned long count, bool write);
 
 /*
+ * The current task waits for the threads of its process as `until` says (HOSTED_SPACE_*), holding no
+ * processor (kernel/guest.c). False when it was killed meanwhile.
+ */
+bool hosted_space_wait(unsigned long until);
+
+/*
  * The current thread, which the host let go, asked for something again: the task waits for
  * that holding no processor (kernel/guest.c).
  */

@@ -1754,6 +1754,68 @@ fn nfr5_a_process_ends_whatever_its_threads_do() {
     assert!(ended_well(&said), "its status says which step went wrong");
 }
 
+/// A program that has every thread of it take a filter while another of its threads only runs: that one
+/// makes no call that the filter refuses once the call returned. It ends with [`STATUS`], or with the number
+/// of the step that went wrong.
+fn filtering_program() -> Vec<u8> {
+    const SHARED: u64 = 0x1000_0000;
+    // CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD
+    const THREAD: u64 = 0x1_0f00;
+    const REFUSED: u64 = libc::SYS_getppid as u64;
+    let refuses: [libc::sock_filter; 4] = [
+        // The call's number.
+        (0x20, 0, 0, 0),
+        (0x15, 0, 1, REFUSED as u32),
+        (0x06, 0, 0, libc::SECCOMP_RET_ERRNO | libc::EPERM as u32),
+        (0x06, 0, 0, libc::SECCOMP_RET_ALLOW),
+    ]
+    .map(|(code, jt, jf, k)| libc::sock_filter { code, jt, jf, k });
+    let mut data = Vec::new();
+    for it in &refuses {
+        data.extend(it.code.to_le_bytes());
+        data.extend([it.jt, it.jf]);
+        data.extend(it.k.to_le_bytes());
+    }
+    let filter = BASE + HEADERS + data.len() as u64;
+    data.extend((refuses.len() as u64).to_le_bytes());
+    data.extend((BASE + HEADERS).to_le_bytes());
+
+    let mut steps = Steps::default();
+    // To read and write at that address, with no file.
+    steps.call(number::MMAP, &[SHARED, 4096, 3, 0x32, u64::MAX, 0]);
+    steps.expect(SHARED, 20);
+    steps.write(SHARED, 0);
+    let mut look = Steps::default();
+    look.read(SHARED);
+    let mut runs = Steps::default();
+    runs.write(SHARED, 1);
+    runs.until(2, &look);
+    runs.call(REFUSED, &[]);
+    runs.expect(-i64::from(libc::EPERM) as u64, 30);
+    runs.write(SHARED, 3);
+    runs.until(256, &look);
+    steps.call(number::CLONE, &[THREAD, 0, 0, 0, 0]);
+    steps.branch(0, true, &runs);
+    steps.until(1, &look);
+    let all = libc::SECCOMP_FILTER_FLAG_TSYNC;
+    let mode = u64::from(libc::SECCOMP_SET_MODE_FILTER);
+    steps.call(libc::SYS_seccomp as u64, &[mode, all, filter]);
+    steps.expect(0, 21);
+    steps.write(SHARED, 2);
+    steps.until(3, &look);
+    steps.call(number::EXIT_GROUP, &[STATUS.into()]);
+    let entry = data.len() as u64;
+    data.extend(steps.0);
+    elf(&data, entry)
+}
+
+#[test]
+#[ignore = "needs a kernel image and a static host process (DSX_TEST_KERNEL_IMAGE, DSX_TEST_PROCESS_KERNEL)"]
+fn fr49_a_filter_for_every_thread_holds_for_one_that_runs() {
+    let said = run("guest-filtering", &filtering_program());
+    assert!(ended_well(&said), "its status says which step went wrong");
+}
+
 /// A program that does each of [`TIMED`] as often as `counts` says, says a [`mark`] before each and
 /// after the last, and writes the time when each began and ended into the file `times` of the host's
 /// folder.
