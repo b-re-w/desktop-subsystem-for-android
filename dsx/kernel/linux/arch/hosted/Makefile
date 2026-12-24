@@ -88,6 +88,11 @@ LDFLAGS_vmlinux += --wrap=iov_iter_get_pages2 --wrap=iov_iter_get_pages_alloc2
 # memory: its copy of a page of a file, or one userfaultfd brings it. In mm/own.c.
 LDFLAGS_vmlinux += --wrap=folio_add_new_anon_rmap
 
+# The trace of the graphics devices is made when its parameter is set, in kernel/drm_trace.c.
+ifeq ($(CONFIG_DRM)$(CONFIG_TRACING),yy)
+LDFLAGS_vmlinux += --wrap=drm_trace_init --wrap=param_ops_ulong
+endif
+
 # The memory programs are told of is the host's, which counts the memory of every guest process:
 # who asks how much there is and how much is free gets the host's figures, in mm/pressure.c.
 LDFLAGS_vmlinux += --wrap=si_meminfo --wrap=si_mem_available
