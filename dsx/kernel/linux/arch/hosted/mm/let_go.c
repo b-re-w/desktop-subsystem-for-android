@@ -23,12 +23,18 @@
  * short before, what is left goes at once (shortage.c), since each page that stayed is on the list
  * that goes first.
  *
- * Android is not started so: its apps' files are the host's to keep, and its own disk is small.
+ * Android's files are the host's to keep, and its own disk is small. What it has much of is names and
+ * inodes: of each file that was looked at once, for as long as it runs, since nothing here is ever so
+ * short of memory that Linux would drop them. So it is started with `hosted_let_go=names`, and those
+ * that nobody holds go by the same rule at each word of the host. The pages of files stay, and with
+ * them the inodes that have some, and no pass comes later. A file that is looked at again is read
+ * from its folder again.
  */
 
 #include <linux/dax.h>
 #include <linux/fs.h>
 #include <linux/init.h>
+#include <linux/ktime.h>
 #include <linux/list_lru.h>
 #include <linux/memcontrol.h>
 #include <linux/mm.h>
@@ -36,6 +42,7 @@
 #include <linux/nodemask.h>
 #include <linux/pagemap.h>
 #include <linux/pagevec.h>
+#include <linux/printk.h>
 #include <linux/sched.h>
 #include <linux/shrinker.h>
 #include <linux/string.h>
@@ -50,6 +57,7 @@
 #include "../../../mm/internal.h"
 
 static bool files __read_mostly;
+static bool names __read_mostly;
 
 /*
  * Linux writes a change of a file to the disk once it is 30 seconds old, and looks for such changes
@@ -67,7 +75,8 @@ struct pass {
 static int __init let_go_ask(char *what)
 {
 	files = !strcmp(what, "files");
-	return files;
+	names = !strcmp(what, "names");
+	return files || names;
 }
 __setup("hosted_let_go=", let_go_ask);
 
@@ -166,19 +175,59 @@ static void drop_names(void)
  * A name holds its inode, which nobody can have used either when its last name went just now. The
  * look above took place before that, and there may be no other.
  */
-static void drop_inodes(struct super_block *sb, void *unused)
+static void drop_inodes(struct super_block *sb, void *gone)
 {
 	struct shrink_control look = { .gfp_mask = GFP_KERNEL };
+	unsigned long *count = gone;
 
 	for_each_online_node(look.nid) {
 		look.memcg = mem_cgroup_iter(NULL, NULL, NULL);
 		do {
 			look.nr_to_scan = list_lru_shrink_count(&sb->s_inode_lru, &look);
 			if (look.nr_to_scan)
-				prune_icache_sb(sb, &look);
+				*count += prune_icache_sb(sb, &look);
 			cond_resched();
 		} while ((look.memcg = mem_cgroup_iter(NULL, look.memcg, NULL)));
 	}
+}
+
+/* Names looked at before the lock of their list is let go, so that nobody waits long for it. */
+#define NAMES_AT_ONCE	1024UL
+
+/*
+ * The names of one file system, and nothing else that Linux could shrink: each is looked at once, as
+ * one that was used goes to the end of the list.
+ */
+static void drop_names_of(struct super_block *sb, void *gone)
+{
+	struct shrink_control look = { .gfp_mask = GFP_KERNEL };
+	unsigned long *count = gone, left;
+
+	for_each_online_node(look.nid) {
+		look.memcg = mem_cgroup_iter(NULL, NULL, NULL);
+		do {
+			left = list_lru_shrink_count(&sb->s_dentry_lru, &look);
+			while (left) {
+				look.nr_to_scan = min(left, NAMES_AT_ONCE);
+				left -= look.nr_to_scan;
+				*count += prune_dcache_sb(sb, &look);
+				cond_resched();
+			}
+		} while ((look.memcg = mem_cgroup_iter(NULL, look.memcg, NULL)));
+	}
+}
+
+static void drop_only_names(void)
+{
+	unsigned long gone = 0, inodes = 0;
+	u64 start = ktime_get_ns();
+
+	iterate_supers(drop_names_of, &gone);
+	iterate_supers(drop_inodes, &inodes);
+	pr_info("hosted_let_go: nobody looks: dropped %lu names and %lu inodes nothing used, in %llu us\n",
+		gone, inodes, (ktime_get_ns() - start) / NSEC_PER_USEC);
+	/* The pages they were in are free now. */
+	hosted_small_let_go();
 }
 
 /* One pass at a time. */
@@ -188,12 +237,13 @@ static DEFINE_MUTEX(passing);
 static bool drop(bool is_last)
 {
 	struct pass pass = { .is_last = is_last };
+	unsigned long inodes = 0;
 
 	/* Pages that were read just now wait on lists of the processors, which hold them. */
 	lru_add_drain_all();
 	iterate_supers(drop_files, &pass);
 	drop_names();
-	iterate_supers(drop_inodes, NULL);
+	iterate_supers(drop_inodes, &inodes);
 	/* /proc/vmstat says how often. */
 	count_vm_event(DROP_PAGECACHE);
 	count_vm_event(DROP_SLAB);
@@ -216,7 +266,9 @@ static void drop_last(struct work_struct *work)
 static void drop_now(struct work_struct *work)
 {
 	mutex_lock(&passing);
-	if (drop(false))
+	if (!READ_ONCE(files))
+		drop_only_names();
+	else if (drop(false))
 		mod_delayed_work(system_unbound_wq, &last, LATER);
 	else
 		cancel_delayed_work(&last);
@@ -232,6 +284,8 @@ void hosted_let_go_interrupt(void)
 		/* First, so that the last one does not come between this and the pass for it. */
 		mod_delayed_work(system_unbound_wq, &last, LATER);
 		queue_work(system_unbound_wq, &dropping);
+	} else if (READ_ONCE(names)) {
+		queue_work(system_unbound_wq, &dropping);
 	} else {
 		hosted_small_let_go();
 	}
@@ -243,6 +297,11 @@ bool hosted_let_go_test_files(bool now)
 	if (!now)
 		cancel_delayed_work_sync(&last);
 	return xchg(&files, now);
+}
+
+bool hosted_let_go_test_names(bool now)
+{
+	return xchg(&names, now);
 }
 
 void hosted_let_go_test_wait(void)

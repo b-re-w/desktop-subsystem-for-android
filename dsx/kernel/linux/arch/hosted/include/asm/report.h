@@ -79,6 +79,8 @@ static inline bool hosted_report_now(void)
 void hosted_shortage_test_wait(void);
 /* For the test of mm/let_go.c: whether files go too. Returns whether they did before. */
 bool hosted_let_go_test_files(bool now);
+/* As that, for names and inodes alone. */
+bool hosted_let_go_test_names(bool now);
 /* What the host's word asked for is done when this returns. */
 void hosted_let_go_test_wait(void);
 /* Whether the last pass is still to come. */

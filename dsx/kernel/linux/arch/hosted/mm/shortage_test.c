@@ -13,16 +13,26 @@
  * let go of them keeps those that were used since the last time, however often that is. What was not
  * used since the last word goes in the one pass that comes some time after it, but not when a new
  * word came as that was due. The changed page stays, and so does one that somebody holds.
+ *
+ * nfr1_a_guest_nobody_looks_at_drops_the_names_nothing_used_since
+ *
+ * A guest that was started to let go of names alone drops the name and the inode of a file that was
+ * looked at once, keeps those of one that was looked at again until the next word, and keeps every
+ * page of a file. One that was not started so keeps them all.
  */
 
 #include <linux/anon_inodes.h>
+#include <linux/dcache.h>
 #include <linux/err.h>
 #include <linux/file.h>
 #include <linux/fs.h>
 #include <linux/init.h>
 #include <linux/irqflags.h>
+#include <linux/mount.h>
+#include <linux/namei.h>
 #include <linux/pagemap.h>
 #include <linux/sizes.h>
+#include <linux/stringhash.h>
 #include <linux/swap.h>
 
 #include <asm/host.h>
@@ -161,6 +171,92 @@ static void __init let_go_test(struct address_space *mapping)
 		folio_put(held);
 }
 
+/* Looks `name` up as a program does, and lets go of it. The number of its inode, 0 without one. */
+static unsigned long __init look(struct vfsmount *mount, const char *name)
+{
+	unsigned long number;
+	struct path path;
+
+	if (vfs_path_lookup(mount->mnt_root, mount, name, 0, &path))
+		return 0;
+	number = d_inode(path.dentry)->i_ino;
+	path_put(&path);
+	return number;
+}
+
+/* Whether the kernel still has `name`. To ask is a use of it. */
+static bool __init has_name(struct vfsmount *mount, const char *name)
+{
+	struct qstr wanted = QSTR_INIT(name, strlen(name));
+	struct dentry *found;
+
+	wanted.hash = full_name_hash(mount->mnt_root, wanted.name, wanted.len);
+	found = d_lookup(mount->mnt_root, &wanted);
+	if (!found)
+		return false;
+	dput(found);
+	return true;
+}
+
+static bool __init has_inode(struct vfsmount *mount, unsigned long number)
+{
+	struct inode *found = ilookup(mount->mnt_sb, number);
+
+	if (!found)
+		return false;
+	iput(found);
+	return true;
+}
+
+static void __init names_test(struct address_space *mapping)
+{
+	bool files = hosted_let_go_test_files(false), names = hosted_let_go_test_names(false);
+	bool kept, went, inode_went, used_stayed, used_went;
+	struct file_system_type *type = get_fs_type("sysfs");
+	unsigned long once, twice, had, left;
+	struct vfsmount *mount;
+
+	mount = type ? kern_mount(type) : ERR_PTR(-ENODEV);
+	if (IS_ERR(mount)) {
+		pr_info("hosted_let_go_names: FAILED: no file system to look at files in\n");
+		goto out;
+	}
+	had = there(mapping, 0, 2 * PAGES);
+
+	look(mount, "devices");
+	nobody_looks(mapping);
+	kept = has_name(mount, "devices");
+
+	hosted_let_go_test_names(true);
+	/* Whatever was used before has lost its mark, and then gone. */
+	nobody_looks(mapping);
+	nobody_looks(mapping);
+	once = look(mount, "devices");
+	twice = look(mount, "kernel");
+	look(mount, "kernel");
+	nobody_looks(mapping);
+	went = !has_name(mount, "devices");
+	inode_went = !has_inode(mount, once);
+	/* This was a use of it, whose mark goes at the first word. */
+	used_stayed = has_name(mount, "kernel");
+	nobody_looks(mapping);
+	left = nobody_looks(mapping);
+	used_went = !has_name(mount, "kernel");
+
+	pr_info("hosted_let_go_names: %s: as the host said that nobody looks, a name %s; where names go, one that was looked at once %s and its inode %s, one that was looked at again %s and %s when nothing used it since, and %lu of %lu pages of a file stayed\n",
+		kept && once && twice && went && inode_went && used_stayed && used_went &&
+				had && left == had ?
+			"PASSED" : "FAILED",
+		kept ? "stayed" : "went", went ? "went" : "stayed", inode_went ? "went" : "stayed",
+		used_stayed ? "stayed" : "went", used_went ? "went" : "stayed", left, had);
+	kern_unmount(mount);
+out:
+	if (type)
+		put_filesystem(type);
+	hosted_let_go_test_names(names);
+	hosted_let_go_test_files(files);
+}
+
 static int __init shortage_test(void)
 {
 	unsigned long passes, once, again, had, changed, told, read = 0;
@@ -208,6 +304,7 @@ static int __init shortage_test(void)
 		had, once, again, changed ? "too" : "not", passes, told);
 
 	let_go_test(mapping);
+	names_test(mapping);
 	iput(inode);
 	return 0;
 }
