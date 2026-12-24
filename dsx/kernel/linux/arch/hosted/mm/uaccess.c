@@ -523,6 +523,17 @@ static int remote_bytes(struct mm_struct *mm, unsigned long address, void *buf, 
 	return done ? now : 0;
 }
 
+int hosted_remote_bytes(struct mm_struct *mm, unsigned long address, void *buf, int len,
+			unsigned int gup_flags)
+{
+	int done;
+
+	mmap_read_lock(mm);
+	done = remote_bytes(mm, address, buf, len, gup_flags);
+	mmap_read_unlock(mm);
+	return done;
+}
+
 /* The same where the process has a device's memory, as a driver's own access to it does. */
 static int remote_device_bytes(struct mm_struct *mm, unsigned long address, void *buf, int len,
 			       unsigned int gup_flags)
