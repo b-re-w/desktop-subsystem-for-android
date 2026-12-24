@@ -906,9 +906,9 @@ enum Command {
     FreezeAfter(Option<Duration>),
     /// Freeze the guest now.
     Freeze(Sender<Result<(), SessionError>>),
-    /// The guest was sent something on another connection than the control channel, which a
-    /// frozen one has to be thawed to read.
-    Thaw,
+    /// A shell of the guest was sent something on its own connection, which wakes a frozen guest
+    /// as a frame on the control channel does.
+    Wake,
     /// Whether web links open in the guest rather than on the host.
     LinksInAndroid(bool),
     /// The host's clipboard got new text or a new image.
@@ -5787,7 +5787,7 @@ fn take_shell(
         .telling(move || {
             let state = of.status.lock().unwrap_or_else(|e| e.into_inner()).0;
             if state == SessionState::Frozen {
-                let _ = commands.send(Command::Thaw);
+                let _ = commands.send(Command::Wake);
             }
         });
     shared.shells.opened(open.shell_id, Ok(link));
@@ -6648,8 +6648,10 @@ impl Worker {
                 self.set_links_in_android(on);
                 true
             }
-            Command::Thaw => {
-                self.thaw_for_work();
+            Command::Wake => {
+                if self.state() == SessionState::Frozen {
+                    self.wake();
+                }
                 self.running()
             }
             Command::Freeze(reply) => {
