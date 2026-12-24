@@ -455,4 +455,30 @@ public interface AccessibilityNodeOrBuilder extends
    * @return The window.
    */
   io.github.thisisthepy.dsa.control.v1.NodeWindow getWindow();
+
+  /**
+   * <pre>
+   * What names the node for as long as its window and it live, in every tree of the task and
+   * whoever reads it: Android's own ID of the window and of the node in it. Another epoch or
+   * watch gives the node the same one, and no other node ever gets it. Empty when the guest
+   * cannot say.
+   * </pre>
+   *
+   * <code>string stable_id = 36;</code>
+   * @return The stableId.
+   */
+  java.lang.String getStableId();
+  /**
+   * <pre>
+   * What names the node for as long as its window and it live, in every tree of the task and
+   * whoever reads it: Android's own ID of the window and of the node in it. Another epoch or
+   * watch gives the node the same one, and no other node ever gets it. Empty when the guest
+   * cannot say.
+   * </pre>
+   *
+   * <code>string stable_id = 36;</code>
+   * @return The bytes for stableId.
+   */
+  com.google.protobuf.ByteString
+      getStableIdBytes();
 }

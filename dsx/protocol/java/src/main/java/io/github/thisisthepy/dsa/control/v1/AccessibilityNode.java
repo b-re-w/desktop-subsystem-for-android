@@ -26,6 +26,7 @@ public  final class AccessibilityNode extends
     stateDescription_ = "";
     url_ = "";
     paneTitle_ = "";
+    stableId_ = "";
   }
   public static final int ID_FIELD_NUMBER = 1;
   private int id_;
@@ -1691,6 +1692,88 @@ public  final class AccessibilityNode extends
    * <code>.dsa.control.v1.NodeWindow window = 35;</code>
    */
   private void clearWindow() {  window_ = null;
+    
+  }
+
+  public static final int STABLE_ID_FIELD_NUMBER = 36;
+  private java.lang.String stableId_;
+  /**
+   * <pre>
+   * What names the node for as long as its window and it live, in every tree of the task and
+   * whoever reads it: Android's own ID of the window and of the node in it. Another epoch or
+   * watch gives the node the same one, and no other node ever gets it. Empty when the guest
+   * cannot say.
+   * </pre>
+   *
+   * <code>string stable_id = 36;</code>
+   * @return The stableId.
+   */
+  @java.lang.Override
+  public java.lang.String getStableId() {
+    return stableId_;
+  }
+  /**
+   * <pre>
+   * What names the node for as long as its window and it live, in every tree of the task and
+   * whoever reads it: Android's own ID of the window and of the node in it. Another epoch or
+   * watch gives the node the same one, and no other node ever gets it. Empty when the guest
+   * cannot say.
+   * </pre>
+   *
+   * <code>string stable_id = 36;</code>
+   * @return The bytes for stableId.
+   */
+  @java.lang.Override
+  public com.google.protobuf.ByteString
+      getStableIdBytes() {
+    return com.google.protobuf.ByteString.copyFromUtf8(stableId_);
+  }
+  /**
+   * <pre>
+   * What names the node for as long as its window and it live, in every tree of the task and
+   * whoever reads it: Android's own ID of the window and of the node in it. Another epoch or
+   * watch gives the node the same one, and no other node ever gets it. Empty when the guest
+   * cannot say.
+   * </pre>
+   *
+   * <code>string stable_id = 36;</code>
+   * @param value The stableId to set.
+   */
+  private void setStableId(
+      java.lang.String value) {
+    java.lang.Class<?> valueClass = value.getClass();
+  
+    stableId_ = value;
+  }
+  /**
+   * <pre>
+   * What names the node for as long as its window and it live, in every tree of the task and
+   * whoever reads it: Android's own ID of the window and of the node in it. Another epoch or
+   * watch gives the node the same one, and no other node ever gets it. Empty when the guest
+   * cannot say.
+   * </pre>
+   *
+   * <code>string stable_id = 36;</code>
+   */
+  private void clearStableId() {
+    
+    stableId_ = getDefaultInstance().getStableId();
+  }
+  /**
+   * <pre>
+   * What names the node for as long as its window and it live, in every tree of the task and
+   * whoever reads it: Android's own ID of the window and of the node in it. Another epoch or
+   * watch gives the node the same one, and no other node ever gets it. Empty when the guest
+   * cannot say.
+   * </pre>
+   *
+   * <code>string stable_id = 36;</code>
+   * @param value The bytes for stableId to set.
+   */
+  private void setStableIdBytes(
+      com.google.protobuf.ByteString value) {
+    checkByteStringIsUtf8(value);
+    stableId_ = value.toStringUtf8();
     
   }
 
@@ -3522,6 +3605,90 @@ public  final class AccessibilityNode extends
       return this;
     }
 
+    /**
+     * <pre>
+     * What names the node for as long as its window and it live, in every tree of the task and
+     * whoever reads it: Android's own ID of the window and of the node in it. Another epoch or
+     * watch gives the node the same one, and no other node ever gets it. Empty when the guest
+     * cannot say.
+     * </pre>
+     *
+     * <code>string stable_id = 36;</code>
+     * @return The stableId.
+     */
+    @java.lang.Override
+    public java.lang.String getStableId() {
+      return instance.getStableId();
+    }
+    /**
+     * <pre>
+     * What names the node for as long as its window and it live, in every tree of the task and
+     * whoever reads it: Android's own ID of the window and of the node in it. Another epoch or
+     * watch gives the node the same one, and no other node ever gets it. Empty when the guest
+     * cannot say.
+     * </pre>
+     *
+     * <code>string stable_id = 36;</code>
+     * @return The bytes for stableId.
+     */
+    @java.lang.Override
+    public com.google.protobuf.ByteString
+        getStableIdBytes() {
+      return instance.getStableIdBytes();
+    }
+    /**
+     * <pre>
+     * What names the node for as long as its window and it live, in every tree of the task and
+     * whoever reads it: Android's own ID of the window and of the node in it. Another epoch or
+     * watch gives the node the same one, and no other node ever gets it. Empty when the guest
+     * cannot say.
+     * </pre>
+     *
+     * <code>string stable_id = 36;</code>
+     * @param value The stableId to set.
+     * @return This builder for chaining.
+     */
+    public Builder setStableId(
+        java.lang.String value) {
+      copyOnWrite();
+      instance.setStableId(value);
+      return this;
+    }
+    /**
+     * <pre>
+     * What names the node for as long as its window and it live, in every tree of the task and
+     * whoever reads it: Android's own ID of the window and of the node in it. Another epoch or
+     * watch gives the node the same one, and no other node ever gets it. Empty when the guest
+     * cannot say.
+     * </pre>
+     *
+     * <code>string stable_id = 36;</code>
+     * @return This builder for chaining.
+     */
+    public Builder clearStableId() {
+      copyOnWrite();
+      instance.clearStableId();
+      return this;
+    }
+    /**
+     * <pre>
+     * What names the node for as long as its window and it live, in every tree of the task and
+     * whoever reads it: Android's own ID of the window and of the node in it. Another epoch or
+     * watch gives the node the same one, and no other node ever gets it. Empty when the guest
+     * cannot say.
+     * </pre>
+     *
+     * <code>string stable_id = 36;</code>
+     * @param value The bytes for stableId to set.
+     * @return This builder for chaining.
+     */
+    public Builder setStableIdBytes(
+        com.google.protobuf.ByteString value) {
+      copyOnWrite();
+      instance.setStableIdBytes(value);
+      return this;
+    }
+
     // @@protoc_insertion_point(builder_scope:dsa.control.v1.AccessibilityNode)
   }
   @java.lang.Override
@@ -3573,13 +3740,14 @@ public  final class AccessibilityNode extends
             "liveRegion_",
             "paneTitle_",
             "window_",
+            "stableId_",
           };
           java.lang.String info =
-              "\u0000#\u0000\u0000\u0001##\u0000\u0002\u0000\u0001\u000b\u0002+\u0003\u0208\u0004" +
+              "\u0000$\u0000\u0000\u0001$$\u0000\u0002\u0000\u0001\u000b\u0002+\u0003\u0208\u0004" +
               "\u0208\u0005\u0208\u0006\u0208\u0007\u0208\b\t\t\u0007\n\u0007\u000b\u0007\f\u0007" +
               "\r\u0007\u000e\u0007\u000f\u0007\u0010\u0007\u0011\u0007\u0012\u0007\u0013\u0007" +
               "\u0014\u0007\u0015\t\u0016,\u0017\u0208\u0018\u0007\u0019\u0004\u001a\u0004\u001b" +
-              "\u0007\u001c\u000b\u001d\u0007\u001e\u0208\u001f\t \t!\u0004\"\u0208#\t";
+              "\u0007\u001c\u000b\u001d\u0007\u001e\u0208\u001f\t \t!\u0004\"\u0208#\t$\u0208";
           return newMessageInfo(DEFAULT_INSTANCE, info, objects);
       }
       // fall through

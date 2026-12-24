@@ -123,6 +123,12 @@ pub struct FrameTexture {
     pub width: u32,
     #[prost(uint32, tag = "5")]
     pub height: u32,
+    /// Every frame in this texture is known to hold no secure layer (a FLAG_SECURE window or a
+    /// secure surface). A window whose frames change in that gets another texture, so a texture
+    /// never holds frames of both kinds. Unset: they may hold one, and a picture TakeScreenshot
+    /// takes of the window is black.
+    #[prost(bool, tag = "6")]
+    pub no_secure_layer: bool,
 }
 /// Window manager to window host: a new frame of the task is in the texture. The window
 /// manager does not write the texture again until the window host answers FramePresented.
@@ -334,6 +340,42 @@ pub struct PadInput {
     pub right_x: i32,
     #[prost(int32, tag = "8")]
     pub right_y: i32,
+}
+/// Window manager to window host: read the frame the task's window shows, for a picture of the
+/// app (TakeScreenshot), and answer with WindowFrameCaptured naming `capture_id`. The window is
+/// not activated, shown or moved; a covered or minimized window is read all the same.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct CaptureWindowFrame {
+    #[prost(int32, tag = "1")]
+    pub task_id: i32,
+    #[prost(uint64, tag = "2")]
+    pub capture_id: u64,
+}
+/// Window host to window manager: the whole frame the task's window shows, as a PNG in the task's
+/// pixels, and the scale the window shows it at (`scale_num` window pixels per `scale_den` task
+/// pixels); or why there is none (`error`), or that the window shows no frame yet (no size and no
+/// `error`). A frame that is not known to hold no secure layer comes as its size and scale alone,
+/// without `png`.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct WindowFrameCaptured {
+    #[prost(int32, tag = "1")]
+    pub task_id: i32,
+    #[prost(uint64, tag = "2")]
+    pub capture_id: u64,
+    #[prost(bytes = "vec", tag = "3")]
+    pub png: ::prost::alloc::vec::Vec<u8>,
+    #[prost(uint32, tag = "4")]
+    pub width: u32,
+    #[prost(uint32, tag = "5")]
+    pub height: u32,
+    #[prost(uint32, tag = "6")]
+    pub scale_num: u32,
+    #[prost(uint32, tag = "7")]
+    pub scale_den: u32,
+    #[prost(string, tag = "8")]
+    pub error: ::prost::alloc::string::String,
+    #[prost(bool, tag = "9")]
+    pub no_secure_layer: bool,
 }
 /// Window host to window manager: how the task's window took the keys of PressWindowKeys
 /// `press_id`.
@@ -848,13 +890,16 @@ pub struct SurfaceAnswer {
     pub has_sync_refresh: bool,
     #[prost(uint32, tag = "37")]
     pub statistics_sync_refresh: u32,
+    /// The frame read back is known to hold no secure layer (FrameTexture's `no_secure_layer`).
+    #[prost(bool, tag = "38")]
+    pub no_secure_layer: bool,
 }
 /// The one message type on the wire. Each frame carries exactly one.
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct Envelope {
     #[prost(
         oneof = "envelope::Body",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 30, 31, 32, 33, 34, 35, 36, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 30, 31, 32, 33, 34, 35, 36, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80"
     )]
     pub body: ::core::option::Option<envelope::Body>,
 }
@@ -952,6 +997,10 @@ pub mod envelope {
         SetAppColor(super::SetAppColor),
         #[prost(message, tag = "78")]
         WindowPresented(super::WindowPresented),
+        #[prost(message, tag = "79")]
+        CaptureWindowFrame(super::CaptureWindowFrame),
+        #[prost(message, tag = "80")]
+        WindowFrameCaptured(super::WindowFrameCaptured),
     }
 }
 /// The protocol version. CURRENT goes up when the meaning of existing messages changes.
