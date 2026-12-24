@@ -13,8 +13,7 @@ use windows_sys::Win32::System::Threading::{
     CreateEventW, SetEvent, WaitForSingleObject, INFINITE,
 };
 
-/// A page, and one more for the counts of a build that has them.
-const LEN: usize = if cfg!(feature = "counts") { 8192 } else { 4096 };
+const LEN: usize = crate::pass::CHANNEL_LEN;
 const _: () = assert!(std::mem::size_of::<Slot>() <= LEN);
 
 /// The host's clock, which both processes of a channel read alike, in nanoseconds.

@@ -1048,7 +1048,7 @@ impl Threads {
         if mapped == libc::MAP_FAILED {
             return Err(Error::last_os_error().into());
         }
-        // SAFETY: the file is this thread's channel's, and its page is the thread's own.
+        // SAFETY: the file is this thread's channel's, and its place is the thread's own.
         let channel = unsafe {
             Channel::open_at(
                 [file.into_raw_fd() as usize, NONE, NONE],
