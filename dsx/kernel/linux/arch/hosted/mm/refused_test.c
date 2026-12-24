@@ -184,12 +184,9 @@ static int __init records_are_refused(void)
 	/* Also once a block was taken as a whole, which no split says. */
 	whole = raw_pages(GFP_NOWAIT, MAX_PAGE_ORDER);
 	expect(!hosted_records_test_missing(), "a block has no records after one was taken whole");
-	while (!hosted_records_test_withheld()) {
-		page = raw_pages(GFP_NOWAIT, pageblock_order);
-		if (!page)
-			break;
+	/* Until there are none: those that nobody used went away in time, and none of them is taken. */
+	while ((page = raw_pages(GFP_NOWAIT, pageblock_order)))
 		list_add(&page->lru, &pages);
-	}
 	expect(hosted_records_test_withheld(), "blocks without records were given out");
 	expect(!hosted_records_again(), "blocks came back while the host refused their records");
 	expect(!hosted_records_test_missing(), "a block in use has no records");
