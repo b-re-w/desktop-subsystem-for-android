@@ -640,6 +640,17 @@ jobs:
         working-directory: dsx
         run: cargo test --no-fail-fast -p dsx-api -p dsx-base -p dsx-files -p dsx-hal -p dsx-kernel -p dsx-memory -p dsx-process -p dsx-proxy -p dsx-syscall -p dsx-window
 
+      # macOS keeps programs from the local network until their user allows them, except those of
+      # the administrator, and a runner has no user to ask. The one test that sends to everybody
+      # there is left out above and runs with sudo here.
+      - name: Test hearing what is sent to everybody on the network
+        if: ${{ !cancelled() && needs.changes.outputs.macos == 'true' }}
+        timeout-minutes: 10
+        working-directory: dsx
+        env:
+          CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER: sudo
+        run: cargo test -p dsx-kernel --test apart -- --ignored --nocapture
+
       # "Test the Rust code" fails on formatting already; here it must not hide what the
       # build and the tests say.
       - name: Check formatting

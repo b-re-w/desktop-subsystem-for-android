@@ -236,7 +236,28 @@ fn fr28_datagrams_to_a_port_the_host_has_at_localhost_are_the_guests_everywhere_
         let local = UdpSocket::bind((LOCALHOST, 0)).unwrap();
         local.send_to(b"host", (LOCALHOST, port)).unwrap();
         assert_eq!(host.recv_from(&mut [0; 100]).unwrap().0, 4);
-        // What is sent to everybody on the network is heard once, and a group's while it is one.
+        guest.links.close(link);
+    }
+}
+
+/// What is sent to everybody on the network is heard once.
+///
+/// macOS lets a program send to the local network when its user allowed it, when a terminal
+/// started it or when it runs as the administrator. A CI runner's programs are none of these, so
+/// CI runs this one there with sudo.
+#[test]
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "needs macOS's permission for the local network, which CI has with sudo"
+)]
+fn fr28_datagrams_to_everybody_are_heard_beside_a_program_at_localhost() {
+    let own = own_address();
+    let guest = Guest::new();
+    for (ipv6, shared) in [(false, false), (true, false), (false, true)] {
+        let host = UdpSocket::bind((LOCALHOST, 0)).unwrap();
+        let port = host.local_addr().unwrap().port();
+        let link = guest.datagrams(every(ipv6, port), shared).unwrap();
+        let asks = UdpSocket::bind((own, 0)).unwrap();
         asks.set_broadcast(true).unwrap();
         asks.send_to(b"all", (Ipv4Addr::BROADCAST, port)).unwrap();
         asks.send_to(b"one", (own, port)).unwrap();
