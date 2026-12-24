@@ -43,7 +43,11 @@ install_dsa() {
 # The desktop is one color with nothing on it, so whatever else a picture shows is a window.
 background=204060
 
+# Whether the session's keyring is open. It asks nobody while there is none: the bus would start a
+# locked one for the question, and the one that is opened with the password could not take its place.
 has_a_keyring() {
+    [[ "$(gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus \
+        --method org.freedesktop.DBus.NameHasOwner org.freedesktop.secrets)" == *true* ]] || return 1
     [[ "$(gdbus call --session --dest org.freedesktop.secrets --object-path /org/freedesktop/secrets \
         --method org.freedesktop.Secret.Service.ReadAlias default 2>&1)" == *collection* ]]
 }
@@ -59,7 +63,10 @@ open_session() {
     # DSA keeps the key of the disk Android's data is on in the user's keyring, which a sign-in with a
     # password opens on a desktop. The password is of this session's own, new keyring only. The keyring
     # is still open when a session was opened here before.
-    has_a_keyring || printf 'a test keyring\n' | gnome-keyring-daemon --unlock --components=secrets
+    if ! has_a_keyring; then
+        printf 'a test keyring\n' | gnome-keyring-daemon --unlock --components=secrets
+        gdbus wait --session --timeout 30 org.freedesktop.secrets || true
+    fi
     has_a_keyring || { echo "::error::the session has no keyring to keep keys in"; exit 1; }
     # The debug protocol lets pictures of the desktop be taken, and only a renderer that draws has any to
     # give: the headless desktop's own default draws nothing.
