@@ -397,7 +397,9 @@ impl fmt::Write for Short {
     }
 }
 
-/// Says that another fault followed the first, and where. It takes no lock and allocates nothing:
+/// Says that another fault followed the first, and where. The words are others than those of
+/// [`Fault`], as this line may be out before that one and who looks for the fault's place is to
+/// find the first. It takes no lock and allocates nothing:
 /// the thread is in the host's handler of the fault.
 fn tell_followed(at: u64, made: bool) {
     let mut line = Short {
@@ -407,7 +409,7 @@ fn tell_followed(at: u64, made: bool) {
     let _ = match made {
         false => writeln!(
             line,
-            "another fault of the kernel followed at image offset {at:#x}"
+            "another fault of the kernel followed, at offset {at:#x} of its image"
         ),
         true => writeln!(
             line,

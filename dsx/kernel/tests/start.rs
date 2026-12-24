@@ -772,7 +772,7 @@ fn nfr5_the_first_fault_is_kept_when_another_processor_faults_after_it() {
     let (status, said) = ended_alone(NAME, CHILD, "1");
     assert!(status.success(), "{status}: {said}");
     let line = format!(
-        "another fault of the kernel followed at image offset {:#x}",
+        "another fault of the kernel followed, at offset {:#x} of its image",
         CODE + second as u64 - 2
     );
     let told = said.lines().filter(|said| **said == line).count();
