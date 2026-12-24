@@ -49,10 +49,10 @@ if grep -Eiq 'Start-Sleep|sleep [0-9]' "$script"; then
   exit 1
 fi
 # A window, closed, the renderer stops, a window: in that order, and the framework started once.
-order="$(grep -nF -e 'Invoke-Dsa launch $Package --wait-first-frame' -e '$wmProcess.CloseMainWindow()' \
+order="$(grep -nF -e 'Invoke-Dsa launch $Package --wait-first-frame' -e '$window.CloseMainWindow()' \
   -e '$renderer.WaitForExit($RestTimeout * 1000)' "$script" | sed -n '1,4p' | cut -d: -f2- | sed 's/^ *//' | cut -c1-24)"
 [[ "$order" == 'Invoke-Dsa launch $Packa
-if (-not $wmProcess.Clos
+if (-not $window -or -no
 if (-not $renderer.WaitF
 Invoke-Dsa launch $Packa' ]] || { echo "the boot does not open a window again after the renderer rested: $order"; exit 1; }
 grep -Fq "'Entered the Android system server!'" "$script"
