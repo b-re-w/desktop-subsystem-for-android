@@ -10,6 +10,7 @@ use crate::partition::{self, Ran};
 use crate::x86_64::{Left, Reg, Value, TOP_TABLE, X64};
 use crate::{Error, SyscallTrap};
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
 use windows_sys::Win32::System::Hypervisor::*;
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
@@ -31,6 +32,7 @@ const INVALID_OPCODE: u64 = 6;
 /// The processor's exceptions, vectors 0 to 31, without the non-maskable interrupt (2).
 const EXCEPTIONS: u64 = 0xFFFF_FFFB;
 const E_NOTIMPL: i32 = 0x8000_4001u32 as i32;
+const WHV_E_INSUFFICIENT_BUFFER: i32 = 0x8037_0301u32 as i32;
 
 /// A partition of the Windows Hypervisor Platform.
 pub struct Partition {
@@ -483,8 +485,7 @@ unsafe impl partition::Hypervisor for Partition {
 
     fn save(&self, index: u32) -> Result<Registers, Error> {
         let values = self.values(index)?;
-        let mut area = self.area(index)?;
-        area.shrink_to_fit();
+        let area = self.area(index)?;
         Ok(Registers { values, area })
     }
 
@@ -666,25 +667,37 @@ unsafe impl partition::Hypervisor for Partition {
     }
 
     fn area(&self, index: u32) -> Result<Vec<u8>, Error> {
-        // Longer than any processor's area: the largest, with AVX-512 and the tile registers,
-        // is below 12 KiB.
-        let mut area = vec![0u8; 16384];
-        let mut written = 0u32;
+        // How long an area is on this computer, once one was read. A longer allocation that is
+        // cut after the call leaves the heap with rests that nothing fills: three times the area
+        // for each thread, and it takes longer to clear.
+        static LEN: AtomicU32 = AtomicU32::new(0);
         let call = platform_call("WHvGetVirtualProcessorXsaveState\0")?;
         // SAFETY: this is the signature the platform documents for the call.
         let call: GetArea = unsafe { std::mem::transmute(call) };
-        // SAFETY: the buffer is as long as the call is told.
-        check("WHvGetVirtualProcessorXsaveState", unsafe {
-            call(
-                self.handle,
-                index,
-                area.as_mut_ptr().cast(),
-                area.len() as u32,
-                &mut written,
-            )
-        })?;
-        area.truncate(written as usize);
-        Ok(area)
+        loop {
+            // The registers every processor has and the header of the area, before one was read.
+            let len = LEN.load(Ordering::Relaxed).max(576);
+            let mut area = vec![0u8; len as usize];
+            let mut written = 0u32;
+            // SAFETY: the buffer is as long as the call is told.
+            let code = unsafe {
+                call(
+                    self.handle,
+                    index,
+                    area.as_mut_ptr().cast(),
+                    len,
+                    &mut written,
+                )
+            };
+            // It then says how long the area is.
+            if code == WHV_E_INSUFFICIENT_BUFFER && written > len {
+                LEN.fetch_max(written, Ordering::Relaxed);
+                continue;
+            }
+            check("WHvGetVirtualProcessorXsaveState", code)?;
+            area.truncate(written as usize);
+            return Ok(area);
+        }
     }
 
     fn set_area(&self, index: u32, area: &[u8]) -> Result<(), Error> {
@@ -833,6 +846,26 @@ mod tests {
         };
         assert!(code >= 0, "counters: {code:#x}");
         counters.NestedPageFaultIntercepts.Count
+    }
+
+    #[test]
+    fn nfr1_a_threads_registers_are_kept_in_no_more_than_they_take() {
+        if !Partition::available() {
+            eprintln!("skipped: this computer's hypervisor is off");
+            return;
+        }
+        let compartment = crate::Compartment::new(SyscallTrap::Target).unwrap();
+        let thread = compartment.thread(0x40_0000, 0x60_0000).unwrap();
+        let held = thread.host().sit().unwrap();
+        let hypervisor = &held.partition().hypervisor;
+        // The first may find how long an area is.
+        for _ in 0..2 {
+            let saved = hypervisor.save(held.index).unwrap();
+            assert!(saved.area.len() >= 576);
+            assert_eq!(saved.area.capacity(), saved.area.len());
+            hypervisor.put(held.index, &saved).unwrap();
+            assert_eq!(hypervisor.area(held.index).unwrap(), saved.area);
+        }
     }
 
     #[test]
