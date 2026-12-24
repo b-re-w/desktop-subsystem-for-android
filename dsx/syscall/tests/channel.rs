@@ -298,6 +298,63 @@ fn fr49_a_thread_let_go_rings_for_each_request_however_soon_it_is_answered() {
     assert!(answered);
 }
 
+/// The kernel's side waits awake for a moment and lets the thread go when that is over, which may be while
+/// the thread is in the middle of asking. That request is seen then, or rings.
+#[cfg(target_os = "linux")]
+#[test]
+fn nfr5_a_thread_that_asks_as_it_is_let_go_is_heard() {
+    const ROUNDS: u64 = 200_000;
+    // SAFETY: plain values; the descriptor is this test's own until its end.
+    let bell = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) };
+    assert!(bell >= 0);
+    let channel = Arc::new(Channel::create(Duration::from_micros(1)).unwrap());
+    // SAFETY: the bell is closed after the thread that asks has ended.
+    unsafe { channel.rings(bell as usize) };
+    let caller = {
+        let channel = channel.clone();
+        std::thread::spawn(move || {
+            (0..ROUNDS).all(|number| {
+                // Before, at and after the end of that moment, whatever the processor.
+                (0..number % 256).for_each(|_| std::hint::spin_loop());
+                channel.call(call(number)).is_some()
+            })
+        })
+    };
+    let mut lost = None;
+    'rounds: for number in 0..ROUNDS {
+        if !channel.asks_soon() {
+            channel.will_ring();
+            while !channel.asked() {
+                let mut waits = libc::pollfd {
+                    fd: bell,
+                    events: libc::POLLIN,
+                    revents: 0,
+                };
+                // SAFETY: one entry, which lives for the call.
+                let rung = unsafe { libc::poll(&mut waits, 1, 10_000) };
+                let mut count = 0u64;
+                // SAFETY: the eight bytes live for the call, which does not wait.
+                unsafe { libc::read(bell, std::ptr::from_mut(&mut count).cast(), 8) };
+                if rung == 0 {
+                    lost = Some((number, channel.stage()));
+                    break 'rounds;
+                }
+            }
+        }
+        assert!(matches!(channel.take_asked(), Some(Request::Syscall(_))));
+        channel.reply(Reply::Return(number));
+    }
+    // Closed only for a caller that nobody would answer.
+    if lost.is_some() {
+        channel.close();
+    }
+    let answered = caller.join().unwrap();
+    // SAFETY: nobody rings it any more.
+    unsafe { libc::close(bell) };
+    assert_eq!(lost, None, "this request did not ring");
+    assert!(answered);
+}
+
 /// Who changes the process's memory is woken as a thread asks for what needs it, and by no other
 /// request, nor by one whose change the kernel's process makes itself.
 #[cfg(target_os = "linux")]

@@ -663,7 +663,10 @@ impl Channel {
             .ok()?;
         match away {
             true => self.shared.ring(),
-            false => self.wake(Side::Kernel),
+            false => match self.unheard() {
+                true => self.shared.ring(),
+                false => self.wake(Side::Kernel),
+            },
         }
         // Another thread of this process is to change its memory before the answer comes.
         let mapped = changes_memory && self.shared.wake_mapper();
@@ -798,6 +801,12 @@ impl Channel {
         slot.state
             .compare_exchange(CALLED, TAKEN, Ordering::SeqCst, Ordering::SeqCst)
             .ok()?;
+        // The thread took the mark away as it asked, unless it was let go only then. It is not let go
+        // by the next answer for that.
+        let asleep = self.asleep(Side::Kernel);
+        if asleep.load(Ordering::SeqCst) == AWAY {
+            asleep.store(0, Ordering::SeqCst);
+        }
         Some(match slot.kind.load(Ordering::Relaxed) {
             START => Request::Start {
                 place: self.word(0) as u32,
@@ -975,9 +984,17 @@ impl Channel {
 
     /// The thread, which was answered, rings its process's bell when it next asks, as after
     /// [`Channel::let_go`]. It may have asked just before without: whoever is to wait looks at
-    /// [`Channel::asked`] first.
+    /// [`Channel::asked`] first. One that is about to ask then sees this once it has.
     pub fn will_ring(&self) {
         self.asleep(Side::Kernel).store(AWAY, Ordering::SeqCst);
+    }
+
+    /// Whether the kernel's side let the thread go while it was asking, and has not taken what it asked:
+    /// it waits for the bell. The kernel's side says so and then looks for a request, and the thread
+    /// asks and then looks here. One of the two always sees the other.
+    fn unheard(&self) -> bool {
+        self.asleep(Side::Kernel).load(Ordering::SeqCst) == AWAY
+            && self.slot().state.load(Ordering::SeqCst) == CALLED
     }
 
     /// The nanoseconds a thread that was let go ran since this was last asked, in its own code and
