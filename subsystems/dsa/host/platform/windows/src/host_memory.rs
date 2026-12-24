@@ -22,6 +22,7 @@
 //! (`dsa_host_core::memory::breakdown`).
 
 use dsa_host_core::memory::{HostProcessMemory, HostRole};
+#[cfg(windows)]
 use dsa_protocol::host_api::types::GuestProcess;
 
 use crate::host_config::{GUEST_PROGRAM, KERNEL_PROGRAM};
