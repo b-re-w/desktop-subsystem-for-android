@@ -1047,6 +1047,10 @@ impl crate::guests::Process for Guest {
         Some(gone.is_ok())
     }
 
+    fn begun(&self, thread: &Channel) -> bool {
+        matches!(locked(&self.started).ids.get(&key(thread)), Some(Some(_)))
+    }
+
     fn placed(&self, thread: &Channel, said: u32) -> u32 {
         self.id_of(thread).unwrap_or(said)
     }

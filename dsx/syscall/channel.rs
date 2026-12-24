@@ -955,6 +955,10 @@ impl Channel {
     /// Whether the thread asks within the moment that a side waits awake, or has: the kernel's side
     /// waits no longer. When it does not, [`Channel::will_ring`] has it heard of.
     pub fn asks_soon(&self) -> bool {
+        // Nor is it to ring for what this side sees by itself.
+        let _ =
+            self.asleep(Side::Kernel)
+                .compare_exchange(AWAY, 0, Ordering::SeqCst, Ordering::SeqCst);
         let start = self.shared.now();
         loop {
             for _ in 0..32 {

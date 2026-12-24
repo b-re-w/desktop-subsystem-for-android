@@ -481,7 +481,7 @@ impl Leader {
         drop(self.table());
     }
 
-    /// The process's bell rang: maybe a thread could not be made. It waits for nobody.
+    /// The process's bell rang: maybe a thread was made, or could not be. It waits for nobody.
     pub(crate) fn rung(&self) {
         self.rang.store(true, Ordering::SeqCst);
         fence(Ordering::SeqCst);
@@ -653,8 +653,9 @@ impl Leader {
 
     /// Maps a guest thread's run of the host's pages at `at`, the page of its channel, which is at byte
     /// `channel` of the channels' file, and its stacks, and starts the thread there with its filters. It is
-    /// one errand, which nobody waits for: `made` is told what became of it at once when it failed, and
-    /// else before the next errand or when somebody asks ([`Leader::made`]). An error here is that there
+    /// one errand, which nobody waits for: the bell rings once it is done, and `made` is told what became
+    /// of it then, or before the next errand or when somebody asks ([`Leader::made`]) if that is sooner.
+    /// The thread takes its filter meanwhile, so who is told is there when it runs. An error here is that there
     /// is nobody to make it; `made` is not told then.
     pub(crate) fn start(&self, at: u64, channel: u64, made: Made) -> Result<()> {
         const BOTH: libc::c_int = libc::PROT_READ | libc::PROT_WRITE;
@@ -689,7 +690,7 @@ impl Leader {
         let stack = at + THREAD_PAGES * PAGE;
         let clone = [flags as u64, stack, 0, 0, 0, 0];
         self.hand.errands.later(libc::SYS_clone, clone)?;
-        self.hand.errands.leave_quietly(self.own_from - BELL_BELOW);
+        self.hand.errands.leave(self.own_from - BELL_BELOW);
         table.making = Some(made);
         drop(table);
         fence(Ordering::SeqCst);
@@ -1063,6 +1064,62 @@ mod tests {
         // Whoever has another errand is told of its own.
         fails(&|| leader.close(3).unwrap());
         fails(&|| leader.made());
+        ends(&leader.hand.errands);
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
+
+    /// The bell rings as soon as a guest thread is there, and does not wait for what it says.
+    #[test]
+    fn nfr3_the_bell_rings_once_a_guest_thread_is_made() {
+        /// The thread's code: it ends at once.
+        unsafe extern "C" fn over(_stack: u64) -> ! {
+            loop {
+                // SAFETY: plain values; only this thread ends.
+                unsafe { libc::syscall(libc::SYS_exit, 0) };
+            }
+        }
+        let own_from = 960;
+        let pages_at = room(PAGES_LEN as u64);
+        let filters = Filters {
+            maker: Vec::new(),
+            thread: Vec::new(),
+        };
+        let (leader, given) = LeaderToBe::new(own_from, pages_at, room(STACK), &filters).unwrap();
+        let channels = empty_file().unwrap();
+        // SAFETY: as in the test of a thread that cannot be made.
+        let bell = unsafe {
+            let bell = OwnedFd::from_raw_fd(libc::eventfd(0, libc::EFD_CLOEXEC));
+            let theirs = [
+                (bell.as_raw_fd(), (own_from - BELL_BELOW) as RawFd),
+                (channels.as_raw_fd(), (own_from + CHANNELS) as RawFd),
+            ];
+            for (file, number) in theirs {
+                assert!(libc::fcntl(number, libc::F_GETFD) < 0);
+                assert!(libc::dup3(file, number, libc::O_CLOEXEC) >= 0);
+            }
+            map(&given.errands.pages, pages_at, over).unwrap();
+            let had = hold_signals();
+            begin(pages_at, given.errands.answers.as_raw_fd()).unwrap();
+            libc::pthread_sigmask(libc::SIG_SETMASK, &had, std::ptr::null_mut());
+            for (_, number) in theirs {
+                libc::close(number);
+            }
+            bell
+        };
+        // The pipe ends with the thread: nobody else has the end that it writes.
+        drop(given);
+        let mut child = std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
+        let leader = leader.of(Arc::new(Peer::of(&child).unwrap()));
+        let (tell, told) = std::sync::mpsc::channel();
+        let made: Made = Box::new(move |made| tell.send(made).unwrap());
+        leader.start(room(THREAD_PAGES * PAGE), 0, made).unwrap();
+        hear(&bell, "that the thread is there");
+        leader.rung();
+        assert!(told.try_recv().expect("it is told of by then").unwrap() > 0);
         ends(&leader.hand.errands);
         child.kill().unwrap();
         child.wait().unwrap();

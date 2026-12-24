@@ -258,6 +258,12 @@ pub trait Process: Send + Sync + 'static {
         None
     }
 
+    /// Whether the host has made the thread on `thread` that it was asked for, so that it says that it
+    /// runs in a moment ([`Request::Start`]). On a host that rings the process's bell for that.
+    fn begun(&self, _thread: &Channel) -> bool {
+        false
+    }
+
     /// Where the thread on `thread`, which says that it runs at `said`, really is: a host that made
     /// the thread itself knows ([`Process::place_thread_host`]).
     fn placed(&self, _thread: &Channel, said: u32) -> u32 {
@@ -924,6 +930,8 @@ struct Away<P> {
     /// It does what it was told before its code runs on ([`Guests::tell`]), which waits for nothing:
     /// it is not taken out of that.
     told: bool,
+    /// The host has yet to make it: the kernel's task goes on once it has ([`Process::begun`]).
+    starts: bool,
     /// It was taken out of its code for another thread, which goes on once it asked ([`Until::Out`]).
     taken: bool,
     /// When it was let go, or its time was last asked ([`Spaces::ran`]).
@@ -938,9 +946,12 @@ struct Waiter<P> {
 }
 
 impl<P: Process> Away<P> {
-    /// Whether the thread's code runs no more: it asked, or its process stands.
+    /// Whether the thread's code runs no more: it asked, or its process stands. Or it is there now and
+    /// asks in a moment.
     fn back(&self) -> bool {
-        self.channel.asked() || self.guest.stands()
+        self.channel.asked()
+            || self.guest.stands()
+            || self.starts && self.guest.begun(&self.channel)
     }
 }
 
@@ -1518,6 +1529,7 @@ impl<H: Host> Guests<H> {
                     asked: false,
                     code: false,
                     told: false,
+                    starts: false,
                     taken: false,
                     since: std::time::Instant::now(),
                 },
@@ -1534,8 +1546,9 @@ impl<H: Host> Guests<H> {
     ///
     /// On a host whose threads run free the kernel's processor waits for it awake for a moment and no
     /// longer: then the thread is away ([`Left::Away`]) until it says that it did, as when its code
-    /// runs, and only its own task waits for it. For one that begins it does not wait awake at all: the
-    /// host has yet to make it, which takes longer.
+    /// runs, and only its own task waits for it. For one that begins it does not wait awake until the host
+    /// has made it, which takes longer. The host says so then, while the thread takes its filter, so that
+    /// the kernel's processor is there when the thread asks for its registers.
     fn tell(&self, thread: u64, known: &mut Thread<H::Process>) -> Option<Left> {
         loop {
             if known.telling.is_none() {
@@ -1543,9 +1556,11 @@ impl<H: Host> Guests<H> {
                 known.telling = Some(what);
                 known.channel.reply(reply);
             }
-            let asks = |known: &Thread<H::Process>| match known.telling {
-                Some(Telling::Start) => known.channel.asked(),
-                _ => known.channel.asks_soon(),
+            let begun =
+                !matches!(known.telling, Some(Telling::Start)) || known.guest.begun(&known.channel);
+            let asks = |known: &Thread<H::Process>| match begun {
+                true => known.channel.asks_soon(),
+                false => known.channel.asked(),
             };
             let request = if !self.host.runs_free() {
                 known.channel.next()
@@ -1563,6 +1578,7 @@ impl<H: Host> Guests<H> {
                         asked: false,
                         code: false,
                         told: true,
+                        starts: !begun,
                         taken: false,
                         since: std::time::Instant::now(),
                     },
@@ -3578,6 +3594,7 @@ impl<H: Host> Spaces for Guests<H> {
                     asked: false,
                     code: true,
                     told: false,
+                    starts: false,
                     taken: false,
                     since: std::time::Instant::now(),
                 },
@@ -4225,6 +4242,7 @@ mod tests {
     use dsx_kernel::spaces;
     #[cfg(target_arch = "x86_64")]
     use dsx_syscall::Call;
+    use std::sync::atomic::AtomicBool;
 
     /// A host that starts no process: what these tests ask of a space needs none.
     struct NoHost;
@@ -4239,6 +4257,8 @@ mod tests {
         silent: Arc<Mutex<()>>,
         /// How long each of its threads ran.
         ran: AtomicU64,
+        /// The host has made the thread it was asked for.
+        begun: AtomicBool,
     }
 
     impl Host for NoHost {
@@ -4302,6 +4322,10 @@ mod tests {
 
         fn stop(&self, _place: u32) {}
 
+        fn begun(&self, _thread: &Channel) -> bool {
+            self.begun.load(Ordering::Relaxed)
+        }
+
         fn clock(&self) -> u64 {
             2 * self.ran.load(Ordering::Relaxed)
         }
@@ -4355,6 +4379,7 @@ mod tests {
                 asked: false,
                 code: true,
                 told: false,
+                starts: false,
                 taken: false,
                 since: began,
             },
@@ -4373,6 +4398,40 @@ mod tests {
         assert!(own <= began.elapsed().as_nanos() as u64, "{own}");
         assert_eq!(host, 0);
         assert_eq!((guests.runs(4), guests.clock(4)), ([0, 0], 0));
+    }
+
+    /// The kernel's task goes on once the host has made its thread, which asks a moment later: that takes
+    /// a wake less in a row. One that is there and has not asked yet is waited for as any other.
+    #[test]
+    fn nfr3_a_new_thread_is_expected_from_when_the_host_made_it() {
+        let guests = Guests::with_host(NoHost);
+        let guest = Arc::new(NoProcess::default());
+        let channel = Arc::new(Channel::create(Channel::SPIN).unwrap());
+        channel.will_ring();
+        for (thread, starts) in [(3, true), (4, false)] {
+            locked(&guests.aways.held).threads.insert(
+                thread,
+                Away {
+                    channel: channel.clone(),
+                    guest: guest.clone(),
+                    place: 0,
+                    task: None,
+                    asked: false,
+                    code: false,
+                    told: true,
+                    starts,
+                    taken: false,
+                    since: std::time::Instant::now(),
+                },
+            );
+        }
+        let kept = |thread, task| matches!(guests.wait(thread, task), spaces::Waited::Kept);
+        assert!(kept(3, 30) && kept(4, 40));
+        guests.aways.rung();
+        assert!(locked(&guests.aways.held).woken.is_empty());
+        guest.begun.store(true, Ordering::Relaxed);
+        guests.aways.rung();
+        assert_eq!(locked(&guests.aways.held).woken, [30]);
     }
 
     #[test]
