@@ -191,6 +191,8 @@ struct Manner {
     /// What a thread does that is told to narrow its calls: it says that it did (0), says something
     /// else (1) or nothing any more.
     narrows: AtomicU64,
+    /// Told whenever the thread of a process waits for the kernel's side.
+    heard: (Mutex<()>, Condvar),
     /// The channel of the process made last.
     channel: Mutex<Option<Arc<Channel>>>,
     /// The memory of the kernel that the process made last shares.
@@ -210,6 +212,46 @@ struct Manner {
     /// The extended state of every thread, and how much longer than it is a thread says it is.
     state: Mutex<Vec<u8>>,
     longer: AtomicU64,
+}
+
+impl Manner {
+    /// Waits until the thread on `channel` has asked for something, or its channel is closed.
+    fn waits_until_asked(&self, channel: &Channel) {
+        let (_held, waited) = (self.heard.1)
+            .wait_timeout_while(self.heard.0.lock().unwrap(), SOON, |()| !channel.asked())
+            .unwrap();
+        assert!(
+            !waited.timed_out(),
+            "the process's thread asked for nothing in {SOON:?}; its channel is {}",
+            channel.stage()
+        );
+    }
+
+    fn hear(&self) {
+        let _held = self.heard.0.lock().unwrap();
+        self.heard.1.notify_all();
+    }
+}
+
+/// The thread of a process of a [`Fake`] host, while it runs. One that panics closes its channel, as a
+/// process that ends: nobody waits for it then.
+struct Acts(Arc<Manner>, Arc<Channel>);
+
+impl Acts {
+    fn request(&self, request: Request) -> Option<Reply> {
+        // Said once it waits, by when the request is there.
+        let waits = || self.0.hear();
+        self.1.request_or_after(request, Duration::ZERO, &waits)
+    }
+}
+
+impl Drop for Acts {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.1.close();
+            self.0.hear();
+        }
+    }
 }
 
 /// A host whose processes are only their answers: each applies its queue, or acts as [`Manner`]
@@ -271,13 +313,14 @@ impl<const OUTSIDE: bool> Host for Fake<OUTSIDE> {
         // The thread says it starts, gives and takes its extended state, and says that it did
         // whatever else it is told.
         std::thread::spawn(move || {
+            let acts = Acts(manner.clone(), theirs.clone());
             if manner.late.load(Ordering::SeqCst) {
                 manner.answers.pass();
             }
             let mut request = Request::Start { place: 0 };
             let mut called = false;
             theirs.stands_at(STANDS_AT);
-            while let Some(reply) = theirs.request(request) {
+            while let Some(reply) = acts.request(request) {
                 if let Reply::Narrow { .. } = reply {
                     request = match manner.narrows.load(Ordering::SeqCst) {
                         0 => Request::Done(0),
@@ -602,11 +645,7 @@ fn runs<const OUTSIDE: bool>(
         let left = guests.run(0, thread, &mut registers, set, &AtomicU64::new(0));
         set = false;
         match left {
-            Left::Away => {
-                while !channel.asked() {
-                    std::thread::yield_now();
-                }
-            }
+            Left::Away => manner.waits_until_asked(&channel),
             Left::Interrupt => {}
             left => return left,
         }
@@ -702,9 +741,7 @@ fn nfr5_a_thread_that_does_not_do_what_it_is_told_holds_up_no_processor() {
             guests.take(thread);
             seen.push(guests.wait(thread, 7) == Waited::Kept);
             manner.answers.open();
-            while !channel.asked() {
-                std::thread::yield_now();
-            }
+            manner.waits_until_asked(&channel);
             seen.push(guests.wait(thread, 7) == Waited::Asked);
             seen.push(run() == Left::Interrupt);
             guests.pass_narrow(thread, &[1; NARROWED_WORDS], false, false, false);
@@ -820,6 +857,7 @@ fn asks_and_has_not_asked(takes: impl FnOnce(&Guests<Fake>, u64) + Send) {
     let left = guests.run(0, thread, &mut registers, true, &AtomicU64::new(0));
     assert_eq!(left, Left::Away);
     let channel = (manner.channel.lock().unwrap().clone()).expect("the process was started");
+    manner.waits_until_asked(&channel);
     // Taken here, before the kernel looks.
     assert_eq!(channel.next(), Some(Request::Renewed));
     let (tell, told) = mpsc::channel();
