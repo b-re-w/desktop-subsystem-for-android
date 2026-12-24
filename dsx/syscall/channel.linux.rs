@@ -44,9 +44,27 @@ pub(crate) fn processor() -> usize {
     processor as usize
 }
 
-/// The nanoseconds the calling thread has run until now, in its program's code and in the host's
-/// kernel. It is asked with a call that needs nothing of the C library's.
-pub(crate) fn used() -> [u64; 2] {
+/// The nanoseconds the calling thread has run until now, to the moment. It is asked with a call that
+/// needs nothing of the C library's.
+pub(crate) fn used() -> u64 {
+    let mut now = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: the call writes one time.
+    unsafe {
+        libc::syscall(
+            libc::SYS_clock_gettime,
+            libc::CLOCK_THREAD_CPUTIME_ID,
+            &mut now,
+        )
+    };
+    now.tv_sec as u64 * 1_000_000_000 + now.tv_nsec as u64
+}
+
+/// [`used`], as the host shares it out between the thread's own code and the host's kernel. The host
+/// brings this up to date when the thread stops running, at its ticks, and when [`used`] is asked.
+pub(crate) fn parts() -> [u64; 2] {
     // SAFETY: a zeroed rusage is valid.
     let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
     // SAFETY: the call writes one rusage.

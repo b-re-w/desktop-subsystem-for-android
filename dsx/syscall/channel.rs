@@ -355,6 +355,13 @@ const CLOSED: u32 = 4;
 /// whose side cannot ring a bell is never let go.
 pub const AWAY: u32 = 2;
 
+/// How long a thread that was let go runs, in nanoseconds, before the host is asked again how much
+/// of it was its kernel's. The host itself finds that out at its ticks, which are no closer.
+const PARTED: u64 = 1_000_000;
+
+/// What `in_host` of a [`Slot`] is for a thread that ran in the host's kernel alone.
+const WHOLE: u64 = 1 << 16;
+
 /// What both processes map. A fresh mapping is all zeroes, which is an idle channel.
 #[repr(C, align(64))]
 pub(crate) struct Slot {
@@ -368,12 +375,56 @@ pub(crate) struct Slot {
     // while it is in one ([`Channel::waits_in`]).
     waits: AtomicU32,
     waits_in: [AtomicU64; 3 + ARGUMENTS],
-    // Of a thread the kernel let go: what the host had counted as its time when it had its last
-    // answer, and what it took since, until the kernel's side has it ([`Channel::ran`]).
-    used: [AtomicU64; 2],
+    // Of a thread the kernel let go: what its clock said when it had its last answer, and what it
+    // ran since, until the kernel's side has it ([`Channel::ran`]).
+    used: AtomicU64,
     ran: [AtomicU64; 2],
+    // How the host shared out the thread's time when it was last asked, how long the thread ran
+    // since then, and the part of the host's kernel between the last two times, of [`WHOLE`].
+    parts: [AtomicU64; 2],
+    unparted: AtomicU64,
+    in_host: AtomicU64,
     #[cfg(feature = "counts")]
     counts: counts::Kept,
+}
+
+impl Slot {
+    /// Counts what the calling thread, which was let go, ran since it had its last answer. How long
+    /// that is its own clock says to the moment. How much of it was the host's kernel's is what the
+    /// host says of the last [`PARTED`] or more: asking that takes longer than the clock does.
+    fn count(&self) {
+        let ran = host::used().saturating_sub(self.used.load(Ordering::Relaxed));
+        let unparted = (self.unparted.load(Ordering::Relaxed)).saturating_add(ran);
+        let asks = unparted >= PARTED;
+        self.unparted
+            .store(if asks { 0 } else { unparted }, Ordering::Relaxed);
+        if asks {
+            let now = host::parts();
+            let before = (self.parts.each_ref()).map(|part| part.load(Ordering::Relaxed));
+            for (part, now) in self.parts.iter().zip(now) {
+                part.store(now, Ordering::Relaxed);
+            }
+            if let Some(part) = part_in_host(before, now) {
+                self.in_host.store(part, Ordering::Relaxed);
+            }
+        }
+        let in_host = share(ran, self.in_host.load(Ordering::Relaxed));
+        self.ran[0].fetch_add(ran - in_host, Ordering::Relaxed);
+        self.ran[1].fetch_add(in_host, Ordering::Relaxed);
+    }
+}
+
+/// How much of the time between two answers of [`host::parts`] was the host's kernel's, of
+/// [`WHOLE`]. `None` when there was none between them.
+fn part_in_host(before: [u64; 2], now: [u64; 2]) -> Option<u64> {
+    let [own, host] = [0, 1].map(|at| u128::from(now[at].saturating_sub(before[at])));
+    let part = (host * u128::from(WHOLE)).checked_div(own + host)?;
+    u64::try_from(part).ok()
+}
+
+/// `part` of `ran`, which is never more than all of it: the words are in the guest's reach.
+fn share(ran: u64, part: u64) -> u64 {
+    (u128::from(ran) * u128::from(part.min(WHOLE)) / u128::from(WHOLE)) as u64
 }
 
 /// Which of the two sleepers a wake is for.
@@ -533,10 +584,7 @@ impl Channel {
         let away = slot.kernel_asleep.load(Ordering::SeqCst) == AWAY;
         if away {
             slot.kernel_asleep.store(0, Ordering::SeqCst);
-            for ((ran, used), now) in slot.ran.iter().zip(&slot.used).zip(host::used()) {
-                let more = now.saturating_sub(used.load(Ordering::Relaxed));
-                ran.fetch_add(more, Ordering::Relaxed);
-            }
+            slot.count();
         }
         #[cfg(feature = "counts")]
         slot.counts.asks();
@@ -626,14 +674,16 @@ impl Channel {
             .ok()?;
         // Let go with this answer: no processor of the kernel's is with it from here on.
         if slot.kernel_asleep.load(Ordering::SeqCst) == AWAY {
-            for (used, now) in slot.used.iter().zip(host::used()) {
-                used.store(now, Ordering::Relaxed);
-            }
+            slot.used.store(host::used(), Ordering::Relaxed);
         }
         Some(reply)
     }
 
     /// Waits for the guest thread's next request. `None` when the channel is closed.
+    ///
+    /// The request of a thread that was let go ([`Channel::let_go`]) is taken once it is there
+    /// ([`Channel::asked`]), and not waited for here: this side would sleep as one that did not let
+    /// the thread go, and the thread would neither ring nor count what it ran.
     pub fn next(&self) -> Option<Request> {
         self.take(None)
     }
