@@ -300,6 +300,24 @@ impl Platform for Fake {
         self.call(format!("sized {task_id}"));
         self.sized.push((task_id, size));
     }
+
+    fn own_host(&mut self, _package: &str) -> Option<(HostId, Self::Link)> {
+        None
+    }
+
+    fn programs_take_app_names(&self) -> bool {
+        true
+    }
+
+    fn opened_dpi(&mut self, _window: i32) -> Option<u32> {
+        None
+    }
+
+    fn knows_opening_monitor(&self) -> bool {
+        true
+    }
+
+    fn app_changed(&mut self, _app: &Self::App) {}
 }
 
 const PACKAGE: &str = "com.example.notes";

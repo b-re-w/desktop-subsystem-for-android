@@ -214,19 +214,17 @@ pub trait HostLauncher<A>: Send {
     /// window host then connects by itself.
     fn start(&mut self, package: &str, app: Option<&A>) -> Result<(), String>;
 
-    /// [`start`](Self::start), and which icon the program it ran shows. A launcher whose
-    /// programs always hold the app's icon has nothing to add.
-    fn start_showing(&mut self, package: &str, app: Option<&A>) -> Result<ProgramIcon, String> {
-        self.start(package, app).map(|()| ProgramIcon::AsGiven)
-    }
+    /// [`start`](Self::start), and which icon the program it ran shows: [`ProgramIcon::AsGiven`]
+    /// from a launcher whose programs always hold the app's icon.
+    fn start_showing(&mut self, package: &str, app: Option<&A>) -> Result<ProgramIcon, String>;
 
     /// The window host of `package` ended, and `app` is the app's name and icon as the guest
     /// last gave them. A program that could not take them while it ran takes them now.
-    fn ended(&mut self, _package: &str, _app: Option<&A>) {}
+    fn ended(&mut self, package: &str, app: Option<&A>);
 
     /// The process of `package`'s last window program has ended, after its connection: what
     /// [`ended`](Self::ended) could not do while the process held its file is done now.
-    fn exited(&mut self, _package: &str) {}
+    fn exited(&mut self, package: &str);
 }
 
 /// The window manager's end of one window host's connection.
@@ -1841,6 +1839,29 @@ impl<A: HostedApp + Send + 'static> Platform for Desktop<A> {
             sized(task_id, size, requests);
         }
     }
+
+    /// Every app has a window program of its own, which connects by itself.
+    fn own_host(&mut self, _package: &str) -> Option<(HostId, Self::Link)> {
+        None
+    }
+
+    /// A window program is a copy with the app's name and icon.
+    fn programs_take_app_names(&self) -> bool {
+        true
+    }
+
+    /// The window program reports its monitor.
+    fn opened_dpi(&mut self, _window: i32) -> Option<u32> {
+        None
+    }
+
+    /// Win32 windows are placed before they are shown.
+    fn knows_opening_monitor(&self) -> bool {
+        true
+    }
+
+    /// The launcher hears of the app when its program starts and when it ends.
+    fn app_changed(&mut self, _app: &Self::App) {}
 }
 
 #[cfg(test)]
