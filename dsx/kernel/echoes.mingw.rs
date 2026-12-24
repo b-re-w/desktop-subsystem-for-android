@@ -43,7 +43,7 @@ use windows_sys::Win32::System::Pipes::{
 };
 use windows_sys::Win32::System::Threading::{
     CloseThreadpoolWait, CreateEventW, CreateThreadpoolWait, SetThreadpoolWait,
-    PTP_CALLBACK_INSTANCE, PTP_WAIT,
+    WaitForSingleObject, INFINITE, PTP_CALLBACK_INSTANCE, PTP_WAIT,
 };
 use windows_sys::Win32::System::IO::{GetOverlappedResult, OVERLAPPED};
 
@@ -446,7 +446,6 @@ fn came(end: &Arc<End>, result: u32, count: usize) {
 /// Writes a whole message, and returns once the pipe has it. The thread pool is not told of
 /// it: the event's lowest bit says so.
 fn write(pipe: &Busy, message: &[u8]) -> Result<(), i32> {
-    let handle = pipe.handle().ok_or(GONE)?;
     let length = u32::try_from(message.len()).map_err(|_| TOO_LONG)?;
     // SAFETY: the call takes values only.
     let event = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
@@ -460,22 +459,33 @@ fn write(pipe: &Busy, message: &[u8]) -> Result<(), i32> {
     let mut written = 0;
     // SAFETY: the message and `under` stay where they are until the write is done, which this
     // waits for when it was not at once.
-    let error = unsafe {
-        if WriteFile(
+    let started = pipe.with(|handle| unsafe {
+        match WriteFile(
             handle,
             message.as_ptr(),
             length,
             std::ptr::null_mut(),
             &mut under,
-        ) != 0
-        {
-            0
-        } else {
-            match GetLastError() {
-                ERROR_IO_PENDING if GetOverlappedResult(handle, &under, &mut written, 1) != 0 => 0,
-                ERROR_IO_PENDING => GetLastError(),
-                error => error,
+        ) {
+            0 => GetLastError(),
+            _ => 0,
+        }
+    });
+    let error = match started {
+        // It is waited for without the pipe, which may be closed meanwhile: the write ends then.
+        // SAFETY: as above. How a write that is done went is read from `under` alone.
+        Some(ERROR_IO_PENDING) => unsafe {
+            WaitForSingleObject(event, INFINITE);
+            match GetOverlappedResult(std::ptr::null_mut(), &under, &mut written, 0) {
+                0 => GetLastError(),
+                _ => 0,
             }
+        },
+        Some(error) => error,
+        None => {
+            // SAFETY: made above, and nothing was started with it.
+            unsafe { CloseHandle(event) };
+            return Err(GONE);
         }
     };
     // SAFETY: made above, and the write is done.
@@ -518,7 +528,7 @@ impl Asker for Relay {
     }
 
     fn ended(&self) -> bool {
-        self.0.pipe.handle().is_none()
+        self.0.pipe.closed()
     }
 
     /// Sends the request, and returns once the guest process says whether the host took it, as
