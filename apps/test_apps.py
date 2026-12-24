@@ -6,6 +6,7 @@ import re
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 SPEC = importlib.util.spec_from_file_location("apps", HERE / "apps.py")
@@ -225,6 +226,18 @@ class DefaultAppsTests(unittest.TestCase):
             apps.fetch("documentsui")
         with self.assertRaises(apps.AppsError):
             apps.patch_tree("music", "/nowhere", "android17", "cp2a")
+
+    def test_fr42_a_server_that_is_too_busy_for_a_moment_does_not_end_an_apps_build(self):
+        asked = []
+        with tempfile.TemporaryDirectory() as folder, \
+                mock.patch.object(apps, "run", lambda *command, **_: asked.append(command)), \
+                mock.patch.object(apps, "release_apk", lambda project: project), \
+                mock.patch.object(apps, "write_record", lambda app, apk, out: apk):
+            (Path(folder) / "gradlew").touch()
+            apps.build("calculator", folder, src=folder)
+        self.assertEqual(1, len(asked))
+        for option in ("repository.max.tentatives", "network.retry.max.attempts"):
+            self.assertIn(f"-Dorg.gradle.internal.{option}=8", asked[0])
 
     def test_fr42_each_app_has_its_own_place_in_the_image(self):
         places = [a["image"] for a in self.manifest["apps"]]
