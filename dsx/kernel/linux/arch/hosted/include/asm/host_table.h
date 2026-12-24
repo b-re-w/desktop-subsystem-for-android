@@ -1058,6 +1058,13 @@ struct hosted_host {
 	 * the first processor's word when there are any.
 	 */
 	unsigned long (*queues_free)(unsigned long *queues, unsigned long capacity);
+	/*
+	 * Finds the first part of the `length` bytes from byte `at` of an open file that the host's disk has no
+	 * room for: a hole, or what is past the file's end. Returns where it begins, and writes where it
+	 * ends to `past`: the end of what was asked about, both, when there is none. The host may count what
+	 * is beside a hole in pieces of its own size as not in it.
+	 */
+	long (*file_hole)(unsigned long open, unsigned long at, unsigned long length, unsigned long *past);
 };
 
 #endif
