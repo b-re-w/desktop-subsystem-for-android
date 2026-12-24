@@ -1607,10 +1607,29 @@ message ClipboardSharing {
 // Host to guest: whether the user turned developer mode on. While it is on, the guest's adbd
 // listens on vsock port 5555, which the host bridges to a port on its loopback address;
 // while it is off, adbd is stopped. A guest boots with it off; the host says so when it is on,
-// each time the agent connects, and on every change after that. The control daemon handles it,
-// not the agent.
+// or was, each time the agent connects, and on every change after that. The control daemon has
+// init start or stop adbd; the agent then sets Android's own adb setting to the same.
 message DeveloperMode {
   bool on = 1;
+}
+
+// Host to guest, to the control daemon: the user's adb public key, for adbd to accept. The host
+// reads it from the user's own folder and sends it each time a program connects to developer
+// mode's port, before it lets that connection through to adbd: adb makes the key the first time it
+// runs, which may be after Android started. The daemon has init write it, in place of the one
+// before, and answers with AdbKeyInPlace once adbd finds it.
+message AdbKey {
+  // The base64 of adbkey.pub, without the user and host after it.
+  string public_key = 1;
+}
+
+// Guest to host, from the control daemon: adbd accepts the key of an AdbKey from now on, or why
+// it does not.
+message AdbKeyInPlace {
+  // The key it answers.
+  string public_key = 1;
+  // Why the key is not in place. Empty when it is.
+  string error = 2;
 }
 
 // Host to guest, to the control daemon: remove the ARM translation package's image that a DSA
@@ -4712,6 +4731,8 @@ message Envelope {
     DisplayVsync display_vsync = 419;
     PowerHint power_hint = 110;
     DeveloperMode developer_mode = 140;
+    AdbKey adb_key = 142;
+    AdbKeyInPlace adb_key_in_place = 143;
     ArmTranslationRemove arm_translation_remove = 152;
     ArmTranslationQuery arm_translation_query = 153;
     ArmTranslationState arm_translation_state = 154;

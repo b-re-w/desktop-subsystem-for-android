@@ -7988,10 +7988,73 @@ fn fr20_developer_mode_starts_adbd_and_opens_a_loopback_port_that_reaches_it() {
     session.developer_mode(false, 0).unwrap();
     assert_eq!(next_body(&mut agent), developer_mode(false));
     assert_eq!(session.adb_address(), None);
+
+    // An agent that was gone while it was turned off leaves nothing on.
+    report_agent(&session, &mut agent, false);
+    report_boot(&mut agent, true, true);
+    assert_eq!(next_body(&mut agent), developer_mode(false));
     assert!(
         std::net::TcpStream::connect(address).is_err(),
         "the port is closed"
     );
+}
+
+#[test]
+fn fr36_a_key_adb_made_after_androids_start_is_in_place_before_adb_reaches_adbd() {
+    use dsa_protocol::control::{AdbKey, AdbKeyInPlace};
+    use std::io::{Read, Write};
+    let (session, mut agent, _launcher) = active_session();
+    let (connect, reached) = fake_adbd();
+    session.set_adb_connect(connect);
+    let key: Arc<Mutex<Option<String>>> = Arc::default();
+    let read = Arc::clone(&key);
+    session.set_adb_key(Arc::new(move || read.lock().unwrap().clone()));
+    session.developer_mode(true, 0).unwrap();
+    assert_eq!(next_body(&mut agent), developer_mode(true));
+    let address = session.adb_address().unwrap();
+    let echo = |adb: &mut std::net::TcpStream| {
+        adb.set_read_timeout(Some(WAIT)).unwrap();
+        adb.write_all(b"CNXN").unwrap();
+        let mut answer = [0u8; 4];
+        adb.read_exact(&mut answer).map(|()| answer)
+    };
+    let in_place = |public_key: &str, error: &str| {
+        Body::AdbKeyInPlace(AdbKeyInPlace {
+            public_key: public_key.into(),
+            error: error.into(),
+        })
+    };
+    let given = |public_key: &str| {
+        Body::AdbKey(AdbKey {
+            public_key: public_key.into(),
+        })
+    };
+
+    // adb ran for the first time after Android started.
+    *key.lock().unwrap() = Some("first".into());
+    let mut adb = std::net::TcpStream::connect(address).unwrap();
+    assert_eq!(next_body(&mut agent), given("first"));
+    // Neither no word nor the word on another key lets it through.
+    send_body(&mut agent, in_place("another", ""));
+    thread::sleep(Duration::from_millis(100));
+    assert!(reached.lock().unwrap().is_empty(), "adbd was reached first");
+    send_body(&mut agent, in_place("first", ""));
+    assert_eq!(&echo(&mut adb).unwrap(), b"CNXN");
+    assert_eq!(reached.lock().unwrap().len(), 1);
+
+    // A key the guest could not put in place: adb is turned away, not left unauthorized.
+    *key.lock().unwrap() = Some("second".into());
+    let mut adb = std::net::TcpStream::connect(address).unwrap();
+    assert_eq!(next_body(&mut agent), given("second"));
+    send_body(&mut agent, in_place("second", "no room"));
+    assert!(echo(&mut adb).is_err());
+    assert_eq!(reached.lock().unwrap().len(), 1);
+
+    // It gets in the next time.
+    let mut adb = std::net::TcpStream::connect(address).unwrap();
+    assert_eq!(next_body(&mut agent), given("second"));
+    send_body(&mut agent, in_place("second", ""));
+    assert_eq!(&echo(&mut adb).unwrap(), b"CNXN");
 }
 
 #[test]

@@ -93,6 +93,7 @@ class AgentApplication : Application() {
             touchSounds = AndroidTouchSounds(this),
             systemSettings = AndroidSystemSettings(this),
             deviceName = AndroidDeviceName(this),
+            adbSetting = AndroidAdbSetting(this),
             browserRole = AndroidBrowserRole(this, log),
             guestBrowser = AndroidGuestBrowser(this, log),
             fileStore = io.github.thisisthepy.dsa.agent.files.TransferStore(hostFilesDir(this)),

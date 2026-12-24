@@ -559,6 +559,11 @@ fn serve_android(
     )))
     .map_err(|why| format!("adb's connections cannot be taken: {why}"))?;
     session.set_adb_connect(Arc::new(move |_| links.take(Duration::from_secs(5))));
+    // The user's adb key as it is when adb connects: adb may have made it since Android started.
+    session.set_adb_key({
+        let owner = sid.to_owned();
+        Arc::new(move || dsa_host_core::adb_keys::current(&crate::profile::adb_key_files(&owner)))
+    });
     // Its whole file tree, which the file view at \\dsx\Android shows.
     if let Some(files) = guest_files {
         session.set_android_files_location(dsx_files::guest_view::host::LOCATION);

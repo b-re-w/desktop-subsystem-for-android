@@ -1140,6 +1140,13 @@ struct Shared {
     bluetooth: Mutex<bluetooth::relay::Relay>,
     /// Whether the user's developer mode is on, which each agent that connects is told.
     developer_mode: AtomicBool,
+    /// Whether an agent may have been told that it is on. An agent that connects is then told
+    /// where it stands even when it is off, so a turn it did not hear of leaves nothing on.
+    developer_mode_told: AtomicBool,
+    /// Who waits for the control daemon's word that the user's adb key is in place.
+    adb_key: Mutex<Option<Sender<control::AdbKeyInPlace>>>,
+    /// Held while a key is given, so they go one at a time.
+    adb_key_turn: Mutex<()>,
     /// Who reads the guest's log, its recent records, and the dumps and diagnostics under way.
     logs: Mutex<LogHub>,
     /// The running boot's secret, which a connection on the log port must prove it knows.
@@ -1246,6 +1253,12 @@ impl RootElevationNow {
 /// Opens a stream to the guest's adbd in the VM with the given runtime ID: the platform's
 /// part of developer mode's bridge.
 pub type AdbConnect = Arc<dyn Fn(&str) -> std::io::Result<Box<dyn BridgeStream>> + Send + Sync>;
+
+/// Reads the user's adb public key, in the user's own folder. `None` while there is none.
+pub type AdbKeySource = Arc<dyn Fn() -> Option<String> + Send + Sync>;
+
+/// How long the guest may take to put the user's adb key in place: init writes one small file.
+const ADB_KEY_WAIT: Duration = Duration::from_secs(5);
 
 /// What the guest's power HAL asks of the host's processors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2074,6 +2087,7 @@ pub struct Session {
     freeze_delay: Duration,
     /// How the platform reaches the guest's adbd, when it can.
     adb_connect: Mutex<Option<AdbConnect>>,
+    adb_key_source: Mutex<Option<AdbKeySource>>,
     /// Developer mode's loopback port and the bridge on it, while developer mode is on.
     adb_bridge: Mutex<Option<(u16, AdbBridge)>>,
     /// Where the host's programs open the guest's whole file tree, when the host shows it.
@@ -2170,6 +2184,9 @@ impl Session {
             language: Mutex::new(language::relay::Relay::new()),
             bluetooth: Mutex::new(bluetooth::relay::Relay::new()),
             developer_mode: AtomicBool::new(false),
+            developer_mode_told: AtomicBool::new(false),
+            adb_key: Mutex::new(None),
+            adb_key_turn: Mutex::new(()),
             logs: Mutex::new(LogHub::default()),
             boot_secret: Mutex::new(None),
             log_port_stop: Stop::new(),
@@ -2285,6 +2302,7 @@ impl Session {
             worker: Some(worker),
             freeze_delay,
             adb_connect: Mutex::new(None),
+            adb_key_source: Mutex::new(None),
             adb_bridge: Mutex::new(None),
             android_files_location: Mutex::new(None),
             adb_auto_connect: AtomicBool::new(true),
@@ -2299,6 +2317,16 @@ impl Session {
     /// it in the VM with the runtime ID it is given.
     pub fn set_adb_connect(&self, connect: AdbConnect) {
         *self.adb_connect.lock().unwrap_or_else(|e| e.into_inner()) = Some(connect);
+    }
+
+    /// Has the guest accept the user's adb key as `source` reads it, at each connection to
+    /// developer mode's port and before that connection reaches adbd. Called before
+    /// [`Session::developer_mode`].
+    pub fn set_adb_key(&self, source: AdbKeySource) {
+        *self
+            .adb_key_source
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(source);
     }
 
     /// Turns developer mode on or off, as the user's setting says. On, the guest starts adbd
@@ -2319,7 +2347,12 @@ impl Session {
             if bridge.as_ref().map(|(open, _)| *open) != Some(port) {
                 // A new port: the old one closes first, so the same port can be chosen again.
                 *bridge = None;
-                let shared = Arc::clone(&self.shared);
+                let (shared, commands) = (Arc::clone(&self.shared), self.commands.clone());
+                let key = self
+                    .adb_key_source
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
                 let guest: GuestAdb = Arc::new(move || {
                     let vm_id = shared
                         .vm_id
@@ -2332,6 +2365,16 @@ impl Session {
                                 "Android is not running",
                             )
                         })?;
+                    // adb has its key by the time it connects. One adbd does not know yet would
+                    // leave adb with a connection it keeps as unauthorized, so the key goes
+                    // first, and without it the connection goes no further.
+                    if let Some(key) = key.as_ref().and_then(|key| key()) {
+                        give_adb_key(&shared, &commands, key).map_err(|why| {
+                            std::io::Error::other(format!(
+                                "Android did not take the user's adb key: {why}"
+                            ))
+                        })?;
+                    }
                     connect(&vm_id)
                 });
                 let opened = AdbBridge::start(port, guest).map_err(|error| {
@@ -2353,6 +2396,9 @@ impl Session {
         let open = bridge.as_ref().map(|(_, bridge)| bridge.address().port());
         drop(bridge);
         self.follow_adb_port(open);
+        self.shared
+            .developer_mode_told
+            .fetch_or(on, Ordering::SeqCst);
         if self.shared.developer_mode.swap(on, Ordering::SeqCst) != on {
             send_quietly(
                 &self.shared,
@@ -3278,14 +3324,7 @@ impl Session {
 
     /// Sends a frame to the agent. Needs an active session.
     pub fn send(&self, frame: Vec<u8>) -> Result<(), SessionError> {
-        if let Some(result) = self.shared.send_direct(&frame) {
-            return result;
-        }
-        let (reply_tx, reply_rx) = mpsc::channel();
-        self.commands
-            .send(Command::Send(frame, reply_tx))
-            .map_err(|_| SessionError::Gone)?;
-        reply_rx.recv().map_err(|_| SessionError::Gone)?
+        send_frame(&self.shared, &self.commands, frame)
     }
 
     /// A window manager of the user began (`true`) or stopped (`false`) watching the tasks.
@@ -5790,6 +5829,55 @@ impl Drop for Session {
         // weakly, wakes to find that out.
         self.shared.state_bells.ring();
     }
+}
+
+/// Sends one frame to the guest, by the session's own thread when it cannot go at once.
+fn send_frame(
+    shared: &Shared,
+    commands: &Sender<Command>,
+    frame: Vec<u8>,
+) -> Result<(), SessionError> {
+    if let Some(result) = shared.send_direct(&frame) {
+        return result;
+    }
+    let (reply_tx, reply_rx) = mpsc::channel();
+    commands
+        .send(Command::Send(frame, reply_tx))
+        .map_err(|_| SessionError::Gone)?;
+    reply_rx.recv().map_err(|_| SessionError::Gone)?
+}
+
+/// Has the guest's adbd accept `key`, and returns once it does.
+fn give_adb_key(shared: &Shared, commands: &Sender<Command>, key: String) -> Result<(), String> {
+    let _turn = shared
+        .adb_key_turn
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let (tx, answers) = mpsc::channel();
+    let waiting = |who| *shared.adb_key.lock().unwrap_or_else(|e| e.into_inner()) = who;
+    waiting(Some(tx));
+    let sent = send_frame(
+        shared,
+        commands,
+        dsa_protocol::encode(&control::Envelope {
+            body: Some(Body::AdbKey(control::AdbKey {
+                public_key: key.clone(),
+            })),
+        }),
+    );
+    let deadline = Instant::now() + ADB_KEY_WAIT;
+    let answer = sent.map_err(|why| why.to_string()).and_then(|()| loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match answers.recv_timeout(left) {
+            // The word on a key nobody waits for any more came late.
+            Ok(answer) if answer.public_key != key => {}
+            Ok(answer) if answer.error.is_empty() => return Ok(()),
+            Ok(answer) => return Err(answer.error),
+            Err(_) => return Err("it did not say that the key is in place".into()),
+        }
+    });
+    waiting(None);
+    answer
 }
 
 /// Sends `body` to the guest without waiting for it to go out, from any thread: through the
@@ -8343,8 +8431,9 @@ impl Worker {
                 self.send_body(Body::LinkHandling(control::LinkHandling { in_guest: true }));
             }
             // A guest boots with adbd stopped.
-            if self.shared.developer_mode.load(Ordering::SeqCst) {
-                self.send_body(Body::DeveloperMode(control::DeveloperMode { on: true }));
+            if self.shared.developer_mode_told.load(Ordering::SeqCst) {
+                let on = self.shared.developer_mode.load(Ordering::SeqCst);
+                self.send_body(Body::DeveloperMode(control::DeveloperMode { on }));
             }
             // A guest boots with no host folder mounted.
             if let Some(body @ Body::FileSharing(control::FileSharing { on: true, .. })) =
@@ -9482,6 +9571,16 @@ impl Worker {
                 InstallEvent::Progress(progress.received),
             ),
             Some(Body::ArmTranslationState(state)) => self.shared.arm_translation_event(state),
+            Some(Body::AdbKeyInPlace(answer)) => {
+                let waiting = self
+                    .shared
+                    .adb_key
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if let Some(waiting) = waiting.as_ref() {
+                    let _ = waiting.send(answer);
+                }
+            }
             Some(Body::GappsState(state)) => self.shared.gapps_event(state),
             Some(Body::AddonImagePart(part)) => self.shared.addon_image_event(part),
             Some(Body::GoogleDeviceId(id)) => self.shared.device_id_event(id.id),
@@ -9728,6 +9827,7 @@ impl Worker {
             | Some(Body::FileChunk(_))
             | Some(Body::ClipboardSharing(_))
             | Some(Body::DeveloperMode(_))
+            | Some(Body::AdbKey(_))
             | Some(Body::FileSharing(_))
             | Some(Body::DragOut(_))
             | Some(Body::DragRead(_))

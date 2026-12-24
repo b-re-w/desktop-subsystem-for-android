@@ -542,7 +542,13 @@ REMOVED_INIT_SCRIPTS = ["VENDOR/etc/init/seriallogging.rc"]
 # (its image store downloads, checks and trial-boots each one), and the system disk is read
 # only, so the daemon never has an update to apply. It started at every boot and stayed, about
 # 3.5 MiB for the guest's whole life. Its init script goes with it, so init never starts it.
-REMOVED_SYSTEM_FILES = ["SYSTEM/etc/init/update_engine.rc", "SYSTEM/bin/update_engine"]
+#
+# set_adb, which the published build runs once Android has booted: it turns Android's adb setting
+# on (settings put global adb_enabled 1), and the framework then starts adbd, whatever the user's
+# developer mode is. The agent makes that setting follow developer mode, and nothing else sets it.
+ADB_SWITCHED_ON_AT_BOOT = ["SYSTEM_EXT/etc/init/set_adb.rc", "SYSTEM_EXT/bin/set_adb.sh"]
+REMOVED_SYSTEM_FILES = ["SYSTEM/etc/init/update_engine.rc", "SYSTEM/bin/update_engine",
+                        *ADB_SWITCHED_ON_AT_BOOT]
 
 # The user's disk. The super partition's UUID is how first-stage init finds the disk, so it
 # is fixed and passed on the kernel command line.
@@ -592,7 +598,7 @@ PARTITION_IMAGES = {
 # ro.adb.secure is 1: adbd authenticates every adb client. A user build's adbd follows 0 only on
 # an unlocked boot, and the host boots a verified image locked. The guest has no SystemUI to show
 # the prompt that authorises an unknown key, so the host gives the guest the user's adb public key
-# at each boot, which init writes into adbd's list (dsa-adb.rc). adbd itself stays stopped, and
+# at each boot, which init writes where adbd reads it (dsa-adb.rc). adbd itself stays stopped, and
 # reachable only through the host's loopback bridge, until the user turns developer mode on.
 USER_PROPS = {
     "ro.debuggable": "0",
@@ -4332,9 +4338,50 @@ SU_GUARD_RC = "SYSTEM/etc/init/dsa-su-guard.rc"
 # Has the kernel shut Android down when it is asked to power the VM off. A system script, because
 # only init itself may write what the kernel runs.
 POWER_OFF_RC = "SYSTEM/etc/init/dsa-power-off.rc"
-# Writes the user's adb public key, which the host passes at each boot, into adbd's list of keys
-# while developer mode is on. A system script, because only init itself may write /data/misc/adb.
+# Writes the user's adb public key, which the host passes at each boot, into a file of its own
+# before adbd can start. A system script, because only init itself may write /data/misc/adb.
 ADB_RC = "SYSTEM/etc/init/dsa-adb.rc"
+# The link that leads adbd to that file. adbd reads /adb_keys, which belongs to the device, before
+# the framework's own list, and follows a link there (not in the framework's list). A build with
+# keys of its own (PRODUCT_ADB_KEYS) has such a link too, to its product partition: ours takes its
+# place, so no key of the build's gets in.
+ADB_KEYS_LINK = "ROOT/adb_keys"
+ADB_KEYS_FILE = "/data/misc/adb/dsa_adb_keys"
+ROOT_FS_CONFIG = "META/root_filesystem_config.txt"
+ADB_KEYS_FS_CONFIG = ["adb_keys 0 0 644 capabilities=0x0"]
+
+
+def adb_key_problems(names, read, info):
+    """What keeps adbd from having the user's key whenever it runs: init's script, the link to the
+    file it writes, or the link's line in the file system's configuration."""
+    problems = []
+    if ADB_RC not in names:
+        problems.append(f"the image has no {ADB_RC}, so adbd never learns the user's adb key "
+                        "and asks for an authorisation no screen can give")
+    elif f"write {ADB_KEYS_FILE} ${{ro.boot.dsa.adb_key}}" not in read(ADB_RC).decode():
+        problems.append(f"{ADB_RC} does not write the user's adb key to {ADB_KEYS_FILE}")
+    elif f"copy {ADB_KEY_DIR}/key {ADB_KEYS_FILE}" not in read(ADB_RC).decode():
+        problems.append(f"{ADB_RC} does not take a key adb made after Android started")
+    if ADB_KEYS_LINK not in names:
+        problems.append(f"the image has no {ADB_KEYS_LINK}, so adbd never reads the user's adb key")
+    elif (not stat.S_ISLNK(info(ADB_KEYS_LINK).external_attr >> 16)
+          or read(ADB_KEYS_LINK).decode(errors="replace") != ADB_KEYS_FILE):
+        problems.append(f"{ADB_KEYS_LINK} is not a link to {ADB_KEYS_FILE}, where init writes the user's key")
+    if (ROOT_FS_CONFIG not in names
+            or "adb_keys" not in [line.split(" ", 1)[0] for line in read(ROOT_FS_CONFIG).decode().splitlines()]):
+        problems.append(f"{ROOT_FS_CONFIG} has no line for adb_keys, so the system image cannot be made")
+    return problems
+
+
+def adb_switch_problems(names, read):
+    """What in the image turns Android's adb setting on by itself, which has the framework start
+    adbd while the user's developer mode is off: an init script, or a script one runs."""
+    return [f"{name} turns Android's adb setting on, so adbd runs with developer mode off"
+            for name in sorted(names)
+            if name.endswith(".sh") or (name.endswith(".rc") and "/etc/init/" in name)
+            if b"adb_enabled" in read(name) or b"set_adb" in read(name)]
+
+
 # Starts Android's first process in the first language the host passes at each boot. A system
 # script, because a vendor script may not set the language.
 LANGUAGE_RC = "SYSTEM/etc/init/dsa-language.rc"
@@ -5683,6 +5730,15 @@ BOOT_PROPERTY_CONTEXT = f"{BOOT_PROPERTY} u:object_r:dsa_boot_prop:s0 exact bool
 # dsa-channeld.rc starts and stops adbd to match.
 ADB_PROPERTY = "vendor.dsa.adb"
 ADB_PROPERTY_CONTEXT = f"{ADB_PROPERTY} u:object_r:dsa_adb_prop:s0 exact bool"
+# The user's adb key while Android runs: dsa-channeld leaves it in ADB_KEY_DIR and sets the first to a
+# new value, and init answers with the same value in the second once the key is where adbd reads it
+# (dsa-adb.rc, adb.cil).
+ADB_KEY_DIR = "/dev/dsa_adb"
+ADB_KEY_CONTEXT = f"{ADB_KEY_DIR}(/.*)? u:object_r:dsa_adb_key_file:s0"
+ADB_KEY_PROPERTY_CONTEXTS = {
+    name: f"{name} u:object_r:dsa_adb_key_prop:s0 exact string"
+    for name in ["vendor.dsa.adb_key", "vendor.dsa.adb_key_in_place"]
+}
 # dsa-channeld sets this as the host says: which host folders are mounted in the shared
 # storage. dsa-channeld.rc runs the mounts when it changes (files.cil).
 SHARES_PROPERTY = "vendor.dsa.shares"
@@ -7050,6 +7106,7 @@ def update_vendor_file_contexts(fc_text, channeld=False, hwcomposer=False, power
         entries.append((f"{KEYMINT_KEY_DIR}(", KEYMINT_KEY_CONTEXT))
         # The host's root certificates, which the daemon writes and every domain reads.
         entries.append((f"{CACERTS_DIR}(", CACERTS_CONTEXT))
+        entries.append((f"{ADB_KEY_DIR}(", ADB_KEY_CONTEXT))
     if hwcomposer:
         entries.append((r"/vendor/bin/hw/dsa-hwcomposer", HWCOMPOSER_CONTEXT))
     if power:
@@ -7134,7 +7191,8 @@ def update_vendor_property_contexts(text):
         lines.append(GRAPHICS_MEMORY_PROPERTY_CONTEXT)
     if not any(line.split()[:1] == [PRINT_DOCUMENTS_PROPERTY] for line in lines):
         lines.append(PRINT_DOCUMENTS_PROPERTY_CONTEXT)
-    for name, context in {**GAPPS_COMPILE_PROPERTY_CONTEXTS, **APP_MEMORY_PROPERTY_CONTEXTS}.items():
+    for name, context in {**GAPPS_COMPILE_PROPERTY_CONTEXTS, **APP_MEMORY_PROPERTY_CONTEXTS,
+                          **ADB_KEY_PROPERTY_CONTEXTS}.items():
         if not any(line.split()[:1] == [name] for line in lines):
             lines.append(context)
     return "\n".join(lines) + "\n"
@@ -8172,6 +8230,9 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
                 continue
             if kept_modules.match(name):
                 continue
+            if name == ADB_KEYS_LINK:
+                # Written below, to the file init writes the user's key into.
+                continue
             if name.startswith(PARTITION_IMAGES_FOLDER):
                 # Rebuilt after signing from the modified contents.
                 continue
@@ -8301,6 +8362,8 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
                     data = add_filesystem_config(data.decode(),
                                                  (AGENT_FS_CONFIG if agent_payload is not None else [])
                                                  + added_fs_config.get(name, [])).encode()
+                elif name == ROOT_FS_CONFIG:
+                    data = add_filesystem_config(data.decode(), ADB_KEYS_FS_CONFIG).encode()
                 elif name in added_fs_config:
                     data = add_filesystem_config(data.decode(), added_fs_config[name]).encode()
                 elif name in FSTAB_DIRS.values():
@@ -8377,6 +8440,7 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
         zout.writestr(CONSOLE_RC, (HERE / "dsa-console.rc").read_bytes())
         zout.writestr(POWER_OFF_RC, (HERE / "dsa-power-off.rc").read_bytes())
         zout.writestr(ADB_RC, (HERE / "dsa-adb.rc").read_bytes())
+        zout.writestr(link_entry(ADB_KEYS_LINK), ADB_KEYS_FILE)
         zout.writestr(LANGUAGE_RC, (HERE / "dsa-language.rc").read_bytes())
         zout.writestr(ARM_TRANSLATION_RC, (HERE / "dsa-arm-translation.rc").read_bytes())
         for target, source_file in ARM_TRANSLATION_PROPS.items():

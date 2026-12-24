@@ -234,6 +234,16 @@ const BOOT_WORDS: dsa_host_core::boot_signs::BootWords<'static> =
         start_over: "run `dsa stop` and move",
     };
 
+/// Where the user's adb keeps its public key.
+fn adb_key_files() -> Vec<PathBuf> {
+    dsa_host_core::adb_keys::key_files(
+        &user_folders().home,
+        std::env::var_os("ANDROID_USER_HOME")
+            .map(PathBuf::from)
+            .as_deref(),
+    )
+}
+
 /// The user's Android, whose kernel is a program of this Mac (`kernel_process` in the
 /// configuration), with its session and everything the agent serves it.
 fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, String> {
@@ -323,12 +333,7 @@ fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, S
                 Some(u64::from(memory_mb)),
                 &crate::devices::settings::languages_at_start(),
             )
-            + &dsa_host_core::adb_keys::bootconfig(&dsa_host_core::adb_keys::key_files(
-                &user_folders().home,
-                std::env::var_os("ANDROID_USER_HOME")
-                    .map(PathBuf::from)
-                    .as_deref(),
-            ))
+            + &dsa_host_core::adb_keys::bootconfig(&adb_key_files())
             + dsa_host_core::adb_links::BOOTCONFIG;
         Ok(KernelBoot {
             kernel: image.kernel,
@@ -422,6 +427,10 @@ fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, S
         dsa_host_core::adb_links::AdbLinks::start(take(dsa_host_core::vsock_ports::device::ADB))
             .map_err(|why| format!("adb's connections cannot be taken: {why}"))?;
     session.set_adb_connect(Arc::new(move |_| links.take(Duration::from_secs(5))));
+    // The user's adb key as it is when adb connects: adb may have made it since Android started.
+    session.set_adb_key(Arc::new(|| {
+        dsa_host_core::adb_keys::current(&adb_key_files())
+    }));
     session.set_adb_server(crate::adb_discovery::adb_server());
     session.set_adb_server_starts(crate::adb_discovery::adb_server_starts());
     session.set_adb_advertise(crate::adb_discovery::advertiser());
