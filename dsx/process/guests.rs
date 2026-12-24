@@ -145,6 +145,13 @@ pub trait Host: Send + Sync + 'static {
         Vec::new()
     }
 
+    /// Has this process give the host back what it has and does not use: what its heap keeps of
+    /// the guest's processes that ended and, where the host counts them as this process's, the
+    /// pages of the kernel's image file, each until it is touched again.
+    fn rest(_pool: &Pool) {
+        crate::heap::give_back();
+    }
+
     /// Where each piece of `pool` is that holds memory now: the parts a guest process is given
     /// one at a time ([`Process::piece_to_give`]). Empty on a host whose processes map the pool
     /// whole.
@@ -311,6 +318,13 @@ pub trait Process: Send + Sync + 'static {
     /// host where the processes say them ([`Host::TELLS_HELD`]). An error when the process is gone.
     fn held(&self) -> std::io::Result<Vec<file::Held>> {
         Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    /// Has the process hold no page of the files it only reads, until it touches it again, on a
+    /// host that counts such a page as memory in use ([`Host::TELLS_HELD`]). It does so by itself,
+    /// after this returns. `false` when the process is gone.
+    fn rest_files(&self) -> bool {
+        false
     }
 
     /// Whether the process has the piece of `pool` at `piece` as it is now.
@@ -985,6 +999,8 @@ pub struct Guests<H: Host = ThisHost> {
     speed: Mutex<Speed>,
     /// Held by the thread that asks the processes which pages of files they hold.
     asking: Mutex<()>,
+    /// Held while the processes are told to let go of files' pages.
+    letting_go: Mutex<()>,
     /// Where the time of the guest's threads went since it was said before. Nothing else is
     /// locked under it.
     #[cfg(feature = "settle-dump")]
@@ -1010,6 +1026,7 @@ impl<H: Host> Guests<H> {
             places: OnceLock::new(),
             speed: Mutex::default(),
             asking: Mutex::default(),
+            letting_go: Mutex::default(),
             #[cfg(feature = "settle-dump")]
             spent: Mutex::default(),
             #[cfg(feature = "settle-dump")]
@@ -1190,6 +1207,40 @@ impl<H: Host> Guests<H> {
             .spawn(asks)?;
         let late = std::io::ErrorKind::TimedOut;
         told.recv_timeout(wait).map_err(|_| late.into())
+    }
+
+    /// Has this process give back what it does not use ([`Host::rest`]), and each process of the
+    /// guest hold no page of the files it only reads, until it touches it again: once for each time
+    /// that what they did before is over, as none of the guest's windows is shown any more. Such a
+    /// page is in the host's cache of the file either way, and where the host counts it so the
+    /// processes have nothing to do. Nobody waits for any of it.
+    pub fn rest(&'static self) {
+        // Whoever gives the kernel its orders also takes its power away, and a process that does
+        // not listen is not to hold that up.
+        let asks = move || {
+            let Ok(_alone) = self.letting_go.try_lock() else {
+                return;
+            };
+            if let Some(memory) = self.memory.get() {
+                H::rest(memory);
+            }
+            if !H::TELLS_HELD {
+                return;
+            }
+            let spaces: Vec<_> = self.held().spaces.values().cloned().collect();
+            for space in spaces {
+                let guest = locked(&space).guest.clone();
+                if let Some(guest) = guest {
+                    guest.rest_files();
+                }
+            }
+        };
+        let asked = (std::thread::Builder::new().name("files let go".into()))
+            .stack_size(256 << 10)
+            .spawn(asks);
+        if let Err(why) = asked {
+            eprintln!("the guest's processes keep the pages of files they read: {why}");
+        }
     }
 
     /// Asks each process in its turn. Nothing that a guest's fault waits for is held meanwhile.
@@ -3738,6 +3789,8 @@ mod tests {
         holds: Option<Vec<file::Held>>,
         /// Held while it does not answer.
         silent: Arc<Mutex<()>>,
+        /// How often it was told to let go of files' pages.
+        let_go: Arc<AtomicU64>,
         /// How long each of its threads ran.
         ran: AtomicU64,
     }
@@ -3776,6 +3829,12 @@ mod tests {
             drop(locked(&self.silent));
             let gone = std::io::ErrorKind::BrokenPipe;
             self.holds.clone().ok_or_else(|| gone.into())
+        }
+
+        fn rest_files(&self) -> bool {
+            drop(locked(&self.silent));
+            self.let_go.fetch_add(1, Ordering::Relaxed);
+            self.holds.is_some()
         }
 
         fn channel(&self) -> Arc<Channel> {
@@ -3964,6 +4023,45 @@ mod tests {
             std::thread::yield_now();
         }
         assert_eq!(held(soon), Some(all));
+    }
+
+    #[test]
+    fn nfr1_every_process_is_told_once_to_let_go_of_files_and_nobody_waits_for_it() {
+        let guests: &'static _ = Box::leak(Box::new(Guests::with_host(NoHost)));
+        guests.begin(&Arc::new(Pool::create(4 * VIEW).unwrap()));
+        let silent = Arc::new(Mutex::new(()));
+        let told: Vec<Arc<AtomicU64>> = (0..3)
+            .map(|which| {
+                let let_go = Arc::<AtomicU64>::default();
+                let space = guests.space(guests.open(0, 1).unwrap()).unwrap();
+                locked(&space).guest = Some(Arc::new(NoProcess {
+                    // The one in the middle is gone, which keeps nobody from the next.
+                    holds: (which != 1).then(Vec::new),
+                    silent: silent.clone(),
+                    let_go: let_go.clone(),
+                    ..NoProcess::default()
+                }));
+                let_go
+            })
+            .collect();
+        // A space whose program has not started yet has nothing to let go of.
+        guests.open(0, 1).unwrap();
+        let counts = || -> Vec<u64> { told.iter().map(|it| it.load(Ordering::Relaxed)).collect() };
+        let quiet = locked(&silent);
+        // It returns while the first process still does not listen.
+        guests.rest();
+        assert_eq!(counts(), [0; 3]);
+        drop(quiet);
+        let all = |times: u64| {
+            let began = std::time::Instant::now();
+            while counts() != [times; 3] || guests.letting_go.try_lock().is_err() {
+                assert!(began.elapsed() < Duration::from_secs(20), "{:?}", counts());
+                std::thread::yield_now();
+            }
+        };
+        all(1);
+        guests.rest();
+        all(2);
     }
 
     fn space(queue: bool) -> Space<NoHost> {

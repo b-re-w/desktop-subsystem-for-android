@@ -495,6 +495,12 @@ impl Guest {
         held::hear(&mut std::fs::File::from(ours))
     }
 
+    /// Has the process hold no page of the files it only reads, until it touches it again. Returns
+    /// once it was told, not when it did. `false` when it is gone.
+    pub fn rest_files(&self) -> bool {
+        self.control.ask(Reply::LetGo)
+    }
+
     /// A handle of this process's own to what the process has as `handle`.
     pub fn fetch(&self, handle: usize) -> Result<usize> {
         self.peer.fetch(handle)
@@ -573,6 +579,10 @@ impl crate::guests::Process for Guest {
 
     fn held(&self) -> Result<Vec<Held>> {
         Guest::held(self)
+    }
+
+    fn rest_files(&self) -> bool {
+        Guest::rest_files(self)
     }
 
     fn take_file(&self, file: u32) {
