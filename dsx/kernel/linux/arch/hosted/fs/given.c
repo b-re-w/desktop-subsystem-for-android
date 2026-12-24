@@ -21,9 +21,10 @@
  *    written to them. It is made and taken away once however many pages there are.
  *  - A name that is there for nothing costs one look as the file system is mounted, and goes then.
  *
- * A file without a name may have such pages after a crash as well: a program wrote them to memory, and they
- * never got to the host. Nobody was given their room, so they are asked for as new ones when the
- * file is used so that a refusal would come too late otherwise (data_stale()).
+ * A file without a name may have such pages after a crash as well: they never got to the host, or the file
+ * was cut and grew again and ext4's disk did not have the cut yet. Nobody was given their room, so
+ * they are asked for as new ones before the file is written there (data_stale()). Until then the file
+ * system says that this much more is free than it would with them.
  *
  * So a mount asks the host about the files with a name and no others. When an ext4 goes back to what it
  * was before a checkpoint, the names do too, and the host's files have before that (checkpoint.c).

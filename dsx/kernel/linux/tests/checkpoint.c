@@ -72,7 +72,7 @@ typedef unsigned int half;
 enum { READ = 0, WRITE = 1, CLOSE = 3, LSEEK = 8, MMAP = 9, MUNMAP = 11, IOCTL = 16, PREAD = 17,
        PWRITE = 18, MSYNC = 26, FSYNC = 74, FTRUNCATE = 77, FSTAT = 5, SYNC = 162, MOUNT = 165, UMOUNT = 166,
        EXIT_ALL = 231, OPENAT = 257, MKDIRAT = 258, MKNODAT = 259, UNLINKAT = 263, FALLOCATE = 285,
-       RENAMEAT = 316, STATFS = 137, CLONE = 56, WAIT = 61, KILL = 62, SETRESUID = 117, PPOLL = 271, CLOCK_GETTIME = 228 };
+       RENAMEAT = 316, STATFS = 137, CLONE = 56, WAIT = 61, KILL = 62, SETRESUID = 117, CLOCK_GETTIME = 228 };
 
 static long call(long number, long a, long b, long c, long d, long e, long f)
 {
@@ -102,7 +102,7 @@ enum { MKNODAT = 33, MKDIRAT = 34, UNLINKAT = 35, IOCTL = 29, UMOUNT = 39, MOUNT
        FALLOCATE = 47, OPENAT = 56, CLOSE = 57, LSEEK = 62, READ = 63, WRITE = 64, PREAD = 67,
        PWRITE = 68, SYNC = 81, FSYNC = 82, FSTAT = 80, EXIT_ALL = 94, MUNMAP = 215, MMAP = 222, MSYNC = 227,
        RENAMEAT = 276, STATFS = 43, CLONE = 220, WAIT = 260, KILL = 129,
-       SETRESUID = 147, PPOLL = 73, CLOCK_GETTIME = 113 };
+       SETRESUID = 147, CLOCK_GETTIME = 113 };
 
 static long call(long number, long a, long b, long c, long d, long e, long f)
 {
@@ -1049,14 +1049,18 @@ static void run_rewrites(void)
 
 /*
  * A file that was given room. One of which each host's piece has a page of data, and zeros after it, which
- * were written. And one whose pages were written in memory, and never got to the host.
+ * were written. One whose pages were written in memory, and never got to the host. And one that is cut and
+ * grows again, over and over, so the end comes at times while the ext4's disk has its blocks from before
+ * the cut, and the host has let go of what they held.
  */
 #define LEFT "/data/cp-left"
 #define SPOTS "/data/cp-spots"
 #define BEHIND "/data/cp-behind"
-#define LEFT_SIZE (8UL << 20)
-#define SPOTS_SIZE (6UL << 20)
+#define REWRITE "/data/cp-rewrite"
+#define LEFT_SIZE (6UL << 20)
+#define SPOTS_SIZE (5UL << 20)
 #define BEHIND_SIZE (4UL << 20)
+#define REWRITE_SIZE (4UL << 20)
 static void leave_given(void)
 {
 	word had, at;
@@ -1064,7 +1068,7 @@ static void leave_given(void)
 	long file;
 
 	call(SYNC, 0, 0, 0, 0, 0, 0);
-	CHECK(free_pages() * PAGE > LEFT_SIZE + SPOTS_SIZE + BEHIND_SIZE + SLACK);
+	CHECK(free_pages() * PAGE > LEFT_SIZE + SPOTS_SIZE + BEHIND_SIZE + REWRITE_SIZE + SLACK);
 	file = MUST(open_file(SPOTS, READ_WRITE | MADE | EMPTIED));
 	memset(bytes, 0, PIECE);
 	memset(bytes, CHANGED, PAGE);
@@ -1088,15 +1092,20 @@ static void leave_given(void)
 	for (at = 0; at < SPOTS_SIZE; at += PIECE)
 		MUST(call(FALLOCATE, file, PUNCH_HOLE, (long)at, PAGE, 0, 0));
 	CHECK(free_pages() * PAGE < had + SPOTS_SIZE / 16 + SLACK);
+	file = MUST(open_file(REWRITE, READ_WRITE | MADE | EMPTIED));
 	say("init: files of /data were given room, and the host ends the kernel\n");
-	for (;;)
-		call(PPOLL, 0, 0, 0, 0, 0, 0);
+	for (;;) {
+		write_all(file, 0, REWRITE_SIZE);
+		MUST(call(FSYNC, file, 0, 0, 0, 0, 0));
+		MUST(call(FTRUNCATE, file, 0, 0, 0, 0, 0));
+		write_all(file, REWRITE_SIZE - PAGE, REWRITE_SIZE);
+	}
 }
 
 /* The files are there since a kernel that was ended. */
 static void run_left(void)
 {
-	long left, spots, behind, other, put;
+	long left, spots, behind, rewrite, other, put;
 	char *pages;
 	word at, had;
 
@@ -1123,16 +1132,34 @@ static void run_left(void)
 	}
 	MUST(call(MSYNC, (long)pages, BEHIND_SIZE, 4, 0, 0, 0));
 	MUST(call(MUNMAP, (long)pages, BEHIND_SIZE, 0, 0, 0, 0));
+	/*
+	 * So it is for the one that was cut: it is written where it has room, and is told where it has none. It
+	 * holds what was written or zeros, and nothing else.
+	 */
+	rewrite = MUST(open_file(REWRITE, READ_WRITE));
+	for (at = 0; (put = MUST(call(PREAD, rewrite, (long)bytes, PAGE, (long)at, 0, 0))) > 0; at += PAGE) {
+		word i;
+
+		for (i = 0; i < (word)put; i++)
+			CHECK(bytes[i] == CHANGED || !bytes[i]);
+	}
+	memset(bytes, CHANGED, PAGE);
+	for (at = 0; at < REWRITE_SIZE; at += PAGE) {
+		put = call(PWRITE, rewrite, (long)bytes, PAGE, (long)at, 0, 0);
+		CHECK(put == (long)PAGE || put == -ENOSPC);
+	}
 	call(SYNC, 0, 0, 0, 0, 0, 0);
 	/* All of it is on the host's volume now, and the host has its part. */
 	CHECK(free_at("/host") * PAGE + SLACK > KEEPS);
 	close_file(left);
 	close_file(spots);
 	close_file(behind);
+	close_file(rewrite);
 	close_file(other);
 	MUST(remove(LEFT));
 	MUST(remove(SPOTS));
 	MUST(remove(BEHIND));
+	MUST(remove(REWRITE));
 	MUST(remove(SHARED));
 	call(SYNC, 0, 0, 0, 0, 0, 0);
 	say("init: what files of /data were given was theirs after the host ended the kernel\n");

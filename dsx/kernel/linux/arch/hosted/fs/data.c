@@ -474,6 +474,16 @@ static long data_sync_host(struct data_inode *di)
 	return answer;
 }
 
+/*
+ * ext4 may have blocks for pages of the file that the host has no room for, and that are not counted: that
+ * is looked at whenever the file is written from here on (data_stale()). The caller holds host_lock.
+ */
+static void data_suspect(struct data_inode *di)
+{
+	di->stale = true;
+	smp_store_release(&di->looked, true);
+}
+
 static bool data_cut_end(struct inode *inode, unsigned long host);
 static void data_queue(struct data_fs *fs, struct inode *gone, struct inode *inode, bool cut,
 		       loff_t end);
@@ -520,6 +530,9 @@ static long data_host(struct inode *inode, bool make)
 			data_cut_end(inode, open);
 			sb_end_write(inode->i_sb);
 		}
+		/* What stays goes when the file grows, and ext4 may have blocks there. */
+		if (di->host_end > round_up(i_size_read(inode), PAGE_SIZE))
+			data_suspect(di);
 	}
 	return open;
 }
@@ -568,6 +581,25 @@ static int data_let_go(struct inode *inode, loff_t pos, loff_t end)
 }
 
 /*
+ * The host did not let go of all that was counted between `pos` and `end`: only what is a hole there stays
+ * counted. Where the host cannot say it, it stays so too, and the file system has less free than it could.
+ */
+static void data_count_again(struct inode *inode, unsigned long host, loff_t pos, loff_t end)
+{
+	while (pos < end) {
+		unsigned long past = end;
+		long hole = hosted_host->file_hole(host, pos, end - pos, &past);
+
+		if (hole < 0)
+			return;
+		if (hole >> PAGE_SHIFT > pos >> PAGE_SHIFT)
+			given_gone(&FS(inode->i_sb)->given, inode->i_ino, pos >> PAGE_SHIFT,
+				   (hole >> PAGE_SHIFT) - 1, false);
+		pos = round_up(past, PAGE_SIZE);
+	}
+}
+
+/*
  * Cuts the host's file of `inode` at the page of the file's end, and says whether it did. fs-verity's
  * tree is after the end, also while it is made. A checkpoint may need what is there: then it is cut after
  * that. The caller holds host_lock, and the mapping's invalidate lock unless it is the first to open the
@@ -586,9 +618,10 @@ static bool data_cut_end(struct inode *inode, unsigned long host)
 		data_queue(FS(inode->i_sb), NULL, inode, false, end);
 		return false;
 	}
-	/* A crash may leave ext4 with blocks for what was written and never got into the file's length. */
-	if (data_let_go(inode, end, round_up(di->host_end, PAGE_SIZE)))
-		return false;
+	/*
+	 * A crash may have left ext4 with blocks for what was written and never got into the file's length.
+	 * They have no room of the host's then, which data_stale() finds.
+	 */
 	/* It is shorter than host_end when a write there failed, and is not made longer here. */
 	if (hosted_host->file_about(host, &about) ||
 	    (about.size > end && hosted_host->file_resize(host, end)))
@@ -664,13 +697,11 @@ static int data_clear_tail(struct inode *inode, unsigned long host, loff_t size)
 	}
 	/*
 	 * When the file was just cut, ext4's disk may not have that yet, and a crash would bring its blocks
-	 * back with no room of the host's under them. So it has it first. release_work, which is under way
-	 * then, has the same commit of the journal made.
+	 * back with no room of the host's under them. Who writes does not wait for the disk here:
+	 * nobody has that room then, and data_stale() finds it before the file is written again.
 	 */
 	if (di->host_end > end)
-		answer = hosted_ext4_commit(FS(inode->i_sb)->lower_sb) ?:
-			 data_let_go(inode, end, round_up(di->host_end, PAGE_SIZE)) ?:
-			 data_keep(inode, host, end, di->host_end - end) ?:
+		answer = data_keep(inode, host, end, di->host_end - end) ?:
 			 data_clear(inode, host, end, di->host_end - end);
 	if (!answer)
 		di->tail_clean = true;
@@ -1263,8 +1294,9 @@ static int data_uncounted(struct inode *inode, unsigned long host, loff_t *at, l
 }
 
 /*
- * A crash may leave ext4 with blocks for pages that programs wrote to memory and that never got to the host.
- * Nobody has their room since. Says whether the file has any, or an error. It is looked at once.
+ * A crash may leave ext4 with blocks for pages that never got to the host, or that the host let go of just
+ * before (data_clear_tail()). Nobody has their room since. A file that was cut to nothing or is new has no
+ * blocks, so nothing is asked of the host for it. Says whether the file has any, or an error. It is looked at once.
  */
 static int data_stale(struct inode *inode)
 {
@@ -1329,6 +1361,14 @@ static int data_take_stale(struct inode *inode, loff_t pos, loff_t end, bool giv
 	return err;
 }
 
+/* What data_allocate() had room kept for was not written: whoever writes there later asks for it again. */
+static void data_unwritten(struct inode *inode)
+{
+	mutex_lock(&DI(inode)->host_lock);
+	data_suspect(DI(inode));
+	mutex_unlock(&DI(inode)->host_lock);
+}
+
 /*
  * ext4 keeps room for the `length` bytes from `pos` of the file, which a write fills: it counts
  * them for quotas, and refuses them when there is no room, as it does for its own writes.
@@ -1339,12 +1379,9 @@ static int data_allocate(struct inode *inode, struct file *lower, loff_t pos, lo
 	loff_t end = pos + length;
 	int err;
 
-	/* What is written to a page in memory gets to the host later, where nobody can be told of it. */
-	if (inode->i_mapping->nrpages) {
-		err = data_take_stale(inode, pos, end, false);
-		if (err)
-			return err;
-	}
+	err = data_take_stale(inode, pos, end, false);
+	if (err)
+		return err;
 	if (!di->holes && end <= di->allocated)
 		return 0;
 	if (pos > di->allocated)
@@ -1529,6 +1566,7 @@ again:
 		/* Copied before any lock: the program's memory may be a mapping of this file. */
 		got = copy_from_iter(page_address(pages) + offset, length, from);
 		if (!got) {
+			data_unwritten(inode);
 			err = -EFAULT;
 			break;
 		}
@@ -1546,8 +1584,10 @@ again:
 				       i_size_read(inode), (int)err);
 		}
 #endif
-		if (err)
+		if (err) {
+			data_unwritten(inode);
 			break;
+		}
 		iocb->ki_pos = pos + got;
 		done += got;
 		waited = false;
@@ -1767,6 +1807,8 @@ static int data_page_room(struct inode *inode, struct file *lower, loff_t pos, l
 	if (!err)
 		err = file_update_time(lower);
 	file_end_write(lower);
+	if (err)
+		data_unwritten(inode);
 	return err;
 }
 
@@ -1789,6 +1831,7 @@ static vm_fault_t data_page_mkwrite(struct vm_fault *vmf)
 	folio_lock(folio);
 	if (folio->mapping != inode->i_mapping || folio_pos(folio) >= i_size_read(inode)) {
 		folio_unlock(folio);
+		data_unwritten(inode);
 		ret = VM_FAULT_NOPAGE;
 		goto out;
 	}
@@ -2254,10 +2297,13 @@ static void data_rest(struct inode *inode, unsigned long host, loff_t start, lof
 		if (folio_test_dirty(folio))
 			goto unlock;
 	}
-	if (data_nothing(host, start, end, pages, order) &&
-	    (!counts || (!data_count_holes(inode, start, min(from, end)) &&
-			 !data_count_holes(inode, to, end))))
-		data_clear(inode, host, start, end - start);
+	if (data_nothing(host, start, end, pages, order)) {
+		int err = counts ? data_count_holes(inode, start, min(from, end)) ?:
+				   data_count_holes(inode, to, end) : 0;
+
+		if (err || data_clear(inode, host, start, end - start))
+			data_count_again(inode, host, start, end);
+	}
 unlock:
 	while (held) {
 		folio_unlock(folios[--held]);
@@ -2321,10 +2367,17 @@ static long data_fallocate_once(struct file *file, int mode, loff_t offset, loff
 			 */
 			if (inner < outer)
 				err = data_let_go(inode, inner, outer);
-		}
-		if (!err) {
-			truncate_pagecache_range(inode, offset, end - 1);
-			err = data_zero_range(inode, offset, length);
+			if (!err) {
+				truncate_pagecache_range(inode, offset, end - 1);
+				err = data_zero_range(inode, offset, length);
+			}
+			if (err && inner < outer) {
+				mutex_lock(&di->host_lock);
+				host = data_host(inode, false);
+				mutex_unlock(&di->host_lock);
+				if (host > 0)
+					data_count_again(inode, host, inner, outer);
+			}
 		}
 		if (!err)
 			data_rest_ends(inode, offset, end);
