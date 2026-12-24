@@ -48,6 +48,14 @@ void hosted_page_rest(const void *page);
  */
 bool hosted_page_elsewhere_for(const void *page, struct mm_struct *mm);
 
+/*
+ * Reads or writes (FOLL_WRITE) the `len` bytes from `address` on, no further than the end of that
+ * page, where the process of `mm` has them. How many that were: 0 where the page is not in a
+ * process's memory, or the kernel's own way (get_user_pages) is to say what is wrong with it.
+ */
+int hosted_remote_bytes(struct mm_struct *mm, unsigned long address, void *buf, int len,
+			unsigned int gup_flags);
+
 /* Lets go of the pieces of memory that held pages of `mm` alone, as it ends: see mm/own.c. */
 void hosted_own_pieces_end(struct mm_struct *mm);
 

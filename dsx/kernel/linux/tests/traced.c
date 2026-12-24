@@ -18,6 +18,11 @@
  * thread's write has the page copied. A copy of the process has the pages as they were, whatever is
  * written meanwhile.
  *
+ * Then a process reads and writes the memory of another (process_vm_readv and process_vm_writev):
+ * pages both have, pages the other has alone, one nobody touched yet, shared memory, pages that may
+ * not be read or written, and parts of which some are not there. What is done and what is said are
+ * as on any Linux, and reading leaves the other's pages in the other's memory.
+ *
  * Last, as many threads as a large Android process has wait while another process stops them and
  * reads their registers and memory, and it says how long each of that took. No time is wrong here.
  *
@@ -45,6 +50,10 @@ typedef unsigned int half;
 #define NOT_THERE 1			/* SEGV_MAPERR */
 #define AGAIN (-11)
 #define NOT_ALLOWED (-1)
+#define NOT_READ (-5)
+#define NO_PROCESS (-3)
+#define BAD_ADDRESS (-14)
+#define NOT_VALID (-22)
 
 #define WAIT_OWN 128			/* FUTEX_WAIT | FUTEX_PRIVATE_FLAG */
 #define WAKE_OWN 129
@@ -62,6 +71,9 @@ typedef unsigned int half;
 #define SET_GENERAL 1			/* NT_PRSTATUS */
 #define SET_POINTER 0x401		/* NT_ARM_TLS */
 #define MONOTONIC 1
+
+/* With this bit an address is none a program has, whatever memory its lower bits lead to. */
+#define NO_ADDRESS (1UL << 52)
 
 /*
  * What a thread has for itself, on a page of its own. Its thread pointer is where this is, and the
@@ -96,18 +108,26 @@ void handled(void);
 void work(struct own *own);
 void begin(void);
 
-#if defined(__x86_64__)
-
-enum { READ = 0, WRITE = 1, SIGACTION = 13, NUMBER = 39, FORK = 57, EXIT = 60, WAIT4 = 61,
-       PTRACE = 101, FUTEX = 202, CLOCK = 228, EXIT_ALL = 231, PIPE = 293,
-       READ_OTHER = 310 };
+static long call_with(long number, long a, long b, long c, long d, long e, long f);
 
 /* The fifth argument is 1 and the sixth 0, for process_vm_readv: the others take fewer. */
 static long call(long number, long a, long b, long c, long d)
 {
+	return call_with(number, a, b, c, d, 1, 0);
+}
+
+#if defined(__x86_64__)
+
+enum { READ = 0, WRITE = 1, SIGACTION = 13, NUMBER = 39, FORK = 57, EXIT = 60, WAIT4 = 61,
+       PTRACE = 101, FUTEX = 202, CLOCK = 228, EXIT_ALL = 231, PIPE = 293,
+       READ_OTHER = 310, WRITE_OTHER = 311, OPEN = 257, CLOSE = 3, MAP = 9,
+       PROTECT = 10, UNMAP = 11 };
+
+static long call_with(long number, long a, long b, long c, long d, long e, long f)
+{
 	register long r10 __asm__("r10") = d;
-	register long r8 __asm__("r8") = 1;
-	register long r9 __asm__("r9") = 0;
+	register long r8 __asm__("r8") = e;
+	register long r9 __asm__("r9") = f;
 	long result;
 
 	__asm__ volatile("syscall" : "=a" (result)
@@ -137,10 +157,15 @@ static struct own *thread_pointer(void)
 #define PTRACE_SP 19
 #define PTRACE_POINTER 21
 
-static word frame_bad(const word *frame, word seed)
+/* The registers of a seed in that frame: where each is, and what it has beside the seed. */
+#define FRAME_KEPT 6
+static word frame_place(word which)
 {
-	return (frame[11] ^ (seed + 1)) | (frame[10] ^ (seed + 2)) | (frame[4] ^ (seed + 3)) |
-	       (frame[5] ^ (seed + 4)) | (frame[6] ^ (seed + 5)) | (frame[7] ^ (seed + 6));
+	return which < 1 ? 11 : which < 2 ? 10 : which + 2;
+}
+static word frame_more(word which)
+{
+	return which + 1;
 }
 
 #define WITH_REGISTERS(name, how)						\
@@ -239,17 +264,18 @@ WITH_REGISTERS("touch", "	xorl %eax, %eax\n	movq (%rax), %rax\n"));
 
 enum { READ = 63, WRITE = 64, SIGACTION = 134, NUMBER = 172, EXIT = 93, WAIT4 = 260,
        PTRACE = 117, FUTEX = 98, EXIT_ALL = 94, PIPE = 59, CLONE = 220, CLOCK = 113,
-       READ_OTHER = 270 };
+       READ_OTHER = 270, WRITE_OTHER = 271, OPEN = 56, CLOSE = 57, MAP = 222,
+       PROTECT = 226, UNMAP = 215 };
 
-static long call(long number, long a, long b, long c, long d)
+static long call_with(long number, long a, long b, long c, long d, long e, long f)
 {
 	register long x8 __asm__("x8") = number;
 	register long x0 __asm__("x0") = a;
 	register long x1 __asm__("x1") = b;
 	register long x2 __asm__("x2") = c;
 	register long x3 __asm__("x3") = d;
-	register long x4 __asm__("x4") = 1;
-	register long x5 __asm__("x5") = 0;
+	register long x4 __asm__("x4") = e;
+	register long x5 __asm__("x5") = f;
 
 	__asm__ volatile("svc #0" : "+r" (x0)
 			 : "r" (x8), "r" (x1), "r" (x2), "r" (x3), "r" (x4), "r" (x5) : "memory");
@@ -276,14 +302,15 @@ static struct own *thread_pointer(void)
 #define TOUCH_LENGTH 4
 #define PTRACE_SP 31
 
-static word frame_bad(const word *frame, word seed)
+/* The registers of a seed in that frame: where each is, and what it has beside the seed. */
+#define FRAME_KEPT 24
+static word frame_place(word which)
 {
-	word at, bad = 0;
-
-	for (at = 6; at <= 30; at++)
-		if (at != 8)
-			bad |= frame[at] ^ (seed + at);
-	return bad;
+	return which < 2 ? which + 6 : which + 7;
+}
+static word frame_more(word which)
+{
+	return frame_place(which);
 }
 
 #define EACH "	.irp r,6,7,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30\n"
@@ -410,10 +437,9 @@ static char small_stacks[MANY][SMALL_STACK] __attribute__((aligned(PAGE)));
 static long many_numbers[MANY];
 static half read_all;
 
-/* One line, in one write: the text and two numbers. */
-static __attribute__((noreturn)) void wrong(const char *what, word one, word two)
+/* One line, in one write: the text and `count` numbers, four at most. */
+static void say(const char *what, const word *numbers_of, word count)
 {
-	const word numbers_of[2] = { one, two };
 	char line[256];
 	word at = 0, part;
 	const char *from;
@@ -421,15 +447,22 @@ static __attribute__((noreturn)) void wrong(const char *what, word one, word two
 
 	for (from = "traced: "; *from; from++)
 		line[at++] = *from;
-	for (from = what; *from && at < 200; from++)
+	for (from = what; *from && at < 180; from++)
 		line[at++] = *from;
-	for (part = 0; part < 2; part++) {
+	for (part = 0; part < count; part++) {
 		line[at++] = ' ';
 		for (digit = 60; digit >= 0; digit -= 4)
 			line[at++] = "0123456789abcdef"[numbers_of[part] >> digit & 15];
 	}
 	line[at++] = '\n';
 	call(WRITE, 1, (long)line, (long)at, 0);
+}
+
+static __attribute__((noreturn)) void wrong(const char *what, word one, word two)
+{
+	const word both[2] = { one, two };
+
+	say(what, both, 2);
 	for (;;)
 		call(EXIT_ALL, 1, 0, 0, 0);
 }
@@ -439,6 +472,32 @@ static long must(long result, const char *what)
 	if (result < 0 && result >= -4095)
 		wrong(what, (word)-result, 0);
 	return result;
+}
+
+/*
+ * The bits in which the frame's registers are not those of `seed`. It says each that is not, and
+ * what the frame has there after another call: a frame that reads as something else for a moment is
+ * right then, and one that was written wrong, or not at all, is not.
+ */
+static word frame_bad(volatile const word *frame, word seed)
+{
+	word found[FRAME_KEPT], at, bad = 0;
+
+	for (at = 0; at < FRAME_KEPT; at++) {
+		found[at] = frame[frame_place(at)];
+		bad |= found[at] ^ (seed + frame_more(at));
+	}
+	if (!bad)
+		return 0;
+	call(NUMBER, 0, 0, 0, 0);
+	for (at = 0; at < FRAME_KEPT; at++) {
+		word right = seed + frame_more(at), place = frame_place(at);
+		const word of[4] = { place, right, found[at], frame[place] };
+
+		if (found[at] != right)
+			say("in a frame, place, what is right, found, found again:", of, 4);
+	}
+	return bad;
 }
 
 static void on_fault(int signal, char *info, char *context)
@@ -452,8 +511,22 @@ static void on_fault(int signal, char *info, char *context)
 	/* The process's first thread has no pointer of its own, and touches nothing. */
 	if (own < owns || own >= owns + THREADS || !own->touching)
 		wrong("a thread touched, at address and code:", address, frame[FRAME_PC]);
-	if (address || *(int *)(info + 8) != NOT_THERE)
-		wrong("a touch of address 0 came as another:", address, *(int *)(info + 8));
+	if (address || *(int *)(info + 8) != NOT_THERE) {
+		const word was[4] = { *(int *)info, *(int *)(info + 8), address,
+				      frame[FRAME_PC] };
+
+		say("a signal's number, code and address, and the pc in its frame:", was, 4);
+		call(NUMBER, 0, 0, 0, 0);
+		{
+			const word now[4] = { *(volatile int *)info, *(volatile int *)(info + 8),
+					      *(volatile word *)(info + 16),
+					      *(volatile word *)&frame[FRAME_PC] };
+
+			say("the same again:", now, 4);
+		}
+		(void)frame_bad(frame, own->seed);
+		wrong("a touch of address 0 came as another:", address, was[1]);
+	}
 	bad = frame_bad(frame, own->seed);
 	if (bad)
 		wrong("a handler's frame has other registers, thread and bits:", own - owns, bad);
@@ -827,6 +900,261 @@ static void count_while_copied(void)
 			wrong("a thread did not count:", at, 0);
 }
 
+/* The pages that one process reads and writes in another, by their number in `area`. */
+enum { FIRST, SECOND, UNTOUCHED, HOLE, READ_ONLY, CLOSED, WRITE_ONLY, FRESH, MORE, AREA = MORE + 16 };
+#define ALL_WORDS (PAGE / sizeof(word))
+
+struct piece {
+	void *at;
+	word length;
+};
+
+/* What the process that is read has in a word of its pages before anybody writes there. */
+static word first_value(word page, word at)
+{
+	return (page + 1) << 32 | at;
+}
+
+static long reach(long number, long process, const struct piece *mine, long mine_count,
+		  const struct piece *theirs, long theirs_count)
+{
+	return call_with(number, process, (long)mine, mine_count, (long)theirs, theirs_count, 0);
+}
+
+static long reach_one(long number, long process, void *mine, void *theirs, word length)
+{
+	struct piece here = { mine, length }, there = { theirs, length };
+
+	return reach(number, process, &here, 1, &there, 1);
+}
+
+static void comes_to(long result, long right, const char *what)
+{
+	if (result != right)
+		wrong(what, (word)result, (word)right);
+}
+
+static void reads_as(const word *found, word count, word page, word from, const char *what)
+{
+	word at;
+
+	for (at = 0; at < count; at++)
+		if (found[at] != first_value(page, from + at))
+			wrong(what, found[at], first_value(page, from + at));
+}
+
+/* The five words of /proc/hosted_anon: where the bytes of this process's private pages are. */
+static void where_pages_are(word *counts)
+{
+	long file = must(call(OPEN, -100, (long)"/proc/hosted_anon", 0, 0),
+			 "opening the counts of pages failed:");
+
+	if (call(READ, file, (long)counts, 5 * sizeof(word), 0) != 5 * sizeof(word))
+		wrong("the counts of pages were not read", 0, 0);
+	call(CLOSE, file, 0, 0, 0);
+}
+
+/* In another process: nothing here writes, and each answer is Linux's. */
+static void read_another(long process, char *area, char *shared)
+{
+	static word mine[2 * ALL_WORDS], small[4];
+	struct piece here[2], there[2];
+	word at;
+
+	comes_to(reach_one(READ_OTHER, process, mine, area + 800, PAGE), PAGE,
+		 "reading across two pages came to, and should to:");
+	reads_as(mine, ALL_WORDS - 100, FIRST, 100, "the first of two pages reads as another:");
+	reads_as(mine + ALL_WORDS - 100, 100, SECOND, 0, "the second of two pages reads as another:");
+	for (at = 0; at < 16; at++) {
+		comes_to(reach_one(READ_OTHER, process, mine, area + (MORE + at) * PAGE, PAGE), PAGE,
+			 "reading one of many pages came to, and should to:");
+		reads_as(mine, ALL_WORDS, MORE + at, 0, "one of many pages reads as another:");
+	}
+
+	comes_to(reach_one(READ_OTHER, process, mine, area + UNTOUCHED * PAGE, PAGE), PAGE,
+		 "reading a page nobody touched came to, and should to:");
+	for (at = 0; at < ALL_WORDS; at++)
+		if (mine[at])
+			wrong("a page nobody touched does not read as zeros:", at, mine[at]);
+	comes_to(reach_one(READ_OTHER, process, mine, area + HOLE * PAGE - 16, 32), 16,
+		 "reading up to where nothing is came to, and should to:");
+	comes_to(reach_one(READ_OTHER, process, mine, area + HOLE * PAGE, 32), BAD_ADDRESS,
+		 "reading where nothing is came to, and should to:");
+	comes_to(reach_one(READ_OTHER, process, mine, (char *)((word)area | NO_ADDRESS), 32),
+		 BAD_ADDRESS, "reading at an address no program has came to, and should to:");
+
+	comes_to(reach_one(READ_OTHER, process, mine, area + READ_ONLY * PAGE, 64), 64,
+		 "reading a page to be read came to, and should to:");
+	reads_as(mine, 8, READ_ONLY, 0, "a page to be read reads as another:");
+	comes_to(reach_one(READ_OTHER, process, mine, area + CLOSED * PAGE, 64), BAD_ADDRESS,
+		 "reading a closed page came to, and should to:");
+	comes_to(reach_one(READ_OTHER, process, mine, area + WRITE_ONLY * PAGE, 64), BAD_ADDRESS,
+		 "reading a page only to be written came to, and should to:");
+	comes_to(reach_one(READ_OTHER, process, mine, shared, 64), 64,
+		 "reading shared memory came to, and should to:");
+	reads_as(mine, 8, AREA, 0, "shared memory reads as another:");
+
+	/* Pieces of other lengths on each side, and a piece of this side that is not there. */
+	here[0] = (struct piece){ small, 8 };
+	here[1] = (struct piece){ small + 1, 16 };
+	there[0] = (struct piece){ area + PAGE - 16, 16 };
+	there[1] = (struct piece){ area + PAGE, 4096 };
+	comes_to(reach(READ_OTHER, process, here, 2, there, 2), 24,
+		 "reading in pieces came to, and should to:");
+	reads_as(small, 2, FIRST, ALL_WORDS - 2, "the first of two pieces reads as another:");
+	reads_as(small + 2, 1, SECOND, 0, "the second of two pieces reads as another:");
+	there[1].at = area + HOLE * PAGE;
+	comes_to(reach(READ_OTHER, process, here, 2, there, 2), 16,
+		 "reading in pieces of which one is not there came to, and should to:");
+	comes_to(reach_one(READ_OTHER, process, area + CLOSED * PAGE, area, 32), BAD_ADDRESS,
+		 "reading to where nothing may be written came to, and should to:");
+	comes_to(reach_one(READ_OTHER, process, area + HOLE * PAGE - 16, area, 32), 16,
+		 "reading to where only a part may be written came to, and should to:");
+
+	here[0] = (struct piece){ mine, 8 };
+	there[0] = (struct piece){ area, 8 };
+	comes_to(call_with(READ_OTHER, process, (long)here, 1, (long)there, 1, 1), NOT_VALID,
+		 "reading with a flag came to, and should to:");
+	comes_to(reach(READ_OTHER, 0x3fffffff, here, 1, there, 1), NO_PROCESS,
+		 "reading a process that is not there came to, and should to:");
+	there[0].length = 0;
+	comes_to(reach(READ_OTHER, 0x3fffffff, here, 1, there, 1), 0,
+		 "reading nothing came to, and should to:");
+}
+
+/*
+ * In another process: `round` is what it writes. It has the pages of the first too, and its own stay
+ * as they were, unless `both` is 0: then those pages are the other's alone.
+ */
+static void write_another(long process, char *area, char *shared, word round, int both)
+{
+	word mine[8], at;
+	char *across = area + SECOND * PAGE - 32;
+	volatile word *more = (word *)(area + MORE * PAGE);
+	/* Read before, so nothing here has these pages copied. */
+	word kept = both ? *(volatile word *)across : 0, kept_more = both ? *more : 0;
+
+	for (at = 0; at < 8; at++)
+		mine[at] = round + at;
+	comes_to(reach_one(WRITE_OTHER, process, mine, across, 64), 64,
+		 "writing across two pages came to, and should to:");
+	comes_to(reach_one(WRITE_OTHER, process, mine, (void *)more, 64), 64,
+		 "writing one of many pages came to, and should to:");
+	comes_to(reach_one(WRITE_OTHER, process, mine, area + FRESH * PAGE, 64), 64,
+		 "writing a page nobody touched came to, and should to:");
+	comes_to(reach_one(WRITE_OTHER, process, mine, area + WRITE_ONLY * PAGE, 64), 64,
+		 "writing a page only to be written came to, and should to:");
+	comes_to(reach_one(WRITE_OTHER, process, mine, area + HOLE * PAGE - 16, 64), 16,
+		 "writing up to where nothing is came to, and should to:");
+	comes_to(reach_one(WRITE_OTHER, process, mine, area + HOLE * PAGE, 64), BAD_ADDRESS,
+		 "writing where nothing is came to, and should to:");
+	comes_to(reach_one(WRITE_OTHER, process, mine, area + READ_ONLY * PAGE, 64), BAD_ADDRESS,
+		 "writing a page only to be read came to, and should to:");
+	comes_to(reach_one(WRITE_OTHER, process, mine, area + CLOSED * PAGE, 64), BAD_ADDRESS,
+		 "writing a closed page came to, and should to:");
+	comes_to(reach_one(WRITE_OTHER, process, mine, shared, 64), 64,
+		 "writing shared memory came to, and should to:");
+	if (*(volatile word *)shared != round)
+		wrong("shared memory has not what was written, had and has:", round, *(word *)shared);
+	if (both && *(volatile word *)across != kept)
+		wrong("a page the writer has too was changed, had and has:", kept, *(word *)across);
+	if (both && *more != kept_more)
+		wrong("a page the writer has too was changed, had and has:", kept_more, *more);
+
+	/* From where only a part is there: that part is written, and no more. */
+	for (at = 0; at < 2; at++)
+		((word *)(area + HOLE * PAGE - 16))[at] = ~(round + at);
+	comes_to(reach_one(WRITE_OTHER, process, area + HOLE * PAGE - 16, (void *)more, 64), 16,
+		 "writing from where only a part is came to, and should to:");
+	comes_to(reach_one(WRITE_OTHER, process, area + HOLE * PAGE, (void *)more, 64), BAD_ADDRESS,
+		 "writing from where nothing is came to, and should to:");
+}
+
+static void written(const char *at, word count, word round, const char *what)
+{
+	word one;
+
+	for (one = 0; one < count; one++)
+		if (((const word *)at)[one] != round + one)
+			wrong(what, ((const word *)at)[one], round + one);
+}
+
+static void reach_another(long own_number)
+{
+	/* MAP_PRIVATE or MAP_SHARED, with MAP_ANONYMOUS: to be read and written. */
+	char *area = (char *)must(call(MAP, 0, AREA * PAGE, 3, 0x22), "mapping memory failed:");
+	char *shared = (char *)must(call(MAP, 0, PAGE, 3, 0x21), "mapping shared memory failed:");
+	word before[5], after[5], page, at, round;
+	long process;
+
+	for (page = 0; page < AREA; page++)
+		if (page != UNTOUCHED && page != HOLE && page != FRESH)
+			for (at = 0; at < ALL_WORDS; at++)
+				((word *)(area + page * PAGE))[at] = first_value(page, at);
+	for (at = 0; at < ALL_WORDS; at++)
+		((word *)shared)[at] = first_value(AREA, at);
+	must(call(UNMAP, (long)area + HOLE * PAGE, PAGE, 0, 0), "unmapping a page failed:");
+	must(call(PROTECT, (long)area + READ_ONLY * PAGE, PAGE, 1, 0), "closing a page failed:");
+	must(call(PROTECT, (long)area + CLOSED * PAGE, PAGE, 0, 0), "closing a page failed:");
+	must(call(PROTECT, (long)area + WRITE_ONLY * PAGE, PAGE, 2, 0), "closing a page failed:");
+
+	where_pages_are(before);
+	process = must(copy_process(), "copying the process failed:");
+	if (!process) {
+		read_another(own_number, area, shared);
+		leave(ANSWER);
+	}
+	ends_well(process, "the process that reads another ended with:");
+	where_pages_are(after);
+	/* The third is of the pages in the kernel's memory, and the fifth says that it counts. */
+	if (after[4] && after[2] >= before[2] + 8)
+		wrong("reading a process's pages took them from it, there were and are:", before[2],
+		      after[2]);
+
+	/* The first time the writer has the pages too, and the second they are this process's alone. */
+	for (round = 1UL << 48; round <= 2UL << 48; round += 1UL << 48) {
+		word last = round + 64, *more = (word *)(area + MORE * PAGE);
+		int both = round == 1UL << 48;
+
+		process = must(copy_process(), "copying the process failed:");
+		if (!process) {
+			if (!both) {
+				must(call(UNMAP, (long)area, HOLE * PAGE - PAGE, 0, 0),
+				     "unmapping pages failed:");
+				must(call(UNMAP, (long)area + FRESH * PAGE, (AREA - FRESH) * PAGE, 0, 0),
+				     "unmapping pages failed:");
+			}
+			write_another(own_number, area, shared, round, both);
+			write_another(own_number, area, shared, last, both);
+			leave(ANSWER);
+		}
+		ends_well(process, "the process that writes to another ended with:");
+		written(area + SECOND * PAGE - 32, 8, last, "two pages have not what was written:");
+		written(area + FRESH * PAGE, 8, last, "a page nobody touched has not what was written:");
+		written(area + HOLE * PAGE - 16, 2, last, "a page's end has not what was written:");
+		written(shared, 8, last, "shared memory has not what was written:");
+		if (more[0] != ~last || more[1] != ~(last + 1))
+			wrong("a page has not the part that was there to write:", more[0], ~last);
+		for (at = 2; at < 8; at++)
+			if (more[at] != last + at)
+				wrong("more was written than was there:", more[at], last + at);
+		reads_as(more + 8, ALL_WORDS - 8, MORE, 8, "a page was changed beside what was written:");
+		reads_as((word *)(area + READ_ONLY * PAGE), ALL_WORDS, READ_ONLY, 0,
+			 "a page only to be read was changed:");
+		must(call(PROTECT, (long)area + CLOSED * PAGE, 2 * PAGE, 3, 0),
+		     "opening pages failed:");
+		reads_as((word *)(area + CLOSED * PAGE), ALL_WORDS, CLOSED, 0,
+			 "a closed page was changed:");
+		written(area + WRITE_ONLY * PAGE, 8, last,
+			"a page only to be written has not what was written:");
+		must(call(PROTECT, (long)area + CLOSED * PAGE, PAGE, 0, 0), "closing a page failed:");
+		must(call(PROTECT, (long)area + WRITE_ONLY * PAGE, PAGE, 2, 0),
+		     "closing a page failed:");
+	}
+	must(call(UNMAP, (long)area, AREA * PAGE, 0, 0), "unmapping memory failed:");
+	must(call(UNMAP, (long)shared, PAGE, 0, 0), "unmapping shared memory failed:");
+}
+
 static word now(void)
 {
 	word time[2] = { 0, 0 };
@@ -865,6 +1193,24 @@ static void say_times(const word *took)
 	call(WRITE, 1, (long)line, (long)at, 0);
 }
 
+/* Reads a word of a stopped thread through other addresses than the word's own. */
+static void peek_other_addresses(struct own *own, long number)
+{
+	word value = 0;
+	long result = call(PTRACE, PEEK, number, (long)((word)&own->self | NO_ADDRESS),
+			   (long)&value);
+
+	if (result != NOT_READ)
+		wrong("a word was read at an address no program has:", (word)result, value);
+#if defined(__aarch64__)
+	/* The top byte is the program's to use, and no part of where the word is. */
+	must(call(PTRACE, PEEK, number, (long)((word)&own->self | 1UL << 56), (long)&value),
+	     "reading a word at a tagged address failed:");
+	if (value != (word)own)
+		wrong("a word at a tagged address reads as another:", value, (word)own);
+#endif
+}
+
 /* As the program that writes down why a process crashed: stops all, then reads each of them. */
 static void read_many(long process)
 {
@@ -893,6 +1239,7 @@ static void read_many(long process)
 		     "reading the registers of one of many failed:");
 	}
 	took[REGISTERS] = now() - began;
+	peek_other_addresses(&many[0], many_numbers[0]);
 	for (part = WORD; part <= SAME_PART; part++) {
 		began = now();
 		for (at = 0; at < MANY; at++) {
@@ -979,6 +1326,7 @@ void begin(void)
 		if (!owns[at].count)
 			wrong("a thread did nothing:", at, 0);
 	count_while_copied();
+	reach_another(call(NUMBER, 0, 0, 0, 0));
 	read_while_waiting(call(NUMBER, 0, 0, 0, 0));
 	call(WRITE, 1, (long)well, sizeof(well) - 1, 0);
 	leave(ANSWER);

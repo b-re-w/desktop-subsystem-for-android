@@ -369,6 +369,25 @@ jobs:
             .scratch/build-power/dsa-fingerprint
           if-no-files-found: error
 
+      # A test's program, in no image: the boot checks have it crash and read its tombstone.
+      - name: Build the program that crashes with many threads
+        id: crash-probe
+        if: ${{ !cancelled() }}
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk26.outputs.ndk-path }}
+        run: |
+          bash subsystems/dsa/guest/crash-probe/build.sh .scratch/build-crash-probe
+          readelf -h .scratch/build-crash-probe/dsa-crash-probe | grep -Fq "$GUEST_MACHINE"
+
+      - name: Keep the program that crashes with many threads
+        if: ${{ !cancelled() && steps.crash-probe.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: guest-crash-probe${{ matrix.arch == 'arm64' && '-arm64' || '' }}
+          path: .scratch/build-crash-probe/
+          include-hidden-files: true
+          if-no-files-found: error
+
       # aidl comes from the runner's Android SDK build-tools.
       - name: Build dsa-audio for the guest
         id: audio
@@ -1353,6 +1372,12 @@ jobs:
           name: hosted-kernel
           path: .scratch/kernel-boot/kernel
 
+      - name: Download the program that crashes with many threads
+        uses: actions/download-artifact@v4
+        with:
+          name: guest-crash-probe
+          path: .scratch/kernel-boot/crash-probe
+
       # Android 17's image is the boot-image job's, under a name of its own.
       - name: Download the image
         uses: actions/download-artifact@v4
@@ -1450,6 +1475,7 @@ jobs:
             -Programs "$scratch\programs" `
             -Image $env:KERNEL_BOOT_IMAGE `
             -Addon "$scratch\addon" `
+            -CrashProbe "$scratch\crash-probe" `
             -Work "$scratch\work"
           exit $LASTEXITCODE
 
@@ -1566,6 +1592,12 @@ jobs:
         with:
           name: ${{ matrix.arch == 'arm64' && 'hosted-kernel-arm64' || 'hosted-kernel' }}
           path: .scratch/kernel-boot/kernel
+
+      - name: Download the program that crashes with many threads
+        uses: actions/download-artifact@v4
+        with:
+          name: guest-crash-probe${{ matrix.arch == 'arm64' && '-arm64' || '' }}
+          path: .scratch/kernel-boot/crash-probe
 
       - name: Download the image
         uses: actions/download-artifact@v4
@@ -1703,7 +1735,7 @@ jobs:
           rm -f ~/.android/adbkey ~/.android/adbkey.pub
           bash .github/scripts/kernel-boot/boot-android.sh \
             --kernel .scratch/kernel-boot/kernel/vmlinux --programs .scratch/kernel-boot/programs \
-            --image "$KERNEL_BOOT_IMAGE" ${{ matrix.arch == 'x86_64' && '--addon .scratch/kernel-boot/addon' || '' }} --logs .scratch/kernel-boot/logs
+            --image "$KERNEL_BOOT_IMAGE" --crash-probe .scratch/kernel-boot/crash-probe ${{ matrix.arch == 'x86_64' && '--addon .scratch/kernel-boot/addon' || '' }} --logs .scratch/kernel-boot/logs
 
       # Also when the boot above failed, so that one failure does not hide the others.
       - name: Check what apps and the user see of Android ${{ matrix.android }}

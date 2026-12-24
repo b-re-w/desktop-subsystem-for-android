@@ -484,20 +484,54 @@ int __wrap_access_remote_vm(struct mm_struct *mm, unsigned long addr, void *buf,
 int __wrap_access_process_vm(struct task_struct *tsk, unsigned long addr, void *buf, int len,
 			     unsigned int gup_flags);
 
+/*
+ * Whether the process has memory at `address` that it may be read or written in, as the kernel's
+ * own way asks: the page tables alone do not say. An address no program can have leads to an entry
+ * of them as well, that of another address, and a page that is only to be written can be read. What
+ * a debugger may write all the same (FOLL_FORCE) is left to the kernel's way.
+ */
+static bool may_reach(struct mm_struct *mm, unsigned long address, unsigned int gup_flags)
+{
+	struct vm_area_struct *vma = vma_lookup(mm, address);
+
+	if (!vma || (vma->vm_flags & (VM_IO | VM_PFNMAP)) ||
+	    ((gup_flags & FOLL_ANON) && !vma_is_anonymous(vma)))
+		return false;
+	if (gup_flags & FOLL_WRITE)
+		return vma->vm_flags & VM_WRITE;
+	return vma->vm_flags & (gup_flags & FOLL_FORCE ? VM_READ | VM_MAYREAD : VM_READ);
+}
+
 /* The bytes done in place in the page at `address`, or 0 when the kernel's way is to do them. */
 static int remote_bytes(struct mm_struct *mm, unsigned long address, void *buf, int len,
-			bool write)
+			unsigned int gup_flags)
 {
 	int now = min_t(int, len, PAGE_SIZE - offset_in_page(address));
+	bool write = gup_flags & FOLL_WRITE;
 	struct held page;
 	bool done;
 
+	/* A tag in the address (ARM64's top byte) is no part of where the memory is. */
+	address = untagged_addr_remote(mm, address);
+	if (!may_reach(mm, address, gup_flags))
+		return 0;
 	if (!hold_page_of(mm, &page, address, write, false, false))
 		return 0;
 	done = page.elsewhere &&
 	       hosted_host->page_reach(__pa(page.at) + offset_in_page(address), buf, now, write);
 	let_go(&page);
 	return done ? now : 0;
+}
+
+int hosted_remote_bytes(struct mm_struct *mm, unsigned long address, void *buf, int len,
+			unsigned int gup_flags)
+{
+	int done;
+
+	mmap_read_lock(mm);
+	done = remote_bytes(mm, address, buf, len, gup_flags);
+	mmap_read_unlock(mm);
+	return done;
 }
 
 /* The same where the process has a device's memory, as a driver's own access to it does. */
@@ -517,7 +551,6 @@ static int remote_device_bytes(struct mm_struct *mm, unsigned long address, void
 int __wrap_access_remote_vm(struct mm_struct *mm, unsigned long addr, void *buf, int len,
 			    unsigned int gup_flags)
 {
-	bool write = gup_flags & FOLL_WRITE;
 	int done = 0;
 
 	if (!hosted_host->page_owners && !hosted_host->passes)
@@ -526,7 +559,7 @@ int __wrap_access_remote_vm(struct mm_struct *mm, unsigned long addr, void *buf,
 		int now = 0;
 
 		if (!mmap_read_lock_killable(mm)) {
-			now = remote_bytes(mm, addr + done, buf + done, len - done, write);
+			now = remote_bytes(mm, addr + done, buf + done, len - done, gup_flags);
 			if (!now)
 				now = remote_device_bytes(mm, addr + done, buf + done, len - done,
 							  gup_flags);
