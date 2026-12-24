@@ -88,6 +88,12 @@ LDFLAGS_vmlinux += --wrap=iov_iter_get_pages2 --wrap=iov_iter_get_pages_alloc2
 # memory: its copy of a page of a file, or one userfaultfd brings it. In mm/own.c.
 LDFLAGS_vmlinux += --wrap=folio_add_new_anon_rmap
 
+# A hash table of BPF's with a value for each processor takes memory for the elements it has, and who
+# asks for its flags is told those it was made with, in net/bpf_maps.c.
+ifdef CONFIG_BPF_SYSCALL
+LDFLAGS_vmlinux += --wrap=htab_percpu_map_ops --wrap=sys_bpf
+endif
+
 # The trace of the graphics devices is made when its parameter is set, in kernel/drm_trace.c.
 ifeq ($(CONFIG_DRM)$(CONFIG_TRACING),yy)
 LDFLAGS_vmlinux += --wrap=drm_trace_init --wrap=param_ops_ulong
