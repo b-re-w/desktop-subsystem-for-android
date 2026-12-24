@@ -323,3 +323,63 @@ fn fr48_a_thread_let_go_says_how_long_it_ran() {
     assert!(ran[1] + Duration::from_micros(4) >= RUN, "{ran:?}");
     assert!(ran[2] < SLEEP / 2, "{ran:?}");
 }
+
+/// Each stretch of a request is counted where it belongs, whichever side slept.
+#[cfg(feature = "counts")]
+#[test]
+fn nfr4_a_thread_counts_where_the_time_of_its_requests_went() {
+    use dsx_syscall::channel::counts::{Sum, Work};
+    let gettid = if cfg!(target_arch = "aarch64") {
+        178
+    } else {
+        186
+    };
+    let channel = Arc::new(Channel::create(Duration::ZERO).unwrap());
+    let end = channel.clone();
+    let kernel = std::thread::spawn(move || {
+        while let Some(request) = end.next() {
+            match request {
+                // It waits for something.
+                Request::Syscall(call) if call.number == 1 => {
+                    std::thread::sleep(Duration::from_millis(30));
+                    end.answer(0);
+                }
+                Request::Syscall(_) => end.answer(4321),
+                _ => end.reply(Reply::Resume),
+            }
+        }
+    });
+    assert_eq!(channel.counts().began, 0);
+    // The kernel's side is asleep by now, and this one sleeps for each answer.
+    std::thread::sleep(Duration::from_millis(30));
+    assert_eq!(channel.call(call(gettid)), Some(4321));
+    assert_eq!(channel.call(call(1)), Some(0));
+    let touch = Request::Memory {
+        address: 0,
+        write: true,
+        execute: false,
+    };
+    assert_eq!(channel.request(touch), Some(Reply::Resume));
+    channel.did(Work::Ran, 5);
+    channel.close();
+    kernel.join().unwrap();
+
+    let counts = channel.counts();
+    let [calls, touches] = [0, 1].map(|kind| move |which| (kind, which));
+    let sum = |(kind, which)| counts.sum(kind, which);
+    assert_eq!(sum(calls(Sum::Asked)), 2);
+    assert_eq!(sum(touches(Sum::Asked)), 1);
+    assert!(sum(calls(Sum::TakerWoken)) >= 1);
+    assert_eq!(sum(calls(Sum::Waits)), 1);
+    assert!(sum(calls(Sum::Waited)) >= 29_000_000);
+    assert!(sum(calls(Sum::ThreadWoken)) >= 1);
+    assert_eq!(counts.work(Work::Ran), 5);
+    assert_eq!(counts.guest_thread, 4321);
+    assert_eq!(counts.numbers[&gettid].0, 1);
+    // What waited is no work, neither in a call's sum nor in the thread's.
+    assert!(counts.numbers[&1].1 < 25_000_000);
+    assert!(counts.busy() < 25_000_000);
+    assert_eq!(counts.asked_on.iter().sum::<u64>(), 3);
+    assert_eq!(counts.taken_on.iter().sum::<u64>(), 3);
+    assert_eq!(counts.since(&counts).busy(), 0);
+}

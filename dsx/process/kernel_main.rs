@@ -706,6 +706,13 @@ pub fn run(program: &Kernel<'_>) -> ExitCode {
         answer_kernel_memory(place, build, move || kernel_memory(guests));
     }
     host::tell_memory_when_asked(Box::new(move || {
+        #[cfg(feature = "settle-dump")]
+        guests.say_spent(|| {
+            let told = dsx_kernel::start::census(CENSUS_WAIT).unwrap_or_default();
+            (told.processes.into_iter())
+                .map(|process| (process.space, (process.pid, process.name)))
+                .collect()
+        });
         let held = guests.memory();
         eprintln!(
             "memory: the kernel's own {} KiB, shared with guest processes {} KiB, \

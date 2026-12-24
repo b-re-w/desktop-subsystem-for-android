@@ -622,6 +622,13 @@ impl crate::guests::Process for Guest {
         self.channel.clone()
     }
 
+    #[cfg(feature = "settle-dump")]
+    fn channels(&self) -> Vec<Arc<Channel>> {
+        (locked(&self.channels).iter())
+            .filter_map(Weak::upgrade)
+            .collect()
+    }
+
     fn thread(&self) -> Result<Arc<Channel>> {
         Guest::thread(self)
     }

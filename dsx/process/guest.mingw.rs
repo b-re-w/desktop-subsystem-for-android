@@ -18,7 +18,7 @@ use crate::{names, proxy};
 use dsx_kernel::spaces::WORD_LOAD;
 use dsx_memory::{AddressSpace, Changes, Pool, VIEW};
 use dsx_syscall::{Channel, Compartment, Reply, Request, Stops, SyscallTrap};
-use spent::{clock, Applying, Asked, Spent, Timed};
+use spent::{clock, Applying, Asked, Passed, Spent, Timed};
 use std::collections::BTreeMap;
 use std::io::BufRead;
 use std::os::windows::io::{AsHandle, BorrowedHandle, OwnedHandle};
@@ -292,7 +292,7 @@ impl Process {
     }
 
     /// Applies the changes the kernel queued, for code that runs or is about to.
-    fn apply(&self) -> Result<(), Failure> {
+    fn apply(&self) -> Result<Passed, Failure> {
         let began = clock();
         let _awake = self.compartment.awake()?;
         self.apply_as_it_is(began)
@@ -301,7 +301,7 @@ impl Process {
     /// Applies the changes the kernel queued, whether the process's code is to run or not. A
     /// compartment that rests goes on resting: the changes hold for it when it is made again.
     /// `began` is when it was asked for, in a build that says where the time goes.
-    fn apply_as_it_is(&self, began: Option<Instant>) -> Result<(), Failure> {
+    fn apply_as_it_is(&self, began: Option<Instant>) -> Result<Passed, Failure> {
         let mut memory = self.memory.lock().unwrap_or_else(|held| held.into_inner());
         let (space, changes) = &mut *memory;
         // Whoever else applies changes waits for this, and the kernel for them.
@@ -311,7 +311,8 @@ impl Process {
         if !cfg!(feature = "settle-dump") {
             let applied = changes.apply(|taken| space.apply(&self.compartment, taken));
             self.note_refused(space);
-            return Ok(applied?);
+            applied?;
+            return Ok(Passed::default());
         }
         let locked = clock();
         let timed = Timed::new(&self.compartment);
@@ -326,10 +327,9 @@ impl Process {
                 locked.map(|at| at - began)
             );
         }
-        let mut applying = self.applying();
-        applying.waited(began, locked);
-        applying.applied(locked, count, timed);
-        Ok(applied?)
+        let passed = self.applying().applied(began, locked, count, timed);
+        applied?;
+        Ok(passed)
     }
 }
 
@@ -351,7 +351,7 @@ fn run(start: Start, (entered, loaded): (Instant, Option<Loaded>)) -> Result<i32
     let (channel, control, stops) = unsafe {
         (
             Channel::open(start.channel, Channel::SPIN)?,
-            Channel::open(start.control, Channel::SPIN)?,
+            Arc::new(Channel::open(start.control, Channel::SPIN)?),
             Stops::open(start.stops)?,
         )
     };
@@ -380,6 +380,7 @@ fn run(start: Start, (entered, loaded): (Instant, Option<Loaded>)) -> Result<i32
     // the host has a piece of the pool back only when no process has it any more. The thread
     // lives as long as the process: it has no end of its own to wait for.
     let asked = process.clone();
+    let told = control.clone();
     std::thread::Builder::new()
         .name("stops".into())
         .stack_size(HOST_STACK)
@@ -397,9 +398,12 @@ fn run(start: Start, (entered, loaded): (Instant, Option<Loaded>)) -> Result<i32
                 if apply {
                     let applied = asked.apply_as_it_is(clock());
                     asked.compartment.fold();
-                    if let Err(error) = applied {
-                        eprintln!("the guest process cannot run: {error}");
-                        std::process::exit(FAILED)
+                    match applied {
+                        Ok(passed) => passed.tell(&told),
+                        Err(error) => {
+                            eprintln!("the guest process cannot run: {error}");
+                            std::process::exit(FAILED)
+                        }
                     }
                 }
             }
@@ -450,7 +454,8 @@ fn control_loop(starts: &Arc<Process>, control: &Channel) -> ! {
             Some(Reply::Spawn(handles)) => spawn(starts, handles),
             // The kernel took something away while a thread of the process runs its code.
             // The thread is taken out of the compartment to forget it, and goes on.
-            Some(Reply::Apply) => starts.apply().map(|()| {
+            Some(Reply::Apply) => starts.apply().map(|passed| {
+                passed.tell(control);
                 control.request(Request::Applied);
             }),
             Some(Reply::Names(asked)) => {
@@ -541,7 +546,7 @@ fn thread(
         // Whatever comes next, the code must not run on an address space the kernel has
         // already changed.
         let applying = clock();
-        process.apply()?;
+        process.apply()?.tell(&channel);
         spent.applied(applying);
         place.over();
         match reply {
@@ -673,6 +678,7 @@ fn thread(
         let running = clock();
         let exit = thread.run()?;
         spent.ran(running);
+        spent::ran(&channel, thread, running);
         request = process.told(registers::request(thread, exit)?);
     }
 }

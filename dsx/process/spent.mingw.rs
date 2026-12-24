@@ -4,7 +4,7 @@
 //! reads no clock for it and says nothing.
 
 use dsx_memory::{Access, Attach, Memory};
-use dsx_syscall::{Compartment, Request};
+use dsx_syscall::{Channel, Compartment, Request, Thread};
 use std::cell::RefCell;
 use std::io::Write;
 use std::time::{Duration, Instant};
@@ -57,18 +57,24 @@ pub struct Applying {
 }
 
 impl Applying {
-    /// A pass asked for the lock at `from` and had it at `to`.
-    pub fn waited(&mut self, from: Option<Instant>, to: Option<Instant>) {
-        self.waited.0 += 1;
-        self.waited.1 += from.zip(to).map_or(Duration::ZERO, |(from, to)| to - from);
-    }
-
-    /// A pass that began at `from` applied `changes` changes through `to`.
-    pub fn applied(&mut self, from: Option<Instant>, changes: u64, to: Timed<'_>) {
+    /// A pass asked for the lock at `asked`, had it at `from`, and applied `changes` changes
+    /// through `to`. What it was made of is returned, for the thread that made it.
+    pub fn applied(
+        &mut self,
+        asked: Option<Instant>,
+        from: Option<Instant>,
+        changes: u64,
+        to: Timed<'_>,
+    ) -> Passed {
+        let locked = asked
+            .zip(from)
+            .map_or(Duration::ZERO, |(asked, from)| from - asked);
+        self.waited.join(Count(1, locked));
         if changes == 0 {
-            return;
+            return Passed::default();
         }
-        self.passes.add(from);
+        let took = since(from);
+        self.passes.join(Count(1, took));
         self.changes += changes;
         let one = to.took.into_inner();
         for (all, one) in [
@@ -77,9 +83,67 @@ impl Applying {
             (&mut self.settled, one[2]),
             (&mut self.released, one[3]),
         ] {
-            all.0 += one.0;
-            all.1 += one.1;
+            all.join(one);
         }
+        Passed {
+            changes,
+            locked,
+            took,
+            calls: one,
+        }
+    }
+}
+
+/// What one pass that applied the kernel's changes was made of.
+// Read by nobody in a build that counts nothing.
+#[cfg_attr(not(feature = "settle-dump"), allow(dead_code))]
+#[derive(Default)]
+pub struct Passed {
+    changes: u64,
+    locked: Duration,
+    took: Duration,
+    calls: [Count; 4],
+}
+
+impl Passed {
+    /// Counts the pass for the thread of `channel`, which made it, in a build that counts.
+    pub fn tell(&self, _channel: &Channel) {
+        #[cfg(feature = "settle-dump")]
+        {
+            use dsx_syscall::channel::counts::Work;
+            if self.changes == 0 {
+                return;
+            }
+            let ns = |took: Duration| took.as_nanos() as u64;
+            let [attached, detached, settled, released] = self.calls;
+            for (work, more) in [
+                (Work::Passes, 1),
+                (Work::Changes, self.changes),
+                (Work::Applied, ns(self.took)),
+                (Work::Locked, ns(self.locked)),
+                (Work::Attached, attached.0),
+                (Work::Attaching, ns(attached.1)),
+                (Work::Detached, detached.0),
+                (Work::Detaching, ns(detached.1)),
+                (Work::Settled, settled.0),
+                (Work::Settling, ns(settled.1)),
+                (Work::Released, released.0),
+                (Work::Releasing, ns(released.1)),
+            ] {
+                _channel.did(work, more);
+            }
+        }
+    }
+}
+
+/// Counts for the thread of `channel` that its code ran since `from`, in a build that counts.
+pub fn ran(_channel: &Channel, _thread: &Thread<'_>, _from: Option<Instant>) {
+    #[cfg(feature = "settle-dump")]
+    {
+        use dsx_syscall::channel::counts::Work;
+        _channel.did(Work::Runs, 1);
+        _channel.did(Work::Ran, since(_from).as_nanos() as u64);
+        _channel.did(Work::LeftForHost, _thread.left_for_host());
     }
 }
 

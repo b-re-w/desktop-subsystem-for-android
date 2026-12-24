@@ -200,6 +200,14 @@ impl Watch {
         &self.0.child
     }
 
+    /// The channels that the kernel's side still holds.
+    #[cfg(feature = "settle-dump")]
+    pub fn channels(&self) -> Vec<Arc<Channel>> {
+        (locked(&self.0.channels).iter())
+            .filter_map(Weak::upgrade)
+            .collect()
+    }
+
     /// Closes `channel` too when the process ends. Those the kernel's side let go of are
     /// forgotten here.
     pub fn add(&self, channel: &Arc<Channel>) {
@@ -506,6 +514,11 @@ impl crate::guests::Process for Guest {
 
     fn start_steps(&self) -> &str {
         &self.steps
+    }
+
+    #[cfg(feature = "settle-dump")]
+    fn channels(&self) -> Vec<Arc<Channel>> {
+        self.watch.channels()
     }
 
     fn thread(&self) -> Result<Arc<Channel>> {

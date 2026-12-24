@@ -232,6 +232,11 @@ impl Process for FakeProcess {
         self.channel.clone()
     }
 
+    #[cfg(feature = "settle-dump")]
+    fn channels(&self) -> Vec<Arc<Channel>> {
+        vec![self.channel.clone()]
+    }
+
     fn thread(&self) -> std::io::Result<Arc<Channel>> {
         Err(std::io::ErrorKind::Unsupported.into())
     }

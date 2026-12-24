@@ -24,6 +24,10 @@ mod host;
 #[path = "channel.macos.rs"]
 mod host;
 
+#[cfg(feature = "counts")]
+#[path = "counts.rs"]
+pub mod counts;
+
 /// How many arguments a system call carries.
 pub const ARGUMENTS: usize = 6;
 
@@ -364,14 +368,16 @@ pub(crate) struct Slot {
     // while it is in one ([`Channel::waits_in`]).
     waits: AtomicU32,
     waits_in: [AtomicU64; 3 + ARGUMENTS],
-}
-
-/// Which of the two sleepers a wake is for.
-#[derive(Clone, Copy)]
     // Of a thread the kernel let go: what the host had counted as its time when it had its last
     // answer, and what it took since, until the kernel's side has it ([`Channel::ran`]).
     used: [AtomicU64; 2],
     ran: [AtomicU64; 2],
+    #[cfg(feature = "counts")]
+    counts: counts::Kept,
+}
+
+/// Which of the two sleepers a wake is for.
+#[derive(Clone, Copy)]
 pub(crate) enum Side {
     Kernel,
     Caller,
@@ -473,6 +479,8 @@ impl Channel {
 
     fn ask(&self, request: Request, late: Option<(Duration, &dyn Fn())>) -> Option<Reply> {
         let slot = self.slot();
+        #[cfg(feature = "counts")]
+        let asking = counts::Asking::of(&request);
         match &request {
             Request::Start { place } => self.put(START, &[*place as u64]),
             Request::Syscall(call) => self.put_call(SYSCALL, call),
@@ -525,23 +533,30 @@ impl Channel {
         let away = slot.kernel_asleep.load(Ordering::SeqCst) == AWAY;
         if away {
             slot.kernel_asleep.store(0, Ordering::SeqCst);
+            for ((ran, used), now) in slot.ran.iter().zip(&slot.used).zip(host::used()) {
+                let more = now.saturating_sub(used.load(Ordering::Relaxed));
+                ran.fetch_add(more, Ordering::Relaxed);
+            }
         }
+        #[cfg(feature = "counts")]
+        slot.counts.asks();
         slot.state
             .compare_exchange(IDLE, CALLED, Ordering::SeqCst, Ordering::SeqCst)
             .ok()?;
         match away {
             true => self.shared.ring(),
-            for ((ran, used), now) in slot.ran.iter().zip(&slot.used).zip(host::used()) {
-                let more = now.saturating_sub(used.load(Ordering::Relaxed));
-                ran.fetch_add(more, Ordering::Relaxed);
-            }
             false => self.wake(Side::Kernel),
         }
-        if self.wait(Side::Caller, late, |state| {
+        let (state, _slept) = self.wait(Side::Caller, late, |state| {
             state == ANSWERED || state == CLOSED
-        }) == CLOSED
-        {
+        });
+        if state == CLOSED {
             return None;
+        }
+        #[cfg(feature = "counts")]
+        {
+            let returned = slot.kind.load(Ordering::Relaxed) == RETURN;
+            (slot.counts).has(asking, _slept, returned.then(|| self.word(0)));
         }
         let reply = match slot.kind.load(Ordering::Relaxed) {
             RETURN => Reply::Return(self.word(0)),
@@ -609,6 +624,12 @@ impl Channel {
         slot.state
             .compare_exchange(ANSWERED, IDLE, Ordering::SeqCst, Ordering::SeqCst)
             .ok()?;
+        // Let go with this answer: no processor of the kernel's is with it from here on.
+        if slot.kernel_asleep.load(Ordering::SeqCst) == AWAY {
+            for (used, now) in slot.used.iter().zip(host::used()) {
+                used.store(now, Ordering::Relaxed);
+            }
+        }
         Some(reply)
     }
 
@@ -622,12 +643,6 @@ impl Channel {
         self.take(Some((long, meanwhile)))
     }
 
-        // Let go with this answer: no processor of the kernel's is with it from here on.
-        if slot.kernel_asleep.load(Ordering::SeqCst) == AWAY {
-            for (used, now) in slot.used.iter().zip(host::used()) {
-                used.store(now, Ordering::Relaxed);
-            }
-        }
     /// Where the channel is, in words: what a side that waits on it longer than it should can
     /// say about the other side.
     pub fn stage(&self) -> &'static str {
@@ -643,12 +658,14 @@ impl Channel {
 
     fn take(&self, late: Option<(Duration, &dyn Fn())>) -> Option<Request> {
         let slot = self.slot();
-        if self.wait(Side::Kernel, late, |state| {
+        let (state, _slept) = self.wait(Side::Kernel, late, |state| {
             state == CALLED || state == CLOSED
-        }) == CLOSED
-        {
+        });
+        if state == CLOSED {
             return None;
         }
+        #[cfg(feature = "counts")]
+        slot.counts.takes(_slept);
         // A request is taken once: until it is answered, the next wait is for the one after.
         slot.state
             .compare_exchange(CALLED, TAKEN, Ordering::SeqCst, Ordering::SeqCst)
@@ -785,6 +802,8 @@ impl Channel {
                 self.put(NARROW, &words);
             }
         }
+        #[cfg(feature = "counts")]
+        self.slot().counts.answers();
         if self
             .slot()
             .state
@@ -805,6 +824,17 @@ impl Channel {
         self.reply(reply);
     }
 
+    /// The nanoseconds a thread that was let go ran since this was last asked, in its own code and
+    /// in the host's kernel, as the host counted them: not what it slept, nor what it waited for
+    /// answers. For the kernel's side, once the thread asked ([`Channel::asked`]). The thread's
+    /// process wrote them, and may have written anything.
+    pub fn ran(&self) -> [u64; 2] {
+        self.slot()
+            .ran
+            .each_ref()
+            .map(|ran| ran.swap(0, Ordering::Relaxed))
+    }
+
     /// Whether the thread asked for something that the kernel's side has not taken yet, or the
     /// channel is closed: [`Channel::next`] does not wait then.
     pub fn asked(&self) -> bool {
@@ -822,17 +852,6 @@ impl Channel {
         let [number, next, at, arguments @ ..] = &slot.waits_in;
         number.store(call.number, Ordering::Relaxed);
         next.store(call.next, Ordering::Relaxed);
-    /// The nanoseconds a thread that was let go ran since this was last asked, in its own code and
-    /// in the host's kernel, as the host counted them: not what it slept, nor what it waited for
-    /// answers. For the kernel's side, once the thread asked ([`Channel::asked`]). The thread's
-    /// process wrote them, and may have written anything.
-    pub fn ran(&self) -> [u64; 2] {
-        self.slot()
-            .ran
-            .each_ref()
-            .map(|ran| ran.swap(0, Ordering::Relaxed))
-    }
-
         at.store(stack, Ordering::Relaxed);
         for (to, &from) in arguments.iter().zip(&call.arguments) {
             to.store(from, Ordering::Relaxed);
@@ -925,18 +944,30 @@ impl Channel {
         self.shared.rings(bell);
     }
 
-    /// Waits as `side` until the state is one `ready` accepts, and returns it. `late` is what to
-    /// do once if that takes longer than the time with it.
+    /// Adds `more` to what the thread did beside its requests.
+    #[cfg(feature = "counts")]
+    pub fn did(&self, work: counts::Work, more: u64) {
+        self.slot().counts.did(work, more);
+    }
+
+    /// Where the thread's time went until now, from either end.
+    #[cfg(feature = "counts")]
+    pub fn counts(&self) -> counts::Counts {
+        self.slot().counts.read()
+    }
+
+    /// Waits as `side` until the state is one `ready` accepts, and returns it, with whether it
+    /// slept for it. `late` is what to do once if that takes longer than the time with it.
     fn wait(
         &self,
         side: Side,
         mut late: Option<(Duration, &dyn Fn())>,
         ready: impl Fn(u32) -> bool,
-    ) -> u32 {
+    ) -> (u32, bool) {
         let state = &self.slot().state;
         let now = state.load(Ordering::SeqCst);
         if ready(now) {
-            return now;
+            return (now, false);
         }
         if !self.spin.is_zero() {
             let start = Instant::now();
@@ -944,7 +975,7 @@ impl Channel {
                 for _ in 0..32 {
                     let now = state.load(Ordering::SeqCst);
                     if ready(now) {
-                        return now;
+                        return (now, false);
                     }
                     std::hint::spin_loop();
                 }
@@ -954,6 +985,7 @@ impl Channel {
             }
         }
         let asleep = self.asleep(side);
+        let mut slept = false;
         loop {
             // The other side stores the state and then reads this flag; this side stores the
             // flag and then reads the state. One of the two always sees the other.
@@ -961,8 +993,9 @@ impl Channel {
             let now = state.load(Ordering::SeqCst);
             if ready(now) {
                 asleep.store(0, Ordering::SeqCst);
-                return now;
+                return (now, slept);
             }
+            slept = true;
             if !self.shared.sleep(side, late.map(|(long, _)| long)) {
                 if let Some((_, meanwhile)) = late.take() {
                     meanwhile();
