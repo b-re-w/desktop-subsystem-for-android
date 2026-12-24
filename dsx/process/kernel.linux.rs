@@ -235,9 +235,16 @@ pub struct Guest {
     alarms: Mutex<BTreeMap<u64, Alarm>>,
     _bell: Hearing,
     _end: Hearing,
-    /// What is let go of once the process ended: this value ends it and waits for that before its
-    /// fields go.
-    kept: Mutex<Vec<Box<dyn Send + Sync>>>,
+    /// What is let go of once the process ended ([`Guest::keep`]). `None` from then on.
+    kept: Kept,
+}
+
+type Kept = Arc<Mutex<Option<Vec<Box<dyn Send + Sync>>>>>;
+
+/// Lets go of what was kept until the process ended, which it did.
+fn let_go_of(kept: &Kept) {
+    let gone = locked(kept).take();
+    drop(gone);
 }
 
 /// The numbers a process has the files it was given by.
@@ -359,6 +366,8 @@ impl Guest {
         })?;
         let let_go = Arc::new(AtomicBool::new(false));
         let (ended, watched, expected) = (child.clone(), channels.clone(), let_go.clone());
+        let kept: Kept = Arc::new(Mutex::new(Some(Vec::new())));
+        let left = kept.clone();
         let end = hear(process, move |_| {
             // Whatever the process held is gone: nobody waits for its threads any more.
             for channel in locked(&watched).iter() {
@@ -366,6 +375,7 @@ impl Guest {
                     channel.close();
                 }
             }
+            let_go_of(&left);
             // A process that ends by itself takes the guest's with it, and the guest's kernel can
             // only say that it was killed: how the host's ended is said here.
             if let Ok(Some(status)) = locked(&ended).try_wait() {
@@ -400,7 +410,7 @@ impl Guest {
             alarms: Mutex::default(),
             _bell: bell,
             _end: end,
-            kept: Mutex::default(),
+            kept,
         })
     }
 
@@ -649,6 +659,16 @@ impl Guest {
         Ok(())
     }
 
+    /// Keeps `held` until the process has ended, and lets go of it at once when it has: the host
+    /// says so ([`hear`]), whoever has this value still.
+    pub fn keep(&self, held: Box<dyn Send + Sync>) {
+        let mut held = Some(held);
+        if let Some(kept) = &mut *locked(&self.kept) {
+            kept.extend(held.take());
+        }
+        drop(held);
+    }
+
     /// Waits for the process to end and returns how it ended.
     pub fn wait(&self) -> Result<std::process::ExitStatus> {
         locked(&self.child).wait()
@@ -659,9 +679,13 @@ impl Drop for Guest {
     fn drop(&mut self) {
         // The kernel lets go of the process: it ends here, whatever its threads are doing.
         self.let_go.store(true, Ordering::Release);
-        let mut child = locked(&self.child);
-        let _ = child.kill();
-        let _ = child.wait();
+        {
+            let mut child = locked(&self.child);
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        // The host's word of the end goes unheard once this value is gone.
+        let_go_of(&self.kept);
     }
 }
 
@@ -708,7 +732,7 @@ impl crate::guests::Process for Guest {
     }
 
     fn keep(&self, held: Box<dyn Send + Sync>) {
-        locked(&self.kept).push(held);
+        Guest::keep(self, held)
     }
 
     fn host_id(&self) -> u32 {
@@ -915,5 +939,61 @@ impl crate::guests::Process for Guest {
 
     fn renewed(&self) {
         self.table.descriptors().clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc::{channel, Sender};
+    use std::time::Duration;
+
+    /// Says when it is let go of.
+    struct Told(Sender<()>);
+
+    impl Drop for Told {
+        fn drop(&mut self) {
+            let _ = self.0.send(());
+        }
+    }
+
+    /// A process that ends by itself once it has read what it is started with. It is no host
+    /// process of a guest, and its end is all that is asked of it.
+    fn process() -> Guest {
+        let pool = Arc::new(Pool::create(4 * dsx_memory::VIEW).unwrap());
+        let start = start_line(pool.len(), 0, 1, 0x7000_0000_0000, 0);
+        let layout = Layout::new(PAGE, Room::len_for(pool.len()));
+        Guest::start(
+            Path::new("/bin/cat"),
+            &pool,
+            start,
+            layout,
+            Asked::default(),
+        )
+        .unwrap()
+    }
+
+    /// The queue of a process that ended by itself is the kernel's again by its end, whoever still
+    /// has the process, such as a thread that waits for it.
+    #[test]
+    fn nfr5_what_a_process_keeps_goes_with_its_end_and_not_with_its_last_user() {
+        let guest = process();
+        let (tell, told) = channel();
+        guest.keep(Box::new(Told(tell.clone())));
+        told.recv_timeout(Duration::from_secs(20))
+            .expect("kept past the end of the process");
+        guest.keep(Box::new(Told(tell)));
+        told.try_recv().expect("kept for a process that had ended");
+        drop(guest);
+    }
+
+    #[test]
+    fn nfr5_what_a_process_keeps_is_gone_once_the_kernel_let_go_of_it() {
+        let guest = process();
+        let (tell, told) = channel();
+        guest.keep(Box::new(Told(tell)));
+        drop(guest);
+        told.recv_timeout(Duration::from_secs(20))
+            .expect("kept past the end of the process");
     }
 }
