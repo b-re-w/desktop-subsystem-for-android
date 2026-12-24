@@ -20,10 +20,13 @@ fn main() {
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod windows {
+    use dsx_memory::Peer;
     use dsx_syscall::x86_64::{Reg, Value};
     use dsx_syscall::{Access, Call, Channel, Compartment, Exit, Pages, Request, SyscallTrap};
-    use std::time::Duration;
-    use std::time::Instant;
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
     use windows_sys::Win32::System::Threading::{
         CreateEventW, SetEvent, SignalObjectAndWait, WaitForSingleObject, INFINITE,
@@ -39,7 +42,8 @@ mod windows {
         match arguments.as_slice() {
             [] => {}
             [name] => return answer(name),
-            handles => return serve(handles),
+            [_, spin] => return serve(spin),
+            _ => panic!("no such arguments"),
         }
         if !Compartment::available() {
             eprintln!("this computer's hypervisor is off");
@@ -75,12 +79,25 @@ mod windows {
 
     /// Nanoseconds for one call through a channel to another process and back.
     fn channel(spin: Duration) -> f64 {
-        let channel = Channel::create(spin).expect("a channel");
-        let mut other = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(channel.handles().map(|handle| handle.to_string()))
-            .arg(spin.as_micros().to_string())
+        let channel = Arc::new(Channel::create(spin).expect("a channel"));
+        let mut other = Command::new(std::env::current_exe().unwrap())
+            .args(["serve", &spin.as_micros().to_string()])
+            .stdin(Stdio::piped())
             .spawn()
             .expect("the other process");
+        // The process inherits nothing: it is given handles of its own once it is there, and is
+        // told their values on its input.
+        let peer = Peer::of(&other).expect("the other process");
+        let handles = (channel.handles()).map(|handle| peer.give(handle).expect("a handle for it"));
+        let mut input = other.stdin.take().expect("its input");
+        writeln!(input, "{} {} {}", handles[0], handles[1], handles[2]).expect("told");
+        // A call to a process that is gone has no answer: when it ends, the channel is closed.
+        let watched = channel.clone();
+        let watch = std::thread::spawn(move || {
+            let ended = other.wait();
+            watched.close();
+            ended
+        });
         let call = Call {
             number: 39,
             arguments: [0; 6],
@@ -95,18 +112,22 @@ mod windows {
         }
         let elapsed = start.elapsed();
         channel.close();
-        let _ = other.wait();
+        let ended = watch.join().expect("the watch").expect("its end");
+        assert!(ended.success(), "the other process: {ended}");
         elapsed.as_nanos() as f64 / ROUNDS as f64
     }
 
     /// The other process of [`channel`]: answers each call until the channel closes.
-    fn serve(arguments: &[String]) {
-        let number = |index: usize| arguments[index].parse::<u64>().expect("a number");
-        let handles = [number(0), number(1), number(2)].map(|handle| handle as usize);
-        // SAFETY: the handles were inherited from the process that made the channel, for this
-        // process alone.
-        let channel = unsafe { Channel::open(handles, Duration::from_micros(number(3))) }
-            .expect("the channel");
+    fn serve(spin: &str) {
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line).expect("the handles");
+        let handles: Vec<usize> = (line.split_whitespace())
+            .map(|handle| handle.parse().expect("a handle"))
+            .collect();
+        let handles = handles.try_into().expect("three handles");
+        let spin = Duration::from_micros(spin.parse().expect("a number"));
+        // SAFETY: the process that made the channel gave this one the handles, for it alone.
+        let channel = unsafe { Channel::open(handles, spin) }.expect("the channel");
         while let Some(Request::Syscall(call)) = channel.next() {
             channel.answer(call.number);
         }
