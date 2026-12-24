@@ -261,14 +261,39 @@ fn code_at(last: &mut Last, at: u64) {
 
 const PAGE: u64 = 4096;
 
-/// Whether the host has something at the page `page`.
+/// Whether the page `page` can be read. That something is there does not say so: right above a
+/// thread's stack may be the page that keeps the next one apart, which nobody can read. The host's
+/// kernel reads it here, for which such a page is an error and no signal.
+#[cfg(target_os = "linux")]
 fn is_there(page: u64) -> bool {
-    let mut there = 0u8;
-    // SAFETY: a page is asked of, with room for the one answer.
-    unsafe { libc::mincore(page as *mut c_void, 1, (&raw mut there).cast()) == 0 }
+    let mut byte = 0u8;
+    let to = libc::iovec {
+        iov_base: (&raw mut byte).cast(),
+        iov_len: 1,
+    };
+    let from = libc::iovec {
+        iov_base: page as *mut c_void,
+        iov_len: 1,
+    };
+    // SAFETY: the host writes at most the one byte there is room for.
+    unsafe { libc::process_vm_readv(libc::getpid(), &to, 1, &from, 1, 0) == 1 }
 }
 
-/// The word of the thread's stack at `at`, if the host has a page there.
+#[cfg(target_os = "macos")]
+fn is_there(page: u64) -> bool {
+    extern "C" {
+        static mach_task_self_: u32;
+        fn mach_vm_read_overwrite(task: u32, from: u64, size: u64, to: u64, read: *mut u64) -> i32;
+    }
+    let (mut byte, mut read) = (0u8, 0u64);
+    // SAFETY: the host writes at most the one byte there is room for, and how many it did.
+    let error = unsafe {
+        mach_vm_read_overwrite(mach_task_self_, page, 1, &raw mut byte as u64, &mut read)
+    };
+    error == 0 && read == 1
+}
+
+/// The word of the thread's stack at `at`, if the page there can be read.
 fn word(at: u64) -> Option<u64> {
     if at % PAGE == 0 && !is_there(at) {
         return None;
