@@ -23,6 +23,13 @@ interface AppMemoryPort {
      */
     fun setHiddenApps(packages: Set<String>): Boolean = false
 
+    /**
+     * Lets go of what the agent's own process draws with (its Vulkan device, and what it
+     * uploaded to it), if the process is one of [processIds]. It makes them again with the next
+     * window it draws.
+     */
+    fun releaseOwnGraphics(processIds: Set<Int>) = Unit
+
     /** Makes sure the activity manager compacts a process when asked. */
     fun start() = Unit
 

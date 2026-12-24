@@ -1,5 +1,8 @@
 package io.github.thisisthepy.dsa.agent.platform
 
+import android.content.ComponentCallbacks2
+import android.graphics.HardwareRenderer
+import android.os.Process
 import android.provider.DeviceConfig
 import io.github.thisisthepy.dsa.agent.memory.AppMemoryPort
 
@@ -37,6 +40,17 @@ class AndroidAppMemory : AppMemoryPort {
         true
     } catch (e: Exception) {
         false
+    }
+
+    /**
+     * Trims the process's renderer as the framework does for an app in the background
+     * (HardwareRenderer.trimMemory, not in the SDK), which ends its Vulkan context where a
+     * trim for a hidden UI only empties its caches.
+     */
+    override fun releaseOwnGraphics(processIds: Set<Int>) {
+        if (Process.myPid() !in processIds) return
+        HardwareRenderer::class.java.getMethod("trimMemory", Int::class.javaPrimitiveType)
+            .invoke(null, ComponentCallbacks2.TRIM_MEMORY_BACKGROUND)
     }
 
     /**

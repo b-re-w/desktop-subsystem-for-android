@@ -4071,6 +4071,38 @@ fn nfr2_the_guest_is_told_which_task_windows_are_shown_when_it_connects_and_on_e
     assert_eq!(next_tasks_shown(&mut daemon), tasks_shown(&[]));
 }
 
+/// The next words the guest is sent on the processes the graphics renderer waits for.
+fn next_graphics_waits(daemon: &mut Box<dyn Connection>) -> Vec<u32> {
+    loop {
+        if let Body::GraphicsWaits(waits) = next_body(daemon) {
+            return waits.process_ids;
+        }
+    }
+}
+
+#[test]
+fn nfr1_the_guest_is_told_which_processes_the_renderer_waits_for_on_each_change() {
+    let launcher = FakeLauncher::default();
+    let (session, mut connector) = session_with(launcher.clone(), WAIT);
+    // A guest that is not up has none of them: this word is not for the next one.
+    let waits = |process_ids: &[u32]| {
+        session
+            .request(TaskRequest::GraphicsWaits {
+                process_ids: process_ids.to_vec(),
+            })
+            .unwrap()
+    };
+    waits(&[9]);
+    session.start();
+    let mut daemon = connect_daemon(&mut connector, &launcher);
+    waits(&[40, 41]);
+    assert_eq!(next_graphics_waits(&mut daemon), [40, 41]);
+    // The same word again is not news; that nothing is waited for any more is.
+    waits(&[40, 41]);
+    waits(&[]);
+    assert_eq!(next_graphics_waits(&mut daemon), [0u32; 0]);
+}
+
 /// The next body the guest is sent that says which apps start below the title bar.
 fn next_caption_compat(daemon: &mut Box<dyn Connection>) -> Body {
     loop {

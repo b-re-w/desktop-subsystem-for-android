@@ -3275,6 +3275,12 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
                     task_ids: shown.task_ids,
                 },
             ),
+            Some(request::Body::SetGraphicsWaits(waits)) => self.request(
+                peer,
+                TaskRequest::GraphicsWaits {
+                    process_ids: waits.process_ids,
+                },
+            ),
             Some(request::Body::SetDisplayVsync(vsync)) => self.request(
                 peer,
                 TaskRequest::DisplayVsync {

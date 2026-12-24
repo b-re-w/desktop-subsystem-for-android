@@ -263,6 +263,14 @@ impl<S> Client<S> {
         }))
     }
 
+    /// Says which processes of the caller's guest the graphics renderer waits for before it
+    /// ends while the guest rests.
+    pub fn set_graphics_waits(&mut self, process_ids: &[u32]) -> Result<(), ClientError<S>> {
+        self.done(request::Body::SetGraphicsWaits(types::SetGraphicsWaits {
+            process_ids: process_ids.to_vec(),
+        }))
+    }
+
     /// Says where the host's screen is in its refresh under the window that leads: it last
     /// refreshed `since_vblank` ago, every `period` (`None`: not known). The caller's guest
     /// ticks its vsync with it.

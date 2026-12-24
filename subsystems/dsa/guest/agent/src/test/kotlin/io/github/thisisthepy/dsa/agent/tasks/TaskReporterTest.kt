@@ -52,6 +52,19 @@ class TaskReporterTest {
     }
 
     @Test
+    fun nfr5_a_task_carries_the_user_id_of_the_app_that_owns_it() {
+        val app = "org.example.notes"
+        reporter.update(listOf(appTask(5, app).copy(uid = 10123)))
+        assertEquals(10123, sent.last().taskUpdated.uid)
+        // Under a permission dialog the framework names another package, and its user ID.
+        reporter.update(listOf(appTask(5, "com.android.permissioncontroller", "Allow?").copy(uid = 10044)))
+        val update = sent.last().taskUpdated
+        assertEquals("Allow?", update.label)
+        assertEquals(app, update.packageName)
+        assertEquals(10123, update.uid)
+    }
+
+    @Test
     fun fr44_a_task_carries_its_apps_own_colour_and_is_sent_again_when_it_changes() {
         val purple = appTask(4).copy(primaryColor = 0xFF6750A4.toInt())
         reporter.update(listOf(purple))

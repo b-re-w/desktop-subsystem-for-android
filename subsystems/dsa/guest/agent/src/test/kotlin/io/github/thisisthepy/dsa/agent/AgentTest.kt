@@ -144,6 +144,24 @@ class AgentTest {
         assertEquals(listOf(1), taskUpdates(restarted).map { it.taskId })
     }
 
+    @Test
+    fun nfr1_the_agent_lets_go_of_its_own_graphics_when_the_hosts_renderer_waits() {
+        val told = mutableListOf<Set<Int>>()
+        val memory = object : io.github.thisisthepy.dsa.agent.memory.AppMemoryPort {
+            override fun requestTrim(value: String) = Unit
+            override fun releaseOwnGraphics(processIds: Set<Int>) {
+                told += processIds
+            }
+        }
+        locator.up = daemon
+        Agent(AGENT, tasks, actions, locator, windowing, injector, scheduler, log, appMemory = memory).start()
+        scheduler.runDue()
+        val waits = io.github.thisisthepy.dsa.control.v1.GraphicsWaits.newBuilder().addProcessIds(40).addProcessIds(41)
+        daemon.deliver(Envelope.newBuilder().setGraphicsWaits(waits).build().toByteArray())
+        scheduler.runDue()
+        assertEquals(listOf(setOf(40, 41)), told)
+    }
+
     private fun launcherApp(packageName: String) =
         io.github.thisisthepy.dsa.agent.tasks.LauncherApp(packageName, packageName.substringAfterLast('.'), byteArrayOf(1))
 

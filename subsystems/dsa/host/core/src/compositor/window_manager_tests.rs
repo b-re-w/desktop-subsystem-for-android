@@ -1257,6 +1257,17 @@ fn fr3_a_close_that_did_not_reach_android_opens_the_window_again() {
 }
 
 #[test]
+fn nfr1_a_request_from_outside_the_windows_goes_out_as_it_is() {
+    let mut manager = with_window();
+    let request = TaskRequest::GraphicsWaits {
+        process_ids: vec![40],
+    };
+    step(&mut manager, ManagerEvent::Ask(request.clone()));
+    assert_eq!(times_asked(&manager, &request), 1);
+    assert_eq!(manager.windows(), vec![7]);
+}
+
+#[test]
 fn fr10_covered_windows_tell_android_which_tasks_the_user_sees() {
     let mut manager = with_window();
     // The desktop's window events are heard once a task window exists.
