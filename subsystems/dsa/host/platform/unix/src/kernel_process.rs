@@ -855,14 +855,17 @@ mod tests {
         assert!(lock(&shares.now).shared.is_empty());
     }
 
-    /// A launcher whose program is `bin/dsa-kernel` in `folder`, where nothing is one yet.
+    /// A launcher whose program is `bin/dsa-kernel` in `folder`, with the program of Android's
+    /// processes beside it. Neither can run.
     fn launcher(folder: &Path) -> KernelLauncher {
         let _ = std::fs::remove_dir_all(folder);
         for made in ["bin", "image", "disks", "boots"] {
             std::fs::create_dir_all(folder.join(made)).unwrap();
         }
         let program = folder.join("bin/dsa-kernel");
-        std::fs::write(&program, "not a program").unwrap();
+        for it in [&program, &program.with_file_name(GUEST_PROGRAM)] {
+            std::fs::write(it, "not a program").unwrap();
+        }
         let (kernel, initrd) = (folder.join("image/vmlinux"), folder.join("image/initrd"));
         std::fs::write(&kernel, "kernel").unwrap();
         std::fs::write(&initrd, "first files").unwrap();
@@ -952,6 +955,24 @@ mod tests {
             assert!(launcher.can_power_off());
             launcher.stop(Duration::from_secs(10)).unwrap();
         }
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// The program of Android's processes is looked for before anything runs: without it Android
+    /// would only fail later, when its first program is to start.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn fr2_a_start_without_the_program_of_androids_processes_says_so() {
+        let folder = folder("alone");
+        let mut launcher = launcher(&folder);
+        let guests = launcher.setup.program.with_file_name(GUEST_PROGRAM);
+        std::fs::remove_file(&guests).unwrap();
+        let secret = BootSecret::generate().unwrap();
+        let why = launcher.start(&secret).unwrap_err();
+        let said = format!("{} is not there to run", guests.display());
+        assert!(why.starts_with(&said), "{why}");
+        assert!(!launcher.can_power_off(), "no guest runs");
+        assert_eq!(std::fs::read_dir(folder.join("boots")).unwrap().count(), 0);
         std::fs::remove_dir_all(&folder).unwrap();
     }
 
