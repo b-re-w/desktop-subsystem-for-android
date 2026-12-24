@@ -1,12 +1,16 @@
 # SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
 obj-y := folder.o pages.o places.o records.o
 obj-$(CONFIG_HOSTED_DISK) += disk.o pieces.o room.o
-obj-$(CONFIG_HOSTED_DATA) += data.o left.o taken.o
+obj-$(CONFIG_HOSTED_DATA) += checkpoint.o data.o left.o taken.o
 ifeq ($(CONFIG_HOSTED_DATA)$(CONFIG_HOSTED_TEST_MEMORY),yy)
 obj-y += taken_test.o
 endif
 ifeq ($(CONFIG_HOSTED_DISK)$(CONFIG_HOSTED_DATA),yy)
 obj-y += grow.o
+endif
+# Asks dm-bow, which the kernel has only with it built in.
+ifeq ($(CONFIG_DM_BOW),y)
+obj-y += bow.o
 endif
 
 # Numbers that only one of the kernel's own files knows, as asm-offsets.h has them.
