@@ -1096,23 +1096,16 @@ pub trait ApprovalPrompt: Send + Sync {
 
     /// Takes down the prompt for `request` after it timed out, where the platform can. Its
     /// later answer, if any, is ignored either way.
-    fn withdraw(&self, request: &ApprovalRequest) {
-        let _ = request;
-    }
+    fn withdraw(&self, request: &ApprovalRequest);
 
     /// Asks the owner of the account Android belongs to to confirm it is them (Windows Hello,
     /// Touch ID or the login password, polkit's own authentication), naming the app and showing
     /// its icon where the platform can, and waits at most `timeout`. [`PromptAnswer::Approved`]
     /// says the owner confirmed. It runs on a thread of its own, like [`Self::ask`].
-    fn check_owner(&self, request: &ApprovalRequest, timeout: Duration) -> PromptAnswer {
-        let _ = (request, timeout);
-        PromptAnswer::Unavailable("this computer cannot check who is at it".to_string())
-    }
+    fn check_owner(&self, request: &ApprovalRequest, timeout: Duration) -> PromptAnswer;
 
     /// Takes down the owner check for `request` after it timed out, where the platform can.
-    fn withdraw_owner_check(&self, request: &ApprovalRequest) {
-        let _ = request;
-    }
+    fn withdraw_owner_check(&self, request: &ApprovalRequest);
 
     /// The owner check as proof ([`crate::owner_proof`]): asks the account's owner to confirm
     /// it is them, as [`Self::check_owner`] does, and answers `challenge` with the account's
@@ -1139,9 +1132,7 @@ pub trait ApprovalPrompt: Send + Sync {
 
     /// The account Android belongs to, as the OS says now, for the log. `None` when the
     /// platform cannot say, and the log names the session's user as the service knows it.
-    fn owner(&self) -> Option<Account> {
-        None
-    }
+    fn owner(&self) -> Option<Account>;
 }
 
 /// An [`ApprovalPrompt`] backed by a folder on disk, for automated boot checks where no desktop
@@ -1201,6 +1192,18 @@ impl ApprovalPrompt for FolderApprover {
 
     fn check_owner(&self, request: &ApprovalRequest, timeout: Duration) -> PromptAnswer {
         self.answer_from(OWNER_ANSWER_FILE, request, timeout)
+    }
+
+    /// There is nothing to take down: a request is a line in a file, and the wait for its answer
+    /// ends at its time by itself.
+    fn withdraw(&self, _request: &ApprovalRequest) {}
+
+    /// As [`Self::withdraw`].
+    fn withdraw_owner_check(&self, _request: &ApprovalRequest) {}
+
+    /// A folder knows no accounts.
+    fn owner(&self) -> Option<Account> {
+        None
     }
 }
 
@@ -2238,6 +2241,20 @@ mod tests {
         fn withdraw(&self, _request: &ApprovalRequest) {
             self.withdrawn.fetch_add(1, Ordering::SeqCst);
         }
+
+        fn check_owner(
+            &self,
+            _: &crate::root_approval::ApprovalRequest,
+            _: std::time::Duration,
+        ) -> crate::root_approval::PromptAnswer {
+            crate::root_approval::PromptAnswer::Unavailable("this test asks no owner".into())
+        }
+
+        fn withdraw_owner_check(&self, _: &crate::root_approval::ApprovalRequest) {}
+
+        fn owner(&self) -> Option<crate::root_approval::Account> {
+            None
+        }
     }
 
     struct PanickingPrompt;
@@ -2245,6 +2262,22 @@ mod tests {
     impl ApprovalPrompt for PanickingPrompt {
         fn ask(&self, _request: &ApprovalRequest, _timeout: Duration) -> PromptAnswer {
             panic!("the prompt broke");
+        }
+
+        fn withdraw(&self, _: &crate::root_approval::ApprovalRequest) {}
+
+        fn check_owner(
+            &self,
+            _: &crate::root_approval::ApprovalRequest,
+            _: std::time::Duration,
+        ) -> crate::root_approval::PromptAnswer {
+            crate::root_approval::PromptAnswer::Unavailable("this test asks no owner".into())
+        }
+
+        fn withdraw_owner_check(&self, _: &crate::root_approval::ApprovalRequest) {}
+
+        fn owner(&self) -> Option<crate::root_approval::Account> {
+            None
         }
     }
 

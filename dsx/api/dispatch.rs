@@ -202,6 +202,12 @@ pub trait UserGuest: Send + Sync {
     fn dns_answered_by_host(&self) -> Option<bool> {
         None
     }
+    /// How this guest reaches the network, for one that is on the host's own and follows it.
+    /// `None` for a guest on a network that the platform's network service made, which
+    /// [`ApiService::with_network`] tells of.
+    fn network(&self) -> Option<NetworkStatus> {
+        None
+    }
     /// Shows the user's host folders named in `folders` in this guest's shared storage
     /// while `on`, as the user's file sharing setting says.
     fn share_folders(&self, on: bool, folders: Vec<String>) {
@@ -498,15 +504,18 @@ pub trait UserGuests<U: ?Sized>: Send + Sync {
     /// Rings `bell` whenever any user's guest changes its state or VM
     /// ([`UserGuest::ring_on_status_change`]), and when a user's guest is made, so the
     /// service's own work that follows every guest sleeps until then.
-    fn ring_on_change(&self, bell: &Bell) {
-        let _ = bell;
-    }
+    fn ring_on_change(&self, bell: &Bell);
 }
 
 /// One guest per user, each created by `create` the first time its user asks.
+///
+/// Making one may take long. Everybody else is answered meanwhile: only who asks for a guest
+/// that is not made yet waits for it.
 pub struct PerUser<F, U: ?Sized> {
     create: F,
     androids: Mutex<HashMap<String, Arc<U>>>,
+    /// Held while a guest is made, so each user has one. `androids` is not held with it.
+    making: Mutex<()>,
     /// The bells of [`UserGuests::ring_on_change`], given to each guest as it is made.
     followers: Mutex<Vec<Bell>>,
 }
@@ -519,6 +528,7 @@ where
         PerUser {
             create,
             androids: Mutex::new(HashMap::new()),
+            making: Mutex::new(()),
             followers: Mutex::new(Vec::new()),
         }
     }
@@ -602,6 +612,14 @@ pub fn wait_for_status<U: ?Sized + UserGuest>(
 }
 
 impl<F, U: ?Sized> PerUser<F, U> {
+    fn made(&self, user: &str) -> Option<Arc<U>> {
+        self.androids
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(user)
+            .cloned()
+    }
+
     fn snapshot(&self) -> Vec<(String, Arc<U>)> {
         self.androids
             .lock()
@@ -617,13 +635,20 @@ where
     F: Fn(&str) -> Result<Arc<U>, String> + Send + Sync,
 {
     fn guest(&self, user: &str) -> Result<Arc<U>, String> {
-        let mut androids = self.androids.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(android) = androids.get(user) {
-            return Ok(Arc::clone(android));
+        if let Some(android) = self.made(user) {
+            return Ok(android);
+        }
+        let making = self.making.lock().unwrap_or_else(|e| e.into_inner());
+        // Another request may have made it while this one waited.
+        if let Some(android) = self.made(user) {
+            return Ok(android);
         }
         let android = (self.create)(user)?;
-        androids.insert(user.to_string(), Arc::clone(&android));
-        drop(androids);
+        self.androids
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(user.to_string(), Arc::clone(&android));
+        drop(making);
         for bell in self
             .followers
             .lock()
@@ -1910,6 +1935,8 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
         // What the guest reports with its own settings may change though nobody saves them.
         let mut guest_told = self.guest.watched_settings(self, &peer.user);
         let mut versions_told = self.guest.versions_now(self, peer);
+        // The network comes with the settings, and changes with the host's.
+        let mut network_told = android.network();
         carry_stream::<U::Subsystem>(
             connection,
             peer,
@@ -1925,12 +1952,14 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
                 }
                 let saved = saves.count();
                 let guest = self.guest.watched_settings(self, &peer.user);
-                if saved != saves_told || guest != guest_told {
+                let network = android.network();
+                if saved != saves_told || guest != guest_told || network != network_told {
                     if !out.send(Body::SettingsChanged(types::SettingsChanged {})) {
                         return false;
                     }
                     saves_told = saved;
                     guest_told = guest;
+                    network_told = network;
                 }
                 let versions = self.guest.versions_now(self, peer);
                 if versions != versions_told {
@@ -3275,6 +3304,12 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
                     task_ids: shown.task_ids,
                 },
             ),
+            Some(request::Body::SetGraphicsWaits(waits)) => self.request(
+                peer,
+                TaskRequest::GraphicsWaits {
+                    process_ids: waits.process_ids,
+                },
+            ),
             Some(request::Body::SetDisplayVsync(vsync)) => self.request(
                 peer,
                 TaskRequest::DisplayVsync {
@@ -3786,8 +3821,11 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
     /// The caller's network as the platform reports it, or "off" when it cannot say (no
     /// the guest is running, so there is no network yet), with who answers its DNS queries.
     fn network_now(&self, user: &str, settings: &Settings) -> Option<types::NetworkStatus> {
-        let source = self.network.as_ref()?;
-        let mut status = source(user, settings).unwrap_or_else(NetworkStatus::off);
+        let own = self.guests.guest(user).ok().and_then(|it| it.network());
+        let mut status = match own {
+            Some(status) => status,
+            None => self.network.as_ref()?(user, settings).unwrap_or_else(NetworkStatus::off),
+        };
         if status.mode != NetworkStatus::OFF && status.dns_resolver.is_empty() {
             let answered = self
                 .guests
@@ -3832,7 +3870,6 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
             resize_trace: wanted.resize_trace,
             file_sharing: wanted.file_sharing,
             shared_folders: wanted.shared_folders,
-            advanced_networking: wanted.advanced_networking,
             touch_gestures_off: wanted.touch_gestures_off,
             image_auto_restart: wanted.image_auto_restart,
             start_at_sign_in: wanted.start_at_sign_in,
@@ -3967,13 +4004,6 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
                             "file sharing {} ({})",
                             on_off(settings.file_sharing),
                             settings.shared_folders.join(", ")
-                        ),
-                    ),
-                    (
-                        "advanced_networking",
-                        format!(
-                            "advanced networking {}",
-                            on_off(settings.advanced_networking)
                         ),
                     ),
                     (

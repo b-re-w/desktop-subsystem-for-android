@@ -303,8 +303,19 @@ impl LogdSocket {
         Ok(LogdSocket(socket))
     }
 
-    /// The next packet, waiting at most `timeout_ms`. `Ok(None)` when none came in time; an
-    /// empty packet when logd closed the socket (a dump is over).
+    /// What ends the wait of [`LogdSocket::next`] from any thread: it hangs the socket up.
+    pub fn end(&self) -> std::io::Result<impl FnOnce() + Send> {
+        use std::os::fd::AsRawFd;
+        let socket = self.0.try_clone()?;
+        Ok(move || {
+            // SAFETY: the descriptor is this closure's own.
+            unsafe { libc::shutdown(socket.as_raw_fd(), libc::SHUT_RDWR) };
+        })
+    }
+
+    /// The next packet, waiting at most `timeout_ms`, or without a limit when that is negative.
+    /// `Ok(None)` when none came in time; an empty packet when logd closed the socket (a dump is
+    /// over) or its end was asked for.
     pub fn next(&mut self, timeout_ms: i32) -> std::io::Result<Option<Vec<u8>>> {
         use std::os::fd::AsRawFd;
         let mut poll = libc::pollfd {

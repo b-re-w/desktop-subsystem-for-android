@@ -35,6 +35,33 @@ fn held(pool: &Pool, at: u64, pages: u64) -> usize {
         .count()
 }
 
+/// What the kernel's process puts in a page that programs share is in the memory of those
+/// programs, and the kernel's process holds none of it once it is done with the page.
+#[test]
+fn fr51_a_page_the_kernel_filled_for_programs_is_in_their_memory_alone() {
+    let pool = Pool::create(4 * VIEW).unwrap();
+    pool.commit(0, VIEW).unwrap();
+    pool.write(0, &[5; 4 * PAGE as usize]).unwrap();
+    let program = opened(&pool);
+    let mut byte = [0];
+    for page in 0..4 {
+        program.read(page * PAGE, &mut byte).unwrap();
+    }
+    assert_eq!((held(&pool, 0, 4), held(&program, 0, 4)), (4, 4));
+    // The pages in the middle, and not the ones beside them.
+    pool.rest(PAGE, 2 * PAGE).unwrap();
+    assert_eq!((held(&pool, 0, 4), held(&program, 0, 4)), (2, 4));
+    assert_eq!(held(&pool, PAGE, 2), 0);
+    program.write(PAGE, &[6]).unwrap();
+    // What is in them is the same for both, and the kernel has them again when it reads them.
+    pool.read(PAGE, &mut byte).unwrap();
+    assert_eq!(byte, [6]);
+    pool.read(2 * PAGE, &mut byte).unwrap();
+    assert_eq!(byte, [5]);
+    assert!(pool.rest(1, PAGE).is_err());
+    assert!(pool.rest(pool.len(), PAGE).is_err());
+}
+
 /// The host counts what is committed against all it can ever give, so a pool takes only what is
 /// used, and gives back what there is of a range that is there only in part.
 #[test]
@@ -47,13 +74,22 @@ fn nfr1_a_pool_commits_only_what_is_used() {
     assert_eq!(pool.committed(), PART);
 
     let place = |at: u64| pool.address(at) as u64;
-    assert!(pool.touched(place(8 * PART + 9)));
-    assert!(pool.touched(place(8 * PART + 9)), "it is there already");
-    assert!(pool.touched(place(pool.len() - 1)));
-    assert!(!pool.touched(place(0) - 1), "not the pool's");
-    assert!(!pool.touched(place(0) + pool.len()), "not the pool's");
+    assert!(pool.touched(place(8 * PART + 9)).unwrap());
+    assert!(
+        pool.touched(place(8 * PART + 9)).unwrap(),
+        "it is there already"
+    );
+    assert!(pool.touched(place(pool.len() - 1)).unwrap());
+    assert!(!pool.touched(place(0) - 1).unwrap(), "not the pool's");
+    assert!(
+        !pool.touched(place(0) + pool.len()).unwrap(),
+        "not the pool's"
+    );
     pool.shut(8 * PART, PAGE, true).unwrap();
-    assert!(!pool.touched(place(8 * PART)), "refused, but there");
+    assert!(
+        !pool.touched(place(8 * PART)).unwrap(),
+        "refused, but there"
+    );
     pool.shut(8 * PART, PAGE, false).unwrap();
     assert_eq!(pool.committed(), 3 * PART);
 
@@ -98,6 +134,37 @@ fn nfr1_a_piece_that_is_free_as_a_whole_goes_back_with_its_commit() {
         "a piece made again is told apart from the one before"
     );
     assert_eq!(pool.committed(), 63 * VIEW);
+}
+
+/// The pieces beside one that a process has come and go in the same free addresses, on either side
+/// and in any order, and the one it has stays as it is. Given again, it has its bytes.
+#[test]
+fn fr48_the_neighbours_of_a_piece_come_and_go_without_it() {
+    let pool = Pool::create(8 * VIEW).unwrap();
+    pool.commit(0, 8 * VIEW).unwrap();
+    pool.write(3 * VIEW, b"three").unwrap();
+    let there = Pool::open(pool.len()).unwrap();
+    let three = |when: &str| {
+        let mut read = [0; 5];
+        there.read(3 * VIEW, &mut read).unwrap();
+        assert_eq!(&read, b"three", "{when}");
+    };
+    give(&pool, &there, VIEW);
+    give(&pool, &there, 3 * VIEW);
+    there.take(VIEW).unwrap();
+    assert_eq!(mapped(&there, 8), 1);
+    give(&pool, &there, 2 * VIEW);
+    give(&pool, &there, 4 * VIEW);
+    three("between two new neighbours");
+    there.take(3 * VIEW).unwrap();
+    assert_eq!(mapped(&there, 8), 2);
+    give(&pool, &there, 3 * VIEW);
+    three("given again between them");
+    there.take(4 * VIEW).unwrap();
+    there.take(2 * VIEW).unwrap();
+    three("alone again");
+    there.take(3 * VIEW).unwrap();
+    assert_eq!(mapped(&there, 8), 0);
 }
 
 /// A process that opened the pool maps the pieces it is given and nothing else of it.
@@ -377,8 +444,8 @@ fn nfr1_a_pieces_commit_goes_back_when_the_last_process_lets_go_of_it() {
     for &one in &watched {
         assert_eq!(
             handles(one),
-            3,
-            "the maker's, the process's and the watcher's"
+            2,
+            "the maker's and the watcher's: the process has a view and no handle"
         );
     }
     assert_eq!(mapped(&there, PIECES), PIECES as usize);
@@ -387,12 +454,13 @@ fn nfr1_a_pieces_commit_goes_back_when_the_last_process_lets_go_of_it() {
     assert_eq!(pool.committed(), 0);
     assert_eq!(mapped(&pool, PIECES), 0, "the maker has no view left");
     for &one in &watched {
-        assert_eq!(
-            handles(one),
-            2,
-            "the process that was given it still holds it"
-        );
+        assert_eq!(handles(one), 1, "the maker closed its own");
     }
+    assert_eq!(
+        mapped(&there, PIECES),
+        PIECES as usize,
+        "the process that was given them still has them"
+    );
     let mut read = [1; 1];
     there.read(VIEW, &mut read).unwrap();
     assert_eq!(read, [0]);
@@ -405,6 +473,117 @@ fn nfr1_a_pieces_commit_goes_back_when_the_last_process_lets_go_of_it() {
         // SAFETY: the handle was made above for this test alone.
         unsafe { windows_sys::Win32::Foundation::CloseHandle(one) };
     }
+}
+
+/// A page takes the host's memory once it is touched, and no more once the host has it back, however
+/// long the piece it is in stays.
+#[test]
+fn nfr1_only_pages_that_are_in_memory_are_held() {
+    use dsx_memory::file::{Held, POOL};
+    let pool = Pool::create(4 * VIEW).unwrap();
+    pool.commit(VIEW, VIEW).unwrap();
+    pool.commit(3 * VIEW, PAGE).unwrap();
+    assert_eq!(pool.held_pieces(), [], "nobody touched any");
+    for page in [0, 3, 15] {
+        pool.write(VIEW + page * PAGE, &[1]).unwrap();
+    }
+    let part = |at, pages| Held {
+        file: POOL,
+        at,
+        pages,
+    };
+    assert_eq!(pool.held_pieces(), [part(VIEW, 0b1000_0000_0000_1001)]);
+    let mut held = [7; 40];
+    pool.pages_held(VIEW - 2 * PAGE, &mut held);
+    let there: Vec<usize> = (0..held.len()).filter(|&at| held[at] == 1).collect();
+    assert_eq!(there, [2, 5, 17]);
+    assert!(held.iter().all(|&one| one < 2));
+    pool.discard(VIEW + 3 * PAGE, PAGE).unwrap();
+    assert_eq!(pool.held_pieces(), [part(VIEW, 0b1000_0000_0000_0001)]);
+    // Past the end nothing is held.
+    let mut past = [7; 20];
+    pool.pages_held(4 * VIEW - 4 * PAGE, &mut past);
+    assert_eq!(past, [0; 20]);
+}
+
+/// What a program that memory is lent to touched is held, though this process never touched it.
+#[test]
+fn nfr1_memory_that_is_lent_is_held_once_a_program_touched_it() {
+    let pool = Pool::create(2 * VIEW).unwrap();
+    pool.reserve(0, VIEW).unwrap();
+    assert_eq!(pool.held_pieces(), []);
+    pool.commit(0, PAGE).unwrap();
+    let pages: Vec<u16> = pool.held_pieces().iter().map(|one| one.pages).collect();
+    assert_eq!(pages, [u16::MAX], "a part is committed as a whole");
+}
+
+/// A page of the pool that only another process ever touched is not among those this process holds:
+/// whoever counts asks each process.
+#[test]
+fn nfr1_a_page_that_only_another_process_touched_is_that_ones_to_say() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::{DuplicateHandle, DUPLICATE_SAME_ACCESS};
+
+    let pool = Pool::create(4 * VIEW).unwrap();
+    pool.commit(VIEW, PAGE).unwrap();
+    let (piece, _) = pool.piece(VIEW).expect("committed");
+
+    let mut other = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--ignored", "--exact", "--nocapture"])
+        .arg("touches_a_page_for_another_test")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut there: HANDLE = std::ptr::null_mut();
+    // SAFETY: a handle of the process started above to the piece, which that process closes.
+    let done = unsafe {
+        DuplicateHandle(
+            GetCurrentProcess(),
+            piece as HANDLE,
+            other.as_raw_handle() as HANDLE,
+            &mut there,
+            0,
+            0,
+            DUPLICATE_SAME_ACCESS,
+        )
+    };
+    assert_ne!(done, 0);
+    let mut say = other.stdin.take().unwrap();
+    writeln!(say, "{}", there as usize).unwrap();
+    let mut lines = BufReader::new(other.stdout.take().unwrap()).lines();
+    assert!(
+        lines.any(|line| line.unwrap().contains("touched")),
+        "the other process reached the page"
+    );
+
+    assert_eq!(held(&pool, VIEW, 1), 0, "not in this process's working set");
+    assert_eq!(pool.held_pieces(), []);
+    // This process touches it too, and holds it from then on.
+    pool.write(VIEW, &[1]).unwrap();
+    assert_eq!(held(&pool, VIEW, 1), 1);
+    assert_eq!(pool.held_pieces().len(), 1);
+    drop(say);
+    assert!(other.wait().unwrap().success());
+}
+
+/// The other process of the test above.
+#[test]
+#[ignore = "another test starts it"]
+fn touches_a_page_for_another_test() {
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line).unwrap();
+    let piece: usize = line.trim().parse().unwrap();
+    let pool = Pool::open(4 * VIEW).unwrap();
+    // SAFETY: the test that started this process made the handle for this view alone.
+    unsafe { pool.give(VIEW, piece) }.unwrap();
+    let mut read = [1; 1];
+    pool.read(VIEW, &mut read).unwrap();
+    assert_eq!(read, [0]);
+    println!("touched");
+    // Until the test is done, and closes its end.
+    std::io::stdin().read_line(&mut line).unwrap();
 }
 
 /// A second handle of this process to the object of `handle`.
@@ -444,29 +623,4 @@ fn handles(handle: HANDLE) -> u32 {
     };
     assert_eq!(status, 0);
     about.HandleCount
-}
-
-/// A piece kept without a view takes part in the free range around it, so taking a neighbour
-/// back, or showing the piece again, finds the addresses as the host has them.
-#[test]
-fn fr48_a_hidden_piece_lets_its_neighbours_come_and_go() {
-    let pool = Pool::create(8 * VIEW).unwrap();
-    pool.commit(0, 8 * VIEW).unwrap();
-    pool.write(3 * VIEW, b"three").unwrap();
-    let there = Pool::open(pool.len()).unwrap();
-    give(&pool, &there, VIEW);
-    give(&pool, &there, 3 * VIEW);
-    there.hide(3 * VIEW).unwrap();
-    assert_eq!(mapped(&there, 8), 1);
-    there.take(VIEW).unwrap();
-    assert_eq!(mapped(&there, 8), 0);
-    give(&pool, &there, 2 * VIEW);
-    let mut read = [0; 5];
-    there.read(3 * VIEW, &mut read).unwrap();
-    assert_eq!(&read, b"three", "shown again beside a new neighbour");
-    there.hide(2 * VIEW).unwrap();
-    there.hide(3 * VIEW).unwrap();
-    there.take(3 * VIEW).unwrap();
-    there.take(2 * VIEW).unwrap();
-    assert_eq!(mapped(&there, 8), 0);
 }

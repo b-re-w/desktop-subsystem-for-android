@@ -230,6 +230,7 @@ class OverlayReporter(
     private val ids = HashMap<Any, Int>()
     private var nextId = OverlayRules.FIRST_ID
     private val told = LinkedHashMap<Int, OverlaySnapshot>()
+    private val inherited = LinkedHashSet<Int>()
     private val toldApps = HashSet<String>()
     private val labels = HashMap<String, String>()
     private var stale = false
@@ -274,6 +275,14 @@ class OverlayReporter(
     val packages: Set<String> get() = told.values.map { it.packageName }.toSet()
 
     /**
+     * An agent before this one told the host of the overlay. It is reported again if a window
+     * has its ID once the windows are listed, and ended then if none has.
+     */
+    fun inherit(overlayId: Int) {
+        if (overlayId !in told) inherited += overlayId
+    }
+
+    /**
      * Takes the default display's [windows], [display] its size and [densityDpi] the density
      * its windows are drawn at, and tells the host what changed.
      */
@@ -306,6 +315,7 @@ class OverlayReporter(
         // given one a density the agent no longer knows of.
         val before = !listed && windows.isNotEmpty()
         if (windows.isNotEmpty()) listed = true
+        if (listed) inherited.removeAll { it in current || send(Messages.taskRemoved(it)) }
         for ((overlayId, window) in current) {
             names[overlayId] = window.windowName
             val density = densities.getOrPut(overlayId) {

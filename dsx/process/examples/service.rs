@@ -3,8 +3,57 @@
 //!
 //!     service <user's SID> <file for what is said>
 //!
-//! Ends with 0 when the program inside ran as the user, could make compartments and was refused
-//! the user's files.
+//! Ends with 0 when the program inside ran as the user, could make compartments, was refused
+//! the user's files and could make a window, as the libraries of the kernel's devices do.
+
+/// Makes a window nobody sees. A program linked to `user32` does not even start where it has no
+/// desktop it may use.
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn window() -> std::io::Result<()> {
+    use std::ffi::c_void;
+    use std::ptr::{null, null_mut};
+    #[link(name = "user32")]
+    extern "system" {
+        fn CreateWindowExW(
+            more: u32,
+            class: *const u16,
+            name: *const u16,
+            style: u32,
+            x: i32,
+            y: i32,
+            width: i32,
+            height: i32,
+            parent: *mut c_void,
+            menu: *mut c_void,
+            instance: *mut c_void,
+            told: *const c_void,
+        ) -> *mut c_void;
+        fn DestroyWindow(window: *mut c_void) -> i32;
+    }
+    let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+    // SAFETY: a class the host has, its name ending with a zero; the window is this thread's own.
+    unsafe {
+        let window = CreateWindowExW(
+            0,
+            class.as_ptr(),
+            null(),
+            0,
+            0,
+            0,
+            1,
+            1,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            null(),
+        );
+        if window.is_null() {
+            return Err(std::io::Error::last_os_error());
+        }
+        DestroyWindow(window);
+    }
+    Ok(())
+}
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 fn main() {
@@ -22,8 +71,14 @@ fn main() {
         let home = std::env::var_os("USERPROFILE").expect("the user's folder is named");
         let files = std::fs::read_dir(&home).map(|_| ());
         let compartments = dsx_syscall::Compartment::available();
-        println!("inside as {own}; compartments: {compartments}; files of {home:?}: {files:?}");
-        exit(i32::from(own != user || !compartments || files.is_ok()));
+        let window = window();
+        println!(
+            "inside as {own}; compartments: {compartments}; files of {home:?}: {files:?}; \
+             window: {window:?}"
+        );
+        exit(i32::from(
+            own != user || !compartments || files.is_ok() || window.is_err(),
+        ));
     }
     let [user, said] = words[..] else {
         eprintln!("usage: service <user's SID> <file for what is said>");

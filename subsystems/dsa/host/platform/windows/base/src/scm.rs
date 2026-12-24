@@ -121,6 +121,15 @@ pub fn on_clock_set(hook: impl Fn(SystemTime, SystemTime) + Send + Sync + 'stati
     *CLOCK_SET.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(hook));
 }
 
+static BEFORE_STOPPED: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
+
+/// Calls `last` once the service's work is over, however it ended, before the SCM hears that
+/// the service stopped: whoever waits for that finds what `last` did. A process the SCM did not
+/// start never calls it.
+pub fn before_stopped(last: impl FnOnce() + Send + 'static) {
+    *BEFORE_STOPPED.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(last));
+}
+
 /// 100-nanosecond intervals from 1601-01-01, where a `FILETIME` counts from, to 1970-01-01.
 const FILE_TIME_TO_UNIX: i64 = 116_444_736_000_000_000;
 
@@ -220,7 +229,7 @@ fn report_with_checkpoint(state: u32, exit_code: u32, wait_hint_ms: u32, checkpo
 }
 
 /// Tells the SCM the service is still stopping, with a new checkpoint each time, until it
-/// has stopped: stopping every VM can take longer than one wait hint, and a service that
+/// has stopped: stopping every user's Android can take longer than one wait hint, and a service that
 /// stays silent past it looks hung to the SCM and to setup waiting for it.
 fn keep_reporting_stop_pending() {
     let spawned = std::thread::Builder::new()
@@ -273,7 +282,7 @@ unsafe extern "system" fn control_handler(
                 shared.stop.stop();
                 !shared.stop_requested.swap(true, Ordering::Relaxed)
             });
-            // Stopping every VM may take a while; say so, so the SCM waits.
+            // Stopping every user's Android may take a while; say so, so the SCM waits.
             report(SERVICE_STOP_PENDING, 0, 60_000);
             if first {
                 keep_reporting_stop_pending();
@@ -329,6 +338,12 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut windows_sys::core
     // A service that stopped itself (to restart into new files) set the flag, not the SCM;
     // it ends with success all the same, so the flag counts as a stop that was asked for.
     let asked = shared.stop_requested.load(Ordering::Relaxed) || shared.stop.is_stopped();
+    let last = (BEFORE_STOPPED.lock().unwrap_or_else(|e| e.into_inner())).take();
+    // The last line of the log, which ends with `last`.
+    eprintln!("the service let go of all it held; it ends its log and tells Windows it stopped");
+    if let Some(last) = last {
+        last();
+    }
     {
         let _order = shared.reporting.lock().unwrap_or_else(|e| e.into_inner());
         shared.stopped.store(true, Ordering::Relaxed);

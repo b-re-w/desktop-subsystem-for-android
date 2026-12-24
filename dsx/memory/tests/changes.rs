@@ -46,6 +46,11 @@ fn change(number: u64) -> Change {
             at: number << 33,
             own: (number % 64 + 1) * PAGE,
         }
+    } else if number % 19 == 0 {
+        Change::ReadOnly {
+            guest: number * PAGE,
+            pages: number + 1,
+        }
     } else {
         Change::Map {
             guest: number * PAGE,

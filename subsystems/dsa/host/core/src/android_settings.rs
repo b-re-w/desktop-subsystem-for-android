@@ -942,7 +942,6 @@ mod tests {
   "shared_folders": [
     "Pictures"
   ],
-  "advanced_networking": true,
   "touch_gestures_off": false,
   "image_auto_restart": false,
   "start_at_sign_in": false,
@@ -981,7 +980,6 @@ mod tests {
             memory_limit_mb: 4096,
             clipboard: false,
             stop_without_asking: true,
-            advanced_networking: true,
             program_updates: false,
             prerelease_updates: true,
             image_updates: false,

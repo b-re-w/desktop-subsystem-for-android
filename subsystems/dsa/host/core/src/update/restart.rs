@@ -149,14 +149,18 @@ impl ImageRestart {
     /// about another image is dropped: it is not news any more.
     pub fn waiting(&self, version: Option<&str>) {
         let mut state = self.state();
+        let mut dropped = false;
         if state.asked.as_ref().map(|asked| asked.version.as_str()) != version {
-            state.asked = None;
+            dropped |= state.asked.take().is_some();
         }
         if state.restart_now.as_deref() != version {
-            state.restart_now = None;
+            dropped |= state.restart_now.take().is_some();
         }
         drop(state);
-        self.bells.ring();
+        // Whoever follows this calls it at each change, so it rings only for one.
+        if dropped {
+            self.bells.ring();
+        }
     }
 
     /// Asks the user whether the Android restarts into `version` now, once for each version.
@@ -191,6 +195,12 @@ impl ImageRestart {
     /// The user asked to restart into `version` now.
     pub fn ask_restart_now(&self, version: &str) {
         self.state().restart_now = Some(version.to_string());
+        self.bells.ring();
+    }
+
+    /// Wakes whoever follows this, for something it does not keep itself.
+    pub(crate) fn wake(&self) {
+        self.bells.ring();
     }
 
     /// Whether the user asked to restart into `version` now; the request is taken.

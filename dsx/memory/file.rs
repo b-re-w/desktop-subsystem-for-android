@@ -63,6 +63,20 @@ impl FileMemory {
     }
 }
 
+/// The `file` of a [`Held`] that is of the pool and of no file: no handle is 0.
+pub const POOL: u32 = 0;
+
+/// The pages that a process holds of a part of a file, or of the pool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Held {
+    /// The file, as the process calls it ([`FileMemory::handle`]), or [`POOL`].
+    pub file: u32,
+    /// Where the part of [`crate::VIEW`] bytes begins in the file.
+    pub at: u64,
+    /// Which of its pages, the first in the lowest bit.
+    pub pages: u16,
+}
+
 /// A part of a file in this process's memory: [`crate::VIEW`] bytes, or what the file has of
 /// them.
 #[cfg(any(windows, target_os = "macos"))]
@@ -84,6 +98,13 @@ impl View {
     /// How many bytes it shows: whole pages, the last of which may go on past the file's end.
     pub(crate) fn len(&self) -> u64 {
         self.0.len().div_ceil(crate::PAGE) * crate::PAGE
+    }
+
+    /// Has this process hold none of the view's pages. They stay shown and in the host's cache of
+    /// the file, where the next touch finds them.
+    #[cfg(windows)]
+    pub(crate) fn rest(&self) {
+        self.0.rest();
     }
 
     /// How many bytes of this process's memory it is: whole pages of the host's, which may go on

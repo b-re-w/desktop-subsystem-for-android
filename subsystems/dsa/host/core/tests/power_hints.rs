@@ -3,8 +3,10 @@
 use std::time::{Duration, Instant};
 
 use dsa_host_core::power_hints::{
-    boost, mode, Performance, PowerHint, PowerHints, DEFAULT_BOOST, HOST_INPUT_BOOST, MAX_BOOST,
+    boost, follow, mode, Performance, PowerHint, PowerHints, DEFAULT_BOOST, HOST_INPUT_BOOST,
+    MAX_BOOST,
 };
+use dsa_host_core::session::GuestPower;
 use dsa_protocol::control::{self, PowerHintKind};
 
 fn on(id: i32) -> PowerHint {
@@ -13,6 +15,41 @@ fn on(id: i32) -> PowerHint {
 
 fn off(id: i32) -> PowerHint {
     PowerHint::Mode { id, enabled: false }
+}
+
+#[test]
+fn fr44_the_host_is_asked_once_for_each_change_of_androids_speed() {
+    let (hints, events) = std::sync::mpsc::channel();
+    let guest = |id| GuestPower::Hint(on(id));
+    for event in [
+        // Nothing is asked for what is so already.
+        GuestPower::WindowsShown(false),
+        guest(mode::DISPLAY_INACTIVE),
+        guest(mode::DEVICE_IDLE),
+        GuestPower::WindowsShown(true),
+        guest(mode::GAME),
+        // The next guest starts as any program, and asks for itself.
+        GuestPower::Stopped,
+        GuestPower::WindowsShown(false),
+        guest(mode::LOW_POWER),
+    ] {
+        hints.send(event).unwrap();
+    }
+    drop(hints);
+    let mut asked = Vec::new();
+    follow(events, "a", |wanted| {
+        asked.push(wanted);
+        Ok(())
+    });
+    assert_eq!(
+        asked,
+        [
+            Performance::Efficient,
+            Performance::Normal,
+            Performance::Full,
+            Performance::Efficient,
+        ]
+    );
 }
 
 #[test]

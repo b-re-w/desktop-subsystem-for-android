@@ -4,11 +4,14 @@
  * goes while the kernel runs.
  */
 
+#include <linux/memblock.h>
 #include <linux/memory_hotplug.h>
 #include <linux/mm.h>
 #include <linux/pgtable.h>
+#include <linux/sizes.h>
 
 #include <asm/host.h>
+#include <asm/records.h>
 #include <asm/sections.h>
 
 /*
@@ -34,6 +37,43 @@ static const pgprot_t protection_map[16] = {
 	[VM_SHARED | VM_EXEC | VM_WRITE | VM_READ]	= PAGE_SHARED_EXEC,
 };
 DECLARE_VM_GET_PAGE_PROT
+
+/*
+ * The kernel sizes the tables it finds its files, connections and the like in by the memory it
+ * has, once at its start, and holds them for good: a computer spends a small share of its own
+ * memory on them. This kernel is told of all the memory the host's computer has and uses little
+ * of it, so on a computer of 32 GiB they were 50 MiB that nobody else could have. They are as
+ * long as on a computer of 2 GiB here, by the kernel's own rule (a bucket for each 2^scale
+ * bytes), and none is longer than 512 KiB. That is 65536 buckets each for names and for files, of
+ * which Android at rest has about 36000 and 25000, so most are found with one look as in a longer
+ * table. A size that the command line names, or that the caller asks for, is kept.
+ */
+#define TABLES_FOR	SZ_2G
+#define LONGEST_TABLE	SZ_512K
+
+unsigned long hosted_tables_size __initdata;
+
+void *__real_alloc_large_system_hash(const char *name, unsigned long bucket, unsigned long entries,
+				     int scale, int flags, unsigned int *shift,
+				     unsigned int *mask, unsigned long low, unsigned long high);
+void *__wrap_alloc_large_system_hash(const char *name, unsigned long bucket, unsigned long entries,
+				     int scale, int flags, unsigned int *shift,
+				     unsigned int *mask, unsigned long low, unsigned long high);
+void *__init __wrap_alloc_large_system_hash(const char *name, unsigned long bucket,
+					    unsigned long entries, int scale, int flags,
+					    unsigned int *shift, unsigned int *mask,
+					    unsigned long low, unsigned long high)
+{
+	unsigned int made_shift = 0;
+	void *table;
+
+	if (!entries && hosted_host->memory_size > TABLES_FOR)
+		entries = clamp(TABLES_FOR >> scale, PAGE_SIZE / bucket, LONGEST_TABLE / bucket);
+	table = __real_alloc_large_system_hash(name, bucket, entries, scale, flags,
+					       shift ?: &made_shift, mask, low, high);
+	hosted_tables_size += bucket << (shift ? *shift : made_shift);
+	return table;
+}
 
 /*
  * Memory that comes later is in the addresses that follow the kernel's own, where the host

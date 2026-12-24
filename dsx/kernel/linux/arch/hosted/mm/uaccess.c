@@ -18,12 +18,16 @@
 #include <asm/futex.h>
 #include <asm/host.h>
 #include <asm/own.h>
+#include <asm/pass.h>
+#include <asm/refused.h>
 
 /* A page of the current process, held for the kernel to use: see hold_page(). */
 struct held {
 	void *at;
 	/* The page's bytes are in the process's own memory, not at `at`. */
 	bool elsewhere;
+	/* It is to be in the kernel's, and the host has no memory for it: see no_room(). */
+	bool refused;
 	spinlock_t *lock;
 	unsigned long interrupts;
 };
@@ -50,11 +54,12 @@ static bool hold_page_of(struct mm_struct *mm, struct held *held, unsigned long 
 {
 	p4d_t *p4d;
 	pud_t *pud;
-	pmd_t *pmd;
+	pmd_t *pmd, table;
 	pte_t *entry;
 	pte_t pte;
 
 	held->lock = NULL;
+	held->refused = false;
 	if (!mm)
 		return false;
 	local_irq_save(held->interrupts);
@@ -65,9 +70,14 @@ static bool hold_page_of(struct mm_struct *mm, struct held *held, unsigned long 
 	if (pud_none(*pud))
 		goto absent;
 	pmd = pmd_offset(pud, address);
-	if (pmd_none(*pmd))
+	/*
+	 * Read once: the table goes when it is empty while this looks. It can be read, and its lock
+	 * taken, for as long as the interrupts are off, and says that the page is absent then.
+	 */
+	table = pmdp_get_lockless(pmd);
+	if (pmd_none(table))
 		goto absent;
-	if (pmd_leaf(pmdp_get(pmd))) {
+	if (pmd_leaf(table)) {
 		/* A huge page: its table's entry is the page's, kept by the lock of that entry. */
 		spinlock_t *lock = pmd_lockptr(mm, pmd);
 
@@ -77,17 +87,18 @@ static bool hold_page_of(struct mm_struct *mm, struct held *held, unsigned long 
 			goto absent;
 		held->lock = lock;
 		/* Split meanwhile: the fault the caller takes finds it as it is now. */
-		if (!pmd_leaf(pmdp_get(pmd)))
+		table = pmdp_get(pmd);
+		if (!pmd_leaf(table))
 			goto absent;
-		pte = hosted_huge_pte(pmdp_get(pmd), address);
+		pte = hosted_huge_pte(table, address);
 		goto found;
 	}
-	entry = pte_offset_kernel(pmd, address);
+	entry = pte_offset_kernel(&table, address);
 	pte = ptep_get(entry);
 	if (!(pte_val(pte) & _PAGE_PRESENT))
 		goto absent;
 	if (!pte_special(pte)) {
-		spinlock_t *lock = pte_lockptr(mm, pmd);
+		spinlock_t *lock = pte_lockptr(mm, &table);
 
 		if (!faulthandler_disabled())
 			spin_lock(lock);
@@ -104,8 +115,10 @@ found:
 	if (!pfn_valid(pte_pfn(pte)))
 		goto absent;
 	held->at = pfn_to_virt(pte_pfn(pte));
-	if (bring)
-		hosted_page_here(held->at);
+	if (bring && !hosted_page_bring(held->at)) {
+		held->refused = true;
+		goto absent;
+	}
 	held->elsewhere = !bring && hosted_page_elsewhere(held->at);
 	return true;
 absent:
@@ -125,6 +138,21 @@ static void let_go(struct held *held)
 	if (held->lock)
 		spin_unlock(held->lock);
 	local_irq_restore(held->interrupts);
+}
+
+/*
+ * A page that was let go of had to come into the kernel's memory, and the host had none for it.
+ * True when it may have now, and the caller is to look again. Who may not wait hears of a fault,
+ * as of a page that is not there, and comes back once a work item has made room.
+ */
+static bool no_room(struct hosted_refusal *refusal)
+{
+	if (faulthandler_disabled() || !preemptible() || rcu_preempt_depth()) {
+		hosted_refused_ask(true);
+		return false;
+	}
+	/* The caller may hold what writing files out needs. */
+	return hosted_refusal_step(GFP_NOIO, 0, refusal);
 }
 
 enum { FROM_USER, TO_USER, CLEAR_USER };
@@ -215,10 +243,45 @@ static bool reached(struct held *page, unsigned long offset, void *kernel, unsig
 
 	if (hosted_host->page_reach(at, bytes, count, what != FROM_USER))
 		return true;
-	hosted_page_here(page->at);
+	if (!hosted_page_bring(page->at)) {
+		page->refused = true;
+		return false;
+	}
 	if (what == FROM_USER)
 		return copied(kernel, page->at + offset, count);
 	return copied(page->at + offset, bytes, count);
+}
+
+/*
+ * Does the bytes from `address` on, `count` at most, where the process has a device's memory
+ * (kernel/device.c), which is no page of the kernel's. How many are done, 0 where it has none.
+ */
+static unsigned long device_bytes(unsigned long address, void *kernel, unsigned long count,
+				  int what)
+{
+	bool write = what != FROM_USER;
+	struct mm_struct *mm = current->mm;
+	struct vm_area_struct *vma;
+	unsigned long now = 0;
+
+	if (!mm || !hosted_host->passes)
+		return 0;
+	if (!faulthandler_disabled())
+		mmap_read_lock(mm);
+	else if (irqs_disabled() || !mmap_read_trylock(mm))
+		return 0;
+	vma = vma_lookup(mm, address);
+	if (vma && (vma->vm_flags & (write ? VM_WRITE : VM_READ))) {
+		now = min(count, vma->vm_end - address);
+		if (what == CLEAR_USER) {
+			kernel = page_address(ZERO_PAGE(0));
+			now = min(now, PAGE_SIZE);
+		}
+		if (!hosted_device_bytes(vma, address, kernel, now, write))
+			now = 0;
+	}
+	mmap_read_unlock(mm);
+	return now;
 }
 
 /* Returns how many bytes were not done. */
@@ -226,6 +289,7 @@ static unsigned long user_bytes(unsigned long address, void *kernel, unsigned lo
 				int what)
 {
 	bool write = what != FROM_USER;
+	struct hosted_refusal refusal = {};
 
 	/* A tag in the address (ARM64's top byte) is no part of where the memory is. */
 	address = untagged_addr(address);
@@ -233,12 +297,18 @@ static unsigned long user_bytes(unsigned long address, void *kernel, unsigned lo
 		unsigned long offset = offset_in_page(address);
 		unsigned long now = min(count, PAGE_SIZE - offset);
 		struct held page;
-		bool done;
+		bool done, rest;
 
 		if (!hold_page(&page, address, write, false)) {
-			if (hosted_user_fault(address, write ? HOSTED_ACCESS_WRITE :
-							       HOSTED_ACCESS_READ, false))
+			if (!hosted_user_fault(address, write ? HOSTED_ACCESS_WRITE :
+								HOSTED_ACCESS_READ, false))
+				continue;
+			now = device_bytes(address, kernel, count, what);
+			if (!now)
 				break;
+			address += now;
+			kernel += now;
+			count -= now;
 			continue;
 		}
 		if (page.elsewhere)
@@ -249,7 +319,13 @@ static unsigned long user_bytes(unsigned long address, void *kernel, unsigned lo
 			done = copied(page.at + offset, kernel, now);
 		else
 			done = copied(page.at + offset, page_address(ZERO_PAGE(0)), now);
+		/* A page of a file that programs share is in their memory, and not the kernel's. */
+		rest = !page.elsewhere && hosted_data_page(page.at);
 		let_go(&page);
+		if (rest)
+			hosted_page_rest(page.at);
+		if (page.refused && no_room(&refusal))
+			continue;
 		if (!done)
 			break;
 		address += now;
@@ -283,7 +359,8 @@ unsigned long __clear_user(void __user *to, unsigned long count)
 /*
  * Has the waiting guest thread do the operation on a word of its process's own page, in its
  * process's memory: the page stays where it is, the process's alone. False when the page is the
- * kernel's, or the thread did not; the page is then brought, and the kernel does it.
+ * kernel's, or the thread did not; the page is then brought, and the kernel does it, unless the
+ * host has no memory for that (`refused`).
  */
 static bool word_there(struct held *page, unsigned long address, unsigned long op, u32 operand,
 		       u32 expected, u32 *old)
@@ -295,8 +372,10 @@ static bool word_there(struct held *page, unsigned long address, unsigned long o
 		return false;
 	done = thread ? hosted_host->user_word(thread, address, op, operand, expected) : 0;
 	if (!(done >> 32)) {
-		hosted_page_here(page->at);
-		page->elsewhere = false;
+		if (hosted_page_bring(page->at))
+			page->elsewhere = false;
+		else
+			page->refused = true;
 		return false;
 	}
 	*old = (u32)done;
@@ -317,11 +396,18 @@ int futex_atomic_cmpxchg_inatomic(u32 *uval, u32 __user *uaddr, u32 oldval, u32 
 		*uval = old;
 		return 0;
 	}
+	if (page.refused)
+		goto refused;
 	if (hosted_try_cmpxchg(page.at + offset_in_page(address), &oldval, newval))
 		error = -EIO;
 	let_go(&page);
 	*uval = oldval;
 	return error;
+refused:
+	let_go(&page);
+	/* The caller has the page brought in and tries again. */
+	no_room(&(struct hosted_refusal){});
+	return -EFAULT;
 }
 
 static int futex_result(int op, u32 old, u32 oparg, u32 *new)
@@ -362,6 +448,8 @@ int arch_futex_atomic_op_inuser(int op, u32 oparg, int *oval, u32 __user *uaddr)
 		*oval = held;
 		return 0;
 	}
+	if (page.refused)
+		goto refused;
 	/* The first try is right only for a word of 0, and says what the word holds. */
 	do {
 		expected = held;
@@ -372,6 +460,10 @@ int arch_futex_atomic_op_inuser(int op, u32 oparg, int *oval, u32 __user *uaddr)
 	let_go(&page);
 	*oval = held;
 	return error;
+refused:
+	let_go(&page);
+	no_room(&(struct hosted_refusal){});
+	return -EFAULT;
 unknown:
 	let_go(&page);
 	return -ENOSYS;
@@ -381,7 +473,8 @@ unknown:
  * Another process's memory, as a debugger, /proc/<pid>/cmdline and environ, and BPF read and
  * write it. Where a page is that process's own, the host reads or writes the bytes there, and
  * the page stays the process's: the kernel's own way (get_user_pages) would bring it into the
- * kernel's memory for good. Anything else goes the kernel's way, a page at a time. The linker
+ * kernel's memory for good. A device's memory has no page the kernel's way could take, so it is
+ * copied as for the process itself. Anything else goes the kernel's way, a page at a time. The linker
  * sends every caller here (--wrap in the Makefile).
  */
 int __real_access_remote_vm(struct mm_struct *mm, unsigned long addr, void *buf, int len,
@@ -407,19 +500,36 @@ static int remote_bytes(struct mm_struct *mm, unsigned long address, void *buf, 
 	return done ? now : 0;
 }
 
+/* The same where the process has a device's memory, as a driver's own access to it does. */
+static int remote_device_bytes(struct mm_struct *mm, unsigned long address, void *buf, int len,
+			       unsigned int gup_flags)
+{
+	bool write = gup_flags & FOLL_WRITE;
+	struct vm_area_struct *vma = vma_lookup(mm, address);
+	int now;
+
+	if (!vma || !((vma->vm_flags & (write ? VM_WRITE : VM_READ)) || (gup_flags & FOLL_FORCE)))
+		return 0;
+	now = min_t(unsigned long, len, vma->vm_end - address);
+	return hosted_device_bytes(vma, address, buf, now, write) ? now : 0;
+}
+
 int __wrap_access_remote_vm(struct mm_struct *mm, unsigned long addr, void *buf, int len,
 			    unsigned int gup_flags)
 {
 	bool write = gup_flags & FOLL_WRITE;
 	int done = 0;
 
-	if (!hosted_host->page_owners)
+	if (!hosted_host->page_owners && !hosted_host->passes)
 		return __real_access_remote_vm(mm, addr, buf, len, gup_flags);
 	while (done < len) {
 		int now = 0;
 
 		if (!mmap_read_lock_killable(mm)) {
 			now = remote_bytes(mm, addr + done, buf + done, len - done, write);
+			if (!now)
+				now = remote_device_bytes(mm, addr + done, buf + done, len - done,
+							  gup_flags);
 			mmap_read_unlock(mm);
 		}
 		if (!now) {

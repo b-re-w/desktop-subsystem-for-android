@@ -7,8 +7,11 @@
 //! the fault is written down and the thread is sent out of the kernel the way a halt sends
 //! it. The kernel may name one stretch of its code that goes on elsewhere after such a touch
 //! of memory ([`go_on`]). A fault anywhere else is not the kernel's and is left to whoever had it before.
+//! It ends the process, which first says what it was, where, and which places in code are on the
+//! thread's stack ([`Last`]): whoever waits for the process only sees a number.
 
-use std::fmt;
+use std::cell::UnsafeCell;
+use std::fmt::{self, Write as _};
 use std::io;
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -16,6 +19,9 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 #[cfg_attr(windows, path = "fault.mingw.rs")]
 #[cfg_attr(unix, path = "fault.posix.rs")]
 mod host;
+
+#[cfg(target_os = "linux")]
+pub use host::others_go_to;
 
 /// What the kernel's code did that the processor or the host refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,6 +34,8 @@ pub enum FaultKind {
     Arithmetic,
     /// It touched something when its stack had no room for what the host writes there then.
     Stack,
+    /// It touched memory of its own that the host had none left for: not the kernel's failure.
+    HostMemory,
     /// Something else the host reports as a fault.
     Other,
 }
@@ -43,6 +51,12 @@ pub struct Fault {
     pub made: bool,
     /// The address it touched, when the host says.
     pub address: Option<u64>,
+    /// Its stack pointer, and the word there when the stack is the kernel's memory: for a
+    /// return that faults, the address it was to return to.
+    pub stack: u64,
+    pub top: Option<u64>,
+    /// The processor's flags as the instruction had them.
+    pub flags: u64,
 }
 
 impl fmt::Display for Fault {
@@ -52,6 +66,7 @@ impl fmt::Display for Fault {
             FaultKind::Instruction => "ran an instruction that cannot run",
             FaultKind::Arithmetic => "made an error of arithmetic",
             FaultKind::Stack => "had no room on its stack for the host's report of a touch",
+            FaultKind::HostMemory => "touched its own memory, and the host had none left for it",
             FaultKind::Other => "faulted",
         };
         match self.made {
@@ -61,7 +76,11 @@ impl fmt::Display for Fault {
         if let Some(address) = self.address {
             write!(f, " (address {address:#x})")?;
         }
-        Ok(())
+        write!(f, ", stack pointer {:#x}", self.stack)?;
+        if let Some(top) = self.top {
+            write!(f, " holding {top:#x}")?;
+        }
+        write!(f, ", flags {:#x}", self.flags)
     }
 }
 
@@ -74,10 +93,21 @@ static MAPS_START: AtomicU64 = AtomicU64::new(0);
 static MAPS_END: AtomicU64 = AtomicU64::new(0);
 static MADE: AtomicBool = AtomicBool::new(false);
 static LEAVE: AtomicU64 = AtomicU64::new(0);
+// The first fault has the words from here on, which its thread claims with this. `KIND` comes
+// last and says that they are whole.
+static CLAIMED: AtomicBool = AtomicBool::new(false);
+static CLAIMED_FROM: AtomicU64 = AtomicU64::new(0);
+static FOLLOWED: AtomicBool = AtomicBool::new(false);
 static KIND: AtomicU32 = AtomicU32::new(0);
 static AT: AtomicU64 = AtomicU64::new(0);
 static ADDRESS: AtomicU64 = AtomicU64::new(0);
-const NO_ADDRESS: u64 = u64::MAX;
+// Kept apart from the address: a general protection fault reports `u64::MAX`, which is an
+// address like any other.
+static HAS_ADDRESS: AtomicBool = AtomicBool::new(false);
+static STACK: AtomicU64 = AtomicU64::new(0);
+static TOP: AtomicU64 = AtomicU64::new(0);
+static HAS_TOP: AtomicBool = AtomicBool::new(false);
+static FLAGS: AtomicU64 = AtomicU64::new(0);
 // The code that may touch memory that is not there, and where it goes on when it did.
 static MAY_START: AtomicU64 = AtomicU64::new(0);
 static MAY_END: AtomicU64 = AtomicU64::new(0);
@@ -101,6 +131,8 @@ impl Watch {
     /// sends the thread to `leave`.
     pub(crate) fn new(image: Range<u64>, maps: Range<u64>, leave: u64) -> io::Result<Watch> {
         KIND.store(0, Ordering::Release);
+        FOLLOWED.store(false, Ordering::Release);
+        CLAIMED.store(false, Ordering::Release);
         go_on(0, 0, 0);
         LEAVE.store(leave, Ordering::Release);
         MAPS_END.store(maps.end, Ordering::Release);
@@ -118,7 +150,13 @@ impl Watch {
     }
 }
 
-/// The fault that was taken since the last [`Watch`] began, if one was.
+/// The first fault, on the thread whose it is: who hears of it finds the thread and its stack
+/// together. The thread of a fault that followed has nothing to tell.
+pub(crate) fn taken_here() -> Option<Fault> {
+    taken().filter(|_| CLAIMED_FROM.load(Ordering::Acquire) == crate::start::entered_from())
+}
+
+/// The first fault that was taken since the last [`Watch`] began, if one was.
 pub(crate) fn taken() -> Option<Fault> {
     let kind = match KIND.load(Ordering::Acquire) {
         0 => return None,
@@ -126,14 +164,21 @@ pub(crate) fn taken() -> Option<Fault> {
         2 => FaultKind::Instruction,
         3 => FaultKind::Arithmetic,
         5 => FaultKind::Stack,
+        6 => FaultKind::HostMemory,
         _ => FaultKind::Other,
     };
-    let address = ADDRESS.load(Ordering::Acquire);
     Some(Fault {
         kind,
         at: AT.load(Ordering::Acquire),
         made: MADE.load(Ordering::Acquire),
-        address: (address != NO_ADDRESS).then_some(address),
+        address: HAS_ADDRESS
+            .load(Ordering::Acquire)
+            .then(|| ADDRESS.load(Ordering::Acquire)),
+        stack: STACK.load(Ordering::Acquire),
+        top: HAS_TOP
+            .load(Ordering::Acquire)
+            .then(|| TOP.load(Ordering::Acquire)),
+        flags: FLAGS.load(Ordering::Acquire),
     })
 }
 
@@ -144,16 +189,186 @@ impl Drop for Watch {
     }
 }
 
+/// Whether a thread that goes on at `to` leaves the kernel, for the host's own code.
+fn leaves(to: u64) -> bool {
+    to == LEAVE.load(Ordering::Acquire)
+}
+
+/// The flags of a thread that leaves the kernel's code with `_kernels`: those that the host's own
+/// code has where a function is called. It goes on there and not in the kernel, whose flags are
+/// none of its. The host's code copies backwards with the direction flag set, and the trap flag
+/// stops it after one instruction, so that the kernel's fault is never told.
+#[cfg(target_arch = "x86_64")]
+fn hosts_flags(_kernels: u64) -> u64 {
+    // Interrupts are on, and the bit beside the first is always set.
+    0x202
+}
+
+/// As on x86-64. The kernel's code changes no other flags here than the conditions and what kind
+/// of jump came last; the rest are the thread's own from before it entered the kernel.
+#[cfg(target_arch = "aarch64")]
+fn hosts_flags(kernels: u64) -> u64 {
+    const CONDITIONS: u64 = 0xf000_0000;
+    const JUMP: u64 = 0b11 << 10;
+    kernels & !(CONDITIONS | JUMP)
+}
+
 /// Where a thread whose fault [`note`] took goes on at `to` with its stack pointer at `sp`: in
 /// the kernel's code, it goes there by the way that brings it to the interrupts that wait
 /// ([`crate::interrupt::resume`]), unless `to` leaves the kernel.
 fn going_on(to: u64, sp: u64) -> (u64, u64) {
-    if to != LEAVE.load(Ordering::Acquire) {
+    if !leaves(to) {
         if let Some(through) = crate::interrupt::resume(to, sp) {
             return through;
         }
     }
     (to, sp)
+}
+
+/// How many bytes one line of a process's last words has at most.
+const LINE: usize = 1024;
+/// How many places in code of the thread's stack they name, of how many of its words.
+const PLACES: usize = 24;
+const WORDS: u64 = 1024;
+
+/// The room for one line. It is the process's and not the stack's, which may have little left.
+struct Room(UnsafeCell<[u8; LINE]>);
+
+// SAFETY: only who has the one `Last` there ever is touches it.
+unsafe impl Sync for Room {}
+
+static ROOM: Room = Room(UnsafeCell::new([0; LINE]));
+static SAID: AtomicBool = AtomicBool::new(false);
+
+/// The last words of a process that a fault of the host's code in it ends. Nothing here takes a
+/// lock or allocates: the thread may have been anywhere.
+struct Last {
+    length: usize,
+}
+
+impl Last {
+    /// One thread at a time has the room, and what goes wrong while it writes is not told.
+    fn words() -> Option<Self> {
+        (!SAID.swap(true, Ordering::AcqRel)).then_some(Self { length: 0 })
+    }
+
+    /// Begins the line.
+    fn begin(&mut self) {
+        self.length = 0;
+        let _ = self.write_str("the kernel's process cannot go on: ");
+    }
+
+    /// Writes where `at` is: how far into the kernel, or into which file of the host's.
+    fn place(&mut self, at: u64) {
+        let start = IMAGE_START.load(Ordering::Acquire);
+        if (start..IMAGE_END.load(Ordering::Acquire)).contains(&at) {
+            let _ = write!(self, "the kernel+{:#x}", at - start);
+        } else if crate::interrupt::kernel_code(at) {
+            let start = MAPS_START.load(Ordering::Acquire);
+            let _ = write!(self, "code the kernel made+{:#x}", at - start);
+        } else if !host::name(self, at) {
+            let _ = write!(self, "{at:#x}");
+        }
+    }
+
+    /// Ends the line, and has the host write it.
+    fn end(&mut self) {
+        // The line's end has its place also when the rest did not fit.
+        self.length = self.length.min(LINE - 1);
+        let _ = self.write_str("\n");
+        // SAFETY: this is the one there is, and what was written is there.
+        let line = unsafe { std::slice::from_raw_parts(ROOM.0.get().cast::<u8>(), self.length) };
+        host::write(line);
+    }
+
+    /// The line that says which places in code the thread's stack has from `sp` up to `end`: who
+    /// called whom, among what older calls left there. `word` reads one of its words.
+    ///
+    /// The kernel's own calls have a line of their own. Its functions keep the frame pointer of the
+    /// one that called them, and so does the host's code that it calls or that a signal has run
+    /// over it, whose stack is another one: the first such pointer leads to them.
+    fn stack(&mut self, sp: u64, end: u64, word: impl Fn(u64) -> Option<u64>) {
+        self.length = 0;
+        let _ = self.write_str("the places in code on its stack:");
+        let mut found = 0;
+        let mut before = 0;
+        let mut calls = None;
+        for at in (sp.next_multiple_of(8)..end)
+            .step_by(8)
+            .take(WORDS as usize)
+        {
+            let Some(value) = word(at) else { break };
+            if returns_to(value) || host::is_code(value) {
+                // Copies of one place side by side say it once.
+                if value != before {
+                    let _ = self.write_str(" ");
+                    self.place(value);
+                    found += 1;
+                }
+                before = value;
+                if found == PLACES {
+                    break;
+                }
+            }
+            if calls.is_none() {
+                calls = [at, value].into_iter().find(|it| caller(*it).is_some());
+            }
+        }
+        self.end();
+        let Some(mut frame) = calls else { return };
+        self.length = 0;
+        let _ = self.write_str("the kernel's calls:");
+        for _ in 0..PLACES {
+            let Some((next, place)) = caller(frame) else {
+                break;
+            };
+            let _ = self.write_str(" ");
+            self.place(place);
+            // Its callers lie further up the same stack.
+            if next <= frame {
+                break;
+            }
+            frame = next;
+        }
+        self.end();
+    }
+}
+
+impl Drop for Last {
+    fn drop(&mut self) {
+        SAID.store(false, Ordering::Release);
+    }
+}
+
+/// The frame before the one at `frame` on a stack of the kernel's, and the place in the kernel's
+/// code that called the function whose frame it is. `None` where no frame of the kernel's is.
+fn caller(frame: u64) -> Option<(u64, u64)> {
+    crate::interrupt::stack_end(frame)?;
+    let place = crate::interrupt::word(frame.checked_add(8)?)?;
+    let next = crate::interrupt::word(frame)?;
+    returns_to(place).then_some((next, place))
+}
+
+/// Whether `at` may be where a function of the kernel's goes back to. No call comes right before
+/// the first of the kernel's code, whose address is kept for other reasons.
+fn returns_to(at: u64) -> bool {
+    crate::interrupt::kernel_code(at)
+        && [&IMAGE_START, &MAPS_START]
+            .iter()
+            .all(|start| start.load(Ordering::Acquire) != at)
+}
+
+impl fmt::Write for Last {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        let count = text.len().min(LINE - self.length);
+        // SAFETY: this is the one there is, and so many bytes are free there.
+        unsafe {
+            let to = ROOM.0.get().cast::<u8>().add(self.length);
+            to.copy_from_nonoverlapping(text.as_ptr(), count);
+        }
+        self.length += count;
+        Ok(())
+    }
 }
 
 /// Whether `instruction` is the kernel's code, in its image or made as it ran.
@@ -165,10 +380,60 @@ fn kernel_code(instruction: u64) -> bool {
     within(&IMAGE_START, &IMAGE_END) || within(&MAPS_START, &MAPS_END)
 }
 
+/// A short line, on the stack of the thread that writes it: the room of [`Last`] stays free for a
+/// process that ends meanwhile.
+struct Short {
+    text: [u8; 128],
+    length: usize,
+}
+
+impl fmt::Write for Short {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        let room = &mut self.text[self.length..];
+        let count = text.len().min(room.len());
+        room[..count].copy_from_slice(&text.as_bytes()[..count]);
+        self.length += count;
+        Ok(())
+    }
+}
+
+/// Says that another fault followed the first, and where. The words are others than those of
+/// [`Fault`], as this line may be out before that one and who looks for the fault's place is to
+/// find the first. It takes no lock and allocates nothing:
+/// the thread is in the host's handler of the fault.
+fn tell_followed(at: u64, made: bool) {
+    let mut line = Short {
+        text: [0; 128],
+        length: 0,
+    };
+    let _ = match made {
+        false => writeln!(
+            line,
+            "another fault of the kernel followed, at offset {at:#x} of its image"
+        ),
+        true => writeln!(
+            line,
+            "another fault followed in code the kernel made, at offset {at:#x}"
+        ),
+    };
+    host::write(&line.text[..line.length]);
+}
+
 /// Called by the host's handler. If `instruction` is the kernel's, the fault is written down
-/// and the address to continue the thread at is returned. Unless the stack is `whole`, the host
-/// wrote past its end to say so, and the kernel does not go on with what it lost there.
-fn note(instruction: u64, mut kind: FaultKind, address: Option<u64>, whole: bool) -> Option<u64> {
+/// with the processor's `flags`, and the address to continue the thread at is returned. Unless
+/// the stack is `whole`, the host wrote past its end to say so, and the kernel does not go on
+/// with what it lost there.
+///
+/// The fault of another processor that comes after the first does not take its place: the first is
+/// nearly always the cause. That one followed is said at once, once, and its thread leaves too.
+fn note(
+    instruction: u64,
+    stack: u64,
+    mut kind: FaultKind,
+    address: Option<u64>,
+    flags: u64,
+    whole: bool,
+) -> Option<u64> {
     let within = |start: &AtomicU64, end: &AtomicU64| {
         let start = start.load(Ordering::Acquire);
         (start..end.load(Ordering::Acquire))
@@ -188,9 +453,22 @@ fn note(instruction: u64, mut kind: FaultKind, address: Option<u64>, whole: bool
         }
         kind = FaultKind::Stack;
     }
+    if CLAIMED.swap(true, Ordering::AcqRel) {
+        if !FOLLOWED.swap(true, Ordering::AcqRel) {
+            tell_followed(at, made);
+        }
+        return Some(LEAVE.load(Ordering::Acquire));
+    }
+    CLAIMED_FROM.store(crate::start::entered_from(), Ordering::Release);
     AT.store(at, Ordering::Release);
     MADE.store(made, Ordering::Release);
-    ADDRESS.store(address.unwrap_or(NO_ADDRESS), Ordering::Release);
+    ADDRESS.store(address.unwrap_or(0), Ordering::Release);
+    HAS_ADDRESS.store(address.is_some(), Ordering::Release);
+    let top = crate::interrupt::word(stack);
+    STACK.store(stack, Ordering::Release);
+    TOP.store(top.unwrap_or(0), Ordering::Release);
+    HAS_TOP.store(top.is_some(), Ordering::Release);
+    FLAGS.store(flags, Ordering::Release);
     KIND.store(
         match kind {
             FaultKind::Access => 1,
@@ -198,8 +476,29 @@ fn note(instruction: u64, mut kind: FaultKind, address: Option<u64>, whole: bool
             FaultKind::Arithmetic => 3,
             FaultKind::Other => 4,
             FaultKind::Stack => 5,
+            FaultKind::HostMemory => 6,
         },
         Ordering::Release,
     );
     Some(LEAVE.load(Ordering::Acquire))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nfr5_a_fault_at_the_highest_address_keeps_its_address() {
+        for (kind, address) in [
+            (FaultKind::Access, Some(u64::MAX)),
+            (FaultKind::Access, None),
+            (FaultKind::HostMemory, Some(8)),
+        ] {
+            let _watch = Watch::new(0x1000..0x2000, 0..0, 0).unwrap();
+            note(0x1010, 0, kind, address, 0x246, true);
+            let fault = taken().unwrap();
+            assert_eq!((fault.kind, fault.address), (kind, address));
+            assert_eq!(fault.flags, 0x246);
+        }
+    }
 }

@@ -7,11 +7,42 @@
 //! run a thread of a space and hears why the thread left its code. [`Spaces`] is what a host
 //! answers those calls with.
 
-use crate::owners::Owners;
+use crate::owners::{Owner, Owners};
 use dsx_memory::{Access, Pool};
 use std::collections::BTreeMap;
 use std::sync::atomic::AtomicU64;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
+
+/// The processor's own counter, which the kernel and the programs of a guest process both read.
+#[derive(Debug, Clone, Copy)]
+pub struct Counter {
+    /// How often it counts in a second.
+    pub frequency: u64,
+    /// How many counts a guest process's may be behind the kernel's.
+    pub slack: u64,
+    /// What a processor whose counter may be used says beside it: never 0, and nearly always
+    /// another number after a sleep of the computer.
+    pub epoch: fn() -> u32,
+    /// How long the computer slept since it started: another number after each sleep.
+    pub slept: fn() -> u64,
+    /// What the kernel's says now.
+    pub now: fn() -> u64,
+}
+
+/// What [`Spaces::registers`] wrote.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Told {
+    /// Nothing: the thread is gone, or was let go and runs its own code.
+    Nothing,
+    /// Every register of the thread.
+    All,
+    /// The system call that the host's kernel carries out for the thread, which was let go, as if
+    /// the thread had left for it, and the thread's stack pointer: nothing else.
+    Waits,
+    /// Nothing: a processor runs the thread's code, or another call about the thread is not over.
+    /// It is never waited for here, as its code may run for any time.
+    Held,
+}
 
 /// What the kernel's host does for the address spaces of the guest's processes. The kernel
 /// calls it from its own thread, with a space named by the number [`Spaces::open`] gave.
@@ -37,6 +68,11 @@ pub trait Spaces: Sync {
         None
     }
 
+    /// The `len` bytes of the kernel's memory from `at` are free and stay so during the call:
+    /// what [`Spaces::owners`] keeps of nothing but them, and was told of before
+    /// ([`Owners::leave`]), goes back to the host ([`Owners::let_go`]), while nobody looks at it.
+    fn free_owners(&self, at: u64, len: u64);
+
     /// The kernel is about to touch what is in the page at `at` of its memory. When this
     /// returns, the bytes are there, and they stay there. `thread` waits for the kernel just now
     /// and no other processor runs it, so the host may have it do what is to be done.
@@ -57,7 +93,7 @@ pub trait Spaces: Sync {
     /// Puts a copy of the page at `from` of the kernel's memory into the page at `to`, which the
     /// kernel just took for the process of `thread` alone: in that process's memory, so `to`
     /// is its own from here on. `false` when the host did not, and the kernel copies the page
-    /// itself.
+    /// itself. `from` may be `to`: the kernel filled the page itself, and it moves there.
     fn own_copy(&self, _to: u64, _from: u64, _thread: u64) -> bool {
         false
     }
@@ -143,7 +179,8 @@ pub trait Spaces: Sync {
 
     /// The pieces of the kernel's memory at these places, each with its number
     /// ([`dsx_memory::Pool::piece`]), are gone: every page of them was free. A process that was
-    /// given one lets go of it.
+    /// given one lets go of it, also when all its threads wait, and so does one of the pages of
+    /// its own that are free. Without a piece it is about those alone.
     fn pieces_gone(&self, _gone: &[(u64, u64)]) {}
 
     /// The kernel has no use for the space any more. Nothing of it is named again. With
@@ -157,6 +194,10 @@ pub trait Spaces: Sync {
 
     /// Nothing is at `guest` for `pages` pages any more.
     fn unmap(&self, space: u64, guest: u64, pages: u64);
+
+    /// The process may not write what it has in the `pages` pages from `guest` any more. Every
+    /// page stays where it is, and none comes.
+    fn read_only(&self, space: u64, guest: u64, pages: u64);
 
     /// The kernel took pages away from the space, or some of what a process may do with them,
     /// and needs it to be so now: it uses the pages for something else next. When this
@@ -221,6 +262,18 @@ pub trait Spaces: Sync {
         Waited::Asked
     }
 
+    /// The nanoseconds `thread` ran while it was away, in its own code and in the host's kernel,
+    /// since this was last asked: [`Spaces::wait`] said that it asked. No processor of the kernel's
+    /// was with it, so the kernel saw nothing of them. 0 on a host that lets no thread go.
+    fn ran(&self, thread: u64) -> [u64; 2];
+
+    /// What [`Spaces::ran`] would give by now for `thread`, which is away, also while it runs on. It
+    /// takes nothing, and is never more than what [`Spaces::ran`] gives later. 0 for a thread that is
+    /// not away.
+    fn runs(&self, _thread: u64) -> [u64; 2] {
+        [0; 2]
+    }
+
     /// The kernel wants `thread`, which is away, back before it asks by itself: the host takes
     /// it out of its code, or out of a call the host's kernel makes for it, and it asks then.
     fn take(&self, _thread: u64) {}
@@ -231,13 +284,44 @@ pub trait Spaces: Sync {
         0
     }
 
+    /// The nanoseconds the host process of `thread` ran until now, all its threads together, as the
+    /// host counts them. 0 when it is gone, and on a host that lets no thread go.
+    fn clock(&self, _thread: u64) -> u64 {
+        0
+    }
+
+    /// Has [`Spaces::rung`] give `owner` once the host process of `thread` ran for `at` nanoseconds
+    /// ([`Spaces::clock`]), after what [`Spaces::on_wake`] gave was called. It does so once, and in
+    /// place of what was asked for `owner` and that process before; with 0 for `at`, never. 0, or a
+    /// negative error number.
+    fn alarm(&self, _thread: u64, _owner: u64, _at: u64) -> i64 {
+        NOT_SUPPORTED
+    }
+
+    /// The owners whose time came since the kernel last called, as many as fit in `owners`. How
+    /// many; those left over come with the next call.
+    fn rung(&self, _owners: &mut [u64]) -> usize {
+        0
+    }
+
     /// What the host calls once a task waits no more ([`Spaces::wait`]): it has the kernel ask
-    /// [`Spaces::woken`] which. Called once, before any thread runs.
+    /// [`Spaces::woken`] and [`Spaces::rung`] which. Called once, before any thread runs.
     fn on_wake(&self, _wake: Box<dyn Fn() + Send + Sync>) {}
 
+    /// Whether a process that the kernel let go of has not ended yet: its memory is still to come
+    /// back. Always `false` on a host that refuses no memory.
+    fn leaving(&self) -> bool {
+        false
+    }
+
+    /// What the host calls each time a guest process is gone, and its memory with it. The last one
+    /// given holds. Never called on a host that refuses no memory.
+    fn on_ended(&self, _ended: Box<dyn Fn() + Send + Sync>) {}
+
     /// Writes all the thread's registers: every one but [`ORIG_AX`], [`CS`] and [`SS`], which
-    /// are the kernel's to say. `false` when the thread is gone.
-    fn registers(&self, thread: u64, registers: &mut Registers) -> bool;
+    /// are the kernel's to say. Of a thread that was let go ([`Left::Away`]), which nobody can
+    /// ask, it writes what [`Told::Waits`] says.
+    fn registers(&self, thread: u64, registers: &mut Registers) -> Told;
 
     /// Writes the thread's extended state (its floating point and vector registers, as an
     /// XSAVE area in the standard form) into the kernel's memory at offset `at`, where
@@ -272,6 +356,19 @@ pub trait Spaces: Sync {
         0
     }
 
+    /// How many breakpoints and watchpoints a thread may have ([`Spaces::set_debug`]), where the
+    /// host has a say in it beside its processor: none of either where it gives a program none.
+    fn breakpoints(&self) -> Option<(u8, u8)> {
+        None
+    }
+
+    /// Whether the calls of the ARM64 thread that the host's kernel carries out itself may be
+    /// passed tagged addresses from its next run on. `false`, with the thread as it was, when the
+    /// thread is gone or that kernel lets no program ask for it.
+    fn pass_tagged(&self, _thread: u64, _on: bool) -> bool {
+        false
+    }
+
     /// Whether the host's kernel carries out some of a guest process's calls itself, once the
     /// kernel checked what they use: a host whose kernel is Linux, where a guest process runs
     /// as an ordinary process of it. The calls below are only made when it does.
@@ -296,8 +393,9 @@ pub trait Spaces: Sync {
     /// The process of guest thread `thread` maps `length` bytes of `file` from `offset` at its
     /// address `address`, shared, with `access` (`HOSTED_ACCESS_*`), as the host's kernel maps
     /// that file: a device's memory, such as a GPU's buffer, which only the host's kernel can
-    /// map. The kernel has set the range aside for it and maps no page there itself; the
-    /// mapping goes with the range ([`Spaces::unmap`]). 0, or the error's number negated.
+    /// map. The kernel has set the range aside for it and maps no page there itself: the mapping
+    /// stays whatever [`Spaces::unmap`] names, until [`Spaces::unmap_file`]. It replaces what was
+    /// mapped there before. 0, or the error's number negated.
     fn map_file(
         &self,
         _thread: u64,
@@ -309,6 +407,35 @@ pub trait Spaces: Sync {
     ) -> i64 {
         NOT_SUPPORTED
     }
+
+    /// The process of `space` has nothing of a file that [`Spaces::map_file`] mapped in the
+    /// `length` bytes from `address` any more, once [`Spaces::settle`] returned.
+    fn unmap_file(&self, _space: u64, _address: u64, _length: u64) {}
+
+    /// Reads (`write` false) or writes `len` bytes at `bytes` from the address `address` of the
+    /// process of `space`, in a range where it has a device's memory ([`Spaces::map_file`]),
+    /// which the kernel has no page of and the device gives this process nothing of. `false` when
+    /// the host did not.
+    ///
+    /// # Safety
+    ///
+    /// `bytes` is valid for `len` bytes, for reading or for writing as `write` says.
+    unsafe fn device_bytes(
+        &self,
+        _space: u64,
+        _address: u64,
+        _bytes: *mut u8,
+        _len: u64,
+        _write: bool,
+    ) -> bool {
+        false
+    }
+
+    /// The process of `space` has a driver of the host's use memory by its address from now on, so
+    /// the driver may hold any page of the kernel's that the process has: the `pages` pages from
+    /// byte `at`, which it has already, and all it is given after. As such a page is free
+    /// ([`Spaces::drop_pages`]), what the driver may hold leaves the kernel's memory.
+    fn device_holds(&self, _space: u64, _at: u64, _pages: u64) {}
 
     /// The process of guest thread `thread` holds `file` among its own descriptors, where no
     /// descriptor of the guest's is, for a call the thread then makes with it
@@ -327,6 +454,21 @@ pub trait Spaces: Sync {
     /// [`Spaces::called`]. 0 when [`Spaces::called`] waits for it itself, on a host whose
     /// threads are not let go. The error's number negated when the call was not made.
     fn call_away(&self, _thread: u64, _number: u64, _arguments: [u64; 6]) -> i64 {
+        NOT_SUPPORTED
+    }
+
+    /// As [`Spaces::call_away`], for a call on a futex that the kernel took from the thread, in the
+    /// host's own queues, which hold every waiter. Its argument `place` is to point at the time
+    /// `until`, in seconds and nanoseconds, kept where the host has room for it; with `place` 6
+    /// the call has none. [`Spaces::take`] ends the wait, and the call has then failed with EINTR.
+    fn futex_away(
+        &self,
+        _thread: u64,
+        _number: u64,
+        _arguments: [u64; 6],
+        _place: u64,
+        _until: [u64; 2],
+    ) -> i64 {
         NOT_SUPPORTED
     }
 
@@ -371,18 +513,21 @@ pub trait Spaces: Sync {
 
     /// Guest thread `thread`, and with `all_threads` every thread of its process, sends the
     /// calls `narrowed` names, and with `all` every call, to the kernel from before it runs on.
+    /// With `monotonic` the thread, and never its process with it, also sends those that name a
+    /// time on the monotonic clock.
     fn pass_narrow(
         &self,
         _thread: u64,
         _narrowed: &[u64; NARROWED_WORDS],
         _all: bool,
+        _monotonic: bool,
         _all_threads: bool,
     ) {
     }
 
-    /// Where guest thread `thread`'s id is cleared when it ends, 0 for nowhere. The kernel
-    /// clears it; the host wakes whoever waits on the word in its own futex queues.
-    fn clear_tid(&self, _thread: u64, _address: u64) {}
+    /// The process of `space`, which no thread was opened in yet, begins registered with the
+    /// commands of membarrier() in `barriers`: bit n is command 1 << n.
+    fn register_barriers(&self, _space: u64, _barriers: u64) {}
 
     /// How many pages of its own the host has in each guest process: where a process's own code
     /// hands its calls to the kernel (a host that [`Spaces::passes`]), that code is at addresses
@@ -399,6 +544,25 @@ pub trait Spaces: Sync {
         0
     }
 
+    /// The processor's counter as a guest process reads it, where the kernel's process can read
+    /// the same one: the guest's programs then read the time without the kernel. `None` where
+    /// they cannot.
+    fn counter(&self) -> Option<Counter> {
+        None
+    }
+
+    /// How many bytes before the end of [`Spaces::host_pages`] a guest process has the host's own
+    /// function for the time (`clock_gettime`), on a host whose kernel answers that call of a
+    /// guest thread itself ([`Spaces::passes`]). 0 where it has none.
+    fn host_clock(&self) -> u64 {
+        0
+    }
+
+    /// The process of `space` is now this to the user of the guest, also before it has a thread:
+    /// the host gives it the priority that goes with it. Called once for each change, with the
+    /// kernel's locks held: the host only sets it.
+    fn state(&self, space: u64, state: State);
+
     /// The host's pages of the process of `space` are at `address` from now on. The kernel
     /// never maps a page there, and the host keeps its own there whatever [`Spaces::unmap`]
     /// names.
@@ -409,11 +573,34 @@ pub trait Spaces: Sync {
     fn place_thread_host(&self, _thread: u64, _address: u64) {}
 }
 
+/// What a process is to the user of the guest, as the guest's own manager of its programs says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum State {
+    /// The user notices it: it shows a window, or plays what they hear. Each process begins so.
+    #[default]
+    Front,
+    /// It works where the user does not notice it.
+    Background,
+    /// It does nothing, and is kept to start fast.
+    Cached,
+}
+
+impl State {
+    /// The state the kernel says by its number (`HOSTED_STATE_*`).
+    pub fn of(number: u64) -> State {
+        match number {
+            0 => State::Front,
+            1 => State::Background,
+            _ => State::Cached,
+        }
+    }
+}
+
 /// How many words a set of calls takes, a bit for each by its number (`HOSTED_NARROWED_WORDS`).
 pub const NARROWED_WORDS: usize = 8;
 
 /// EOPNOTSUPP negated, for a host that passes no call.
-const NOT_SUPPORTED: i64 = -95;
+pub(crate) const NOT_SUPPORTED: i64 = -95;
 
 /// A thread's registers as the kernel keeps them: its `struct pt_regs`, in the order the
 /// processor's programs and debuggers know, then its thread pointers. On x86-64 those are the
@@ -444,6 +631,9 @@ pub const WORD_OR: u32 = 2;
 pub const WORD_ANDN: u32 = 3;
 pub const WORD_XOR: u32 = 4;
 pub const WORD_CMPXCHG: u32 = 16;
+/// Reads the word as the process sees it, writing nothing: a check of what the process has
+/// mapped against the kernel's page.
+pub const WORD_LOAD: u32 = 17;
 
 #[cfg(target_arch = "x86_64")]
 pub const R15: usize = 0;
@@ -529,6 +719,9 @@ pub enum Left {
     Syscall,
     /// It touched `address` in a way nothing attached there allows.
     Memory { address: u64, access: Access },
+    /// As `Memory`, in a process that the host had no memory for: a page of its own that the
+    /// kernel mapped is not attached for that. The kernel makes room, and maps it again.
+    Refused { address: u64, access: Access },
     /// The processor raised the exception `vector`.
     #[cfg(target_arch = "x86_64")]
     Fault { vector: u64 },
@@ -550,8 +743,13 @@ pub enum Left {
     /// The host's kernel broke off the call `number`, which it carried out for the thread
     /// itself, when the kernel asked to have the thread. The call returned `result` (one of
     /// Linux's codes for a call to make again, negated), and the registers stand after its
-    /// instruction.
-    Broken { number: u64, result: u64 },
+    /// instruction. Where that code is of a wait on a futex that goes on to its end, `until` is
+    /// that moment in nanoseconds on the host's clock the call names, and 0 otherwise.
+    Broken {
+        number: u64,
+        result: u64,
+        until: u64,
+    },
     /// The host cannot run the thread any more.
     Gone,
 }
@@ -581,6 +779,8 @@ pub const WHOLE: (u64, u64) = (0, 1 << 48);
 impl Spaces for NoSpaces {
     fn begin(&self, _memory: &Arc<Pool>) {}
 
+    fn free_owners(&self, _at: u64, _len: u64) {}
+
     fn addresses(&self) -> (u64, u64) {
         WHOLE
     }
@@ -595,15 +795,25 @@ impl Spaces for NoSpaces {
 
     fn unmap(&self, _space: u64, _guest: u64, _pages: u64) {}
 
+    fn read_only(&self, _space: u64, _guest: u64, _pages: u64) {}
+
     fn settle(&self, _space: u64) {}
 
     fn forget_file(&self, _file: u32) {}
+
+    /// There is no process to give a priority.
+    fn state(&self, _space: u64, _state: State) {}
 
     fn thread_open(&self, _space: u64) -> Option<u64> {
         None
     }
 
     fn thread_close(&self, _thread: u64) {}
+
+    /// No thread runs, and none is away.
+    fn ran(&self, _thread: u64) -> [u64; 2] {
+        [0; 2]
+    }
 
     fn run(
         &self,
@@ -618,8 +828,8 @@ impl Spaces for NoSpaces {
 
     fn interrupt(&self, _processor: usize) {}
 
-    fn registers(&self, _thread: u64, _registers: &mut Registers) -> bool {
-        false
+    fn registers(&self, _thread: u64, _registers: &mut Registers) -> Told {
+        Told::Nothing
     }
 
     fn extended(&self, _thread: u64, _at: u64, _capacity: u64) -> Option<(u64, u64)> {
@@ -645,6 +855,8 @@ pub struct Page {
 #[derive(Default)]
 pub struct Recorded {
     spaces: Mutex<Record>,
+    keeps_owners: bool,
+    owners: OnceLock<(Arc<Pool>, Owners)>,
 }
 
 #[derive(Default)]
@@ -656,6 +868,15 @@ struct Record {
 impl Recorded {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Spaces of a host whose processes have pages in memory of their own, so that the kernel
+    /// reads and writes the entries of who has a page ([`Spaces::owners`]).
+    pub fn with_owners() -> Self {
+        Self {
+            keeps_owners: true,
+            ..Self::default()
+        }
     }
 
     /// How many spaces were ever opened.
@@ -683,7 +904,47 @@ impl Recorded {
 const PAGE: u64 = dsx_memory::PAGE;
 
 impl Spaces for Recorded {
-    fn begin(&self, _memory: &Arc<Pool>) {}
+    fn begin(&self, memory: &Arc<Pool>) {
+        if self.keeps_owners {
+            let _ = (self.owners).set((memory.clone(), Owners::new(memory.len())));
+        }
+    }
+
+    fn owners(&self) -> Option<&Owners> {
+        self.owners.get().map(|(_, owners)| owners)
+    }
+
+    fn free_owners(&self, at: u64, len: u64) {
+        // As in the calls below, nobody else of this process looks at an entry meanwhile.
+        let _record = self.record();
+        if let Some((_, owners)) = self.owners.get() {
+            owners.let_go(at, len);
+        }
+    }
+
+    // With no process there is nowhere else for a page's bytes: it is new or here.
+    fn bring(&self, at: u64, _thread: Option<u64>) {
+        let _record = self.record();
+        if let Some((memory, owners)) = self.owners.get() {
+            if owners.of(at) == Owner::New {
+                let zeros = [0; PAGE as usize];
+                (memory
+                    .commit(at, PAGE)
+                    .and_then(|()| memory.write(at, &zeros)))
+                .expect("the page is in the kernel's memory");
+                owners.set(at, Owner::Kernel);
+            }
+        }
+    }
+
+    fn drop_pages(&self, at: u64, pages: u64) {
+        let _record = self.record();
+        if let Some((_, owners)) = self.owners.get() {
+            for page in 0..pages {
+                owners.set(at + page * PAGE, Owner::Kernel);
+            }
+        }
+    }
 
     fn addresses(&self) -> (u64, u64) {
         WHOLE
@@ -723,16 +984,32 @@ impl Spaces for Recorded {
         }
     }
 
+    fn read_only(&self, space: u64, guest: u64, pages: u64) {
+        if let Some(held) = self.record().open.get_mut(&space) {
+            for (_, page) in held.range_mut(guest..guest + pages * PAGE) {
+                page.access = page.access.unwritten();
+            }
+        }
+    }
+
     // A record runs no code.
     fn settle(&self, _space: u64) {}
 
     fn forget_file(&self, _file: u32) {}
+
+    /// There is no process to give a priority.
+    fn state(&self, _space: u64, _state: State) {}
 
     fn thread_open(&self, _space: u64) -> Option<u64> {
         None
     }
 
     fn thread_close(&self, _thread: u64) {}
+
+    /// No thread runs, and none is away.
+    fn ran(&self, _thread: u64) -> [u64; 2] {
+        [0; 2]
+    }
 
     fn run(
         &self,
@@ -747,8 +1024,8 @@ impl Spaces for Recorded {
 
     fn interrupt(&self, _processor: usize) {}
 
-    fn registers(&self, _thread: u64, _registers: &mut Registers) -> bool {
-        false
+    fn registers(&self, _thread: u64, _registers: &mut Registers) -> Told {
+        Told::Nothing
     }
 
     fn extended(&self, _thread: u64, _at: u64, _capacity: u64) -> Option<(u64, u64)> {

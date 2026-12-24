@@ -21,6 +21,9 @@ set -euo pipefail
 home=/root/dsx-kernel
 src="$home/src"
 mirror="$home/linux"
+# Android's own options, which the kernel DSA ships is built with. Without them a file that only
+# such an option builds would never be compiled here.
+options="$home/guest.config"
 arches=(x86_64 arm64)
 # The packages the "Core kernel test" workflow installs, with make and git, which its runner
 # has already, and the ARM64 cross compiler and binutils. clang compiles for ARM64 itself; GNU's
@@ -48,6 +51,7 @@ revision_of() { grep -v '^#' "$1/dsx/kernel/linux/revision" | tr -d '[:space:]';
 sync_tree() {
     local from="$1/dsx/kernel/linux" to="$2" file rel
     mkdir -p "$to"
+    tr -d '\r' <"$1/dsa/kernel/hosted.config" >"$options"
     while IFS= read -r -d '' file; do
         rel="${file#"$from"/}"
         mkdir -p "$(dirname "$to/$rel")"
@@ -85,7 +89,7 @@ sync_arch() {
 
 # What the configuration is made from: when it changes, the kernel is configured again.
 config_key() {
-    cat "$mirror/revision" "$mirror/arch/hosted/configs/"* | sha256sum | cut -d' ' -f1
+    cat "$mirror/revision" "$mirror/arch/hosted/configs/"* "$options" | sha256sum | cut -d' ' -f1
     find "$mirror/arch/hosted" -name 'Kconfig*' -type f -print0 | sort -z | xargs -0 cat | sha256sum | cut -d' ' -f1
 }
 
@@ -93,7 +97,8 @@ configured() { [[ "$(config_key)" == "$(cat "$(configured_of "$1")" 2>/dev/null)
 
 configure() {
     say "configuring the kernel for $1 and generating its headers (build.sh config, prepare)"
-    DSX_KERNEL_ARCH="$1" DSX_KERNEL_SRC="$src" DSX_KERNEL_OUT="$(out_of "$1")" nice -n 19 "$mirror/build.sh" prepare
+    DSX_KERNEL_ARCH="$1" DSX_KERNEL_SRC="$src" DSX_KERNEL_OUT="$(out_of "$1")" \
+        DSX_KERNEL_CONFIG="$options" nice -n 19 "$mirror/build.sh" prepare
     config_key >"$(configured_of "$1")"
 }
 
@@ -173,7 +178,7 @@ arch_of_file() {
 }
 
 check() {
-    local worktree="$1" all=0 wanted=all file targets headers others status=0 log arch owner
+    local worktree="$1" all=0 wanted=all file targets own headers others status=0 log arch owner
     local checked=()
     shift
     while (($#)); do
@@ -212,6 +217,7 @@ check() {
         configured "$arch" || configure "$arch"
         flags_of "$arch"
         targets=()
+        own=()
         others=()
         headers=0
         if ((all)); then
@@ -232,15 +238,25 @@ check() {
             done
             # A header is checked by compiling what includes it: every file of the architecture,
             # and files of the kernel's own that include the architecture's headers most.
-            ((headers)) && targets+=(arch/hosted/ init/main.o kernel/sched/core.o mm/memory.o fs/namei.o \
+            # The changed files are among the architecture's, and naming one beside it keeps make
+            # from finishing a folder that was never built. They are named afterwards, on their own:
+            # the folder leaves out a file whose option this configuration does not have.
+            ((headers)) && own=("${targets[@]}") && targets=(arch/hosted/ init/main.o kernel/sched/core.o mm/memory.o fs/namei.o fs/binfmt_elf.o \
                 mm/huge_memory.o mm/khugepaged.o mm/pgtable-generic.o mm/pagewalk.o \
                 kernel/events/hw_breakpoint.o fs/proc/task_mmu.o mm/mprotect.o mm/mremap.o \
-                mm/migrate.o mm/rmap.o mm/madvise.o mm/gup.o mm/userfaultfd.o)
+                mm/migrate.o mm/rmap.o mm/madvise.o mm/gup.o mm/userfaultfd.o \
+                kernel/time/vsyscall.o kernel/time/timekeeping.o kernel/time/namespace.o \
+                lib/vdso/datastore.o)
         fi
 
         if ((${#targets[@]})); then
             say "compiling for $arch: ${targets[*]}"
             nice -n 19 make -k -s "${flags[@]}" "${targets[@]}" 2>&1 | sed "s#^#[$arch] #" | tee -a "$log" ||
+                status=${PIPESTATUS[0]}
+        fi
+        if ((${#own[@]})); then
+            say "compiling for $arch: ${own[*]}"
+            nice -n 19 make -k -s "${flags[@]}" "${own[@]}" 2>&1 | sed "s#^#[$arch] #" | tee -a "$log" ||
                 status=${PIPESTATUS[0]}
         fi
         for file in "${others[@]}"; do

@@ -28,6 +28,7 @@ class TaskReporter(
     private val send: (ByteArray) -> Boolean,
 ) {
     private val told = LinkedHashMap<Int, TaskSnapshot>()
+    private val inherited = LinkedHashSet<Int>()
     private val toldApps = HashSet<String>()
     private var stale = false
     private var display: Size? = null
@@ -53,6 +54,14 @@ class TaskReporter(
     fun reportable(task: TaskSnapshot): Boolean =
         task.kind == TaskKind.APP && !task.packageName.isNullOrEmpty() && task.packageName != ownPackage
 
+    /**
+     * An agent before this one told the host of the task, and nobody has said since whether it
+     * runs. The next [update] reports it as any task, or ends it when it is not there.
+     */
+    fun inherit(taskId: Int) {
+        if (taskId !in told) inherited += taskId
+    }
+
     fun update(tasks: List<TaskSnapshot>, display: Size? = this.display) {
         if (display != this.display) {
             this.display = display
@@ -65,12 +74,17 @@ class TaskReporter(
             // A task stays the app's that owned it when the host was first told of it: a
             // permission dialog or another app's activity that the framework names as its root
             // once the app's own activities finish does not make it another app's window.
-            val owner = told[task.taskId]?.packageName ?: task.packageName
-            current[task.taskId] = task.copy(packageName = owner, screenDp = null, activityPackages = emptySet())
+            val first = told[task.taskId]
+            val owner = first?.packageName ?: task.packageName
+            // The user ID is the owner's, so it stays with it.
+            val uid = if (first != null && owner != task.packageName) first.uid else task.uid
+            current[task.taskId] =
+                task.copy(packageName = owner, uid = uid, screenDp = null, activityPackages = emptySet())
         }
         for (taskId in told.keys.toList()) {
             if (taskId !in current && send(Messages.taskRemoved(taskId))) told.remove(taskId)
         }
+        inherited.removeAll { it in current || send(Messages.taskRemoved(it)) }
         var allSent = true
         for ((taskId, task) in current) {
             if (stale || told[taskId] != task) {

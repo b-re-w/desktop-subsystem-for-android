@@ -586,4 +586,17 @@ impl dsa_host_windows::compositor::hosts::HostLauncher<dsa_host_core::tasks::App
     fn start(&mut self, _: &str, _: Option<&AppInfo>) -> Result<(), String> {
         Ok(())
     }
+
+    fn start_showing(
+        &mut self,
+        package: &str,
+        app: Option<&dsa_host_core::tasks::AppInfo>,
+    ) -> Result<dsa_host_windows::compositor::hosts::ProgramIcon, String> {
+        self.start(package, app)
+            .map(|()| dsa_host_windows::compositor::hosts::ProgramIcon::AsGiven)
+    }
+
+    fn ended(&mut self, _package: &str, _app: Option<&dsa_host_core::tasks::AppInfo>) {}
+
+    fn exited(&mut self, _package: &str) {}
 }

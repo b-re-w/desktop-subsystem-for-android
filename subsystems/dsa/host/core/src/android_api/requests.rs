@@ -1108,14 +1108,9 @@ impl AndroidApi {
     /// What the memory of `user`'s Android is now, with the guest's last report as it is: what
     /// a client that follows the watch of the memory reads.
     pub fn last_memory_of(&self, user: &str, android: &dyn UserAndroid) -> MemorySnapshot {
-        let vm_id = android.vm_id();
-        MemorySnapshot {
-            guest: android.guest_memory(),
-            host: self
-                .host_memory
-                .as_ref()
-                .map(|host| host.processes(user, vm_id.as_deref()))
-                .unwrap_or_default(),
+        match &self.host_memory {
+            Some(host) => MemorySnapshot::of(user, android, &**host),
+            None => MemorySnapshot::new(android.guest_memory(), Default::default(), &[]),
         }
     }
 

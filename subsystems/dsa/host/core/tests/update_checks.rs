@@ -13,9 +13,9 @@ use dsa_host_core::update::manifest::{FileEntry, ImageEntry, Manifest, FORMAT};
 use dsa_host_core::update::policy::InstalledImage;
 use dsa_host_core::update::service::{
     open_updates, open_updates_or_disable, Download, DownloadAnnouncer, UpdateCheck, UpdateChecker,
-    UpdateNotices, Updates, UpdatesConfig, FIRST_CHECK_DELAY, FIRST_IMAGE_RETRY, SETTINGS_RECHECK,
+    UpdateNotices, Updates, UpdatesConfig, FIRST_CHECK_DELAY, FIRST_IMAGE_RETRY,
 };
-use dsa_host_core::update::store::Fetch;
+use dsa_host_core::update::store::{Fetch, ImageStore};
 use dsa_host_core::update::versions::{AndroidVersions, Channel};
 use ed25519_dalek::{Signer, SigningKey};
 use sha2::{Digest, Sha256};
@@ -336,7 +336,6 @@ struct Rig {
     updates: Updates,
     settings: Arc<FileSettings>,
     base: Instant,
-    made: Arc<AtomicUsize>,
 }
 
 /// A checker over a store that has its first image (`with_image`) or has none yet.
@@ -355,8 +354,6 @@ fn rig(with_image: bool) -> Rig {
         scratch("rig-settings"),
         &dsa_host_core::android_settings::LAYOUT,
     ));
-    let made = Arc::new(AtomicUsize::new(0));
-    let counted = Arc::clone(&made);
     let base = Instant::now();
     let checker = UpdateChecker::new(
         UpdateCheck {
@@ -364,9 +361,6 @@ fn rig(with_image: bool) -> Rig {
             updates: updates.clone(),
             store: Arc::clone(&settings) as Arc<dyn SettingsStore>,
             build: "t".into(),
-            on_new_image: Some(Box::new(move || {
-                counted.fetch_add(1, Ordering::Relaxed);
-            })),
         },
         base,
     )
@@ -376,7 +370,6 @@ fn rig(with_image: bool) -> Rig {
         updates,
         settings,
         base,
-        made,
     }
 }
 
@@ -403,7 +396,7 @@ fn fr14_an_image_in_place_is_checked_after_a_minute() {
 }
 
 #[test]
-fn fr14_turned_off_updates_are_rechecked_after_a_minute() {
+fn fr14_nfr3_turned_off_updates_are_checked_once_turned_on_and_not_on_a_clock() {
     let mut rig = rig(true);
     // The image is of the one major the release list supports, so no switch of Android version
     // is waiting; only then is the list left unread (the built-in majors are newer than the
@@ -420,13 +413,52 @@ fn fr14_turned_off_updates_are_rechecked_after_a_minute() {
         0,
         "the list is not read"
     );
-    assert_eq!(rig.checker.next_check(), due + SETTINGS_RECHECK);
+    // Nothing looks at the settings again by itself: whoever waits is told of a change.
+    assert!(rig.checker.next_check() >= due + Duration::from_secs(3600));
     assert!(!rig.checker.tick(due + Duration::from_secs(1), &fetch));
-    // Turned on again, the next look reads the list.
+    let changed = dsa_host_core::queue::Bell::new();
+    rig.checker.ring_on_change(&changed);
+    let (told, tell) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = told.send(changed.wait(&mut 0));
+    });
+    // Turned on again, the list is read at once.
     machine.image_updates = true;
     rig.settings.set_machine(machine).unwrap();
-    assert!(rig.checker.tick(due + SETTINGS_RECHECK, &fetch));
+    assert_eq!(tell.recv_timeout(Duration::from_secs(10)), Ok(true));
+    assert!(rig.checker.tick(due + Duration::from_secs(2), &fetch));
     assert!(fetch.calls.load(Ordering::Relaxed) > 0);
+}
+
+/// `dsa android install-image` writes the store from a program of its own while the service runs.
+#[test]
+fn fr14_nfr3_an_image_another_program_installs_is_heard() {
+    let root = scratch("another-program");
+    put_image(&root, "16.0.1");
+    let first = image("16.0.1", 16, 1);
+    let updates = open_updates(config(&root, &first, None), "t")
+        .unwrap()
+        .unwrap();
+    let changed = dsa_host_core::queue::Bell::new();
+    updates.store.ring_on_change(&changed);
+    let other = ImageStore::open(&root, &first).unwrap();
+    let mut seen = 0;
+    for build in [2, 3] {
+        // What was written before has been told once nothing more comes.
+        loop {
+            let before = seen;
+            changed.wait_until(&mut seen, Some(Instant::now() + Duration::from_millis(500)));
+            if seen == before {
+                break;
+            }
+        }
+        let version = format!("16.0.{build}");
+        put_image(&root, &version);
+        assert!(other.adopt_bundled(&image(&version, 16, build)).unwrap());
+        let before = seen;
+        changed.wait_until(&mut seen, Some(Instant::now() + Duration::from_secs(20)));
+        assert_ne!(seen, before, "{version} was not heard");
+    }
 }
 
 #[test]
@@ -495,8 +527,12 @@ fn fr46_the_profiles_follow_the_versions_the_store_records() {
 fn fr14_a_new_image_is_announced_and_the_host_told() {
     let mut rig = rig(true);
     let fetch = server_of_a_newer_image();
+    let changed = dsa_host_core::queue::Bell::new();
+    rig.updates.store.ring_on_change(&changed);
     assert!(rig.checker.tick(rig.base + FIRST_CHECK_DELAY, &fetch));
-    assert_eq!(rig.made.load(Ordering::Relaxed), 1);
+    let mut rung = 0;
+    changed.wait_until(&mut rung, Some(Instant::now()));
+    assert_ne!(rung, 0, "who follows the store was not told");
     assert!(rig
         .updates
         .notices

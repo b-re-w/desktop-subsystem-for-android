@@ -5,7 +5,7 @@
 //! hear the truth: a computer on a cable is on Ethernet, and one on Wi-Fi is on that Wi-Fi.
 //!
 //! The host says when something changed; nothing asks it on a timer. How it is asked is its own
-//! (`connection.mingw.rs`).
+//! (`connection.mingw.rs`, `connection.posix.rs`).
 
 use dsx_protocol::control;
 use std::io;
@@ -16,7 +16,10 @@ use std::thread;
 #[cfg(windows)]
 #[path = "connection.mingw.rs"]
 mod host;
-#[cfg(not(windows))]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "connection.posix.rs"]
+mod host;
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 mod host {
     //! No guest process runs on these hosts yet, so nobody asks.
     use super::{Connection, Wake};
@@ -73,6 +76,9 @@ pub struct Connection {
     /// The user's settings send connections through a proxy on this network, for some
     /// destinations or for all.
     pub proxied: bool,
+    /// The DNS servers the host's resolver asks, the first one it asks first. The guest's lookups
+    /// go to that resolver, so the guest is not told of them.
+    pub dns: Vec<IpAddr>,
 }
 
 fn bytes(address: IpAddr) -> Vec<u8> {
@@ -114,18 +120,26 @@ pub fn to_control(connection: Option<&Connection>) -> control::HostConnection {
 }
 
 enum Word {
-    // No other host says so yet.
-    #[cfg_attr(not(any(windows, test)), allow(dead_code))]
+    #[cfg_attr(
+        not(any(windows, target_os = "linux", target_os = "macos", test)),
+        allow(dead_code)
+    )]
     Changed,
     End,
 }
 
 /// Has the host say that something changed. It may be called on any thread, and returns at once.
 #[derive(Clone)]
-#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+#[cfg_attr(
+    not(any(windows, target_os = "linux", target_os = "macos", test)),
+    allow(dead_code)
+)]
 pub(crate) struct Wake(Sender<Word>);
 
-#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+#[cfg_attr(
+    not(any(windows, target_os = "linux", target_os = "macos", test)),
+    allow(dead_code)
+)]
 impl Wake {
     pub(crate) fn wake(&self) {
         let _ = self.0.send(Word::Changed);
@@ -218,6 +232,7 @@ mod tests {
             addresses: Vec::new(),
             mtu: None,
             proxied: false,
+            dns: Vec::new(),
         })
     }
 

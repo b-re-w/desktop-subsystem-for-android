@@ -606,6 +606,7 @@ static int place_to_listen(struct sock *sk, int backlog)
 	} while (error == -EADDRINUSE && chosen && --tries);
 	if (error || !place_of(sk))
 		return error;
+	hosted_host->socket_user(place_of(sk), from_kuid(&init_user_ns, sk_uid(sk)));
 	return hosted_host->socket_listen(current->thread.guest, place_of(sk), backlog);
 }
 

@@ -59,15 +59,15 @@ final class LiveFollowTests: XCTestCase {
     func test_nfr3_the_memory_page_reads_each_line_of_one_dsa_memory_watch() async {
         let cli = FakeCli()
         cli.streams["memory --watch"] = [
-            #"{"event":"memory","host":[],"guest":null,"memory_page_total_kb":2048}"#,
+            #"{"event":"memory","breakdown":{"total_kb":2048,"private_kb":2048,"shared_kb":0,"files_kb":0,"parts":[]}}"#,
             "not a line of the watch",
             #"{"event":"unreachable","reason":"the service is not listening"}"#,
-            #"{"event":"memory","host":[],"guest":null,"memory_page_total_kb":4096}"#,
+            #"{"event":"memory","breakdown":{"total_kb":4096,"private_kb":4096,"shared_kb":0,"files_kb":0,"parts":[]}}"#,
         ]
         let memory = MemoryViewModel(service: DsaService(cli: cli), text: KeyText(), stream: cli)
         await memory.follow()
         XCTAssertEqual(cli.calls, [["memory", "--watch"]], "one process, no read of its own")
-        XCTAssertEqual(memory.report?.pageTotalKb, 4096)
+        XCTAssertEqual(memory.report?.totalKb, 4096)
         // The process ended on its own, which the page says.
         XCTAssertNotNil(memory.error)
         XCTAssertEqual(DsaService.parseMemoryLine(#"{"event":"error","reason":"no Android"}"#), .error("no Android"))

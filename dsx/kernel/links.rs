@@ -16,8 +16,10 @@
 
 use crate::datagrams::{Datagrams, Wanted};
 use crate::echoes::{Asker, Came, Echoes, Request};
+use crate::guard::{Guard, Peers};
 use crate::listens::Listens;
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs::File;
 use std::io;
 use std::mem::MaybeUninit;
 use std::net::{IpAddr, SocketAddr};
@@ -45,6 +47,8 @@ pub use host::{hear, Hearing};
 /// over what that gives, when it has room again.
 #[cfg(unix)]
 pub use host::{listening_again, open_own, Listening};
+#[path = "lent.rs"]
+pub mod lent;
 #[path = "served.rs"]
 pub mod served;
 #[cfg(windows)]
@@ -71,6 +75,8 @@ mod sockets {
     pub(super) fn accepted(_: &Arc<Link>, _: usize) -> Result<SocketAddr, i32> {
         Err(UNREACHABLE)
     }
+
+    pub(super) fn close(_: usize) {}
 }
 #[cfg(not(any(windows, unix)))]
 mod host {
@@ -107,6 +113,9 @@ pub const MADE: u64 = 4;
 pub const ENDED: u64 = 8;
 /// What is sent goes nowhere.
 pub const BROKEN: u64 = 16;
+
+/// The kernel's error number for a program that did not say what it had to (`EPROTO`).
+const PROTOCOL: i32 = 71;
 
 /// The kernel's error number for a network that cannot be reached (`ENETUNREACH`).
 #[cfg_attr(
@@ -174,6 +183,9 @@ pub struct Program {
     /// Where it answers: on Windows, the whole name of a named pipe.
     pub place: String,
     pub keeper: Keeper,
+    /// Whether it takes memory the guest's program makes for a connection, and what it may do
+    /// with it ([`lent`]). One that does hears the kernel first on each connection.
+    pub memory: Option<lent::Access>,
 }
 
 /// What a program of the host that serves the guest at `place` is told to say it listens again
@@ -302,20 +314,71 @@ trait Carrier: Send + Sync {
     /// Nothing more is written. Only for a carrier that goes on [`Carrier::one_way`].
     fn finish(&self) {}
     fn set(&self, _: Setting) {}
+    /// Gives the program `file`, a descriptor of this process's, with `bytes`, in one piece and
+    /// without waiting. Nothing else is being written meanwhile. `false` when it cannot go now:
+    /// [`Link::may_give`] is called once it may. `EOPNOTSUPP` for a program that takes none.
+    fn give(&self, _: &Arc<Link>, _: &File, _: &[u8]) -> Result<bool, i32> {
+        Err(NOT_HERE)
+    }
     /// The program's side, when the program runs in this process.
     fn served(&self) -> Option<&Arc<served::Pipe>> {
         None
     }
-    /// The socket it is carried by, if it is one.
+    /// Whether the program, which runs elsewhere, can use memory of the guest's program where it
+    /// is ([`Carrier::lend`]).
+    fn lends(&self) -> bool {
+        false
+    }
+    /// Has the program use that memory, in the host's own time. `link` ends when the program
+    /// cannot be reached with it.
+    fn lend(&self, _link: &Arc<Link>, _loan: Loan) {}
+    /// The host said that the other side answered: this side's address, or `Err` when the
+    /// connection was closed meanwhile.
     #[cfg_attr(
         not(windows),
-        expect(dead_code, reason = "only Windows asks a carrier for its socket")
+        expect(
+            dead_code,
+            reason = "only Windows says so apart from the socket itself"
+        )
     )]
-    fn socket(&self) -> Option<usize> {
-        None
+    fn met(&self) -> Result<Option<SocketAddr>, ()> {
+        Err(())
+    }
+    /// Sends `file` with the next byte it writes, where the connection carries descriptors (a
+    /// Unix socket). `false`, and the file closes, where it does not.
+    #[cfg(unix)]
+    fn attach(&self, _file: std::os::fd::OwnedFd) -> bool {
+        false
     }
     /// The other side sees the end. Nothing that was started goes on.
     fn close(&self);
+}
+
+/// Memory of the guest's program on its way to a program of the host, which has it until this is
+/// dropped: the kernel may free it then.
+#[cfg_attr(
+    not(windows),
+    expect(
+        dead_code,
+        reason = "no program outside this process borrows memory yet"
+    )
+)]
+struct Loan {
+    /// Which memory, as the program reads it.
+    bytes: Vec<u8>,
+    /// What the guest's program and the program of the host know each other by: only the program
+    /// that heard it from the guest's gets the memory.
+    key: [u64; 2],
+    links: Weak<Shared>,
+    cookie: u64,
+}
+
+impl Drop for Loan {
+    fn drop(&mut self) {
+        if let Some(links) = self.links.upgrade() {
+            links.let_go(self.cookie);
+        }
+    }
 }
 
 /// Bytes that wait, round and round in the same memory. The memory is there while bytes wait or
@@ -375,6 +438,8 @@ struct State {
     writing: bool,
     /// The kernel has a place in `out` that it is putting bytes to.
     putting: bool,
+    /// The kernel waits for everything in `out` to be on its way ([`Links::give`]).
+    giving: bool,
     made: bool,
     /// What goes are messages behind their length in two bytes, over something that has no end for
     /// one direction alone: a message of no length says it ([`Links::finish`]).
@@ -394,6 +459,21 @@ struct State {
     closed: bool,
     /// Its program was taken as gone for its end: once for each connection.
     lost: bool,
+    /// What its program may do with memory it takes, when it takes any ([`lent`]).
+    memory: Option<lent::Access>,
+    /// What the kernel has said first to a program that takes memory.
+    head: Head,
+}
+
+/// What the kernel has said first on a connection to a program that takes memory ([`lent`]).
+enum Head {
+    /// Nothing yet: the head comes before anything the guest sends.
+    Owed,
+    /// It said what it had to, or has nothing to say.
+    Said,
+    /// It named pieces, whose handles it keeps until the program says it took them: they close
+    /// when this goes.
+    Lent(#[expect(dead_code, reason = "held for its drop alone")] Box<dyn lent::Lent>),
 }
 
 impl State {
@@ -404,6 +484,7 @@ impl State {
             reading: false,
             writing: false,
             putting: false,
+            giving: false,
             made: false,
             messages: false,
             finish: false,
@@ -415,6 +496,75 @@ impl State {
             broken: false,
             closed: false,
             lost: false,
+            memory: None,
+            head: Head::Said,
+        }
+    }
+
+    /// Whether the program's word that it took the memory is still to come.
+    fn lent(&self) -> bool {
+        matches!(self.head, Head::Lent(_))
+    }
+
+    /// Puts `bytes` to be sent before anything else, into an empty ring.
+    fn put_first(&mut self, mut bytes: &[u8]) {
+        while !bytes.is_empty() {
+            let (to, room) = self.out.space();
+            let count = room.min(bytes.len());
+            // SAFETY: room in the ring, which nobody else puts bytes to meanwhile.
+            unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), to, count) };
+            self.out.put(count);
+            bytes = &bytes[count..];
+        }
+    }
+
+    /// The head that says there is no memory, if it is still owed.
+    fn say_none(&mut self) {
+        if matches!(self.head, Head::Owed) {
+            self.put_first(&lent::Head::none());
+            self.head = Head::Said;
+        }
+    }
+
+    /// `count` bytes came from the program, 0 for its end. A program that speaks before the
+    /// guest's program made memory has the head that says there is none: the guest's program
+    /// cannot make it any more.
+    fn heard(&mut self, count: usize) {
+        if count > 0 {
+            self.say_none();
+        }
+        self.hear_taken();
+    }
+
+    /// Takes the program's word that it took the memory, which comes before anything it sends.
+    /// The kernel's handles of the pieces go then. A program that says something else is done
+    /// with: what it sends is not what the guest's program expects, and nothing of it reaches
+    /// the guest.
+    fn hear_taken(&mut self) {
+        if !self.lent() {
+            return;
+        }
+        if self.back.length < lent::TAKEN.len() {
+            // A program that ended before it said so took nothing: nobody takes the handles now.
+            if self.ended {
+                self.head = Head::Said;
+            }
+            return;
+        }
+        let mut word = [0u8; 8];
+        for (at, byte) in word.iter_mut().enumerate() {
+            let place = (self.back.from + at) % ROOM;
+            // SAFETY: a byte that came and was not taken.
+            *byte = unsafe { self.back.at(place).read() };
+        }
+        self.head = Head::Said;
+        if word == lent::TAKEN {
+            self.back.take(word.len());
+        } else {
+            let all = self.back.length;
+            self.back.take(all);
+            self.ended = true;
+            self.fail(PROTOCOL);
         }
     }
 
@@ -457,6 +607,12 @@ struct Way {
 
 /// Has a handle of another program's be this process's own, or says why not.
 pub type Fetch = Box<dyn Fn(usize) -> io::Result<usize> + Send + Sync>;
+
+/// The kernel's `EOPNOTSUPP`: the program of the host is not one that does this.
+const NOT_HERE: i32 = 95;
+/// The kernel's `EAGAIN` and `EPIPE`.
+const NOT_NOW: i32 = 11;
+const NOBODY: i32 = 32;
 
 /// How long the beginning of what is sent to a proxy may be.
 const LONGEST_HEAD: usize = 32 * 1024;
@@ -571,6 +727,7 @@ impl Link {
             state.broken |= !(self.carrier.get()).is_some_and(|carrier| carrier.one_way());
             self.lost(&mut state);
         }
+        state.heard(count);
         self.go_on(&mut state);
         drop(state);
         self.tell();
@@ -587,8 +744,14 @@ impl Link {
             .map_or(Ok(None), |carrier| carrier.take(to, room))
         {
             Ok(None) => {}
-            Ok(Some(0)) => state.ended = true,
-            Ok(Some(count)) => state.back.put(count),
+            Ok(Some(0)) => {
+                state.ended = true;
+                state.heard(0);
+            }
+            Ok(Some(count)) => {
+                state.back.put(count);
+                state.heard(count);
+            }
             Err(error) => {
                 drop(state);
                 return self.failed(true, error);
@@ -609,12 +772,24 @@ impl Link {
             state.broken = true;
             self.lost(&mut state);
         }
+        let gives = state.out.length == 0 && std::mem::take(&mut state.giving);
         let broken = state.broken;
         self.go_on(&mut state);
         drop(state);
-        if was_full || broken {
+        if was_full || broken || gives {
             self.tell();
         }
+    }
+
+    /// What [`Carrier::give`] could not take may be tried again.
+    #[cfg(not(windows))]
+    fn may_give(self: &Arc<Self>) {
+        let mut state = self.state();
+        state.writing = false;
+        state.giving = false;
+        self.go_on(&mut state);
+        drop(state);
+        self.tell();
     }
 
     /// Starts what there is to do for the connection as it is now.
@@ -637,7 +812,9 @@ impl Link {
             }
         }
         let all_went = !state.writing && (state.broken || state.out.length == 0);
-        if state.over && all_went && !(state.ended && state.broken) {
+        // A program that was named pieces may still take them: the kernel's handles stay, and
+        // so does the connection, until it says it did or ends.
+        if state.over && all_went && !(state.ended && state.broken) && !state.lent() {
             state.ended = true;
             state.broken = true;
             carrier.cancel();
@@ -655,6 +832,7 @@ impl Link {
                 Ok(Some(0)) => state.ended = true,
                 Ok(Some(count)) => {
                     state.back.put(count);
+                    state.heard(count);
                     // Only the kernel's news, which takes no connection's state.
                     if let Some(links) = self.links.upgrade() {
                         links.tell(self.number);
@@ -684,6 +862,10 @@ impl Link {
         // begin, because the program had let go of the pipe already.
         if state.ended || state.broken {
             self.lost(state);
+            // Nobody takes the pieces any more.
+            if state.lent() {
+                state.head = Head::Said;
+            }
         }
         if state.ended && state.broken && !state.reading && !state.writing && !state.closed {
             state.closed = true;
@@ -915,6 +1097,10 @@ impl Shared {
 pub type Gather =
     Box<dyn Fn(&[u64]) -> io::Result<Box<dyn dsx_transport::SharedMemory>> + Send + Sync>;
 
+/// Says where pages of the kernel's memory, which the guest's program has one after the other from
+/// an address on, are for another process of the host's: the bytes that process reads.
+pub type Locate = Box<dyn Fn(u64, &[u64]) -> io::Result<Vec<u8>> + Send + Sync>;
+
 /// How many bytes each piece of memory the kernel shares has.
 pub const SHARED_PIECE: u64 = 64 * 1024;
 
@@ -923,8 +1109,13 @@ pub struct Links {
     programs: Vec<Program>,
     served: Vec<served::Served>,
     gather: Option<Gather>,
+    /// Gives the pieces of memory the guest makes to programs of the host in other processes.
+    lend: Option<lent::Lend>,
+    locate: Option<Locate>,
     shared: Arc<Shared>,
     datagrams: Datagrams,
+    /// Keeps the guest from the host's own services, where this process does.
+    guard: Option<Guard>,
     echoes: Echoes,
     listens: Listens,
     /// Whether each of `programs` is there, by the same place.
@@ -967,8 +1158,11 @@ impl Links {
             programs: programs.to_vec(),
             served: Vec::new(),
             gather: None,
+            lend: None,
+            locate: None,
             shared,
             datagrams: Datagrams::default(),
+            guard: None,
             echoes: Echoes::default(),
             listens: Listens::default(),
             presences,
@@ -1005,6 +1199,36 @@ impl Links {
         self
     }
 
+    /// With memory the guest makes given, by `lend`, to the programs of the host that take it
+    /// ([`Program::memory`]).
+    pub fn with_lending(mut self, lend: Option<lent::Lend>) -> Self {
+        self.lend = lend;
+        self
+    }
+
+    /// With `locate` saying where memory is that the guest's programs lend to programs of the
+    /// host elsewhere ([`Links::lend`]).
+    pub fn with_loans(mut self, locate: Option<Locate>) -> Self {
+        self.locate = locate;
+        self
+    }
+
+    /// With `guard` asked before each connection and each datagram: what is to go to the host's
+    /// own services is refused, and nothing of it reaches the host.
+    pub fn with_guard(mut self, guard: Guard) -> Self {
+        self.datagrams.guard = Some(guard.clone());
+        self.guard = Some(guard);
+        self
+    }
+
+    /// With `told` hearing where the guest's programs listen for connections, each time that
+    /// changes: every place at once, on the thread that changed it, so `told` returns at once.
+    /// Only places whose user the kernel said ([`Links::listens_for`]) are among them.
+    pub fn with_listening(mut self, told: crate::listens::Told) -> Self {
+        self.listens.tell(told);
+        self
+    }
+
     /// What the guest calls the host's program `index`, counted from 0.
     pub fn name(&self, index: usize) -> Option<&str> {
         let mut names = (self.programs.iter().map(|program| program.name.as_str()))
@@ -1032,6 +1256,11 @@ impl Links {
             .ok_or(io::ErrorKind::NotFound)?;
         let presence = &self.presences[index];
         let link = self.begin_for(None, Some((presence.clone(), presence.listened())));
+        if let Some(access) = self.programs[index].memory {
+            let mut state = link.state();
+            state.memory = Some(access);
+            state.head = Head::Owed;
+        }
         host::carry(&link, &self.programs[index], self.returns[index].as_ref());
         Ok(link.number)
     }
@@ -1110,6 +1339,13 @@ impl Links {
         from: Option<SocketAddr>,
         to: SocketAddr,
     ) -> Result<u64, i32> {
+        if let Some(guard) = &self.guard {
+            // It heard from nobody: it makes one connection, and has made none.
+            if let Err(refused) = guard.check(to, &Peers::default()) {
+                sockets::close(socket);
+                return Err(refused);
+            }
+        }
         let link = self.begin();
         sockets::connect(&link, socket, from, to)
             .map(|()| link.number)
@@ -1137,6 +1373,11 @@ impl Links {
     /// takes none, and nothing is made for it.
     pub fn takes_sockets_for_listens(&self) -> bool {
         Listens::given()
+    }
+
+    /// The program that listens at `place` is one of the guest's user `user`.
+    pub fn listens_for(&self, place: u64, user: u32) {
+        self.listens.of_user(place, user);
     }
 
     /// Others can connect to `place` from now on, of whom the host keeps `backlog`. The first one
@@ -1291,7 +1532,8 @@ impl Links {
         };
         let state = link.state();
         [
-            (state.back.length > 0, BYTES),
+            // What comes before the program's word that it took the memory is the kernel's.
+            (state.back.length > 0 && !state.lent(), BYTES),
             (state.out.length < ROOM, SPACE),
             (state.made, MADE),
             (state.ended, ENDED),
@@ -1307,6 +1549,8 @@ impl Links {
     pub fn space(&self, link: u64) -> (*mut u8, usize) {
         (self.link(link)).map_or((ptr::null_mut(), 0), |link| {
             let mut state = link.state();
+            // The program hears from the kernel before anything the guest sends.
+            state.say_none();
             if state.out.length == ROOM {
                 return (ptr::null_mut(), 0);
             }
@@ -1327,7 +1571,11 @@ impl Links {
     /// Where bytes that came are, and how many. They stay until [`Links::taken`].
     pub fn waiting(&self, link: u64) -> (*const u8, usize) {
         (self.link(link)).map_or((ptr::null(), 0), |link| {
-            let (at, length) = link.state().back.waiting();
+            let mut state = link.state();
+            if state.lent() {
+                return (ptr::null(), 0);
+            }
+            let (at, length) = state.back.waiting();
             (at.cast_const(), length)
         })
     }
@@ -1362,15 +1610,52 @@ impl Links {
 
     /// Has the host show the memory the guest made for connection `link`, pieces of the kernel's
     /// memory at `pieces`, to the program that serves it. Until the host says it has let go of
-    /// them ([`Links::shares_gone`], which then gives `cookie`), they are the host's. Or the
-    /// kernel's error number: `EOPNOTSUPP` for a program that does not run in this process.
+    /// them ([`Links::shares_gone`], which then gives `cookie`), they are the host's.
+    ///
+    /// A program in this process maps them, and lets go once it and the connection both have. A
+    /// program in another process that takes memory ([`Program::memory`]) is given the pieces
+    /// themselves ([`lent`]), and keeps them for as long as it wants: the kernel's pages are the
+    /// host's no longer than this call. Or the kernel's error number: `EOPNOTSUPP` for a program
+    /// that takes no memory, `EBUSY` for a connection that has memory already, or that has sent
+    /// or heard something, to or from a program in another process.
     pub fn share(&self, link: u64, pieces: &[u64], cookie: u64) -> Result<(), i32> {
-        const NOT_HERE: i32 = 95;
         const OUT_OF_MEMORY: i32 = 12;
+        const BUSY: i32 = 16;
+        const INVALID: i32 = 22;
         let link = self.link(link).ok_or(NOT_HERE)?;
-        let pipe = (link.carrier.get())
-            .and_then(|carrier| carrier.served())
-            .ok_or(NOT_HERE)?;
+        let Some(pipe) = (link.carrier.get()).and_then(|carrier| carrier.served()) else {
+            let lend = self.lend.as_ref().ok_or(NOT_HERE)?;
+            let mut state = link.state();
+            let access = state.memory.ok_or(NOT_HERE)?;
+            if !matches!(state.head, Head::Owed) {
+                return Err(BUSY);
+            }
+            if pieces.is_empty() || pieces.len() > lent::MOST_PIECES {
+                return Err(INVALID);
+            }
+            let lent = lend(pieces, access).map_err(|_| OUT_OF_MEMORY)?;
+            // Where the pieces are one file, the file goes with the head's first byte.
+            #[cfg(unix)]
+            if let Some(file) = lent.file() {
+                let file = file.try_clone_to_owned().map_err(|_| OUT_OF_MEMORY)?;
+                if !(link.carrier.get()).is_some_and(|carrier| carrier.attach(file)) {
+                    return Err(NOT_HERE);
+                }
+            }
+            let head = lent::Head {
+                length: pieces.len() as u64 * SHARED_PIECE,
+                access,
+                handles: lent.values().to_vec(),
+            };
+            state.put_first(&head.encode());
+            state.head = Head::Lent(lent);
+            link.go_on(&mut state);
+            drop(state);
+            // The pages are the program's own pieces now: the kernel may have them back once the
+            // guest's program lets go of its mapping too.
+            self.shared.let_go(cookie);
+            return Ok(());
+        };
         let gather = self.gather.as_ref().ok_or(NOT_HERE)?;
         // A connection that has memory already, or has ended, is refused before anything is
         // mapped for it.
@@ -1378,6 +1663,64 @@ impl Links {
         let memory = gather(pieces).map_err(|_| OUT_OF_MEMORY)?;
         let region = served::Region::new(memory, cookie, Arc::downgrade(&self.shared));
         pipe.share(region)
+    }
+
+    /// Gives the program that serves connection `link` the descriptor `file` with `bytes`, in one
+    /// piece after everything sent before. Or the kernel's error number: `EAGAIN` while what was
+    /// sent before is not on its way, and [`Links::news`] names the connection once it is.
+    pub fn give(&self, link: u64, file: &File, bytes: &[u8]) -> Result<(), i32> {
+        let link = self.link(link).ok_or(NOBODY)?;
+        let mut state = link.state();
+        if state.broken || state.over || state.finish {
+            return Err(NOBODY);
+        }
+        let carrier = link.carrier.get().ok_or(NOT_NOW)?;
+        if !state.made || state.putting || state.writing || state.out.length > 0 {
+            state.giving = true;
+            return Err(NOT_NOW);
+        }
+        if carrier.give(&link, file, bytes)? {
+            return Ok(());
+        }
+        // What is sent meanwhile stays behind it.
+        state.writing = true;
+        state.giving = true;
+        Err(NOT_NOW)
+    }
+
+    /// Lends the program that serves connection `link` the pages of the kernel's memory at
+    /// `pages`, which the guest's program has one after the other from `address` on. The program
+    /// must have told of `key` where it listens: how, is `links.mingw.rs`'s to say. Until it lets
+    /// go of them ([`Links::shares_gone`], which then gives `cookie`), the pages stay as they are.
+    /// When the program cannot be reached with them, the connection ends as if the program had
+    /// ended it. Or the kernel's error number: `EOPNOTSUPP` where no program borrows memory.
+    pub fn lend(
+        &self,
+        link: u64,
+        address: u64,
+        pages: &[u64],
+        key: [u64; 2],
+        cookie: u64,
+    ) -> Result<(), i32> {
+        const NO_ADDRESS: i32 = 14;
+        let link = self.link(link).ok_or(NOT_HERE)?;
+        let carrier = (link.carrier.get())
+            .filter(|carrier| carrier.lends())
+            .ok_or(NOT_HERE)?;
+        let locate = self.locate.as_ref().ok_or(NOT_HERE)?;
+        let bytes = locate(address, pages).map_err(|_| NO_ADDRESS)?;
+        let links = Arc::downgrade(&self.shared);
+        // From here on the kernel hears of the memory when it is let go of, however this goes.
+        carrier.lend(
+            &link,
+            Loan {
+                bytes,
+                key,
+                links,
+                cookie,
+            },
+        );
+        Ok(())
     }
 
     /// Takes what the kernel knows memory by that the host has let go of, as much as fits; how

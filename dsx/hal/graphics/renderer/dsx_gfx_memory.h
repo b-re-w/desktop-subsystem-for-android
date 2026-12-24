@@ -18,9 +18,10 @@ void dsx_gfx_memory_uninstall(void);
 /* A guest process connected its process pipe, or it closed. */
 void dsx_gfx_memory_process_started(void);
 void dsx_gfx_memory_process_ended(void);
-/* A guest process said who it is on its process pipe: its pid and name, which the memory
- * report shows for its device and its ColorBuffers. Forgotten when its pipe closes. */
-void dsx_gfx_memory_process_identified(uint64_t puid, uint32_t pid, const char* name);
+/* A guest process said who it is on its process pipe: its pid, the user it runs as and its name,
+ * which the memory report shows for its device and its ColorBuffers, and the list of the
+ * processes that have something in the renderer. Forgotten when its pipe closes. */
+void dsx_gfx_memory_process_identified(uint64_t puid, uint32_t pid, uint32_t uid, const char* name);
 void dsx_gfx_memory_process_forget(uint64_t puid);
 
 /* Something happened that may leave the trim work: a guest's graphics stream carried commands,

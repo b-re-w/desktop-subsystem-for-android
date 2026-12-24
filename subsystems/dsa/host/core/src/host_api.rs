@@ -64,8 +64,8 @@ pub use dsx_api::client::{
 pub(crate) use dsx_api::service::error;
 use dsx_api::service::Outbox;
 pub use dsx_api::service::{
-    unknown_request, GuestSettingsWire, NetworkSource, NetworkStatus, NoGuestSettings,
-    ServiceFacts, ServiceSettings, UpdateProgram,
+    unknown_request, GuestSettingsWire, HostConnectionKind, NetworkSource, NetworkStatus,
+    NoGuestSettings, ServiceFacts, ServiceSettings, UpdateProgram,
 };
 use dsx_api::tasks::{shortcut_from_wire, shortcut_to_wire, GuestApp};
 // The service end of the local API is the shared core's, whatever the guest; DSA's guest is
@@ -183,6 +183,10 @@ pub trait UserAndroid: UserGuest<Subsystem = Dsa> {
     /// started.
     fn guest_memory(&self) -> Option<GuestMemoryReport> {
         None
+    }
+    /// The packages and names of the apps installed in this Android, as far as it said them.
+    fn app_names(&self) -> Vec<crate::memory::breakdown::AppName> {
+        Vec::new()
     }
     /// Asks this Android for a memory report now.
     fn request_guest_memory(&self) -> Result<(), TaskRequestError> {
@@ -549,6 +553,10 @@ impl UserGuest for Session {
         Session::fixed_graphics_memory(self)
     }
 
+    fn network(&self) -> Option<NetworkStatus> {
+        Session::network(self)
+    }
+
     fn dns_answered_by_host(&self) -> Option<bool> {
         Session::dns_answered_by_host(self)
     }
@@ -727,6 +735,10 @@ impl UserAndroid for Session {
 
     fn guest_memory(&self) -> Option<GuestMemoryReport> {
         Session::guest_memory(self)
+    }
+
+    fn app_names(&self) -> Vec<crate::memory::breakdown::AppName> {
+        Session::app_names(self)
     }
 
     fn request_guest_memory(&self) -> Result<(), TaskRequestError> {

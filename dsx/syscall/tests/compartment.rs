@@ -757,6 +757,57 @@ fn fr54_the_time_stamp_goes_forward_from_one_processor_to_another() {
 }
 
 #[test]
+fn fr49_every_processor_of_every_compartment_counts_with_the_host() {
+    let Some(_turn) = hypervisor() else { return };
+    use dsx_syscall::counter::{self, Unsure};
+    let counter = match counter::of_this_host() {
+        Ok(counter) => counter,
+        Err(why @ Unsure::Failed(_)) => panic!("{why}"),
+        // What the computer is like: its kernel does not use the counter then.
+        Err(why) => {
+            eprintln!("skipped: {why}");
+            return;
+        }
+    };
+    // A process has one compartment at a time, so the second is made after the first is gone.
+    for _ in 0..2 {
+        // again: rdtscp; mov ebx, ecx; syscall; jmp again. The call spoils ecx.
+        let (compartment, _text, _page) = with_code(
+            SyscallTrap::Target,
+            &[0x0F, 0x01, 0xF9, 0x89, 0xCB, 0x0F, 0x05, 0xEB, 0xF7],
+            Access::READ_WRITE,
+        );
+        let mut threads: Vec<_> = (0..4)
+            .map(|_| {
+                compartment
+                    .thread(CODE_AT, DATA_AT + 0x1000)
+                    .expect("a thread")
+            })
+            .collect();
+        for _ in 0..1000 {
+            for thread in &mut threads {
+                let before = (counter.now)();
+                assert_eq!(thread.run().unwrap(), Exit::Syscall);
+                let after = (counter.now)();
+                let said = thread.get(&[Reg::Rdx, Reg::Rax, Reg::Rbx]).unwrap();
+                let lag = said[2] & ((1 << counter::LAG_BITS) - 1);
+                assert_eq!(
+                    said[2] - lag,
+                    u64::from((counter.epoch)()),
+                    "nobody looked at it"
+                );
+                let now = (said[0] << 32 | said[1]) + (lag << counter::LAG_GRAIN);
+                assert!(
+                    now + counter.slack >= before,
+                    "{now} is too far behind {before}"
+                );
+                assert!(now <= after + counter.slack, "{now} is ahead of {after}");
+            }
+        }
+    }
+}
+
+#[test]
 fn nfr1_a_compartment_that_rests_goes_on_where_it_was() {
     let Some(_turn) = hypervisor() else { return };
     let (compartment, _text, _page) = with_code(SyscallTrap::Target, VECTORS, Access::READ_WRITE);

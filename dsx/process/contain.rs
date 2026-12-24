@@ -11,6 +11,8 @@
 #[cfg_attr(target_os = "linux", path = "contain.linux.rs")]
 #[cfg_attr(target_os = "macos", path = "contain.macos.rs")]
 pub(crate) mod host;
+#[cfg(target_os = "linux")]
+pub use host::KERNEL_MEMORY;
 
 use std::fs::File;
 use std::io::Result;
@@ -54,6 +56,14 @@ impl Container {
     /// the folder itself.
     pub fn admit_writing(&self, folder: &Path) -> Result<()> {
         self.0.admit(folder, host::Right::Write)
+    }
+
+    /// Lets programs inside connect to the host's program at the Unix socket `place`. To be let into
+    /// a folder is not to be let connect there on macOS, and on Linux the socket is not there at all
+    /// before. A named pipe of Windows says itself which container it lets in.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub fn admit_connecting(&self, place: &Path) -> Result<()> {
+        self.0.admit_connecting(place)
     }
 
     /// Takes back what [`Container::admit`] or [`Container::admit_writing`] gave for `folder`.
@@ -118,10 +128,19 @@ impl Container {
 }
 
 /// Ends this process when the program that started it in a container ends, on a host that ends
-/// no program with another by itself (macOS). A program not started in a container goes on.
+/// no program with another by itself (macOS), and lets this process into and out of the folders
+/// the container is let into and out of while it runs. A program not started in a container goes
+/// on.
 #[cfg(target_os = "macos")]
 pub fn follow_starter() -> Result<()> {
     host::follow_starter()
+}
+
+/// Whether this process runs in a container, on a host where its programs themselves keep the
+/// guest from the host's own services (macOS, whose sandbox cannot name the host's addresses).
+#[cfg(target_os = "macos")]
+pub fn contained() -> bool {
+    host::contained()
 }
 
 /// Programs of the host reach programs inside a container over the host's own addresses while
@@ -132,7 +151,7 @@ pub struct Reachable {
 }
 
 /// A program running inside a container.
-pub struct Contained(host::Contained);
+pub struct Contained(pub(crate) host::Contained);
 
 impl Contained {
     /// Waits for the program to end and gives the code it ended with.

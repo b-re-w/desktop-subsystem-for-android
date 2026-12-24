@@ -332,18 +332,47 @@ pub struct DeviceState {
     #[prost(uint64, tag = "2")]
     pub generation: u64,
 }
-/// The one message type on the wire. Each frame carries exactly one.
+/// One guest process that has something in the renderer.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct GraphicsHolder {
+    /// Its process ID in the guest.
+    #[prost(uint32, tag = "1")]
+    pub process_id: u32,
+    /// Its name, as its command line starts: an app's process is named after its package, or as
+    /// the app chose. Cut at 51 bytes.
+    #[prost(string, tag = "2")]
+    pub process_name: ::prost::alloc::string::String,
+    /// The user ID it runs as, as it said; 0 when it did not say.
+    #[prost(uint32, tag = "3")]
+    pub uid: u32,
+    /// Whether it has a Vulkan device: it is drawing, or may draw again without making one.
+    #[prost(bool, tag = "4")]
+    pub device: bool,
+    /// Whether it has a color buffer open: the frames of its windows, and pictures (hardware
+    /// bitmaps, video frames) whose content exists nowhere else.
+    #[prost(bool, tag = "5")]
+    pub color_buffers: bool,
+}
+/// Renderer to window manager: every guest process that has something in the renderer now. Sent
+/// on each change with the whole list, and to a window manager that takes the renderer over. A
+/// process goes from the list when it lets go of everything or ends.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct GraphicsHolders {
+    #[prost(message, repeated, tag = "1")]
+    pub holders: ::prost::alloc::vec::Vec<GraphicsHolder>,
+}
+/// The one message type on the wire. Each frame carries exactly one.
+#[derive(Clone, PartialEq, ::prost::Message)]
 pub struct Envelope {
     #[prost(
         oneof = "envelope::Body",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22"
     )]
     pub body: ::core::option::Option<envelope::Body>,
 }
 /// Nested message and enum types in `Envelope`.
 pub mod envelope {
-    #[derive(Clone, PartialEq, Eq, Hash, ::prost::Oneof)]
+    #[derive(Clone, PartialEq, ::prost::Oneof)]
     pub enum Body {
         #[prost(message, tag = "1")]
         Hello(super::Hello),
@@ -387,6 +416,8 @@ pub mod envelope {
         GuestStream(super::GuestStream),
         #[prost(message, tag = "21")]
         GuestStreamTaken(super::GuestStreamTaken),
+        #[prost(message, tag = "22")]
+        GraphicsHolders(super::GraphicsHolders),
     }
 }
 /// The protocol version. CURRENT goes up when the meaning of existing messages changes.

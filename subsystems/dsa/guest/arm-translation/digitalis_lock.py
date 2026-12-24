@@ -25,7 +25,8 @@ fetch reads from the build system itself (see clang_versions and rust_versions).
 
 DSA's own changes to those projects are patches in patches/<project>/<android>/NNNN-*.patch,
 which the build applies in order after the fetch (apply-patches.py). The package version names
-them too, so a build with other patches is a different version.
+them too, and how the package's image is laid out (PACKAGE_LAYOUT), so a build with other
+patches or another layout is a different version.
 """
 
 import hashlib
@@ -35,6 +36,9 @@ from pathlib import Path
 
 LOCK = Path(__file__).with_name("digitalis-lock.json")
 PATCHES = Path(__file__).with_name("patches")
+# How make-package.py lays the package's image out. Another layout is another build, so it is
+# part of the package version: a release then never takes a package laid out the old way.
+PACKAGE_LAYOUT = b"erofs uncompressed, 4096 byte chunks"
 COMMIT = re.compile(r"^[0-9a-f]{40}$")
 PROJECT_PATH = re.compile(r"^[A-Za-z0-9_.+-]+(/[A-Za-z0-9_.+-]+)*$")
 CLANG_TOKEN = "{clang}"
@@ -154,15 +158,12 @@ def patch_files(android, patches=PATCHES):
 
 def translator_version(version, patches=PATCHES):
     """The package version: the Android major and the translator commit it was built from,
-    and when DSA patches the build, "dsa" and the first 8 hex digits of a hash over every
-    patch, so that a build with other patches has another version (and another artifact
-    name, which is how a release finds the build it takes)."""
+    "dsa" and the first 8 hex digits of a hash over the package's layout and every patch, so
+    that a build with other patches has another version (and another artifact name, which is
+    how a release finds the build it takes)."""
     base = f"{version['android_major']}-{project(version, TRANSLATOR_PATH)['commit'][:12]}"
-    found = patch_files(version["android"], patches)
-    if not found:
-        return base
-    h = hashlib.sha256()
-    for project_path, patch in found:
+    h = hashlib.sha256(PACKAGE_LAYOUT)
+    for project_path, patch in patch_files(version["android"], patches):
         h.update(project_path.encode() + b"\0" + patch.name.encode() + b"\0")
         # A Windows checkout may give the patch CRLF line ends; the version is the same there.
         h.update(hashlib.sha256(patch.read_bytes().replace(b"\r\n", b"\n")).digest())

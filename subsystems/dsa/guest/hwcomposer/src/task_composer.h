@@ -120,6 +120,13 @@ class TaskComposer {
     void uploadCpuWritten(std::vector<CpuLayer>& layers);
     // Layer `id` was destroyed: what is kept of its damage goes.
     void forgetLayer(int64_t id);
+    // A new client (a SurfaceFlinger that started again) takes the place of the last one: what
+    // is kept by layer ID goes, since the new client's layers have the IDs of the last one's.
+    // Each task's next frame counts as changed everywhere.
+    void clientConnected();
+    // The display went dark: nothing is copied up until it is lit again, and the host's renderer
+    // may rest meanwhile. The memory shared with it for the copies goes back.
+    void displayOff();
     // Returns once the host has finished with every frame handed over.
     void drain();
 
@@ -180,9 +187,6 @@ class TaskComposer {
     void reconnectLoop();
     // Says the connection to the host broke, for the reconnecting thread.
     void hostLost();
-    // Waits until the host's renderer listens again, as the guest kernel's devices for it say,
-    // or the composer stops. False, at once, where there are no such devices.
-    bool waitForRendererDevices();
     // Asks SurfaceFlinger for a new frame.
     void refreshNow();
     void send(const std::vector<std::vector<uint8_t>>& outbox);
@@ -223,8 +227,9 @@ class TaskComposer {
     int64_t mRefreshAtMs = 0;
     // Starts true: the first connection is made in the background too.
     std::atomic<bool> mDisconnected{true};
-    // An eventfd written once when the composer stops, for a thread that waits in poll.
-    UniqueFd mStopWake;
+    // An eventfd written when a frame finds no host, and when the composer stops, for the
+    // reconnecting thread while it waits for the renderer's devices.
+    UniqueFd mAsked;
     std::thread mReconnector;
     // Last, so it is stopped, and its frame finished, before anything it uses goes.
     FramePipeline mPipeline;

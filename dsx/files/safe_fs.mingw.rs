@@ -31,10 +31,11 @@ use windows_sys::Win32::Security::{ImpersonateLoggedOnUser, TOKEN_IMPERSONATE, T
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FileDispositionInfo, GetFileInformationByHandle, GetFinalPathNameByHandleW,
     GetLongPathNameW, SetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, DELETE,
-    FILE_ADD_FILE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_DISPOSITION_INFO,
-    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_LIST_DIRECTORY,
-    FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
-    FILE_SHARE_WRITE, FILE_TRAVERSE, OPEN_ALWAYS, OPEN_EXISTING, SYNCHRONIZE, VOLUME_NAME_DOS,
+    FILE_ADD_FILE, FILE_APPEND_DATA, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
+    FILE_DISPOSITION_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    FILE_LIST_DIRECTORY, FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
+    FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, OPEN_ALWAYS, OPEN_EXISTING, SYNCHRONIZE,
+    VOLUME_NAME_DOS,
 };
 use windows_sys::Win32::System::Threading::{GetCurrentThread, OpenThreadToken, SetThreadToken};
 
@@ -130,8 +131,8 @@ fn with_long_names(path: &Path) -> PathBuf {
 }
 
 /// Refuses `file`, opened at `path`, unless it is a plain folder (`folder`) or a plain file
-/// with one name, at the path the service asked for.
-fn check(file: &File, path: &Path, folder: bool) -> Result<(), String> {
+/// with one name.
+fn check_kind(file: &File, path: &Path, folder: bool) -> Result<(), String> {
     let info = information(file).map_err(|e| format!("reading {}: {e}", path.display()))?;
     if info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
         return Err(format!(
@@ -154,6 +155,12 @@ fn check(file: &File, path: &Path, folder: bool) -> Result<(), String> {
             path.display()
         ));
     }
+    Ok(())
+}
+
+/// [`check_kind`], and that `file` is at the path the service asked for, with no link on the way.
+fn check(file: &File, path: &Path, folder: bool) -> Result<(), String> {
+    check_kind(file, path, folder)?;
     let real = final_path(file).map_err(|e| format!("reading {}: {e}", path.display()))?;
     if !same_path(&real, path) && !same_path(&real, &with_long_names(path)) {
         return Err(format!(
@@ -191,6 +198,14 @@ impl GuardedDir {
 /// Guards `root` and every folder below it down to `inner`, which must be `root` or inside it.
 /// Each must exist.
 pub fn guard_below(root: &Path, inner: &Path) -> Result<Vec<GuardedDir>, String> {
+    folders_below(root, inner)?
+        .iter()
+        .map(|dir| GuardedDir::open(dir))
+        .collect()
+}
+
+/// `root` and every folder below it down to `inner`, in that order.
+fn folders_below(root: &Path, inner: &Path) -> Result<Vec<PathBuf>, String> {
     if !is_below(inner, root) {
         return Err(format!(
             "{} is not inside {}",
@@ -207,7 +222,25 @@ pub fn guard_below(root: &Path, inner: &Path) -> Result<Vec<GuardedDir>, String>
         chain.push(at.to_path_buf());
     }
     chain.reverse();
-    chain.iter().map(|dir| GuardedDir::open(dir)).collect()
+    Ok(chain)
+}
+
+/// [`guard_below`], making each folder below `root` that is not there once the one it goes in is
+/// guarded, so that none is made through a link.
+pub fn make_below(root: &Path, inner: &Path) -> Result<Vec<GuardedDir>, String> {
+    let mut guards = Vec::new();
+    for dir in folders_below(root, inner)? {
+        if !guards.is_empty() {
+            match std::fs::create_dir(&dir) {
+                Err(e) if e.kind() != io::ErrorKind::AlreadyExists => {
+                    return Err(format!("making {}: {e}", dir.display()));
+                }
+                _ => {}
+            }
+        }
+        guards.push(GuardedDir::open(&dir)?);
+    }
+    Ok(guards)
 }
 
 /// Guards the folders from `root` down to the folder of each of `files` (see [`guard_below`]),
@@ -236,6 +269,47 @@ pub fn check_plain_file(path: &Path) -> Result<bool, String> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(e) => Err(format!("opening {}: {e}", path.display())),
     }
+}
+
+/// Refuses what is at `path` unless it is a plain file with one name, or nothing. The folders on
+/// the way are the caller's to check ([`guard_below`]).
+pub fn check_itself(path: &Path) -> Result<(), String> {
+    match open_itself(
+        path,
+        FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+    ) {
+        Ok(file) => check_kind(&file, path, false),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("opening {}: {e}", path.display())),
+    }
+}
+
+/// Opens the plain file at `path` to write on at its end, making it when nothing is there,
+/// checked as [`check_itself`] checks through the handle it is written with.
+pub fn append_itself(path: &Path) -> Result<File, String> {
+    let file = open_itself_as(
+        path,
+        FILE_APPEND_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        OPEN_ALWAYS,
+    )
+    .map_err(|e| format!("opening {}: {e}", path.display()))?;
+    check_kind(&file, path, false)?;
+    Ok(file)
+}
+
+/// Opens the plain file at `path` to read it, checked as [`check_itself`] checks through the
+/// handle it is read with.
+pub fn read_itself(path: &Path) -> Result<File, String> {
+    let file = open_itself(
+        path,
+        GENERIC_READ | SYNCHRONIZE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+    )
+    .map_err(|e| format!("opening {}: {e}", path.display()))?;
+    check_kind(&file, path, false)?;
+    Ok(file)
 }
 
 /// Opens the plain file at `path` to read it and then remove it, checked as

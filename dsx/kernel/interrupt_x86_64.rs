@@ -118,7 +118,19 @@ fn record(state: &mut Frame) -> Option<u64> {
 pub(crate) fn resume(ip: u64, sp: u64) -> Option<(u64, u64)> {
     let interrupts = interrupts()?;
     stack_end(sp)?;
-    let at = interrupts.resumes.get(crate::time::processor())?;
+    let processor = crate::time::processor();
+    let at = interrupts.resumes.get(processor)?;
+    // The way back clears the address once it has taken it: one still there was never taken,
+    // and writing over it would send the thread that is to take it somewhere else.
+    let left = at[0].load(Ordering::Relaxed);
+    if left != 0 {
+        crate::start::say(&format!(
+            "hosted: processor {processor} resumes a fault at {ip:#x} (stack {sp:#x}) while the \
+             last one it resumed, at {left:#x} (stack {:#x}), was never taken; the kernel ends\n",
+            at[1].load(Ordering::Relaxed)
+        ));
+        std::process::abort();
+    }
     at[0].store(ip, Ordering::Relaxed);
     at[1].store(sp, Ordering::Relaxed);
     Some((dsx_kernel_resume as *const () as u64, at.as_ptr() as u64))
@@ -242,6 +254,8 @@ std::arch::global_asm!(
     "xchg rax, qword ptr [rsp + 8]",
     "lea rax, [rax - 8]",
     "pop qword ptr [rax]",
+    // Taken: the slot is free for the next fault, which `resume` checks.
+    "mov qword ptr [rsp - 8], 0",
     "xchg rax, qword ptr [rsp]",
     "pop rsp",
     "jmp {back}",
@@ -370,6 +384,36 @@ mod tests {
         assert_eq!(word(record + ORIG_AX as u64 * 8), Some(u64::MAX));
         // And the processor's interrupts are off until the kernel turns them on.
         assert_eq!(word(end - IRQS_ON_AT), Some(0));
+    }
+
+    #[test]
+    fn fr48_kernel_code_whose_stack_pointer_is_off_a_word_is_brought_back_where_it_was() {
+        let _one = ONE_AT_A_TIME
+            .lock()
+            .unwrap_or_else(|held| held.into_inner());
+        let kernel = Kernel::new();
+        let end = kernel.stack(true);
+        // A leaf function's `sub rsp, 4`.
+        let sp = end - 1024 - 4;
+        let (_, record) = bring(&frame(CODE_AT + 0x500, sp)).expect("brought");
+        assert!(record + FRAME_BYTES <= sp - 16);
+        // The way out takes them from the stack pointer as it is, not a word below or above.
+        assert_eq!(word(sp - 8), Some(CODE_AT + 0x500));
+        assert_eq!(word(sp - 16), Some(0x246));
+        assert_eq!(word(record + SP as u64 * 8), Some(sp));
+        // Stopped again at one of the last instructions of the way out, it is brought again, with
+        // what the code had.
+        for (ip, at) in [
+            (OUT_AT, sp),
+            (OUT_FLAGS_AT, sp - 16),
+            (OUT_RETURN_AT, sp - 8),
+        ] {
+            kernel.stack(true);
+            assert_eq!(bring(&frame(ip, at)), Some((ENTRY_AT, record)));
+            assert_eq!(word(record + IP as u64 * 8), Some(CODE_AT + 0x500));
+            assert_eq!(word(record + FLAGS as u64 * 8), Some(0x246));
+            assert_eq!(word(record + SP as u64 * 8), Some(sp));
+        }
     }
 
     #[test]

@@ -15,8 +15,10 @@
 #include <linux/sched.h>
 #include <linux/sched/mm.h>
 #include <linux/sched/task_stack.h>
+#include <linux/slab.h>
 #include <linux/smp.h>
 #include <linux/time64.h>
+#include <linux/topology.h>
 
 #include <asm/host.h>
 #include <asm/processor.h>
@@ -33,9 +35,85 @@ static DECLARE_COMPLETION(hosted_cpu_running);
 /* Where the thread of a processor that starts enters the kernel (switch_<cpu>.S). */
 void hosted_secondary_entry(const struct hosted_host *host);
 
+/*
+ * The processors that count as sharing a cache: those of one group of the host's, which are all of
+ * them on nearly every computer. The host moves the threads of a group among its real processors,
+ * so none of the kernel's has a cache of its own that lasts. Told nothing, the kernel takes each for
+ * alone with its cache, and then keeps worker threads for every processor, and seldom moves a task
+ * to another that is idle.
+ */
+static DEFINE_PER_CPU(const struct cpumask *, group_mask) = cpu_possible_mask;
+
+const struct cpumask *cpu_coregroup_mask(int cpu)
+{
+	return per_cpu(group_mask, cpu);
+}
+
+static void __init find_groups(void)
+{
+	unsigned int *group = kcalloc(nr_cpu_ids, sizeof(*group), GFP_KERNEL);
+	unsigned int cpu, other;
+	struct cpumask *mask;
+	bool one = true;
+
+	/* With no memory for it here, all count as one group. */
+	if (!group)
+		return;
+	for_each_possible_cpu(cpu) {
+		group[cpu] = hosted_host->processor_group(cpu);
+		one &= group[cpu] == group[0];
+	}
+	for_each_possible_cpu(cpu) {
+		if (one)
+			break;
+		/* The first of a group makes its mask. */
+		for_each_possible_cpu(other)
+			if (group[other] == group[cpu])
+				break;
+		if (other < cpu) {
+			per_cpu(group_mask, cpu) = per_cpu(group_mask, other);
+			continue;
+		}
+		mask = kzalloc(cpumask_size(), GFP_KERNEL);
+		if (!mask)
+			continue;
+		for_each_possible_cpu(other)
+			if (group[other] == group[cpu])
+				cpumask_set_cpu(other, mask);
+		per_cpu(group_mask, cpu) = mask;
+	}
+	kfree(group);
+}
+
 void __init smp_prepare_cpus(unsigned int max_cpus)
 {
+	find_groups();
 }
+
+#ifdef CONFIG_HOSTED_TEST_MEMORY
+/*
+ * nfr1_the_processors_of_one_group_of_the_host_share_one_cache
+ *
+ * That is what the kernel keeps its worker threads by.
+ */
+static int __init groups_test(void)
+{
+	unsigned int cpu, other, wrong = 0, groups = 0;
+
+	for_each_online_cpu(cpu) {
+		if (cpumask_first(cpu_coregroup_mask(cpu)) == cpu)
+			groups++;
+		for_each_online_cpu(other)
+			if (cpus_share_cache(cpu, other) !=
+			    (hosted_host->processor_group(cpu) == hosted_host->processor_group(other)))
+				wrong++;
+	}
+	pr_info("hosted_groups: %s: %u processors in %u groups, %u pairs wrong\n",
+		wrong || !groups ? "FAILED" : "PASSED", num_online_cpus(), groups, wrong);
+	return 0;
+}
+late_initcall(groups_test);
+#endif
 
 void __init smp_cpus_done(unsigned int max_cpus)
 {

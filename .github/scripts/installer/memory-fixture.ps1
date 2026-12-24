@@ -1,7 +1,7 @@
 # A stand-in for dsa.exe for the pictures of the settings app's Memory page. The installer
-# test has no real Android image, so no guest reports its memory; this answers
-# `dsa memory --json` with a VM, a window manager and a guest report that has the kernel's
-# breakdown, and hands every other command (the settings among them) to the real dsa.exe.
+# test has no real Android image, so no kernel says what its memory holds; this answers
+# `dsa memory --json` with a report that has every part (apps, Android's system, its kernel and
+# DSA's programs), and hands every other command (the settings among them) to the real dsa.exe.
 # Dot-source it, then:
 #
 #   $fake = New-MemoryFixture "$env:RUNNER_TEMP\memory" "$env:PROGRAM_DIR\dsa.exe"
@@ -9,39 +9,39 @@
 
 function New-MemoryFixture([string]$Dir, [string]$RealDsa) {
     New-Item -ItemType Directory -Force $Dir | Out-Null
+    function Row($About, $Title, $Text, $Package, $Presence, $Pids, $Kb) {
+        [ordered]@{ about = $About; title = $Title; text = $Text; package_name = $Package
+            presence = $Presence; pids = @($Pids); size_kb = $Kb }
+    }
     $report = [ordered]@{
-        host = @(
-            [ordered]@{ role = 'vm'; pid = 4120; working_set_kb = 1153024; private_kb = 1150000 }
-            [ordered]@{ role = 'window manager'; pid = 5312; working_set_kb = 61440; private_kb = 30720 }
-        )
-        host_total_kb = 1214464
-        vm_beyond_guest_kb = 131072
-        guest = [ordered]@{
-            mem_total_kb = 2936012; mem_free_kb = 1048576; mem_available_kb = 1912602
-            buffers_kb = 20480; cached_kb = 512000; anon_pages_kb = 409600; shmem_kb = 8192
-            slab_reclaimable_kb = 40960; swap_total_kb = 1048576; swap_free_kb = 1000000
-            zram_original_kb = 49152; zram_used_kb = 12288; total_pss_kb = 614400
-            swap_pss_kb = 40960
-            apps = [ordered]@{ resident_kb = 573440; compressed_kb = 10240; swapped_out_kb = 40960; total_kb = 583680 }
-            google_play = [ordered]@{
-                processes = 2; pss_kb = 81920; swap_pss_kb = 32768
-                resident_kb = 49152; compressed_kb = 8192; swapped_out_kb = 32768; total_kb = 57344
-            }
-            kernel = [ordered]@{
-                slab_unreclaimable_kb = 61440; kernel_stack_kb = 12288; page_tables_kb = 18432
-                vmalloc_used_kb = 24576; percpu_kb = 2048; cma_total_kb = 0; hugetlb_kb = 0
-                mem_online_kb = 3145728; unaccounted_kb = 36864; reserved_at_boot_kb = 209716
-            }
-            age_seconds = 2
-            top_processes = @(
-                [ordered]@{ pid = 612; name = 'system_server'; pss_kb = 184320; swap_pss_kb = 0; google_play = $false; resident_kb = 184320; compressed_kb = 0 }
-                [ordered]@{ pid = 1840; name = 'com.example.notes'; pss_kb = 92160; swap_pss_kb = 0; google_play = $false; resident_kb = 92160; compressed_kb = 0 }
-                [ordered]@{ pid = 2210; name = 'com.google.android.gms'; pss_kb = 61440; swap_pss_kb = 24576; google_play = $true; resident_kb = 36864; compressed_kb = 6144 }
-                [ordered]@{ pid = 455; name = 'surfaceflinger'; pss_kb = 30720; swap_pss_kb = 0; google_play = $false; resident_kb = 30720; compressed_kb = 0 }
+        guest = $null
+        host = @()
+        breakdown = [ordered]@{
+            total_kb = 716800; private_kb = 307200; shared_kb = 409600; files_kb = 51200; free_kb = 10240
+            parts = @(
+                [ordered]@{ part = 'apps'; size_kb = 153600; rows = @(
+                    (Row '' 'Notes' '' 'com.example.notes' 'front' @(4120, 4128) 71680)
+                    (Row 'google_play' 'Google Play services' 'What Google apps need: accounts, messages and updates' '' '' @(4200, 4204) 61440)
+                    (Row '' 'Clock' '' 'com.example.clock' 'cached' @(4300) 12288)
+                    (Row '' 'Files' '' 'com.example.files' 'background' @(4310) 8192)) }
+                [ordered]@{ part = 'system'; size_kb = 163840; rows = @(
+                    (Row 'system_server' 'Android system' 'Keeps apps, windows, notifications and permissions working' '' '' @(4400) 92160)
+                    (Row 'zygote' 'App starter' 'Starts every app from a prepared copy, so it opens fast' '' '' @(4410) 40960)
+                    (Row 'hardware' 'Hardware services' "Lets Android use this computer's screen, sensors, sound and other devices" '' '' @(4420, 4424, 4428) 20480)
+                    (Row '' 'vendor.example.thing' '' '' '' @(4430) 10240)) }
+                [ordered]@{ part = 'kernel'; size_kb = 337920; rows = @(
+                    (Row 'shared_memory' 'Memory programs share' "Pictures and data that Android's programs hand to each other without copying" '' '' @() 204800)
+                    (Row 'file_pages' 'Contents of files' "Parts of Android's files kept so they open at once" '' '' @() 81920)
+                    (Row 'page_tables' 'Memory maps' 'Where the memory of each program is' '' '' @() 40960)
+                    (Row 'held_free' 'Held, not in use' 'Free pieces that are too small to give back to this computer' '' '' @() 10240)) }
+                [ordered]@{ part = 'programs'; size_kb = 61440; rows = @(
+                    (Row 'window_manager' 'Window manager' 'Shows each Android app as a window of this computer' '' '' @(5312) 30720)
+                    (Row 'renderer' 'Graphics renderer' "Draws the apps' pictures on the graphics card" '' '' @(5320) 20480)
+                    (Row 'service' 'DSA service' 'Starts and stops Android for every user of this computer and answers the settings app' '' '' @(2200) 10240)) }
             )
         }
     }
-    $report | ConvertTo-Json -Depth 6 -Compress | Set-Content -Encoding ascii "$Dir\memory.json"
+    $report | ConvertTo-Json -Depth 8 -Compress | Set-Content -Encoding ascii "$Dir\memory.json"
     $cmd = @"
 @echo off
 if "%~1"=="memory" (

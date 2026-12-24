@@ -58,6 +58,9 @@ pub fn crash_reason(reason: &str) -> Option<&str> {
 pub enum ConsoleEvent {
     /// The kernel panicked.
     KernelPanic,
+    /// The kernel's own code faulted, where the kernel is a program of the host: it ends there,
+    /// and the host's program around it says so in place of an oops and a panic.
+    KernelFault,
     /// A new boot started on the same console: the VM was reset in place.
     Reset,
 }
@@ -69,6 +72,7 @@ impl ConsoleEvent {
             ConsoleEvent::KernelPanic => {
                 "Android's kernel panicked and its VM restarted by itself, so DSA stopped it"
             }
+            ConsoleEvent::KernelFault => "Android's kernel faulted, so it ended",
             ConsoleEvent::Reset => {
                 "Android's VM restarted by itself while it ran, so DSA stopped it"
             }
@@ -149,18 +153,21 @@ impl ConsoleWatch {
         if let Some(time) = kernel_time(&line) {
             self.last_time = Some(time);
         }
-        let panic = is_panic(&line);
+        let found = match () {
+            () if is_panic(&line) => Some(ConsoleEvent::KernelPanic),
+            () if is_fault(&line) => Some(ConsoleEvent::KernelFault),
+            () => None,
+        };
         self.recent.push_back(line);
         if self.recent.len() > LINES_BEFORE {
             self.recent.pop_front();
         }
-        if panic {
+        if found.is_some() {
             self.report = self.recent.drain(..).collect();
             self.after = LINES_AFTER;
-            self.event = Some(ConsoleEvent::KernelPanic);
-            return self.event.clone();
+            self.event = found.clone();
         }
-        None
+        found
     }
 
     /// Whether `line` begins another boot than the one the watch has read: the kernel's clock
@@ -202,6 +209,14 @@ fn is_panic(line: &str) -> bool {
     message(line).starts_with("Kernel panic")
 }
 
+/// Whether `line` is what the host's program around the kernel says of a fault in the kernel's
+/// code. A touch the host had no memory left for is the host's failure and no crash.
+fn is_fault(line: &str) -> bool {
+    let of_the_image = line.starts_with("the kernel ") && line.contains(" at image offset 0x");
+    let of_its_maps = line.starts_with("code the kernel made ") && line.contains(", at offset 0x");
+    (of_the_image || of_its_maps) && !line.contains("the host had none left")
+}
+
 fn is_oops(line: &str) -> bool {
     let text = message(line);
     text.starts_with("Internal error: Oops")
@@ -237,13 +252,15 @@ pub fn summary(console: &str) -> Option<String> {
     let lines: Vec<&str> = console.lines().collect();
     let panic = lines.iter().position(|line| is_panic(line));
     let oops = lines.iter().position(|line| is_oops(line));
+    let fault = lines.iter().position(|line| is_fault(line));
     let bug = lines.iter().position(|line| is_bug(line));
-    let kind = match (panic, oops) {
-        (Some(_), _) => "kernel panic",
-        (None, Some(_)) => "kernel oops",
-        (None, None) => "kernel bug",
+    let kind = match (panic, oops, fault) {
+        (Some(_), ..) => "kernel panic",
+        (None, Some(_), _) => "kernel oops",
+        (None, None, Some(_)) => "kernel fault",
+        (None, None, None) => "kernel bug",
     };
-    let start = oops.or(panic).or(bug)?;
+    let start = oops.or(panic).or(fault).or(bug)?;
     let end = panic.map(|at| at + 1).unwrap_or(lines.len());
     let trace = lines[start..end]
         .iter()

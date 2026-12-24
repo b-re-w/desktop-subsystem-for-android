@@ -18,8 +18,8 @@
 //! Windows' volume mixer is the only volume the guest's sound has: the guest sends every
 //! output at full scale. Each output's client is in an audio session of the app it plays
 //! ([`AppVolumes`]). The session's identity comes from the app's package, so the mixer keeps
-//! one line for the app across runs, and the line has the app's name and the icon of the app's
-//! own window program ([`MixerNames`]). The session plays at the volume the guest gives the
+//! one line for the app across runs, and the line has the app's name and the icon the service
+//! names for it ([`AppStream::icon`]). The session plays at the volume the guest gives the
 //! app, and takes a new one when the app sets its volume or a volume key is pressed in the
 //! guest. A volume or a mute the user sets on the line is heard through the session's events
 //! and goes back to the guest. A change of what an output plays, or of its volume, wakes its
@@ -31,7 +31,6 @@
 #[path = "audio/microphone.mingw.rs"]
 pub mod microphone;
 
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::sync::Arc;
@@ -93,11 +92,6 @@ pub struct MixerNames {
     /// What each app's session identity is made from beside the app's package
     /// ([`session_id`]), so a line keeps its identity across runs.
     pub session_prefix: &'static str,
-    /// The program an app's line shows the icon of, from the app's package and label; `None`
-    /// when the app has none, and the line shows this program's own icon.
-    pub program: fn(package: &str, label: &str) -> Option<PathBuf>,
-    /// The resource ID of the icon group in that program.
-    pub icon_group: u16,
 }
 
 /// The user's default output device, and their default capture device for the guest's
@@ -587,6 +581,14 @@ impl Drop for Session {
 }
 
 impl Session {
+    /// Shows `app`'s icon on the session's line in the volume mixer.
+    fn show_icon(&self, app: &AppStream) {
+        let icon = wide(&icon_path(app));
+        // SAFETY: a NUL-terminated string that outlives the call, on this thread's COM, with
+        // the host's context.
+        let _ = unsafe { self.control.SetIconPath(PCWSTR(icon.as_ptr()), &OWN_CHANGE) };
+    }
+
     /// Sets the session's volume and mute to what the guest gives the app.
     fn apply(&self, app: &AppStream) {
         // SAFETY: the session's volume, on this thread's COM, with the host's context.
@@ -660,22 +662,16 @@ fn session_guid(app: &AppStream, names: &MixerNames) -> GUID {
     )))
 }
 
-/// The icon the volume mixer shows for `app`: the icon of the app's own window program, as
-/// Windows names a resource of a file (`path,-id`), else this program's own.
-fn icon_path(app: &AppStream, names: &MixerNames) -> String {
-    let own = std::env::current_exe()
+/// The icon the volume mixer shows for `app`: the one the service named, as Windows names a
+/// resource of a file (`path,-id`), else this program's own. The mixer reads the file, as the
+/// user: this process, in its container, may not.
+fn icon_path(app: &AppStream) -> String {
+    if !app.icon.is_empty() {
+        return app.icon.clone();
+    }
+    std::env::current_exe()
         .map(|path| format!("{},0", path.display()))
-        .unwrap_or_default();
-    if app.is_shared() {
-        return own;
-    }
-    let program: Option<PathBuf> = (names.program)(&app.package_name, &app.app_label);
-    match program {
-        Some(path) if path.is_file() => {
-            format!("{},-{}", path.display(), names.icon_group)
-        }
-        _ => own,
-    }
+        .unwrap_or_default()
 }
 
 fn wide(text: &str) -> Vec<u16> {
@@ -695,12 +691,8 @@ fn open_session(
     let volume: ISimpleAudioVolume =
         unsafe { client.GetService() }.map_err(|e| format!("the session has no volume: {e}"))?;
     let name = wide(app.name_shown(stream.names.shared_label));
-    let icon = wide(&icon_path(app, stream.names));
-    // SAFETY: NUL-terminated strings that outlive the calls, and the host's context.
-    unsafe {
-        let _ = control.SetDisplayName(PCWSTR(name.as_ptr()), &OWN_CHANGE);
-        let _ = control.SetIconPath(PCWSTR(icon.as_ptr()), &OWN_CHANGE);
-    }
+    // SAFETY: a NUL-terminated string that outlives the call, and the host's context.
+    let _ = unsafe { control.SetDisplayName(PCWSTR(name.as_ptr()), &OWN_CHANGE) };
     let events: IAudioSessionEvents = SessionEvents {
         stream: stream.name.to_string(),
         volumes: Arc::clone(stream.volumes),
@@ -714,6 +706,7 @@ fn open_session(
         volume,
         events,
     };
+    session.show_icon(app);
     session.apply(app);
     Ok(session)
 }
@@ -908,6 +901,9 @@ fn follow_app(client: &mut Client, stream: &Stream) -> bool {
         return false;
     }
     if let Some(session) = &client.session {
+        if app.icon != client.app.icon {
+            session.show_icon(&app);
+        }
         session.apply(&app);
     }
     client.app = app;
@@ -1056,13 +1052,12 @@ mod tests {
             app_label: "Music".into(),
             volume: 1.0,
             muted: false,
+            icon: r"C:\apps\Music.exe,-1".into(),
         };
         let shared = AppStream::unknown("primary");
         let names = MixerNames {
             shared_label: "Subsystem",
             session_prefix: "subsystem",
-            program: |_, _| None,
-            icon_group: 1,
         };
         assert_eq!(
             session_guid(&music, &names),
@@ -1070,7 +1065,9 @@ mod tests {
         );
         assert_ne!(session_guid(&music, &names), session_guid(&shared, &names));
         assert_ne!(session_guid(&music, &names), GUID::from_u128(0));
-        // The shared output shows this program's own icon.
-        assert!(icon_path(&shared, &names).ends_with(",0"));
+        // An app's line shows the icon the service named, and the shared output's this
+        // program's own.
+        assert_eq!(icon_path(&music), r"C:\apps\Music.exe,-1");
+        assert!(icon_path(&shared).ends_with(",0"));
     }
 }

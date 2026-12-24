@@ -57,12 +57,15 @@ impl Socket {
     }
 
     pub(super) fn listen(&self, backlog: i32) -> Result<(), i32> {
-        let socket = self.busy.handle().ok_or(super::GONE)? as SOCKET;
-        // SAFETY: the socket is open.
-        match unsafe { listen(socket, backlog) } {
-            0 => Ok(()),
-            _ => Err(last()),
-        }
+        self.busy
+            // SAFETY: the socket is open.
+            .with(
+                |socket| match unsafe { listen(socket as SOCKET, backlog) } {
+                    0 => Ok(()),
+                    _ => Err(last()),
+                },
+            )
+            .unwrap_or(Err(super::GONE))
     }
 
     /// Has the host tell `place` when it gave `next` to somebody.

@@ -87,6 +87,14 @@ impl VideoDecoder for SlotDecoder {
     fn use_slots(&mut self, slots: Arc<StreamSlots>) {
         self.slots = Some(slots);
     }
+
+    fn take_report(&mut self) -> dsx_hal::video::DecoderReport {
+        dsx_hal::video::DecoderReport::default()
+    }
+
+    fn release(&mut self) -> Option<String> {
+        None
+    }
 }
 
 struct SharedDecoders {
@@ -115,6 +123,10 @@ impl VideoDecoders for SharedDecoders {
             .clone()
             .ok_or_else(|| "no region in this test".to_string())
     }
+
+    fn all_closed(&self) {}
+
+    fn decoder_closed(&self) {}
 }
 
 fn send(connection: &mut dyn Connection, body: Body) {
@@ -458,6 +470,16 @@ fn pr7_the_default_host_shares_nothing_and_says_so() {
         }
         fn open(&self, _: Codec, _: u32, _: u32) -> Result<Box<dyn VideoDecoder>, String> {
             Err("none".into())
+        }
+
+        fn all_closed(&self) {}
+
+        fn decoder_closed(&self) {}
+
+        fn picture_slots(
+            &self,
+        ) -> Result<std::sync::Arc<dsx_hal::video_slots::PictureSlots>, String> {
+            Err("this test shares no memory with the guest".into())
         }
     }
     assert!(Plain.picture_slots().is_err());
@@ -889,4 +911,42 @@ fn d5_a_stream_uses_the_pictures_of_the_memory_its_own_connection_shares() {
     );
     guest.close();
     assert_eq!(host.join().unwrap(), VideoEnd::Closed);
+}
+
+/// How the hosts' decoders give their pictures out: written once, where the guest reads them.
+/// A stream that has no slot free gets the bytes, and a picture that could not be written
+/// holds no slot.
+#[test]
+fn pr7_a_decoder_writes_its_picture_into_a_slot_and_into_memory_only_without_one() {
+    use dsx_hal::video::place_picture;
+    let slots = PictureSlots::open(region()).unwrap().stream();
+    let fill = |out: &mut [u8]| {
+        out.fill(7);
+        true
+    };
+    let mut placed = Vec::new();
+    for id in 0..SLOTS_PER_STREAM as u64 {
+        let picture = place_picture(Some(&slots), id, (4, 2), 4, fill).unwrap();
+        assert!(picture.nv12.is_empty());
+        let slot = picture.slot.expect("a slot was free");
+        assert!(slots
+            .read(&slot, |bytes| bytes == [7; PICTURE_BYTES])
+            .unwrap());
+        placed.push(slot);
+    }
+    let picture = place_picture(Some(&slots), 9, (4, 2), 4, fill).unwrap();
+    assert_eq!(
+        (picture.nv12, picture.slot),
+        (vec![7; PICTURE_BYTES], None),
+        "no slot is free"
+    );
+    slots.give_back(placed[0].number);
+    let held = slots.held();
+    assert_eq!(
+        place_picture(Some(&slots), 10, (4, 2), 4, |_: &mut [u8]| false),
+        None
+    );
+    assert_eq!(slots.held(), held, "a picture never written holds no slot");
+    let picture = place_picture(None, 11, (4, 2), 4, fill).unwrap();
+    assert_eq!((picture.id, picture.nv12.len()), (11, PICTURE_BYTES));
 }

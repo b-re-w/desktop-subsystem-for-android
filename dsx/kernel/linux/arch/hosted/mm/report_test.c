@@ -7,6 +7,10 @@
  * allocation that may not fail then needs those blocks: it waits for them and gets one. Without
  * that it finds no memory, and as nothing can be killed to make some, the kernel stops: "System
  * is deadlocked on memory".
+ *
+ * nfr2_what_of_the_free_memory_the_host_has_not_back_is_counted
+ *
+ * Memory just freed is counted as free, whether the host was told of it by then or not.
  */
 
 #include <linux/gfp.h>
@@ -23,13 +27,37 @@
 
 static int __init report_test(void)
 {
-	unsigned long taken = 0;
+	struct hosted_reported before, after;
+	unsigned long taken = 0, freed = 0;
 	struct page *page, *next;
+	struct page *blocks[4];
 	struct page *needed;
 	LIST_HEAD(pages);
+	unsigned int i;
 	long held;
 
-	/* Reporting starts two seconds after it is set up, with all the memory free since boot. */
+	/*
+	 * The host is not told of memory that nobody used, so some is used here: what is freed before
+	 * reporting starts, two seconds after it is set up, is in its first reports. The blocks are of
+	 * 32 MiB, and two of the four are in one report however the reports divide them.
+	 */
+	current->thread.leaves_page = true;
+	for (i = 0; i < ARRAY_SIZE(blocks); i++)
+		blocks[i] = alloc_pages(GFP_KERNEL | __GFP_NOWARN, MAX_PAGE_ORDER);
+	current->thread.leaves_page = false;
+	hosted_report_free(&before);
+	for (i = 0; i < ARRAY_SIZE(blocks); i++) {
+		if (!blocks[i])
+			continue;
+		__free_pages(blocks[i], MAX_PAGE_ORDER);
+		freed += 1UL << MAX_PAGE_ORDER;
+	}
+	hosted_report_free(&after);
+	/* Half of it: others use memory meanwhile. */
+	pr_info("hosted_report: %s: of %lu pages freed, %ld more are counted\n",
+		after.waiting + after.told >= before.waiting + before.told + freed / 2 ? "PASSED" :
+											 "FAILED",
+		freed, (long)(after.waiting + after.told - before.waiting - before.told));
 	if (!hosted_report_test_holding(30 * HZ)) {
 		pr_info("hosted_report: FAILED: no report of free memory began\n");
 		return 0;

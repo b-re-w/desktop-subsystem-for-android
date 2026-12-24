@@ -60,6 +60,8 @@ class CpuUploads {
                 int64_t layer, dsx::RowBand damage, bool damageKnown);
     // Layer `layer` is gone: what is kept of its damage goes with it.
     void forgetLayer(int64_t layer) { mDamage.erase(layer); }
+    // Every layer is gone, with the client that made them.
+    void forgetLayers() { mDamage.clear(); }
     CpuUploads();
     void forget(uint32_t bufferId) {
         mTracker.forget(bufferId);

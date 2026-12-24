@@ -20,7 +20,9 @@
 mod whp;
 
 use crate::aarch64::{self, Arm64, Left, Reg};
+use crate::compartment::Compartment;
 use crate::partition::{self, Error, Ran};
+use crate::steps::Steps;
 use crate::SyscallTrap;
 use std::ffi::c_void;
 use std::sync::{Mutex, OnceLock};
@@ -61,6 +63,8 @@ const ZCR_LONGEST: u64 = 0xF;
 /// A partition of the Windows Hypervisor Platform.
 pub struct Vm {
     handle: WHV_PARTITION_HANDLE,
+    /// What making it took, in a build that says where the time goes.
+    steps: Steps,
 }
 
 // SAFETY: the handle is the platform's, which any thread may use.
@@ -107,7 +111,8 @@ const GENERAL_KEPT: usize = 35;
 
 static SHAPE: OnceLock<Shape> = OnceLock::new();
 
-/// What every partition of this computer has. The first time, a partition is made to ask, and
+/// What every partition of this computer has. A guest process is told it
+/// ([`Compartment::know`]); a process that was not makes a partition to ask, the first time, which
 /// goes after it.
 fn shape() -> Result<&'static Shape, Error> {
     if let Some(shape) = SHAPE.get() {
@@ -132,6 +137,26 @@ impl Shape {
         for (value, got) in identity.iter_mut().zip(vm.get_names(WHV_ANY_VP, &names)?) {
             *value = got.0[0];
         }
+        let mut bits = 0u32;
+        let mut written = 0u32;
+        // SAFETY: the buffer is the four bytes the capability takes.
+        check("WHvGetCapability", unsafe {
+            WHvGetCapability(
+                WHvCapabilityCodePhysicalAddressWidth,
+                (&raw mut bits).cast(),
+                size_of::<u32>() as u32,
+                &mut written,
+            )
+        })?;
+        // ID_AA64PFR0_EL1.SVE: the partition gives its code SVE.
+        let sve = match (identity[1] >> 32) & 0xF {
+            0 => None,
+            _ => vm.sve_shape()?,
+        };
+        Ok(Shape::of(identity, bits.clamp(32, 42), sve))
+    }
+
+    fn of(identity: [u64; aarch64::IDENTITY.len()], bits: u32, sve: Option<SveShape>) -> Shape {
         let mut kept: Vec<Name> = (0..29).map(|number| WHvArm64RegisterX0 + number).collect();
         kept.extend([
             WHvArm64RegisterFp,
@@ -171,28 +196,71 @@ impl Shape {
             ]);
         }
         kept.extend((0..32).map(|number| WHvArm64RegisterQ0 + number));
-        let mut bits = 0u32;
-        let mut written = 0u32;
-        // SAFETY: the buffer is the four bytes the capability takes.
-        check("WHvGetCapability", unsafe {
-            WHvGetCapability(
-                WHvCapabilityCodePhysicalAddressWidth,
-                (&raw mut bits).cast(),
-                size_of::<u32>() as u32,
-                &mut written,
-            )
-        })?;
-        // ID_AA64PFR0_EL1.SVE: the partition gives its code SVE.
-        let sve = match (identity[1] >> 32) & 0xF {
-            0 => None,
-            _ => vm.sve_shape()?,
-        };
-        Ok(Shape {
+        Shape {
             identity,
             kept,
-            bits: bits.clamp(32, 42),
+            bits,
             sve,
-        })
+        }
+    }
+
+    /// The numbers that carry this to another process of this computer.
+    fn to_words(&self) -> Vec<u64> {
+        let sve = self.sve.map_or([0; 3], |sve| {
+            [sve.length.into(), sve.state_len as u64, sve.offset as u64]
+        });
+        let mut words = self.identity.to_vec();
+        words.push(self.bits.into());
+        words.extend(sve);
+        words
+    }
+
+    /// Reads what [`Shape::to_words`] made. `None` when the numbers are anything else.
+    fn from_words(words: &[u64]) -> Option<Shape> {
+        let (identity, rest) = words.split_at_checked(aarch64::IDENTITY.len())?;
+        let &[bits, length, state_len, offset] = rest else {
+            return None;
+        };
+        let bits = u32::try_from(bits)
+            .ok()
+            .filter(|bits| (32..=42).contains(bits))?;
+        let sve = match length {
+            0 => None,
+            _ => {
+                let sve = SveShape {
+                    length: u16::try_from(length).ok()?,
+                    state_len: usize::try_from(state_len).ok()?,
+                    offset: usize::try_from(offset).ok()?,
+                };
+                let registers = sve.state_len.checked_sub(sve.offset)?;
+                let fits = sve.length % 16 == 0
+                    && sve.length <= 256
+                    && sve.state_len <= SVE_STATE_MOST
+                    && aarch64::sve_registers_len(sve.length) == registers;
+                fits.then_some(Some(sve))?
+            }
+        };
+        Some(Shape::of(identity.try_into().ok()?, bits, sve))
+    }
+}
+
+impl Compartment {
+    /// What the platform gives every compartment of this computer, as numbers for a process that
+    /// is to have one ([`Compartment::know`]).
+    pub fn platform() -> Result<Vec<u64>, Error> {
+        shape().map(Shape::to_words)
+    }
+
+    /// Tells this process what [`Compartment::platform`] said in another one of this computer.
+    /// Its first compartment then asks nothing. `false` when the numbers are not that.
+    pub fn know(platform: &[u64]) -> bool {
+        match Shape::from_words(platform) {
+            Some(shape) => {
+                SHAPE.get_or_init(|| shape);
+                true
+            }
+            None => false,
+        }
     }
 }
 
@@ -304,12 +372,21 @@ impl Vm {
         let mut handle: WHV_PARTITION_HANDLE = 0;
         // SAFETY: the calls take the handle and plain values that live across each call.
         unsafe {
-            check("WHvCreatePartition", WHvCreatePartition(&mut handle))?;
-            let made = Vm { handle };
-            made.property(WHvPartitionPropertyCodeProcessorCount, &MOST)?;
+            let steps = Steps::default();
+            steps.time("WHvCreatePartition", || {
+                check("WHvCreatePartition", WHvCreatePartition(&mut handle))
+            })?;
+            let made = Vm { handle, steps };
+            made.steps.time("processor count", || {
+                made.property(WHvPartitionPropertyCodeProcessorCount, &MOST)
+            })?;
             // Each `hvc` of the vectors leaves the partition for the host.
-            made.property(WHvPartitionPropertyCodeExtendedVmExits, &HYPERCALL_EXIT)?;
-            check("WHvSetupPartition", WHvSetupPartition(handle))?;
+            made.steps.time("exits", || {
+                made.property(WHvPartitionPropertyCodeExtendedVmExits, &HYPERCALL_EXIT)
+            })?;
+            made.steps.time("WHvSetupPartition", || {
+                check("WHvSetupPartition", WHvSetupPartition(handle))
+            })?;
             Ok(made)
         }
     }
@@ -518,14 +595,17 @@ impl Vm {
     fn run_once(&self, index: u32) -> Result<Run, Error> {
         let mut context = ExitContext::default();
         // SAFETY: the buffer is the exit context the call fills, of the size given.
-        check("WHvRunVirtualProcessor", unsafe {
-            WHvRunVirtualProcessor(
-                self.handle,
-                index,
-                (&raw mut context).cast::<c_void>(),
-                size_of::<ExitContext>() as u32,
-            )
+        self.steps.time("the first run, until the code left", || {
+            check("WHvRunVirtualProcessor", unsafe {
+                WHvRunVirtualProcessor(
+                    self.handle,
+                    index,
+                    (&raw mut context).cast::<c_void>(),
+                    size_of::<ExitContext>() as u32,
+                )
+            })
         })?;
+        self.steps.say();
         // SAFETY: each arm reads the member of the union its exit reason fills.
         Ok(unsafe {
             match context.exit_reason {
@@ -612,7 +692,6 @@ unsafe impl partition::Hypervisor for Vm {
     }
 
     fn new(_trap: SyscallTrap) -> Result<Self, Error> {
-        shape()?;
         Vm::create()
     }
 
@@ -623,8 +702,10 @@ unsafe impl partition::Hypervisor for Vm {
             flags |= WHvMapGpaRangeFlagWrite;
         }
         // SAFETY: the caller keeps the memory valid until it is detached.
-        check("WHvMapGpaRange", unsafe {
-            WHvMapGpaRange(self.handle, memory as *const c_void, at, len, flags)
+        self.steps.time("WHvMapGpaRange", || {
+            check("WHvMapGpaRange", unsafe {
+                WHvMapGpaRange(self.handle, memory as *const c_void, at, len, flags)
+            })
         })
     }
 
@@ -638,12 +719,14 @@ unsafe impl partition::Hypervisor for Vm {
     fn make(&self, index: u32) -> Result<(), Error> {
         let shape = shape()?;
         // SAFETY: the call takes plain values.
-        check("WHvCreateVirtualProcessor", unsafe {
-            WHvCreateVirtualProcessor(self.handle, index, 0)
+        self.steps.time("WHvCreateVirtualProcessor", || {
+            check("WHvCreateVirtualProcessor", unsafe {
+                WHvCreateVirtualProcessor(self.handle, index, 0)
+            })
         })?;
-        self.ready(index, shape)?;
+        (self.steps).time("its first registers", || self.ready(index, shape))?;
         if index == 0 {
-            self.set_counter()?;
+            (self.steps).time("time stamp", || self.set_counter())?;
         }
         Ok(())
     }
@@ -757,7 +840,7 @@ unsafe impl partition::Hypervisor for Vm {
                 }
             }
         }
-        self.set_words(index, &words)
+        (self.steps).time("registers", || self.set_words(index, &words))
     }
 
     fn area(&self, index: u32) -> Result<Vec<u8>, Error> {
@@ -822,10 +905,38 @@ unsafe impl partition::Hypervisor for Vm {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::compartment::{Access, Compartment, Exit, Pages};
+    use crate::compartment::{Access, Exit, Pages};
 
     /// `svc #0`, `b .`: a system call, then a loop.
     const SYSCALL_THEN_LOOP: [u32; 2] = [0xD400_0001, 0x1400_0000];
+
+    /// Vectors of 256 bits, as a processor without them and one with them say it.
+    fn shapes() -> [Shape; 2] {
+        let identity = std::array::from_fn(|at| 0x1111_2222_3333_0000 + at as u64);
+        let offset = size_of::<SveHead>();
+        let sve = SveShape {
+            length: 32,
+            state_len: offset + aarch64::sve_registers_len(32),
+            offset,
+        };
+        [None, Some(sve)].map(|sve| Shape::of(identity, 40, sve))
+    }
+
+    #[test]
+    fn nfr4_a_process_is_told_what_the_platform_gives() {
+        for shape in shapes() {
+            let words = shape.to_words();
+            let told = Shape::from_words(&words).expect("the same computer's");
+            assert_eq!(told.to_words(), words);
+            assert_eq!(told.kept, shape.kept);
+            assert!(Shape::from_words(&words[1..]).is_none());
+            assert!(Shape::from_words(&[&words[..], &[0]].concat()).is_none());
+        }
+        assert!(Shape::from_words(&[]).is_none());
+        let mut words = shapes()[1].to_words();
+        *words.last_mut().expect("the state's head") += 8;
+        assert!(Shape::from_words(&words).is_none());
+    }
 
     #[test]
     fn fr48_a_thread_keeps_its_registers_when_another_processor_runs_it() {
