@@ -589,6 +589,77 @@ fn nfr9_what_is_written_in_a_hole_takes_its_own_room_only() {
     }
 }
 
+/// What a program writes past the end of its file, as the kernel has the host write it.
+#[test]
+fn nfr9_what_is_left_out_before_a_write_past_the_end_takes_no_room() {
+    const MIB: u64 = 1 << 20;
+    let scratch = Scratch::new("gap");
+    let folders = scratch.folders();
+    let (open, _) = folders
+        .open(0, b"/word.txt", READ | WRITE | DIRECT)
+        .unwrap();
+    let path = scratch.0.join("shared/word.txt");
+    folders.resize(open, 0).unwrap();
+    let put = |from: u64, at: u64| {
+        folders.skip(open, from, at, 4096).unwrap();
+        let page = Page([(at / MIB) as u8 + 1; 4096]);
+        assert_eq!(folders.write(open, at, &page.0), Ok(4096));
+    };
+    let few = |what: &str| {
+        folders.sync(open).unwrap();
+        let taken = on_disk(&path);
+        assert!(taken <= 512 << 10, "{what}: {taken} bytes of the disk");
+    };
+    put(0, 0);
+    put(4096, 4 * MIB);
+    few("a page after 4 MiB of nothing");
+    put(4 * MIB + 4096, 40 * MIB);
+    few("one after 36 MiB more");
+    // What was left out is written later, as a file that comes in parts is.
+    let page = Page([99; 4096]);
+    assert_eq!(folders.write(open, 20 * MIB, &page.0), Ok(4096));
+    few("one in what was left out");
+    assert_eq!(folders.about(open).unwrap().size, 40 * MIB + 4096);
+    let mut read = Page([1; 4096]);
+    for (at, value) in [(0, 1), (2, 0), (4, 5), (12, 0), (20, 99), (30, 0), (40, 41)] {
+        assert_eq!(folders.read(open, at * MIB, &mut read.0), Ok(4096));
+        assert!(read.0.iter().all(|&byte| byte == value), "at {at} MiB");
+    }
+}
+
+/// The host finds room for a file that may have holes in another way than for others, so only one that
+/// has some is one, and a file that is emptied for another use is none.
+#[cfg(windows)]
+#[test]
+fn nfr9_only_a_file_with_something_left_out_is_one_with_holes() {
+    use std::os::windows::fs::MetadataExt;
+    const SPARSE: u32 = 0x200;
+    let scratch = Scratch::new("plain");
+    let folders = scratch.folders();
+    let (open, _) = folders
+        .open(0, b"/word.txt", READ | WRITE | DIRECT)
+        .unwrap();
+    let path = scratch.0.join("shared/word.txt");
+    let has_holes = || path.metadata().unwrap().file_attributes() & SPARSE != 0;
+    folders.resize(open, 0).unwrap();
+    let put = |from: u64, at: u64| {
+        folders.skip(open, from, at, 4096).unwrap();
+        assert_eq!(folders.write(open, at, &Page([7; 4096]).0), Ok(4096));
+    };
+    put(0, 0);
+    // Less than the host would leave out, as before the hashes of an app's file.
+    put(4096, 64 << 10);
+    assert!(!has_holes());
+    put(68 << 10, 1 << 20);
+    assert!(has_holes());
+    folders.resize(open, 0).unwrap();
+    assert!(!has_holes());
+    put(0, 1 << 20);
+    assert!(has_holes());
+    folders.sync(open).unwrap();
+    assert!(on_disk(&path) <= 128 << 10);
+}
+
 #[test]
 fn nfr9_a_clear_past_the_end_leaves_the_file_as_long_as_it_was() {
     const PAGE: usize = 4096;

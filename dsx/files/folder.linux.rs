@@ -1,7 +1,7 @@
 //! The host's file calls behind [`super::Folders`], on Linux.
 
 use std::ffi::CString;
-use std::fs::{File, OpenOptions};
+use std::fs::{File, Metadata, OpenOptions};
 use std::io::{Error, ErrorKind, Result};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
@@ -143,6 +143,13 @@ pub(super) fn reserve(file: &File, at: u64, length: u64) -> Result<()> {
 pub(super) fn keep_holes(_file: &File, _from: u64) -> Result<()> {
     Ok(())
 }
+
+/// A write past a file's end leaves a hole before it.
+pub(super) fn skip(_: &File, _: &AtomicBool, _from: u64, _at: u64, _length: u64) -> Result<()> {
+    Ok(())
+}
+
+pub(super) fn emptied(_file: &File, _holes: &AtomicBool, _before: &Metadata) {}
 
 pub(super) fn fill(file: &File, at: u64, length: u64) -> Result<()> {
     let [Ok(at), Ok(length)] = [at, length].map(libc::off_t::try_from) else {

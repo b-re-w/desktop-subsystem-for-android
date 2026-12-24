@@ -153,12 +153,24 @@ first)
     exit 1
   fi
   # The guest's data: what it wrote, synced, read back and removed.
-  for line in "init: a file of /data was written and synced" "init: /data read 8 MiB and the kernel kept none of it" "init: a mapped file of /data was read from the host many pages at a time" "init: /data's host files hold only cipher text" "init: a file of /data that was removed left its host file for the next" "init: what a removed file had on the disk of /data is the host's again" "init: file systems in files of /data have the host's pages" "init: a file system behind dm-verity in a file of /data has the host's pages, and a changed page is an error"; do
+  for line in "init: a file of /data was written and synced" "init: /data read 8 MiB and the kernel kept none of it" "init: a mapped file of /data was read from the host many pages at a time" "init: /data's host files hold only cipher text" "init: a file of /data that was removed left its host file for the next" "init: a page far past the end of a file of /data was written, with nothing before it" "init: what a removed file had on the disk of /data is the host's again" "init: file systems in files of /data have the host's pages" "init: a file system behind dm-verity in a file of /data has the host's pages, and a changed page is an error"; do
     if ! grep -q "$line" "$said"; then
       echo "the guest's data did not do what it should: $line" >&2
       exit 1
     fi
   done
+  # The host's file with a page after 8 MiB of nothing: those take no room of the host's disk.
+  apart=$(find "$shared/contents" -type f -size 8392704c)
+  if [ "$(printf '%s' "$apart" | grep -c '')" -ne 1 ]; then
+    echo "the host has not one file with a page after 8 MiB of nothing, but: $apart" >&2
+    exit 1
+  fi
+  taken=$(($(stat -c '%b * %B' "$apart")))
+  echo "a page after 8 MiB of nothing takes $taken bytes of the host's disk"
+  if [ "$taken" -gt 524288 ]; then
+    echo "what a program left out of a file of /data takes room of the host's disk" >&2
+    exit 1
+  fi
   # Neither the host's files of the data nor its ext4 hold what the program wrote.
   if grep -rqa DSXPLAIN "$shared/contents" "$shared/data.img"; then
     echo "the guest's data is on the host's disk as plain text" >&2

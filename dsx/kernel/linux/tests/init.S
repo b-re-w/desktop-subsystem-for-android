@@ -177,7 +177,9 @@
  * is in the file after it unmaps it. Mapped whole and read in order, the file is read from the
  * host many pages at a time: an eighth as many reads as pages at most, as /proc/self/mountstats
  * counts them. The host's file of that file holds none of what it wrote, only cipher text. A file
- * it removes leaves its host's file, empty, for the next file of the number. The ext4 is mounted
+ * it removes leaves its host's file, empty, for the next file of the number. It writes a page far
+ * past the end of a new file, and what is before it takes no room of the host's disk, as whoever
+ * started the kernel sees in the host's folder. The ext4 is mounted
  * with `discard`, as Android's is: a block of the disk that held a file reads as zeros once the
  * file is removed, as the host has its room again. tests/disk.sh makes the disk; a kernel that was
  * given none passes over the check.
@@ -697,6 +699,8 @@
  */
 #define DATA_KEPT	((2 << 20) / PAGE)
 /* Where in this file a check is, for what it says when it fails there. */
+/* Where the page is that is written far past the end of a file. */
+#define DATA_APART_AT	0x800000
 #define DATA_STEP	movl	$__LINE__, data_step(%rip)
 #define DATA_KEPT_AT	5000
 /* The most memory a kernel is given that runs this program. */
@@ -3823,6 +3827,48 @@ probed_fault_after:
 	movl	$1, %edi
 	leaq	reused_line(%rip), %rsi
 	movl	$(reused_line_end - reused_line), %edx
+	DATA_STEP
+	syscall
+	/* A page written far past the end of a file: the host's disk has none of what is between. */
+	leaq	apart_path(%rip), %rdi
+	DATA_STEP
+	call	open_new
+	js	data_failed
+	movl	$18, %eax		/* pwrite64 */
+	movq	%r12, %rdi
+	leaq	text(%rip), %rsi
+	movl	$PAGE, %edx
+	movl	$DATA_APART_AT, %r10d
+	DATA_STEP
+	syscall
+	cmpq	$PAGE, %rax
+	jne	data_failed
+	movl	$74, %eax		/* fsync */
+	movq	%r12, %rdi
+	DATA_STEP
+	syscall
+	testq	%rax, %rax
+	jnz	data_failed
+	movl	$17, %eax		/* pread64 */
+	movq	%r12, %rdi
+	leaq	text(%rip), %rsi
+	movl	$PAGE, %edx
+	movl	$(DATA_APART_AT / 2), %r10d
+	DATA_STEP
+	syscall
+	cmpq	$PAGE, %rax
+	jne	data_failed
+	movq	text(%rip), %rax
+	orq	text + PAGE - 8(%rip), %rax
+	jnz	data_failed
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	DATA_STEP
+	syscall
+	movl	$1, %eax		/* write */
+	movl	$1, %edi
+	leaq	apart_line(%rip), %rsi
+	movl	$(apart_line_end - apart_line), %edx
 	DATA_STEP
 	syscall
 	/* A file on the ext4's own disk, whose first block is looked at on that disk. */
@@ -11536,6 +11582,8 @@ kept_path:
 	.asciz	"/data/the-thirty-ninth-checks-folder/kept"
 big_path:
 	.asciz	"/data/the-thirty-ninth-checks-folder/big"
+apart_path:
+	.asciz	"/data/the-thirty-ninth-checks-folder/apart"
 gone_data_path:
 	.asciz	"/data/the-thirty-ninth-checks-folder/gone"
 contents_dir:
@@ -11577,6 +11625,9 @@ cipher_line_end:
 reused_line:
 	.ascii	"init: a file of /data that was removed left its host file for the next\n"
 reused_line_end:
+apart_line:
+	.ascii	"init: a page far past the end of a file of /data was written, with nothing before it\n"
+apart_line_end:
 freed_line:
 	.ascii	"init: what a removed file had on the disk of /data is the host's again\n"
 freed_line_end:
