@@ -825,7 +825,7 @@
 #define HOLES_WRITTEN	500
 /*
  * Files of TEXT_SIZE whose first half is a hole and whose second is cut off then, and the pages the
- * host's volume has more after that: half of them all is not enough.
+ * host's volume has more after both: half of them all is not enough.
  */
 #define CUT_FILES	64
 #define CUT_BACK	768
@@ -7831,7 +7831,11 @@ pieces_again:
 	mov	x0, x22
 	DATA_STEP
 	call_kernel close
-	/* The first half of each of these files is a hole, and then the second is cut off. */
+	/*
+	 * The first half of each of these files is a hole, and then the second is cut off. The host's volume
+	 * has the room of them all then. It is asked before the holes: a host has their room back at once
+	 * or, where it keeps 64 KiB together, with the cuts.
+	 */
 	mov	w23, #0
 1:	add	w9, w23, #'0'
 	strb_at	w9, parts_number
@@ -7851,13 +7855,6 @@ pieces_again:
 	call_kernel fsync
 	cbnz	x0, data_failed
 	mov	x0, x22
-	mov	x1, #3			/* PUNCH_HOLE | KEEP_SIZE */
-	mov	x2, #0
-	mov	x3, #(TEXT_SIZE / 2)
-	DATA_STEP
-	call_kernel fallocate
-	cbnz	x0, data_failed
-	mov	x0, x22
 	DATA_STEP
 	call_kernel close
 	add	w23, w23, #1
@@ -7872,6 +7869,31 @@ pieces_again:
 	addr	x9, text
 	ldr	x25, [x9, #24]		/* f_bfree */
 	add	x25, x25, #CUT_BACK
+	mov	w23, #0
+1:	add	w9, w23, #'0'
+	strb_at	w9, parts_number
+	mov	x0, #AT_FDCWD
+	addr	x1, parts_path
+	mov	x2, #O_RDWR
+	mov	x3, #0
+	DATA_STEP
+	call_kernel openat
+	tbnz	x0, #63, data_failed
+	mov	x22, x0
+	mov	x0, x22
+	mov	x1, #3			/* PUNCH_HOLE | KEEP_SIZE */
+	mov	x2, #0
+	mov	x3, #(TEXT_SIZE / 2)
+	DATA_STEP
+	call_kernel fallocate
+	cbnz	x0, data_failed
+	mov	x0, x22
+	DATA_STEP
+	call_kernel close
+	add	w23, w23, #1
+	cmp	w23, #CUT_FILES
+	b.lo	1b
+	call_kernel sync
 2:	sub	w23, w23, #1
 	add	w9, w23, #'0'
 	strb_at	w9, parts_number

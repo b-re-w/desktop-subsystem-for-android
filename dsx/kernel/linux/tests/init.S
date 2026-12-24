@@ -715,7 +715,7 @@
 #define HOLES_WRITTEN	500
 /*
  * Files of TEXT_SIZE whose first half is a hole and whose second is cut off then, and the pages the
- * host's volume has more after that: half of them all is not enough.
+ * host's volume has more after both: half of them all is not enough.
  */
 #define CUT_FILES	64
 #define CUT_BACK	768
@@ -4669,7 +4669,11 @@ pieces_again:
 	movq	%r12, %rdi
 	DATA_STEP
 	syscall
-	/* The first half of each of these files is a hole, and then the second is cut off. */
+	/*
+	 * The first half of each of these files is a hole, and then the second is cut off. The host's volume
+	 * has the room of them all then. It is asked before the holes: a host has their room back at once
+	 * or, where it keeps 64 KiB together, with the cuts.
+	 */
 	xorl	%r13d, %r13d
 1:	leal	48(%r13), %eax	/* '0' and on */
 	movb	%al, parts_number(%rip)
@@ -4687,15 +4691,6 @@ pieces_again:
 	jne	data_failed
 	movl	$74, %eax		/* fsync */
 	movq	%r12, %rdi
-	DATA_STEP
-	syscall
-	testq	%rax, %rax
-	jnz	data_failed
-	movl	$285, %eax		/* fallocate */
-	movq	%r12, %rdi
-	movl	$3, %esi		/* PUNCH_HOLE | KEEP_SIZE */
-	xorl	%edx, %edx
-	movl	$(TEXT_SIZE / 2), %r10d
 	DATA_STEP
 	syscall
 	testq	%rax, %rax
@@ -4718,6 +4713,35 @@ pieces_again:
 	jnz	data_failed
 	movq	text + 24(%rip), %r15	/* f_bfree */
 	addq	$CUT_BACK, %r15
+	xorl	%r13d, %r13d
+1:	leal	48(%r13), %eax	/* '0' and on */
+	movb	%al, parts_number(%rip)
+	movl	$2, %eax		/* open */
+	leaq	parts_path(%rip), %rdi
+	movl	$O_RDWR, %esi
+	DATA_STEP
+	syscall
+	testq	%rax, %rax
+	js	data_failed
+	movq	%rax, %r12
+	movl	$285, %eax		/* fallocate */
+	movq	%r12, %rdi
+	movl	$3, %esi		/* PUNCH_HOLE | KEEP_SIZE */
+	xorl	%edx, %edx
+	movl	$(TEXT_SIZE / 2), %r10d
+	DATA_STEP
+	syscall
+	testq	%rax, %rax
+	jnz	data_failed
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	DATA_STEP
+	syscall
+	incl	%r13d
+	cmpl	$CUT_FILES, %r13d
+	jb	1b
+	movl	$162, %eax		/* sync */
+	syscall
 2:	decl	%r13d
 	leal	48(%r13), %eax	/* '0' and on */
 	movb	%al, parts_number(%rip)
