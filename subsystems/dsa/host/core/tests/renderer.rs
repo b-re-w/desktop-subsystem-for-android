@@ -18,8 +18,10 @@ use dsa_host_core::renderer::{
     RendererLink, ServedVm, TextureBook, WindowManagerLeft, WindowManagerLink, ADOPTION_WAIT,
 };
 use dsa_host_core::session::SessionState;
+use dsa_host_core::tasks::{Task, TaskEvent};
 use dsa_protocol::renderer::types::{
-    envelope::Body, FrameDone, Start, Started, Target, TargetRequest,
+    envelope::Body, FrameDone, GraphicsHolder, GraphicsHolders, Start, Started, Target,
+    TargetRequest,
 };
 use dsa_protocol::renderer::{decode_body, send};
 use dsa_transport::{
@@ -104,9 +106,16 @@ struct FakeLauncher {
     next_pid: Arc<AtomicU32>,
     /// Each renderer is one that kept running after the window manager before ended.
     adopting: bool,
+    /// What the guest's processes have in each renderer, as it says once it has started.
+    holders: Vec<GraphicsHolder>,
 }
 
-fn fake_renderer(connector: &mut dyn Connector, life: Arc<Life>, pid: u32) {
+fn fake_renderer(
+    connector: &mut dyn Connector,
+    life: Arc<Life>,
+    pid: u32,
+    holders: Vec<GraphicsHolder>,
+) {
     let Ok(mut connection) = connector.connect(WAIT) else {
         life.exit();
         return;
@@ -123,6 +132,9 @@ fn fake_renderer(connector: &mut dyn Connector, life: Arc<Life>, pid: u32) {
         }),
     )
     .unwrap();
+    if !holders.is_empty() {
+        link.send(Body::GraphicsHolders(GraphicsHolders { holders }));
+    }
     // The presentation thread: one frame for display 3.
     let asking = Arc::clone(&link);
     let asked_life = Arc::clone(&life);
@@ -175,7 +187,8 @@ impl RendererLauncher for FakeLauncher {
         changed().ring();
         let pid = 100 + self.next_pid.fetch_add(1, Ordering::SeqCst);
         let running = Arc::clone(&life);
-        thread::spawn(move || fake_renderer(&mut connector, running, pid));
+        let holders = self.holders.clone();
+        thread::spawn(move || fake_renderer(&mut connector, running, pid, holders));
         let connection = listener.accept(Some(WAIT)).map_err(|e| e.to_string())?;
         Ok(Launched {
             process: Box::new(FakeChild {
@@ -357,6 +370,76 @@ fn nfr1_the_renderer_runs_only_while_android_runs() {
         window.connected.load(Ordering::SeqCst) == 3
     });
 
+    stop.stop();
+    supervisor.join().unwrap();
+}
+
+#[test]
+fn nfr5_a_rest_does_not_end_the_renderer_under_a_minimized_app() {
+    let launcher = FakeLauncher {
+        holders: vec![GraphicsHolder {
+            process_id: 40,
+            process_name: "com.example.app".into(),
+            uid: 10_101,
+            device: true,
+            color_buffers: true,
+        }],
+        ..FakeLauncher::default()
+    };
+    let lives = Arc::clone(&launcher.lives);
+    let window = Arc::new(Window::default());
+    let stop = Stop::new();
+    let presence = SharedPresence::with_rest_linger(Duration::from_millis(300));
+    presence.rest_without_renderer(true);
+    presence.observe(Some(SessionState::Active));
+    presence.task_event(&TaskEvent::Updated(Task {
+        task_id: 7,
+        package_name: "com.example.app".into(),
+        uid: 10_101,
+        ..Task::default()
+    }));
+    let waited_for = Arc::new(Mutex::new(Vec::new()));
+    let told = Arc::clone(&waited_for);
+    presence.tell_kept(move |kept| {
+        told.lock().unwrap().push(kept.waits.clone());
+        changed().ring();
+    });
+    let supervisor = spawn_supervisor_for(
+        Box::new(launcher),
+        Arc::clone(&window) as Arc<dyn RendererHandler>,
+        "dsa-wm test".into(),
+        stop.clone(),
+        Arc::clone(&presence),
+    )
+    .unwrap();
+    wait_until("the renderer's frame, sent after its holders", || {
+        window.frames.lock().unwrap().len() == 1
+    });
+    let first = Arc::clone(&lives.lock().unwrap()[0]);
+
+    // The window is minimized and Android rests past the linger: the app goes on with what it
+    // has, so the same renderer runs.
+    presence.observe(Some(SessionState::Dozing));
+    thread::sleep(Duration::from_millis(900));
+    assert!(
+        !first.exited.load(Ordering::SeqCst),
+        "it ended under the app"
+    );
+    assert_eq!(*waited_for.lock().unwrap().last().unwrap(), [0u32; 0]);
+
+    // The task is closed: its process is waited for, and the renderer still runs with its
+    // pictures.
+    presence.task_event(&TaskEvent::Removed { task_id: 7 });
+    assert_eq!(*waited_for.lock().unwrap().last().unwrap(), [40]);
+    assert!(!first.exited.load(Ordering::SeqCst));
+
+    // The process ended: so does the renderer, at once.
+    presence.hold(Vec::new());
+    wait_until("the renderer to end", || {
+        first.exited.load(Ordering::SeqCst)
+    });
+    assert!(first.stopped_by_window_manager.load(Ordering::SeqCst));
+    assert_eq!(lives.lock().unwrap().len(), 1);
     stop.stop();
     supervisor.join().unwrap();
 }

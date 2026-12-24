@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex};
 
 use dsa_host_core::compositor::{GraphicsRenderer, GraphicsStreamKind};
 use dsa_host_core::memory::RendererMemory;
-use dsa_host_core::renderer::{device_resets, RendererOwners, RendererProcessMemory};
+use dsa_host_core::renderer::{device_resets, GuestHolder, RendererOwners, RendererProcessMemory};
 use dsa_protocol::renderer::types::DeviceState;
 use dsa_transport::{Closer, Connection, FrameSender};
 use dsx_gfx_sys::EntryPoints;
@@ -278,6 +278,12 @@ pub trait GfxBackend: Send + Sync {
     fn on_device_state(&self, changed: Box<dyn Fn() + Send + Sync>) -> bool {
         let _ = changed;
         false
+    }
+
+    /// The guest's processes that have something in the renderer. A backend that calls
+    /// [`on_device_state`](Self::on_device_state)'s `changed` calls it when these change too.
+    fn guest_holders(&self) -> Vec<GuestHolder> {
+        Vec::new()
     }
 }
 
@@ -942,6 +948,10 @@ impl GfxBackend for NativeBackend {
         self.entry.on_device_state(changed);
         true
     }
+
+    fn guest_holders(&self) -> Vec<GuestHolder> {
+        self.entry.guest_holders()
+    }
 }
 
 fn renderer_gpu(info: &dsx_gfx_sys::GpuInfo) -> RendererGpu {
@@ -1181,6 +1191,13 @@ impl GfxstreamAdapter {
         self.backend
             .as_ref()
             .is_some_and(|backend| backend.on_device_state(changed))
+    }
+
+    /// The guest's processes that have something in the renderer.
+    pub fn guest_holders(&self) -> Vec<GuestHolder> {
+        self.backend
+            .as_ref()
+            .map_or_else(Vec::new, |backend| backend.guest_holders())
     }
 
     /// What the renderer holds in memory, as it counts it; `None` when it cannot say.

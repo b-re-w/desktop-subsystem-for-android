@@ -13,10 +13,19 @@
 //!   keeps a restart of Android (stop, then start) from ending and starting the renderer.
 //! - Where the guest's graphics connections wait for a renderer that is not there
 //!   ([`Presence::rest_without_renderer`]), it also ends once Android has rested for
-//!   [`REST_LINGER`]: dozing or frozen with its screen off, so with no window, and nothing in
-//!   the guest has asked for graphics meanwhile ([`Presence::guest_asked`]). It starts again
-//!   when the user opens an app ([`SharedPresence::task_event`]), with the first such
-//!   connection, or as Android leaves its rest, whichever comes first.
+//!   [`REST_LINGER`]: dozing or frozen with its screen off, and nothing in the guest has asked
+//!   for graphics meanwhile ([`Presence::guest_asked`]). It starts again when the user opens an
+//!   app ([`SharedPresence::task_event`]), with the first such connection, or as Android leaves
+//!   its rest, whichever comes first.
+//! - A rest does not mean no window: one that is minimized lets the screen go off too, and the
+//!   app behind it goes on with what it had. Pictures an app keeps as hardware bitmaps exist
+//!   only in the renderer, and an app that finds its device gone draws them empty. So the
+//!   renderer stays, past the linger, while an app holds a color buffer in it, or holds a
+//!   device and has a task ([`Presence::holds`]); the last one to let go ends it.
+//! - Holders that no window will show soon are cleared away: once the linger has passed, the
+//!   guest is told which processes without a task the renderer still waits for
+//!   ([`SharedPresence::tell_kept`]), and ends those it keeps only as a cache. One it must not
+//!   end keeps the renderer for as long as it has a color buffer, never for a device alone.
 //! - Once Android has been stopped that long, what was held for it is released, once per stop
 //!   ([`Presence::release_due`]).
 //! - A state that cannot be read (the service restarting, a call that failed) changes nothing:
@@ -31,13 +40,16 @@
 //! follow it, and [`follow_in_background`] feeds it from the service on a thread of its own,
 //! for a host whose window manager does not follow the status itself.
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use dsa_protocol::renderer::types::GraphicsHolder;
 use dsa_transport::Stop;
 
 use crate::host_api::{HostApiClient, StatusNews};
+use crate::install_policy::AGENT_PACKAGE;
 use crate::session::SessionState;
 use crate::tasks::TaskEvent;
 
@@ -76,6 +88,73 @@ pub struct Presence {
     rest_linger: Duration,
     /// The last state read.
     state: Option<SessionState>,
+    /// The guest's processes that have something in the renderer, as it last said.
+    holders: Vec<GraphicsHolder>,
+    /// The guest's open tasks: each one's package and the user ID its app runs as.
+    tasks: BTreeMap<i32, (String, u32)>,
+}
+
+/// What keeps the renderer past the linger while Android rests, and what the guest is asked to
+/// clear away for it. Both are empty while the renderer runs for another reason, or not at all.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Kept {
+    /// The apps' processes that keep it.
+    pub by: Vec<GraphicsHolder>,
+    /// The guest's process IDs it waits for that no task has a window of.
+    pub waits: Vec<u32>,
+}
+
+impl Kept {
+    /// The line for the log.
+    pub fn describe(&self) -> String {
+        if self.by.is_empty() {
+            return "no app keeps the graphics renderer past the rest of Android".into();
+        }
+        let by: Vec<String> = self
+            .by
+            .iter()
+            .map(|holder| {
+                let what = match (holder.color_buffers, holder.device) {
+                    (true, true) => "color buffers and a device",
+                    (true, false) => "color buffers",
+                    _ => "a device",
+                };
+                format!(
+                    "{} (pid {}, {what})",
+                    holder.process_name, holder.process_id
+                )
+            })
+            .collect();
+        format!(
+            "Android rests, and the graphics renderer stays for {}; it waits for the processes \
+             {:?} without a window",
+            by.join(", "),
+            self.waits
+        )
+    }
+}
+
+/// The user IDs Android gives apps, within each of its users.
+const APP_IDS: std::ops::Range<u32> = 10_000..20_000;
+const IDS_PER_USER: u32 = 100_000;
+
+/// Whether `holder` is an app's process, which may go on with what it has in the renderer. The
+/// others make theirs anew: the system's own programs, which draw again when the screen comes
+/// on, and the agent, whose pictures are in its own memory.
+fn is_apps(holder: &GraphicsHolder) -> bool {
+    let name = holder.process_name.as_str();
+    if name == AGENT_PACKAGE
+        || name
+            .strip_prefix(AGENT_PACKAGE)
+            .is_some_and(|rest| rest.starts_with(':'))
+    {
+        return false;
+    }
+    // An app that runs as one of the system's users (the settings, the telephone) is told by
+    // its name: Android refuses an app's process name without a dot, a system program is named
+    // by its path or a single word, and the media services by "media." and what they do.
+    APP_IDS.contains(&(holder.uid % IDS_PER_USER))
+        || (name.contains('.') && !name.contains('/') && !name.starts_with("media."))
 }
 
 impl Default for Presence {
@@ -105,7 +184,85 @@ impl Presence {
             rests: false,
             rest_linger: REST_LINGER,
             state: None,
+            holders: Vec::new(),
+            tasks: BTreeMap::new(),
         }
+    }
+
+    /// The guest's processes that have something in the renderer are `holders` now; none once
+    /// the renderer is gone.
+    pub fn hold(&mut self, holders: Vec<GraphicsHolder>) {
+        self.holders = holders;
+    }
+
+    /// The guest's tasks are those of `events` now: a new watch of them began.
+    pub fn sync_tasks(&mut self, events: &[TaskEvent]) {
+        self.tasks.clear();
+        for event in events {
+            self.task_event(event);
+        }
+    }
+
+    /// Takes an event of the tasks' watch.
+    pub fn task_event(&mut self, event: &TaskEvent) {
+        match event {
+            TaskEvent::Updated(task) => {
+                self.tasks
+                    .insert(task.task_id, (task.package_name.clone(), task.uid));
+            }
+            TaskEvent::Removed { task_id } => {
+                self.tasks.remove(task_id);
+            }
+            _ => {}
+        }
+    }
+
+    /// Whether an open task is `holder`'s app's. Android names an app's process after its
+    /// package, unless the app chose another name; its user ID tells it then.
+    fn has_task(&self, holder: &GraphicsHolder) -> bool {
+        self.tasks.values().any(|(package, uid)| {
+            (*uid != 0 && *uid == holder.uid)
+                || holder
+                    .process_name
+                    .strip_prefix(package.as_str())
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with(':'))
+        })
+    }
+
+    /// Whether the renderer may not end under `holder`: it is an app's process, and has a color
+    /// buffer, whose content may exist nowhere else, or a device behind an open window.
+    pub fn holds(&self, holder: &GraphicsHolder) -> bool {
+        is_apps(holder) && (holder.color_buffers || (holder.device && self.has_task(holder)))
+    }
+
+    /// What keeps the renderer at `now` although the linger of Android's rest has passed.
+    pub fn kept(&self, now: Instant) -> Kept {
+        let Phase::Resting { asked } = self.phase else {
+            return Kept::default();
+        };
+        if self.probing || now.saturating_duration_since(asked) < self.rest_linger {
+            return Kept::default();
+        }
+        let by: Vec<GraphicsHolder> = (self.holders.iter())
+            .filter(|holder| self.holds(holder))
+            .cloned()
+            .collect();
+        if by.is_empty() {
+            return Kept::default();
+        }
+        // The agent's own process is waited for too, though it keeps nothing here: with the
+        // renderer staying, what it drew with stays for nothing unless it lets go.
+        let waits = (self.holders.iter())
+            .filter(|holder| {
+                if is_apps(holder) {
+                    holder.color_buffers && !self.has_task(holder)
+                } else {
+                    holder.process_name == AGENT_PACKAGE
+                }
+            })
+            .map(|holder| holder.process_id)
+            .collect();
+        Kept { by, waits }
     }
 
     /// Takes the session state the service reported at `now`; `None` when it could not be
@@ -178,7 +335,10 @@ impl Presence {
         match self.phase {
             Phase::Unknown => false,
             Phase::Running => true,
-            Phase::Resting { asked } => now.saturating_duration_since(asked) < self.rest_linger,
+            Phase::Resting { asked } => {
+                now.saturating_duration_since(asked) < self.rest_linger
+                    || self.holders.iter().any(|holder| self.holds(holder))
+            }
             Phase::Stopped {
                 since,
                 after_running,
@@ -187,9 +347,9 @@ impl Presence {
     }
 
     /// When [`renderer_wanted`](Self::renderer_wanted) next turns false with nothing observed
-    /// meanwhile: the end of the linger after Android stopped while it ran, or began to rest. `None` when only
-    /// something observed (a start, a stop, a probe) can change it, so a thread that follows it
-    /// sleeps until then.
+    /// meanwhile: the end of the linger after Android stopped while it ran, or began to rest.
+    /// `None` when only something observed (a start, a stop, a probe, a holder) can change it,
+    /// so a thread that follows it sleeps until then.
     pub fn wanted_changes_at(&self, now: Instant) -> Option<Instant> {
         if self.probing {
             return None;
@@ -252,8 +412,29 @@ impl Presence {
 pub struct SharedPresence {
     presence: Mutex<Presence>,
     changed: Condvar,
-    /// Rung when Android starts or stops running, or a probe begins or ends.
+    /// Rung when Android starts or stops running, a probe begins or ends, or what the guest
+    /// has in the renderer changes whether it is wanted.
     bells: crate::queue::Bells,
+    /// Who hears what keeps the renderer. Its lock is taken before the presence's, and held
+    /// while it is told, so the words go out in the order of what they say.
+    kept: Mutex<KeptNews>,
+}
+
+/// Who [`SharedPresence::tell_kept`] tells.
+type TellKept = Box<dyn Fn(&Kept) + Send>;
+
+/// What [`SharedPresence::tell_kept`] was given, and what it was last told.
+#[derive(Default)]
+struct KeptNews {
+    tell: Option<TellKept>,
+    /// `None` when whoever hears it may know nothing, or something old.
+    told: Option<Kept>,
+}
+
+impl std::fmt::Debug for KeptNews {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "KeptNews({:?})", self.told)
+    }
 }
 
 impl SharedPresence {
@@ -267,7 +448,15 @@ impl SharedPresence {
             presence: Mutex::new(Presence::with_linger(linger)),
             changed: Condvar::new(),
             bells: crate::queue::Bells::default(),
+            kept: Mutex::default(),
         })
+    }
+
+    /// The same with another linger of a rest, for tests.
+    pub fn with_rest_linger(linger: Duration) -> Arc<SharedPresence> {
+        let shared = SharedPresence::default();
+        shared.lock().rest_linger = linger;
+        Arc::new(shared)
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Presence> {
@@ -295,6 +484,59 @@ impl SharedPresence {
         if phase != before.1 {
             self.bells.ring();
         }
+        self.settle();
+    }
+
+    /// Changes what is known, and wakes whoever waits when that changes whether the renderer
+    /// is wanted, or gives that an end it did not have: whoever sleeps with no end to wait for
+    /// would miss it. A linger that only lasts longer wakes nobody, who looks again at the end
+    /// it knew.
+    fn change(&self, change: impl FnOnce(&mut Presence)) {
+        let mut presence = self.lock();
+        let now = Instant::now();
+        let wanted = presence.renderer_wanted(now);
+        let ends = presence.wanted_changes_at(now).is_some();
+        change(&mut presence);
+        let wakes = presence.renderer_wanted(now) != wanted
+            || (!ends && presence.wanted_changes_at(now).is_some());
+        drop(presence);
+        if wakes {
+            self.changed.notify_all();
+            self.bells.ring();
+        }
+        self.settle();
+    }
+
+    /// [`Presence::hold`]: the renderer said what the guest's processes have in it.
+    pub fn hold(&self, holders: Vec<GraphicsHolder>) {
+        self.change(|presence| presence.hold(holders));
+    }
+
+    /// Has `tell` told what keeps the renderer past the linger while Android rests, each time
+    /// that changes, on the thread that changed it: `tell` must not wait. The window manager
+    /// passes the processes waited for on to the guest.
+    pub fn tell_kept(&self, tell: impl Fn(&Kept) + Send + 'static) {
+        self.kept_news().tell = Some(Box::new(tell));
+        self.settle();
+    }
+
+    fn kept_news(&self) -> std::sync::MutexGuard<'_, KeptNews> {
+        self.kept.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Tells what keeps the renderer now, when that is news. Everything that changes it comes
+    /// here by itself; the end of the linger changes it with nothing happening, and the thread
+    /// that follows [`wanted_changes_at`](Self::wanted_changes_at) calls this then.
+    pub fn settle(&self) {
+        let mut news = self.kept_news();
+        let now = self.lock().kept(Instant::now());
+        if news.told.as_ref() == Some(&now) {
+            return;
+        }
+        if let Some(tell) = &news.tell {
+            tell(&now);
+            news.told = Some(now);
+        }
     }
 
     /// [`Presence::probe`].
@@ -302,6 +544,7 @@ impl SharedPresence {
         self.lock().probe();
         self.changed.notify_all();
         self.bells.ring();
+        self.settle();
     }
 
     /// [`Presence::probe_done`].
@@ -309,6 +552,7 @@ impl SharedPresence {
         self.lock().probe_done();
         self.changed.notify_all();
         self.bells.ring();
+        self.settle();
     }
 
     /// [`Presence::rest_without_renderer`], from now on.
@@ -316,30 +560,33 @@ impl SharedPresence {
         self.lock().rest_without_renderer(may, Instant::now());
         self.changed.notify_all();
         self.bells.ring();
+        self.settle();
     }
 
     /// [`Presence::guest_asked`], now.
     pub fn guest_asked(&self) {
-        let mut presence = self.lock();
-        let before = presence.renderer_wanted(Instant::now());
-        presence.guest_asked(Instant::now());
-        let wanted = presence.renderer_wanted(Instant::now());
-        drop(presence);
-        // While the renderer runs there is nobody to wake: whoever waits for the end of the
-        // linger looks again when it was due.
-        if wanted != before {
-            self.changed.notify_all();
-            self.bells.ring();
-        }
+        self.change(|presence| presence.guest_asked(Instant::now()));
     }
 
     /// Takes an event of the tasks' watch. An app the user opens draws within the second, and a
     /// renderer takes most of that to start: it starts while the app does, not once the app
     /// asks for graphics.
     pub fn task_event(&self, event: &TaskEvent) {
-        if matches!(event, TaskEvent::Launched { .. }) {
-            self.guest_asked();
+        match event {
+            TaskEvent::Launched { .. } => self.guest_asked(),
+            TaskEvent::Updated(_) | TaskEvent::Removed { .. } => {
+                self.change(|presence| presence.task_event(event))
+            }
+            _ => {}
         }
+    }
+
+    /// A new watch of the tasks began, with `events` as the tasks there are. The service may
+    /// have started again and know nothing of what the renderer waits for, so that is told
+    /// again.
+    pub fn sync_tasks(&self, events: &[TaskEvent]) {
+        self.kept_news().told = None;
+        self.change(|presence| presence.sync_tasks(events));
     }
 
     /// [`Presence::release_at`].
@@ -576,6 +823,248 @@ mod tests {
             package_name: "com.example".into(),
         });
         assert!(shared.renderer_wanted());
+    }
+
+    fn holder(pid: u32, name: &str, uid: u32, device: bool, color_buffers: bool) -> GraphicsHolder {
+        GraphicsHolder {
+            process_id: pid,
+            process_name: name.into(),
+            uid,
+            device,
+            color_buffers,
+        }
+    }
+
+    fn opened(task_id: i32, package: &str, uid: u32) -> TaskEvent {
+        TaskEvent::Updated(crate::tasks::Task {
+            task_id,
+            package_name: package.into(),
+            uid,
+            ..Default::default()
+        })
+    }
+
+    /// An Android that rests from `start` on, with its renderer free to end.
+    fn resting(start: Instant) -> Presence {
+        let mut presence = Presence::new();
+        presence.rest_without_renderer(true, start);
+        presence.observe(Some(SessionState::Dozing), start);
+        presence
+    }
+
+    #[test]
+    fn nfr5_a_minimized_app_that_has_something_in_the_renderer_keeps_it() {
+        let start = Instant::now();
+        let late = at(start, 100 * REST_LINGER.as_secs());
+        let mut presence = resting(start);
+        presence.task_event(&opened(7, "com.example.app", 10_101));
+        assert!(!presence.renderer_wanted(late), "it holds nothing");
+        for (device, color_buffers) in [(true, true), (true, false), (false, true)] {
+            presence.hold(vec![holder(
+                40,
+                "com.example.app",
+                10_101,
+                device,
+                color_buffers,
+            )]);
+            assert!(presence.renderer_wanted(late), "{device} {color_buffers}");
+            let kept = presence.kept(late);
+            assert_eq!(kept.by.len(), 1);
+            assert_eq!(kept.waits, [0u32; 0], "its window opens again: not to end");
+        }
+        // Nothing wakes the supervisor on a timer meanwhile.
+        assert_eq!(presence.wanted_changes_at(late), None);
+        // Before the linger ends there is nothing to say.
+        assert_eq!(presence.kept(at(start, 1)), Kept::default());
+
+        // It let go of everything (Android trimmed it), or its process ended.
+        presence.hold(vec![]);
+        assert!(!presence.renderer_wanted(late));
+        assert_eq!(presence.kept(late), Kept::default());
+    }
+
+    #[test]
+    fn nfr1_closing_the_task_leaves_a_device_nothing_to_keep_the_renderer_for() {
+        let start = Instant::now();
+        let late = at(start, 100 * REST_LINGER.as_secs());
+        let mut presence = resting(start);
+        presence.task_event(&opened(7, "com.example.app", 10_101));
+        presence.hold(vec![holder(40, "com.example.app", 10_101, true, false)]);
+        assert!(presence.renderer_wanted(late));
+        presence.task_event(&TaskEvent::Removed { task_id: 7 });
+        assert!(!presence.renderer_wanted(late));
+
+        // A new watch says the same with the tasks it begins with.
+        presence.sync_tasks(&[opened(8, "com.example.app", 10_101)]);
+        assert!(presence.renderer_wanted(late));
+        presence.sync_tasks(&[]);
+        assert!(!presence.renderer_wanted(late));
+    }
+
+    #[test]
+    fn nfr1_a_service_without_a_window_does_not_keep_the_renderer_with_a_device() {
+        let start = Instant::now();
+        let late = at(start, 100 * REST_LINGER.as_secs());
+        let mut presence = resting(start);
+        // An app that plays with its window closed, and Google's services.
+        presence.hold(vec![
+            holder(40, "com.example.player", 10_102, true, false),
+            holder(41, "com.google.android.gms", 10_103, true, false),
+        ]);
+        presence.task_event(&opened(7, "com.example.app", 10_101));
+        assert!(!presence.renderer_wanted(late));
+        assert_eq!(presence.kept(late), Kept::default());
+        // Its pictures do, and it is said to be waited for: whether it may be ended is
+        // Android's to know.
+        presence.hold(vec![holder(40, "com.example.player", 10_102, true, true)]);
+        assert!(presence.renderer_wanted(late));
+        assert_eq!(presence.kept(late).waits, [40]);
+    }
+
+    #[test]
+    fn nfr5_a_process_not_named_after_its_package_is_its_apps_by_its_user() {
+        let start = Instant::now();
+        let late = at(start, 100 * REST_LINGER.as_secs());
+        let mut presence = resting(start);
+        presence.task_event(&opened(7, "com.example.app", 10_101));
+        presence.hold(vec![holder(40, "org.custom.screen", 10_101, true, false)]);
+        assert!(presence.renderer_wanted(late), "by its user");
+        presence.hold(vec![holder(40, "com.example.app:screen", 0, true, false)]);
+        assert!(presence.renderer_wanted(late), "by its name");
+        // Another app whose package begins the same, and one whose user is not known.
+        presence.hold(vec![
+            holder(41, "com.example.application", 10_104, true, false),
+            holder(42, "org.custom.screen", 0, true, false),
+        ]);
+        assert!(!presence.renderer_wanted(late));
+        // Two unknown users are not the same one.
+        presence.sync_tasks(&[opened(7, "com.example.app", 0)]);
+        assert!(!presence.renderer_wanted(late));
+        // An app may be named anything: its user says it is one.
+        presence.hold(vec![holder(43, "", 10_101, false, true)]);
+        assert!(presence.renderer_wanted(late));
+    }
+
+    #[test]
+    fn nfr5_a_closed_apps_pictures_do_not_outlive_the_renderer_as_empty_ones() {
+        let start = Instant::now();
+        let late = at(start, 100 * REST_LINGER.as_secs());
+        let mut presence = resting(start);
+        presence.task_event(&opened(7, "com.example.app", 10_101));
+        presence.hold(vec![holder(40, "com.example.app", 10_101, true, true)]);
+        presence.task_event(&TaskEvent::Removed { task_id: 7 });
+        // Its process stays as a cache with its pictures: the renderer waits for it, and the
+        // guest is told to clear it away.
+        assert!(presence.renderer_wanted(late));
+        assert_eq!(presence.kept(late).waits, [40]);
+        // Opened again before that, it is not waited for; the pictures are still there.
+        presence.guest_asked(late);
+        assert_eq!(presence.kept(late), Kept::default());
+        assert!(presence.renderer_wanted(late));
+        // Its process ended, and its pictures with it.
+        let later = late + REST_LINGER;
+        presence.hold(vec![]);
+        assert!(!presence.renderer_wanted(later));
+    }
+
+    #[test]
+    fn nfr1_what_the_system_draws_with_does_not_keep_the_renderer() {
+        let start = Instant::now();
+        let late = at(start, 100 * REST_LINGER.as_secs());
+        let mut presence = resting(start);
+        // The settings run as the system's own user, as its server does.
+        presence.task_event(&opened(7, "com.android.settings", 1_000));
+        let system = vec![
+            holder(10, "/system/bin/surfaceflinger", 1_000, true, true),
+            holder(11, "system_server", 1_000, true, true),
+            holder(12, "media.swcodec", 1_046, false, true),
+            holder(13, AGENT_PACKAGE, 1_000, true, true),
+            holder(14, &format!("{AGENT_PACKAGE}:remote"), 1_000, true, true),
+        ];
+        presence.hold(system.clone());
+        assert!(!presence.renderer_wanted(late));
+        assert_eq!(presence.kept(late), Kept::default());
+        // With an app keeping it, the agent lets go of its own; the others go on.
+        let mut held = system;
+        held.push(holder(40, "com.android.settings", 1_000, true, false));
+        presence.hold(held);
+        assert!(presence.renderer_wanted(late));
+        let kept = presence.kept(late);
+        assert_eq!(kept.waits, [13]);
+        assert_eq!(kept.by.len(), 1);
+        assert_eq!(
+            kept.describe(),
+            "Android rests, and the graphics renderer stays for com.android.settings (pid 40, a \
+             device); it waits for the processes [13] without a window"
+        );
+    }
+
+    #[test]
+    fn nfr1_a_stopped_android_keeps_no_renderer_for_what_its_apps_had() {
+        let start = Instant::now();
+        let mut presence = resting(start);
+        presence.hold(vec![holder(40, "com.example.app", 10_101, true, true)]);
+        presence.observe(Some(SessionState::Stopped), at(start, 5));
+        assert!(!presence.renderer_wanted(at(start, 5 + STOP_LINGER.as_secs())));
+    }
+
+    #[test]
+    fn nfr1_the_last_release_past_the_linger_rings_and_each_change_is_told_once() {
+        let shared = SharedPresence::new();
+        shared.rest_without_renderer(true);
+        shared.observe(Some(SessionState::Dozing));
+        let (tx, told) = std::sync::mpsc::channel();
+        shared.tell_kept(move |kept| {
+            let _ = tx.send(kept.waits.clone());
+        });
+        assert_eq!(told.try_recv().unwrap(), [0u32; 0], "nothing yet");
+        let app = holder(40, "com.example.app", 10_101, true, true);
+        shared.hold(vec![app.clone()]);
+        assert!(told.try_recv().is_err(), "the linger has not passed");
+
+        // The linger's end is an event of its own: whoever follows it says so.
+        let long_ago = Instant::now().checked_sub(REST_LINGER * 2).unwrap();
+        shared.lock().phase = Phase::Resting { asked: long_ago };
+        shared.settle();
+        assert_eq!(told.try_recv().unwrap(), [40]);
+        shared.settle();
+        shared.hold(vec![app.clone()]);
+        assert!(told.try_recv().is_err(), "the same again is no news");
+
+        // A service that started again hears it again.
+        shared.sync_tasks(&[]);
+        assert_eq!(told.try_recv().unwrap(), [40]);
+
+        let bell = crate::queue::Bell::new();
+        shared.ring_on_change(&bell);
+        let mut seen = 0;
+        shared.hold(vec![]);
+        assert!(bell.wait_until(&mut seen, Some(Instant::now())));
+        assert!(!shared.renderer_wanted(), "the last holder went");
+        assert_eq!(told.try_recv().unwrap(), [0u32; 0], "and it is taken back");
+    }
+
+    #[test]
+    fn nfr1_a_linger_that_begins_anew_under_a_holder_wakes_the_supervisor_for_its_end() {
+        let shared = SharedPresence::new();
+        shared.rest_without_renderer(true);
+        shared.observe(Some(SessionState::Dozing));
+        shared.hold(vec![holder(40, "com.example.app", 10_101, true, true)]);
+        let long_ago = Instant::now().checked_sub(REST_LINGER * 2).unwrap();
+        shared.lock().phase = Phase::Resting { asked: long_ago };
+        assert_eq!(shared.wanted_changes_at(), None, "only the holder ends it");
+        let bell = crate::queue::Bell::new();
+        shared.ring_on_change(&bell);
+        let mut seen = 0;
+        // Were nobody woken, a holder that goes within the new linger would leave a renderer
+        // nobody ends.
+        shared.guest_asked();
+        bell.wait_until(&mut seen, Some(Instant::now()));
+        assert_eq!(seen, 1);
+        assert!(shared.wanted_changes_at().is_some());
+        shared.guest_asked();
+        bell.wait_until(&mut seen, Some(Instant::now()));
+        assert_eq!(seen, 1, "the end is only later");
     }
 
     #[test]

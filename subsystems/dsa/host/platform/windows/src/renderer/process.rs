@@ -572,9 +572,11 @@ pub fn run(args: &[String], renderer: Option<&'static dsx_gfx_sys::EntryPoints>)
     // A lost device reaches the window manager the moment the renderer finds it, not when the
     // window manager's own Direct3D device fails, which on the owner's PC was 13 s later.
     let watched = Arc::clone(&adapter);
+    let holding = Arc::clone(&adapter);
     if let Err(why) = follow_device_state(
         Arc::clone(&link),
         Box::new(move || (watched.device_losses(), watched.device_generation())),
+        Box::new(move || holding.guest_holders()),
         |changed| adapter.on_device_state(changed),
     ) {
         link.note(&format!(
