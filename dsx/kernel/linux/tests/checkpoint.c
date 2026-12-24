@@ -72,7 +72,7 @@ typedef unsigned int half;
 enum { READ = 0, WRITE = 1, CLOSE = 3, LSEEK = 8, MMAP = 9, MUNMAP = 11, IOCTL = 16, PREAD = 17,
        PWRITE = 18, MSYNC = 26, FSYNC = 74, FTRUNCATE = 77, FSTAT = 5, SYNC = 162, MOUNT = 165, UMOUNT = 166,
        EXIT_ALL = 231, OPENAT = 257, MKDIRAT = 258, MKNODAT = 259, UNLINKAT = 263, FALLOCATE = 285,
-       RENAMEAT = 316, STATFS = 137, CLONE = 56, WAIT = 61, KILL = 62, SETRESUID = 117, PPOLL = 271 };
+       RENAMEAT = 316, STATFS = 137, CLONE = 56, WAIT = 61, KILL = 62, SETRESUID = 117, PPOLL = 271, CLOCK_GETTIME = 228 };
 
 static long call(long number, long a, long b, long c, long d, long e, long f)
 {
@@ -102,7 +102,7 @@ enum { MKNODAT = 33, MKDIRAT = 34, UNLINKAT = 35, IOCTL = 29, UMOUNT = 39, MOUNT
        FALLOCATE = 47, OPENAT = 56, CLOSE = 57, LSEEK = 62, READ = 63, WRITE = 64, PREAD = 67,
        PWRITE = 68, SYNC = 81, FSYNC = 82, FSTAT = 80, EXIT_ALL = 94, MUNMAP = 215, MMAP = 222, MSYNC = 227,
        RENAMEAT = 276, STATFS = 43, CLONE = 220, WAIT = 260, KILL = 129,
-       SETRESUID = 147, PPOLL = 73 };
+       SETRESUID = 147, PPOLL = 73, CLOCK_GETTIME = 113 };
 
 static long call(long number, long a, long b, long c, long d, long e, long f)
 {
@@ -739,6 +739,8 @@ static word free_pages(void)
 /* What the ext4 and the host write beside the files meanwhile, and what the other process has. */
 #define SLACK (3UL << 20)
 #define OTHERS (16 * PAGE)
+/* What a host may give and take back at once. */
+#define PIECE (16 * PAGE)
 
 /* Writes the bytes from `at` up to `end` of `file`, each write of which has to do all it is asked. */
 static void write_all(long file, word at, word end)
@@ -998,6 +1000,51 @@ static void run_given(void)
 	say("init: what a file of /data was given room for was its own, and what is kept was the system's\n");
 }
 
+/* -------- a file that is cut and written again -------- */
+
+/* What programs do with their settings and logs, so often and with so many bytes here. */
+#define REWRITES 300
+#define REWRITTEN PIECE
+
+static word microseconds(void)
+{
+	word now[2];
+
+	MUST(call(CLOCK_GETTIME, 1, (long)now, 0, 0, 0, 0));
+	return now[0] * 1000000 + now[1] / 1000;
+}
+
+/*
+ * Says how long it takes, and how long when each is on the disk before the next. The first is to wait for
+ * no disk, so on one that takes long to have things it is much the shorter.
+ */
+static void run_rewrites(void)
+{
+	word began, took[2], synced, times;
+	long file;
+
+	for (synced = 0; synced < 2; synced++) {
+		began = microseconds();
+		for (times = 0; times < REWRITES; times++) {
+			file = MUST(open_file(AGAIN, READ_WRITE | MADE | EMPTIED));
+			write_all(file, 0, REWRITTEN);
+			if (synced)
+				MUST(call(FSYNC, file, 0, 0, 0, 0, 0));
+			close_file(file);
+		}
+		took[synced] = microseconds() - began;
+	}
+	file = MUST(open_file(AGAIN, READ_WRITE));
+	CHECK(all_changed(file, 0));
+	close_file(file);
+	MUST(remove(AGAIN));
+	call(SYNC, 0, 0, 0, 0, 0, 0);
+	say_number("init: a file of /data was cut and written again, times: ", REWRITES);
+	say_number(", microseconds: ", took[0]);
+	say_number(", and with each on the disk: ", took[1]);
+	say("\n");
+}
+
 /* -------- what was given, when the kernel starts again -------- */
 
 /*
@@ -1010,9 +1057,6 @@ static void run_given(void)
 #define LEFT_SIZE (8UL << 20)
 #define SPOTS_SIZE (6UL << 20)
 #define BEHIND_SIZE (4UL << 20)
-/* What a host may give and take back at once: 16 pages. */
-#define PIECE (16 * PAGE)
-
 static void leave_given(void)
 {
 	word had, at;
@@ -1248,6 +1292,7 @@ void begin(word *start)
 		run_again();
 		run_given();
 	}
+	run_rewrites();
 	MUST(call(MKNODAT, AT_CWD, (long)"/cp-disk", DISK, DATA_DISK, 0, 0));
 	MUST(call(MKNODAT, AT_CWD, (long)"/cp-control", DEVICE, DM_CONTROL, 0, 0));
 	MUST(call(MKDIRAT, AT_CWD, (long)"/cp-sys", 0755, 0, 0, 0));
