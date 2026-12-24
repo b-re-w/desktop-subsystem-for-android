@@ -216,11 +216,15 @@ impl Mapper {
     /// What the process's address space has its calls made by: this, and the kernel's process itself for
     /// what the process lets it do from outside.
     pub(crate) fn calls(self: &Arc<Self>) -> Box<dyn Calls> {
+        // The host refuses every mapping below its own first address, also one with nothing in it. It is
+        // the same for each process.
+        static LOWEST: OnceLock<u64> = OnceLock::new();
+        let lowest = *LOWEST.get_or_init(crate::guest::lowest);
         let (from, to) = crate::registers::addresses();
         let it = self.clone();
         Box::new(Looked::new(
             Box::new(Maps(self.clone())),
-            from..to,
+            from.max(lowest)..to,
             Box::new(move || it.offered().take()),
         ))
     }
@@ -932,6 +936,35 @@ mod tests {
             echoes: false,
         };
         assert!(it.mapper.socket(kind).is_ok());
+        it.end();
+    }
+
+    /// The addresses around a fresh page are looked after with it, but for those that the host gives no
+    /// process: the first page a program may have is no other than the rest.
+    #[test]
+    fn nfr5_a_fresh_page_comes_at_the_lowest_address_the_host_gives() {
+        let it = mapped_with(900, true);
+        let at = crate::guest::lowest();
+        let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
+        let first = maps.split('-').next().unwrap();
+        let first = u64::from_str_radix(first, 16).unwrap();
+        assert!(
+            first >= 64 << 20,
+            "this test's own program is at {first:#x}"
+        );
+        let own = Room::new(room(Room::len_for(POOL_LEN)), POOL_LEN);
+        let mut space = AddressSpace::new(it.mapper.calls(), own).unwrap();
+        space
+            .apply([Change::MapOwn {
+                guest: at,
+                pages: 1,
+                at: 0,
+                own: 0,
+                access: Access::READ_WRITE,
+            }])
+            .unwrap();
+        fill(at, 1, 6);
+        assert_eq!(first_and_last(at, 1), [6, 6]);
         it.end();
     }
 
