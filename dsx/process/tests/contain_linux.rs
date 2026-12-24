@@ -20,9 +20,11 @@ use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Barrier, Mutex};
 use std::time::{Duration, Instant};
 
 const TEST: &str = "fr52_a_program_in_the_linux_container_is_refused_what_it_was_not_let_into";
+const AT_ONCE_TEST: &str = "fr49_containers_started_at_the_same_time_all_start";
 const NETWORK_TEST: &str = "fr28_the_guest_reaches_the_network_and_none_of_the_hosts_own_services";
 /// Set for the run of a test that is inside the container.
 const INSIDE: &str = "DSX_TEST_INSIDE_THE_CONTAINER";
@@ -113,9 +115,10 @@ fn makes(family: i32, kind: i32, protocol: i32) -> bool {
 
 #[test]
 fn fr52_a_program_in_the_linux_container_is_refused_what_it_was_not_let_into() {
-    if std::env::var_os(INSIDE).is_some() {
+    if is_inside() {
         return inside();
     }
+    let _bound = bound(LOCAL_LIMIT);
     let (shared, kept) = folders();
     std::fs::create_dir_all(&shared).unwrap();
     std::fs::create_dir_all(&kept).unwrap();
@@ -128,12 +131,14 @@ fn fr52_a_program_in_the_linux_container_is_refused_what_it_was_not_let_into() {
     let container = Container::open("dsx-test").unwrap();
     container.admit_writing(&shared).unwrap();
     let program = std::env::current_exe().unwrap();
+    waiting("the container to start");
     let run = container
         .start(
             &program,
             &[TEST, "--exact", "--nocapture", "--test-threads=1"],
         )
         .unwrap_or_else(|why| panic!("the container did not start: {why}"));
+    waiting("the run inside to end");
     assert_eq!(run.wait().unwrap(), 0, "the run inside failed");
     assert_eq!(
         std::fs::read(shared.join("written")).unwrap(),
@@ -310,17 +315,22 @@ fn pipe() -> (File, File) {
     unsafe { (File::from_raw_fd(ends[0]), File::from_raw_fd(ends[1])) }
 }
 
-/// What the run waits for now, said when its bound ([`bound`]) passes.
-static WAITING: std::sync::Mutex<&str> = std::sync::Mutex::new("its start");
+thread_local! {
+    /// What the test of this thread waits for now, said when its bound ([`bound`]) passes.
+    static WAITING: Arc<Mutex<&'static str>> = Arc::new(Mutex::new("its start"));
+}
 /// How long the run inside and the run outside may take, each: the test's own bound, so that a
 /// run that stops ends with what it waited for instead of holding the job. The run outside's
 /// is the shorter: it ends first, and as root it shows where the run inside waits too.
 const INSIDE_LIMIT: Duration = Duration::from_secs(150);
 const OUTSIDE_LIMIT: Duration = Duration::from_secs(90);
+/// How long a run that uses nothing of the network may take, the runs inside it included: they
+/// end with it.
+const LOCAL_LIMIT: Duration = Duration::from_secs(60);
 
 /// Says what the run waits for from now on.
 fn waiting(what: &'static str) {
-    *WAITING.lock().unwrap_or_else(|held| held.into_inner()) = what;
+    WAITING.with(|it| *it.lock().unwrap_or_else(|held| held.into_inner()) = what);
 }
 
 /// Ends the run once `limit` passes before what is returned is let go of, saying what it waited
@@ -328,12 +338,20 @@ fn waiting(what: &'static str) {
 /// kernel.
 fn bound(limit: Duration) -> std::sync::mpsc::Sender<()> {
     let (done, told) = std::sync::mpsc::channel::<()>();
+    let waiting = WAITING.with(Arc::clone);
+    let test = std::thread::current().name().unwrap_or("?").to_owned();
     std::thread::spawn(move || {
         if told.recv_timeout(limit) != Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
             return;
         }
-        let what = *WAITING.lock().unwrap_or_else(|held| held.into_inner());
-        eprintln!("the run waited more than {limit:?} for {what}; where its processes wait:");
+        let what = *waiting.lock().unwrap_or_else(|held| held.into_inner());
+        // Written to the descriptor itself: what a test prints is kept by the harness, which
+        // ends here before it shows any of it.
+        let mut said = std::io::stderr();
+        let _ = writeln!(
+            said,
+            "{test} waited more than {limit:?} for {what}; where its processes wait:"
+        );
         for process in family(std::process::id()) {
             let tasks = std::fs::read_dir(format!("/proc/{process}/task"));
             for task in tasks.into_iter().flatten().flatten() {
@@ -343,7 +361,8 @@ fn bound(limit: Duration) -> std::sync::mpsc::Sender<()> {
                         .map(|text| text.trim().to_string())
                         .unwrap_or_else(|why| format!("({why})"))
                 };
-                eprintln!(
+                let _ = writeln!(
+                    said,
                     "  process {process} thread {}: {} state {} waits in {} with call {}",
                     task.file_name().to_string_lossy(),
                     read("comm"),
@@ -402,7 +421,7 @@ fn state(stat: &str) -> &str {
 
 #[test]
 fn fr28_the_guest_reaches_the_network_and_none_of_the_hosts_own_services() {
-    if std::env::var_os(INSIDE).is_some() {
+    if is_inside() {
         return inside_network();
     }
     // The guard is attached by the host's administrator, as DSA's service is on users'
@@ -662,6 +681,7 @@ fn fr49_a_contained_programs_number_is_the_one_its_connections_come_from() {
         let _ = stream.read(&mut [0]);
         return;
     }
+    let _bound = bound(LOCAL_LIMIT);
     let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir_all(&folder).unwrap();
     let listener = socket_path::bind(&place).unwrap();
@@ -672,16 +692,55 @@ fn fr49_a_contained_programs_number_is_the_one_its_connections_come_from() {
         Err(_) => Container::open("dsx-test-number").unwrap(),
     };
     container.admit(&folder).unwrap();
+    waiting("the container to start");
     let run = container
         .start(
             &std::env::current_exe().unwrap(),
             &[NUMBER_TEST, "--exact", "--nocapture", "--test-threads=1"],
         )
         .unwrap_or_else(|why| panic!("the container did not start: {why}"));
+    waiting("the run inside to connect");
     let (stream, _) = listener.accept().unwrap();
     assert_eq!(peer(&stream), run.id());
     drop(stream);
+    waiting("the run inside to end");
     assert_eq!(run.wait().unwrap(), 0, "the run inside failed");
+}
+
+/// A container is a copy of the program that starts it until it runs a program of its own, and
+/// so holds what another one that is started meanwhile waits on.
+#[test]
+fn fr49_containers_started_at_the_same_time_all_start() {
+    if is_inside() {
+        return;
+    }
+    const TOGETHER: usize = 4;
+    let _bound = bound(LOCAL_LIMIT);
+    let program = std::env::current_exe().unwrap();
+    let containers: Vec<Container> = (0..TOGETHER)
+        .map(|which| {
+            let name = format!("dsx-test-at-once-{which}");
+            match std::env::var("SUDO_USER") {
+                Ok(user) => Container::open_for(&name, &user).unwrap(),
+                Err(_) => Container::open(&name).unwrap(),
+            }
+        })
+        .collect();
+    waiting("the containers started at the same time to start and end");
+    let together = Barrier::new(TOGETHER);
+    std::thread::scope(|scope| {
+        for container in &containers {
+            scope.spawn(|| {
+                for _ in 0..8 {
+                    together.wait();
+                    let run = container
+                        .start(&program, &[AT_ONCE_TEST, "--exact", "--test-threads=1"])
+                        .unwrap_or_else(|why| panic!("the container did not start: {why}"));
+                    assert_eq!(run.wait().unwrap(), 0, "the run inside failed");
+                }
+            });
+        }
+    });
 }
 
 const SESSION_TEST: &str = "fr49_a_user_who_signs_in_again_has_their_new_session_in_the_container";
