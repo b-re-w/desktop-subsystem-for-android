@@ -233,6 +233,7 @@ static bool futex_woken(struct futex_vector *queued, unsigned int count)
 static void guest_away(struct thread_struct *thread, unsigned long wanted,
 		       struct futex_vector *queued, unsigned int count)
 {
+	unsigned long ran[2];
 	bool taken = false;
 
 	for (;;) {
@@ -255,6 +256,8 @@ static void guest_away(struct thread_struct *thread, unsigned long wanted,
 		schedule();
 	}
 	__set_current_state(TASK_RUNNING);
+	hosted_host->guest_ran(thread->guest, ran);
+	hosted_ran_away(ran[0], ran[1]);
 }
 
 #define AWAY_SIGNALS	(_TIF_SIGPENDING | _TIF_NOTIFY_SIGNAL)

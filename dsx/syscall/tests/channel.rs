@@ -253,3 +253,81 @@ fn fr49_a_thread_let_go_rings_for_each_request_however_soon_it_is_answered() {
     assert_eq!(lost, None, "this request did not ring");
     assert!(answered);
 }
+
+/// What a thread that was let go ran is what its own clock says: its own code, and neither its sleep
+/// nor its wait for the answer. What the host's kernel did for it is told apart from its own code.
+#[cfg(target_os = "linux")]
+#[test]
+fn fr48_a_thread_let_go_says_how_long_it_ran() {
+    const RUN: Duration = Duration::from_millis(40);
+    const SLEEP: Duration = Duration::from_millis(200);
+    // Runs for `RUN` of the thread's own clock, which it looks at between two rounds of `work`.
+    fn run(mut work: impl FnMut()) {
+        let ran_here = || {
+            let mut now = libc::timespec {
+                tv_sec: 0,
+                tv_nsec: 0,
+            };
+            // SAFETY: the call writes one time.
+            unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut now) };
+            Duration::new(now.tv_sec as u64, now.tv_nsec as u32)
+        };
+        let from = ran_here();
+        while ran_here() - from < RUN {
+            work();
+        }
+    }
+    // SAFETY: plain values; the descriptor is this test's own until its end.
+    let bell = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC) };
+    assert!(bell >= 0);
+    let channel = Arc::new(Channel::create(Channel::SPIN).unwrap());
+    // SAFETY: the bell is closed after the thread that asks has ended.
+    unsafe { channel.rings(bell as usize) };
+    let caller = {
+        let channel = channel.clone();
+        std::thread::spawn(move || {
+            assert!(channel.call(call(1)).is_some());
+            run(|| (0..10_000).for_each(|_| std::hint::spin_loop()));
+            assert!(channel.call(call(2)).is_some());
+            std::thread::sleep(SLEEP);
+            assert!(channel.call(call(3)).is_some());
+            let mut zeroes = vec![0u8; 1 << 20];
+            let mut file = std::fs::File::open("/dev/zero").unwrap();
+            run(|| std::io::Read::read_exact(&mut file, &mut zeroes).unwrap());
+            assert!(channel.call(call(4)).is_some());
+        })
+    };
+    let mut ran = Vec::new();
+    for number in 0..4 {
+        // The first request finds nobody who let its thread go. Each after it rings, and is taken
+        // once it is there, as the kernel's process does.
+        while number > 0 && !channel.asked() {
+            let mut waits = libc::pollfd {
+                fd: bell,
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: one entry, which lives for the call.
+            assert_eq!(unsafe { libc::poll(&mut waits, 1, 10_000) }, 1, "{ran:?}");
+            let mut count = 0u64;
+            // SAFETY: the eight bytes live for the call.
+            unsafe { libc::read(bell, std::ptr::from_mut(&mut count).cast(), 8) };
+        }
+        assert!(matches!(channel.next(), Some(Request::Syscall(_))));
+        ran.push(channel.ran().map(Duration::from_nanos));
+        channel.let_go(Reply::Return(0));
+    }
+    caller.join().unwrap();
+    // SAFETY: nobody rings it any more.
+    unsafe { libc::close(bell) };
+    let whole = |[own, host]: [Duration; 2]| own + host;
+    // Nobody had let it go before its first request.
+    assert_eq!(whole(ran[0]), Duration::ZERO);
+    // Between its two looks at the clock it ran as long, whatever the host found at its ticks.
+    assert!(whole(ran[1]) >= RUN, "{ran:?}");
+    assert!(whole(ran[2]) < SLEEP / 2, "{ran:?}");
+    assert!(whole(ran[3]) >= RUN, "{ran:?}");
+    // The host shares it out by its ticks, of which there are some in each stretch.
+    assert!(ran[1][0] > ran[1][1], "{ran:?}");
+    assert!(ran[3][1] > ran[3][0], "{ran:?}");
+}

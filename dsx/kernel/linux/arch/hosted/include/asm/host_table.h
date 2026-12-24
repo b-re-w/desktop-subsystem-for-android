@@ -674,6 +674,12 @@ struct hosted_host {
 	 */
 	unsigned long (*guest_wait)(unsigned long thread, unsigned long task);
 	/*
+	 * The nanoseconds guest thread `thread`, which was let go and asked, ran since the kernel last
+	 * called, as the host counted them: at `times` those in its own code, then those in the host's
+	 * kernel. No processor of the kernel's was with the thread, so no tick found it.
+	 */
+	void (*guest_ran)(unsigned long thread, unsigned long *times);
+	/*
 	 * The kernel wants guest thread `thread`, which was let go, back before it asks by itself: the
 	 * host takes it out of its code, or out of a call the host's kernel makes for it, and it asks.
 	 */

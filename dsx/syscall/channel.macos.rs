@@ -13,6 +13,18 @@ const KERNEL: usize = LEN - 8;
 const CALLER: usize = LEN - 4;
 const _: () = assert!(std::mem::size_of::<Slot>() <= KERNEL);
 
+/// What the host counted as the calling thread's time, which only a thread that is let go is asked
+/// for ([`super::Channel::let_go`]). None is on this host: a processor of the kernel's stays with
+/// each while its code runs, and the kernel counts that processor's time itself.
+pub(crate) fn used() -> u64 {
+    unreachable!("no thread is let go on this host")
+}
+
+/// As [`used`].
+pub(crate) fn parts() -> [u64; 2] {
+    unreachable!("no thread is let go on this host")
+}
+
 pub(crate) struct Shared {
     memory: Mapping,
 }

@@ -604,6 +604,8 @@
 /* How long the thirty-fourth check runs code of its own: how often, and the turns of each. */
 #define OWN_TIMES	1024
 #define OWN_TURNS	0x100000
+/* The microseconds of it that are counted as its own then. */
+#define OWN_LEAST	50000
 
 /* Where a process's own count of faults is in what getrusage writes. */
 #define USAGE_FAULTS	64
@@ -711,7 +713,7 @@
  * are far fewer.
  */
 #define DATA_KEPT	((2 << 20) / PAGE)
-/* Where in this file the thirty-ninth check is, for what it says when it fails there. */
+/* Where in this file a check is, for what it says when it fails there. */
 #define DATA_STEP	mov w16, #__LINE__; adrp x17, data_step; add x17, x17, :lo12:data_step; str w16, [x17]
 #define DATA_KEPT_AT	5000
 #define NUMBERS		(80 * PAGE)
@@ -3644,22 +3646,28 @@ probed_fault_after:
 	b.ne	failed
 2:
 	/*
-	 * 34. The kernel's clock sees which code ran only when it ticks, so the program's own code
-	 * runs until a tick found it. In all its turns, about a third of a second, many ticks come.
+	 * 34. The kernel's clock may see which code ran only when it ticks, so the program's own code
+	 * runs until OWN_LEAST of it was counted. In all its turns, about a third of a second, many
+	 * ticks come, and all it asks meanwhile takes far less.
 	 */
 	mov	w19, #176
 	mov	w23, #OWN_TIMES
+	bl	own_time
+	mov	x24, x0
 1:	mov	w9, #OWN_TURNS
 3:	subs	w9, w9, #1
 	b.ne	3b
-	bl	faults
-	ldr_at	x0, usage
-	ldr_at	x1, usage+8
-	orr	x0, x0, x1
-	cbnz	x0, 4f
+	bl	own_time
+	sub	x0, x0, x24
+	mov	w1, #OWN_LEAST
+	cmp	x0, x1
+	b.ge	4f
 	subs	w23, w23, #1
 	b.ne	1b
-	b	failed
+	mov	x20, x24
+	add	x21, x24, x0
+	DATA_STEP
+	b	counts_failed
 4:
 
 	/*
@@ -6623,17 +6631,20 @@ checks_38:
 	bl	file_pages
 	cmp	x0, #0
 	b.lt	data_failed
-	sub	x0, x0, x24
+	mov	x20, x24
+	mov	x21, x0
+	sub	x0, x21, x20
 	cmp	x0, #DATA_KEPT
-	b.gt	data_failed
+	b.gt	counts_failed
 	DATA_STEP
 	bl	free_pages
 	cmp	x0, #0
 	b.lt	data_failed
-	ldr_at	x9, free_before
-	sub	x0, x9, x0
+	ldr_at	x20, free_before
+	mov	x21, x0
+	sub	x0, x20, x21
 	cmp	x0, #DATA_KEPT
-	b.gt	data_failed
+	b.gt	counts_failed
 	mov	x0, #1
 	addr	x1, kept_none_line
 	ldr	x2, =(kept_none_line_end - kept_none_line)
@@ -6831,6 +6842,35 @@ data_failed:
 	b	failed
 
 /*
+ * What was counted moved too far or not far enough from x20 to x21: it says the line of this file
+ * and both numbers, then fails with the code in w19.
+ */
+counts_failed:
+	addr	x7, failure_room
+	addr	x1, counts_failure
+	ldr	x2, =(counts_failure_end - counts_failure)
+	bl	copy
+	ldr_at	w0, data_step
+	bl	hex
+	addr	x1, counts_first
+	ldr	x2, =(counts_first_end - counts_first)
+	bl	copy
+	mov	x0, x20
+	bl	hex
+	addr	x1, counts_then
+	ldr	x2, =(counts_then_end - counts_then)
+	bl	copy
+	mov	x0, x21
+	bl	hex
+	mov	w9, #'\n'
+	strb	w9, [x7], #1
+	addr	x1, failure_room
+	sub	x2, x7, x1
+	mov	x0, #1
+	call_kernel write
+	b	failed
+
+/*
  * How many times hosted_data has read from the host's files, as /proc/self/mountstats says, in
  * x0; negative when it does not say. Leaves what it read in text, and its length in x25.
  */
@@ -6939,6 +6979,15 @@ contents_path:
 f_data_returned:
 	.ascii	" of init_arm64.S, the call there returning minus 0x"
 f_data_returned_end:
+counts_failure:
+	.ascii	"init: failed at line 0x"
+counts_failure_end:
+counts_first:
+	.ascii	" of init_arm64.S, which counted 0x"
+counts_first_end:
+counts_then:
+	.ascii	" and then 0x"
+counts_then_end:
 	.text
 /*
  * The forty-third check's event (sample_event in the data) is used as it is, with these
@@ -9737,6 +9786,18 @@ faults:
 	addr	x1, usage
 	call_kernel getrusage
 	ldr_at	x22, usage+USAGE_FAULTS
+	ret
+
+/* The microseconds this process ran in its own code so far, to x0. */
+own_time:
+	stp	x29, x30, [sp, #-16]!
+	bl	faults
+	ldp	x29, x30, [sp], #16
+	ldr_at	x0, usage
+	ldr_at	x1, usage+8
+	mov	x2, #0x4240			/* 1000000 */
+	movk	x2, #0xf, lsl #16
+	madd	x0, x0, x2, x1
 	ret
 
 /* Where the instruction at x0 is in this program's file, or -1 when it is in none of it. */

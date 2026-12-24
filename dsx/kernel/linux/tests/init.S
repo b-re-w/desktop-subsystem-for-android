@@ -498,6 +498,8 @@
 /* How long the thirty-fourth check runs code of its own: how often, and the turns of each. */
 #define OWN_TIMES	1024
 #define OWN_TURNS	0x100000
+/* The microseconds of it that are counted as its own then. */
+#define OWN_LEAST	50000
 
 /* Where a process's own count of faults is in what getrusage writes. */
 #define USAGE_FAULTS	64
@@ -597,7 +599,7 @@
  * are far fewer.
  */
 #define DATA_KEPT	((2 << 20) / PAGE)
-/* Where in this file the thirty-ninth check is, for what it says when it fails there. */
+/* Where in this file a check is, for what it says when it fails there. */
 #define DATA_STEP	movl	$__LINE__, data_step(%rip)
 #define DATA_KEPT_AT	5000
 #define NUMBERS		(80 * PAGE)
@@ -2901,21 +2903,30 @@ probed_fault_after:
 	jne	failed
 2:
 	/*
-	 * 34. The kernel's clock sees which code ran only when it ticks, so the program's own code
-	 * runs until a tick found it. In all its turns, about a third of a second, many ticks come.
+	 * 34. The kernel's clock may see which code ran only when it ticks, so the program's own code
+	 * runs until OWN_LEAST of it was counted. In all its turns, about a third of a second, many
+	 * ticks come, and all it asks meanwhile takes far less.
 	 */
 	movl	$176, %ebx
 	movl	$OWN_TIMES, %ebp
+	call	faults
+	imulq	$1000000, usage(%rip), %r14
+	addq	usage + 8(%rip), %r14
 1:	movl	$OWN_TURNS, %ecx
 3:	decl	%ecx
 	jnz	3b
 	call	faults
-	movq	usage(%rip), %rax
-	orq	usage + 8(%rip), %rax
-	jnz	4f
+	imulq	$1000000, usage(%rip), %rax
+	addq	usage + 8(%rip), %rax
+	subq	%r14, %rax
+	cmpq	$OWN_LEAST, %rax
+	jge	4f
 	decl	%ebp
 	jnz	1b
-	jmp	failed
+	DATA_STEP
+	leaq	(%r14,%rax), %rdx
+	movq	%r14, %rax
+	jmp	counts_failed
 4:
 
 	/*
@@ -3406,18 +3417,22 @@ probed_fault_after:
 	call	file_pages
 	testq	%rax, %rax
 	js	data_failed
-	subq	%r14, %rax
-	cmpq	$DATA_KEPT, %rax
-	jg	data_failed
+	movq	%rax, %rdx
+	movq	%r14, %rax
+	movq	%rdx, %rcx
+	subq	%rax, %rcx
+	cmpq	$DATA_KEPT, %rcx
+	jg	counts_failed
 	DATA_STEP
 	call	free_pages
 	testq	%rax, %rax
 	js	data_failed
 	movq	%rax, %rdx
 	movq	free_before(%rip), %rax
-	subq	%rdx, %rax
-	cmpq	$DATA_KEPT, %rax
-	jg	data_failed
+	movq	%rax, %rcx
+	subq	%rdx, %rcx
+	cmpq	$DATA_KEPT, %rcx
+	jg	counts_failed
 	movl	$1, %eax		/* write */
 	movl	$1, %edi
 	leaq	kept_none_line(%rip), %rsi
@@ -5302,6 +5317,39 @@ data_failed:
 	rep movsb
 	movq	%r14, %rax
 	negq	%rax
+	call	hex
+	movb	$'\n', (%rdi)
+	incq	%rdi
+	leaq	failure_room(%rip), %rsi
+	movq	%rdi, %rdx
+	subq	%rsi, %rdx
+	movl	$1, %eax		/* write */
+	movl	$1, %edi
+	syscall
+	jmp	failed
+
+/*
+ * What was counted moved too far or not far enough from rax to rdx: it says the line of this file
+ * and both numbers, then fails with the code in ebx.
+ */
+counts_failed:
+	movq	%rax, %r14
+	movq	%rdx, %r13
+	leaq	failure_room(%rip), %rdi
+	leaq	counts_failure(%rip), %rsi
+	movl	$(counts_failure_end - counts_failure), %ecx
+	rep movsb
+	movl	data_step(%rip), %eax
+	call	hex
+	leaq	counts_first(%rip), %rsi
+	movl	$(counts_first_end - counts_first), %ecx
+	rep movsb
+	movq	%r14, %rax
+	call	hex
+	leaq	counts_then(%rip), %rsi
+	movl	$(counts_then_end - counts_then), %ecx
+	rep movsb
+	movq	%r13, %rax
 	call	hex
 	movb	$'\n', (%rdi)
 	incq	%rdi
@@ -9835,6 +9883,15 @@ data_failure_end:
 data_returned:
 	.ascii	" of init.S, the call there returning minus 0x"
 data_returned_end:
+counts_failure:
+	.ascii	"init: failed at line 0x"
+counts_failure_end:
+counts_first:
+	.ascii	" of init.S, which counted 0x"
+counts_first_end:
+counts_then:
+	.ascii	" and then 0x"
+counts_then_end:
 vmstat_path:
 	.asciz	"/proc/vmstat"
 file_pages_word:
