@@ -408,6 +408,14 @@ message SetTasksShown {
   repeated int32 task_ids = 1;
 }
 
+// Says which processes of the caller's guest the window manager's graphics renderer waits for
+// before it ends while Android rests (see the control protocol's GraphicsWaits). The window
+// manager sends it on each change, with the whole list. The service passes it to a guest that
+// is up, and to one that connects again.
+message SetGraphicsWaits {
+  repeated uint32 process_ids = 1;
+}
+
 // Says whether the caller's window manager can turn the host's three- and four-finger touch
 // gestures off (Settings.touch_gestures_off): `state` is "unsupported", "available" or
 // "failed", and `problem` says why while it is "failed". The window manager sends it when
@@ -1893,6 +1901,9 @@ message Task {
   // TaskUpdated.non_resizeable): its window changes size only from its corners, keeping its
   // shape, and turns between portrait and landscape.
   bool non_resizeable = 42;
+  // The user ID the task's app runs as in Android (see the control protocol's
+  // TaskUpdated.uid); 0 when not known.
+  uint32 uid = 43;
 }
 
 // An app overlay window: a window an app adds over other apps with Android's "display over
@@ -4062,6 +4073,7 @@ message Request {
     SetWindowsShown set_windows_shown = 20;
     SetTasksShown set_tasks_shown = 47;
     SetDisplayVsync set_display_vsync = 845;
+    SetGraphicsWaits set_graphics_waits = 846;
     FreezeSession freeze_session = 21;
     WatchLinks watch_links = 25;
     OpenFile open_file = 26;
