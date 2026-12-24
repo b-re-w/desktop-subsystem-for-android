@@ -60,7 +60,7 @@ use dsx_syscall::channel::{Socket, STATE};
 use dsx_syscall::{Channel, Frame, Reply, Request};
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard, OnceLock, TryLockError};
 use std::time::Duration;
 
@@ -245,6 +245,10 @@ pub trait Process: Send + Sync + 'static {
     fn settle_noting(&self, _long: std::time::Duration, _note: &dyn Fn(&str)) -> bool {
         self.settle()
     }
+
+    /// Keeps `held` until the process has ended, so that no code runs in it any more, and drops it
+    /// then: at once when it ended before. This waits for nothing.
+    fn keep(&self, held: Box<dyn Send + Sync>);
 
     /// The host's number of the process.
     fn host_id(&self) -> u32;
@@ -615,6 +619,10 @@ struct Space<H: Host> {
     queue_pages: u64,
     /// The process's queue of changes, once the process exists.
     queue: Option<Changes>,
+    /// What says when the queue's pages are the kernel's again ([`Spaces::close`]).
+    queue_held: Arc<QueueHeld>,
+    /// The queues of the process, with the process.
+    reads: Option<Arc<Reads>>,
     /// The changes that found the queue full or the process not there yet, oldest first.
     /// They go into the queue, in order, before a thread of the process runs. A page of a file
     /// is here as the page of the kernel's that it is ([`Space::for_process`]).
@@ -808,6 +816,60 @@ impl<P: Process> Aways<P> {
     }
 }
 
+/// The queues of closed spaces whose processes are gone, for [`Spaces::free_queues`]. Nothing else is
+/// locked under `free`.
+#[derive(Default)]
+struct Queues {
+    free: Mutex<VecDeque<u64>>,
+    told: OnceLock<Box<dyn Fn() + Send + Sync>>,
+}
+
+/// The queue at `at`, for as long as its space is there or a process may read and write it.
+struct QueueHeld {
+    at: u64,
+    /// The kernel closed the space, and hears when the last hold goes.
+    closed: AtomicBool,
+    queues: Arc<Queues>,
+}
+
+impl QueueHeld {
+    /// The space's own hold goes. `true` when it was the last one.
+    fn close(self: Arc<Self>) -> bool {
+        self.closed.store(true, Ordering::Relaxed);
+        Arc::into_inner(self)
+            .map(|last| last.closed.store(false, Ordering::Relaxed))
+            .is_some()
+    }
+}
+
+impl Drop for QueueHeld {
+    fn drop(&mut self) {
+        if !self.closed.load(Ordering::Relaxed) {
+            return;
+        }
+        locked(&self.queues.free).push_back(self.at);
+        if let Some(told) = self.queues.told.get() {
+            told();
+        }
+    }
+}
+
+/// The queues one process may read and write: that of its space, and while it goes on with another
+/// program that one's as well. The process has a hold on this until it ended ([`Process::keep`]).
+#[derive(Default)]
+struct Reads(Mutex<Vec<Arc<QueueHeld>>>);
+
+impl Reads {
+    fn add(&self, queue: &Arc<QueueHeld>) {
+        locked(&self.0).push(queue.clone());
+    }
+
+    /// The process said that it has another queue than `queue` now.
+    fn done_with(&self, queue: &Arc<QueueHeld>) {
+        locked(&self.0).retain(|held| !Arc::ptr_eq(held, queue));
+    }
+}
+
 /// The times one thread said it ran, no longer together than what `passed`: its process wrote them,
 /// which may be anybody's.
 fn possible([own, host]: [u64; 2], passed: std::time::Duration) -> [u64; 2] {
@@ -980,6 +1042,8 @@ pub struct Guests<H: Host = ThisHost> {
     own_pieces: Mutex<BTreeMap<u64, u64>>,
     /// The threads that were let go, on a host whose threads run free ([`Host::runs_free`]).
     aways: Arc<Aways<H::Process>>,
+    /// The queues that are the kernel's again.
+    queues: Arc<Queues>,
     /// Where every process keeps its own pages, on a host whose processes keep them side by side
     /// ([`Host::OWN_SLOTS`]).
     places: OnceLock<Arc<Mutex<Places>>>,
@@ -1005,6 +1069,7 @@ impl<H: Host> Guests<H> {
             moves: Moves::default(),
             own_pieces: Mutex::default(),
             aways: Arc::new(Aways::new()),
+            queues: Arc::default(),
             places: OnceLock::new(),
             speed: Mutex::default(),
             asking: Mutex::default(),
@@ -1896,12 +1961,19 @@ impl<H: Host> Space<H> {
         queue_at: u64,
         queue_pages: u64,
         places: Option<Arc<Mutex<Places>>>,
+        queues: Arc<Queues>,
     ) -> Self {
         Self {
             memory,
             queue_at,
             queue_pages,
             queue: None,
+            queue_held: Arc::new(QueueHeld {
+                at: queue_at,
+                closed: AtomicBool::new(false),
+                queues,
+            }),
+            reads: None,
             late: VecDeque::new(),
             last_drop: None,
             early: Vec::new(),
@@ -2231,6 +2303,10 @@ impl<H: Host> Space<H> {
             next.queue_pages,
         ));
         next.guest = self.guest.take();
+        next.reads = self.reads.take();
+        if let Some(reads) = &next.reads {
+            reads.done_with(&self.queue_held);
+        }
     }
 
     /// Moves late changes into the queue while it has room. `true` when none is left. The process
@@ -2355,7 +2431,7 @@ impl<H: Host> Spaces for Guests<H> {
         let space = held.made;
         // The process starts with the space's first thread: a space the kernel makes and
         // never runs costs no host process.
-        let made = Space::new(memory, queue_at, queue_pages, places);
+        let made = Space::new(memory, queue_at, queue_pages, places, self.queues.clone());
         held.spaces.insert(space, Arc::new(Mutex::new(made)));
         Some(space)
     }
@@ -2687,7 +2763,7 @@ impl<H: Host> Spaces for Guests<H> {
         }
     }
 
-    fn close(&self, space: u64, shared: bool) {
+    fn close(&self, space: u64, shared: bool) -> bool {
         let _timed = Timed::End {
             space,
             started: std::time::Instant::now(),
@@ -2716,7 +2792,36 @@ impl<H: Host> Spaces for Guests<H> {
         for (_, known) in gone.0.values() {
             self.spent_by(known);
         }
-        drop(gone);
+        let (threads, Some(its)) = gone else {
+            return true;
+        };
+        // Somebody may have found the space in the list before and come to it only now, or wait for
+        // its process at this moment. They find neither here any more: nothing is queued where the
+        // pages may be another's by then.
+        let (guest, reads, queue) = {
+            let mut its = locked(&its);
+            its.queue = None;
+            (its.guest.take(), its.reads.take(), its.queue_held.clone())
+        };
+        // Whoever waits for the process holds it too, and it goes through its queue meanwhile. So
+        // does one that nobody holds, until the host has ended it.
+        drop((threads, guest, reads));
+        // The space's own hold is one that others may keep for a moment longer.
+        drop(its);
+        queue.close()
+    }
+
+    fn free_queues(&self, queues: &mut [u64]) -> usize {
+        let mut free = locked(&self.queues.free);
+        let count = queues.len().min(free.len());
+        for (place, at) in queues.iter_mut().zip(free.drain(..count)) {
+            *place = at;
+        }
+        count
+    }
+
+    fn on_free_queue(&self, told: Box<dyn Fn() + Send + Sync>) {
+        let _ = self.queues.told.set(told);
     }
 
     fn map(&self, space: u64, guest: u64, pages: u64, at: u64, access: Access) {
@@ -2939,6 +3044,12 @@ impl<H: Host> Spaces for Guests<H> {
             changes_at,
             changes_pages,
         };
+        // One that ends before it says that it has the new queue may have read it all the same.
+        let queue = locked(&next).queue_held.clone();
+        if let Some(reads) = &locked(&old).reads {
+            reads.add(&queue);
+        }
+        drop(queue);
         let renewed = |it: &Request| (*it == Request::Renewed).then_some(());
         let passed = known.apply() && known.ask(renew, renewed).is_some();
         let (mut old, mut next) = (locked(&old), locked(&next));
@@ -2982,6 +3093,7 @@ impl<H: Host> Spaces for Guests<H> {
                 (known.guest.is_none()).then_some((
                     known.queue_at,
                     known.queue_pages,
+                    known.queue_held.clone(),
                     Begins {
                         host_at: known.host_at,
                         barriers: known.barriers,
@@ -2989,13 +3101,17 @@ impl<H: Host> Spaces for Guests<H> {
                 ))
             };
             let mut fresh = match unstarted {
-                Some((queue_at, queue_pages, begins)) => {
+                Some((queue_at, queue_pages, queue, begins)) => {
                     let starting = std::time::Instant::now();
                     let guest = (self.host)
                         .start(&memory, queue_at, queue_pages, begins)
                         .ok()?;
                     starts = Some(starting);
-                    Some((Arc::new(guest), begins))
+                    // Also one that is let go of below has the queue until it ended.
+                    let reads = Arc::new(Reads::default());
+                    reads.add(&queue);
+                    guest.keep(Box::new(reads.clone()));
+                    Some((Arc::new(guest), reads, begins))
                 }
                 None => None,
             };
@@ -3007,8 +3123,8 @@ impl<H: Host> Spaces for Guests<H> {
             // stays, and the one started here ends when it is let go of.
             match (known.guest.clone(), fresh.take()) {
                 // It registered barriers meanwhile, which a process is only started with.
-                (None, Some((_, begins))) if known.barriers != begins.barriers => continue,
-                (None, Some((guest, begins))) => {
+                (None, Some((_, _, begins))) if known.barriers != begins.barriers => continue,
+                (None, Some((guest, reads, begins))) => {
                     // Its queue does not move while it has no process; where the host's pages
                     // are may have.
                     known.queue = Some(Changes::new(
@@ -3017,6 +3133,7 @@ impl<H: Host> Spaces for Guests<H> {
                         known.queue_pages,
                     ));
                     known.guest = Some(guest.clone());
+                    known.reads = Some(reads);
                     // What it begins with is whatever this process has, or was started with.
                     known.level = None;
                     self.level(&mut known);
@@ -3788,6 +3905,8 @@ mod tests {
             false
         }
 
+        fn keep(&self, _held: Box<dyn Send + Sync>) {}
+
         fn host_id(&self) -> u32 {
             0
         }
@@ -3960,7 +4079,7 @@ mod tests {
     fn space(queue: bool) -> Space<NoHost> {
         let pool = Arc::new(Pool::create(4 * VIEW).unwrap());
         pool.commit(0, VIEW).unwrap();
-        let mut space = Space::new(pool.clone(), 0, 1, None);
+        let mut space = Space::new(pool.clone(), 0, 1, None, Arc::default());
         if queue {
             space.queue = Some(Changes::new(pool, 0, 1));
         }
@@ -4032,6 +4151,8 @@ mod tests {
         fn settle(&self) -> bool {
             false
         }
+
+        fn keep(&self, _held: Box<dyn Send + Sync>) {}
 
         fn host_id(&self) -> u32 {
             0
@@ -4112,7 +4233,7 @@ mod tests {
     fn space_with_pieces() -> (Space<PieceHost>, Arc<Holder>) {
         let pool = Arc::new(Pool::create(4 * VIEW).unwrap());
         pool.commit(0, VIEW).unwrap();
-        let mut space = Space::new(pool.clone(), 0, 1, None);
+        let mut space = Space::new(pool.clone(), 0, 1, None, Arc::default());
         space.queue = Some(Changes::new(pool, 0, 1));
         let guest = Arc::new(Holder::default());
         space.guest = Some(guest.clone());
@@ -4206,7 +4327,8 @@ mod tests {
         old.change(Change::Take { at: VIEW });
         old.change(pools(2 * VIEW));
 
-        let mut next: Space<PieceHost> = Space::new(old.memory.clone(), PAGE, 1, None);
+        let mut next: Space<PieceHost> =
+            Space::new(old.memory.clone(), PAGE, 1, None, Arc::default());
         next.change(pools(VIEW));
         old.goes_on_in(&mut next);
         assert!(old.late.is_empty() && old.guest.is_none());
@@ -4298,7 +4420,7 @@ mod tests {
         let pool = Arc::new(Pool::create(4 * VIEW).unwrap());
         pool.commit(0, VIEW).unwrap();
         let places = Arc::new(Mutex::new(Places::new(pool.len())));
-        let mut space = Space::new(pool.clone(), 0, 1, Some(places));
+        let mut space = Space::new(pool.clone(), 0, 1, Some(places), Arc::default());
         space.queue = Some(Changes::new(pool, 0, 1));
         space
     }

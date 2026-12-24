@@ -47,6 +47,7 @@ const LONG: Duration = Duration::from_secs(30);
 /// started it with to the status it ends with.
 pub fn main(input: impl BufRead) -> i32 {
     crate::crash::follow_kernel();
+    crate::crash::end_with_panics();
     live(input, run)
 }
 

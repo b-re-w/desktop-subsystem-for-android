@@ -797,6 +797,31 @@ fn fr48_the_kernel_side_stops_waiting_when_a_guest_process_ends() {
     assert_eq!(guest.wait().unwrap().code(), Some(3));
 }
 
+/// The process's control thread panics at a change that the kernel never made, and the kernel's side
+/// waits for that thread's word. Only the end of the whole process can tell it that none comes.
+#[test]
+fn nfr5_whoever_waits_for_a_guest_process_that_panics_is_told_by_its_end() {
+    if !hypervisor() {
+        return;
+    }
+    let pool = Arc::new(Pool::create(16 * PAGE).unwrap());
+    pool.commit(0, 2 * PAGE).unwrap();
+    let guest = Arc::new(Guest::start(Path::new(HOST), &pool, 0, 2).unwrap());
+    started(guest.channel.next());
+    // The count of a change whose record is all zeros.
+    pool.write(0, &1u64.to_le_bytes()).unwrap();
+    let (tell, told) = std::sync::mpsc::channel();
+    let asked = guest.clone();
+    // Not joined: without the process's end it never comes back.
+    std::thread::spawn(move || tell.send(asked.settle()));
+    let settled = told.recv_timeout(std::time::Duration::from_secs(20));
+    assert_eq!(
+        settled,
+        Ok(false),
+        "the process lived on without the thread that answers the kernel"
+    );
+}
+
 #[test]
 fn fr48_a_guest_process_ends_when_the_kernel_side_lets_go_of_it() {
     if !hypervisor() {

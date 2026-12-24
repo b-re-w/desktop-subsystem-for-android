@@ -79,9 +79,24 @@ struct ending {
 
 static void space_end(unsigned long space, unsigned long queue, bool shared)
 {
-	/* The host lets go of the pages before the kernel has them back. */
-	hosted_host->space_close(space, shared);
-	free_pages(queue, HOSTED_QUEUE_ORDER);
+	/*
+	 * The host's process has the pages of its queue until it ended, and may still be at the
+	 * changes in them. Nobody waits for that here: the host names them then.
+	 */
+	if (hosted_host->space_close(space, shared))
+		free_pages(queue, HOSTED_QUEUE_ORDER);
+}
+
+void hosted_queue_interrupt(void)
+{
+	unsigned long queues[16];
+	unsigned long count, at;
+
+	do {
+		count = hosted_host->queues_free(queues, ARRAY_SIZE(queues));
+		for (at = 0; at < count && at < ARRAY_SIZE(queues); at++)
+			free_pages((unsigned long)__va(queues[at]), HOSTED_QUEUE_ORDER);
+	} while (count == ARRAY_SIZE(queues));
 }
 
 static LIST_HEAD(endings);

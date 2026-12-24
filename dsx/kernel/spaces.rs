@@ -59,7 +59,8 @@ pub trait Spaces: Sync {
     /// kernel reports to whoever asked for the process as being out of memory.
     ///
     /// The kernel gives the space `queue_pages` zeroed pages of its memory from `queue_at`,
-    /// which are the host's to use until the space is closed.
+    /// which are the host's to use until the space is closed and its process gone
+    /// ([`Spaces::close`]).
     fn open(&self, queue_at: u64, queue_pages: u64) -> Option<u64>;
 
     /// Where the bytes of each page of the kernel's memory are, on a host that puts some into
@@ -186,7 +187,20 @@ pub trait Spaces: Sync {
     /// The kernel has no use for the space any more. Nothing of it is named again. With
     /// `shared`, another space may have pages that this one had, and the bytes of those are
     /// brought into the kernel's memory first.
-    fn close(&self, space: u64, shared: bool);
+    ///
+    /// `true` when the pages of the space's queue are the kernel's again. `false` when its process
+    /// has yet to end, which this does not wait for: the process may read and write them until
+    /// then, and [`Spaces::free_queues`] names them once it is gone.
+    fn close(&self, space: u64, shared: bool) -> bool;
+
+    /// The queues of closed spaces whose processes are gone since the kernel last called, by where
+    /// each begins, as many as fit in `queues`. How many; those left over come with the next call.
+    fn free_queues(&self, _queues: &mut [u64]) -> usize {
+        0
+    }
+
+    /// What the host calls once there is one more of them. Called once, before any space is closed.
+    fn on_free_queue(&self, _told: Box<dyn Fn() + Send + Sync>) {}
 
     /// `pages` pages of the kernel's physical memory from byte `at` appear at the address
     /// `guest`, replacing whatever was there, for the process to use as `access` says.
@@ -790,7 +804,9 @@ impl Spaces for NoSpaces {
         None
     }
 
-    fn close(&self, _space: u64, _shared: bool) {}
+    fn close(&self, _space: u64, _shared: bool) -> bool {
+        true
+    }
 
     fn map(&self, _space: u64, _guest: u64, _pages: u64, _at: u64, _access: Access) {}
 
@@ -959,8 +975,9 @@ impl Spaces for Recorded {
         Some(space)
     }
 
-    fn close(&self, space: u64, _shared: bool) {
+    fn close(&self, space: u64, _shared: bool) -> bool {
         self.record().open.remove(&space);
+        true
     }
 
     fn map(&self, space: u64, guest: u64, pages: u64, at: u64, access: Access) {
