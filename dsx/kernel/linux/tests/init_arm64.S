@@ -183,7 +183,9 @@
  * many pages at a time: an eighth as many reads as pages at most, as /proc/self/mountstats
  * counts them. The host's file of that file holds none of what it wrote, only
  * cipher text. A file it removes leaves its host's file, empty, for the next file of the
- * number. tests/disk.sh makes the disk; a kernel that was given none passes over the check.
+ * number. The ext4 is mounted with `discard`, as Android's is: a block of the disk that held a
+ * file reads as zeros once the file is removed, as the host has its room again.
+ * tests/disk.sh makes the disk; a kernel that was given none passes over the check.
  *
  * Then it checks that the kernel's own code takes interrupts: 40. two threads on two processors
  * each have the kernel make the other pass a barrier, again and again, at the same time, so that
@@ -6503,7 +6505,7 @@ checks_38:
 	addr	x1, meta_root
 	addr	x2, ext4_name
 	mov	x3, #0
-	mov	x4, #0
+	addr	x4, meta_options
 	DATA_STEP
 	call_kernel mount
 	cbnz	x0, data_failed
@@ -6874,6 +6876,108 @@ checks_38:
 	mov	x0, #1
 	addr	x1, reused_line
 	ldr	x2, =(reused_line_end - reused_line)
+	DATA_STEP
+	call_kernel write
+	/* A file on the ext4's own disk, whose first block is looked at on that disk. */
+	addr	x0, text
+	ldr	x1, =DATA_PLAIN
+	mov	x2, #(TEXT_SIZE / 8)
+1:	str	x1, [x0], #8
+	subs	x2, x2, #1
+	b.ne	1b
+	addr	x0, freed_path
+	DATA_STEP
+	bl	open_new
+	b.mi	data_failed
+	mov	x0, x22
+	addr	x1, text
+	mov	x2, #TEXT_SIZE
+	DATA_STEP
+	call_kernel write
+	cmp	x0, #TEXT_SIZE
+	b.ne	data_failed
+	mov	x0, x22
+	DATA_STEP
+	call_kernel fsync
+	cbnz	x0, data_failed
+	str_at	xzr, about_file
+	mov	x0, x22
+	mov	x1, #1			/* FIBMAP */
+	addr	x2, about_file
+	DATA_STEP
+	call_kernel ioctl
+	cbnz	x0, data_failed
+	ldr_at	x25, about_file
+	cbz	x25, data_failed
+	mov	x9, #PAGE
+	mul	x25, x25, x9
+	mov	x0, x22
+	DATA_STEP
+	call_kernel close
+	mov	x0, #0
+	mov	x1, #PAGE
+	mov	x2, #READ_WRITE
+	mov	x3, #MAP_OWN
+	mov	x4, #-1
+	mov	x5, #0
+	DATA_STEP
+	call_kernel mmap
+	cmp	x0, #0
+	b.mi	data_failed
+	mov	x23, x0
+	mov	x0, #AT_FDCWD		/* past the kernel's own pages of it */
+	addr	x1, meta_path
+	mov	x2, #0x10000		/* O_DIRECT */
+	mov	x3, #0
+	DATA_STEP
+	call_kernel openat
+	cmp	x0, #0
+	b.mi	data_failed
+	mov	x22, x0
+	mov	x1, x23
+	mov	x2, #PAGE
+	mov	x3, x25
+	DATA_STEP
+	call_kernel pread64
+	cmp	x0, #PAGE
+	b.ne	data_failed
+	ldr	x0, [x23]
+	ldr	x9, =DATA_PLAIN
+	cmp	x0, x9
+	b.ne	data_failed
+	mov	x0, #AT_FDCWD
+	addr	x1, freed_path
+	mov	x2, #0
+	DATA_STEP
+	call_kernel unlinkat
+	cbnz	x0, data_failed
+	call_kernel sync
+	/* ext4 tells the disk of it in a thread of its own, soon after the removal is on the disk. */
+	mov	w24, #500
+7:	mov	x0, x22
+	mov	x1, x23
+	mov	x2, #PAGE
+	mov	x3, x25
+	DATA_STEP
+	call_kernel pread64
+	cmp	x0, #PAGE
+	b.ne	data_failed
+	ldr	x0, [x23]
+	cbz	x0, 8f
+	subs	w24, w24, #1
+	b.eq	data_failed
+	addr	x0, short_sleep
+	mov	x1, #0
+	call_kernel nanosleep
+	b	7b
+8:	mov	x0, x22
+	call_kernel close
+	mov	x0, x23
+	mov	x1, #PAGE
+	call_kernel munmap
+	mov	x0, #1
+	addr	x1, freed_line
+	ldr	x2, =(freed_line_end - freed_line)
 	DATA_STEP
 	call_kernel write
 data_done:
@@ -10961,6 +11065,10 @@ meta_path:
 	.asciz	"/meta"
 meta_root:
 	.asciz	"/meta_root"
+meta_options:
+	.asciz	"discard"
+freed_path:
+	.asciz	"/meta_root/freed"
 ext4_name:
 	.asciz	"ext4"
 data_root:
@@ -10998,6 +11106,9 @@ cipher_line_end:
 reused_line:
 	.ascii	"init: a file of /data that was removed left its host file for the next\n"
 reused_line_end:
+freed_line:
+	.ascii	"init: what a removed file had on the disk of /data is the host's again\n"
+freed_line_end:
 ahead_line:
 	.ascii	"init: a mapped file of /data was read from the host many pages at a time\n"
 ahead_line_end:

@@ -176,7 +176,9 @@
  * many pages at a time: an eighth as many reads as pages at most, as /proc/self/mountstats
  * counts them. The host's file of that file holds none of what it wrote, only
  * cipher text. A file it removes leaves its host's file, empty, for the next file of the
- * number. tests/disk.sh makes the disk; a kernel that was given none passes over the check.
+ * number. The ext4 is mounted with `discard`, as Android's is: a block of the disk that held a
+ * file reads as zeros once the file is removed, as the host has its room again.
+ * tests/disk.sh makes the disk; a kernel that was given none passes over the check.
  *
  * Then it checks that the kernel's own code takes interrupts: 40. two threads on two processors
  * each have the kernel make the other pass a barrier, again and again, at the same time, so that
@@ -329,6 +331,7 @@
 #define CONTEXT_CR2	216
 /* What a disk is asked to forget: where it begins, and how many bytes. */
 #define BLKDISCARD	0x1277
+#define FIBMAP		1
 /* The thirty-third check: what a kind of event asks for, and how it is given a BPF program. */
 #define PERF_EVENT_OPEN	298
 /* How many of its instructions have a probe. */
@@ -588,6 +591,7 @@
 #define BTF_MAGIC_AND_VERSION	0x0001eb9f	/* and no flags */
 /* The eighteenth check: how often each thing is done, and where struct stat has what. */
 #define LOOKS		500
+#define O_DIRECT	0x4000
 #define O_DIRECTORY	0x10000
 #define EPERM		1
 #define ENOENT		2
@@ -3267,7 +3271,7 @@ probed_fault_after:
 	leaq	meta_root(%rip), %rsi
 	leaq	ext4_name(%rip), %rdx
 	xorl	%r10d, %r10d
-	xorl	%r8d, %r8d
+	leaq	meta_options(%rip), %r8
 	DATA_STEP
 	syscall
 	testq	%rax, %rax
@@ -3679,6 +3683,120 @@ probed_fault_after:
 	movl	$1, %edi
 	leaq	reused_line(%rip), %rsi
 	movl	$(reused_line_end - reused_line), %edx
+	DATA_STEP
+	syscall
+	/* A file on the ext4's own disk, whose first block is looked at on that disk. */
+	leaq	text(%rip), %rdi
+	movabsq	$DATA_PLAIN, %rax
+	movl	$(TEXT_SIZE / 8), %ecx
+	rep stosq
+	leaq	freed_path(%rip), %rdi
+	DATA_STEP
+	call	open_new
+	js	data_failed
+	movl	$1, %eax		/* write */
+	movq	%r12, %rdi
+	leaq	text(%rip), %rsi
+	movl	$TEXT_SIZE, %edx
+	DATA_STEP
+	syscall
+	cmpq	$TEXT_SIZE, %rax
+	jne	data_failed
+	movl	$74, %eax		/* fsync */
+	movq	%r12, %rdi
+	DATA_STEP
+	syscall
+	testq	%rax, %rax
+	jnz	data_failed
+	movq	$0, about_file(%rip)
+	movl	$16, %eax		/* ioctl */
+	movq	%r12, %rdi
+	movl	$FIBMAP, %esi
+	leaq	about_file(%rip), %rdx
+	DATA_STEP
+	syscall
+	testq	%rax, %rax
+	jnz	data_failed
+	movl	about_file(%rip), %r15d
+	testq	%r15, %r15
+	jz	data_failed
+	imulq	$PAGE, %r15
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	DATA_STEP
+	syscall
+	movl	$9, %eax		/* mmap */
+	xorl	%edi, %edi
+	movl	$PAGE, %esi
+	movl	$READ_WRITE, %edx
+	movl	$MAP_OWN, %r10d
+	movq	$-1, %r8
+	xorl	%r9d, %r9d
+	DATA_STEP
+	syscall
+	testq	%rax, %rax
+	js	data_failed
+	movq	%rax, %r13
+	movl	$2, %eax		/* open, past the kernel's own pages of it */
+	leaq	meta_path(%rip), %rdi
+	movl	$O_DIRECT, %esi
+	DATA_STEP
+	syscall
+	testq	%rax, %rax
+	js	data_failed
+	movq	%rax, %r12
+	movl	$17, %eax		/* pread64 */
+	movq	%r12, %rdi
+	movq	%r13, %rsi
+	movl	$PAGE, %edx
+	movq	%r15, %r10
+	DATA_STEP
+	syscall
+	cmpq	$PAGE, %rax
+	jne	data_failed
+	movabsq	$DATA_PLAIN, %rdx
+	cmpq	%rdx, (%r13)
+	jne	data_failed
+	movl	$87, %eax		/* unlink */
+	leaq	freed_path(%rip), %rdi
+	DATA_STEP
+	syscall
+	testq	%rax, %rax
+	jnz	data_failed
+	movl	$162, %eax		/* sync */
+	syscall
+	/* ext4 tells the disk of it in a thread of its own, soon after the removal is on the disk. */
+	movl	$500, %r14d
+7:	movl	$17, %eax		/* pread64 */
+	movq	%r12, %rdi
+	movq	%r13, %rsi
+	movl	$PAGE, %edx
+	movq	%r15, %r10
+	DATA_STEP
+	syscall
+	cmpq	$PAGE, %rax
+	jne	data_failed
+	movq	(%r13), %rax
+	testq	%rax, %rax
+	jz	8f
+	decl	%r14d
+	jz	data_failed
+	movl	$35, %eax		/* nanosleep */
+	leaq	short_sleep(%rip), %rdi
+	xorl	%esi, %esi
+	syscall
+	jmp	7b
+8:	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	syscall
+	movl	$11, %eax		/* munmap */
+	movq	%r13, %rdi
+	movl	$PAGE, %esi
+	syscall
+	movl	$1, %eax		/* write */
+	movl	$1, %edi
+	leaq	freed_line(%rip), %rsi
+	movl	$(freed_line_end - freed_line), %edx
 	DATA_STEP
 	syscall
 data_done:
@@ -10695,6 +10813,10 @@ meta_path:
 	.asciz	"/meta"
 meta_root:
 	.asciz	"/meta_root"
+meta_options:
+	.asciz	"discard"
+freed_path:
+	.asciz	"/meta_root/freed"
 ext4_name:
 	.asciz	"ext4"
 data_root:
@@ -10741,6 +10863,9 @@ cipher_line_end:
 reused_line:
 	.ascii	"init: a file of /data that was removed left its host file for the next\n"
 reused_line_end:
+freed_line:
+	.ascii	"init: what a removed file had on the disk of /data is the host's again\n"
+freed_line_end:
 ahead_line:
 	.ascii	"init: a mapped file of /data was read from the host many pages at a time\n"
 ahead_line_end:
