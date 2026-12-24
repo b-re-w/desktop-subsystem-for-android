@@ -175,9 +175,9 @@ mod tests {
     /// Which of the two it is `other` says itself, by having its claim or by waiting for one to
     /// end, so it does not matter how long its thread takes to run.
     fn goes_on(moves: &Moves, first: Claim<'_>, other: impl Fn(&Moves) + Send) -> bool {
-        let done = AtomicBool::new(false);
+        let done = &AtomicBool::new(false);
         std::thread::scope(|scope| {
-            scope.spawn(|| {
+            scope.spawn(move || {
                 other(moves);
                 let _claims = moves.claims();
                 done.store(true, Ordering::Relaxed);
