@@ -663,6 +663,14 @@ pub struct OpenShell {
     /// standard output and standard error apart and passes bytes unchanged, for pipelines.
     #[prost(bool, tag = "4")]
     pub pty: bool,
+    /// The folder of the guest the shell starts in: a path there, `~` or `~/...` for the user's
+    /// home, or what else the guest's program knows a folder by. Empty for the home.
+    #[prost(string, tag = "5")]
+    pub folder: ::prost::alloc::string::String,
+    /// What a folder that is not there does: with this the shell starts in the home and says so,
+    /// and without it no shell starts.
+    #[prost(bool, tag = "6")]
+    pub folder_or_home: bool,
 }
 /// On a shell connection (OpenShell), client to service: bytes for the shell's standard input.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]

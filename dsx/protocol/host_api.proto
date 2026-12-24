@@ -672,6 +672,12 @@ message OpenShell {
   // True when the client is a terminal: the shell gets a terminal of its own. False keeps
   // standard output and standard error apart and passes bytes unchanged, for pipelines.
   bool pty = 4;
+  // The folder of the guest the shell starts in: a path there, `~` or `~/...` for the user's
+  // home, or what else the guest's program knows a folder by. Empty for the home.
+  string folder = 5;
+  // What a folder that is not there does: with this the shell starts in the home and says so,
+  // and without it no shell starts.
+  bool folder_or_home = 6;
 }
 
 // On a shell connection (OpenShell), client to service: bytes for the shell's standard input.
