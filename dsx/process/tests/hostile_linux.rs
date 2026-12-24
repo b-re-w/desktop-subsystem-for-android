@@ -6,9 +6,16 @@ use dsx_memory::{fixed_file, Pool, PAGE};
 use dsx_syscall::Channel;
 use std::os::fd::{AsRawFd, RawFd};
 
-/// Has another process, which holds `file` as a guest process does, cut it to nothing, then to a
-/// page, and then make it longer. Returns whether it failed at all of it.
-fn another_cannot_resize(file: RawFd, len: u64) -> bool {
+/// Has another process, which holds `file` as a guest process does, cut it to nothing, then to
+/// less than a page, and then make it longer than it is. Returns whether it failed at all of it.
+fn another_cannot_resize(file: RawFd) -> bool {
+    // SAFETY: zeroed is a valid value of the plain structure, which the call fills.
+    let len = unsafe {
+        let mut about: libc::stat = std::mem::zeroed();
+        assert_eq!(libc::fstat(file, &mut about), 0);
+        about.st_size as u64
+    };
+    assert!(len >= PAGE);
     // SAFETY: the child makes plain system calls alone, on a descriptor it has from its parent,
     // and ends without running anything else of the program.
     unsafe {
@@ -34,7 +41,7 @@ fn nfr5_a_guest_process_cannot_cut_the_pool_short_under_the_kernel() {
     let last = pool.len() - 1;
     pool.commit(0, pool.len()).unwrap();
     pool.write(last, &[7]).unwrap();
-    assert!(another_cannot_resize(pool.handle() as RawFd, pool.len()));
+    assert!(another_cannot_resize(pool.handle() as RawFd));
     // SAFETY: the pool's last byte, inside its view.
     assert_eq!(unsafe { pool.address(last).read_volatile() }, 7);
 }
@@ -42,7 +49,7 @@ fn nfr5_a_guest_process_cannot_cut_the_pool_short_under_the_kernel() {
 #[test]
 fn nfr5_a_guest_process_cannot_cut_a_channel_short_under_the_kernel() {
     let channel = Channel::create(Channel::SPIN).unwrap();
-    assert!(another_cannot_resize(channel.handles()[0] as RawFd, PAGE));
+    assert!(another_cannot_resize(channel.handles()[0] as RawFd));
     // A touch of its memory ends this process if there is none.
     channel.close();
     assert!(channel.next().is_none());
@@ -51,7 +58,7 @@ fn nfr5_a_guest_process_cannot_cut_a_channel_short_under_the_kernel() {
 #[test]
 fn nfr5_a_file_the_two_processes_share_keeps_its_length() {
     let file = fixed_file(c"test", 3 * PAGE, false).unwrap();
-    assert!(another_cannot_resize(file.as_raw_fd(), 3 * PAGE));
+    assert!(another_cannot_resize(file.as_raw_fd()));
     // SAFETY: a plain query of an open descriptor.
     let seals = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GET_SEALS) };
     let wanted = libc::F_SEAL_SHRINK | libc::F_SEAL_GROW | libc::F_SEAL_SEAL;
