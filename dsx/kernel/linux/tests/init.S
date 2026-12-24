@@ -185,14 +185,17 @@
  * started the kernel sees in the host's folder. The ext4 is mounted
  * with `discard`, as Android's is: a block of the disk that held a file reads as zeros once the
  * file is removed, as the host has its room again. tests/disk.sh makes the disk; a kernel that was
- * given none passes over the check.
+ * given none passes over the check. That disk is as a crash leaves it while its ext4 grew: the ext4
+ * has the room of all of its groups, also of those that only its journal had.
  *
  * Given the word "full" by the kernel's command line, it is on a host's volume that is full, and
  * ends with the thirty-ninth check, with status 8: it makes folders until it is told that there is
  * no room, takes each away again, has all of it written to the disk, and unmounts it.
  * With the word "near" the volume has little more left than the kernel keeps for the host: it ends
- * there too, with status 9. It writes a file until it is told that there is no room, and is told so
- * at once of room it asks for beyond that, while what the file has already is written again.
+ * there too, with status 9. What files let go of in parts smaller than 64 KiB is the host's again
+ * before that, once nothing of the 64 KiB is left. It writes a file until it is told that there is no
+ * room, and is told so at once of room it asks for beyond that, while what the file has already is
+ * written again.
  *
  * Then it checks that the kernel's own code takes interrupts: 40. two threads on two processors
  * each have the kernel make the other pass a barrier, again and again, at the same time, so that
@@ -347,6 +350,7 @@
 #define FENCE_COUNT	40
 /* Shuts a file system down: _IOR('X', 125, __u32). */
 #define FS_IOC_SHUTDOWN	0x8004587d
+#define SIGKILL		9
 #define SIGUSR1		10
 #define SIGSEGV		11
 #define SIGALRM		14
@@ -439,6 +443,8 @@
 #define JUST_NOW	120
 /* Room for all of /proc/cpuinfo. */
 #define TEXT_SIZE	65536
+/* The blocks of a group of the data's ext4. */
+#define META_GROUP	32768
 #define HOSTED_LINK_CONNECT	0x48d0	/* asm/hosted_link.h */
 /* The memory a connection shares with a program of the host, and a word to write there. */
 #define SHARED_SIZE	(128 << 10)
@@ -691,10 +697,32 @@
 #define META_DISK	0x10302		/* 259:2 */
 #define DATA_EEXIST	17
 #define DATA_ENOSPC	28
+#define DATA_EUCLEAN	117
 /* More folders than the ext4 makes where its disk has room already. */
 #define FULL_MOST	8192
 /* More than the host's volume has left for the guest, and a place no file has got to. */
 #define NEAR_MOST	(256 << 20)
+/* The bytes of a file whose blocks are given back one at a time, and the pages that have to be free on
+   the host's volume after: a piece at either end of it is shared, and it may be in two parts. */
+#define PIECES_SIZE	(1 << 20)
+#define PIECES_BACK	160
+/* How often a page is written while the rest of its 64 KiB is looked at. */
+#define HOLES_WRITTEN	500
+/*
+ * Files of TEXT_SIZE whose first half is a hole and whose second is cut off then, and the pages the
+ * host's volume has more after that: half of them all is not enough.
+ */
+#define CUT_FILES	64
+#define CUT_BACK	768
+/* How many files are left removed, and what each holds, which the host's list tells them by. */
+#define LEFT_FILES	64
+#define LEFT_SIZE	28672
+/* The length of the file that tests/disk.sh makes, whose host file is longer. */
+#define LONGER_SIZE	100
+/* How often a file is cut and gets a tree, what it is written in chunks of TEXT_SIZE before. */
+#define VERITY_ROUNDS	16
+#define VERITY_CHUNKS	64
+#define ENABLE_VERITY	0x40806685	/* FS_IOC_ENABLE_VERITY */
 #define NEAR_BEYOND	(1 << 30)
 #define ADD_KEY		0xc0506617	/* FS_IOC_ADD_ENCRYPTION_KEY */
 #define SET_POLICY	0x800c6613	/* FS_IOC_SET_ENCRYPTION_POLICY */
@@ -3446,6 +3474,17 @@ probed_fault_after:
 	syscall
 	testq	%rax, %rax
 	jnz	data_failed
+	/* It has more free than the one group had that it began with. */
+	movl	$137, %eax		/* statfs */
+	leaq	meta_root(%rip), %rdi
+	leaq	text(%rip), %rsi
+	DATA_STEP
+	syscall
+	testq	%rax, %rax
+	jnz	data_failed
+	DATA_STEP
+	cmpq	$META_GROUP, text + 24(%rip)	/* f_bfree */
+	jbe	data_failed
 	movl	$83, %eax		/* mkdir */
 	leaq	data_root(%rip), %rdi
 	movl	$0755, %esi
@@ -3558,7 +3597,45 @@ probed_fault_after:
 	cmpb	$'n', given_word(%rip)
 	je	data_near
 	jmp	3f
-2:	leaq	kept_path(%rip), %rdi
+	/*
+	 * Files that are removed when the host ends the kernel, half of them still open. Their host
+	 * files are as long as they were then, and empty once the kernel ran again.
+	 */
+2:	cmpb	$'l', given_word(%rip)
+	jne	5f
+	movl	$LEFT_FILES, %r13d
+4:	leaq	left_path(%rip), %rdi
+	DATA_STEP
+	call	open_new
+	js	data_failed
+	movl	$1, %eax		/* write */
+	movq	%r12, %rdi
+	leaq	text(%rip), %rsi
+	movl	$LEFT_SIZE, %edx
+	DATA_STEP
+	syscall
+	cmpq	$LEFT_SIZE, %rax
+	jne	data_failed
+	movl	$74, %eax		/* fsync */
+	movq	%r12, %rdi
+	DATA_STEP
+	syscall
+	testq	%rax, %rax
+	jnz	data_failed
+	movl	$87, %eax		/* unlink */
+	leaq	left_path(%rip), %rdi
+	DATA_STEP
+	syscall
+	testq	%rax, %rax
+	jnz	data_failed
+	testl	$1, %r13d
+	jz	6f
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	syscall
+6:	decl	%r13d
+	jnz	4b
+5:	leaq	kept_path(%rip), %rdi
 	DATA_STEP
 	call	open_new
 	js	data_failed
@@ -4071,6 +4148,158 @@ probed_fault_after:
 	movl	$(freed_line_end - freed_line), %edx
 	DATA_STEP
 	syscall
+	/*
+	 * A file is cut, and has fs-verity keep a tree of it at once: the tree goes where the part was
+	 * that was cut off, and the host's file is cut there some time after the file. The file reads
+	 * whole then.
+	 */
+	movl	$VERITY_ROUNDS, %r14d
+1:	leaq	tree_path(%rip), %rdi
+	DATA_STEP
+	call	open_new
+	js	data_failed
+	movl	$VERITY_CHUNKS, %r13d
+2:	movl	$1, %eax		/* write */
+	movq	%r12, %rdi
+	leaq	text(%rip), %rsi
+	movl	$TEXT_SIZE, %edx
+	DATA_STEP
+	syscall
+	cmpq	$TEXT_SIZE, %rax
+	jne	data_failed
+	decl	%r13d
+	jnz	2b
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	DATA_STEP
+	syscall
+	movl	$76, %eax		/* truncate */
+	leaq	tree_path(%rip), %rdi
+	movl	$(VERITY_CHUNKS / 2 * TEXT_SIZE), %esi
+	DATA_STEP
+	syscall
+	testq	%rax, %rax
+	jnz	data_failed
+	movl	$2, %eax		/* open */
+	leaq	tree_path(%rip), %rdi
+	xorl	%esi, %esi
+	DATA_STEP
+	syscall
+	testq	%rax, %rax
+	js	data_failed
+	movq	%rax, %r12
+	movl	$16, %eax		/* ioctl */
+	movq	%r12, %rdi
+	movl	$ENABLE_VERITY, %esi
+	leaq	tree_wanted(%rip), %rdx
+	DATA_STEP
+	syscall
+	testq	%rax, %rax
+	jnz	data_failed
+	/* It is not cut from now on. */
+	movl	$76, %eax		/* truncate */
+	leaq	tree_path(%rip), %rdi
+	movl	$PAGE, %esi
+	DATA_STEP
+	syscall
+	cmpq	$-EPERM, %rax
+	jne	data_failed
+3:	xorl	%eax, %eax		/* read */
+	movq	%r12, %rdi
+	leaq	text(%rip), %rsi
+	movl	$TEXT_SIZE, %edx
+	DATA_STEP
+	syscall
+	testq	%rax, %rax
+	js	data_failed
+	jnz	3b
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	DATA_STEP
+	syscall
+	movl	$87, %eax		/* unlink */
+	leaq	tree_path(%rip), %rdi
+	DATA_STEP
+	syscall
+	testq	%rax, %rax
+	jnz	data_failed
+	decl	%r14d
+	jnz	1b
+	/* A hole up to the end of a file takes what the last page has before the end too. */
+	leaq	tree_path(%rip), %rdi
+	DATA_STEP
+	call	open_new
+	js	data_failed
+	movl	$18, %eax		/* pwrite64 */
+	movq	%r12, %rdi
+	leaq	spare_word(%rip), %rsi
+	movl	$(spare_word_end - spare_word), %edx
+	movl	$PAGE, %r10d
+	DATA_STEP
+	syscall
+	cmpq	$(spare_word_end - spare_word), %rax
+	jne	data_failed
+	movl	$285, %eax		/* fallocate */
+	movq	%r12, %rdi
+	movl	$3, %esi		/* PUNCH_HOLE | KEEP_SIZE */
+	movl	$PAGE, %edx
+	movl	$PAGE, %r10d
+	DATA_STEP
+	syscall
+	testq	%rax, %rax
+	jnz	data_failed
+	movl	$17, %eax		/* pread64 */
+	movq	%r12, %rdi
+	leaq	text(%rip), %rsi
+	movl	$8, %edx
+	movl	$PAGE, %r10d
+	DATA_STEP
+	syscall
+	cmpq	$8, %rax
+	jne	data_failed
+	movq	text(%rip), %rax
+	DATA_STEP
+	testq	%rax, %rax
+	jnz	data_failed
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	DATA_STEP
+	syscall
+	movl	$87, %eax		/* unlink */
+	leaq	tree_path(%rip), %rdi
+	DATA_STEP
+	syscall
+	testq	%rax, %rax
+	jnz	data_failed
+	/* The host's file of this one is longer, as a crash leaves it: whoever started the kernel looks. */
+	movl	$2, %eax		/* open */
+	leaq	longer_path(%rip), %rdi
+	xorl	%esi, %esi
+	DATA_STEP
+	syscall
+	testq	%rax, %rax
+	js	data_failed
+	movq	%rax, %r12
+	xorl	%eax, %eax		/* read */
+	movq	%r12, %rdi
+	leaq	text(%rip), %rsi
+	movl	$TEXT_SIZE, %edx
+	DATA_STEP
+	syscall
+	cmpq	$LONGER_SIZE, %rax
+	jne	data_failed
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	DATA_STEP
+	syscall
+	/* Where the tree of this one is cannot be read: it is no file without a tree. */
+	movl	$2, %eax		/* open */
+	leaq	broken_path(%rip), %rdi
+	xorl	%esi, %esi
+	DATA_STEP
+	syscall
+	cmpq	$-DATA_EUCLEAN, %rax
+	jne	data_failed
 	jmp	data_done
 
 	/* The number in r12d of a folder, as four letters in its path. */
@@ -4176,6 +4405,297 @@ data_near:
 	movl	$3, %eax		/* close */
 	movq	%r12, %rdi
 	DATA_STEP
+	syscall
+	/* Each page of what the files get holds something. */
+	leaq	text(%rip), %rax
+	movl	$(TEXT_SIZE / PAGE), %ecx
+1:	movq	$-1, PAGE / 2(%rax)
+	addq	$PAGE, %rax
+	decl	%ecx
+	jnz	1b
+	/*
+	 * A file on the ext4's own disk lets go of its blocks one at a time, every other one first. The
+	 * host's volume has the room of them all then, also where it keeps that of 64 KiB together. The
+	 * same of a file of /data, whose holes the host's file of it has.
+	 */
+pieces_again:
+	leaq	freed_path(%rip), %rdi
+	cmpl	$0, pieces_round(%rip)
+	je	1f
+	leaq	parts_path(%rip), %rdi
+1:	DATA_STEP
+	call	open_new
+	js	data_failed
+	xorl	%r13d, %r13d
+1:	movl	$1, %eax		/* write */
+	movq	%r12, %rdi
+	leaq	text(%rip), %rsi
+	movl	$TEXT_SIZE, %edx
+	DATA_STEP
+	syscall
+	cmpq	$TEXT_SIZE, %rax
+	jne	data_failed
+	addq	%rax, %r13
+	cmpq	$PIECES_SIZE, %r13
+	jb	1b
+	movl	$74, %eax		/* fsync */
+	movq	%r12, %rdi
+	DATA_STEP
+	syscall
+	testq	%rax, %rax
+	jnz	data_failed
+	movl	$138, %eax		/* fstatfs, which asks the host */
+	movq	data_fd(%rip), %rdi
+	leaq	text(%rip), %rsi
+	DATA_STEP
+	syscall
+	testq	%rax, %rax
+	jnz	data_failed
+	movq	text + 24(%rip), %r15	/* f_bfree */
+	addq	$PIECES_BACK, %r15
+	xorl	%r14d, %r14d
+2:	movq	%r14, %r13
+3:	movl	$285, %eax		/* fallocate */
+	movq	%r12, %rdi
+	movl	$3, %esi		/* PUNCH_HOLE | KEEP_SIZE */
+	movq	%r13, %rdx
+	movl	$PAGE, %r10d
+	DATA_STEP
+	syscall
+	testq	%rax, %rax
+	jnz	data_failed
+	addq	$(2 * PAGE), %r13
+	cmpq	$PIECES_SIZE, %r13
+	jb	3b
+	movl	$162, %eax		/* sync */
+	syscall
+	addq	$PAGE, %r14
+	cmpq	$(2 * PAGE), %r14
+	jb	2b
+	/* ext4 tells the disk of it in a thread of its own, soon after it is on the disk. */
+	movl	$500, %r14d
+4:	movl	$138, %eax		/* fstatfs */
+	movq	data_fd(%rip), %rdi
+	leaq	text(%rip), %rsi
+	DATA_STEP
+	syscall
+	testq	%rax, %rax
+	jnz	data_failed
+	movq	text + 24(%rip), %rax
+	cmpq	%r15, %rax
+	jae	5f
+	decl	%r14d
+	jz	data_failed
+	movl	$35, %eax		/* nanosleep */
+	leaq	short_sleep(%rip), %rdi
+	xorl	%esi, %esi
+	syscall
+	jmp	4b
+5:	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	DATA_STEP
+	syscall
+	movl	$1, %eax		/* write */
+	movl	$1, %edi
+	leaq	pieces_line(%rip), %rsi
+	movl	$(pieces_line_end - pieces_line), %edx
+	cmpl	$0, pieces_round(%rip)
+	je	1f
+	leaq	holes_line(%rip), %rsi
+	movl	$(holes_line_end - holes_line), %edx
+1:	syscall
+	incl	pieces_round(%rip)
+	cmpl	$1, pieces_round(%rip)
+	je	pieces_again
+	/*
+	 * A child has the kernel look again and again whether such a part of a file is empty, while a
+	 * page of it is written through a mapping: what is written there stays.
+	 */
+	leaq	parts_path(%rip), %rdi
+	DATA_STEP
+	call	open_new
+	js	data_failed
+	movl	$1, %eax		/* write */
+	movq	%r12, %rdi
+	leaq	text(%rip), %rsi
+	movl	$TEXT_SIZE, %edx
+	DATA_STEP
+	syscall
+	cmpq	$TEXT_SIZE, %rax
+	jne	data_failed
+	movl	$285, %eax		/* fallocate */
+	movq	%r12, %rdi
+	movl	$3, %esi		/* PUNCH_HOLE | KEEP_SIZE */
+	xorl	%edx, %edx
+	movl	$TEXT_SIZE, %r10d
+	DATA_STEP
+	syscall
+	testq	%rax, %rax
+	jnz	data_failed
+	movl	$57, %eax		/* fork */
+	DATA_STEP
+	syscall
+	testq	%rax, %rax
+	js	data_failed
+	jnz	2f
+1:	movl	$285, %eax		/* fallocate */
+	movq	%r12, %rdi
+	movl	$3, %esi
+	movl	$PAGE, %edx
+	movl	$PAGE, %r10d
+	syscall
+	testq	%rax, %rax
+	jz	1b
+	movl	$60, %eax		/* exit */
+	movl	$1, %edi
+	syscall
+2:	movq	%rax, %r14
+	movl	$HOLES_WRITTEN, %r13d
+3:	movl	$285, %eax		/* fallocate */
+	movq	%r12, %rdi
+	movl	$3, %esi
+	xorl	%edx, %edx
+	movl	$PAGE, %r10d
+	DATA_STEP
+	syscall
+	testq	%rax, %rax
+	jnz	data_failed
+	movl	$PAGE, %esi
+	movl	$MAP_SHARED, %r10d
+	DATA_STEP
+	call	map_file
+	js	data_failed
+	movq	%r13, (%rax)
+	movq	%rax, %rdi
+	movl	$11, %eax		/* munmap */
+	movl	$PAGE, %esi
+	DATA_STEP
+	syscall
+	testq	%rax, %rax
+	jnz	data_failed
+	movl	$17, %eax		/* pread64 */
+	movq	%r12, %rdi
+	leaq	text(%rip), %rsi
+	movl	$8, %edx
+	xorl	%r10d, %r10d
+	DATA_STEP
+	syscall
+	cmpq	$8, %rax
+	jne	data_failed
+	movq	text(%rip), %rax
+	DATA_STEP
+	cmpq	%r13, %rax
+	jne	data_failed
+	decl	%r13d
+	jnz	3b
+	movl	$62, %eax		/* kill */
+	movq	%r14, %rdi
+	movl	$SIGKILL, %esi
+	DATA_STEP
+	syscall
+	testq	%rax, %rax
+	jnz	data_failed
+	movl	$61, %eax		/* wait4 */
+	movq	%r14, %rdi
+	leaq	child_status(%rip), %rsi
+	xorl	%edx, %edx
+	xorl	%r10d, %r10d
+	DATA_STEP
+	syscall
+	cmpq	%r14, %rax
+	jne	data_failed
+	movl	child_status(%rip), %eax
+	DATA_STEP
+	cmpl	$SIGKILL, %eax		/* no call of its failed before */
+	jne	data_failed
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	DATA_STEP
+	syscall
+	/* The first half of each of these files is a hole, and then the second is cut off. */
+	xorl	%r13d, %r13d
+1:	leal	48(%r13), %eax	/* '0' and on */
+	movb	%al, parts_number(%rip)
+	leaq	parts_path(%rip), %rdi
+	DATA_STEP
+	call	open_new
+	js	data_failed
+	movl	$1, %eax		/* write */
+	movq	%r12, %rdi
+	leaq	text(%rip), %rsi
+	movl	$TEXT_SIZE, %edx
+	DATA_STEP
+	syscall
+	cmpq	$TEXT_SIZE, %rax
+	jne	data_failed
+	movl	$74, %eax		/* fsync */
+	movq	%r12, %rdi
+	DATA_STEP
+	syscall
+	testq	%rax, %rax
+	jnz	data_failed
+	movl	$285, %eax		/* fallocate */
+	movq	%r12, %rdi
+	movl	$3, %esi		/* PUNCH_HOLE | KEEP_SIZE */
+	xorl	%edx, %edx
+	movl	$(TEXT_SIZE / 2), %r10d
+	DATA_STEP
+	syscall
+	testq	%rax, %rax
+	jnz	data_failed
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	DATA_STEP
+	syscall
+	incl	%r13d
+	cmpl	$CUT_FILES, %r13d
+	jb	1b
+	movl	$162, %eax		/* sync */
+	syscall
+	movl	$138, %eax		/* fstatfs, which asks the host */
+	movq	data_fd(%rip), %rdi
+	leaq	text(%rip), %rsi
+	DATA_STEP
+	syscall
+	testq	%rax, %rax
+	jnz	data_failed
+	movq	text + 24(%rip), %r15	/* f_bfree */
+	addq	$CUT_BACK, %r15
+2:	decl	%r13d
+	leal	48(%r13), %eax	/* '0' and on */
+	movb	%al, parts_number(%rip)
+	movl	$76, %eax		/* truncate */
+	leaq	parts_path(%rip), %rdi
+	movl	$(TEXT_SIZE / 2), %esi
+	DATA_STEP
+	syscall
+	testq	%rax, %rax
+	jnz	data_failed
+	testl	%r13d, %r13d
+	jnz	2b
+	/* The host's files are cut in a thread of the kernel's, once ext4's disk has the lengths. */
+	movl	$500, %r14d
+4:	movl	$138, %eax		/* fstatfs */
+	movq	data_fd(%rip), %rdi
+	leaq	text(%rip), %rsi
+	DATA_STEP
+	syscall
+	testq	%rax, %rax
+	jnz	data_failed
+	movq	text + 24(%rip), %rax
+	cmpq	%r15, %rax
+	jae	5f
+	decl	%r14d
+	jz	data_failed
+	movl	$35, %eax		/* nanosleep */
+	leaq	short_sleep(%rip), %rdi
+	xorl	%esi, %esi
+	syscall
+	jmp	4b
+5:	movl	$1, %eax		/* write */
+	movl	$1, %edi
+	leaq	halves_line(%rip), %rsi
+	movl	$(halves_line_end - halves_line), %edx
 	syscall
 	leaq	near_path(%rip), %rdi
 	DATA_STEP
@@ -11771,9 +12291,39 @@ full_end_line_end:
 near_line:
 	.ascii	"init: a file took what the host's volume had for the guest, and was refused the rest\n"
 near_line_end:
+pieces_line:
+	.ascii	"init: what a file on the disk of /data let go of in small parts is the host's again\n"
+pieces_line_end:
+holes_line:
+	.ascii	"init: what a file of /data let go of in small parts is the host's again\n"
+holes_line_end:
+halves_line:
+	.ascii	"init: what files of /data let go of before and after a cut is the host's again\n"
+halves_line_end:
+broken_path:
+	.asciz	"/data/broken"
+longer_path:
+	.asciz	"/data/longer"
+tree_path:
+	.asciz	"/data/tree"
+	.balign	8
+/* A struct fsverity_enable_arg: version 1, SHA-256, blocks of 4 KiB, no salt and no signature. */
+tree_wanted:
+	.long	1, 1, 4096, 0
+	.skip	112
+left_path:
+	.asciz	"/data/left"
 near_path:
 	.asciz	"/data/near"
 	.data
+/* A file of /data with holes, by the digit at its end. */
+parts_path:
+	.ascii	"/data/parts"
+parts_number:
+	.asciz	"0"
+	.balign	4
+pieces_round:
+	.long	0
 /* A folder the full volume has room for, by its number in letters. */
 full_path:
 	.ascii	"/data/full-"

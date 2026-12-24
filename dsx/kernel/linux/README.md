@@ -98,7 +98,9 @@ them. For that an EROFS image is not compressed, its blocks are 4096 bytes, and 
 is in a block of its own (`mkfs.erofs -b4096 -Enoinline_data`, as `tests/disk.sh` makes one).
 `hosted_disk_writable=` names a disk the guest may write in the same way. It has no `dax`, and what
 was written is on the host's disk once the guest flushed it. What the guest discards takes no room
-there any more. Its file is read and written past the host's cache, in whole pages, so only the
+there any more, also when it is a few blocks at a time and the host gives room back only in larger
+pieces: on a disk that `hosted_disk_grows=` names, a piece goes back once all of it is zeros.
+Its file is read and written past the host's cache, in whole pages, so only the
 kernel's cache holds it in memory. When the host gives a key for the disk
 (`dsx-process-kernel --disk-key <name>`, the key's 32 bytes first on the process's input), every
 page of it is encrypted on the host's disk with AES-256-XTS, and nothing a file system keeps there,
@@ -116,7 +118,9 @@ its own time; a page a program maps is in that program's memory, and the kernel 
 fault reads ahead as the kernel does for a mapped file, into the faulting program's memory as well,
 and `/proc/self/mountstats` says how many times the host's files were read. The
 bytes written reach the host's disk before ext4's length points at them, and the host's file of a
-removed file is emptied, for the next file of its number, once ext4's disk has the removal.
+removed file is emptied, for the next file of its number, once ext4's disk has the removal. After a
+crash between the two, the ext4's own list of what is not done names the files, and their host files
+are emptied, or cut, as the ext4 is mounted (`fs/left.c`).
 How large `/data` is and how much is free are the host's disk's. The ext4 is mounted without
 `inlinecrypt`, and a guest's policy names the file system `hosted_data` with `fs_use_xattr`.
 

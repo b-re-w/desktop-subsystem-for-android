@@ -283,7 +283,8 @@ struct hosted_host {
 	/*
 	 * Makes `length` bytes of an open file from byte `at` on zeros, and gives their room on
 	 * the host's disk back. The file stays as long as it is. The host gives room back in
-	 * pieces of its own size, 64 KiB at most.
+	 * pieces of its own size, 64 KiB at most. Returns that size on a host that keeps the room of a
+	 * piece until one call clears the whole of it, however many cleared parts of it, and 0 on others.
 	 */
 	long (*file_clear)(unsigned long open, unsigned long at, unsigned long length);
 	/*

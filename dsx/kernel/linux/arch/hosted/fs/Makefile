@@ -1,7 +1,10 @@
 # SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
 obj-y := folder.o pages.o places.o records.o
 obj-$(CONFIG_HOSTED_DISK) += disk.o pieces.o room.o
-obj-$(CONFIG_HOSTED_DATA) += data.o
+obj-$(CONFIG_HOSTED_DATA) += data.o left.o taken.o
+ifeq ($(CONFIG_HOSTED_DATA)$(CONFIG_HOSTED_TEST_MEMORY),yy)
+obj-y += taken_test.o
+endif
 ifeq ($(CONFIG_JBD2),y)
 obj-y += journal.o
 obj-$(CONFIG_HOSTED_TEST_MEMORY) += journal_test.o
@@ -18,7 +21,7 @@ $(obj)/dax-offsets.h: $(obj)/dax-offsets.s FORCE
 targets += dax-offsets.s
 
 ifeq ($(CONFIG_BLK_DEV_LOOP)$(CONFIG_EROFS_FS)$(CONFIG_EXT4_FS),yyy)
-obj-y += loop.o
+obj-y += loop.o replay.o
 # Asks dm-verity's own functions, which the kernel has only with it built in.
 ifeq ($(CONFIG_DM_VERITY),y)
 obj-y += checked.o

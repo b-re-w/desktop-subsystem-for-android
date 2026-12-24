@@ -4008,6 +4008,13 @@ class GuestMemoryTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             make_image.hosted_fstab(fstab.replace("nodev,noatime,nosuid,errors=panic",
                                                   "nodev,noatime,nosuid,inlinecrypt,errors=panic"))
+        # Android's daily trim goes to the ext4s on the user's disk: by vold's rules, those that are
+        # written, have a device, and are neither vold's to mount nor marked not to be trimmed.
+        trimmed = [e[1] for e in entries
+                   if e[2] == "ext4" and e[0].startswith("/") and "ro" not in e[3].split(",")
+                   and not {"notrim"} & set(e[4].split(","))
+                   and not any(f.startswith("voldmanaged=") for f in e[4].split(","))]
+        self.assertEqual(trimmed, ["/metadata", "/mnt/vendor/dsa-data"])
         # Every image labels hosted_data as ext4 and lets init make the ext4's folder, in the
         # platform's policy, whose types every Android release declares.
         policy = make_image.HOSTED_DATA_POLICY.read_text()

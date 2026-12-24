@@ -2175,7 +2175,7 @@ fn file_reserve(open: u64, at: u64, length: u64) -> i64 {
 
 kernel_abi! {
 fn file_clear(open: u64, at: u64, length: u64) -> i64 {
-    with_folders(|folders| folders.clear(open, at, length).map(|()| 0))
+    with_folders(|folders| folders.clear(open, at, length))
 }
 }
 
