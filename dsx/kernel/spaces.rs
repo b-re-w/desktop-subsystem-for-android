@@ -327,8 +327,8 @@ pub trait Spaces: Sync {
     }
 
     /// Whether the calls of the ARM64 thread that the host's kernel carries out itself may be
-    /// passed tagged addresses from its next run on. `false`, with the thread as it was, when the
-    /// thread is gone or that kernel lets no program ask for it.
+    /// passed tagged addresses from its next run on, if that kernel lets a program ask for it.
+    /// `false` when the thread is gone or its processor has none.
     fn pass_tagged(&self, _thread: u64, _on: bool) -> bool {
         false
     }
@@ -509,7 +509,13 @@ pub trait Spaces: Sync {
 
     /// The host's pages of guest thread `thread` are at `address`, from before the thread first
     /// runs. They stay there after it is closed until [`Spaces::free_thread_pages`] says otherwise.
-    fn place_thread_host(&self, _thread: u64, _address: u64) {}
+    ///
+    /// `true` when the thread only begins with that. Nothing is asked of it then until
+    /// [`Spaces::run`] says that it is there, before any of its code runs: with [`Left::Away`] while
+    /// it is not, and then with [`Left::Interrupt`].
+    fn place_thread_host(&self, _thread: u64, _address: u64) -> bool {
+        false
+    }
 
     /// Where a closed thread of `space` had its pages of the host's, once nothing of the host's is
     /// there any more. Each is said once. Nobody waits for the host thread: a guest process may keep

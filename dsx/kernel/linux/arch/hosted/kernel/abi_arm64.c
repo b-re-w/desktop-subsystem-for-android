@@ -192,12 +192,11 @@ void hosted_tagged_prepare(struct task_struct *task)
 		return;
 	thread->tagged_given = wanted;
 	/*
-	 * An administrator of the host may refuse programs this (its own abi.tagged_addr_disabled).
-	 * This kernel still takes such addresses, and the host's kernel refuses those of the calls
-	 * it carries out.
+	 * An administrator of the host may refuse programs this (its own abi.tagged_addr_disabled),
+	 * which the host says. This kernel still takes such addresses, and the host's kernel refuses
+	 * those of the calls it carries out.
 	 */
-	if (!hosted_host->pass_tagged(thread->guest, wanted))
-		pr_warn_once("hosted: the host's kernel takes no tagged addresses from programs\n");
+	hosted_host->pass_tagged(thread->guest, wanted);
 }
 
 long hosted_get_tagged_addr_ctrl(struct task_struct *task)

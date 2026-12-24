@@ -14,7 +14,7 @@
 ))]
 
 use dsx_kernel::owners::Owner;
-use dsx_kernel::spaces::{Left, Registers, Spaces, Told, REGISTERS, SP};
+use dsx_kernel::spaces::{Left, Registers, Spaces, Told, Waited, NARROWED_WORDS, REGISTERS, SP};
 use dsx_memory::{Access, Change, Changes, Pool, PAGE, VIEW};
 use dsx_process::guests::{Begins, Guests, Host, Process};
 #[cfg(not(target_os = "linux"))]
@@ -184,6 +184,11 @@ struct Manner {
     made: AtomicU64,
     /// Whether a thread is let go when its code runs.
     free: AtomicBool,
+    /// Whether a thread begins only once `answers` is open.
+    late: AtomicBool,
+    /// What a thread does that is told to narrow its calls: it says that it did (0), says something
+    /// else (1) or nothing any more.
+    narrows: AtomicU64,
     /// The channel of the process made last.
     channel: Mutex<Option<Arc<Channel>>>,
     /// The memory of the kernel that the process made last shares.
@@ -244,12 +249,24 @@ impl<const OUTSIDE: bool> Host for Fake<OUTSIDE> {
         let theirs = channel.clone();
         *self.0.channel.lock().unwrap() = Some(channel.clone());
         *self.0.pool.lock().unwrap() = Some(pool.clone());
+        let manner = self.0.clone();
         // The thread says it starts, and then that it did whatever it is told.
         std::thread::spawn(move || {
+            if manner.late.load(Ordering::SeqCst) {
+                manner.answers.pass();
+            }
             let mut request = Request::Start { place: 0 };
             let mut called = false;
             theirs.stands_at(STANDS_AT);
             while let Some(reply) = theirs.request(request) {
+                if let Reply::Narrow { .. } = reply {
+                    request = match manner.narrows.load(Ordering::SeqCst) {
+                        0 => Request::Done(0),
+                        1 => Request::Done(1),
+                        _ => return,
+                    };
+                    continue;
+                }
                 request = match reply {
                     Reply::End => return,
                     _ if called => return,
@@ -442,6 +459,39 @@ fn nfr5_a_process_that_says_it_applied_what_it_did_not_is_ended() {
     assert_eq!(guests.owners().unwrap().of(PAGE_AT), Owner::Kernel);
 }
 
+/// Runs `thread` as the kernel does, until it left its code or is gone.
+fn runs<const OUTSIDE: bool>(
+    guests: &Guests<Fake<OUTSIDE>>,
+    manner: &Manner,
+    thread: u64,
+    set: bool,
+) -> Left {
+    let channel = (manner.channel.lock().unwrap().clone()).expect("the process was started");
+    let mut registers: Registers = [0; REGISTERS];
+    let mut set = set;
+    loop {
+        let left = guests.run(0, thread, &mut registers, set, &AtomicU64::new(0));
+        set = false;
+        match left {
+            Left::Away => {
+                while !channel.asked() {
+                    std::thread::yield_now();
+                }
+            }
+            Left::Interrupt => {}
+            left => return left,
+        }
+    }
+}
+
+/// Has `thread` begin, on a host where it does once it has its pages.
+fn begins(guests: &Guests<Fake<true>>, thread: u64) {
+    assert!(guests.place_thread_host(thread, THREAD_AT));
+    let mut registers: Registers = [0; REGISTERS];
+    let left = guests.run(0, thread, &mut registers, false, &AtomicU64::new(0));
+    assert_eq!(left, Left::Interrupt);
+}
+
 /// Does `asked` with a thread that made a call and answers nothing after it, on a host that reaches
 /// its processes from outside. It waits for nobody.
 fn of_a_silent_thread(asked: impl FnOnce(&Guests<Fake<true>>, u64) + Send) {
@@ -449,7 +499,7 @@ fn of_a_silent_thread(asked: impl FnOnce(&Guests<Fake<true>>, u64) + Send) {
     let (guests, made) = guest_on::<true>(&manner, &[16 * PAGE]);
     let thread = made[0].1;
     guests.bring(16 * PAGE, None);
-    guests.place_thread_host(thread, THREAD_AT);
+    begins(&guests, thread);
     let mut registers: Registers = [0; REGISTERS];
     let left = guests.run(0, thread, &mut registers, true, &AtomicU64::new(0));
     assert_eq!(left, Left::Syscall);
@@ -489,6 +539,67 @@ fn nfr5_the_extended_state_of_a_thread_that_does_not_answer_is_reached_all_the_s
     });
 }
 
+/// A thread that is told something before its code runs on, or is only to begin, and does not say that
+/// it did: the kernel's processor goes on at once, and only the thread's own task waits.
+#[test]
+fn nfr5_a_thread_that_does_not_do_what_it_is_told_holds_up_no_processor() {
+    let manner = Arc::new(Manner::default());
+    manner.free.store(true, Ordering::SeqCst);
+    manner.late.store(true, Ordering::SeqCst);
+    manner.narrows.store(2, Ordering::SeqCst);
+    let (guests, made) = guest_on::<true>(&manner, &[16 * PAGE]);
+    let thread = made[0].1;
+    let channel = (manner.channel.lock().unwrap().clone()).expect("the process was started");
+    let (tell, told) = mpsc::channel();
+    std::thread::scope(|scope| {
+        let (guests, manner) = (&guests, &manner);
+        scope.spawn(move || {
+            let run = || {
+                let mut registers: Registers = [0; REGISTERS];
+                guests.run(0, thread, &mut registers, false, &AtomicU64::new(0))
+            };
+            let mut seen = vec![guests.place_thread_host(thread, THREAD_AT)];
+            seen.push(run() == Left::Away);
+            // It is not taken out of what it does before its code: it comes by itself.
+            guests.take(thread);
+            seen.push(guests.wait(thread, 7) == Waited::Kept);
+            manner.answers.open();
+            while !channel.asked() {
+                std::thread::yield_now();
+            }
+            seen.push(guests.wait(thread, 7) == Waited::Asked);
+            seen.push(run() == Left::Interrupt);
+            guests.pass_narrow(thread, &[1; NARROWED_WORDS], false, false, false);
+            seen.push(run() == Left::Away);
+            seen.push(guests.wait(thread, 7) == Waited::Kept);
+            let _ = tell.send(seen);
+        });
+        let went = told.recv_timeout(SOON);
+        // Whoever waits for the thread all the same is let go of.
+        manner.answers.open();
+        (manner.channel.lock().unwrap().as_ref())
+            .expect("the process was started")
+            .close();
+        assert_eq!(went, Ok(vec![true; 7]));
+    });
+    assert_eq!(manner.ended.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn fr49_a_thread_does_what_it_is_told_before_its_code_runs() {
+    for (says, left, ended) in [(0, Left::Syscall, 0), (1, Left::Gone, 1)] {
+        let manner = Arc::new(Manner::default());
+        manner.free.store(true, Ordering::SeqCst);
+        manner.narrows.store(says, Ordering::SeqCst);
+        let (guests, made) = guest_on::<true>(&manner, &[16 * PAGE]);
+        let thread = made[0].1;
+        assert!(guests.place_thread_host(thread, THREAD_AT));
+        guests.pass_narrow(thread, &[1; NARROWED_WORDS], false, false, false);
+        assert_eq!(runs(&guests, &manner, thread, true), left);
+        assert_eq!(manner.ended.load(Ordering::SeqCst), ended);
+    }
+}
+
 /// A thread waits while the kernel copies a page for it and maps the copy, on a host that changes its
 /// process's memory from outside: the process is asked once for both, and the kernel's copy is there
 /// until then and gone after.
@@ -500,7 +611,7 @@ fn nfr1_a_copy_for_a_thread_comes_with_its_mapping() {
     let (guests, made) = guest_on::<true>(&manner, &[OLD]);
     let (space, thread) = made[0];
     guests.bring(OLD, None);
-    guests.place_thread_host(thread, THREAD_AT);
+    begins(&guests, thread);
     let pool = manner.pool.lock().unwrap().clone().unwrap();
     pool.write(OLD, &[7; PAGE as usize]).unwrap();
     manner.applied.lock().unwrap().clear();
@@ -540,7 +651,7 @@ fn nfr1_what_the_kernel_puts_where_a_copy_was_stays() {
     let (guests, made) = guest_on::<true>(&manner, &[OLD]);
     let (space, thread) = made[0];
     guests.bring(OLD, None);
-    guests.place_thread_host(thread, THREAD_AT);
+    begins(&guests, thread);
     let pool = manner.pool.lock().unwrap().clone().unwrap();
     pool.write(OLD, &[7]).unwrap();
     assert!(guests.own_copy(COPY, OLD, thread));

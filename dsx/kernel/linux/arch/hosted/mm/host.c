@@ -249,12 +249,13 @@ void hosted_host_pages_dup(struct mm_struct *oldmm, struct mm_struct *mm)
 		hosted_host->space_host(mm->context.space, mm->context.host_at);
 }
 
-bool hosted_host_thread_pages(void)
+bool hosted_host_thread_pages(bool *begins)
 {
 	struct thread_struct *thread = &current->thread;
 	unsigned long length = hosted_host->host_thread_pages << PAGE_SHIFT;
 	unsigned long address;
 
+	*begins = false;
 	if (!length)
 		return true;
 	take_free_runs(current->mm);
@@ -262,7 +263,7 @@ bool hosted_host_thread_pages(void)
 	if (IS_ERR_VALUE(address))
 		return false;
 	thread->host_pages = address;
-	hosted_host->guest_host_pages(thread->guest, address);
+	*begins = hosted_host->guest_host_pages(thread->guest, address);
 	return true;
 }
 

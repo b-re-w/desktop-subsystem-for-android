@@ -571,8 +571,13 @@ struct hosted_host {
 	 * every program of the process, and in a space made by fork where its maker has them.
 	 */
 	void (*space_host)(unsigned long space, unsigned long address);
-	/* The host's pages of guest thread `thread` are at `address`, from before it first runs. */
-	void (*guest_host_pages)(unsigned long thread, unsigned long address);
+	/*
+	 * The host's pages of guest thread `thread` are at `address`, from before it first runs. 1 when
+	 * the thread only begins with that: nothing is asked of it then until guest_run says that it is
+	 * there, before any of its code runs, with HOSTED_LEFT_AWAY while it is not and then with
+	 * HOSTED_LEFT_INTERRUPT. 0 otherwise.
+	 */
+	unsigned long (*guest_host_pages)(unsigned long thread, unsigned long address);
 	/*
 	 * The memory of the host as the guest's programs have it: the host counts the memory of the
 	 * kernel's process and of every guest process together. Writes, in bytes, all there is (less
@@ -764,8 +769,9 @@ struct hosted_host {
 	unsigned long (*breakpoints)(void);
 	/*
 	 * Whether the calls of guest thread `thread` that the host's kernel carries out itself may be
-	 * passed tagged addresses from its next run on, for a kernel of ARM64: 1 for `on`. 1, or 0 with
-	 * the thread as it was when the thread is gone or that kernel lets no program ask for it.
+	 * passed tagged addresses from its next run on, for a kernel of ARM64: 1 for `on`. 1, or 0 when
+	 * the thread is gone. The host's kernel may let no program ask for it: it refuses such an address
+	 * in a call it carries out then.
 	 */
 	unsigned long (*pass_tagged)(unsigned long thread, unsigned long on);
 	/*

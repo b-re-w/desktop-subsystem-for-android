@@ -500,8 +500,11 @@ value host_thread_pages u64
 /// The host's pages of the process of address space `space` are at `address` from now on: in
 /// every program of the process, and in a space made by fork where its maker has them.
 call space_host(space: u64, address: u64)
-/// The host's pages of guest thread `thread` are at `address`, from before it first runs.
-call guest_host_pages(thread: u64, address: u64)
+/// The host's pages of guest thread `thread` are at `address`, from before it first runs. 1 when
+/// the thread only begins with that: nothing is asked of it then until guest_run says that it is
+/// there, before any of its code runs, with HOSTED_LEFT_AWAY while it is not and then with
+/// HOSTED_LEFT_INTERRUPT. 0 otherwise.
+call guest_host_pages(thread: u64, address: u64) -> u64
 /// The memory of the host as the guest's programs have it: the host counts the memory of the
 /// kernel's process and of every guest process together. Writes, in bytes, all there is (less
 /// where the host's user set a limit), what is free, what a program could have and what they
@@ -636,8 +639,9 @@ call code_free(at: u64, len: u64) -> u64
 /// another's: its threads have no breakpoints then. The first call may wait for the host.
 call breakpoints() -> u64
 /// Whether the calls of guest thread `thread` that the host's kernel carries out itself may be
-/// passed tagged addresses from its next run on, for a kernel of ARM64: 1 for `on`. 1, or 0 with
-/// the thread as it was when the thread is gone or that kernel lets no program ask for it.
+/// passed tagged addresses from its next run on, for a kernel of ARM64: 1 for `on`. 1, or 0 when
+/// the thread is gone. The host's kernel may let no program ask for it: it refuses such an address
+/// in a call it carries out then.
 call pass_tagged(thread: u64, on: u64) -> u64
 /// The process of address space `space` has nothing of a device's memory (device_map) at `address`
 /// for `length` bytes any more. No thread of it reaches that memory once space_settle returned.

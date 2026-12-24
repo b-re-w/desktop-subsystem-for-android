@@ -800,8 +800,32 @@ impl Channel {
     /// the kernel's process looks at [`Channel::asked`] then.
     pub fn let_go(&self, reply: Reply) {
         // Before the reply: the thread may ask again as soon as it has it.
-        self.asleep(Side::Kernel).store(AWAY, Ordering::SeqCst);
+        self.will_ring();
         self.reply(reply);
+    }
+
+    /// Whether the thread asks within the moment that a side waits awake, or has: the kernel's side
+    /// waits no longer. When it does not, [`Channel::will_ring`] has it heard of.
+    pub fn asks_soon(&self) -> bool {
+        let start = self.shared.now();
+        loop {
+            for _ in 0..32 {
+                if self.asked() {
+                    return true;
+                }
+                std::hint::spin_loop();
+            }
+            if self.shared.now() - start >= self.spin {
+                return self.asked();
+            }
+        }
+    }
+
+    /// The thread, which was answered, rings its process's bell when it next asks, as after
+    /// [`Channel::let_go`]. It may have asked just before without: whoever is to wait looks at
+    /// [`Channel::asked`] first.
+    pub fn will_ring(&self) {
+        self.asleep(Side::Kernel).store(AWAY, Ordering::SeqCst);
     }
 
     /// Whether the thread asked for something that the kernel's side has not taken yet, or the

@@ -2852,9 +2852,10 @@ fn space_host(space: u64, address: u64) {
 }
 
 kernel_abi! {
-fn guest_host_pages(thread: u64, address: u64) {
-    if let (Some(spaces), Some(thread)) = (spaces(), thread.checked_sub(1)) {
-        spaces.place_thread_host(thread, address);
+fn guest_host_pages(thread: u64, address: u64) -> u64 {
+    match (spaces(), thread.checked_sub(1)) {
+        (Some(spaces), Some(thread)) => u64::from(spaces.place_thread_host(thread, address)),
+        _ => 0,
     }
 }
 }

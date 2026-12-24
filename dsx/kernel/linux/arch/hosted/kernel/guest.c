@@ -319,6 +319,24 @@ static bool take_extended(struct thread_struct *thread)
 }
 
 /*
+ * Waits until the host thread made for the task is there. Nothing of the task's is told before, and
+ * the task alone waits for it: it is no processor's meanwhile. Whether the thread is there.
+ */
+static bool thread_begins(struct thread_struct *thread)
+{
+	struct hosted_left left;
+
+	for (;;) {
+		local_irq_disable();
+		hosted_host->guest_run(thread->guest, (unsigned long *)&thread->regs, false, &left);
+		local_irq_enable();
+		if (left.reason != HOSTED_LEFT_AWAY)
+			return left.reason == HOSTED_LEFT_INTERRUPT;
+		guest_away(thread, AWAY_ALL, NULL, 0);
+	}
+}
+
+/*
  * Has the host run a thread for the task. A process it cannot start for want of memory is started
  * once the kernel made room; one it cannot start with memory there is not.
  */
@@ -327,12 +345,13 @@ static bool open_thread(struct thread_struct *thread)
 	/* What a host process takes until it runs, about. */
 	const unsigned long length = SZ_4M;
 	struct hosted_refusal refusal = {};
-	bool again = false;
+	bool again = false, begins;
 
 	for (;;) {
 		thread->guest = hosted_host->guest_open(current->mm->context.space);
 		if (thread->guest)
-			return hosted_host_thread_pages() && take_extended(thread);
+			return hosted_host_thread_pages(&begins) &&
+			       (!begins || thread_begins(thread)) && take_extended(thread);
 		while (hosted_room(length) != HOSTED_ROOM_THERE) {
 			again = false;
 			if (!hosted_refusal_step(GFP_KERNEL, 0, &refusal) ||

@@ -9,8 +9,9 @@
 
 /*
  * Sets aside the host's pages of the calling thread, whose host thread was just made, and tells
- * the host where they are. false when there is no room for them.
+ * the host where they are. false when there is no room for them. `begins` says whether the host
+ * thread only begins with that, and is not there yet.
  */
-bool hosted_host_thread_pages(void);
+bool hosted_host_thread_pages(bool *begins);
 
 #endif

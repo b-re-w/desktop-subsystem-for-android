@@ -29,7 +29,7 @@ use dsx_memory::{Access, AddressSpace, Changes, Peer, Pool, Room};
 use dsx_syscall::channel::{Channels, Frame, Socket};
 use dsx_syscall::pass::{may_be_given, opened_within, Descriptors, Instruction, DESCRIPTORS_LEN};
 use dsx_syscall::trap::{own_descriptors, Waiting};
-use dsx_syscall::{Channel, Reply, Request};
+use dsx_syscall::{Channel, Request};
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{Error, ErrorKind, Result, Write};
@@ -994,25 +994,6 @@ impl crate::guests::Process for Guest {
 
     fn pass_command(&self, fd: u64, command: u32) -> bool {
         self.table.descriptors().allow_command(fd, command)
-    }
-
-    fn pass_narrow(
-        &self,
-        thread: &Channel,
-        narrowed: &[u64; dsx_kernel::spaces::NARROWED_WORDS],
-        all: bool,
-        monotonic: bool,
-    ) {
-        thread.reply(Reply::Narrow {
-            calls: *narrowed,
-            all,
-            monotonic,
-        });
-        // A thread that did not take it would make calls that its guest's filter refuses.
-        match thread.next() {
-            Some(Request::Done(0)) | None => {}
-            Some(_) => super::end(&self.child),
-        }
     }
 
     fn thread_ended(&self, thread: &Arc<Channel>, host_at: Option<u64>) {
