@@ -907,6 +907,115 @@ fn fr49_a_program_that_does_not_end_by_itself_is_ended_by_the_service() {
     assert_eq!(unsafe { (libc::geteuid(), libc::getegid()) }, (0, 0));
 }
 
+const FELL_TEST: &str = "fr49_fr21_a_program_that_fell_is_written_down_and_ended_by_the_service";
+/// What the program of that test writes, with the number of the one it started, by its own numbers.
+const FELL: &str = "dsx-test-fell";
+/// Set for the program that one starts.
+const STARTED: &str = "DSX_TEST_STARTED_INSIDE";
+
+/// A guest's program that cannot go on, and the kernel's, are written down and ended by a service
+/// that may do neither to the programs of another user as itself.
+#[test]
+fn fr49_fr21_a_program_that_fell_is_written_down_and_ended_by_the_service() {
+    use dsx_process::crash::Fallen;
+    let was_started = std::env::var_os(STARTED).is_some();
+    if is_inside() || was_started {
+        if !was_started {
+            let mut started = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([FELL_TEST, "--exact", "--nocapture", "--test-threads=1"])
+                .env(STARTED, "1")
+                .spawn()
+                .unwrap();
+            println!("{FELL} {}", started.id());
+            started.wait().unwrap();
+            println!("{FELL} 0");
+        }
+        loop {
+            std::thread::park();
+        }
+    }
+    // SAFETY: a plain call.
+    if unsafe { libc::geteuid() } != 0 {
+        eprintln!("{FELL_TEST} needs the host's administrator (sudo): not run");
+        return;
+    }
+    let _bound = bound(LOCAL_LIMIT);
+    let user = std::env::var("SUDO_USER")
+        .expect("run by sudo, which says whose container this is (SUDO_USER)");
+    become_the_service();
+    let container = Container::open_for("dsx-test-fell", &user).unwrap();
+    let program = std::env::current_exe().unwrap();
+    // The one inside starts it again.
+    container.admit(program.parent().unwrap()).unwrap();
+    let (input, _to_inside) = pipe();
+    let (from_inside, output) = pipe();
+    waiting("the container to start");
+    let run = container
+        .start_into(
+            &program,
+            &[FELL_TEST, "--exact", "--nocapture", "--test-threads=1"],
+            &input,
+            &output,
+        )
+        .unwrap_or_else(|why| panic!("the container did not start: {why}"));
+    drop((input, output));
+    let mut lines = BufReader::new(from_inside).lines();
+    let mut said = || {
+        lines
+            .by_ref()
+            .find_map(|line| {
+                let line = line.unwrap();
+                let (_, number) = line.split_once(FELL)?;
+                number.trim().parse::<u32>().ok()
+            })
+            .expect("the program says a number")
+    };
+    waiting("the program to start another");
+    let started = said();
+    assert!(
+        File::open(format!("/proc/{}/mem", run.id())).is_err(),
+        "the service may look into the user's program by itself, so this shows nothing"
+    );
+
+    let place = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("contain-linux-fell");
+    let written_down = |fallen: &Fallen| {
+        let file = File::create(&place).unwrap();
+        fallen.dump(&run, &file).unwrap();
+        drop(file);
+        let core = std::fs::read(&place).unwrap();
+        std::fs::remove_file(&place).unwrap();
+        assert!(core.starts_with(b"\x7fELF"));
+        // Its notes, and a piece of memory for the stack of a thread at least.
+        let parts = u16::from_le_bytes([core[56], core[57]]);
+        assert!(parts >= 2, "{parts} parts, {} bytes", core.len());
+    };
+    let guest = Fallen {
+        kernel: false,
+        process: started,
+        thread: started,
+        code: 1,
+        exception: 0,
+        stack: 0,
+    };
+    written_down(&guest);
+    guest.end(&run).unwrap();
+    waiting("the program that was started inside to be gone");
+    assert_eq!(said(), 0, "the first one goes on");
+
+    // Its own number is the one it has inside, which its dump does not need.
+    let kernel = Fallen {
+        kernel: true,
+        ..guest
+    };
+    written_down(&kernel);
+    kernel.end(&run).unwrap();
+    waiting("the ended program to be gone");
+    run.wait().unwrap();
+    // The thread is the service's again, and not the user's.
+    // SAFETY: plain calls.
+    assert_eq!(unsafe { (libc::geteuid(), libc::getegid()) }, (0, 0));
+}
+
 const SESSION_TEST: &str = "fr49_a_user_who_signs_in_again_has_their_new_session_in_the_container";
 /// Set for the run that has a mount namespace of its own, where it signs the user in and out.
 const SIGNING: &str = "DSX_TEST_SIGNING_IN";

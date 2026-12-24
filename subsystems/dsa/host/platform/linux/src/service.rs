@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 use dsa_host_core::addon_disk::{AddonDisk, Format};
 use dsa_host_core::android_api::AndroidService;
 use dsa_host_core::android_settings::AndroidOptionsOf;
+use dsa_host_core::backup::FileAccess;
 use dsa_host_core::boot_signs::{watch_boot_signs, BootSigns};
 use dsa_host_core::clock_trace::{ClockTrace, HostClock};
 use dsa_host_core::data_reset::TemplateDataDisk;
@@ -733,6 +734,9 @@ pub fn host_logs_of(user: &str, vm: bool) -> Vec<HostFile> {
     let Ok(files) = UserFiles::of(&host_paths(), user) else {
         return Vec::new();
     };
+    let rights = uid_of(user)
+        .and_then(crate::kernel_android::folders_of)
+        .map(|folders| crate::kernel_android::rights_of(&folders));
     let crosvm_logs = vm.then(|| {
         let log = crate::launcher::crosvm_log_of(&files.console_log);
         let old = dsa_host_core::console_log::old_copy_path(&log);
@@ -746,8 +750,20 @@ pub fn host_logs_of(user: &str, vm: bool) -> Vec<HostFile> {
             path,
             only_user: None,
         })
-        .chain(dsa_host_unix::kernel_process::records(&files.console_log, None).files())
+        .chain(boot_records(&files.console_log, rights))
         .collect()
+}
+
+/// What is kept of the boots whose console is in `console_log`. The folder is the user's, so it is
+/// looked into with their `rights` and never with the service's own.
+fn boot_records(console_log: &Path, rights: Result<FileAccess, String>) -> Vec<HostFile> {
+    match rights {
+        Ok(as_user) => dsa_host_unix::kernel_process::records(console_log, Some(as_user)).files(),
+        Err(why) => {
+            eprintln!("what is kept of the boots that ended is left out: {why}");
+            Vec::new()
+        }
+    }
 }
 
 /// The network status of each user's running VM.
@@ -1218,6 +1234,31 @@ mod tests {
         assert_eq!(take(), Ok(true));
         assert!(!from.exists());
         assert_eq!(std::fs::read(disk.path()).unwrap(), b"the service's");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn fr21_the_records_of_ended_boots_are_looked_for_with_the_users_rights() {
+        let root = std::env::temp_dir().join(format!("dsa-boot-records-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let console = root.join("android-console.log");
+        std::fs::create_dir_all(root.join("crash")).unwrap();
+        std::fs::write(root.join("crash/last-end.txt"), "restarted\n").unwrap();
+        let asked = Arc::new(Mutex::new(0));
+        let counted = Arc::clone(&asked);
+        let theirs: FileAccess = Arc::new(move |work: &mut dyn FnMut()| {
+            *counted.lock().unwrap() += 1;
+            work();
+            Ok(())
+        });
+        let found = boot_records(&console, Ok(theirs));
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].name, "host/crash/last-end.txt");
+        assert_eq!(*asked.lock().unwrap(), 1);
+        // Without the user's rights nothing is looked for, with whatever rights the service has.
+        assert!(boot_records(&console, Err("no such user".into())).is_empty());
+        let refused: FileAccess = Arc::new(|_: &mut dyn FnMut()| Err("signed out".into()));
+        assert!(boot_records(&console, Ok(refused)).is_empty());
         std::fs::remove_dir_all(&root).unwrap();
     }
 

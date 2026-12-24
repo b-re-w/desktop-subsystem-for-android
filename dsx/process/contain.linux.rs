@@ -386,17 +386,21 @@ impl Contained {
                 _ => Err(Error::last_os_error()),
             }
         };
-        // The host lets a user end their own programs, and an administrator another's only with a
-        // capability (CAP_KILL) that a service does not need for this.
-        let done = match self.user == User::this() {
-            true => end(),
-            false => as_owner(self.user, end),
-        };
-        match done {
+        match self.as_its_user(end) {
             // One that has ended already is ended.
             Err(error) if error.raw_os_error() != Some(libc::ESRCH) => Err(error),
             _ => Ok(()),
         }
+    }
+
+    /// Runs `work` in this thread as the user the program runs as, who made its namespaces: the
+    /// host lets that user end it and those it started, and look into them, and an administrator
+    /// only with capabilities (`CAP_KILL`, `CAP_SYS_PTRACE`) that a service does not need for this.
+    pub(crate) fn as_its_user<T>(&self, work: impl FnOnce() -> Result<T>) -> Result<T> {
+        if self.user == User::this() {
+            return work();
+        }
+        as_user(self.user, self.user.uid, work)
     }
 }
 
@@ -1205,7 +1209,7 @@ fn step_failed(step: i32, why: Error) -> Error {
 /// the thread is itself again before it writes.
 fn give_ids(pid: libc::pid_t, plan: &Plan) -> Result<()> {
     let folder = PathBuf::from(format!("/proc/{pid}"));
-    let [setgroups, uid_map, gid_map] = as_owner(plan.user, || {
+    let [setgroups, uid_map, gid_map] = as_user(plan.user, 0, || {
         let open = |name: &str| {
             std::fs::OpenOptions::new()
                 .write(true)
@@ -1243,14 +1247,14 @@ struct CapabilityWords {
 /// The version of `capget` and `capset` with two words for each set.
 const CAPABILITY_VERSION: u32 = 0x2008_0522;
 
-/// Runs `work` in this thread with `user`'s effective ids and root as file system id, and makes
+/// Runs `work` in this thread with `user`'s effective ids and `files` as file system id, and makes
 /// the thread what it was afterwards. So it is the owner of a namespace `user` made, and may end
 /// `user`'s programs.
 ///
 /// The calls are the kernel's own, which change only the calling thread, where the C
 /// library's would change every thread of the program. This program is root here, as only
 /// the host's administrator starts another user's container.
-fn as_owner<T>(user: User, work: impl FnOnce() -> Result<T>) -> Result<T> {
+fn as_user<T>(user: User, files: libc::uid_t, work: impl FnOnce() -> Result<T>) -> Result<T> {
     let header = CapabilityHeader {
         version: CAPABILITY_VERSION,
         pid: 0,
@@ -1279,17 +1283,17 @@ fn as_owner<T>(user: User, work: impl FnOnce() -> Result<T>) -> Result<T> {
     let became = unsafe { libc::syscall(libc::SYS_setresuid, keep, user.uid, keep) } == 0;
     // SAFETY: as above. The call answers with the file system id the thread had, so the second
     // one, which changes nothing, says the id it has now.
-    let files_as_root = became
+    let files_as_said = became
         && unsafe {
-            libc::syscall(libc::SYS_setfsuid, 0);
-            libc::syscall(libc::SYS_setfsuid, keep) == 0
+            libc::syscall(libc::SYS_setfsuid, files);
+            libc::syscall(libc::SYS_setfsuid, keep) == libc::c_long::from(files)
         };
     let result = if !became {
         Err(Error::last_os_error())
-    } else if !files_as_root {
+    } else if !files_as_said {
         Err(Error::new(
             ErrorKind::PermissionDenied,
-            "this thread could not keep root as its file system id",
+            "this thread could not take the file system id it needs",
         ))
     } else {
         work()
