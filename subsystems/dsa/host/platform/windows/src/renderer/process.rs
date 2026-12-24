@@ -219,6 +219,12 @@ impl DisplaySink for RemoteSink {
             self.frame(display_id, (width, height));
         }
     }
+
+    /// `None`: the rows are here, in `pixels`, which writes them into the window manager's
+    /// section itself.
+    fn pixel_target(&self, _display_id: u32, _width: u32, _height: u32) -> Option<isize> {
+        None
+    }
 }
 
 /// This process's working set and private commit, in KiB.
