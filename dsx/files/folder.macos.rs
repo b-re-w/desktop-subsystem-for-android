@@ -6,7 +6,7 @@
 //! Linux's.
 
 use std::ffi::{CStr, CString, OsString};
-use std::fs::{File, OpenOptions};
+use std::fs::{File, Metadata, OpenOptions};
 use std::io::{Error, ErrorKind, Result};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -267,6 +267,22 @@ pub(super) fn keep_holes(file: &File, from: u64) -> Result<()> {
         held => held,
     }
 }
+
+/// The file has the last block of what is about to be written first, so that the write fills nothing
+/// before it ([`hold_end`]).
+pub(super) fn skip(file: &File, _: &AtomicBool, from: u64, at: u64, length: u64) -> Result<()> {
+    let end = at
+        .checked_add(length)
+        .filter(|&end| libc::off_t::try_from(end).is_ok())
+        .ok_or_else(|| Error::from_raw_os_error(libc::EFBIG))?;
+    if file.metadata()?.len() >= end {
+        return Ok(());
+    }
+    file.set_len(end)?;
+    keep_holes(file, from)
+}
+
+pub(super) fn emptied(_file: &File, _holes: &AtomicBool, _before: &Metadata) {}
 
 /// Whether there was no room on the disk, or none left for the user.
 fn is_full(why: &Error) -> bool {

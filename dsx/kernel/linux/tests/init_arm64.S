@@ -186,7 +186,9 @@
  * is in the file after it unmaps it. Mapped whole and read in order, the file is read from the
  * host many pages at a time: an eighth as many reads as pages at most, as /proc/self/mountstats
  * counts them. The host's file of that file holds none of what it wrote, only cipher text. A file
- * it removes leaves its host's file, empty, for the next file of the number. The ext4 is mounted
+ * it removes leaves its host's file, empty, for the next file of the number. It writes a page far
+ * past the end of a new file, and what is before it takes no room of the host's disk, as whoever
+ * started the kernel sees in the host's folder. The ext4 is mounted
  * with `discard`, as Android's is: a block of the disk that held a file reads as zeros once the
  * file is removed, as the host has its room again. tests/disk.sh makes the disk; a kernel that was
  * given none passes over the check.
@@ -811,6 +813,8 @@
  * disk is there, and of what it reads to grow only the little about those groups is.
  */
 #define DISK_FIRST	(2 << 30)
+/* Where the page is that is written far past the end of a file. */
+#define DATA_APART_AT	0x800000
 /* Where in this file a check is, for what it says when it fails there. */
 #define DATA_STEP	mov w16, #__LINE__; adrp x17, data_step; add x17, x17, :lo12:data_step; str w16, [x17]
 #define DATA_KEPT_AT	5000
@@ -7066,6 +7070,44 @@ checks_38:
 	ldr	x2, =(reused_line_end - reused_line)
 	DATA_STEP
 	call_kernel write
+	/* A page written far past the end of a file: the host's disk has none of what is between. */
+	addr	x0, apart_path
+	DATA_STEP
+	bl	open_new
+	b.mi	data_failed
+	mov	x0, x22
+	addr	x1, text
+	mov	x2, #PAGE
+	mov	x3, #DATA_APART_AT
+	DATA_STEP
+	call_kernel pwrite64
+	cmp	x0, #PAGE
+	b.ne	data_failed
+	mov	x0, x22
+	DATA_STEP
+	call_kernel fsync
+	cbnz	x0, data_failed
+	mov	x0, x22
+	addr	x1, text
+	mov	x2, #PAGE
+	mov	x3, #(DATA_APART_AT / 2)
+	DATA_STEP
+	call_kernel pread64
+	cmp	x0, #PAGE
+	b.ne	data_failed
+	addr	x1, text
+	ldr	x9, [x1]
+	ldr	x10, [x1, #(PAGE - 8)]
+	orr	x9, x9, x10
+	cbnz	x9, data_failed
+	mov	x0, x22
+	DATA_STEP
+	call_kernel close
+	mov	x0, #1
+	addr	x1, apart_line
+	ldr	x2, =(apart_line_end - apart_line)
+	DATA_STEP
+	call_kernel write
 	/* A file on the ext4's own disk, whose first block is looked at on that disk. */
 	addr	x0, text
 	ldr	x1, =DATA_PLAIN
@@ -11853,6 +11895,8 @@ big_path:
 	.asciz	"/data/the-thirty-ninth-checks-folder/big"
 big_below_path:
 	.asciz	"/meta_root/the-thirty-ninth-checks-folder/big"
+apart_path:
+	.asciz	"/data/the-thirty-ninth-checks-folder/apart"
 gone_data_path:
 	.asciz	"/data/the-thirty-ninth-checks-folder/gone"
 contents_dir:
@@ -11894,6 +11938,9 @@ cipher_line_end:
 reused_line:
 	.ascii	"init: a file of /data that was removed left its host file for the next\n"
 reused_line_end:
+apart_line:
+	.ascii	"init: a page far past the end of a file of /data was written, with nothing before it\n"
+apart_line_end:
 freed_line:
 	.ascii	"init: what a removed file had on the disk of /data is the host's again\n"
 freed_line_end:
