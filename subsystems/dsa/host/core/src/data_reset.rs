@@ -252,6 +252,10 @@ mod tests {
             Ok(())
         }
 
+        fn capture_frame(&self, _: i32, _: u64, _: bool) -> Result<bool, TaskRequestError> {
+            Ok(false)
+        }
+
         fn captured(&self, _: &CaptureInput) -> Result<(), TaskRequestError> {
             Ok(())
         }

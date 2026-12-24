@@ -156,14 +156,7 @@ pub trait UserGuest: Send + Sync {
         task_id: i32,
         capture_id: u64,
         scale_only: bool,
-    ) -> Result<bool, TaskRequestError> {
-        let _ = (task_id, capture_id, scale_only);
-        Err(TaskRequestError::Failed(format!(
-            "this {} gives no pictures of its windows",
-            Self::Subsystem::IDENTITY.guest
-        )))
-    }
-
+    ) -> Result<bool, TaskRequestError>;
     /// Passes text composed or committed in a task's window to this guest.
     fn ime(&self, event: &ImeEvent) -> Result<(), TaskRequestError>;
     /// Passes the mouse of a task that holds pointer capture, or the end of the capture, to
@@ -1398,6 +1391,7 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
         // answer finds it.
         if window_manager {
             self.guest.window_manager_watching(&peer.user, true);
+            self.captures.join(&peer.user);
             // The guest that keeps a window manager running hears that it is up, and below
             // that it went away, rather than asking about it on the clock.
             android.window_manager_watching(true);
@@ -1413,6 +1407,7 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
         if !told {
             if window_manager {
                 self.guest.window_manager_watching(&peer.user, false);
+                self.captures.leave(&peer.user);
                 android.window_manager_watching(false);
             }
             return;
@@ -1453,6 +1448,7 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
         // A press that waits for this window manager's answer gets none now.
         if window_manager {
             self.guest.window_manager_watching(&peer.user, false);
+            self.captures.leave(&peer.user);
             android.window_manager_watching(false);
         }
     }

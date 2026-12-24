@@ -399,6 +399,15 @@ impl UserGuest for Locating {
         Ok(())
     }
 
+    fn capture_frame(
+        &self,
+        _: i32,
+        _: u64,
+        _: bool,
+    ) -> Result<bool, dsa_host_core::tasks::TaskRequestError> {
+        Ok(false)
+    }
+
     fn captured(
         &self,
         _: &dsa_host_core::input::CaptureInput,

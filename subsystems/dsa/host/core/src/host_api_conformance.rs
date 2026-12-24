@@ -1627,6 +1627,12 @@ macro_rules! host_api_conformance {
             $crate::host_api_conformance::press_keys_needs_an_open_window(&mut || $make);
         }
         #[test]
+        fn fr45_a_picture_is_refused_at_once_without_a_window_manager() {
+            $crate::host_api_conformance::a_picture_needs_a_window_manager_that_stays(
+                &mut || $make,
+            );
+        }
+        #[test]
         fn fr44_dsa_key_reaches_the_window_of_the_apps_focused_task_and_releases_after_the_hold() {
             $crate::host_api_conformance::press_keys_reach_the_apps_window(&mut || $make);
         }
@@ -2952,6 +2958,47 @@ pub fn press_keys_refused_when_the_window_manager_goes(make: MakeLocal<'_>) {
         press_refusal(connect(&mut *connector).press_keys("com.example.app", &[w], 0));
     assert_eq!(code, ErrorCode::NoWindow);
     assert!(detail.contains("went away"), "{detail}");
+}
+
+pub fn a_picture_needs_a_window_manager_that_stays(make: MakeLocal<'_>) {
+    use dsx_window::screenshot::ScreenshotSize;
+    let (listener, mut connector, user) = make();
+    let androids = Arc::new(PlainGuests::default());
+    let _service = RunningService::start(listener, androids.clone());
+    connect(&mut *connector).start().unwrap();
+    let android = androids.of(&user).unwrap();
+    android.publish(TaskEvent::Updated(sample_task(4, "Game")));
+    let refused = |connector: &mut dyn Connector| {
+        let started = Instant::now();
+        let error = connect(connector)
+            .take_screenshot(4, ScreenshotSize::Android, false)
+            .expect_err("no window gives a picture");
+        // Said at once, not once the wait for a window manager that hangs is over.
+        assert!(started.elapsed() < dsx_api::screenshots::CAPTURE_WAIT);
+        match error {
+            ClientError::Service { code, detail } => {
+                assert_eq!(code, ErrorCode::NoWindow, "{detail}");
+                detail
+            }
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+    };
+    let detail = refused(&mut *connector);
+    assert!(detail.contains("no window manager"), "{detail}");
+
+    // A window manager that goes when it is asked.
+    let mut manager = connect(&mut *connector)
+        .watch_tasks_as_window_manager()
+        .expect("watching as the window manager");
+    let gone = thread::spawn(move || {
+        while !matches!(
+            manager.next(WAIT),
+            Ok(Some(TaskEvent::CaptureFrame { .. })) | Err(_)
+        ) {}
+    });
+    let detail = refused(&mut *connector);
+    assert!(detail.contains("went away"), "{detail}");
+    gone.join().unwrap();
 }
 
 pub fn press_keys_reach_the_apps_window(make: MakeLocal<'_>) {
