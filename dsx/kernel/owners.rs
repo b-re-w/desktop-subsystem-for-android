@@ -321,17 +321,6 @@ impl Owners {
         count
     }
 
-    /// How many bytes of the `length` from `at` are in the memory of a process.
-    pub fn away_in(&self, at: u64, length: u64) -> u64 {
-        let mut away = 0;
-        let end = (at + length).div_ceil(PAGE).min(self.pages);
-        self.look_through(at / PAGE..end, |_| {
-            away += PAGE;
-            true
-        });
-        away
-    }
-
     /// Has `each` look at the pages of `pages` whose bytes are in the memory of a process, in
     /// order, until it says that it has seen enough. A part cannot go while its entries are read,
     /// and one can come or go before the next is: whoever waits for that waits for one part.

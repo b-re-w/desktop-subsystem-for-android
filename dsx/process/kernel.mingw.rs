@@ -481,9 +481,10 @@ impl Guest {
         Ok(ours)
     }
 
-    /// The pages of files that the process holds, by its own handles of them. It is asked on its
+    /// The pages that the process holds of files, by its own handles of them, and of the kernel's
+    /// memory. It is asked on its
     /// control channel, which is answered also while its compartment rests.
-    pub fn files_held(&self) -> Result<Vec<Held>> {
+    pub fn held(&self) -> Result<Vec<Held>> {
         let (ours, theirs) = names::pair()?;
         let pipe = self.peer.give(names::value(&theirs))?;
         // The end comes when the process's own handle is closed, so there is no other.
@@ -570,8 +571,8 @@ impl crate::guests::Process for Guest {
         Guest::give_file(self, file)
     }
 
-    fn files_held(&self) -> Result<Vec<Held>> {
-        Guest::files_held(self)
+    fn held(&self) -> Result<Vec<Held>> {
+        Guest::held(self)
     }
 
     fn take_file(&self, file: u32) {

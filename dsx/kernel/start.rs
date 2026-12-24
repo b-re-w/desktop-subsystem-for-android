@@ -2273,6 +2273,20 @@ fn kernel_map(address: u64, pages: u64, at: u64, access: u32) -> u64 {
 }
 
 kernel_abi! {
+/// # Safety
+///
+/// `held` is room for `pages` bytes of the kernel's own, valid until this returns.
+unsafe fn memory_held(at: u64, pages: u64, held: *mut u8) {
+    // SAFETY: the caller's contract.
+    let held = unsafe { std::slice::from_raw_parts_mut(held, pages as usize) };
+    match mapped() {
+        Some(mapped) => mapped.memory.pages_held(at, held),
+        None => held.fill(0),
+    }
+}
+}
+
+kernel_abi! {
 /// 1 when the host has back the memory of the kernel's `len` bytes from byte `at`.
 fn memory_free(at: u64, len: u64) -> u64 {
     let Some(mapped) = mapped() else {

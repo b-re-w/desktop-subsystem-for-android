@@ -45,8 +45,8 @@ mod fixed;
 pub mod gather;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod groups;
-#[cfg(windows)]
-#[path = "held.mingw.rs"]
+#[cfg_attr(windows, path = "held.mingw.rs")]
+#[cfg_attr(unix, path = "held.posix.rs")]
 mod held;
 pub mod host_facts;
 #[cfg(windows)]
