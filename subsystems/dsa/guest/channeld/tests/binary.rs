@@ -1,6 +1,7 @@
 //! The `dsa-channeld` executable, as init runs it.
 #![cfg(target_os = "linux")]
 
+use std::io::{BufRead, BufReader, Read};
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -29,7 +30,8 @@ fn pr6_the_daemon_stops_when_the_boot_has_no_secret() {
 fn pr6_the_daemon_never_prints_the_secret() {
     let secret = BootSecret::from_bytes([0x3c; 32]);
     let path = bootconfig("secret", &bootconfig_entry(&secret));
-    // Nothing listens on this port, so the daemon keeps retrying; stop it after a moment.
+    // Nothing listens on this port, so the daemon keeps retrying; stop it once it said that it
+    // tries, or ended.
     let mut child = Command::new(env!("CARGO_BIN_EXE_dsa-channeld"))
         .args(["--cid", "1", "--port", "1"])
         .arg("--bootconfig")
@@ -37,11 +39,15 @@ fn pr6_the_daemon_never_prints_the_secret() {
         .stderr(std::process::Stdio::piped())
         .spawn()
         .unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(500));
+    let mut said = BufReader::new(child.stderr.take().unwrap());
+    let mut stderr = String::new();
+    while !stderr.contains("connecting to the host") {
+        let read = said.read_line(&mut stderr).unwrap();
+        assert_ne!(read, 0, "it ended and said only: {stderr}");
+    }
     child.kill().unwrap();
-    let output = child.wait_with_output().unwrap();
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("connecting to the host"), "{stderr}");
+    said.read_to_string(&mut stderr).unwrap();
+    child.wait().unwrap();
     assert!(!stderr.contains(&secret.to_hex()), "{stderr}");
 }
 
