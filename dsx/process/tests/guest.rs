@@ -725,9 +725,11 @@ fn fr48_the_kernel_reads_and_replaces_a_threads_vector_registers() {
         at: area_at,
         len: 2 * PAGE,
     });
-    let Some(Request::Extended { len, features }) = channel.next() else {
+    let Some(Request::Extended { at, len, features }) = channel.next() else {
         panic!("the thread's extended state was expected");
     };
+    // The pool is where the kernel reads it, as this process has the pool.
+    assert_eq!(at, 0);
     // The legacy part and the header at least, with x87 and SSE among the parts.
     assert!((576..=2 * PAGE).contains(&len), "{len} bytes");
     assert_eq!(features & 3, 3);
