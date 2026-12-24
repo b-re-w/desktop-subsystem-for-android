@@ -12,8 +12,8 @@ use dsx_window::screenshot::ScreenshotSize;
 use serde_json::{json, Value};
 
 use crate::app_screen::{
-    app_task, mouse_button, send_steps, send_text, steps, tree_json, window_scale, TapOptions,
-    TreeWatch,
+    action_word, app_task, mouse_button, send_steps, send_text, steps, tree_json, window_scale,
+    TapOptions, TreeWatch, NODE_ACTIONS,
 };
 use crate::Connect;
 
@@ -79,12 +79,13 @@ fn tools(apps: &[String]) -> Value {
                 "node": { "type": "string", "description": "The node's id from tree" },
                 "action": {
                     "type": "string",
-                    "enum": [
-                        "click", "long-click", "focus", "scroll-forward", "scroll-backward",
-                        "expand", "collapse", "select", "show", "set-text",
-                    ],
+                    "enum": NODE_ACTIONS.map(action_word),
                 },
-                "text": { "type": "string", "description": "For set-text" },
+                "value": {
+                    "type": "string",
+                    "description": "The text of set-text, the number of set-progress, \"start \
+                        end\" of set-selection or \"row column\" of scroll-to-position",
+                },
             }),
             &["node", "action"],
         ),
@@ -284,7 +285,7 @@ impl Server<'_, '_> {
                 self.watch(task.task_id)?.act(
                     node,
                     action,
-                    args["text"].as_str().unwrap_or_default(),
+                    args["value"].as_str().unwrap_or_default(),
                 )?;
                 text(json!({ "task_id": task.task_id }))
             }

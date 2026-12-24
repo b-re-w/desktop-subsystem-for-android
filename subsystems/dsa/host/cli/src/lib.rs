@@ -13,7 +13,7 @@
 //! dsa move <package> <x> <y> [--window]
 //! dsa scroll <package> <x> <y> <dx> <dy> [--window]
 //! dsa text <package> <text>
-//! dsa tree <package> [<action> <node> [<text>]]
+//! dsa tree <package> [<action> <node> [<value>]]
 //! dsa screenshot <package> -o <file.png> [--window-size]
 //! dsa mcp --app <package>...
 //! dsa stop-app <package>
@@ -610,7 +610,7 @@ pub const USAGE: &str =
      tap <package> <x> <y> [--touch | --button primary|secondary|middle] [--hold <ms>] \
      [--window] | drag <package> <x,y;x,y;...>... [--ms <ms>] [--window] | \
      move <package> <x> <y> [--window] | scroll <package> <x> <y> <dx> <dy> [--window] | \
-     text <package> <text> | tree <package> [<action> <node> [<text>]] | \
+     text <package> <text> | tree <package> [<action> <node> [<value>]] | \
      screenshot <package> -o <file.png> [--window-size] | mcp --app <package>... | \
      stop-app <package> | \
      install <file.apk> [--progress] | apk-info <file.apk> | open <file> | share <file> | \

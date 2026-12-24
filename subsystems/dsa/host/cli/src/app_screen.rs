@@ -3,6 +3,8 @@
 //! alone: the user's own pointer and keyboard are not moved, and the window does not have to be
 //! in front. `dsa mcp` ([`crate::mcp`]) gives a program the same.
 
+use std::collections::hash_map::RandomState;
+use std::hash::{BuildHasher, Hasher};
 use std::path::PathBuf;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -17,9 +19,11 @@ use serde_json::{json, Value};
 
 use super::{Command, Connect, Invocation};
 
-const TREE_USAGE: &str = "usage: dsa tree <package> [<action> <node> [<text>]], where the action \
-     is click, long-click, focus, scroll-forward, scroll-backward, expand, collapse, select, \
-     show or set-text and the node is an ID the tree names";
+const TREE_USAGE: &str = "usage: dsa tree <package> [<action> <node> [<value>]], where the node \
+     is an ID the tree names and the action is one it lists for it: click, long-click, focus, \
+     accessibility-focus, select, expand, collapse, show, scroll-forward, scroll-backward, \
+     set-text <text>, set-progress <number>, set-selection <start> <end> or \
+     scroll-to-position <row> <column>";
 const SCREENSHOT_USAGE: &str = "usage: dsa screenshot <package> -o <file.png> [--window-size]";
 const TAP_USAGE: &str = "usage: dsa tap <package> <x> <y> [--touch | --button \
      primary|secondary|middle] [--hold <ms>] [--window]";
@@ -45,7 +49,8 @@ pub enum AppScreen {
         package: String,
         node: String,
         action: String,
-        text: String,
+        /// What the action takes, as [`action_request`] reads it.
+        value: String,
     },
     Screenshot {
         package: String,
@@ -187,13 +192,14 @@ pub fn parse(command: Command, words: &[String]) -> Result<AppScreen, String> {
     };
     match (command, rest) {
         (Command::Tree, []) => Ok(AppScreen::Tree { package }),
-        (Command::Tree, [action, node, text @ ..]) => {
-            node_action(action).ok_or_else(|| format!("{action:?} is not an action\n{usage}"))?;
+        (Command::Tree, [action, node, value @ ..]) => {
+            let value = value.join(" ");
+            action_request(action, &value).map_err(|why| format!("{why}\n{usage}"))?;
             Ok(AppScreen::Act {
                 package,
                 node: node.to_string(),
                 action: action.to_string(),
-                text: text.join(" "),
+                value,
             })
         }
         (Command::Screenshot, []) => Ok(AppScreen::Screenshot {
@@ -243,24 +249,59 @@ fn package(name: &str, usage: &str) -> Result<String, String> {
     }
 }
 
-/// The node action a word names.
-fn node_action(word: &str) -> Option<NodeAction> {
-    Some(match word {
-        "click" => NodeAction::Click,
-        "long-click" => NodeAction::LongClick,
-        "set-text" => NodeAction::SetText,
-        "scroll-forward" => NodeAction::ScrollForward,
-        "scroll-backward" => NodeAction::ScrollBackward,
-        "focus" => NodeAction::Focus,
-        "select" => NodeAction::Select,
-        "expand" => NodeAction::Expand,
-        "collapse" => NodeAction::Collapse,
-        "show" => NodeAction::ShowOnScreen,
-        _ => return None,
-    })
+/// Every action the tree may list for a node.
+pub const NODE_ACTIONS: [NodeAction; 14] = [
+    NodeAction::Click,
+    NodeAction::LongClick,
+    NodeAction::SetText,
+    NodeAction::ScrollForward,
+    NodeAction::ScrollBackward,
+    NodeAction::Focus,
+    NodeAction::AccessibilityFocus,
+    NodeAction::Select,
+    NodeAction::SetSelection,
+    NodeAction::Expand,
+    NodeAction::Collapse,
+    NodeAction::SetProgress,
+    NodeAction::ShowOnScreen,
+    NodeAction::ScrollToPosition,
+];
+
+/// The action `word` names with the `value` it takes: the text of set-text, the number of
+/// set-progress, the start and end of set-selection in UTF-16 units, the row and column of
+/// scroll-to-position. The others take none.
+fn action_request(word: &str, value: &str) -> Result<ActionRequest, String> {
+    fn pair<T: std::str::FromStr>(value: &str) -> Option<(T, T)> {
+        let mut words = value.split_whitespace().map(|word| word.parse().ok());
+        match (words.next(), words.next(), words.next()) {
+            (Some(Some(one)), Some(Some(other)), None) => Some((one, other)),
+            _ => None,
+        }
+    }
+    let action = NODE_ACTIONS
+        .into_iter()
+        .find(|action| action_word(*action) == word)
+        .ok_or_else(|| format!("{word:?} is not an action"))?;
+    let mut request = ActionRequest {
+        action,
+        ..ActionRequest::default()
+    };
+    match action {
+        NodeAction::SetText => request.text = value.to_string(),
+        NodeAction::SetProgress => request.progress = number(value)?,
+        NodeAction::SetSelection => {
+            request.selection = pair(value).ok_or("set-selection needs a start and an end")?;
+        }
+        NodeAction::ScrollToPosition => {
+            request.position = pair(value).ok_or("scroll-to-position needs a row and a column")?;
+        }
+        _ if !value.is_empty() => return Err(format!("{word} takes no value")),
+        _ => {}
+    }
+    Ok(request)
 }
 
-fn action_word(action: NodeAction) -> &'static str {
+pub fn action_word(action: NodeAction) -> &'static str {
     match action {
         NodeAction::Click => "click",
         NodeAction::LongClick => "long-click",
@@ -288,8 +329,9 @@ pub fn app_task(client: &mut HostApiClient, package: &str) -> Result<Task, Strin
         .ok_or_else(|| format!("{package} has no task in Android; dsa launch {package} opens one"))
 }
 
-/// Checks `gesture` against `task` and gives its events. Only a gesture in the window's pixels
-/// asks the window for its scale.
+/// Checks `gesture` against `task` and gives its events. Asking for the window's scale also has
+/// Android ready for the input when it rested ([`window_scale`]); a gesture in Android's pixels
+/// needs no window to show the task.
 pub fn steps(
     client: &mut HostApiClient,
     task: &Task,
@@ -297,7 +339,7 @@ pub fn steps(
     gesture: &Gesture,
 ) -> Result<Vec<Step>, String> {
     let scale = match space {
-        Space::Android => 1.0,
+        Space::Android => window_scale(client, task.task_id)?.unwrap_or(1.0),
         Space::Window => {
             client
                 .take_screenshot(task.task_id, ScreenshotSize::Android, true)
@@ -346,7 +388,9 @@ pub fn send_text(stream: &mut InputStream, task_id: i32, text: &str) -> Result<(
 }
 
 /// The scale the window of task `task_id` shows it at; `None` when the service has none to
-/// give, as when no window shows the task.
+/// give, as when no window shows the task. The service wakes a guest that rests, as it does
+/// while every window is minimized, before it answers, and the task can then be read and takes
+/// input: whatever uses a task asks this first.
 pub fn window_scale(client: &mut HostApiClient, task_id: i32) -> Result<Option<f32>, String> {
     match client.take_screenshot(task_id, ScreenshotSize::Android, true) {
         Ok(answer) => Ok(Some(answer.scale)),
@@ -387,6 +431,8 @@ pub fn tree_json(task: &Task, scale: Option<f32>, tree: &Tree) -> Value {
             "password": node.states.password,
             "editable": node.states.editable,
             "focused": tree.focused() == Some(id),
+            "range": node.range.map(|range| [range.min, range.max, range.current]),
+            "selection": node.selection.map(|(start, end)| [start, end]),
             "actions": node.actions.iter().map(|a| action_word(*a)).collect::<Vec<_>>(),
         }));
         for child in node.children.iter().rev() {
@@ -454,24 +500,27 @@ fn describe_tree(tree: &Value) -> String {
 pub struct TreeWatch {
     stream: AccessibilityStream,
     pub tree: Tree,
-    next_request: u32,
 }
 
 impl TreeWatch {
-    /// Begins watching the tree of task `task_id` and waits for the whole of it.
+    /// Begins watching the tree of task `task_id` and waits for the whole of it. An app that is
+    /// still opening has no window to read, which comes as a tree without nodes: the wait goes
+    /// on until it has one.
     pub fn open(client: HostApiClient, task_id: i32) -> Result<TreeWatch, String> {
         let mut watch = TreeWatch {
             stream: client
                 .watch_accessibility(task_id)
                 .map_err(|e| e.to_string())?,
             tree: Tree::new(),
-            next_request: 1,
         };
         let deadline = Instant::now() + TREE_WAIT;
-        while watch.tree.epoch().is_none() {
+        while watch.tree.roots().is_empty() {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
-                return Err("the app sent no accessibility tree in time".into());
+                return Err(match watch.tree.epoch() {
+                    Some(_) => "the app shows no window that can be read".into(),
+                    None => "the app sent no accessibility tree in time".into(),
+                });
             }
             watch.next(left)?;
         }
@@ -499,23 +548,22 @@ impl TreeWatch {
         Ok(())
     }
 
-    /// Does the action `action` names on the node whose ID is `node` and waits for the app's
-    /// answer.
-    pub fn act(&mut self, node: &str, action: &str, text: &str) -> Result<(), String> {
-        let action = node_action(action).ok_or_else(|| format!("{action:?} is not an action"))?;
+    /// Does the action `action` names, with the `value` it takes, on the node whose ID is `node`
+    /// and waits for the app's answer.
+    pub fn act(&mut self, node: &str, action: &str, value: &str) -> Result<(), String> {
+        let request = action_request(action, value)?;
         let node_id = self.tree.by_stable_id(node).ok_or_else(|| {
             format!("the app shows no node {node} now; read the tree again for what it shows")
         })?;
-        let request_id = self.next_request;
-        self.next_request += 1;
+        // The answer goes to every watch of the task, a screen reader's too, so the number is one
+        // no other watch counts to.
+        let request_id = RandomState::new().build_hasher().finish() as u32;
         self.stream
             .perform(&ActionRequest {
                 epoch: self.tree.epoch().unwrap_or_default(),
                 node_id,
-                action,
-                text: text.to_string(),
                 request_id,
-                ..ActionRequest::default()
+                ..request
             })
             .map_err(|e| e.to_string())?;
         let deadline = Instant::now() + TREE_WAIT;
@@ -560,10 +608,11 @@ pub fn run(invocation: &Invocation, connect: &mut Connect<'_>) -> Result<String,
             package,
             node,
             action,
-            text,
+            value,
         } => {
             let task = app_task(&mut client, package)?;
-            TreeWatch::open(client, task.task_id)?.act(node, action, text)?;
+            window_scale(&mut client, task.task_id)?;
+            TreeWatch::open(client, task.task_id)?.act(node, action, value)?;
             Ok(if json {
                 json!({ "task_id": task.task_id, "node": node, "action": action }).to_string()
             } else {
@@ -634,6 +683,7 @@ pub fn run(invocation: &Invocation, connect: &mut Connect<'_>) -> Result<String,
         }
         AppScreen::Text { package, text } => {
             let task = app_task(&mut client, package)?;
+            window_scale(&mut client, task.task_id)?;
             let mut stream = client.stream_input().map_err(|e| e.to_string())?;
             send_text(&mut stream, task.task_id, text).map_err(|e| e.to_string())?;
             Ok(if json {
@@ -703,7 +753,7 @@ mod tests {
                 package: "com.example".into(),
                 node: "1f-b".into(),
                 action: "set-text".into(),
-                text: "two words".into(),
+                value: "two words".into(),
             })
         );
         assert!(parse(Command::Tree, &words("com.example jump 1f-b")).is_err());
@@ -719,6 +769,33 @@ mod tests {
             parse(Command::Mcp, &[]),
             Ok(AppScreen::Mcp { apps: vec![] })
         );
+    }
+
+    #[test]
+    fn fr45_every_action_the_tree_lists_can_be_done() {
+        for action in NODE_ACTIONS {
+            let value = match action {
+                NodeAction::SetText => "two words",
+                NodeAction::SetProgress => "0.5",
+                NodeAction::SetSelection | NodeAction::ScrollToPosition => "3 5",
+                _ => "",
+            };
+            let request = action_request(action_word(action), value).unwrap();
+            assert_eq!(request.action, action);
+        }
+        let read = |word, value| action_request(word, value).unwrap();
+        assert_eq!(read("set-progress", "0.5").progress, 0.5);
+        assert_eq!(read("set-selection", "3 5").selection, (3, 5));
+        assert_eq!(read("scroll-to-position", "3 5").position, (3, 5));
+        for (word, value) in [
+            ("set-progress", "loud"),
+            ("set-selection", "3"),
+            ("scroll-to-position", "1 2 3"),
+            ("click", "twice"),
+            ("jump", ""),
+        ] {
+            assert!(action_request(word, value).is_err(), "{word} {value}");
+        }
     }
 
     fn tree(epoch: u32, first: u32) -> Tree {
