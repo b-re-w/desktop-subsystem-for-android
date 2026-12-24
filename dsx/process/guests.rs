@@ -989,6 +989,10 @@ pub struct Guests<H: Host = ThisHost> {
     /// locked under it.
     #[cfg(feature = "settle-dump")]
     spent: Mutex<crate::spent_since::SpentSince>,
+    /// How often, and for how long, the kernel read, wrote and copied what is in a process's own
+    /// memory since that was said before.
+    #[cfg(feature = "settle-dump")]
+    reached: crate::spent_since::Reached,
 }
 
 impl<H: Host> Guests<H> {
@@ -1008,6 +1012,8 @@ impl<H: Host> Guests<H> {
             asking: Mutex::default(),
             #[cfg(feature = "settle-dump")]
             spent: Mutex::default(),
+            #[cfg(feature = "settle-dump")]
+            reached: Default::default(),
         }
     }
 
@@ -1029,7 +1035,7 @@ impl<H: Host> Guests<H> {
         }
         let said = locked(&self.spent).say(threads, names);
         // In one write: guest processes write to the same console.
-        eprint!("{said}");
+        eprint!("{said}{}", self.reached.say());
     }
 
     /// Keeps what the thread of `known`, which ends, spent since it was last said.
@@ -1638,6 +1644,8 @@ impl<H: Host> Guests<H> {
     /// with no process yet keeps `to` in mind as its own, and the kernel makes the copy in its
     /// memory. `false` when the host did not make it. The caller has claimed both for `space`.
     fn copy_into(&self, to: u64, from: u64, space: u64) -> bool {
+        #[cfg(feature = "settle-dump")]
+        let _reached = self.reached.copy(to == from);
         let (Some(owners), Some(memory)) = (self.owners.get(), self.memory.get()) else {
             return false;
         };
@@ -2418,6 +2426,8 @@ impl<H: Host> Spaces for Guests<H> {
         if at - page + len > PAGE {
             return false;
         }
+        #[cfg(feature = "settle-dump")]
+        let _reached = self.reached.bytes(len, write);
         let _claim = self.moves.claim(page, PAGE);
         let Owner::Space {
             space,

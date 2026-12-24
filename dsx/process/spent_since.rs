@@ -8,6 +8,7 @@
 use dsx_syscall::channel::counts::{Counts, Sum, Work, KINDS};
 use std::collections::BTreeMap;
 use std::fmt::Write;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::Instant;
 
 /// A thread of which less is to be said than this is only counted.
@@ -166,6 +167,69 @@ impl SpentSince {
     }
 }
 
+/// What the kernel did with bytes that are in a process's own memory, which the host copies for
+/// it: each time is a call of the host's or more, whoever asked for it.
+#[derive(Default)]
+pub struct Reached([(AtomicU64, AtomicU64); REACHES.len()]);
+
+/// The kinds of [`Reached`]. A page that is copied onto itself is the kernel's own, which goes
+/// into the process's memory.
+const REACHES: [&str; 6] = [
+    "read less than a page",
+    "wrote less than a page",
+    "read a page",
+    "wrote a page",
+    "copied a page",
+    "moved a page in",
+];
+
+/// Counts the time until it is dropped.
+pub struct Reaching<'a>(&'a (AtomicU64, AtomicU64), Instant);
+
+impl Reached {
+    /// `len` bytes of one page are read, or written, from now on.
+    pub fn bytes(&self, len: u64, write: bool) -> Reaching<'_> {
+        let whole = len == dsx_memory::PAGE;
+        self.kind(2 * usize::from(whole) + usize::from(write))
+    }
+
+    /// A page is copied into a process from now on, or `moved` there out of the kernel's memory.
+    pub fn copy(&self, moved: bool) -> Reaching<'_> {
+        self.kind(4 + usize::from(moved))
+    }
+
+    fn kind(&self, kind: usize) -> Reaching<'_> {
+        Reaching(&self.0[kind], Instant::now())
+    }
+
+    /// A line with what there was since this was asked before, and nothing when there was nothing.
+    pub fn say(&self) -> String {
+        let mut said = String::new();
+        for (what, (times, took)) in REACHES.iter().zip(&self.0) {
+            let (times, took) = (times.swap(0, Relaxed), took.swap(0, Relaxed));
+            if times != 0 {
+                let before = match said.is_empty() {
+                    true => "spent: the kernel, in processes' own memory:",
+                    false => ",",
+                };
+                let _ = write!(said, "{before} {what} {times} times in {} us", took / 1000);
+            }
+        }
+        if !said.is_empty() {
+            said.push('\n');
+        }
+        said
+    }
+}
+
+impl Drop for Reaching<'_> {
+    fn drop(&mut self) {
+        let (times, took) = self.0;
+        times.fetch_add(1, Relaxed);
+        took.fetch_add(self.1.elapsed().as_nanos() as u64, Relaxed);
+    }
+}
+
 /// Sums as a line of text. Times are in microseconds.
 struct Told<'a>(&'a Counts);
 
@@ -286,6 +350,25 @@ mod tests {
             }
         });
         channel
+    }
+
+    #[test]
+    fn nfr4_what_the_kernel_reached_in_processes_is_said_once_and_by_its_kind() {
+        let reached = Reached::default();
+        assert_eq!(reached.say(), "");
+        drop(reached.bytes(8, false));
+        drop(reached.bytes(8, false));
+        drop(reached.bytes(dsx_memory::PAGE, true));
+        drop(reached.copy(true));
+        let said = reached.say();
+        assert!(
+            said.contains(": read less than a page 2 times in "),
+            "{said}"
+        );
+        assert!(said.contains(", wrote a page 1 times in "), "{said}");
+        assert!(said.contains(", moved a page in 1 times in "), "{said}");
+        assert!(!said.contains("copied"), "{said}");
+        assert_eq!(reached.say(), "");
     }
 
     fn names() -> BTreeMap<u64, (u32, String)> {
