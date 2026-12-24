@@ -549,15 +549,14 @@ fn presence_word(row: &MemoryRow) -> Option<&'static str> {
 /// What the numbers mean, as every place that shows them says it.
 pub const MEANING: &str =
     "Private is what each process has alone. Shared is what several processes \
-                           use together, counted once; a list of processes leaves it out or counts \
-                           it for each.";
+    use together; a list of processes leaves it out or counts it for each.";
 
 /// The report `dsa memory` prints of `memory`.
 pub fn report(memory: &MemoryBreakdown) -> String {
     let mut text = format!("Memory in use: {} MiB\n", mib(memory.total_kb));
     text.push_str(&match memory.shared_kb {
         Some(shared) => format!(
-            "  {} MiB private + {} MiB shared, counted once\n  {MEANING}\n",
+            "  {} MiB private + {} MiB shared\n  {MEANING}\n",
             mib(memory.private_kb),
             mib(shared)
         ),

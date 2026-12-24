@@ -591,20 +591,14 @@ msgstr "Limite de mémoire"
 msgid "In use by Android and DSA"
 msgstr "Utilisée par Android et DSA"
 
-msgid "{0} private + {1} shared, counted once"
-msgstr "{0} privée + {1} partagée, comptée une fois"
+msgid "{0} private + {1} shared"
+msgstr "{0} privée + {1} partagée"
 
 msgid "{0} private. What processes share could not be counted."
 msgstr "{0} privée. Ce que les processus partagent n'a pas pu être compté."
 
-msgid "Private is what each process has alone. Shared is what several processes use together, counted once; a list of processes leaves it out or counts it for each."
-msgstr "Privée : ce que chaque processus a pour lui seul. Partagée : ce que plusieurs processus utilisent ensemble, compté une fois ; une liste de processus l'omet ou le compte pour chacun."
-
-msgid "Files beside it"
-msgstr "Fichiers à part"
-
-msgid "Parts of Android's files in this computer's cache. It drops them when it needs the room, so the total leaves them out."
-msgstr "Parties des fichiers d'Android dans le cache de cet ordinateur. Il les abandonne quand il a besoin de la place ; elles ne sont donc pas dans le total."
+msgid "Private is what each process has alone. Shared is what several processes use together; a list of processes leaves it out or counts it for each."
+msgstr "Privée : ce que chaque processus a pour lui seul. Partagée : ce que plusieurs processus utilisent ensemble ; une liste de processus l'omet ou le compte pour chacun."
 
 msgid "Android's system"
 msgstr "Système d'Android"

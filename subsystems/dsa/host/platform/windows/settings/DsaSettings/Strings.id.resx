@@ -260,19 +260,13 @@ Jika bcdedit menampilkan "hypervisorlaunchtype Off", jalankan "bcdedit /set hype
     <value>Android tidak berjalan, jadi tidak memakai memori di PC ini.</value>
   </data>
   <data name="Memory_Split" xml:space="preserve">
-    <value>{0} pribadi + {1} bersama, dihitung sekali</value>
+    <value>{0} pribadi + {1} bersama</value>
   </data>
   <data name="Memory_SplitUnknown" xml:space="preserve">
     <value>{0} pribadi. Yang dipakai bersama proses tidak dapat dihitung.</value>
   </data>
   <data name="Memory_Meaning" xml:space="preserve">
-    <value>Pribadi adalah milik satu proses saja, yang ditampilkan Task Manager. Bersama adalah yang dipakai beberapa proses, dihitung sekali; Task Manager melewatkannya.</value>
-  </data>
-  <data name="MemoryFilesCard.Header" xml:space="preserve">
-    <value>File di luar jumlah</value>
-  </data>
-  <data name="MemoryFilesCard.Description" xml:space="preserve">
-    <value>Bagian file Android di cache komputer ini. Komputer membuangnya saat memerlukan ruang, jadi tidak masuk jumlah.</value>
+    <value>Pribadi adalah milik satu proses saja, yang ditampilkan Task Manager. Bersama adalah yang dipakai beberapa proses; Task Manager melewatkannya.</value>
   </data>
   <data name="MemoryPart_apps" xml:space="preserve">
     <value>Aplikasi</value>

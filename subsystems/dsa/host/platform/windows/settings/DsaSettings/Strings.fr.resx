@@ -260,19 +260,13 @@ Si bcdedit affiche « hypervisorlaunchtype Off », exécutez « bcdedit /set hyp
     <value>Android n'est pas en cours d'exécution et n'utilise donc pas de mémoire sur ce PC.</value>
   </data>
   <data name="Memory_Split" xml:space="preserve">
-    <value>{0} privée + {1} partagée, comptée une fois</value>
+    <value>{0} privée + {1} partagée</value>
   </data>
   <data name="Memory_SplitUnknown" xml:space="preserve">
     <value>{0} privée. Ce que les processus partagent n'a pas pu être compté.</value>
   </data>
   <data name="Memory_Meaning" xml:space="preserve">
-    <value>Privée : ce que chaque processus a pour lui seul, comme le montre le Gestionnaire des tâches. Partagée : ce que plusieurs processus utilisent ensemble, compté une fois ; le Gestionnaire des tâches l'omet.</value>
-  </data>
-  <data name="MemoryFilesCard.Header" xml:space="preserve">
-    <value>Fichiers à part</value>
-  </data>
-  <data name="MemoryFilesCard.Description" xml:space="preserve">
-    <value>Parties des fichiers d'Android dans le cache de cet ordinateur. Il les abandonne quand il a besoin de la place ; elles ne sont donc pas dans le total.</value>
+    <value>Privée : ce que chaque processus a pour lui seul, comme le montre le Gestionnaire des tâches. Partagée : ce que plusieurs processus utilisent ensemble ; le Gestionnaire des tâches l'omet.</value>
   </data>
   <data name="MemoryPart_apps" xml:space="preserve">
     <value>Applications</value>

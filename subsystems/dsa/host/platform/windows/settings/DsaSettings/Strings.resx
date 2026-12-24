@@ -260,19 +260,13 @@ If bcdedit shows "hypervisorlaunchtype Off", run "bcdedit /set hypervisorlauncht
     <value>Android is not running, so it takes no memory on this PC.</value>
   </data>
   <data name="Memory_Split" xml:space="preserve">
-    <value>{0} private + {1} shared, counted once</value>
+    <value>{0} private + {1} shared</value>
   </data>
   <data name="Memory_SplitUnknown" xml:space="preserve">
     <value>{0} private. What processes share could not be counted.</value>
   </data>
   <data name="Memory_Meaning" xml:space="preserve">
-    <value>Private is what each process has alone, which is what Task Manager shows. Shared is what several processes use together, counted once; Task Manager leaves it out.</value>
-  </data>
-  <data name="MemoryFilesCard.Header" xml:space="preserve">
-    <value>Files beside it</value>
-  </data>
-  <data name="MemoryFilesCard.Description" xml:space="preserve">
-    <value>Parts of Android's files in this computer's cache. It drops them when it needs the room, so the total leaves them out.</value>
+    <value>Private is what each process has alone, which is what Task Manager shows. Shared is what several processes use together; Task Manager leaves it out.</value>
   </data>
   <data name="MemoryPart_apps" xml:space="preserve">
     <value>Apps</value>

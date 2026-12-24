@@ -281,15 +281,13 @@ final class SettingsViewModelTests: XCTestCase {
           {"about":"service","title":"DSA service","text":"Starts and stops Android","package_name":"","presence":"","pids":[9],"size_kb":51200}]}]}}
         """
 
-    func test_nfr1_the_memory_page_shows_private_and_shared_memory_counted_once() async throws {
+    func test_nfr1_the_memory_page_shows_private_and_shared_memory() async throws {
         let (cli, service) = make()
         cli.answer("memory --json", Self.memoryReport)
         let memory = MemoryViewModel(service: service, text: try LanguageText("en"))
         await memory.refresh()
         XCTAssertEqual(memory.total, Format.size(716800))
-        XCTAssertEqual(memory.split, "\(Format.size(307200)) private + \(Format.size(409600)) shared, counted once")
-        XCTAssertTrue(memory.hasFiles)
-        XCTAssertEqual(memory.files, Format.size(51200))
+        XCTAssertEqual(memory.split, "\(Format.size(307200)) private + \(Format.size(409600)) shared")
         XCTAssertFalse(memory.notRunning)
         // The parts are the total once more, not a sum of its own.
         XCTAssertEqual(memory.report?.parts.reduce(UInt64(0)) { $0 + $1.sizeKb }, memory.report?.totalKb)
@@ -360,7 +358,6 @@ final class SettingsViewModelTests: XCTestCase {
         await memory.refresh()
         XCTAssertTrue(memory.notRunning, "the service runs for the whole Mac, Android does not")
         XCTAssertEqual(memory.parts.map(\.part), ["programs"])
-        XCTAssertFalse(memory.hasFiles)
     }
 
     func test_fr17_sizes_follow_the_users_number_format() {

@@ -43,13 +43,11 @@ public class MemoryPageTests
     }
 
     [Fact]
-    public async Task Nfr1_the_memory_page_shows_private_and_shared_memory_counted_once()
+    public async Task Nfr1_the_memory_page_shows_private_and_shared_memory()
     {
         var vm = await Shown(Report);
         Assert.Equal("700.0 MB", vm.Total);
         Assert.Equal("300.0 MB private + 400.0 MB shared", vm.Split);
-        Assert.True(vm.HasFiles);
-        Assert.Equal("50.0 MB", vm.Files);
         Assert.False(vm.NotRunning);
         // The parts are the total once more, not a sum of its own.
         Assert.Equal(vm.Report!.TotalKb, vm.Report.Parts.Aggregate(0UL, (sum, part) => sum + part.SizeKb));
@@ -61,7 +59,6 @@ public class MemoryPageTests
     {
         var vm = await Shown("{\"breakdown\":{\"total_kb\":1024,\"private_kb\":1024,\"shared_kb\":null,\"parts\":[]}}");
         Assert.Equal("1.0 MB private, shared unknown", vm.Split);
-        Assert.False(vm.HasFiles);
     }
 
     [Fact]

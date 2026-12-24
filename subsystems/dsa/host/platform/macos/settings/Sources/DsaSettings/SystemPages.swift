@@ -125,11 +125,8 @@ struct MemoryPage: View {
                 .accessibilityHint(T("MemoryLimitCard.Description"))
             }
             Section {
-                ValueRow(title: T("MemoryHostTotalCard.Header"), detail: vm.split, value: vm.total)
+                ValueRow(title: T("MemoryHostTotalCard.Header"), value: vm.total, below: vm.split)
                 Note(text: T("Memory_Meaning"))
-                if vm.hasFiles {
-                    ValueRow(title: T("MemoryFilesCard.Header"), detail: T("MemoryFilesCard.Description"), value: vm.files)
-                }
                 if vm.notRunning {
                     Text(T("MemoryHostNone.Text")).foregroundStyle(.secondary)
                 }
