@@ -1,6 +1,6 @@
 //! A socket for datagrams of a host with POSIX calls (Linux, macOS), which a guest process made.
 
-use super::{reaching, take_address, Place, Setting, Wanted, ROOM};
+use super::{reaching, take_address, Network, Place, Setting, Wanted, ROOM};
 use crate::links::host::{checked, Busy, Watch};
 use crate::links::sockets::{self, last, number_of, Address};
 use crate::links::Group;
@@ -33,6 +33,31 @@ fn whole_ipv4(socket: RawFd, whole: bool) {
     sockets::set(socket, libc::IPPROTO_IP, libc::IP_DONTFRAG, &whole);
 }
 
+/// A socket at an address of the computer's hears nothing that is sent to a group: one at the
+/// group's own address does.
+pub(super) const GROUPS_APART: bool = true;
+
+/// The addresses at which what is sent to many at once is heard, beside those of the networks: each
+/// is one of its own to Linux.
+#[cfg(target_os = "linux")]
+pub(super) fn hears(networks: &[Network], port: u16) -> Vec<SocketAddr> {
+    let mut found = vec![SocketAddr::from(([255; 4], port))];
+    for network in networks {
+        if let (IpAddr::V4(ip), 1..=30) = (network.address, network.prefix) {
+            let every = u32::from(ip) | u32::MAX >> network.prefix;
+            found.push((std::net::Ipv4Addr::from(every), port).into());
+        }
+    }
+    found
+}
+
+/// The addresses at which what is sent to many at once is heard, beside those of the networks. To
+/// macOS it is what is for every address. What goes to one address reaches whoever has just that.
+#[cfg(target_os = "macos")]
+pub(super) fn hears(_: &[Network], port: u16) -> Vec<SocketAddr> {
+    vec![SocketAddr::from(([0; 4], port))]
+}
+
 pub(super) struct Socket {
     busy: Busy,
     ipv6: bool,
@@ -49,11 +74,11 @@ impl Socket {
         socket: usize,
         at: SocketAddr,
         wanted: Wanted,
-    ) -> Result<(Self, SocketAddr), i32> {
+    ) -> Result<(Self, SocketAddr, bool), i32> {
         let ipv6 = at.is_ipv6();
         // SAFETY: the caller gives the socket away.
         let busy = unsafe { Busy::of(socket) }.map_err(number_of)?;
-        let here = busy
+        let (here, nobody_has_all) = busy
             .with(|socket| {
                 if ipv6 {
                     let alone = libc::c_int::from(wanted.ipv6_alone);
@@ -65,16 +90,17 @@ impl Socket {
                     libc::SO_RCVBUF,
                     &(ROOM as libc::c_int),
                 );
-                if wanted.shared {
-                    let on: libc::c_int = 1;
-                    sockets::set(socket, libc::SOL_SOCKET, libc::SO_REUSEADDR, &on);
-                }
-                take_address(at, wanted, |at| sockets::have(socket, at))?;
-                sockets::here(socket).ok_or_else(last)
+                let how = wanted.how();
+                let nobody_has_all = take_address(at, wanted, |at| sockets::own(socket, at, how))?;
+                Ok::<_, i32>((sockets::here(socket).ok_or_else(last)?, nobody_has_all))
             })
             .ok_or(super::GONE)??;
-        Ok((Self { busy, ipv6 }, here))
+        Ok((Self { busy, ipv6 }, here, nobody_has_all))
     }
+
+    /// Whether this one hears what is sent to a whole network. A socket at an address of the
+    /// computer's never does here: [`hears`] says which do.
+    pub(super) fn hears_all(&self, _: bool) {}
 
     /// Calls `what` with the socket while it is open, and says why not when it is not.
     fn with<T>(&self, what: impl FnOnce(RawFd) -> Result<T, i32>) -> Result<T, i32> {

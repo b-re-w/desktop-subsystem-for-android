@@ -14,6 +14,7 @@
 //! `sockets.mingw.rs`; `links.posix.rs`: a Unix socket, and `sockets.posix.rs`). A program of
 //! the host that runs in this process is reached without either ([`served`]).
 
+use crate::apart::{self, Follower, Make};
 use crate::datagrams::{Datagrams, Wanted};
 use crate::echoes::{Asker, Came, Echoes, Request};
 use crate::guard::{Guard, Peers};
@@ -58,7 +59,7 @@ pub(crate) mod sockets;
 #[path = "sockets.posix.rs"]
 pub(crate) mod sockets;
 #[cfg(not(any(windows, unix)))]
-mod sockets {
+pub(crate) mod sockets {
     //! No guest process runs on these hosts yet, so there is no socket of one.
     use super::{Link, SocketAddr, UNREACHABLE};
     use std::sync::Arc;
@@ -76,7 +77,22 @@ mod sockets {
         Err(UNREACHABLE)
     }
 
-    pub(super) fn close(_: usize) {}
+    pub(crate) fn close(_: usize) {}
+
+    pub(crate) fn number_of(error: std::io::Error) -> i32 {
+        error.raw_os_error().unwrap_or(UNREACHABLE)
+    }
+
+    pub(crate) const ENDING_KEEPS: bool = false;
+
+    pub(crate) fn nobody_has_all(
+        _: &dyn Fn(bool) -> Result<usize, i32>,
+        _: u16,
+        _: bool,
+        _: crate::apart::How,
+    ) -> Result<(), i32> {
+        Err(UNREACHABLE)
+    }
 }
 #[cfg(not(any(windows, unix)))]
 mod host {
@@ -1050,6 +1066,8 @@ pub(crate) struct Shared {
     /// The programs whose [`Presence`] changed since the kernel last asked, a bit for each by its
     /// place; the last bit also stands for those after it.
     changed: Mutex<u64>,
+    /// Who has a socket for each address of the computer's, and is to hear when those change.
+    followers: Mutex<Vec<Weak<dyn Follower>>>,
     raise: Box<dyn Fn() + Send + Sync>,
 }
 
@@ -1069,6 +1087,23 @@ impl Shared {
     pub(crate) fn tell(&self, number: u64) {
         self.news().insert(number);
         (self.raise)();
+    }
+
+    /// `who` hears of each change of the host's networks from here on, until it is gone.
+    pub(crate) fn follow(&self, who: Weak<dyn Follower>) {
+        let mut followers = apart::locked(&self.followers);
+        followers.retain(|it| it.strong_count() > 0);
+        followers.push(who);
+    }
+
+    fn networks_changed(&self) {
+        // Nobody waits for the host with that held.
+        let followers: Vec<_> = (apart::locked(&self.followers).iter())
+            .filter_map(Weak::upgrade)
+            .collect();
+        for it in followers {
+            it.networks_changed();
+        }
     }
 
     fn news(&self) -> MutexGuard<'_, BTreeSet<u64>> {
@@ -1134,6 +1169,7 @@ impl Links {
             news: Mutex::default(),
             gone: Mutex::default(),
             changed: Mutex::default(),
+            followers: Mutex::default(),
             raise: Box::new(raise),
         });
         let presences: Vec<_> = (0..programs.len())
@@ -1362,6 +1398,37 @@ impl Links {
         self.listens.bind(&self.shared, socket, at, ipv6_alone)
     }
 
+    /// As [`Links::bind`]. When a program of the host has the port at one of the addresses that `at`
+    /// stands for, the guest gets it at each of the others by itself where that may be
+    /// ([`crate::apart`]), with sockets of what `make` gives, which is asked for then only.
+    pub fn bind_with(
+        &self,
+        socket: usize,
+        at: SocketAddr,
+        ipv6_alone: bool,
+        make: impl FnOnce() -> Option<Make>,
+    ) -> Result<u64, i32> {
+        self.bind(socket, at, ipv6_alone).or_else(|error| {
+            let make = Some(error)
+                .filter(|it| apart::may_be(at, *it, false))
+                .and_then(|_| make());
+            (self.listens).bind_apart(&self.shared, at, ipv6_alone, make.ok_or(error)?)
+        })
+    }
+
+    /// Whether the place has a socket for each address. What `make` gives makes the next ones then,
+    /// in place of what did before, and [`Links::listen`] and [`Links::accept`] take none.
+    pub fn is_apart(&self, place: u64, make: impl FnOnce() -> Option<Make>) -> bool {
+        self.listens.makes(place, make)
+    }
+
+    /// To be called each time the host's networks have changed. A guest process may be asked for
+    /// sockets meanwhile, so it is not for the thread on which the host tells of the change: the host
+    /// may tell on the same one that the process is gone.
+    pub fn networks_changed(&self) {
+        self.shared.networks_changed();
+    }
+
     /// Whether the sockets given to [`Links::listen`] and [`Links::accept`] for `place` are to be
     /// for IPv6. `None` when there is no such place.
     pub fn ipv6(&self, place: u64) -> Option<bool> {
@@ -1411,6 +1478,21 @@ impl Links {
     /// is this function's to close.
     pub fn datagrams(&self, socket: usize, at: SocketAddr, wanted: Wanted) -> Result<u64, i32> {
         self.datagrams.open(&self.shared, socket, at, wanted)
+    }
+
+    /// As [`Links::datagrams`], and with `make` as [`Links::bind_with`].
+    pub fn datagrams_with(
+        &self,
+        socket: usize,
+        at: SocketAddr,
+        wanted: Wanted,
+        make: impl FnOnce() -> Option<Make>,
+    ) -> Result<u64, i32> {
+        self.datagrams(socket, at, wanted).or_else(|error| {
+            let make = (Some(error).filter(|it| wanted.exact && apart::may_be(at, *it, true)))
+                .and_then(|_| make());
+            (self.datagrams).open_apart(&self.shared, at, wanted, make.ok_or(error)?)
+        })
     }
 
     /// Datagrams come from `to` alone and go there when no one else is named. `None`: from

@@ -420,6 +420,8 @@ fn fr49_a_port_is_taken_again_while_its_connections_last_and_not_from_the_hosts_
     for (link, _other) in connections {
         guest.links.close(link);
     }
+    // One socket for every address is refused beside a program at localhost. What the guest gets
+    // instead is in `apart.rs`.
     let host = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let taken = (Ipv4Addr::UNSPECIFIED, host.local_addr().unwrap().port()).into();
     assert_eq!(

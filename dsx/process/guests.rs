@@ -2384,6 +2384,23 @@ impl<H: Host> Spaces for Guests<H> {
         known.guest.socket(&known.channel, kind)
     }
 
+    fn sockets(&self, thread: u64, datagrams: bool) -> std::io::Result<dsx_kernel::apart::Make> {
+        let gone = std::io::ErrorKind::NotFound;
+        let space = self.held().threads.get(&thread).map(|(space, _)| *space);
+        let space = space.and_then(|space| self.space(space)).ok_or(gone)?;
+        let guest = locked(&space).guest.clone().ok_or(gone)?;
+        // What makes them outlives the process where another has the socket too.
+        let guest = Arc::downgrade(&guest);
+        Ok(Arc::new(move |ipv6| {
+            let kind = Socket {
+                ipv6,
+                datagrams,
+                echoes: false,
+            };
+            guest.upgrade().ok_or(gone)?.make_socket(kind)
+        }))
+    }
+
     fn echoes(&self, thread: u64, ipv6: bool) -> std::io::Result<usize> {
         let (_, known) = (self.thread(thread)).ok_or(std::io::ErrorKind::NotFound)?;
         let known = locked(&known);

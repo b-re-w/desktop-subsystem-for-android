@@ -6,11 +6,13 @@
 //! administrator, so CI runs this test with sudo and a user's run of the tests leaves it.
 #![cfg(target_os = "linux")]
 
+use dsx_kernel::apart::Make;
 use dsx_kernel::datagrams::{Wanted, AGAIN as NO_DATAGRAM};
 use dsx_kernel::guard::{Guard, Own};
 use dsx_kernel::links::{Group, Links, Setting, BROKEN, BYTES, ENDED, SPACE};
+use dsx_kernel::networks::Networks;
 use std::io::{Read, Write};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::process::Command;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -19,6 +21,8 @@ use std::time::Duration;
 const SOON: Duration = Duration::from_secs(10);
 const COMPUTER: Ipv4Addr = Ipv4Addr::new(10, 77, 0, 1);
 const DEVICE: Ipv4Addr = Ipv4Addr::new(10, 77, 0, 2);
+/// Another address of this computer's, which it has for a while.
+const SECOND: Ipv4Addr = Ipv4Addr::new(10, 77, 0, 9);
 /// Where devices ask and answer for each other's names and services (mDNS).
 const MDNS: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 251);
 const MDNS_PORT: u16 = 5353;
@@ -88,6 +92,8 @@ fn device(tell: Sender<i32>, listens: Receiver<Option<u16>>) {
     // To everybody, as mDNS answers, and to the one that asked, as it may.
     responder.send_to(ANSWER, (MDNS, MDNS_PORT)).unwrap();
     responder.send_to(ANSWER, asker).unwrap();
+    // The cable goes with this network, and the computer still needs it.
+    assert!(listens.recv().is_err());
 }
 
 struct Guest {
@@ -196,6 +202,100 @@ impl Guest {
         }
         self.links.close(link);
     }
+
+    fn hears(&self, link: u64) -> Vec<u8> {
+        let mut room = [0; 100];
+        loop {
+            match self.links.receive(link, &mut room) {
+                Ok((count, _)) => return room[..count].to_vec(),
+                Err(why) => assert_eq!(why, NO_DATAGRAM),
+            }
+            self.told();
+        }
+    }
+
+    /// An app at a port that a program of the computer has at localhost: the app has it at each of
+    /// the computer's addresses, also at one that comes later, and hears what goes to everybody.
+    fn is_beside_a_program_at_localhost(&self) {
+        let make = |kind| -> Option<Make> { Some(Arc::new(move |_| Ok(socket(kind)))) };
+        let taken = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let udp = taken.local_addr().unwrap().port();
+        let every = SocketAddr::from((Ipv4Addr::UNSPECIFIED, udp));
+        let exact = Wanted {
+            exact: true,
+            ..Wanted::default()
+        };
+        let kind = libc::SOCK_DGRAM;
+        let link = (self.links)
+            .datagrams_with(socket(kind), every, exact, || make(kind))
+            .unwrap();
+
+        // It hears of the networks after that one, so once it is at an address both are.
+        let held = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = held.local_addr().unwrap().port();
+        let every = SocketAddr::from((Ipv4Addr::UNSPECIFIED, port));
+        let kind = libc::SOCK_STREAM;
+        let place = (self.links)
+            .bind_with(socket(kind), every, false, || make(kind))
+            .unwrap();
+        self.links.listen(place, None, 8).unwrap();
+
+        let (tell, told) = channel();
+        let tell = Mutex::new(tell);
+        let _networks = Networks::new(move || {
+            let _ = tell.lock().unwrap().send(());
+        });
+        let comes = |ip: Ipv4Addr| {
+            let stream = TcpStream::connect((ip, port)).ok()?;
+            self.wait(place, BYTES);
+            let (link, whose) = self.links.accept(place, None).unwrap();
+            assert_eq!(whose, stream.local_addr().unwrap());
+            self.links.close(link);
+            Some(())
+        };
+        comes(COMPUTER).expect("the first address");
+        assert!(comes(SECOND).is_none());
+        ip(&format!("address add {SECOND}/24 dev lan"));
+        while comes(SECOND).is_none() {
+            told.recv_timeout(SOON)
+                .expect("the guest is not at the new address");
+            // As the kernel does then.
+            self.links.networks_changed();
+        }
+        comes(COMPUTER).expect("the first address stays");
+
+        let sender = UdpSocket::bind((COMPUTER, 0)).unwrap();
+        sender.set_broadcast(true).unwrap();
+        let network = Ipv4Addr::new(10, 77, 0, 255);
+        let group = Ipv4Addr::new(239, 255, 77, 78);
+        // SAFETY: a name that ends in zero.
+        let index = unsafe { libc::if_nametoindex(c"lan".as_ptr()) };
+        self.links.group(link, group.into(), index, true).unwrap();
+        for ip in [SECOND, Ipv4Addr::BROADCAST, network, group, COMPUTER] {
+            // Each is heard once, before anything that is sent after it.
+            sender
+                .send_to(ip.to_string().as_bytes(), (ip, udp))
+                .unwrap();
+            assert_eq!(self.hears(link), ip.to_string().as_bytes());
+        }
+        self.links.group(link, group.into(), index, false).unwrap();
+        sender.send_to(b"group", (group, udp)).unwrap();
+        sender.send_to(b"one", (COMPUTER, udp)).unwrap();
+        assert_eq!(self.hears(link), b"one");
+
+        // While the address is gone and back the guest goes on at the other.
+        ip(&format!("address del {SECOND}/24 dev lan"));
+        comes(COMPUTER).expect("the first address stays");
+        ip(&format!("address add {SECOND}/24 dev lan"));
+        while comes(SECOND).is_none() {
+            told.recv_timeout(SOON)
+                .expect("the guest is not at the address again");
+            // As the kernel does then.
+            self.links.networks_changed();
+        }
+        self.links.close(link);
+        self.links.close(place);
+    }
 }
 
 #[test]
@@ -221,5 +321,7 @@ fn fr28_android_apps_find_and_serve_lan_devices_through_the_host() {
     // First, as a connection waits for the cable to be ready and a datagram does not.
     guest.serves(&listens);
     guest.finds();
+    guest.is_beside_a_program_at_localhost();
+    drop(listens);
     other.join().unwrap();
 }

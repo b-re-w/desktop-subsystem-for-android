@@ -1,15 +1,15 @@
 //! A socket of Windows that others connect to, which a guest process made.
 
 use super::Place;
+use crate::apart::How;
 use crate::links::host::Busy;
 use crate::links::sockets::{self, last, number_of};
 use std::cell::UnsafeCell;
 use std::net::SocketAddr;
-use std::os::windows::io::OwnedSocket;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::Networking::WinSock::{
-    listen, AcceptEx, IPPROTO_IPV6, IPV6_V6ONLY, SOCKADDR_STORAGE, SOCKET, SOCK_STREAM, SOL_SOCKET,
+    listen, AcceptEx, IPPROTO_IPV6, IPV6_V6ONLY, SOCKADDR_STORAGE, SOCKET, SOL_SOCKET,
     SO_UPDATE_ACCEPT_CONTEXT,
 };
 
@@ -30,8 +30,6 @@ pub(super) struct Socket {
     ipv6: bool,
     ipv6_alone: bool,
     told: Told,
-    /// Keep other programs from the port while this has it ([`sockets::have_alone`]).
-    taken: Mutex<Vec<OwnedSocket>>,
 }
 
 impl Socket {
@@ -39,7 +37,8 @@ impl Socket {
         socket: usize,
         at: SocketAddr,
         ipv6_alone: bool,
-    ) -> Result<(Self, SocketAddr), i32> {
+        how: How,
+    ) -> Result<(Self, SocketAddr, bool), i32> {
         sockets::ready();
         // SAFETY: the caller gives the socket away.
         let busy = unsafe { Busy::new(socket as HANDLE, sockets::close_socket) };
@@ -47,7 +46,7 @@ impl Socket {
         if at.is_ipv6() {
             sockets::set(socket, IPPROTO_IPV6, IPV6_V6ONLY, &u32::from(ipv6_alone));
         }
-        let taken = sockets::have_alone(socket, at, SOCK_STREAM, ipv6_alone)?;
+        let nobody_has_all = sockets::own(socket, at, how)?;
         let here = sockets::here(socket).ok_or_else(last)?;
         let this = Self {
             busy,
@@ -55,9 +54,8 @@ impl Socket {
             ipv6: at.is_ipv6(),
             ipv6_alone,
             told: Told(UnsafeCell::new([0; 2 * ADDRESS])),
-            taken: Mutex::new(taken),
         };
-        Ok((this, here))
+        Ok((this, here, nobody_has_all))
     }
 
     pub(super) fn listen(&self, backlog: i32) -> Result<(), i32> {
@@ -98,9 +96,6 @@ impl Socket {
     /// The port is free from here on.
     pub(super) fn abandon(&self) {
         self.busy.abandon();
-        (self.taken.lock())
-            .unwrap_or_else(PoisonError::into_inner)
-            .clear();
     }
 
     pub(super) fn close(&self) {

@@ -5,6 +5,7 @@
 //! one made before: the loop says when somebody is there, and the socket is taken then.
 
 use super::Place;
+use crate::apart::How;
 use crate::links::host::{checked, Busy};
 use crate::links::sockets::{self, last, number_of};
 use crate::poll::{self, errno};
@@ -24,28 +25,21 @@ impl Socket {
         socket: usize,
         at: SocketAddr,
         ipv6_alone: bool,
-    ) -> Result<(Self, SocketAddr), i32> {
+        how: How,
+    ) -> Result<(Self, SocketAddr, bool), i32> {
         // SAFETY: the caller gives the socket away.
         let busy = unsafe { Busy::of(socket) }.map_err(number_of)?;
-        let here = busy
+        let (here, nobody_has_all) = busy
             .with(|socket| {
                 if at.is_ipv6() {
                     let alone = libc::c_int::from(ipv6_alone);
                     sockets::set(socket, libc::IPPROTO_IPV6, libc::IPV6_V6ONLY, &alone);
                 }
-                // The port is had again while connections of who had it before still end. Linux
-                // still refuses it when somebody listens at it. macOS would then give every
-                // address of a port that another has at one, and who comes there reaches that one.
-                #[cfg(target_os = "linux")]
-                {
-                    let again: libc::c_int = 1;
-                    sockets::set(socket, libc::SOL_SOCKET, libc::SO_REUSEADDR, &again);
-                }
-                sockets::have(socket, at)?;
-                sockets::here(socket).ok_or_else(last)
+                let nobody_has_all = sockets::own(socket, at, how)?;
+                Ok::<_, i32>((sockets::here(socket).ok_or_else(last)?, nobody_has_all))
             })
             .ok_or(super::GONE)??;
-        Ok((Self { busy }, here))
+        Ok((Self { busy }, here, nobody_has_all))
     }
 
     pub(super) fn listen(&self, backlog: i32) -> Result<(), i32> {

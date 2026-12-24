@@ -785,6 +785,11 @@ impl NetworkWords {
 kernel_abi! {
 /// Writes as many of the host's addresses as there is room for. How many there are.
 fn networks(to: *mut NetworkWords, room: u64) -> u64 {
+    // The kernel asks once they changed ([`IRQ_NETWORK`]), and in a task, which may wait. Its programs
+    // hear of an address once their sockets are there.
+    if let Some(links) = links() {
+        links.networks_changed();
+    }
     // SAFETY: `NETWORKS` points at the `Networks` of the `run` that the calling thread is inside,
     // which outlives the kernel's call.
     let found = unsafe { NETWORKS.load(Ordering::Acquire).as_ref() }
@@ -796,6 +801,16 @@ fn networks(to: *mut NetworkWords, room: u64) -> u64 {
     }
     found.len() as u64
 }
+}
+
+/// Asks for the networks as the kernel of `links` does when it is told that they changed.
+#[cfg(all(test, any(windows, target_os = "linux")))]
+pub(crate) fn asks_for_networks(links: &Links) {
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|held| held.into_inner());
+    LINKS.store(std::ptr::from_ref(links).cast_mut(), Ordering::Release);
+    networks(std::ptr::null_mut(), 0);
+    LINKS.store(std::ptr::null_mut(), Ordering::Release);
 }
 
 /// The interrupt that tells the kernel a watch of the host's memory pressure fired. Its first
@@ -1385,7 +1400,7 @@ fn datagram_open(thread: u64, at: *const Address, wanted: u64) -> i64 {
         shared: wanted & 2 != 0,
         ipv6_alone: wanted & 4 != 0,
     };
-    match links.datagrams(socket, at, wanted) {
+    match links.datagrams_with(socket, at, wanted, || spaces.sockets(thread, true).ok()) {
         Ok(link) => link as i64,
         Err(error) => -i64::from(error),
     }
@@ -1462,7 +1477,8 @@ fn socket_bind(thread: u64, at: *const Address, ipv6_alone: u64) -> i64 {
     let Ok(socket) = spaces.socket(thread, at.is_ipv6(), false) else {
         return NO_SOCKET;
     };
-    match links.bind(socket, at, ipv6_alone != 0) {
+    let more = || spaces.sockets(thread, false).ok();
+    match links.bind_with(socket, at, ipv6_alone != 0, more) {
         Ok(place) => place as i64,
         Err(error) => -i64::from(error),
     }
@@ -1470,10 +1486,12 @@ fn socket_bind(thread: u64, at: *const Address, ipv6_alone: u64) -> i64 {
 }
 
 /// A socket of the guest thread's process for who comes to `place` next: `Some(None)` on a host
-/// that makes that socket itself, and `None` when the process gives none.
+/// that makes that socket itself, and for a place that has them made when it needs them. `None`
+/// when the process gives none.
 fn socket_for(links: &Links, thread: u64, place: u64) -> Option<Option<usize>> {
     let ipv6 = links.ipv6(place)?;
-    if !links.takes_sockets_for_listens() {
+    let more = || spaces()?.sockets(thread.checked_sub(1)?, false).ok();
+    if links.is_apart(place, more) || !links.takes_sockets_for_listens() {
         return Some(None);
     }
     let socket = spaces()?.socket(thread.checked_sub(1)?, ipv6, false).ok()?;

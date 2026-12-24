@@ -149,6 +149,13 @@ pub trait Spaces: Sync {
         Err(std::io::ErrorKind::Unsupported.into())
     }
 
+    /// What makes sockets as [`Spaces::socket`] does, of the process of `thread`, which may be any
+    /// thread, also one that runs. It makes them for as long as the process is there, on any thread
+    /// and also when no thread of the process waits.
+    fn sockets(&self, _thread: u64, _datagrams: bool) -> std::io::Result<crate::apart::Make> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
     /// A handle of the host's for echo requests of ICMP, for IPv6 or for IPv4, that the process
     /// of `thread` opened: to the host, what is sent with it is sent by that process. `thread`
     /// waits for the kernel. The handle is this process's own, and the caller's to close.

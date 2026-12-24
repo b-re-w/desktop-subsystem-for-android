@@ -78,6 +78,7 @@ macro_rules! kernel_abi_with {
     };
 }
 
+pub mod apart;
 pub mod census;
 pub mod datagrams;
 pub mod echoes;
