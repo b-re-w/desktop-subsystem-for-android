@@ -19,6 +19,8 @@
 #define LIBRARIES "/system/lib64"
 
 static pthread_barrier_t all_there;
+/* Never set: the threads stay until the crash ends them, and the compiler must not know it. */
+static volatile int leave;
 
 static void failed(const char *what)
 {
@@ -33,8 +35,9 @@ static __attribute__((noinline)) int wait_below(volatile int depth)
 
 	if (depth == 0) {
 		pthread_barrier_wait(&all_there);
-		for (;;)
+		while (!leave)
 			pause();
+		return 0;
 	}
 	below = wait_below(depth - 1);
 	return below + 1;
