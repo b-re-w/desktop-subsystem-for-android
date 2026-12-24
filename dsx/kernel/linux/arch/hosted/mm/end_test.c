@@ -5,6 +5,9 @@
  * The last user of an address space lets go of it and goes on, and does not end the host's process
  * itself: that is what the next task would wait for in the switch from a process that ended. The
  * host is asked to end it all the same, once, and has the pages of its queue until then.
+ *
+ * Whoever the host refuses memory meanwhile may ask for the end itself, and hears that memory is on
+ * its way until the host was asked. Else another program would end for it.
  */
 
 #include <linux/completion.h>
@@ -15,6 +18,7 @@
 #include <linux/sched/mm.h>
 
 #include <asm/host.h>
+#include <asm/refused.h>
 
 /* The host's calls, with the end of a space watched. It stays: another processor may read it. */
 static struct hosted_host watching;
@@ -39,7 +43,8 @@ static void watch_close(unsigned long space, unsigned long shared)
 		complete(&ended);
 }
 
-static const char *__init end_one(void)
+/* With `asks`, the caller is refused memory as well. */
+static const char *__init end_one(bool asks)
 {
 	struct mm_struct *mm = mm_alloc();
 
@@ -49,11 +54,19 @@ static const char *__init end_one(void)
 		return "no address space";
 	}
 	queue = mm->context.queue;
+	reinit_completion(&ended);
+	atomic_set(&times, 0);
 	WRITE_ONCE(watched, mm->context.space);
 	mmput(mm);
+	if (asks) {
+		hosted_spaces_end();
+		/* In this order: one that is not to be asked for any more was asked for. */
+		if (!hosted_spaces_ending() && !completion_done(&ended))
+			return "its memory was not on its way, and the host not asked to end it";
+	}
 	if (!wait_for_completion_timeout(&ended, 60 * HZ))
 		return "the host was never asked to end it";
-	if (by == current)
+	if (by == current && !asks)
 		return "who let go of it ended it itself";
 	if (!queue_there)
 		return "the pages of its queue were free before the host let go of them";
@@ -70,7 +83,9 @@ static int __init end_test(void)
 	watching = *real;
 	watching.space_close = watch_close;
 	WRITE_ONCE(hosted_host, &watching);
-	wrong = end_one();
+	wrong = end_one(false);
+	if (!wrong)
+		wrong = end_one(true);
 	WRITE_ONCE(hosted_host, real);
 	pr_info("hosted_end: %s: %s\n", wrong ? "FAILED" : "PASSED",
 		wrong ?: "a process's end on the host held nobody up");

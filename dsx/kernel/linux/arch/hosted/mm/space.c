@@ -33,6 +33,7 @@
 #include <asm/pass.h>
 #include <asm/pgtable.h>
 #include <asm/processor.h>
+#include <asm/refused.h>
 #include <asm/state.h>
 #include <asm/tlbflush.h>
 
@@ -73,9 +74,11 @@ int init_new_context(struct task_struct *task, struct mm_struct *mm)
 	return -ENOMEM;
 }
 
-/* An address space whose last user is gone, until the host has let go of it. */
+/* An address space whose last user is gone, until the host was asked to end its process. */
 struct ending {
 	struct work_struct work;
+	/* In `endings`, until somebody asks. */
+	struct list_head node;
 	unsigned long space;
 	unsigned long queue;
 	bool shared;
@@ -88,12 +91,55 @@ static void space_end(unsigned long space, unsigned long queue, bool shared)
 	free_pages(queue, HOSTED_QUEUE_ORDER);
 }
 
+static LIST_HEAD(endings);
+static DEFINE_SPINLOCK(endings_lock);
+/* How many the host was not asked for yet, or is being asked for. */
+static atomic_t endings_left = ATOMIC_INIT(0);
+
+/* `ending` is off the list, and nobody else's. */
+static void ending_done(struct ending *ending)
+{
+	space_end(ending->space, ending->queue, ending->shared);
+	kfree(ending);
+	/* The host knows by now that the process leaves (memory_room()), or there was none. */
+	atomic_dec(&endings_left);
+	hosted_room_came();
+}
+
 static void space_ends(struct work_struct *work)
 {
 	struct ending *ending = container_of(work, struct ending, work);
+	unsigned long flags;
 
-	space_end(ending->space, ending->queue, ending->shared);
-	kfree(ending);
+	spin_lock_irqsave(&endings_lock, flags);
+	list_del(&ending->node);
+	spin_unlock_irqrestore(&endings_lock, flags);
+	ending_done(ending);
+}
+
+/*
+ * Whoever the host refuses memory asks for the ends that wait for a kernel thread itself: there may
+ * be none to do it, and a new one needs memory too.
+ */
+void hosted_spaces_end(void)
+{
+	struct ending *ending, *next;
+	unsigned long flags;
+	LIST_HEAD(mine);
+
+	spin_lock_irqsave(&endings_lock, flags);
+	list_for_each_entry_safe(ending, next, &endings, node)
+		/* One whose work has begun is that thread's. */
+		if (cancel_work(&ending->work))
+			list_move_tail(&ending->node, &mine);
+	spin_unlock_irqrestore(&endings_lock, flags);
+	list_for_each_entry_safe(ending, next, &mine, node)
+		ending_done(ending);
+}
+
+bool hosted_spaces_ending(void)
+{
+	return atomic_read(&endings_left) > 0;
 }
 
 /*
@@ -108,6 +154,7 @@ static void space_ends(struct work_struct *work)
 void destroy_context(struct mm_struct *mm)
 {
 	struct ending *ending;
+	unsigned long flags;
 
 	if (!mm->context.space)
 		return;
@@ -121,7 +168,12 @@ void destroy_context(struct mm_struct *mm)
 		ending->space = mm->context.space;
 		ending->queue = mm->context.queue;
 		ending->shared = mm->context.forked;
+		atomic_inc(&endings_left);
+		/* Whoever finds it in the list finds its work queued, or begun. */
+		spin_lock_irqsave(&endings_lock, flags);
+		list_add_tail(&ending->node, &endings);
 		queue_work(system_unbound_wq, &ending->work);
+		spin_unlock_irqrestore(&endings_lock, flags);
 	} else {
 		/* Short of memory, what the process has is wanted back now. */
 		space_end(mm->context.space, mm->context.queue, mm->context.forked);
