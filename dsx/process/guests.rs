@@ -4427,7 +4427,7 @@ mod tests {
             0
         }
 
-        fn end(&self) {}
+        fn end(&self, _why: &str) {}
 
         fn stop(&self, _place: u32) {}
 
