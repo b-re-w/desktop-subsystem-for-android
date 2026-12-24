@@ -97,6 +97,11 @@ endif
 ifdef CONFIG_TASKSTATS
 LDFLAGS_vmlinux += --wrap=genl_register_family
 endif
+# Pressure is weighed by how long the processors worked: kernel/pressure.c adds what let-go threads
+# did before the kernel's monitor or a reader takes it.
+ifdef CONFIG_PSI
+LDFLAGS_vmlinux += --wrap=kthread_should_stop --wrap=wq_worker_last_func --wrap=psi_show
+endif
 
 # What a task that waits in the kernel is doing is asked of the host where its registers are not all
 # the kernel's, in kernel/ptrace.c.

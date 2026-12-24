@@ -61,7 +61,7 @@ enum { READ = 0, WRITE = 1, MMAP = 9, MPROTECT = 10, MUNMAP = 11, GETPPID = 110,
        PIPE = 293, GETRUSAGE = 98, MKNODAT = 259, UNLINKAT = 263, MKDIRAT = 258,
        PRLIMIT = 302, SETITIMER = 38, NANOSLEEP = 35, MOUNT = 165, UMOUNT = 166, CLOSE = 3,
        GETITIMER = 36, TIMES = 100, TIMER_CREATE = 222, TIMER_SETTIME = 223, TIMER_GETTIME = 224,
-       SOCKET = 41, SENDTO = 44, RECVFROM = 45, GETUID = 102 };
+       SOCKET = 41, SENDTO = 44, RECVFROM = 45, GETUID = 102, PPOLL = 271 };
 
 static long call(long number, long a, long b, long c, long d, long e, long f)
 {
@@ -136,7 +136,7 @@ enum { READ = 63, WRITE = 64, MMAP = 222, MPROTECT = 226, MUNMAP = 215, GETPPID 
        PIPE = 59, GETRUSAGE = 165, MKNODAT = 33, UNLINKAT = 35, MKDIRAT = 34,
        PRLIMIT = 261, SETITIMER = 103, NANOSLEEP = 101, MOUNT = 40, UMOUNT = 39, CLOSE = 57,
        GETITIMER = 102, TIMES = 153, TIMER_CREATE = 107, TIMER_SETTIME = 110, TIMER_GETTIME = 108,
-       SOCKET = 198, SENDTO = 206, RECVFROM = 207, GETUID = 174 };
+       SOCKET = 198, SENDTO = 206, RECVFROM = 207, GETUID = 174, PPOLL = 73 };
 
 static long call(long number, long a, long b, long c, long d, long e, long f)
 {
@@ -1361,6 +1361,95 @@ static void remove_cgroup(const char *path)
 	must(result, path);
 }
 
+/* In a cgroup that may have no memory: each page it touches has it wait, which is pressure. */
+static void waits_for_memory(void)
+{
+	/* It never comes to the end of these: up to two seconds go by for some of them. */
+	char *pages = map(8 * LARGE_PAGES, READ_WRITE);
+	word at;
+
+	write_file("/cg/m/cgroup.procs", "0");
+	for (at = 0; at < 8 * LARGE_PAGES; at++)
+		*(volatile char *)(pages + at * PAGE) = 1;
+	for (;;)
+		rest(1000);
+}
+
+/* For how long everybody waited for memory while nobody worked, in nanoseconds. */
+static word everybody_waited(void)
+{
+	word at;
+
+	if (!has_file("/proc/pressure/memory"))
+		return NONE;
+	at = after(after(0, "full "), "total=");
+	return number(&at) * 1000;
+}
+
+/*
+ * Whether the kernel says what Android's lmkd ends an app by. It begins to watch as a task begins or
+ * ends to wait, which the one here does every two seconds at the latest.
+ */
+static int lmkd_is_told(void)
+{
+	struct { int file; short wanted, came; } watched = { 0, 2, 0 };
+	static const char full[] = "full 700000 1000000";
+	word until[2] = { 5, 0 };
+	long told;
+
+	watched.file = (int)must(call(OPENAT, AT_CWD, (long)"/proc/pressure/memory", 2, 0, 0, 0),
+				 "the pressure's file");
+	must(call(WRITE, watched.file, (long)full, sizeof(full), 0, 0, 0), "a watch of the pressure");
+	told = must(call(PPOLL, (long)&watched, 1, (long)until, 0, 8, 0), "ppoll");
+	call(CLOSE, watched.file, 0, 0, 0, 0, 0);
+	return told == 1;
+}
+
+/*
+ * One program waits for memory all the time. With nobody else, all of the guest stands still, and
+ * whoever watches is told. Beside a thread that computes it does not, and nobody is.
+ */
+static void pressure_beside_a_loop(void)
+{
+	word from, before, waited, at;
+	long waits, loops[2];
+
+	waits = must(call(CLONE, SIGCHLD, 0, 0, 0, 0, 0), "fork");
+	if (!waits)
+		waits_for_memory();
+	rest(500);
+	from = clock_now();
+	before = everybody_waited();
+	if (!lmkd_is_told())
+		must(-1, "nobody was told that all of the guest waits for memory");
+	waited = everybody_waited() - before;
+	if (waited < (clock_now() - from) / 2)
+		told_wrong("/proc/pressure/memory, of a guest that waits,", waited, clock_now() - from);
+
+	for (at = 0; at < 2; at++) {
+		loops[at] = must(call(CLONE, SIGCHLD, 0, 0, 0, 0, 0), "fork");
+		while (!loops[at])
+			steps(1000);
+	}
+	/* What was before is out of the watch's window then. */
+	rest(1000);
+	from = clock_now();
+	before = everybody_waited();
+	if (lmkd_is_told())
+		must(-1, "all of the guest is said to wait for memory beside a thread that computes");
+	waited = everybody_waited() - before;
+	if (waited > (clock_now() - from) * 13 / 20)
+		told_wrong("/proc/pressure/memory, beside a thread that computes,", waited,
+			   clock_now() - from);
+	for (at = 0; at < 2; at++) {
+		call(KILL, loops[at], SIGKILL, 0, 0, 0, 0);
+		must(call(WAIT4, loops[at], 0, 0, 0, 0, 0), "wait4");
+	}
+	call(KILL, waits, SIGKILL, 0, 0, 0, 0);
+	must(call(WAIT4, waits, 0, 0, 0, 0, 0), "wait4");
+	leave(ANSWER);
+}
+
 static void check_reads(void)
 {
 	if (alone) {
@@ -1381,6 +1470,13 @@ static void check_reads(void)
 	ends_with(child_that(reads_beside_a_loop), ANSWER << 8, "the time of a loop, as others read it");
 	ends_with(child_that(idles_beside_a_loop), ANSWER << 8, "the processors' time beside a loop");
 	if (alone) {
+		/* Only the first program's cgroups can be told to refuse memory. */
+		write_file("/cg/cgroup.subtree_control", "+memory");
+		must(call(MKDIRAT, AT_CWD, (long)"/cg/m", 0700, 0, 0, 0), "a cgroup of memory");
+		write_file("/cg/m/memory.high", "0");
+		ends_with(child_that(pressure_beside_a_loop), ANSWER << 8, "the pressure beside a loop");
+		remove_cgroup("/cg/m");
+		write_file("/cg/cgroup.subtree_control", "-memory");
 		remove_cgroup("/ca/a");
 		remove_cgroup("/cg/a");
 		must(call(UMOUNT, (long)"/ca", 0, 0, 0, 0, 0), "umount");
@@ -1426,6 +1522,7 @@ static void time_reads_of_threads(void)
 	time_read("... the time of one of them", read_clock_of_thread);
 	time_read("... /proc/<pid>/stat of it", read_stat_of_process);
 	time_read("... /proc/stat beside it", read_processors);
+	time_read("... /proc/pressure/memory beside it", everybody_waited);
 	leave(far_too_long ? 2 : ANSWER);
 }
 

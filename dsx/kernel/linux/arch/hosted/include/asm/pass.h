@@ -95,6 +95,12 @@ void hosted_look_process(struct task_struct *task);
 void hosted_look_all(struct cgroup *within);
 /* What was counted so on processor `cpu` since the start, in nanoseconds. */
 u64 hosted_ran_on(int cpu);
+/* Before the pressure of the whole guest is read: what let-go threads did is work (kernel/pressure.c). */
+#ifdef CONFIG_PSI
+void hosted_look_pressure(void);
+#else
+static inline void hosted_look_pressure(void) { }
+#endif
 
 /*
  * Limits on processor time of processes whose threads the host lets go (kernel/limits.c). For a
