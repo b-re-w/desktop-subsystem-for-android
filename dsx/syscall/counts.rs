@@ -78,8 +78,29 @@ pub enum Work {
     /// the kernel had it.
     NamedIdle,
     LetGo,
+    /// What the passes asked the host itself for, each with its time: a piece of the kernel's
+    /// memory mapped and unmapped, detached pages of it let go of, pages of the process's own made
+    /// and dropped, and a view of a file made and gone.
+    Given,
+    Giving,
+    Took,
+    Taking,
+    Rested,
+    Resting,
+    Made,
+    Making,
+    Dropped,
+    Dropping,
+    Viewed,
+    Viewing,
+    Unviewed,
+    Unviewing,
+    /// The calls in the passes, of either kind, that took so long that they waited for something,
+    /// and their time, which is in that of their kind too.
+    Slow,
+    Slowly,
 }
-const WORKS: usize = 17;
+const WORKS: usize = 33;
 
 #[repr(C)]
 struct Number {

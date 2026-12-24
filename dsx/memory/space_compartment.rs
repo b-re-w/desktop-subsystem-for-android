@@ -21,7 +21,7 @@
 //! reaches them. On macOS the process maps the whole pool, and attaches it a piece at a time all
 //! the same.
 
-use super::{Attach, Change, Memory, Run, Runs, Source};
+use super::{Attach, Change, Memory, Run, Runs, Source, Step};
 use crate::file::View;
 use crate::own::Own;
 use crate::refusal::is_refusal;
@@ -393,7 +393,7 @@ impl AddressSpace {
                     // process that turned out not to be needed. With no places made yet, nobody
                     // put one there.
                     if let Some(own) = &self.own {
-                        own.drop_pages(at, pages * PAGE)?;
+                        to.host(Step::Drop, || own.drop_pages(at, pages * PAGE))?;
                         self.dropped = true;
                     }
                 }
@@ -402,7 +402,9 @@ impl AddressSpace {
                 Change::Give { at, handle } => {
                     // SAFETY: the kernel's process made the handle for this process alone.
                     #[cfg(windows)]
-                    unsafe { self.pool.give(at, handle as usize) }?;
+                    to.host(Step::Give, || unsafe {
+                        self.pool.give(at, handle as usize)
+                    })?;
                     #[cfg(windows)]
                     self.look_at(at, 1);
                 }
@@ -415,7 +417,7 @@ impl AddressSpace {
                     to.release(memory)?;
                     self.in_pieces.remove(&at);
                     #[cfg(windows)]
-                    self.pool.take(at)?;
+                    to.host(Step::Take, || self.pool.take(at))?;
                 }
                 Change::Unmap { guest, pages } => self.take(to, guest, pages)?,
                 Change::ReadOnly { guest, pages } => self.read_only(to, guest, pages)?,
@@ -448,7 +450,7 @@ impl AddressSpace {
         // memory for one, and then the zeros are written where they are to go: it is the only
         // kind of page that takes any here.
         let mut zeros = BTreeSet::new();
-        match own.have(place, len) {
+        match to.host(Step::Make, || own.have(place, len)) {
             Err(why) if is_refusal(&why) => {
                 for page in 0..pages {
                     match own.have(place + page * PAGE, PAGE) {
@@ -471,25 +473,25 @@ impl AddressSpace {
         self.settle(to)?;
         if let Some(own) = &self.own {
             for page in 0..pages {
-                let to = self.pool.address(at + page * PAGE);
+                let copy = self.pool.address(at + page * PAGE);
                 // SAFETY: each is a whole page that is there, one in the pool and one not, and
                 // nothing is attached to write to them meanwhile. A page of zeros is not read.
                 unsafe {
                     if zeros.contains(&page) {
-                        to.write_bytes(0, PAGE as usize);
+                        copy.write_bytes(0, PAGE as usize);
                     } else {
                         std::ptr::copy_nonoverlapping(
                             own.address(place + page * PAGE),
-                            to,
+                            copy,
                             PAGE as usize,
                         );
                     }
                 }
             }
-            own.drop_pages(place, len)?;
+            to.host(Step::Drop, || own.drop_pages(place, len))?;
             self.dropped = true;
             // The copy made this process hold the pool's pages. It holds those it attaches.
-            self.pool.let_go(at, len);
+            to.host(Step::LetGo, || self.pool.let_go(at, len));
         }
         for (start, run) in attached {
             let from = Source::Pool;
@@ -516,7 +518,8 @@ impl AddressSpace {
         place: u64,
     ) -> Result<(), T::Error> {
         let len = pages * PAGE;
-        self.own_pages()?.have(place, len)?;
+        let own = self.own_pages()?;
+        to.host(Step::Make, || own.have(place, len))?;
         let attached: Vec<(u64, Run)> = self
             .attached(guest, pages)
             .into_iter()
@@ -575,7 +578,8 @@ impl AddressSpace {
                     if self.dropped {
                         self.settle(to)?;
                     }
-                    match self.own_pages()?.have(run.at, run.pages * PAGE) {
+                    let own = self.own_pages()?;
+                    match to.host(Step::Make, || own.have(run.at, run.pages * PAGE)) {
                         Err(why) if is_refusal(&why) => {
                             self.refused = true;
                             self.take(to, start, run.pages)?;
@@ -586,7 +590,7 @@ impl AddressSpace {
                 }
                 Source::File(file) => {
                     for (key, at, len) in parts(file, run) {
-                        self.view(key, at - key.1, len)?;
+                        self.view(to, key, at - key.1, len)?;
                     }
                 }
             }
@@ -642,7 +646,7 @@ impl AddressSpace {
             let file = match run.from {
                 Source::File(file) => file,
                 Source::Pool => {
-                    self.pool.let_go(run.at, run.pages * PAGE);
+                    to.host(Step::LetGo, || self.pool.let_go(run.at, run.pages * PAGE));
                     continue;
                 }
                 // The page is there until the kernel drops it.
@@ -659,13 +663,14 @@ impl AddressSpace {
         }
         for (key, view) in unused {
             to.release(shown(&view, key))?;
+            to.host(Step::Unview, || drop(view));
         }
         Ok(())
     }
 
     /// Counts the `len` bytes at `at` of a view as attached, and makes the view if it is the
     /// first to need it.
-    fn view(&mut self, key: ViewKey, at: u64, len: u64) -> std::io::Result<()> {
+    fn view<T: Attach>(&mut self, to: &T, key: ViewKey, at: u64, len: u64) -> std::io::Result<()> {
         let inside = |view: &View| {
             if at + len <= view.len() {
                 return Ok(());
@@ -683,7 +688,7 @@ impl AddressSpace {
                 &mut view.into_mut().1
             }
             Entry::Vacant(place) => {
-                let view = View::of(key.0, key.1, key.2)?;
+                let view = to.host(Step::View, || View::of(key.0, key.1, key.2))?;
                 inside(&view)?;
                 &mut place.insert((view, 0)).1
             }

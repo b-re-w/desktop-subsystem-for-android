@@ -167,7 +167,9 @@ impl std::fmt::Display for Told<'_> {
             to,
             " its code {} runs {} us, {} exits answered here; {} changes in {} passes {} us and \
              {} us for the lock (attached {} in {} us, detached {} in {} us, settled {} in {} \
-             us, released {} in {} us; named {} pieces idle and let go of {});",
+             us, released {} in {} us; named {} pieces idle and let go of {}; pieces mapped {} in \
+             {} us, unmapped {} in {} us, rested {} in {} us, own made {} in {} us, dropped {} in \
+             {} us, views made {} in {} us, gone {} in {} us; {} of all these slow, {} us);",
             count(Work::Runs),
             us(Work::Ran),
             count(Work::LeftForHost),
@@ -185,6 +187,22 @@ impl std::fmt::Display for Told<'_> {
             us(Work::Releasing),
             count(Work::NamedIdle),
             count(Work::LetGo),
+            count(Work::Given),
+            us(Work::Giving),
+            count(Work::Took),
+            us(Work::Taking),
+            count(Work::Rested),
+            us(Work::Resting),
+            count(Work::Made),
+            us(Work::Making),
+            count(Work::Dropped),
+            us(Work::Dropping),
+            count(Work::Viewed),
+            us(Work::Viewing),
+            count(Work::Unviewed),
+            us(Work::Unviewing),
+            count(Work::Slow),
+            us(Work::Slowly),
         )?;
         let mut numbers: Vec<_> = counts.numbers.iter().filter(|one| one.1 .0 != 0).collect();
         numbers.sort_by_key(|(_, (_, took))| std::cmp::Reverse(*took));
@@ -253,10 +271,13 @@ mod tests {
         }
         channel.call(call(200)).unwrap();
         channel.did(Work::Ran, 3 * LITTLE);
+        channel.did(Work::Dropped, 2);
+        channel.did(Work::Dropping, 7_000);
         let second = since.say(vec![(5, 1234, channel.counts())], names);
         assert!(second.contains("calls 4 "), "{second}");
         assert!(second.contains("its code 0 runs 3000 us"), "{second}");
         assert!(second.contains(" 39x3="), "{second}");
+        assert!(second.contains(", dropped 2 in 7 us,"), "{second}");
         assert!(second.contains(", 1 waited "), "{second}");
         channel.close();
     }

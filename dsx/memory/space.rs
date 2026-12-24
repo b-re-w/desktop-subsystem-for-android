@@ -26,7 +26,7 @@
 //!   given or taken, and no thread has anything to forget: the host's page tables are the
 //!   process's.
 
-pub use crate::attach::{Attach, Memory};
+pub use crate::attach::{Attach, Memory, Step};
 use crate::book::Ordered;
 use crate::{Access, PAGE, VIEW};
 use std::collections::BTreeMap;

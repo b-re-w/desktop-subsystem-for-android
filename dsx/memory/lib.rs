@@ -64,7 +64,7 @@ pub mod table;
 pub mod window;
 
 pub use access::Access;
-pub use attach::{Attach, Memory};
+pub use attach::{Attach, Memory, Step};
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub use changes::{Changes, Taken};
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
