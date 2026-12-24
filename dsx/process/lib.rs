@@ -52,6 +52,8 @@
 ))]
 #[path = "alarms.linux.rs"]
 mod alarms;
+#[cfg(any(windows, test))]
+mod aside;
 pub mod awake;
 #[cfg(windows)]
 #[path = "beside.mingw.rs"]

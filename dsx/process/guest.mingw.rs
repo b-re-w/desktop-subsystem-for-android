@@ -10,6 +10,7 @@
 mod spent;
 
 use super::{end_with, live, word_op, Failure, FAILED};
+use crate::aside::Aside;
 use crate::priority::Ahead;
 use crate::registers;
 use crate::socket::HostSocket;
@@ -23,7 +24,7 @@ use spent::{clock, Applying, Asked, Passed, Spent, Timed};
 use std::collections::BTreeMap;
 use std::io::BufRead;
 use std::os::windows::io::{AsHandle, BorrowedHandle, OwnedHandle};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -262,9 +263,8 @@ struct Process {
     /// The address space, and the queue the kernel's changes to it come through. A thread
     /// takes the queued changes and applies them under the one lock, so they are applied in
     /// the order the kernel made them.
-    memory: Mutex<(AddressSpace, Changes)>,
-    /// How many threads wait for [`Process::memory`] that the kernel or the guest waits for.
-    wanted: AtomicUsize,
+    /// Threads that the kernel or the guest waits for have it first.
+    memory: Aside<(AddressSpace, Changes)>,
     /// The threads that run the guest's code, by their places in the compartment.
     seated: Mutex<BTreeMap<usize, Seated>>,
     /// The kernel's memory, which holds the queue of a next program.
@@ -367,7 +367,7 @@ impl Process {
         }
         // Not under the other lock: a thread that applies changes takes that one inside this.
         let pieces = {
-            let memory = self.memory.lock().unwrap_or_else(|held| held.into_inner());
+            let memory = self.memory.first();
             self.pool.shown_pieces() + memory.0.file_views()
         };
         self.spent().say(&self.applying(), pieces);
@@ -397,30 +397,13 @@ impl Process {
         }
     }
 
-    /// [`Process::memory`] for a thread that the kernel or the guest waits for.
-    fn memory(&self) -> MutexGuard<'_, (AddressSpace, Changes)> {
-        self.wanted.fetch_add(1, Ordering::Relaxed);
-        let memory = self.memory.lock().unwrap_or_else(|held| held.into_inner());
-        self.wanted.fetch_sub(1, Ordering::Relaxed);
-        memory
-    }
-
-    /// [`Process::memory`] for a thread that nobody waits for, and that takes it again and again:
-    /// it lets the others go first, which the lock alone does not see to.
-    fn memory_aside(&self) -> MutexGuard<'_, (AddressSpace, Changes)> {
-        while self.wanted.load(Ordering::Relaxed) != 0 {
-            std::thread::yield_now();
-        }
-        self.memory.lock().unwrap_or_else(|held| held.into_inner())
-    }
-
     /// The pages of files and of the kernel's memory that the process holds.
     fn held(&self) -> Vec<Held> {
         let mut held = self.pool.held_pieces();
         let mut done = None;
         loop {
             // Whoever applies changes waits for a few views at most.
-            let memory = self.memory_aside();
+            let memory = self.memory.last();
             done = memory.0.held_files(done, &mut held);
             if done.is_none() {
                 return held;
@@ -433,7 +416,7 @@ impl Process {
     fn rest_files(&self, goes_on: impl Fn() -> bool) {
         let mut done = None;
         while goes_on() {
-            let memory = self.memory_aside();
+            let memory = self.memory.last();
             done = memory.0.rest_files(done);
             if done.is_none() {
                 return;
@@ -452,7 +435,7 @@ impl Process {
     /// compartment that rests goes on resting: the changes hold for it when it is made again.
     /// `began` is when it was asked for, in a build that says where the time goes.
     fn apply_as_it_is(&self, began: Option<Instant>) -> Result<Passed, Failure> {
-        let mut memory = self.memory();
+        let mut memory = self.memory.first();
         let (space, changes) = &mut *memory;
         // Whoever else applies changes waits for this, and the kernel for them.
         let _ahead = (changes.written() != changes.applied())
@@ -556,8 +539,7 @@ fn run(start: Start, (entered, loaded): (Instant, Option<Loaded>)) -> Result<i32
     let changes = Changes::new(pool.clone(), start.changes_at, start.changes_pages);
     let process = Arc::new(Process {
         compartment,
-        wanted: AtomicUsize::new(0),
-        memory: Mutex::new((
+        memory: Aside::new((
             AddressSpace::with_own(pool.clone(), (start.own_at != 0).then_some(start.own_at)),
             changes,
         )),
@@ -643,8 +625,8 @@ fn control_loop(starts: &Arc<Process>, control: &Channel) -> ! {
                 tell_held(starts, pipe);
                 Ok(())
             }
-            Some(Reply::LetGo) => {
-                let_go(starts);
+            Some(Reply::LetGo(pipe)) => {
+                let_go(starts, pipe);
                 Ok(())
             }
             Some(other) => Err(format!("the kernel asked the control for {other:?}").into()),
@@ -672,14 +654,19 @@ fn tell_held(process: &Arc<Process>, pipe: usize) {
 }
 
 /// Has the process hold no page of the files it only reads, on a thread that ends with it: the
-/// kernel may want the control's meanwhile. Without such a thread the process keeps them until it
-/// rests.
-fn let_go(process: &Arc<Process>) {
+/// kernel may want the control's meanwhile. The end of `pipe` says that it is through. Without such a
+/// thread the end comes at once, and the process keeps the pages until it rests.
+fn let_go(process: &Arc<Process>, pipe: usize) {
+    // SAFETY: the kernel's process gave this process the handle, for this alone.
+    let pipe = unsafe { names::open(pipe) };
     let process = process.clone();
     let _ = std::thread::Builder::new()
         .name("files let go".into())
         .stack_size(HOST_STACK)
-        .spawn(move || process.rest_files(|| true));
+        .spawn(move || {
+            process.rest_files(|| true);
+            drop(pipe);
+        });
 }
 
 /// Starts the guest thread whose channel the kernel's process made these handles of.
@@ -830,7 +817,7 @@ fn thread(
                 changes_pages,
             } => {
                 let _awake = compartment.awake()?;
-                let mut memory = process.memory();
+                let mut memory = process.memory.first();
                 memory.0.clear(compartment)?;
                 // The old queue's pages are the kernel's again once this is answered.
                 memory.1 = Changes::new(process.pool.clone(), changes_at, changes_pages);
@@ -846,7 +833,7 @@ fn thread(
                 expected,
             } => {
                 let _awake = compartment.awake()?;
-                let mut memory = process.memory();
+                let mut memory = process.memory.first();
                 let (space, changes) = &mut *memory;
                 changes.apply(|taken| space.apply(compartment, taken))?;
                 process.note_refused(space);
@@ -877,7 +864,7 @@ fn thread(
             Reply::Names(_) => return Err("the kernel asked a thread for names".into()),
             Reply::Proxy(_) => return Err("the kernel asked a thread for a way".into()),
             Reply::Files(_) => return Err("the kernel asked a thread what it holds".into()),
-            Reply::LetGo => return Err("the kernel asked a thread to let go of files".into()),
+            Reply::LetGo(_) => return Err("the kernel asked a thread to let go of files".into()),
             Reply::Release(_) => return Err("the kernel asked a thread to let go of pages".into()),
             // The state goes through the channel: the process may not have that part of the pool.
             Reply::WantExtended { .. } | Reply::SetExtended { .. } => {

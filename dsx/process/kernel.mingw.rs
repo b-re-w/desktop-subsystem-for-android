@@ -16,7 +16,7 @@ use dsx_syscall::channel::{Names, Socket};
 use dsx_syscall::{Channel, Compartment, Reply, Stops};
 use std::ffi::c_void;
 use std::fs::File;
-use std::io::{Result, Write};
+use std::io::{Read, Result, Write};
 use std::os::windows::io::{AsHandle, AsRawHandle, IntoRawHandle, OwnedHandle};
 use std::path::Path;
 use std::process::ExitStatus;
@@ -496,9 +496,17 @@ impl Guest {
     }
 
     /// Has the process hold no page of the files it only reads, until it touches it again. Returns
-    /// once it was told, not when it did. `false` when it is gone.
-    pub fn rest_files(&self) -> bool {
-        self.control.ask(Reply::LetGo)
+    /// once it is through with them, or gone.
+    pub fn rest_files(&self) -> Result<()> {
+        let (ours, theirs) = names::pair()?;
+        let pipe = self.peer.give(names::value(&theirs))?;
+        // The end comes when the process's own handle is closed, so there is no other.
+        drop(theirs);
+        if !self.control.ask(Reply::LetGo(pipe)) {
+            return Err(std::io::ErrorKind::BrokenPipe.into());
+        }
+        // It writes nothing: this returns at the end.
+        File::from(ours).read(&mut [0]).map(drop)
     }
 
     /// A handle of this process's own to what the process has as `handle`.
@@ -581,7 +589,7 @@ impl crate::guests::Process for Guest {
         Guest::held(self)
     }
 
-    fn rest_files(&self) -> bool {
+    fn rest_files(&self) -> std::io::Result<()> {
         Guest::rest_files(self)
     }
 

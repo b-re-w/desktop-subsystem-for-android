@@ -321,10 +321,10 @@ pub trait Process: Send + Sync + 'static {
     }
 
     /// Has the process hold no page of the files it only reads, until it touches it again, on a
-    /// host that counts such a page as memory in use ([`Host::TELLS_HELD`]). It does so by itself,
-    /// after this returns. `false` when the process is gone.
-    fn rest_files(&self) -> bool {
-        false
+    /// host that counts such a page as memory in use ([`Host::TELLS_HELD`]). Returns once it is
+    /// through with them, or gone.
+    fn rest_files(&self) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::Unsupported.into())
     }
 
     /// Whether the process has the piece of `pool` at `piece` as it is now.
@@ -941,6 +941,10 @@ mod lives {
     }
 }
 
+/// How long one process may take to let go of files' pages before those behind it are told too. The
+/// longest have some ten thousand pages, which is a matter of milliseconds.
+const ANSWERS_WITHIN: Duration = Duration::from_secs(1);
+
 fn locked<T>(it: &Mutex<T>) -> MutexGuard<'_, T> {
     it.lock().unwrap_or_else(|held| held.into_inner())
 }
@@ -1001,6 +1005,8 @@ pub struct Guests<H: Host = ThisHost> {
     asking: Mutex<()>,
     /// Held while the processes are told to let go of files' pages.
     letting_go: Mutex<()>,
+    /// The spaces whose process was told so and is not through yet.
+    not_through: Mutex<BTreeSet<u64>>,
     /// Where the time of the guest's threads went since it was said before. Nothing else is
     /// locked under it.
     #[cfg(feature = "settle-dump")]
@@ -1027,6 +1033,7 @@ impl<H: Host> Guests<H> {
             speed: Mutex::default(),
             asking: Mutex::default(),
             letting_go: Mutex::default(),
+            not_through: Mutex::default(),
             #[cfg(feature = "settle-dump")]
             spent: Mutex::default(),
             #[cfg(feature = "settle-dump")]
@@ -1214,6 +1221,11 @@ impl<H: Host> Guests<H> {
     /// that what they did before is over, as none of the guest's windows is shown any more. Such a
     /// page is in the host's cache of the file either way, and where the host counts it so the
     /// processes have nothing to do. Nobody waits for any of it.
+    ///
+    /// The processes do it one after another: each takes views of the same few files off its
+    /// memory, and all at once would keep every processor busy as the guest comes to rest, for work
+    /// that is as much either way. One that takes longer than [`ANSWERS_WITHIN`] keeps nobody
+    /// behind it: another thread goes on with those.
     pub fn rest(&'static self) {
         // Whoever gives the kernel its orders also takes its power away, and a process that does
         // not listen is not to hold that up.
@@ -1227,12 +1239,8 @@ impl<H: Host> Guests<H> {
             if !H::TELLS_HELD {
                 return;
             }
-            let spaces: Vec<_> = self.held().spaces.values().cloned().collect();
-            for space in spaces {
-                let guest = locked(&space).guest.clone();
-                if let Some(guest) = guest {
-                    guest.rest_files();
-                }
+            if let Err(why) = self.rest_one_by_one() {
+                eprintln!("the guest's processes keep the pages of files they read: {why}");
             }
         };
         let asked = (std::thread::Builder::new().name("files let go".into()))
@@ -1240,6 +1248,46 @@ impl<H: Host> Guests<H> {
             .spawn(asks);
         if let Err(why) = asked {
             eprintln!("the guest's processes keep the pages of files they read: {why}");
+        }
+    }
+
+    /// Has each process let go of files' pages, the next when the one before is through. One that
+    /// still is not from the time before is not told again: however often this is done, one thread
+    /// waits for a process that does not answer.
+    fn rest_one_by_one(&'static self) -> std::io::Result<()> {
+        let spaces: VecDeque<u64> = self.held().spaces.keys().copied().collect();
+        let spaces = Arc::new(Mutex::new(spaces));
+        loop {
+            let (tells, told) = mpsc::channel();
+            let spaces = spaces.clone();
+            let goes_on = move || loop {
+                let next = locked(&spaces).pop_front();
+                let Some(number) = next else {
+                    return;
+                };
+                let guest = (self.space(number)).and_then(|space| locked(&space).guest.clone());
+                if let Some(guest) = guest {
+                    if locked(&self.not_through).insert(number) {
+                        // What a process that is gone held is not held any more.
+                        let _ = guest.rest_files();
+                        locked(&self.not_through).remove(&number);
+                    }
+                }
+                // Nobody hears it when this one was given up: another thread has the rest.
+                if tells.send(()).is_err() {
+                    return;
+                }
+            };
+            (std::thread::Builder::new().name("files let go".into()))
+                .stack_size(256 << 10)
+                .spawn(goes_on)?;
+            loop {
+                match told.recv_timeout(ANSWERS_WITHIN) {
+                    Ok(()) => {}
+                    Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
+                    Err(mpsc::RecvTimeoutError::Timeout) => break,
+                }
+            }
         }
     }
 
@@ -3789,8 +3837,10 @@ mod tests {
         holds: Option<Vec<file::Held>>,
         /// Held while it does not answer.
         silent: Arc<Mutex<()>>,
-        /// How often it was told to let go of files' pages.
+        /// How often it let go of files' pages.
         let_go: Arc<AtomicU64>,
+        /// How many of the processes do so now, and the most that did at once.
+        at_once: Arc<Mutex<(u64, u64)>>,
         /// How long each of its threads ran.
         ran: AtomicU64,
     }
@@ -3831,10 +3881,18 @@ mod tests {
             self.holds.clone().ok_or_else(|| gone.into())
         }
 
-        fn rest_files(&self) -> bool {
+        fn rest_files(&self) -> std::io::Result<()> {
             drop(locked(&self.silent));
+            {
+                let mut at_once = locked(&self.at_once);
+                at_once.0 += 1;
+                at_once.1 = at_once.1.max(at_once.0);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+            locked(&self.at_once).0 -= 1;
             self.let_go.fetch_add(1, Ordering::Relaxed);
-            self.holds.is_some()
+            let gone = std::io::ErrorKind::BrokenPipe;
+            self.holds.as_ref().map(drop).ok_or_else(|| gone.into())
         }
 
         fn channel(&self) -> Arc<Channel> {
@@ -4026,19 +4084,24 @@ mod tests {
     }
 
     #[test]
-    fn nfr1_every_process_is_told_once_to_let_go_of_files_and_nobody_waits_for_it() {
+    fn nfr1_the_processes_let_go_of_files_one_by_one_and_nobody_waits_for_a_silent_one() {
         let guests: &'static _ = Box::leak(Box::new(Guests::with_host(NoHost)));
         guests.begin(&Arc::new(Pool::create(4 * VIEW).unwrap()));
         let silent = Arc::new(Mutex::new(()));
-        let told: Vec<Arc<AtomicU64>> = (0..3)
+        let at_once = Arc::<Mutex<(u64, u64)>>::default();
+        let let_go: Vec<Arc<AtomicU64>> = (0..4)
             .map(|which| {
                 let let_go = Arc::<AtomicU64>::default();
                 let space = guests.space(guests.open(0, 1).unwrap()).unwrap();
                 locked(&space).guest = Some(Arc::new(NoProcess {
-                    // The one in the middle is gone, which keeps nobody from the next.
-                    holds: (which != 1).then(Vec::new),
-                    silent: silent.clone(),
+                    // One is gone, which keeps nobody from the next.
+                    holds: (which != 2).then(Vec::new),
+                    silent: match which {
+                        0 => silent.clone(),
+                        _ => Arc::default(),
+                    },
                     let_go: let_go.clone(),
+                    at_once: at_once.clone(),
                     ..NoProcess::default()
                 }));
                 let_go
@@ -4046,22 +4109,38 @@ mod tests {
             .collect();
         // A space whose program has not started yet has nothing to let go of.
         guests.open(0, 1).unwrap();
-        let counts = || -> Vec<u64> { told.iter().map(|it| it.load(Ordering::Relaxed)).collect() };
-        let quiet = locked(&silent);
-        // It returns while the first process still does not listen.
-        guests.rest();
-        assert_eq!(counts(), [0; 3]);
-        drop(quiet);
-        let all = |times: u64| {
+        // Waits until the processes let go so many times each, and nobody is left to be told.
+        let until = |times: [u64; 4]| {
             let began = std::time::Instant::now();
-            while counts() != [times; 3] || guests.letting_go.try_lock().is_err() {
-                assert!(began.elapsed() < Duration::from_secs(20), "{:?}", counts());
+            loop {
+                let counts: Vec<u64> =
+                    (let_go.iter().map(|it| it.load(Ordering::Relaxed))).collect();
+                if counts == times && guests.letting_go.try_lock().is_ok() {
+                    return;
+                }
+                assert!(began.elapsed() < Duration::from_secs(20), "{counts:?}");
                 std::thread::yield_now();
             }
         };
-        all(1);
+        let quiet = locked(&silent);
+        // It returns while the first process does not answer, and those behind it have their turn.
         guests.rest();
-        all(2);
+        until([0, 1, 1, 1]);
+        // The next time that one is not told again: it still has to answer the first time.
+        guests.rest();
+        until([0, 2, 2, 2]);
+        assert_eq!(locked(&guests.not_through).len(), 1);
+        assert_eq!(locked(&at_once).1, 1);
+        drop(quiet);
+        until([1, 2, 2, 2]);
+        let began = std::time::Instant::now();
+        while !locked(&guests.not_through).is_empty() {
+            assert!(began.elapsed() < Duration::from_secs(20));
+            std::thread::yield_now();
+        }
+        guests.rest();
+        until([2, 3, 3, 3]);
+        assert_eq!(*locked(&at_once), (0, 1));
     }
 
     fn space(queue: bool) -> Space<NoHost> {

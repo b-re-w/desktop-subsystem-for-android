@@ -511,14 +511,9 @@ fn nfr1_a_guest_process_says_which_pages_of_files_it_holds_and_lets_go_of_them()
     assert_eq!(now.len(), 1, "{now:?}");
     assert_eq!((now[0].file, now[0].at), (theirs[0], 16 * PAGE));
     assert_ne!(now[0].pages, 0);
-    // Told so, it holds none, with its compartment as it was. It does that by itself, after the
-    // answer.
-    assert!(guest.rest_files());
-    let began = std::time::Instant::now();
-    while !held().is_empty() {
-        assert!(began.elapsed().as_secs() < 20, "{:?}", held());
-        std::thread::yield_now();
-    }
+    // Told so, it holds none once it says that it is through, with its compartment as it was.
+    guest.rest_files().unwrap();
+    assert_eq!(held(), []);
     // The process runs on as ever.
     guest.channel.reply(Reply::Exit(3));
     assert_eq!(guest.wait().unwrap().code(), Some(3));
