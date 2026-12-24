@@ -80,12 +80,17 @@ fn wanted(level: Level, least: i32) -> (Option<i32>, u32) {
 
 /// The nice value of `level` where a process may have any, and the most of a processor's speed.
 pub(crate) fn values(level: Level) -> (i32, u32) {
-    match level {
-        Level::Raised => (-5, WHOLE_SPEED),
-        Level::Usual => (0, WHOLE_SPEED),
-        Level::Low => (10, SAVING_SPEED),
-        Level::Lowest => (19, SAVING_SPEED),
-    }
+    let nice = match level {
+        Level::Raised => -5,
+        Level::Usual => 0,
+        Level::Low => 10,
+        Level::Lowest => 19,
+    };
+    let speed = match level.saves_power() {
+        false => WHOLE_SPEED,
+        true => SAVING_SPEED,
+    };
+    (nice, speed)
 }
 
 /// The lowest nice value the host lets this process, and those it starts, go to.

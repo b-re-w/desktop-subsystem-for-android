@@ -27,7 +27,7 @@ pub(crate) use host::{low, Ahead};
 pub enum Speed {
     /// The user waits for something: the processors run at once as fast as they can.
     Full,
-    /// As any program: the host chooses the processors and how fast they run.
+    /// As any program the user works with.
     #[default]
     Usual,
     /// Nobody waits for it: it uses as little power as it can.
@@ -56,7 +56,9 @@ impl Speed {
 pub enum Level {
     /// Before the user's other programs, and never slowed to save power.
     Raised,
-    /// As any program of the user's.
+    /// As the program the user works with, and never slowed to save power. The host cannot tell by
+    /// itself: the windows of the guest are another process's, so to the host this one has none, and
+    /// it would slow it as it slows work nobody looks at.
     Usual,
     /// Behind the user's other programs, on the processors and at the speed that save power.
     Low,
@@ -74,6 +76,15 @@ impl Level {
             (State::Background, _) | (State::Front, Speed::Frugal) => Level::Low,
             (State::Front, Speed::Usual) => Level::Usual,
             (State::Front, Speed::Full) => Level::Raised,
+        }
+    }
+
+    /// Whether the host is to save power on the process: to keep it on the processors and at the
+    /// speed that do. It is always told the one or the other, and never left to guess.
+    pub(crate) const fn saves_power(self) -> bool {
+        match self {
+            Level::Raised | Level::Usual => false,
+            Level::Low | Level::Lowest => true,
         }
     }
 }
@@ -98,6 +109,20 @@ mod tests {
         assert_eq!(Level::of(State::Cached, Speed::Full), Level::Lowest);
         // With no window and nobody waiting, none is tied to a fast processor.
         assert_eq!(Level::of(State::Front, Speed::Frugal), Level::Low);
+    }
+
+    #[test]
+    fn nfr10_what_the_user_waits_for_is_never_slowed_and_the_rest_always_is() {
+        for speed in [Speed::Full, Speed::Usual] {
+            assert!(!Level::of(State::Front, speed).saves_power(), "{speed:?}");
+        }
+        // With the display off and no window, all of the guest saves power.
+        assert!(Level::of(State::Front, Speed::Frugal).saves_power());
+        for speed in [Speed::Full, Speed::Usual, Speed::Frugal] {
+            for state in [State::Background, State::Cached] {
+                assert!(Level::of(state, speed).saves_power(), "{state:?} {speed:?}");
+            }
+        }
     }
 
     #[test]

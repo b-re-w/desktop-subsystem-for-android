@@ -390,7 +390,8 @@ fn fr44_a_guest_process_has_the_priority_of_its_state() {
     let (space, thread) = guest.process(0);
     guest.hand_out(space);
     let pid = guest.guests.host_ids()[&space];
-    // The class, whether it is in the efficiency mode, and the priority of its memory.
+    // The class, whether it is in the efficiency mode, and the priority of its memory. The host is
+    // told of the mode either way: of a process that says nothing it decides by itself.
     let has = || unsafe {
         let process = OpenProcess(PROCESS_QUERY_INFORMATION, 0, pid);
         let mut throttling = PROCESS_POWER_THROTTLING_STATE {
@@ -417,6 +418,8 @@ fn fr44_a_guest_process_has_the_priority_of_its_state() {
         assert_ne!(told, 0, "{}", std::io::Error::last_os_error());
         let class = GetPriorityClass(process);
         CloseHandle(process);
+        let said = throttling.ControlMask & PROCESS_POWER_THROTTLING_EXECUTION_SPEED;
+        assert_ne!(said, 0, "the host is left to decide how fast it runs");
         let saves = throttling.StateMask & PROCESS_POWER_THROTTLING_EXECUTION_SPEED != 0;
         (class, saves, memory.MemoryPriority)
     };
