@@ -143,6 +143,12 @@ LDFLAGS_vmlinux += --wrap=jbd2_journal_get_write_access --wrap=jbd2_journal_get_
 		   --wrap=jbd2_journal_load
 endif
 
+# The ext4 of /data keeps a file on its list of what a crash leaves undone until the host's file is done
+# with too, and that is done first when it is mounted after a crash, in fs/left.c.
+ifdef CONFIG_HOSTED_DATA
+LDFLAGS_vmlinux += --wrap=ext4_orphan_get --wrap=ext4_orphan_del
+endif
+
 # An ext4 or an EROFS in a file on such a disk or of /data, mounted through a loop device or, an
 # EROFS, from the file itself, uses the host's own pages of that file, in fs/loop.c.
 ifeq ($(CONFIG_BLK_DEV_LOOP)$(CONFIG_EROFS_FS)$(CONFIG_EXT4_FS),yyy)

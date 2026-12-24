@@ -16,6 +16,9 @@
 # frame: the CLI waits on the service's events, and the timeouts are the only bound. Then it
 # reads the kernel's console log and Android's log for what the image needs of the kernel.
 #
+# In developer mode, which adb needs, it has Android trim its file systems (`sm fstrim`, what
+# Android does by itself once a day) and checks that both ext4s of the user's disk were trimmed.
+#
 # It also installs an add-on (an ARM translation package) and starts Android again: the user's
 # add-on disk is then one of the kernel's disks, and Android mounts it and the image on it from
 # their partitions.
@@ -103,11 +106,28 @@ try {
     $wmProcess = Start-Process -FilePath $wm -PassThru
     Start-Logcat 'logcat-stream'
 
+    # adb makes its key the first time it runs. The service gives Android the key it finds when
+    # Android starts, so the key is made before that.
+    $adb = Join-Path $env:ANDROID_HOME 'platform-tools\adb.exe'
+    & $adb start-server
+    if ($LASTEXITCODE -ne 0) { throw "adb start-server ended with $LASTEXITCODE" }
+    Invoke-Dsa settings set developer-mode on
+
     $started = Get-Date
     Invoke-Dsa start --wait --timeout $StartTimeout
     Write-Host "Android was Active $([int]((Get-Date) - $started).TotalSeconds) s after the start"
     Invoke-Dsa status
     Invoke-Dsa launch $Package --wait-first-frame
+    # nfr9_androids_own_trim_reaches_both_disks: `sm fstrim` ends once vold has trimmed them all.
+    $address = '127.0.0.1:58526'
+    & $adb connect $address
+    $trim = Start-Process -FilePath $adb -ArgumentList '-s', $address, 'wait-for-device', 'shell', 'sm', 'fstrim' -PassThru -NoNewWindow
+    if (-not $trim.WaitForExit(120000)) {
+        Stop-Process -Id $trim.Id -Force
+        $problems.Add('Android did not end the trim it was asked for within two minutes')
+    } elseif ($trim.ExitCode -ne 0) {
+        $problems.Add("adb shell sm fstrim ended with $($trim.ExitCode)")
+    }
     & $dsa logcat -d -b all > (Join-Path $logs 'logcat.txt')
     if ($LASTEXITCODE -ne 0) { $problems.Add("dsa logcat ended with $LASTEXITCODE") }
 
@@ -156,6 +176,11 @@ if (-not $console) {
             if ($where.text.Contains($line)) {
                 $problems.Add("$($forbidden[$line]): $($where.name) says '$line'")
             }
+        }
+    }
+    foreach ($disk in '/metadata', '/mnt/vendor/dsa-data') {
+        if ($logcat -notmatch "Trimmed [1-9][0-9]* bytes on $([regex]::Escape($disk)) ") {
+            $problems.Add("Android's trim gave back nothing of $disk, so what is free there keeps its room on the host's disk")
         }
     }
     # Android's APEXes are file systems in files of the image, whose pages are the host's already.

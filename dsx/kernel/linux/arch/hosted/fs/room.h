@@ -51,6 +51,19 @@ int room_have(struct room *room, u64 at, u64 length, u64 end, bool again);
 void room_gone(struct room *room, u64 at, u64 length);
 
 /*
+ * The host's word as it cleared a part of the disk's file: how much it keeps the room of until one call
+ * clears the whole of it, or 0 (file_clear).
+ */
+void room_cleared(struct room *room, unsigned long as_one);
+/*
+ * The `length` bytes from byte `at` of the disk were cleared, within `bdev`. Gives back the room of the
+ * pieces at the two ends of them, 64 KiB each, when the rest of a piece is zeros as well and nothing is
+ * about to be written there. It reads such a piece once, and once more when it gives it back. Not
+ * between room_use_begin() and room_use_end().
+ */
+void room_rest(struct room *room, struct block_device *bdev, u64 at, u64 length);
+
+/*
  * Whether something may be added to a file system on the disk: 0, or -ENOSPC while the volume has no
  * room to set aside. It costs nothing until the volume was full once.
  */

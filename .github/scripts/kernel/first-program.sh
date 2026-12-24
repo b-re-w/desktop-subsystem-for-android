@@ -7,13 +7,78 @@
 #   first-program.sh again <output> <shared folder>: the run after one that the host ended at once,
 #     whose kernel was told to let the data's disk grow (hosted_disk_grows)
 #   first-program.sh inside <output>: a run in the host's container, on the folder of the first
+#
+# and what a kernel that the host ends leaves, before `first` and before `again`:
+#
+#   first-program.sh cut <kernel out> <shared folder>: makes the host file of a file of the data that
+#     a crash left on the ext4's list as it was being cut (dsx/kernel/linux/tests/disk.sh), and of
+#     one that ext4 never had the length of, and one whose tree of fs-verity cannot be found
+#   first-program.sh torn <kernel out> <shared folder>: puts the superblock of the data's disk where it
+#     belongs, as if the kernel ended as it wrote the journal of a growth out
+#   first-program.sh left <output> <shared folder>: the kernel ended with files that were removed and
+#     still open, whose host files are full
 set -eu
 run=$1
 said=$2
 
+# How many host files hold what each removed file of init.S does (LEFT_SIZE).
+removed() {
+  find "$1/contents" -type f -size 28672c | wc -l
+}
+
 case $run in
+cut)
+  shared=$3
+  cut="$shared/contents/$(cat "$said/data.cut")"
+  mkdir -p "$(dirname "$cut")"
+  head -c 28672 /dev/zero | tr '\0' x > "$cut"
+  longer="$shared/contents/$(cat "$said/data.longer")"
+  mkdir -p "$(dirname "$longer")"
+  head -c 20480 /dev/zero | tr '\0' x > "$longer"
+  broken="$shared/contents/$(cat "$said/data.broken")"
+  mkdir -p "$(dirname "$broken")"
+  cp "$longer" "$broken"
+  ;;
+torn)
+  shared=$3
+  dd if="$said/data.super" of="$shared/data.img" bs=4096 count=1 conv=notrunc status=none
+  ;;
+left)
+  shared=$3
+  # nfr9_a_growth_that_a_crash_cut_short_as_it_was_written_out_is_mounted_whole
+  if ! grep -q "group descriptors corrupted!" "$said" || ! grep -q "was growing when the kernel ended: it is mounted again" "$said"; then
+    echo "the data's ext4 was not mounted again after its journal was replayed" >&2
+    exit 1
+  fi
+  # Half of the 64 were open, so nothing could give their room back.
+  if [ "$(removed "$shared")" -lt 32 ]; then
+    echo "$(removed "$shared") host files of removed files are full after the host ended the kernel, not the 32 that were open" >&2
+    exit 1
+  fi
+  echo "$(removed "$shared") host files of removed files were left full"
+  ;;
 first)
   shared=$3
+  # nfr9_a_growth_that_a_crash_left_in_the_journal_is_mounted_whole
+  if ! grep -q "was growing when the kernel ended: it is mounted again" "$said"; then
+    echo "the data's ext4 went on with the groups it had before its journal was replayed" >&2
+    exit 1
+  fi
+  # nfr9_a_cut_that_a_crash_left_is_made_as_the_data_is_mounted
+  if [ "$(stat -c %s "$shared/contents/$(cat "$shared/data.cut")")" != 4096 ]; then
+    echo "a file that was being cut when the kernel ended kept its room on the host's disk" >&2
+    exit 1
+  fi
+  # nfr9_what_a_crash_left_past_a_files_length_goes_as_the_file_is_opened
+  if [ "$(stat -c %s "$shared/contents/$(cat "$shared/data.longer")")" != 4096 ]; then
+    echo "a file kept what a crash left after its length on the host's disk" >&2
+    exit 1
+  fi
+  # nfr9_a_file_whose_tree_cannot_be_found_is_not_cut
+  if [ "$(stat -c %s "$shared/contents/$(cat "$shared/data.broken")")" != 20480 ]; then
+    echo "a file lost what is after its length, though it may be a tree of fs-verity" >&2
+    exit 1
+  fi
   if ! grep -q "Attempted to kill init! exitcode=0x00000700" "$said"; then
     echo "the kernel's first program did not run to its end in a guest process" >&2
     exit 1
@@ -187,14 +252,19 @@ first)
   ;;
 again)
   shared=$3
+  # nfr9_what_removed_files_held_at_a_crash_goes_as_the_data_is_mounted
+  if [ "$(removed "$shared")" -ne 0 ]; then
+    echo "$(removed "$shared") files that were removed when the host ended the kernel kept their room on the host's disk" >&2
+    exit 1
+  fi
   for line in "init: what /data synced was there after the kernel ended" "Attempted to kill init! exitcode=0x00000700"; do
     if ! grep -q "$line" "$said"; then
       echo "what the guest synced before the host ended its kernel is not as it was: $line" >&2
       exit 1
     fi
   done
-  # The disk was made with 128 MiB.
-  if [ "$(stat -c %s "$shared/data.img")" -le 134217728 ] || ! grep -q "resized filesystem to" "$said"; then
+  # The disk was made with 256 MiB.
+  if [ "$(stat -c %s "$shared/data.img")" -le 268435456 ] || ! grep -q "resized filesystem to" "$said"; then
     echo "the guest's data did not grow to the host's disk while it was in use" >&2
     exit 1
   fi
@@ -214,7 +284,7 @@ inside)
   done
   ;;
 *)
-  echo "usage: first-program.sh first|again|inside <output> [shared folder]" >&2
+  echo "usage: first-program.sh first|again|left|inside <output> [shared folder], or cut|torn <kernel out> <shared folder>" >&2
   exit 2
   ;;
 esac

@@ -308,6 +308,10 @@ pub(super) fn fill(file: &File, at: u64, length: u64) -> Result<()> {
     Ok(())
 }
 
+/// NTFS gives the room of a file back in pieces of 64 KiB, and only for a call that covers the
+/// whole piece: many calls that clear it bit by bit leave it its room.
+pub(super) const CLEARED_AS_ONE: u64 = 64 << 10;
+
 pub(super) fn clear(file: &File, holes: &AtomicBool, at: u64, length: u64) -> Result<()> {
     let end = at.checked_add(length);
     let (Ok(at), Some(Ok(end))) = (i64::try_from(at), end.map(i64::try_from)) else {

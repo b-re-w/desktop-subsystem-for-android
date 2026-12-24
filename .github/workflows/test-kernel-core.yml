@@ -158,6 +158,10 @@ jobs:
             .scratch/kernel-core/out/disk.erofs
             .scratch/kernel-core/out/first.cpio
             .scratch/kernel-core/out/data.img
+            .scratch/kernel-core/out/data.cut
+            .scratch/kernel-core/out/data.longer
+            .scratch/kernel-core/out/data.broken
+            .scratch/kernel-core/out/data.super
           if-no-files-found: error
           retention-days: 3
 
@@ -542,6 +546,10 @@ jobs:
             .scratch/kernel-core/out-arm64/disk.erofs
             .scratch/kernel-core/out-arm64/first.cpio
             .scratch/kernel-core/out-arm64/data.img
+            .scratch/kernel-core/out-arm64/data.cut
+            .scratch/kernel-core/out-arm64/data.longer
+            .scratch/kernel-core/out-arm64/data.broken
+            .scratch/kernel-core/out-arm64/data.super
           if-no-files-found: error
           retention-days: 3
 
@@ -666,6 +674,10 @@ jobs:
             .scratch/kernel-core/out-arm64-macos/disk.erofs
             .scratch/kernel-core/out-arm64-macos/first.cpio
             .scratch/kernel-core/out-arm64-macos/data.img
+            .scratch/kernel-core/out-arm64-macos/data.cut
+            .scratch/kernel-core/out-arm64-macos/data.longer
+            .scratch/kernel-core/out-arm64-macos/data.broken
+            .scratch/kernel-core/out-arm64-macos/data.super
           if-no-files-found: error
           retention-days: 3
 
@@ -952,6 +964,9 @@ jobs:
           # "contents". The run in the container below finds what this one synced there.
           cp ../.scratch/kernel-core/out-arm64/data.img "$RUNNER_TEMP/shared/"
           mkdir -p "$RUNNER_TEMP/shared/contents"
+          # One of its files was being cut when an earlier kernel ended: its host file is longer.
+          cp ../.scratch/kernel-core/out-arm64/data.cut ../.scratch/kernel-core/out-arm64/data.longer ../.scratch/kernel-core/out-arm64/data.broken "$RUNNER_TEMP/shared/"
+          bash ../.github/scripts/kernel/first-program.sh cut ../.scratch/kernel-core/out-arm64 "$RUNNER_TEMP/shared"
           # The same once more, for the run the host ends at once below.
           cp -r "$RUNNER_TEMP/shared" "$RUNNER_TEMP/ended"
           status=0
@@ -1360,6 +1375,9 @@ jobs:
           # "contents". The run in the container below finds what this one synced there.
           cp ../.scratch/kernel-core/out/data.img "$RUNNER_TEMP/shared/"
           mkdir -p "$RUNNER_TEMP/shared/contents"
+          # One of its files was being cut when an earlier kernel ended: its host file is longer.
+          cp ../.scratch/kernel-core/out/data.cut ../.scratch/kernel-core/out/data.longer ../.scratch/kernel-core/out/data.broken "$RUNNER_TEMP/shared/"
+          bash ../.github/scripts/kernel/first-program.sh cut ../.scratch/kernel-core/out "$RUNNER_TEMP/shared"
           # The same once more, for the run the host ends at once below.
           cp -r "$RUNNER_TEMP/shared" "$RUNNER_TEMP/ended"
           # When the step fails, what used the host's processors since the kernel started.
@@ -1399,12 +1417,15 @@ jobs:
       # The host ends the kernel's process at once, as a crash or a power cut of the host's
       # own would, right after the guest said its fsync returned. The kernel started next
       # finds the file with what was synced: ext4 says it is there, and its host file holds it.
+      # Files that were removed and still open then hold nothing on the host's disk after.
       - name: End the kernel at once after a sync, and start it again
         working-directory: dsx
         env:
           ECHO_PIPE: '\\.\pipe\dsx.test.echo'
         run: |
           export PEER_ADDRESS="$RUNNER_TEMP/ended/peer.addr"
+          # Its ext4 was growing when an earlier kernel ended, as the journal was written out.
+          bash ../.github/scripts/kernel/first-program.sh torn ../.scratch/kernel-core/out "$RUNNER_TEMP/ended"
           # When the step fails, what used the host's processors since the last kernel started.
           used="$RUNNER_TEMP/processor-time.txt"
           trap '[ $? -eq 0 ] || powershell.exe -NoProfile -NonInteractive -File ../.github/scripts/kernel/cpu-use.ps1 report "$(cygpath -w "$used")" < /dev/null' EXIT
@@ -1415,7 +1436,7 @@ jobs:
           synced="init: a file of /data was written and synced"
           # What the kernel prints is read as it comes. At the line, its process is ended with
           # TerminateProcess: nothing of it runs after.
-          run 2>&1 | tee "$RUNNER_TEMP/ended.txt" | { grep -q -m 1 -F "$synced" && taskkill //F //IM dsx-process-kernel.exe; cat > /dev/null; } || true
+          run " left" 2>&1 | tee "$RUNNER_TEMP/ended.txt" | { grep -q -m 1 -F "$synced" && taskkill //F //IM dsx-process-kernel.exe; cat > /dev/null; } || true
           cat "$RUNNER_TEMP/ended.txt"
           if ! grep -q -F "$synced" "$RUNNER_TEMP/ended.txt"; then
             echo "the guest did not get to syncing its file before it was ended" >&2
@@ -1425,6 +1446,7 @@ jobs:
             echo "the kernel ended by itself before the host ended it" >&2
             exit 1
           fi
+          bash ../.github/scripts/kernel/first-program.sh left "$RUNNER_TEMP/ended.txt" "$RUNNER_TEMP/ended"
           status=0
           # This one has the data's disk and its ext4 grow to the host's disk as they are used. A
           # file with holes takes no room for what is added.
@@ -1541,7 +1563,7 @@ jobs:
           run " near" > "$RUNNER_TEMP/near-2.txt" 2>&1 || status=$?
           cat "$RUNNER_TEMP/near-2.txt"
           echo "the host process ended with $status (124: it was still running after two minutes)"
-          for line in "init: a file took what the host's volume had for the guest, and was refused the rest" "Attempted to kill init! exitcode=0x00000900"; do
+          for line in "init: what a file on the disk of /data let go of in small parts is the host's again" "init: what a file of /data let go of in small parts is the host's again" "init: what files of /data let go of before and after a cut is the host's again" "init: a file took what the host's volume had for the guest, and was refused the rest" "Attempted to kill init! exitcode=0x00000900"; do
             if ! grep -q "$line" "$RUNNER_TEMP/near-2.txt"; then
               echo "the guest did not stop before the host's part of the volume: $line" >&2
               exit 1
@@ -1689,6 +1711,13 @@ jobs:
           if ! grep -a "hosted_small: PASSED" "$RUNNER_TEMP/tests.txt"; then
             echo "small free blocks did not go back to the host" >&2
             grep -a "hosted_small" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
+          # Files take no more of the host's volume than it has for them, whenever it was asked last.
+          if ! grep -a "hosted_taken: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "files took of the part of the volume that is the host's" >&2
+            grep -a "hosted_taken" "$RUNNER_TEMP/tests.txt" || true
             tail -n 24 "$RUNNER_TEMP/tests.txt"
             exit 1
           fi

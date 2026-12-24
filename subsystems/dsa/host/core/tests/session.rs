@@ -10047,3 +10047,23 @@ fn nfr9_android_looks_at_its_storage_when_the_host_volume_changed_and_not_on_a_t
     while !matches!(next_body(&mut daemon), Body::GuestDiskSpaceQuery(_)) {}
     assert_eq!(storage_looks(&mut daemon, Duration::from_secs(1)), 0);
 }
+
+#[test]
+fn nfr9_android_looks_at_its_storage_once_when_it_thaws_after_the_host_volume_changed() {
+    let (session, mut daemon, launcher) = lifecycle_session(None);
+    session.windows_shown(true).unwrap();
+    wait_until("the volume is watched once Android has booted", || {
+        launcher.0.lock().unwrap().volume_watch.is_some()
+    });
+    session.freeze().expect("the guest is frozen");
+    let changed = launcher.0.lock().unwrap().volume_watch.clone().unwrap();
+    changed();
+    changed();
+    // Nothing is sent to a guest that does not run.
+    assert_eq!(storage_looks(&mut daemon, Duration::from_secs(1)), 0);
+    session
+        .pointer(&pointer_down(7))
+        .expect("input thaws the guest");
+    assert_eq!(session.state(), SessionState::Active);
+    assert_eq!(storage_looks(&mut daemon, Duration::from_secs(1)), 1);
+}

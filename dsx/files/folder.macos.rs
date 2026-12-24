@@ -199,6 +199,9 @@ pub(super) fn fill(file: &File, at: u64, length: u64) -> Result<()> {
     Ok(())
 }
 
+/// Each block's room comes back on its own.
+pub(super) const CLEARED_AS_ONE: u64 = 0;
+
 pub(super) fn clear(file: &File, _holes: &AtomicBool, at: u64, length: u64) -> Result<()> {
     let [Ok(_), Ok(_)] = [at, length].map(libc::off_t::try_from) else {
         return Err(Error::from_raw_os_error(libc::EFBIG));

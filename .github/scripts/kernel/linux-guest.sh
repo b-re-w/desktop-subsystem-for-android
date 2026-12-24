@@ -42,6 +42,9 @@ timed() {
       echo "$(basename "$thread") $(sudo cat "$thread/comm" "$thread/wchan" "$thread/syscall" 2> /dev/null | tr '\n' ' ')"
     done
   done
+  # What they ask each other, and their registers. The rest is told without it.
+  # shellcheck disable=SC2046
+  sudo timeout 60 python3 -I -u "$here/threads.py" $(pgrep dsx-process) 2>&1 || true
   sudo pkill -KILL -x "$(basename "$kernel" | cut -c1-15)" || true
   kill "$child" 2> /dev/null || true
   wait "$child" 2> /dev/null || true
@@ -86,6 +89,8 @@ folder() {
   printf 'from the host\n' > "$1/word.txt"
   cp "$out/disk.erofs" "$out/data.img" "$1/"
   head -c 4194304 /dev/zero > "$1/spare.img"
+  cp "$out/data.cut" "$out/data.longer" "$out/data.broken" "$1/"
+  bash "$here/first-program.sh" cut "$out" "$1"
 }
 
 # The program reads a line from its console, after the key of the data's disk.
@@ -127,8 +132,11 @@ ended)
   said=$RUNNER_TEMP/ended.txt shared=$RUNNER_TEMP/ended
   synced="init: a file of /data was written and synced"
   folder "$shared"
+  bash "$here/first-program.sh" torn "$out" "$shared"
   # What the kernel prints is read as it comes. At the line, its process is killed: nothing of it
   # runs after.
+  plain=$disks
+  disks="$disks left"
   with_programs "$shared" 2>&1 | tee "$said" | {
     grep -q -m 1 -F "$synced" && pkill -KILL -x "$(basename "$kernel" | cut -c1-15)"
     cat > /dev/null
@@ -142,9 +150,10 @@ ended)
     echo "the kernel ended by itself before the host ended it" >&2
     exit 1
   fi
+  bash "$here/first-program.sh" left "$said" "$shared"
   said=$RUNNER_TEMP/again.txt status=0
   # This one has the data's disk and its ext4 grow to the host's disk as they are used.
-  disks="$disks hosted_disk_grows=data"
+  disks="$plain hosted_disk_grows=data"
   with_programs "$shared" > "$said" 2>&1 || status=$?
   shown "$said" "$status"
   bash "$here/first-program.sh" again "$said" "$shared"
