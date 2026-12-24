@@ -1459,7 +1459,7 @@ jobs:
           run " near" > "$RUNNER_TEMP/near-2.txt" 2>&1 || status=$?
           cat "$RUNNER_TEMP/near-2.txt"
           echo "the host process ended with $status (124: it was still running after two minutes)"
-          for line in "init: what a file on the disk of /data let go of in small parts is the host's again" "init: what a file of /data let go of in small parts is the host's again" "init: what files of /data let go of before and after a cut is the host's again" "init: what /data was before a checkpoint is there after one on a full volume" "init: a file took what the host's volume had for the guest, and was refused the rest" "Attempted to kill init! exitcode=0x00000900"; do
+          for line in "init: what a file on the disk of /data let go of in small parts is the host's again" "init: what a file of /data let go of in small parts is the host's again" "init: what files of /data let go of before and after a cut is the host's again" "init: what files of /data let go of was written again at once on a full volume" "init: what /data was before a checkpoint is there after one on a full volume" "init: a file took what the host's volume had for the guest, and was refused the rest" "Attempted to kill init! exitcode=0x00000900"; do
             if ! grep -q "$line" "$RUNNER_TEMP/near-2.txt"; then
               echo "the guest did not stop before the host's part of the volume: $line" >&2
               exit 1

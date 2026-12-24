@@ -86,6 +86,7 @@
 #include <linux/posix_acl.h>
 #include <linux/posix_acl_xattr.h>
 #include <linux/sched.h>
+#include <linux/sched/mm.h>
 #include <linux/security.h>
 #include <linux/seq_file.h>
 #include <linux/sizes.h>
@@ -152,6 +153,8 @@ struct data_fs {
 	spinlock_t lock;
 	struct list_head releases;
 	struct work_struct release_work;
+	/* How many times it gave the host room back. */
+	unsigned long let_go;
 	/* Those of them that wait for the end of a checkpoint: release_work's own. */
 	struct list_head held;
 	/* The file system is being taken away: they wait no longer, and the host's files stay. */
@@ -513,7 +516,8 @@ static long data_host(struct inode *inode, bool make)
 /*
  * Cuts the host's file of `inode` at the page of the file's end, and says whether it did. fs-verity's
  * tree is after the end, also while it is made. A checkpoint may need what is there: then it is cut after
- * that. The caller holds the inode's lock, or is the first to open the host's file, and host_lock.
+ * that. The caller holds host_lock, and the mapping's invalidate lock unless it is the first to open the
+ * host's file or nobody can write to it.
  */
 static bool data_cut_end(struct inode *inode, unsigned long host)
 {
@@ -1018,6 +1022,42 @@ static void data_grow_work(struct work_struct *work)
 }
 
 /*
+ * There was no room. What files let go of is the host's again only once ext4's disk has that they did, so
+ * room may be on its way: this waits for that, and says whether any came back since `let_go` was
+ * `seen`. With nothing on its way it says no at once. What waits for the end of a checkpoint is not on
+ * its way.
+ *
+ * The caller may hold the inode lock of any file here, a program's memory (a page that is written to) and
+ * a write of this file system: nothing that release_work waits for needs one of them. It takes the
+ * locks of a file that is cut: the mapping's invalidate lock, host_lock, pages and that of ext4's
+ * inode. No program's memory is touched under those, which would need that of who waits here. Not to
+ * be held: any of those, a checkpoint's lock, and a write of the ext4 (mnt_want_write()), as one that is
+ * being frozen waits for its writes to end and lets no other begin, also not one that release_work waits
+ * for. So room is asked for again from the start, and not where it was refused.
+ */
+static bool data_room_back(struct data_fs *fs, unsigned long seen)
+{
+	/* Who frees memory does not wait for a worker, which may need some. */
+	if (current->flags & PF_MEMALLOC)
+		return false;
+	flush_work(&fs->release_work);
+	/* A file that was cut and then removed goes with its cut, and lets go of the rest then. */
+	flush_work(&fs->release_work);
+	return READ_ONCE(fs->let_go) != seen;
+}
+
+/* What `ask` returns, which needs room: it is done once more when some came back meanwhile. */
+#define DATA_ASK(sb, ask) ({						\
+	struct data_fs *asked = FS(sb);					\
+	unsigned long seen = READ_ONCE(asked->let_go);			\
+	long answer = (ask);						\
+									\
+	if (answer == -ENOSPC && data_room_back(asked, seen))		\
+		answer = (ask);						\
+	answer;								\
+})
+
+/*
  * Whether something may be added to what the ext4 keeps: a name, a file, an attribute, or a place
  * of a file. On a host's volume that is full that is refused here, before the ext4 begins with it:
  * once it began it cannot be told that there is no room. What takes things away goes on.
@@ -1083,7 +1123,8 @@ static int data_allocate(struct inode *inode, struct file *lower, loff_t pos, lo
  * position `pos`, where `from` is that position within its page. A page a program maps has
  * them written into it; the others go to the host's file, with what the file held around them.
  * With `data` the bytes are the file's own, which may make it longer; without, fs-verity's,
- * past the end. The caller holds the inode's lock.
+ * past the end. The caller holds the inode's lock, or nobody else may write to the file. A cut of the host's
+ * file (data_trim()) is kept off by the invalidate lock, until the file has the length of what is written.
  */
 static int data_write_range(struct inode *inode, struct page *pages, loff_t pos, size_t length,
 			    bool data)
@@ -1100,6 +1141,7 @@ static int data_write_range(struct inode *inode, struct page *pages, loff_t pos,
 	long host;
 	int err;
 
+	filemap_invalidate_lock(mapping);
 	mutex_lock(&di->host_lock);
 	host = data_host(inode, true);
 	err = host < 0 ? host : 0;
@@ -1107,8 +1149,7 @@ static int data_write_range(struct inode *inode, struct page *pages, loff_t pos,
 		err = data_clear_tail(inode, host, size);
 	mutex_unlock(&di->host_lock);
 	if (err)
-		return err;
-	filemap_invalidate_lock(mapping);
+		goto unlock;
 	for (i = 0; i < count; i++) {
 		loff_t at = (loff_t)(first + i) << PAGE_SHIFT;
 		size_t start = i ? 0 : from;
@@ -1164,13 +1205,14 @@ static int data_write_range(struct inode *inode, struct page *pages, loff_t pos,
 		while (run < count && cached[run])
 			run++;
 	}
-	filemap_invalidate_unlock(mapping);
-	if (old)
-		__free_page(old);
 	if (!err && data && end > size) {
 		i_size_write(inode, end);
 		mark_inode_dirty(inode);
 	}
+unlock:
+	filemap_invalidate_unlock(mapping);
+	if (old)
+		__free_page(old);
 	return err;
 }
 
@@ -1217,6 +1259,10 @@ static ssize_t data_write_iter(struct kiocb *iocb, struct iov_iter *from)
 	struct page *pages = NULL;
 	unsigned int order;
 	loff_t kept = 0;
+	/* Room was waited for, and nothing was written since. */
+	bool waited = false;
+	unsigned long seen = 0;
+	size_t got = 0;
 
 	inode_lock(inode);
 	err = generic_write_checks(iocb, from);
@@ -1230,12 +1276,14 @@ static ssize_t data_write_iter(struct kiocb *iocb, struct iov_iter *from)
 		err = -ENOMEM;
 		goto unlock;
 	}
+again:
 	while (iov_iter_count(from)) {
 		loff_t pos = iocb->ki_pos;
 		size_t offset = pos & ~PAGE_MASK;
 		size_t length = min_t(size_t, iov_iter_count(from), (PAGE_SIZE << order) - offset);
-		size_t got;
 
+		got = 0;
+		seen = READ_ONCE(FS(inode->i_sb)->let_go);
 		file_start_write(lower);
 		err = data_allocate(inode, lower, pos, length);
 		file_end_write(lower);
@@ -1265,6 +1313,13 @@ static ssize_t data_write_iter(struct kiocb *iocb, struct iov_iter *from)
 			break;
 		iocb->ki_pos = pos + got;
 		done += got;
+		waited = false;
+	}
+	/* The file has no room for it, or a checkpoint none for what was there. */
+	if (err == -ENOSPC && !waited && data_room_back(FS(inode->i_sb), seen)) {
+		iov_iter_revert(from, got);
+		waited = true;
+		goto again;
 	}
 	__free_pages(pages, order);
 unlock:
@@ -1462,6 +1517,22 @@ out:
 	return ret;
 }
 
+/* Has the page at `pos` of a file that is `size` long, whose ext4 file is `lower`, have room to be written. */
+static int data_page_room(struct inode *inode, struct file *lower, loff_t pos, loff_t size)
+{
+	int err;
+
+	file_start_write(lower);
+	err = data_allocate(inode, lower, pos, min_t(loff_t, PAGE_SIZE, size - pos));
+	/* The page goes to the host's file later, when nobody can be told that there is no room. */
+	if (!err)
+		err = checkpoint_take(FS(inode->i_sb)->checkpoint, inode->i_ino, pos);
+	if (!err)
+		err = file_update_time(lower);
+	file_end_write(lower);
+	return err;
+}
+
 static vm_fault_t data_page_mkwrite(struct vm_fault *vmf)
 {
 	struct file *file = vmf->vma->vm_file;
@@ -1476,14 +1547,7 @@ static vm_fault_t data_page_mkwrite(struct vm_fault *vmf)
 		ret = VM_FAULT_NOPAGE;
 		goto out;
 	}
-	file_start_write(file->private_data);
-	err = data_allocate(inode, file->private_data, pos, min_t(loff_t, PAGE_SIZE, size - pos));
-	/* The page goes to the host's file later, when nobody can be told that there is no room. */
-	if (!err)
-		err = checkpoint_take(FS(inode->i_sb)->checkpoint, inode->i_ino, pos);
-	if (!err)
-		err = file_update_time(file->private_data);
-	file_end_write(file->private_data);
+	err = DATA_ASK(inode->i_sb, data_page_room(inode, file->private_data, pos, size));
 	data_copy_attr(inode);
 	folio_lock(folio);
 	if (folio->mapping != inode->i_mapping || folio_pos(folio) >= i_size_read(inode)) {
@@ -1907,7 +1971,7 @@ static bool data_nothing(unsigned long host, loff_t pos, loff_t end, struct page
  * room of the piece of `one` bytes at `start` until one call clears it whole. It is cleared so when all
  * of it is zeros and nothing of it is on its way there.
  *
- * The caller holds the inode's lock and the mapping's invalidate lock, so nobody writes to the file and
+ * The caller holds the mapping's invalidate lock, as all who write to the file do, so nobody does and
  * no page of it gets into the cache. Those that are there already may be written from it at any time:
  * their locks keep that off, from before the piece is read until it is cleared. host_lock would not, as
  * nobody holds it while pages are written.
@@ -1979,7 +2043,7 @@ static void data_rest_ends(struct inode *inode, loff_t pos, loff_t end)
 		data_rest(inode, host, last, pos, end, one);
 }
 
-static long data_fallocate(struct file *file, int mode, loff_t offset, loff_t length)
+static long data_fallocate_once(struct file *file, int mode, loff_t offset, loff_t length)
 {
 	struct inode *inode = file_inode(file);
 	struct file *lower = file->private_data;
@@ -2006,10 +2070,12 @@ static long data_fallocate(struct file *file, int mode, loff_t offset, loff_t le
 			goto out;
 	}
 	if (!(mode & FALLOC_FL_KEEP_SIZE) && end > i_size_read(inode)) {
+		filemap_invalidate_lock(mapping);
 		mutex_lock(&di->host_lock);
 		host = data_host(inode, true);
 		err = host < 0 ? host : data_clear_tail(inode, host, i_size_read(inode));
 		mutex_unlock(&di->host_lock);
+		filemap_invalidate_unlock(mapping);
 		if (err)
 			goto out;
 	}
@@ -2057,6 +2123,11 @@ static long data_fallocate(struct file *file, int mode, loff_t offset, loff_t le
 out:
 	inode_unlock(inode);
 	return err;
+}
+
+static long data_fallocate(struct file *file, int mode, loff_t offset, loff_t length)
+{
+	return DATA_ASK(file_inode(file)->i_sb, data_fallocate_once(file, mode, offset, length));
 }
 
 /* What ext4 is asked through a file: the keys and rules of encryption, and its own labels. */
@@ -2200,8 +2271,8 @@ static void data_name(struct dentry *dentry, struct dentry *lower, struct inode 
 }
 
 /* Makes a file, folder, link or special file at `dentry`, as ext4's. */
-static int data_make(struct inode *dir, struct dentry *dentry, umode_t mode, dev_t rdev,
-		     const char *target, bool excl)
+static int data_make_once(struct inode *dir, struct dentry *dentry, umode_t mode, dev_t rdev,
+			  const char *target, bool excl)
 {
 	struct data_fs *fs = FS(dir->i_sb);
 	struct inode *lower_dir, *inode;
@@ -2267,6 +2338,12 @@ drop:
 	return err;
 }
 
+static int data_make(struct inode *dir, struct dentry *dentry, umode_t mode, dev_t rdev,
+		     const char *target, bool excl)
+{
+	return DATA_ASK(dir->i_sb, data_make_once(dir, dentry, mode, rdev, target, excl));
+}
+
 static int data_create(struct mnt_idmap *idmap, struct inode *dir, struct dentry *dentry,
 		       umode_t mode, bool excl)
 {
@@ -2291,8 +2368,7 @@ static int data_mknod(struct mnt_idmap *idmap, struct inode *dir, struct dentry 
 	return data_make(dir, dentry, mode, rdev, NULL, false);
 }
 
-static int data_tmpfile(struct mnt_idmap *idmap, struct inode *dir, struct file *file,
-			umode_t mode)
+static int data_tmpfile_once(struct inode *dir, struct file *file, umode_t mode)
 {
 	struct data_fs *fs = FS(dir->i_sb);
 	struct dentry *dentry = file->f_path.dentry;
@@ -2333,7 +2409,13 @@ drop:
 	return err;
 }
 
-static int data_link(struct dentry *old, struct inode *dir, struct dentry *dentry)
+static int data_tmpfile(struct mnt_idmap *idmap, struct inode *dir, struct file *file,
+			umode_t mode)
+{
+	return DATA_ASK(dir->i_sb, data_tmpfile_once(dir, file, mode));
+}
+
+static int data_link_once(struct dentry *old, struct inode *dir, struct dentry *dentry)
 {
 	struct data_fs *fs = FS(dir->i_sb);
 	struct inode *inode = d_inode(old);
@@ -2361,6 +2443,11 @@ static int data_link(struct dentry *old, struct inode *dir, struct dentry *dentr
 drop:
 	mnt_drop_write(fs->lower_mnt);
 	return err;
+}
+
+static int data_link(struct dentry *old, struct inode *dir, struct dentry *dentry)
+{
+	return DATA_ASK(dir->i_sb, data_link_once(old, dir, dentry));
 }
 
 /* Takes away the name of `dentry`, a folder's when `folder`. */
@@ -2405,8 +2492,8 @@ static int data_rmdir(struct inode *dir, struct dentry *dentry)
 	return data_remove(dir, dentry, true);
 }
 
-static int data_rename(struct mnt_idmap *idmap, struct inode *old_dir, struct dentry *old,
-		       struct inode *new_dir, struct dentry *new, unsigned int flags)
+static int data_rename_once(struct inode *old_dir, struct dentry *old, struct inode *new_dir,
+			    struct dentry *new, unsigned int flags)
 {
 	struct data_fs *fs = FS(old_dir->i_sb);
 	struct dentry *old_parent = data_lower(old->d_parent);
@@ -2469,6 +2556,12 @@ drop:
 	return err;
 }
 
+static int data_rename(struct mnt_idmap *idmap, struct inode *old_dir, struct dentry *old,
+		       struct inode *new_dir, struct dentry *new, unsigned int flags)
+{
+	return DATA_ASK(old_dir->i_sb, data_rename_once(old_dir, old, new_dir, new, flags));
+}
+
 /* -------- what is said of a file -------- */
 
 /*
@@ -2492,7 +2585,7 @@ static void data_queue(struct data_fs *fs, struct inode *gone, struct inode *ino
 
 static int data_zero_range(struct inode *inode, loff_t pos, loff_t length);
 
-static int data_setattr(struct mnt_idmap *idmap, struct dentry *dentry, struct iattr *attr)
+static int data_setattr_once(struct mnt_idmap *idmap, struct dentry *dentry, struct iattr *attr)
 {
 	struct inode *inode = d_inode(dentry);
 	struct address_space *mapping = inode->i_mapping;
@@ -2591,6 +2684,11 @@ static int data_setattr(struct mnt_idmap *idmap, struct dentry *dentry, struct i
 	return err;
 }
 
+static int data_setattr(struct mnt_idmap *idmap, struct dentry *dentry, struct iattr *attr)
+{
+	return DATA_ASK(dentry->d_sb, data_setattr_once(idmap, dentry, attr));
+}
+
 static int data_getattr(struct mnt_idmap *idmap, const struct path *path, struct kstat *stat,
 			u32 mask, unsigned int flags)
 {
@@ -2646,8 +2744,7 @@ static struct posix_acl *data_get_acl(struct mnt_idmap *idmap, struct dentry *de
 	return acl;
 }
 
-static int data_set_acl(struct mnt_idmap *idmap, struct dentry *dentry, struct posix_acl *acl,
-			int type)
+static int data_set_acl_once(struct dentry *dentry, struct posix_acl *acl, int type)
 {
 	const char *name = type == ACL_TYPE_ACCESS ? XATTR_NAME_POSIX_ACL_ACCESS :
 						     XATTR_NAME_POSIX_ACL_DEFAULT;
@@ -2669,6 +2766,12 @@ static int data_set_acl(struct mnt_idmap *idmap, struct dentry *dentry, struct p
 	mnt_drop_write(fs->lower_mnt);
 	data_copy_attr(d_inode(dentry));
 	return err;
+}
+
+static int data_set_acl(struct mnt_idmap *idmap, struct dentry *dentry, struct posix_acl *acl,
+			int type)
+{
+	return DATA_ASK(dentry->d_sb, data_set_acl_once(dentry, acl, type));
 }
 
 /* Whether the extended attribute `name` is this file system's own, which no program reaches. */
@@ -2713,8 +2816,7 @@ static int data_fileattr_get(struct dentry *dentry, struct file_kattr *fa)
 	return err;
 }
 
-static int data_fileattr_set(struct mnt_idmap *idmap, struct dentry *dentry,
-			     struct file_kattr *fa)
+static int data_fileattr_set_once(struct dentry *dentry, struct file_kattr *fa)
 {
 	struct data_fs *fs = FS(dentry->d_sb);
 	int err;
@@ -2730,6 +2832,12 @@ static int data_fileattr_set(struct mnt_idmap *idmap, struct dentry *dentry,
 	mnt_drop_write(fs->lower_mnt);
 	data_copy_attr(d_inode(dentry));
 	return err;
+}
+
+static int data_fileattr_set(struct mnt_idmap *idmap, struct dentry *dentry,
+			     struct file_kattr *fa)
+{
+	return DATA_ASK(dentry->d_sb, data_fileattr_set_once(dentry, fa));
 }
 
 static const struct inode_operations data_dir_iops = {
@@ -2799,9 +2907,8 @@ static int data_xattr_get(const struct xattr_handler *handler, struct dentry *de
 	return err;
 }
 
-static int data_xattr_set(const struct xattr_handler *handler, struct mnt_idmap *idmap,
-			  struct dentry *dentry, struct inode *inode, const char *name,
-			  const void *value, size_t size, int flags)
+static int data_xattr_set_once(struct dentry *dentry, struct inode *inode, const char *name,
+			       const void *value, size_t size, int flags)
 {
 	struct data_fs *fs = FS(inode->i_sb);
 	struct dentry *lower = data_lower(dentry);
@@ -2825,6 +2932,13 @@ static int data_xattr_set(const struct xattr_handler *handler, struct mnt_idmap 
 	mnt_drop_write(fs->lower_mnt);
 	data_copy_attr(inode);
 	return err;
+}
+
+static int data_xattr_set(const struct xattr_handler *handler, struct mnt_idmap *idmap,
+			  struct dentry *dentry, struct inode *inode, const char *name,
+			  const void *value, size_t size, int flags)
+{
+	return DATA_ASK(inode->i_sb, data_xattr_set_once(dentry, inode, name, value, size, flags));
 }
 
 static const struct xattr_handler data_xattr_handler = {
@@ -2866,8 +2980,9 @@ static int data_write_kernel(struct inode *inode, loff_t pos, const void *bytes,
 		size_t offset = pos & ~PAGE_MASK;
 		size_t one = min_t(size_t, length, (PAGE_SIZE << order) - offset);
 
-		memcpy(page_address(pages) + offset, bytes, one);
-		err = data_write_range(inode, pages, pos, one, false);
+		/* The write encrypts the pages in place. */
+		err = DATA_ASK(inode->i_sb, (memcpy(page_address(pages) + offset, bytes, one),
+					     data_write_range(inode, pages, pos, one, false)));
 		pos += one;
 		bytes += one;
 		length -= one;
@@ -2908,7 +3023,7 @@ static int data_read_kernel(struct inode *inode, loff_t pos, void *bytes, size_t
 	return err;
 }
 
-static int data_begin_enable_verity(struct file *filp)
+static int data_begin_enable_verity_once(struct file *filp)
 {
 	struct inode *inode = file_inode(filp);
 	struct data_inode *di = DI(inode);
@@ -2921,13 +3036,20 @@ static int data_begin_enable_verity(struct file *filp)
 	if (err)
 		return err;
 	/* The tree goes after the end, where nothing of an earlier length may stay. */
+	filemap_invalidate_lock(inode->i_mapping);
 	mutex_lock(&di->host_lock);
 	host = data_host(inode, true);
 	err = host < 0 ? host : data_clear_tail(inode, host, i_size_read(inode));
-	mutex_unlock(&di->host_lock);
 	if (!err)
 		di->verity_busy = true;
+	mutex_unlock(&di->host_lock);
+	filemap_invalidate_unlock(inode->i_mapping);
 	return err;
+}
+
+static int data_begin_enable_verity(struct file *filp)
+{
+	return DATA_ASK(file_inode(filp)->i_sb, data_begin_enable_verity_once(filp));
 }
 
 static int data_end_enable_verity(struct file *filp, const void *desc, size_t desc_size,
@@ -2977,8 +3099,11 @@ static int data_end_enable_verity(struct file *filp, const void *desc, size_t de
 	if (err)
 		goto undo;
 	inode_set_flags(inode, S_VERITY, S_VERITY);
+	/* Who cuts the host's file sees one of them. */
+	mutex_lock(&di->host_lock);
 	di->tree = true;
 	di->verity_busy = false;
+	mutex_unlock(&di->host_lock);
 	/* fs-verity read the file through the kernel's cache to build the tree: none of it stays. */
 	invalidate_mapping_pages(inode->i_mapping, 0, -1);
 	return 0;
@@ -3216,7 +3341,8 @@ free:
 
 /*
  * Cuts the host's file of `inode`, which was cut at `cut`, at the page of its end. A piece there may have
- * been in use only after it.
+ * been in use only after it. It does without the inode's lock: who holds that may wait for this, or for a
+ * program's memory whose holder does.
  */
 static void data_trim(struct inode *inode, loff_t cut)
 {
@@ -3230,19 +3356,16 @@ static void data_trim(struct inode *inode, loff_t cut)
 	cut = round_up(cut, PAGE_SIZE);
 	/* The host's file is not closed between its cut and the look at its last piece. */
 	atomic_inc(&di->opens);
-	inode_lock(inode);
+	filemap_invalidate_lock(inode->i_mapping);
 	mutex_lock(&di->host_lock);
 	host = data_host(inode, false);
 	if (host > 0 && data_cut_end(inode, host))
 		di->tail_clean = true;
 	/* A page on its way to the host's file needs this lock to get there. */
 	mutex_unlock(&di->host_lock);
-	if (host > 0 && di->holes && cut && one > (long)PAGE_SIZE) {
-		filemap_invalidate_lock(inode->i_mapping);
+	if (host > 0 && di->holes && cut && one > (long)PAGE_SIZE)
 		data_rest(inode, host, round_down(cut - 1, one), cut, cut, one);
-		filemap_invalidate_unlock(inode->i_mapping);
-	}
-	inode_unlock(inode);
+	filemap_invalidate_unlock(inode->i_mapping);
 	atomic_dec(&di->opens);
 	data_host_idle(inode);
 }
@@ -3279,8 +3402,9 @@ static void data_release_work(struct work_struct *work)
 {
 	struct data_fs *fs = container_of(work, struct data_fs, release_work);
 	struct data_release *one, *next;
+	bool closing, let_go = false;
+	unsigned int noio;
 	LIST_HEAD(list);
-	bool closing;
 	int err;
 
 	spin_lock(&fs->lock);
@@ -3293,8 +3417,10 @@ static void data_release_work(struct work_struct *work)
 		return;
 	/*
 	 * What ext4 let go of is on its disk before the host's file lets go of it. When it does not get
-	 * there, the file is as it was after the next mount, and so is what it holds.
+	 * there, the file is as it was after the next mount, and so is what it holds. A disk in a file here
+	 * may wait for this to write (data_room_back()), so no memory is freed by writing to one.
 	 */
+	noio = memalloc_noio_save();
 	down_read(&fs->lower_sb->s_umount);
 	err = fs->lower_sb->s_op->sync_fs(fs->lower_sb, 1);
 	up_read(&fs->lower_sb->s_umount);
@@ -3305,6 +3431,7 @@ static void data_release_work(struct work_struct *work)
 			cuts &= checkpoint_may_cut(fs->checkpoint, (one->inode ?: one->gone)->i_ino);
 		else if (data_hold(fs, one))
 			continue;
+		let_go |= cuts;
 		if (one->inode) {
 			DI(one->inode)->held = NULL;
 			if (cuts)
@@ -3319,6 +3446,9 @@ static void data_release_work(struct work_struct *work)
 		}
 		kfree(one);
 	}
+	memalloc_noio_restore(noio);
+	if (let_go)
+		WRITE_ONCE(fs->let_go, fs->let_go + 1);
 }
 
 static int data_sync_fs(struct super_block *sb, int wait)
@@ -3457,7 +3587,10 @@ out:
 	kfree(contents);
 }
 
-/* Takes room of the host's volume for what a checkpoint keeps. */
+/*
+ * Takes room of the host's volume for what a checkpoint keeps. Its lock and a file's are held: who changes
+ * the file waits for room that is on its way once they are not.
+ */
 static int data_take(void *sb, u64 length)
 {
 	return taken_take(&FS(sb)->taken, length, data_ask_host, sb);

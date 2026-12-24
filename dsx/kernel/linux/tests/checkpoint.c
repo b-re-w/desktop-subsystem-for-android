@@ -19,8 +19,13 @@
  *     checkpoint's mark.
  *
  * Given a word after its own name, it is on a volume of the host that has little left for the guest, and
- * takes all of it while the checkpoint lasts. A change of what a file holds is told that there is no room
- * then, and is not made; a file is removed all the same, and everything goes back.
+ * first checks that what a file lets go of can be written again at once, though the host has it back only
+ * once the ext4's disk has that: a large file is removed and another one written, again and again, and
+ * the same with files that are cut while another process writes to one of them. No write is refused, none
+ * waits for ever, and what was written is there.
+ *
+ * Then it takes all of it while the checkpoint lasts. A change of what a file holds is told that there is
+ * no room then, and is not made; a file is removed all the same, and everything goes back.
  *
  * It uses no library (cost.c says how it is built). It ends with status 7, or says the line of this file
  * that failed and ends with 1. A kernel without dm-bow has nothing to check: it says nothing then.
@@ -54,13 +59,15 @@ typedef unsigned int half;
 #define DM_DEV_RESUME 0xc138fd06	/* DM_DEV_SUSPEND, without the flag to suspend */
 #define DM_TABLE_LOAD 0xc138fd09
 #define BOW_MAGIC 0x00574f42
+#define SIGKILL 9
+#define SIGCHLD 17
 
 #if defined(__x86_64__)
 
 enum { READ = 0, WRITE = 1, CLOSE = 3, LSEEK = 8, MMAP = 9, MUNMAP = 11, IOCTL = 16, PREAD = 17,
        PWRITE = 18, MSYNC = 26, FSYNC = 74, FTRUNCATE = 77, SYNC = 162, MOUNT = 165, UMOUNT = 166,
        EXIT_ALL = 231, OPENAT = 257, MKDIRAT = 258, MKNODAT = 259, UNLINKAT = 263, FALLOCATE = 285,
-       RENAMEAT = 316, STATFS = 137 };
+       RENAMEAT = 316, STATFS = 137, CLONE = 56, WAIT = 61, KILL = 62 };
 
 static long call(long number, long a, long b, long c, long d, long e, long f)
 {
@@ -89,7 +96,7 @@ __asm__(
 enum { MKNODAT = 33, MKDIRAT = 34, UNLINKAT = 35, IOCTL = 29, UMOUNT = 39, MOUNT = 40, FTRUNCATE = 46,
        FALLOCATE = 47, OPENAT = 56, CLOSE = 57, LSEEK = 62, READ = 63, WRITE = 64, PREAD = 67,
        PWRITE = 68, SYNC = 81, FSYNC = 82, EXIT_ALL = 94, MUNMAP = 215, MMAP = 222, MSYNC = 227,
-       RENAMEAT = 276, STATFS = 43 };
+       RENAMEAT = 276, STATFS = 43, CLONE = 220, WAIT = 260, KILL = 129 };
 
 static long call(long number, long a, long b, long c, long d, long e, long f)
 {
@@ -684,6 +691,104 @@ static word free_pages(void)
 	return about[3];
 }
 
+/* -------- room that is let go of and asked for at once -------- */
+
+#define AGAIN "/data/cp-again"
+#define SHARED "/data/cp-shared"
+#define AGAIN_RUNS 8
+/* What the ext4 and the host write beside the files meanwhile, and what the other process has. */
+#define SLACK (3UL << 20)
+#define OTHERS (16 * PAGE)
+
+/* Writes the bytes from `at` up to `end` of `file`, each write of which has to do all it is asked. */
+static void write_all(long file, word at, word end)
+{
+	memset(bytes, CHANGED, sizeof(bytes));
+	while (at < end) {
+		word one = end - at < sizeof(bytes) ? end - at : sizeof(bytes);
+
+		write_at(file, at, one);
+		at += one;
+	}
+}
+
+/* Whether what `file` holds from `at` on is all as it was written. */
+static int all_changed(long file, word at)
+{
+	long got;
+
+	while ((got = MUST(call(PREAD, file, (long)bytes, sizeof(bytes), (long)at, 0, 0))) > 0) {
+		word i;
+
+		for (i = 0; i < (word)got; i++)
+			if (bytes[i] != CHANGED)
+				return 0;
+		at += (word)got;
+	}
+	return 1;
+}
+
+/* The other process: it writes the start of the file that is cut, until it is ended. */
+static void write_shared(void)
+{
+	long file = MUST(open_file(SHARED, READ_WRITE)), put;
+
+	memset(bytes, CHANGED, OTHERS);
+	for (;;) {
+		put = call(PWRITE, file, (long)bytes, OTHERS, 0, 0, 0);
+		CHECK(put > 0 || put == -ENOSPC);
+	}
+}
+
+static void run_again(void)
+{
+	long file, shared, other, put = 0;
+	word length, runs;
+	int status = 0;
+
+	/* All that there is, less what is written beside it. */
+	file = MUST(open_file(AGAIN, READ_WRITE | MADE | EMPTIED));
+	memset(bytes, CHANGED, sizeof(bytes));
+	for (length = 0; length < FILL_MOST; length += (word)put) {
+		put = call(PWRITE, file, (long)bytes, sizeof(bytes), (long)length, 0, 0);
+		if (put < 0)
+			break;
+	}
+	CHECK(put == -ENOSPC && length > 2 * SLACK);
+	length = (length - SLACK) & ~(PAGE - 1);
+
+	for (runs = 0; runs < AGAIN_RUNS; runs++) {
+		close_file(file);
+		MUST(remove(AGAIN));
+		file = MUST(open_file(AGAIN, READ_WRITE | MADE | EMPTIED));
+		write_all(file, 0, length);
+		CHECK(all_changed(file, 0));
+	}
+
+	shared = MUST(open_file(SHARED, READ_WRITE | MADE | EMPTIED));
+	other = MUST(call(CLONE, SIGCHLD, 0, 0, 0, 0, 0));
+	if (!other)
+		write_shared();
+	for (runs = 0; runs < AGAIN_RUNS; runs++) {
+		MUST(call(FTRUNCATE, file, 0, 0, 0, 0, 0));
+		write_all(shared, OTHERS, length);
+		CHECK(all_changed(shared, OTHERS));
+		/* From here on the file has what the other process writes, and nothing else. */
+		MUST(call(FTRUNCATE, shared, 0, 0, 0, 0, 0));
+		write_all(file, 0, length);
+		CHECK(all_changed(file, 0));
+		CHECK(all_changed(shared, 0));
+	}
+	/* It did not end by itself, which it does when a write fails otherwise. */
+	MUST(call(KILL, other, SIGKILL, 0, 0, 0, 0));
+	CHECK(call(WAIT, other, (long)&status, 0, 0, 0, 0) == other && status == SIGKILL);
+	close_file(shared);
+	close_file(file);
+	MUST(remove(SHARED));
+	MUST(remove(AGAIN));
+	say("init: what files of /data let go of was written again at once on a full volume\n");
+}
+
 static void run_full(void)
 {
 	long file, filled = 0;
@@ -748,6 +853,9 @@ void begin(word *start)
 	word of;
 	int has;
 
+	/* How many words it was given. */
+	if (start[0] > 1)
+		run_again();
 	MUST(call(MKNODAT, AT_CWD, (long)"/cp-disk", DISK, DATA_DISK, 0, 0));
 	MUST(call(MKNODAT, AT_CWD, (long)"/cp-control", DEVICE, DM_CONTROL, 0, 0));
 	MUST(call(MKDIRAT, AT_CWD, (long)"/cp-sys", 0755, 0, 0, 0));
@@ -762,7 +870,6 @@ void begin(word *start)
 	mount_both("/cp-disk");
 	if (!has)
 		leave(ANSWER);
-	/* How many words it was given. */
 	if (start[0] > 1) {
 		run_full();
 		say("init: what /data was before a checkpoint is there after one on a full volume\n");
