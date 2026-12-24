@@ -39,6 +39,11 @@ settle-dump = ["dsx-kernel/counts", "dsx-syscall/counts"]
 name = "dsx-process-guard"
 path = "guard_main.rs"
 
+# What it gives the guest's first program has tests of its own.
+[[example]]
+name = "echo"
+test = true
+
 [dependencies]
 # The folders whose files a program beside the container opens.
 dsx-files.workspace = true

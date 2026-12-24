@@ -196,7 +196,11 @@ impl Socket {
             }
             match last_error() {
                 winsock::WSAEWOULDBLOCK => Ok(None),
-                // That is how it says that nobody was there.
+                // That is how it says that nobody was there, once for each datagram nobody took.
+                // In a burst it leaves some out, where Linux would tell of each: of 3000 datagrams
+                // sent without a pause to the computer's own address it told nothing of 68 to 71,
+                // the first of them after 112 to 158, and of 5100 sent at least 2 ms apart it told
+                // of all. The guest does not hear of those, as nothing here can know of them.
                 winsock::WSAECONNRESET => Err(error_number(winsock::WSAECONNREFUSED as u32)),
                 error => Err(error_number(error as u32)),
             }
@@ -206,9 +210,12 @@ impl Socket {
         Ok(Some((count as usize, from)))
     }
 
-    /// Has [`Place::stirred`] called once something is there, which stays there.
-    pub(super) fn watch(&self, place: &Arc<Place>) -> Result<(), i32> {
-        self.busy
+    /// Has [`Place::stirred`] called once something is there, which stays there. False when the
+    /// host does not begin to wait, because it has a report to give first: that nobody was there.
+    /// It gives that to whoever takes the next datagram too, so it is not told here.
+    pub(super) fn watch(&self, place: &Arc<Place>) -> Result<bool, i32> {
+        let begun = self
+            .busy
             .start(
                 place,
                 |place, _, _| place.stirred(),
@@ -234,7 +241,11 @@ impl Socket {
                     i32::from(error == 0)
                 },
             )
-            .map_err(number_of)
+            .map(|()| true);
+        begun.or_else(|error| match error.raw_os_error() {
+            Some(winsock::WSAECONNRESET) => Ok(false),
+            _ => Err(number_of(error)),
+        })
     }
 
     pub(super) fn set(&self, setting: Setting) {
