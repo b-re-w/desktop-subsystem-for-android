@@ -427,8 +427,12 @@ run:
 		thread->broken_off = left.reason == HOSTED_LEFT_INTERRUPT;
 		local_irq_enable();
 		thread->broken_off = false;
-		/* The program ran, if only to be broken off: pages it lent may be back now. */
-		if (unlikely(READ_ONCE(thread->home_left)))
+		/*
+		 * The program ran, if only to be broken off: pages it lent may be back now. One that
+		 * the host let go only begins to run, and the look is work the task would take it back
+		 * for at once: it comes when the thread asks for something.
+		 */
+		if (left.reason != HOSTED_LEFT_AWAY && unlikely(READ_ONCE(thread->home_left)))
 			hosted_look_home();
 
 		/* No system call: what reads the registers finds that in the call's number. */
