@@ -3585,6 +3585,11 @@ mod tests {
             locked(&self.pieces).made(piece).is_some()
         }
 
+        // It is given pieces, so it does not have the whole pool, as a process has by itself.
+        fn holds_piece(&self, _pool: &Pool, piece: u64) -> bool {
+            self.has_any_piece(piece)
+        }
+
         fn given(&self) -> Vec<u64> {
             locked(&self.pieces).all()
         }
@@ -4013,27 +4018,26 @@ mod tests {
     #[test]
     fn nfr4_a_process_that_forks_hears_of_a_range_once_behind_what_came_before() {
         let mut space = space(true);
-        let written = Change::Map {
+        // One that needs nothing of the process: here is none that could be given a piece.
+        let before = Change::Unmap {
             guest: 5 * PAGE,
             pages: 1,
-            at: 2 * PAGE,
-            access: Access::READ_WRITE,
         };
         let forked = Change::ReadOnly {
             guest: 0,
             pages: 2048,
         };
-        space.change(written);
+        space.change(before);
         space.change(forked);
         let queue = space.queue.as_ref().unwrap();
-        assert_eq!(queue.take(), [written, forked]);
+        assert_eq!(queue.take(), [before, forked]);
         // One that finds no room waits, and is not lost or passed by a later one.
         while space.late.is_empty() {
             space.change(forked);
         }
-        space.change(written);
+        space.change(before);
         let late: Vec<Change> = space.late.iter().copied().collect();
-        assert_eq!(late, [forked, written]);
+        assert_eq!(late, [forked, before]);
     }
 
     #[test]

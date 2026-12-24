@@ -190,9 +190,61 @@ impl Writer {
     }
 }
 
-/// Lets a call made from the host process's own code through: from its pages, `host`. The filter
-/// sees the address after the call's instruction, which is in the pages or just past them.
-fn allow_host_code(writer: &mut Writer, host: &Range<u64>) {
+/// The host's kernel answers the call with EPERM, and it does not run.
+const REFUSED: u32 = 0x0005_0000 | libc::EPERM as u32;
+
+/// Refuses the calls that have a descriptor's other holders wait: those that take `O_NONBLOCK`
+/// off (`fcntl` with `F_SETFL`, and `ioctl` with `FIONBIO`, whose value a filter cannot see), and
+/// the one that has `close` wait for the other side (`setsockopt` with `SO_LINGER`).
+///
+/// A guest process makes the sockets of its connections and the kernel's process holds the same
+/// ones, with one set of flags for both. The kernel's process has them not wait, and connects,
+/// takes who came and closes them on the guest kernel's processors and on the thread that hears
+/// the host for every connection. The guest's code has no such call, but code that broke into
+/// the host process's own could make one there: a connection to an address nobody answers at
+/// would hold a processor of the guest's until the host's TCP gives up, also after the process
+/// is ended.
+fn refuse_waits(writer: &mut Writer, processor: Processor) {
+    let (fcntl, ioctl, setsockopt) = match processor {
+        Processor::X86_64 => (72, 16, 54),
+        Processor::Arm64 => (25, 29, 208),
+    };
+    let [of_fcntl, not_fcntl, flags, of_ioctl, not_ioctl, of_setsockopt, socket, refuse, on] =
+        std::array::from_fn(|_| writer.label());
+    writer.load(NR);
+    if processor == Processor::X86_64 {
+        // The same call under its number for x32.
+        writer.and(!X32);
+    }
+    writer.jump(bpf::JEQ, fcntl, of_fcntl, not_fcntl);
+    writer.here(of_fcntl);
+    writer.load(argument_low(1));
+    writer.jump(bpf::JEQ, libc::F_SETFL as u32, flags, on);
+    writer.here(flags);
+    writer.load(argument_low(2));
+    writer.jump(bpf::JSET, libc::O_NONBLOCK as u32, on, refuse);
+    writer.here(not_fcntl);
+    writer.jump(bpf::JEQ, ioctl, of_ioctl, not_ioctl);
+    writer.here(of_ioctl);
+    writer.load(argument_low(1));
+    writer.jump(bpf::JEQ, libc::FIONBIO as u32, refuse, on);
+    writer.here(not_ioctl);
+    writer.jump(bpf::JEQ, setsockopt, of_setsockopt, on);
+    writer.here(of_setsockopt);
+    writer.load(argument_low(1));
+    writer.jump(bpf::JEQ, libc::SOL_SOCKET as u32, socket, on);
+    writer.here(socket);
+    writer.load(argument_low(2));
+    writer.jump(bpf::JEQ, libc::SO_LINGER as u32, refuse, on);
+    writer.here(refuse);
+    writer.ret(REFUSED);
+    writer.here(on);
+}
+
+/// Lets a call made from the host process's own code through: from its pages, `host`, but for
+/// those of [`refuse_waits`]. The filter sees the address after the call's instruction, which is
+/// in the pages or just past them.
+fn allow_host_code(writer: &mut Writer, processor: Processor, host: &Range<u64>) {
     let allow = writer.label();
     let guest = writer.label();
     let below_end = writer.label();
@@ -200,6 +252,7 @@ fn allow_host_code(writer: &mut Writer, host: &Range<u64>) {
     writer.here(below_end);
     at_least(writer, host.end.saturating_add(1), guest, allow);
     writer.here(allow);
+    refuse_waits(writer, processor);
     writer.ret(VERDICT_ALLOW);
     writer.here(guest);
 }
@@ -298,11 +351,12 @@ fn when_holds(writer: &mut Writer, when: &[Vec<Test>], answer: &[Instruction]) {
 
 /// The first filter of every thread of a guest process on `processor`: the list's calls that the
 /// host's kernel carries out whatever their descriptors are, with none of the program's memory, and
-/// every call made from the host process's own pages `host`, run; every other call raises SIGSYS.
+/// every call made from the host process's own pages `host`, run, but for those that would have
+/// the kernel's process wait on a descriptor both hold; every other call raises SIGSYS.
 pub fn filter(list: &List, processor: Processor, host: &Range<u64>) -> Result<Vec<Instruction>> {
     let mut writer = Writer::default();
     check_arch(&mut writer, processor);
-    allow_host_code(&mut writer, host);
+    allow_host_code(&mut writer, processor, host);
     writer.put_all(answer(processor));
     writer.load(NR);
     if processor == Processor::X86_64 {
@@ -718,6 +772,46 @@ mod tests {
                 TRAP,
                 "{ip:#x}"
             );
+        }
+    }
+
+    #[test]
+    fn nfr5_no_code_of_a_guest_process_has_the_kernel_wait_on_a_shared_descriptor() {
+        let host = 0x7f12_3456_7000..0x7f12_3466_7000;
+        let ip = host.start + 4;
+        let nonblock = libc::O_NONBLOCK as u64;
+        let (get, set) = (libc::F_GETFL as u64, libc::F_SETFL as u64);
+        let level = libc::SOL_SOCKET as u64;
+        // A word's upper half is not looked at by the host's kernel either.
+        let high = 1 << 32;
+        for processor in [Processor::X86_64, Processor::Arm64] {
+            let program = filter(&List::first(), processor, &host).unwrap();
+            let (fcntl, ioctl, setsockopt) = match processor {
+                Processor::X86_64 => (72, 16, 54),
+                Processor::Arm64 => (25, 29, 208),
+            };
+            for (number, second, third, answer) in [
+                (fcntl, set, 0, REFUSED),
+                (fcntl, set | high, 2, REFUSED),
+                (fcntl, set, 2 | nonblock, VERDICT_ALLOW),
+                (fcntl, get, 0, VERDICT_ALLOW),
+                (fcntl, libc::F_DUPFD_CLOEXEC as u64, 0, VERDICT_ALLOW),
+                (ioctl, libc::FIONBIO, 0x1000, REFUSED),
+                (ioctl, libc::FIONBIO | high, 0x1000, REFUSED),
+                (ioctl, libc::FIONREAD, 0x1000, VERDICT_ALLOW),
+                (setsockopt, level, libc::SO_LINGER as u64, REFUSED),
+                (setsockopt, level, libc::SO_KEEPALIVE as u64, VERDICT_ALLOW),
+                // Another level's option of the same number.
+                (setsockopt, 6, libc::SO_LINGER as u64, VERDICT_ALLOW),
+            ] {
+                let arguments = [3, second, third, 0, 0, 0];
+                let got = run_with(&program, processor, number, ip, &arguments);
+                assert_eq!(got, answer, "{processor:?}: call {number} {arguments:x?}");
+                if processor == Processor::X86_64 {
+                    let got = run_with(&program, processor, number | X32, ip, &arguments);
+                    assert_eq!(got, answer, "x32: call {number} {arguments:x?}");
+                }
+            }
         }
     }
 

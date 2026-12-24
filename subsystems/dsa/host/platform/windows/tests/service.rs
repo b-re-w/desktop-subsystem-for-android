@@ -291,7 +291,19 @@ fn pr5_the_installed_service_serves_each_caller_their_own_android() {
     );
     let log = std::fs::read_to_string(dir.join("dsa-hostd.log")).unwrap();
     assert!(log.contains("serving the local API"), "log: {log}");
-    assert!(log.contains("stopping every user's Android"), "log: {log}");
+    // A line for each step of the stop, the last one too: a stop that hangs shows where.
+    let steps: Vec<_> = [
+        "stopping every user's Android",
+        "every user's Android has stopped",
+        "the service let go of all it held",
+    ]
+    .iter()
+    .map(|step| log.lines().position(|line| line.contains(step)))
+    .collect();
+    assert!(
+        steps.iter().all(Option::is_some) && steps.is_sorted(),
+        "{steps:?} in the log: {log}"
+    );
 }
 
 #[test]
