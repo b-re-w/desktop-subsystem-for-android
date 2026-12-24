@@ -3927,6 +3927,15 @@ probed_fault_after:
 	mov	w19, #175
 	cmp	x0, #2
 	b.ne	failed
+	/*
+	 * The probe goes with its file. A process that inherits one has the kernel read the name of the
+	 * probed file again as it forks, at the address where this program has it: a later program of
+	 * another file has something else there, and its fork fails with what that leads to.
+	 */
+	ldr_at	w0, return_file
+	mov	x8, #57			/* close */
+	svc	#0
+	cbnz	x0, failed
 2:
 	/*
 	 * 34. The kernel's clock may see which code ran only when it ticks, so the program's own code

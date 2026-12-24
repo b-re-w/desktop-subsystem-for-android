@@ -3175,6 +3175,16 @@ probed_fault_after:
 	movl	$175, %ebx
 	cmpq	$2, %rax
 	jne	failed
+	/*
+	 * The probe goes with its file. A process that inherits one has the kernel read the name of the
+	 * probed file again as it forks, at the address where this program has it: a later program of
+	 * another file has something else there, and its fork fails with what that leads to.
+	 */
+	movl	$3, %eax		/* close */
+	movl	return_file(%rip), %edi
+	syscall
+	testq	%rax, %rax
+	jnz	failed
 2:
 	/*
 	 * 34. The kernel's clock may see which code ran only when it ticks, so the program's own code
