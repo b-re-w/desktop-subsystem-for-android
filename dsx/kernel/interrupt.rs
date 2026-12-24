@@ -212,7 +212,7 @@ pub(crate) fn reach(processor: usize) {
     }
 }
 
-fn kernel_code(ip: u64) -> bool {
+pub(crate) fn kernel_code(ip: u64) -> bool {
     let within = |range: &[AtomicU64; 2]| {
         (range[0].load(Ordering::Acquire)..range[1].load(Ordering::Acquire)).contains(&ip)
     };
@@ -220,7 +220,7 @@ fn kernel_code(ip: u64) -> bool {
 }
 
 /// The end of the kernel stack that `sp` is on, if it is in the kernel's memory.
-fn stack_end(sp: u64) -> Option<u64> {
+pub(crate) fn stack_end(sp: u64) -> Option<u64> {
     let base = MEMORY.load(Ordering::Acquire);
     let offset = sp.checked_sub(base)?;
     if offset >= MEMORY_SIZE.load(Ordering::Acquire) {
@@ -230,21 +230,33 @@ fn stack_end(sp: u64) -> Option<u64> {
 }
 
 /// The word of the kernel's memory at `at`.
-fn word(at: u64) -> Option<u64> {
+pub(crate) fn word(at: u64) -> Option<u64> {
     let base = MEMORY.load(Ordering::Acquire);
     let offset = at.checked_sub(base)?;
-    if offset.checked_add(8)? > MEMORY_SIZE.load(Ordering::Acquire) || at % 8 != 0 {
+    if offset.checked_add(8)? > MEMORY_SIZE.load(Ordering::Acquire) {
         return None;
     }
+    // A stack pointer need not be a whole word: a leaf function keeps its frame only as aligned
+    // as its locals (`sub rsp, 4`), and the words below it are then written there as they are.
     // SAFETY: the word is in the kernel's memory, which is this process's and committed where
     // the kernel's stacks are.
-    Some(unsafe { std::ptr::read_volatile(at as *const u64) })
+    Some(unsafe {
+        match at % 8 {
+            0 => std::ptr::read_volatile(at as *const u64),
+            _ => std::ptr::read_unaligned(at as *const u64),
+        }
+    })
 }
 
 fn set_word(at: u64, value: u64) {
     if word(at).is_some() {
         // SAFETY: as for `word`.
-        unsafe { std::ptr::write_volatile(at as *mut u64, value) };
+        unsafe {
+            match at % 8 {
+                0 => std::ptr::write_volatile(at as *mut u64, value),
+                _ => std::ptr::write_unaligned(at as *mut u64, value),
+            }
+        }
     }
 }
 

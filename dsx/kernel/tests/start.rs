@@ -319,6 +319,14 @@ fn nfr5_a_fault_in_the_kernels_code_is_reported_and_the_host_process_goes_on() {
         )
     );
 
+    // The instruction that fills the room between functions, which nobody is to come to: int3.
+    let between = image_of(&[0x90, 0xcc]);
+    let Ended::Faulted(fault) = run(&between, &options(), &mut output).unwrap() else {
+        panic!("the kernel faulted");
+    };
+    assert_eq!(fault.kind, FaultKind::Instruction);
+    assert_eq!(fault.at, CODE + 1, "where the instruction is in the image");
+
     // A write to an address where nothing is: mov qword ptr [0x1000], 0.
     let astray = image_of(&[
         0x48, 0xc7, 0x04, 0x25, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
@@ -334,6 +342,127 @@ fn nfr5_a_fault_in_the_kernels_code_is_reported_and_the_host_process_goes_on() {
     let ended = run(&sample(), &options(), &mut output).unwrap();
     assert_eq!(ended, Ended::Halted(7));
     assert_eq!(printed, [MESSAGE.to_vec(), b"quiet".to_vec()]);
+}
+
+/// How this test's program ends when `test` runs alone in it with `child` set, and what it said.
+fn ended_alone(test: &str, child: &str, value: &str) -> (std::process::ExitStatus, String) {
+    let ended = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "--nocapture", test])
+        .env(child, value)
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&ended.stderr).into_owned();
+    (ended.status, said)
+}
+
+/// A host's code that stops the program itself, as a library does that cannot go on, raises no
+/// fault of memory. What it was, where, and who called it is told all the same.
+#[cfg(target_os = "linux")]
+#[test]
+fn nfr5_a_trap_of_the_hosts_code_in_the_kernels_process_is_told_before_it_ends() {
+    use std::os::unix::process::ExitStatusExt;
+    const CHILD: &str = "DSX_TEST_HOST_TRAP";
+    const NAME: &str =
+        "nfr5_a_trap_of_the_hosts_code_in_the_kernels_process_is_told_before_it_ends";
+    let _alone = alone();
+    match std::env::var(CHILD).as_deref() {
+        Ok("trap") => {
+            let mut output = |_: &[u8]| {
+                // SAFETY: the process is to end by it.
+                unsafe { std::arch::asm!("int3") };
+            };
+            let _ = run(&sample(), &options(), &mut output);
+            return;
+        }
+        Ok("step") => {
+            let mut output = |_: &[u8]| {
+                // The processor stops after the next instruction, as for a debugger.
+                // SAFETY: the process is to end by it.
+                unsafe {
+                    std::arch::asm!("pushfq", "or qword ptr [rsp], 0x100", "popfq", "nop", "nop")
+                };
+            };
+            let _ = run(&sample(), &options(), &mut output);
+            return;
+        }
+        Ok(_) => {
+            let mut output = |_: &[u8]| {
+                std::process::abort();
+            };
+            let _ = run(&sample(), &options(), &mut output);
+            return;
+        }
+        Err(_) => {}
+    }
+    // An instruction that stops the program, one that the processor stops after, and an abort.
+    for (how, signal, code, registers) in [
+        ("trap", libc::SIGTRAP, "(code 128)", "exception 0x3 "),
+        ("step", libc::SIGTRAP, "(code 2)", "exception 0x1 "),
+        ("abort", libc::SIGABRT, "(code -6)", "exception "),
+    ] {
+        let (status, said) = ended_alone(NAME, CHILD, how);
+        let line = format!("the kernel's process cannot go on: signal {signal} {code} ");
+        assert!(said.contains(&line), "{said}");
+        let state = said
+            .lines()
+            .find(|line| line.starts_with("its registers: flags 0x"))
+            .unwrap_or_else(|| panic!("{said}"));
+        assert!(state.contains(registers), "{said}");
+        assert!(state.contains(", the code before it "), "{said}");
+        let flags = state.split(' ').nth(3).unwrap();
+        let flags = u64::from_str_radix(&flags[2..], 16).unwrap();
+        assert_eq!(flags & 0x100 != 0, how == "step", "{said}");
+        let stack = said
+            .lines()
+            .find(|line| line.starts_with("the places in code on its stack:"))
+            .unwrap_or_else(|| panic!("{said}"));
+        // The host's code was called by the kernel's.
+        assert!(stack.contains(" the program+"), "{said}");
+        assert!(stack.contains(" the kernel+"), "{said}");
+        assert_eq!(status.signal(), Some(signal), "{said}");
+    }
+}
+
+/// Windows ends the kernel's process for the use of a handle that is not open, by an exception
+/// that is no fault of memory. What it was, where, and who called it is told all the same, on the
+/// kernel's threads and on the host's own.
+#[cfg(windows)]
+#[test]
+fn nfr5_an_exception_of_the_hosts_code_in_the_kernels_process_is_told_before_it_ends() {
+    use windows_sys::Win32::System::Diagnostics::Debug::RaiseException;
+    const CHILD: &str = "DSX_TEST_HOST_EXCEPTION";
+    const NAME: &str =
+        "nfr5_an_exception_of_the_hosts_code_in_the_kernels_process_is_told_before_it_ends";
+    const INVALID_HANDLE: u32 = 0xc000_0008;
+    fn raise() {
+        // SAFETY: the process is to end by it.
+        unsafe { RaiseException(INVALID_HANDLE, 0, 0, std::ptr::null()) };
+    }
+    let _alone = alone();
+    if let Ok(whose) = std::env::var(CHILD) {
+        let mut output = |_: &[u8]| match whose.as_str() {
+            "kernel" => raise(),
+            _ => std::thread::spawn(raise).join().unwrap(),
+        };
+        let _ = run(&sample(), &options(), &mut output);
+        return;
+    }
+    for whose in ["kernel", "host"] {
+        let (status, said) = ended_alone(NAME, CHILD, whose);
+        assert!(
+            said.contains("the kernel's process cannot go on: exception 0xc0000008 in "),
+            "{whose}: {said}"
+        );
+        let stack = said
+            .lines()
+            .find(|line| line.starts_with("the places in code on its stack:"))
+            .unwrap_or_else(|| panic!("{whose}: {said}"));
+        let own = std::env::current_exe().unwrap();
+        let own = own.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(stack.contains(&format!(" {own}+")), "{whose}: {said}");
+        assert_eq!(stack.contains(" the kernel+"), whose == "kernel", "{said}");
+        assert_eq!(status.code(), Some(INVALID_HANDLE as i32), "{said}");
+    }
 }
 
 /// The kernel's process cannot go on after a fault of the host's own code in it, and says what it

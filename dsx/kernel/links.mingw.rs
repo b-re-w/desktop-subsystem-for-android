@@ -230,19 +230,31 @@ impl Busy {
         })
     }
 
-    pub(crate) fn handle(&self) -> Option<HANDLE> {
-        *self.handle.lock().unwrap_or_else(|held| held.into_inner())
+    /// Calls `what` with the handle, while it is open. Nobody closes it meanwhile: this
+    /// process's container has the host end it for the use of a handle that is closed, and
+    /// another thread may have been given the same number. So `what` never waits, nor asks this
+    /// for the handle again.
+    pub(crate) fn with<T>(&self, what: impl FnOnce(HANDLE) -> T) -> Option<T> {
+        let handle = self.handle.lock().unwrap_or_else(|held| held.into_inner());
+        handle.map(what)
+    }
+
+    /// Whether the handle is closed.
+    pub(crate) fn closed(&self) -> bool {
+        self.with(|_| ()).is_none()
     }
 
     /// Starts something with `begin`, which says as the host's calls do whether it did. `ended`
-    /// is called once then.
+    /// is called once then, on a thread of the pool.
     pub(crate) fn start<T: Send + Sync + 'static>(
         &self,
         whose: &Arc<T>,
         told: Ended<T>,
         begin: impl FnOnce(HANDLE, *mut OVERLAPPED) -> i32,
     ) -> io::Result<()> {
-        let handle = self.handle().ok_or(io::ErrorKind::NotConnected)?;
+        // Held until the host has what is started: the handle stays open for that long.
+        let open = self.handle.lock().unwrap_or_else(|held| held.into_inner());
+        let handle = open.ok_or(io::ErrorKind::NotConnected)?;
         let under = Box::into_raw(Box::new(UnderFor {
             under: Under {
                 // SAFETY: zeros are a fresh one.
@@ -297,10 +309,8 @@ impl Busy {
     }
 
     pub(crate) fn cancel(&self) {
-        if let Some(handle) = self.handle() {
-            // SAFETY: the handle is open.
-            unsafe { CancelIoEx(handle, std::ptr::null()) };
-        }
+        // SAFETY: the handle is open.
+        self.with(|handle| unsafe { CancelIoEx(handle, std::ptr::null()) });
     }
 
     /// Closes the handle at once, and what is under way on it ends as given up. [`Busy::close`]
@@ -697,10 +707,8 @@ impl Drop for Returns {
 impl Heard {
     /// Somebody opened the pipe: the program listens. The pipe is let go of, for the next time.
     fn came(&self) {
-        if let Some(pipe) = self.pipe.handle() {
-            // SAFETY: the open pipe, which nothing else uses now.
-            unsafe { DisconnectNamedPipe(pipe) };
-        }
+        // SAFETY: the open pipe, which nothing else uses now.
+        self.pipe.with(|pipe| unsafe { DisconnectNamedPipe(pipe) });
         self.presence.listens();
     }
 }
@@ -750,7 +758,7 @@ fn wait(heard: &Arc<Heard>) {
 
 fn someone_came(heard: &Arc<Heard>, result: u32, _: usize) {
     // Closed meanwhile: the program is not waited for any more.
-    if heard.pipe.handle().is_none() {
+    if heard.pipe.closed() {
         return;
     }
     match result {
@@ -814,5 +822,53 @@ pub fn listening_again(place: &str, inside: Option<Inside<'_>>) -> io::Result<()
         {
             return Err(error);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc::{channel, RecvTimeoutError};
+    use std::time::Duration;
+
+    static CLOSED: AtomicBool = AtomicBool::new(false);
+
+    unsafe fn noted(pipe: HANDLE) {
+        CLOSED.store(true, Ordering::Release);
+        // SAFETY: the caller's contract.
+        unsafe { close_pipe(pipe) };
+    }
+
+    /// The kernel sets something on a connection while the host says on another thread that the
+    /// connection failed, which closes it: the host ends the process for the use of a handle
+    /// that is closed.
+    #[test]
+    fn fr28_what_carries_a_connection_is_not_closed_while_it_is_used() {
+        let place = wide(&format!(
+            r"\\.\pipe\LOCAL\dsx-links-test-{}",
+            std::process::id()
+        ));
+        let pipe = listens_pipe(&place, Keeper::User).unwrap();
+        // SAFETY: just made for such use, and nobody else has it.
+        let busy = Arc::new(unsafe { Busy::new(pipe, noted) }.unwrap());
+        let (tell, told) = channel();
+        let closes = busy
+            .with(|_| {
+                let other = busy.clone();
+                let closes = std::thread::spawn(move || {
+                    other.abandon();
+                    tell.send(()).unwrap();
+                });
+                // It has nothing to wait for but this use of the handle.
+                let waited = told.recv_timeout(Duration::from_millis(200));
+                assert_eq!(waited, Err(RecvTimeoutError::Timeout));
+                assert!(!CLOSED.load(Ordering::Acquire));
+                closes
+            })
+            .unwrap();
+        closes.join().unwrap();
+        assert!(CLOSED.load(Ordering::Acquire));
+        assert!(busy.closed());
+        assert!(busy.with(|_| ()).is_none());
     }
 }
