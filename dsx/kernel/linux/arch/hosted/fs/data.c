@@ -1665,7 +1665,9 @@ static int data_zero_range(struct inode *inode, loff_t pos, loff_t length)
 {
 	struct data_inode *di = DI(inode);
 	loff_t size = i_size_read(inode), end = min(pos + length, size);
-	loff_t inner = round_up(pos, PAGE_SIZE), outer = round_down(end, PAGE_SIZE);
+	/* Nothing of the file is after its end, so the page of the end goes as a whole. */
+	loff_t inner = round_up(pos, PAGE_SIZE);
+	loff_t outer = end == size ? round_up(end, PAGE_SIZE) : round_down(end, PAGE_SIZE);
 	struct page *page;
 	long host;
 	int err = 0;
@@ -1695,7 +1697,7 @@ static int data_zero_range(struct inode *inode, loff_t pos, loff_t length)
 			err = data_write_pages(inode, host, at, page, 1);
 		}
 	}
-	if (!err && end > outer && outer >= inner && end < size) {
+	if (!err && end > outer && outer >= inner) {
 		err = data_read_pages(inode, host, outer >> PAGE_SHIFT, page, 1, true);
 		if (!err) {
 			memset(page_address(page), 0, end - outer);

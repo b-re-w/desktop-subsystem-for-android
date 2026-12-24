@@ -7342,6 +7342,48 @@ checks_38:
 	cbnz	x0, data_failed
 	subs	w24, w24, #1
 	b.ne	1b
+	/* A hole up to the end of a file takes what the last page has before the end too. */
+	addr	x0, tree_path
+	DATA_STEP
+	bl	open_new
+	b.mi	data_failed
+	mov	x0, x22
+	addr	x1, spare_word
+	ldr	x2, =(spare_word_end - spare_word)
+	mov	x3, #PAGE
+	DATA_STEP
+	call_kernel pwrite64
+	ldr	x9, =(spare_word_end - spare_word)
+	cmp	x0, x9
+	b.ne	data_failed
+	mov	x0, x22
+	mov	x1, #3			/* PUNCH_HOLE | KEEP_SIZE */
+	mov	x2, #PAGE
+	mov	x3, #PAGE
+	DATA_STEP
+	call_kernel fallocate
+	cbnz	x0, data_failed
+	mov	x0, x22
+	addr	x1, text
+	mov	x2, #8
+	mov	x3, #PAGE
+	DATA_STEP
+	call_kernel pread64
+	cmp	x0, #8
+	b.ne	data_failed
+	addr	x9, text
+	ldr	x0, [x9]
+	DATA_STEP
+	cbnz	x0, data_failed
+	mov	x0, x22
+	DATA_STEP
+	call_kernel close
+	mov	x0, #AT_FDCWD
+	addr	x1, tree_path
+	mov	x2, #0
+	DATA_STEP
+	call_kernel unlinkat
+	cbnz	x0, data_failed
 data_done:
 	b	checks_40
 

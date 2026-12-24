@@ -4156,6 +4156,52 @@ probed_fault_after:
 	jnz	data_failed
 	decl	%r14d
 	jnz	1b
+	/* A hole up to the end of a file takes what the last page has before the end too. */
+	leaq	tree_path(%rip), %rdi
+	DATA_STEP
+	call	open_new
+	js	data_failed
+	movl	$18, %eax		/* pwrite64 */
+	movq	%r12, %rdi
+	leaq	spare_word(%rip), %rsi
+	movl	$(spare_word_end - spare_word), %edx
+	movl	$PAGE, %r10d
+	DATA_STEP
+	syscall
+	cmpq	$(spare_word_end - spare_word), %rax
+	jne	data_failed
+	movl	$285, %eax		/* fallocate */
+	movq	%r12, %rdi
+	movl	$3, %esi		/* PUNCH_HOLE | KEEP_SIZE */
+	movl	$PAGE, %edx
+	movl	$PAGE, %r10d
+	DATA_STEP
+	syscall
+	testq	%rax, %rax
+	jnz	data_failed
+	movl	$17, %eax		/* pread64 */
+	movq	%r12, %rdi
+	leaq	text(%rip), %rsi
+	movl	$8, %edx
+	movl	$PAGE, %r10d
+	DATA_STEP
+	syscall
+	cmpq	$8, %rax
+	jne	data_failed
+	movq	text(%rip), %rax
+	DATA_STEP
+	testq	%rax, %rax
+	jnz	data_failed
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	DATA_STEP
+	syscall
+	movl	$87, %eax		/* unlink */
+	leaq	tree_path(%rip), %rdi
+	DATA_STEP
+	syscall
+	testq	%rax, %rax
+	jnz	data_failed
 	jmp	data_done
 
 	/* The number in r12d of a folder, as four letters in its path. */
