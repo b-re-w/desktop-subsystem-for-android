@@ -2160,7 +2160,8 @@ fn fr14_a_refused_start_carries_what_the_host_read_and_names_only_its_causes() {
     };
     let store = store_without_an_image();
     check(&store, &both_majors(), "mem://list.json", &trusted()).unwrap();
-    let (android, _) = android_without_virtualization_reading(&store, FailureSide::Guest, reading);
+    let (android, _) =
+        android_without_virtualization_reading(&store, FailureSide::Guest, reading, Duration::ZERO);
     trial_over(&android);
 
     let reason = android.last_reason().unwrap();
