@@ -249,8 +249,27 @@ const X32: u32 = 0x4000_0000;
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Label(usize);
 
+/// An answer of a filter, which ends it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum End {
+    Allow,
+    /// [`trap`] on this processor.
+    Trap(Processor),
+}
+
+impl End {
+    fn instructions(self) -> &'static [Instruction] {
+        const ALLOW: [Instruction; 1] = [Instruction::statement(bpf::RET | bpf::K, VERDICT_ALLOW)];
+        match self {
+            End::Allow => &ALLOW,
+            End::Trap(processor) => trap(processor),
+        }
+    }
+}
+
 enum Op {
     Plain(Instruction),
+    End(End),
     /// A conditional jump to two labels.
     Jump {
         code: u16,
@@ -292,8 +311,8 @@ impl Writer {
         self.put(Instruction::statement(bpf::ALU | bpf::AND | bpf::K, mask));
     }
 
-    fn ret(&mut self, verdict: u32) {
-        self.put(Instruction::statement(bpf::RET | bpf::K, verdict));
+    fn end(&mut self, end: End) {
+        self.ops.push(Op::End(end));
     }
 
     fn jump(&mut self, op: u16, k: u32, yes: Label, no: Label) {
@@ -309,20 +328,97 @@ impl Writer {
         self.ops.push(Op::Here(label));
     }
 
-    /// The program, or an error when a jump reaches further than an instruction can say.
-    fn finish(self) -> Result<Vec<Instruction>> {
+    /// Where each label is, by its number, and how long the program is.
+    fn places(&self) -> (Vec<usize>, usize) {
         let mut places = vec![usize::MAX; self.labels + 1];
         let mut at = 0;
         for op in &self.ops {
             match op {
                 Op::Here(label) => places[label.0] = at,
-                _ => at += 1,
+                Op::End(end) => at += end.instructions().len(),
+                Op::Plain(_) | Op::Jump { .. } => at += 1,
             }
         }
-        let mut program = Vec::with_capacity(at);
+        (places, at)
+    }
+
+    /// Leaves out each answer that only jumps lead to and that they reach as well further on, and has
+    /// them go there.
+    fn share_ends(&mut self) {
+        let (places, _) = self.places();
+        // The first jump to each label, which has the longest way. What is left out only brings two
+        // places closer to each other.
+        let mut from = vec![usize::MAX; self.labels + 1];
+        let mut at = 0;
+        for op in &self.ops {
+            match op {
+                Op::Here(_) => {}
+                Op::End(end) => at += end.instructions().len(),
+                Op::Plain(_) => at += 1,
+                Op::Jump { yes, no, .. } => {
+                    at += 1;
+                    for label in [yes, no] {
+                        from[label.0] = from[label.0].min(at);
+                    }
+                }
+            }
+        }
+        let mut goes: Vec<usize> = (0..=self.labels).collect();
+        // The nearest one further on of each answer, by the label it has.
+        let mut kept: Vec<(End, usize)> = Vec::new();
+        let mut left_out = Vec::new();
+        for index in (0..self.ops.len()).rev() {
+            let Op::End(end) = self.ops[index] else {
+                continue;
+            };
+            let labels: Vec<usize> = (self.ops[..index].iter().rev())
+                .map_while(|op| match op {
+                    Op::Here(label) => Some(label.0),
+                    _ => None,
+                })
+                .collect();
+            let Some(&own) = labels.first() else {
+                continue;
+            };
+            let before = self.ops[..index - labels.len()].last();
+            let jumped_to = matches!(before, Some(Op::Jump { .. } | Op::End(_)));
+            let first = labels.iter().map(|label| from[*label]).min();
+            let first = first.unwrap_or(usize::MAX);
+            let next = kept.iter_mut().find(|(other, _)| *other == end);
+            match next {
+                Some((_, there))
+                    if jumped_to
+                        && places[*there].saturating_sub(first) <= usize::from(u8::MAX) =>
+                {
+                    for label in labels {
+                        goes[label] = *there;
+                    }
+                    from[*there] = from[*there].min(first);
+                    left_out.push(index);
+                }
+                Some((_, there)) => *there = own,
+                None => kept.push((end, own)),
+            }
+        }
+        for index in left_out {
+            self.ops.remove(index);
+        }
+        for op in &mut self.ops {
+            if let Op::Jump { yes, no, .. } = op {
+                (yes.0, no.0) = (goes[yes.0], goes[no.0]);
+            }
+        }
+    }
+
+    /// The program, or an error when a jump reaches further than an instruction can say.
+    fn finish(mut self) -> Result<Vec<Instruction>> {
+        self.share_ends();
+        let (places, len) = self.places();
+        let mut program = Vec::with_capacity(len);
         for op in self.ops {
             match op {
                 Op::Plain(instruction) => program.push(instruction),
+                Op::End(end) => program.extend_from_slice(end.instructions()),
                 Op::Jump { code, k, yes, no } => {
                     let next = program.len() + 1;
                     let distance = |label: Label| {
@@ -348,7 +444,7 @@ fn check_arch(writer: &mut Writer, processor: Processor) {
     writer.load(ARCH);
     writer.jump(bpf::JEQ, arch_word(processor), native, other);
     writer.here(other);
-    writer.ret(TRAP);
+    writer.put(Instruction::statement(bpf::RET | bpf::K, TRAP));
     writer.here(native);
 }
 
@@ -393,9 +489,9 @@ fn test(writer: &mut Writer, test: &Test, pass: Label, fail: Label) {
     }
 }
 
-/// Ends with `answer` when one of the lists of tests `when` holds whole, and goes on after it when
+/// Ends with `end` when one of the lists of tests `when` holds whole, and goes on after it when
 /// none does.
-fn when_holds(writer: &mut Writer, when: &[Vec<Test>], answer: &[Instruction]) {
+fn when_holds(writer: &mut Writer, when: &[Vec<Test>], end: End) {
     for tests in when {
         let holds = writer.label();
         let alternative = writer.label();
@@ -411,7 +507,7 @@ fn when_holds(writer: &mut Writer, when: &[Vec<Test>], answer: &[Instruction]) {
             }
         }
         writer.here(holds);
-        writer.put_all(answer);
+        writer.end(end);
         writer.here(alternative);
     }
 }
@@ -484,7 +580,7 @@ fn part(list: &List, processor: Processor, own_from: u64, of: Part) -> Result<Ve
         let native = writer.label();
         writer.jump(bpf::JSET, X32, x32, native);
         writer.here(x32);
-        writer.put_all(trap(processor));
+        writer.end(End::Trap(processor));
         writer.here(native);
     }
     let mut bodies: Vec<(Body, Label)> = Vec::new();
@@ -529,10 +625,10 @@ fn part(list: &List, processor: Processor, own_from: u64, of: Part) -> Result<Ve
     calls.sort_unstable_by_key(|(number, _)| *number);
     find(&mut writer, &calls, none);
     writer.here(refused);
-    writer.put_all(trap(processor));
+    writer.end(End::Trap(processor));
     if of != Part::Whole {
         writer.here(runs);
-        writer.ret(VERDICT_ALLOW);
+        writer.end(End::Allow);
     }
     for (body, label) in &bodies {
         writer.here(*label);
@@ -638,7 +734,6 @@ impl<'a> Body<'a> {
 
     /// Writes it. Every way through it ends in a return.
     fn put(&self, writer: &mut Writer, processor: Processor, own_from: u32) {
-        let allow = [Instruction::statement(bpf::RET | bpf::K, VERDICT_ALLOW)];
         let (ours, theirs) = (writer.label(), writer.label());
         match self {
             Body::Descriptor { graphics, when } => {
@@ -653,9 +748,9 @@ impl<'a> Body<'a> {
                 if *graphics {
                     allow_graphics(writer, theirs);
                 } else if when.is_empty() {
-                    writer.put_all(&allow);
+                    writer.end(End::Allow);
                 } else {
-                    when_holds(writer, when, &allow);
+                    when_holds(writer, when, End::Allow);
                 }
                 writer.here(theirs);
             }
@@ -666,25 +761,25 @@ impl<'a> Body<'a> {
                 is_marked(writer, MARKED_LAST, ours, theirs);
                 writer.here(ours);
                 match marked {
-                    None => writer.put_all(&allow),
+                    None => writer.end(End::Allow),
                     Some(when) => {
-                        when_holds(writer, when, &allow);
+                        when_holds(writer, when, End::Allow);
                         if guests.is_some() {
-                            writer.put_all(trap(processor));
+                            writer.end(End::Trap(processor));
                         }
                     }
                 }
                 writer.here(theirs);
                 if let Some([when, memory]) = guests {
-                    when_holds(writer, memory, trap(processor));
+                    when_holds(writer, memory, End::Trap(processor));
                     if when.is_empty() {
-                        return writer.put_all(&allow);
+                        return writer.end(End::Allow);
                     }
-                    when_holds(writer, when, &allow);
+                    when_holds(writer, when, End::Allow);
                 }
             }
         }
-        writer.put_all(trap(processor));
+        writer.end(End::Trap(processor));
     }
 }
 
@@ -712,7 +807,7 @@ fn allow_graphics(writer: &mut Writer, refused: Label) {
         writer.here(next);
     }
     writer.here(allowed);
-    writer.ret(VERDICT_ALLOW);
+    writer.end(End::Allow);
 }
 
 /// The error number of `request` to a device, when no thread's filter lets it run
@@ -1268,6 +1363,42 @@ mod tests {
             // Nor is a call on the list that never runs.
             let never: Vec<&u32> = fixed.iter().filter(|&&number| !runs(number)).collect();
             assert!(never.is_empty(), "{processor:?}: {never:?} never run");
+        }
+    }
+
+    /// A second copy of an answer is there only where a jump does not reach the first, and nothing is
+    /// left that no way leads to.
+    #[test]
+    fn nfr1_the_answers_of_a_filter_that_jumps_reach_are_there_once() {
+        for processor in BOTH {
+            let Filters { thread, .. } = parts(processor);
+            // Every jump of it reaches its end.
+            let allows = (thread.iter())
+                .filter(|one| (one.code, one.k) == (bpf::RET | bpf::K, VERDICT_ALLOW));
+            assert_eq!(allows.count(), 1, "{processor:?}");
+            for program in [thread, first(processor), parts(processor).maker] {
+                let mut led_to = vec![false; program.len() + 1];
+                led_to[0] = true;
+                for (at, one) in program.iter().enumerate() {
+                    assert!(
+                        led_to[at],
+                        "{processor:?}: nothing leads to instruction {at}"
+                    );
+                    match one.code & 0x07 {
+                        bpf::RET => {}
+                        bpf::JMP => {
+                            for distance in [one.jt, one.jf] {
+                                led_to[at + 1 + usize::from(distance)] = true;
+                            }
+                        }
+                        _ => led_to[at + 1] = true,
+                    }
+                }
+                assert!(
+                    !led_to[program.len()],
+                    "{processor:?}: it runs past its end"
+                );
+            }
         }
     }
 
