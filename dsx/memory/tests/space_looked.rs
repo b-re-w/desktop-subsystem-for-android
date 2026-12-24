@@ -283,7 +283,7 @@ fn fr49_a_guest_finds_the_same_however_its_memory_is_changed() {
         },
     ];
     for seed in 1..=6 {
-        let mut random = Random(seed * 0x9e37_79b9_7f4a_7c15);
+        let mut random = Random(0x9e37_79b9_7f4a_7c15_u64.wrapping_mul(seed));
         let mut both = [guest(false), guest(true)];
         let pages = GUEST / PAGE;
         let mut known = vec![Known::default(); (POOL / PAGE) as usize];
