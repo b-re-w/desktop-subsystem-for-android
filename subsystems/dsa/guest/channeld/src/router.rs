@@ -7,7 +7,8 @@
 //! - A frame a guest client sends goes to the host. A task's bounds or its end
 //!   (`TaskUpdated`, `TaskRemoved`) also go to every listener in the other guest processes,
 //!   because the hwcomposer groups layers by the task bounds the agent reports.
-//! - A listener whose process has died is dropped.
+//! - A listener whose process has died is dropped. When it was the agent's, every task it
+//!   reported ends: the host and the listeners are told `TaskRemoved` for each.
 //! - The daemon keeps the latest state of each live task (its `TaskUpdated` and its
 //!   `TaskFrames`) and the latest `AppInfo` of each app with a live task. A listener that
 //!   subscribes later, such as a restarted hwcomposer, is told the tasks already there, and
@@ -88,6 +89,7 @@ use dsa_protocol::control::{
     AddonImage, AddonImagePart, AddonImageRead, ArmTranslationState, BluetoothUse, Envelope,
     FileSharing, GappsState, GoogleDeviceId, GuestBoot, GuestDiskSpace, GuestMemory,
     GuestSharedMemory, HostCertificates, LocationRequest, PowerHintKind, RootElevationConfig,
+    TaskRemoved,
 };
 
 use crate::arm_translation::ArmTranslation;
@@ -423,12 +425,12 @@ impl State {
         });
     }
 
-    /// Whether the agent's listener is gone, which ends its connection; then forgets it.
-    fn agent_left(&mut self) -> bool {
+    /// The agent whose listener is gone, which ends its connection; it is forgotten then.
+    fn agent_left(&mut self) -> Option<Peer> {
         let gone = self
             .agent
-            .is_some_and(|agent| !self.listeners.iter().any(|s| s.peer == agent));
-        if gone {
+            .filter(|agent| !self.listeners.iter().any(|s| s.peer == *agent));
+        if gone.is_some() {
             self.agent = None;
         }
         gone
@@ -951,8 +953,45 @@ impl Router {
         }
     }
 
+    /// Task `task_id` has ended: it is forgotten, and its app with its last task.
+    fn forget_task(state: &mut State, task_id: i32) {
+        if let Some(task) = state.tasks.remove(&task_id) {
+            let closed = !state.tasks.values().any(|t| t.package == task.package);
+            if closed {
+                state.apps.remove(&task.package);
+            }
+        }
+    }
+
+    /// Ends every task that `reporter`, an agent that is gone, was the last to report. The host
+    /// and every listener outside `except`'s process are told of each.
+    ///
+    /// The agent goes when Android's framework restarts, and its tasks go with it. Nobody else
+    /// says so: a task left here would stay with the hwcomposer for good, which gives the layers
+    /// of a new task with the same bounds to the old one, and the new task's window stays empty.
+    /// When only the agent went, the next one reports the tasks that are still there.
+    fn end_tasks_of(&self, state: &mut State, reporter: Peer, except: Option<Peer>) {
+        let ended: Vec<i32> = state
+            .tasks
+            .iter()
+            .filter(|(_, task)| matches!(&task.updated, Some((sender, _)) if *sender == reporter))
+            .map(|(task_id, _)| *task_id)
+            .collect();
+        for task_id in ended {
+            Self::forget_task(state, task_id);
+            let frame = dsa_protocol::encode(&Envelope {
+                body: Some(Body::TaskRemoved(TaskRemoved { task_id })),
+            });
+            state.deliver(&frame, except);
+            let _ = self.to_host.send(frame);
+        }
+    }
+
     fn tell_host_of_departures(&self, state: &mut State) {
-        if state.agent_left() {
+        if let Some(agent) = state.agent_left() {
+            // Before the host hears that the agent is gone, so it keeps no display for a task
+            // the hwcomposer lets go of now.
+            self.end_tasks_of(state, agent, None);
             let _ = self.to_host.send(state.boot_report());
             // The agent that passed the key map's touches on is gone, and their lifts with it.
             if let Some(touchscreen) = &self.key_map_touches {
@@ -1379,7 +1418,11 @@ impl Router {
                     SendError::NotAllowed(format!("only the agent may say it is connected: {why}"))
                 })?;
                 if state.agent != Some(sender) {
-                    state.agent = Some(sender);
+                    // An agent whose death has not been heard of yet: this one reports the tasks
+                    // that are there.
+                    if let Some(before) = state.agent.replace(sender) {
+                        self.end_tasks_of(&mut state, before, Some(sender));
+                    }
                     let _ = self.to_host.send(state.boot_report());
                     // A new agent hears what the stack holds for an app now, nothing included,
                     // or once the HAL that ran when the daemon started has said it.
@@ -1395,12 +1438,7 @@ impl Router {
                 state.deliver(&frame, Some(sender));
             }
             Some(Body::TaskRemoved(removed)) => {
-                if let Some(task) = state.tasks.remove(&removed.task_id) {
-                    let closed = !state.tasks.values().any(|t| t.package == task.package);
-                    if closed {
-                        state.apps.remove(&task.package);
-                    }
-                }
+                Self::forget_task(&mut state, removed.task_id);
                 state.deliver(&frame, Some(sender));
             }
             Some(Body::AppInfo(app)) => {
