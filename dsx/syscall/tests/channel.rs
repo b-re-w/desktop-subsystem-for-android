@@ -52,6 +52,28 @@ fn fr48_a_side_that_sleeps_is_woken_by_the_other() {
 }
 
 #[test]
+fn nfr5_a_request_that_is_not_there_is_not_waited_for() {
+    let channel = Arc::new(Channel::create(Channel::SPIN).unwrap());
+    assert_eq!(channel.take_asked(), None);
+    assert!(!channel.closed());
+    let caller = {
+        let channel = channel.clone();
+        std::thread::spawn(move || channel.call(call(1)))
+    };
+    while !channel.asked() {
+        std::thread::yield_now();
+    }
+    assert_eq!(channel.take_asked(), Some(Request::Syscall(call(1))));
+    // Taken once: it is not there again until the thread asks again.
+    assert_eq!(channel.take_asked(), None);
+    channel.answer(3);
+    assert_eq!(caller.join().unwrap(), Some(3));
+    channel.close();
+    assert_eq!(channel.take_asked(), None);
+    assert!(channel.closed());
+}
+
+#[test]
 fn fr48_closing_a_channel_releases_both_sides() {
     let channel = Arc::new(Channel::create(Channel::SPIN).unwrap());
     // The kernel's side takes a call and never answers it.

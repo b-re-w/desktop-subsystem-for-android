@@ -181,6 +181,10 @@ struct Manner {
     /// The number of a process that was ended, or 0.
     ended: AtomicU64,
     made: AtomicU64,
+    /// Whether a thread is let go when its code runs.
+    free: AtomicBool,
+    /// The channel of the process made last.
+    channel: Mutex<Option<Arc<Channel>>>,
 }
 
 /// A host whose processes are only their answers: each applies its queue, or acts as [`Manner`]
@@ -198,6 +202,10 @@ struct FakeProcess {
 impl Host for Fake {
     type Process = FakeProcess;
 
+    fn runs_free(&self) -> bool {
+        self.0.free.load(Ordering::SeqCst)
+    }
+
     fn start(
         &self,
         pool: &Arc<Pool>,
@@ -207,6 +215,7 @@ impl Host for Fake {
     ) -> std::io::Result<FakeProcess> {
         let channel = Arc::new(Channel::create(Channel::SPIN)?);
         let theirs = channel.clone();
+        *self.0.channel.lock().unwrap() = Some(channel.clone());
         // The thread says it starts, and then that it did whatever it is told.
         std::thread::spawn(move || {
             let mut request = Request::Start { place: 0 };
@@ -362,6 +371,45 @@ fn nfr5_a_process_that_says_it_applied_what_it_did_not_is_ended() {
     guests.bring(PAGE_AT, None);
     assert_eq!(manner.ended.load(Ordering::SeqCst), 1);
     assert_eq!(guests.owners().unwrap().of(PAGE_AT), Owner::Kernel);
+}
+
+/// A thread that was let go and asked, whose request is not there any more when the kernel comes for
+/// it: `takes` is what the kernel does then, which waits for nothing and ends the process.
+fn asks_and_has_not_asked(takes: impl FnOnce(&Guests<Fake>, u64) + Send) {
+    let manner = Arc::new(Manner::default());
+    manner.free.store(true, Ordering::SeqCst);
+    let (guests, made) = guest(&manner, &[16 * PAGE]);
+    let thread = made[0].1;
+    guests.bring(16 * PAGE, None);
+    let mut registers: Registers = [0; REGISTERS];
+    let left = guests.run(0, thread, &mut registers, true, &AtomicU64::new(0));
+    assert_eq!(left, Left::Away);
+    let channel = (manner.channel.lock().unwrap().clone()).expect("the process was started");
+    // Taken here, before the kernel looks.
+    assert_eq!(channel.next(), Some(Request::Renewed));
+    let (tell, told) = mpsc::channel();
+    std::thread::scope(|scope| {
+        let guests = &guests;
+        scope.spawn(move || {
+            takes(guests, thread);
+            let _ = tell.send(());
+        });
+        let went = told.recv_timeout(SOON);
+        // Whoever waits for the thread all the same is let go of.
+        channel.close();
+        went.expect("the kernel waited for a thread that asks nothing");
+    });
+    assert_eq!(manner.ended.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn nfr5_a_thread_whose_request_is_gone_is_not_waited_for() {
+    asks_and_has_not_asked(|guests, thread| {
+        let mut registers: Registers = [0; REGISTERS];
+        let left = guests.run(0, thread, &mut registers, false, &AtomicU64::new(0));
+        assert_eq!(left, Left::Gone);
+    });
+    asks_and_has_not_asked(|guests, thread| assert!(guests.called(thread) < 0));
 }
 
 #[test]

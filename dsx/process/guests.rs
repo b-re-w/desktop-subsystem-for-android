@@ -635,10 +635,12 @@ impl Narrow {
 }
 
 impl<P: Process> Thread<P> {
-    /// What the thread left its code for. Of a breakpoint it met, all the host knows.
-    fn next(&mut self) -> Option<Request> {
+    /// What the thread left its code for. Of a breakpoint it met, all the host knows. One that was
+    /// let go (`away`) has asked, and is not waited for.
+    fn next(&mut self, away: bool) -> Option<Request> {
         let request = match self.said.take() {
             Some(said) => said,
+            None if away => self.asked()?,
             None => self.channel.next()?,
         };
         Some(match (&self.debug, self.place) {
@@ -648,15 +650,26 @@ impl<P: Process> Thread<P> {
     }
 
     /// Why the thread left its code, as [`left`] tells it, from its next request. A request that
-    /// no code makes ends the process.
-    fn came_back(&mut self, registers: &mut Registers) -> Left {
-        let request = self.next();
+    /// no code makes ends the process. `away` is as in [`Thread::next`].
+    fn came_back(&mut self, registers: &mut Registers, away: bool) -> Left {
+        let request = self.next(away);
         let asked = request.is_some();
         let why = left(request, registers, &mut self.owed);
         if asked && why == Left::Gone {
             self.guest.end();
         }
         why
+    }
+
+    /// What the thread asked, which was let go and seen to ask. A thread never takes back what it
+    /// asked: it waits for the answer with its request there. So one whose request is gone while its
+    /// process is there writes its channel in ways of its own, which ends the process.
+    fn asked(&self) -> Option<Request> {
+        let request = self.channel.take_asked();
+        if request.is_none() && !self.channel.closed() {
+            self.guest.end();
+        }
+        request
     }
 
     /// What the thread says to `reply`, by `take`, which knows every answer there is to it. `None`
@@ -669,7 +682,12 @@ impl<P: Process> Thread<P> {
 
     /// As [`Thread::ask`], when the thread was told already.
     fn answer<T>(&self, take: impl FnOnce(Request) -> Option<T>) -> Option<T> {
-        let taken = take(self.channel.next()?);
+        self.known(self.channel.next()?, take)
+    }
+
+    /// `request` by `take`, as [`Thread::ask`] has it.
+    fn known<T>(&self, request: Request, take: impl FnOnce(Request) -> Option<T>) -> Option<T> {
+        let taken = take(request);
         if taken.is_none() {
             self.guest.end();
         }
@@ -2846,7 +2864,7 @@ impl<H: Host> Spaces for Guests<H> {
         // answered before.
         let away = locked(&self.aways.held).threads.remove(&thread);
         if away.is_some() {
-            return known.came_back(registers);
+            return known.came_back(registers, true);
         }
         // Before it looks for changes, for `settle`. From here an interrupt takes the
         // thread out of its code, too.
@@ -2898,7 +2916,7 @@ impl<H: Host> Spaces for Guests<H> {
             return Left::Away;
         }
         known.channel.reply(reply);
-        let why = known.came_back(registers);
+        let why = known.came_back(registers, false);
         self.running().remove(&processor);
         why
     }
@@ -3209,8 +3227,12 @@ impl<H: Host> Spaces for Guests<H> {
         };
         // Held before it counts as back: until its answer is taken, nobody else asks it anything.
         let known = locked(&known);
-        locked(&self.aways.held).threads.remove(&thread);
-        known.answer(done).map_or(GONE, |result| result as i64)
+        let away = locked(&self.aways.held).threads.remove(&thread);
+        let done = match away {
+            Some(_) => (known.asked()).and_then(|request| known.known(request, done)),
+            None => known.answer(done),
+        };
+        done.map_or(GONE, |result| result as i64)
     }
 
     fn drop_own(&self, thread: u64, own: u64) {

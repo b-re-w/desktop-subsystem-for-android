@@ -618,13 +618,20 @@ impl Channel {
     }
 
     fn take(&self, late: Option<(Duration, &dyn Fn())>) -> Option<Request> {
-        let slot = self.slot();
         if self.wait(Side::Kernel, false, late, |state| {
             state == CALLED || state == CLOSED
         }) == CLOSED
         {
             return None;
         }
+        self.take_asked()
+    }
+
+    /// The guest thread's request when it is there now, without a wait: for who saw that the thread
+    /// asked ([`Channel::asked`]). The thread's process may write the channel, so what was seen a
+    /// moment ago need not be there any more. `None` then, and when the channel is closed.
+    pub fn take_asked(&self) -> Option<Request> {
+        let slot = self.slot();
         // A request is taken once: until it is answered, the next wait is for the one after.
         slot.state
             .compare_exchange(CALLED, TAKEN, Ordering::SeqCst, Ordering::SeqCst)
@@ -777,6 +784,11 @@ impl Channel {
     /// channel is closed: [`Channel::next`] does not wait then.
     pub fn asked(&self) -> bool {
         matches!(self.slot().state.load(Ordering::SeqCst), CALLED | CLOSED)
+    }
+
+    /// Whether an end closed the channel ([`Channel::close`]).
+    pub fn closed(&self) -> bool {
+        self.slot().state.load(Ordering::SeqCst) == CLOSED
     }
 
     /// The thread has the host's kernel make `call` now, in which it may wait, with its stack at
