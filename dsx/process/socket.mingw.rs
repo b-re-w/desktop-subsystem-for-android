@@ -74,11 +74,10 @@ impl Socket {
     }
 }
 
-/// The host sends echo requests for any program, which has no socket for ICMP without privileges.
-/// This process sends its program's, and the kernel's process hands them over the pipe whose end
-/// this is.
+/// The host sends echo requests for any program outside a container, which has no socket for ICMP
+/// without privileges. The kernel's process hands its requests over the pipe whose end this is.
 fn echoes(ipv6: bool) -> Result<Socket> {
-    let pipe = dsx_kernel::echoes::serve(ipv6)?;
+    let pipe = crate::echoes::open(ipv6)?;
     Ok(Socket::Echoes(pipe as HANDLE))
 }
 

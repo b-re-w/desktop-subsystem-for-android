@@ -6,6 +6,10 @@
 //! ([`Relay`]), each message whole. Each end reads with the thread pool, which says when a
 //! message came: no thread waits for one.
 //!
+//! Windows refuses its functions for this to a program in an app container. There a process beside
+//! the container opens the handle and has the pipe's other end ([`Serving`]), for the guest
+//! processes and the kernel's process alike are inside.
+//!
 //! Each request has an event that Windows sets when its answer came or it gave up, and the
 //! thread pool waits for that event: nothing here waits or looks again.
 
@@ -18,11 +22,12 @@ use std::hash::{BuildHasher, RandomState};
 use std::io;
 use std::mem::size_of;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
 use windows_sys::Win32::Foundation::{
     CloseHandle, GetLastError, ERROR_INVALID_PARAMETER, ERROR_IO_PENDING, ERROR_MORE_DATA,
-    ERROR_NOT_ENOUGH_MEMORY, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE,
+    ERROR_NOT_ENOUGH_MEMORY, ERROR_NO_DATA, ERROR_PIPE_CONNECTED, GENERIC_READ, GENERIC_WRITE,
+    HANDLE, INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::NetworkManagement::IpHelper::{
     Icmp6CreateFile, Icmp6ParseReplies, Icmp6SendEcho2, IcmpCloseHandle, IcmpCreateFile,
@@ -38,8 +43,8 @@ use windows_sys::Win32::Storage::FileSystem::{
     OPEN_EXISTING, PIPE_ACCESS_DUPLEX, SECURITY_ANONYMOUS, SECURITY_SQOS_PRESENT,
 };
 use windows_sys::Win32::System::Pipes::{
-    CreateNamedPipeW, SetNamedPipeHandleState, PIPE_READMODE_MESSAGE, PIPE_REJECT_REMOTE_CLIENTS,
-    PIPE_TYPE_MESSAGE,
+    ConnectNamedPipe, CreateNamedPipeW, SetNamedPipeHandleState, PIPE_READMODE_MESSAGE,
+    PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_MESSAGE,
 };
 use windows_sys::Win32::System::Threading::{
     CloseThreadpoolWait, CreateEventW, CreateThreadpoolWait, SetThreadpoolWait,
@@ -71,6 +76,12 @@ const KEPT: u32 = 4096;
 const FIRST: usize = 512;
 /// The longest message: a request or an answer with the most bytes an echo request carries.
 const LONGEST: usize = 1 << 17;
+/// The most that the programs of one container may have the process beside it keep, in bytes: far
+/// more than their sockets' own room comes to, and none of it is taken before it is needed.
+const MOST: usize = 64 << 20;
+/// What a request that waits takes besides its bytes and the room for its answer: its event, its
+/// wait and what this keeps of it, rounded up.
+const EACH: usize = 1024;
 
 /// A handle of Windows' for echo requests, which this process opened.
 struct Icmp {
@@ -288,8 +299,96 @@ enum Side {
         /// A request was taken or refused.
         told: Condvar,
     },
-    /// The guest process, which sends the requests with its own handle.
-    Program(Icmp),
+    /// The process that sends the requests, with its own handle.
+    Program(Program),
+}
+
+/// The side that sends the requests: the guest process itself, or a process beside its container.
+struct Program {
+    /// Opened with the first request, for that one's kind, by a process beside a container.
+    icmp: OnceLock<Icmp>,
+    /// What all of the container's requests may keep, for a process beside it.
+    room: Option<Arc<Room>>,
+    /// What the pipe takes of that while it is open.
+    held: OnceLock<Held>,
+}
+
+impl Program {
+    fn icmp(&self, ipv6: bool) -> Result<&Icmp, i32> {
+        if let Some(icmp) = self.icmp.get() {
+            return Ok(icmp);
+        }
+        let icmp = Icmp::open(ipv6)
+            .map_err(|error| error_number(error.raw_os_error().unwrap_or(0) as u32))?;
+        Ok(self.icmp.get_or_init(|| icmp))
+    }
+
+    /// Gives Windows the request, and has what comes back for it said over the pipe of `end`,
+    /// whose side this is.
+    fn send(
+        &self,
+        end: &Arc<End>,
+        number: u32,
+        request: &Request,
+        bytes: &[u8],
+    ) -> Result<(), i32> {
+        let ipv6 = request.to.is_ipv6();
+        let icmp = self.icmp(ipv6)?;
+        // Who ends the pipe shuts the handle after it, and may have found none yet.
+        if end.pipe.closed() {
+            icmp.shut();
+            return Err(GONE);
+        }
+        if icmp.ipv6 != ipv6 {
+            return Err(INVALID);
+        }
+        let held = match &self.room {
+            Some(room) => {
+                let kept = answer_room(ipv6, bytes.len()) + bytes.len() + EACH;
+                Some(room.hold(kept).ok_or(NO_ROOM)?)
+            }
+            None => None,
+        };
+        let end = end.clone();
+        let answer = Answer::to(move |came: Option<Came>| {
+            // The kernel's side that is gone hears nothing.
+            let _ = say(&end, wire::answer(number, came.as_ref()), held, false);
+        });
+        icmp.ask(request, bytes, answer)
+    }
+}
+
+/// How many bytes may still be kept for the programs of a container.
+struct Room(AtomicUsize);
+
+impl Room {
+    fn hold(self: &Arc<Self>, bytes: usize) -> Option<Held> {
+        let mut left = self.0.load(Ordering::Relaxed);
+        while let Err(now) = self.0.compare_exchange_weak(
+            left,
+            left.checked_sub(bytes)?,
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        ) {
+            left = now;
+        }
+        Some(Held {
+            room: self.clone(),
+            bytes,
+        })
+    }
+}
+
+/// Some of the room, which is given back when this is dropped.
+struct Held {
+    room: Arc<Room>,
+    bytes: usize,
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.room.0.fetch_add(self.bytes, Ordering::Relaxed);
+    }
 }
 
 /// The requests of the kernel's side that wait for what comes back, and what the guest process
@@ -307,14 +406,24 @@ impl End {
     /// caller's, who gives it away: it is closed also when this fails.
     unsafe fn new(pipe: HANDLE, side: Side) -> io::Result<Arc<Self>> {
         // SAFETY: the caller's contract.
+        let end = unsafe { Self::unread(pipe, side) }?;
+        read_next(&end);
+        Ok(end)
+    }
+
+    /// As [`End::new`], for a pipe that nobody opened yet: nothing is read until [`read_next`].
+    ///
+    /// # Safety
+    ///
+    /// As for [`End::new`].
+    unsafe fn unread(pipe: HANDLE, side: Side) -> io::Result<Arc<Self>> {
+        // SAFETY: the caller's contract.
         let pipe = unsafe { Busy::new(pipe, close) }?;
-        let end = Arc::new(Self {
+        Ok(Arc::new(Self {
             pipe,
             reading: Mutex::new((Vec::new(), 0)),
             side,
-        });
-        read_next(&end);
-        Ok(end)
+        }))
     }
 
     fn reading(&self) -> MutexGuard<'_, (Vec<u8>, usize)> {
@@ -336,12 +445,17 @@ impl End {
                 drop(waiting);
             }
             // Requests that wait end with the handle, and their answers go nowhere.
-            Side::Program(icmp) => icmp.shut(),
+            Side::Program(program) => {
+                if let Some(icmp) = program.icmp.get() {
+                    icmp.shut();
+                }
+            }
         }
     }
 
-    /// Takes a whole message that came.
-    fn take(self: &Arc<Self>, message: &[u8]) -> Option<()> {
+    /// Takes a whole message that came: what is to be said to it before the next is read, if
+    /// anything is. `None` when it is no such message.
+    fn take(self: &Arc<Self>, message: &[u8]) -> Option<Option<Vec<u8>>> {
         match &self.side {
             Side::Kernel { waiting, told, .. } => {
                 let mut waiting = waiting.lock().unwrap_or_else(|held| held.into_inner());
@@ -349,7 +463,7 @@ impl End {
                     waiting.as_mut()?.taken.insert(number, taken);
                     drop(waiting);
                     told.notify_all();
-                    return Some(());
+                    return Some(None);
                 }
                 let (number, came) = wire::answer_of(message)?;
                 let answer = (waiting.as_mut()).and_then(|waiting| waiting.answers.remove(&number));
@@ -359,23 +473,49 @@ impl End {
                     answer.give(came);
                 }
             }
-            Side::Program(icmp) => {
+            Side::Program(program) => {
                 let (number, request, bytes) = wire::request_of(message)?;
-                let end = self.clone();
-                let answer = Answer::to(move |came: Option<Came>| {
-                    // The kernel's side that is gone hears nothing.
-                    let _ = write(&end.pipe, &wire::answer(number, came.as_ref()));
-                });
                 // A request that Windows did not take has nothing come back, and the kernel's
                 // side hears why at once.
-                let taken = match request.to.is_ipv6() == icmp.ipv6 {
-                    true => icmp.ask(&request, bytes, answer).err().unwrap_or(0),
-                    false => INVALID,
-                };
-                write(&self.pipe, &wire::taken(number, taken)).ok()?;
+                let taken = program.send(self, number, &request, bytes);
+                return Some(Some(wire::taken(number, taken.err().unwrap_or(0))));
             }
         }
-        Some(())
+        Some(None)
+    }
+}
+
+/// A message on its way to the other side.
+struct Said {
+    end: Arc<End>,
+    message: Vec<u8>,
+    _held: Option<Held>,
+    /// The next message is read once this one went.
+    then_read: bool,
+}
+
+/// Says `message` to the other side, and does not wait until it was read: whoever sends requests
+/// and reads nothing holds up no thread here, and is heard no further than its first request.
+/// `held` is given back once the message went.
+fn say(end: &Arc<End>, message: Vec<u8>, held: Option<Held>, then_read: bool) -> io::Result<()> {
+    let said = Arc::new(Said {
+        end: end.clone(),
+        message,
+        _held: held,
+        then_read,
+    });
+    let (from, length) = (said.message.as_ptr(), said.message.len() as u32);
+    // SAFETY: the message is kept with what is under way.
+    end.pipe.start(&said, went, |handle, under| unsafe {
+        WriteFile(handle, from, length, std::ptr::null_mut(), under)
+    })
+}
+
+fn went(said: &Arc<Said>, result: u32, _: usize) {
+    if result != 0 {
+        said.end.over();
+    } else if said.then_read {
+        read_next(&said.end);
     }
 }
 
@@ -434,13 +574,15 @@ fn came(end: &Arc<End>, result: u32, count: usize) {
             }
         }
     };
-    if let Some(message) = message {
-        if end.take(&message).is_none() {
-            end.over();
-            return;
+    match message.map(|message| end.take(&message)) {
+        None | Some(Some(None)) => read_next(end),
+        Some(Some(Some(says))) => {
+            if say(end, says, None, true).is_err() {
+                end.over();
+            }
         }
+        Some(None) => end.over(),
     }
-    read_next(end);
 }
 
 /// Writes a whole message, and returns once the pipe has it. The thread pool is not told of
@@ -645,13 +787,144 @@ fn pair() -> io::Result<(HANDLE, HANDLE)> {
 pub(super) fn serve(ipv6: bool) -> io::Result<usize> {
     let icmp = Icmp::open(ipv6)?;
     let (theirs, ours) = pair()?;
+    let program = Program {
+        icmp: OnceLock::from(icmp),
+        room: None,
+        held: OnceLock::new(),
+    };
     // SAFETY: an end of the pipe just made, which nobody else has.
-    if let Err(error) = unsafe { End::new(ours, Side::Program(icmp)) } {
+    if let Err(error) = unsafe { End::new(ours, Side::Program(program)) } {
         // SAFETY: as above.
         unsafe { CloseHandle(theirs) };
         return Err(error);
     }
     Ok(theirs as usize)
+}
+
+/// Sends the echo requests of the programs of an app container, which Windows refuses to them,
+/// from this process beside it, for as long as this is kept. Each program that opens the pipe has
+/// its requests sent with a handle of its own. No thread waits for any of it: the thread pool says
+/// when a program opened the pipe, as it says when a message came.
+pub struct Serving(Arc<Door>);
+
+struct Door {
+    make: Box<dyn Fn() -> io::Result<usize> + Send + Sync>,
+    room: Arc<Room>,
+    state: Mutex<Waited>,
+}
+
+#[derive(Default)]
+struct Waited {
+    over: bool,
+    /// The end that the next program opens.
+    next: Option<Arc<Next>>,
+}
+
+struct Next {
+    door: Weak<Door>,
+    end: Arc<End>,
+}
+
+impl Serving {
+    /// `make` makes a new end of the pipe, which carries messages and is open for reading and
+    /// writing at once, and gives it away. It says who may open the pipe.
+    pub fn start(make: impl Fn() -> io::Result<usize> + Send + Sync + 'static) -> io::Result<Self> {
+        let serving = Self(Arc::new(Door {
+            make: Box::new(make),
+            room: Arc::new(Room(AtomicUsize::new(MOST))),
+            state: Mutex::default(),
+        }));
+        serving.0.wait()?;
+        Ok(serving)
+    }
+}
+
+impl Drop for Serving {
+    fn drop(&mut self) {
+        let next = {
+            let mut state = self.0.state();
+            state.over = true;
+            state.next.take()
+        };
+        if let Some(next) = next {
+            next.end.over();
+        }
+    }
+}
+
+impl Door {
+    fn state(&self) -> MutexGuard<'_, Waited> {
+        self.state.lock().unwrap_or_else(|held| held.into_inner())
+    }
+
+    /// Has the thread pool say when the next program opens the pipe.
+    fn wait(self: &Arc<Self>) -> io::Result<()> {
+        loop {
+            let pipe = (self.make)()? as HANDLE;
+            let side = Side::Program(Program {
+                icmp: OnceLock::new(),
+                room: Some(self.room.clone()),
+                held: OnceLock::new(),
+            });
+            let next = Arc::new(Next {
+                door: Arc::downgrade(self),
+                // SAFETY: just made as this needs it, and nobody else has it.
+                end: unsafe { End::unread(pipe, side) }?,
+            });
+            {
+                let mut state = self.state();
+                if state.over {
+                    return Ok(());
+                }
+                state.next = Some(next.clone());
+            }
+            // SAFETY: the pipe is open, and what is under way stays until it is over.
+            let waits = (next.end.pipe).start(&next, opened, |handle, under| unsafe {
+                ConnectNamedPipe(handle, under)
+            });
+            let Err(error) = waits else {
+                return Ok(());
+            };
+            match error.raw_os_error().map(|error| error as u32) {
+                // One opened it already, and the pool says nothing of that.
+                Some(ERROR_PIPE_CONNECTED) => next.begin(&self.room),
+                // One did, and has gone.
+                Some(ERROR_NO_DATA) => {}
+                _ if self.state().over => return Ok(()),
+                _ => return Err(error),
+            }
+        }
+    }
+}
+
+impl Next {
+    /// Hears the program that opened the pipe, if there is room for one more.
+    fn begin(&self, room: &Arc<Room>) {
+        let Side::Program(program) = &self.end.side else {
+            return;
+        };
+        // As long as a message may be, which is read whole.
+        match room.hold(LONGEST) {
+            Some(held) => {
+                let _ = program.held.set(held);
+                read_next(&self.end);
+            }
+            None => self.end.over(),
+        }
+    }
+}
+
+fn opened(next: &Arc<Next>, result: u32, _: usize) {
+    let Some(door) = next.door.upgrade().filter(|door| !door.state().over) else {
+        return;
+    };
+    // The next one's first, so that who comes meanwhile waits for less.
+    if let Err(why) = door.wait() {
+        eprintln!("the guest's programs that begin to ping from now on get no answer: {why}");
+    }
+    if result == 0 {
+        next.begin(&door.room);
+    }
 }
 
 /// Why Windows did not take a request, as the kernel numbers it.
@@ -848,6 +1121,19 @@ fn what_v6(status: u32) -> Option<What> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fr28_what_a_container_has_kept_for_its_requests_is_bounded_and_given_back() {
+        let room = Arc::new(Room(AtomicUsize::new(100)));
+        let first = room.hold(60).unwrap();
+        assert!(room.hold(41).is_none(), "more was kept than there is room");
+        let second = room.hold(40).unwrap();
+        assert!(room.hold(1).is_none());
+        drop(first);
+        drop(room.hold(60).unwrap());
+        drop(second);
+        assert_eq!(room.0.load(Ordering::Relaxed), 100);
+    }
     use crate::echoes::OPTIONS;
 
     #[test]

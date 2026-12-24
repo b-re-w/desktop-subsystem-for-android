@@ -111,12 +111,13 @@ pub fn read_by_devices(_names: &Names) -> Option<&Path> {
 }
 
 /// Runs `run` while a proxy that asks who the user is hears it from here, with the user's
-/// rights.
+/// rights, and the echo requests of the guest's programs are sent from here.
 pub fn while_inside(
     container: &Container,
     run: impl FnOnce() -> std::io::Result<u32>,
 ) -> std::io::Result<u32> {
     let _signing = crate::sign::Signing::start(container)?;
+    let _echoes = crate::echoes::Echoes::start(container)?;
     run()
 }
 
