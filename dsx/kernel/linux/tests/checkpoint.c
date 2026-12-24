@@ -176,6 +176,15 @@ static void put_number(char *to, word number)
 	*to = 0;
 }
 
+static void say_number(const char *before, word number)
+{
+	char digits[24];
+
+	put_number(digits, number);
+	say(before);
+	say(digits);
+}
+
 static long must(long result, long line)
 {
 	char number[24];
@@ -198,9 +207,17 @@ static long must(long result, long line)
 
 /* -------- files -------- */
 
+/* The name each file that is open was opened by, for what is said of it. */
+#define OPENED 32
+static const char *opened[OPENED];
+
 static long open_file(const char *path, long flags)
 {
-	return call(OPENAT, AT_CWD, (long)path, flags, 0600, 0, 0);
+	long file = call(OPENAT, AT_CWD, (long)path, flags, 0600, 0, 0);
+
+	if (file >= 0 && file < OPENED)
+		opened[file] = path;
+	return file;
 }
 
 static void close_file(long file)
@@ -255,9 +272,20 @@ static char before(word of, word at)
 }
 #define CHANGED ((char)0xc5)
 
+/* Writes all of it, or says what was done of it, where, and in which file. */
 static void write_at(long file, word at, word length)
 {
-	CHECK(call(PWRITE, file, (long)bytes, (long)length, (long)at, 0, 0) == (long)length);
+	long put = call(PWRITE, file, (long)bytes, (long)length, (long)at, 0, 0);
+
+	if (put == (long)length)
+		return;
+	say("checkpoint: a write to ");
+	say(file >= 0 && file < OPENED && opened[file] ? opened[file] : "a file that is not open");
+	say_number(" at byte ", at);
+	say_number(" of bytes ", length);
+	say_number(put < 0 ? " had the error " : " did only ", (word)(put < 0 ? -put : put));
+	say("\n");
+	CHECK(0);
 }
 
 static void write_changed(long file, word at, word length)
