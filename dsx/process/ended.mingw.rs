@@ -1,6 +1,11 @@
 //! A process that an exception ended has the exception as its code, whose two highest bits say it
 //! is an error of the system's.
 
+pub(super) fn end(code: u32) -> ! {
+    // The same 32 bits: Windows keeps them all.
+    std::process::exit(code as i32)
+}
+
 pub(super) fn by_the_host(code: u32) -> Option<String> {
     (code >> 30 == 3).then(|| format!("exception {code:#x}"))
 }

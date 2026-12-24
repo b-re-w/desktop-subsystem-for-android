@@ -119,7 +119,7 @@ LDFLAGS_vmlinux += --wrap=alloc_large_system_hash
 # memory in order or isolates a part of it.
 LDFLAGS_vmlinux += --wrap=memblock_free_all --wrap=memblock_free_pages \
 		   --wrap=reserve_bootmem_region --wrap=__set_page_guard \
-		   --wrap=pfn_to_online_page
+		   --wrap=pfn_to_online_page --wrap=__mod_zone_page_state
 ifdef CONFIG_MEMORY_ISOLATION
 LDFLAGS_vmlinux += --wrap=start_isolate_page_range
 endif

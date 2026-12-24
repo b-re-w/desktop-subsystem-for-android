@@ -171,12 +171,8 @@ void __wrap___putback_isolated_page(struct page *page, unsigned int order, int m
 
 int __wrap___isolate_free_page(struct page *page, unsigned int order)
 {
-	int pages;
+	int pages = __real___isolate_free_page(page, order);
 
-	/* A block whose records the host has no memory for stays a free one. */
-	if (!hosted_records_isolate(page, order))
-		return 0;
-	pages = __real___isolate_free_page(page, order);
 	if (pages && reporting_now())
 		atomic_long_add(pages, &held);
 	else if (pages)
