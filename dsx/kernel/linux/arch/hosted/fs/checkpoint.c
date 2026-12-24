@@ -60,6 +60,7 @@
 
 #include "bow.h"
 #include "checkpoint.h"
+#include "grow.h"
 
 #define KEPT_MAGIC	0x7470656b78736463ULL
 /* The most pages that are read, kept and written at a time, with the page that says what they are. */
@@ -637,6 +638,7 @@ void checkpoint_end(struct checkpoint *now)
 
 /* Going back: the file with what was kept, and the host's file that things go back to. */
 struct back {
+	struct super_block *ext4;
 	unsigned long folder;
 	const char *contents;
 	unsigned long kept;
@@ -709,6 +711,39 @@ static int back_sync(struct back *back)
 	return error;
 }
 
+/*
+ * Has the `length` bytes from `at` of the file that is open be zeros. Where the ext4 has blocks they were
+ * written, or given, and take the host's room as before: nobody would know otherwise that it is the file's.
+ */
+static long back_zeros(struct back *back, loff_t at, unsigned long length)
+{
+	struct inode *inode = hosted_ext4_file(back->ext4, back->ino);
+	loff_t end = at + length, has, past;
+	long done = 0;
+
+	if (IS_ERR(inode)) {
+		if (PTR_ERR(inode) != -ESTALE)
+			return PTR_ERR(inode);
+		done = hosted_host->file_clear(back->open, at, length);
+		return min(done, 0L);
+	}
+	while (done >= 0 && at < end) {
+		has = at;
+		if (!hosted_ext4_having(inode, &has, end, &past))
+			has = past = end;
+		if (at < has)
+			done = hosted_host->file_clear(back->open, at, has - at);
+		for (at = has; done >= 0 && at < past; at += PAGE_SIZE) {
+			done = hosted_host->file_write(back->open, at, page_address(ZERO_PAGE(0)),
+						       PAGE_SIZE);
+			if (done >= 0 && done != PAGE_SIZE)
+				done = -ENOSPC;
+		}
+	}
+	iput(inode);
+	return min(done, 0L);
+}
+
 /* Puts the pages of the entry that was read back in their places. */
 static int entry_back(struct back *back)
 {
@@ -726,7 +761,7 @@ static int entry_back(struct back *back)
 			;
 		length = (unsigned long)(run - i) << PAGE_SHIFT;
 		if (zero) {
-			done = hosted_host->file_clear(back->open, (index + i) << PAGE_SHIFT, length);
+			done = back_zeros(back, (index + i) << PAGE_SHIFT, length);
 			if (done < 0)
 				return done;
 			continue;
@@ -823,7 +858,7 @@ static int back_all(struct back *back)
 
 int checkpoint_settle(struct super_block *ext4, unsigned long folder, const char *contents)
 {
-	struct back back = { .folder = folder, .contents = contents };
+	struct back back = { .ext4 = ext4, .folder = folder, .contents = contents };
 	struct dentry *root = ext4->s_root;
 	struct hosted_about about;
 	unsigned int nofs;

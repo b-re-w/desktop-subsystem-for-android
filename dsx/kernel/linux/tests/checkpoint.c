@@ -25,6 +25,10 @@
  * waits for ever, and what was written is there. Before that, a file that was never synced is cut: it
  * counts for no more than what is left of it, and what it is given later is counted anew.
  *
+ * What a file was given is still its own after the file system is mounted again, and after it went back to
+ * what it was before a checkpoint. The first time it runs there it says that files were given room, and waits
+ * for the host to end the kernel. The next time it finds these files, and that their room is theirs.
+ *
  * Then it takes all of it while the checkpoint lasts. A change of what a file holds is told that there is
  * no room then, and is not made; a file is removed all the same, and everything goes back.
  *
@@ -68,7 +72,7 @@ typedef unsigned int half;
 enum { READ = 0, WRITE = 1, CLOSE = 3, LSEEK = 8, MMAP = 9, MUNMAP = 11, IOCTL = 16, PREAD = 17,
        PWRITE = 18, MSYNC = 26, FSYNC = 74, FTRUNCATE = 77, FSTAT = 5, SYNC = 162, MOUNT = 165, UMOUNT = 166,
        EXIT_ALL = 231, OPENAT = 257, MKDIRAT = 258, MKNODAT = 259, UNLINKAT = 263, FALLOCATE = 285,
-       RENAMEAT = 316, STATFS = 137, CLONE = 56, WAIT = 61, KILL = 62, SETRESUID = 117 };
+       RENAMEAT = 316, STATFS = 137, CLONE = 56, WAIT = 61, KILL = 62, SETRESUID = 117, PPOLL = 271 };
 
 static long call(long number, long a, long b, long c, long d, long e, long f)
 {
@@ -98,7 +102,7 @@ enum { MKNODAT = 33, MKDIRAT = 34, UNLINKAT = 35, IOCTL = 29, UMOUNT = 39, MOUNT
        FALLOCATE = 47, OPENAT = 56, CLOSE = 57, LSEEK = 62, READ = 63, WRITE = 64, PREAD = 67,
        PWRITE = 68, SYNC = 81, FSYNC = 82, FSTAT = 80, EXIT_ALL = 94, MUNMAP = 215, MMAP = 222, MSYNC = 227,
        RENAMEAT = 276, STATFS = 43, CLONE = 220, WAIT = 260, KILL = 129,
-       SETRESUID = 147 };
+       SETRESUID = 147, PPOLL = 73 };
 
 static long call(long number, long a, long b, long c, long d, long e, long f)
 {
@@ -994,6 +998,183 @@ static void run_given(void)
 	say("init: what a file of /data was given room for was its own, and what is kept was the system's\n");
 }
 
+/* -------- what was given, when the kernel starts again -------- */
+
+/*
+ * A file that was given room. One of which each host's piece has a page of data, and zeros after it, which
+ * were written. And one whose pages were written in memory, and never got to the host.
+ */
+#define LEFT "/data/cp-left"
+#define SPOTS "/data/cp-spots"
+#define BEHIND "/data/cp-behind"
+#define LEFT_SIZE (8UL << 20)
+#define SPOTS_SIZE (6UL << 20)
+#define BEHIND_SIZE (4UL << 20)
+/* What a host may give and take back at once: 16 pages. */
+#define PIECE (16 * PAGE)
+
+static void leave_given(void)
+{
+	word had, at;
+	char *pages;
+	long file;
+
+	call(SYNC, 0, 0, 0, 0, 0, 0);
+	CHECK(free_pages() * PAGE > LEFT_SIZE + SPOTS_SIZE + BEHIND_SIZE + SLACK);
+	file = MUST(open_file(SPOTS, READ_WRITE | MADE | EMPTIED));
+	memset(bytes, 0, PIECE);
+	memset(bytes, CHANGED, PAGE);
+	for (at = 0; at < SPOTS_SIZE; at += PIECE)
+		write_at(file, at, PIECE);
+	done_with(file);
+	file = MUST(open_file(LEFT, READ_WRITE | MADE | EMPTIED));
+	MUST(call(FALLOCATE, file, 0, 0, LEFT_SIZE, 0, 0));
+	done_with(file);
+	call(SYNC, 0, 0, 0, 0, 0, 0);
+
+	file = MUST(open_file(BEHIND, READ_WRITE | MADE | EMPTIED));
+	MUST(call(FTRUNCATE, file, BEHIND_SIZE, 0, 0, 0, 0));
+	pages = (char *)MUST(call(MMAP, 0, BEHIND_SIZE, 3, 1, file, 0));
+	for (at = 0; at < BEHIND_SIZE; at += PAGE)
+		*(volatile char *)(pages + at) = CHANGED;
+
+	/* The host may let go of the zeros beside each page that goes. They are the file's still. */
+	had = free_pages() * PAGE;
+	file = MUST(open_file(SPOTS, READ_WRITE));
+	for (at = 0; at < SPOTS_SIZE; at += PIECE)
+		MUST(call(FALLOCATE, file, PUNCH_HOLE, (long)at, PAGE, 0, 0));
+	CHECK(free_pages() * PAGE < had + SPOTS_SIZE / 16 + SLACK);
+	say("init: files of /data were given room, and the host ends the kernel\n");
+	for (;;)
+		call(PPOLL, 0, 0, 0, 0, 0, 0);
+}
+
+/* The files are there since a kernel that was ended. */
+static void run_left(void)
+{
+	long left, spots, behind, other, put;
+	char *pages;
+	word at, had;
+
+	had = free_pages() * PAGE;
+	other = MUST(open_file(SHARED, READ_WRITE | MADE | EMPTIED));
+	CHECK(call(FALLOCATE, other, 0, 0, (long)(had + LEFT_SIZE / 2), 0, 0) == -ENOSPC);
+	/* Another file takes all it is let have. Those that were given room before are refused none of it. */
+	CHECK(write_most(other, FILL_MOST) < had + SLACK);
+	left = MUST(open_file(LEFT, READ_WRITE));
+	write_all(left, 0, LEFT_SIZE);
+	CHECK(all_changed(left, 0));
+	spots = MUST(open_file(SPOTS, READ_WRITE));
+	for (at = 0; at < SPOTS_SIZE; at += PIECE)
+		write_all(spots, at + PAGE, at + PIECE);
+	/*
+	 * Nobody was given room for the last file. A page of it is written, or whoever writes it is told that
+	 * there is no room, which a call that writes there says.
+	 */
+	behind = MUST(open_file(BEHIND, READ_WRITE));
+	pages = (char *)MUST(call(MMAP, 0, BEHIND_SIZE, 3, 1, behind, 0));
+	for (at = 0; at < BEHIND_SIZE; at += PAGE) {
+		put = call(PREAD, left, (long)pages + (long)at, 1, 0, 0, 0);
+		CHECK(put == 1 || put == -EFAULT);
+	}
+	MUST(call(MSYNC, (long)pages, BEHIND_SIZE, 4, 0, 0, 0));
+	MUST(call(MUNMAP, (long)pages, BEHIND_SIZE, 0, 0, 0, 0));
+	call(SYNC, 0, 0, 0, 0, 0, 0);
+	/* All of it is on the host's volume now, and the host has its part. */
+	CHECK(free_at("/host") * PAGE + SLACK > KEEPS);
+	close_file(left);
+	close_file(spots);
+	close_file(behind);
+	close_file(other);
+	MUST(remove(LEFT));
+	MUST(remove(SPOTS));
+	MUST(remove(BEHIND));
+	MUST(remove(SHARED));
+	call(SYNC, 0, 0, 0, 0, 0, 0);
+	say("init: what files of /data were given was theirs after the host ended the kernel\n");
+}
+
+/* The name that the ext4 has for `file` while it has room it did not write to. */
+static void name_of(long file, char *name)
+{
+	static const char folder[] = "/meta_root/.dsx-given/";
+	word about[32], number, digits = 1;
+
+	MUST(call(FSTAT, file, (long)about, 0, 0, 0, 0));
+	number = about[1];
+	memcpy(name, folder, sizeof(folder) - 1);
+	name += sizeof(folder) - 1;
+	while (digits < 16 && number >> 4 * digits)
+		digits++;
+	name[digits] = 0;
+	while (digits--) {
+		name[digits] = "0123456789abcdef"[number & 15];
+		number >>= 4;
+	}
+}
+
+/* No other file is given the half that `AGAIN` was. */
+static void check_given(word had)
+{
+	long other = MUST(open_file(SHARED, READ_WRITE | MADE | EMPTIED));
+
+	CHECK(call(FALLOCATE, other, 0, 0, (long)(had / 4 * 3 & ~(PAGE - 1)), 0, 0) == -ENOSPC);
+	close_file(other);
+}
+
+static void run_given_after(void)
+{
+	word had, length;
+	long file, other;
+	char name[64];
+
+	call(SYNC, 0, 0, 0, 0, 0, 0);
+	had = free_pages() * PAGE;
+	length = had / 2 & ~(PAGE - 1);
+	CHECK(length / 2 > SLACK && had < FILL_MOST);
+	file = MUST(open_file(AGAIN, READ_WRITE | MADE | EMPTIED));
+	name_of(file, name);
+	CHECK(!there(name));
+	MUST(call(FALLOCATE, file, 0, 0, (long)length, 0, 0));
+	CHECK(there(name));
+	/* No program sees that folder in /data, or makes one. */
+	CHECK(!there("/data/.dsx-given"));
+	CHECK(call(MKDIRAT, AT_CWD, (long)"/data/.dsx-given", 0700, 0, 0, 0) < 0);
+	close_file(file);
+	unmount_both();
+	mount_both("/cp-disk");
+	CHECK(there(name));
+	check_given(had);
+
+	/* A checkpoint in which the file is written, and removed, and which is gone back from. */
+	begin_checkpoint();
+	file = MUST(open_file(AGAIN, READ_WRITE));
+	write_all(file, 0, length / 2);
+	done_with(file);
+	MUST(remove(AGAIN));
+	call(SYNC, 0, 0, 0, 0, 0, 0);
+	lift_bow();
+	give_back();
+	mount_both("/cp-disk");
+	check_given(had);
+	other = MUST(open_file(SHARED, READ_WRITE));
+	write_most(other, FILL_MOST);
+	file = MUST(open_file(AGAIN, READ_WRITE));
+	write_all(file, 0, length);
+	CHECK(all_changed(file, 0));
+	CHECK(free_at("/host") * PAGE + 2 * SLACK > KEEPS);
+	close_file(other);
+	done_with(file);
+	/* Once all of it is written there is nothing to remember. */
+	unmount_both();
+	mount_both("/cp-disk");
+	CHECK(!there(name));
+	MUST(remove(SHARED));
+	MUST(remove(AGAIN));
+	call(SYNC, 0, 0, 0, 0, 0, 0);
+	say("init: what a file of /data was given was its own after a mount and a checkpoint\n");
+}
+
 static void run_full(void)
 {
 	long file, filled = 0;
@@ -1060,6 +1241,9 @@ void begin(word *start)
 
 	/* How many words it was given. */
 	if (start[0] > 1) {
+		if (!there(LEFT))
+			leave_given();
+		run_left();
 		run_unsynced();
 		run_again();
 		run_given();
@@ -1079,6 +1263,7 @@ void begin(word *start)
 	if (!has)
 		leave(ANSWER);
 	if (start[0] > 1) {
+		run_given_after();
 		run_full();
 		say("init: what /data was before a checkpoint is there after one on a full volume\n");
 	} else {
