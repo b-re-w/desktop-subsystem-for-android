@@ -45,6 +45,7 @@ typedef unsigned int half;
 #define NOT_THERE 1			/* SEGV_MAPERR */
 #define AGAIN (-11)
 #define NOT_ALLOWED (-1)
+#define NOT_READ (-5)
 
 #define WAIT_OWN 128			/* FUTEX_WAIT | FUTEX_PRIVATE_FLAG */
 #define WAKE_OWN 129
@@ -62,6 +63,9 @@ typedef unsigned int half;
 #define SET_GENERAL 1			/* NT_PRSTATUS */
 #define SET_POINTER 0x401		/* NT_ARM_TLS */
 #define MONOTONIC 1
+
+/* With this bit an address is none a program has, whatever memory its lower bits lead to. */
+#define NO_ADDRESS (1UL << 52)
 
 /*
  * What a thread has for itself, on a page of its own. Its thread pointer is where this is, and the
@@ -917,6 +921,24 @@ static void say_times(const word *took)
 	call(WRITE, 1, (long)line, (long)at, 0);
 }
 
+/* Reads a word of a stopped thread through other addresses than the word's own. */
+static void peek_other_addresses(struct own *own, long number)
+{
+	word value = 0;
+	long result = call(PTRACE, PEEK, number, (long)((word)&own->self | NO_ADDRESS),
+			   (long)&value);
+
+	if (result != NOT_READ)
+		wrong("a word was read at an address no program has:", (word)result, value);
+#if defined(__aarch64__)
+	/* The top byte is the program's to use, and no part of where the word is. */
+	must(call(PTRACE, PEEK, number, (long)((word)&own->self | 1UL << 56), (long)&value),
+	     "reading a word at a tagged address failed:");
+	if (value != (word)own)
+		wrong("a word at a tagged address reads as another:", value, (word)own);
+#endif
+}
+
 /* As the program that writes down why a process crashed: stops all, then reads each of them. */
 static void read_many(long process)
 {
@@ -945,6 +967,7 @@ static void read_many(long process)
 		     "reading the registers of one of many failed:");
 	}
 	took[REGISTERS] = now() - began;
+	peek_other_addresses(&many[0], many_numbers[0]);
 	for (part = WORD; part <= SAME_PART; part++) {
 		began = now();
 		for (at = 0; at < MANY; at++) {
