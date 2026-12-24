@@ -150,6 +150,8 @@ first_start() {
     check graphics pr3_the_cts_subset_and_a_gles_and_a_vulkan_app_render_in_task_windows_on_the_real_image
     check overlays fr32_google_apps_are_installed_from_the_mirror
     step "Widevine's installation" dsa drm widevine install --yes
+    # Last, as the bug report it takes keeps every service of Android's busy.
+    check resize fr4_the_collections_of_the_whole_start_are_measured_at_its_end
 }
 
 second_start() {

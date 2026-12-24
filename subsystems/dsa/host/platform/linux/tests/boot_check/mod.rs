@@ -7,6 +7,7 @@
 #![allow(dead_code)] // Each check uses only part of this.
 
 pub mod adb;
+pub mod collections;
 pub mod host;
 
 use std::io::Read;

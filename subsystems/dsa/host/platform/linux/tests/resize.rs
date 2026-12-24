@@ -24,6 +24,10 @@
 //! `reported` above [`REPORTED_BUDGET`], of `queued` above [`QUEUED_BUDGET`], or of the frame
 //! time above [`FRAME_BUDGET`]. The numbers go to `resize.md` for the job's summary, with
 //! the agent's lines about work that held its thread.
+//!
+//! What a slow resize most often waits for is a garbage collection, so how long those took is
+//! measured after the resizes, and once more at the end of Android's first start
+//! ([`boot_check::collections`]).
 #![cfg(target_os = "linux")]
 
 mod boot_check;
@@ -32,6 +36,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use boot_check::collections::{self, median};
 use boot_check::host::Booted;
 use boot_check::lock;
 
@@ -40,8 +45,8 @@ use dsa_host_core::host_api::TaskStream;
 use dsa_host_core::queue::Bell;
 use dsa_host_core::tasks::{Task, TaskEvent};
 
-/// The whole check.
-const BUDGET: Duration = Duration::from_secs(420);
+/// The whole check: the resizes, and then what is read of Android's collections.
+const BUDGET: Duration = Duration::from_secs(420 + collections::LIMIT.as_secs());
 /// The app: a real one, which relays out at every size and is recreated across size classes.
 const APP: &str = "com.android.settings";
 /// How long the app has to get a task and its frames a window.
@@ -184,15 +189,6 @@ fn p95(values: &[f64]) -> f64 {
     sorted.sort_by(f64::total_cmp);
     let rank = ((sorted.len() as f64) * 0.95).ceil() as usize;
     sorted[rank.clamp(1, sorted.len()) - 1]
-}
-
-fn median(values: &[f64]) -> f64 {
-    if values.is_empty() {
-        return 0.0;
-    }
-    let mut sorted = values.to_vec();
-    sorted.sort_by(f64::total_cmp);
-    sorted[(sorted.len() - 1) / 2]
 }
 
 /// One resize as the check measured it.
@@ -608,6 +604,7 @@ fn fr4_resizing_a_real_app_watched_by_an_accessibility_client_shows_each_size_in
         settling.elapsed().as_millis()
     );
 
+    let resizing = log.now();
     let mut measured = Vec::new();
     for step in 0..2 * SIZES.len() {
         let (width, height) = SIZES[size_at(step)];
@@ -680,11 +677,13 @@ fn fr4_resizing_a_real_app_watched_by_an_accessibility_client_shows_each_size_in
     let summary = report(&measured, &slow_work);
     let _ = std::fs::write(dir.join("resize.md"), &summary);
     println!("{summary}");
+    let collections = collections::measure(&booted, Some((resizing, "during the resizes")));
     if *watched.lock().unwrap() == 0 {
         booted.fail(
             "the accessibility client never got a tree, so the check did not resize the app as a watched one".into());
     }
-    let problems = verdict(&measured);
+    let mut problems = verdict(&measured);
+    problems.extend(collections.err());
     if !problems.is_empty() {
         booted.fail(problems.join("\n"));
     }
@@ -693,4 +692,14 @@ fn fr4_resizing_a_real_app_watched_by_an_accessibility_client_shows_each_size_in
         started.elapsed().as_secs(),
         dir.display()
     );
+}
+
+#[test]
+fn fr4_the_collections_of_the_whole_start_are_measured_at_its_end() {
+    let Some(booted) = Booted::attach("collections", collections::LIMIT) else {
+        return;
+    };
+    if let Err(why) = collections::measure(&booted, None) {
+        booted.fail(why);
+    }
 }
