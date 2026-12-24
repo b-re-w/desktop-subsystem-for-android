@@ -2,15 +2,18 @@
 //! ARM translation package and a user's Google apps.
 //!
 //! Each is an erofs image that init mounts with `context=` (the translation labelled as system
-//! libraries, the Google apps as system files), before the zygote starts. erofs reads each
-//! image file itself, with `directio`: no loop device may back either mount, and the mount's
-//! source must be the image file, because a loop device kept every page read from the image
-//! twice, once in erofs's cache and once in the image file's. A user's add-on images (the
-//! Google apps, a translation package they installed) are files on their add-on disk, which
-//! the host attaches read only and init mounts at `/mnt/dsa-addons` from its partition: never
-//! from `/data`, which is encrypted and so gives the image file no direct I/O, and with nothing
-//! of them left there (the guest says whether an image an older DSA sent is still in `/data`). A `context=` mount is checked
-//! against the type it names as well as the filesystem's own, and when the policy allowed only
+//! libraries, the Google apps as system files), before the zygote starts. No page of an image may
+//! be kept twice, once in erofs's cache and once in the cache of what the image is in, as a loop
+//! device kept each. So the image's default translation package is mounted from its file itself,
+//! with `directio`, which reads past the file's own cache. A user's add-on images (the Google
+//! apps, a translation package they installed) are files on their add-on disk, which the host
+//! attaches read only and init mounts at `/mnt/dsa-addons`, and that disk is memory of the host's:
+//! each image has a partition of its own over its bytes there, and is mounted from it with
+//! `dax=always`, so a page of it is the host's one and the guest keeps none. Neither is ever
+//! mounted from `/data`, whose encryption gives an image no direct I/O, and nothing of them is
+//! left there (the guest says whether an image an older DSA sent is still in `/data`).
+//!
+//! A `context=` mount is checked against the type it names as well as the filesystem's own, and when the policy allowed only
 //! the latter every boot refused both mounts
 //! ("avc: denied { relabelfrom } ... tclass=filesystem"): Android started with no translator and
 //! no Google Play, and nothing but the log said so.
@@ -131,14 +134,12 @@ const ADDON_POINT: &str = "/mnt/dsa-addons";
 const ADDON_PARTITION: &str = "/dev/block/by-name/dsa_addons";
 /// Where the translation package is mounted.
 const TRANSLATION_POINT: &str = "/mnt/dsa-arm-translation";
-/// The files the translation package is mounted from: a package the user installed, on their
-/// add-on disk, or the image's default one.
-const TRANSLATION_IMAGES: &[&str] = &[
-    "/mnt/dsa-addons/arm-translation.img",
-    "/system/etc/dsa/arm-translation/default.img",
-];
-/// The file the Google apps image is mounted from, on the user's add-on disk.
-const GAPPS_IMAGE: &str = "/mnt/dsa-addons/gapps.img";
+/// The image's default translation package, which is mounted from this file.
+const TRANSLATION_IMAGE: &str = "/system/etc/dsa/arm-translation/default.img";
+/// The partition of the add-on disk that a translation package the user installed is mounted from.
+const TRANSLATION_PARTITION: &str = "/dev/block/by-name/dsa_arm_translation";
+/// The partition of the add-on disk that the Google apps image is mounted from.
+const GAPPS_PARTITION: &str = "/dev/block/by-name/dsa_gapps";
 /// The major number of loop devices.
 const LOOP_MAJOR: &str = "7";
 /// Where each part of the package is bound, and the part, as a path inside the image.
@@ -360,11 +361,18 @@ fn has_option(options: &str, wanted: &str) -> bool {
     options.split(',').any(|option| option == wanted)
 }
 
-/// What is wrong with how the erofs image mounted at `image.point` reads its file: no loop
-/// device may back it (its device is not a loop device, and it was not mounted from one), it
-/// must be mounted from one of `files`, and with `directio`. A loop device keeps every page
-/// read from the image a second time, in the image file's own page cache.
-fn file_backed_problems(image: &Mount<'_>, files: &[&str]) -> Vec<String> {
+/// What is wrong with how the erofs image mounted at `image.point` reads what it is in, which may
+/// not keep a page of it a second time:
+///
+///  - no loop device may back it, by its device's number or by what it was mounted from: a loop
+///    device keeps every page read from the image in the image file's own page cache too;
+///  - mounted from `partition`, the image's own on the add-on disk, it must have `dax=always`: its
+///    pages are the host's own, and the guest keeps none. erofs takes the option away by itself
+///    when the disk is not memory, so what the table shows is what is so;
+///  - mounted from `file`, the image's own in the system, it must have `directio`: only erofs keeps
+///    its pages;
+///  - it is mounted from nothing else.
+fn cached_twice_problems(image: &Mount<'_>, partition: &str, file: Option<&str>) -> Vec<String> {
     let mut problems = Vec::new();
     let loop_device = image.device.split(':').next() == Some(LOOP_MAJOR)
         || image.source.starts_with("/dev/block/loop")
@@ -374,15 +382,23 @@ fn file_backed_problems(image: &Mount<'_>, files: &[&str]) -> Vec<String> {
             "a loop device ({}, device {}) backs {}, so every page read from the image is cached twice",
             image.source, image.device, image.point
         ));
-    } else if !files.contains(&image.source) {
+    } else if image.source != partition && Some(image.source) != file {
         problems.push(format!(
-            "{} is mounted from {:?}, not from the image file ({})",
+            "{} is mounted from {:?}, not from the image's own partition ({partition}){}",
             image.point,
             image.source,
-            files.join(" or ")
+            file.map(|file| format!(" or file ({file})"))
+                .unwrap_or_default()
         ));
     }
-    if !has_option(image.super_options, "directio") {
+    if image.source == partition || file.is_none() {
+        if !has_option(image.super_options, "dax=always") {
+            problems.push(format!(
+                "{} is mounted without dax=always ({}), so the guest keeps pages of it that the host has",
+                image.point, image.super_options
+            ));
+        }
+    } else if !has_option(image.super_options, "directio") {
         problems.push(format!(
             "{} is mounted without directio ({}), so erofs reads its file through the file's page cache",
             image.point, image.super_options
@@ -392,8 +408,8 @@ fn file_backed_problems(image: &Mount<'_>, files: &[&str]) -> Vec<String> {
 }
 
 /// What is wrong with the mount table `table` for the translation package: it must be mounted
-/// at [`TRANSLATION_POINT`] from one of [`TRANSLATION_IMAGES`] itself (see
-/// [`file_backed_problems`]) and each part bound where [`TRANSLATION_BINDS`] says, from that
+/// at [`TRANSLATION_POINT`] from [`TRANSLATION_PARTITION`] or [`TRANSLATION_IMAGE`] itself (see
+/// [`cached_twice_problems`]) and each part bound where [`TRANSLATION_BINDS`] says, from that
 /// same image; nothing may be mounted on [`PROGRAM_FOLDERS`] or laid over a partition.
 fn translation_mount_problems(table: &str) -> Vec<String> {
     let table = mounts(table);
@@ -404,7 +420,11 @@ fn translation_mount_problems(table: &str) -> Vec<String> {
     match image {
         None => problems.push(format!("no erofs image is mounted at {TRANSLATION_POINT}")),
         Some(image) => {
-            problems.extend(file_backed_problems(image, TRANSLATION_IMAGES));
+            problems.extend(cached_twice_problems(
+                image,
+                TRANSLATION_PARTITION,
+                Some(TRANSLATION_IMAGE),
+            ));
             for (point, part) in TRANSLATION_BINDS {
                 let bound = table.iter().find(|m| m.point == *point);
                 match bound {
@@ -445,7 +465,7 @@ fn program_folder_problems(table: &[Mount<'_>]) -> Vec<String> {
 }
 
 /// What is wrong with the mount table `table` for the Google apps image: it must be mounted at
-/// [`GAPPS_POINT`] from [`GAPPS_IMAGE`] itself (see [`file_backed_problems`]) and laid over
+/// [`GAPPS_POINT`] from [`GAPPS_PARTITION`] itself (see [`cached_twice_problems`]) and laid over
 /// each of [`GAPPS_FOLDERS`] with overlayfs, the image's folder as the upper of the lower
 /// layers, and not nosuid, as the partitions are not.
 fn gapps_mount_problems(table: &str) -> Vec<String> {
@@ -456,7 +476,7 @@ fn gapps_mount_problems(table: &str) -> Vec<String> {
         .find(|m| m.point == GAPPS_POINT && m.kind == "erofs")
     {
         None => problems.push(format!("no erofs image is mounted at {GAPPS_POINT}")),
-        Some(image) => problems.extend(file_backed_problems(image, &[GAPPS_IMAGE])),
+        Some(image) => problems.extend(cached_twice_problems(image, GAPPS_PARTITION, None)),
     }
     for folder in GAPPS_FOLDERS {
         let layer = format!("{GAPPS_POINT}{folder}");
@@ -483,7 +503,7 @@ fn gapps_mount_problems(table: &str) -> Vec<String> {
 
 /// What is wrong with the mount table `table` for the user's add-on disk: its partition must be
 /// mounted at [`ADDON_POINT`] as erofs, read only, from the partition itself and no loop device,
-/// so the add-on images on it are files of an unencrypted file system that erofs reads directly.
+/// so the add-on images on it are files of an unencrypted file system.
 fn addon_disk_problems(table: &str) -> Vec<String> {
     let parsed = mounts(table);
     let Some(disk) = parsed.iter().find(|m| m.point == ADDON_POINT) else {
@@ -910,12 +930,24 @@ fn nfr2_fr25_fr32_an_image_mounted_through_a_loop_device_is_found_in_the_mount_t
     assert!(translation_mount_problems(&numbered)
         .iter()
         .any(|p| p.contains("a loop device")));
-    // A package the user installed is mounted from its own file, on the add-on disk.
-    let installed = BOUND.replace(
+    // A package the user installed is mounted from its own partition of the add-on disk, whose
+    // bytes are the host's memory.
+    let installed = BOUND.replace("0:48 ", "259:3 ").replace(
+        "/system/etc/dsa/arm-translation/default.img ro,seclabel,directio",
+        "/dev/block/by-name/dsa_arm_translation ro,seclabel,dax=always",
+    );
+    assert_eq!(translation_mount_problems(&installed), Vec::<String>::new());
+    // Not as memory, the guest keeps its pages beside the host's; so it does with the file on the
+    // disk, which erofs reads past the file's cache alone.
+    let copied = installed.replace(",dax=always", "");
+    let problems = translation_mount_problems(&copied);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].contains("without dax=always"));
+    let on_disk = BOUND.replace(
         "/system/etc/dsa/arm-translation/default.img",
         "/mnt/dsa-addons/arm-translation.img",
     );
-    assert_eq!(translation_mount_problems(&installed), Vec::<String>::new());
+    assert_eq!(translation_mount_problems(&on_disk).len(), 1);
     // One left where an older DSA kept it, in the encrypted /data, is not.
     let on_data = BOUND.replace(
         "/system/etc/dsa/arm-translation/default.img",
@@ -929,7 +961,7 @@ fn nfr2_fr25_fr32_an_image_mounted_through_a_loop_device_is_found_in_the_mount_t
     );
     let problems = translation_mount_problems(&elsewhere);
     assert_eq!(problems.len(), 1, "{problems:?}");
-    assert!(problems[0].contains("not from the image file"));
+    assert!(problems[0].contains("not from the image's own partition"));
 
     let gapps = "80 30 7:9 / /mnt/dsa-gapps ro,nosuid,nodev,relatime - erofs /dev/block/loop9 ro,seclabel\n";
     let problems = gapps_mount_problems(gapps);
@@ -941,20 +973,36 @@ fn nfr2_fr25_fr32_an_image_mounted_through_a_loop_device_is_found_in_the_mount_t
     );
     assert!(problems
         .iter()
-        .any(|p| p.contains("/mnt/dsa-gapps is mounted without directio")));
-    let gapps = "80 30 0:49 / /mnt/dsa-gapps ro,nosuid,nodev,relatime - erofs /mnt/dsa-addons/gapps.img ro,seclabel,directio\n";
-    assert!(!gapps_mount_problems(gapps)
-        .iter()
-        .any(|p| p.contains("loop device") || p.contains("directio") || p.contains("image file")));
+        .any(|p| p.contains("/mnt/dsa-gapps is mounted without dax=always")));
+    // As a boot of Android 17 had it, but for what is laid over the folders.
+    let gapps = "203 21 259:2 / /mnt/dsa-gapps ro,nosuid,nodev,relatime shared:39 - erofs /dev/block/by-name/dsa_gapps ro,fscontext=u:object_r:dsa_gapps_fs:s0,context=u:object_r:system_file:s0,user_xattr,acl,cache_strategy=readaround,dax=always\n";
+    let of_the_image = |table: &str| {
+        gapps_mount_problems(table)
+            .into_iter()
+            .filter(|p| !p.contains("is not laid over"))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(of_the_image(gapps), Vec::<String>::new());
+    // Another way to use the disk's memory than for each file is not it, nor is another disk.
+    for (had, has, wrong) in [
+        (",dax=always", ",dax=never", "without dax=always"),
+        (",dax=always", ",directio", "without dax=always"),
+        ("by-name/dsa_gapps", "by-name/dsa_addons", "own partition"),
+        ("259:2 ", "7:2 ", "a loop device"),
+    ] {
+        let problems = of_the_image(&gapps.replace(had, has));
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains(wrong), "{problems:?}");
+    }
 }
 
 #[test]
 fn fr32_addons_mount_from_the_read_only_addon_disk() {
-    // The add-on disk's partition, read only, and the Google apps image mounted from a file on
-    // it, with directio and no loop device: what the boot with the Google apps must show.
+    // The add-on disk's partition, read only, and the Google apps image mounted from its own
+    // partition of it, as the host's memory: what the boot with the Google apps must show.
     let disk = "70 30 254:48 / /mnt/dsa-addons ro,nosuid,nodev,noexec,relatime - erofs /dev/block/by-name/dsa_addons ro,seclabel\n";
     let mut table = String::from(disk);
-    table.push_str("80 30 0:49 / /mnt/dsa-gapps ro,nosuid,nodev,relatime - erofs /mnt/dsa-addons/gapps.img ro,seclabel,directio\n");
+    table.push_str("80 30 0:49 / /mnt/dsa-gapps ro,nosuid,nodev,relatime - erofs /dev/block/by-name/dsa_gapps ro,seclabel,dax=always\n");
     for (at, folder) in GAPPS_FOLDERS.iter().enumerate() {
         table.push_str(&format!(
             "{} 22 0:{} / {folder} ro,nodev,relatime - overlay overlay ro,seclabel,lowerdir=/mnt/dsa-gapps{folder}:{folder}\n",
@@ -978,14 +1026,21 @@ fn fr32_addons_mount_from_the_read_only_addon_disk() {
         .any(|p| p.contains("writable")));
     let elsewhere = disk.replace("/dev/block/by-name/dsa_addons", "/dev/block/vdb");
     assert_eq!(addon_disk_problems(&elsewhere).len(), 1);
-    // The Google apps image mounted from /data, as before the add-on disk, is refused.
-    let from_data = table.replace(
-        "erofs /mnt/dsa-addons/gapps.img",
-        "erofs /data/vendor/dsa/gapps/system.img",
-    );
-    assert!(gapps_mount_problems(&from_data)
-        .iter()
-        .any(|p| p.contains("not from the image file")));
+    // The Google apps image mounted from /data, as before the add-on disk, is refused, and so is
+    // its file on the add-on disk, whose pages the guest would keep beside the host's.
+    for file in [
+        "/data/vendor/dsa/gapps/system.img",
+        "/mnt/dsa-addons/gapps.img",
+    ] {
+        let from_file = table.replace(
+            "erofs /dev/block/by-name/dsa_gapps ro,seclabel,dax=always",
+            &format!("erofs {file} ro,seclabel,directio"),
+        );
+        let problems = gapps_mount_problems(&from_file);
+        assert_eq!(problems.len(), 2, "{problems:?}");
+        assert!(problems[0].contains("not from the image's own partition"));
+        assert!(problems[1].contains("without dax=always"));
+    }
 }
 
 #[test]
@@ -1258,7 +1313,7 @@ fn fr32_a_refused_google_apps_mount_is_found_in_the_log_and_the_mount_table() {
     assert_eq!(mount_denials(log).len(), 1);
 
     let mut good =
-        String::from("80 30 0:49 / /mnt/dsa-gapps ro,nosuid,nodev,relatime - erofs /mnt/dsa-addons/gapps.img ro,seclabel,directio\n");
+        String::from("80 30 0:49 / /mnt/dsa-gapps ro,nosuid,nodev,relatime - erofs /dev/block/by-name/dsa_gapps ro,seclabel,dax=always\n");
     for (at, folder) in GAPPS_FOLDERS.iter().enumerate() {
         good.push_str(&format!(
             "{} 22 0:{} / {folder} ro,nodev,relatime - overlay overlay ro,seclabel,lowerdir=/mnt/dsa-gapps{folder}:{folder}\n",
@@ -1274,7 +1329,7 @@ fn fr32_a_refused_google_apps_mount_is_found_in_the_log_and_the_mount_table() {
     );
     assert_eq!(gapps_mount_problems(&nosuid).len(), GAPPS_FOLDERS.len());
     // What develop 3b9b304c laid over: the partitions' roots, whose services then fail.
-    let roots = "80 30 0:49 / /mnt/dsa-gapps ro,nosuid,nodev,relatime - erofs /mnt/dsa-addons/gapps.img ro,seclabel,directio\n\
+    let roots = "80 30 0:49 / /mnt/dsa-gapps ro,nosuid,nodev,relatime - erofs /dev/block/by-name/dsa_gapps ro,seclabel,dax=always\n\
                  81 1 0:50 / /product ro,nodev,relatime - overlay overlay ro,seclabel,lowerdir=/mnt/dsa-gapps/product:/product\n\
                  82 1 0:51 / /system_ext ro,nodev,relatime - overlay overlay ro,seclabel,lowerdir=/mnt/dsa-gapps/system_ext:/system_ext\n";
     let problems = gapps_mount_problems(roots);
