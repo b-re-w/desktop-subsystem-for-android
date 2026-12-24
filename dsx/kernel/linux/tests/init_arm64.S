@@ -385,6 +385,7 @@
 .equ	SYS_umount2, 39
 .equ	SYS_mount, 40
 .equ	SYS_fstatfs, 44
+.equ	SYS_truncate, 45
 .equ	SYS_ftruncate, 46
 .equ	SYS_fallocate, 47
 .equ	SYS_faccessat, 48
@@ -806,6 +807,10 @@
 /* How many files are left removed, and what each holds, which the host's list tells them by. */
 #define LEFT_FILES	64
 #define LEFT_SIZE	28672
+/* How often a file is cut and gets a tree, what it is written in chunks of TEXT_SIZE before. */
+#define VERITY_ROUNDS	16
+#define VERITY_CHUNKS	64
+#define ENABLE_VERITY	0x40806685	/* FS_IOC_ENABLE_VERITY */
 #define NEAR_BEYOND	(1 << 30)
 #define ADD_KEY		0xc0506617	/* FS_IOC_ADD_ENCRYPTION_KEY */
 #define SET_POLICY	0x800c6613	/* FS_IOC_SET_ENCRYPTION_POLICY */
@@ -7278,6 +7283,65 @@ checks_38:
 	ldr	x2, =(freed_line_end - freed_line)
 	DATA_STEP
 	call_kernel write
+	/*
+	 * A file is cut, and has fs-verity keep a tree of it at once: the tree goes where the part was
+	 * that was cut off, and the host's file is cut there some time after the file. The file reads
+	 * whole then.
+	 */
+	mov	w24, #VERITY_ROUNDS
+1:	addr	x0, tree_path
+	DATA_STEP
+	bl	open_new
+	b.mi	data_failed
+	mov	w23, #VERITY_CHUNKS
+2:	mov	x0, x22
+	addr	x1, text
+	mov	x2, #TEXT_SIZE
+	DATA_STEP
+	call_kernel write
+	cmp	x0, #TEXT_SIZE
+	b.ne	data_failed
+	subs	w23, w23, #1
+	b.ne	2b
+	mov	x0, x22
+	DATA_STEP
+	call_kernel close
+	addr	x0, tree_path
+	mov	x1, #(VERITY_CHUNKS / 2 * TEXT_SIZE)
+	DATA_STEP
+	call_kernel truncate
+	cbnz	x0, data_failed
+	mov	x0, #AT_FDCWD
+	addr	x1, tree_path
+	mov	x2, #0
+	mov	x3, #0
+	DATA_STEP
+	call_kernel openat
+	tbnz	x0, #63, data_failed
+	mov	x22, x0
+	ldr	x1, =ENABLE_VERITY
+	addr	x2, tree_wanted
+	DATA_STEP
+	call_kernel ioctl
+	cbnz	x0, data_failed
+3:	mov	x0, x22
+	addr	x1, text
+	mov	x2, #TEXT_SIZE
+	DATA_STEP
+	call_kernel read
+	tbnz	x0, #63, data_failed
+	cbnz	x0, 3b
+	mov	x0, x22
+	DATA_STEP
+	call_kernel close
+	mov	x0, #AT_FDCWD
+	addr	x1, tree_path
+	mov	x2, #0
+	DATA_STEP
+	call_kernel unlinkat
+	cbnz	x0, data_failed
+	subs	w24, w24, #1
+	b.ne	1b
 data_done:
 	b	checks_40
 
@@ -12062,6 +12126,13 @@ near_line_end:
 pieces_line:
 	.ascii	"init: what a file on the disk of /data let go of in small parts is the host's again\n"
 pieces_line_end:
+tree_path:
+	.asciz	"/data/tree"
+	.balign	8
+/* A struct fsverity_enable_arg: version 1, SHA-256, blocks of 4 KiB, no salt and no signature. */
+tree_wanted:
+	.long	1, 1, 4096, 0
+	.skip	112
 left_path:
 	.asciz	"/data/left"
 near_path:

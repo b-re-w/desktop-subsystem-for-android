@@ -436,6 +436,27 @@ static long data_host(struct inode *inode, bool make)
 	return open;
 }
 
+/*
+ * Cuts the host's file of `inode` at the page of the file's end, and says whether it did. fs-verity's
+ * tree is after the end, also while it is made. The caller holds the inode's lock, or is the first to
+ * open the host's file, and host_lock.
+ */
+static bool data_cut_end(struct inode *inode, unsigned long host)
+{
+	struct data_inode *di = DI(inode);
+	loff_t end = round_up(i_size_read(inode), PAGE_SIZE);
+	struct hosted_about about;
+
+	if (IS_VERITY(inode) || di->verity_busy || di->host_end <= end)
+		return false;
+	/* It is shorter than host_end when a write there failed, and is not made longer here. */
+	if (hosted_host->file_about(host, &about) ||
+	    (about.size > end && hosted_host->file_resize(host, end)))
+		return false;
+	di->host_end = end;
+	return true;
+}
+
 /* Closes the host's file when nothing uses it and nothing waits to be done with it. */
 static void data_host_idle(struct inode *inode)
 {
@@ -2628,6 +2649,7 @@ static int data_end_enable_verity(struct file *filp, const void *desc, size_t de
 	};
 	struct dentry *lower;
 	const struct cred *old;
+	bool placed = false;
 	int err;
 
 	if (!desc) {
@@ -2649,6 +2671,7 @@ static int data_end_enable_verity(struct file *filp, const void *desc, size_t de
 			inode_lock(di->lower);
 			err = __vfs_setxattr_noperm(&nop_mnt_idmap, lower, VERITY_PLACE, &place,
 						    sizeof(place), 0);
+			placed = !err;
 			inode_unlock(di->lower);
 			mnt_drop_write(fs->lower_mnt);
 		}
@@ -2668,8 +2691,11 @@ undo:
 	truncate_inode_pages_range(inode->i_mapping, data_verity_pos(inode), -1);
 	mutex_lock(&di->host_lock);
 	di->tail_clean = false;
-	mutex_unlock(&di->host_lock);
 	di->verity_busy = false;
+	/* What was written of the tree goes. ext4 may have the place of a whole one. */
+	if (di->host && !placed)
+		data_cut_end(inode, di->host);
+	mutex_unlock(&di->host_lock);
 	return err;
 }
 
@@ -2891,18 +2917,13 @@ free:
 static void data_trim(struct inode *inode)
 {
 	struct data_inode *di = DI(inode);
-	loff_t end;
 	long host;
 
 	inode_lock(inode);
 	mutex_lock(&di->host_lock);
-	end = round_up(i_size_read(inode), PAGE_SIZE);
 	host = data_host(inode, false);
-	if (host > 0 && !IS_VERITY(inode) && di->host_end > end &&
-	    !hosted_host->file_resize(host, end)) {
-		di->host_end = end;
+	if (host > 0 && data_cut_end(inode, host))
 		di->tail_clean = true;
-	}
 	mutex_unlock(&di->host_lock);
 	inode_unlock(inode);
 	data_host_idle(inode);
