@@ -3,6 +3,9 @@ import XCTest
 
 /// A dsa that answers each command line with the answers the test queued for it, in order; the
 /// last one stays. The update request can be held until the test lets it go.
+/// It runs where the tests run: they look at what it holds while the request is still going, and
+/// two threads in it at once ended the test program.
+@MainActor
 final class SequenceCli: DsaCli {
     private var answers: [String: [CliResult]] = [:]
     private(set) var calls: [String] = []

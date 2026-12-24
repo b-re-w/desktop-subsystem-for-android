@@ -170,17 +170,17 @@
  *
  * Then it checks the guest's data: 39. it mounts an ext4 from a third disk, and over it a file
  * system whose files hold their bytes in files of the host's folder. It adds a key and has a
- * folder encrypted with it. A file it wrote and synced the last time the kernel ran is there
- * with what it holds; the first time, it writes and syncs one, and the kernel ends without
- * unmounting anything. It writes 8 MiB to a file and reads them again, and the kernel has no
- * less free memory than before. A page it maps holds the file, and what it writes there is in
- * the file after it unmaps it. Mapped whole and read in order, the file is read from the host
- * many pages at a time: an eighth as many reads as pages at most, as /proc/self/mountstats
- * counts them. The host's file of that file holds none of what it wrote, only
- * cipher text. A file it removes leaves its host's file, empty, for the next file of the
- * number. The ext4 is mounted with `discard`, as Android's is: a block of the disk that held a
- * file reads as zeros once the file is removed, as the host has its room again.
- * tests/disk.sh makes the disk; a kernel that was given none passes over the check.
+ * folder encrypted with it. A file it wrote and synced the last time the kernel ran is there with
+ * what it holds; the first time, it writes and syncs one, and the kernel ends without unmounting
+ * anything. It writes 8 MiB to a file and reads them again, and the kernel has no more pages of
+ * files than before, nor fewer free ones. A page it maps holds the file, and what it writes there
+ * is in the file after it unmaps it. Mapped whole and read in order, the file is read from the
+ * host many pages at a time: an eighth as many reads as pages at most, as /proc/self/mountstats
+ * counts them. The host's file of that file holds none of what it wrote, only cipher text. A file
+ * it removes leaves its host's file, empty, for the next file of the number. The ext4 is mounted
+ * with `discard`, as Android's is: a block of the disk that held a file reads as zeros once the
+ * file is removed, as the host has its room again. tests/disk.sh makes the disk; a kernel that was
+ * given none passes over the check.
  *
  * Given the word "full" by the kernel's command line, it is on a host's volume that is full, and
  * ends with the thirty-ninth check, with status 8: it makes folders until it is told that there is
@@ -693,7 +693,13 @@
 #define DATA_PLAIN	0x4e49414c50585344	/* "DSXPLAIN" */
 #define DATA_MARK	0x4b52414d4b52414d	/* "MARKMARK" */
 #define DATA_CHUNKS	128
-/* Where in this file the thirty-ninth check is, for what it says when it fails there. */
+/*
+ * The most pages the kernel may have more of after the data's file is written and read, a quarter
+ * of the file: the disk's own blocks about the file, and what the kernel keeps to work with files,
+ * are far fewer.
+ */
+#define DATA_KEPT	((2 << 20) / PAGE)
+/* Where in this file a check is, for what it says when it fails there. */
 #define DATA_STEP	movl	$__LINE__, data_step(%rip)
 #define DATA_KEPT_AT	5000
 /* The most memory a kernel is given that runs this program. */
@@ -3085,7 +3091,10 @@ probed_fault_after:
 	jge	4f
 	decl	%ebp
 	jnz	1b
-	jmp	failed
+	DATA_STEP
+	leaq	(%r14,%rax), %rdx
+	movq	%r14, %rax
+	jmp	counts_failed
 4:
 
 	/*
@@ -3526,6 +3535,17 @@ probed_fault_after:
 	syscall
 
 	/* 8 MiB written and read again, which the kernel keeps none of. */
+	movl	$172, %ebx
+	DATA_STEP
+	call	file_pages
+	testq	%rax, %rax
+	js	data_failed
+	movq	%rax, %r14
+	DATA_STEP
+	call	free_pages
+	testq	%rax, %rax
+	js	data_failed
+	movq	%rax, free_before(%rip)
 	leaq	text(%rip), %rdi
 	movabsq	$DATA_PLAIN, %rax
 	movl	$(TEXT_SIZE / 8), %ecx
@@ -3553,10 +3573,6 @@ probed_fault_after:
 	syscall
 	testq	%rax, %rax
 	jnz	data_failed
-	DATA_STEP
-	call	free_memory
-	movq	%rax, %r14
-	movq	%rax, data_free_before(%rip)
 	xorl	%r13d, %r13d
 5:	movl	$17, %eax		/* pread64 */
 	movq	%r12, %rdi
@@ -3572,15 +3588,11 @@ probed_fault_after:
 	incl	%r13d
 	cmpl	$DATA_CHUNKS, %r13d
 	jb	5b
-	DATA_STEP
-	call	free_memory
-	movq	%rax, data_free_after(%rip)
-	call	say_data_free
-	movq	data_free_after(%rip), %rax
-	subq	%rax, %r14
-	cmpq	$(2 << 20), %r14
-	jg	data_failed
 	/* All the memory there is, is what the kernel was given, not what the host has. */
+	movl	$99, %eax		/* sysinfo */
+	leaq	usage(%rip), %rdi
+	DATA_STEP
+	syscall
 	movl	usage + 104(%rip), %eax		/* mem_unit */
 	imulq	usage + 32(%rip), %rax		/* totalram */
 	movabsq	$MOST_GIVEN, %rcx
@@ -3592,6 +3604,26 @@ probed_fault_after:
 	call	count
 	cmpq	$(TEXT_SIZE / 8), %rax
 	jne	data_failed
+	DATA_STEP
+	call	file_pages
+	testq	%rax, %rax
+	js	data_failed
+	movq	%rax, %rdx
+	movq	%r14, %rax
+	movq	%rdx, %rcx
+	subq	%rax, %rcx
+	cmpq	$DATA_KEPT, %rcx
+	jg	counts_failed
+	DATA_STEP
+	call	free_pages
+	testq	%rax, %rax
+	js	data_failed
+	movq	%rax, %rdx
+	movq	free_before(%rip), %rax
+	movq	%rax, %rcx
+	subq	%rdx, %rcx
+	cmpq	$DATA_KEPT, %rcx
+	jg	counts_failed
 	movl	$1, %eax		/* write */
 	movl	$1, %edi
 	leaq	kept_none_line(%rip), %rsi
@@ -6801,6 +6833,39 @@ data_failed:
 	rep movsb
 	movq	%r14, %rax
 	negq	%rax
+	call	hex
+	movb	$'\n', (%rdi)
+	incq	%rdi
+	leaq	failure_room(%rip), %rsi
+	movq	%rdi, %rdx
+	subq	%rsi, %rdx
+	movl	$1, %eax		/* write */
+	movl	$1, %edi
+	syscall
+	jmp	failed
+
+/*
+ * What was counted moved too far or not far enough from rax to rdx: it says the line of this file
+ * and both numbers, then fails with the code in ebx.
+ */
+counts_failed:
+	movq	%rax, %r14
+	movq	%rdx, %r13
+	leaq	failure_room(%rip), %rdi
+	leaq	counts_failure(%rip), %rsi
+	movl	$(counts_failure_end - counts_failure), %ecx
+	rep movsb
+	movl	data_step(%rip), %eax
+	call	hex
+	leaq	counts_first(%rip), %rsi
+	movl	$(counts_first_end - counts_first), %ecx
+	rep movsb
+	movq	%r14, %rax
+	call	hex
+	leaq	counts_then(%rip), %rsi
+	movl	$(counts_then_end - counts_then), %ecx
+	rep movsb
+	movq	%r13, %rax
 	call	hex
 	movb	$'\n', (%rdi)
 	incq	%rdi
@@ -10960,16 +11025,23 @@ read_whole:
  */
 data_reads:
 	leaq	mountstats_path(%rip), %rdi
+	leaq	reads_word(%rip), %r10
+	movl	$(reads_word_end - reads_word), %r9d
+/* The number after the r9 bytes at r10 in the file named at rdi. */
+number_after:
 	call	read_whole
 	js	3f
+/* The same in the r15 bytes read into text already. */
+number_in_text:
+	movq	%r9, %r11
 	leaq	text(%rip), %rdi
 	leaq	(%rdi,%r15), %r8
-	subq	$(reads_word_end - reads_word), %r8
+	subq	%r11, %r8
 1:	cmpq	%r8, %rdi
 	ja	3f
 	movq	%rdi, %r9
-	leaq	reads_word(%rip), %rsi
-	movl	$(reads_word_end - reads_word), %ecx
+	movq	%r10, %rsi
+	movq	%r11, %rcx
 	repe cmpsb
 	je	2f
 	leaq	1(%r9), %rdi
@@ -10991,15 +11063,38 @@ data_reads:
 3:	movq	$-1, %rax
 	ret
 
-/* The kernel's free memory in bytes, in rax. */
-free_memory:
-	movl	$99, %eax		/* sysinfo */
-	leaq	usage(%rip), %rdi
-	syscall
-	movq	usage + 40(%rip), %rax	/* freeram */
-	movl	usage + 104(%rip), %ecx	/* mem_unit */
-	imulq	%rcx, %rax
-	ret
+/*
+ * How many pages of files the kernel keeps, those of the disks below them among them, in rax;
+ * negative when it does not say. It is the kernel's own count: the free memory that sysinfo() and
+ * /proc/meminfo say is the host's. Leaves what it read in text.
+ */
+file_pages:
+	leaq	vmstat_path(%rip), %rdi
+	leaq	file_pages_word(%rip), %r10
+	movl	$(file_pages_word_end - file_pages_word), %r9d
+	jmp	number_after
+
+/*
+ * How many pages the kernel has free, in rax; negative when it does not say. It is every page its
+ * allocator was given less every page it handed out: nr_free_pages leaves out the free pages on
+ * the processors' own lists, and those that are off the lists while the host is told of them, so
+ * it falls for a moment by as much as all of them. Leaves what it read in text.
+ */
+free_pages:
+	leaq	vmstat_path(%rip), %rdi
+	leaq	taken_word(%rip), %r10
+	movl	$(taken_word_end - taken_word), %r9d
+	call	number_after
+	testq	%rax, %rax
+	js	1f
+	movq	%rax, %rdx
+	leaq	freed_word(%rip), %r10
+	movl	$(freed_word_end - freed_word), %r9d
+	call	number_in_text
+	testq	%rax, %rax
+	js	1f
+	subq	%rdx, %rax
+1:	ret
 
 /* The path in host_path of the host's file that holds what the file of inode rax holds. */
 contents_path:
@@ -11040,31 +11135,6 @@ hex:
 	incq	%rdi
 	cmpq	%r9, %rsi
 	jb	2b
-	ret
-
-
-/* Says the free memory before and after /data read 8 MiB, and how much less it may be after. */
-say_data_free:
-	leaq	failure_room(%rip), %rdi
-	leaq	data_free_text(%rip), %rsi
-	movl	$(data_free_text_end - data_free_text), %ecx
-	rep movsb
-	movq	data_free_before(%rip), %rax
-	call	hex
-	leaq	data_free_then(%rip), %rsi
-	movl	$(data_free_then_end - data_free_then), %ecx
-	rep movsb
-	movq	data_free_after(%rip), %rax
-	call	hex
-	leaq	data_free_limit(%rip), %rsi
-	movl	$(data_free_limit_end - data_free_limit), %ecx
-	rep movsb
-	leaq	failure_room(%rip), %rsi
-	movq	%rdi, %rdx
-	subq	%rsi, %rdx
-	movl	$1, %eax		/* write */
-	movl	$1, %edi
-	syscall
 	ret
 
 /* How many times the rdx bytes at rsi are in the r15 bytes read into text. */
@@ -11593,15 +11663,6 @@ full_number:
 kept_none_line:
 	.ascii	"init: /data read 8 MiB and the kernel kept none of it\n"
 kept_none_line_end:
-data_free_text:
-	.ascii	"init: /data free memory before the read 0x"
-data_free_text_end:
-data_free_then:
-	.ascii	", after 0x"
-data_free_then_end:
-data_free_limit:
-	.ascii	" bytes; it may be 0x200000 less\n"
-data_free_limit_end:
 cipher_line:
 	.ascii	"init: /data's host files hold only cipher text\n"
 cipher_line_end:
@@ -11690,6 +11751,26 @@ data_failure_end:
 data_returned:
 	.ascii	" of init.S, the call there returning minus 0x"
 data_returned_end:
+counts_failure:
+	.ascii	"init: failed at line 0x"
+counts_failure_end:
+counts_first:
+	.ascii	" of init.S, which counted 0x"
+counts_first_end:
+counts_then:
+	.ascii	" and then 0x"
+counts_then_end:
+vmstat_path:
+	.asciz	"/proc/vmstat"
+file_pages_word:
+	.ascii	"nr_file_pages "
+file_pages_word_end:
+taken_word:
+	.ascii	"pgalloc_normal "
+taken_word_end:
+freed_word:
+	.ascii	"pgfree "
+freed_word_end:
 reads_word:
 	.ascii	"fstype hosted_data reads "
 reads_word_end:
@@ -12419,15 +12500,13 @@ hex_room:
 	.skip	16
 data_step:
 	.skip	8
-data_free_before:
-	.skip	8
-data_free_after:
-	.skip	8
 /* Of the last fault: the signal, the stack, si_addr, CR2, the exception and its error code; then xmm0 and r12 after it. */
 fault_told:
 	.skip	64
 failure_room:
 	.skip	320
+free_before:
+	.skip	8
 usage:
 	.skip	USAGE_SIZE
 seen:
