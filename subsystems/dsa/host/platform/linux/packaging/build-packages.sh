@@ -2,7 +2,7 @@
 # Builds the Linux packages of DSA, a .deb and an .rpm, from programs already built.
 #
 #   build-packages.sh --bin-dir <cargo release folder> --version <x.y.z[-dev.n]> --out <folder>
-#                     --vm-programs <folder> [--licenses <folder>]
+#                     --hosted-kernel <vmlinux> --vm-programs <folder> [--licenses <folder>]
 #                     (--kernel <file> | --placeholder-kernel) [--image-dir <folder>]
 #                     --image-list-url <url> --trusted-key <hex public key>
 #                     (--repo-key <armored public key> | --no-repo) [--repo-url <url>]
@@ -13,9 +13,16 @@
 # The packages install the same things:
 #
 #   /usr/lib/dsa/bin/        dsa, dsa-linux-hostd, dsa-devices and the other host programs,
-#                            and crosvm and passt, which run the Android VM and its network
+#                            with dsa-kernel, which runs Android's kernel as a program of the
+#                            computer, and dsa-process, the program of each of Android's
+#                            processes, and crosvm and passt, which run the Android VM of a
+#                            configuration that names no kernel process
 #   /usr/bin/dsa             the command line client
-#   /usr/lib/dsa/vm/         the guest kernel (bzImage, or Image on arm64)
+#   /usr/lib/dsa/kernel/vmlinux
+#                            the kernel dsa-kernel runs
+#   /usr/lib/dsa/installed-package.json
+#                            what this package carries, for a configuration an upgrade kept
+#   /usr/lib/dsa/vm/         the VM's kernel (bzImage, or Image on arm64)
 #   /var/lib/dsa/images/<version>/
 #                            the Android image the first start uses, when one is given, in
 #                            the service's update store (see below)
@@ -65,6 +72,13 @@
 #                            which make user namespaces
 #   /usr/share/doc/<package> the licences, crosvm's crate list and passt's source
 #
+# --hosted-kernel is the kernel Android runs with: the vmlinux .github/actions/hosted-kernel builds
+# for the packages' processor. The folder of --bin-dir holds dsa-kernel and dsa-process beside the
+# other programs. A package without any of the three could not start Android, so it is not made.
+# The configuration names them (kernel_process). An upgrade keeps a configuration the user
+# edited, which an older package may have written for the VM, so installed-package.json, which
+# every package replaces, names them too and the service follows it.
+#
 # --vm-programs is the folder subsystems/dsa/host/platform/linux/crosvm/build.sh filled: crosvm, passt,
 # passt-source.tar.gz and crosvm-crates.txt. --licenses is a bundle generate-licenses.py made.
 #
@@ -72,8 +86,8 @@
 # (address-boundaries.bin and NOTICE.txt). Without it this script runs build-geodata.py, which
 # downloads its pinned sources once into .scratch/geodata in the repository.
 #
-# --placeholder-kernel puts an empty kernel in the package, for testing the package before a
-# kernel is built. An image folder is one made by subsystems/dsa/guest/image/make-image.py, with its
+# --placeholder-kernel puts an empty VM's kernel in the package, for testing the package before
+# that kernel is built. An image folder is one made by subsystems/dsa/guest/image/make-image.py, with its
 # image.json.
 #
 # The service updates the Android image itself, as on every host: the package itself is
@@ -96,6 +110,7 @@ bin_dir=""
 version=""
 out=""
 kernel=""
+hosted_kernel=""
 placeholder_kernel=0
 image_dir=""
 image_list_url=""
@@ -122,6 +137,7 @@ while [[ $# -gt 0 ]]; do
         --version) version="$2"; shift 2 ;;
         --out) out="$2"; shift 2 ;;
         --kernel) kernel="$2"; shift 2 ;;
+        --hosted-kernel) hosted_kernel="$2"; shift 2 ;;
         --placeholder-kernel) placeholder_kernel=1; shift ;;
         --image-dir) image_dir="$2"; shift 2 ;;
         --image-list-url) image_list_url="$2"; shift 2 ;;
@@ -162,9 +178,14 @@ case "$arch" in
     *) die "the architecture is amd64 or arm64, not $arch" ;;
 esac
 if [[ -z "$kernel" && "$placeholder_kernel" -eq 0 ]]; then
-    die "name the guest kernel with --kernel (or --placeholder-kernel for a package test)"
+    die "name the VM's kernel with --kernel (or --placeholder-kernel for a package test)"
 fi
 [[ -x "$bin_dir/dsa" ]] || die "$bin_dir has no dsa"
+for program in dsa-kernel dsa-process; do
+    [[ -x "$bin_dir/$program" ]] \
+        || die "$bin_dir has no $program, and Android cannot start without it (cargo build -p dsa-host-kernel)"
+done
+[[ -s "$hosted_kernel" ]] || die "name the kernel Android runs with, a vmlinux, with --hosted-kernel"
 if [[ "$no_repo" -eq 1 ]]; then
     [[ -z "$repo_key" ]] || die "--repo-key and --no-repo exclude each other"
 else
@@ -221,8 +242,9 @@ has_program() {
     [[ -x "$stage/usr/lib/dsa/bin/$1" ]]
 }
 
-# The guest kernel and the Android image.
-install -d "$stage/usr/lib/dsa/vm"
+# The kernel Android runs with, the VM's kernel and the Android image.
+install -d "$stage/usr/lib/dsa/kernel" "$stage/usr/lib/dsa/vm"
+install -m 0644 "$hosted_kernel" "$stage/usr/lib/dsa/kernel/vmlinux"
 if [[ -n "$kernel" ]]; then
     install -m 0644 "$kernel" "$stage/usr/lib/dsa/vm/$kernel_name"
 else
@@ -251,18 +273,25 @@ if [[ -n "$image_dir" ]]; then
     done
 fi
 
-# The service's configuration (dsa-hostd.json.in).
+# The service's configuration (dsa-hostd.json.in), and what the package carries
+# (installed-package.json.in).
 install -d "$stage/etc/dsa"
-sed -e "s|@KERNEL_NAME@|$kernel_name|g" -e "s|@IMAGE_VERSION@|$image_version|g" \
-    -e "s|@ANDROID_MAJOR@|$image_major|g" -e "s|@BUILD@|$image_build|g" \
-    -e "s|@IMAGE_LIST_URL@|$image_list_url|g" -e "s|@TRUSTED_KEY@|$trusted_key|g" \
-    -e "s|@CHANNEL@|$channel|g" "$here/dsa-hostd.json.in" > "$stage/etc/dsa/dsa-hostd.json"
-if grep -q '@' "$stage/etc/dsa/dsa-hostd.json"; then
-    die "dsa-hostd.json.in has a placeholder this script does not fill"
-fi
-jq -e '.first_image and .update.list_url' "$stage/etc/dsa/dsa-hostd.json" >/dev/null \
+fill_in() {
+    sed -e "s|@KERNEL_NAME@|$kernel_name|g" -e "s|@IMAGE_VERSION@|$image_version|g" \
+        -e "s|@ANDROID_MAJOR@|$image_major|g" -e "s|@BUILD@|$image_build|g" \
+        -e "s|@IMAGE_LIST_URL@|$image_list_url|g" -e "s|@TRUSTED_KEY@|$trusted_key|g" \
+        -e "s|@CHANNEL@|$channel|g" "$here/$1" > "$2"
+    if grep -q '@' "$2"; then
+        die "$1 has a placeholder this script does not fill"
+    fi
+    chmod 0644 "$2"
+}
+fill_in dsa-hostd.json.in "$stage/etc/dsa/dsa-hostd.json"
+fill_in installed-package.json.in "$stage/usr/lib/dsa/installed-package.json"
+jq -e '.first_image and .update.list_url and .kernel_process' "$stage/etc/dsa/dsa-hostd.json" >/dev/null \
     || die "the service's configuration does not parse"
-chmod 0644 "$stage/etc/dsa/dsa-hostd.json"
+jq -e '.first_image and .kernel_process' "$stage/usr/lib/dsa/installed-package.json" >/dev/null \
+    || die "the package's record of what it carries does not parse"
 
 # systemd, udev and the kernel modules.
 install -d "$stage/usr/lib/systemd/system" "$stage/usr/lib/systemd/user" \
@@ -569,8 +598,8 @@ fi
 EOF
 
 summary="Runs Android apps in windows of their own on the desktop"
-description="Desktop Subsystem for Android (DSA) runs Android in a dedicated lightweight VM
-and shows each Android task as a real desktop window, with the computer's
+description="Desktop Subsystem for Android (DSA) runs Android's kernel as a program of this
+computer and shows each Android task as a real desktop window, with the computer's
 sound, cameras, location, sensors, printers and folders lent to its apps."
 
 if [[ "$make_deb" -eq 1 ]]; then
@@ -635,6 +664,7 @@ if [[ "$make_rpm" -eq 1 ]]; then
         done
         echo "%dir /usr/lib/dsa"
         echo "%dir /usr/lib/dsa/bin"
+        echo "%dir /usr/lib/dsa/kernel"
         echo "%dir /usr/lib/dsa/vm"
         echo "%dir /usr/lib/dsa/geodata"
         if [[ -d var/lib/dsa/images ]]; then
