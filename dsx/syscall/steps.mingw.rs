@@ -16,10 +16,6 @@ impl Steps {
         step()
     }
 
-    #[cfg(target_arch = "aarch64")]
-    #[inline(always)]
-    pub fn after(&mut self, _before: Self) {}
-
     #[inline(always)]
     pub fn say(&self) {}
 }
@@ -64,12 +60,6 @@ mod counted {
                 None => took.push((name, 1, spent)),
             }
             done
-        }
-
-        /// Puts what came `before` this was there in front.
-        #[cfg(target_arch = "aarch64")]
-        pub fn after(&mut self, before: Self) {
-            self.took().splice(..0, std::mem::take(&mut *before.took()));
         }
 
         /// Says it, once, as the guest's code has run for the first time.

@@ -11,7 +11,7 @@ use crate::tie::Tie;
 use crate::Start;
 use dsx_memory::{Changes, Peer, Pool, PAGE, VIEW};
 use dsx_syscall::channel::{Names, Socket};
-use dsx_syscall::{Channel, Reply, Stops};
+use dsx_syscall::{Channel, Compartment, Reply, Stops};
 use std::ffi::c_void;
 use std::fs::File;
 use std::io::{Result, Write};
@@ -661,6 +661,7 @@ fn hand_over(
         changes_pages,
         own_at,
         barriers: 0,
+        platform: Compartment::platform().map_err(std::io::Error::other)?,
     };
     input.write_all(start.to_line().as_bytes())?;
     Ok((peer, own_at, (piece, made)))

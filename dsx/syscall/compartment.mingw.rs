@@ -844,6 +844,20 @@ type SetArea = unsafe extern "system" fn(
     u32,
 ) -> windows_sys::core::HRESULT;
 
+impl crate::compartment::Compartment {
+    /// What the platform gives every compartment of this computer, as numbers for a process that
+    /// is to have one: none, since an x86-64 processor says all that is needed itself.
+    pub fn platform() -> Result<Vec<u64>, Error> {
+        Ok(Vec::new())
+    }
+
+    /// Tells this process what [`Compartment::platform`](Self::platform) said in another one of
+    /// this computer. `false` when the numbers are not that.
+    pub fn know(platform: &[u64]) -> bool {
+        platform.is_empty()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
