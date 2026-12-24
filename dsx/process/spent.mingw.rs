@@ -120,6 +120,7 @@ pub struct Passed {
     slow_views: SlowViews,
     named: u64,
     let_go: u64,
+    own: Given,
 }
 
 impl Passed {
@@ -130,6 +131,11 @@ impl Passed {
             let_go,
             ..self
         }
+    }
+
+    /// The pass gave the process pages of its own, as `own` counted them.
+    pub fn with_own(self, own: Given) -> Self {
+        Self { own, ..self }
     }
 
     /// Counts the pass for the thread of `channel`, which made it, in a build that counts.
@@ -154,7 +160,14 @@ impl Passed {
                 _channel.did(times, count.0);
                 _channel.did(took, ns(count.1));
             }
+            if self.locked >= SLOW {
+                _channel.did(Work::LockedLong, 1);
+                _channel.did(Work::LockedLongly, ns(self.locked));
+            }
             for (work, more) in [
+                (Work::Owned, self.own.times),
+                (Work::OwnedNext, self.own.next),
+                (Work::OwnedNear, self.own.near),
                 (Work::Passes, 1),
                 (Work::Changes, self.changes),
                 (Work::Applied, ns(self.took)),
@@ -192,6 +205,48 @@ pub fn ran(_channel: &Channel, _thread: &Thread<'_>, _from: Option<Instant>) {
         _channel.did(Work::Ran, since(_from).as_nanos() as u64);
         _channel.did(Work::LeftForHost, _thread.left_for_host());
     }
+}
+
+/// How often a thread was given pages of the process's own, and where they came to be beside those
+/// it was given before: whether one answer for several pages would have been for pages it uses.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct Given {
+    times: u64,
+    next: u64,
+    near: u64,
+}
+
+/// The pages of the process's own a thread was given last, each run by where it begins and ends.
+/// A thread goes on in a few places at once, such as what it copies to and what it notes of it.
+#[derive(Clone, Copy, Default)]
+struct Lately {
+    runs: [(u64, u64); 8],
+    oldest: usize,
+}
+
+impl Lately {
+    fn given(&mut self, guest: u64, pages: u64, counted: &mut Given) {
+        let (from, to) = (guest, guest + pages * dsx_memory::PAGE);
+        let block = |at: u64| at / dsx_memory::VIEW;
+        let mut runs = self.runs.iter().filter(|(start, end)| start != end);
+        counted.times += 1;
+        if (runs.clone()).any(|&(start, end)| end == from || start == to) {
+            counted.next += 1;
+        } else if runs
+            .any(|&(start, end)| block(start) <= block(from) && block(from) <= block(end - 1))
+        {
+            counted.near += 1;
+        }
+        self.runs[self.oldest] = (from, to);
+        self.oldest = (self.oldest + 1) % self.runs.len();
+    }
+}
+
+/// Counts in `counted` that the calling thread was given `pages` pages of the process's own at
+/// `guest`.
+pub fn given(guest: u64, pages: u64, counted: &mut Given) {
+    thread_local!(static LATELY: RefCell<Lately> = RefCell::default());
+    LATELY.with_borrow_mut(|lately| lately.given(guest, pages, counted));
 }
 
 /// A call in a pass that took longer waited for something: no such call has that much to do.
@@ -537,6 +592,30 @@ impl Spent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nfr4_pages_given_beside_or_near_the_last_ones_are_told_from_others() {
+        let (page, block) = (dsx_memory::PAGE, dsx_memory::VIEW);
+        let (mut lately, mut counted) = (Lately::default(), Given::default());
+        let of = |times, next, near| Given { times, next, near };
+        let mut given = |at, pages| {
+            lately.given(at, pages, &mut counted);
+            counted
+        };
+        assert_eq!(given(16 * block, 2), of(1, 0, 0));
+        // Right after them, right before them, and in their 64 KiB.
+        assert_eq!(given(16 * block + 2 * page, 1), of(2, 1, 0));
+        assert_eq!(given(16 * block - page, 1), of(3, 2, 0));
+        assert_eq!(given(16 * block + 9 * page, 1), of(4, 2, 1));
+        // Elsewhere, and in the first place again after that.
+        assert_eq!(given(90 * block, 1), of(5, 2, 1));
+        assert_eq!(given(16 * block + 3 * page, 1), of(6, 3, 1));
+        // Eight others later the first is forgotten.
+        for other in 0..8 {
+            given((200 + 2 * other) * block, 1);
+        }
+        assert_eq!(given(90 * block + page, 1), of(15, 3, 1));
+    }
 
     #[test]
     fn nfr1_a_process_counts_the_calls_and_the_clocks_of_every_thread_that_ended() {
