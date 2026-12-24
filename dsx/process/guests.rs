@@ -1909,6 +1909,24 @@ impl<H: Host> Space<H> {
         true
     }
 
+    /// The process of this space goes on in `next`, which has none. What came for the old program
+    /// meanwhile went with it, but for the pieces that the kernel let go of: the process has those
+    /// until it is told, whichever program it runs, and they are taken before a change of `next`
+    /// may give it new ones there.
+    fn goes_on_in(&mut self, next: &mut Self) {
+        let taken = (self.late.drain(..)).filter(|change| matches!(change, Change::Take { .. }));
+        for change in taken.rev() {
+            next.late.push_front(change);
+        }
+        self.queue = None;
+        next.queue = Some(Changes::new(
+            next.memory.clone(),
+            next.queue_at,
+            next.queue_pages,
+        ));
+        next.guest = self.guest.take();
+    }
+
     /// Moves late changes into the queue while it has room. `true` when none is left.
     fn queue_late(&mut self) -> bool {
         self.files_full = false;
@@ -2483,9 +2501,6 @@ impl<H: Host> Spaces for Guests<H> {
             to,
             started: std::time::Instant::now(),
         };
-        let Some(memory) = self.memory.get() else {
-            return;
-        };
         let (known, old, next) = {
             let held = self.held();
             let mut theirs = held.threads.iter().filter(|(_, (space, _))| *space == from);
@@ -2544,11 +2559,7 @@ impl<H: Host> Spaces for Guests<H> {
         if !passed {
             return;
         }
-        // What came for the old program meanwhile went with it.
-        old.late.clear();
-        old.queue = None;
-        next.queue = Some(Changes::new(memory.clone(), changes_at, changes_pages));
-        next.guest = old.guest.take();
+        old.goes_on_in(&mut next);
         // The host's code runs there, and does not move.
         next.kept = std::mem::take(&mut old.kept);
         next.level = old.level;
@@ -3461,6 +3472,28 @@ mod tests {
         // The piece, and what it is for.
         assert_eq!(space.queue.as_ref().unwrap().written(), 2);
         assert!(guest.has_any_piece(VIEW));
+    }
+
+    /// The kernel lets go of a piece while its process goes on with another program: the process
+    /// has it still, so it is told in the new program's queue, before anything else there.
+    #[test]
+    fn nfr1_a_piece_that_went_while_a_process_took_a_new_program_is_let_go_of() {
+        let (mut old, guest) = space_with_pieces();
+        old.change(pools(VIEW));
+        old.passing = true;
+        assert!(guest.piece_gone(VIEW, 7));
+        old.change(Change::Take { at: VIEW });
+        old.change(pools(2 * VIEW));
+
+        let mut next: Space<PieceHost> = Space::new(old.memory.clone(), PAGE, 1, None);
+        next.change(pools(VIEW));
+        old.goes_on_in(&mut next);
+        assert!(old.late.is_empty() && old.guest.is_none());
+        assert_eq!(
+            next.late,
+            [Change::Take { at: VIEW }, pools(VIEW)],
+            "the old piece goes before the new one comes, and the old program's page is not there"
+        );
     }
 
     #[test]
