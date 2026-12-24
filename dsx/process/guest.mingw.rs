@@ -31,8 +31,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 /// A host thread runs a guest thread's code in the compartment and waits; what it needs of
 /// its own stack is small and does not grow with the guest's. The threads that sleep on the
 /// line of stops and on the control channel have the same: they reach the compartment too, and
-/// the one who reaches a compartment that rests makes it again, which takes the host about
-/// 70 KiB of the stack. What a thread does not use is address space and no memory.
+/// the one who reaches a compartment that rests makes it again. Of 736 threads of a running
+/// Android none had used more than 56 KiB. What a thread does not use is address space and no memory.
 const HOST_STACK: usize = 256 << 10;
 
 /// How long all threads of the process wait before it gives up its compartment, a few MiB of
