@@ -218,6 +218,19 @@ def release_apk(project):
     return found[0]
 
 
+# Gradle asks a server that answers with an error of its own three times within three seconds. The
+# LineageOS apps take libraries from raw.githubusercontent.com, which refuses with 503 for longer than
+# that when it has too many connections, so it is asked for about two minutes. Gradle's names for how
+# often, and for the first wait in milliseconds, which doubles each time: for a repository, and for
+# what the build itself fetches.
+GRADLE_ASKS_AGAIN = (
+    "-Dorg.gradle.internal.repository.max.tentatives=8",
+    "-Dorg.gradle.internal.repository.initial.backoff=1000",
+    "-Dorg.gradle.internal.network.retry.max.attempts=8",
+    "-Dorg.gradle.internal.network.retry.initial.backOff=1000",
+)
+
+
 def build(name, out, src=None):
     """Builds the release APK of a Gradle app fetched into `src` and records it in `out`."""
     app = app_entry(name)
@@ -229,7 +242,7 @@ def build(name, out, src=None):
     gradlew = src / "gradlew"
     if os.name != "nt":
         gradlew.chmod(0o755)
-    run(gradlew, "--no-daemon", "--stacktrace", task, cwd=src)
+    run(gradlew, "--no-daemon", "--stacktrace", *GRADLE_ASKS_AGAIN, task, cwd=src)
     return write_record(app, release_apk(src / module if module else src), out)
 
 
