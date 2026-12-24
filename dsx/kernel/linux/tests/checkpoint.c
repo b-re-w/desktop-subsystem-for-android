@@ -43,6 +43,7 @@ typedef unsigned int half;
 #define ANSWER 7
 #define AT_CWD (-100)
 #define READ_WRITE 2
+#define ONLY_WHERE 0x200000	/* O_PATH */
 #define MADE 0100
 #define EMPTIED 01000
 #define ENOENT 2
@@ -236,9 +237,10 @@ static long remove(const char *path)
 	return call(UNLINKAT, AT_CWD, (long)path, 0, 0, 0, 0);
 }
 
+/* It is not opened: to open a name of the kind that .dsx-given has waits for another who does. */
 static int there(const char *path)
 {
-	long file = open_file(path, 0);
+	long file = open_file(path, ONLY_WHERE);
 
 	if (file == -ENOENT)
 		return 0;
