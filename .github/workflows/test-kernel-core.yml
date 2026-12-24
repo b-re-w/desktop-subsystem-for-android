@@ -328,7 +328,14 @@ jobs:
             DSX_TEST_PROCESS_KERNEL="$PWD/target/release/dsx-process-kernel" \
             CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="$GITHUB_WORKSPACE/.github/scripts/kernel/with-node.sh" \
             cargo test -q -p dsx-process --test guest_linux -- --ignored --exact --nocapture \
-            fr49_a_devices_memory_outlives_a_fork_and_goes_with_its_map
+            fr49_a_devices_memory_outlives_a_fork_and_goes_with_its_map \
+            fr49_the_hosts_render_node_and_a_card_of_the_guests_have_their_own_numbers
+          # The host's node has the number the guest's card would take: the card gets the next one.
+          DSX_NODE=renderD0 DSX_TEST_KERNEL_IMAGE="$DSX_KERNEL_OUT/vmlinux" \
+            DSX_TEST_PROCESS_KERNEL="$PWD/target/release/dsx-process-kernel" \
+            CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="$GITHUB_WORKSPACE/.github/scripts/kernel/with-node.sh" \
+            cargo test -q -p dsx-process --test guest_linux -- --ignored --exact --nocapture \
+            fr49_the_hosts_render_node_and_a_card_of_the_guests_have_their_own_numbers
           # Programs in place of others, where the kernel has to place them around the host's pages.
           DSX_TEST_KERNEL_IMAGE="$DSX_KERNEL_OUT/vmlinux" \
             DSX_TEST_PROCESS_KERNEL="$PWD/target/release/dsx-process-kernel" \
@@ -705,7 +712,14 @@ jobs:
             DSX_TEST_PROCESS_KERNEL="$PWD/target/release/dsx-process-kernel" \
             CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER="$GITHUB_WORKSPACE/.github/scripts/kernel/with-node.sh" \
             cargo test -q -p dsx-process --test guest_linux -- --ignored --exact --nocapture \
-            fr49_a_devices_memory_outlives_a_fork_and_goes_with_its_map
+            fr49_a_devices_memory_outlives_a_fork_and_goes_with_its_map \
+            fr49_the_hosts_render_node_and_a_card_of_the_guests_have_their_own_numbers
+          # The host's node has the number the guest's card would take: the card gets the next one.
+          DSX_NODE=renderD0 DSX_TEST_KERNEL_IMAGE="$DSX_KERNEL_OUT/vmlinux" \
+            DSX_TEST_PROCESS_KERNEL="$PWD/target/release/dsx-process-kernel" \
+            CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER="$GITHUB_WORKSPACE/.github/scripts/kernel/with-node.sh" \
+            cargo test -q -p dsx-process --test guest_linux -- --ignored --exact --nocapture \
+            fr49_the_hosts_render_node_and_a_card_of_the_guests_have_their_own_numbers
           # Programs in place of others, where the kernel has to place them around the host's pages.
           DSX_TEST_KERNEL_IMAGE="$DSX_KERNEL_OUT/vmlinux" \
             DSX_TEST_PROCESS_KERNEL="$PWD/target/release/dsx-process-kernel" \

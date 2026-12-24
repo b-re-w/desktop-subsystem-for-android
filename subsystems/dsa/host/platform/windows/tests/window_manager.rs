@@ -580,6 +580,15 @@ fn pr3_compositor_serves_a_gfxstream_client() {
             None
         }
         fn frame(&self, _: u32, _: (u32, u32)) {}
+
+        fn pixels(&self, display_id: u32, width: u32, height: u32, rgba: &[u8]) {
+            let _ = (display_id, width, height, rgba);
+        }
+
+        fn pixel_target(&self, display_id: u32, width: u32, height: u32) -> Option<isize> {
+            let _ = (display_id, width, height);
+            None
+        }
     }
     adapter
         .present_displays(Some(Arc::new(NoWindows)))

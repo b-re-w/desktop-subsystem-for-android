@@ -90,8 +90,9 @@ mod first;
 const NO_NETWORK: &str = "the guest has no network of the host's, as nothing would keep it from \
                           the host's own services";
 
-/// The longest control group folder the container's process is told of.
-const GROUP_ROOM: usize = 4096;
+/// The longest word to go the container's process is given: one byte, and the folder of its
+/// control group. A pipe takes that many at once and gives them at once, or none.
+const GO_ROOM: usize = libc::PIPE_BUF;
 
 /// What a container may do in a folder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -805,6 +806,19 @@ impl Plan {
         })
     }
 
+    /// The descriptors of this program that the container's process builds the container from.
+    fn descriptors(&self) -> Vec<i32> {
+        let places = self.places.iter().filter_map(|(_, _, place)| match place {
+            Place::Bound { from, .. } => Some(from.as_raw_fd()),
+            Place::Link(_) => None,
+        });
+        let io = self
+            .io
+            .into_iter()
+            .flat_map(|(input, output)| [input, output]);
+        places.chain(io).chain(self.opener).collect()
+    }
+
     /// Starts the program in its container: its process, and the container's control group
     /// where it has one.
     fn start(self) -> Result<(Contained, Option<PathBuf>, Option<keeper::Kept>)> {
@@ -872,6 +886,11 @@ impl Plan {
             stack_size: 0,
             tls: 0,
         };
+        // The descriptors the container's process works with, of all this program has.
+        let mut kept = self.descriptors();
+        kept.extend([writing.as_raw_fd(), waiting.as_raw_fd()]);
+        kept.extend(asking.as_ref().map(|(_, theirs)| theirs.as_raw_fd()));
+        kept.sort_unstable();
         // SAFETY: `args` is a whole clone_args of its first version. Without CLONE_VM the child
         // is a copy of this process, as after fork, and runs only `child` below.
         let pid = unsafe {
@@ -890,8 +909,9 @@ impl Plan {
             unsafe {
                 child(
                     &self,
+                    &kept,
                     writing.as_raw_fd(),
-                    (waiting.as_raw_fd(), letting.as_raw_fd()),
+                    waiting.as_raw_fd(),
                     split,
                     asking.as_ref().map_or(-1, |(_, theirs)| theirs.as_raw_fd()),
                 )
@@ -939,7 +959,7 @@ impl Plan {
         let group = folder
             .as_ref()
             .and_then(|folder| c_path(folder).ok())
-            .filter(|folder| folder.as_bytes_with_nul().len() <= GROUP_ROOM);
+            .filter(|folder| folder.as_bytes_with_nul().len() < GO_ROOM);
         let group = group
             .as_ref()
             .map_or(&[][..], |folder| folder.as_bytes_with_nul());
@@ -1250,6 +1270,58 @@ unsafe fn write_file(path: &[u8], bytes: &[u8]) -> bool {
     }
 }
 
+/// Closes every descriptor of this process but its input and outputs and those in `kept`, which
+/// are in order.
+///
+/// # Safety
+///
+/// Nothing in this process uses any other descriptor afterwards. Only plain calls.
+unsafe fn close_others(kept: &[i32]) {
+    let close = |from: i32, to: libc::c_uint| {
+        if from as libc::c_uint <= to {
+            // SAFETY: the caller's contract.
+            unsafe { libc::syscall(libc::SYS_close_range, from, to, 0) };
+        }
+    };
+    let mut from = 3;
+    for &fd in kept.iter().filter(|&&fd| fd >= 3) {
+        close(from, fd as libc::c_uint - 1);
+        from = fd + 1;
+    }
+    close(from, libc::c_uint::MAX);
+}
+
+/// A copy of this process with this thread alone, made by the kernel's own call: 0 in the copy,
+/// below 0 where there is none.
+///
+/// The C library's `fork` first takes every lock of its allocator. In the container's process,
+/// itself a copy of the starter with one of its threads, a lock that another thread held at that
+/// moment is never let go.
+///
+/// # Safety
+///
+/// As [`child`].
+unsafe fn forked() -> libc::pid_t {
+    let args = CloneArgs {
+        flags: 0,
+        pidfd: 0,
+        child_tid: 0,
+        parent_tid: 0,
+        exit_signal: libc::SIGCHLD as u64,
+        stack: 0,
+        stack_size: 0,
+        tls: 0,
+    };
+    // SAFETY: `args` is a whole clone_args of its first version; the caller's contract.
+    unsafe {
+        libc::syscall(
+            libc::SYS_clone3,
+            std::ptr::from_ref(&args),
+            std::mem::size_of::<CloneArgs>(),
+        ) as libc::pid_t
+    }
+}
+
 /// The new process: it becomes the user, makes the namespaces where it did not get them from
 /// clone (`split`), and builds the container around itself, then runs the program.
 ///
@@ -1260,13 +1332,20 @@ unsafe fn write_file(path: &[u8], bytes: &[u8]) -> bool {
 /// Another user's process (`asking` is a socket) asks the starter for its ids over `asking`
 /// once it made its user namespace, as it cannot write them itself (`give_ids`).
 ///
+/// It is a copy of the starter, with a copy of each descriptor the starter has, and keeps those
+/// in `kept` alone, in order.
+///
 /// # Safety
 ///
 /// Called in the child of `clone3` without `CLONE_VM` only. Everything it uses was made before.
+/// Until it runs a program, nothing here or in what it calls may allocate, format, log or call
+/// anything of the C library that takes a lock: any other thread of the starter may have held that
+/// lock when this copy was made, and is not in it to let go.
 unsafe fn child(
     plan: &Plan,
+    kept: &[i32],
     report: i32,
-    (waiting, letting): (i32, i32),
+    waiting: i32,
     split: bool,
     asking: i32,
 ) -> ! {
@@ -1275,25 +1354,23 @@ unsafe fn child(
     unsafe {
         // The program ends when whoever started it does.
         libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0);
+        // The starter's other threads may be starting containers now, and each of them waits
+        // for the end of a pipe or a socket that this process has a copy of.
+        close_others(kept);
         // Nothing runs until the process is in the container's control group, so everything it
         // starts is born there. The word to go says whether the container is on the host's
-        // network, then the folder of the group.
-        libc::close(letting);
-        let mut word = [0u8; GROUP_ROOM + 1];
-        let mut got = 0;
-        while got < word.len() {
-            let read = libc::read(waiting, word[got..].as_mut_ptr().cast(), word.len() - got);
-            if read == 0 {
-                break;
+        // network, then the folder of the group. It is one read, and the pipe's end is not
+        // waited for: another container that is started now may have a copy of the other end.
+        let mut word = [0u8; GO_ROOM];
+        let got = loop {
+            let read = libc::read(waiting, word.as_mut_ptr().cast(), word.len());
+            if read >= 0 {
+                break read as usize;
             }
-            if read < 0 {
-                if *libc::__errno_location() == libc::EINTR {
-                    continue;
-                }
+            if *libc::__errno_location() != libc::EINTR {
                 fail(report, Step::Group);
             }
-            got += read as usize;
-        }
+        };
         libc::close(waiting);
         let network = split && got > 0 && word[0] == 1;
         // A whole path ends in its zero byte; anything else is no group.
@@ -1309,9 +1386,13 @@ unsafe fn child(
             // it, so that it holds nothing of the starter's memory.
             let exe = libc::open(c"/proc/self/exe".as_ptr(), libc::O_PATH | libc::O_CLOEXEC);
             if other_user {
-                if libc::setgroups(plan.groups.len(), plan.groups.as_ptr()) != 0
-                    || libc::setresgid(plan.user.gid, plan.user.gid, plan.user.gid) != 0
-                    || libc::setresuid(plan.user.uid, plan.user.uid, plan.user.uid) != 0
+                let User { uid, gid } = plan.user;
+                let groups = &plan.groups;
+                // The kernel's own calls: the C library's would have its other threads change
+                // too, whose list another thread of the starter may have locked.
+                if libc::syscall(libc::SYS_setgroups, groups.len(), groups.as_ptr()) != 0
+                    || libc::syscall(libc::SYS_setresgid, gid, gid, gid) != 0
+                    || libc::syscall(libc::SYS_setresuid, uid, uid, uid) != 0
                 {
                     fail(report, Step::User);
                 }
@@ -1352,7 +1433,7 @@ unsafe fn child(
             if libc::unshare(libc::CLONE_NEWPID) != 0 {
                 fail(report, Step::Namespaces);
             }
-            let program = libc::fork();
+            let program = forked();
             if program < 0 {
                 fail(report, Step::Namespaces);
             }
@@ -2200,6 +2281,43 @@ const ALLOWED: &[libc::c_long] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What a container's process that did not run its program yet has of the starter's.
+    #[test]
+    fn fr49_a_containers_process_keeps_none_of_the_starters_other_descriptors() {
+        let null = File::open("/dev/null").unwrap();
+        // Places far from every other descriptor, two of them side by side.
+        let at = [700, 701, 704, 705, 710];
+        let had = at.map(|place| {
+            // SAFETY: a copy of a descriptor of this test's, at a place nothing else has.
+            let got = unsafe { libc::fcntl(null.as_raw_fd(), libc::F_DUPFD_CLOEXEC, place) };
+            // SAFETY: made just now, and this test's own.
+            unsafe { OwnedFd::from_raw_fd(got) }
+        });
+        assert_eq!(had.each_ref().map(|it| it.as_raw_fd()), at);
+        let kept = [0, 701, 705];
+        // SAFETY: the child runs only plain calls and ends.
+        let pid = unsafe { libc::fork() };
+        assert!(pid >= 0);
+        if pid == 0 {
+            // SAFETY: as above.
+            unsafe {
+                close_others(&kept);
+                let mut left = 0;
+                for (which, place) in at.iter().chain([&null.as_raw_fd()]).enumerate() {
+                    if libc::fcntl(*place, libc::F_GETFD) >= 0 {
+                        left |= 1 << which;
+                    }
+                }
+                libc::_exit(left)
+            }
+        }
+        let mut status = 0;
+        // SAFETY: this test's own child.
+        assert_eq!(unsafe { libc::waitpid(pid, &mut status, 0) }, pid);
+        assert!(libc::WIFEXITED(status));
+        assert_eq!(libc::WEXITSTATUS(status), 0b01010, "701 and 705 alone");
+    }
 
     #[test]
     fn fr52_the_container_allows_no_call_that_reaches_past_it() {

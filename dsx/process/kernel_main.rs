@@ -65,8 +65,6 @@
 #[cfg_attr(target_os = "macos", path = "kernel_main.macos.rs")]
 mod host;
 
-use std::process::ExitCode;
-
 #[cfg(any(
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
     all(
@@ -199,7 +197,20 @@ fn inside(
     ),
     all(target_os = "macos", target_arch = "aarch64")
 ))]
-fn main() -> ExitCode {
+fn main() {
+    dsx_process::ended::end(ended())
+}
+
+/// Runs what the arguments say, and gives the code to end with.
+#[cfg(any(
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+fn ended() -> u32 {
     use dsx_kernel::links::{Keeper, Program};
     use dsx_kernel::start::{run_image, Ended, Options};
     use dsx_process::guests::Guests;
@@ -209,7 +220,7 @@ fn main() -> ExitCode {
     // The video decoders and the cameras may ask a child of this program what this computer has.
     if let Some(answer) = host::child_answer(&given) {
         print!("{answer}");
-        return ExitCode::SUCCESS;
+        return 0;
     }
     // Before any thread: each one this process makes keeps the host's settings of this one.
     host::prepare();
@@ -287,13 +298,13 @@ fn main() -> ExitCode {
         };
         if known.is_none() {
             eprintln!("{usage}");
-            return ExitCode::from(2);
+            return 2;
         }
     };
     // Without a container this program is whoever started it.
     if user.is_some() && container.is_none() {
         eprintln!("{usage}");
-        return ExitCode::from(2);
+        return 2;
     }
     if let Some(name) = container {
         let image = path;
@@ -322,10 +333,10 @@ fn main() -> ExitCode {
             image.as_ref(),
             &rest,
         ) {
-            Ok(code) => ExitCode::from(code as u8),
+            Ok(code) => code,
             Err(why) => {
                 eprintln!("the kernel could not be run in the container: {why}");
-                ExitCode::from(2)
+                2
             }
         };
     }
@@ -348,7 +359,7 @@ fn main() -> ExitCode {
         (Ok(file), Ok(files), Ok(program)) => (file, files, program),
         (Err(why), _, _) | (_, Err(why), _) | (_, _, Err(why)) => {
             eprintln!("{why}");
-            return ExitCode::from(2);
+            return 2;
         }
     };
     // The keys come first on the input, before anything typed for the console.
@@ -357,7 +368,7 @@ fn main() -> ExitCode {
         let mut key = [0u8; dsx_kernel::start::DISK_KEY];
         if let Err(why) = std::io::stdin().lock().read_exact(&mut key) {
             eprintln!("the key of the disk {disk} did not come on the input: {why}");
-            return ExitCode::from(2);
+            return 2;
         }
         dsx_kernel::start::give_disk_key(disk, key);
         key.fill(0);
@@ -421,14 +432,14 @@ fn main() -> ExitCode {
         );
     }));
     match run_image(&file, options, &mut show, guests) {
-        Ok(Ended::Halted(code)) => ExitCode::from(code as u8),
+        Ok(Ended::Halted(code)) => code as u32,
         Ok(Ended::Faulted(fault)) => {
             eprintln!("{fault}");
-            ExitCode::from(3)
+            3
         }
         Err(why) => {
             eprintln!("{why}");
-            ExitCode::from(2)
+            2
         }
     }
 }
@@ -441,7 +452,7 @@ fn main() -> ExitCode {
     ),
     all(target_os = "macos", target_arch = "aarch64")
 )))]
-fn main() -> ExitCode {
+fn main() {
     eprintln!("this host has no compartments to run a guest's processes in yet");
-    ExitCode::from(2)
+    std::process::exit(2)
 }

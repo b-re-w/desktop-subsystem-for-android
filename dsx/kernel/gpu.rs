@@ -57,6 +57,20 @@ mod host {
         Err(io::ErrorKind::Unsupported.into())
     }
 
+    pub(super) fn window(
+        _file: &File,
+        _offset: u64,
+        _length: u64,
+        _write: bool,
+    ) -> io::Result<*mut u8> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    /// # Safety
+    ///
+    /// None is ever made.
+    pub(super) unsafe fn close_window(_at: *mut u8, _length: u64) {}
+
     pub(super) fn ready(_file: &File, _events: u32) -> u32 {
         0
     }
@@ -296,6 +310,30 @@ impl Gpu {
     pub fn seek(&self, object: u64, offset: i64, whence: u32) -> io::Result<i64> {
         let file = self.file(object).ok_or(io::Error::from_raw_os_error(9))?;
         host::seek(&file, offset, whence)
+    }
+
+    /// `length` bytes of the object from `offset` on, mapped in this process to read, or with
+    /// `write` to write as well, until [`Gpu::close_window`]. A touch may fault: the device
+    /// may take its memory away.
+    pub fn window(
+        &self,
+        object: u64,
+        offset: u64,
+        length: u64,
+        write: bool,
+    ) -> io::Result<*mut u8> {
+        let file = self.file(object).ok_or(io::Error::from_raw_os_error(9))?;
+        host::window(&file, offset, length, write)
+    }
+
+    /// Takes away what [`Gpu::window`] mapped.
+    ///
+    /// # Safety
+    ///
+    /// `at` is what [`Gpu::window`] returned for `length` bytes, and nothing uses it any more.
+    pub unsafe fn close_window(&self, at: *mut u8, length: u64) {
+        // SAFETY: the caller's contract.
+        unsafe { host::close_window(at, length) };
     }
 
     /// What of `events` the object is ready for now; with `watch`, the waiter also says once
@@ -577,6 +615,28 @@ mod tests {
         assert_eq!(error.raw_os_error(), Some(9));
         assert_eq!(gpu.ready(7, READABLE, true), 0);
         gpu.close(7);
+    }
+
+    /// A file stands for the object, which the host's kernel maps as it maps a device's memory.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn fr49_the_kernels_process_reaches_an_objects_memory_for_one_copy() {
+        let path = std::env::temp_dir().join(format!("dsx-gpu-window-{}", std::process::id()));
+        std::fs::write(&path, vec![7u8; 8192]).unwrap();
+        let file = File::options().read(true).write(true).open(&path).unwrap();
+        let gpu = Gpu::new(|| {});
+        let object = gpu.keep(file).unwrap();
+        let at = gpu.window(object, 4096, 4096, true).unwrap();
+        // SAFETY: the page is mapped to read and write until it is closed, and only used here.
+        unsafe {
+            assert_eq!(at.read(), 7);
+            at.add(1).write(9);
+            gpu.close_window(at, 4096);
+        }
+        assert!(gpu.window(object + 1, 0, 4096, false).is_err());
+        let left = std::fs::read(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(left[4096..4099], [7, 9, 7]);
     }
 
     #[test]

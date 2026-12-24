@@ -56,36 +56,26 @@ pub trait DisplayPresenter: Send + Sync {
 
     /// `display_id` lost its window: the renderer lets go of the texture it copies that
     /// display's frames into now, instead of keeping it until a frame that never comes.
-    fn forget_display(&self, display_id: u32) {
-        let _ = display_id;
-    }
+    fn forget_display(&self, display_id: u32);
 
     /// A count that goes up the moment the renderer finds its Vulkan device lost (a GPU
     /// reset) and again once it has made it again; 0 when it cannot say. A change is a GPU
     /// reset.
-    fn device_generation(&self) -> u64 {
-        0
-    }
+    fn device_generation(&self) -> u64;
 
     /// Calls `changed` each time [`device_generation`](Self::device_generation) changes, as
     /// the renderer says so, so the window manager looks then. A presenter that cannot say
-    /// keeps the default, which calls nothing: its count is read at the window manager's
-    /// looks, which its own device's removal and every event bring.
-    fn on_device_change(&self, changed: Arc<dyn Fn() + Send + Sync>) {
-        let _ = changed;
-    }
+    /// calls nothing: its count is read at the window manager's looks, which its own device's
+    /// removal and every event bring.
+    fn on_device_change(&self, changed: Arc<dyn Fn() + Send + Sync>);
 
     /// What the renderer's process holds in memory, with the renderer's own count; `None`
     /// when it cannot say.
-    fn memory(&self) -> Option<RendererProcessMemory> {
-        None
-    }
+    fn memory(&self) -> Option<RendererProcessMemory>;
 
     /// No task window is shown: the renderer gives back the memory it is not using, and says
     /// what it holds after.
-    fn give_back(&self) -> Option<RendererProcessMemory> {
-        self.memory()
-    }
+    fn give_back(&self) -> Option<RendererProcessMemory>;
 }
 
 /// The sink registered with the native backend, kept alive while it is registered.
@@ -153,7 +143,7 @@ unsafe extern "C" fn display_pixels_trampoline(
 /// Abstract backend interface to support real native and fake testing backends.
 pub trait GfxBackend: Send + Sync {
     /// Takes `guest` as the one whose streams come from now on.
-    fn serve(&self, _guest: GuestAddress) {}
+    fn serve(&self, guest: GuestAddress);
 
     /// Serves an accepted command stream (port 5566).
     ///
@@ -191,10 +181,7 @@ pub trait GfxBackend: Send + Sync {
         &self,
         callbacks: Option<(DisplayTargetFn, DisplayFrameFn)>,
         context: *mut c_void,
-    ) -> Result<(), String> {
-        let _ = (callbacks, context);
-        Err("this graphics backend does not present displays".into())
-    }
+    ) -> Result<(), String>;
 
     /// Registers where frames go when the Vulkan driver refuses the textures the presentation
     /// callbacks give: read back to memory and handed to `pixels`. Called after
@@ -206,85 +193,55 @@ pub trait GfxBackend: Send + Sync {
         &self,
         pixels: Option<PixelsFn>,
         context: *mut c_void,
-    ) -> Result<(), String> {
-        let _ = (pixels, context);
-        Err("this graphics backend cannot read frames back".into())
-    }
+    ) -> Result<(), String>;
 
     /// The LUID of the GPU the renderer runs on.
-    fn adapter_luid(&self) -> Option<[u8; 8]> {
-        None
-    }
+    fn adapter_luid(&self) -> Option<[u8; 8]>;
 
     /// The GPU the renderer runs on, and whether it is the one asked for.
-    fn gpu(&self) -> Option<RendererGpu> {
-        None
-    }
+    fn gpu(&self) -> Option<RendererGpu>;
 
     /// Lets go of the texture the renderer copies `display_id`'s frames into.
-    fn forget_display(&self, display_id: u32) {
-        let _ = display_id;
-    }
+    fn forget_display(&self, display_id: u32);
 
     /// What the renderer holds in memory, as it counts it.
-    fn memory(&self) -> Option<RendererMemory> {
-        None
-    }
+    fn memory(&self) -> Option<RendererMemory>;
 
     /// The same memory by whose device it is on. `None` from a backend that cannot say.
-    fn memory_owners(&self) -> Option<RendererOwners> {
-        None
-    }
+    fn memory_owners(&self) -> Option<RendererOwners>;
 
     /// Every live color buffer as tab-separated text, one moment's. `None` from a backend
     /// that cannot say.
-    fn color_buffers(&self) -> Option<String> {
-        None
-    }
+    fn color_buffers(&self) -> Option<String>;
 
     /// What each guest process's Vulkan device cost the renderer beside its allocations, as
     /// tab-separated text (`dsa_host_core::renderer::parse_device_costs`). `None` from a backend
     /// that cannot say.
-    fn device_costs(&self) -> Option<String> {
-        None
-    }
+    fn device_costs(&self) -> Option<String>;
 
     /// Trims the renderer's command pool and gives back the free memory of every heap, and
     /// returns its private bytes before and after. `None` from a backend that cannot.
-    fn give_back_spare(&self) -> Option<(u64, u64)> {
-        None
-    }
+    fn give_back_spare(&self) -> Option<(u64, u64)>;
 
     /// Makes every Vulkan device of the renderer act lost, as a GPU reset leaves them, for a
     /// test. Returns whether the backend could.
-    fn simulate_device_loss(&self) -> bool {
-        false
-    }
+    fn simulate_device_loss(&self) -> bool;
 
     /// How many times the renderer has made its own Vulkan device again after losing it.
-    fn device_generation(&self) -> u64 {
-        0
-    }
+    fn device_generation(&self) -> u64;
 
     /// How many times the renderer found its own Vulkan device lost: it counts up the moment
     /// it does, before the device is made again.
-    fn device_losses(&self) -> u64 {
-        0
-    }
+    fn device_losses(&self) -> u64;
 
     /// Calls `changed` each time [`device_losses`](Self::device_losses) or
     /// [`device_generation`](Self::device_generation) changes. False from a backend that
     /// cannot say.
-    fn on_device_state(&self, changed: Box<dyn Fn() + Send + Sync>) -> bool {
-        let _ = changed;
-        false
-    }
+    fn on_device_state(&self, changed: Box<dyn Fn() + Send + Sync>) -> bool;
 
     /// The guest's processes that have something in the renderer. A backend that calls
     /// [`on_device_state`](Self::on_device_state)'s `changed` calls it when these change too.
-    fn guest_holders(&self) -> Vec<GuestHolder> {
-        Vec::new()
-    }
+    fn guest_holders(&self) -> Vec<GuestHolder>;
 }
 
 /// Writes one of the renderer's lines to the window manager's log. Runs on any renderer
@@ -1307,6 +1264,16 @@ impl DisplayPresenter for GfxstreamAdapter {
             counted: self.counted_memory(),
         })
     }
+
+    /// Calls nothing: a renderer in the window manager's own process has its count read at
+    /// the window manager's looks. The renderer Android's windows use is a process of its own
+    /// (`RendererClient`), which says so at once.
+    fn on_device_change(&self, _changed: Arc<dyn Fn() + Send + Sync>) {}
+
+    /// Only says what it holds: `RendererClient` is the one that gives memory back.
+    fn give_back(&self) -> Option<RendererProcessMemory> {
+        self.memory()
+    }
 }
 
 impl Drop for GfxstreamAdapter {
@@ -1493,6 +1460,79 @@ mod tests {
         fn on_process_destroy(&self, _puid: u64) {
             self.process_destroyed.fetch_add(1, Ordering::Relaxed);
         }
+
+        fn serve(&self, _guest: GuestAddress) {}
+
+        unsafe fn set_display_callbacks(
+            &self,
+            callbacks: Option<(DisplayTargetFn, DisplayFrameFn)>,
+            context: *mut c_void,
+        ) -> Result<(), String> {
+            let _ = (callbacks, context);
+            Err("this graphics backend does not present displays".into())
+        }
+
+        unsafe fn set_display_fallback(
+            &self,
+            pixels: Option<PixelsFn>,
+            context: *mut c_void,
+        ) -> Result<(), String> {
+            let _ = (pixels, context);
+            Err("this graphics backend cannot read frames back".into())
+        }
+
+        fn gpu(&self) -> Option<RendererGpu> {
+            None
+        }
+
+        fn forget_display(&self, display_id: u32) {
+            let _ = display_id;
+        }
+
+        fn memory(&self) -> Option<RendererMemory> {
+            None
+        }
+
+        fn memory_owners(&self) -> Option<RendererOwners> {
+            None
+        }
+
+        fn color_buffers(&self) -> Option<String> {
+            None
+        }
+
+        fn device_costs(&self) -> Option<String> {
+            None
+        }
+
+        fn give_back_spare(&self) -> Option<(u64, u64)> {
+            None
+        }
+
+        fn simulate_device_loss(&self) -> bool {
+            false
+        }
+
+        fn device_generation(&self) -> u64 {
+            0
+        }
+
+        fn device_losses(&self) -> u64 {
+            0
+        }
+
+        fn guest_holders(&self) -> Vec<GuestHolder> {
+            Vec::new()
+        }
+
+        fn on_device_state(&self, changed: Box<dyn Fn() + Send + Sync>) -> bool {
+            let _ = changed;
+            false
+        }
+
+        fn adapter_luid(&self) -> Option<[u8; 8]> {
+            None
+        }
     }
 
     /// A backend that presents one frame for each display it is told to, as the native
@@ -1562,6 +1602,62 @@ mod tests {
         fn forget_display(&self, display_id: u32) {
             self.forgotten.lock().unwrap().push(display_id);
         }
+
+        fn serve(&self, _guest: GuestAddress) {}
+
+        unsafe fn set_display_fallback(
+            &self,
+            pixels: Option<PixelsFn>,
+            context: *mut c_void,
+        ) -> Result<(), String> {
+            let _ = (pixels, context);
+            Err("this graphics backend cannot read frames back".into())
+        }
+
+        fn gpu(&self) -> Option<RendererGpu> {
+            None
+        }
+
+        fn memory(&self) -> Option<RendererMemory> {
+            None
+        }
+
+        fn memory_owners(&self) -> Option<RendererOwners> {
+            None
+        }
+
+        fn color_buffers(&self) -> Option<String> {
+            None
+        }
+
+        fn device_costs(&self) -> Option<String> {
+            None
+        }
+
+        fn give_back_spare(&self) -> Option<(u64, u64)> {
+            None
+        }
+
+        fn simulate_device_loss(&self) -> bool {
+            false
+        }
+
+        fn device_generation(&self) -> u64 {
+            0
+        }
+
+        fn device_losses(&self) -> u64 {
+            0
+        }
+
+        fn guest_holders(&self) -> Vec<GuestHolder> {
+            Vec::new()
+        }
+
+        fn on_device_state(&self, changed: Box<dyn Fn() + Send + Sync>) -> bool {
+            let _ = changed;
+            false
+        }
     }
 
     #[test]
@@ -1593,6 +1689,15 @@ mod tests {
         }
         fn frame(&self, display_id: u32, content: (u32, u32)) {
             self.framed.lock().unwrap().push((display_id, content));
+        }
+
+        fn pixels(&self, display_id: u32, width: u32, height: u32, rgba: &[u8]) {
+            let _ = (display_id, width, height, rgba);
+        }
+
+        fn pixel_target(&self, display_id: u32, width: u32, height: u32) -> Option<isize> {
+            let _ = (display_id, width, height);
+            None
         }
     }
 
@@ -1816,6 +1921,79 @@ mod tests {
         }
 
         fn on_process_destroy(&self, _: u64) {}
+
+        fn serve(&self, _guest: GuestAddress) {}
+
+        unsafe fn set_display_callbacks(
+            &self,
+            callbacks: Option<(DisplayTargetFn, DisplayFrameFn)>,
+            context: *mut c_void,
+        ) -> Result<(), String> {
+            let _ = (callbacks, context);
+            Err("this graphics backend does not present displays".into())
+        }
+
+        unsafe fn set_display_fallback(
+            &self,
+            pixels: Option<PixelsFn>,
+            context: *mut c_void,
+        ) -> Result<(), String> {
+            let _ = (pixels, context);
+            Err("this graphics backend cannot read frames back".into())
+        }
+
+        fn gpu(&self) -> Option<RendererGpu> {
+            None
+        }
+
+        fn forget_display(&self, display_id: u32) {
+            let _ = display_id;
+        }
+
+        fn memory(&self) -> Option<RendererMemory> {
+            None
+        }
+
+        fn memory_owners(&self) -> Option<RendererOwners> {
+            None
+        }
+
+        fn color_buffers(&self) -> Option<String> {
+            None
+        }
+
+        fn device_costs(&self) -> Option<String> {
+            None
+        }
+
+        fn give_back_spare(&self) -> Option<(u64, u64)> {
+            None
+        }
+
+        fn simulate_device_loss(&self) -> bool {
+            false
+        }
+
+        fn device_generation(&self) -> u64 {
+            0
+        }
+
+        fn device_losses(&self) -> u64 {
+            0
+        }
+
+        fn guest_holders(&self) -> Vec<GuestHolder> {
+            Vec::new()
+        }
+
+        fn on_device_state(&self, changed: Box<dyn Fn() + Send + Sync>) -> bool {
+            let _ = changed;
+            false
+        }
+
+        fn adapter_luid(&self) -> Option<[u8; 8]> {
+            None
+        }
     }
 
     #[test]

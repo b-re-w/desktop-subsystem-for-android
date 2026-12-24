@@ -788,6 +788,23 @@ fn device_seek(object: u64, offset: i64, whence: u64) -> i64 {
 }
 
 kernel_abi! {
+fn device_window(object: u64, offset: u64, length: u64, write: u64) -> u64 {
+    gpu()
+        .and_then(|gpu| gpu.window(object, offset, length, write != 0).ok())
+        .map_or(0, |at| at as u64)
+}
+}
+
+kernel_abi! {
+fn device_window_close(address: u64, length: u64) {
+    if let Some(gpu) = gpu() {
+        // SAFETY: the kernel says what device_window gave it, once, and uses it no more.
+        unsafe { gpu.close_window(address as *mut u8, length) };
+    }
+}
+}
+
+kernel_abi! {
 fn device_ready(object: u64, events: u64, watch: u64) -> u64 {
     gpu().map_or(0, |gpu| {
         u64::from(gpu.ready(object, events as u32, watch != 0))

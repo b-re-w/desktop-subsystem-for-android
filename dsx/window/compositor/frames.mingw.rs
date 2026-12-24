@@ -391,19 +391,14 @@ pub trait DisplaySink: Send + Sync {
     /// The display's new frame read back to memory, for a renderer whose Vulkan driver
     /// refused the textures [`DisplaySink::target`] gives: `width` x `height` pixels, RGBA,
     /// rows from the top with no padding. Valid only during the call.
-    fn pixels(&self, display_id: u32, width: u32, height: u32, rgba: &[u8]) {
-        let _ = (display_id, width, height, rgba);
-    }
+    fn pixels(&self, display_id: u32, width: u32, height: u32, rgba: &[u8]);
 
     /// Where a frame of `width` x `height` pixels that the renderer read back to memory goes:
     /// the handle of a file mapping section of at least `width * height * 4` bytes the renderer
     /// writes the frame's rows into, or `None` to drop the frame. The frame is shown when
     /// [`DisplaySink::frame`] says it is there. The handle stays open until a later call for
     /// the same display returns something else.
-    fn pixel_target(&self, display_id: u32, width: u32, height: u32) -> Option<isize> {
-        let _ = (display_id, width, height);
-        None
-    }
+    fn pixel_target(&self, display_id: u32, width: u32, height: u32) -> Option<isize>;
 }
 
 impl<T: FrameTarget + 'static> DisplaySink for FrameRouter<T> {

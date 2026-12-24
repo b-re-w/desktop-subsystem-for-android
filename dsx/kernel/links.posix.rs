@@ -266,6 +266,19 @@ impl Watch {
     }
 }
 
+/// Makes `fd` not wait in calls, nor raise a signal when its other side is gone.
+pub(crate) fn waits_in_no_call(fd: &OwnedFd) -> io::Result<()> {
+    // SAFETY: an open descriptor of the caller's.
+    let flags = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETFL) };
+    // SAFETY: as above.
+    if flags == -1
+        || unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) } == -1
+    {
+        return Err(io::Error::last_os_error());
+    }
+    poll::quiet(fd.as_raw_fd())
+}
+
 /// An open descriptor in the loop. Dropped, it is closed.
 pub(crate) struct Busy(Arc<Watch>);
 
@@ -280,16 +293,14 @@ impl std::ops::Deref for Busy {
 impl Busy {
     /// Puts `fd` in the loop, made not to wait in calls. It is closed also when this fails.
     pub(crate) fn new(fd: OwnedFd) -> io::Result<Self> {
+        waits_in_no_call(&fd)?;
+        Self::looped(fd)
+    }
+
+    /// Puts `fd`, which [`waits_in_no_call`] already, in the loop. It is closed also when this
+    /// fails.
+    pub(crate) fn looped(fd: OwnedFd) -> io::Result<Self> {
         let looped = Loop::get().map_err(io::Error::from_raw_os_error)?;
-        // SAFETY: an open descriptor of this function's.
-        let flags = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETFL) };
-        // SAFETY: as above.
-        if flags == -1
-            || unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) } == -1
-        {
-            return Err(io::Error::last_os_error());
-        }
-        poll::quiet(fd.as_raw_fd())?;
         let token = looped.next.fetch_add(1, Ordering::Relaxed);
         // Nothing is asked of it yet: it is armed for each thing that waits.
         looped.set.add(fd.as_raw_fd(), token)?;
