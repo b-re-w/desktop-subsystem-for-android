@@ -1463,6 +1463,13 @@ jobs:
             tail -n 24 "$RUNNER_TEMP/tests.txt"
             exit 1
           fi
+          # Pages that mremap moved come back to their process together.
+          if ! grep -a "hosted_move: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "each page that was moved comes back with a fault of its own" >&2
+            grep -a "hosted_move" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
           # Who lets go of an ended process goes on, and a kernel thread has the host end it.
           if ! grep -a "hosted_end: PASSED" "$RUNNER_TEMP/tests.txt"; then
             echo "a process's end on the host held somebody up, or never came" >&2
