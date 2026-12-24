@@ -186,19 +186,7 @@ impl StartWatch {
     fn open(folder: PathBuf, as_user: FileAccess, bell: Bell) -> Result<StartWatch, String> {
         let wake = ListenWake::new().map_err(|why| why.to_string())?;
         let end = wake.closer();
-        // SAFETY: plain flags.
-        let events = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
-        if events < 0 {
-            return Err(format!("inotify: {}", io::Error::last_os_error()));
-        }
-        let mut watched = ServerFiles {
-            // SAFETY: a descriptor just made and owned by nobody else.
-            events: unsafe { OwnedFd::from_raw_fd(events) },
-            folder,
-            as_user,
-            now: None,
-        };
-        watched.watch()?;
+        let mut watched = ServerFiles::open(folder, as_user)?;
         let thread = std::thread::Builder::new()
             .name("dsa-adb-starts".into())
             .spawn(move || loop {
@@ -239,6 +227,23 @@ struct ServerFiles {
 }
 
 impl ServerFiles {
+    fn open(folder: PathBuf, as_user: FileAccess) -> Result<ServerFiles, String> {
+        // SAFETY: plain flags.
+        let events = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+        if events < 0 {
+            return Err(format!("inotify: {}", io::Error::last_os_error()));
+        }
+        let mut watched = ServerFiles {
+            // SAFETY: a descriptor just made and owned by nobody else.
+            events: unsafe { OwnedFd::from_raw_fd(events) },
+            folder,
+            as_user,
+            now: None,
+        };
+        watched.watch()?;
+        Ok(watched)
+    }
+
     fn add(&self, folder: &Path, mask: u32) -> io::Result<i32> {
         let path = c_path(folder)?;
         let mask = mask | libc::IN_ONLYDIR | libc::IN_DELETE_SELF | libc::IN_MOVE_SELF;
@@ -293,7 +298,9 @@ impl ServerFiles {
     }
 
     /// Takes the events that wait. Whether a server may have started: one wrote its file, or the
-    /// folder it writes in came, in which it may have written already.
+    /// folder it writes in came, in which it may have written already, or events were lost. Where
+    /// the watched folder went, the watch is set again as at the start; only the kernel's refusal
+    /// ends it.
     fn server_started(&mut self) -> bool {
         const EVENT: usize = std::mem::size_of::<libc::inotify_event>();
         let mut buffer = [0u8; 4096];
@@ -518,13 +525,59 @@ mod tests {
         while home.rang(A_WHILE) {}
         home.write("adb.5037");
         assert!(home.rang(SOON), "the folder itself is watched now");
-        while home.rang(A_WHILE) {}
-        // The user removes the folder, and the next server makes it again.
-        std::fs::remove_dir_all(home.folder.join(".android")).unwrap();
-        assert!(home.rang(SOON));
-        while home.rang(A_WHILE) {}
+    }
+
+    #[test]
+    fn nfr3_an_adb_folder_that_went_is_watched_again_once_it_is_made_again() {
+        let mut home = Home::new("adb-folder-again");
         home.write("adb.5037");
-        assert!(home.rang(SOON));
+        let _heard = home.hear();
+        let folder = home.folder.join(".android");
+        let aside = home.folder.join("aside");
+        for moved in [false, true, false] {
+            if moved {
+                std::fs::rename(&folder, &aside).unwrap();
+            } else {
+                std::fs::remove_dir_all(&folder).unwrap();
+            }
+            assert!(home.rang(SOON), "the folder went (moved: {moved})");
+            while home.rang(A_WHILE) {}
+            // Made again, and only then written in: each is heard.
+            std::fs::create_dir(&folder).unwrap();
+            assert!(home.rang(SOON), "the folder came (moved: {moved})");
+            while home.rang(A_WHILE) {}
+            home.write("adb.5037");
+            assert!(home.rang(SOON), "a server started (moved: {moved})");
+            while home.rang(A_WHILE) {}
+        }
+        // What is written in the folder that was moved away is no server's.
+        std::fs::write(aside.join("adb.5037"), "").unwrap();
+        assert!(!home.rang(A_WHILE));
+    }
+
+    #[test]
+    fn nfr3_events_the_kernel_dropped_make_one_look_at_the_server_and_keep_the_watch() {
+        let home = Home::new("adb-overflow");
+        home.write("adbkey");
+        let own: FileAccess = Arc::new(|work: &mut dyn FnMut()| {
+            work();
+            Ok(())
+        });
+        let mut watched = ServerFiles::open(home.folder.join(".android"), own).unwrap();
+        home.write("adbkey");
+        assert!(!watched.server_started(), "a key is no server");
+        // Two files in turn: the kernel joins an event with an equal one just before it.
+        let most = std::fs::read_to_string("/proc/sys/fs/inotify/max_queued_events").unwrap();
+        for turn in 0..most.trim().parse::<usize>().unwrap() + 2 {
+            home.write(["adbkey", "adbkey.pub"][turn % 2]);
+        }
+        assert!(
+            watched.server_started(),
+            "one of those lost may be a server's"
+        );
+        assert!(!watched.server_started(), "it is said once");
+        home.write("adb.5037");
+        assert!(watched.server_started(), "the folder is watched still");
     }
 
     #[test]
