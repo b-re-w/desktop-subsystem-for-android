@@ -268,8 +268,10 @@
  *
  * Then it checks pages of the program that the kernel holds for a while: 59. pages sent over a
  * connection without a copy (MSG_ZEROCOPY) to an end that reads nothing stay held after the call,
- * and the call returns to the program all the same. So does the read of a request of a FUSE file
- * system into two parts of one page, which holds the page twice. The bytes are right after both.
+ * and the call returns to the program all the same. The program then runs without the kernel taking
+ * it back again and again to look whether they are free. The read of a request of a FUSE file
+ * system into two parts of one page, which holds the page twice, returns as well. The bytes are
+ * right after both.
  *
  * Then it checks what a C library asks of each thread as it starts: 60. rseq, with which a thread
  * gives the kernel an area to keep its processor's number in, is a call this kernel does not have,
@@ -294,6 +296,12 @@
 #define FUSE_HEADER	40		/* struct fuse_in_header */
 #define FUSE_LEAST	8192		/* FUSE_MIN_READ_BUFFER */
 #define UMOUNT_NOW	3		/* MNT_FORCE, MNT_DETACH */
+/* Some 30 ms of its own work, and how often it may wait in the kernel from before it to after. */
+#define HELD_TURNS	100000000
+#define HELD_WAITS	16
+/* Where the count of a process's waits is in what getrusage writes, and how long that is. */
+#define USAGE_WAITS	128
+#define USAGE_SIZE	144
 
 /* The sixtieth check: a thread's area for rseq, as glibc registers it, and where its fields are. */
 #define RSEQ_SIZE	32
@@ -5089,6 +5097,20 @@ fences_done:
 	movl	$123, %ebx
 	cmpq	$(4 * PAGE), %rax
 	jl	check_failed
+	/* The pages stay held while the program works, and it is let work. */
+	movl	$139, %ebx
+	call	waits_so_far
+	jnz	check_failed
+	movq	held_usage + USAGE_WAITS(%rip), %rbp
+	movl	$HELD_TURNS, %ecx
+1:	decl	%ecx
+	jnz	1b
+	call	waits_so_far
+	jnz	check_failed
+	movq	held_usage + USAGE_WAITS(%rip), %rax
+	subq	%rbp, %rax
+	cmpq	$HELD_WAITS, %rax
+	ja	check_failed
 	movl	$3, %eax		/* close */
 	movq	%r14, %rdi
 	syscall
@@ -5652,6 +5674,15 @@ fence_signalled:
 	movl	$FENCE_SIGNAL, %esi
 	leaq	fence_asked(%rip), %rdx
 	syscall
+	ret
+
+/* Has held_usage say how often the process waited in the kernel. The zero flag is set when it does. */
+waits_so_far:
+	movl	$98, %eax		/* getrusage */
+	xorl	%edi, %edi		/* RUSAGE_SELF */
+	leaq	held_usage(%rip), %rsi
+	syscall
+	testq	%rax, %rax
 	ret
 
 /* Waits edx milliseconds at most for the sync file edi: 1 when it was signalled, 0 when not. */
@@ -11171,6 +11202,9 @@ rseq_cpu:
 	.balign	8
 held_parts:
 	.skip	32
+/* What getrusage says while its pages are held. */
+held_usage:
+	.skip	USAGE_SIZE
 /* The fifty-eighth check: what it asks of its device, and what a sync file tells. */
 fence_asked:
 	.skip	16
