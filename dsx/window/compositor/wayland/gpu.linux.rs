@@ -351,9 +351,21 @@ impl State {
         // A task that keeps its density on a monitor of another scale fills the window at the
         // window's scale; the viewport scales it there.
         let in_window = window.model.frame_in_window((width, height));
-        window.model.frame_shown(in_window);
-        let (logical_width, logical_height) = window.model.to_logical(in_window);
         let in_pip = window.pip.is_some();
+        let visible = match in_pip {
+            true => in_window,
+            false => window.model.visible(in_window),
+        };
+        window.model.frame_shown(visible);
+        let (logical_width, logical_height) = window.model.to_logical(visible);
+        // The part of the frame that is visible, in the frame's own pixels.
+        let part = |frame: u32, visible: u32, whole: u32| {
+            f64::from(frame) * f64::from(visible) / f64::from(whole.max(1))
+        };
+        let source = (
+            part(width, visible.0, in_window.0),
+            part(height, visible.1, in_window.1),
+        );
         let target = window.target().clone();
         let viewport = match window.pip.as_mut().and_then(|pip| pip.viewport()) {
             Some(viewport) => viewport,
@@ -361,7 +373,7 @@ impl State {
         };
         let viewport =
             viewport.get_or_insert_with(|| viewporter.get_viewport(&target, &self.qh, ()));
-        viewport.set_source(0.0, 0.0, f64::from(width), f64::from(height));
+        viewport.set_source(0.0, 0.0, source.0, source.1);
         viewport.set_destination(logical_width, logical_height);
 
         // The title bar's band, on its own surface over the frame, filled with the app's top

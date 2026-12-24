@@ -79,6 +79,12 @@ pub struct Toplevel {
     pub states: States,
     /// The last size the desktop proposed, in pixels.
     proposed: Option<(u32, u32)>,
+    /// The largest size the last configure lets the window have, in logical units, while it is
+    /// maximised or full screen.
+    room: Option<(i32, i32)>,
+    /// The same of the configure the window last acknowledged ([`Self::acknowledged`]), which
+    /// is the one the compositor holds the window's next frame to.
+    limit: Option<(i32, i32)>,
     /// The title bar height last told to the guest.
     caption_told: Option<CaptionBand>,
     /// Whether a full screen window shows its title bar now: the pointer came to the top edge,
@@ -120,6 +126,8 @@ impl Toplevel {
             aspect: None,
             states: States::default(),
             proposed: None,
+            room: None,
+            limit: None,
             caption_told: None,
             revealed: false,
             held: false,
@@ -334,6 +342,7 @@ impl Toplevel {
         if held(states) != held(before) {
             reported.push(Reported::Held(held(states)));
         }
+        self.room = (held(states) && logical.0 > 0 && logical.1 > 0).then_some(logical);
         if logical.0 > 0 && logical.1 > 0 {
             let size = self.to_pixels(logical);
             // A window that keeps its shape takes the largest size of its ratio inside the
@@ -355,6 +364,27 @@ impl Toplevel {
             reported.push(Reported::Dragging(false));
         }
         reported
+    }
+
+    /// `xdg_surface.configure`: the window acknowledged the state and size of the last
+    /// [`Self::configure`], and its next frame has to keep to them.
+    pub fn acknowledged(&mut self) {
+        self.limit = self.room;
+    }
+
+    /// The part of a frame that fills `size` of the window's pixels that the window shows, from
+    /// the frame's top left corner. A maximised or full screen window may not be larger than the
+    /// compositor said: that is a protocol error, which ends the connection and every window
+    /// with it. A task can still have a larger frame, as one that filled Android's whole display
+    /// has until it takes its window's size, so the window shows what fits, 1:1.
+    pub fn visible(&self, size: (u32, u32)) -> (u32, u32) {
+        match self.limit {
+            Some(limit) => {
+                let (width, height) = self.to_pixels(limit);
+                (size.0.min(width), size.1.min(height))
+            }
+            None => size,
+        }
     }
 
     /// The output scale changed (`wl_surface.preferred_buffer_scale`, or the output the
@@ -651,6 +681,45 @@ mod tests {
             window.configure((0, 0), States::default()),
             vec![Reported::Held(false)]
         );
+    }
+
+    #[test]
+    fn fr30_a_frame_larger_than_a_full_screen_or_maximized_window_is_cut_to_it() {
+        let states = |fullscreen, maximized| States {
+            fullscreen,
+            maximized,
+            ..States::default()
+        };
+        // A task that filled Android's square display, in a window made full screen on a
+        // monitor that is 1920 by 1080.
+        let display = (1920, 1920);
+        for held in [states(true, false), states(false, true)] {
+            let mut window = window();
+            window.frame_shown(display);
+            let reported = window.configure((1920, 1080), held);
+            assert!(reported.contains(&Reported::Resized {
+                width: 1920,
+                height: 1080
+            }));
+            assert_eq!(
+                window.visible(display),
+                display,
+                "the window is not held to a state it has not acknowledged"
+            );
+            window.acknowledged();
+            assert_eq!(window.visible(display), (1920, 1080));
+            assert_eq!(window.visible((800, 600)), (800, 600), "none is stretched");
+
+            // The size is in logical units: twice the pixels on an output of scale 2.
+            window.rescale(2);
+            assert_eq!(window.visible((5000, 2000)), (3840, 2000));
+
+            // It ends the state: until it acknowledges that, the old size still holds.
+            window.configure((0, 0), States::default());
+            assert_eq!(window.visible((5000, 5000)), (3840, 2160));
+            window.acknowledged();
+            assert_eq!(window.visible((5000, 5000)), (5000, 5000));
+        }
     }
 
     #[test]

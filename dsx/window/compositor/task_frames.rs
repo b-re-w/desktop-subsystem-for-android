@@ -79,6 +79,20 @@ impl Frame {
         }
     }
 
+    /// Cuts the frame to the `to` pixels at its top left corner, for a window that may not be
+    /// as large as it. A side that is no longer than that stays.
+    pub fn cut(&mut self, to: (u32, u32)) {
+        let (width, height) = (self.width.min(to.0), self.height.min(to.1));
+        if width < self.width {
+            let (row, kept) = (self.width as usize * 4, width as usize * 4);
+            for y in 1..height as usize {
+                self.pixels.copy_within(y * row..y * row + kept, y * kept);
+            }
+        }
+        self.pixels.truncate(width as usize * height as usize * 4);
+        (self.width, self.height) = (width, height);
+    }
+
     /// Draws `overlay` (premultiplied BGRA rows, `size` pixels) over the frame with its top
     /// left corner at `at`, clipped to the frame: the title bar's buttons over the app.
     pub fn blend(&mut self, overlay: &[u8], size: (u32, u32), at: (i32, i32)) {
@@ -254,6 +268,27 @@ mod tests {
         assert_eq!(twice.pixels, [row, row].concat());
         assert_eq!(frame.scaled((2, 1)), frame);
         assert_eq!(twice.scaled((2, 1)), frame);
+    }
+
+    #[test]
+    fn fr30_a_frame_is_cut_from_its_top_left_corner() {
+        // Three by three pixels, each its number.
+        let pixels: Vec<u8> = (0..9).flat_map(|n| [n, n, n, 0xff]).collect();
+        let whole = Frame::from_rgba(3, 3, &pixels).unwrap();
+        let numbers = |to| {
+            let mut frame = whole.clone();
+            frame.cut(to);
+            assert_eq!(
+                frame.pixels.len(),
+                (frame.width * frame.height * 4) as usize
+            );
+            let numbers: Vec<u8> = frame.pixels.chunks_exact(4).map(|pixel| pixel[0]).collect();
+            ((frame.width, frame.height), numbers)
+        };
+        assert_eq!(numbers((2, 2)), ((2, 2), vec![0, 1, 3, 4]));
+        assert_eq!(numbers((3, 1)), ((3, 1), vec![0, 1, 2]));
+        assert_eq!(numbers((1, 9)), ((1, 3), vec![0, 3, 6]));
+        assert_eq!(numbers((5, 5)), ((3, 3), (0..9).collect()));
     }
 
     #[test]

@@ -855,6 +855,10 @@ impl Window {
         } else {
             frame.scaled(self.model.frame_in_window((frame.width, frame.height)))
         };
+        if self.pip.is_none() {
+            let filled = (shown.width, shown.height);
+            shown.cut(self.model.visible(filled));
+        }
         let size = (shown.width, shown.height);
         self.buffers
             .retain(|buffer| buffer.size == size || buffer.is_busy());
@@ -964,7 +968,10 @@ impl Dispatch<XdgSurface, i32> for State {
         xdg_surface.ack_configure(serial);
         let task_id = *task_id;
         let first = match state.windows.get_mut(&task_id) {
-            Some(window) => !std::mem::replace(&mut window.configured, true),
+            Some(window) => {
+                window.model.acknowledged();
+                !std::mem::replace(&mut window.configured, true)
+            }
             None => return,
         };
         if first {
