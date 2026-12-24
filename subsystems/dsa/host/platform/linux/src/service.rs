@@ -545,9 +545,9 @@ pub fn create_user_android(
     // The computer's name becomes the guest's device name.
     session.set_device_name_source(Arc::new(move || boot_identity.device_name()));
     // Developer mode's bridge reaches the guest's adbd on its vsock port.
-    session.set_adb_connect(Arc::new(|vm_id: &str| {
+    session.set_adb_connect(Arc::new(|vm_id: Option<&str>| {
         connect_stream(
-            vm_cid(vm_id)?,
+            vm_cid(vm_id.ok_or_else(|| std::io::Error::other("the VM has no vsock address"))?)?,
             dsa_host_core::adb_bridge::GUEST_ADB_PORT,
             Duration::from_secs(5),
         )
