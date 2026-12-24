@@ -557,13 +557,15 @@ static int data_count_holes(struct inode *inode, loff_t pos, loff_t end)
  * The host is about to let go of the pages from `pos` up to `end`, before anything else is done to them. What
  * ext4 has blocks for there is counted, and stays so after a crash: ext4 may have those blocks then
  * even when it was told right after this to let go of them. On an error the host is to keep them.
+ *
+ * That takes the file's name on ext4's disk. With `named` the caller holds it (given_hold()). Without, this
+ * says 1 when it is needed, and did nothing.
  */
-static int data_let_go(struct inode *inode, loff_t pos, loff_t end)
+static int data_let_go(struct inode *inode, loff_t pos, loff_t end, bool named)
 {
 	struct given *given = &FS(inode->i_sb)->given;
 	loff_t at = pos, past;
 	bool more = false;
-	int err;
 
 	/* Those that are given already have holes, so nothing changes for them. */
 	for (; !more && hosted_ext4_having(DI(inode)->lower, &at, end, &past); at = past) {
@@ -573,12 +575,7 @@ static int data_let_go(struct inode *inode, loff_t pos, loff_t end)
 	}
 	if (!more)
 		return 0;
-	err = given_hold(given, inode->i_ino, true);
-	if (err)
-		return err;
-	err = data_count_holes(inode, pos, end);
-	given_put(given, inode->i_ino);
-	return err;
+	return named ? data_count_holes(inode, pos, end) : 1;
 }
 
 /*
@@ -2252,8 +2249,8 @@ static bool data_nothing(unsigned long host, loff_t pos, loff_t end, struct page
 /*
  * The bytes from `from` up to `to` of the host's file of `inode` are zeros now, and the host may keep the
  * room of the piece of `one` bytes at `start` until one call clears it whole. It is cleared so when all
- * of it is zeros and nothing of it is on its way there. What ext4 has blocks for beside what was cleared,
- * from `from` up to `to`, is the file's still, and is counted for it.
+ * of it is zeros and nothing of it is on its way there. What ext4 has blocks for there is the file's still,
+ * and is counted for it, also from `from` up to `to`: somebody may have written there since.
  *
  * The caller holds the mapping's invalidate lock, as all who write to the file do, so nobody does and
  * no page of it gets into the cache. Those that are there already may be written from it at any time:
@@ -2261,7 +2258,7 @@ static bool data_nothing(unsigned long host, loff_t pos, loff_t end, struct page
  * nobody holds it while pages are written.
  *
  * Says whether the file has to have its name (given_hold()) first, and then did nothing: that waits for
- * ext4's journal, and nobody can read the file meanwhile. With `named` it has it, or gets it here.
+ * ext4's journal, and nobody can read the file meanwhile. With `named` the caller holds it.
  */
 static bool data_rest(struct inode *inode, unsigned long host, loff_t start, loff_t from, loff_t to,
 		      unsigned long one, bool named)
@@ -2269,7 +2266,6 @@ static bool data_rest(struct inode *inode, unsigned long host, loff_t start, lof
 	struct data_inode *di = DI(inode);
 	loff_t end = min_t(loff_t, start + one, round_up(READ_ONCE(di->host_end), PAGE_SIZE));
 	loff_t near = to < end ? to : from - PAGE_SIZE;
-	struct given *given = &FS(inode->i_sb)->given;
 	struct folio *folios[DATA_PAGES];
 	bool counts = false, unnamed = false;
 	unsigned int held = 0, order;
@@ -2286,13 +2282,11 @@ static bool data_rest(struct inode *inode, unsigned long host, loff_t start, lof
 	/* Mostly the rest is in use, which the page beside what was cleared says. */
 	if (!data_nothing(host, near, near + PAGE_SIZE, pages, 0))
 		goto free;
-	/* The name has to be there before the host lets go, and is not made with a page locked. */
+	/* The name has to be there before the host lets go. */
 	pos = start;
-	counts = hosted_ext4_having(di->lower, &pos, min(from, end), &past);
-	pos = to;
-	counts = counts || hosted_ext4_having(di->lower, &pos, end, &past);
+	counts = hosted_ext4_having(di->lower, &pos, end, &past);
 	unnamed = counts && !named;
-	if (unnamed || (counts && given_hold(given, inode->i_ino, true)))
+	if (unnamed)
 		goto free;
 	for (pos = start; pos < end; pos += PAGE_SIZE) {
 		struct folio *folio = filemap_lock_folio(inode->i_mapping, pos >> PAGE_SHIFT);
@@ -2305,8 +2299,7 @@ static bool data_rest(struct inode *inode, unsigned long host, loff_t start, lof
 			goto unlock;
 	}
 	if (data_nothing(host, start, end, pages, order)) {
-		int err = counts ? data_count_holes(inode, start, min(from, end)) ?:
-				   data_count_holes(inode, to, end) : 0;
+		int err = counts ? data_count_holes(inode, start, end) : 0;
 
 		if (err || data_clear(inode, host, start, end - start))
 			data_count_again(inode, host, start, end);
@@ -2316,19 +2309,22 @@ unlock:
 		folio_unlock(folios[--held]);
 		folio_put(folios[held]);
 	}
-	if (counts)
-		given_put(given, inode->i_ino);
 free:
 	__free_pages(pages, order);
 	return unnamed;
 }
 
-/* As data_rest(), of the pieces at the two ends of what a hole made zeros. */
+/*
+ * As data_rest(), of the pieces at the two ends of what a hole made zeros. The caller holds no lock: somebody
+ * may have written there since, and all is looked at anew.
+ */
 static void data_rest_ends(struct inode *inode, loff_t pos, loff_t end)
 {
+	struct given *given = &FS(inode->i_sb)->given;
 	struct data_inode *di = DI(inode);
 	long one = READ_ONCE(FS(inode->i_sb)->as_one), host;
 	loff_t size = i_size_read(inode), first, last;
+	bool named = false, again;
 
 	if (one <= (long)PAGE_SIZE)
 		return;
@@ -2336,16 +2332,25 @@ static void data_rest_ends(struct inode *inode, loff_t pos, loff_t end)
 	end = end >= size ? round_up(size, PAGE_SIZE) : round_down(end, PAGE_SIZE);
 	if (pos >= end)
 		return;
-	mutex_lock(&di->host_lock);
-	host = data_host(inode, false);
-	mutex_unlock(&di->host_lock);
-	if (host <= 0)
-		return;
 	first = round_down(pos, one);
 	last = round_down(end - 1, one);
-	data_rest(inode, host, first, pos, end, one, true);
-	if (last != first)
-		data_rest(inode, host, last, pos, end, one, true);
+	do {
+		inode_lock(inode);
+		filemap_invalidate_lock(inode->i_mapping);
+		mutex_lock(&di->host_lock);
+		host = data_host(inode, false);
+		mutex_unlock(&di->host_lock);
+		again = host > 0 && (data_rest(inode, host, first, pos, end, one, named) ||
+				     (last != first &&
+				      data_rest(inode, host, last, pos, end, one, named)));
+		filemap_invalidate_unlock(inode->i_mapping);
+		inode_unlock(inode);
+		/* Once more at most: it has its name then. */
+		again = again && !given_hold(given, inode->i_ino, true);
+		named |= again;
+	} while (again);
+	if (named)
+		given_put(given, inode->i_ino);
 }
 
 static long data_fallocate_once(struct file *file, int mode, loff_t offset, loff_t length)
@@ -2354,12 +2359,15 @@ static long data_fallocate_once(struct file *file, int mode, loff_t offset, loff
 	struct file *lower = file->private_data;
 	struct address_space *mapping = inode->i_mapping;
 	struct data_inode *di = DI(inode);
+	struct given *given = &FS(inode->i_sb)->given;
 	loff_t end = offset + length;
+	bool named = false, zeros = false;
 	long host;
 	int err = 0;
 
 	if (mode & ~(FALLOC_FL_KEEP_SIZE | FALLOC_FL_PUNCH_HOLE | FALLOC_FL_ZERO_RANGE))
 		return -EOPNOTSUPP;
+again:
 	inode_lock(inode);
 	if (mode & (FALLOC_FL_PUNCH_HOLE | FALLOC_FL_ZERO_RANGE)) {
 		filemap_invalidate_lock(mapping);
@@ -2374,7 +2382,21 @@ static long data_fallocate_once(struct file *file, int mode, loff_t offset, loff
 			 * lets go of those of a hole below.
 			 */
 			if (inner < outer)
-				err = data_let_go(inode, inner, outer);
+				err = data_let_go(inode, inner, outer, named);
+			/*
+			 * The file is to have its name first, which waits for ext4's journal. Nobody who
+			 * reads or writes it waits for that: nothing was changed yet, and all is looked at
+			 * anew after it.
+			 */
+			if (err > 0) {
+				filemap_invalidate_unlock(mapping);
+				inode_unlock(inode);
+				err = given_hold(given, inode->i_ino, true);
+				if (err)
+					return err;
+				named = true;
+				goto again;
+			}
 			if (!err) {
 				truncate_pagecache_range(inode, offset, end - 1);
 				err = data_zero_range(inode, offset, length);
@@ -2387,11 +2409,10 @@ static long data_fallocate_once(struct file *file, int mode, loff_t offset, loff
 					data_count_again(inode, host, inner, outer);
 			}
 		}
-		if (!err)
-			data_rest_ends(inode, offset, end);
 		filemap_invalidate_unlock(mapping);
 		if (err)
 			goto out;
+		zeros = true;
 	}
 	if (!(mode & FALLOC_FL_KEEP_SIZE) && end > i_size_read(inode)) {
 		filemap_invalidate_lock(mapping);
@@ -2470,6 +2491,10 @@ static long data_fallocate_once(struct file *file, int mode, loff_t offset, loff
 	data_copy_attr(inode);
 out:
 	inode_unlock(inode);
+	if (zeros)
+		data_rest_ends(inode, offset, end);
+	if (named)
+		given_put(given, inode->i_ino);
 	return err;
 }
 
