@@ -1594,7 +1594,7 @@ on early-init
     group system
     user root
 """
-    AUDIO_EXAMPLE = "SYSTEM_EXT/bin/hw/android.hardware.audio.parameter_parser.example_service"
+    AUDIO_PROPS = "ro.audio.usb.period_us=1000\nro.audio.ihaladaptervendorextension_enabled=true\n"
 
     def published_examples(self, android):
         """The members of an Android release's published build that hold its example programs, and
@@ -1607,8 +1607,7 @@ on early-init
             "SYSTEM/bin/tombstoned": b"file",
             "SYSTEM_EXT/bin/rpmb_dev.system": b"file",
             "SYSTEM_EXT/etc/init/rpmb_dev.system.rc": b"service rpmb_dev /system_ext/bin/rpmb_dev.system\n",
-            self.AUDIO_EXAMPLE: b"file",
-            "SYSTEM_EXT/etc/build.prop": f"{make_image.AUDIO_EXTENSION_PROPERTY}=true\n".encode(),
+            "SYSTEM_EXT/etc/build.prop": self.AUDIO_PROPS.encode(),
         }
         return members
 
@@ -1638,8 +1637,12 @@ on early-init
                     # Its only service went, so the script did.
                     self.assertNotIn("PRODUCT/etc/init/init.rc", names)
                     for name in ["SYSTEM/bin/tombstoned", "SYSTEM_EXT/bin/rpmb_dev.system",
-                                 "SYSTEM_EXT/etc/init/rpmb_dev.system.rc", self.AUDIO_EXAMPLE]:
+                                 "SYSTEM_EXT/etc/init/rpmb_dev.system.rc"]:
                         self.assertIn(name, names)
+                    # audioserver would wait for the parser that went while this is set.
+                    props = archive.read("SYSTEM_EXT/etc/build.prop").decode()
+                    self.assertNotIn("ihaladaptervendorextension", props)
+                    self.assertIn("ro.audio.usb.period_us=1000\n", props)
 
     def test_nfr1_a_script_shared_with_an_example_program_loses_only_its_service(self):
         services = make_image.EXAMPLE_SERVICES["VENDOR/etc/init/init.cutf_cvm.rc"]
@@ -1675,8 +1678,6 @@ on early-init
     def test_nfr1_what_is_left_of_an_example_program_is_found_in_the_image(self):
         image = {
             make_image.STAY_AWAKE_RC: make_image.STAY_AWAKE_COMMAND.encode(),
-            self.AUDIO_EXAMPLE: b"file",
-            "SYSTEM_EXT/etc/build.prop": f"{make_image.AUDIO_EXTENSION_PROPERTY}=true\n".encode(),
         }
 
         def problems(change):
@@ -1710,12 +1711,16 @@ on early-init
 
     def test_fr5_audioserver_never_waits_for_a_parameter_parser_the_image_lacks(self):
         # It waits without end while the property is true, and no app has sound meanwhile.
-        rc = {make_image.STAY_AWAKE_RC: make_image.STAY_AWAKE_COMMAND.encode()}
-        on = {**rc, make_image.AUDIO_EXTENSION_PROPS: f"{make_image.AUDIO_EXTENSION_PROPERTY}=true\n".encode()}
-        self.assertEqual(len(make_image.example_service_problems(on, on.get)), 1)
-        for fine in [rc, {**on, self.AUDIO_EXAMPLE: b"file"},
-                     {**rc, make_image.AUDIO_EXTENSION_PROPS: f"{make_image.AUDIO_EXTENSION_PROPERTY}=false\n".encode()}]:
-            self.assertEqual(make_image.example_service_problems(fine, fine.get), [])
+        self.assertIn(make_image.AUDIO_EXTENSION_PROPERTY, make_image.DROPPED_PROPS)
+        self.assertEqual(make_image.AUDIO_EXTENSION_PROPERTY, "ro.audio.ihaladaptervendorextension_enabled")
+        for prop_file in make_image.PROP_FILES:
+            image = {make_image.STAY_AWAKE_RC: make_image.STAY_AWAKE_COMMAND.encode(),
+                     prop_file: self.AUDIO_PROPS.encode()}
+            found = make_image.example_service_problems(image, image.get)
+            self.assertEqual(len(found), 1, found)
+            self.assertIn(prop_file, found[0])
+            image[prop_file] = make_image.edit_props(self.AUDIO_PROPS).encode()
+            self.assertEqual(make_image.example_service_problems(image, image.get), [])
 
     def test_nfr1_the_biometric_hals_go_with_their_init_scripts_manifests_and_features(self):
         for name in ["VENDOR/bin/hw/android.hardware.biometrics.fingerprint-service.default",

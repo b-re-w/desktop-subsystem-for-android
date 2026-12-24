@@ -2203,12 +2203,14 @@ const EXAMPLE_PROGRAMS: &[&str] = &[
     "android.hardware.security.secretkeeper",
     "socket_vsock_proxy",
     "suspend_blocker",
+    "android.hardware.audio.parameter_parser.example_service",
 ];
 /// The packages of the binder interfaces that went with them.
 const EXAMPLE_INTERFACES: &[&str] = &[
     "android.hardware.motioncontext.",
     "android.hardware.security.authgraph.",
     "android.hardware.security.secretkeeper.",
+    "android.media.audio.IHalAdapterVendorExtension",
 ];
 
 /// The command lines of `ps` (one process a line) that run one of the example programs. A HAL in
@@ -2255,7 +2257,8 @@ fn suspend_faults(log: &str) -> Vec<&str> {
 fn nfr1_an_example_program_that_runs_or_is_waited_for_is_found() {
     let ps = "ARGS\n/system/bin/init second_stage\n[kthreadd]\n/system/bin/tombstoned\n\
               /system_ext/bin/rpmb_dev.system --dev x\n/system_ext/bin/rpmb_dev.test.system --dev x\n\
-              /vendor/bin/suspend_blocker\n/system/bin/pmgd\n\
+              /vendor/bin/suspend_blocker\n/system/bin/pmgd\n/system/bin/audioserver\n\
+              /system_ext/bin/hw/android.hardware.audio.parameter_parser.example_service\n\
               /apex/com.android.hardware.security.secretkeeper/bin/hw/android.hardware.security.secretkeeper-service.nonsecure\n\
               /apex/com.android.hardware.boot/bin/hw/android.hardware.boot-service.cuttlefish\n";
     assert_eq!(
@@ -2264,14 +2267,16 @@ fn nfr1_an_example_program_that_runs_or_is_waited_for_is_found() {
             "/system_ext/bin/rpmb_dev.test.system --dev x",
             "/vendor/bin/suspend_blocker",
             "/system/bin/pmgd",
+            "/system_ext/bin/hw/android.hardware.audio.parameter_parser.example_service",
             "/apex/com.android.hardware.security.secretkeeper/bin/hw/android.hardware.security.secretkeeper-service.nonsecure",
         ]
     );
     let log = "12-24 10:00:01.000   500   500 I ServiceManagerCppClient: Waited one second for android.hardware.security.secretkeeper.ISecretkeeper/default (is service started? Number of threads started in the threadpool: 1)\n\
                12-24 10:00:01.000   500   500 I ServiceManagerCppClient: Waited one second for android.hardware.power.IPower/default (is service started?)\n\
+               12-24 10:00:01.500   410   410 I ServiceManagerCppClient: Waited one second for android.media.audio.IHalAdapterVendorExtension/default (is service started?)\n\
                12-24 10:00:02.000   300   300 I servicemanager: Could not find android.hardware.security.secretkeeper.ISecretkeeper/default in the VINTF manifest.\n";
     // One interface that only is not declared holds nobody up.
-    assert_eq!(example_waits(log).len(), 1);
+    assert_eq!(example_waits(log).len(), 2);
 }
 
 #[test]

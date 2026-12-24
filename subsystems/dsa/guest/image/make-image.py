@@ -563,8 +563,13 @@ REMOVED_SYSTEM_FILES = ["SYSTEM/etc/init/update_engine.rc", "SYSTEM/bin/update_e
 # - suspend_blocker: held a wake lock for as long as it ran. STAY_AWAKE_RC holds it instead.
 # - motioncontext: a sample HAL no service of the framework asks for.
 # - pmgd: records memory profiles into a folder of its own, which nothing collects.
-# android.hardware.audio.parameter_parser.example_service is one more sample, and it stays:
-# audioserver waits for it without end while AUDIO_EXTENSION_PROPERTY is true.
+# - the audio parameter parser: a sample of what a phone's maker adds to turn its own audio
+#   parameters into the HAL's. It answers every call of audioserver's with nothing, except
+#   whether a module can pass from one clip to the next. Only streams that play compressed or
+#   non-blocking output use that answer, and only the primary module has such streams: dsa-audio
+#   serves it and has no such parameter, with the parser or without. audioserver waits for the
+#   parser without end while AUDIO_EXTENSION_PROPERTY is true, so that goes with it, and
+#   audioserver then gives the same empty answers itself.
 EXAMPLE_FILES_OF_EVERY_RELEASE = [
     "VENDOR/bin/socket_vsock_proxy",
     "VENDOR/bin/suspend_blocker",
@@ -572,6 +577,8 @@ EXAMPLE_FILES_OF_EVERY_RELEASE = [
     "PRODUCT/bin/tombstone_producer",
     "SYSTEM_EXT/bin/rpmb_dev.test.system",
     "SYSTEM_EXT/etc/init/rpmb_dev.test.system.rc",
+    "SYSTEM_EXT/bin/hw/android.hardware.audio.parameter_parser.example_service",
+    "SYSTEM_EXT/etc/init/android.hardware.audio.parameter_parser.example_service.rc",
 ]
 EXAMPLE_FILES = {
     16: EXAMPLE_FILES_OF_EVERY_RELEASE,
@@ -594,11 +601,9 @@ EXAMPLE_SERVICES = {
     "VENDOR/etc/init/init.cutf_cvm.rc": ["socket_vsock_proxy", "suspend_blocker"],
     "PRODUCT/etc/init/init.rc": ["tombstone_transmit"],
 }
-# While this is true, audioserver waits without end for the vendor's parser of audio parameters,
-# which is the published build's example.
+# While this is true, audioserver waits without end for the vendor's parser of audio parameters.
+# The published build sets it in SYSTEM_EXT/etc/build.prop; without it, audioserver asks nobody.
 AUDIO_EXTENSION_PROPERTY = "ro.audio.ihaladaptervendorextension_enabled"
-AUDIO_EXTENSION_PROPS = "SYSTEM_EXT/etc/build.prop"
-AUDIO_EXTENSION_BINARY = "SYSTEM_EXT/bin/hw/android.hardware.audio.parameter_parser.example_service"
 
 
 def without_services(text, services):
@@ -677,11 +682,12 @@ def example_service_problems(names, read):
     # What kept the guest from suspending went with suspend_blocker.
     if STAY_AWAKE_RC not in names or STAY_AWAKE_COMMAND not in read(STAY_AWAKE_RC).decode():
         problems.append(f"{STAY_AWAKE_RC} does not take the wake lock that keeps the guest from suspending")
-    props = read(AUDIO_EXTENSION_PROPS).decode() if AUDIO_EXTENSION_PROPS in names else ""
-    if re.search(rf"^{re.escape(AUDIO_EXTENSION_PROPERTY)}=(1|y|yes|on|true)$", props, re.M) \
-            and AUDIO_EXTENSION_BINARY not in names:
-        problems.append(f"{AUDIO_EXTENSION_PROPERTY} is true and {AUDIO_EXTENSION_BINARY} is not in the "
-                        "image, so audioserver waits for it without end and no app has sound")
+    # audioserver must not wait for the audio parameter parser that went.
+    for name in sorted(names):
+        if name.endswith((".prop", "/prop.default")) and re.search(
+                rf"^\s*{re.escape(AUDIO_EXTENSION_PROPERTY)}\s*=", read(name).decode(errors="replace"), re.M):
+            problems.append(f"{name} sets {AUDIO_EXTENSION_PROPERTY}, so audioserver waits without end for a "
+                            "parameter parser the image does not have, and no app has sound")
     return problems
 
 # The user's disk. The super partition's UUID is how first-stage init finds the disk, so it
@@ -756,8 +762,10 @@ ADB_PROPS = {
 # With ro.cp_system_other_odex PackageManager has the compiled apps of the other slot's system
 # partition copied to /data on a first boot, and waits for it. The image has them where Android
 # looks for them (verified_apps).
+#
+# AUDIO_EXTENSION_PROPERTY names a program the image leaves out (EXAMPLE_FILES).
 DROPPED_PROPS = {"persist.adb.tcp.port", "service.adb.tcp.port", "traced.relay_producer_port",
-                 "ro.cp_system_other_odex"}
+                 "ro.cp_system_other_odex", AUDIO_EXTENSION_PROPERTY}
 
 # Shared memory goes through memfd: libcutils falls back to /dev/ashmem unless this is
 # set, and DSA's kernel has no ashmem driver (its memfds answer the ashmem ioctls).

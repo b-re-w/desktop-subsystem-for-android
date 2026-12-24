@@ -33,8 +33,8 @@ first stage init needs, when the network adapter is not shown to Android as Wi-F
 address and DNS servers from DHCP, when the kernel command line, a mount table or an init script
 names a disk by its kernel name (/dev/block/sda), which follows the order the disks were
 probed in, when one of the example programs the image leaves out is still there or a file still
-needs it, when nothing keeps the guest from suspending, or when audioserver would wait for a
-parameter parser the image does not have.
+needs it, when nothing keeps the guest from suspending, or when a property file would have
+audioserver wait for a parameter parser the image does not have.
 
 The signatures are read from the apps themselves. sign_target_files_apks copies
 META/apkcerts.txt over unchanged, so that file still names AOSP's keys after signing.
