@@ -124,6 +124,9 @@ class TaskComposer {
     // is kept by layer ID goes, since the new client's layers have the IDs of the last one's.
     // Each task's next frame counts as changed everywhere.
     void clientConnected();
+    // The display went dark: nothing is copied up until it is lit again, and the host's renderer
+    // may rest meanwhile. The memory shared with it for the copies goes back.
+    void displayOff();
     // Returns once the host has finished with every frame handed over.
     void drain();
 

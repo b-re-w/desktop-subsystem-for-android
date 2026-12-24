@@ -315,6 +315,11 @@ void TaskComposer::clientConnected() {
     }
 }
 
+void TaskComposer::displayOff() {
+    std::lock_guard<std::mutex> lock(mMutex);
+    mHost.releaseStaging();
+}
+
 void TaskComposer::drain() { mPipeline.drain(); }
 
 void TaskComposer::compose(Frame& frame, double presentedMs) {

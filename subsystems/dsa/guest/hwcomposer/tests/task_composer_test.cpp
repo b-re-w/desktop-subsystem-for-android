@@ -32,6 +32,7 @@ struct FakeHost {
     std::vector<uint32_t> postedTo;
     // The last request's damage, relative to its task.
     Rect damage;
+    int stagingReleases = 0;
 };
 
 FakeHost gHost;
@@ -99,6 +100,11 @@ ComposeResult HostRenderer::compose(const std::vector<uint8_t>& request) {
 void HostRenderer::post(uint32_t displayId, uint32_t) {
     std::lock_guard<std::mutex> lock(gHost.mutex);
     gHost.postedTo.push_back(displayId);
+}
+
+void HostRenderer::releaseStaging() {
+    std::lock_guard<std::mutex> lock(gHost.mutex);
+    ++gHost.stagingReleases;
 }
 
 CpuUploads::CpuUploads() : mMappings([](const BufferMappings::Mapping&) {}) {}
@@ -208,6 +214,14 @@ TEST(fr3_a_second_clients_layer_is_not_taken_for_the_first_clients_of_the_same_i
     composer.tasks.clientConnected();
     composer.present(1, 12, dsx::RowBand{0, 16});
     EXPECT_TRUE(gHost.damage == (Rect{0, 0, 640, 480}));
+}
+
+TEST(nfr1_a_dark_display_holds_no_memory_shared_with_the_host) {
+    // Held on, it stayed with a renderer that rested until the hwcomposer met the next one.
+    ConnectedComposer composer;
+    gHost.stagingReleases = 0;
+    composer.tasks.displayOff();
+    EXPECT_EQ(gHost.stagingReleases, 1);
 }
 
 int main() { return dsa::test::runAll(); }

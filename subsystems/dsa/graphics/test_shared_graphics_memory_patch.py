@@ -214,7 +214,20 @@ class GuestPatchTests(unittest.TestCase):
         hwc = read(HWC / "host_renderer.cpp")
         self.assertIn("rc->rcUpdateColorBufferDMA(", hwc)
         self.assertIn("const dsx::StagingRequest request{dsx::kStagingRequest, 0, size};", hwc)
-        self.assertIn("packed = host.stagingFor(layout.packedSize());", read(HWC / "cpu_upload.cpp"))
+        self.assertIn("packed = host.stagingFor(sent.packedSize());", read(HWC / "cpu_upload.cpp"))
+
+    def test_pr7_the_hwcomposer_opens_the_device_before_the_renderer_says_what_it_offers(self):
+        # On the hosted kernel the renderer shares memory once the kernel connected to it, which
+        # the first open of the device does. The stream's extensions were asked before any
+        # open, so the hwcomposer heard "the host renderer shares no graphics memory" and copied
+        # through the stream for as long as that renderer ran.
+        hwc = read(HWC / "host_renderer.cpp")
+        opening = hwc[hwc.index("HostRenderer::ConnectionPtr HostRenderer::open() {"):
+                      hwc.index("void HostRenderer::adopt(")]
+        self.assertLess(opening.index("readFully(&puid"), opening.index("dsx::GraphicsMemoryDevice::get(&"))
+        self.assertLess(opening.index("dsx::GraphicsMemoryDevice::get(&"), opening.index("queryAndSetHostCompositionImpl()"))
+        staging = hwc[hwc.index("uint8_t* HostRenderer::stagingFor("):hwc.index("void HostRenderer::releaseStaging(")]
+        self.assertNotIn("get(&", staging)
 
     def test_pr7_the_patches_are_lf_and_end_with_a_newline(self):
         for patch in (HOST_PATCH, MESA_PATCH):
