@@ -566,14 +566,37 @@ mod tests {
         let mut watched = ServerFiles::open(home.folder.join(".android"), own).unwrap();
         home.write("adbkey");
         assert!(!watched.server_started(), "a key is no server");
-        // Two files in turn: the kernel joins an event with an equal one just before it.
+        // The bytes that wait. A key's event takes 32 with its name; the kernel's word that it
+        // dropped events has no name and takes 16.
+        let events = watched.events.as_raw_fd();
+        let waiting = || {
+            let mut bytes: libc::c_int = 0;
+            // SAFETY: an open inotify descriptor and a number to fill in.
+            let told = unsafe { libc::ioctl(events, libc::FIONREAD, &raw mut bytes) };
+            assert_eq!(told, 0, "{}", io::Error::last_os_error());
+            bytes
+        };
         let most = std::fs::read_to_string("/proc/sys/fs/inotify/max_queued_events").unwrap();
-        for turn in 0..most.trim().parse::<usize>().unwrap() + 2 {
-            home.write(["adbkey", "adbkey.pub"][turn % 2]);
+        let most: usize = most.trim().parse().unwrap();
+        let mut written = 0;
+        while waiting() % 32 != 16 && written <= 4 * most {
+            // Two files in turn: the kernel joins an event with an equal one just before it.
+            for turn in 0..1024 {
+                home.write(["adbkey", "adbkey.pub"][turn % 2]);
+            }
+            written += 1024;
         }
+        let queued = waiting();
+        assert_eq!(
+            queued % 32,
+            16,
+            "the kernel dropped nothing: {written} files written, {queued} bytes wait, and it \
+             says that it keeps {most} events"
+        );
         assert!(
             watched.server_started(),
-            "one of those lost may be a server's"
+            "one of those lost may be a server's: {written} files written, {queued} bytes \
+             waited, at most {most} events kept"
         );
         assert!(!watched.server_started(), "it is said once");
         home.write("adb.5037");
