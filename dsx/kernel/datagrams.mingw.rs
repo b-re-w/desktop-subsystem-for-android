@@ -66,15 +66,16 @@ impl Socket {
             return Err(last());
         }
         let this = Self { busy, ipv6 };
-        this.hears_refusals(false);
+        Self::hears_refusals(socket, false);
         let here = sockets::here(socket).ok_or_else(last)?;
         Ok((this, here))
     }
 
-    fn socket(&self) -> Result<SOCKET, i32> {
-        (self.busy.handle())
-            .map(|it| it as SOCKET)
-            .ok_or(super::GONE)
+    /// Calls `what` with the socket, while it is open.
+    fn with<T>(&self, what: impl FnOnce(SOCKET) -> Result<T, i32>) -> Result<T, i32> {
+        (self.busy)
+            .with(|socket| what(socket as SOCKET))
+            .unwrap_or(Err(super::GONE))
     }
 
     /// Where a datagram for `to` goes, as the host's calls take it.
@@ -84,8 +85,7 @@ impl Socket {
 
     /// Whether the host says when nobody is at the port something was sent to. Only a socket
     /// with one other side is told so, as it can only be about that one.
-    fn hears_refusals(&self, hears: bool) {
-        let Ok(socket) = self.socket() else { return };
+    fn hears_refusals(socket: SOCKET, hears: bool) {
         let hears = u32::from(hears);
         let mut length = 0;
         // SAFETY: a word of this function's is read.
@@ -106,16 +106,17 @@ impl Socket {
 
     /// The one other side the socket is for, or none again. This side's address then.
     pub(super) fn peer(&self, to: Option<SocketAddr>) -> Result<SocketAddr, i32> {
-        let socket = self.socket()?;
         // The address of nobody takes the other side away.
         let address = self.address(to.unwrap_or_else(|| anyone(self.ipv6, 0)));
         let (at, length) = address.at();
-        // SAFETY: an address as long as is said.
-        if unsafe { connect(socket, at, length) } != 0 && to.is_some() {
-            return Err(last());
-        }
-        self.hears_refusals(to.is_some());
-        sockets::here(socket).ok_or_else(last)
+        self.with(|socket| {
+            // SAFETY: an address as long as is said.
+            if unsafe { connect(socket, at, length) } != 0 && to.is_some() {
+                return Err(last());
+            }
+            Self::hears_refusals(socket, to.is_some());
+            sockets::here(socket).ok_or_else(last)
+        })
     }
 
     /// Whether it went at once. If not, [`Place::went`] is called once it has.
@@ -125,17 +126,20 @@ impl Socket {
         to: Option<SocketAddr>,
         bytes: &[u8],
     ) -> Result<bool, i32> {
-        let socket = self.socket()?;
         let to = to.map(|to| self.address(to));
         let (at, length) = to.as_ref().map_or((std::ptr::null(), 0), Address::at);
-        // SAFETY: the bytes and the address are read during the call.
-        let sent = unsafe { sendto(socket, bytes.as_ptr(), bytes.len() as i32, 0, at, length) };
-        if sent != SOCKET_ERROR {
+        let sent = self.with(|socket| {
+            // SAFETY: the bytes and the address are read during the call.
+            match unsafe { sendto(socket, bytes.as_ptr(), bytes.len() as i32, 0, at, length) } {
+                SOCKET_ERROR => match last_error() {
+                    winsock::WSAEWOULDBLOCK => Ok(false),
+                    error => Err(error_number(error as u32)),
+                },
+                _ => Ok(true),
+            }
+        })?;
+        if sent {
             return Ok(true);
-        }
-        match last_error() {
-            winsock::WSAEWOULDBLOCK => {}
-            error => return Err(error_number(error as u32)),
         }
         let late = Arc::new(Late {
             place: place.clone(),
@@ -172,29 +176,32 @@ impl Socket {
     }
 
     pub(super) fn receive(&self, to: &mut [u8]) -> Result<Option<(usize, SocketAddr)>, i32> {
-        let socket = self.socket()?;
         // SAFETY: zeros are no address.
         let mut from: SOCKADDR_STORAGE = unsafe { std::mem::zeroed() };
         let mut length = size_of_val(&from) as i32;
-        // SAFETY: both are as large as is said.
-        let count = unsafe {
-            recvfrom(
-                socket,
-                to.as_mut_ptr(),
-                to.len() as i32,
-                0,
-                (&raw mut from).cast(),
-                &mut length,
-            )
-        };
-        if count == SOCKET_ERROR {
-            return match last_error() {
+        let came = self.with(|socket| {
+            // SAFETY: both are as large as is said.
+            let count = unsafe {
+                recvfrom(
+                    socket,
+                    to.as_mut_ptr(),
+                    to.len() as i32,
+                    0,
+                    (&raw mut from).cast(),
+                    &mut length,
+                )
+            };
+            if count != SOCKET_ERROR {
+                return Ok(Some(count));
+            }
+            match last_error() {
                 winsock::WSAEWOULDBLOCK => Ok(None),
                 // That is how it says that nobody was there.
                 winsock::WSAECONNRESET => Err(error_number(winsock::WSAECONNREFUSED as u32)),
                 error => Err(error_number(error as u32)),
-            };
-        }
+            }
+        })?;
+        let Some(count) = came else { return Ok(None) };
         let from = sockets::address(&from).ok_or(super::GONE)?;
         Ok(Some((count as usize, from)))
     }
@@ -231,21 +238,24 @@ impl Socket {
     }
 
     pub(super) fn set(&self, setting: Setting) {
-        let Ok(socket) = self.socket() else { return };
-        match setting {
-            Setting::Whole(whole) => {
-                let whole = u32::from(whole);
-                sockets::set(socket, IPPROTO_IP, IP_DONTFRAGMENT, &whole);
-                if self.ipv6 {
-                    sockets::set(socket, IPPROTO_IPV6, IPV6_DONTFRAG, &whole);
+        // A socket that is closed has nothing left to set.
+        let _ = self.with(|socket| {
+            match setting {
+                Setting::Whole(whole) => {
+                    let whole = u32::from(whole);
+                    sockets::set(socket, IPPROTO_IP, IP_DONTFRAGMENT, &whole);
+                    if self.ipv6 {
+                        sockets::set(socket, IPPROTO_IPV6, IPV6_DONTFRAG, &whole);
+                    }
                 }
+                Setting::Broadcast(may) => {
+                    sockets::set(socket, SOL_SOCKET, SO_BROADCAST, &u32::from(may));
+                }
+                Setting::Group(to) => Self::send_to_groups(socket, to),
+                Setting::NoDelay(_) | Setting::KeepAlive(_) | Setting::Reset => {}
             }
-            Setting::Broadcast(may) => {
-                sockets::set(socket, SOL_SOCKET, SO_BROADCAST, &u32::from(may));
-            }
-            Setting::Group(to) => Self::send_to_groups(socket, to),
-            Setting::NoDelay(_) | Setting::KeepAlive(_) | Setting::Reset => {}
-        }
+            Ok(())
+        });
     }
 
     fn send_to_groups(socket: SOCKET, to: Group) {
@@ -262,7 +272,10 @@ impl Socket {
     }
 
     pub(super) fn group(&self, group: IpAddr, network: u32, join: bool) -> Result<(), i32> {
-        let socket = self.socket()?;
+        self.with(|socket| Self::member(socket, group, network, join))
+    }
+
+    fn member(socket: SOCKET, group: IpAddr, network: u32, join: bool) -> Result<(), i32> {
         let done = match group {
             IpAddr::V4(group) => {
                 let about = IP_MREQ {
