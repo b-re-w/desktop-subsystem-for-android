@@ -12,6 +12,7 @@
 //!   which runs as a host process and calls the host for each file.
 //! - [`folder_watch`] (Windows, Linux and macOS): hears what comes, goes or is replaced in a
 //!   folder, from the host, with no timer.
+//! - [`passing`]: a connection between two processes that carries open files beside bytes.
 //! - [`plain_file`]: writing on at the end of a file without following a link in its place.
 //! - `safe_fs` (Windows): file operations a service running as SYSTEM makes in a folder its
 //!   user can change, and [`safe_paths`], the path comparisons they check with and the names no
@@ -25,6 +26,13 @@ pub mod folder;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod folder_watch;
 pub mod guest_view;
+#[cfg(any(
+    windows,
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "android"
+))]
+pub mod passing;
 pub mod paths;
 pub mod plain_file;
 #[cfg(windows)]

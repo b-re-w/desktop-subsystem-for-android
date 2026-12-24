@@ -38,15 +38,9 @@ mod host;
 
 #[path = "folder_offered.rs"]
 mod offered;
-#[cfg(windows)]
-#[path = "folder_passing.mingw.rs"]
-mod passing;
-#[cfg(not(windows))]
-#[path = "folder_passing.posix.rs"]
-mod passing;
 
+pub use crate::passing::Passing;
 pub use offered::{Connect, Offered};
-pub use passing::Passing;
 
 /// Why a call failed: one of Linux's error numbers, which is what the guest is told.
 pub type Errno = u32;

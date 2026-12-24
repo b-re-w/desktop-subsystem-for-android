@@ -12,7 +12,7 @@ use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcess, PROC
 use dsx_transport::stream::StreamSocket;
 use dsx_transport::Closer;
 
-use super::offered::LONGEST;
+use super::LONGEST;
 
 /// A pipe's bytes both ways.
 trait Stream: Read + Write + Send {
@@ -58,12 +58,12 @@ impl Passing {
     }
 
     /// What ends the connection from another thread, whatever waits on it.
-    pub(super) fn closer(&self) -> Result<Closer> {
+    pub fn closer(&self) -> Result<Closer> {
         self.stream.closer()
     }
 
     /// Sends `bytes`, and `file` with them.
-    pub(super) fn send(&mut self, bytes: &[u8], file: Option<&File>) -> Result<()> {
+    pub fn send(&mut self, bytes: &[u8], file: Option<&File>) -> Result<()> {
         let number = match (file, &self.client) {
             (None, _) => 0,
             (Some(file), Some(client)) => give(file, client)?,
@@ -76,7 +76,7 @@ impl Passing {
     }
 
     /// What the other end sent next, and the file with it. `None` once it has gone.
-    pub(super) fn receive(&mut self) -> Result<Option<(Vec<u8>, Option<File>)>> {
+    pub fn receive(&mut self) -> Result<Option<(Vec<u8>, Option<File>)>> {
         let mut head = [0u8; 12];
         match self.stream.read_exact(&mut head) {
             Err(why) if why.kind() == ErrorKind::UnexpectedEof => return Ok(None),
