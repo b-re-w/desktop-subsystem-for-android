@@ -321,6 +321,8 @@ pub(crate) struct Contained {
     process: OwnedFd,
     /// The program's own number, which its connections to the host's programs come from.
     id: u32,
+    /// The user it runs as.
+    user: User,
     ended: Mutex<Option<u32>>,
     /// What is done for it from outside until it ends.
     outside: Option<outside::Outside>,
@@ -368,24 +370,33 @@ impl Contained {
     }
 
     pub(crate) fn end(&self) -> Result<()> {
-        // SAFETY: plain values; the descriptor names the program's process alone.
-        let done = unsafe {
-            libc::syscall(
-                libc::SYS_pidfd_send_signal,
-                self.process.as_raw_fd(),
-                libc::SIGKILL,
-                std::ptr::null::<libc::siginfo_t>(),
-                0,
-            )
-        };
-        if done != 0 {
-            let error = Error::last_os_error();
-            // One that has ended already is ended.
-            if error.raw_os_error() != Some(libc::ESRCH) {
-                return Err(error);
+        let end = || {
+            // SAFETY: plain values; the descriptor names the program's process alone.
+            let done = unsafe {
+                libc::syscall(
+                    libc::SYS_pidfd_send_signal,
+                    self.process.as_raw_fd(),
+                    libc::SIGKILL,
+                    std::ptr::null::<libc::siginfo_t>(),
+                    0,
+                )
+            };
+            match done {
+                0 => Ok(()),
+                _ => Err(Error::last_os_error()),
             }
+        };
+        // The host lets a user end their own programs, and an administrator another's only with a
+        // capability (CAP_KILL) that a service does not need for this.
+        let done = match self.user == User::this() {
+            true => end(),
+            false => as_owner(self.user, end),
+        };
+        match done {
+            // One that has ended already is ended.
+            Err(error) if error.raw_os_error() != Some(libc::ESRCH) => Err(error),
+            _ => Ok(()),
         }
-        Ok(())
     }
 }
 
@@ -1012,6 +1023,7 @@ impl Plan {
         let mut contained = Contained {
             process,
             id: pid as u32,
+            user: self.user,
             ended: Mutex::new(None),
             outside: None,
         };
@@ -1192,8 +1204,9 @@ struct CapabilityWords {
 /// The version of `capget` and `capset` with two words for each set.
 const CAPABILITY_VERSION: u32 = 0x2008_0522;
 
-/// Runs `work` in this thread as the owner of a namespace `user` made: `user`'s effective ids
-/// with root as file system id, and makes the thread what it was afterwards.
+/// Runs `work` in this thread with `user`'s effective ids and root as file system id, and makes
+/// the thread what it was afterwards. So it is the owner of a namespace `user` made, and may end
+/// `user`'s programs.
 ///
 /// The calls are the kernel's own, which change only the calling thread, where the C
 /// library's would change every thread of the program. This program is root here, as only
@@ -1256,8 +1269,8 @@ fn as_owner<T>(user: User, work: impl FnOnce() -> Result<T>) -> Result<T> {
     if !back {
         // A thread of the host's service left as another user is worse than no service.
         eprintln!(
-            "this thread could not become the host's administrator again after opening a \
-             container's id maps: {}",
+            "this thread could not become the host's administrator again after acting as a \
+             container's user: {}",
             Error::last_os_error()
         );
         std::process::abort();

@@ -743,6 +743,108 @@ fn fr49_containers_started_at_the_same_time_all_start() {
     });
 }
 
+const HUNG_TEST: &str = "fr49_a_program_that_does_not_end_by_itself_is_ended_by_the_service";
+/// What the hung program writes once it runs.
+const HANGS: &str = "dsx-test-hangs";
+
+/// What DSA's service may do on a Linux host: the capabilities its unit leaves it, by the host's
+/// numbers. Neither another user's programs (`CAP_KILL`, 5) nor their memory (`CAP_SYS_PTRACE`,
+/// 19) is among them.
+const SERVICES_CAPABILITIES: [u32; 10] = [
+    0,  // CAP_CHOWN
+    1,  // CAP_DAC_OVERRIDE
+    2,  // CAP_DAC_READ_SEARCH
+    3,  // CAP_FOWNER
+    6,  // CAP_SETGID
+    7,  // CAP_SETUID
+    12, // CAP_NET_ADMIN
+    23, // CAP_SYS_NICE
+    24, // CAP_SYS_RESOURCE
+    39, // CAP_BPF
+];
+
+/// Leaves this thread, and those it starts, the service's capabilities alone.
+fn become_the_service() {
+    let mut words = [[0u32; 3]; 2];
+    for capability in SERVICES_CAPABILITIES {
+        let word = &mut words[capability as usize / 32];
+        // The effective and the permitted ones; it hands none on to a program.
+        word[0] |= 1 << (capability % 32);
+        word[1] |= 1 << (capability % 32);
+    }
+    // The version with two words for each set, and this thread.
+    let header = [0x2008_0522u32, 0];
+    // SAFETY: a whole header and both words of each set.
+    let done = unsafe { libc::syscall(libc::SYS_capset, header.as_ptr(), words.as_ptr()) };
+    assert_eq!(done, 0, "{}", std::io::Error::last_os_error());
+}
+
+/// The service runs as the host's administrator without the right to end another user's programs,
+/// and the program inside is the user's. One that hangs is still ended, and the next one starts.
+#[test]
+fn fr49_a_program_that_does_not_end_by_itself_is_ended_by_the_service() {
+    if is_inside() {
+        println!("{HANGS}");
+        loop {
+            std::thread::park();
+        }
+    }
+    // SAFETY: a plain call.
+    if unsafe { libc::geteuid() } != 0 {
+        eprintln!("{HUNG_TEST} needs the host's administrator (sudo): not run");
+        return;
+    }
+    let _bound = bound(LOCAL_LIMIT);
+    let user = std::env::var("SUDO_USER")
+        .expect("run by sudo, which says whose container this is (SUDO_USER)");
+    become_the_service();
+    let container = Container::open_for("dsx-test-hung", &user).unwrap();
+    let start = || {
+        let (input, to_inside) = pipe();
+        let (from_inside, output) = pipe();
+        waiting("the container to start");
+        let run = container
+            .start_into(
+                &std::env::current_exe().unwrap(),
+                &[HUNG_TEST, "--exact", "--nocapture", "--test-threads=1"],
+                &input,
+                &output,
+            )
+            .unwrap_or_else(|why| panic!("the container did not start: {why}"));
+        drop((input, output));
+        waiting("the program to run");
+        let mut lines = BufReader::new(from_inside).lines();
+        assert!(lines.any(|line| line.unwrap().contains(HANGS)));
+        // As itself, the service may not even ask whether it could.
+        // SAFETY: a plain call that sends nothing.
+        let refused = unsafe { libc::kill(run.id() as libc::pid_t, 0) } != 0;
+        let why = std::io::Error::last_os_error();
+        assert!(
+            refused && why.raw_os_error() == Some(libc::EPERM),
+            "the service may signal the user's program by itself, so this shows nothing"
+        );
+        (run, lines, to_inside)
+    };
+
+    let (run, mut lines, _input) = start();
+    run.end().unwrap();
+    waiting("the ended program to be gone");
+    run.wait().unwrap();
+    // Its output ends once nothing of it runs any more.
+    assert!(lines.all(|line| line.is_ok()));
+    // One that has ended already is ended.
+    run.end().unwrap();
+
+    // The next one starts, and letting go of it ends it too.
+    let (run, mut lines, _input) = start();
+    waiting("the program that was let go of to be gone");
+    drop(run);
+    assert!(lines.all(|line| line.is_ok()));
+    // The thread is the service's again, and not the user's.
+    // SAFETY: plain calls.
+    assert_eq!(unsafe { (libc::geteuid(), libc::getegid()) }, (0, 0));
+}
+
 const SESSION_TEST: &str = "fr49_a_user_who_signs_in_again_has_their_new_session_in_the_container";
 /// Set for the run that has a mount namespace of its own, where it signs the user in and out.
 const SIGNING: &str = "DSX_TEST_SIGNING_IN";
