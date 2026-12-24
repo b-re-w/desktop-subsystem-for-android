@@ -6,6 +6,7 @@
 //! running.
 #![cfg(all(windows, target_arch = "x86_64"))]
 
+use dsx_memory::file::POOL;
 use dsx_memory::{Access, Change, FileMemory, Pool, PAGE};
 use dsx_process::kernel::{Ends, Guest};
 use dsx_syscall::channel::STATE;
@@ -644,7 +645,14 @@ fn nfr1_a_guest_process_says_which_pages_of_files_it_holds() {
     let on_disk = std::fs::File::open(&path).unwrap();
     let files = [0, 1].map(|_| FileMemory::of(&on_disk, false).unwrap());
     let (guest, _second, _pool) = two_threads();
-    assert_eq!(guest.files_held().unwrap(), []);
+    let held = || {
+        let (pool, files): (Vec<_>, Vec<_>) =
+            (guest.held().unwrap().into_iter()).partition(|one| one.file == POOL);
+        // The queue of changes, which it reads, is in the kernel's memory.
+        assert!(!pool.is_empty());
+        files
+    };
+    assert_eq!(held(), []);
     let theirs = (files.each_ref()).map(|file| guest.give_file(file.handle()).unwrap());
     assert!(guest.changes.push(Change::MapFile {
         guest: 0x80_0000,
@@ -654,7 +662,7 @@ fn nfr1_a_guest_process_says_which_pages_of_files_it_holds() {
         access: Access::READ,
     }));
     assert!(guest.settle());
-    let held = guest.files_held().unwrap();
+    let held = held();
     assert_eq!(held.len(), 1, "{held:?}");
     assert_eq!((held[0].file, held[0].at), (theirs[0], 16 * PAGE));
     assert_ne!(held[0].pages, 0);
