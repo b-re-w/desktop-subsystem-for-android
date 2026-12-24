@@ -270,6 +270,8 @@ pub struct State {
     pub(crate) output_refresh: HashMap<u32, i32>,
     /// Records the outputs' rates, scales and sizes for the subsystem's service.
     pub(crate) output_records: Box<dyn OutputRecords>,
+    /// Whether the desktop's theme is dark, as last said.
+    pub(crate) dark: bool,
     pub(crate) windows: BTreeMap<i32, Window>,
     pub(crate) seat_state: seat::SeatState,
     pub(crate) data_state: data::DataState,
@@ -396,6 +398,7 @@ impl Desktop {
             outputs: HashMap::new(),
             output_refresh: HashMap::new(),
             output_records: setup.outputs,
+            dark: false,
             windows: BTreeMap::new(),
             seat_state: seat::SeatState::default(),
             data_state: data::DataState::default(),

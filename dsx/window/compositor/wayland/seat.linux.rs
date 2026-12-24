@@ -174,6 +174,7 @@ impl State {
             return;
         };
         let geometry = window.model.geometry();
+        let input = input.moved(|position| window.model.on_frame(position));
         let mapped = window.pointer.handle(input, geometry);
         for event in mapped.events {
             self.input(event);
@@ -268,10 +269,10 @@ impl State {
             return;
         };
         let geometry = window.model.geometry();
-        let Some(inside) = self.data_state.leave.moved(position, geometry.client) else {
+        let Some(inside) = self.data_state.leave.moved(position, window.model.shown) else {
             return;
         };
-        let (x, y) = geometry.to_guest(inside);
+        let (x, y) = geometry.to_guest(window.model.on_frame(inside));
         self.events.send(Event::DragOut {
             out: crate::drag::DragOut {
                 task_id,
@@ -382,7 +383,7 @@ impl State {
                     let input = WindowInput::MouseButton {
                         button,
                         down,
-                        position: (x, y),
+                        position: window.model.on_frame((x, y)),
                     };
                     let geometry = window.model.geometry();
                     let mapped = window.pointer.handle(input, geometry);
@@ -882,7 +883,9 @@ impl State {
         else {
             return;
         };
-        let Some(cursor) = caret.unwrap_or(window.ime_cursor) else {
+        // The app's editor is where the window shows the frame; the key map's is the window's.
+        let editor = (window.ime_cursor).map(|cursor| window.model.ime_cursor(cursor));
+        let Some(cursor) = caret.unwrap_or(editor) else {
             return;
         };
         let scale = window.model.scale.max(1) as i32;
