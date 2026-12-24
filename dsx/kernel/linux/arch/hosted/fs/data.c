@@ -2243,6 +2243,8 @@ static int data_setattr(struct mnt_idmap *idmap, struct dentry *dentry, struct i
 	if (err)
 		return err;
 	if (size) {
+		/* No file may be open with it, and its host file is not to be closed meanwhile. */
+		atomic_inc(&di->opens);
 		filemap_invalidate_lock(mapping);
 		if (new < old) {
 			/* What the cut leaves of the last page holds nothing after the end. */
@@ -2287,6 +2289,10 @@ static int data_setattr(struct mnt_idmap *idmap, struct dentry *dentry, struct i
 			}
 		}
 		filemap_invalidate_unlock(mapping);
+		atomic_dec(&di->opens);
+		/* The work item that was given the inode closes it otherwise. */
+		if (err || (new >= old && !cut))
+			data_host_idle(inode);
 	}
 	if (!err && lower_attr.ia_valid & (ATTR_MODE | ATTR_UID | ATTR_GID | ATTR_ATIME |
 					   ATTR_MTIME | ATTR_CTIME | ATTR_SIZE |
