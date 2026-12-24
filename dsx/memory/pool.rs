@@ -550,6 +550,42 @@ impl Pool {
         held
     }
 
+    /// The pages of the pool that this process holds in the host's memory. One that no process
+    /// touched is not among them, nor one whose memory the host has back, though the piece it is in
+    /// is there.
+    #[cfg(windows)]
+    pub fn held_pieces(&self) -> Vec<crate::file::Held> {
+        let shown = self.host.shown();
+        let mut held = Vec::new();
+        for few in shown.chunks(crate::held::FEW) {
+            let bases: Vec<*const u8> = (few.iter())
+                .map(|&(at, _)| self.address(at).cast_const())
+                .collect();
+            for (&(at, lent), pages) in few.iter().zip(crate::held::held(&bases)) {
+                let pages = match lent {
+                    // What the program that it is lent to touched, no process of the guest holds.
+                    true => pages | self.host.committed_pages(at),
+                    false => pages,
+                };
+                if pages != 0 {
+                    let file = crate::file::POOL;
+                    held.push(crate::file::Held { file, at, pages });
+                }
+            }
+        }
+        held
+    }
+
+    /// Says for each page of the pool from `at` on whether this process holds it in the host's
+    /// memory: 1 in `held` when it does. It touches none of them.
+    pub fn pages_held(&self, at: u64, held: &mut [u8]) {
+        held.fill(0);
+        let pages = held
+            .len()
+            .min((self.len.saturating_sub(at) / PAGE) as usize);
+        crate::held::pages(self.address(at).cast_const(), &mut held[..pages]);
+    }
+
     /// Puts a page of zeros in place of the page of the room that holds the byte at `address`,
     /// after the host refused a read or a write of it: a program of the host cut short the file
     /// shown there, which this host allows while the file is mapped. The kernel then reads zeros
@@ -651,9 +687,10 @@ impl Pool {
     }
 
     /// How many bytes of the host's memory the pool takes, each once however many processes show
-    /// them: what is committed on Windows, and what the pool's file has on Linux. Only the process
-    /// that made the pool knows. `None` on macOS, which says of each process which part of which
-    /// memory it shows, so whoever counts there needs nobody to say it.
+    /// them: what the pool's file has on Linux. Only the process that made the pool knows. `None`
+    /// where the host says of each process which memory it holds, and nothing of the pool: on macOS,
+    /// where whoever counts asks the host, and on Windows, where each process says it
+    /// ([`Pool::held_pieces`]).
     pub fn taken(&self) -> Option<u64> {
         self.host.taken()
     }

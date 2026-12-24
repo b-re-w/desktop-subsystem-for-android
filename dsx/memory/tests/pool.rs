@@ -475,16 +475,56 @@ fn nfr1_a_pieces_commit_goes_back_when_the_last_process_lets_go_of_it() {
     }
 }
 
-/// A page of the pool that only another process ever touched is counted all the same: the count is
-/// of what the host committed, and not of what the kernel's process has in its working set, which
-/// says nothing of such a page.
+/// A page takes the host's memory once it is touched, and no more once the host has it back, however
+/// long the piece it is in stays.
 #[test]
-fn nfr1_a_page_that_only_another_process_touched_is_counted_once() {
+fn nfr1_only_pages_that_are_in_memory_are_held() {
+    use dsx_memory::file::{Held, POOL};
+    let pool = Pool::create(4 * VIEW).unwrap();
+    pool.commit(VIEW, VIEW).unwrap();
+    pool.commit(3 * VIEW, PAGE).unwrap();
+    assert_eq!(pool.held_pieces(), [], "nobody touched any");
+    for page in [0, 3, 15] {
+        pool.write(VIEW + page * PAGE, &[1]).unwrap();
+    }
+    let part = |at, pages| Held {
+        file: POOL,
+        at,
+        pages,
+    };
+    assert_eq!(pool.held_pieces(), [part(VIEW, 0b1000_0000_0000_1001)]);
+    let mut held = [7; 40];
+    pool.pages_held(VIEW - 2 * PAGE, &mut held);
+    let there: Vec<usize> = (0..held.len()).filter(|&at| held[at] == 1).collect();
+    assert_eq!(there, [2, 5, 17]);
+    assert!(held.iter().all(|&one| one < 2));
+    pool.discard(VIEW + 3 * PAGE, PAGE).unwrap();
+    assert_eq!(pool.held_pieces(), [part(VIEW, 0b1000_0000_0000_0001)]);
+    // Past the end nothing is held.
+    let mut past = [7; 20];
+    pool.pages_held(4 * VIEW - 4 * PAGE, &mut past);
+    assert_eq!(past, [0; 20]);
+}
+
+/// What a program that memory is lent to touched is held, though this process never touched it.
+#[test]
+fn nfr1_memory_that_is_lent_is_held_once_a_program_touched_it() {
+    let pool = Pool::create(2 * VIEW).unwrap();
+    pool.reserve(0, VIEW).unwrap();
+    assert_eq!(pool.held_pieces(), []);
+    pool.commit(0, PAGE).unwrap();
+    let pages: Vec<u16> = pool.held_pieces().iter().map(|one| one.pages).collect();
+    assert_eq!(pages, [u16::MAX], "a part is committed as a whole");
+}
+
+/// A page of the pool that only another process ever touched is not among those this process holds:
+/// whoever counts asks each process.
+#[test]
+fn nfr1_a_page_that_only_another_process_touched_is_that_ones_to_say() {
     use std::io::{BufRead, BufReader, Write};
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Foundation::{DuplicateHandle, DUPLICATE_SAME_ACCESS};
 
-    const PART: u64 = 64 << 10;
     let pool = Pool::create(4 * VIEW).unwrap();
     pool.commit(VIEW, PAGE).unwrap();
     let (piece, _) = pool.piece(VIEW).expect("committed");
@@ -519,11 +559,11 @@ fn nfr1_a_page_that_only_another_process_touched_is_counted_once() {
     );
 
     assert_eq!(held(&pool, VIEW, 1), 0, "not in this process's working set");
-    assert_eq!(pool.taken(), Some(PART), "and counted, once");
-    // This process touches it too: still once.
+    assert_eq!(pool.held_pieces(), []);
+    // This process touches it too, and holds it from then on.
     pool.write(VIEW, &[1]).unwrap();
     assert_eq!(held(&pool, VIEW, 1), 1);
-    assert_eq!(pool.taken(), Some(PART));
+    assert_eq!(pool.held_pieces().len(), 1);
     drop(say);
     assert!(other.wait().unwrap().success());
 }
