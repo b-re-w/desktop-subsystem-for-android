@@ -21,7 +21,7 @@
 # Developer mode is on, and adb runs for the first time once Android already does: it gets in with the
 # key it makes then, which the service gives Android as adb connects. Through it Android trims its file
 # systems (`sm fstrim`, what it does by itself once a day), and both ext4s of the user's disk have to
-# have been trimmed.
+# have been trimmed. DSA_ADB names the adb to use; without it, it is the Android SDK's.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -86,7 +86,7 @@ timeout 30 bash -c 'until [[ -S "$XDG_RUNTIME_DIR/wayland-dsa" ]]; do sleep 0.2;
 export WAYLAND_DISPLAY=wayland-dsa
 
 dsa() { /usr/lib/dsa/bin/dsa "$@"; }
-adb="${ANDROID_HOME:-/usr/local/lib/android/sdk}/platform-tools/adb"
+adb="${DSA_ADB:-${ANDROID_HOME:-/usr/local/lib/android/sdk}/platform-tools/adb}"
 [[ -x "$adb" ]] || { echo "::error::$adb is missing"; exit 1; }
 # This user has no key of adb's until adb runs below. One that is there is theirs to remove.
 [[ ! -e ~/.android/adbkey ]] || { echo "::error::adb has run already: there is a ~/.android/adbkey"; exit 1; }
