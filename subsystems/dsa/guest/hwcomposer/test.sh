@@ -62,6 +62,13 @@ mkdir -p "$out"
     -o "$out/cpu_upload_policy_test"
 "$out/cpu_upload_policy_test"
 
+# The composer itself, over a fake host and stand-ins for Android's headers (tests/fakes).
+"$cxx" "${flags[@]}" -I"$here/tests" -I"$here/tests/fakes" -I"$here/../../../../dsx/hal/graphics/include" \
+    "$here/src/task_composer.cpp" "$here/src/task_layout.cpp" "$here/src/compose_request.cpp" \
+    "$here/src/frame_pipeline.cpp" "$here/src/resize_trace.cpp" "$here/src/cpu_upload_policy.cpp" \
+    "$here/tests/task_composer_test.cpp" -pthread -o "$out/task_composer_test"
+"$out/task_composer_test"
+
 # The generated codec is not ours to warn about.
 "$cxx" -std=c++17 -I"$protocol/cpp/generated" "${protobuf[@]}" -c \
     "$protocol/cpp/generated/control.pb.cc" -o "$out/control.pb.o"

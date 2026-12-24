@@ -962,6 +962,14 @@ struct hosted_host {
 	 */
 	unsigned long (*space_wait)(unsigned long space, unsigned long until, unsigned long task);
 	unsigned long (*space_wait_over)(unsigned long task);
+	/*
+	 * Gives the program that serves connection `link` the host's own descriptor of the GPU's object
+	 * `object`, with the `length` bytes at `bytes`, in one piece after everything sent before. 0, or a
+	 * negative error number: -EAGAIN while what was sent before is not on its way, after which the host
+	 * sets HOSTED_IRQ_LINK and names the connection in link_news once it is; -EOPNOTSUPP for a program
+	 * or a host that takes no descriptor.
+	 */
+	long (*link_give)(unsigned long link, unsigned long object, const void *bytes, unsigned long length);
 };
 
 #endif

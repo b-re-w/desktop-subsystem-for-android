@@ -34,6 +34,10 @@ bool hosted_pass_here(struct pt_regs *regs, unsigned long number,
 /* The address space ends: what it was given goes with it. */
 void hosted_pass_end(struct mm_struct *mm);
 
+struct super_block;
+/* The folder of the host that `sb` has was taken away: no process calls on its files any more. */
+void hosted_pass_forget(struct super_block *sb);
+
 struct file;
 /* Whether `file` is a file of a host folder (fs/folder.c), and the host's number for it. */
 bool hosted_folder_open(struct file *file, unsigned long *open);
@@ -71,6 +75,12 @@ bool hosted_device_bytes(struct vm_area_struct *vma, unsigned long address, void
  * processor (kernel/guest.c). False when it was killed meanwhile.
  */
 bool hosted_space_wait(unsigned long until);
+
+/*
+ * The file of the thread's descriptor `fd`, held, when it is an object of the host's GPU, whose
+ * host number goes to `object` (kernel/device.c); NULL for any other.
+ */
+struct file *hosted_device_file(int fd, unsigned long *object);
 
 /*
  * The current thread, which the host let go, asked for something again: the task waits for

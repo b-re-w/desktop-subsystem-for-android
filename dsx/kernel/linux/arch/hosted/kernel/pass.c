@@ -93,8 +93,8 @@ static LIST_HEAD(passing);
 static DEFINE_SPINLOCK(passing_lock);
 
 /*
- * Counts the changes that take every right away: a new SELinux policy or enforcing, and a new
- * watch of a file system. A right is only given when the count is what it was when the call
+ * Counts the changes that take every right away: a new SELinux policy or enforcing, a new watch
+ * of a file system, and a folder of the host that goes. A right is only given when the count is what it was when the call
  * that showed it began.
  */
 static atomic_long_t changes = ATOMIC_LONG_INIT(0);
@@ -174,6 +174,17 @@ static void take_away_where(bool (*unfit)(struct pass_record *record, unsigned l
 static bool every(struct pass_record *record, unsigned long arg)
 {
 	return true;
+}
+
+static bool in_file_system(struct pass_record *record, unsigned long arg)
+{
+	return file_inode(record->file)->i_sb == (struct super_block *)arg;
+}
+
+void hosted_pass_forget(struct super_block *sb)
+{
+	if (passes())
+		take_away_where(in_file_system, (unsigned long)sb);
 }
 
 static bool watched(struct pass_record *record, unsigned long arg)

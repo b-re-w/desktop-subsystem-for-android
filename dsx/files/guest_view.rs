@@ -666,6 +666,8 @@ pub struct Guests {
     came: Condvar,
     running: Running,
     wait: Duration,
+    /// A server is let go of once nothing of its guest's is open ([`Guests::on_demand`]).
+    on_demand: bool,
     /// What takes each user's guest's connections.
     taking: Mutex<HashMap<String, Taking>>,
 }
@@ -683,11 +685,23 @@ fn lock<T: ?Sized>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl Guests {
     pub fn new(running: Running, wait: Duration) -> Arc<Guests> {
+        Guests::made(running, wait, false)
+    }
+
+    /// Guests whose servers run only while something of theirs is open: `ask` has the user's
+    /// guest start its server, and says whether that guest runs at all. When the last file is
+    /// closed the connection ends, and the guest's server with it.
+    pub fn on_demand(ask: Running, wait: Duration) -> Arc<Guests> {
+        Guests::made(ask, wait, true)
+    }
+
+    fn made(running: Running, wait: Duration, on_demand: bool) -> Arc<Guests> {
         Arc::new(Guests {
             linked: Mutex::default(),
             came: Condvar::new(),
             running,
             wait,
+            on_demand,
             taking: Mutex::default(),
         })
     }
@@ -757,6 +771,24 @@ impl Guests {
         {
             linked.by_user.remove(user);
         }
+    }
+
+    /// Something of `user`'s guest was closed, and its hold on the server dropped. Where servers
+    /// run on demand and nothing else holds this one, its connection ends.
+    pub fn unused(&self, user: &str) {
+        if !self.on_demand {
+            return;
+        }
+        let mut linked = lock(&self.linked);
+        let free = |server: &Arc<Linked>| Arc::strong_count(server) == 1;
+        let ended = if linked.by_user.get(user).is_some_and(free) {
+            linked.by_user.remove(user)
+        } else {
+            None
+        };
+        // The connection is closed without the lock: another user's file may be asked for.
+        drop(linked);
+        drop(ended);
     }
 
     /// The server of the guest that connected last, if it is still connected: a question that

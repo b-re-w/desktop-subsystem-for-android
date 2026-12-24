@@ -781,3 +781,9 @@ call space_stop(space: u64)
 /// for.
 call space_wait(space: u64, until: u64, task: u64) -> u64
 call space_wait_over(task: u64) -> u64
+/// Gives the program that serves connection `link` the host's own descriptor of the GPU's object
+/// `object`, with the `length` bytes at `bytes`, in one piece after everything sent before. 0, or a
+/// negative error number: -EAGAIN while what was sent before is not on its way, after which the host
+/// sets HOSTED_IRQ_LINK and names the connection in link_news once it is; -EOPNOTSUPP for a program
+/// or a host that takes no descriptor.
+call link_give(link: u64, object: u64, bytes: bytes, length: u64) -> i64

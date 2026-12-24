@@ -41,9 +41,12 @@ struct HostRenderer::Connection {
     std::unique_ptr<HostStream> stream;
     gfxstream::guest::ChecksumCalculator checksum;
     std::unique_ptr<ExtendedRCEncoderContext> encoder;
-    // The staging grant of the graphics memory the host shares, mapped, and whether the host
-    // offers one (-1 until asked).
+    // The staging grant of the graphics memory the host shares, mapped.
     dsx::SharedStaging staging;
+    // Whether the guest's kernel shares this renderer's graphics memory, and why not.
+    bool mapsMemory = false;
+    const char* mapsNoMemory = nullptr;
+    // Whether the host offers a grant of it (-1 until asked).
     int sharesMemory = -1;
 
     bool ok() const { return !processPipe->failed() && !stream->failed(); }
@@ -77,6 +80,10 @@ HostRenderer::ConnectionPtr HostRenderer::open() {
         HWC_LOGE("the host renderer did not answer the process pipe handshake");
         return nullptr;
     }
+    // Before the stream, whose first question is what the renderer offers: where the guest's
+    // kernel is a program of the host, the renderer has memory to share once the kernel connected
+    // to it, and the first open of the device has it do so.
+    connection->mapsMemory = dsx::GraphicsMemoryDevice::get(&connection->mapsNoMemory) != nullptr;
 
     connection->stream = std::make_unique<HostStream>(kStreamBufferSize, "graphics", kStreamPort);
     if (!connection->stream->open()) {
@@ -183,14 +190,13 @@ uint8_t* HostRenderer::stagingFor(size_t bytes) {
     if (connection.sharesMemory < 0) {
         const bool offered = connection.encoder->queryHostExtensions().find(
                                  dsx::kGraphicsMemoryExtension) != std::string::npos;
-        const char* why = nullptr;
-        const bool mapped = dsx::GraphicsMemoryDevice::get(&why) != nullptr;
-        connection.sharesMemory = offered && mapped ? 1 : 0;
+        connection.sharesMemory = offered && connection.mapsMemory ? 1 : 0;
         if (connection.sharesMemory) {
             HWC_LOGI("CPU uploads go through the graphics memory the host shares");
         } else {
             HWC_LOGI("CPU uploads go through the stream: %s",
-                     offered ? why : "the host renderer shares no graphics memory");
+                     !connection.mapsMemory ? connection.mapsNoMemory
+                                            : "the host renderer shares no graphics memory");
         }
     }
     if (!connection.sharesMemory) {
@@ -204,7 +210,7 @@ uint8_t* HostRenderer::stagingFor(size_t bytes) {
                       connection.staging.length);
         connection.staging = dsx::SharedStaging{};
     }
-    const uint64_t size = (static_cast<uint64_t>(bytes) + (1u << 20) - 1) & ~uint64_t((1u << 20) - 1);
+    const uint64_t size = dsx::stagingGrantBytes(bytes);
     const dsx::StagingRequest request{dsx::kStagingRequest, 0, size};
     dsx::StagingReply reply{};
     if (connection.processPipe->writeFully(&request, sizeof(request)) != 0 ||
@@ -222,6 +228,34 @@ uint8_t* HostRenderer::stagingFor(size_t bytes) {
     }
     connection.staging = dsx::SharedStaging{mapped, reply.offset, reply.length};
     return mapped;
+}
+
+void HostRenderer::stagingDone() {
+    if (mConnection && mConnection->staging.ptr &&
+        !dsx::keepStagingGrant(mConnection->staging.length)) {
+        releaseStaging();
+    }
+}
+
+void HostRenderer::releaseStaging() {
+    if (!mConnection || !mConnection->staging.ptr) {
+        return;
+    }
+    Connection& connection = *mConnection;
+    // Let go of in the guest first, so the host takes it back at once.
+    if (auto* shared = dsx::GraphicsMemoryDevice::get()) {
+        shared->unmap(connection.staging.ptr, connection.staging.offset, connection.staging.length);
+    }
+    connection.staging = dsx::SharedStaging{};
+    if (!connected()) {
+        return;
+    }
+    // A request of 0 bytes gives it back to the host.
+    const dsx::StagingRequest none{dsx::kStagingRequest, 0, 0};
+    dsx::StagingReply reply{};
+    if (connection.processPipe->writeFully(&none, sizeof(none)) == 0) {
+        connection.processPipe->readFully(&reply, sizeof(reply));
+    }
 }
 
 bool HostRenderer::connected() const { return mConnection && mConnection->ok(); }

@@ -238,6 +238,15 @@ static struct file *object_file(s32 fd)
 	return file;
 }
 
+struct file *hosted_device_file(int fd, unsigned long *object)
+{
+	struct file *file = object_file(fd);
+
+	if (file)
+		*object = ((struct hosted_object *)file->private_data)->object;
+	return file;
+}
+
 /*
  * The object `number` the host made, as a new file of this kernel's with `flags`, at a descriptor
  * it reserved, written to the caller's `to`. Its descriptor, or a negative error number; the

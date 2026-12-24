@@ -446,6 +446,124 @@ fn pr4_a_host_that_connects_again_learns_the_power_modes_still_on() {
     assert_eq!(apart_from_boot(&host), vec![game]);
 }
 
+/// The agent of a framework that started again after `AGENT`'s.
+const NEXT_AGENT: Peer = Peer(2818);
+
+/// A router where both agents pass as the agent, with a hwcomposer and `AGENT` connected.
+fn router_across_a_framework_restart() -> (
+    Router,
+    dsa_guest_channeld::to_host::FromGuest,
+    Arc<Recorder>,
+    dsa_guest_channeld::router::ListenerId,
+) {
+    let (to_host, host) = dsa_guest_channeld::to_host::channel();
+    let router = Router::new(to_host, |peer| {
+        if peer == AGENT || peer == NEXT_AGENT {
+            Ok(())
+        } else {
+            Err("not the agent".to_string())
+        }
+    });
+    let composer = Arc::new(Recorder::default());
+    router.subscribe(COMPOSER, composer.clone());
+    let agent = router.subscribe(AGENT, Arc::new(Recorder::default()));
+    router.from_guest(AGENT, agent_connected()).unwrap();
+    (router, host, composer, agent)
+}
+
+fn task_removed(task_id: i32) -> Vec<u8> {
+    frame(Body::TaskRemoved(TaskRemoved { task_id }))
+}
+
+#[test]
+fn fr3_the_tasks_of_an_agent_that_is_gone_end_for_the_hwcomposer_and_the_host() {
+    // SurfaceFlinger aborted and took the framework with it. The hwcomposer lived on with the
+    // old framework's task 4, and gave it the layers of the new framework's task 5, which had
+    // the same bounds: every frame went out as task 4's, and the window of task 5 stayed empty.
+    let (router, host, composer, agent) = router_across_a_framework_restart();
+    router.from_guest(AGENT, task_updated(4)).unwrap();
+    router
+        .from_guest(
+            COMPOSER,
+            frame(Body::TaskFrames(TaskFrames {
+                task_id: 4,
+                display_id: 1,
+            })),
+        )
+        .unwrap();
+    host.try_iter().count();
+
+    assert!(router.remove(agent));
+    assert_eq!(composer.frames(), vec![task_updated(4), task_removed(4)]);
+    let told: Vec<_> = host.try_iter().collect();
+    assert_eq!(told.len(), 2);
+    assert_eq!(told[0], task_removed(4), "before the agent's going");
+    assert_eq!(boot_report(&told[1]), Some((false, false)));
+    assert_eq!(router.task_count(), 0);
+    assert!(router.task_packages().is_empty());
+
+    // The next framework's tasks are the only ones, for who connects later too.
+    router.subscribe(NEXT_AGENT, Arc::new(Recorder::default()));
+    router.from_guest(NEXT_AGENT, agent_connected()).unwrap();
+    router.from_guest(NEXT_AGENT, task_updated(5)).unwrap();
+    assert_eq!(
+        composer.frames(),
+        vec![task_updated(4), task_removed(4), task_updated(5)]
+    );
+    host.try_iter().count();
+    router.host_connected();
+    assert_eq!(apart_from_boot(&host), vec![task_updated(5)]);
+    let late = Arc::new(Recorder::default());
+    router.subscribe(Peer(801), late.clone());
+    assert_eq!(late.frames(), vec![task_updated(5)]);
+}
+
+#[test]
+fn fr3_an_agent_that_connects_before_the_last_ones_death_is_heard_leaves_its_windows() {
+    let (router, host, composer, agent) = router_across_a_framework_restart();
+    router.from_guest(AGENT, task_updated(4)).unwrap();
+    router.from_guest(AGENT, task_updated(6)).unwrap();
+    host.try_iter().count();
+
+    // It is told of the tasks, and the host hears of no end: a window whose task runs on stands.
+    let next = Arc::new(Recorder::default());
+    router.subscribe(NEXT_AGENT, next.clone());
+    assert_eq!(next.frames(), vec![task_updated(4), task_updated(6)]);
+    router.from_guest(NEXT_AGENT, agent_connected()).unwrap();
+    assert!(apart_from_boot(&host).is_empty());
+    assert_eq!(router.task_count(), 2);
+
+    // The old agent's death, heard at last, takes nothing either.
+    assert!(router.remove(agent));
+    assert!(host.try_iter().next().is_none());
+
+    // The new agent ends the task it does not find, for the host and the hwcomposer.
+    router.from_guest(NEXT_AGENT, task_removed(4)).unwrap();
+    router.from_guest(NEXT_AGENT, task_updated(6)).unwrap();
+    assert_eq!(
+        host.try_iter().collect::<Vec<_>>(),
+        vec![task_removed(4), task_updated(6)]
+    );
+    assert!(composer.frames().contains(&task_removed(4)));
+    assert_eq!(router.task_count(), 1);
+}
+
+#[test]
+fn fr3_a_task_no_agent_took_over_ends_with_the_next_agent() {
+    let (router, host, composer, agent) = router_across_a_framework_restart();
+    router.from_guest(AGENT, task_updated(4)).unwrap();
+    let next = router.subscribe(NEXT_AGENT, Arc::new(Recorder::default()));
+    router.from_guest(NEXT_AGENT, agent_connected()).unwrap();
+    assert!(router.remove(agent));
+    host.try_iter().count();
+
+    // It went before it had read the tasks.
+    assert!(router.remove(next));
+    assert_eq!(apart_from_boot(&host), vec![task_removed(4)]);
+    assert_eq!(composer.frames().last(), Some(&task_removed(4)));
+    assert_eq!(router.task_count(), 0);
+}
+
 #[test]
 fn fr3_a_client_cannot_send_a_malformed_frame() {
     let (router, host) = router();
