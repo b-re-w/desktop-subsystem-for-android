@@ -399,7 +399,7 @@ mod tests {
         };
         let (has, shared) = count_once(&[vec![code], vec![code]]);
         assert_eq!((has[0].alone_kb, has[1].alone_kb), (0, 0));
-        assert_eq!((shared.kb, shared.files_kb), (0, 100));
+        assert_eq!((shared.kb, shared.files_kb), (Some(0), 100));
     }
 
     /// Two views of one piece of shared memory are one object to macOS, at the same place.
