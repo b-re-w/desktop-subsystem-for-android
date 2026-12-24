@@ -87,8 +87,11 @@ first)
     echo "the guest's rules did not tell a forbidden way from one that is the host's" >&2
     exit 1
   fi
+  # fr28_an_android_vpn_app_carries_the_apps_it_was_given: what an app sends is a packet in the VPN
+  # app's file, the answer written there reaches the app, a protected socket goes to the host and
+  # not into the file, and once the file is closed the device is gone and the way is the host's.
   if ! grep -q "init: a VPN app's device carried the app's packets, and its protected socket went to the host" "$said"; then
-    echo "an app's packets did not go through a VPN app's device, or a protected socket did not go to the host" >&2
+    echo "an app's packets did not go through a VPN app's device, or a protected socket did not go to the host (fr28_an_android_vpn_app_carries_the_apps_it_was_given)" >&2
     exit 1
   fi
   if ! grep -q "init: the host's resolver answered a name" "$said"; then

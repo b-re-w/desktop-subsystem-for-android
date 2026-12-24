@@ -11,6 +11,7 @@ use dsx_process::kernel::{Ends, Guest};
 use dsx_syscall::channel::STATE;
 use dsx_syscall::x86_64::{FRAME_FS_BASE, FRAME_RFLAGS, FRAME_RIP};
 use dsx_syscall::{Call, Compartment, Frame, Reply, Request};
+use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -30,6 +31,11 @@ const MARK: u64 = 0x0BAD_CAFE_F00D_D00D;
 /// read the mark through its thread pointer and asked `gettid` with it. Returns the process,
 /// the second thread's channel and the pool.
 fn two_threads() -> (Guest, Arc<dsx_syscall::Channel>, Arc<Pool>) {
+    two_threads_of(Path::new(HOST))
+}
+
+/// The same, with `program` as the program of the guest process.
+fn two_threads_of(program: &Path) -> (Guest, Arc<dsx_syscall::Channel>, Arc<Pool>) {
     // mov eax, 56; syscall; mov edi, eax; mov eax, 39; syscall; mov eax, 231; syscall
     let first = [
         0xB8, 0x38, 0x00, 0x00, 0x00, 0x0F, 0x05, 0x89, 0xC7, 0xB8, 0x27, 0x00, 0x00, 0x00, 0x0F,
@@ -46,7 +52,7 @@ fn two_threads() -> (Guest, Arc<dsx_syscall::Channel>, Arc<Pool>) {
     pool.write(text, &first).unwrap();
     pool.write(text + (SECOND_AT - CODE_AT), &second).unwrap();
     pool.write(data, &MARK.to_le_bytes()).unwrap();
-    let guest = Guest::start(Path::new(HOST), &pool, queue, 2).unwrap();
+    let guest = Guest::start(program, &pool, queue, 2).unwrap();
     let channel = guest.channel.clone();
 
     started(channel.next());
@@ -442,6 +448,155 @@ fn nfr1_a_guest_process_loads_what_reaches_the_network_when_it_first_does() {
     assert_ne!(socket, 0);
     assert!(has("ws2_32.dll"));
     assert!(!has("dnsapi.dll"), "it has asked for no name");
+}
+
+/// Connects a socket that `guest` made on `channel` to `to`, in this process, as the kernel's
+/// process does.
+fn connected(
+    guest: &Guest,
+    channel: &dsx_syscall::Channel,
+    to: SocketAddrV4,
+) -> std::io::Result<TcpStream> {
+    use std::os::windows::io::{FromRawSocket, RawSocket};
+    use windows_sys::Win32::Networking::WinSock::{connect, AF_INET, SOCKADDR_IN};
+    let kind = dsx_syscall::channel::Socket {
+        ipv6: false,
+        datagrams: false,
+        echoes: false,
+    };
+    let socket = guest.socket(channel, kind)?;
+    // SAFETY: the handle is this process's own, and the stream closes it.
+    let stream = unsafe { TcpStream::from_raw_socket(socket as RawSocket) };
+    // SAFETY: zeros are an address of no kind, which is filled in.
+    let mut address: SOCKADDR_IN = unsafe { std::mem::zeroed() };
+    address.sin_family = AF_INET;
+    address.sin_port = to.port().to_be();
+    address.sin_addr.S_un.S_addr = u32::from_ne_bytes(to.ip().octets());
+    // SAFETY: an open socket, and an address of the size given.
+    let error = unsafe {
+        connect(
+            socket,
+            (&raw const address).cast(),
+            size_of_val(&address) as i32,
+        )
+    };
+    match error {
+        0 => Ok(stream),
+        _ => Err(std::io::Error::last_os_error()),
+    }
+}
+
+/// The process that the host says has the connection from port `from` of this computer.
+fn owner_of(from: u16) -> Option<u32> {
+    use windows_sys::Win32::NetworkManagement::IpHelper::{
+        GetExtendedTcpTable, MIB_TCPROW_OWNER_PID, TCP_TABLE_OWNER_PID_CONNECTIONS,
+    };
+    use windows_sys::Win32::Networking::WinSock::AF_INET;
+    // A count, and as many rows.
+    let mut table = vec![0_u32; 1 << 18];
+    let mut size = size_of_val(&table[..]) as u32;
+    // SAFETY: the table has room for `size` bytes, at the start of a word.
+    let error = unsafe {
+        GetExtendedTcpTable(
+            table.as_mut_ptr().cast(),
+            &mut size,
+            0,
+            u32::from(AF_INET),
+            TCP_TABLE_OWNER_PID_CONNECTIONS,
+            0,
+        )
+    };
+    assert_eq!(error, 0);
+    let (count, rows) = table.split_first().unwrap();
+    rows.chunks_exact(size_of::<MIB_TCPROW_OWNER_PID>() / 4)
+        .take(*count as usize)
+        // SAFETY: a row is six words, whatever they hold.
+        .map(|row| unsafe { row.as_ptr().cast::<MIB_TCPROW_OWNER_PID>().read_unaligned() })
+        .find(|row| (row.dwLocalPort as u16).to_be() == from)
+        .map(|row| row.dwOwningPid)
+}
+
+/// The host knows each app's connection as one of the app's own process, though the kernel's
+/// process connects it and carries its bytes. That the guest has no network device to go out by
+/// instead is a test of the kernel's options.
+#[test]
+fn fr28_each_app_reaches_the_network_through_its_own_host_program() {
+    if !hypervisor() {
+        return;
+    }
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let to = SocketAddrV4::new(Ipv4Addr::LOCALHOST, listener.local_addr().unwrap().port());
+    let apps = [two_threads(), two_threads()];
+    let owners = apps.each_ref().map(|(guest, thread, _)| {
+        let stream = connected(guest, thread, to).unwrap();
+        owner_of(stream.local_addr().unwrap().port()).expect("the host lists the connection")
+    });
+    let guests = guests_started();
+    for owner in owners {
+        assert_ne!(owner, std::process::id(), "the kernel's process has it");
+        assert!(guests.contains(&owner), "{owner} is no guest process");
+    }
+    assert_ne!(owners[0], owners[1], "each app has its own");
+}
+
+/// The program that the host's firewall blocks has no way out, and another program of another guest
+/// process has: the firewall knows them by their files.
+///
+/// Only an administrator may add the rule, and the rule changes the computer, so the kernel's
+/// Windows job runs this one. Windows' firewall passes over what stays on the computer, so what is
+/// reached is elsewhere.
+#[test]
+#[ignore = "adds a rule to the computer's firewall; the kernel's Windows job runs it"]
+fn fr28_a_program_the_hosts_firewall_blocks_is_cut_off_and_no_other_is() {
+    use std::net::{SocketAddr, ToSocketAddrs};
+    use std::process::Command;
+    assert!(hypervisor());
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("blocked-program");
+    std::fs::create_dir_all(&folder).unwrap();
+    let programs = ["blocked.exe", "other.exe"].map(|name| folder.join(name));
+    for program in &programs {
+        std::fs::copy(HOST, program).unwrap();
+    }
+    let far = ("github.com", 443)
+        .to_socket_addrs()
+        .unwrap()
+        .find_map(|address| match address {
+            SocketAddr::V4(address) => Some(address),
+            SocketAddr::V6(_) => None,
+        })
+        .unwrap();
+    let apps = programs.each_ref().map(|program| two_threads_of(program));
+    let reached = || {
+        apps.each_ref()
+            .map(|(guest, thread, _)| connected(guest, thread, far).map(drop))
+    };
+    for reached in reached() {
+        reached.expect("the network is there with no rule");
+    }
+
+    let rule = format!("name=dsx.test.blocked.{}", std::process::id());
+    let netsh = |arguments: &[&str]| {
+        let ran = Command::new("netsh")
+            .args(["advfirewall", "firewall"])
+            .args(arguments)
+            .output()
+            .unwrap();
+        assert!(ran.status.success(), "{arguments:?}: {ran:?}");
+    };
+    let program = format!("program={}", programs[0].display());
+    netsh(&[
+        "add",
+        "rule",
+        &rule,
+        "dir=out",
+        "action=block",
+        &program,
+        "enable=yes",
+    ]);
+    let [blocked, other] = reached();
+    netsh(&["delete", "rule", &rule]);
+    assert!(blocked.is_err(), "the blocked program reached {far}");
+    other.expect("the other program is not blocked");
 }
 
 #[test]

@@ -1196,6 +1196,20 @@ jobs:
         working-directory: dsx
         run: cargo test -q -p dsx-process --test reach -- --ignored --exact --nocapture fr28_programs_of_the_host_reach_a_listener_in_the_container_over_loopback
 
+      # A rule for one guest process's program holds for that program alone. The runner's firewall may
+      # be off, so it is on for this step.
+      - name: Block one guest program in the host's firewall
+        if: ${{ !cancelled() }}
+        working-directory: dsx
+        shell: pwsh
+        run: |
+          $old = Get-NetFirewallProfile
+          Set-NetFirewallProfile -All -Enabled True
+          cargo test -q -p dsx-process --test guest -- --ignored --exact --nocapture fr28_a_program_the_hosts_firewall_blocks_is_cut_off_and_no_other_is
+          $ended = $LASTEXITCODE
+          foreach ($one in $old) { Set-NetFirewallProfile -Name $one.Name -Enabled $one.Enabled }
+          exit $ended
+
       # Its input is over as it starts, so the kernel is asked to power off before it looks for a
       # program, where it would panic. Nothing of the guest's shuts down for it.
       - name: Ask the kernel to power off
