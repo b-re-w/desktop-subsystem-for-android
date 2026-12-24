@@ -84,6 +84,26 @@ pub fn version_file(disk: &std::path::Path) -> std::path::PathBuf {
 /// own console is its process's output, which the host reads.
 const VM_ONLY_WORDS: [&str; 3] = ["console=", "8250.nr_uarts=", "earlycon"];
 
+/// What Android's kernel holds from its start for good, made as small as Android needs it rather
+/// than as large as this computer's memory and processors would have it. A word of the image's
+/// own comes after these and counts instead.
+///
+/// - `slab_min_objects=1`: each slab is the smallest that wastes at most a sixteenth of itself.
+///   Left to itself the kernel wants room for 24 objects in each on 22 processors, so objects
+///   of more than 170 bytes get slabs of two pages, and one object in use keeps both.
+/// - `loop.hw_queue_depth=32`: a loop device takes the memory of all the requests it can have
+///   under way when it is made, used or not, and Android makes one for each of its APEXes. 32
+///   requests take 16 KiB of each, the kernel's own 128 take 64.
+/// - `nf_conntrack.hashsize=65536`: the tables the kernel finds a connection in, one for its
+///   netfilter and one for its NAT, as long as on a computer of 2 GiB, 512 KiB each. For a
+///   computer of more than 4 GiB they are 2 MiB each. How many connections may be there goes
+///   by the size that is given here, and is 524288, twice as many as without it.
+const MEMORY_WORDS: [&str; 3] = [
+    "slab_min_objects=1",
+    "loop.hw_queue_depth=32",
+    "nf_conntrack.hashsize=65536",
+];
+
 /// The partitions of the user's disk of `bytes` bytes, as the command line's partition list
 /// gives them (`data:<size>@<offset>(<name>),...`).
 pub fn data_partitions(bytes: u64) -> Result<String, String> {
@@ -150,6 +170,7 @@ pub fn kernel_cmdline(
         // Its size below is the volume's at this start; the kernel follows the volume from there.
         format!("hosted_disk_grows={data}"),
     ];
+    words.extend(MEMORY_WORDS.map(String::from));
     let devices = format!("{BOOT_DEVICES_KEY}=");
     let suffix = format!("{FSTAB_SUFFIX_KEY}=");
     let partitions = format!("{PARTITIONS_KEY}=");
@@ -343,6 +364,42 @@ mod tests {
         assert!(
             line.contains(" androidboot.fstab_suffix=dsa_dax "),
             "{line}"
+        );
+    }
+
+    /// The value the kernel ends up with for `name`, which is the last one of the line.
+    fn value_of(line: &str, name: &str) -> Option<String> {
+        line.split_whitespace()
+            .filter_map(|word| word.strip_prefix(name)?.strip_prefix('='))
+            .next_back()
+            .map(String::from)
+    }
+
+    #[test]
+    fn nfr1_a_hosted_boot_takes_the_smallest_slabs() {
+        let line = kernel_cmdline(IMAGE, &support(), "s.img", 8 << 30).unwrap();
+        assert_eq!(value_of(&line, "slab_min_objects").as_deref(), Some("1"));
+        // What the image says itself counts.
+        let own = format!("{IMAGE} slab_min_objects=4");
+        let line = kernel_cmdline(&own, &support(), "s.img", 8 << 30).unwrap();
+        assert_eq!(value_of(&line, "slab_min_objects").as_deref(), Some("4"));
+    }
+
+    #[test]
+    fn nfr1_a_hosted_boots_loop_devices_keep_few_requests() {
+        let line = kernel_cmdline(IMAGE, &support(), "s.img", 8 << 30).unwrap();
+        assert_eq!(
+            value_of(&line, "loop.hw_queue_depth").as_deref(),
+            Some("32")
+        );
+    }
+
+    #[test]
+    fn nfr1_a_hosted_boots_connection_tables_are_not_as_long_as_the_hosts_memory() {
+        let line = kernel_cmdline(IMAGE, &support(), "s.img", 8 << 30).unwrap();
+        assert_eq!(
+            value_of(&line, "nf_conntrack.hashsize").as_deref(),
+            Some("65536")
         );
     }
 

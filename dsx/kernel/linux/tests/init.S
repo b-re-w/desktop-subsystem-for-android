@@ -173,13 +173,18 @@
  * system whose files hold their bytes in files of the host's folder. It adds a key and has a
  * folder encrypted with it. A file it wrote and synced the last time the kernel ran is there with
  * what it holds; the first time, it writes and syncs one, and the kernel ends without unmounting
- * anything. It writes 8 MiB to a file and reads them again, and the kernel has no more pages of
- * files than before, nor fewer free ones. A page it maps holds the file, and what it writes there
+ * anything. It writes 8 MiB to a file and reads them again, and the kernel has no page of it, not
+ * of the file, not of the ext4's file below it, not where the ext4 would have put it on the disk,
+ * and not in memory that is no file's. The ext4 may grow meanwhile, which reads what it adds to the
+ * disk's end. A page it maps holds the file, and what it writes there
  * is in the file after it unmaps it. Mapped whole and read in order, the file is read from the
  * host many pages at a time: an eighth as many reads as pages at most, as /proc/self/mountstats
  * counts them. The host's file of that file holds none of what it wrote, only cipher text. A file
- * it removes leaves its host's file, empty, for the next file of the number. The ext4 is mounted
- * with `discard`, as Android's is: a block of the disk that held a file reads as zeros once the
+ * it removes leaves its host's file, empty, for the next file of the number. It writes a page far
+ * past the end of a new file, and what is before it takes no room of the host's disk, as whoever
+ * started the kernel sees in the host's folder. The ext4 is mounted
+ * as Android's is, so that the mount starts no thread that reads the bitmaps of all its groups, which
+ * would stay in memory. With `discard`: a block of the disk that held a file reads as zeros once the
  * file is removed, as the host has its room again. tests/disk.sh makes the disk; a kernel that was
  * given none passes over the check.
  *
@@ -698,11 +703,18 @@
 #define DATA_MARK	0x4b52414d4b52414d	/* "MARKMARK" */
 #define DATA_CHUNKS	128
 /*
- * The most pages the kernel may have more of after the data's file is written and read, a quarter
- * of the file: the disk's own blocks about the file, and what the kernel keeps to work with files,
- * are far fewer.
+ * The most pages the kernel may have more of after the data's file is written and read, a quarter of
+ * the file, of the disk's first groups and of what is no file's: the ext4's own blocks about
+ * files, and what the kernel keeps to work with files and disks, are far less.
  */
 #define DATA_KEPT	((2 << 20) / PAGE)
+/*
+ * How much of the disk an ext4 uses first, 16 groups of 128 MiB: what it writes for a file of a new
+ * disk is there, and of what it reads to grow only the little about those groups is.
+ */
+#define DISK_FIRST	(2 << 30)
+/* Where the page is that is written far past the end of a file. */
+#define DATA_APART_AT	0x800000
 /* Where in this file a check is, for what it says when it fails there. */
 #define DATA_STEP	movl	$__LINE__, data_step(%rip)
 #define DATA_KEPT_AT	5000
@@ -3435,6 +3447,10 @@ probed_fault_after:
 	syscall
 	testq	%rax, %rax
 	jnz	data_failed
+	DATA_STEP
+	call	lazy_threads
+	testq	%rax, %rax
+	jnz	data_failed
 	movl	$83, %eax		/* mkdir */
 	leaq	data_root(%rip), %rdi
 	movl	$0755, %esi
@@ -3580,12 +3596,12 @@ probed_fault_after:
 	/* 8 MiB written and read again, which the kernel keeps none of. */
 	movl	$172, %ebx
 	DATA_STEP
-	call	file_pages
+	call	disk_pages
 	testq	%rax, %rax
 	js	data_failed
-	movq	%rax, %r14
+	movq	%rax, disk_before(%rip)
 	DATA_STEP
-	call	free_pages
+	call	free_or_files
 	testq	%rax, %rax
 	js	data_failed
 	movq	%rax, free_before(%rip)
@@ -3647,18 +3663,50 @@ probed_fault_after:
 	call	count
 	cmpq	$(TEXT_SIZE / 8), %rax
 	jne	data_failed
+	/* Neither the file nor the ext4's file below it has a page in the cache. */
+	movq	%r12, %rdi
 	DATA_STEP
-	call	file_pages
+	call	cached_pages
 	testq	%rax, %rax
 	js	data_failed
 	movq	%rax, %rdx
-	movq	%r14, %rax
+	movl	$0, %eax
+	jnz	counts_failed
+	movl	$2, %eax		/* open */
+	leaq	big_below_path(%rip), %rdi
+	xorl	%esi, %esi
+	xorl	%edx, %edx
+	DATA_STEP
+	syscall
+	testq	%rax, %rax
+	js	data_failed
+	movq	%rax, %r14
+	movq	%rax, %rdi
+	DATA_STEP
+	call	cached_pages
+	testq	%rax, %rax
+	js	data_failed
+	movq	%rax, %rdx
+	movl	$0, %eax
+	jnz	counts_failed
+	movl	$3, %eax		/* close */
+	movq	%r14, %rdi
+	DATA_STEP
+	syscall
+	/* Nor has the disk's cache it, where the ext4 has room for it. */
+	DATA_STEP
+	call	disk_pages
+	testq	%rax, %rax
+	js	data_failed
+	movq	%rax, %rdx
+	movq	disk_before(%rip), %rax
 	movq	%rdx, %rcx
 	subq	%rax, %rcx
 	cmpq	$DATA_KEPT, %rcx
 	jg	counts_failed
+	/* Nor is it in memory that is no file's. */
 	DATA_STEP
-	call	free_pages
+	call	free_or_files
 	testq	%rax, %rax
 	js	data_failed
 	movq	%rax, %rdx
@@ -3872,6 +3920,48 @@ probed_fault_after:
 	movl	$(reused_line_end - reused_line), %edx
 	DATA_STEP
 	syscall
+	/* A page written far past the end of a file: the host's disk has none of what is between. */
+	leaq	apart_path(%rip), %rdi
+	DATA_STEP
+	call	open_new
+	js	data_failed
+	movl	$18, %eax		/* pwrite64 */
+	movq	%r12, %rdi
+	leaq	text(%rip), %rsi
+	movl	$PAGE, %edx
+	movl	$DATA_APART_AT, %r10d
+	DATA_STEP
+	syscall
+	cmpq	$PAGE, %rax
+	jne	data_failed
+	movl	$74, %eax		/* fsync */
+	movq	%r12, %rdi
+	DATA_STEP
+	syscall
+	testq	%rax, %rax
+	jnz	data_failed
+	movl	$17, %eax		/* pread64 */
+	movq	%r12, %rdi
+	leaq	text(%rip), %rsi
+	movl	$PAGE, %edx
+	movl	$(DATA_APART_AT / 2), %r10d
+	DATA_STEP
+	syscall
+	cmpq	$PAGE, %rax
+	jne	data_failed
+	movq	text(%rip), %rax
+	orq	text + PAGE - 8(%rip), %rax
+	jnz	data_failed
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	DATA_STEP
+	syscall
+	movl	$1, %eax		/* write */
+	movl	$1, %edi
+	leaq	apart_line(%rip), %rsi
+	movl	$(apart_line_end - apart_line), %edx
+	DATA_STEP
+	syscall
 	/* A file on the ext4's own disk, whose first block is looked at on that disk. */
 	leaq	text(%rip), %rdi
 	movabsq	$DATA_PLAIN, %rax
@@ -3985,6 +4075,24 @@ probed_fault_after:
 	leaq	freed_line(%rip), %rsi
 	movl	$(freed_line_end - freed_line), %edx
 	DATA_STEP
+	syscall
+	/* How much the kernel has of groups of the disk that nobody used. */
+	DATA_STEP
+	call	disk_rest_pages
+	testq	%rax, %rax
+	js	data_failed
+	leaq	failure_room(%rip), %rdi
+	leaq	rest_line(%rip), %rsi
+	movl	$(rest_line_end - rest_line), %ecx
+	rep movsb
+	call	hex
+	movb	$'\n', (%rdi)
+	incq	%rdi
+	leaq	failure_room(%rip), %rsi
+	movq	%rdi, %rdx
+	subq	%rsi, %rdx
+	movl	$1, %eax		/* write */
+	movl	$1, %edi
 	syscall
 	jmp	data_done
 
@@ -11019,23 +11127,140 @@ number_in_text:
 	ret
 
 /*
- * How many pages of files the kernel keeps, those of the disks below them among them, in rax;
- * negative when it does not say. It is the kernel's own count: the free memory that sysinfo() and
- * /proc/meminfo say is the host's. Leaves what it read in text.
+ * How many pages of the file open at rdi are in the kernel's cache, in rax, or the error. The
+ * file's own count, whatever the kernel does with other files and with disks meanwhile.
  */
-file_pages:
-	leaq	vmstat_path(%rip), %rdi
-	leaq	file_pages_word(%rip), %r10
-	movl	$(file_pages_word_end - file_pages_word), %r9d
-	jmp	number_after
+cached_pages:
+	movl	$451, %eax		/* cachestat */
+	leaq	whole_file(%rip), %rsi
+	leaq	in_cache(%rip), %rdx
+	xorl	%r10d, %r10d
+	syscall
+	testq	%rax, %rax
+	jnz	1f
+	movq	in_cache(%rip), %rax
+1:	ret
+
+/* How many pages of the data's disk after its first DISK_FIRST bytes are there, the same way. */
+disk_rest_pages:
+	movl	$DISK_FIRST, %r8d
+	xorl	%r9d, %r9d
+	jmp	1f
+/* And of those first bytes. */
+disk_pages:
+	xorl	%r8d, %r8d
+	movl	$DISK_FIRST, %r9d
+1:
+	movl	$2, %eax		/* open */
+	leaq	meta_path(%rip), %rdi
+	xorl	%esi, %esi
+	xorl	%edx, %edx
+	syscall
+	testq	%rax, %rax
+	js	1f
+	movq	%rax, %rdi
+	movq	%r8, whole_file(%rip)
+	movq	%r9, whole_file + 8(%rip)
+	call	cached_pages
+	movq	$0, whole_file(%rip)
+	movq	$0, whole_file + 8(%rip)
+	pushq	%rax
+	movl	$3, %eax		/* close, of the file still in rdi */
+	syscall
+	popq	%rax
+1:	ret
+
+/* Whether a thread of the kernel's has the name in lazy_name: 1 or 0 in rax, or an error. */
+lazy_threads:
+	pushq	%r12
+	pushq	%r13
+	pushq	%r14
+	pushq	%r15
+	movl	$2, %eax		/* open */
+	leaq	proc_folder(%rip), %rdi
+	movl	$O_DIRECTORY, %esi
+	xorl	%edx, %edx
+	syscall
+	testq	%rax, %rax
+	js	7f
+	movq	%rax, %r12
+1:	movl	$217, %eax		/* getdents64 */
+	movq	%r12, %rdi
+	leaq	text(%rip), %rsi
+	movl	$TEXT_SIZE, %edx
+	syscall
+	testq	%rax, %rax
+	jle	6f
+	leaq	text(%rip), %r13
+	leaq	(%r13,%rax), %r14
+2:	cmpq	%r14, %r13
+	jae	1b
+	movq	%r13, %r15
+	movzwl	16(%r13), %eax		/* d_reclen */
+	addq	%rax, %r13
+	cmpb	$'0', 19(%r15)		/* d_name */
+	jb	2b
+	cmpb	$'9', 19(%r15)
+	ja	2b
+	leaq	host_path(%rip), %rdi
+	leaq	proc_folder(%rip), %rsi
+	movl	$6, %ecx
+	rep movsb
+	leaq	19(%r15), %rsi
+3:	lodsb
+	testb	%al, %al
+	jz	4f
+	stosb
+	jmp	3b
+4:	leaq	comm_file(%rip), %rsi
+	movl	$6, %ecx
+	rep movsb
+	movl	$2, %eax		/* open */
+	leaq	host_path(%rip), %rdi
+	xorl	%esi, %esi
+	xorl	%edx, %edx
+	syscall
+	testq	%rax, %rax
+	js	2b			/* it ended meanwhile */
+	movq	%rax, %r15
+	xorl	%eax, %eax		/* read */
+	movq	%r15, %rdi
+	leaq	hex_room(%rip), %rsi
+	movl	$12, %edx
+	syscall
+	movq	%rax, %r8
+	movl	$3, %eax		/* close */
+	movq	%r15, %rdi
+	syscall
+	cmpq	$12, %r8
+	jne	2b
+	leaq	hex_room(%rip), %rsi
+	leaq	lazy_name(%rip), %rdi
+	movl	$12, %ecx
+	repe cmpsb
+	jne	2b
+	movl	$1, %eax
+6:	movq	%rax, %r13
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	syscall
+	movq	%r13, %rax
+7:	popq	%r15
+	popq	%r14
+	popq	%r13
+	popq	%r12
+	ret
 
 /*
- * How many pages the kernel has free, in rax; negative when it does not say. It is every page its
- * allocator was given less every page it handed out: nr_free_pages leaves out the free pages on
- * the processors' own lists, and those that are off the lists while the host is told of them, so
- * it falls for a moment by as much as all of them. Leaves what it read in text.
+ * How many pages the kernel has free or in the cache of files and disks, in rax; negative when it
+ * does not say. It falls by what the kernel has in memory for anything else, and not when a file or
+ * a disk is read. What is free is every page its allocator was given less every page it handed
+ * out: nr_free_pages leaves out the free pages on the processors' own lists, and those that are
+ * off the lists while the host is told of them, so it falls for a moment by as much as all of
+ * them. All of it is of one reading of the kernel's own counts: the free memory that sysinfo() and
+ * /proc/meminfo say is the host's. Leaves what it read in text.
  */
-free_pages:
+free_or_files:
 	leaq	vmstat_path(%rip), %rdi
 	leaq	taken_word(%rip), %r10
 	movl	$(taken_word_end - taken_word), %r9d
@@ -11049,6 +11274,13 @@ free_pages:
 	testq	%rax, %rax
 	js	1f
 	subq	%rdx, %rax
+	movq	%rax, %rdx
+	leaq	file_pages_word(%rip), %r10
+	movl	$(file_pages_word_end - file_pages_word), %r9d
+	call	number_in_text
+	testq	%rax, %rax
+	js	1f
+	addq	%rdx, %rax
 1:	ret
 
 /* The path in host_path of the host's file that holds what the file of inode rax holds. */
@@ -11566,7 +11798,7 @@ meta_path:
 meta_root:
 	.asciz	"/meta_root"
 meta_options:
-	.asciz	"discard"
+	.asciz	"discard,noinit_itable,no_prefetch_block_bitmaps"
 freed_path:
 	.asciz	"/meta_root/freed"
 ext4_name:
@@ -11583,6 +11815,10 @@ kept_path:
 	.asciz	"/data/the-thirty-ninth-checks-folder/kept"
 big_path:
 	.asciz	"/data/the-thirty-ninth-checks-folder/big"
+big_below_path:
+	.asciz	"/meta_root/the-thirty-ninth-checks-folder/big"
+apart_path:
+	.asciz	"/data/the-thirty-ninth-checks-folder/apart"
 gone_data_path:
 	.asciz	"/data/the-thirty-ninth-checks-folder/gone"
 contents_dir:
@@ -11624,6 +11860,9 @@ cipher_line_end:
 reused_line:
 	.ascii	"init: a file of /data that was removed left its host file for the next\n"
 reused_line_end:
+apart_line:
+	.ascii	"init: a page far past the end of a file of /data was written, with nothing before it\n"
+apart_line_end:
 freed_line:
 	.ascii	"init: what a removed file had on the disk of /data is the host's again\n"
 freed_line_end:
@@ -11715,6 +11954,16 @@ counts_first_end:
 counts_then:
 	.ascii	" and then 0x"
 counts_then_end:
+/* The thread by which ext4 reads the bitmaps of all groups after a mount, and clears their inodes. */
+lazy_name:
+	.ascii	"ext4lazyinit"
+proc_folder:
+	.asciz	"/proc/"
+comm_file:
+	.asciz	"/comm"
+rest_line:
+	.ascii	"init: the cache has of the disk past its first groups pages: 0x"
+rest_line_end:
 vmstat_path:
 	.asciz	"/proc/vmstat"
 file_pages_word:
@@ -12464,6 +12713,13 @@ free_before:
 	.skip	8
 usage:
 	.skip	USAGE_SIZE
+/* What cachestat() is asked of, the whole file, and its answer: the pages in the cache first. */
+whole_file:
+	.skip	16
+in_cache:
+	.skip	40
+disk_before:
+	.skip	8
 seen:
 	.long	0
 	.balign	8
