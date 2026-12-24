@@ -711,6 +711,8 @@ class ImageLayoutTests(unittest.TestCase):
         "/data/vendor/dsa/disk": ["system_data_root_file", "vendor_data_file"],
         # The package manager's list, where root elevation finds each named app's uid.
         "/data/system/packages.list": ["system_data_root_file", "system_data_file"],
+        # The user's adb key as init put it in place, which the daemon reads back.
+        "/data/misc/adb/dsa_adb_keys": ["system_data_root_file", "system_data_file", "adb_keys_file"],
         # The vendor's folder of /data's ext4, which the growth of /data reaches the ext4 through:
         # /data's own, or the ext4's under the kernel's hosted_data (fstab.dsa_hosted).
         "/data/vendor": ["system_data_root_file", "vendor_data_file"],
@@ -5943,9 +5945,32 @@ class DeveloperModeTests(unittest.TestCase):
             rules = re.findall(rf"\(allow (\S+) {kind} \((?:file|property_service) \(([^)]*)\)", policy)
             return {name for name, perms in rules if perm in perms.split()}
         self.assertEqual(who("adb_keys_file", "write"), {"init"})
-        self.assertIn("(allow dsa_channeld adb_keys_file (dir (search)))", policy)
         self.assertEqual(who("dsa_adb_key_file", "write"), {"dsa_channeld"})
         self.assertEqual(who("dsa_adb_key_prop", "set"), {"dsa_channeld", "init"})
+        # What each step asks: the daemon creates, truncates and chmods the key's file and reads
+        # init's file back; init makes the folder, reads the key and writes its own file.
+        asked = {
+            ("dsa_channeld", "device"): {"dir": "search"},
+            ("dsa_channeld", "dsa_adb_key_file"): {"dir": "search write add_name",
+                                                   "file": "create open write setattr getattr"},
+            ("dsa_channeld", "dsa_adb_key_prop"): {"property_service": "set", "file": "read open getattr map"},
+            ("dsa_channeld", "adb_keys_file"): {"dir": "search", "file": "open read getattr"},
+            ("init", "dsa_adb_key_file"): {"dir": "create search getattr setattr", "file": "open read getattr"},
+            ("init", "dsa_adb_key_prop"): {"property_service": "set", "file": "read open getattr map"},
+            ("init", "adb_keys_file"): {"dir": "search write add_name",
+                                        "file": "create open write setattr getattr"},
+        }
+        for (domain, target), classes in asked.items():
+            granted = self._granted(policy, domain, target)
+            for cls, perms in classes.items():
+                self.assertLessEqual(set(perms.split()), granted.get(cls, set()), (domain, target, cls))
+        # An image without the daemon gets init's rules and the types, which its property
+        # contexts name, and nothing that names the daemon.
+        adb = (Path(__file__).parent / "sepolicy/adb.cil").read_text()
+        self.assertNotIn("dsa_channeld", adb)
+        for declared in ("dsa_adb_key_file", "dsa_adb_key_prop"):
+            self.assertIn(f"(type {declared})", adb)
+        self.assertNotIn("dsa_adb_key", make_image.update_vendor_file_contexts("", channeld=False))
 
     def test_fr36_adbd_is_led_to_the_users_key_by_a_link_in_the_root_folder(self):
         def problems(link, config):

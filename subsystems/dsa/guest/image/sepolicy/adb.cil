@@ -23,24 +23,19 @@
 ; A key adb made after Android started. dsa-channeld leaves the one the host sends in /dev/dsa_adb (a
 ; tmpfs folder init makes, which vendor_file_contexts labels dsa_adb_key_file) and sets
 ; vendor.dsa.adb_key; init copies it to its own file above and answers in
-; vendor.dsa.adb_key_in_place. Nobody else writes the folder or either property. The daemon reads
-; init's file back, since init answers also when the copy failed, and cannot write it.
+; vendor.dsa.adb_key_in_place. Nobody else writes the folder or either property. The daemon's own
+; rules are in channeld.cil: this file also goes into an image without the daemon, whose property
+; contexts name the type below all the same.
 (type dsa_adb_key_file)
 (roletype object_r dsa_adb_key_file)
 (typeattributeset file_type (dsa_adb_key_file))
 (allow dsa_adb_key_file tmpfs (filesystem (associate)))
 (allow init dsa_adb_key_file (dir (create search getattr setattr open read relabelto)))
 (allow init dsa_adb_key_file (file (open read getattr)))
-(allow dsa_channeld dsa_adb_key_file (dir (search write add_name)))
-(allow dsa_channeld dsa_adb_key_file (file (create open write getattr setattr)))
-(allow dsa_channeld adb_keys_file (dir (search)))
-(allow dsa_channeld adb_keys_file (file (open read getattr)))
 
 (type dsa_adb_key_prop)
 (roletype object_r dsa_adb_key_prop)
 (typeattributeset property_type (dsa_adb_key_prop))
 (typeattributeset vendor_property_type (dsa_adb_key_prop))
-(allow dsa_channeld dsa_adb_key_prop (property_service (set)))
-(allow dsa_channeld dsa_adb_key_prop (file (read open getattr map)))
 (allow init dsa_adb_key_prop (property_service (set)))
 (allow init dsa_adb_key_prop (file (read open getattr map)))
