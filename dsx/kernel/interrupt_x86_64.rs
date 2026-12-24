@@ -401,6 +401,19 @@ mod tests {
         assert_eq!(word(sp - 8), Some(CODE_AT + 0x500));
         assert_eq!(word(sp - 16), Some(0x246));
         assert_eq!(word(record + SP as u64 * 8), Some(sp));
+        // Stopped again at one of the last instructions of the way out, it is brought again, with
+        // what the code had.
+        for (ip, at) in [
+            (OUT_AT, sp),
+            (OUT_FLAGS_AT, sp - 16),
+            (OUT_RETURN_AT, sp - 8),
+        ] {
+            kernel.stack(true);
+            assert_eq!(bring(&frame(ip, at)), Some((ENTRY_AT, record)));
+            assert_eq!(word(record + IP as u64 * 8), Some(CODE_AT + 0x500));
+            assert_eq!(word(record + FLAGS as u64 * 8), Some(0x246));
+            assert_eq!(word(record + SP as u64 * 8), Some(sp));
+        }
     }
 
     #[test]
