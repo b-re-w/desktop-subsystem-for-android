@@ -212,7 +212,7 @@ pub(crate) fn reach(processor: usize) {
     }
 }
 
-fn kernel_code(ip: u64) -> bool {
+pub(crate) fn kernel_code(ip: u64) -> bool {
     let within = |range: &[AtomicU64; 2]| {
         (range[0].load(Ordering::Acquire)..range[1].load(Ordering::Acquire)).contains(&ip)
     };
@@ -220,7 +220,7 @@ fn kernel_code(ip: u64) -> bool {
 }
 
 /// The end of the kernel stack that `sp` is on, if it is in the kernel's memory.
-fn stack_end(sp: u64) -> Option<u64> {
+pub(crate) fn stack_end(sp: u64) -> Option<u64> {
     let base = MEMORY.load(Ordering::Acquire);
     let offset = sp.checked_sub(base)?;
     if offset >= MEMORY_SIZE.load(Ordering::Acquire) {
@@ -230,7 +230,7 @@ fn stack_end(sp: u64) -> Option<u64> {
 }
 
 /// The word of the kernel's memory at `at`.
-fn word(at: u64) -> Option<u64> {
+pub(crate) fn word(at: u64) -> Option<u64> {
     let base = MEMORY.load(Ordering::Acquire);
     let offset = at.checked_sub(base)?;
     if offset.checked_add(8)? > MEMORY_SIZE.load(Ordering::Acquire) || at % 8 != 0 {

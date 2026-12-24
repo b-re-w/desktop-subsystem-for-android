@@ -7,8 +7,11 @@
 //! the fault is written down and the thread is sent out of the kernel the way a halt sends
 //! it. The kernel may name one stretch of its code that goes on elsewhere after such a touch
 //! of memory ([`go_on`]). A fault anywhere else is not the kernel's and is left to whoever had it before.
+//! It ends the process, which first says what it was, where, and which places in code are on the
+//! thread's stack ([`Last`]): whoever waits for the process only sees a number.
 
-use std::fmt;
+use std::cell::UnsafeCell;
+use std::fmt::{self, Write as _};
 use std::io;
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -154,6 +157,152 @@ fn going_on(to: u64, sp: u64) -> (u64, u64) {
         }
     }
     (to, sp)
+}
+
+/// How many bytes one line of a process's last words has at most.
+const LINE: usize = 1024;
+/// How many places in code of the thread's stack they name, of how many of its words.
+const PLACES: usize = 24;
+const WORDS: u64 = 1024;
+
+/// The room for one line. It is the process's and not the stack's, which may have little left.
+struct Room(UnsafeCell<[u8; LINE]>);
+
+// SAFETY: only who has the one `Last` there ever is touches it.
+unsafe impl Sync for Room {}
+
+static ROOM: Room = Room(UnsafeCell::new([0; LINE]));
+static SAID: AtomicBool = AtomicBool::new(false);
+
+/// The last words of a process that a fault of the host's code in it ends. Nothing here takes a
+/// lock or allocates: the thread may have been anywhere.
+struct Last {
+    length: usize,
+}
+
+impl Last {
+    /// One thread at a time has the room, and what goes wrong while it writes is not told.
+    fn words() -> Option<Self> {
+        (!SAID.swap(true, Ordering::AcqRel)).then_some(Self { length: 0 })
+    }
+
+    /// Begins the line.
+    fn begin(&mut self) {
+        self.length = 0;
+        let _ = self.write_str("the kernel's process cannot go on: ");
+    }
+
+    /// Writes where `at` is: how far into the kernel, or into which file of the host's.
+    fn place(&mut self, at: u64) {
+        let start = IMAGE_START.load(Ordering::Acquire);
+        if (start..IMAGE_END.load(Ordering::Acquire)).contains(&at) {
+            let _ = write!(self, "the kernel+{:#x}", at - start);
+        } else if crate::interrupt::kernel_code(at) {
+            let start = MAPS_START.load(Ordering::Acquire);
+            let _ = write!(self, "code the kernel made+{:#x}", at - start);
+        } else if !host::name(self, at) {
+            let _ = write!(self, "{at:#x}");
+        }
+    }
+
+    /// Ends the line, and has the host write it.
+    fn end(&mut self) {
+        // The line's end has its place also when the rest did not fit.
+        self.length = self.length.min(LINE - 1);
+        let _ = self.write_str("\n");
+        // SAFETY: this is the one there is, and what was written is there.
+        let line = unsafe { std::slice::from_raw_parts(ROOM.0.get().cast::<u8>(), self.length) };
+        host::write(line);
+    }
+
+    /// The line that says which places in code the thread's stack has from `sp` up to `end`: who
+    /// called whom, among what older calls left there. `word` reads one of its words.
+    ///
+    /// The kernel's own calls have a line of their own. Its functions keep the frame pointer of the
+    /// one that called them, and so does the host's code that it calls or that a signal has run
+    /// over it, whose stack is another one: the first such pointer leads to them.
+    fn stack(&mut self, sp: u64, end: u64, word: impl Fn(u64) -> Option<u64>) {
+        self.length = 0;
+        let _ = self.write_str("the places in code on its stack:");
+        let mut found = 0;
+        let mut before = 0;
+        let mut calls = None;
+        for at in (sp.next_multiple_of(8)..end)
+            .step_by(8)
+            .take(WORDS as usize)
+        {
+            let Some(value) = word(at) else { break };
+            if returns_to(value) || host::is_code(value) {
+                // Copies of one place side by side say it once.
+                if value != before {
+                    let _ = self.write_str(" ");
+                    self.place(value);
+                    found += 1;
+                }
+                before = value;
+                if found == PLACES {
+                    break;
+                }
+            }
+            if calls.is_none() {
+                calls = [at, value].into_iter().find(|it| caller(*it).is_some());
+            }
+        }
+        self.end();
+        let Some(mut frame) = calls else { return };
+        self.length = 0;
+        let _ = self.write_str("the kernel's calls:");
+        for _ in 0..PLACES {
+            let Some((next, place)) = caller(frame) else {
+                break;
+            };
+            let _ = self.write_str(" ");
+            self.place(place);
+            // Its callers lie further up the same stack.
+            if next <= frame {
+                break;
+            }
+            frame = next;
+        }
+        self.end();
+    }
+}
+
+impl Drop for Last {
+    fn drop(&mut self) {
+        SAID.store(false, Ordering::Release);
+    }
+}
+
+/// The frame before the one at `frame` on a stack of the kernel's, and the place in the kernel's
+/// code that called the function whose frame it is. `None` where no frame of the kernel's is.
+fn caller(frame: u64) -> Option<(u64, u64)> {
+    crate::interrupt::stack_end(frame)?;
+    let place = crate::interrupt::word(frame.checked_add(8)?)?;
+    let next = crate::interrupt::word(frame)?;
+    returns_to(place).then_some((next, place))
+}
+
+/// Whether `at` may be where a function of the kernel's goes back to. No call comes right before
+/// the first of the kernel's code, whose address is kept for other reasons.
+fn returns_to(at: u64) -> bool {
+    crate::interrupt::kernel_code(at)
+        && [&IMAGE_START, &MAPS_START]
+            .iter()
+            .all(|start| start.load(Ordering::Acquire) != at)
+}
+
+impl fmt::Write for Last {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        let count = text.len().min(LINE - self.length);
+        // SAFETY: this is the one there is, and so many bytes are free there.
+        unsafe {
+            let to = ROOM.0.get().cast::<u8>().add(self.length);
+            to.copy_from_nonoverlapping(text.as_ptr(), count);
+        }
+        self.length += count;
+        Ok(())
+    }
 }
 
 /// Whether `instruction` is the kernel's code, in its image or made as it ran.
