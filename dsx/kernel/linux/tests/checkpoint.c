@@ -22,7 +22,8 @@
  * first checks that what a file lets go of can be written again at once, though the host has it back only
  * once the ext4's disk has that: a large file is removed and another one written, again and again, and
  * the same with files that are cut while another process writes to one of them. No write is refused, none
- * waits for ever, and what was written is there.
+ * waits for ever, and what was written is there. Before that, a file that was never synced is cut: it
+ * counts for no more than what is left of it, and what it is given later is counted anew.
  *
  * Then it takes all of it while the checkpoint lasts. A change of what a file holds is told that there is
  * no room then, and is not made; a file is removed all the same, and everything goes back.
@@ -65,7 +66,7 @@ typedef unsigned int half;
 #if defined(__x86_64__)
 
 enum { READ = 0, WRITE = 1, CLOSE = 3, LSEEK = 8, MMAP = 9, MUNMAP = 11, IOCTL = 16, PREAD = 17,
-       PWRITE = 18, MSYNC = 26, FSYNC = 74, FTRUNCATE = 77, SYNC = 162, MOUNT = 165, UMOUNT = 166,
+       PWRITE = 18, MSYNC = 26, FSYNC = 74, FTRUNCATE = 77, FSTAT = 5, SYNC = 162, MOUNT = 165, UMOUNT = 166,
        EXIT_ALL = 231, OPENAT = 257, MKDIRAT = 258, MKNODAT = 259, UNLINKAT = 263, FALLOCATE = 285,
        RENAMEAT = 316, STATFS = 137, CLONE = 56, WAIT = 61, KILL = 62 };
 
@@ -95,7 +96,7 @@ __asm__(
 
 enum { MKNODAT = 33, MKDIRAT = 34, UNLINKAT = 35, IOCTL = 29, UMOUNT = 39, MOUNT = 40, FTRUNCATE = 46,
        FALLOCATE = 47, OPENAT = 56, CLOSE = 57, LSEEK = 62, READ = 63, WRITE = 64, PREAD = 67,
-       PWRITE = 68, SYNC = 81, FSYNC = 82, EXIT_ALL = 94, MUNMAP = 215, MMAP = 222, MSYNC = 227,
+       PWRITE = 68, SYNC = 81, FSYNC = 82, FSTAT = 80, EXIT_ALL = 94, MUNMAP = 215, MMAP = 222, MSYNC = 227,
        RENAMEAT = 276, STATFS = 43, CLONE = 220, WAIT = 260, KILL = 129 };
 
 static long call(long number, long a, long b, long c, long d, long e, long f)
@@ -710,13 +711,19 @@ static void run(void)
 	CHECK(!there(KEPT));
 }
 
-/* How many pages the host's volume has for /data. */
-static word free_pages(void)
+/* How many pages are free where `path` is: of /data what the guest may take, of /host all there is. */
+static word free_at(const char *path)
 {
 	word about[32];
 
-	MUST(call(STATFS, (long)"/data", (long)about, 0, 0, 0, 0));
+	MUST(call(STATFS, (long)path, (long)about, 0, 0, 0, 0));
 	return about[3];
+}
+
+/* How many pages the host's volume has for /data. */
+static word free_pages(void)
+{
+	return free_at("/data");
 }
 
 /* -------- room that is let go of and asked for at once -------- */
@@ -766,6 +773,98 @@ static void write_shared(void)
 		put = call(PWRITE, file, (long)bytes, OTHERS, 0, 0, 0);
 		CHECK(put > 0 || put == -ENOSPC);
 	}
+}
+
+/* The part of the host's volume that no file of the guest takes. */
+#define KEEPS (512UL << 20)
+
+/* How many bytes the ext4 has blocks for that are the file's. */
+static word blocks_of(long file)
+{
+	word about[32];
+
+	MUST(call(FSTAT, file, (long)about, 0, 0, 0, 0));
+	return about[8] * 512;
+}
+
+/* Writes `file` from its start until there is no room for a page more, or `most` bytes are there. */
+static word write_most(long file, word most)
+{
+	word at = 0, length = sizeof(bytes);
+
+	memset(bytes, CHANGED, sizeof(bytes));
+	while (at < most) {
+		word one = most - at < length ? most - at : length;
+		long put = call(PWRITE, file, (long)bytes, (long)one, (long)at, 0, 0);
+
+		if (put == -ENOSPC && one > PAGE) {
+			length = PAGE;
+			continue;
+		}
+		if (put == -ENOSPC)
+			break;
+		at += (word)MUST(put);
+	}
+	return at;
+}
+
+/*
+ * A file that was written and never synced has blocks, and no length in the ext4 yet. When it is cut it
+ * lets go of all that it was cut off, each once.
+ */
+static void run_unsynced(void)
+{
+	word had, none, length, left;
+	long file, other;
+
+	call(SYNC, 0, 0, 0, 0, 0, 0);
+	had = free_pages() * PAGE;
+	length = had / 2 & ~(PAGE - 1);
+	CHECK(length > 2 * SLACK && length < FILL_MOST);
+
+	/* Cut where the ext4 has no length at all, within a page and at its start, and to the same length. */
+	file = MUST(open_file(AGAIN, READ_WRITE | MADE | EMPTIED));
+	none = blocks_of(file);
+	write_all(file, 0, 40 * PAGE);
+	CHECK(blocks_of(file) >= none + 40 * PAGE);
+	MUST(call(FTRUNCATE, file, 20 * PAGE + 5, 0, 0, 0, 0));
+	CHECK(blocks_of(file) == none + 21 * PAGE);
+	CHECK(all_changed(file, 0));
+	MUST(call(FALLOCATE, file, 1, 0, 40 * PAGE, 0, 0));
+	CHECK(blocks_of(file) == none + 40 * PAGE);
+	MUST(call(FTRUNCATE, file, 20 * PAGE + 5, 0, 0, 0, 0));
+	CHECK(blocks_of(file) == none + 21 * PAGE);
+	CHECK(all_changed(file, 0));
+	MUST(call(FTRUNCATE, file, 0, 0, 0, 0, 0));
+	CHECK(blocks_of(file) == none);
+
+	write_all(file, 0, length);
+	MUST(call(FTRUNCATE, file, 0, 0, 0, 0, 0));
+	CHECK(blocks_of(file) == none);
+
+	/* Another file takes all there is, with what the first one let go of. */
+	other = MUST(open_file(SHARED, READ_WRITE | MADE | EMPTIED));
+	CHECK(write_most(other, FILL_MOST) + SLACK > had);
+	CHECK(free_pages() * PAGE < SLACK);
+	left = free_at("/host") * PAGE;
+	CHECK(left + 2 * SLACK > KEEPS);
+	/* So the first is refused what it had once, and the host keeps its part. */
+	CHECK(write_most(file, length) < SLACK);
+	CHECK(free_at("/host") * PAGE + SLACK > left);
+
+	/* What the other lets go of is the first one's to take. */
+	MUST(call(FTRUNCATE, other, 0, 0, 0, 0, 0));
+	write_all(file, 0, length);
+	CHECK(all_changed(file, 0));
+	close_file(other);
+	close_file(file);
+	MUST(remove(SHARED));
+	MUST(remove(AGAIN));
+	call(SYNC, 0, 0, 0, 0, 0, 0);
+	/* No more is free than there was, and no less. */
+	left = free_pages() * PAGE;
+	CHECK(left < had + SLACK && had < left + SLACK);
+	say("init: what a file of /data was cut off before it was synced counts for it no more\n");
 }
 
 static void run_again(void)
@@ -882,8 +981,10 @@ void begin(word *start)
 	int has;
 
 	/* How many words it was given. */
-	if (start[0] > 1)
+	if (start[0] > 1) {
+		run_unsynced();
 		run_again();
+	}
 	MUST(call(MKNODAT, AT_CWD, (long)"/cp-disk", DISK, DATA_DISK, 0, 0));
 	MUST(call(MKNODAT, AT_CWD, (long)"/cp-control", DEVICE, DM_CONTROL, 0, 0));
 	MUST(call(MKDIRAT, AT_CWD, (long)"/cp-sys", 0755, 0, 0, 0));

@@ -617,8 +617,15 @@ static int data_clear_tail(struct inode *inode, unsigned long host, loff_t size)
  * bytes: it holds none, so that block is never in its cache or written. A longer file gets its
  * length the way fallocate() gives it, and a shorter one has its last block let go of first and
  * taken back after.
+ *
+ * With `cut` the file here ends at `size` now. ext4 may have had a shorter length, or this one, as what
+ * was written since the file was synced has blocks there and no length yet. It lets go of those too: a
+ * block that it kept would count for the file still, and a write there later would take the host's room
+ * without asking. `by` is ext4's file that the cut is made through, if there is one open to write: who
+ * has it may cut the file also when it could not open it now.
  */
-static int data_lower_size(struct inode *inode, loff_t size, const struct cred *cred, bool appends)
+static int data_lower_size(struct inode *inode, loff_t size, const struct cred *cred, bool appends,
+			   bool cut, struct file *by)
 {
 	struct data_fs *fs = FS(inode->i_sb);
 	struct inode *lower_inode = DI(inode)->lower;
@@ -631,13 +638,15 @@ static int data_lower_size(struct inode *inode, loff_t size, const struct cred *
 	struct file *file;
 	int err;
 
-	if (size == now)
+	if (size == now && !(cut && lower_inode->i_blocks))
 		return 0;
 	lower = data_lower_alias(inode);
 	if (!lower)
 		return -ENOENT;
 	old = override_creds(cred);
-	{
+	if (by && by->f_mode & FMODE_WRITE) {
+		file = get_file(by);
+	} else {
 		struct path path = { .mnt = fs->lower_mnt, .dentry = lower };
 
 		file = dentry_open(&path, O_WRONLY | O_LARGEFILE |
@@ -647,12 +656,14 @@ static int data_lower_size(struct inode *inode, loff_t size, const struct cred *
 	err = PTR_ERR_OR_ZERO(file);
 	if (err)
 		goto out;
-	if (size > now) {
+	if (size > now)
 		err = vfs_fallocate(file, 0, size - 1, 1);
-	} else {
-		struct iattr attr = { .ia_valid = ATTR_SIZE, .ia_size = size };
+	if (!err && (size < now || cut)) {
+		struct iattr attr = {
+			.ia_valid = ATTR_SIZE | ATTR_FILE, .ia_size = size, .ia_file = file,
+		};
 
-		if (part && edge < now)
+		if (part)
 			err = vfs_fallocate(file, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, edge,
 					    block);
 		if (!err) {
@@ -686,7 +697,8 @@ static int data_commit(struct inode *inode)
 		err = data_sync_host(di);
 	size = i_size_read(inode);
 	if (!err && di->durable < size) {
-		err = data_lower_size(inode, size, di->writer ?: current_cred(), di->appends);
+		err = data_lower_size(inode, size, di->writer ?: current_cred(), di->appends,
+				      false, NULL);
 		if (!err)
 			di->durable = size;
 	}
@@ -2594,6 +2606,7 @@ static int data_setattr_once(struct mnt_idmap *idmap, struct dentry *dentry, str
 	struct dentry *lower = data_lower(dentry);
 	struct iattr lower_attr = *attr;
 	bool size = attr->ia_valid & ATTR_SIZE && S_ISREG(inode->i_mode);
+	struct file *by = attr->ia_valid & ATTR_FILE ? attr->ia_file->private_data : NULL;
 	bool cut = false;
 	loff_t old = i_size_read(inode), new = attr->ia_size;
 	long host = 0;
@@ -2647,7 +2660,7 @@ static int data_setattr_once(struct mnt_idmap *idmap, struct dentry *dentry, str
 		if (cut)
 			hosted_ext4_cut_begin(di->lower);
 		if (!err)
-			err = data_lower_size(inode, new, current_cred(), false);
+			err = data_lower_size(inode, new, current_cred(), false, new <= old, by);
 		if (err && cut)
 			hosted_ext4_cut_end(di->lower);
 		if (!err) {
