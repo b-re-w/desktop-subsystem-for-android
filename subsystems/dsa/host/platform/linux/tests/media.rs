@@ -485,10 +485,17 @@ fn root_turned_off_check(booted: &mut Booted) -> Result<(), String> {
         .map_err(str::to_string)
 }
 
-/// Whether `line` is Android's init saying that su's helper has ended.
+/// Whether `line` is Android's init saying that su's helper has ended. Android 16's init numbers
+/// the signal that ended a service, and Android 17's names it.
 fn helper_ended(line: &str) -> bool {
     line.contains("Service 'dsa_su' (pid ")
-        && (line.contains(") received signal ") || line.contains(") exited with status "))
+        && [
+            ") received signal ",
+            ") received SIG",
+            ") exited with status ",
+        ]
+        .iter()
+        .any(|end| line.contains(end))
 }
 
 #[test]
@@ -499,8 +506,14 @@ fn fr35_the_helpers_end_is_known_from_inits_line() {
     assert!(helper_ended(
         "[  312.402517][    T1] init: Service 'dsa_su' (pid 211) exited with status 0 oneshot service took 3.1 seconds in background"
     ));
+    assert!(helper_ended(
+        "12-24 21:22:13.026     0     0 I init    : Service 'dsa_su' (pid 1145) received SIGKILL"
+    ));
     assert!(!helper_ended(
         "[  312.398121][    T1] init: Sending signal 9 to service 'dsa_su' (pid 211) process group..."
+    ));
+    assert!(!helper_ended(
+        "12-24 21:22:12.990     0     0 I init    : Sending SIGKILL to service 'dsa_su' (pid 1145) process group..."
     ));
     assert!(!helper_ended(
         "[  312.402517][    T1] init: Service 'dsa_files' (pid 212) received signal 9"
