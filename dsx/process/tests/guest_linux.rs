@@ -1202,6 +1202,84 @@ fn looked_at_program() -> Vec<u8> {
     elf(&data, entry)
 }
 
+/// How many threads [`threads_program`] makes that end before the next.
+const THREADS: u32 = 1_000;
+
+/// A program that makes [`THREADS`] threads one after the other, each of which ends, and one more that
+/// sleeps. Then it says [`LOOK`] and sleeps as well.
+fn threads_program() -> Vec<u8> {
+    const AT: u64 = 0x1000_0000;
+    // CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD
+    const THREAD: u64 = 0x1_0f00;
+    let mut data = LOOK.to_vec();
+    data.resize(data.len().next_multiple_of(8), 0);
+    let long = BASE + HEADERS + data.len() as u64;
+    data.extend(600u64.to_le_bytes());
+    data.extend(0u64.to_le_bytes());
+    let begins = |then: &dyn Fn(&mut Steps)| {
+        let mut thread = Steps::default();
+        thread.write(AT, 1);
+        then(&mut thread);
+        thread.call(libc::SYS_exit as u64, &[0]);
+        let mut steps = Steps::default();
+        steps.write(AT, 0);
+        steps.call(number::CLONE, &[THREAD, 0, 0, 0, 0]);
+        steps.branch(0, true, &thread);
+        let mut runs = Steps::default();
+        runs.read(AT);
+        steps.until(1, &runs);
+        steps
+    };
+    let mut steps = Steps::default();
+    // To read and write, private, anonymous and at that address.
+    steps.call(number::MMAP, &[AT, 4096, 3, 0x32, u64::MAX, 0]);
+    steps.expect(AT, 20);
+    steps.times(THREADS, &begins(&|_| {}));
+    let sleeps = |steps: &mut Steps| steps.call(libc::SYS_nanosleep as u64, &[long, 0]);
+    steps.0.extend(begins(&sleeps).0);
+    steps.call(number::WRITE, &[1, BASE + HEADERS, LOOK.len() as u64]);
+    steps.expect(LOOK.len() as u64, 21);
+    sleeps(&mut steps);
+    steps.call(number::EXIT_GROUP, &[STATUS.into()]);
+    let entry = data.len() as u64;
+    data.extend(steps.0);
+    elf(&data, entry)
+}
+
+/// The kernel does not wait for the host thread of a thread that ends. What the host has for it goes
+/// all the same, and its addresses are given to threads that come later.
+#[test]
+#[ignore = "needs a kernel image and a static host process (DSX_TEST_KERNEL_IMAGE, DSX_TEST_PROCESS_KERNEL)"]
+fn nfr5_what_the_host_has_for_a_thread_goes_after_its_end() {
+    use dsx_process::layout::THREAD_PAGES;
+    while_runs("guest-threads", &threads_program(), |guest| {
+        // Every guest thread has its channel's page, and on ARM64 the page of its code to write.
+        let each = 1 + usize::from(dsx_syscall::trap::CODE_AT.is_some());
+        let channels = || {
+            let mut found = maps(guest);
+            found.retain(|it| it.shared && it.writable && it.name.contains("memfd:channel"));
+            found
+        };
+        let since = std::time::Instant::now();
+        while channels().len() > 2 * each && since.elapsed() < Duration::from_secs(20) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let channels = channels();
+        println!("the channels of the two threads: {channels:#x?}");
+        assert_eq!(
+            channels.len(),
+            2 * each,
+            "what threads had that ended is there still"
+        );
+        let apart = channels[each].from - channels[0].from;
+        let every = u64::from(THREADS) * THREAD_PAGES * 4096;
+        assert!(
+            apart < every / 2,
+            "the last thread is {apart:#x} from the first: the addresses between were not given again"
+        );
+    });
+}
+
 /// One line of a process's `/proc/<pid>/maps`.
 #[derive(Debug)]
 struct Mapped {
@@ -1299,12 +1377,17 @@ fn guests_of(kernel: u32) -> Vec<u32> {
 /// Runs the kernel with [`looked_at_program`] as its first program, and has `look` look at the
 /// program's host process while it sleeps.
 fn while_it_runs(name: &str, look: impl FnOnce(u32)) {
+    while_runs(name, &looked_at_program(), look);
+}
+
+/// As [`while_it_runs`], with `program`, which says [`LOOK`] too.
+fn while_runs(name: &str, program: &[u8], look: impl FnOnce(u32)) {
     let image = std::env::var_os("DSX_TEST_KERNEL_IMAGE").expect("DSX_TEST_KERNEL_IMAGE");
     let kernel = std::env::var_os("DSX_TEST_PROCESS_KERNEL").expect("DSX_TEST_PROCESS_KERNEL");
     let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
     std::fs::create_dir_all(&folder).unwrap();
     let files = folder.join("first.cpio");
-    std::fs::write(&files, first_files::with_init(&looked_at_program())).unwrap();
+    std::fs::write(&files, first_files::with_init(program)).unwrap();
     let mut run = Command::new(kernel)
         .arg("--first-files")
         .arg(&files)

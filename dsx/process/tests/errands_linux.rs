@@ -185,6 +185,69 @@ fn fr49_calls_that_wait_are_made_in_turn_up_to_the_first_that_fails() {
     end(&errands);
 }
 
+/// What nobody waits for is done all the same. The bell says when, and the next that is asked for
+/// hears how it went.
+#[test]
+fn nfr5_an_errand_that_nobody_waits_for_rings_a_bell_when_it_is_done() {
+    // The thread begins with the descriptors that are there then.
+    // SAFETY: plain values; the descriptor is this test's.
+    let bell = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC) };
+    assert!(bell >= 0);
+    let mut ends = [0; 2];
+    // SAFETY: the call writes the two, which are this test's.
+    assert_eq!(unsafe { libc::pipe(ends.as_mut_ptr()) }, 0);
+    let (errands, _) = started(none);
+    let rung = || {
+        let mut count = 0u64;
+        // SAFETY: eight bytes of this frame's; the call waits until the bell rings.
+        let read = unsafe { libc::read(bell, std::ptr::from_mut(&mut count).cast(), 8) };
+        assert_eq!((read, count), (8, 1));
+    };
+    let own = std::process::id() as u64;
+    // It waits until this side writes into the pipe.
+    let mut byte = 0u8;
+    let read = [
+        ends[0] as u64,
+        std::ptr::from_mut(&mut byte) as u64,
+        1,
+        0,
+        0,
+        0,
+    ];
+    assert!(errands.idle(), "nothing was asked of it");
+    errands.later(libc::SYS_read, read).unwrap();
+    errands.leave(bell as u64);
+    assert!(!errands.idle(), "it waits still");
+    // SAFETY: one byte of this frame's.
+    assert_eq!(unsafe { libc::write(ends[1], [7u8].as_ptr().cast(), 1) }, 1);
+    rung();
+    assert!(errands.idle());
+    // SAFETY: written by the thread, which is done with it.
+    assert_eq!(unsafe { std::ptr::from_ref(&byte).read_volatile() }, 7);
+    assert_eq!(errands.call(libc::SYS_getpid, [0; 6]).unwrap(), own);
+    errands
+        .later(libc::SYS_close, [NOWHERE, 0, 0, 0, 0, 0])
+        .unwrap();
+    errands.leave(bell as u64);
+    rung();
+    let failed = errands.call(libc::SYS_getpid, [0; 6]).unwrap_err();
+    assert_eq!(failed.raw_os_error(), Some(libc::EBADF));
+    assert_eq!(errands.call(libc::SYS_getpid, [0; 6]).unwrap(), own);
+    // Nothing that waits for no answer rings where somebody does.
+    let mut waits = libc::pollfd {
+        fd: bell,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: one entry, which lives for the call.
+    assert_eq!(unsafe { libc::poll(&mut waits, 1, 0) }, 0);
+    end(&errands);
+    for it in [bell, ends[0], ends[1]] {
+        // SAFETY: this test's own, which nothing uses any more.
+        unsafe { libc::close(it) };
+    }
+}
+
 #[test]
 fn fr49_what_a_thread_opens_and_closes_is_in_a_descriptor_table_of_its_own() {
     let file = std::fs::File::open("/proc/self/exe").unwrap();

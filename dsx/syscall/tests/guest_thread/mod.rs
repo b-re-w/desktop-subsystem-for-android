@@ -37,10 +37,27 @@ fn map(at: u64, len: usize, protection: libc::c_int, file: libc::c_int, from: u6
     assert_eq!(mapped as u64, at);
 }
 
+/// Takes the thread's pages away.
+#[allow(dead_code)] // Only a test of a thread's end does.
+pub fn unmap() {
+    let code = CODE_AT.map_or(0, |code| code as usize + 2 * 4096);
+    let stack = SIGNAL_STACK.max(code);
+    // SAFETY: the pages that `ringing` mapped, which nothing else of the test uses.
+    assert_eq!(
+        unsafe { libc::munmap(CHANNEL_AT as *mut libc::c_void, 4096 + stack) },
+        0
+    );
+}
+
 impl GuestThread {
     /// Has a new host thread take the first filter and run as the guest thread of `channel`, whose
     /// other end stays the caller's. The process's trap is made.
     pub fn begin(channel: &Channel) -> Self {
+        Self::ringing(channel, None)
+    }
+
+    /// As [`GuestThread::begin`], for a thread that has the descriptor `bell` to ring.
+    pub fn ringing(channel: &Channel, bell: Option<libc::c_int>) -> Self {
         let file = channel.handles()[0] as libc::c_int;
         let both = libc::PROT_READ | libc::PROT_WRITE;
         map(CHANNEL_AT, 4096, both, file, 0);
@@ -57,9 +74,15 @@ impl GuestThread {
             // SAFETY: plain call.
             say.send(unsafe { libc::gettid() }).unwrap();
             pass::install(&program, false).unwrap();
-            // SAFETY: the pages were mapped above for this thread alone, and nobody waits for it to
-            // come back.
-            unsafe { trap::live(Channel::mapped(CHANNEL_AT, Channel::SPIN), SIGNAL_STACK_AT) }
+            // SAFETY: the pages were mapped above for this thread alone, nobody waits for it to come
+            // back, and the bell stays open.
+            unsafe {
+                let channel = Channel::mapped(CHANNEL_AT, Channel::SPIN);
+                if let Some(bell) = bell {
+                    channel.rings(bell as usize);
+                }
+                trap::live(channel, SIGNAL_STACK_AT)
+            }
         });
         Self {
             id: told.recv().unwrap(),

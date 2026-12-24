@@ -64,7 +64,9 @@ std::arch::global_asm!(
     "b.ne 4b",
     // The result as a length of 11 bits, and one more with the rest where that is not 0, which the
     // first says with its bit 11: an error, a small value, or 0 for a large one.
+    // Which bell to ring is read first: from the answer on, the page may be written for the next errand.
     "5:",
+    "ldr x23, [x19, #24]",
     "add x22, x0, #1024",
     "lsr x9, x22, #23",
     "cbz x9, 6f",
@@ -80,11 +82,18 @@ std::arch::global_asm!(
     "mov x1, x19",
     "add x2, x2, #1",
     "svc #0",
-    "cbz x22, 2b",
+    "cbz x22, 14f",
     "mov x8, #64",
     "mov x0, x21",
     "mov x1, x19",
     "add x2, x22, #1",
+    "svc #0",
+    "14:",
+    "cbz x23, 2b",
+    "mov x8, #64",
+    "mov x0, x23",
+    "add x1, x19, #32",
+    "mov x2, #8",
     "svc #0",
     "b 2b",
     // A new thread. It takes its filters one by one, and touches its stack only after.

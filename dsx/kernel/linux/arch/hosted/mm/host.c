@@ -9,7 +9,8 @@
  * show as [host] in /proc/<pid>/maps. Nothing else of the host is at the process's addresses.
  *
  * The process's run is sealed: the program cannot unmap, move or change it, as it cannot a
- * sealed vDSO. A thread's run goes when the thread does, and only this kernel takes it away.
+ * sealed vDSO. Only this kernel takes a thread's run away, once the thread is off it
+ * (take_free_runs).
  * Where the host has no such pages, as on a host with compartments, nothing is set aside.
  */
 
@@ -82,14 +83,41 @@ static unsigned long set_aside(struct mm_struct *mm, unsigned long at, unsigned 
 	return address;
 }
 
+/*
+ * A thread that ends, or that runs another program, leaves its run set aside in the address space it
+ * leaves: the host thread waits on its channel and runs its handler in these pages until it was told
+ * to end and did. Were they free meanwhile, another thread of the process could be given them, and the
+ * host would map that one's pages over the stack the ending thread is on.
+ *
+ * Nobody waits for that: every thread of the program can write what the ending one runs on, so a
+ * program could keep whoever waits for as long as it likes. The addresses are taken back when the host
+ * says that nothing of its own is there any more, before the next run is set aside. A program that
+ * keeps its host threads from ending keeps no more than these addresses of its own by that.
+ */
+static void take_free_runs(struct mm_struct *mm)
+{
+	unsigned long length = hosted_host->host_thread_pages << PAGE_SHIFT;
+	unsigned long address;
+
+	if (!atomic_read(&mm->context.leaving))
+		return;
+	while ((address = hosted_host->guest_pages_free(mm->context.space))) {
+		mmap_write_lock(mm);
+		do_munmap(mm, address, length, NULL);
+		mmap_write_unlock(mm);
+		atomic_dec(&mm->context.leaving);
+	}
+}
+
 /* A thread's pages are not copied by fork: the new process's thread gets its own. */
 #define THREAD_FLAGS (VM_READ | VM_WRITE | VM_MAYREAD | VM_MAYWRITE | VM_DONTCOPY | VM_DONTDUMP)
 
 /*
  * Every program has the host's pages of its process. A program that a host process goes on with
- * has them where the old one had them, since the host's code runs there and does not move, and
- * the thread that runs it keeps its own pages where they were, since its handler's stack is
- * there. A program linked for the very addresses they are at cannot run in that process.
+ * has them where the old one had them, since the host's code runs there and does not move. The
+ * thread that ran the old one is still on its own pages, its handler's stack among them, so those
+ * stay set aside as well until it is off them, and the new program's thread gets others. A program
+ * linked for the very addresses they are at cannot run in that process.
  *
  * Where the host has its own function for the time there, the vDSO is right after them
  * (vdso/vma.c), and stays there as they do, so it has its place with them.
@@ -121,10 +149,10 @@ static int set_aside_for_program(struct mm_struct *mm)
 		address = set_aside(mm, thread->host_pages,
 				    hosted_host->host_thread_pages << PAGE_SHIFT, 0, THREAD_FLAGS,
 				    &thread_pages);
-		if (IS_ERR_VALUE(address)) {
-			thread->host_pages = 0;
+		thread->host_pages = 0;
+		if (IS_ERR_VALUE(address))
 			return address;
-		}
+		atomic_inc(&mm->context.leaving);
 	}
 	return 0;
 }
@@ -229,11 +257,7 @@ bool hosted_host_thread_pages(void)
 
 	if (!length)
 		return true;
-	/* The thread went on into a new program, and its pages with it. */
-	if (thread->host_pages) {
-		hosted_host->guest_host_pages(thread->guest, thread->host_pages);
-		return true;
-	}
+	take_free_runs(current->mm);
 	address = set_aside(current->mm, 0, length, 0, THREAD_FLAGS, &thread_pages);
 	if (IS_ERR_VALUE(address))
 		return false;
@@ -243,56 +267,18 @@ bool hosted_host_thread_pages(void)
 }
 
 /*
- * The task leaves `mm`, as it ends or as it runs another program. Its pages go from `mm`, which
- * may live on as the address space of the process that made it by vfork. A task that runs another
- * program keeps their address: where its host process goes on with the new program, its host
- * thread's stack is still there, so the new program has the pages there too
- * (hosted_setup_new_exec), and nothing of the program is mapped over the stack the thread's
- * handler is on while the call runs.
- *
- * A task that ends leaves its address space before its host thread is told (exit_thread), and
- * that thread waits on its channel and runs its handler in these pages until then. Were they
- * free meanwhile, another thread of the process could be given them, and the host would map that
- * one's pages over the stack the ending thread is on. So they stay where they are, as the
- * address space's, until the host thread is gone (hosted_host_thread_pages_gone).
+ * The task leaves `mm`, as it ends or as it runs another program. Its pages stay set aside there: `mm`
+ * may live on, as the address space of the task's other threads, or of the process that made it by
+ * vfork. A task that runs another program keeps their address: where its host process goes on with the
+ * new program, they are set aside there too (hosted_setup_new_exec), and nothing of the program is
+ * mapped over the stack the thread's handler is on while the call runs.
  */
-static void take_thread_pages(struct mm_struct *mm, unsigned long address)
-{
-	struct vm_area_struct *vma;
-
-	mmap_write_lock(mm);
-	vma = vma_lookup(mm, address);
-	if (vma && vma_is_special_mapping(vma, &thread_pages))
-		do_munmap(mm, address, vma->vm_end - vma->vm_start, NULL);
-	mmap_write_unlock(mm);
-}
-
 void hosted_deactivate_mm(struct task_struct *task, struct mm_struct *mm)
 {
-	unsigned long address = task->thread.host_pages;
-
-	if (!address || !mm)
+	if (!task->thread.host_pages || !mm)
 		return;
-	if (task->flags & PF_EXITING) {
-		mmgrab(mm);
-		task->thread.host_mm = mm;
-		return;
-	}
-	take_thread_pages(mm, address);
-}
-
-void hosted_host_thread_pages_gone(struct task_struct *task)
-{
-	struct mm_struct *mm = task->thread.host_mm;
-
-	if (!mm)
-		return;
-	task->thread.host_mm = NULL;
-	/* An address space that nobody uses any more has taken everything away already. */
-	if (mmget_not_zero(mm)) {
-		take_thread_pages(mm, task->thread.host_pages);
-		mmput(mm);
-	}
-	mmdrop(mm);
-	task->thread.host_pages = 0;
+	/* Whether the host process can go on with another program depends on who still leaves. */
+	if (!(task->flags & PF_EXITING))
+		take_free_runs(mm);
+	atomic_inc(&mm->context.leaving);
 }

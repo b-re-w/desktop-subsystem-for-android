@@ -66,7 +66,9 @@ std::arch::global_asm!(
     "jnz 4b",
     // The result as a length of 11 bits, and one more with the rest where that is not 0, which the
     // first says with its bit 11: an error, a small value, or 0 for a large one.
+    // Which bell to ring is read first: from the answer on, the page may be written for the next errand.
     "5:",
+    "mov r15, [rbx + 24]",
     "lea r14, [rax + 1024]",
     "cmp r14, 0x7fffff",
     "jbe 6f",
@@ -84,11 +86,19 @@ std::arch::global_asm!(
     "inc edx",
     "syscall",
     "test r14d, r14d",
-    "jz 2b",
+    "jz 14f",
     "mov eax, 1",
     "mov rdi, r13",
     "mov rsi, rbx",
     "lea edx, [r14 + 1]",
+    "syscall",
+    "14:",
+    "test r15, r15",
+    "jz 2b",
+    "mov eax, 1",
+    "mov rdi, r15",
+    "lea rsi, [rbx + 32]",
+    "mov edx, 8",
     "syscall",
     "jmp 2b",
     // A new thread. It takes its filters one by one, and touches its stack only after.

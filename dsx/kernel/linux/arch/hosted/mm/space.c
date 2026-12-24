@@ -39,6 +39,7 @@ int init_new_context(struct task_struct *task, struct mm_struct *mm)
 	mm->context.held = NULL;
 	mm->context.passes = NULL;
 	mm->context.host_at = 0;
+	atomic_set(&mm->context.leaving, 0);
 	mm->context.vdso = 0;
 	mm->context.state = HOSTED_STATE_FRONT;
 	mm->context.queue = __get_free_pages(GFP_KERNEL | __GFP_ZERO, HOSTED_QUEUE_ORDER);
@@ -86,12 +87,15 @@ void destroy_context(struct mm_struct *mm)
  * Nor can it when a process that was forked from the old program may still use pages that are
  * in the host process's memory: they go when it runs the new one. Nor when the old program
  * registered the process for barriers, which the host's kernel never takes back from a process:
- * the new program has none.
+ * the new program has none. Nor while a thread that the old program had besides the caller may still
+ * be on its pages of the host's (mm/host.c), where the new one's map could have something else: the
+ * caller's own are counted by now.
  */
 void hosted_activate_mm(struct mm_struct *prev, struct mm_struct *next)
 {
 	if (current->thread.guest && prev->context.space && !prev->context.forked &&
-	    !prev->context.barriers && atomic_read(&prev->mm_users) == 1) {
+	    !prev->context.barriers && atomic_read(&prev->context.leaving) <= 1 &&
+	    atomic_read(&prev->mm_users) == 1) {
 		hosted_host->space_pass(prev->context.space, next->context.space,
 					current->thread.guest);
 		/* The host process's own pages stay where they are (mm/host.c). */

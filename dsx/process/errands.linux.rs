@@ -22,6 +22,8 @@
 //!   address is, is only said to be one. The kernel's process looks for the answer for as long as a
 //!   side of a channel does before it sleeps. The pipe ends with the process, which the kernel's
 //!   process hears at once instead of an answer.
+//! - **An errand that nobody waits for** ([`Errands::leave`]) has the thread ring a bell after its
+//!   answer, which the kernel's process reads before the next errand.
 //! - **A descriptor** goes over a Unix socket. The message that the thread's recvmsg() or sendmsg()
 //!   names is in the page too ([`Errands::take`], [`Errands::give`]).
 //! - **A new thread** of the guest is made by an order too (`clone` with a stack of its own). It
@@ -60,11 +62,13 @@ pub const AWAKE: Duration = Channel::SPIN;
 const AWAKE_MOST: u64 = 1 << 18;
 
 /// Where the parts of the pages are: the turn, how many orders there are, how far the processor's
-/// counter goes on in [`AWAKE`], the orders, each in 64 bytes, and the messages a descriptor goes
-/// with.
+/// counter goes on in [`AWAKE`], the bell to ring once they are carried out (0 for none) and what is
+/// written to it, the orders, each in 64 bytes, and the messages a descriptor goes with.
 const TURN: usize = 0;
 const COUNT: usize = 8;
 const AWAKE_FOR: usize = 16;
+const RINGS: usize = 24;
+const RING: usize = 32;
 const ORDERS: usize = 64;
 const ORDER: usize = 64;
 /// How many orders the page holds.
@@ -132,13 +136,21 @@ pub struct Theirs {
     pub answers: OwnedFd,
 }
 
+/// What such a thread was asked and what is not read yet.
+#[derive(Default)]
+struct Waiting {
+    /// Orders written and not told yet.
+    orders: usize,
+    /// The thread was told some whose answer nobody has read ([`Errands::leave`]).
+    owed: bool,
+}
+
 /// One such thread, from the side of the kernel's process.
 pub struct Errands {
     view: *mut u8,
     _file: OwnedFd,
     answers: OwnedFd,
-    /// Orders written and not told yet.
-    waiting: Mutex<usize>,
+    waiting: Mutex<Waiting>,
     /// When this was made, by the clock and by the processor's counter: what tells how fast that is.
     made: (Instant, u64),
 }
@@ -198,13 +210,14 @@ impl Errands {
             view: view.cast(),
             _file: file,
             answers,
-            waiting: Mutex::new(0),
+            waiting: Mutex::default(),
             made: (Instant::now(), steps::counter()),
         };
+        errands.put(RING, 1);
         Ok((errands, theirs))
     }
 
-    fn waiting(&self) -> MutexGuard<'_, usize> {
+    fn waiting(&self) -> MutexGuard<'_, Waiting> {
         self.waiting.lock().unwrap_or_else(|held| held.into_inner())
     }
 
@@ -214,22 +227,46 @@ impl Errands {
         unsafe { self.view.add(at).cast::<u64>().write_volatile(value) };
     }
 
-    fn order(&self, waiting: &mut usize, number: libc::c_long, arguments: [u64; 6]) {
-        let at = ORDERS + *waiting * ORDER;
+    /// Reads the answer that nobody waited for, if one is owed: the pages are the thread's until then.
+    fn settle(&self, waiting: &mut Waiting) -> Result<()> {
+        match std::mem::take(&mut waiting.owed) {
+            true => self.answer().map(|_| ()),
+            false => Ok(()),
+        }
+    }
+
+    fn order(
+        &self,
+        waiting: &mut Waiting,
+        number: libc::c_long,
+        arguments: [u64; 6],
+    ) -> Result<()> {
+        self.settle(waiting)?;
+        let at = ORDERS + waiting.orders * ORDER;
         self.put(at, number as u64);
         for (index, argument) in arguments.into_iter().enumerate() {
             self.put(at + 8 + index * 8, argument);
         }
-        *waiting += 1;
+        waiting.orders += 1;
+        Ok(())
     }
 
     /// Has the thread carry out the orders that wait and returns what the last it made returned.
-    fn tell(&self, waiting: &mut usize) -> Result<u64> {
-        let count = std::mem::take(waiting);
-        if count == 0 {
-            return Ok(0);
+    fn tell(&self, waiting: &mut Waiting) -> Result<u64> {
+        self.settle(waiting)?;
+        match std::mem::take(&mut waiting.orders) {
+            0 => Ok(0),
+            count => {
+                self.wake(count, 0);
+                self.answer()
+            }
         }
+    }
+
+    /// Has the thread carry out `count` orders, and then ring `bell` unless that is 0.
+    fn wake(&self, count: usize, bell: u64) {
         self.put(COUNT, count as u64);
+        self.put(RINGS, bell);
         // SAFETY: the word is the view's, and only this side writes it.
         let turn = unsafe { &*self.view.add(TURN).cast::<AtomicU32>() };
         if turn.load(Ordering::Relaxed) == 0 {
@@ -251,6 +288,10 @@ impl Errands {
                 std::ptr::null::<libc::timespec>(),
             )
         };
+    }
+
+    /// Waits for what the thread says of the orders it was told.
+    fn answer(&self) -> Result<u64> {
         let first = self.length()?;
         let said = match first & FOLLOWED {
             0 => first,
@@ -286,7 +327,10 @@ impl Errands {
                         ErrorKind::WouldBlock if start.elapsed() < AWAKE => {
                             std::hint::spin_loop();
                         }
-                        ErrorKind::WouldBlock => self.sleep(),
+                        // Whatever ended the wait, the next read says.
+                        ErrorKind::WouldBlock => {
+                            self.said(-1);
+                        }
                         _ => return Err(error),
                     }
                 }
@@ -294,16 +338,16 @@ impl Errands {
         }
     }
 
-    /// Returns once there is an answer to read, or the pipe has ended.
-    fn sleep(&self) {
+    /// Whether there is an answer to read, or the pipe has ended. It waits `most` milliseconds for
+    /// that, or as long as it takes for -1.
+    fn said(&self, most: libc::c_int) -> bool {
         let mut waits = libc::pollfd {
             fd: self.answers.as_raw_fd(),
             events: libc::POLLIN,
             revents: 0,
         };
-        // SAFETY: one entry, which lives for the call. Whoever calls this reads again after it,
-        // whatever ended the wait.
-        unsafe { libc::poll(&mut waits, 1, -1) };
+        // SAFETY: one entry, which lives for the call.
+        unsafe { libc::poll(&mut waits, 1, most) > 0 }
     }
 
     /// Has the thread make this call, after those that wait, and returns what it returned:
@@ -311,7 +355,7 @@ impl Errands {
     /// error is that one's.
     pub fn call(&self, number: libc::c_long, arguments: [u64; 6]) -> Result<u64> {
         let mut waiting = self.waiting();
-        self.order(&mut waiting, number, arguments);
+        self.order(&mut waiting, number, arguments)?;
         self.tell(&mut waiting)
     }
 
@@ -320,8 +364,8 @@ impl Errands {
     /// which there was no room any more.
     pub fn later(&self, number: libc::c_long, arguments: [u64; 6]) -> Result<()> {
         let mut waiting = self.waiting();
-        self.order(&mut waiting, number, arguments);
-        if *waiting == ORDERS_MOST {
+        self.order(&mut waiting, number, arguments)?;
+        if waiting.orders == ORDERS_MOST {
             self.tell(&mut waiting)?;
         }
         Ok(())
@@ -330,6 +374,23 @@ impl Errands {
     /// Has the thread make every call that waits.
     pub fn done(&self) -> Result<()> {
         self.tell(&mut self.waiting()).map(|_| ())
+    }
+
+    /// Has the thread make every call that waits, and does not wait for it. The thread rings `bell`, a
+    /// descriptor it has, once they are made. An error of theirs is what the next errand returns.
+    pub fn leave(&self, bell: u64) {
+        let mut waiting = self.waiting();
+        let count = std::mem::take(&mut waiting.orders);
+        if count > 0 {
+            self.wake(count, bell);
+            waiting.owed = true;
+        }
+    }
+
+    /// Whether the thread has done all it was told, or is gone. The next errand waits for no earlier
+    /// one then.
+    pub fn idle(&self) -> bool {
+        !self.waiting().owed || self.said(0)
     }
 
     /// Writes the `struct msghdr` at `at`, with `parts` parts at `part` and its control message at
@@ -365,6 +426,8 @@ impl Errands {
 
     /// Has the thread send its descriptor `number` over its `socket`, with one byte.
     pub fn give(&self, socket: RawFd, pages_at: u64, number: RawFd) -> Result<()> {
+        // The thread may still read the pages for an errand that nobody waited for.
+        self.done()?;
         let at = |place: usize| pages_at + place as u64;
         self.message(GIVING, [at(GIVING_PART), 1], at(GIVING_CONTROL));
         self.put(GIVING_PART, pages_at);

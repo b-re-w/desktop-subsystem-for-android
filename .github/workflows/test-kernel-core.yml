@@ -368,7 +368,8 @@ jobs:
             cargo test -q -p dsx-process --test guest_linux -- --ignored --exact --nocapture \
             --test-threads=1 \
             fr49_a_guest_process_has_no_descriptor_of_the_kernels_memory \
-            fr49_a_guest_process_cannot_write_the_queue_of_changes_or_the_books
+            fr49_a_guest_process_cannot_write_the_queue_of_changes_or_the_books \
+            nfr5_what_the_host_has_for_a_thread_goes_after_its_end
 
       # Printed, not held to a bound: a runner's times are compared with another build's.
       - name: Measure calls, faults, processes and threads
@@ -793,7 +794,8 @@ jobs:
             cargo test -q -p dsx-process --test guest_linux -- --ignored --exact --nocapture \
             --test-threads=1 \
             fr49_a_guest_process_has_no_descriptor_of_the_kernels_memory \
-            fr49_a_guest_process_cannot_write_the_queue_of_changes_or_the_books
+            fr49_a_guest_process_cannot_write_the_queue_of_changes_or_the_books \
+            nfr5_what_the_host_has_for_a_thread_goes_after_its_end
 
       # Printed, not held to a bound: a runner's times are compared with another build's.
       - name: Measure calls, faults, processes and threads

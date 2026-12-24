@@ -28,3 +28,35 @@ pub(crate) unsafe fn raw(number: u64, arguments: [u64; 6]) -> u64 {
     }
     result
 }
+
+/// Stores 1 at `left`, makes the write `ring` if `rings` is not 0, and ends the thread, with `mark` as
+/// both calls' last argument. All of it is in registers from the store on.
+///
+/// # Safety
+///
+/// As [`super::leave`].
+pub(super) unsafe fn leave(left: *const u32, ring: [u64; 3], rings: u64, mark: u64) -> ! {
+    // SAFETY: the caller's contract; what the thread did before is seen by whoever sees the store.
+    unsafe {
+        asm!(
+            "mov w6, #1",
+            "stlr w6, [{left}]",
+            "cbz {rings}, 2f",
+            "svc #0",
+            "2:",
+            "mov x8, #93",
+            "mov x0, #0",
+            "svc #0",
+            "b 2b",
+            left = in(reg) left,
+            rings = in(reg) rings,
+            in("x8") libc::SYS_write,
+            in("x0") ring[0],
+            in("x1") ring[1],
+            in("x2") ring[2],
+            in("x5") mark,
+            in("x6") 0u64,
+            options(noreturn, nostack),
+        );
+    }
+}

@@ -498,8 +498,15 @@ pub trait Spaces: Sync {
     fn place_host(&self, _space: u64, _address: u64) {}
 
     /// The host's pages of guest thread `thread` are at `address`, from before the thread first
-    /// runs, until it is closed.
+    /// runs. They stay there after it is closed until [`Spaces::free_thread_pages`] says otherwise.
     fn place_thread_host(&self, _thread: u64, _address: u64) {}
+
+    /// Where a closed thread of `space` had its pages of the host's, once nothing of the host's is
+    /// there any more. Each is said once. Nobody waits for the host thread: a guest process may keep
+    /// one from ending, and keeps no more than those addresses of its own by it.
+    fn free_thread_pages(&self, _space: u64) -> Option<u64> {
+        None
+    }
 }
 
 /// What a process is to the user of the guest, as the guest's own manager of its programs says.

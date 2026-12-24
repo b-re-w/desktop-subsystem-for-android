@@ -21,11 +21,11 @@ const FILE_LEN: u64 = 2 * LEN as u64;
 /// it is, and the text.
 const LAST: usize = LEN - 512;
 const LAST_MOST: usize = 512 - 8;
-const _: () = assert!(std::mem::size_of::<Slot>() <= ENDED);
+const _: () = assert!(std::mem::size_of::<Slot>() <= LEFT);
 
-/// The word before it is the id of the thread that has the channel, for as long as the thread lives
-/// ([`super::Channel::ended_at`]).
-const ENDED: usize = LAST - 8;
+/// The word before it is 1 once the thread that has the channel uses its pages no more
+/// ([`super::Channel::left`]).
+const LEFT: usize = LAST - 8;
 
 /// The descriptor a channel has no use for in its handles: one file is all it needs.
 const NONE: usize = usize::MAX;
@@ -248,57 +248,22 @@ impl super::Channel {
         self.shared.mapper.store(word, Ordering::Relaxed);
     }
 
-    /// Where in the channel's page the word is that holds the id of the guest thread that has the
-    /// channel, and 0 once that thread is gone from the host. The host's kernel writes it and wakes
-    /// who waits for it, as the thread was made to have it do (`CLONE_CHILD_CLEARTID`).
-    pub const ENDED_AT: u64 = ENDED as u64;
-
-    /// Says that a thread is about to have the channel, whose end [`Channel::ended`] waits for.
+    /// Whether the thread that has the channel uses its pages no more, this one among them: the last
+    /// thing it does there is to say so, and it rings its bell then ([`super::Channel::rings`]). It ends
+    /// right after, without them.
     ///
-    /// [`Channel::ended`]: super::Channel::ended
-    pub fn begins(&self) {
-        // Any number but 0: the thread's own takes its place.
-        self.shared.word_at(ENDED).store(1, Ordering::SeqCst);
+    /// Every thread of the guest process can write that word. One that says so too early has its own
+    /// pages taken from it, and one that never does keeps them: nobody waits for it.
+    pub fn left(&self) -> bool {
+        self.shared.word_at(LEFT).load(Ordering::SeqCst) != 0
     }
 
-    /// Returns once the thread that has the channel ([`super::Channel::begins`]) is gone from the
-    /// host, or its process.
-    pub fn ended(&self) {
-        let word = self.shared.word_at(ENDED);
-        loop {
-            let now = word.load(Ordering::SeqCst);
-            if now == 0 {
-                return;
-            }
-            let wait = [
-                word.as_ptr() as u64,
-                libc::FUTEX_WAIT as u64,
-                u64::from(now),
-                0,
-                0,
-                0,
-            ];
-            // SAFETY: the word is mapped for as long as `self` lives.
-            unsafe { own(libc::SYS_futex, wait) };
-        }
-    }
-
-    /// The thread's process is gone, and its host threads with it: nobody waits for one any more
-    /// ([`super::Channel::ended`]).
-    pub fn process_ended(&self) {
-        let word = self.shared.word_at(ENDED);
-        word.store(0, Ordering::SeqCst);
-        let every = i32::MAX as u64;
-        let wake = [
-            word.as_ptr() as u64,
-            libc::FUTEX_WAKE as u64,
-            every,
-            0,
-            0,
-            0,
-        ];
-        // SAFETY: the word is mapped for as long as `self` lives.
-        unsafe { own(libc::SYS_futex, wake) };
+    /// The word of [`Channel::left`] and the bell, for [`crate::own_call::leave`].
+    ///
+    /// [`Channel::left`]: super::Channel::left
+    pub(crate) fn leaves(&self) -> (*const AtomicU32, i32) {
+        let bell = self.shared.bell.load(Ordering::Relaxed);
+        (self.shared.word_at(LEFT), bell)
     }
 
     /// Leaves `pieces` for the kernel's side as why the process cannot go on, as far as there is

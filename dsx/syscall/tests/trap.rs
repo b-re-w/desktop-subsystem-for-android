@@ -455,6 +455,45 @@ fn fr49_a_kick_before_a_thread_has_its_code_takes_it_to_the_kernel() {
     assert_eq!(shared.get(0), 1, "the kernel did not hear that it stopped");
 }
 
+/// The kernel takes a thread's pages away as soon as it hears that the thread is off them, and does not
+/// wait for the thread's end. Whatever the thread still did there would end the process.
+#[test]
+fn nfr5_a_thread_told_to_end_rings_once_it_uses_its_pages_no_more() {
+    let shared = Shared::new();
+    let status = in_child(|| {
+        let table = map_at(0x3000_0000, DESCRIPTORS_LEN.next_multiple_of(4096));
+        trap::prepare(Setup {
+            list: List::first(),
+            host: HOST,
+            descriptors: table,
+            word: |_, _, _, _| None,
+        })
+        .unwrap();
+        for _ in 0..200 {
+            // SAFETY: plain values; the descriptor is this child's.
+            let bell = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC) };
+            assert!(bell >= 0);
+            let kernel = Channel::create(Channel::SPIN).unwrap();
+            let guest = GuestThread::ringing(&kernel, Some(bell));
+            assert!(matches!(kernel.next(), Some(Request::Start { .. })));
+            assert!(!kernel.left(), "it is on its pages until it is told to end");
+            kernel.reply(Reply::End);
+            let mut count = 0u64;
+            // SAFETY: eight bytes of this frame's; the call waits until the bell rings.
+            let read = unsafe { libc::read(bell, std::ptr::from_mut(&mut count).cast(), 8) };
+            assert_eq!((read, count), (8, 1));
+            assert!(kernel.left(), "it rang and did not say why");
+            guest_thread::unmap();
+            guest.ended();
+            // SAFETY: the thread that had it is gone.
+            unsafe { libc::close(bell) };
+        }
+        shared.set(0, 1);
+    });
+    assert_eq!(status, 0, "the process did not live through a thread's end");
+    assert_eq!(shared.get(0), 1);
+}
+
 /// The time on the host's monotonic clock `later` nanoseconds from now, in seconds and
 /// nanoseconds.
 fn monotonic(later: u64) -> [u64; 2] {

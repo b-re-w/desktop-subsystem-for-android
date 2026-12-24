@@ -451,9 +451,15 @@ pub trait Process: Send + Sync + 'static {
     }
 
     /// The thread on `thread`, whose pages of the host's are at `host_at` if it was told so,
-    /// was told it ended ([`Reply::End`]). A host whose threads have such pages returns once the
-    /// host thread is gone from them: the kernel gives the addresses to something else then.
-    fn thread_ended(&self, _thread: &Channel, _host_at: Option<u64>) {}
+    /// was told it ended ([`Reply::End`]). Nobody waits for it: the addresses are the kernel's again
+    /// once [`Process::free_run`] says them.
+    fn thread_ended(&self, _thread: &Arc<Channel>, _host_at: Option<u64>) {}
+
+    /// Where a thread that ended had its pages of the host's, once it is off them and the process has
+    /// nothing there any more. Each is said once.
+    fn free_run(&self) -> Option<u64> {
+        None
+    }
 
     /// The process went on with another program ([`Reply::Renew`]): what it was given for the
     /// old one goes. Called before its thread runs on.
@@ -2794,17 +2800,22 @@ impl<H: Host> Spaces for Guests<H> {
     fn thread_close(&self, thread: u64) {
         // The kernel's task closes its thread itself, so it does not wait for it meanwhile.
         let gone = self.held().threads.remove(&thread);
-        if let Some((space, known)) = gone {
+        if let Some((_, known)) = gone {
             let known = locked(&known);
             // Not before the thread is held: whoever holds it asks one that was not let go.
             locked(&self.aways.held).threads.remove(&thread);
             known.channel.reply(Reply::End);
             known.guest.thread_ended(&known.channel, known.host_at);
-            // The host's thread is gone from its pages: the addresses are the kernel's again.
-            if let (Some(at), Some(space)) = (known.host_at, self.space(space)) {
-                locked(&space).kept.remove(&at);
-            }
         }
+    }
+
+    fn free_thread_pages(&self, space: u64) -> Option<u64> {
+        let space = self.space(space)?;
+        let guest = locked(&space).guest.clone()?;
+        let at = guest.free_run()?;
+        // The kernel may have something else there from now on.
+        locked(&space).kept.remove(&at);
+        Some(at)
     }
 
     fn run(

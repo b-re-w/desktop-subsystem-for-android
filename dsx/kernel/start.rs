@@ -2790,6 +2790,14 @@ fn guest_host_pages(thread: u64, address: u64) {
 }
 }
 
+kernel_abi! {
+fn guest_pages_free(space: u64) -> u64 {
+    (spaces().zip(space.checked_sub(1)))
+        .and_then(|(spaces, space)| spaces.free_thread_pages(space))
+        .unwrap_or(0)
+}
+}
+
 /// The interrupt that tells the kernel a thread that was away asked for something: the task
 /// that waits for it runs again ([`guests_woken`]). Its first processor takes it.
 const IRQ_GUEST: u64 = 2048;

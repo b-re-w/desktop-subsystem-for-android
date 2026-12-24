@@ -912,6 +912,13 @@ struct hosted_host {
 	unsigned long (*page_owners_ready)(unsigned long at);
 	unsigned long (*page_owners_leave)(unsigned long at, unsigned long length);
 	void (*page_owners_free)(unsigned long at, unsigned long length);
+	/*
+	 * A run of the host's pages (host_thread_pages) that a thread of address space `space` had, closed
+	 * with guest_close since, and where nothing of the host's is any more: its address, once, or 0 for
+	 * none. The addresses of a closed thread's run stay the host's until it is said here. The host
+	 * thread leaves them by itself, and nobody waits for that.
+	 */
+	unsigned long (*guest_pages_free)(unsigned long space);
 };
 
 #endif

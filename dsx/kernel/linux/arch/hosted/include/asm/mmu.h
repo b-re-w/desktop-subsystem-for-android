@@ -50,6 +50,11 @@ typedef struct {
 	 * program, which the new one has them at too: the host's code runs there.
 	 */
 	unsigned long host_at;
+	/*
+	 * How many runs of the host's pages are set aside here for host threads that were told to end
+	 * and had not left them when this kernel last looked (mm/host.c).
+	 */
+	atomic_t leaving;
 	/* The pages of its own it had when it ended (mm/small.c), 0 until then. */
 	unsigned long had;
 	/* Where [vdso] is (vdso/vma.c). */

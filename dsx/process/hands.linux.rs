@@ -12,7 +12,7 @@
 //! the process's memory says without a look from outside: the number of a descriptor that came is
 //! looked up in the process itself, and so is the thread that was made.
 
-use crate::errands::{Errands, Theirs, CONTROL_LEN, LARGE};
+use crate::errands::{Errands, Theirs, CONTROL_LEN, LARGE, ORDERS_MOST};
 use crate::handover::{pair, receive, send};
 use crate::layout::{
     PAGE, SIGNAL_STACK, STACK, THREAD_CHANNEL, THREAD_PAGES, THREAD_SIGNAL_STACK, THREAD_STACK,
@@ -22,7 +22,6 @@ use dsx_memory::{Access, Calls, Peer, Pool, Shows};
 use dsx_syscall::channel::Socket;
 use dsx_syscall::pass::LENT;
 use dsx_syscall::trap::CODE_AT;
-use dsx_syscall::Channel;
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{Error, ErrorKind, Result};
@@ -56,6 +55,10 @@ const FILES: u64 = 1;
 /// The most bytes copied by one call. A result further on is only said to be large.
 const COPY_MOST: u64 = 4 << 20;
 const _: () = assert!(COPY_MOST < LARGE);
+
+/// The most runs of guest threads that one errand takes away: they fit in its page.
+pub(crate) const RUNS_MOST: usize = 32;
+const _: () = assert!(RUNS_MOST < ORDERS_MOST);
 
 fn locked<T>(it: &Mutex<T>) -> MutexGuard<'_, T> {
     it.lock().unwrap_or_else(|held| held.into_inner())
@@ -196,12 +199,22 @@ impl Mapper {
         self.hand.close(COMES)
     }
 
-    /// Takes a guest thread's run at `at` away. An empty mapping stays, which takes no memory, until
-    /// the kernel maps something there.
-    pub(crate) fn unmap_thread(&self, at: u64) -> Result<()> {
+    /// Has the guest threads' runs at `runs` taken away, no more than [`RUNS_MOST`], and does not wait
+    /// for it: the process's bell rings once it is done. An empty mapping stays, which takes no memory,
+    /// until the kernel maps something there.
+    pub(crate) fn take_threads(&self, runs: impl Iterator<Item = u64>) -> Result<()> {
         let flags = Shows::Nothing.flags();
-        let nothing = self.show(at, THREAD_PAGES * PAGE, protection(NO_ACCESS), flags, None);
-        self.errands().call(libc::SYS_mmap, nothing).map(|_| ())
+        for at in runs {
+            let nothing = self.show(at, THREAD_PAGES * PAGE, protection(NO_ACCESS), flags, None);
+            self.errands().later(libc::SYS_mmap, nothing)?;
+        }
+        self.errands().leave(self.own_from - BELL_BELOW);
+        Ok(())
+    }
+
+    /// Whether everything asked of the thread is done, or the process is gone.
+    pub(crate) fn idle(&self) -> bool {
+        self.errands().idle()
     }
 
     /// Maps `len` bytes of `file` from `offset`, a device's memory, at `address`.
@@ -328,7 +341,8 @@ impl Calls for Maps {
     fn give_file(&mut self, number: u32, file: RawFd) -> Result<()> {
         let it = &self.0;
         let place = FILES + u64::from(number);
-        if place >= it.own_from {
+        // The bell is the last number below the process's own.
+        if place >= it.own_from - BELL_BELOW {
             return Err(failed(libc::EMFILE));
         }
         it.hand.take(file)?;
@@ -500,24 +514,16 @@ impl Leader {
     }
 
     /// Starts a guest thread on its run of the host's pages at `at`, with the process's first filter.
-    /// The host's kernel clears the word of `channel` once it is gone ([`Channel::ended`]). Its id.
+    /// Its id.
     pub(crate) fn start(&self, at: u64) -> Result<u32> {
         let flags = libc::CLONE_VM
             | libc::CLONE_FS
             | libc::CLONE_FILES
             | libc::CLONE_SIGHAND
             | libc::CLONE_THREAD
-            | libc::CLONE_SYSVSEM
-            | libc::CLONE_CHILD_CLEARTID;
+            | libc::CLONE_SYSVSEM;
         let stack = at + THREAD_PAGES * PAGE;
-        let word = at + THREAD_CHANNEL + Channel::ENDED_AT;
-        // The last two of clone()'s arguments are the other way round on ARM64.
-        let [fourth, fifth] = if cfg!(target_arch = "x86_64") {
-            [word, 0]
-        } else {
-            [0, word]
-        };
-        let clone = [flags as u64, stack, 0, fourth, fifth, 0];
+        let clone = [flags as u64, stack, 0, 0, 0, 0];
         let _table = locked(&self.table);
         Ok(self.hand.errands.call(libc::SYS_clone, clone)? as u32)
     }

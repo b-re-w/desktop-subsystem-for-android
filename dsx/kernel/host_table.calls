@@ -743,3 +743,8 @@ value page_owners_there there
 call page_owners_ready(at: u64) -> u64
 call page_owners_leave(at: u64, length: u64) -> u64
 call page_owners_free(at: u64, length: u64)
+/// A run of the host's pages (host_thread_pages) that a thread of address space `space` had, closed
+/// with guest_close since, and where nothing of the host's is any more: its address, once, or 0 for
+/// none. The addresses of a closed thread's run stay the host's until it is said here. The host
+/// thread leaves them by itself, and nobody waits for that.
+call guest_pages_free(space: u64) -> u64

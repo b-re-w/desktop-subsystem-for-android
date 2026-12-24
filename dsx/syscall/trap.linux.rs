@@ -44,7 +44,7 @@ mod open_call;
 
 use super::{carry_out, After, Thread};
 use crate::channel::{Call, Channel, Frame, Request};
-use crate::own_call::{on_descriptor, own, raw};
+use crate::own_call::{leave, on_descriptor, own, raw};
 use crate::pass::{
     marked, Decision, Descriptors, Instruction, List, Narrowed, Route, IOCTL, NARROWING_MOST,
     READ_AT, WRITE_AT,
@@ -314,22 +314,22 @@ pub unsafe fn enter(channel: Channel, stack_at: u64) -> After {
 }
 
 /// The whole life of a guest thread on a host thread that has nothing else to do: [`enter`], and
-/// then the host thread ends.
+/// then the host thread ends. Once it says so on its channel ([`Channel::left`]) it uses neither that
+/// nor its stacks any more.
 ///
 /// # Safety
 ///
 /// As [`enter`]. Nothing waits for the calling thread to come back, and the C library knows nothing
 /// of it.
 pub unsafe fn live(channel: Channel, stack_at: u64) -> ! {
+    let (left, bell) = channel.leaves();
     // SAFETY: the caller's contract.
     let after = unsafe { enter(channel, stack_at) };
     if after != After::End {
         end_process(LOST_STATUS);
     }
-    loop {
-        // SAFETY: plain values; the thread ends here.
-        unsafe { own(libc::SYS_exit, [0; 6]) };
-    }
+    // SAFETY: the channel's page is mapped still, and the thread came back with every signal held off.
+    unsafe { leave(left, bell) }
 }
 
 /// Ends the process with `status`, from a guest thread.
