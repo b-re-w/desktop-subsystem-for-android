@@ -894,6 +894,8 @@ enum Command {
     DevicePortListening(u32),
     /// Which tasks have their window shown changed.
     TasksShown(Vec<i32>),
+    /// Which of the guest's processes the graphics renderer waits for changed.
+    GraphicsWaits(Vec<u32>),
     /// Which apps start below the title bar, or keep their focus, changed.
     CaptionCompat(control::CaptionCompat),
     /// The title bar band at each density the host's monitors have changed.
@@ -2237,6 +2239,8 @@ impl Session {
             device_ports_pending: BTreeSet::new(),
             tasks_shown: None,
             tasks_shown_pending: false,
+            graphics_waits: Vec::new(),
+            graphics_waits_pending: false,
             caption_compat: None,
             caption_compat_pending: false,
             caption_geometry: None,
@@ -3383,6 +3387,16 @@ impl Session {
             .map_err(|_| SessionError::Gone)
     }
 
+    /// Says which of the guest's processes the graphics renderer waits for before it ends while
+    /// the guest rests: the guest ends those it keeps only as a cache. The session keeps the
+    /// latest word while the guest runs, for a control daemon that connects again; a new boot
+    /// has none of these processes.
+    pub fn graphics_waits(&self, process_ids: Vec<u32>) -> Result<(), SessionError> {
+        self.commands
+            .send(Command::GraphicsWaits(process_ids))
+            .map_err(|_| SessionError::Gone)
+    }
+
     /// Says which apps start below the title bar, which keep their focus while another app's
     /// window has it (`keep_focus`), which draw in the title bar with the contract forced
     /// (`title_bar_contract`), and which draw there themselves once their tasks get the desktop
@@ -4373,6 +4387,7 @@ impl Session {
         let body = match request {
             TaskRequest::WindowsShown { shown } => return self.windows_shown(shown),
             TaskRequest::TasksShown { task_ids } => return self.tasks_shown(task_ids),
+            TaskRequest::GraphicsWaits { process_ids } => return self.graphics_waits(process_ids),
             TaskRequest::Close { task_id } => Body::CloseTask(control::CloseTask { task_id }),
             TaskRequest::CaptionCompat {
                 below_title_bar,
@@ -6133,6 +6148,10 @@ struct Worker {
     tasks_shown: Option<Vec<i32>>,
     /// Set when they changed while the guest was frozen, so it is told after the thaw.
     tasks_shown_pending: bool,
+    /// The guest's processes the graphics renderer waits for, as last recorded.
+    graphics_waits: Vec<u32>,
+    /// Set when they changed while the guest was frozen, so it is told after the thaw.
+    graphics_waits_pending: bool,
     /// The apps that start below the title bar and those that keep their focus, as last
     /// recorded, once the window manager has said.
     caption_compat: Option<control::CaptionCompat>,
@@ -6316,6 +6335,7 @@ impl Worker {
             Command::HostVolumeChanged => {}
             Command::DevicePortListening(port) => self.device_port_listening(port),
             Command::TasksShown(task_ids) => self.set_tasks_shown(task_ids),
+            Command::GraphicsWaits(process_ids) => self.set_graphics_waits(process_ids),
             Command::CaptionCompat(packages) => self.set_caption_compat(packages),
             Command::CaptionGeometry(geometry) => self.set_caption_geometry(geometry),
             Command::System(input) => self.system_input(input),
@@ -6499,6 +6519,10 @@ impl Worker {
             }
             Command::TasksShown(task_ids) => {
                 self.set_tasks_shown(task_ids);
+                true
+            }
+            Command::GraphicsWaits(process_ids) => {
+                self.set_graphics_waits(process_ids);
                 true
             }
             Command::CaptionCompat(packages) => {
@@ -7748,6 +7772,9 @@ impl Worker {
                 self.send_body(Body::TasksShown(control::TasksShown { task_ids }));
             }
         }
+        if std::mem::take(&mut self.graphics_waits_pending) {
+            self.send_graphics_waits();
+        }
         if std::mem::take(&mut self.caption_compat_pending) {
             self.send_caption_compat();
         }
@@ -8064,6 +8091,35 @@ impl Worker {
             SessionState::Frozen => self.tasks_shown_pending = true,
             _ => {}
         }
+    }
+
+    /// Records which of the guest's processes the graphics renderer waits for, and tells a
+    /// guest that is up. A stopped guest has no process to wait for.
+    fn set_graphics_waits(&mut self, process_ids: Vec<u32>) {
+        if self.graphics_waits == process_ids {
+            return;
+        }
+        match self.state() {
+            SessionState::Starting
+            | SessionState::Stalled
+            | SessionState::Active
+            | SessionState::Dozing => {
+                self.graphics_waits = process_ids;
+                self.send_graphics_waits();
+            }
+            SessionState::Frozen => {
+                self.graphics_waits = process_ids;
+                self.graphics_waits_pending = true;
+            }
+            _ => self.graphics_waits.clear(),
+        }
+    }
+
+    /// Tells the guest which of its processes the graphics renderer waits for.
+    fn send_graphics_waits(&mut self) {
+        self.send_body(Body::GraphicsWaits(control::GraphicsWaits {
+            process_ids: self.graphics_waits.clone(),
+        }));
     }
 
     /// Freezes the running guest, turning its screen off first so it wakes as a device whose
@@ -8510,6 +8566,8 @@ impl Worker {
         eprintln!("session: starting Android, asked by: {reason}");
         self.lifecycle.starting();
         self.apply_acts();
+        // The processes of the guest before are gone.
+        self.graphics_waits.clear();
         self.disk_pending = false;
         if !self.wait_for_prerequisite() {
             return;
@@ -8809,6 +8867,11 @@ impl Worker {
         if let Some(task_ids) = self.tasks_shown.clone() {
             self.send_body(Body::TasksShown(control::TasksShown { task_ids }));
         }
+        // The agent takes nothing to be waited for until it is told.
+        self.graphics_waits_pending = false;
+        if !self.graphics_waits.is_empty() {
+            self.send_graphics_waits();
+        }
         // The agent starts every task under the unified title bar until it is told which apps
         // start below it.
         self.caption_compat_pending = false;
@@ -8891,6 +8954,10 @@ impl Worker {
             }
             Command::TasksShown(task_ids) => {
                 self.set_tasks_shown(task_ids);
+                true
+            }
+            Command::GraphicsWaits(process_ids) => {
+                self.set_graphics_waits(process_ids);
                 true
             }
             Command::CaptionCompat(packages) => {
@@ -9226,6 +9293,7 @@ impl Worker {
                     below_title_bar: update.below_title_bar,
                     title_bar_contract_forced: update.title_bar_contract_forced,
                     non_resizeable: update.non_resizeable,
+                    uid: update.uid,
                 }));
             }
             Some(Body::TaskRemoved(removed)) => {
@@ -9620,6 +9688,7 @@ impl Worker {
             }
             Some(Body::ScreenState(_))
             | Some(Body::TasksShown(_))
+            | Some(Body::GraphicsWaits(_))
             | Some(Body::PowerState(_))
             | Some(Body::HostConnection(_))
             | Some(Body::DisplayRefresh(_))

@@ -117,6 +117,8 @@ pub struct FakeGuest<P> {
     pub shown: Mutex<Vec<bool>>,
     /// Each word on which tasks have their window shown, in order. Taken in every state too.
     pub tasks_shown: Mutex<Vec<Vec<i32>>>,
+    /// Each word on which processes the graphics renderer waits for, in order.
+    pub graphics_waits: Mutex<Vec<Vec<u32>>>,
     /// Each word on whether it may be frozen when idle, in order.
     pub freeze_when_idle: Mutex<Vec<bool>>,
     /// Each word that a window manager began (`true`) or stopped watching the tasks, in order.
@@ -491,6 +493,7 @@ impl<P: Default> FakeGuest<P> {
             window_keys: Mutex::new(Vec::new()),
             shown: Mutex::new(Vec::new()),
             tasks_shown: Mutex::new(Vec::new()),
+            graphics_waits: Mutex::new(Vec::new()),
             freeze_when_idle: Mutex::new(Vec::new()),
             window_manager_watching: Waited::default(),
             dns_answered_by_host: Mutex::new(None),
@@ -1058,6 +1061,14 @@ impl<P: Send + Sync + 'static> UserGuest for FakeGuest<P> {
             self.told();
             return Ok(());
         }
+        if let TaskRequest::GraphicsWaits { process_ids } = &request {
+            self.graphics_waits
+                .lock()
+                .unwrap()
+                .push(process_ids.clone());
+            self.told();
+            return Ok(());
+        }
         if self.state() != SessionState::Active {
             return Err(TaskRequestError::NotRunning(format!(
                 "Android is {}, not running",
@@ -1528,6 +1539,10 @@ macro_rules! host_api_conformance {
         #[test]
         fn nfr2_the_shown_tasks_reach_the_callers_android_in_any_state() {
             $crate::host_api_conformance::tasks_shown_reaches_the_caller(&mut || $make);
+        }
+        #[test]
+        fn nfr1_the_processes_the_renderer_waits_for_reach_the_callers_android() {
+            $crate::host_api_conformance::graphics_waits_reach_the_caller(&mut || $make);
         }
         #[test]
         fn fr10_freezing_reaches_the_callers_android_only_while_it_runs() {
@@ -2265,6 +2280,28 @@ pub fn windows_shown_reaches_the_caller(make: MakeLocal<'_>) {
         .expect("the word while running");
     let android = androids.of(&user).unwrap();
     assert_eq!(*android.shown.lock().unwrap(), vec![false, true]);
+    assert!(android.requests.lock().unwrap().is_empty());
+}
+
+pub fn graphics_waits_reach_the_caller(make: MakeLocal<'_>) {
+    let (listener, mut connector, user) = make();
+    let androids = Arc::new(PlainGuests::default());
+    let _service = RunningService::start(listener, androids.clone());
+    let mut client = connect(&mut *connector);
+    client.start().unwrap();
+    client
+        .request(&TaskRequest::GraphicsWaits {
+            process_ids: vec![40, 41],
+        })
+        .expect("the processes waited for");
+    client
+        .set_graphics_waits(&[])
+        .expect("nothing is waited for");
+    let android = androids.of(&user).unwrap();
+    assert_eq!(
+        *android.graphics_waits.lock().unwrap(),
+        vec![vec![40, 41], vec![]]
+    );
     assert!(android.requests.lock().unwrap().is_empty());
 }
 

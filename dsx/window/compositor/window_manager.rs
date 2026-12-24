@@ -74,6 +74,8 @@ pub enum ManagerEvent<L, A, R> {
     Lost,
     /// The request to end a task whose window the user closed did not reach the guest.
     CloseFailed(i32),
+    /// A request to the guest from outside the windows, which goes out among the manager's own.
+    Ask(TaskRequest),
     /// A window host connected on `host` and said which app it shows.
     Attached {
         host: HostId,
@@ -601,6 +603,7 @@ impl<P: Platform> Manager<P> {
                 let changes = self.windows.close_failed(task_id);
                 self.change(changes, now);
             }
+            ManagerEvent::Ask(request) => self.request(vec![request]),
             ManagerEvent::Attached {
                 host,
                 link,

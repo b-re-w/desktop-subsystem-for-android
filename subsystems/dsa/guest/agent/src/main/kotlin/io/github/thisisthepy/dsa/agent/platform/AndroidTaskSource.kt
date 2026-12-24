@@ -183,7 +183,15 @@ class AndroidTaskSource(
             ).filter { it.isNotEmpty() }.toSet(),
             handlesFontScaleChange = top != null && handlesFontScaleChange(top.configChanges) &&
                 rootHandlesFontScale(info, root),
+            uid = uid(owner),
         )
+    }
+
+    /** The user ID the app [packageName] runs as; 0 when the package manager does not know it. */
+    private fun uid(packageName: String?): Int = try {
+        if (packageName.isNullOrEmpty()) 0 else context.packageManager.getPackageUid(packageName, 0)
+    } catch (e: PackageManager.NameNotFoundException) {
+        0
     }
 
     /** Whether the task's root activity, when it is not its top one, handles a change of font scale. */

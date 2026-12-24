@@ -87,7 +87,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use dsa_protocol::control::envelope::Body;
 use dsa_protocol::control::{
     AddonImage, AddonImagePart, AddonImageRead, ArmTranslationState, BluetoothUse, Envelope,
-    FileSharing, GappsState, GoogleDeviceId, GuestBoot, GuestMemory, GuestSharedMemory,
+    FileSharing, GappsState, GoogleDeviceId, GraphicsWaits, GuestBoot, GuestMemory, GuestSharedMemory,
     HostCertificates, LocationRequest, PowerHintKind, RootElevationConfig, TaskRemoved,
 };
 
@@ -271,6 +271,8 @@ struct State {
     shown_tasks: Option<std::collections::BTreeSet<i32>>,
     /// The host's last `TasksShown`, for a client that subscribes after it.
     tasks_shown_frame: Option<Vec<u8>>,
+    /// The host's last `GraphicsWaits`, for an agent that starts after it.
+    graphics_waits_frame: Option<Vec<u8>>,
     /// The host's last `CaptionCompat`, for a client that subscribes after it: the host sends
     /// it as soon as it connects, which is before the agent has started.
     caption_compat_frame: Option<Vec<u8>>,
@@ -876,7 +878,10 @@ impl Router {
             }
         }
         // After the tasks, so the client knows the tasks it names.
-        if let Some(frame) = &state.tasks_shown_frame {
+        for frame in [&state.tasks_shown_frame, &state.graphics_waits_frame]
+            .into_iter()
+            .flatten()
+        {
             if listener.deliver(frame) == Delivery::Gone {
                 return id;
             }
@@ -1116,6 +1121,7 @@ impl Router {
             // host has said this: a client that subscribes later is told the last word.
             Some(Body::CaptionCompat(_)) => state.caption_compat_frame = Some(frame.to_vec()),
             Some(Body::CaptionGeometry(_)) => state.caption_geometry_frame = Some(frame.to_vec()),
+            Some(Body::GraphicsWaits(_)) => state.graphics_waits_frame = Some(frame.to_vec()),
             // The display only grows, so the last size is the largest.
             Some(Body::DisplaySize(_)) => state.display_size_frame = Some(frame.to_vec()),
             Some(Body::ScreenState(screen)) => {
@@ -1229,6 +1235,15 @@ impl Router {
         state.host_memory_low = false;
         // It says again which task windows it shows.
         state.shown_tasks = None;
+        // It says again what its renderer waits for, if anything: what the last one waited for
+        // is taken back.
+        if state.graphics_waits_frame.take().is_some() {
+            let none = dsa_protocol::encode(&Envelope {
+                body: Some(Body::GraphicsWaits(GraphicsWaits::default())),
+            });
+            state.deliver(&none, None);
+            self.tell_host_of_departures(&mut state);
+        }
         let _ = self.to_host.send(state.boot_report());
         for frame in state.power_modes.values() {
             let _ = self.to_host.send(frame.clone());

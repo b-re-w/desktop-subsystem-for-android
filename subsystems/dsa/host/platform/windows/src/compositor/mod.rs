@@ -106,7 +106,7 @@ use crate::guest_address::{self, GuestAddress};
 use crate::guest_listener::{BindFn, GuestBoundListener, GuestSlot};
 use crate::pipe::{current_user_only_sddl, NamedPipeConnector, NamedPipeListener};
 use crate::start_menu::StartMenuSetup;
-use dsa_host_core::tasks::{AppInfo, TaskEvent};
+use dsa_host_core::tasks::{AppInfo, TaskEvent, TaskRequest};
 use dsa_host_core::vsock_ports::device;
 
 /// How long the window manager waits for the service's answer when it reads the settings it
@@ -1506,6 +1506,24 @@ impl Compositor {
             .map_err(|e| log(&format!("could not start the idle memory trim: {e}")))
             .ok();
 
+        // What keeps the graphics renderer while Android rests is said in the log, and the
+        // processes it waits for go to the guest, which clears away those it only caches.
+        if let Some(presence) = &self.presence {
+            let kept_events = events_tx.clone();
+            let kept_logger = self.logger.clone();
+            let said = std::cell::Cell::new(false);
+            presence.tell_kept(move |kept| {
+                // That nothing keeps it is news only after something did.
+                let keeps = !kept.by.is_empty();
+                if let (Some(logger), true) = (&kept_logger, said.replace(keeps) || keeps) {
+                    logger.log(&kept.describe());
+                }
+                let _ = kept_events.send(ManagerEvent::Ask(TaskRequest::GraphicsWaits {
+                    process_ids: kept.waits.clone(),
+                }));
+            });
+        }
+
         let watch_events = events_tx.clone();
         let watch_connector = (self.local_api_connector)();
         let watch_stop = stop.clone();
@@ -1525,10 +1543,12 @@ impl Compositor {
                             let _ = tx.send((request, Instant::now()));
                         }
                         note_tasks(&idle, &event);
-                        if let (Some(presence), ManagerEvent::Task(event)) =
-                            (&task_presence, &event)
-                        {
-                            presence.task_event(event);
+                        if let Some(presence) = &task_presence {
+                            match &event {
+                                ManagerEvent::Sync(events) => presence.sync_tasks(events),
+                                ManagerEvent::Task(event) => presence.task_event(event),
+                                _ => {}
+                            }
                         }
                         task_trim_wake.ring();
                         watch_events.send(event).is_ok()
