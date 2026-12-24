@@ -21,14 +21,35 @@
  * elsewhere and maps nothing; EBUSY: the socket has its memory already. The memory stays as
  * long as the mapping does, also after the socket is closed, and the program of the host lets
  * go of it once the connection has ended.
+ *
+ * On a Linux host the program of the host can be given a buffer of the GPU: the program of the
+ * guest hands the socket its descriptor of the buffer with the bytes that say what it is
+ * (HOSTED_LINK_GIVE), and the program of the host receives those bytes with the host's own
+ * descriptor of the same buffer, after everything sent before (SCM_RIGHTS over its Unix socket).
+ * The guest's descriptor stays the guest's. EBADF: not a buffer of the host's GPU; EOPNOTSUPP:
+ * the program of the host takes no descriptor.
  */
 #ifndef _UAPI_ASM_HOSTED_LINK_H
 #define _UAPI_ASM_HOSTED_LINK_H
 
 #include <linux/ioctl.h>
+#include <linux/types.h>
 
 /* Returns the file. ECONNREFUSED: the host's program does not answer now. */
 #define HOSTED_LINK_CONNECT	_IO('H', 0xd0)
+
+/* The most bytes that go with a buffer. */
+#define HOSTED_LINK_GIFT_MOST	248
+
+/* A buffer of the GPU for the program of the host, and what it is told of it. */
+struct hosted_link_gift {
+	__s32 fd;
+	__u32 length;
+	__u8 bytes[HOSTED_LINK_GIFT_MOST];
+};
+
+/* On the connected socket. Returns 0 once the buffer is on its way to the program. */
+#define HOSTED_LINK_GIVE	_IOW('H', 0xd2, struct hosted_link_gift)
 
 /* The most memory a connection shares with the host. */
 #define HOSTED_LINK_SHARED_MOST	(256UL << 20)

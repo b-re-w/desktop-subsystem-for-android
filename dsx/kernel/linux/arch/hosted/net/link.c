@@ -34,6 +34,7 @@
 
 #include <asm/host.h>
 #include <asm/hosted_link.h>
+#include <asm/pass.h>
 
 #include "link.h"
 #include "names.h"
@@ -455,6 +456,64 @@ fail:
 	return error;
 }
 
+/*
+ * Gives the program of the host a buffer of the GPU with what it is told of it (asm/hosted_link.h).
+ * Both go in one piece after what was sent before, so the wait here is for all of that to be on
+ * its way: the host interrupts then, as it does when there is room to send.
+ */
+static int link_give(struct sock *sk, unsigned long link, const struct hosted_link_gift __user *user)
+{
+	DEFINE_WAIT_FUNC(wait, woken_wake_function);
+	struct hosted_link_gift gift;
+	unsigned long object;
+	struct file *file;
+	long timeo, error;
+
+	if (copy_from_user(&gift, user, sizeof(gift)))
+		return -EFAULT;
+	if (!gift.length || gift.length > sizeof(gift.bytes))
+		return -EINVAL;
+	file = hosted_device_file(gift.fd, &object);
+	if (!file)
+		return -EBADF;
+	error = hosted_packet_sends(sk, NULL, gift.length);
+	if (error)
+		goto out;
+	lock_sock(sk);
+	timeo = sock_sndtimeo(sk, sk->sk_socket->file->f_flags & O_NONBLOCK);
+	add_wait_queue(sk_sleep(sk), &wait);
+	for (;;) {
+		if (sk->sk_shutdown & SEND_SHUTDOWN) {
+			error = -EPIPE;
+			break;
+		}
+		error = hosted_host->link_give(link, object, gift.bytes, gift.length);
+		if (error != -EAGAIN || !timeo)
+			break;
+		if (signal_pending(current)) {
+			error = sock_intr_errno(timeo);
+			break;
+		}
+		release_sock(sk);
+		timeo = wait_woken(&wait, TASK_INTERRUPTIBLE, timeo);
+		lock_sock(sk);
+	}
+	remove_wait_queue(sk_sleep(sk), &wait);
+	release_sock(sk);
+out:
+	/* The host has its own hold on the buffer by now. */
+	fput(file);
+	return error;
+}
+
+static int link_socket_ioctl(struct socket *sock, unsigned int command, unsigned long argument)
+{
+	if (command != HOSTED_LINK_GIVE)
+		return -ENOIOCTLCMD;
+	return link_give(sock->sk, link_of(sock->sk),
+			 (const struct hosted_link_gift __user *)argument);
+}
+
 static int link_release(struct socket *sock)
 {
 	struct sock *sk = sock->sk;
@@ -483,7 +542,7 @@ static const struct proto_ops link_ops = {
 	.accept		= sock_no_accept,
 	.getname	= sock_no_getname,
 	.poll		= link_poll,
-	.ioctl		= sock_no_ioctl,
+	.ioctl		= link_socket_ioctl,
 	.listen		= sock_no_listen,
 	.shutdown	= link_shutdown,
 	.sendmsg	= link_sendmsg,

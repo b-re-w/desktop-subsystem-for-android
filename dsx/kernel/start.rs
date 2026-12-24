@@ -474,6 +474,23 @@ fn link_share(link: u64, pieces: *const u64, count: u64, cookie: u64) -> i64 {
 }
 
 kernel_abi! {
+fn link_give(link: u64, object: u64, bytes: *const u8, length: u64) -> i64 {
+    // SAFETY: the kernel passes so many bytes of its own, which it keeps until this returns.
+    let bytes = unsafe { std::slice::from_raw_parts(bytes, length as usize) };
+    // EBADF: the host does not know the object.
+    let Some(file) = gpu().and_then(|gpu| gpu.file(object)) else {
+        return -9;
+    };
+    match links().map(|links| links.give(link, &file, bytes)) {
+        Some(Ok(())) => 0,
+        Some(Err(error)) => -i64::from(error),
+        // EOPNOTSUPP: there is nobody to give it to.
+        None => -95,
+    }
+}
+}
+
+kernel_abi! {
 fn link_shares_gone(cookies: *mut u64, capacity: u64) -> u64 {
     // SAFETY: the kernel passes room of its own that nothing else uses meanwhile.
     let cookies = unsafe { std::slice::from_raw_parts_mut(cookies, capacity as usize) };

@@ -19,6 +19,7 @@ use crate::echoes::{Asker, Came, Echoes, Request};
 use crate::guard::{Guard, Peers};
 use crate::listens::Listens;
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs::File;
 use std::io;
 use std::mem::MaybeUninit;
 use std::net::{IpAddr, SocketAddr};
@@ -305,6 +306,12 @@ trait Carrier: Send + Sync {
     /// Nothing more is written. Only for a carrier that goes on [`Carrier::one_way`].
     fn finish(&self) {}
     fn set(&self, _: Setting) {}
+    /// Gives the program `file`, a descriptor of this process's, with `bytes`, in one piece and
+    /// without waiting. Nothing else is being written meanwhile. `false` when it cannot go now:
+    /// [`Link::may_give`] is called once it may. `EOPNOTSUPP` for a program that takes none.
+    fn give(&self, _: &Arc<Link>, _: &File, _: &[u8]) -> Result<bool, i32> {
+        Err(NOT_HERE)
+    }
     /// The program's side, when the program runs in this process.
     fn served(&self) -> Option<&Arc<served::Pipe>> {
         None
@@ -378,6 +385,8 @@ struct State {
     writing: bool,
     /// The kernel has a place in `out` that it is putting bytes to.
     putting: bool,
+    /// The kernel waits for everything in `out` to be on its way ([`Links::give`]).
+    giving: bool,
     made: bool,
     /// What goes are messages behind their length in two bytes, over something that has no end for
     /// one direction alone: a message of no length says it ([`Links::finish`]).
@@ -407,6 +416,7 @@ impl State {
             reading: false,
             writing: false,
             putting: false,
+            giving: false,
             made: false,
             messages: false,
             finish: false,
@@ -460,6 +470,12 @@ struct Way {
 
 /// Has a handle of another program's be this process's own, or says why not.
 pub type Fetch = Box<dyn Fn(usize) -> io::Result<usize> + Send + Sync>;
+
+/// The kernel's `EOPNOTSUPP`: the program of the host is not one that does this.
+const NOT_HERE: i32 = 95;
+/// The kernel's `EAGAIN` and `EPIPE`.
+const NOT_NOW: i32 = 11;
+const NOBODY: i32 = 32;
 
 /// How long the beginning of what is sent to a proxy may be.
 const LONGEST_HEAD: usize = 32 * 1024;
@@ -612,12 +628,24 @@ impl Link {
             state.broken = true;
             self.lost(&mut state);
         }
+        let gives = state.out.length == 0 && std::mem::take(&mut state.giving);
         let broken = state.broken;
         self.go_on(&mut state);
         drop(state);
-        if was_full || broken {
+        if was_full || broken || gives {
             self.tell();
         }
+    }
+
+    /// What [`Carrier::give`] could not take may be tried again.
+    #[cfg(not(windows))]
+    fn may_give(self: &Arc<Self>) {
+        let mut state = self.state();
+        state.writing = false;
+        state.giving = false;
+        self.go_on(&mut state);
+        drop(state);
+        self.tell();
     }
 
     /// Starts what there is to do for the connection as it is now.
@@ -1386,7 +1414,6 @@ impl Links {
     /// them ([`Links::shares_gone`], which then gives `cookie`), they are the host's. Or the
     /// kernel's error number: `EOPNOTSUPP` for a program that does not run in this process.
     pub fn share(&self, link: u64, pieces: &[u64], cookie: u64) -> Result<(), i32> {
-        const NOT_HERE: i32 = 95;
         const OUT_OF_MEMORY: i32 = 12;
         let link = self.link(link).ok_or(NOT_HERE)?;
         let pipe = (link.carrier.get())
@@ -1399,6 +1426,29 @@ impl Links {
         let memory = gather(pieces).map_err(|_| OUT_OF_MEMORY)?;
         let region = served::Region::new(memory, cookie, Arc::downgrade(&self.shared));
         pipe.share(region)
+    }
+
+    /// Gives the program that serves connection `link` the descriptor `file` with `bytes`, in one
+    /// piece after everything sent before. Or the kernel's error number: `EAGAIN` while what was
+    /// sent before is not on its way, and [`Links::news`] names the connection once it is.
+    pub fn give(&self, link: u64, file: &File, bytes: &[u8]) -> Result<(), i32> {
+        let link = self.link(link).ok_or(NOBODY)?;
+        let mut state = link.state();
+        if state.broken || state.over || state.finish {
+            return Err(NOBODY);
+        }
+        let carrier = link.carrier.get().ok_or(NOT_NOW)?;
+        if !state.made || state.putting || state.writing || state.out.length > 0 {
+            state.giving = true;
+            return Err(NOT_NOW);
+        }
+        if carrier.give(&link, file, bytes)? {
+            return Ok(());
+        }
+        // What is sent meanwhile stays behind it.
+        state.writing = true;
+        state.giving = true;
+        Err(NOT_NOW)
     }
 
     /// Takes what the kernel knows memory by that the host has let go of, as much as fits; how

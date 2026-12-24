@@ -36,6 +36,7 @@ use super::{Carrier, Keeper, Link, Presence, Program};
 use crate::poll::{self, Set};
 use std::collections::HashMap;
 use std::ffi::CString;
+use std::fs::File;
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
@@ -726,7 +727,59 @@ fn write_when(watch: &Arc<Watch>, link: Arc<Link>, from: usize, length: usize) -
     )
 }
 
+/// The kernel's `EPIPE`.
+const BROKEN_PIPE: i32 = 32;
+
+/// Room for the control message that carries one descriptor.
+#[repr(C, align(8))]
+struct Passing([u8; 64]);
+
+/// Sends `bytes` with the descriptor `passed` in one message over a Unix socket.
+fn pass(fd: RawFd, passed: RawFd, bytes: &[u8]) -> Result<usize, i32> {
+    let mut control = Passing([0; 64]);
+    let mut part = libc::iovec {
+        iov_base: bytes.as_ptr() as *mut _,
+        iov_len: bytes.len(),
+    };
+    const ONE: u32 = std::mem::size_of::<RawFd>() as u32;
+    // SAFETY: a message of zeros is an empty one.
+    let mut message: libc::msghdr = unsafe { std::mem::zeroed() };
+    message.msg_iov = &mut part;
+    message.msg_iovlen = 1;
+    message.msg_control = control.0.as_mut_ptr().cast();
+    // SAFETY: a sum of sizes.
+    message.msg_controllen = unsafe { libc::CMSG_SPACE(ONE) } as _;
+    // SAFETY: the room above holds one control message with one descriptor, which is what is
+    // written; the sizes are the system's own.
+    unsafe {
+        let head = libc::CMSG_FIRSTHDR(&message);
+        (*head).cmsg_level = libc::SOL_SOCKET;
+        (*head).cmsg_type = libc::SCM_RIGHTS;
+        (*head).cmsg_len = libc::CMSG_LEN(ONE) as _;
+        libc::CMSG_DATA(head)
+            .cast::<RawFd>()
+            .write_unaligned(passed);
+        checked(libc::sendmsg(fd, &message, poll::SEND))
+    }
+}
+
 impl Carrier for Pipe {
+    fn give(&self, link: &Arc<Link>, file: &File, bytes: &[u8]) -> Result<bool, i32> {
+        let watch = self.0.watch();
+        let passed = file.as_raw_fd();
+        match watch.with(|fd| pass(fd, passed, bytes)) {
+            // A message this short goes whole or not at all.
+            Some(Ok(_)) => Ok(true),
+            Some(Err(poll::errno::EAGAIN | poll::errno::EINTR)) => {
+                let link = link.clone();
+                (watch.when(true, Box::new(move |_| link.may_give()))).map_err(|_| BROKEN_PIPE)?;
+                Ok(false)
+            }
+            Some(Err(error)) => Err(error),
+            None => Err(BROKEN_PIPE),
+        }
+    }
+
     fn read(&self, link: &Arc<Link>, to: *mut u8, room: usize) -> Result<(), i32> {
         read_when(&self.0.watch(), link.clone(), to as usize, room).map_err(|_| 0)
     }
