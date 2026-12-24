@@ -42,7 +42,7 @@ typedef unsigned int half;
 enum { READ = 0, WRITE = 1, MMAP = 9, MPROTECT = 10, MUNMAP = 11, GETPPID = 110, CLONE = 56,
        EXECVE = 59, EXIT = 60, WAIT4 = 61, FUTEX = 202, SETAFFINITY = 203, GETAFFINITY = 204,
        CLOCK = 228, EXIT_ALL = 231, OPENAT = 257, GETPID = 39, KILL = 62, SIGACTION = 13,
-       PIPE = 293 };
+       PIPE = 293, GETRUSAGE = 98 };
 
 static long call(long number, long a, long b, long c, long d, long e, long f)
 {
@@ -114,7 +114,7 @@ __asm__(
 enum { READ = 63, WRITE = 64, MMAP = 222, MPROTECT = 226, MUNMAP = 215, GETPPID = 173, CLONE = 220,
        EXECVE = 221, EXIT = 93, WAIT4 = 260, FUTEX = 98, SETAFFINITY = 122, GETAFFINITY = 123,
        CLOCK = 113, EXIT_ALL = 94, OPENAT = 56, GETPID = 172, KILL = 129, SIGACTION = 134,
-       PIPE = 59 };
+       PIPE = 59, GETRUSAGE = 165 };
 
 static long call(long number, long a, long b, long c, long d, long e, long f)
 {
@@ -592,6 +592,63 @@ static void check_shared(void)
 	must(call(MUNMAP, (long)pages, (SHARED + 1) * PAGE, 0, 0, 0, 0), "munmap");
 }
 
+/* How many pages the program asked the kernel for so far, by touching them. */
+static word faults(void)
+{
+	static word usage[18];
+
+	must(call(GETRUSAGE, 0, (long)usage, 0, 0, 0, 0), "getrusage");
+	/* Those that waited for a disk, and those that did not. */
+	return usage[8] + usage[9];
+}
+
+/*
+ * A page that a process touches for the first time brings those around it that the kernel has for
+ * the process already, and that it has not used: here the ones a child has from its maker. So it
+ * reads them without asking for any. They are in the 64 KiB that the page is in.
+ */
+#define AROUND 16
+static void check_neighbours(void)
+{
+	word pages = (word)map(3 * AROUND, READ_WRITE);
+	half status = 0;
+	word at, turn_of;
+	long child;
+
+	pages = (pages + AROUND * PAGE - 1) & ~(AROUND * PAGE - 1);
+	/* Two such places, and in each a page that its maker never touched, not at an end. */
+	for (at = 0; at < 2 * AROUND; at++)
+		if (at % AROUND != 5)
+			*(volatile word *)(pages + at * PAGE) = at + 1;
+	child = must(call(CLONE, SIGCHLD, 0, 0, 0, 0, 0), "fork");
+	if (!child) {
+		word asked = 0, wrong = 0;
+
+		/* The first place has the child's own code and stack there. The second is judged. */
+		for (turn_of = 0; turn_of < 2; turn_of++) {
+			word place = pages + turn_of * AROUND * PAGE;
+
+			asked = faults();
+			*(volatile word *)(place + 5 * PAGE) = 1;
+			for (at = 0; at < AROUND; at++)
+				if (at != 5)
+					wrong += *(volatile word *)(place + at * PAGE) !=
+						 turn_of * AROUND + at + 1;
+			asked = faults() - asked;
+		}
+		/* The status says how many it asked for. */
+		leave(wrong ? 99 : asked);
+	}
+	must(call(WAIT4, child, (long)&status, 0, 0, 0, 0), "wait4");
+	if (status != 1 << 8) {
+		put("cost: a page touched among 15 that the kernel had: status ");
+		put_number(status, 0);
+		put(", 256 for one fault");
+		say();
+		must(-1, "a page did not bring the ones around it");
+	}
+}
+
 /* An app's process has some thousands of pages of its own in a thousand maps or more. */
 static void grow(void)
 {
@@ -709,6 +766,7 @@ void begin(word *start)
 	time_wakes(ROUNDS / 2 / part);
 	time_pages(2000 / part);
 	check_shared();
+	check_neighbours();
 	time_processes(arguments[0], environment, part == 1 ? 20 : 4, "a process made, until its maker goes on",
 		       "a process made, ended and waited for", "the same with a program run in it");
 	grow();

@@ -505,16 +505,21 @@ bool hosted_page_attached(struct mm_struct *mm, unsigned long address, unsigned 
 #define AROUND	(64UL << 10)
 
 /*
- * A process made by fork has its maker's pages in its tables, each marked as not used by it,
- * so each would come to the kernel as a fault of its own. One fault costs far more than
- * attaching a page with another, so the pages around the one it used count as used too, as
- * they do when a process touches a page of a file. When memory runs short, the kernel may
+ * A process made by fork has its maker's pages in its tables, each marked as not used by it, and
+ * the kernel marks pages so too when it looks which of them are used. Each would come to the kernel
+ * as a fault of its own. One fault costs far more than attaching a page with another, so the pages
+ * around the one it used count as used too, as they do when a process touches a page of a file:
+ * also when that one was not in the tables itself until now. When memory runs short, the kernel may
  * therefore take such a page for one in use once, until it looks again.
+ *
+ * Only pages that are in the tables are attached, so no page comes to be by it. The host hears of
+ * those from the first to the last that was not attached, and of the page itself.
  */
 void hosted_space_around(struct vm_area_struct *vma, unsigned long address)
 {
 	unsigned long start = max(ALIGN_DOWN(address, AROUND), vma->vm_start);
 	unsigned long end = min(ALIGN_DOWN(address, AROUND) + AROUND, vma->vm_end);
+	unsigned long from = address & PAGE_MASK, to = from + PAGE_SIZE;
 	struct mm_struct *mm = vma->vm_mm;
 	pmd_t *pmd = table_of(mm, address);
 	pte_t *first, *pte;
@@ -525,12 +530,20 @@ void hosted_space_around(struct vm_area_struct *vma, unsigned long address)
 	if (first) {
 		unsigned long at = start;
 
-		for (pte = first; at < end; at += PAGE_SIZE, pte++)
-			if (unused(ptep_get(pte)))
-				set_pte(pte, pte_mkyoung(ptep_get(pte)));
+		for (pte = first; at < end; at += PAGE_SIZE, pte++) {
+			if (!unused(ptep_get(pte)))
+				continue;
+			set_pte(pte, pte_mkyoung(ptep_get(pte)));
+			from = min(from, at);
+			to = max(to, at + PAGE_SIZE);
+		}
 		pte_unmap_unlock(first, lock);
+	} else {
+		/* A huge page: its entry is the one of them all. */
+		from = start;
+		to = end;
 	}
-	hosted_space_sync(mm, start, end);
+	hosted_space_sync(mm, from, to);
 }
 
 /*
