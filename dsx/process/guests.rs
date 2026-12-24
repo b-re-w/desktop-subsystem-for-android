@@ -1977,6 +1977,14 @@ impl<H: Host> Spaces for Guests<H> {
         let Some(owners) = self.owners.get() else {
             return;
         };
+        let its_own = |page: u64| matches!(owners.of(at + page * PAGE), Owner::Space { .. });
+        // A process that ends has the pages that others still use brought back, and holds none of
+        // them for the kernel: the last of the others may free one meanwhile. The kernel hands a
+        // page out again as soon as this returns, so one on its way is waited for here. Its bytes
+        // would come over what is in it by then, and it would not read as zeros.
+        let _claim = (0..pages)
+            .any(its_own)
+            .then(|| self.moves.claim(at, pages * PAGE));
         for page in 0..pages {
             let at = at + page * PAGE;
             let owner = owners.of(at);
