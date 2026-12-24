@@ -1361,18 +1361,11 @@ static void remove_cgroup(const char *path)
 	must(result, path);
 }
 
-/* In a cgroup that may have no memory: each page it touches has it wait, which is pressure. */
+/* One wait after another that the kernel counts as for memory, each a second (pressure_test.c). */
 static void waits_for_memory(void)
 {
-	/* It never comes to the end of these: up to two seconds go by for some of them. */
-	char *pages = map(8 * LARGE_PAGES, READ_WRITE);
-	word at;
-
-	write_file("/cg/m/cgroup.procs", "0");
-	for (at = 0; at < 8 * LARGE_PAGES; at++)
-		*(volatile char *)(pages + at * PAGE) = 1;
 	for (;;)
-		rest(1000);
+		write_file("/proc/hosted_stall", "1");
 }
 
 /*
@@ -1399,7 +1392,7 @@ static word read_pressure(void)
 
 /*
  * Whether a program that watches the pressure is told. The kernel begins to watch as a task begins
- * or ends to wait, which the one here does every two seconds at the latest.
+ * or ends to wait, which the one here does every second.
  */
 static int watcher_is_told(void)
 {
@@ -1481,13 +1474,8 @@ static void check_reads(void)
 	ends_with(child_that(reads_beside_a_loop), ANSWER << 8, "the time of a loop, as others read it");
 	ends_with(child_that(idles_beside_a_loop), ANSWER << 8, "the processors' time beside a loop");
 	if (alone) {
-		/* Only the first program's cgroups can be told to refuse memory. */
-		write_file("/cg/cgroup.subtree_control", "+memory");
-		must(call(MKDIRAT, AT_CWD, (long)"/cg/m", 0700, 0, 0, 0), "a cgroup of memory");
-		write_file("/cg/m/memory.high", "0");
+		/* All of the guest: nobody else is to work, and the first cgroup is there to ask. */
 		ends_with(child_that(pressure_beside_a_loop), ANSWER << 8, "the pressure beside a loop");
-		remove_cgroup("/cg/m");
-		write_file("/cg/cgroup.subtree_control", "-memory");
 		remove_cgroup("/ca/a");
 		remove_cgroup("/cg/a");
 		must(call(UMOUNT, (long)"/ca", 0, 0, 0, 0, 0), "umount");
