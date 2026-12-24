@@ -91,7 +91,10 @@ const VM_ONLY_WORDS: [&str; 3] = ["console=", "8250.nr_uarts=", "earlycon"];
 /// - `slab_min_objects=1`: each slab is the smallest that wastes at most a sixteenth of itself.
 ///   Left to itself the kernel wants room for 24 objects in each on 22 processors, so objects
 ///   of more than 170 bytes get slabs of two pages, and one object in use keeps both.
-const MEMORY_WORDS: [&str; 1] = ["slab_min_objects=1"];
+/// - `loop.hw_queue_depth=32`: a loop device takes the memory of all the requests it can have
+///   under way when it is made, used or not, and Android makes one for each of its APEXes. 32
+///   requests take 16 KiB of each, the kernel's own 128 take 64.
+const MEMORY_WORDS: [&str; 2] = ["slab_min_objects=1", "loop.hw_queue_depth=32"];
 
 /// The partitions of the user's disk of `bytes` bytes, as the command line's partition list
 /// gives them (`data:<size>@<offset>(<name>),...`).
@@ -372,6 +375,15 @@ mod tests {
         let own = format!("{IMAGE} slab_min_objects=4");
         let line = kernel_cmdline(&own, &support(), "s.img", 8 << 30).unwrap();
         assert_eq!(value_of(&line, "slab_min_objects").as_deref(), Some("4"));
+    }
+
+    #[test]
+    fn nfr1_a_hosted_boots_loop_devices_keep_few_requests() {
+        let line = kernel_cmdline(IMAGE, &support(), "s.img", 8 << 30).unwrap();
+        assert_eq!(
+            value_of(&line, "loop.hw_queue_depth").as_deref(),
+            Some("32")
+        );
     }
 
     #[test]
