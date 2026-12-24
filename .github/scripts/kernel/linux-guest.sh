@@ -86,7 +86,7 @@ folder() {
   printf 'from the host\n' > "$1/word.txt"
   cp "$out/disk.erofs" "$out/data.img" "$1/"
   head -c 4194304 /dev/zero > "$1/spare.img"
-  cp "$out/data.cut" "$1/"
+  cp "$out/data.cut" "$out/data.longer" "$1/"
   bash "$here/first-program.sh" cut "$out" "$1"
 }
 

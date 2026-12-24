@@ -807,6 +807,8 @@
 /* How many files are left removed, and what each holds, which the host's list tells them by. */
 #define LEFT_FILES	64
 #define LEFT_SIZE	28672
+/* The length of the file that tests/disk.sh makes, whose host file is longer. */
+#define LONGER_SIZE	100
 /* How often a file is cut and gets a tree, what it is written in chunks of TEXT_SIZE before. */
 #define VERITY_ROUNDS	16
 #define VERITY_CHUNKS	64
@@ -7384,6 +7386,24 @@ checks_38:
 	DATA_STEP
 	call_kernel unlinkat
 	cbnz	x0, data_failed
+	/* The host's file of this one is longer, as a crash leaves it: whoever started the kernel looks. */
+	mov	x0, #AT_FDCWD
+	addr	x1, longer_path
+	mov	x2, #0
+	mov	x3, #0
+	DATA_STEP
+	call_kernel openat
+	tbnz	x0, #63, data_failed
+	mov	x22, x0
+	addr	x1, text
+	mov	x2, #TEXT_SIZE
+	DATA_STEP
+	call_kernel read
+	cmp	x0, #LONGER_SIZE
+	b.ne	data_failed
+	mov	x0, x22
+	DATA_STEP
+	call_kernel close
 data_done:
 	b	checks_40
 
@@ -12168,6 +12188,8 @@ near_line_end:
 pieces_line:
 	.ascii	"init: what a file on the disk of /data let go of in small parts is the host's again\n"
 pieces_line_end:
+longer_path:
+	.asciz	"/data/longer"
 tree_path:
 	.asciz	"/data/tree"
 	.balign	8

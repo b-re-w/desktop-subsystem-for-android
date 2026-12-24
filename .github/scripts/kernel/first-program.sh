@@ -11,7 +11,8 @@
 # and what a kernel that the host ends leaves, before `first` and before `again`:
 #
 #   first-program.sh cut <kernel out> <shared folder>: makes the host file of a file of the data that
-#     a crash left on the ext4's list as it was being cut (dsx/kernel/linux/tests/disk.sh)
+#     a crash left on the ext4's list as it was being cut (dsx/kernel/linux/tests/disk.sh), and of
+#     one that ext4 never had the length of
 #   first-program.sh torn <kernel out> <shared folder>: puts the superblock of the data's disk where it
 #     belongs, as if the kernel ended as it wrote the journal of a growth out
 #   first-program.sh left <output> <shared folder>: the kernel ended with files that were removed and
@@ -31,6 +32,9 @@ cut)
   cut="$shared/contents/$(cat "$said/data.cut")"
   mkdir -p "$(dirname "$cut")"
   head -c 28672 /dev/zero | tr '\0' x > "$cut"
+  longer="$shared/contents/$(cat "$said/data.longer")"
+  mkdir -p "$(dirname "$longer")"
+  head -c 20480 /dev/zero | tr '\0' x > "$longer"
   ;;
 torn)
   shared=$3
@@ -60,6 +64,11 @@ first)
   # nfr9_a_cut_that_a_crash_left_is_made_as_the_data_is_mounted
   if [ "$(stat -c %s "$shared/contents/$(cat "$shared/data.cut")")" != 4096 ]; then
     echo "a file that was being cut when the kernel ended kept its room on the host's disk" >&2
+    exit 1
+  fi
+  # nfr9_what_a_crash_left_past_a_files_length_goes_as_the_file_is_opened
+  if [ "$(stat -c %s "$shared/contents/$(cat "$shared/data.longer")")" != 4096 ]; then
+    echo "a file kept what a crash left after its length on the host's disk" >&2
     exit 1
   fi
   if ! grep -q "Attempted to kill init! exitcode=0x00000700" "$said"; then

@@ -698,6 +698,8 @@
 /* How many files are left removed, and what each holds, which the host's list tells them by. */
 #define LEFT_FILES	64
 #define LEFT_SIZE	28672
+/* The length of the file that tests/disk.sh makes, whose host file is longer. */
+#define LONGER_SIZE	100
 /* How often a file is cut and gets a tree, what it is written in chunks of TEXT_SIZE before. */
 #define VERITY_ROUNDS	16
 #define VERITY_CHUNKS	64
@@ -4202,6 +4204,27 @@ probed_fault_after:
 	syscall
 	testq	%rax, %rax
 	jnz	data_failed
+	/* The host's file of this one is longer, as a crash leaves it: whoever started the kernel looks. */
+	movl	$2, %eax		/* open */
+	leaq	longer_path(%rip), %rdi
+	xorl	%esi, %esi
+	DATA_STEP
+	syscall
+	testq	%rax, %rax
+	js	data_failed
+	movq	%rax, %r12
+	xorl	%eax, %eax		/* read */
+	movq	%r12, %rdi
+	leaq	text(%rip), %rsi
+	movl	$TEXT_SIZE, %edx
+	DATA_STEP
+	syscall
+	cmpq	$LONGER_SIZE, %rax
+	jne	data_failed
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	DATA_STEP
+	syscall
 	jmp	data_done
 
 	/* The number in r12d of a folder, as four letters in its path. */
@@ -11945,6 +11968,8 @@ near_line_end:
 pieces_line:
 	.ascii	"init: what a file on the disk of /data let go of in small parts is the host's again\n"
 pieces_line_end:
+longer_path:
+	.asciz	"/data/longer"
 tree_path:
 	.asciz	"/data/tree"
 	.balign	8

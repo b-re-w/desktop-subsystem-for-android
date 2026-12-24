@@ -159,6 +159,7 @@ jobs:
             .scratch/kernel-core/out/first.cpio
             .scratch/kernel-core/out/data.img
             .scratch/kernel-core/out/data.cut
+            .scratch/kernel-core/out/data.longer
             .scratch/kernel-core/out/data.super
           if-no-files-found: error
           retention-days: 3
@@ -493,6 +494,7 @@ jobs:
             .scratch/kernel-core/out-arm64/first.cpio
             .scratch/kernel-core/out-arm64/data.img
             .scratch/kernel-core/out-arm64/data.cut
+            .scratch/kernel-core/out-arm64/data.longer
             .scratch/kernel-core/out-arm64/data.super
           if-no-files-found: error
           retention-days: 3
@@ -619,6 +621,7 @@ jobs:
             .scratch/kernel-core/out-arm64-macos/first.cpio
             .scratch/kernel-core/out-arm64-macos/data.img
             .scratch/kernel-core/out-arm64-macos/data.cut
+            .scratch/kernel-core/out-arm64-macos/data.longer
             .scratch/kernel-core/out-arm64-macos/data.super
           if-no-files-found: error
           retention-days: 3
@@ -855,7 +858,7 @@ jobs:
           cp ../.scratch/kernel-core/out-arm64/data.img "$RUNNER_TEMP/shared/"
           mkdir -p "$RUNNER_TEMP/shared/contents"
           # One of its files was being cut when an earlier kernel ended: its host file is longer.
-          cp ../.scratch/kernel-core/out-arm64/data.cut "$RUNNER_TEMP/shared/"
+          cp ../.scratch/kernel-core/out-arm64/data.cut ../.scratch/kernel-core/out-arm64/data.longer "$RUNNER_TEMP/shared/"
           bash ../.github/scripts/kernel/first-program.sh cut ../.scratch/kernel-core/out-arm64 "$RUNNER_TEMP/shared"
           # The same once more, for the run the host ends at once below.
           cp -r "$RUNNER_TEMP/shared" "$RUNNER_TEMP/ended"
@@ -1266,7 +1269,7 @@ jobs:
           cp ../.scratch/kernel-core/out/data.img "$RUNNER_TEMP/shared/"
           mkdir -p "$RUNNER_TEMP/shared/contents"
           # One of its files was being cut when an earlier kernel ended: its host file is longer.
-          cp ../.scratch/kernel-core/out/data.cut "$RUNNER_TEMP/shared/"
+          cp ../.scratch/kernel-core/out/data.cut ../.scratch/kernel-core/out/data.longer "$RUNNER_TEMP/shared/"
           bash ../.github/scripts/kernel/first-program.sh cut ../.scratch/kernel-core/out "$RUNNER_TEMP/shared"
           # The same once more, for the run the host ends at once below.
           cp -r "$RUNNER_TEMP/shared" "$RUNNER_TEMP/ended"

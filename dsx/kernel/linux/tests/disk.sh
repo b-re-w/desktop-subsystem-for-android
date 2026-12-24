@@ -24,7 +24,8 @@
 # its writable disk "data" when the host gives that key, which needs uv.
 #
 # It is as a crash leaves it: a file of 100 bytes is on the ext4's list of what is not done, as one that
-# was being cut is. <the data's disk without its ending>.cut has the path of its host file.
+# was being cut is. <the data's disk without its ending>.cut has the path of its host file, and
+# <the data's disk without its ending>.longer that of a file that was not being cut.
 # The ext4 was also growing, from one group to two: what grew is in its journal, and its superblock
 # and descriptors are as before. <the same>.super is the first block of the disk with the superblock of
 # after, encrypted too. With it in its place, the crash came as the journal was written out.
@@ -81,11 +82,13 @@ if [ $# -ge 4 ]; then
   # Android's have no file for that list (mke2fs.conf): it begins in the superblock.
   mkfs.ext4 -q -F -b 4096 -O encrypt,verity,casefold,project,quota,^orphan_file -E encoding=utf8 "$4"
   head -c 100 /dev/zero > "$files/cut"
-  printf 'write %s cut\nea_set / trusted.dsx.contents shared/contents\n' "$files/cut" | debugfs -w -f /dev/stdin "$4" > /dev/null
+  printf 'write %s cut\nwrite %s longer\nea_set / trusted.dsx.contents shared/contents\n' "$files/cut" "$files/cut" | debugfs -w -f /dev/stdin "$4" > /dev/null
   # The quotas count the file. e2fsck ends with 1 when it corrected something.
   e2fsck -fy "$4" > /dev/null || [ $? -eq 1 ]
   number="$(debugfs -R 'stat /cut' "$4" 2>/dev/null | sed -n 's/^Inode: *\([0-9]*\).*/\1/p')"
   [ "$number" -gt 0 ]
+  longer="$(debugfs -R 'stat /longer' "$4" 2>/dev/null | sed -n 's/^Inode: *\([0-9]*\).*/\1/p')"
+  [ "$longer" -gt 0 ]
   grown="$files/grown"
   cp --sparse=always "$4" "$grown"
   truncate -s 256M "$grown" "$4"
@@ -114,6 +117,7 @@ if [ $# -ge 4 ]; then
   e2fsck -y -E journal_only "$grown" > /dev/null || [ $? -eq 1 ]
   [ "$(debugfs -R stats "$grown" 2>/dev/null | sed -n 's/^Block count: *//p')" = 65536 ]
   printf '%x/%x' "$((number >> 12))" "$number" > "${4%.img}.cut"
+  printf '%x/%x' "$((longer >> 12))" "$longer" > "${4%.img}.longer"
   uv run "$(dirname "$0")/encrypt-disk.py" "$4" data "$5"
   uv run "$(dirname "$0")/encrypt-disk.py" "$super" data "$5"
 fi

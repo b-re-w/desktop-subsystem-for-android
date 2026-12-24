@@ -399,6 +399,8 @@ static long data_sync_host(struct data_inode *di)
 	return answer;
 }
 
+static bool data_cut_end(struct inode *inode, unsigned long host);
+
 /*
  * The host's open file of `inode`, which `make` makes when there is none: 0 when there is none
  * and nothing is to be written. The caller holds host_lock.
@@ -432,6 +434,15 @@ static long data_host(struct inode *inode, bool make)
 		di->known = true;
 		di->host_end = about.size;
 		di->tail_clean = about.size <= i_size_read(inode);
+		/*
+		 * What a crash left after the length that ext4 has is no part of the file. A file
+		 * system that is only read, or frozen, is left as it is: what is there is zeros
+		 * before the file grows over it.
+		 */
+		if (!sb_rdonly(inode->i_sb) && sb_start_write_trylock(inode->i_sb)) {
+			data_cut_end(inode, open);
+			sb_end_write(inode->i_sb);
+		}
 	}
 	return open;
 }
