@@ -221,6 +221,25 @@ pub(crate) fn captured_motion(event: &zwp_relative_pointer_v1::Event) -> Option<
     }
 }
 
+impl Dispatch<ZwpLockedPointerV1, i32> for State {
+    fn event(
+        _: &mut Self,
+        _: &ZwpLockedPointerV1,
+        event: zwp_locked_pointer_v1::Event,
+        _: &i32,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        // The desktop activates the lock while the pointer is over the window and lifts it
+        // when it is not (`locked`, `unlocked`); the lock persists until the window lets go,
+        // so nothing needs doing on either.
+        let _ = event;
+    }
+}
+
+delegate_noop!(State: ignore ZwpPointerConstraintsV1);
+delegate_noop!(State: ignore ZwpRelativePointerManagerV1);
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -243,22 +262,3 @@ mod tests {
         assert_eq!(report.wheel, (0.0, 0.0));
     }
 }
-
-impl Dispatch<ZwpLockedPointerV1, i32> for State {
-    fn event(
-        _: &mut Self,
-        _: &ZwpLockedPointerV1,
-        event: zwp_locked_pointer_v1::Event,
-        _: &i32,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        // The desktop activates the lock while the pointer is over the window and lifts it
-        // when it is not (`locked`, `unlocked`); the lock persists until the window lets go,
-        // so nothing needs doing on either.
-        let _ = event;
-    }
-}
-
-delegate_noop!(State: ignore ZwpPointerConstraintsV1);
-delegate_noop!(State: ignore ZwpRelativePointerManagerV1);
