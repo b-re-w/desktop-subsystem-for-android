@@ -1552,6 +1552,17 @@ class ImageLayoutTests(unittest.TestCase):
                             "android.hardware.consumerir", "android.hardware.context_hub"]:
                 self.assertIn(f'<unavailable-feature name="{feature}" />', xml)
 
+    def test_fr10_the_guest_is_kept_from_suspending_by_a_wake_lock_with_no_program(self):
+        # The published build runs suspend_blocker for it. Both kernels must have the file it is written to.
+        rc = (Path(__file__).parent / "dsa-stay-awake.rc").read_text()
+        commands = [line for line in rc.splitlines() if line.strip() and not line.startswith("#")]
+        self.assertEqual(commands, ["on init", "    write /sys/power/wake_lock dsa_stay_awake"])
+        self.assertTrue(make_image.STAY_AWAKE_RC.startswith("SYSTEM/"))
+        self.assertIn("system/etc/init/dsa-stay-awake.rc 0 0 644 capabilities=0x0", make_image.TRACE_FS_CONFIG)
+        kernel = Path(__file__).resolve().parents[4] / "dsa" / "kernel"
+        for config in ["android.config", "hosted.config"]:
+            self.assertIn("CONFIG_PM_WAKELOCKS=y", (kernel / config).read_text().splitlines(), config)
+
     def test_nfr1_the_biometric_hals_go_with_their_init_scripts_manifests_and_features(self):
         for name in ["VENDOR/bin/hw/android.hardware.biometrics.fingerprint-service.default",
                      "VENDOR/etc/init/face-default.rc",

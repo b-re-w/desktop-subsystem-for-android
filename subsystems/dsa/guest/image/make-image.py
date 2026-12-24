@@ -4332,6 +4332,10 @@ SU_GUARD_RC = "SYSTEM/etc/init/dsa-su-guard.rc"
 # Has the kernel shut Android down when it is asked to power the VM off. A system script, because
 # only init itself may write what the kernel runs.
 POWER_OFF_RC = "SYSTEM/etc/init/dsa-power-off.rc"
+# Holds a wake lock of the kernel's from boot, so Android never suspends the guest. A system
+# script, because only init itself may write it.
+STAY_AWAKE_RC = "SYSTEM/etc/init/dsa-stay-awake.rc"
+STAY_AWAKE_COMMAND = "write /sys/power/wake_lock dsa_stay_awake"
 # Writes the user's adb public key, which the host passes at each boot, into adbd's list of keys
 # while developer mode is on. A system script, because only init itself may write /data/misc/adb.
 ADB_RC = "SYSTEM/etc/init/dsa-adb.rc"
@@ -4343,6 +4347,7 @@ TRACE_FS_CONFIG = [
     "system/etc/init/dsa-trace.rc 0 0 644 capabilities=0x0",
     "system/etc/init/dsa-console.rc 0 0 644 capabilities=0x0",
     "system/etc/init/dsa-power-off.rc 0 0 644 capabilities=0x0",
+    "system/etc/init/dsa-stay-awake.rc 0 0 644 capabilities=0x0",
     "system/etc/init/dsa-adb.rc 0 0 644 capabilities=0x0",
     "system/etc/init/dsa-language.rc 0 0 644 capabilities=0x0",
 ]
@@ -8376,6 +8381,7 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
         zout.writestr(TRACE_RC, (HERE / "dsa-trace.rc").read_bytes())
         zout.writestr(CONSOLE_RC, (HERE / "dsa-console.rc").read_bytes())
         zout.writestr(POWER_OFF_RC, (HERE / "dsa-power-off.rc").read_bytes())
+        zout.writestr(STAY_AWAKE_RC, (HERE / "dsa-stay-awake.rc").read_bytes())
         zout.writestr(ADB_RC, (HERE / "dsa-adb.rc").read_bytes())
         zout.writestr(LANGUAGE_RC, (HERE / "dsa-language.rc").read_bytes())
         zout.writestr(ARM_TRANSLATION_RC, (HERE / "dsa-arm-translation.rc").read_bytes())
