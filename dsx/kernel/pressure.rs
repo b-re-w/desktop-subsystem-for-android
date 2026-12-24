@@ -25,6 +25,12 @@
 //! say that it is about to end some (critical). So a watch there fires at once when the level is
 //! one it waits for ([`Stall::met_by`]), and goes on as above while the level lasts.
 //!
+//! The kernel is told on its own account too, once each time the host's memory begins to be short
+//! ([`SHORT`]): the pages of files it keeps are memory of its process, which the host can only write
+//! out, while the kernel can drop them. On Windows and macOS that is the event that begins the
+//! stretch. Linux has no event for the end of one, so there a stretch ends once its trigger has not
+//! fired for a while, which the next firing sees from the time of the last ([`Shortage`]).
+//!
 //! How the host is asked is its own (`pressure.linux.rs`, `pressure.mingw.rs`,
 //! `pressure.macos.rs`).
 
@@ -50,6 +56,10 @@ pub const CHECK_SERVICE: u8 = 2;
 /// Not a file either: something of one thread's debug registers, which is said in the bytes after
 /// this one ([`ask_starter`]). No program inside the container may trace another.
 pub const DEBUG: u8 = 3;
+
+/// The watch that no program made: the host's memory began to be short. The numbers of the others
+/// start above it.
+pub const SHORT: u64 = 0;
 
 #[cfg(target_os = "linux")]
 #[path = "pressure.linux.rs"]
@@ -365,8 +375,10 @@ impl Tracker {
         }
     }
 
-    /// The host said its memory is at `level` from `now` on.
-    pub(crate) fn level(&mut self, level: Level, now: Instant) {
+    /// The host said its memory is at `level` from `now` on. Whether it began to be short with
+    /// that: a warning that becomes critical is one shortage.
+    pub(crate) fn level(&mut self, level: Level, now: Instant) -> bool {
+        let began = self.said() == Level::Normal && level != Level::Normal;
         self.heard = true;
         match level {
             Level::Normal => {
@@ -382,6 +394,7 @@ impl Tracker {
                 self.full.begin(now);
             }
         }
+        began
     }
 
     /// The level the host said last.
@@ -474,6 +487,24 @@ impl Tracker {
     }
 }
 
+/// The shortages of a host that tells of stall each time there was some, and never that there is no
+/// more.
+#[derive(Debug, Default)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) struct Shortage {
+    last: Option<Instant>,
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+impl Shortage {
+    /// The host told of stall at `now`. Whether a shortage began with it: none does while the last
+    /// time is no longer ago than the longest window stall is counted over.
+    pub(crate) fn told(&mut self, now: Instant) -> bool {
+        let last = self.last.replace(now);
+        last.is_none_or(|last| now.saturating_duration_since(last) > LONGEST_WINDOW)
+    }
+}
+
 /// The tracker of the host this process runs on, where the host counts no stall itself.
 #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 pub(crate) static TRACKER: Mutex<Tracker> = Mutex::new(Tracker::new());
@@ -486,27 +517,55 @@ pub(crate) fn tracker() -> std::sync::MutexGuard<'static, Tracker> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// The watches of the guest's programs, and which of them fired since the kernel last asked.
+/// The watches that fired since the kernel last asked, oldest first.
+#[derive(Default)]
+struct Fired(Mutex<Vec<u64>>);
+
+impl Fired {
+    fn list(&self) -> std::sync::MutexGuard<'_, Vec<u64>> {
+        self.0.lock().unwrap_or_else(|held| held.into_inner())
+    }
+
+    /// `watch` fired. Whether the kernel is to be told: it is not while it has others to ask for.
+    fn add(&self, watch: u64) -> bool {
+        let mut list = self.list();
+        let first = list.is_empty();
+        if !list.contains(&watch) {
+            list.push(watch);
+        }
+        first
+    }
+
+    fn forget(&self, watch: u64) {
+        self.list().retain(|fired| *fired != watch);
+    }
+
+    fn take(&self, into: &mut [u64]) -> usize {
+        let mut list = self.list();
+        let count = list.len().min(into.len());
+        for (place, watch) in into.iter_mut().zip(list.drain(..count)) {
+            *place = watch;
+        }
+        count
+    }
+}
+
+/// The watches of the guest's programs and the kernel's own ([`SHORT`]), and which of them fired
+/// since the kernel last asked.
 pub struct Pressure {
     watches: host::Watches,
-    fired: std::sync::Arc<Mutex<Vec<u64>>>,
+    fired: std::sync::Arc<Fired>,
     next: Mutex<u64>,
 }
 
 impl Pressure {
     /// The watches; `fired` is called, from the host's waiter, when one fires.
     pub fn new(fired: impl Fn() + Send + Sync + 'static) -> Self {
-        let list = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let list = std::sync::Arc::new(Fired::default());
         let watches = host::Watches::new({
             let list = std::sync::Arc::clone(&list);
             Box::new(move |watch| {
-                let mut list = list.lock().unwrap_or_else(|held| held.into_inner());
-                let first = list.is_empty();
-                if !list.contains(&watch) {
-                    list.push(watch);
-                }
-                drop(list);
-                if first {
+                if list.add(watch) {
                     fired();
                 }
             })
@@ -514,7 +573,7 @@ impl Pressure {
         Self {
             watches,
             fired: list,
-            next: Mutex::new(1),
+            next: Mutex::new(SHORT + 1),
         }
     }
 
@@ -533,21 +592,13 @@ impl Pressure {
     /// The watch `watch` is no longer wanted.
     pub fn unwatch(&self, watch: u64) {
         self.watches.remove(watch);
-        self.fired
-            .lock()
-            .unwrap_or_else(|held| held.into_inner())
-            .retain(|fired| *fired != watch);
+        self.fired.forget(watch);
     }
 
     /// Writes the watches that fired since the last call into `into`, oldest first. How many;
     /// as many as fit leave the list, the rest stay for the next call.
     pub fn news(&self, into: &mut [u64]) -> usize {
-        let mut fired = self.fired.lock().unwrap_or_else(|held| held.into_inner());
-        let count = fired.len().min(into.len());
-        for (place, watch) in into.iter_mut().zip(fired.drain(..count)) {
-            *place = watch;
-        }
-        count
+        self.fired.take(into)
     }
 }
 
@@ -715,12 +766,51 @@ mod tests {
 
     #[test]
     fn fr49_each_fired_watch_is_told_once() {
-        let pressure = Pressure::new(|| {});
-        pressure.fired.lock().unwrap().extend([3, 4, 5]);
+        let fired = Fired::default();
+        assert_eq!(
+            [3, 4, 3, 5].map(|watch| fired.add(watch)),
+            [true, false, false, false]
+        );
         let mut into = [0; 2];
-        assert_eq!(pressure.news(&mut into), 2);
+        assert_eq!(fired.take(&mut into), 2);
         assert_eq!(into, [3, 4]);
-        pressure.unwatch(5);
-        assert_eq!(pressure.news(&mut into), 0);
+        fired.forget(5);
+        assert_eq!(fired.take(&mut into), 0);
+        assert!(
+            fired.add(3),
+            "the kernel is told anew once it asked for all"
+        );
+    }
+
+    #[test]
+    fn nfr2_the_kernel_is_told_once_that_the_hosts_memory_began_to_be_short() {
+        let base = Instant::now();
+        let mut tracker = Tracker::new();
+        tracker.listening(base);
+        assert!(tracker.level(Level::Warn, at(base, 1_000)));
+        assert!(!tracker.level(Level::Critical, at(base, 2_000)));
+        assert!(!tracker.level(Level::Warn, at(base, 3_000)));
+        assert_eq!(
+            tracker.next(),
+            None,
+            "it needs no timer while memory stays short"
+        );
+        assert!(!tracker.level(Level::Normal, at(base, 4_000)));
+        assert!(tracker.level(Level::Critical, at(base, 5_000)));
+        // A computer that is short of memory as the guest starts.
+        assert!(Tracker::new().level(Level::Critical, base));
+    }
+
+    #[test]
+    fn nfr2_stall_that_goes_on_is_one_shortage_where_the_host_does_not_say_its_end() {
+        let base = Instant::now();
+        let mut shortage = Shortage::default();
+        assert!(shortage.told(base));
+        // However long it lasts.
+        for second in (2..=60).step_by(2) {
+            assert!(!shortage.told(at(base, second * 1_000)), "{second} s");
+        }
+        assert!(!shortage.told(at(base, 70_000)));
+        assert!(shortage.told(at(base, 80_001)));
     }
 }

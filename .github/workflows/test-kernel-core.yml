@@ -1588,6 +1588,13 @@ jobs:
             tail -n 24 "$RUNNER_TEMP/tests.txt"
             exit 1
           fi
+          # The pages of files nobody used lately go when the host's memory runs short.
+          if ! grep -a "hosted_shortage: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "the kernel kept files nobody used lately, or dropped others, as the host ran short" >&2
+            grep -a "hosted_shortage" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
           # The pages that a journal wrote go with its commit.
           if ! grep -a "hosted_journal: PASSED" "$RUNNER_TEMP/tests.txt"; then
             echo "what a journal wrote stayed in memory, or something else went" >&2

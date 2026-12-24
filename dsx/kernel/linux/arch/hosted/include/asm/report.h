@@ -37,6 +37,8 @@ void hosted_free_count(struct hosted_free *free);
 
 /* Tells the host of the free blocks below 2^`order` pages, if that was asked for (mm/small.c). */
 void hosted_small_give_back(unsigned int order);
+/* As that, at once: the kernel dropped pages because the host's memory is short (mm/shortage.c). */
+void hosted_small_shortage(void);
 #ifdef CONFIG_PAGE_REPORTING
 /* An address space is about to let go of its pages, and is gone. */
 void hosted_small_ending(struct mm_struct *mm);
@@ -70,6 +72,9 @@ static inline bool hosted_report_now(void)
 	return false;
 }
 #endif
+
+/* For the test of mm/shortage.c: what the host's word asked for is done when this returns. */
+void hosted_shortage_test_wait(void);
 
 /*
  * For the test of mm/report.c, in a kernel with CONFIG_HOSTED_TEST_MEMORY: the first report of

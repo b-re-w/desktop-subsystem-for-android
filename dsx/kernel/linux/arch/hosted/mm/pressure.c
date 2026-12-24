@@ -12,7 +12,9 @@
  *
  * A program that writes a trigger into /proc/pressure/memory ("some 150000 1000000", as the low
  * memory killer does) has the host watch for it, and is woken through poll() (EPOLLPRI) when the
- * host says the watch fired (HOSTED_IRQ_PRESSURE). Nothing here looks on a timer.
+ * host says the watch fired (HOSTED_IRQ_PRESSURE). Nothing here looks on a timer. One watch is no
+ * program's: with it the host says that its memory began to be short, and the kernel drops pages of
+ * files (shortage.c).
  */
 
 #include <linux/init.h>
@@ -97,13 +99,14 @@ static DECLARE_WAIT_QUEUE_HEAD(pressure_wait);
 void hosted_pressure_interrupt(void)
 {
 	unsigned long watches[16], count, i;
+	bool woke = false, began = false;
 	struct trigger *each;
-	bool woke = false;
 
 	do {
 		count = hosted_host->pressure_news(watches, ARRAY_SIZE(watches));
 		spin_lock(&triggers_lock);
 		for (i = 0; i < count; i++) {
+			began |= watches[i] == HOSTED_PRESSURE_SHORT;
 			list_for_each_entry(each, &triggers, list) {
 				if (each->watch == watches[i]) {
 					each->fired = true;
@@ -113,6 +116,8 @@ void hosted_pressure_interrupt(void)
 		}
 		spin_unlock(&triggers_lock);
 	} while (count == ARRAY_SIZE(watches));
+	if (began)
+		hosted_shortage();
 	if (woke)
 		wake_up_interruptible(&pressure_wait);
 }
