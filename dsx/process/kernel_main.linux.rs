@@ -209,7 +209,7 @@ pub fn name_arguments(names: &Names) -> Vec<String> {
 pub const OWN_FILES: bool = true;
 
 /// The folder of the container for the kernel's memory, where a device's driver uses it.
-pub const KERNEL_MEMORY: Option<&str> = Some(dsx_process::contain::KERNEL_MEMORY);
+pub const KERNEL_MEMORY: Option<&str> = Some(crate::contain::KERNEL_MEMORY);
 
 /// The folder the devices read in the container: the apps' icons. The services' sockets are
 /// the container's own to show ([`Container`]).
