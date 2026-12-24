@@ -1035,6 +1035,12 @@ struct hosted_host {
 	 * or the bytes of the page are in the memory of the process that uses it. It touches none of them.
 	 */
 	void (*memory_held)(unsigned long at, unsigned long pages, void *held);
+	/*
+	 * Keeps room on the host's disk for what an open file has none for in the `length` bytes from
+	 * byte `at` on, which are within the file. What it holds there is as before, and nobody
+	 * else may write there meanwhile.
+	 */
+	long (*file_fill)(unsigned long open, unsigned long at, unsigned long length);
 };
 
 #endif

@@ -688,6 +688,62 @@ pub fn read_dsa_value(name: &str) -> Option<String> {
     (!text.trim().is_empty()).then_some(text)
 }
 
+/// Records `value` as `name` under the key the installer writes.
+#[cfg(windows)]
+pub fn write_dsa_value(name: &str, value: &str) -> Result<(), String> {
+    use windows_sys::Win32::System::Registry::{RegSetKeyValueW, HKEY_LOCAL_MACHINE, REG_SZ};
+    let wide = |text: &str| text.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+    let key = wide(r"SOFTWARE\thisisthepy\DSA");
+    let value_name = wide(name);
+    let data = wide(value);
+    // SAFETY: NUL-terminated names, and string data of the byte length given.
+    let status = unsafe {
+        RegSetKeyValueW(
+            HKEY_LOCAL_MACHINE,
+            key.as_ptr(),
+            value_name.as_ptr(),
+            REG_SZ,
+            data.as_ptr().cast(),
+            (data.len() * 2) as u32,
+        )
+    };
+    if status != 0 {
+        return Err(format!(
+            "the installation's {name} cannot be recorded: {}",
+            std::io::Error::from_raw_os_error(status as i32)
+        ));
+    }
+    Ok(())
+}
+
+/// Removes the value `name` from the key the installer writes, and the key with it when nothing
+/// is left there: an uninstall removes its own values first, and Windows Installer keeps a key
+/// that still holds one. A value that is not there is no error.
+#[cfg(windows)]
+pub fn remove_dsa_value(name: &str) -> Result<(), String> {
+    use windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND;
+    use windows_sys::Win32::System::Registry::{RegDeleteKeyValueW, HKEY_LOCAL_MACHINE};
+    use windows_sys::Win32::UI::Shell::SHDeleteEmptyKeyW;
+    let wide = |text: &str| text.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+    let key = wide(r"SOFTWARE\thisisthepy\DSA");
+    let value = wide(name);
+    // SAFETY: NUL-terminated names.
+    match unsafe { RegDeleteKeyValueW(HKEY_LOCAL_MACHINE, key.as_ptr(), value.as_ptr()) } {
+        0 | ERROR_FILE_NOT_FOUND => {}
+        status => {
+            return Err(format!(
+                "the installation's {name} cannot be removed: {}",
+                std::io::Error::from_raw_os_error(status as i32)
+            ))
+        }
+    }
+    for key in [key, wide(r"SOFTWARE\thisisthepy")] {
+        // SAFETY: a NUL-terminated name. The call leaves a key that holds a value or another key.
+        unsafe { SHDeleteEmptyKeyW(HKEY_LOCAL_MACHINE, key.as_ptr()) };
+    }
+    Ok(())
+}
+
 /// The root of the user with SID `sid`, as the service finds it: the recorded location, with
 /// the user's own folders read from their profile.
 #[cfg(windows)]

@@ -3,7 +3,8 @@
  * The guest's data has the room of the host's volume, so the ext4 that keeps its names grows with
  * the volume while it is mounted: the host's file first, then the disk and its last part, then the
  * ext4, as resize2fs asks for it. The file is sparse, so what is added takes no room of the host's
- * until ext4 writes there.
+ * until ext4 writes there. And what of a file the ext4 has blocks for, for who counts the room that
+ * files take (data.c).
  */
 
 #define pr_fmt(fmt) "hosted_data: " fmt
@@ -12,6 +13,7 @@
 #include <linux/fs.h>
 
 #include <../fs/ext4/ext4.h>
+#include <../fs/ext4/ext4_extents.h>
 #include <../fs/ext4/ext4_jbd2.h>
 
 #include "grow.h"
@@ -51,4 +53,30 @@ int hosted_ext4_grow(struct super_block *sb, u64 bytes, bool full)
 		error = ext4_register_li_request(sb, groups);
 	second = ext4_resize_end(sb, true);
 	return error ?: second ?: 1;
+}
+
+u64 hosted_ext4_lacks(struct inode *inode, loff_t pos, loff_t length)
+{
+	unsigned int bits = inode->i_blkbits;
+	u64 at = pos >> bits, end = ((u64)pos + length + i_blocksize(inode) - 1) >> bits;
+	u64 lacks = 0;
+
+	while (at < end) {
+		struct ext4_map_blocks map = {
+			.m_lblk = at,
+			.m_len = min_t(u64, end - at, INT_MAX),
+		};
+		int has = 0;
+
+		/* A file that is still in its inode has no blocks. */
+		if (at < EXT_MAX_BLOCKS && !ext4_has_inline_data(inode))
+			has = ext4_map_blocks(NULL, inode, &map, 0);
+		/* What cannot be looked at is asked room for: the ext4 says what is wrong with it. */
+		if (has < 0)
+			return (lacks + end - at) << bits;
+		if (!has)
+			lacks += map.m_len;
+		at += has ?: map.m_len;
+	}
+	return lacks << bits;
 }

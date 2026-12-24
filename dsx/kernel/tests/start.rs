@@ -625,6 +625,53 @@ fn nfr5_who_follows_the_programs_end_hears_of_it_after_the_kernels_process_told_
     }
 }
 
+/// The words on what a thread's stack holds end with the stack, also where a page that nobody can
+/// read is right above it, as one is between the stacks of two threads. Who follows the program's
+/// end hears of it then too.
+#[cfg(target_os = "linux")]
+#[test]
+fn nfr5_the_words_on_a_stack_end_at_a_page_nobody_can_read() {
+    const CHILD: &str = "DSX_TEST_STACK_END";
+    const NAME: &str = "nfr5_the_words_on_a_stack_end_at_a_page_nobody_can_read";
+    const HEARD: &str = "who follows the end heard of it";
+    /// Longer than a page of the host's.
+    const HALF: usize = 64 * 1024;
+    let _alone = alone();
+    if std::env::var_os(CHILD).is_some() {
+        dsx_kernel::fault::others_go_to(|_| eprintln!("{HEARD}"));
+        let mut output = |_: &[u8]| {
+            // SAFETY: new memory of two halves, of which the second lets nobody in. The process is
+            // to end on a stack at the end of the first.
+            unsafe {
+                let both = libc::mmap(
+                    std::ptr::null_mut(),
+                    2 * HALF,
+                    libc::PROT_READ | libc::PROT_WRITE,
+                    libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+                    -1,
+                    0,
+                );
+                assert_ne!(both, libc::MAP_FAILED);
+                let top = both.cast::<u8>().add(HALF);
+                assert_eq!(libc::mprotect(top.cast(), HALF, libc::PROT_NONE), 0);
+                let sp = top.sub(64);
+                #[cfg(target_arch = "x86_64")]
+                std::arch::asm!("mov rsp, {}", "ud2", in(reg) sp, options(noreturn));
+                #[cfg(target_arch = "aarch64")]
+                std::arch::asm!("mov sp, {}", "udf #0", in(reg) sp, options(noreturn));
+            }
+        };
+        let _ = run(&sample(), &options(), &mut output);
+        return;
+    }
+    let (status, said) = ended_alone(NAME, CHILD, "1");
+    let told = said.find("the places in code on its stack:");
+    let heard = said.find(HEARD);
+    assert!(told.is_some() && told < heard, "{said}");
+    assert_eq!(said.matches(HEARD).count(), 1, "{said}");
+    assert!(!status.success(), "{status}: {said}");
+}
+
 /// The kernel's process cannot go on after a fault of the host's own code in it, and says what it
 /// was before the signal ends it.
 #[cfg(unix)]

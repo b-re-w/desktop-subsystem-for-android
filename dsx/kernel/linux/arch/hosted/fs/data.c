@@ -90,6 +90,7 @@
 
 #include "data.h"
 #include "grow.h"
+#include "room.h"
 
 /* What the file's key is, and the call that encrypts and decrypts with it. */
 #include "../../../fs/crypto/fscrypt_private.h"
@@ -108,6 +109,13 @@
 #define VERITY_PLACE	XATTR_TRUSTED_PREFIX "dsx.verity"
 /* How many faults that read may find no page read ahead before faults read only their page. */
 #define DATA_LOTSAMISS	100
+/*
+ * What of the free room of the host's volume the guest never takes, and does not see. So its writes
+ * end, with its storage full, before the volume is full: the host's own programs have that much
+ * left, and what was given room but is not on the volume yet has it there.
+ */
+#define HOST_KEEPS	SZ_512M
+
 /* The flags of ext4's inode that this one has as well. */
 #define DATA_FLAGS	(S_SYNC | S_APPEND | S_IMMUTABLE | S_DIRSYNC | S_CASEFOLD)
 
@@ -137,6 +145,9 @@ struct data_fs {
 	struct work_struct grow_work;
 	/* Whether a write found no room in the ext4. */
 	bool full;
+	/* Bytes that files were given room for since this was mounted, and what that may come to. */
+	atomic64_t taken;
+	u64 may_take;
 };
 
 struct data_inode {
@@ -834,6 +845,51 @@ out:
 	return done ?: err;
 }
 
+/*
+ * Asks the host how large its volume is and how much of it is free for the guest, and has files take
+ * no more than that from here on. The host is asked when a program asks for the free room, which the
+ * guest's system does when the host says that the volume changed, and when files took all that there
+ * was the last time.
+ */
+static long data_ask_host(struct super_block *sb, unsigned long *total, unsigned long *free)
+{
+	struct data_fs *fs = FS(sb);
+	/*
+	 * Read before the host is asked: what is taken meanwhile may be gone from what it says is
+	 * free too, and then counts twice, never not at all.
+	 */
+	u64 taken = atomic64_read_acquire(&fs->taken);
+	/* What programs wrote to pages they map gets to the volume soon. */
+	u64 kept = HOST_KEEPS + ((u64)max(wb_stat(&sb->s_bdi->wb, WB_RECLAIMABLE), 0L) << PAGE_SHIFT);
+	long answer = hosted_host->folder_space(fs->folder, "/", 1, total, free);
+
+	if (answer)
+		return answer;
+	*free = *free > kept ? *free - kept : 0;
+	WRITE_ONCE(fs->may_take, taken + *free);
+	return 0;
+}
+
+/* Takes room on the host's volume for `length` bytes that it has none for: 0, or -ENOSPC. */
+static long data_take(struct super_block *sb, u64 length)
+{
+	struct data_fs *fs = FS(sb);
+	unsigned long total, free;
+	long answer = 0;
+
+	if (!length || (u64)atomic64_add_return(length, &fs->taken) <= READ_ONCE(fs->may_take))
+		return 0;
+	/* Not counted while the host is asked: it is none of what others took. */
+	atomic64_sub(length, &fs->taken);
+	answer = data_ask_host(sb, &total, &free);
+	if (answer)
+		return answer;
+	if ((u64)atomic64_add_return(length, &fs->taken) <= READ_ONCE(fs->may_take))
+		return 0;
+	atomic64_sub(length, &fs->taken);
+	return -ENOSPC;
+}
+
 /* Gives the ext4 the size of the host's disk, which may have grown since it was made. */
 static void data_grow_work(struct work_struct *work)
 {
@@ -852,22 +908,44 @@ static void data_grow_work(struct work_struct *work)
 }
 
 /*
- * ext4 keeps room in the lower file as `mode` says. The host's disk has the room it says it has
- * (data_statfs()), so when the ext4 has none it grows to the host's disk first, and is asked again.
+ * Whether something may be added to what the ext4 keeps: a name, a file, an attribute, or a place
+ * of a file. On a host's volume that is full that is refused here, before the ext4 begins with it:
+ * once it began it cannot be told that there is no room. What takes things away goes on.
+ */
+static int data_adds(struct super_block *sb)
+{
+	struct room *room = hosted_disk_room(FS(sb)->lower_sb->s_bdev);
+
+	return room ? room_to_add(room) : 0;
+}
+
+/*
+ * ext4 keeps room in the lower file as `mode` says, for what the host's volume has room for. It has
+ * the room it says it has (data_statfs()), so when the ext4 has none it grows to the host's disk
+ * first, and is asked again. What the file has blocks for already takes nothing, and is never refused.
  */
 static int data_keep_room(struct super_block *sb, struct file *lower, int mode, loff_t pos,
 			  loff_t length)
 {
 	struct data_fs *fs = FS(sb);
-	int err = vfs_fallocate(lower, mode, pos, length);
+	u64 lacks = hosted_ext4_lacks(file_inode(lower), pos, length);
+	int err = lacks ? data_adds(sb) : 0;
 
-	/* Neither the kernel's own workers nor who frees memory wait for another one here. */
-	if (err != -ENOSPC || (current->flags & (PF_MEMALLOC | PF_WQ_WORKER)))
+	if (!err)
+		err = data_take(sb, lacks);
+	if (err)
 		return err;
-	WRITE_ONCE(fs->full, true);
-	queue_work(system_long_wq, &fs->grow_work);
-	flush_work(&fs->grow_work);
-	return vfs_fallocate(lower, mode, pos, length);
+	err = vfs_fallocate(lower, mode, pos, length);
+	/* Neither the kernel's own workers nor who frees memory wait for another one here. */
+	if (err == -ENOSPC && !(current->flags & (PF_MEMALLOC | PF_WQ_WORKER))) {
+		WRITE_ONCE(fs->full, true);
+		queue_work(system_long_wq, &fs->grow_work);
+		flush_work(&fs->grow_work);
+		err = vfs_fallocate(lower, mode, pos, length);
+	}
+	if (err)
+		atomic64_sub(lacks, &fs->taken);
+	return err;
 }
 
 /*
@@ -1841,6 +1919,12 @@ static int data_make(struct inode *dir, struct dentry *dentry, umode_t mode, dev
 	struct dentry *lower;
 	int err;
 
+	err = data_adds(dir->i_sb);
+	/* A folder has a block of its own from the start. */
+	if (!err && S_ISDIR(mode))
+		err = data_take(dir->i_sb, i_blocksize(dir));
+	if (err)
+		return err;
 	err = mnt_want_write(fs->lower_mnt);
 	if (err)
 		return err;
@@ -1929,6 +2013,9 @@ static int data_tmpfile(struct mnt_idmap *idmap, struct inode *dir, struct file 
 	struct inode *inode;
 	int err;
 
+	err = data_adds(dir->i_sb);
+	if (err)
+		return err;
 	err = mnt_want_write(fs->lower_mnt);
 	if (err)
 		return err;
@@ -1957,6 +2044,9 @@ static int data_link(struct dentry *old, struct inode *dir, struct dentry *dentr
 	struct dentry *lower;
 	int err;
 
+	err = data_adds(dir->i_sb);
+	if (err)
+		return err;
 	err = mnt_want_write(fs->lower_mnt);
 	if (err)
 		return err;
@@ -2031,6 +2121,9 @@ static int data_rename(struct mnt_idmap *idmap, struct inode *old_dir, struct de
 	struct renamedata rd = {};
 	int err;
 
+	err = data_adds(old_dir->i_sb);
+	if (err)
+		return err;
 	err = mnt_want_write(fs->lower_mnt);
 	if (err)
 		return err;
@@ -2123,6 +2216,10 @@ static int data_setattr(struct mnt_idmap *idmap, struct dentry *dentry, struct i
 	lower_attr.ia_valid &= ~(ATTR_FILE | ATTR_OPEN);
 	if (size)
 		lower_attr.ia_valid &= ~ATTR_SIZE;
+	/* Another owner may be one that quotas have no block for yet. */
+	err = lower_attr.ia_valid & (ATTR_UID | ATTR_GID) ? data_adds(inode->i_sb) : 0;
+	if (err)
+		return err;
 	err = mnt_want_write(fs->lower_mnt);
 	if (err)
 		return err;
@@ -2241,6 +2338,9 @@ static int data_set_acl(struct mnt_idmap *idmap, struct dentry *dentry, struct p
 	struct data_fs *fs = FS(dentry->d_sb);
 	int err;
 
+	err = acl ? data_adds(dentry->d_sb) : 0;
+	if (err)
+		return err;
 	err = mnt_want_write(fs->lower_mnt);
 	if (err)
 		return err;
@@ -2297,6 +2397,9 @@ static int data_fileattr_set(struct mnt_idmap *idmap, struct dentry *dentry,
 	int err;
 
 	fa->flags &= ~FS_VERITY_FL;
+	err = data_adds(dentry->d_sb);
+	if (err)
+		return err;
 	err = mnt_want_write(fs->lower_mnt);
 	if (err)
 		return err;
@@ -2383,6 +2486,9 @@ static int data_xattr_set(const struct xattr_handler *handler, struct mnt_idmap 
 
 	if (!strcmp(name, VERITY_PLACE))
 		return -EPERM;
+	err = value ? data_adds(inode->i_sb) : 0;
+	if (err)
+		return err;
 	err = mnt_want_write(fs->lower_mnt);
 	if (err)
 		return err;
@@ -2802,7 +2908,7 @@ static void data_put_super(struct super_block *sb)
 	cancel_work_sync(&FS(sb)->grow_work);
 }
 
-/* The size of the host's disk, and what of it is free: that is the room the guest has. */
+/* The size of the host's disk, and what of it is free for the guest: that is the room it has. */
 static int data_statfs(struct dentry *dentry, struct kstatfs *buf)
 {
 	struct data_fs *fs = FS(dentry->d_sb);
@@ -2815,7 +2921,7 @@ static int data_statfs(struct dentry *dentry, struct kstatfs *buf)
 	err = vfs_statfs(&lower, buf);
 	if (err)
 		return err;
-	answer = hosted_host->folder_space(fs->folder, "/", 1, &total, &free);
+	answer = data_ask_host(dentry->d_sb, &total, &free);
 	if (answer)
 		return answer;
 	/* ext4 keeps some of its room for those it says; so much is kept of the host's too. */

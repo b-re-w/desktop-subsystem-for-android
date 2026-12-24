@@ -16,7 +16,7 @@ use crate::backup::FileAccess;
 use crate::direct_mapped_disk::worker::DirectMappedImages;
 use crate::hosted_boot::{
     self, data_disk_bytes, grown_data_bytes, prepare_contents, ADDONS_FOLDER, DATA_FILE,
-    IMAGE_FOLDER, USER_FOLDER,
+    DATA_SPARE_FILE, IMAGE_FOLDER, USER_FOLDER,
 };
 use crate::kernel_launch::KernelFolder;
 use crate::verified_boot::{BootImage, CheckedBoot, MappedCopy, VerifiedBoot, Verifier};
@@ -275,6 +275,14 @@ pub fn prepare_data_disk(
         .map_err(|why| format!("sizing {}: {why}", making.display()))?;
     // Its files' bytes are none yet: an earlier disk's go first.
     prepare_contents(folder, true)?;
+    // So do the parts of it that were kept beside it, which the kernel would take for this one's.
+    let spare = folder.join(DATA_SPARE_FILE);
+    match fs::remove_file(&spare) {
+        Err(why) if why.kind() != std::io::ErrorKind::NotFound => {
+            return Err(format!("removing {}: {why}", spare.display()))
+        }
+        _ => {}
+    }
     fs::rename(&making, &disk)
         .map_err(|why| format!("moving {} to {}: {why}", making.display(), disk.display()))?;
     Ok(bytes)
@@ -352,6 +360,14 @@ mod tests {
             prepare_data_disk(&folder, 8, 0, sparse_already).unwrap(),
             2 << 30
         );
+        // What the kernel keeps beside a disk stays with it, and never comes to a new one.
+        let spare = folder.join(DATA_SPARE_FILE);
+        fs::write(&spare, b"parts of the disk").unwrap();
+        prepare_data_disk(&folder, 2, 0, sparse_already).unwrap();
+        assert!(spare.is_file());
+        fs::remove_file(folder.join(DATA_FILE)).unwrap();
+        prepare_data_disk(&folder, 2, 0, sparse_already).unwrap();
+        assert!(!spare.exists());
         fs::remove_dir_all(&folder).unwrap();
     }
 }
