@@ -1224,6 +1224,9 @@ impl UserAndroid for RootRecorder {
 }
 
 impl dsa_host_core::android_api::AndroidUser for RootRecorder {
+    fn running_boot(&self) -> Option<u64> {
+        Some(1)
+    }
     fn set_root_elevation_config(
         &self,
         on: bool,
