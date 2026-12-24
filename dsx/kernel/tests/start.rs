@@ -314,8 +314,9 @@ fn nfr5_a_fault_in_the_kernels_code_is_reported_and_the_host_process_goes_on() {
     assert_eq!(
         fault.to_string(),
         format!(
-            "the kernel ran an instruction that cannot run at image offset {:#x}",
-            CODE + 2
+            "the kernel ran an instruction that cannot run at image offset {:#x}, flags {:#x}",
+            CODE + 2,
+            fault.flags
         )
     );
 
@@ -353,6 +354,68 @@ fn ended_alone(test: &str, child: &str, value: &str) -> (std::process::ExitStatu
         .unwrap();
     let said = String::from_utf8_lossy(&ended.stderr).into_owned();
     (ended.status, said)
+}
+
+/// The kernel's flags stay with the kernel's code. With its trap flag the host's code would stop
+/// again on the way out, and end the process with that in place of the fault; with its direction
+/// flag it would copy backwards.
+#[test]
+fn nfr5_a_fault_with_flags_the_host_never_has_is_told_once_and_leaves_them_in_the_kernel() {
+    const CHILD: &str = "DSX_TEST_KERNEL_FLAGS";
+    const NAME: &str =
+        "nfr5_a_fault_with_flags_the_host_never_has_is_told_once_and_leaves_them_in_the_kernel";
+    // Nested task, overflow, direction, interrupts, trap and carry.
+    const FLAGS: u64 = 0x4f03;
+    const TRAP: u64 = 0x100;
+    // The processor sets this one itself for the report of a fault.
+    const RESUME: u64 = 0x1_0000;
+    const NOT_THE_HOSTS: u64 = 0x4500;
+    let _alone = alone();
+    if std::env::var_os(CHILD).is_some() {
+        // The trap flag stops the processor after the instruction that follows `popfq`: that one
+        // never ends, so its own fault is the first.
+        let code = image_of(&[
+            0x68, 0x03, 0x4f, 0x00, 0x00, // push 0x4f03
+            0x9d, // popfq
+            0x0f, 0x0b, // ud2
+        ]);
+        let ended = run(&code, &options(), &mut |_| {}).unwrap();
+        let flags: u64;
+        // SAFETY: it reads the flags.
+        unsafe { std::arch::asm!("pushfq", "pop {}", out(reg) flags) };
+        let Ended::Faulted(fault) = ended else {
+            panic!("the kernel faulted");
+        };
+        assert_eq!((fault.kind, fault.at), (FaultKind::Instruction, CODE + 6));
+        assert_eq!(fault.flags & !RESUME, FLAGS, "{fault}");
+        assert_eq!(flags & NOT_THE_HOSTS, 0, "the host's code has {flags:#x}");
+        // An instruction that ends is no fault of its own: the processor stops after it, still in
+        // the kernel's code.
+        let code = image_of(&[
+            0x68, 0x03, 0x4f, 0x00, 0x00, // push 0x4f03
+            0x9d, // popfq
+            0x90, // nop
+            0x0f, 0x0b, // ud2
+        ]);
+        let Ended::Faulted(fault) = run(&code, &options(), &mut |_| {}).unwrap() else {
+            panic!("the kernel faulted");
+        };
+        assert_eq!((fault.kind, fault.at), (FaultKind::Instruction, CODE + 7));
+        // Windows takes the trap flag out of what it tells of the stop that this flag made. In
+        // the first case, an instruction that cannot run, it leaves it there.
+        let told = match cfg!(windows) {
+            true => FLAGS & !TRAP,
+            false => FLAGS,
+        };
+        assert_eq!(fault.flags & !RESUME, told, "{fault}");
+        // The host's thread is as it was.
+        let ended = run(&sample(), &options(), &mut |_| {}).unwrap();
+        assert_eq!(ended, Ended::Halted(7));
+        return;
+    }
+    let (status, said) = ended_alone(NAME, CHILD, "1");
+    assert!(status.success(), "{status}: {said}");
+    assert!(!said.contains("cannot go on"), "{said}");
 }
 
 /// A host's code that stops the program itself, as a library does that cannot go on, raises no
@@ -544,6 +607,52 @@ fn nfr5_a_fault_on_one_processor_is_told_at_once_while_another_waits() {
     assert_eq!(fault.kind, FaultKind::Instruction);
     assert_eq!(fault.at, CODE + second as u64);
     assert_eq!(*TOLD.lock().unwrap(), [fault], "told once");
+}
+
+/// The first fault is nearly always the cause of the next, so it is the one that is kept.
+#[test]
+fn nfr5_the_first_fault_is_kept_when_another_processor_faults_after_it() {
+    const CHILD: &str = "DSX_TEST_TWO_FAULTS";
+    const NAME: &str = "nfr5_the_first_fault_is_kept_when_another_processor_faults_after_it";
+    let _alone = alone();
+    // The first processor starts the second at `second` and waits for an interrupt. The second's
+    // first instruction cannot run, and only who is told of that wakes the first, whose next
+    // instruction cannot run either.
+    let mut code: Vec<u8> = vec![
+        0x53, // push rbx
+        0x48, 0x89, 0xfb, // mov rbx, rdi
+        0x48, 0x8d, 0x35, 0, 0, 0, 0, // lea rsi, [rip + second]
+        0xbf, 1, 0, 0, 0, // mov edi, 1
+        0xff, 0x93, 208, 0, 0, 0, // call [rbx + 208]: processor_start
+        0xff, 0x53, 0x50, // call [rbx + 80]: idle
+        0x0f, 0x0b, // ud2
+    ];
+    let second = code.len();
+    code[7..11].copy_from_slice(&(second as i32 - 11).to_le_bytes());
+    code.extend([0x0f, 0x0b]); // ud2
+    if std::env::var_os(CHILD).is_some() {
+        let two = Options {
+            processors: 2,
+            on_fault: Some(|_| give_input(b"wake")),
+            ..options()
+        };
+        // Twice: the next kernel's first fault is kept as well.
+        for _ in 0..2 {
+            let Ended::Faulted(fault) = run(&image_of(&code), &two, &mut |_| {}).unwrap() else {
+                panic!("the kernel faulted");
+            };
+            assert_eq!(fault.at, CODE + second as u64, "the first one's place");
+        }
+        return;
+    }
+    let (status, said) = ended_alone(NAME, CHILD, "1");
+    assert!(status.success(), "{status}: {said}");
+    let line = format!(
+        "another fault of the kernel followed at image offset {:#x}",
+        CODE + second as u64 - 2
+    );
+    let told = said.lines().filter(|said| **said == line).count();
+    assert_eq!(told, 2, "one line for each kernel: {said}");
 }
 
 #[test]

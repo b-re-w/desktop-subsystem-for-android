@@ -11,7 +11,7 @@ use std::os::windows::io::AsRawHandle;
 use windows_sys::Win32::Foundation::{
     EXCEPTION_ACCESS_VIOLATION, EXCEPTION_BREAKPOINT, EXCEPTION_ILLEGAL_INSTRUCTION,
     EXCEPTION_INT_DIVIDE_BY_ZERO, EXCEPTION_INT_OVERFLOW, EXCEPTION_IN_PAGE_ERROR,
-    EXCEPTION_PRIV_INSTRUCTION, EXCEPTION_STACK_OVERFLOW,
+    EXCEPTION_PRIV_INSTRUCTION, EXCEPTION_SINGLE_STEP, EXCEPTION_STACK_OVERFLOW,
 };
 use windows_sys::Win32::Storage::FileSystem::WriteFile;
 use windows_sys::Win32::System::Diagnostics::Debug::{
@@ -22,7 +22,7 @@ use windows_sys::Win32::System::Diagnostics::Debug::{
 use windows_sys::Win32::System::LibraryLoader::GetModuleFileNameW;
 use windows_sys::Win32::System::Threading::GetCurrentThreadStackLimits;
 
-use super::{going_on, kernel_code, note, FaultKind, Last};
+use super::{going_on, hosts_flags, kernel_code, leaves, note, FaultKind, Last};
 
 const CONTINUE_EXECUTION: i32 = -1;
 const CONTINUE_SEARCH: i32 = 0;
@@ -88,7 +88,13 @@ unsafe extern "system" fn taken(exception: *mut EXCEPTION_POINTERS) -> i32 {
             return CONTINUE_EXECUTION;
         }
         return leave(
-            note(pc(context), FaultKind::Stack, touched(), whole),
+            note(
+                pc(context),
+                FaultKind::Stack,
+                touched(),
+                flags(context),
+                whole,
+            ),
             record,
             context,
         );
@@ -100,13 +106,20 @@ unsafe extern "system" fn taken(exception: *mut EXCEPTION_POINTERS) -> i32 {
             (FaultKind::Instruction, None)
         }
         EXCEPTION_INT_DIVIDE_BY_ZERO | EXCEPTION_INT_OVERFLOW => (FaultKind::Arithmetic, None),
-        // The kernel's code has none but what fills the room between its functions.
-        EXCEPTION_BREAKPOINT if kernel_code(pc(context)) => (FaultKind::Instruction, None),
+        // The kernel's code has none but what fills the room between its functions, and nobody
+        // has the processor stop after each of its instructions.
+        EXCEPTION_BREAKPOINT | EXCEPTION_SINGLE_STEP if kernel_code(pc(context)) => {
+            (FaultKind::Instruction, None)
+        }
         // Not a fault of running code: a debugger's message, a language's own exception, what a
         // call of the host's raises.
         _ => return leave(None, record, context),
     };
-    leave(note(pc(context), kind, address, whole), record, context)
+    leave(
+        note(pc(context), kind, address, flags(context), whole),
+        record,
+        context,
+    )
 }
 
 /// An exception that nobody took on a thread of the host's own: the process ends by it.
@@ -126,7 +139,11 @@ fn is_error(record: &EXCEPTION_RECORD) -> bool {
     const ERROR: u32 = 0xc000_0000;
     const SOMEBODYS: u32 = 0x2000_0000;
     let code = record.ExceptionCode as u32;
-    code & (ERROR | SOMEBODYS) == ERROR || record.ExceptionCode == EXCEPTION_BREAKPOINT
+    code & (ERROR | SOMEBODYS) == ERROR
+        || matches!(
+            record.ExceptionCode,
+            EXCEPTION_BREAKPOINT | EXCEPTION_SINGLE_STEP
+        )
 }
 
 /// Writes what the exception was to the standard error, and what is on the thread's stack.
@@ -225,6 +242,10 @@ fn leave(to: Option<u64>, record: &EXCEPTION_RECORD, context: &mut CONTEXT) -> i
             // The way out of the kernel returns to where this thread entered it: its second
             // argument. Code that goes on in the kernel has nothing in that register.
             set_second(context, crate::start::entered_from());
+            if leaves(to) {
+                let hosts = hosts_flags(flags(context));
+                set_flags(context, hosts);
+            }
             go_on(context, to);
             CONTINUE_EXECUTION
         }
@@ -247,6 +268,18 @@ fn sp(context: &CONTEXT) -> u64 {
     context.Rsp
 }
 
+/// The processor's flags of the thread. After a single step they have no trap flag: Windows takes
+/// it out before it tells of the stop that the flag made. With an instruction that cannot run it stays.
+#[cfg(target_arch = "x86_64")]
+fn flags(context: &CONTEXT) -> u64 {
+    context.EFlags.into()
+}
+
+#[cfg(target_arch = "aarch64")]
+fn flags(context: &CONTEXT) -> u64 {
+    context.Cpsr.into()
+}
+
 #[cfg(target_arch = "aarch64")]
 fn pc(context: &CONTEXT) -> u64 {
     context.Pc
@@ -255,6 +288,16 @@ fn pc(context: &CONTEXT) -> u64 {
 #[cfg(target_arch = "aarch64")]
 fn sp(context: &CONTEXT) -> u64 {
     context.Sp
+}
+
+#[cfg(target_arch = "x86_64")]
+fn set_flags(context: &mut CONTEXT, flags: u64) {
+    context.EFlags = flags as u32;
+}
+
+#[cfg(target_arch = "aarch64")]
+fn set_flags(context: &mut CONTEXT, flags: u64) {
+    context.Cpsr = flags as u32;
 }
 
 /// Gives the thread the registers of a record of the kernel's entry for interrupts.

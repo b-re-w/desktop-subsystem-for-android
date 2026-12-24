@@ -7,7 +7,7 @@ use std::io;
 use std::mem;
 use std::ptr;
 
-use super::{going_on, note, FaultKind, Last};
+use super::{going_on, hosts_flags, leaves, note, FaultKind, Last};
 
 /// The last two are the end of a program that stops itself: an instruction made for that, which
 /// also fills the room between functions, and a library's abort.
@@ -110,10 +110,14 @@ extern "C" fn taken(signal: c_int, info: *mut libc::siginfo_t, context: *mut c_v
     // One that a program sent is no fault of the code it met.
     let own = signal != libc::SIGABRT && !(signal == libc::SIGTRAP && code <= 0);
     match own
-        .then(|| note(instruction, kind, address, true))
+        .then(|| note(instruction, kind, address, flags(context), true))
         .flatten()
     {
         Some(leave) => {
+            if leaves(leave) {
+                let hosts = hosts_flags(flags(context));
+                set_flags(context, hosts);
+            }
             go_on(context, leave);
             // `leave` returns to where this thread entered the kernel: its second argument.
             // Code that goes on in the kernel has nothing in that register.
@@ -389,6 +393,51 @@ fn sp(context: &libc::ucontext_t) -> u64 {
     return context.uc_mcontext.sp;
 }
 
+/// The processor's flags of the thread.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn flags(context: &libc::ucontext_t) -> u64 {
+    context.uc_mcontext.gregs[libc::REG_EFL as usize] as u64
+}
+
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+fn flags(context: &libc::ucontext_t) -> u64 {
+    context.uc_mcontext.pstate
+}
+
+#[cfg(target_os = "macos")]
+fn flags(context: &libc::ucontext_t) -> u64 {
+    // SAFETY: as in pc.
+    unsafe { (*context.uc_mcontext).__ss.__cpsr }.into()
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn set_flags(context: &mut libc::ucontext_t, flags: u64) {
+    const NESTED: i32 = 0x4000;
+    context.uc_mcontext.gregs[libc::REG_EFL as usize] = flags as i64;
+    // The host does not take the nested task flag from the context: the thread keeps the one it
+    // has when the handler returns, and nobody's code is to have it.
+    // SAFETY: only that flag changes, which no code of the host's looks at.
+    unsafe {
+        std::arch::asm!(
+            "pushfq",
+            "and dword ptr [rsp], {others}",
+            "popfq",
+            others = const !NESTED,
+        );
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+fn set_flags(context: &mut libc::ucontext_t, flags: u64) {
+    context.uc_mcontext.pstate = flags;
+}
+
+#[cfg(target_os = "macos")]
+fn set_flags(context: &mut libc::ucontext_t, flags: u64) {
+    // SAFETY: as in pc.
+    unsafe { (*context.uc_mcontext).__ss.__cpsr = flags as u32 };
+}
+
 /// The register of a call's second argument: rsi, or x1.
 fn set_second(context: &mut libc::ucontext_t, value: u64) {
     #[cfg(target_os = "macos")]
@@ -432,5 +481,29 @@ fn go_on(context: &mut libc::ucontext_t, to: u64) {
         registers.pc = at;
         registers.sp = sp;
         registers.regs[crate::interrupt::X15] = to;
+    }
+}
+
+#[cfg(all(test, target_arch = "aarch64"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nfr5_the_hosts_code_gets_no_flags_of_the_kernels() {
+        const OWN: u64 = 1 << 12;
+        // SAFETY: zeros are a valid context.
+        let mut context: libc::ucontext_t = unsafe { mem::zeroed() };
+        #[cfg(target_os = "macos")]
+        // SAFETY: as above.
+        let mut machine = unsafe { mem::zeroed() };
+        #[cfg(target_os = "macos")]
+        {
+            context.uc_mcontext = &raw mut machine;
+        }
+        set_flags(&mut context, 0xf000_0c00 | OWN);
+        assert_eq!(flags(&context), 0xf000_0c00 | OWN);
+        let hosts = hosts_flags(flags(&context));
+        set_flags(&mut context, hosts);
+        assert_eq!(flags(&context), OWN, "only the thread's own is left");
     }
 }
