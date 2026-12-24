@@ -511,14 +511,42 @@ impl Section {
     /// process's working set: shared ones are the host's cache of the file, private ones were
     /// written and are this process's own.
     pub(crate) fn code_pages(&self, at: u64, len: u64) -> Result<crate::CodePages> {
+        let mut pages = crate::CodePages::default();
+        self.each_code_page(at, len, |_, cached| match cached {
+            true => pages.cached += PAGE,
+            false => pages.own += PAGE,
+        })?;
+        Ok(pages)
+    }
+
+    /// Has this process hold none of the image file's pages, until it touches one again. Those it
+    /// wrote stay: the host would have to write them to its disk to have their memory.
+    pub(crate) fn rest_code(&self) -> Result<()> {
+        let mut runs: Vec<(u64, u64)> = Vec::new();
+        self.each_code_page(0, u64::MAX, |page, cached| match runs.last_mut() {
+            _ if !cached => {}
+            Some((_, end)) if *end == page => *end += PAGE,
+            _ => runs.push((page, page + PAGE)),
+        })?;
+        for (from, end) in runs {
+            // As for a view of a file at rest, the call says that they were not locked.
+            // SAFETY: pages of the file's views inside the pool, whose contents stay.
+            unsafe { VirtualUnlock(self.base.add(from as usize).cast(), (end - from) as usize) };
+        }
+        Ok(())
+    }
+
+    /// Calls `each` with the place of each page that [`Section::code_pages`] tells of, in order,
+    /// and whether it is the host's cache of the file.
+    fn each_code_page(&self, at: u64, len: u64, mut each: impl FnMut(u64, bool)) -> Result<()> {
+        let end = at.saturating_add(len);
         let shown: Vec<u64> = (self.pieces().iter())
-            .filter(|(&part, piece)| piece.file && part * PART < at + len && at < (part + 1) * PART)
+            .filter(|(&part, piece)| piece.file && part * PART < end && at < (part + 1) * PART)
             .map(|(&part, _)| part)
             .collect();
-        let mut pages = crate::CodePages::default();
         for part in shown {
             let from = (part * PART).max(at);
-            let to = ((part + 1) * PART).min(at + len);
+            let to = ((part + 1) * PART).min(end);
             let mut asked: Vec<PSAPI_WORKING_SET_EX_INFORMATION> = (from..to)
                 .step_by(PAGE as usize)
                 .map(|page| PSAPI_WORKING_SET_EX_INFORMATION {
@@ -539,18 +567,16 @@ impl Section {
             if told == 0 {
                 return Err(Error::last_os_error());
             }
-            for page in &asked {
+            for (page, at) in asked.iter().zip((from..to).step_by(PAGE as usize)) {
                 // SAFETY: the call wrote the record; every bit pattern is a value of it.
                 let flags = unsafe { page.VirtualAttributes.Flags };
                 // Bit 0: the page is in the working set. Bit 15: it can be shared.
-                match (flags & 1 != 0, flags & 1 << 15 != 0) {
-                    (true, true) => pages.cached += PAGE,
-                    (true, false) => pages.own += PAGE,
-                    _ => {}
+                if flags & 1 != 0 {
+                    each(at, flags & 1 << 15 != 0);
                 }
             }
         }
-        Ok(pages)
+        Ok(())
     }
 
     pub(crate) fn parts(&self) -> *const u64 {

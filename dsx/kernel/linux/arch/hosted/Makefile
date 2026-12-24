@@ -119,6 +119,15 @@ LDFLAGS_vmlinux += --wrap=iov_iter_get_pages2 --wrap=iov_iter_get_pages_alloc2
 # memory: its copy of a page of a file, or one userfaultfd brings it. In mm/own.c.
 LDFLAGS_vmlinux += --wrap=folio_add_new_anon_rmap
 
+# What userfaultfd copies from one page of a process to another stays in that process's memory, but
+# for shared memory's, in mm/own.c.
+ifdef CONFIG_USERFAULTFD
+LDFLAGS_vmlinux += --wrap=mfill_atomic_copy
+ifdef CONFIG_SHMEM
+LDFLAGS_vmlinux += --wrap=shmem_mfill_atomic_pte
+endif
+endif
+
 # A hash table of BPF's with a value for each processor takes memory for the elements it has, and who
 # asks for its flags is told those it was made with, in net/bpf_maps.c.
 ifdef CONFIG_BPF_SYSCALL
@@ -159,6 +168,11 @@ ifeq ($(CONFIG_BLK_DEV_LOOP)$(CONFIG_EROFS_FS)$(CONFIG_EXT4_FS),yyy)
 LDFLAGS_vmlinux += --wrap=get_tree_bdev --wrap=get_tree_bdev_flags --wrap=get_tree_nodev \
 		   --wrap=fs_dax_get_by_bdev --wrap=fs_put_dax
 endif
+endif
+
+# What ext4's journal wrote of its own is let go of as its commit is over, in fs/journal.c.
+ifeq ($(CONFIG_JBD2),y)
+LDFLAGS_vmlinux += --wrap=jbd2_journal_commit_transaction
 endif
 
 # The tables whose size follows the memory are sized for what the kernel uses, in mm/init.c.

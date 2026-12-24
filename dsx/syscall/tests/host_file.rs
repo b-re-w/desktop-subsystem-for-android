@@ -44,12 +44,12 @@ fn fr51_a_mapped_file_is_the_hosts_own_pages_of_it() {
         .truncate(true)
         .open(&path)
         .unwrap();
-    // 33 pages and a little: the third view of the file is shorter than the others. Each page
-    // holds its own number.
-    for page in 0..33u8 {
+    // A view has 64 pages. 129 pages and a little: the third view of the file is shorter than the
+    // others. Each page holds its own number.
+    for page in 0..129u8 {
         file.write_all(&[page; PAGE as usize]).unwrap();
     }
-    file.write_all(&[33; 100]).unwrap();
+    file.write_all(&[129; 100]).unwrap();
 
     // inc byte [rsp]; mov al, [rsp]; syscall
     let code = [0xFE, 0x04, 0x24, 0x8A, 0x04, 0x24, 0x0F, 0x05];
@@ -74,7 +74,7 @@ fn fr51_a_mapped_file_is_the_hosts_own_pages_of_it() {
     };
     // From inside the first view of the file to its end in the third.
     space
-        .apply(&compartment, [code_page, map(31, 3, Access::READ)])
+        .apply(&compartment, [code_page, map(127, 3, Access::READ)])
         .unwrap();
     let run = |page: u64| {
         let mut thread = compartment.thread(CODE_AT, DATA_AT + page * PAGE).unwrap();
@@ -85,19 +85,19 @@ fn fr51_a_mapped_file_is_the_hosts_own_pages_of_it() {
         write: true,
         execute: false,
     };
-    assert_eq!(run(17), refused(17), "a page mapped to read is not written");
+    assert_eq!(run(65), refused(65), "a page mapped to read is not written");
 
     // Two pages around where one view ends and the next begins, and the last, short one.
     space
         .apply(
             &compartment,
             [
-                map(2, 15, Access::READ_WRITE),
-                map(1, 33, Access::READ_WRITE),
+                map(2, 63, Access::READ_WRITE),
+                map(1, 129, Access::READ_WRITE),
             ],
         )
         .unwrap();
-    for page in [15, 16, 33] {
+    for page in [63, 64, 129] {
         assert_eq!(run(page), Exit::Syscall);
         assert_eq!(
             byte(&mut file, page * PAGE),
@@ -106,35 +106,35 @@ fn fr51_a_mapped_file_is_the_hosts_own_pages_of_it() {
         );
     }
     assert_eq!(
-        run(17),
-        refused(17),
+        run(65),
+        refused(65),
         "the pages around them are as they were"
     );
-    file.seek(SeekFrom::Start(15 * PAGE)).unwrap();
+    file.seek(SeekFrom::Start(63 * PAGE)).unwrap();
     file.write_all(&[90]).unwrap();
-    assert_eq!(run(15), Exit::Syscall);
+    assert_eq!(run(63), Exit::Syscall);
     assert_eq!(
-        byte(&mut file, 15 * PAGE),
+        byte(&mut file, 63 * PAGE),
         91,
         "the process counted on from what the host wrote"
     );
 
     // A page the file does not have is refused, and so is every page once none is mapped.
     assert!(space
-        .apply(&compartment, [map(1, 34, Access::READ)])
+        .apply(&compartment, [map(1, 130, Access::READ)])
         .is_err());
     space
         .apply(
             &compartment,
             [Change::Unmap {
                 guest: DATA_AT,
-                pages: 64,
+                pages: 256,
             }],
         )
         .unwrap();
-    assert_eq!(run(15), refused(15));
+    assert_eq!(run(63), refused(63));
     assert!(space
-        .apply(&compartment, [map(1, 34, Access::READ)])
+        .apply(&compartment, [map(1, 130, Access::READ)])
         .is_err());
     // Nothing of the file is held then: it can be made shorter once its memory is let go.
     assert!(file.set_len(PAGE).is_err());

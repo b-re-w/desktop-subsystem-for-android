@@ -157,6 +157,7 @@ pub fn carry_out(channel: &Channel, thread: &mut dyn Thread, mut request: Reques
             | Reply::Names(_)
             | Reply::Proxy(_)
             | Reply::Files(_)
+            | Reply::LetGo(_)
             | Reply::Release(_) => {
                 return After::Lost("the kernel asked a thread what only the process does")
             }

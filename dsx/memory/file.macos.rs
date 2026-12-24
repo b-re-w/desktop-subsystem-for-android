@@ -1,7 +1,7 @@
 //! A file as memory on macOS: a descriptor of the file, and shared mappings of its pieces, which
 //! a guest process attaches to its compartment. Their pages are the host's cache of the file.
 
-use crate::VIEW;
+use super::SHOWN;
 use std::fs::File;
 use std::io::{Error, ErrorKind, Result};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
@@ -57,7 +57,7 @@ impl View {
                 "the pages are past the end of the file",
             ));
         }
-        let len = (size - at).min(VIEW);
+        let len = (size - at).min(SHOWN);
         let span = len.next_multiple_of(crate::mach::host_page());
         let access = match write {
             true => libc::PROT_READ | libc::PROT_WRITE,

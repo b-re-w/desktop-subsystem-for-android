@@ -1,4 +1,5 @@
-//! What the heap of a guest process's host process keeps of the computer's memory.
+//! What the heap of a guest process's host process, or of the kernel's, keeps of the computer's
+//! memory.
 //!
 //! Windows keeps what a heap's blocks gave up for the next ones: some of each size it has seen,
 //! and up to about 4 MiB of whole pages. A process that rests has no next ones for a long time.
@@ -9,7 +10,8 @@
 
 use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::System::Memory::{
-    GetProcessHeap, HeapCompact, HeapOptimizeResources, HeapSetInformation,
+    GetProcessHeap, HeapCompact, HeapOptimizeResources, HeapSetInformation, HeapSummary,
+    HEAP_SUMMARY,
 };
 use windows_sys::Win32::System::SystemServices::{
     HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION, HEAP_OPTIMIZE_RESOURCES_INFORMATION,
@@ -21,6 +23,20 @@ use windows_sys::Win32::System::SystemServices::{
 pub fn give_back() {
     // SAFETY: the call takes nothing, and the heap is there for as long as the process.
     unsafe { give_back_of(GetProcessHeap()) };
+}
+
+/// How many bytes this process's heap has of the host, those that no block is in among them.
+pub fn committed() -> u64 {
+    // SAFETY: zeros are a value of the structure, which the call fills, and the heap is there for
+    // as long as the process.
+    unsafe {
+        let mut told: HEAP_SUMMARY = std::mem::zeroed();
+        told.cb = size_of::<HEAP_SUMMARY>() as u32;
+        match HeapSummary(GetProcessHeap(), 0, &mut told) {
+            0 => 0,
+            _ => told.cbCommitted as u64,
+        }
+    }
 }
 
 /// # Safety
@@ -49,9 +65,7 @@ unsafe fn give_back_of(heap: HANDLE) {
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
-    use windows_sys::Win32::System::Memory::{
-        HeapAlloc, HeapCreate, HeapDestroy, HeapFree, HeapSummary, HEAP_SUMMARY,
-    };
+    use windows_sys::Win32::System::Memory::{HeapAlloc, HeapCreate, HeapDestroy, HeapFree};
 
     #[test]
     fn nfr1_a_heap_gives_back_what_no_block_is_in() {

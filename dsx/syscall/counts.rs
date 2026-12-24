@@ -99,8 +99,17 @@ pub enum Work {
     /// and their time, which is in that of their kind too.
     Slow,
     Slowly,
+    /// Those of them that made a view of a file or let go of one, their time, and the cycles the
+    /// thread was on a processor for in them: with few, it waited.
+    SlowViews,
+    SlowViewing,
+    SlowViewCycles,
+    /// Their time while the process had no partition yet, which another thread of it makes as the
+    /// first pages are attached, and their time in a process that the host serves behind others.
+    SlowViewingUnmade,
+    SlowViewingLow,
 }
-const WORKS: usize = 33;
+const WORKS: usize = 38;
 
 #[repr(C)]
 struct Number {

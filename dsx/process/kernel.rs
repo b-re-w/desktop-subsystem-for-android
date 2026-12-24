@@ -57,6 +57,13 @@ pub(crate) fn end(child: &Mutex<Child>, why: &str) {
     );
 }
 
+/// Ends the guest process `child`, which the kernel is done with. The host returns from it once
+/// every thread of the process is told to go, which is before it runs more of the process's code.
+pub(crate) fn over(child: &Mutex<Child>) {
+    // It fails, or does nothing, for a process that has ended.
+    let _ = locked(child).kill();
+}
+
 /// A guest process's control channel: one thread of the process waits on it, apart from the
 /// guest's threads. It starts a thread, applies the queued changes, or starts what answers
 /// names, when the kernel's side asks. One caller at a time.
