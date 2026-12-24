@@ -32,6 +32,15 @@ int hosted_ext4_grow(struct super_block *sb, u64 bytes, bool full);
  * does not have yet, in whole blocks.
  */
 u64 hosted_ext4_lacks(struct inode *inode, loff_t pos, loff_t length);
+/*
+ * Finds the first part from `at` up to `end` that the ext4's file `inode` has no blocks for: from `at`, which
+ * is moved there, up to `past`, in whole blocks. False when it has blocks for all of it.
+ */
+bool hosted_ext4_lacking(struct inode *inode, loff_t *at, loff_t end, loff_t *past);
+/* How many bytes of its room the ext4 `sb` keeps for the system, as its statfs has it. */
+u64 hosted_ext4_keeps(struct super_block *sb);
+/* Whether who runs now may have what the ext4 `sb` keeps for the system, by the ext4's own rule. */
+bool hosted_ext4_gives_all(struct super_block *sb);
 #else
 static inline int hosted_ext4_grow(struct super_block *sb, u64 bytes, bool full)
 {
@@ -41,6 +50,22 @@ static inline int hosted_ext4_grow(struct super_block *sb, u64 bytes, bool full)
 static inline u64 hosted_ext4_lacks(struct inode *inode, loff_t pos, loff_t length)
 {
 	return length;
+}
+
+static inline bool hosted_ext4_lacking(struct inode *inode, loff_t *at, loff_t end, loff_t *past)
+{
+	*past = end;
+	return *at < end;
+}
+
+static inline u64 hosted_ext4_keeps(struct super_block *sb)
+{
+	return 0;
+}
+
+static inline bool hosted_ext4_gives_all(struct super_block *sb)
+{
+	return true;
 }
 #endif
 

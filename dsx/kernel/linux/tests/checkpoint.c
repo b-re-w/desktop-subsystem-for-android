@@ -74,7 +74,7 @@ typedef unsigned int half;
 enum { READ = 0, WRITE = 1, CLOSE = 3, LSEEK = 8, MMAP = 9, MUNMAP = 11, IOCTL = 16, PREAD = 17,
        PWRITE = 18, MSYNC = 26, FSYNC = 74, FTRUNCATE = 77, FSTAT = 5, SYNC = 162, MOUNT = 165, UMOUNT = 166,
        EXIT_ALL = 231, OPENAT = 257, MKDIRAT = 258, MKNODAT = 259, UNLINKAT = 263, FALLOCATE = 285,
-       RENAMEAT = 316, STATFS = 137, CLONE = 56, WAIT = 61, KILL = 62 };
+       RENAMEAT = 316, STATFS = 137, CLONE = 56, WAIT = 61, KILL = 62, SETRESUID = 117 };
 
 static long call(long number, long a, long b, long c, long d, long e, long f)
 {
@@ -103,7 +103,8 @@ __asm__(
 enum { MKNODAT = 33, MKDIRAT = 34, UNLINKAT = 35, IOCTL = 29, UMOUNT = 39, MOUNT = 40, FTRUNCATE = 46,
        FALLOCATE = 47, OPENAT = 56, CLOSE = 57, LSEEK = 62, READ = 63, WRITE = 64, PREAD = 67,
        PWRITE = 68, SYNC = 81, FSYNC = 82, FSTAT = 80, EXIT_ALL = 94, MUNMAP = 215, MMAP = 222, MSYNC = 227,
-       RENAMEAT = 276, STATFS = 43, CLONE = 220, WAIT = 260, KILL = 129 };
+       RENAMEAT = 276, STATFS = 43, CLONE = 220, WAIT = 260, KILL = 129,
+       SETRESUID = 147 };
 
 static long call(long number, long a, long b, long c, long d, long e, long f)
 {
@@ -998,6 +999,83 @@ static void run_again(void)
 	say("init: what files of /data let go of was written again at once on a full volume\n");
 }
 
+/* A user that is not the system. */
+#define USER 2000
+
+/*
+ * What the ext4 keeps for the system is not a user's, who is told of so much less. And what a file was
+ * given and has not written yet is no other file's: the host's volume has it free all the while.
+ */
+static void run_given(void)
+{
+	word about[32], had, user, length, host;
+	int status = 0;
+	long file, other, child;
+
+	call(SYNC, 0, 0, 0, 0, 0, 0);
+	MUST(call(STATFS, (long)"/data", (long)about, 0, 0, 0, 0));
+	had = about[3] * PAGE;
+	user = about[4] * PAGE;
+	CHECK(user < had && had / 2 > 4 * SLACK && had < FILL_MOST);
+	file = MUST(open_file(AGAIN, READ_WRITE | MADE | EMPTIED));
+	other = MUST(open_file(SHARED, READ_WRITE | MADE | EMPTIED));
+
+	child = MUST(call(CLONE, SIGCHLD, 0, 0, 0, 0, 0));
+	if (!child) {
+		MUST(call(SETRESUID, USER, USER, USER, 0, 0, 0));
+		/* Into what is kept, and not past what is free. */
+		length = (user + (had - user) / 2) & ~(PAGE - 1);
+		CHECK(call(FALLOCATE, file, 0, 0, (long)length, 0, 0) == -ENOSPC);
+		CHECK(write_most(file, length) < user + SLACK);
+		if (user > 2 * SLACK) {
+			MUST(call(FTRUNCATE, file, 0, 0, 0, 0, 0));
+			MUST(call(FALLOCATE, file, 0, 0, (long)(user - SLACK), 0, 0));
+		}
+		leave(ANSWER);
+	}
+	CHECK(call(WAIT, child, (long)&status, 0, 0, 0, 0) == child && status == ANSWER << 8);
+	MUST(call(FTRUNCATE, file, 0, 0, 0, 0, 0));
+	call(SYNC, 0, 0, 0, 0, 0, 0);
+
+	/* The system is given nearly all there is, which the host's volume still has. */
+	host = free_at("/host") * PAGE;
+	length = (had - SLACK) & ~(PAGE - 1);
+	MUST(call(FALLOCATE, file, 0, 0, (long)length, 0, 0));
+	CHECK(free_at("/host") * PAGE + SLACK > host);
+	CHECK(free_pages() * PAGE < 2 * SLACK);
+	/* So nobody is given it again, and the file is refused none of it. */
+	CHECK(call(FALLOCATE, other, 0, 0, (long)(had / 2), 0, 0) == -ENOSPC);
+	CHECK(write_most(other, had / 2) < 2 * SLACK);
+	write_all(file, 0, length);
+	CHECK(all_changed(file, 0));
+	CHECK(free_at("/host") * PAGE + 2 * SLACK > KEEPS);
+	MUST(call(FTRUNCATE, other, 0, 0, 0, 0, 0));
+	call(SYNC, 0, 0, 0, 0, 0, 0);
+
+	/* What is made zeros is still the file's. The part that is let go of is not. */
+	MUST(call(FALLOCATE, file, ZERO_RANGE, 0, (long)length, 0, 0));
+	CHECK(call(FALLOCATE, other, 0, 0, (long)(had / 2), 0, 0) == -ENOSPC);
+	MUST(call(FALLOCATE, file, PUNCH_HOLE, 0, (long)(had / 2 & ~(PAGE - 1)), 0, 0));
+	MUST(call(FALLOCATE, other, 0, 0, (long)(had / 2 - 2 * SLACK), 0, 0));
+	/* So is what was given past the end of a file, once it is cut there. */
+	MUST(call(FTRUNCATE, file, 0, 0, 0, 0, 0));
+	MUST(call(FTRUNCATE, other, 0, 0, 0, 0, 0));
+	MUST(call(FALLOCATE, file, 1, 0, (long)length, 0, 0));
+	CHECK(call(FALLOCATE, other, 0, 0, (long)(had / 2), 0, 0) == -ENOSPC);
+	MUST(call(FTRUNCATE, file, 0, 0, 0, 0, 0));
+	MUST(call(FALLOCATE, other, 0, 0, (long)length, 0, 0));
+	/* A file that is removed takes what it was given along. */
+	close_file(other);
+	close_file(file);
+	CHECK(free_pages() * PAGE < 2 * SLACK);
+	MUST(remove(SHARED));
+	MUST(remove(AGAIN));
+	call(SYNC, 0, 0, 0, 0, 0, 0);
+	length = free_pages() * PAGE;
+	CHECK(length < had + SLACK && had < length + SLACK);
+	say("init: what a file of /data was given room for was its own, and what is kept was the system's\n");
+}
+
 static void run_full(void)
 {
 	long file, filled = 0;
@@ -1066,6 +1144,7 @@ void begin(word *start)
 	if (start[0] > 1) {
 		run_unsynced();
 		run_again();
+		run_given();
 	} else {
 		run_under_fuse();
 	}

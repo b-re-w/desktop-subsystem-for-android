@@ -11,9 +11,12 @@
 
 #include <linux/blkdev.h>
 #include <linux/buffer_head.h>
+#include <linux/capability.h>
+#include <linux/cred.h>
 #include <linux/fs.h>
 #include <linux/pagemap.h>
 #include <linux/swap.h>
+#include <linux/uidgid.h>
 
 #include <../fs/ext4/ext4.h>
 #include <../fs/ext4/ext4_extents.h>
@@ -83,11 +86,10 @@ int hosted_ext4_grow(struct super_block *sb, u64 bytes, bool full)
 	return error ?: second ?: 1;
 }
 
-u64 hosted_ext4_lacks(struct inode *inode, loff_t pos, loff_t length)
+bool hosted_ext4_lacking(struct inode *inode, loff_t *from, loff_t to, loff_t *past)
 {
 	unsigned int bits = inode->i_blkbits;
-	u64 at = pos >> bits, end = ((u64)pos + length + i_blocksize(inode) - 1) >> bits;
-	u64 lacks = 0;
+	u64 at = *from >> bits, end = ((u64)to + i_blocksize(inode) - 1) >> bits;
 
 	while (at < end) {
 		struct ext4_map_blocks map = {
@@ -99,12 +101,40 @@ u64 hosted_ext4_lacks(struct inode *inode, loff_t pos, loff_t length)
 		/* A file that is still in its inode has no blocks. */
 		if (at < EXT_MAX_BLOCKS && !ext4_has_inline_data(inode))
 			has = ext4_map_blocks(NULL, inode, &map, 0);
-		/* What cannot be looked at is asked room for: the ext4 says what is wrong with it. */
-		if (has < 0)
-			return (lacks + end - at) << bits;
-		if (!has)
-			lacks += map.m_len;
-		at += has ?: map.m_len;
+		if (has <= 0) {
+			*from = at << bits;
+			/* What cannot be looked at is asked room for: the ext4 says what is wrong with it. */
+			*past = (has < 0 ? end : at + map.m_len) << bits;
+			return true;
+		}
+		at += has;
 	}
-	return lacks << bits;
+	return false;
+}
+
+u64 hosted_ext4_lacks(struct inode *inode, loff_t pos, loff_t length)
+{
+	loff_t past;
+	u64 lacks = 0;
+
+	for (loff_t at = pos; hosted_ext4_lacking(inode, &at, pos + length, &past); at = past)
+		lacks += past - at;
+	return lacks;
+}
+
+u64 hosted_ext4_keeps(struct super_block *sb)
+{
+	struct ext4_sb_info *sbi = EXT4_SB(sb);
+
+	return (ext4_r_blocks_count(sbi->s_es) +
+		EXT4_C2B(sbi, atomic64_read(&sbi->s_resv_clusters))) << sb->s_blocksize_bits;
+}
+
+bool hosted_ext4_gives_all(struct super_block *sb)
+{
+	struct ext4_sb_info *sbi = EXT4_SB(sb);
+
+	return uid_eq(sbi->s_resuid, current_fsuid()) ||
+	       (!gid_eq(sbi->s_resgid, GLOBAL_ROOT_GID) && in_group_p(sbi->s_resgid)) ||
+	       capable(CAP_SYS_RESOURCE);
 }
