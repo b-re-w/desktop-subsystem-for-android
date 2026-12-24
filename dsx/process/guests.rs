@@ -254,6 +254,10 @@ pub trait Process: Send + Sync + 'static {
     /// for nothing.
     fn end(&self);
 
+    /// Ends the process, whose address space the kernel closed. Once this returns, none of its
+    /// code reads or writes its queue of changes, whose pages the kernel uses for something else.
+    fn over(&self);
+
     /// Asks the thread that said `place` in its [`Request::Start`] to leave its code. Its
     /// request is the news that it did.
     fn stop(&self, place: u32);
@@ -2688,7 +2692,19 @@ impl<H: Host> Spaces for Guests<H> {
         for (_, known) in gone.0.values() {
             self.spent_by(known);
         }
-        drop(gone);
+        // The queue's pages are the kernel's again when this returns, and it gives them to
+        // somebody else. Whoever still holds the space writes nothing there, and the process is
+        // ended here also when somebody still holds it: it applied changes by itself until then,
+        // out of pages that were no queue any more.
+        let guest = gone.1.as_ref().and_then(|closed| {
+            let mut closed = locked(closed);
+            closed.queue = None;
+            closed.guest.take()
+        });
+        if let Some(guest) = &guest {
+            guest.over();
+        }
+        drop((gone, guest));
     }
 
     fn map(&self, space: u64, guest: u64, pages: u64, at: u64, access: Access) {
@@ -3758,6 +3774,8 @@ mod tests {
 
         fn end(&self) {}
 
+        fn over(&self) {}
+
         fn stop(&self, _place: u32) {}
 
         fn clock(&self) -> u64 {
@@ -3951,6 +3969,7 @@ mod tests {
         pieces: Mutex<crate::pieces::Pieces>,
         full: Mutex<bool>,
         told: Mutex<u32>,
+        over: Mutex<u32>,
     }
 
     impl Host for PieceHost {
@@ -3990,6 +4009,10 @@ mod tests {
         }
 
         fn end(&self) {}
+
+        fn over(&self) {
+            *locked(&self.over) += 1;
+        }
 
         fn stop(&self, _place: u32) {}
 
@@ -4186,6 +4209,29 @@ mod tests {
         let one = guests.space(1).unwrap();
         let written = locked(&one).queue.as_ref().unwrap().written();
         assert_eq!(written, 3, "the piece, the page, and that the piece goes");
+    }
+
+    /// The kernel uses the queue's pages for something else once a space is closed. Somebody may
+    /// still have the space then: the one who tells every process of a piece that went.
+    #[test]
+    fn fr48_a_closed_space_has_no_queue_and_no_process_whoever_still_holds_it() {
+        let guests = Guests::with_host(PieceHost);
+        let (mut space, guest) = space_with_pieces();
+        let pool = space.memory.clone();
+        space.change(pools(VIEW));
+        (guests.held().spaces).insert(1, Arc::new(Mutex::new(space)));
+        let held = guests.space(1).unwrap();
+        guests.close(1, false);
+        assert_eq!(*locked(&guest.over), 1, "the process ends with its space");
+
+        let others = [0x5A; PAGE as usize];
+        pool.write(0, &others).unwrap();
+        locked(&held).change(Change::Take { at: VIEW });
+        assert!(!follow(&held, true, |_| true, |_| true));
+        let mut now = [0; PAGE as usize];
+        pool.read(0, &mut now).unwrap();
+        assert!(now == others, "the pages are not the queue's any more");
+        assert_eq!(*locked(&guest.over), 1);
     }
 
     /// The kernel used the pages before, and hands them out for a process alone.

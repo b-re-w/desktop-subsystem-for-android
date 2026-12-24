@@ -552,6 +552,10 @@ impl crate::guests::Process for Guest {
         super::end(self.watch.child())
     }
 
+    fn over(&self) {
+        super::over(self.watch.child())
+    }
+
     fn files_sent(&self) -> u64 {
         locked(&self.file_numbers).sent
     }

@@ -225,6 +225,13 @@ fn thread(process: &Process, channel: Channel) -> Result<Option<i32>, Failure> {
             return Ok(Some(FAILED));
         };
         _made = None;
+        // No code runs after these. The kernel closes the address space of a process that ends
+        // before its threads, so there may be no queue of changes to read any more.
+        match reply {
+            Reply::End => return Ok(None),
+            Reply::Exit(status) => return Ok(Some(status)),
+            _ => {}
+        }
         // Whatever comes next, the code must not run on an address space the kernel has
         // already changed.
         process.apply()?;
@@ -352,8 +359,7 @@ fn thread(process: &Process, channel: Channel) -> Result<Option<i32>, Failure> {
             | Reply::Narrow { .. } => {
                 return Err("the kernel asked a compartment's thread to pass a call".into())
             }
-            Reply::End => return Ok(None),
-            Reply::Exit(status) => return Ok(Some(status)),
+            Reply::End | Reply::Exit(_) => unreachable!("a thread that ends does so above"),
         }
         let exit = thread.run()?;
         request = registers::request(&thread, exit)?;

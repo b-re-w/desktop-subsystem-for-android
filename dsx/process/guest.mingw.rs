@@ -721,6 +721,20 @@ fn thread(
         // Whatever comes next, the code must not run on an address space the kernel has
         // already changed.
         let applying = clock();
+        // No code runs after these. The kernel closes the address space of a process that ends
+        // before its threads, so there may be no queue of changes to read any more.
+        match reply {
+            Reply::End => {
+                process.ended(&spent);
+                return Ok(None);
+            }
+            Reply::Exit(status) => {
+                process.ended(&spent);
+                process.say();
+                return Ok(Some(status));
+            }
+            _ => {}
+        }
         process.apply()?.tell(&channel);
         spent.applied(applying);
         place.over();
@@ -847,15 +861,7 @@ fn thread(
             | Reply::Narrow { .. } => {
                 return Err("the kernel asked a compartment's thread to pass a call".into())
             }
-            Reply::End => {
-                process.ended(&spent);
-                return Ok(None);
-            }
-            Reply::Exit(status) => {
-                process.ended(&spent);
-                process.say();
-                return Ok(Some(status));
-            }
+            Reply::End | Reply::Exit(_) => unreachable!("a thread that ends does so above"),
         }
         let running = clock();
         let exit = thread.run()?;

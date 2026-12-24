@@ -276,6 +276,10 @@ impl Process for FakeProcess {
         self.channel.close();
     }
 
+    fn over(&self) {
+        self.channel.close();
+    }
+
     fn stop(&self, _place: u32) {}
 
     fn give_level(&self, _level: Level) -> std::io::Result<()> {
