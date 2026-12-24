@@ -1339,6 +1339,10 @@ impl UserGuest for UpdatingAndroid {
         UserGuest::capture_frame(&*self.session, task_id, capture_id, scale_only)
     }
 
+    fn ready_task(&self, task_id: i32) {
+        UserGuest::ready_task(&*self.session, task_id)
+    }
+
     fn ime(&self, event: &ImeEvent) -> Result<(), TaskRequestError> {
         UserGuest::ime(&*self.session, event)
     }

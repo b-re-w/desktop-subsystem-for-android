@@ -408,6 +408,8 @@ impl UserGuest for Locating {
         Ok(false)
     }
 
+    fn ready_task(&self, _: i32) {}
+
     fn captured(
         &self,
         _: &dsa_host_core::input::CaptureInput,

@@ -396,6 +396,7 @@ impl AndroidApi {
                 ),
             }));
         };
+        android.ready_task(task_id);
         let Some((press_id, signal, answer)) = self.key_presses.begin(&peer.user) else {
             return Err(Box::new(no_window(
                 &package,

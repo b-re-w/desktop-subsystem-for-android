@@ -218,7 +218,8 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
     }
 
     /// Asks the window manager for the frame the window of task `task_id` shows (`scale_only`:
-    /// only the scale it shows the task at) and waits for its answer.
+    /// only the scale it shows the task at) and waits for its answer. The guest is ready for the
+    /// program that asks first, so what the window shows is the app as it runs.
     fn ask_window(
         &self,
         peer: &Peer,
@@ -229,6 +230,7 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
             .guests()
             .guest(&peer.user)
             .map_err(|why| Box::new(error(ErrorCode::Unavailable, why)))?;
+        guest.ready_task(task_id);
         let Some((capture_id, answer)) = self.captures().begin(&peer.user) else {
             return Err(Box::new(error(
                 ErrorCode::NoWindow,

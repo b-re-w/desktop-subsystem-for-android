@@ -256,6 +256,8 @@ mod tests {
             Ok(false)
         }
 
+        fn ready_task(&self, _: i32) {}
+
         fn captured(&self, _: &CaptureInput) -> Result<(), TaskRequestError> {
             Ok(())
         }

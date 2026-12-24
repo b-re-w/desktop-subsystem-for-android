@@ -179,6 +179,8 @@ impl dsa_host_core::host_api::UserGuest for Listening {
         Ok(false)
     }
 
+    fn ready_task(&self, _: i32) {}
+
     fn captured(
         &self,
         _: &dsa_host_core::input::CaptureInput,

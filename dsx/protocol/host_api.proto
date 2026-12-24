@@ -3649,8 +3649,10 @@ enum ScreenshotSize {
 // not activated, shown or moved. A task that shows a secure screen (a window with FLAG_SECURE,
 // such as a payment or a password) gives a black picture, as the guest's own screenshots do.
 // With `scale_only` no picture is taken: the answer gives only `scale`, for a caller that maps
-// the window's pixels to the task's. Answered with Screenshot; ERROR_CODE_NO_WINDOW when no
-// window shows the task.
+// the window's pixels to the task's. Android rests while no window is shown, as when every one is
+// minimized: this request wakes it, and is answered once the task can be read and takes input
+// again, so a program that reads a task's tree or sends it input asks this first. Answered with
+// Screenshot; ERROR_CODE_NO_WINDOW when no window shows the task.
 message TakeScreenshot {
   int32 task_id = 1;
   ScreenshotSize size = 2;

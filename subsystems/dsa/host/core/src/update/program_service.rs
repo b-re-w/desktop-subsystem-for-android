@@ -1389,6 +1389,10 @@ impl UserGuest for WithProgramStatus {
         self.android.capture_frame(task_id, capture_id, scale_only)
     }
 
+    fn ready_task(&self, task_id: i32) {
+        self.android.ready_task(task_id)
+    }
+
     fn ime(&self, event: &ImeEvent) -> Result<(), TaskRequestError> {
         self.android.ime(event)
     }

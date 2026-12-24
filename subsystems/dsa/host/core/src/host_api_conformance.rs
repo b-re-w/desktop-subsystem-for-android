@@ -112,6 +112,8 @@ pub struct FakeGuest<P> {
     pub captured: Mutex<Vec<CaptureInput>>,
     /// The keys `dsa key` handed to its windows, pressed or released, with when, in order.
     pub window_keys: Mutex<Vec<(WindowKeys, Instant)>>,
+    /// The tasks programs were about to use, in order.
+    pub readied: Mutex<Vec<i32>>,
     /// Each word on whether any task window is shown, in order. Taken in every state, as a
     /// session takes it.
     pub shown: Mutex<Vec<bool>>,
@@ -491,6 +493,7 @@ impl<P: Default> FakeGuest<P> {
             text: Mutex::new(Vec::new()),
             captured: Mutex::new(Vec::new()),
             window_keys: Mutex::new(Vec::new()),
+            readied: Mutex::new(Vec::new()),
             shown: Mutex::new(Vec::new()),
             tasks_shown: Mutex::new(Vec::new()),
             graphics_waits: Mutex::new(Vec::new()),
@@ -1104,6 +1107,10 @@ impl<P: Send + Sync + 'static> UserGuest for FakeGuest<P> {
         self.keys.lock().unwrap().push(*event);
         self.told();
         Ok(())
+    }
+
+    fn ready_task(&self, task_id: i32) {
+        self.readied.lock().unwrap().push(task_id);
     }
 
     fn capture_frame(
@@ -2985,6 +2992,8 @@ pub fn a_picture_needs_a_window_manager_that_stays(make: MakeLocal<'_>) {
     };
     let detail = refused(&mut *connector);
     assert!(detail.contains("no window manager"), "{detail}");
+    // A guest that rested is woken for the task first.
+    assert_eq!(*android.readied.lock().unwrap(), [4]);
 
     // A window manager that goes when it is asked.
     let mut manager = connect(&mut *connector)
@@ -3027,6 +3036,8 @@ pub fn press_keys_reach_the_apps_window(make: MakeLocal<'_>) {
         .expect("pressed");
     // The window's answer comes back, once the keys are released after the hold.
     assert_eq!(pressed, taken);
+    // A guest that rested is woken for the task first.
+    assert_eq!(*android.readied.lock().unwrap(), [6]);
     assert!(started.elapsed() >= Duration::from_millis(300));
     let given = android.window_keys.lock().unwrap().clone();
     assert_eq!(given.len(), 2);

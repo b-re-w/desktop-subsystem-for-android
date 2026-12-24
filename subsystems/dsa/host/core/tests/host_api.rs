@@ -504,6 +504,8 @@ impl UserGuest for Notifying {
         Ok(false)
     }
 
+    fn ready_task(&self, _: i32) {}
+
     fn captured(
         &self,
         _: &dsa_host_core::input::CaptureInput,
@@ -584,6 +586,8 @@ impl UserGuest for CrashedAndroid {
     ) -> Result<bool, dsa_host_core::tasks::TaskRequestError> {
         Ok(false)
     }
+
+    fn ready_task(&self, _: i32) {}
 
     fn captured(
         &self,
@@ -732,6 +736,8 @@ impl UserGuest for Booting {
     ) -> Result<bool, dsa_host_core::tasks::TaskRequestError> {
         Ok(false)
     }
+
+    fn ready_task(&self, _: i32) {}
 
     fn captured(
         &self,
@@ -888,6 +894,8 @@ impl UserGuest for Stalled {
     ) -> Result<bool, dsa_host_core::tasks::TaskRequestError> {
         Ok(false)
     }
+
+    fn ready_task(&self, _: i32) {}
 
     fn captured(
         &self,
@@ -1250,6 +1258,8 @@ impl UserGuest for RootRecorder {
         Ok(false)
     }
 
+    fn ready_task(&self, _: i32) {}
+
     fn captured(
         &self,
         _: &dsa_host_core::input::CaptureInput,
@@ -1478,6 +1488,8 @@ impl UserGuest for StaysStarting {
         Ok(false)
     }
 
+    fn ready_task(&self, _: i32) {}
+
     fn captured(
         &self,
         _: &dsa_host_core::input::CaptureInput,
@@ -1584,6 +1596,8 @@ impl UserGuest for Reporting {
     ) -> Result<bool, dsa_host_core::tasks::TaskRequestError> {
         Ok(false)
     }
+
+    fn ready_task(&self, _: i32) {}
 
     fn captured(
         &self,

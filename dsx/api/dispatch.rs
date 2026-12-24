@@ -157,6 +157,11 @@ pub trait UserGuest: Send + Sync {
         capture_id: u64,
         scale_only: bool,
     ) -> Result<bool, TaskRequestError>;
+    /// A program is about to use task `task_id`, whose window need not be shown. A guest that
+    /// rests because no window is shown wakes as for a window shown, and this returns once the
+    /// task can be read and takes input, or after a bound when it cannot. A guest that does not
+    /// rest, or does not run, returns at once.
+    fn ready_task(&self, task_id: i32);
     /// Passes text composed or committed in a task's window to this guest.
     fn ime(&self, event: &ImeEvent) -> Result<(), TaskRequestError>;
     /// Passes the mouse of a task that holds pointer capture, or the end of the capture, to

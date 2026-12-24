@@ -496,6 +496,10 @@ impl UserGuest for Session {
         ))
     }
 
+    fn ready_task(&self, task_id: i32) {
+        Session::ready_task(self, task_id)
+    }
+
     fn ime(&self, event: &ImeEvent) -> Result<(), TaskRequestError> {
         Session::ime(self, event).map_err(request_error)
     }

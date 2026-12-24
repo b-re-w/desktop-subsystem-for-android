@@ -165,7 +165,7 @@ use crate::guest_log::{
     LogPortMessage, LogTap, LogWatch, STREAM_TAIL,
 };
 use crate::ime::{ImeCursor, ImeEditor, ImeEvent};
-use crate::input::{CaptureInput, PointerAction, PointerEvent};
+use crate::input::{CaptureInput, HeldInput, PointerAction, PointerEvent};
 use crate::keys::{KeyEvent, WindowKeys};
 use crate::language;
 use crate::links::{self, LinkGate};
@@ -919,6 +919,9 @@ enum Command {
     /// The user pressed in a widget's window: a guest in Doze wakes, as the press may open
     /// an app.
     WidgetPressed(Sender<()>),
+    /// A program is about to use a task while its window need not be shown: a guest whose screen
+    /// went off wakes, and the sender is told whether it had to.
+    TaskUsed(Sender<bool>),
     /// The host is about to sleep; the sender is told once the guest's data is on disk.
     HostSleep(Sender<()>),
     /// The host woke, with its wall clock then.
@@ -1038,6 +1041,8 @@ struct Shared {
     start_failed: AtomicBool,
     /// How many times the session's thread woke while the guest ran ([`Session::turns`]).
     turns: AtomicUsize,
+    /// What is down in the guest's tasks now, which keeps its screen on.
+    held_input: Mutex<HeldInput>,
     /// Who opens the web links the guest sends.
     link_watchers: Mutex<Vec<crate::queue::Sender<String>>>,
     /// The file transfers under way, by ID, each with who waits for the agent's progress.
@@ -1553,6 +1558,11 @@ impl Shared {
         if changed {
             self.memory_bells.ring();
         }
+    }
+
+    /// What is down in the guest's tasks.
+    fn held_input(&self) -> std::sync::MutexGuard<'_, HeldInput> {
+        self.held_input.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Records a task message and hands it to the watchers, unless it changes nothing.
@@ -2122,6 +2132,7 @@ impl Session {
             left_out: Mutex::new(None),
             start_failed: AtomicBool::new(false),
             turns: AtomicUsize::new(0),
+            held_input: Mutex::new(HeldInput::default()),
             link_watchers: Mutex::new(Vec::new()),
             transfers: Mutex::new(HashMap::new()),
             last_transfer: AtomicU32::new(0),
@@ -2863,6 +2874,38 @@ impl Session {
             capture_id,
             scale_only,
         })
+    }
+
+    /// A program is about to read task `task_id`, take its picture or give it input. While every
+    /// window is minimized or closed the guest's screen goes off after the doze delay, and its
+    /// apps then draw nothing and take no input: such a guest wakes, as for a launch, and the
+    /// doze delay counts from here. After a wake this waits until Android shows the task again,
+    /// which its accessibility tree says: a tree has the task's windows only while they are
+    /// visible and take input. It waits for [`TASK_READY_WAIT`] at most; the use then finds what
+    /// there is. A guest whose screen is on is ready as it is, and nothing is read.
+    pub fn ready_task(&self, task_id: i32) {
+        let (reply_tx, reply_rx) = mpsc::channel();
+        if self.commands.send(Command::TaskUsed(reply_tx)).is_err() {
+            return;
+        }
+        if !reply_rx.recv().unwrap_or(false) {
+            return;
+        }
+        let watch = self.watch_accessibility(task_id);
+        let deadline = Instant::now() + TASK_READY_WAIT;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match watch.updates.recv_timeout(left) {
+                Ok(GuestAccessibility::Tree(tree)) if !tree.roots.is_empty() => return,
+                Ok(_) => {}
+                Err(_) => {
+                    eprintln!(
+                        "lifecycle: Android did not show task {task_id} after it woke for it"
+                    );
+                    return;
+                }
+            }
+        }
     }
 
     /// The guest's last memory report and how old it is. `None` until the agent has sent one
@@ -4247,12 +4290,14 @@ impl Session {
     }
 
     /// Asks the guest to do `action` on a node of a task. The answer arrives on the task's
-    /// watches. Needs a running guest.
+    /// watches. Needs a running guest; one that rests wakes for the task first
+    /// ([`Session::ready_task`]), as its app does nothing then.
     pub fn accessibility_action(
         &self,
         task_id: i32,
         action: &ActionRequest,
     ) -> Result<(), SessionError> {
+        self.ready_task(task_id);
         self.tree_action(AccessibilityTarget::Task(task_id), action)
     }
 
@@ -5273,6 +5318,12 @@ impl Session {
         ) {
             self.shared.publish_power(GuestPower::HostInput);
         }
+        if matches!(
+            event.action,
+            PointerAction::Down | PointerAction::Up | PointerAction::Cancel
+        ) {
+            self.shared.held_input().saw(event, Instant::now());
+        }
         self.send(dsa_protocol::encode(&control::Envelope {
             body: Some(Body::PointerEvent(event.to_control())),
         }))
@@ -5292,8 +5343,13 @@ impl Session {
     /// through its app's key map and sends the guest what comes of them. False when the guest
     /// has no such task, and the keys went nowhere.
     pub fn window_keys(&self, keys: &WindowKeys) -> bool {
+        let told = self
+            .shared
+            .publish_task_told(TaskEvent::WindowKeys(keys.clone()));
         self.shared
-            .publish_task_told(TaskEvent::WindowKeys(keys.clone()))
+            .held_input()
+            .pressed(keys.press_id, keys.down && told, Instant::now());
+        told
     }
 
     /// Passes text composed or committed in a task's window to the guest. Needs an active
@@ -5598,6 +5654,10 @@ impl Connection for HeldConnection {
         self.connection.closer()
     }
 }
+
+/// How long a program that uses a task of a guest that rested waits for Android to show the task
+/// again. An app that hangs shows nothing, and holds its caller no longer than this.
+const TASK_READY_WAIT: Duration = Duration::from_secs(5);
 
 /// How long a connection on the log port may take to pass the handshake.
 const LOG_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -6357,6 +6417,9 @@ impl Worker {
             Command::WidgetPressed(reply) | Command::HostSleep(reply) => {
                 let _ = reply.send(());
             }
+            Command::TaskUsed(reply) => {
+                let _ = reply.send(false);
+            }
             // A stopped guest's clock is set when it next boots.
             Command::HostWoke(_) => self.lifecycle.forget_sleep(),
             Command::HostClockSet(_) => {}
@@ -6580,6 +6643,24 @@ impl Worker {
                     self.wake();
                 }
                 let _ = reply.send(());
+                self.running()
+            }
+            Command::TaskUsed(reply) => {
+                let up = matches!(
+                    self.state(),
+                    SessionState::Active | SessionState::Dozing | SessionState::Frozen
+                );
+                // With a window shown the screen is on and stays on.
+                let used = up && !self.lifecycle.shown();
+                let rested =
+                    used && (self.state() != SessionState::Active || !self.lifecycle.screen_on());
+                if used {
+                    self.lifecycle.touched(Instant::now());
+                }
+                if rested {
+                    self.wake();
+                }
+                let _ = reply.send(rested && self.running());
                 self.running()
             }
             Command::HostSleep(reply) => {
@@ -8153,7 +8234,14 @@ impl Worker {
     fn tick_lifecycle(&mut self) {
         // Nothing moves on while the host sleeps; its timers start again when it wakes.
         let timing = self.config.timing();
-        let freeze = self.lifecycle.tick(Instant::now(), &timing);
+        let now = Instant::now();
+        // A finger or a key a program holds in a task whose window is not shown keeps the screen
+        // on: the app would lose it otherwise.
+        let held = self.shared.held_input().last_held(now);
+        if let Some(at) = held {
+            self.lifecycle.touched(at);
+        }
+        let freeze = self.lifecycle.tick(now, &timing);
         self.apply_acts();
         if freeze {
             if let Err(why) = self.freeze_now() {
@@ -8998,6 +9086,10 @@ impl Worker {
             // No daemon is connected yet, so nothing in the guest waits to be written.
             Command::WidgetPressed(reply) | Command::HostSleep(reply) => {
                 let _ = reply.send(());
+                true
+            }
+            Command::TaskUsed(reply) => {
+                let _ = reply.send(false);
                 true
             }
             // A guest still connecting is told the clock once its agent is there.
