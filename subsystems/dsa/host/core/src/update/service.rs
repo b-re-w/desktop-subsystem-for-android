@@ -516,7 +516,12 @@ impl Boot for SessionBoot {
             }
             // What the guest cannot run without being missing says nothing about the image, so
             // the time on trial starts again once it is there.
-            if matches!(session.problem(), Some(BootProblem::Prerequisite(_))) {
+            // Nor does a start the host refused, which ends once the host has said why.
+            let not_the_image = || {
+                session.host_refused_start()
+                    || matches!(session.problem(), Some(BootProblem::Prerequisite(_)))
+            };
+            if not_the_image() {
                 deadline = Instant::now() + timeout;
             }
             let left = deadline
@@ -537,7 +542,7 @@ impl Boot for SessionBoot {
                         .unwrap_or_else(|| "it stopped while starting".into()));
                 }
                 Ok(_) => {}
-                Err(RecvTimeoutError::Timeout) if Instant::now() < deadline => {}
+                Err(RecvTimeoutError::Timeout) if Instant::now() < deadline || not_the_image() => {}
                 Err(RecvTimeoutError::Timeout) | Err(RecvTimeoutError::Disconnected) => {
                     return Err(format!(
                         "it did not finish booting within {} seconds",

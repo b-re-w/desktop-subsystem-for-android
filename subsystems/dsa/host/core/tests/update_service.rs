@@ -1982,6 +1982,8 @@ struct VirtualizationOff {
     starts: Arc<AtomicU32>,
     /// What it reads of the computer's virtualization after a refused start.
     reading: dsa_host_core::host_virtualization::HostVirtualization,
+    /// How long the computer takes to answer that reading.
+    answers_after: Duration,
 }
 
 impl TestGuest for VirtualizationOff {
@@ -1996,6 +1998,7 @@ impl TestGuest for VirtualizationOff {
         self.side
     }
     fn host_virtualization(&mut self) -> dsa_host_core::host_virtualization::HostVirtualization {
+        std::thread::sleep(self.answers_after);
         self.reading
     }
 }
@@ -2010,15 +2013,17 @@ fn android_without_virtualization(
         store,
         side,
         dsa_host_core::host_virtualization::HostVirtualization::unknown(),
+        Duration::ZERO,
     )
 }
 
 /// A user's Android over `store` on a computer whose virtualization is off, which reads
-/// `reading` of it after each refused start.
+/// `reading` of it after each refused start, `answers_after` it asked.
 fn android_without_virtualization_reading(
     store: &Arc<ImageStore>,
     side: FailureSide,
     reading: dsa_host_core::host_virtualization::HostVirtualization,
+    answers_after: Duration,
 ) -> (UpdatingAndroid, Arc<AtomicU32>) {
     let starts = Arc::new(AtomicU32::new(0));
     let (listener, _connector) = memory::pair();
@@ -2027,6 +2032,7 @@ fn android_without_virtualization_reading(
             side,
             starts: Arc::clone(&starts),
             reading,
+            answers_after,
         },
         Box::new(listener),
         ControlHandshake::new("test host", WAIT),
@@ -2060,6 +2066,25 @@ fn trial_over(android: &UpdatingAndroid) -> String {
         !notice.is_empty() && !android.trial_running.load(Ordering::SeqCst)
     });
     notice
+}
+
+#[test]
+fn fr14_a_computer_that_is_slow_to_say_what_is_off_does_not_fail_the_new_image() {
+    let store = store_without_an_image();
+    check(&store, &both_majors(), "mem://list.json", &trusted()).unwrap();
+    let (mut android, starts) = android_without_virtualization_reading(
+        &store,
+        FailureSide::Host,
+        dsa_host_core::host_virtualization::HostVirtualization::unknown(),
+        Duration::from_secs(2),
+    );
+    // Android's time to boot is over long before the computer has answered.
+    android.boot_timeout = Duration::from_millis(200);
+    let notice = trial_over(&android);
+    assert!(notice.contains("17.0.0-1 is kept on trial"), "{notice}");
+    assert_eq!(starts.load(Ordering::SeqCst), 1, "no other image was tried");
+    let state = store.state().unwrap();
+    assert!(state.failed.is_empty() && state.on_trial);
 }
 
 #[test]
