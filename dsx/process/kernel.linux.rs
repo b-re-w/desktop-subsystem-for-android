@@ -572,8 +572,7 @@ impl Guest {
         if let Err(error) = self.send(&self.trap_socket, file) {
             return -i64::from(error.raw_os_error().unwrap_or(libc::EIO));
         }
-        thread.reply(Reply::TakeDescriptor { number: fd });
-        self.done(thread)
+        self.done(thread, Reply::TakeDescriptor { number: fd })
     }
 
     /// Sends `file` over `socket`, over which one goes at a time. The process took the one before
@@ -581,27 +580,38 @@ impl Guest {
     fn send(&self, socket: &OwnedFd, file: RawFd) -> Result<()> {
         let sent = send(socket, &[0], Some(file));
         if matches!(&sent, Err(error) if error.kind() == std::io::ErrorKind::WouldBlock) {
-            super::end(&self.child);
+            super::end(
+                &self.child,
+                "it was handed a descriptor, and did not take the one before",
+            );
         }
         sent
     }
 
     /// Has the thread on `thread` make `call` on the host and returns what it returned.
     fn host(&self, thread: &Channel, number: libc::c_long, arguments: [u64; 6]) -> i64 {
-        thread.reply(Reply::Host(Call {
+        let call = Call {
             number: number as u64,
             arguments,
             next: 0,
-        }));
-        self.done(thread)
+        };
+        self.done(thread, Reply::Host(call))
     }
 
-    /// What the thread on `thread` says it did, as the host's kernel returns it. A process whose
-    /// thread says anything else is ended.
-    fn done(&self, thread: &Channel) -> i64 {
+    /// What the thread on `thread` says it did when it is told `reply`, as the host's kernel returns
+    /// it. A process whose thread says anything else is ended.
+    fn done(&self, thread: &Channel, reply: Reply) -> i64 {
+        let asked = reply.name();
+        thread.reply(reply);
         match thread.next() {
             Some(Request::Done(result)) => return result as i64,
-            Some(_) => super::end(&self.child),
+            Some(said) => {
+                let said = said.told();
+                super::end(
+                    &self.child,
+                    &format!("a thread was told {asked}, and said {said}"),
+                );
+            }
             None => {}
         }
         -i64::from(libc::ESRCH)
@@ -697,8 +707,8 @@ impl crate::guests::Process for Guest {
         self.pid as u32
     }
 
-    fn end(&self) {
-        super::end(&self.child)
+    fn end(&self, why: &str) {
+        super::end(&self.child, why)
     }
 
     fn files_sent(&self) -> u64 {
@@ -880,13 +890,13 @@ impl crate::guests::Process for Guest {
         monotonic: bool,
         all_threads: bool,
     ) {
-        thread.reply(Reply::Narrow {
+        let narrow = Reply::Narrow {
             calls: *narrowed,
             all,
             monotonic,
             all_threads,
-        });
-        self.done(thread);
+        };
+        self.done(thread, narrow);
     }
 
     fn thread_ended(&self, _thread: &Channel, host_at: Option<u64>) {

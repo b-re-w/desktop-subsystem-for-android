@@ -1,7 +1,7 @@
 //! A system call's way to the kernel's side of a channel and back.
 #![cfg(any(windows, target_os = "macos", target_os = "linux"))]
 
-use dsx_syscall::channel::STATE;
+use dsx_syscall::channel::{FRAME, STATE};
 use dsx_syscall::{Call, Channel, Reply, Request, DEBUG_PAIRS, KEYS};
 use std::sync::Arc;
 use std::time::Duration;
@@ -487,4 +487,18 @@ fn fr48_a_threads_extended_state_goes_through_its_channel_whole() {
     for more in [STATE as u64 + 1, u64::MAX] {
         assert_eq!(channel.state_left(more), None);
     }
+}
+
+#[test]
+fn nfr5_a_request_is_told_by_what_it_carries_only_where_that_is_short() {
+    assert_eq!(Request::Applied.told(), "Applied");
+    assert_eq!(Request::Done(7).told(), "Done(7)");
+    assert_eq!(Request::Frame([0x1234_5678; FRAME]).told(), "Frame");
+    let call = Call {
+        number: 202,
+        arguments: [0x5000; 6],
+        next: 0x4000,
+    };
+    assert_eq!(Request::Syscall(call).told(), "Syscall");
+    assert_eq!(Reply::Host(call).name(), "Host");
 }
