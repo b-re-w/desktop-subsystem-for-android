@@ -85,6 +85,10 @@ pub(crate) mod sockets {
 
     pub(crate) const ENDING_KEEPS: bool = false;
 
+    pub(crate) fn is_taken(_: SocketAddr, _: crate::apart::How) -> bool {
+        false
+    }
+
     pub(crate) fn nobody_has_all(
         _: &dyn Fn(bool) -> Result<usize, i32>,
         _: u16,

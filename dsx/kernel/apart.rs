@@ -13,7 +13,9 @@
 //! - When the host tells of a change of its networks, a socket is made for each address that came,
 //!   and that of one that went is let go of. A port that a program of the host has at the new
 //!   address by then stays that program's, as the guest was told long ago that it has the port. The
-//!   other addresses go on, and that one is asked for again at the next change.
+//!   other addresses go on, and that one is asked for again at the next change. No process is asked
+//!   for a socket there while the program still has it, which it mostly does at localhost: this
+//!   process looks first (`is_taken` of the two files below).
 //! - A socket is a guest process's own. In a call of a program its thread makes it ([`Make::now`]).
 //!   Otherwise nothing waits: the kernel is asked for the programs that have the guest's socket open
 //!   ([`Shared::wants`]), and the process of each is asked for one of the host's ([`Later`]). What the
@@ -90,8 +92,8 @@ pub(crate) fn locked<T>(it: &Mutex<T>) -> MutexGuard<'_, T> {
 pub(crate) struct How {
     /// For UDP, not for TCP.
     #[cfg_attr(
-        not(unix),
-        allow(dead_code, reason = "Windows has the same rules for both")
+        not(any(windows, unix)),
+        allow(dead_code, reason = "only a host with sockets asks")
     )]
     pub(crate) datagrams: bool,
     /// Others may have the same address when they want it so too.
@@ -438,6 +440,12 @@ impl Asks {
         left.wanted || !left.at.is_empty()
     }
 
+    /// Whether another program has `at` now, so that no process is to be asked for a socket there.
+    pub(crate) fn is_taken(&self, at: &At) -> bool {
+        // Many may have one where what is sent to many is heard.
+        at.need != Need::Hears && sockets::is_taken(at.at, self.how)
+    }
+
     /// Has the kernel find the programs that have the guest's socket open ([`adopt`]). With `raise` it
     /// is not looking already.
     pub(crate) fn want(&self, raise: bool) {
@@ -466,6 +474,11 @@ pub(crate) trait Several: Send + Sync + 'static {
     /// Lets go of what is at no address of `networks`, and returns where a socket is to be asked for.
     fn missing(&self, networks: &[Network]) -> Vec<At>;
 
+    /// Whether a socket at `at` would be made for nothing.
+    fn is_taken(&self, at: &At) -> bool {
+        self.asks().is_taken(at)
+    }
+
     /// Has `socket` be at `at`, unless there is one or none is wanted any more, and tells the kernel
     /// of it with `tell`. Whether that shows that no other program has every address. An address
     /// that is to be asked for once more goes into `again`.
@@ -478,6 +491,13 @@ pub(crate) trait Several: Send + Sync + 'static {
     /// The process of `later` has the guest's socket. It was asked for nothing before when it is
     /// `new`: others that were asked may never answer.
     fn adopted(&self, _later: &Later, _new: bool) {}
+}
+
+/// Where a process is to be asked for a socket, of what is missing on `networks`.
+fn to_ask<T: Several>(it: &T, networks: &[Network]) -> Vec<At> {
+    let mut missing = it.missing(networks);
+    missing.retain(|at| !it.is_taken(at));
+    missing
 }
 
 /// Has a socket at each address there is now, which `now` makes. With `first` the guest waits for the
@@ -494,6 +514,9 @@ pub(crate) fn fill<T: Several>(it: &T, now: &Now, first: bool) -> Result<(), i32
     };
     locked(&asks.left).wanted = false;
     let wanted = left.clone();
+    if !first {
+        left.retain(|at| !it.is_taken(at));
+    }
     let mut shown = [false; 2];
     let mut next = 0;
     while let Some(at) = left.get(next).copied() {
@@ -525,7 +548,10 @@ pub(crate) fn follow<T: Several>(it: &T, raise: bool) {
     let Ok(networks) = networks() else {
         return;
     };
-    if !it.missing(&networks).is_empty() {
+    let missing = to_ask(it, &networks);
+    // What a process was asked for may not be wanted any more.
+    (locked(&it.asks().left).at).retain(|at| missing.contains(at));
+    if !missing.is_empty() {
         it.asks().want(raise);
     }
 }
@@ -538,7 +564,7 @@ fn adopt<T: Several>(it: &T, of: u64, later: Later) {
         let mut left = locked(&asks.left);
         left.wanted = false;
         if let Ok(networks) = networks() {
-            left.at = it.missing(&networks);
+            left.at = to_ask(it, &networks);
         }
         match left.asked.contains(&of) {
             true => (None, false),
@@ -721,6 +747,11 @@ mod tests {
 
         fn lacks(&self) {
             *locked(&self.lacks) = true;
+        }
+
+        /// Nothing of it is the host's.
+        fn is_taken(&self, _: &At) -> bool {
+            false
         }
     }
 
@@ -1376,6 +1407,51 @@ mod tests {
             guest.links.adopt(stuck, 2, |it| Ok(later(it))).unwrap();
             assert!(!guest.links.is_behind(stuck));
             reached(stuck, first.port());
+        }
+
+        /// Localhost is all that is missing, and no process is asked while the host's program has it.
+        #[test]
+        fn fr28_localhost_is_asked_for_only_once_the_program_there_is_gone() {
+            host_is_at(&[HERE]);
+            let guest = Guest::new();
+            let (one, first) = at_localhost();
+            let (two, second) = datagrams_at_localhost();
+            let (place, link) = (guest.listen(first), guest.datagrams(second).unwrap());
+            guest.hears_nothing(link);
+            host_is_at(&[HERE, THERE]);
+            guest.changed();
+            assert!(!guest.links.is_behind(place) && !guest.links.is_behind(link));
+            host_is_at(&[HERE]);
+            assert_eq!(guest.networks_changed(), []);
+
+            drop((one, two));
+            guest.changed();
+            let stream = TcpStream::connect(("127.0.0.1", first.port())).unwrap();
+            assert_eq!(guest.accept(place).1, stream.local_addr().unwrap());
+            let asks = other("127.0.0.1", 0);
+            asks.send_to(b"local", ("127.0.0.1", second.port()))
+                .unwrap();
+            assert_eq!(guest.next(link).0, b"local");
+            assert_eq!(guest.networks_changed(), []);
+        }
+
+        /// What a process was asked for and did not make is not missing once the address went.
+        #[test]
+        fn nfr5_a_socket_lacks_nothing_once_the_address_went_that_its_process_was_asked_for() {
+            host_is_at(&[HERE]);
+            let guest = Guest::new();
+            let (_one, every) = at_localhost();
+            let place = guest.listen(every);
+            host_is_at(&[HERE, THERE]);
+            assert_eq!(guest.networks_changed(), [place]);
+            let silent = Silent::default();
+            (guest.links)
+                .adopt(place, 1, |_| Ok(silent.later()))
+                .unwrap();
+            assert!(guest.links.is_behind(place));
+            host_is_at(&[HERE]);
+            assert_eq!(guest.networks_changed(), []);
+            assert!(!guest.links.is_behind(place));
         }
 
         /// Two programs have one socket, and the process of the first does not answer.

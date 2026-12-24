@@ -377,6 +377,30 @@ pub(crate) fn own(socket: usize, at: SocketAddr, how: How) -> Result<bool, i32> 
     have(socket, at).map(|()| false)
 }
 
+/// Whether another program has `at`, asked for with a socket of this process's own, which is let go
+/// of at once. A host that gives none has no answer.
+pub(crate) fn is_taken(at: SocketAddr, how: How) -> bool {
+    ready();
+    let family = if at.is_ipv6() { AF_INET6 } else { AF_INET };
+    let kind = match how.datagrams {
+        true => winsock::SOCK_DGRAM,
+        false => winsock::SOCK_STREAM,
+    };
+    let alone = winsock::WSA_FLAG_NO_HANDLE_INHERIT;
+    // SAFETY: a socket of this process's, without a protocol of its own to describe.
+    let socket = unsafe { winsock::WSASocketW(family.into(), kind, 0, std::ptr::null(), 0, alone) };
+    if socket == winsock::INVALID_SOCKET {
+        return false;
+    }
+    // SAFETY: made just now, and this function's to close.
+    let socket = unsafe { OwnedSocket::from_raw_socket(socket as _) };
+    let number = socket.as_raw_socket() as SOCKET;
+    if at.is_ipv6() {
+        set(number, IPPROTO_IPV6, IPV6_V6ONLY, &1u32);
+    }
+    own(number, at, how) == Err(IN_USE)
+}
+
 /// Whether connections of who had a port before keep others from it while they end.
 pub(crate) const ENDING_KEEPS: bool = false;
 

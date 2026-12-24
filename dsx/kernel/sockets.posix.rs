@@ -6,9 +6,7 @@
 
 use super::host::{checked, waits_in_no_call, Busy, Watch, ABORTED};
 use super::{Carrier, Link, Setting};
-use crate::apart::How;
-#[cfg(target_os = "macos")]
-use crate::apart::IN_USE;
+use crate::apart::{How, IN_USE};
 use crate::poll::{self, errno};
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
@@ -215,6 +213,54 @@ pub(crate) fn own(socket: RawFd, at: SocketAddr, how: How) -> Result<bool, i32> 
         }
         had => had.map(|()| true),
     }
+}
+
+/// Whether another program has `at`, asked for with a socket of this process's own, which is let go
+/// of at once. A host that gives none has no answer.
+pub(crate) fn is_taken(at: SocketAddr, how: How) -> bool {
+    let family = if at.is_ipv6() {
+        libc::AF_INET6
+    } else {
+        libc::AF_INET
+    };
+    let kind = match how.datagrams {
+        true => libc::SOCK_DGRAM,
+        false => libc::SOCK_STREAM,
+    };
+    // No program this process starts gets it, which would keep the address.
+    #[cfg(target_os = "linux")]
+    let kind = kind | libc::SOCK_CLOEXEC;
+    // SAFETY: plain values.
+    let socket = unsafe { libc::socket(family, kind, 0) };
+    if socket < 0 {
+        return false;
+    }
+    // SAFETY: made just now, and this function's to close.
+    let socket = unsafe { OwnedFd::from_raw_fd(socket) };
+    let socket = socket.as_raw_fd();
+    #[cfg(target_os = "macos")]
+    // SAFETY: plain values; the socket is open.
+    unsafe {
+        libc::fcntl(socket, libc::F_SETFD, libc::FD_CLOEXEC)
+    };
+    if at.is_ipv6() {
+        let alone: libc::c_int = 1;
+        set(socket, libc::IPPROTO_IPV6, libc::IPV6_V6ONLY, &alone);
+    }
+    refused_there(socket, at, how) == Err(IN_USE)
+}
+
+#[cfg(target_os = "linux")]
+fn refused_there(socket: RawFd, at: SocketAddr, how: How) -> Result<(), i32> {
+    own(socket, at, how).map(drop)
+}
+
+/// Beside others only one that has just that address refuses it: not a socket of the guest's own
+/// that has every address to hear what is sent to many, and is let go of first when one is had there.
+#[cfg(target_os = "macos")]
+fn refused_there(socket: RawFd, at: SocketAddr, _: How) -> Result<(), i32> {
+    beside(socket);
+    have(socket, at)
 }
 
 /// Whether connections of who had a port before keep others from it while they end, unless whoever
