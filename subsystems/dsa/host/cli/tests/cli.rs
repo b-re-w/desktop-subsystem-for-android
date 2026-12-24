@@ -6111,10 +6111,11 @@ fn fr46_dsa_shell_ends_with_the_commands_exit_code_and_works_in_a_pipeline() {
 #[test]
 fn fr46_dsa_path_gives_no_path_for_a_folder_whose_sharing_is_off() {
     let ((listener, _, _), endpoint) = local_pair();
-    let _service = RunningService::start(listener, Arc::new(FakeAndroids::default()));
+    let _service = settings_service(listener);
     let shared = "path -w /sdcard/Host/Documents/a.txt";
 
-    dsa(&endpoint, "settings set file-sharing off");
+    let set = dsa(&endpoint, "settings set file-sharing off");
+    assert!(set.status.success(), "{}", stderr(&set));
     let off = dsa_at(&endpoint, shared, b"");
     assert_eq!(off.status.code(), Some(1));
     assert!(stderr(&off).contains("sharing is off"), "{}", stderr(&off));
