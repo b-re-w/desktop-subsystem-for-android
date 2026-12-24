@@ -43,7 +43,7 @@ mod open_call;
 mod open_call;
 
 use super::{carry_out, After, Thread};
-use crate::channel::{Call, Channel, Frame, Request};
+use crate::channel::{Call, Channel, Frame, Request, STANDS};
 use crate::own_call::{leave, on_descriptor, own, raw};
 use crate::pass::{
     marked, Decision, Descriptors, Instruction, List, Narrowed, Route, IOCTL, NARROWING_MOST,
@@ -365,6 +365,32 @@ fn read_own(at: u64, bytes: &mut [u8]) -> bool {
     unsafe { cpu::dsx_copy_own(bytes.as_mut_ptr(), at, bytes.len()) == 0 }
 }
 
+/// The registers of the code of a thread that waits for the kernel, from the signal's frame its
+/// handler has: `stands` is what the thread said of it ([`Channel::stands`]), and the frame is among
+/// the thread's own pages at `pages`. `read` reads the memory of the thread's process and says
+/// whether it could. The thread does nothing for it. `None` when no frame is there.
+///
+/// The process may write what is read here, as it may give its registers any values.
+pub fn registers_at(
+    stands: [u64; STANDS],
+    pages: Range<u64>,
+    read: impl FnOnce(u64, &mut [u8]) -> bool,
+) -> Option<Frame> {
+    const WORD: usize = std::mem::size_of::<u64>();
+    let [context, pointer, more] = stands;
+    let mut bytes = [0u8; WORD * cpu::MACHINE];
+    let from = context.checked_add(cpu::MACHINE_AT as u64)?;
+    let end = from.checked_add(bytes.len() as u64)?;
+    if from < pages.start || end > pages.end || !read(from, &mut bytes) {
+        return None;
+    }
+    let mut words = bytes.chunks_exact(WORD);
+    let machine = std::array::from_fn(|_| {
+        (words.next().and_then(|word| word.try_into().ok())).map_or(0, u64::from_ne_bytes)
+    });
+    Some(cpu::frame(&machine, pointer, more))
+}
+
 /// What the handler reaches of one waiting guest thread: its frame and its state.
 struct Trapped<'a> {
     process: &'static Process,
@@ -656,8 +682,9 @@ impl Thread for Trapped<'_> {
         self.result_is(result);
     }
 
-    fn frame(&self) -> Frame {
-        self.registers()
+    fn stands(&self) -> [u64; STANDS] {
+        let context = std::ptr::from_ref(&*self.context) as u64;
+        [context, self.state.guest_pointer, self.more()]
     }
 
     fn set_frame(&mut self, frame: &Frame) {

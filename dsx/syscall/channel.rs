@@ -356,7 +356,12 @@ pub(crate) struct Slot {
     // while it is in one ([`Channel::waits_in`]).
     waits: AtomicU32,
     waits_in: [AtomicU64; 3 + ARGUMENTS],
+    // Where the registers of the thread that asks are ([`Channel::stands_at`]).
+    stands: [AtomicU64; STANDS],
 }
+
+/// How many words a thread says of where its registers are ([`Channel::stands_at`]).
+pub const STANDS: usize = 3;
 
 /// Which of the two sleepers a wake is for.
 #[derive(Clone, Copy)]
@@ -784,6 +789,21 @@ impl Channel {
     /// channel is closed: [`Channel::next`] does not wait then.
     pub fn asked(&self) -> bool {
         matches!(self.slot().state.load(Ordering::SeqCst), CALLED | CLOSED)
+    }
+
+    /// The registers of the thread's code are where `words` say while it waits for the answer to its
+    /// next request, for a kernel's side that reads them itself. Said before each request: a few
+    /// stores.
+    pub fn stands_at(&self, words: [u64; STANDS]) {
+        for (to, word) in self.slot().stands.iter().zip(words) {
+            to.store(word, Ordering::Relaxed);
+        }
+    }
+
+    /// What the thread said last with [`Channel::stands_at`]. It is about the request the kernel's
+    /// side has taken and not answered.
+    pub fn stands(&self) -> [u64; STANDS] {
+        std::array::from_fn(|index| self.slot().stands[index].load(Ordering::Relaxed))
     }
 
     /// Whether an end closed the channel ([`Channel::close`]).

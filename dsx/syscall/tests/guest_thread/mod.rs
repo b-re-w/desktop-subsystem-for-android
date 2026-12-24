@@ -101,3 +101,15 @@ impl GuestThread {
         );
     }
 }
+
+/// The registers of the thread's code while it waits for `kernel`'s answer, read where they are.
+#[allow(dead_code)] // Not every test looks at them.
+pub fn registers(kernel: &Channel) -> dsx_syscall::Frame {
+    let pages = SIGNAL_STACK_AT..SIGNAL_STACK_AT + SIGNAL_STACK as u64;
+    let read = |at, into: &mut [u8]| {
+        // SAFETY: among the pages of the thread, which waits and changes nothing there.
+        unsafe { (at as *const u8).copy_to_nonoverlapping(into.as_mut_ptr(), into.len()) };
+        true
+    };
+    trap::registers_at(kernel.stands(), pages, read).expect("no registers where the thread says")
+}

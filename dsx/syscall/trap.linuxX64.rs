@@ -135,13 +135,20 @@ pub(super) fn refused_call() {
     }
 }
 
-/// The registers [`super::enter`] had, to go back to when the thread ends.
+/// What a guest thread keeps of its processor's.
 pub(super) struct Kept {
-    home: [libc::greg_t; 23],
+    /// The registers [`super::enter`] had, to go back to when the thread ends.
+    home: [libc::greg_t; MACHINE],
+    /// GS's base as the guest's kernel set it last, which is what it is where only the host's kernel
+    /// can change it.
+    gs: u64,
 }
 
 impl Kept {
-    pub(super) const NEW: Self = Self { home: [0; 23] };
+    pub(super) const NEW: Self = Self {
+        home: [0; MACHINE],
+        gs: 0,
+    };
 }
 
 /// The processor steps the guest's code where it is: no thread runs any in the host's pages.
@@ -152,7 +159,6 @@ pub(super) fn in_slot(_state: &super::State, _at: u64) -> bool {
 const ARCH_SET_FS: u64 = 0x1002;
 const ARCH_GET_FS: u64 = 0x1003;
 const ARCH_SET_GS: u64 = 0x1001;
-const ARCH_GET_GS: u64 = 0x1004;
 
 fn fs_base(fsgsbase: bool) -> u64 {
     if fsgsbase {
@@ -191,25 +197,6 @@ unsafe fn set_fs_base(fsgsbase: bool, base: u64) {
     }
     // SAFETY: plain values; the caller's contract for what follows.
     unsafe { own(libc::SYS_arch_prctl, [ARCH_SET_FS, base, 0, 0, 0, 0]) };
-}
-
-fn gs_base() -> u64 {
-    let mut base = 0u64;
-    // SAFETY: the host's kernel writes the base into `base`.
-    unsafe {
-        own(
-            libc::SYS_arch_prctl,
-            [
-                ARCH_GET_GS,
-                std::ptr::from_mut(&mut base) as u64,
-                0,
-                0,
-                0,
-                0,
-            ],
-        )
-    };
-    base
 }
 
 /// Where the thread's code is.
@@ -276,6 +263,24 @@ const FP_XSTATE_MAGIC1: u32 = 0x4650_5853;
 /// The offset of FS's and GS's bases in a frame ([`crate::x86_64::FRAME`]).
 const FRAME_FS: usize = crate::x86_64::FRAME_FS_BASE;
 const FRAME_GS: usize = crate::x86_64::FRAME_GS_BASE;
+
+/// How many registers a signal's frame has one after another (`gregs`), and where they begin in what
+/// a handler is given.
+pub(super) const MACHINE: usize = 23;
+pub(super) const MACHINE_AT: usize = std::mem::offset_of!(libc::ucontext_t, uc_mcontext)
+    + std::mem::offset_of!(libc::mcontext_t, gregs);
+
+/// The registers of the guest's code, in [`crate::x86_64::FRAME`]'s order, from those of its signal's
+/// frame, its thread pointer (FS's base) and GS's base.
+pub(super) fn frame(machine: &[u64; MACHINE], pointer: u64, gs: u64) -> Frame {
+    let mut frame: Frame = [0; crate::channel::FRAME];
+    for (to, which) in frame.iter_mut().zip(R) {
+        *to = machine[which as usize];
+    }
+    frame[FRAME_FS] = pointer;
+    frame[FRAME_GS] = gs;
+    frame
+}
 
 impl Trapped<'_> {
     fn reg(&self, which: libc::c_int) -> u64 {
@@ -349,15 +354,16 @@ impl Trapped<'_> {
         self.reg(libc::REG_RSP)
     }
 
-    /// The registers of the guest's code, in [`crate::x86_64::FRAME`]'s order.
-    pub(super) fn registers(&self) -> Frame {
-        let mut frame: Frame = [0; crate::channel::FRAME];
-        for (index, which) in R.iter().enumerate() {
-            frame[index] = self.reg(*which);
+    /// What [`frame`] needs beside the registers and the thread pointer: GS's base, which the host's
+    /// code leaves as the guest's has it. It makes no call: this is asked before each request.
+    pub(super) fn more(&self) -> u64 {
+        if !self.process.cpu.fsgsbase {
+            return self.state.kept.gs;
         }
-        frame[FRAME_FS] = self.state.guest_pointer;
-        frame[FRAME_GS] = gs_base();
-        frame
+        let base: u64;
+        // SAFETY: the processor and the host allow the instruction (AT_HWCAP2).
+        unsafe { asm!("rdgsbase {}", out(reg) base, options(nostack, preserves_flags)) };
+        base
     }
 
     pub(super) fn set_registers(&mut self, frame: &Frame) {
@@ -365,7 +371,7 @@ impl Trapped<'_> {
             self.set_reg(*which, frame[index]);
         }
         self.state.guest_pointer = frame[FRAME_FS];
-        if frame[FRAME_GS] != gs_base() {
+        if frame[FRAME_GS] != self.more() {
             // SAFETY: plain values; GS is not the host code's.
             unsafe {
                 own(
@@ -373,6 +379,7 @@ impl Trapped<'_> {
                     [ARCH_SET_GS, frame[FRAME_GS], 0, 0, 0, 0],
                 )
             };
+            self.state.kept.gs = frame[FRAME_GS];
         }
     }
 

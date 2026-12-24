@@ -59,6 +59,7 @@ use dsx_syscall::channel::Socket;
 use dsx_syscall::{Channel, Frame, Reply, Request};
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, TryLockError};
 
@@ -242,6 +243,13 @@ pub trait Process: Send + Sync + 'static {
         ask: &mut dyn FnMut() -> Option<u32>,
     ) -> Option<u32> {
         ask()
+    }
+
+    /// The registers of the thread on `thread`, which waits, whose pages of the host's are `pages`,
+    /// on a host that reads them itself ([`Host::OUTSIDE`]): the thread does nothing for it, and
+    /// nobody waits for one that does not answer. `None` when it says a place where they are not.
+    fn frame(&self, _thread: &Channel, _pages: Range<u64>) -> Option<Frame> {
+        None
     }
 
     /// Reads what is at `at` among the host's own pages of a thread of the process that waits, on a
@@ -2999,10 +3007,15 @@ impl<H: Host> Spaces for Guests<H> {
             from_frame(frame, registers);
             return Told::All;
         }
-        let frame = known.ask(Reply::WantFrame, |it| match it {
-            Request::Frame(frame) => Some(frame),
-            _ => None,
-        });
+        let frame = if H::OUTSIDE {
+            let len = self.host.host_thread_pages() * PAGE;
+            (known.host_at).and_then(|at| known.guest.frame(&known.channel, at..at + len))
+        } else {
+            known.ask(Reply::WantFrame, |it| match it {
+                Request::Frame(frame) => Some(frame),
+                _ => None,
+            })
+        };
         let Some(frame) = frame else {
             return Told::Nothing;
         };

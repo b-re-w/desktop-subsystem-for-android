@@ -14,15 +14,16 @@
 ))]
 
 use dsx_kernel::owners::Owner;
-use dsx_kernel::spaces::{Left, Registers, Spaces, REGISTERS};
+use dsx_kernel::spaces::{Left, Registers, Spaces, Told, REGISTERS, SP};
 use dsx_memory::{Access, Changes, Pool, PAGE, VIEW};
 use dsx_process::guests::{Begins, Guests, Host, Process};
 #[cfg(not(target_os = "linux"))]
 use dsx_process::kernel::Watch;
 use dsx_process::kernel::{ask_socket, Control};
 use dsx_process::priority::Level;
-use dsx_syscall::channel::Socket;
+use dsx_syscall::channel::{Call, Frame, Socket, ARGUMENTS, FRAME, STANDS};
 use dsx_syscall::{Channel, Reply, Request};
+use std::ops::Range;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex};
@@ -188,19 +189,38 @@ struct Manner {
 }
 
 /// A host whose processes are only their answers: each applies its queue, or acts as [`Manner`]
-/// says.
-struct Fake(Arc<Manner>);
+/// says. On one that reaches its processes from outside, a thread makes one call and never says
+/// anything again.
+struct Fake<const OUTSIDE: bool = false>(Arc<Manner>);
+
+/// The call that such a thread makes, and what its registers are then.
+const CALL: Call = Call {
+    number: 39,
+    arguments: [0; ARGUMENTS],
+    next: AT,
+};
+const REGISTERS_THEN: Frame = [7; FRAME];
+
+/// Where it says they are, and where its pages of the host's are.
+const STANDS_AT: [u64; STANDS] = [THREAD_AT + 8, 0, 0];
+const THREAD_AT: u64 = AT + 64 * PAGE;
 
 struct FakeProcess {
     number: u64,
+    outside: bool,
     manner: Arc<Manner>,
     channel: Arc<Channel>,
     queue: Changes,
     own: Mutex<Vec<u8>>,
 }
 
-impl Host for Fake {
+impl<const OUTSIDE: bool> Host for Fake<OUTSIDE> {
     type Process = FakeProcess;
+    const OUTSIDE: bool = OUTSIDE;
+
+    fn host_thread_pages(&self) -> u64 {
+        u64::from(OUTSIDE)
+    }
 
     fn runs_free(&self) -> bool {
         self.0.free.load(Ordering::SeqCst)
@@ -219,15 +239,21 @@ impl Host for Fake {
         // The thread says it starts, and then that it did whatever it is told.
         std::thread::spawn(move || {
             let mut request = Request::Start { place: 0 };
+            let mut called = false;
+            theirs.stands_at(STANDS_AT);
             while let Some(reply) = theirs.request(request) {
                 request = match reply {
                     Reply::End => return,
+                    _ if called => return,
+                    _ if OUTSIDE => Request::Syscall(CALL),
                     _ => Request::Renewed,
                 };
+                called = OUTSIDE;
             }
         });
         Ok(FakeProcess {
             number: self.0.made.fetch_add(1, Ordering::SeqCst) + 1,
+            outside: OUTSIDE,
             manner: self.0.clone(),
             channel,
             queue: Changes::new(pool.clone(), queue_at, queue_pages),
@@ -254,6 +280,15 @@ impl Process for FakeProcess {
             self.queue.take();
         }
         true
+    }
+
+    fn apply(&self) -> Option<bool> {
+        self.outside.then(|| self.settle())
+    }
+
+    fn frame(&self, thread: &Channel, pages: Range<u64>) -> Option<Frame> {
+        assert_eq!(pages, THREAD_AT..THREAD_AT + PAGE);
+        (thread.stands() == STANDS_AT).then_some(REGISTERS_THEN)
     }
 
     fn host_id(&self) -> u32 {
@@ -293,6 +328,14 @@ const AT: u64 = 0x40_0000;
 
 /// A guest with one process for each of `pages`, which that process has as its own.
 fn guest(manner: &Arc<Manner>, pages: &[u64]) -> (Guests<Fake>, Vec<(u64, u64)>) {
+    guest_on(manner, pages)
+}
+
+/// As [`guest`], on either kind of host.
+fn guest_on<const OUTSIDE: bool>(
+    manner: &Arc<Manner>,
+    pages: &[u64],
+) -> (Guests<Fake<OUTSIDE>>, Vec<(u64, u64)>) {
     let pool = Arc::new(Pool::create(4 * VIEW).unwrap());
     pool.commit(0, VIEW).unwrap();
     let guests = Guests::with_host(Fake(manner.clone()));
@@ -371,6 +414,42 @@ fn nfr5_a_process_that_says_it_applied_what_it_did_not_is_ended() {
     guests.bring(PAGE_AT, None);
     assert_eq!(manner.ended.load(Ordering::SeqCst), 1);
     assert_eq!(guests.owners().unwrap().of(PAGE_AT), Owner::Kernel);
+}
+
+/// Does `asked` with a thread that made a call and answers nothing after it, on a host that reaches
+/// its processes from outside. It waits for nobody.
+fn of_a_silent_thread(asked: impl FnOnce(&Guests<Fake<true>>, u64) + Send) {
+    let manner = Arc::new(Manner::default());
+    let (guests, made) = guest_on::<true>(&manner, &[16 * PAGE]);
+    let thread = made[0].1;
+    guests.bring(16 * PAGE, None);
+    guests.place_thread_host(thread, THREAD_AT);
+    let mut registers: Registers = [0; REGISTERS];
+    let left = guests.run(0, thread, &mut registers, true, &AtomicU64::new(0));
+    assert_eq!(left, Left::Syscall);
+    let channel = (manner.channel.lock().unwrap().clone()).expect("the process was started");
+    let (tell, told) = mpsc::channel();
+    std::thread::scope(|scope| {
+        let guests = &guests;
+        scope.spawn(move || {
+            asked(guests, thread);
+            let _ = tell.send(());
+        });
+        let went = told.recv_timeout(SOON);
+        // Whoever waits for the thread all the same is let go of.
+        channel.close();
+        went.expect("the kernel waited for a thread that does not answer");
+    });
+    assert_eq!(manner.ended.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn nfr5_the_registers_of_a_thread_that_does_not_answer_are_read_all_the_same() {
+    of_a_silent_thread(|guests, thread| {
+        let mut registers: Registers = [0; REGISTERS];
+        assert_eq!(guests.registers(thread, &mut registers), Told::All);
+        assert_eq!(registers[SP], 7);
+    });
 }
 
 /// A thread that was let go and asked, whose request is not there any more when the kernel comes for

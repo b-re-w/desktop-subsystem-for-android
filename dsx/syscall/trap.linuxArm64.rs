@@ -353,6 +353,28 @@ unsafe fn lay_records(reserved: *mut u8, fpsimd: &[u8], others: &[u8], sve: Opti
     put(&[0; END_LEN]);
 }
 
+/// How many registers a signal's frame has one after another (x0 to x30, sp, pc and pstate), and where
+/// they begin in what a handler is given.
+pub(super) const MACHINE: usize = 34;
+pub(super) const MACHINE_AT: usize = std::mem::offset_of!(libc::ucontext_t, uc_mcontext)
+    + std::mem::offset_of!(libc::mcontext_t, regs);
+const _: () = assert!(
+    std::mem::offset_of!(libc::mcontext_t, pstate)
+        == std::mem::offset_of!(libc::mcontext_t, regs) + 8 * (MACHINE - 1)
+);
+
+/// The registers of the guest's code, in [`crate::aarch64::FRAME`]'s order, from those of its signal's
+/// frame, its thread pointer and whether it runs one instruction, as PSTATE says that.
+pub(super) fn frame(machine: &[u64; MACHINE], pointer: u64, step: u64) -> Frame {
+    let mut frame: Frame = [0; crate::channel::FRAME];
+    frame[..31].copy_from_slice(&machine[..31]);
+    frame[FRAME_SP] = machine[31];
+    frame[FRAME_PC] = machine[32];
+    frame[FRAME_PSTATE] = machine[33] & !PSTATE_SS | step & PSTATE_SS;
+    frame[FRAME_TPIDR] = pointer;
+    frame
+}
+
 impl Trapped<'_> {
     /// The room for the records of the thread's frame.
     fn reserved(&mut self) -> *mut u8 {
@@ -480,21 +502,13 @@ impl Trapped<'_> {
         self.context.uc_mcontext.sp
     }
 
-    /// The registers of the guest's code, in [`crate::aarch64::FRAME`]'s order.
-    pub(super) fn registers(&self) -> Frame {
-        let mut frame: Frame = [0; crate::channel::FRAME];
-        let machine = &self.context.uc_mcontext;
-        frame[..31].copy_from_slice(&machine.regs);
-        frame[FRAME_SP] = machine.sp;
-        frame[FRAME_PC] = machine.pc;
-        let step = if self.state.kept.stepping {
-            PSTATE_SS
-        } else {
-            0
-        };
-        frame[FRAME_PSTATE] = machine.pstate & !PSTATE_SS | step;
-        frame[FRAME_TPIDR] = self.state.guest_pointer;
-        frame
+    /// What [`frame`] needs beside the registers and the thread pointer: the bit of PSTATE that has
+    /// the thread run one instruction, which is in no frame of the host's.
+    pub(super) fn more(&self) -> u64 {
+        match self.state.kept.stepping {
+            true => PSTATE_SS,
+            false => 0,
+        }
     }
 
     pub(super) fn set_registers(&mut self, frame: &Frame) {

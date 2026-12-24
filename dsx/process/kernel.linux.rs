@@ -28,13 +28,13 @@ use dsx_memory::calls::empty_file;
 use dsx_memory::{Access, AddressSpace, Changes, Peer, Pool, Room};
 use dsx_syscall::channel::{Channels, Frame, Socket};
 use dsx_syscall::pass::{may_be_given, opened_within, Descriptors, Instruction, DESCRIPTORS_LEN};
-use dsx_syscall::trap::{own_descriptors, STATE_IN_PLACE};
+use dsx_syscall::trap::{own_descriptors, registers_at, STATE_IN_PLACE};
 use dsx_syscall::{Channel, Reply, Request};
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{Error, ErrorKind, Result, Write};
 use std::mem::ManuallyDrop;
-use std::ops::{Deref, DerefMut};
+use std::ops::{Deref, DerefMut, Range};
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
@@ -776,6 +776,12 @@ impl crate::guests::Process for Guest {
             && address % 4 == 0
             && held.space.may(address - address % PAGE, write);
         there.then(ask).flatten()
+    }
+
+    fn frame(&self, thread: &Channel, pages: Range<u64>) -> Option<Frame> {
+        registers_at(thread.stands(), pages, |at, into| {
+            self.peer.read(at, into).is_ok()
+        })
     }
 
     fn read_thread(&self, at: u64, into: &mut [u8]) -> bool {

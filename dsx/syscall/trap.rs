@@ -13,11 +13,11 @@
 mod host;
 #[cfg(target_os = "linux")]
 pub use host::{
-    enter, kick_signal, live, own_descriptors, prepare, Process, Setup, CODE_AT, SIGNAL_STACK,
-    STATE_IN_PLACE,
+    enter, kick_signal, live, own_descriptors, prepare, registers_at, Process, Setup, CODE_AT,
+    SIGNAL_STACK, STATE_IN_PLACE,
 };
 
-use crate::channel::{Call, Channel, Frame, Reply, Request};
+use crate::channel::{Call, Channel, Frame, Reply, Request, STANDS};
 use crate::pass::Narrowed;
 
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
@@ -29,10 +29,11 @@ pub use host::sve_length;
 pub trait Thread {
     /// The call ends with `result`, as the host's kernel returns it.
     fn set_result(&mut self, result: u64);
-    /// The registers a thread's code can see, in the order of the processor's frame
+    /// Where the registers that the thread's code sees are in the process while the thread waits: the
+    /// kernel's process reads them there, and asks the thread nothing ([`Channel::stands_at`]).
+    fn stands(&self) -> [u64; STANDS];
+    /// Runs on with exactly these registers, in the order of the processor's frame
     /// ([`crate::x86_64::FRAME`], [`crate::aarch64::FRAME`]).
-    fn frame(&self) -> Frame;
-    /// Runs on with exactly these registers.
     fn set_frame(&mut self, frame: &Frame);
     /// Makes `call` on the host, from the process's own code, and returns what the host's kernel
     /// returned: a value, or an error's number negated.
@@ -70,6 +71,7 @@ pub enum After {
 /// or ends.
 pub fn carry_out(channel: &Channel, thread: &mut dyn Thread, mut request: Request) -> After {
     loop {
+        channel.stands_at(thread.stands());
         let Some(reply) = channel.request(request) else {
             return After::Lost("the guest's kernel is gone");
         };
@@ -79,7 +81,7 @@ pub fn carry_out(channel: &Channel, thread: &mut dyn Thread, mut request: Reques
                 return After::Run;
             }
             Reply::Resume => return After::Run,
-            Reply::WantFrame => Request::Frame(thread.frame()),
+
             Reply::SetFrame(frame) => {
                 thread.set_frame(&frame);
                 return After::Run;
@@ -122,7 +124,8 @@ pub fn carry_out(channel: &Channel, thread: &mut dyn Thread, mut request: Reques
             } => Request::Word(thread.word(address, op, operand, expected)),
             // The kernel's process does these itself on a host with no compartment, or has a thread
             // do them that runs none of the guest's code.
-            Reply::Apply
+            Reply::WantFrame
+            | Reply::Apply
             | Reply::Renew { .. }
             | Reply::Socket(_)
             | Reply::Spawn(_)

@@ -366,6 +366,22 @@ fn fr49_a_guest_thread_reaches_the_guest_kernel_and_its_passed_reads_do_not() {
                                     panic!("no answer to the narrowing");
                                 };
                                 done.push(narrow);
+                                // Its registers are where it says, and are read without a word
+                                // to it. None are read elsewhere.
+                                let first =
+                                    processor::frame(0, STACK_AT + STACK_LEN as u64, results_at);
+                                let now = guest_thread::registers(&kernel);
+                                for (now, first) in now.iter().zip(first).filter(|it| it.1 > 0xffff)
+                                {
+                                    assert_eq!(*now, first);
+                                }
+                                let stands = kernel.stands();
+                                for pages in [0..stands[0], stands[0] + 4096..1 << 47] {
+                                    let none = trap::registers_at(stands, pages, |_, _| {
+                                        panic!("read outside the thread's pages")
+                                    });
+                                    assert_eq!(none, None);
+                                }
                                 kernel.reply(Reply::Return(4242));
                             }
                             READ_CALL => kernel.reply(Reply::Return(77)),
