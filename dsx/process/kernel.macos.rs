@@ -490,7 +490,17 @@ impl Guest {
     pub fn socket(&self, channel: &Channel, kind: Socket) -> Result<usize> {
         let socket = locked(&self.hand_socket);
         ask_socket(channel, kind, self.watch.child())?;
-        // The process sent it before it answered.
+        self.sent(&socket)
+    }
+
+    /// Asks for a socket of the process's as [`Guest::socket`], on its control channel.
+    pub fn make_socket(&self, kind: Socket) -> Result<usize> {
+        let socket = locked(&self.hand_socket);
+        self.control.make(kind, |_| self.sent(&socket))
+    }
+
+    /// The socket that the process sent before it answered.
+    fn sent(&self, socket: &OwnedFd) -> Result<usize> {
         let sent = receive::<1>(socket.as_raw_fd(), true).and_then(|(_, fd)| fd);
         let Some(fd) = sent else {
             super::end(self.watch.child());
@@ -583,6 +593,10 @@ impl crate::guests::Process for Guest {
 
     fn socket(&self, channel: &Channel, kind: Socket) -> Result<usize> {
         Guest::socket(self, channel, kind)
+    }
+
+    fn make_socket(&self, kind: Socket) -> Result<usize> {
+        Guest::make_socket(self, kind)
     }
 
     fn names(&self, datagrams: bool) -> Result<usize> {

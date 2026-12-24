@@ -382,6 +382,12 @@ pub trait Process: Send + Sync + 'static {
         Err(std::io::ErrorKind::Unsupported.into())
     }
 
+    /// Has the process make a socket on its control channel, whatever its threads do, and returns a
+    /// handle of the kernel's process to it ([`Spaces::sockets`]).
+    fn make_socket(&self, _kind: Socket) -> std::io::Result<usize> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
     /// Has the process answer names, and returns the kernel's end of the pipe they go over
     /// ([`Spaces::names`]).
     fn names(&self, _datagrams: bool) -> std::io::Result<usize> {

@@ -618,6 +618,14 @@ fn control_loop(starts: &Arc<Process>, control: &Channel) -> ! {
                 proxy::answer(pipe);
                 Ok(())
             }
+            Some(Reply::Socket(kind)) => {
+                let made = HostSocket::new(kind);
+                control.request(Request::Socket(match &made {
+                    Ok(socket) => Ok(socket.handle()),
+                    Err(error) => Err(error.raw_os_error().unwrap_or_default()),
+                }));
+                Ok(())
+            }
             Some(Reply::Files(pipe)) => {
                 tell_held(starts, pipe);
                 Ok(())

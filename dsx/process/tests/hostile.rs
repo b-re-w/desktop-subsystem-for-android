@@ -151,6 +151,33 @@ fn nfr5_a_process_that_gives_no_socket_when_asked_for_one_is_ended() {
     assert!(!watch.wait().unwrap().success());
 }
 
+#[test]
+fn nfr5_a_process_that_makes_no_socket_on_its_control_is_ended_or_goes_on() {
+    let kind = Socket {
+        ipv6: false,
+        datagrams: true,
+        echoes: false,
+    };
+    let nothing_taken = |_| -> std::io::Result<()> { panic!("there is no socket") };
+    let lies = vec![Request::Spawned, Request::Applied];
+    assert!(ends(lies, |control| {
+        assert!(control.make(kind, nothing_taken).is_err());
+    }));
+    // One that the host gives none says so, and does what it is asked next. The number is that of
+    // a broken pipe on some hosts, which is no end of the process.
+    let refused = vec![
+        Request::Spawned,
+        Request::Socket(Err(32)),
+        Request::Spawned,
+        Request::Socket(Ok(7)),
+        Request::Spawned,
+    ];
+    assert!(!ends(refused, |control| {
+        assert!(control.make(kind, nothing_taken).is_err());
+        assert_eq!(control.make(kind, |socket| Ok(socket + 1)).unwrap(), 8);
+    }));
+}
+
 /// A gate that is shut until somebody opens it.
 #[derive(Default)]
 struct Gate(Mutex<bool>, Condvar);

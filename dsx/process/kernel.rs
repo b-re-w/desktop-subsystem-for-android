@@ -55,8 +55,8 @@ pub(crate) fn end(child: &Mutex<Child>) {
 }
 
 /// A guest process's control channel: one thread of the process waits on it, apart from the
-/// guest's threads. It starts a thread, applies the queued changes, or starts what answers
-/// names, when the kernel's side asks. One caller at a time.
+/// guest's threads. It starts a thread, applies the queued changes, makes a socket, or starts what
+/// answers names, when the kernel's side asks. One caller at a time.
 ///
 /// The process is asked here and not on a channel of one of its threads: those belong to
 /// whoever runs that thread, and with more than one processor another one may be running it
@@ -119,6 +119,21 @@ impl Control {
         true
     }
 
+    /// Has the control's thread make a socket, and returns what `take` makes of the process's own
+    /// handle of it, which the process closes after that. No thread of the guest has to wait for it.
+    pub fn make<T>(&self, kind: Socket, take: impl FnOnce(usize) -> Result<T>) -> Result<T> {
+        let control = locked(&self.channel);
+        if !self.says(&control, Request::Spawned) {
+            return Err(std::io::ErrorKind::BrokenPipe.into());
+        }
+        // Without an answer there is nobody to go on.
+        let made =
+            made_socket(&control, kind, &self.child).ok_or(std::io::ErrorKind::BrokenPipe)?;
+        let taken = made.and_then(take);
+        control.reply(Reply::Resume);
+        taken
+    }
+
     /// [`Control::settle`] that calls `note` with where the control's thread is, each time a
     /// step of it waits longer than `long`.
     #[cfg(feature = "settle-dump")]
@@ -165,15 +180,17 @@ impl Control {
 /// and returns the process's own handle of it, which it closes when it has its next reply. The
 /// thread waits again then. `child`, the process, is ended when it answers anything else.
 pub fn ask_socket(channel: &Channel, kind: Socket, child: &Mutex<Child>) -> Result<usize> {
+    made_socket(channel, kind, child).unwrap_or_else(|| Err(std::io::ErrorKind::BrokenPipe.into()))
+}
+
+/// [`ask_socket`], and `None` when the process said nothing about a socket and is gone.
+fn made_socket(channel: &Channel, kind: Socket, child: &Mutex<Child>) -> Option<Result<usize>> {
     channel.reply(Reply::Socket(kind));
-    match channel.next() {
-        Some(Request::Socket(Ok(socket))) => Ok(socket),
-        Some(Request::Socket(Err(error))) => Err(std::io::Error::from_raw_os_error(error)),
-        said => {
-            if said.is_some() {
-                end(child);
-            }
-            Err(std::io::ErrorKind::BrokenPipe.into())
+    match channel.next()? {
+        Request::Socket(made) => Some(made.map_err(std::io::Error::from_raw_os_error)),
+        _ => {
+            end(child);
+            None
         }
     }
 }

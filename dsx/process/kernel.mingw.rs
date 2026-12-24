@@ -637,6 +637,10 @@ impl crate::guests::Process for Guest {
         Guest::socket(self, channel, kind)
     }
 
+    fn make_socket(&self, kind: Socket) -> Result<usize> {
+        self.control.make(kind, |socket| self.peer.fetch(socket))
+    }
+
     fn names(&self, datagrams: bool) -> Result<usize> {
         Ok(Guest::names(self, datagrams)?.into_raw_handle() as usize)
     }

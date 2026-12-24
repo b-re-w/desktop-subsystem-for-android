@@ -21,6 +21,7 @@ use crate::Start;
 use crate::{names, proxy};
 use dsx_kernel::spaces::WORD_LOAD;
 use dsx_memory::{AddressSpace, Changes, OwnPages, Pool};
+use dsx_syscall::channel::Socket;
 use dsx_syscall::{Channel, Compartment, Reply, Request, Stops, SyscallTrap};
 use std::io::BufRead;
 use std::os::fd::{AsRawFd, IntoRawFd, OwnedFd};
@@ -170,6 +171,14 @@ fn run(start: Start) -> Result<i32, Failure> {
                 Some(Reply::Proxy(_)) => handed().map(|pipe| {
                     proxy::answer(pipe.into_raw_fd() as usize);
                 }),
+                Some(Reply::Socket(kind)) => {
+                    let made = send_socket(kind);
+                    control.request(Request::Socket(match &made {
+                        Ok(_) => Ok(0),
+                        Err(error) => Err(error.raw_os_error().unwrap_or_default()),
+                    }));
+                    Ok(())
+                }
                 Some(other) => Err(format!("the kernel asked the control for {other:?}").into()),
                 // The kernel's process is gone: there is nothing this process can do alone.
                 None => std::process::exit(FAILED),
@@ -186,6 +195,14 @@ fn run(start: Start) -> Result<i32, Failure> {
     loop {
         std::thread::park();
     }
+}
+
+/// Makes a socket, which goes over the handing socket. The kernel's process takes it there once it
+/// hears that it was made.
+fn send_socket(kind: Socket) -> std::io::Result<HostSocket> {
+    let socket = HostSocket::new(kind)?;
+    send(HAND_SOCKET, &[0], Some(socket.handle() as i32))?;
+    Ok(socket)
 }
 
 /// Starts the guest thread whose channel the kernel's process handed over as d.
@@ -318,13 +335,7 @@ fn thread(process: &Process, channel: Channel) -> Result<Option<i32>, Failure> {
                 continue;
             }
             Reply::Socket(kind) => {
-                // The socket goes over the handing socket first, where the kernel's process takes
-                // it once it hears this request.
-                let made = HostSocket::new(kind).and_then(|socket| {
-                    send(HAND_SOCKET, &[0], Some(socket.handle() as i32))?;
-                    Ok(socket)
-                });
-                request = Request::Socket(match made {
+                request = Request::Socket(match send_socket(kind) {
                     Ok(socket) => {
                         _made = Some(socket);
                         Ok(0)

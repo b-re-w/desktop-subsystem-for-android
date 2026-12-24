@@ -207,7 +207,8 @@ pub enum Reply {
     /// the channel's file comes over the process's socket to the kernel's process just before.
     Spawn([usize; 3]),
     /// Make a socket of the host's and say [`Request::Socket`]. To the host it is this process
-    /// that reaches the network with it, whoever uses it then.
+    /// that reaches the network with it, whoever uses it then. On the process's control channel
+    /// [`Reply::Resume`] comes next, when the kernel's process has its own.
     Socket(Socket),
     /// Answer the names that are asked for over this pipe. Sent on the process's control channel
     /// only, which then says [`Request::Spawned`] again at once.
