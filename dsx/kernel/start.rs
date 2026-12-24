@@ -2176,6 +2176,17 @@ fn file_skip(open: u64, from: u64, at: u64, length: u64) -> i64 {
 }
 }
 
+kernel_abi! {
+fn file_hole(open: u64, at: u64, length: u64, past: *mut u64) -> i64 {
+    with_folders(|folders| {
+        let hole = folders.hole(open, at, length)?;
+        // SAFETY: the kernel passes a word of its own to be written.
+        unsafe { *past = hole.end };
+        Ok(hole.start)
+    })
+}
+}
+
 /// The pages of files the kernel in this process has, found the same way as its output.
 static SHOWN: AtomicPtr<Shown> = AtomicPtr::new(std::ptr::null_mut());
 

@@ -86,7 +86,11 @@ int hosted_ext4_grow(struct super_block *sb, u64 bytes, bool full)
 	return error ?: second ?: 1;
 }
 
-bool hosted_ext4_lacking(struct inode *inode, loff_t *from, loff_t to, loff_t *past)
+/*
+ * Finds the first part from `from` up to `to` that the ext4 has blocks for, or none for, as `want` says. What
+ * cannot be looked at has none: it is asked room for, and the ext4 says what is wrong with it.
+ */
+static bool blocks_find(struct inode *inode, loff_t *from, loff_t to, loff_t *past, bool want)
 {
 	unsigned int bits = inode->i_blkbits;
 	u64 at = *from >> bits, end = ((u64)to + i_blocksize(inode) - 1) >> bits;
@@ -97,19 +101,74 @@ bool hosted_ext4_lacking(struct inode *inode, loff_t *from, loff_t to, loff_t *p
 			.m_len = min_t(u64, end - at, INT_MAX),
 		};
 		int has = 0;
+		u64 next;
 
 		/* A file that is still in its inode has no blocks. */
 		if (at < EXT_MAX_BLOCKS && !ext4_has_inline_data(inode))
 			has = ext4_map_blocks(NULL, inode, &map, 0);
-		if (has <= 0) {
+		next = at >= EXT_MAX_BLOCKS || has < 0 ? end : at + (has ?: map.m_len);
+		if ((has > 0) == want) {
 			*from = at << bits;
-			/* What cannot be looked at is asked room for: the ext4 says what is wrong with it. */
-			*past = (has < 0 ? end : at + map.m_len) << bits;
+			*past = next << bits;
 			return true;
 		}
-		at += has;
+		at = next;
 	}
 	return false;
+}
+
+bool hosted_ext4_lacking(struct inode *inode, loff_t *at, loff_t end, loff_t *past)
+{
+	return blocks_find(inode, at, end, past, false);
+}
+
+bool hosted_ext4_having(struct inode *inode, loff_t *at, loff_t end, loff_t *past)
+{
+	return blocks_find(inode, at, end, past, true);
+}
+
+int hosted_ext4_commit(struct super_block *sb)
+{
+	/* Without a journal there is no order in which its disk gets anything. */
+	return EXT4_SB(sb)->s_journal ? ext4_journal_force_commit(EXT4_SB(sb)->s_journal) :
+					sync_blockdev(sb->s_bdev);
+}
+
+struct inode *hosted_ext4_file(struct super_block *sb, unsigned long ino)
+{
+	return ext4_iget(sb, ino, EXT4_IGET_HANDLE);
+}
+
+/* The names are read as they are on the disk: a program would have to be let open the folder. */
+int hosted_ext4_names(struct inode *folder, int (*each)(void *of, const char *name, unsigned int length),
+		      void *of)
+{
+	unsigned int size = i_blocksize(folder);
+	ext4_lblk_t block, blocks = i_size_read(folder) >> folder->i_blkbits;
+	int error = ext4_has_inline_data(folder) ? -EOPNOTSUPP : 0;
+
+	for (block = 0; !error && block < blocks; block++) {
+		struct buffer_head *bh = ext4_bread(NULL, folder, block, 0);
+		unsigned int at, length;
+
+		if (IS_ERR(bh))
+			return PTR_ERR(bh);
+		if (!bh)
+			continue;
+		/* A block of the folder's index is one entry of no file. */
+		for (at = 0; !error && at + offsetof(struct ext4_dir_entry_2, name) <= size; at += length) {
+			struct ext4_dir_entry_2 *entry = (void *)(bh->b_data + at);
+
+			length = ext4_rec_len_from_disk(entry->rec_len, size);
+			if (length < offsetof(struct ext4_dir_entry_2, name) + entry->name_len ||
+			    length > size - at)
+				error = -EUCLEAN;
+			else if (entry->inode)
+				error = each(of, entry->name, entry->name_len);
+		}
+		brelse(bh);
+	}
+	return error;
 }
 
 u64 hosted_ext4_lacks(struct inode *inode, loff_t pos, loff_t length)

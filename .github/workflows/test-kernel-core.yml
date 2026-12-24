@@ -1469,6 +1469,7 @@ jobs:
       # The guest leaves the last 512 MiB of the host's volume to the host. This volume has 32 MiB
       # more than that when the second kernel starts: a file of the guest's takes them, and is then
       # told that there is no room. What the volume has free afterwards is the host's 512 MiB.
+      # That kernel ends just after files were given room, and the third one finds it theirs.
       - name: Keep the last of the host's volume for the host
         working-directory: dsx
         env:
@@ -1499,12 +1500,16 @@ jobs:
           keeps=$((512 * 1048576))
           fsutil.exe file createnew 'W:\filler' $(($(free) - keeps - 32 * 1048576))
           echo "the volume has $(free) bytes free"
-          status=0
-          run " near" > "$RUNNER_TEMP/near-2.txt" 2>&1 || status=$?
+          given="init: files of /data were given room, and the host ends the kernel"
+          run " near" 2>&1 | tee "$RUNNER_TEMP/near-2.txt" | { grep -q -m 1 -F "$given" && taskkill //F //IM dsx-process-kernel.exe; cat > /dev/null; } || true
           cat "$RUNNER_TEMP/near-2.txt"
+          grep -q -F "$given" "$RUNNER_TEMP/near-2.txt"
+          status=0
+          run " near" > "$RUNNER_TEMP/near-3.txt" 2>&1 || status=$?
+          cat "$RUNNER_TEMP/near-3.txt"
           echo "the host process ended with $status (124: it was still running after two minutes)"
-          for line in "init: what a file on the disk of /data let go of in small parts is the host's again" "init: what a file of /data let go of in small parts is the host's again" "init: what files of /data let go of before and after a cut is the host's again" "init: what a file of /data was cut off before it was synced counts for it no more" "init: what files of /data let go of was written again at once on a full volume" "init: what a file of /data was given room for was its own, and what is kept was the system's" "init: what /data was before a checkpoint is there after one on a full volume" "init: a file took what the host's volume had for the guest, and was refused the rest" "Attempted to kill init! exitcode=0x00000900"; do
-            if ! grep -q "$line" "$RUNNER_TEMP/near-2.txt"; then
+          for line in "init: what a file on the disk of /data let go of in small parts is the host's again" "init: what a file of /data let go of in small parts is the host's again" "init: what files of /data let go of before and after a cut is the host's again" "init: what files of /data were given was theirs after the host ended the kernel" "init: what a file of /data was cut off before it was synced counts for it no more" "init: what files of /data let go of was written again at once on a full volume" "init: what a file of /data was given room for was its own, and what is kept was the system's" "init: what a file of /data was given was its own after a mount and a checkpoint" "init: what /data was before a checkpoint is there after one on a full volume" "init: a file took what the host's volume had for the guest, and was refused the rest" "Attempted to kill init! exitcode=0x00000900"; do
+            if ! grep -q "$line" "$RUNNER_TEMP/near-3.txt"; then
               echo "the guest did not stop before the host's part of the volume: $line" >&2
               exit 1
             fi
@@ -1516,7 +1521,7 @@ jobs:
             echo "the guest left the host another part of the volume than it says" >&2
             exit 1
           fi
-          if grep -E 'Aborting journal|EXT4-fs error|I/O error|Remounting filesystem read-only' "$RUNNER_TEMP"/near-[12].txt; then
+          if grep -E 'Aborting journal|EXT4-fs error|I/O error|Remounting filesystem read-only' "$RUNNER_TEMP"/near-[123].txt; then
             echo "an ext4 of the guest had an error" >&2
             exit 1
           fi
