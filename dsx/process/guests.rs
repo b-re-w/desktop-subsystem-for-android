@@ -266,6 +266,16 @@ pub trait Process: Send + Sync + 'static {
         Ok(())
     }
 
+    /// Reads the process's memory at `address`, where it has a device's, into `into`.
+    fn device_read(&self, _address: u64, _into: &mut [u8]) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    /// As [`Process::device_read`], writing `bytes` there.
+    fn device_write(&self, _address: u64, _bytes: &[u8]) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
     /// Gives the process the file that the kernel's process has as `file`
     /// ([`Host::file_at`]), and returns what the process calls it in a change.
     /// [`std::io::ErrorKind::WouldBlock`] when it has not taken what it was given before: it does
@@ -608,6 +618,9 @@ struct Space<H: Host> {
     /// Where the process has files mapped that the kernel's tables know nothing of
     /// ([`Spaces::map_file`]), as `kept` has the host's own pages. None overlaps another.
     devices: BTreeMap<u64, u64>,
+    /// Whether a driver of the host's may hold the pages of the kernel's memory that the process
+    /// has ([`Spaces::device_holds`]).
+    held: bool,
     /// Where every process keeps its own pages, on a host whose processes keep them side by side
     /// ([`Host::OWN_SLOTS`]).
     places: Option<Arc<Mutex<Places>>>,
@@ -1202,7 +1215,10 @@ impl<H: Host> Guests<H> {
         };
         // A space with no process yet has nowhere to put a page: what the kernel writes for a
         // program before it runs stays in the kernel's memory.
-        let has_process = (self.space(space)).is_some_and(|it| locked(&it).guest.is_some());
+        let (has_process, held) = (self.space(space)).map_or((false, false), |it| {
+            let it = locked(&it);
+            (it.guest.is_some(), it.held)
+        });
         let here: Vec<u64> = (0..pages)
             .map(|page| at + page * PAGE)
             .filter(|&at| match owners.of(at) {
@@ -1240,7 +1256,15 @@ impl<H: Host> Guests<H> {
             let own = owner != Owner::Kernel;
             if own {
                 let guest = guest + page * PAGE;
+                // A page of its own that it has at another address too goes into the kernel's
+                // memory, where both are.
+                if matches!(owner, Owner::Space { guest: was, .. } if was != 0 && was != guest) {
+                    owners.double(at);
+                }
                 owners.set(at, Owner::Space { space, guest });
+            }
+            if held && (!own || owners.is_double(at)) {
+                Self::hold(owners, at);
             }
             match runs.last_mut() {
                 Some((_, pages, last)) if *last == own => *pages += 1,
@@ -1423,7 +1447,12 @@ impl<H: Host> Guests<H> {
         }
         for (space, guest, pages, at) in runs {
             if let Some(space) = self.space(space) {
-                locked(&space).change(Change::Bring {
+                let mut space = locked(&space);
+                // The process has the page from the kernel's memory where it is mapped.
+                if space.held {
+                    (0..pages).for_each(|page| Self::hold(owners, at + page * PAGE));
+                }
+                space.change(Change::Bring {
                     guest,
                     pages,
                     at,
@@ -1470,6 +1499,30 @@ impl<H: Host> Guests<H> {
         let mut its = locked(&its);
         pieces().for_each(|piece| its.done_with(piece));
         asked
+    }
+
+    /// Notes that a driver of the host's may hold the page at `at` ([`Owners::hold`]).
+    fn hold(owners: &Owners, at: u64) {
+        if !owners.hold(at) {
+            // Another program must not have memory that a driver may write to for this one.
+            eprintln!("the host has no memory left to note what a device may use");
+            std::process::abort();
+        }
+    }
+
+    /// Takes the memory of the `pages` pages of `run`, which are free, out of the kernel's memory. A
+    /// driver of the host's that still holds one holds what no program has any more, and the page
+    /// that is used next is a new one of the host's: a hole in the pool's file takes a page out of
+    /// the file however many hold it ([`Pool::pages_alone`]).
+    fn orphan(&self, (at, pages): (u64, u64)) {
+        let Some(memory) = self.memory.get() else {
+            return;
+        };
+        if let Err(why) = memory.discard(at, pages * PAGE) {
+            // Another program must not have memory that a driver may write to for this one.
+            eprintln!("memory that a device may still use could not be taken back: {why}");
+            std::process::abort();
+        }
     }
 
     /// The process of `space`, when the kernel's process may read and write its own pages in its
@@ -1762,6 +1815,7 @@ impl<H: Host> Space<H> {
             barriers: 0,
             kept: BTreeMap::new(),
             devices: BTreeMap::new(),
+            held: false,
             places,
         }
     }
@@ -2347,6 +2401,8 @@ impl<H: Host> Spaces for Guests<H> {
         if !self.applied(space) {
             return false;
         }
+        // What a driver may hold of the kernel's page leaves with it.
+        owners.release(at);
         owners.set(at, Owner::Space { space, guest });
         let _ = memory.discard(at, PAGE);
         self.shut(at, 1, true);
@@ -2441,10 +2497,15 @@ impl<H: Host> Spaces for Guests<H> {
         // that others still use brought back, and the last of the others may free one meanwhile. Its
         // bytes would come over what is in it by then, or it would be zeroed then, for what its owner
         // was when that bring began.
-        let _claim = self.moves.claim(at, pages * PAGE);
+        let claim = self.moves.claim(at, pages * PAGE);
+        // Pages side by side that a driver of the host's may hold, by where they begin, and the
+        // spaces whose own they are.
+        let mut held: Vec<(u64, u64)> = Vec::new();
+        let mut having: BTreeSet<u64> = BTreeSet::new();
         for page in 0..pages {
             let at = at + page * PAGE;
             let owner = owners.of(at);
+            let let_go = owners.release(at);
             owners.set(at, Owner::Kernel);
             if let Owner::Space { space, .. } = owner {
                 self.shut(at, 1, false);
@@ -2460,6 +2521,57 @@ impl<H: Host> Spaces for Guests<H> {
                         });
                     }
                 }
+                if let_go {
+                    having.insert(space);
+                }
+            }
+            if let_go {
+                match held.last_mut() {
+                    Some((from, pages)) if *from + *pages * PAGE == at => *pages += 1,
+                    _ => held.push((at, 1)),
+                }
+            }
+        }
+        // The pages are the kernel's from here on, and nobody has one before this returns, so
+        // whoever wants a claim on them does not wait for the processes below.
+        drop(claim);
+        // A process may still have its page in the kernel's memory, for a request of another of its
+        // threads: not once it has let go.
+        for space in having {
+            self.applied(space);
+        }
+        for run in held {
+            self.orphan(run);
+        }
+    }
+
+    fn device_holds(&self, space: u64, at: u64, pages: u64) {
+        let (Some(owners), Some(memory)) = (self.owners.get(), self.memory.get()) else {
+            return;
+        };
+        let Some(its) = self.space(space) else {
+            return;
+        };
+        let (queue_at, queue_pages) = {
+            let mut its = locked(&its);
+            its.held = true;
+            (its.queue_at, its.queue_pages)
+        };
+        // The queue of its changes is memory of the kernel's that the process has too.
+        (0..queue_pages).for_each(|page| Self::hold(owners, queue_at + page * PAGE));
+        // Whoever gives the process one of them now may not have seen yet that the driver holds it.
+        let _claim = self.moves.claim(at, pages * PAGE);
+        for page in 0..pages {
+            let at = at + page * PAGE;
+            // Behind the kernel's memory are pages of files of the host's.
+            if at >= memory.len() || H::file_at(memory, at).is_some() {
+                continue;
+            }
+            match owners.of(at) {
+                Owner::Kernel => Self::hold(owners, at),
+                // In its own memory, which goes back to the host alone.
+                Owner::Space { .. } if owners.is_double(at) => Self::hold(owners, at),
+                Owner::Space { .. } | Owner::New => {}
             }
         }
     }
@@ -3171,6 +3283,29 @@ impl<H: Host> Spaces for Guests<H> {
             let mut space = locked(&space);
             space.forget_devices(address, address + length);
             space.unmap(address, length / PAGE);
+        }
+    }
+
+    unsafe fn device_bytes(
+        &self,
+        space: u64,
+        address: u64,
+        bytes: *mut u8,
+        len: u64,
+        write: bool,
+    ) -> bool {
+        let Some(guest) = self.process_of(space) else {
+            return false;
+        };
+        let len = len as usize;
+        if write {
+            // SAFETY: the caller's contract.
+            let bytes = unsafe { std::slice::from_raw_parts(bytes, len) };
+            guest.device_write(address, bytes).is_ok()
+        } else {
+            // SAFETY: the caller's contract.
+            let bytes = unsafe { std::slice::from_raw_parts_mut(bytes, len) };
+            guest.device_read(address, bytes).is_ok()
         }
     }
 
@@ -3913,6 +4048,57 @@ mod tests {
         }
         let begins = locked(&guests.host.0);
         assert_eq!((begins[0].barriers, begins[1].barriers), (0, 1 << 4));
+    }
+
+    /// What a driver of the host's may hold is by page: whoever had the page last, its memory
+    /// leaves the pool before the kernel has it back. Pages of programs that have no such driver
+    /// keep their memory, as before.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn lfr8_a_page_a_driver_may_hold_leaves_the_pool_as_it_is_free() {
+        let guests = Guests::with_host(NoHost);
+        let pool = Arc::new(Pool::create(4 * VIEW).unwrap());
+        guests.begin(&pool);
+        let (with, without) = (guests.open(0, 1).unwrap(), guests.open(PAGE, 1).unwrap());
+        for page in 0..12 {
+            pool.write(page * PAGE, &[7; PAGE as usize]).unwrap();
+        }
+        let map = |space, page: u64| {
+            guests.map(
+                space,
+                0x10000 + page * PAGE,
+                1,
+                page * PAGE,
+                Access::READ_WRITE,
+            );
+        };
+        map(with, 4);
+        map(with, 5);
+        map(without, 5);
+        map(with, 6);
+        // Two pages it has already, one of them another program's too.
+        guests.device_holds(with, 4 * PAGE, 2);
+        // One it is given after, and one that only the other program is given.
+        map(with, 8);
+        map(without, 9);
+        guests.device_holds(with, 0, 0);
+        guests.drop_pages(0, 12);
+        let left: Vec<u64> = (0..12)
+            .filter(|page| {
+                let mut bytes = [0; PAGE as usize];
+                pool.read(page * PAGE, &mut bytes).unwrap();
+                bytes == [7; PAGE as usize]
+            })
+            .collect();
+        // Page 0 is the queue of the program's changes, which its process has too.
+        assert_eq!(left, [1, 2, 3, 6, 7, 9, 10, 11]);
+        // The next program's use of the same pages costs it nothing.
+        pool.write(4 * PAGE, &[8; PAGE as usize]).unwrap();
+        map(without, 4);
+        guests.drop_pages(4 * PAGE, 1);
+        let mut bytes = [0; PAGE as usize];
+        pool.read(4 * PAGE, &mut bytes).unwrap();
+        assert_eq!(bytes, [8; PAGE as usize]);
     }
 
     #[test]

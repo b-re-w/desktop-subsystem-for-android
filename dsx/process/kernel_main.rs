@@ -38,7 +38,9 @@
 //! writing too: it is given those pieces of memory and nothing else (`dsx_kernel::links::lent`).
 //!
 //! `--memory` says how much memory the kernel has, 64 MiB when it is not given. The host computer
-//! gives a page when it is first used. `--first-files` names an archive of the guest's first
+//! gives a page when it is first used. On Linux `--memory-in` names a folder of a file system in
+//! memory to have it in, which `--inside` gives by itself where there is a `--device`; without one
+//! the guest has no such device. `--first-files` names an archive of the guest's first
 //! files, which the kernel unpacks before it starts its first program.
 //!
 //! `--disk-key` says that the kernel's writable disk of that name is encrypted, and that its key
@@ -67,6 +69,10 @@
 //! them is named with options of each host's own (`kernel_main.mingw.rs`,
 //! `kernel_main.linux.rs`): what the log calls the guest, the guest's sound in the host's mixer,
 //! and where the host's services that follow each app's sound are.
+//!
+//! `--system-folder <name>=<path>` names a folder of the host's own system for the guest to mount,
+//! which the guest only reads, such as the one a driver's libraries are in; `--device <path>`
+//! names a node of the host's driver that the kernel serves a device of the guest's from.
 //!
 //! With `--inside` it starts itself again in the host's container of that name, which lets
 //! the kernel and its guest processes read the folders of this program, of the guest program
@@ -105,12 +111,18 @@ pub struct Command {
     pub guest_program: Option<PathBuf>,
     /// The host's folders the kernel mounts, by name.
     pub folders: Vec<(String, PathBuf)>,
+    /// Folders of the host's own system for the guest to mount, by name, which it only reads.
+    pub system: Vec<(String, PathBuf)>,
+    /// Nodes of the host's drivers that the kernel serves devices of the guest's from.
+    pub nodes: Vec<PathBuf>,
     /// Where the host's program that offers more folders answers, and who runs it.
     pub offered: Option<(String, Keeper)>,
     /// The host's programs the guest connects to.
     pub links: Vec<Program>,
     /// The kernel's memory, in MiB.
     pub memory: usize,
+    /// The folder of a file system in memory to have it in, on a host that needs one.
+    pub memory_in: Option<PathBuf>,
     pub power_button: bool,
     /// The input is orders ([`crate::orders`]), and not typed for the console.
     pub orders: bool,
@@ -142,9 +154,12 @@ impl Command {
             user: None,
             guest_program: None,
             folders: Vec::new(),
+            system: Vec::new(),
+            nodes: Vec::new(),
             offered: None,
             links: Vec::new(),
             memory: 64,
+            memory_in: None,
             power_button: false,
             orders: false,
             crash_watch: false,
@@ -173,6 +188,9 @@ impl Command {
                     .and_then(|size| size.to_str()?.parse().ok())
                     .filter(|size| (1..=1 << 20).contains(size))
                     .map(|size| command.memory = size),
+                Some("--memory-in") => arguments
+                    .next()
+                    .map(|folder| command.memory_in = Some(folder.into())),
                 Some("--power-button") => {
                     command.power_button = true;
                     Some(())
@@ -235,7 +253,11 @@ impl Command {
                         lent.push((name.to_owned(), access));
                         Some(())
                     }),
-                Some("--folder") => arguments
+                Some("--device") => arguments
+                    .next()
+                    .and_then(|node| std::path::absolute(node).ok())
+                    .map(|node| command.nodes.push(node)),
+                Some(kind @ ("--folder" | "--system-folder")) => arguments
                     .next()
                     .as_deref()
                     .and_then(|folder| folder.to_str()?.split_once('='))
@@ -245,7 +267,11 @@ impl Command {
                         } else {
                             std::path::absolute(path).ok()?
                         };
-                        command.folders.push((name.to_owned(), path));
+                        let of_its_kind = match kind {
+                            "--folder" => &mut command.folders,
+                            _ => &mut command.system,
+                        };
+                        of_its_kind.push((name.to_owned(), path));
                         Some(())
                     }),
                 _ => match next {
@@ -289,10 +315,11 @@ impl Command {
 pub fn usage(name: &str) -> String {
     format!(
         "usage: {name} [--inside <container> [--as <user>]] [--guest-program <path>] \
-         [--folder <name>=<path>]... [--offered <place> | --service-offered <place>] \
+         [--folder <name>=<path>]... [--system-folder <name>=<path>]... [--device <path>]... \
+         [--offered <place> | --service-offered <place>] \
          [--link <name>=<place>]... \
          [--service-link <name>=<place>]... [--link-memory <name>=<read|write>]... \
-         [--memory <MiB>] [--power-button] [--orders] [--crash-watch] \
+         [--memory <MiB>] [--memory-in <folder>] [--power-button] [--orders] [--crash-watch] \
          [--first-files <archive>] {} [--disk-key <disk>]... [--last-lines <file>] <kernel image> [command line]",
         host::NAME_USAGE
     )
@@ -306,6 +333,10 @@ struct Reaches<'a> {
     first_files: Option<&'a Path>,
     /// What the devices read of the host's ([`host::read_by_devices`]).
     devices: Option<&'a Path>,
+    /// Folders of the host's system for the guest to mount.
+    system: &'a [(String, PathBuf)],
+    /// Nodes of the host's drivers.
+    nodes: &'a [PathBuf],
     /// Where the host's service answers that says which app each output plays, and that is told
     /// where the guest's programs listen.
     services: [Option<&'a str>; 3],
@@ -326,6 +357,8 @@ fn inside(
         guest_program,
         first_files,
         devices,
+        system,
+        nodes,
         services,
         offered,
     } = reaches;
@@ -345,11 +378,27 @@ fn inside(
     .filter_map(Path::parent)
     .chain(devices)
     .collect();
+    // Where the container has files of its own, those of the system are shown in it. Elsewhere
+    // every program of the host reads them already, one in the container too.
+    let shown = |paths| {
+        if host::OWN_FILES {
+            paths
+        } else {
+            Default::default()
+        }
+    };
+    read.extend(shown(Vec::from_iter(
+        system.iter().map(|(_, path)| path.as_path()),
+    )));
+    let nodes = shown(Vec::from_iter(nodes.iter().map(|path| path.as_path())));
+    // The driver behind a node uses programs' memory by its address: the kernel's memory is where
+    // what the driver still holds can be taken out of it.
+    let memory_in = host::KERNEL_MEMORY.filter(|_| !nodes.is_empty());
     // Each folder once: what is let in is taken back the same number of times.
     read.sort();
     read.dedup();
     let programs = read.into_iter();
-    let shared_paths = shared.iter().map(|(_, path)| path.as_path());
+    let shared_paths = (shared.iter().map(|(_, path)| path.as_path())).chain(nodes);
     // No host lets a container into every drive: they are offered.
     if (shared_paths.clone()).any(|path| path.as_os_str() == EVERY_DRIVE) {
         return Err(std::io::Error::new(
@@ -376,6 +425,10 @@ fn inside(
         arguments.push("--folder".to_owned());
         arguments.push(format!("{name}={}", path.display()));
     }
+    for (name, path) in system {
+        arguments.push("--system-folder".to_owned());
+        arguments.push(format!("{name}={}", path.display()));
+    }
     for program in links {
         arguments.push(match program.keeper {
             Keeper::User => "--link".to_owned(),
@@ -397,6 +450,10 @@ fn inside(
     if let Some(files) = &first_files {
         arguments.push("--first-files".to_owned());
         arguments.push(files.to_string_lossy().into_owned());
+    }
+    if let Some(folder) = memory_in {
+        arguments.push("--memory-in".to_owned());
+        arguments.push(folder.to_owned());
     }
     arguments.extend_from_slice(machine);
     arguments.push(image.to_string_lossy().into_owned());
@@ -598,10 +655,13 @@ pub fn run(program: &Kernel<'_>) -> u32 {
     let Command {
         inside: container,
         user,
-        folders,
+        mut folders,
+        mut system,
+        nodes,
         offered,
         links,
         memory,
+        memory_in,
         power_button,
         orders,
         crash_watch,
@@ -639,6 +699,8 @@ pub fn run(program: &Kernel<'_>) -> u32 {
                 guest_program: &guest_program,
                 first_files: first_files.as_deref().map(Path::new),
                 devices: host::read_by_devices(&names),
+                system: &system,
+                nodes: &nodes,
                 services: [
                     names.app_audio.as_deref(),
                     names.listening_ports.as_deref(),
@@ -699,6 +761,7 @@ pub fn run(program: &Kernel<'_>) -> u32 {
             0
         })
     });
+    folders.append(&mut system);
     let devices = devices::Devices::new();
     let build = format!("{} {}", program.name, program.version);
     let listening = (names.listening_ports.clone())
@@ -708,6 +771,7 @@ pub fn run(program: &Kernel<'_>) -> u32 {
         map_range: 1 << 30,
         // The kernel's records of so many pages take a quarter of the range above.
         file_room: 16 << 30,
+        memory_in,
         command_line,
         // As many processors as the host has, in all its groups, each a thread of this process.
         processors: dsx_kernel::processors::count(),

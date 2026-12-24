@@ -97,6 +97,13 @@ pub fn name_arguments(names: &Names) -> Vec<String> {
     given
 }
 
+/// Whether programs in the container see files of its own: they see the host's, and are kept from
+/// the user's.
+pub const OWN_FILES: bool = false;
+
+/// The container has no folder of its own for the kernel's memory.
+pub const KERNEL_MEMORY: Option<&str> = None;
+
 /// The devices read no folder of the host in the container: the service names the apps' icons.
 pub fn read_by_devices(_names: &Names) -> Option<&Path> {
     None

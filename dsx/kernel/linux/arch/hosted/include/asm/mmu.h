@@ -29,6 +29,11 @@ typedef struct {
 	 * has yet to have it mapped too (kernel/device.c).
 	 */
 	bool devices_due;
+	/*
+	 * Whether a driver of the host's may hold pages it has, more than this kernel knows of
+	 * (mm/own.c).
+	 */
+	bool device_holds;
 	/* The pieces of memory that hold its pages alone (mm/own.c), under their own lock. */
 	struct list_head pieces;
 	/* Its pages that a plain get_user_pages() took and that are held (mm/own.c), or NULL. */

@@ -61,5 +61,10 @@ void hosted_held_end(struct mm_struct *mm);
 void hosted_look_home(void);
 /* The calling task ends, and leaves that to another thread of its process. */
 void hosted_look_home_end(void);
+/*
+ * Before the current process has a driver of the host's use memory by its address: from then on
+ * a page of the process's never serves another while the driver may hold it. See mm/own.c.
+ */
+int hosted_space_held(void);
 
 #endif
