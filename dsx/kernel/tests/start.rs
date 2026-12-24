@@ -401,8 +401,8 @@ fn nfr5_a_fault_with_flags_the_host_never_has_is_told_once_and_leaves_them_in_th
             panic!("the kernel faulted");
         };
         assert_eq!((fault.kind, fault.at), (FaultKind::Instruction, CODE + 7));
-        // Windows takes the trap flag out of what it tells of the stop that this flag made, and
-        // of no other fault: the first case has it there too.
+        // Windows takes the trap flag out of what it tells of the stop that this flag made. In
+        // the first case, an instruction that cannot run, it leaves it there.
         let told = match cfg!(windows) {
             true => FLAGS & !TRAP,
             false => FLAGS,

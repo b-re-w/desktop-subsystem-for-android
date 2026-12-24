@@ -269,7 +269,7 @@ fn sp(context: &CONTEXT) -> u64 {
 }
 
 /// The processor's flags of the thread. After a single step they have no trap flag: Windows takes
-/// it out before it tells of the stop that the flag made. With any other exception it is there.
+/// it out before it tells of the stop that the flag made. With an instruction that cannot run it stays.
 #[cfg(target_arch = "x86_64")]
 fn flags(context: &CONTEXT) -> u64 {
     context.EFlags.into()
