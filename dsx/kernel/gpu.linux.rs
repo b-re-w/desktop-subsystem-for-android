@@ -90,6 +90,37 @@ pub(super) fn seek(file: &File, offset: i64, whence: u32) -> io::Result<i64> {
     }
 }
 
+/// `length` bytes of the file from `offset` on, mapped in this process.
+pub(super) fn window(file: &File, offset: u64, length: u64, write: bool) -> io::Result<*mut u8> {
+    let access = libc::PROT_READ | if write { libc::PROT_WRITE } else { 0 };
+    // SAFETY: a new mapping where the host's kernel finds room, of an open descriptor.
+    let at = unsafe {
+        libc::mmap(
+            std::ptr::null_mut(),
+            length as usize,
+            access,
+            libc::MAP_SHARED,
+            file.as_raw_fd(),
+            offset as libc::off_t,
+        )
+    };
+    if at == libc::MAP_FAILED {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(at.cast())
+    }
+}
+
+/// Takes away what [`window`] mapped.
+///
+/// # Safety
+///
+/// `at` is what [`window`] returned for `length` bytes, and nothing uses it any more.
+pub(super) unsafe fn close_window(at: *mut u8, length: u64) {
+    // SAFETY: the caller's contract.
+    unsafe { libc::munmap(at.cast(), length as usize) };
+}
+
 pub(super) fn ready(file: &File, events: u32) -> u32 {
     let mut poll = libc::pollfd {
         fd: file.as_raw_fd(),

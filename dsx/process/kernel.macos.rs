@@ -56,6 +56,7 @@ pub fn start_line(pool_len: u64, changes_at: u64, changes_pages: u64) -> Start {
         changes_pages,
         own_at: 0,
         barriers: 0,
+        platform: Vec::new(),
     }
 }
 

@@ -35,9 +35,9 @@ fn main() {
             pipe.listens_again(&name);
         }
     });
-    if let Some(file) = std::env::var_os("PEER_ADDRESS") {
-        network::serve(file.as_ref()).expect("nothing can listen on the network");
-    }
+    // The address where nobody listens is held until this process ends.
+    let _nobody = std::env::var_os("PEER_ADDRESS")
+        .map(|file| network::serve(file.as_ref()).expect("nothing can listen on the network"));
     let status = Command::new(command).args(arguments).status().unwrap();
     exit(status.code().unwrap_or(1));
 }
@@ -96,18 +96,90 @@ mod network {
         }
     }
 
-    /// Sends everybody back what they send, and says where in `file`.
-    pub fn serve(file: &Path) -> Result<()> {
+    /// A TCP port at `here` that is held and not listened at, so whoever comes is refused. One
+    /// that is let go may be the next socket's of anybody.
+    fn held(here: IpAddr) -> Result<TcpListener> {
+        // As aligned as any address the host reads.
+        let at = u128::from_ne_bytes(bytes((here, 0).into()));
+        let socket = socket()?;
+        #[cfg(windows)]
+        // SAFETY: the socket is open, and the address is as long as is said.
+        let bound = unsafe {
+            use std::os::windows::io::AsRawSocket;
+            let socket = socket.as_raw_socket() as usize;
+            windows_sys::Win32::Networking::WinSock::bind(socket, (&raw const at).cast(), 16)
+        };
+        #[cfg(target_os = "linux")]
+        // SAFETY: as above.
+        let bound = unsafe {
+            use std::os::fd::AsRawFd;
+            libc::bind(socket.as_raw_fd(), (&raw const at).cast(), 16)
+        };
+        if bound != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // It listens only when it is told to, which nobody does.
+        Ok(socket.into())
+    }
+
+    /// A TCP socket that the command does not get. The host is ready for it: another was made.
+    #[cfg(windows)]
+    fn socket() -> Result<std::os::windows::io::OwnedSocket> {
+        use std::os::windows::io::{FromRawSocket, OwnedSocket, RawSocket};
+        use windows_sys::Win32::Networking::WinSock::{
+            WSASocketW, AF_INET, INVALID_SOCKET, IPPROTO_TCP, SOCK_STREAM,
+            WSA_FLAG_NO_HANDLE_INHERIT, WSA_FLAG_OVERLAPPED,
+        };
+        let flags = WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT;
+        // SAFETY: the call takes values only.
+        let socket = unsafe {
+            WSASocketW(
+                AF_INET.into(),
+                SOCK_STREAM,
+                IPPROTO_TCP,
+                std::ptr::null(),
+                0,
+                flags,
+            )
+        };
+        if socket == INVALID_SOCKET {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: made just now, and this function's own.
+        Ok(unsafe { OwnedSocket::from_raw_socket(socket as RawSocket) })
+    }
+
+    /// A TCP socket that the command does not get.
+    #[cfg(target_os = "linux")]
+    fn socket() -> Result<std::os::fd::OwnedFd> {
+        use std::os::fd::{FromRawFd, OwnedFd};
+        // SAFETY: plain values.
+        let socket =
+            unsafe { libc::socket(libc::AF_INET, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0) };
+        if socket == -1 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: made just now, and this function's own.
+        Ok(unsafe { OwnedFd::from_raw_fd(socket) })
+    }
+
+    /// Sends everybody back what they send, and says where in `file`. The address in it where
+    /// nobody listens stays so for as long as what this gives back is kept.
+    pub fn serve(file: &Path) -> Result<TcpListener> {
         // No packet leaves for this: the host only says from where one would. The address is one
         // for documents.
         let ask = UdpSocket::bind("0.0.0.0:0")?;
         ask.connect("192.0.2.1:9")?;
         let here = ask.local_addr()?.ip();
-        let nobody = TcpListener::bind((here, 0))?.local_addr()?;
+        let nobody = held(here)?;
         let (listener, datagrams) = both(here)?;
         let place = listener.local_addr()?;
         let caller = TcpListener::bind((here, 0))?;
-        let places = [bytes(place), bytes(nobody), bytes(caller.local_addr()?)];
+        let places = [
+            bytes(place),
+            bytes(nobody.local_addr()?),
+            bytes(caller.local_addr()?),
+        ];
         std::fs::write(file, places.concat())?;
         std::thread::spawn(move || {
             for who in caller.incoming().flatten() {
@@ -128,7 +200,7 @@ mod network {
                 }
             }
         });
-        Ok(())
+        Ok(nobody)
     }
 }
 

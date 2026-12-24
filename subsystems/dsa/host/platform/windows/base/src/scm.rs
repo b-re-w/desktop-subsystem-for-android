@@ -339,6 +339,8 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut windows_sys::core
     // it ends with success all the same, so the flag counts as a stop that was asked for.
     let asked = shared.stop_requested.load(Ordering::Relaxed) || shared.stop.is_stopped();
     let last = (BEFORE_STOPPED.lock().unwrap_or_else(|e| e.into_inner())).take();
+    // The last line of the log, which ends with `last`.
+    eprintln!("the service let go of all it held; it ends its log and tells Windows it stopped");
     if let Some(last) = last {
         last();
     }

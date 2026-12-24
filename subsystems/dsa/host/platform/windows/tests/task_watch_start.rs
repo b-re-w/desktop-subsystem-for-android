@@ -76,6 +76,19 @@ impl HostLauncher<dsa_host_core::tasks::AppInfo> for RecordingHosts {
         changed().ring();
         Ok(())
     }
+
+    fn start_showing(
+        &mut self,
+        package: &str,
+        app: Option<&dsa_host_core::tasks::AppInfo>,
+    ) -> Result<dsa_host_windows::compositor::hosts::ProgramIcon, String> {
+        self.start(package, app)
+            .map(|()| dsa_host_windows::compositor::hosts::ProgramIcon::AsGiven)
+    }
+
+    fn ended(&mut self, _package: &str, _app: Option<&dsa_host_core::tasks::AppInfo>) {}
+
+    fn exited(&mut self, _package: &str) {}
 }
 
 fn wait_for<T>(what: &str, mut check: impl FnMut() -> Option<T>) -> T {

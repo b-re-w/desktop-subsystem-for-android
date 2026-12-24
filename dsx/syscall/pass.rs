@@ -14,9 +14,10 @@
 //! thread that made it (`SECCOMP_RET_TRAP`). The signal's handler is the guest process's own
 //! host code, in pages the guest's kernel set aside for it in the process's memory map, as it
 //! sets aside the pages of a vDSO: they show as `[host]` in `/proc/<pid>/maps`, and the guest's
-//! kernel never gives the guest anything there. The filter lets every call made from those
-//! pages through, so that code can do what the guest's kernel asks, and no call made from
-//! anywhere else.
+//! kernel never gives the guest anything there. The filter lets a call made from those pages
+//! through, so that code can do what the guest's kernel asks, and no call made from anywhere
+//! else. The exception is the few calls that would have the kernel's process wait on a
+//! descriptor both processes hold, which no code of a guest process makes.
 //!
 //! The handler does one of these:
 //!
