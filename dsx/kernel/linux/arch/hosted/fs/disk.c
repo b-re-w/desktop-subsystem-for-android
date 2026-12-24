@@ -24,8 +24,9 @@
  * Its file has holes, and the host's volume may have no room for them when they are written, so the
  * file systems on such a disk are kept whole on a volume that is full (room.c).
  * What the guest says it has no use for any more (a discard) is zeros then, and takes no room on
- * the host's disk. Its file is read and written past the host's cache, in whole pages, so what
- * the kernel's cache has of it is in memory once.
+ * the host's disk, also when it says so of a few blocks at a time (room_rest()). Its file is read and
+ * written past the host's cache, in whole pages, so what the kernel's cache has of it is in memory
+ * once.
  *
  * When the host has a key for such a disk (disk_key), every page of it is encrypted on the
  * host's disk (AES-256-XTS, the page's number the tweak, with a key made for the disk from the
@@ -375,16 +376,17 @@ static struct crypto_aes_ctx * __init disk_cipher(const char *name)
 static int disk_change(struct disk *disk, struct bio *bio)
 {
 	u64 at = bio->bi_iter.bi_sector << SECTOR_SHIFT;
-	int error;
+	long as_one;
 
 	if (bio_op(bio) == REQ_OP_WRITE)
 		return disk_transfer(disk, bio, true);
 	if (!bio->bi_iter.bi_size)
 		return 0;
-	error = hosted_host->file_clear(disk->open, at, bio->bi_iter.bi_size);
-	if (!error && disk->room)
-		error = room_clear(disk->room, at, bio->bi_iter.bi_size);
-	return error;
+	as_one = hosted_host->file_clear(disk->open, at, bio->bi_iter.bi_size);
+	if (as_one < 0 || !disk->room)
+		return min(as_one, 0L);
+	room_cleared(disk->room, as_one);
+	return room_clear(disk->room, at, bio->bi_iter.bi_size);
 }
 
 /*
@@ -401,6 +403,8 @@ static int disk_change_kept(struct disk *disk, struct bio *bio)
 	room_use_end(disk->room);
 	if (bio_op(bio) != REQ_OP_WRITE) {
 		room_gone(disk->room, at, length);
+		if (!error && length)
+			room_rest(disk->room, bio->bi_bdev, at, length);
 		return error;
 	}
 	if (error != -ENOSPC)

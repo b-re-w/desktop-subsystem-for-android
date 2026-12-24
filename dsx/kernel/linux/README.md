@@ -98,7 +98,9 @@ them. For that an EROFS image is not compressed, its blocks are 4096 bytes, and 
 is in a block of its own (`mkfs.erofs -b4096 -Enoinline_data`, as `tests/disk.sh` makes one).
 `hosted_disk_writable=` names a disk the guest may write in the same way. It has no `dax`, and what
 was written is on the host's disk once the guest flushed it. What the guest discards takes no room
-there any more. Its file is read and written past the host's cache, in whole pages, so only the
+there any more, also when it is a few blocks at a time and the host gives room back only in larger
+pieces: on a disk that `hosted_disk_grows=` names, a piece goes back once all of it is zeros.
+Its file is read and written past the host's cache, in whole pages, so only the
 kernel's cache holds it in memory. When the host gives a key for the disk
 (`dsx-process-kernel --disk-key <name>`, the key's 32 bytes first on the process's input), every
 page of it is encrypted on the host's disk with AES-256-XTS, and nothing a file system keeps there,

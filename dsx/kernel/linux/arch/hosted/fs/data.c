@@ -483,7 +483,7 @@ static int data_clear_tail(struct inode *inode, unsigned long host, loff_t size)
 			return answer;
 	}
 	if (di->host_end > end)
-		answer = hosted_host->file_clear(host, end, di->host_end - end);
+		answer = min(hosted_host->file_clear(host, end, di->host_end - end), 0L);
 	if (!answer)
 		di->tail_clean = true;
 	return answer;
@@ -1671,7 +1671,7 @@ static int data_zero_range(struct inode *inode, loff_t pos, loff_t length)
 	if (host <= 0)
 		return host;
 	if (inner < outer) {
-		err = hosted_host->file_clear(host, inner, outer - inner);
+		err = min(hosted_host->file_clear(host, inner, outer - inner), 0L);
 		if (err)
 			return err;
 	}

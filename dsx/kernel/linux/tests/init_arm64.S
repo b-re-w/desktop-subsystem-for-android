@@ -791,6 +791,10 @@
 #define FULL_MOST	8192
 /* More than the host's volume has left for the guest, and a place no file has got to. */
 #define NEAR_MOST	(256 << 20)
+/* The bytes of a file whose blocks are given back one at a time, and the pages that have to be free on
+   the host's volume after: a piece at either end of it is shared, and it may be in two parts. */
+#define PIECES_SIZE	(1 << 20)
+#define PIECES_BACK	160
 #define NEAR_BEYOND	(1 << 30)
 #define ADD_KEY		0xc0506617	/* FS_IOC_ADD_ENCRYPTION_KEY */
 #define SET_POLICY	0x800c6613	/* FS_IOC_SET_ENCRYPTION_POLICY */
@@ -7220,6 +7224,77 @@ data_near:
 	mov	x0, x22			/* close */
 	DATA_STEP
 	call_kernel close
+	/*
+	 * A file on the ext4's own disk lets go of its blocks one at a time, every other one first. The
+	 * host's volume has the room of them all then, also where it keeps that of 64 KiB together.
+	 */
+	addr	x0, freed_path
+	DATA_STEP
+	bl	open_new
+	b.mi	data_failed
+	mov	x23, #0
+1:	mov	x0, x22
+	addr	x1, text
+	mov	x2, #TEXT_SIZE
+	DATA_STEP
+	call_kernel write
+	cmp	x0, #TEXT_SIZE
+	b.ne	data_failed
+	add	x23, x23, x0
+	cmp	x23, #PIECES_SIZE
+	b.lo	1b
+	mov	x0, x22
+	DATA_STEP
+	call_kernel fsync
+	cbnz	x0, data_failed
+	ldr_at	x0, data_fd		/* fstatfs, which asks the host */
+	addr	x1, text
+	DATA_STEP
+	call_kernel fstatfs
+	cbnz	x0, data_failed
+	addr	x9, text
+	ldr	x25, [x9, #24]		/* f_bfree */
+	add	x25, x25, #PIECES_BACK
+	mov	x24, #0
+2:	mov	x23, x24
+3:	mov	x0, x22
+	mov	x1, #3			/* PUNCH_HOLE | KEEP_SIZE */
+	mov	x2, x23
+	mov	x3, #PAGE
+	DATA_STEP
+	call_kernel fallocate
+	cbnz	x0, data_failed
+	add	x23, x23, #(2 * PAGE)
+	cmp	x23, #PIECES_SIZE
+	b.lo	3b
+	call_kernel sync
+	add	x24, x24, #PAGE
+	cmp	x24, #(2 * PAGE)
+	b.lo	2b
+	/* ext4 tells the disk of it in a thread of its own, soon after it is on the disk. */
+	mov	w24, #500
+4:	ldr_at	x0, data_fd
+	addr	x1, text
+	DATA_STEP
+	call_kernel fstatfs
+	cbnz	x0, data_failed
+	addr	x9, text
+	ldr	x0, [x9, #24]
+	cmp	x0, x25
+	b.hs	5f
+	subs	w24, w24, #1
+	b.eq	data_failed
+	addr	x0, short_sleep
+	mov	x1, #0
+	call_kernel nanosleep
+	b	4b
+5:	mov	x0, x22
+	DATA_STEP
+	call_kernel close
+	mov	x0, #1
+	addr	x1, pieces_line
+	ldr	x2, =(pieces_line_end - pieces_line)
+	call_kernel write
 	addr	x0, near_path
 	DATA_STEP
 	bl	open_new
@@ -11801,6 +11876,9 @@ full_end_line_end:
 near_line:
 	.ascii	"init: a file took what the host's volume had for the guest, and was refused the rest\n"
 near_line_end:
+pieces_line:
+	.ascii	"init: what a file on the disk of /data let go of in small parts is the host's again\n"
+pieces_line_end:
 near_path:
 	.asciz	"/data/near"
 	.data

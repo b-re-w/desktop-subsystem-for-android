@@ -754,10 +754,13 @@ impl Folders {
 
     /// Makes the `length` bytes from `at` on zeros and gives the host the room on its disk back.
     /// The file is as long as before. How much comes back at a time is the host's to say: what
-    /// is left of it at either end is written over.
-    pub fn clear(&self, open: u64, at: u64, length: u64) -> Result<(), Errno> {
+    /// is left of it at either end is written over. Returns how much that is on a host that keeps
+    /// the room of such an end even once all around it is zeros too, until one call clears the
+    /// whole of it: 0 on the others.
+    pub fn clear(&self, open: u64, at: u64, length: u64) -> Result<u64, Errno> {
         let open = self.known(open)?;
-        host::clear(open.file()?, &open.holes, at, length).map_err(number_of)
+        host::clear(open.file()?, &open.holes, at, length).map_err(number_of)?;
+        Ok(host::CLEARED_AS_ONE)
     }
 
     /// Sets when the file `id` was last read and changed, each if given. `path` is where it is,

@@ -590,6 +590,31 @@ fn nfr9_what_is_written_in_a_hole_takes_its_own_room_only() {
 }
 
 #[test]
+fn nfr9_what_small_clears_leave_of_a_piece_comes_back_once_the_whole_of_it_is_cleared() {
+    const PAGE: u64 = 4096;
+    const LONG: u64 = 1 << 20;
+    let scratch = Scratch::new("pieces");
+    let folders = scratch.folders();
+    let (open, _) = folders.open(0, b"/word.txt", READ | WRITE).unwrap();
+    let written = folders.write(open, 0, &vec![7; LONG as usize]);
+    assert_eq!(written, Ok(LONG as usize));
+    // The end of the file is not among them: a host may keep its last block.
+    let mut piece = 0;
+    for at in (0..LONG / 2).step_by(PAGE as usize) {
+        piece = folders.clear(open, at, PAGE).unwrap();
+    }
+    if piece > 0 {
+        assert!(piece.is_power_of_two() && piece <= 64 << 10, "{piece}");
+        for at in (0..LONG / 2).step_by(piece as usize) {
+            assert_eq!(folders.clear(open, at, piece), Ok(piece));
+        }
+    }
+    folders.sync(open).unwrap();
+    let after = on_disk(&scratch.0.join("shared/word.txt"));
+    assert!(after <= LONG / 2 + (64 << 10), "{after} bytes of the disk");
+}
+
+#[test]
 fn nfr9_a_clear_past_the_end_leaves_the_file_as_long_as_it_was() {
     const PAGE: usize = 4096;
     let scratch = Scratch::new("past");

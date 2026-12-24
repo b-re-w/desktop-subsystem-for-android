@@ -684,6 +684,10 @@
 #define FULL_MOST	8192
 /* More than the host's volume has left for the guest, and a place no file has got to. */
 #define NEAR_MOST	(256 << 20)
+/* The bytes of a file whose blocks are given back one at a time, and the pages that have to be free on
+   the host's volume after: a piece at either end of it is shared, and it may be in two parts. */
+#define PIECES_SIZE	(1 << 20)
+#define PIECES_BACK	160
 #define NEAR_BEYOND	(1 << 30)
 #define ADD_KEY		0xc0506617	/* FS_IOC_ADD_ENCRYPTION_KEY */
 #define SET_POLICY	0x800c6613	/* FS_IOC_SET_ENCRYPTION_POLICY */
@@ -4044,6 +4048,88 @@ data_near:
 	movl	$3, %eax		/* close */
 	movq	%r12, %rdi
 	DATA_STEP
+	syscall
+	/*
+	 * A file on the ext4's own disk lets go of its blocks one at a time, every other one first. The
+	 * host's volume has the room of them all then, also where it keeps that of 64 KiB together.
+	 */
+	leaq	freed_path(%rip), %rdi
+	DATA_STEP
+	call	open_new
+	js	data_failed
+	xorl	%r13d, %r13d
+1:	movl	$1, %eax		/* write */
+	movq	%r12, %rdi
+	leaq	text(%rip), %rsi
+	movl	$TEXT_SIZE, %edx
+	DATA_STEP
+	syscall
+	cmpq	$TEXT_SIZE, %rax
+	jne	data_failed
+	addq	%rax, %r13
+	cmpq	$PIECES_SIZE, %r13
+	jb	1b
+	movl	$74, %eax		/* fsync */
+	movq	%r12, %rdi
+	DATA_STEP
+	syscall
+	testq	%rax, %rax
+	jnz	data_failed
+	movl	$138, %eax		/* fstatfs, which asks the host */
+	movq	data_fd(%rip), %rdi
+	leaq	text(%rip), %rsi
+	DATA_STEP
+	syscall
+	testq	%rax, %rax
+	jnz	data_failed
+	movq	text + 24(%rip), %r15	/* f_bfree */
+	addq	$PIECES_BACK, %r15
+	xorl	%r14d, %r14d
+2:	movq	%r14, %r13
+3:	movl	$285, %eax		/* fallocate */
+	movq	%r12, %rdi
+	movl	$3, %esi		/* PUNCH_HOLE | KEEP_SIZE */
+	movq	%r13, %rdx
+	movl	$PAGE, %r10d
+	DATA_STEP
+	syscall
+	testq	%rax, %rax
+	jnz	data_failed
+	addq	$(2 * PAGE), %r13
+	cmpq	$PIECES_SIZE, %r13
+	jb	3b
+	movl	$162, %eax		/* sync */
+	syscall
+	addq	$PAGE, %r14
+	cmpq	$(2 * PAGE), %r14
+	jb	2b
+	/* ext4 tells the disk of it in a thread of its own, soon after it is on the disk. */
+	movl	$500, %r14d
+4:	movl	$138, %eax		/* fstatfs */
+	movq	data_fd(%rip), %rdi
+	leaq	text(%rip), %rsi
+	DATA_STEP
+	syscall
+	testq	%rax, %rax
+	jnz	data_failed
+	movq	text + 24(%rip), %rax
+	cmpq	%r15, %rax
+	jae	5f
+	decl	%r14d
+	jz	data_failed
+	movl	$35, %eax		/* nanosleep */
+	leaq	short_sleep(%rip), %rdi
+	xorl	%esi, %esi
+	syscall
+	jmp	4b
+5:	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	DATA_STEP
+	syscall
+	movl	$1, %eax		/* write */
+	movl	$1, %edi
+	leaq	pieces_line(%rip), %rsi
+	movl	$(pieces_line_end - pieces_line), %edx
 	syscall
 	leaq	near_path(%rip), %rdi
 	DATA_STEP
@@ -11559,6 +11645,9 @@ full_end_line_end:
 near_line:
 	.ascii	"init: a file took what the host's volume had for the guest, and was refused the rest\n"
 near_line_end:
+pieces_line:
+	.ascii	"init: what a file on the disk of /data let go of in small parts is the host's again\n"
+pieces_line_end:
 near_path:
 	.asciz	"/data/near"
 	.data
