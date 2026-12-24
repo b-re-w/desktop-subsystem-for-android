@@ -94,7 +94,15 @@ const VM_ONLY_WORDS: [&str; 3] = ["console=", "8250.nr_uarts=", "earlycon"];
 /// - `loop.hw_queue_depth=32`: a loop device takes the memory of all the requests it can have
 ///   under way when it is made, used or not, and Android makes one for each of its APEXes. 32
 ///   requests take 16 KiB of each, the kernel's own 128 take 64.
-const MEMORY_WORDS: [&str; 2] = ["slab_min_objects=1", "loop.hw_queue_depth=32"];
+/// - `nf_conntrack.hashsize=65536`: the tables the kernel finds a connection in, one for its
+///   netfilter and one for its NAT, as long as on a computer of 2 GiB, 512 KiB each. For a
+///   computer of more than 4 GiB they are 2 MiB each. How many connections may be there goes
+///   by the size that is given here, and is 524288, twice as many as without it.
+const MEMORY_WORDS: [&str; 3] = [
+    "slab_min_objects=1",
+    "loop.hw_queue_depth=32",
+    "nf_conntrack.hashsize=65536",
+];
 
 /// The partitions of the user's disk of `bytes` bytes, as the command line's partition list
 /// gives them (`data:<size>@<offset>(<name>),...`).
@@ -383,6 +391,15 @@ mod tests {
         assert_eq!(
             value_of(&line, "loop.hw_queue_depth").as_deref(),
             Some("32")
+        );
+    }
+
+    #[test]
+    fn nfr1_a_hosted_boots_connection_tables_are_not_as_long_as_the_hosts_memory() {
+        let line = kernel_cmdline(IMAGE, &support(), "s.img", 8 << 30).unwrap();
+        assert_eq!(
+            value_of(&line, "nf_conntrack.hashsize").as_deref(),
+            Some("65536")
         );
     }
 
