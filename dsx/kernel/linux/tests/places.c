@@ -45,8 +45,8 @@ typedef unsigned long word;
 
 #if defined(__x86_64__)
 
-enum { WRITE = 1, MMAP = 9, MUNMAP = 11, MREMAP = 25, EXECVE = 59, UNAME = 63, FTRUNCATE = 77,
-       PERSONALITY = 135, EXIT_ALL = 231, PRLIMIT = 302, MEMFD_CREATE = 319 };
+enum { READ = 0, WRITE = 1, MMAP = 9, MUNMAP = 11, MREMAP = 25, EXECVE = 59, UNAME = 63, FTRUNCATE = 77,
+       PERSONALITY = 135, EXIT_ALL = 231, OPENAT = 257, PRLIMIT = 302, MEMFD_CREATE = 319 };
 
 static long call(long number, long a, long b, long c, long d, long e, long f)
 {
@@ -116,6 +116,55 @@ static void leave(long status)
 		call(EXIT_ALL, status, 0, 0, 0, 0, 0);
 }
 
+#if defined(__x86_64__)
+
+/* The number that a line of the maps has at `text`, and where it ends. */
+static const char *address(const char *text, word *value)
+{
+	for (*value = 0;; text++) {
+		if (*text >= '0' && *text <= '9')
+			*value = *value << 4 | (word)(*text - '0');
+		else if (*text >= 'a' && *text <= 'f')
+			*value = *value << 4 | (word)(*text - 'a' + 10);
+		else
+			return text;
+	}
+}
+
+/* What this program has between 1 and 2 GiB, for whoever reads why a check failed. */
+static void say_low_maps(void)
+{
+	static char line[512];
+	long file = call(OPENAT, -100, (long)"/proc/self/maps", 0, 0, 0, 0);
+	word length = 0, from, to;
+
+	if (file < 0) {
+		say("places: /proc/self/maps cannot be read\n");
+		return;
+	}
+	say("places: what is between 1 and 2 GiB:\n");
+	while (call(READ, file, (long)(line + length), 1, 0, 0, 0) == 1) {
+		/* The end of a line that is too long is left out. */
+		if (line[length] != '\n') {
+			length += length < sizeof(line) - 2;
+			continue;
+		}
+		line[length + 1] = 0;
+		length = 0;
+		address(address(line, &from) + 1, &to);
+		if (from < 0x80000000 && to > 0x40000000)
+			say(line);
+	}
+}
+
+#else
+
+static void say_low_maps(void)
+{
+}
+
+#endif
+
 /* `value` is what the kernel answered: an address, or an error number negated. */
 static void wrong(const char *what, long value)
 {
@@ -128,6 +177,7 @@ static void wrong(const char *what, long value)
 	say(what);
 	say(": ");
 	say(digits);
+	say_low_maps();
 	leave(1);
 }
 
@@ -170,8 +220,15 @@ static long two_pages(long *second)
 #define PIECE 0x1000000L
 /* What is in the middle of the gigabyte before it is filled, at no multiple of a piece. */
 #define IN_THE_WAY 0x60123000L
-/* 1 GiB without the 32 MiB its first mapping may begin in, and without what is left at three ends. */
-#define LEAST_PIECES 58
+/*
+ * How many pieces fit at least, on any x86-64 Linux. Where a search begins is random in the first
+ * 32 MiB, so those are not counted. The page that check_named() has at 0x50000000 and the one in the
+ * way cut the rest into 224, 257 and 510 MiB. A piece is of whole huge pages, so it is aligned to
+ * one, and in a program whose memory grows down the kernel leaves 2 MiB free before it: it takes
+ * 18 MiB at most. No more fit once less than 16 MiB is left at an end, so there are more than
+ * (224 - 16) / 18, (257 - 16) / 18 and (510 - 16) / 18 of them: 12, 14 and 28.
+ */
+#define LEAST_PIECES (12 + 14 + 28)
 /* mov eax, 42; ret */
 #define CODE 0xc30000002ab8UL
 
