@@ -184,7 +184,7 @@ class GuestPatchTests(unittest.TestCase):
         # Every failed open read "the guest has no /dev/dsa_graphics_memory", although the node
         # was there: the kernel refused the open (ENODEV) because it had not taken the regions.
         device = read(DEVICE)
-        opener = device[device.index("const char* open() {"):device.index("int mFd = -1;")]
+        opener = device[device.index("const char* open() {"):device.index("const GraphicsMemoryCalls mCalls;")]
         self.assertIn("case ENOENT:", opener)
         self.assertIn("case ENODEV:", opener)
         self.assertIn("case EACCES:", opener)
