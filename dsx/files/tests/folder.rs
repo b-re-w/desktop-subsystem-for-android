@@ -436,6 +436,24 @@ fn fr29_room_is_kept_for_a_file() {
 }
 
 #[test]
+fn nfr9_the_free_space_told_is_what_the_hosts_disk_has_at_each_question() {
+    const TAKEN: u64 = 512 << 20;
+    let scratch = Scratch::alone("free");
+    let folders = scratch.folders();
+    let (total, before) = folders.space(0, b"/").unwrap();
+    // Something else on the host takes room: the next answer has it, with nobody told of it.
+    let (open, _) = folders.open(0, b"/word.txt", READ | WRITE).unwrap();
+    folders.reserve(open, 0, TAKEN).unwrap();
+    let (same, after) = folders.space(0, b"/").unwrap();
+    assert_eq!(same, total);
+    // Other programs use the disk meanwhile, so half of it is enough to tell.
+    assert!(
+        after + TAKEN / 2 < before,
+        "{before} bytes were free, then {after}"
+    );
+}
+
+#[test]
 fn nfr9_bytes_that_are_cleared_take_no_room_on_the_disk() {
     const LONG: u64 = 8 << 20;
     let scratch = Scratch::new("clear");
