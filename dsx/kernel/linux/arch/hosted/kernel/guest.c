@@ -13,6 +13,7 @@
 #include <linux/ratelimit.h>
 #include <linux/resume_user_mode.h>
 #include <linux/sched.h>
+#include <linux/sched/debug.h>
 #include <linux/sched/signal.h>
 #include <linux/sched/task.h>
 #include <linux/seccomp.h>
@@ -86,6 +87,26 @@ void hosted_call_again(bool restart_block)
 {
 	hosted_regs_change(current);
 	hosted_syscall_again(&current->thread.regs, restart_block);
+}
+
+/*
+ * A signal for the thread's touch of `address` that no handler takes ends the process, and nothing
+ * else may be left to say what the thread was at. A handler that wrote its report has the thread
+ * touch the address again, without a handler.
+ */
+static void say_unhandled(struct pt_regs *regs, int signal, unsigned long address)
+{
+	static DEFINE_RATELIMIT_STATE(often, DEFAULT_RATELIMIT_INTERVAL, DEFAULT_RATELIMIT_BURST);
+
+	if (current->sighand->action[signal - 1].sa.sa_handler != SIG_DFL &&
+	    !sigismember(&current->blocked, signal))
+		return;
+	if (!__ratelimit(&often))
+		return;
+	pr_info("hosted: %s[%d] of %d touched %lx%s, and no handler takes signal %d\n",
+		current->comm, task_pid_nr(current), task_tgid_nr(current), address,
+		current->ptrace ? " while it is traced" : "", signal);
+	show_regs(regs);
 }
 
 static long carry_out(long number, const unsigned long *arguments)
@@ -225,14 +246,17 @@ static void guest_memory(struct pt_regs *regs, const struct hosted_left *left)
 		return;
 	case -EACCES:
 		hosted_regs_whole(current);
+		say_unhandled(regs, SIGSEGV, left->address);
 		force_sig_fault(SIGSEGV, SEGV_ACCERR, address);
 		return;
 	case -EIO:
 		hosted_regs_whole(current);
+		say_unhandled(regs, SIGBUS, left->address);
 		force_sig_fault(SIGBUS, BUS_ADRERR, address);
 		return;
 	default:
 		hosted_regs_whole(current);
+		say_unhandled(regs, SIGSEGV, left->address);
 		force_sig_fault(SIGSEGV, SEGV_MAPERR, address);
 	}
 }
