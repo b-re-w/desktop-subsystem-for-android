@@ -279,8 +279,10 @@
  * brings the pages around it, so a file takes a quarter as many faults as pages at most.
  * A third file has a page of zeros, which the disk leaves out: it reads as zeros, mapped and by a
  * read, a program that writes to its own copy of it changes nobody else's, and the file cannot be
- * opened to be written. The same ext4 in a file with holes from the start does all of it too, and
- * so does an EROFS there. That EROFS is also mounted from its file itself, without a loop device,
+ * opened to be written. The numbers read whole are, byte for byte, what a mapping of them shows,
+ * in this program and in another process that opens and maps the file itself. The same ext4 in a
+ * file with holes from the start does all of it too, and so does an EROFS there. That EROFS is also
+ * mounted from its file itself, without a loop device,
  * told where in it it begins, as Android mounts one in an APEX: it has the host's pages too.
  * Copies of the ext4 and the EROFS in files of /data are mounted with the host's pages too, and a
  * copy in a folder of /data that is encrypted without them. One behind dm-verity, as an updated
@@ -563,6 +565,7 @@
 #define FUTEX_WAIT	0
 #define FUTEX_WAKE	1
 #define FUTEX_WAIT_BITSET 9
+#define FUTEX_REQUEUE	3
 #define FUTEX_WAKE_OP	5
 #define FUTEX_PRIVATE	128
 /* For FUTEX_WAKE_OP: add 1 to the word. */
@@ -1409,7 +1412,8 @@ checks_6:
 	 * processor, two at least, this one included. The first one started sleeps on the gate,
 	 * which holds 0 throughout, so only a wake that finds it asleep lets it on. All of them
 	 * add to the sum at once. The kernel clears a thread's id and wakes whoever waits for
-	 * that when the thread ends.
+	 * that when the thread ends. The first one started ends only once this one sleeps on its
+	 * id, so nothing but that wake lets this one on.
 	 */
 	addr	x0, gate
 	mov	x1, #(FUTEX_WAIT | FUTEX_PRIVATE)
@@ -1656,7 +1660,10 @@ child:
 	mov	w19, #CHILD_STATUS
 	b	failed
 
-/* A thread the tenth check started. The first one sleeps until it is woken. */
+/*
+ * A thread the tenth check started. The first one sleeps until it is woken, and ends once the
+ * program sleeps on its id.
+ */
 adder:
 	cmp	x23, #1
 	b.ne	1f
@@ -1668,7 +1675,25 @@ adder:
 	mov	w19, #114
 	cbnz	x0, failed
 1:	bl	adds
-	mov	x0, #0
+	cmp	x23, #1
+	b.ne	3f
+	/*
+	 * Moving who waits on the id to the same word moves nobody, and says how many they are.
+	 * It is not private, as the wait is, and wakes nobody.
+	 */
+2:	addr	x0, ids+4
+	mov	x1, #FUTEX_REQUEUE
+	mov	x2, #0
+	mov	x3, #1
+	mov	x4, x0
+	call_kernel futex
+	mov	w19, #118
+	cmp	x0, #0
+	b.lt	failed
+	b.ne	3f
+	call_kernel sched_yield		/* it does not sleep yet */
+	b	2b
+3:	mov	x0, #0
 	call_kernel exit
 	udf	#0
 
@@ -10573,6 +10598,22 @@ inner_checked:
 	mov	x0, x25
 	mov	x1, #NUMBERS
 	call_kernel munmap
+	bl	read_right
+	bl	time_fork
+	mov	w19, #147
+	tbnz	x0, #63, check_failed
+	cbnz	x0, 1f
+	bl	read_right
+	mov	w19, #7
+	b	failed
+1:	mov	x23, x24
+	mov	x24, x0
+	str_at	wzr, child_status
+	bl	await
+	mov	x24, x23
+	mov	w19, #148
+	cmp	w0, #0x700
+	b.ne	check_failed
 	bl	gap_right
 	ldp	x29, x30, [sp], #16
 inner_unmount:
@@ -10616,6 +10657,56 @@ verity_right:
 	addr	x1, checked_line
 	ldr	x2, =(checked_line_end - checked_line)
 	call_kernel write
+	ldp	x29, x30, [sp], #16
+	ret
+
+/* Ends the program when a read of the inner numbers and a mapping made here differ in a byte. */
+read_right:
+	stp	x29, x30, [sp, #-16]!
+	addr	x1, inner_numbers
+	bl	map_numbers
+	mov	x23, x0
+	mov	x0, #0			/* for what is read */
+	mov	x1, #NUMBERS
+	mov	x2, #READ_WRITE
+	mov	x3, #MAP_OWN
+	mov	x4, #-1
+	mov	x5, #0
+	call_kernel mmap
+	mov	w19, #149
+	tbnz	x0, #63, check_failed
+	mov	x25, x0
+	mov	x0, #AT_FDCWD
+	addr	x1, inner_numbers
+	mov	x2, #0
+	mov	x3, #0
+	call_kernel openat
+	tbnz	x0, #63, check_failed
+	mov	x22, x0
+	mov	x1, x25
+	mov	x2, #NUMBERS
+	call_kernel read
+	mov	x9, #NUMBERS
+	cmp	x0, x9
+	b.ne	check_failed
+	mov	x0, x22
+	call_kernel close
+	mov	w19, #163
+	mov	x1, x25
+	mov	x2, x23
+	mov	x9, #NUMBERS
+1:	ldr	x3, [x1], #8
+	ldr	x4, [x2], #8
+	cmp	x3, x4
+	b.ne	check_failed
+	subs	x9, x9, #8
+	b.ne	1b
+	mov	x0, x25
+	mov	x1, #NUMBERS
+	call_kernel munmap
+	mov	x0, x23
+	mov	x1, #NUMBERS
+	call_kernel munmap
 	ldp	x29, x30, [sp], #16
 	ret
 

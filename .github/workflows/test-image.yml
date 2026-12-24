@@ -1327,8 +1327,8 @@ jobs:
     timeout-minutes: 45
     env:
       DSX_KERNEL_OUT: ${{ github.workspace }}/.scratch/kernel-core/out-android
-      # Android's options, and a check this test kernel alone carries (see the step below).
-      DSX_KERNEL_CONFIG: ${{ github.workspace }}/.scratch/kernel-core/hosted-test.config
+      # Android's options as they ship, with no test's work: the boot is timed on this kernel.
+      DSX_KERNEL_CONFIG: ${{ github.workspace }}/dsa/kernel/hosted.config
       CCACHE_DIR: ${{ github.workspace }}/.scratch/kernel-core/ccache
       CCACHE_BASEDIR: ${{ github.workspace }}
       CCACHE_NOHASHDIR: "1"
@@ -1364,14 +1364,6 @@ jobs:
 
       - name: Fetch the source if it is not there, and put the compiler cache to use
         run: bash .github/scripts/kernel/core-build.sh setup
-
-      # The test kernel walks PermissionController.apk read and mapped in two programs once the
-      # permission APEX is mounted, and says on the console which pages differ ("hosted mapped
-      # apk:"): system_server cannot load that APK's resources table on the kernel process.
-      - name: Add the test kernel's checks to Android's options
-        run: |
-          mkdir -p .scratch/kernel-core
-          { cat dsa/kernel/hosted.config; echo; echo CONFIG_HOSTED_TEST_MAPPED_APK=y; } > "$DSX_KERNEL_CONFIG"
 
       - name: Configure the kernel
         run: dsx/kernel/linux/build.sh config
@@ -1584,6 +1576,120 @@ jobs:
             .scratch/kernel-boot/work/logs/
             .scratch/kernel-boot/work/dsa-hostd.json
             .scratch/kernel-boot/kernel/vmlinux
+          if-no-files-found: ignore
+
+  # The same on Linux: the service as the package installs it (root with its unit's capabilities, in
+  # its AppArmor profile), and the kernel in a container as the runner's user. x86_64 only, as the
+  # kernel built above is.
+  kernel-boot-linux:
+    name: Boot the image on the kernel process (ubuntu-latest, Android ${{ matrix.android }}, x86_64)
+    needs: [image, boot-image, hosted-kernel]
+    if: ${{ !cancelled() && needs.hosted-kernel.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      # Finds the Translator build run that has the add-on.
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+    strategy:
+      fail-fast: false
+      matrix:
+        android: ${{ fromJSON(github.event_name == 'workflow_dispatch' && (inputs.android == 'all' && '["17", "16"]' || format('["{0}"]', inputs.android)) || '["17", "16"]') }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Keep the VM programs between runs
+        uses: actions/cache@v4
+        with:
+          path: .scratch/vm-programs
+          key: linux-vm-programs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('subsystems/dsa/host/platform/linux/crosvm/**', 'dsx/hal/graphics/renderer/**', 'patches/**', '.github/scripts/linux-vm/**') }}
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+
+      # Of these, only gfxstream's renderer is used here.
+      - name: Build gfxstream's renderer
+        run: bash .github/scripts/linux-vm/build-vm-programs.sh .scratch/vm-programs
+
+      - name: Keep the Rust build between runs
+        uses: Swatinem/rust-cache@v2.9.3
+        with:
+          workspaces: subsystems/dsa -> target
+          key: kernel-boot-linux
+          save-if: ${{ github.ref == 'refs/heads/develop' }}
+
+      - name: Download the kernel
+        uses: actions/download-artifact@v4
+        with:
+          name: hosted-kernel
+          path: .scratch/kernel-boot/kernel
+
+      - name: Download the image
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.android == '17' && 'boot-image' || format('boot-image-android-{0}', matrix.android) }}
+          path: .scratch/kernel-boot/image
+
+      - name: Read the image's verified boot key
+        run: |
+          image="$(ls -d "$PWD"/.scratch/kernel-boot/image/*/ | head -1)"
+          test -f "$image/system.vhdx" || { echo "::error::the downloaded image has no system.vhdx"; exit 1; }
+          jq -e '.direct_mapped.hosted_fstab_suffix and .direct_mapped.system_disk' "$image/image.json" \
+            || { echo "::error::image.json does not describe the kernel process's table and the host's copy of the system disk"; exit 1; }
+          echo "DSA_AVB_PUBLIC_KEY=$(cat .scratch/kernel-boot/image/avb-modulus.txt)" >> "$GITHUB_ENV"
+          echo "KERNEL_BOOT_IMAGE=$image" >> "$GITHUB_ENV"
+
+      # The host is built with the image's key, so it verifies the image before the boot. The program
+      # of Android's processes is static: nothing of the host's C library is in one.
+      - name: Build the host's programs
+        working-directory: subsystems/dsa
+        run: |
+          DSX_GFX_BACKEND_DIR="$GITHUB_WORKSPACE/.scratch/vm-programs/gfxstream" \
+            cargo build --release -p dsa-cli -p dsa-host-linux --features dsa-host-linux/gfxstream
+          cargo build --release -p dsa-host-kernel --bin dsa-kernel --features dsx-process/settle-dump
+          cargo rustc --release -p dsa-host-kernel --bin dsa-process --features dsx-process/settle-dump -- -C target-feature=+crt-static
+          out="$GITHUB_WORKSPACE/.scratch/kernel-boot/programs"
+          mkdir -p "$out"
+          cp target/release/{dsa,dsa-linux-hostd,dsa-compositor,dsa-gfx,dsa-devices,dsa-kernel,dsa-process} "$out/"
+
+      - name: Install a headless Wayland compositor, a keyring and a software Vulkan driver
+        timeout-minutes: 20
+        run: |
+          echo 'man-db man-db/auto-update boolean false' | sudo debconf-set-selections
+          bash "$GITHUB_WORKSPACE/.github/scripts/ci/apt-update.sh"
+          for try in 1 2 3; do
+            timeout 300 sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+              weston libxkbcommon0 mesa-vulkan-drivers libvulkan1 dbus-user-session gnome-keyring \
+              libglib2.0-bin && break
+            test "$try" -lt 3 || exit 1
+            # A runner's nearest mirror can be too slow to finish in time; the next one is asked.
+            sudo sed -i '/azure\.archive\.ubuntu\.com/d' /etc/apt/apt-mirrors.txt 2>/dev/null || true
+          done
+
+      - name: Download an add-on to install
+        run: .github/scripts/translator/download-package.sh "android${{ matrix.android }}" .scratch/kernel-boot/addon
+
+      - name: Boot Android ${{ matrix.android }} on the kernel process, open an app's window and boot with an add-on
+        timeout-minutes: 60
+        run: |
+          # Lavapipe is the only Vulkan driver on the runner; naming it keeps it so.
+          icd="$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -n 1)"
+          export VK_ICD_FILENAMES="$icd" VK_DRIVER_FILES="$icd"
+          bash .github/scripts/kernel-boot/boot-android.sh \
+            --kernel .scratch/kernel-boot/kernel/vmlinux --programs .scratch/kernel-boot/programs \
+            --image "$KERNEL_BOOT_IMAGE" --addon .scratch/kernel-boot/addon --logs .scratch/kernel-boot/logs
+
+      # Also of a boot that passed: the picture of the desktop is among them.
+      - name: Keep the kernel's console log, Android's log and the desktop's picture
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kernel-boot-linux-logs-android-${{ matrix.android }}
+          path: |
+            .scratch/kernel-boot/logs/
+          include-hidden-files: true
           if-no-files-found: ignore
 
   # The image booted under crosvm by the service, once per check, each on a runner of its own

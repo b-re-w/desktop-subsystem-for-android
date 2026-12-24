@@ -34,6 +34,7 @@
 
 use super::{Carrier, Keeper, Link, Presence, Program};
 use crate::poll::{self, Set};
+use dsx_transport::socket_path::named;
 use std::collections::HashMap;
 use std::ffi::CString;
 use std::fs::File;
@@ -390,8 +391,8 @@ pub(crate) fn put(fd: RawFd, from: *const u8, length: usize) -> Result<usize, i3
     }
 }
 
-/// A Unix socket's address for `path`, or an error that says why there is none: the path is
-/// empty, holds a zero byte, or is longer than the 107 bytes such an address holds.
+/// A Unix socket's address for `path`, as [`named`] gives it, or an error that says why there is
+/// none: the path is empty, holds a zero byte, or is longer than the 107 bytes such an address holds.
 fn socket_address(path: &Path) -> io::Result<(libc::sockaddr_un, libc::socklen_t)> {
     unix_address(path).ok_or_else(|| {
         io::Error::new(
@@ -428,13 +429,15 @@ fn unix_socket(at_once: bool) -> io::Result<OwnedFd> {
 }
 
 fn connect_to(fd: RawFd, path: &Path) -> io::Result<()> {
-    let (address, length) = socket_address(path)?;
-    // SAFETY: an address as long as is said.
-    let made = unsafe { libc::connect(fd, std::ptr::from_ref(&address).cast(), length) };
-    if made == -1 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
+    named(path, |path| {
+        let (address, length) = socket_address(path)?;
+        // SAFETY: an address as long as is said.
+        let made = unsafe { libc::connect(fd, std::ptr::from_ref(&address).cast(), length) };
+        if made == -1 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    })
 }
 
 /// Has a connect of `fd`, which waits in calls, wait for room at most as long as Windows waits
@@ -518,8 +521,8 @@ fn root_in(map: &str) -> Option<u32> {
 /// is not asked. The connection goes to the program that started the container, which is
 /// outside the namespace and sees who the other side really is
 /// (`dsx_kernel::pressure::CHECK_SERVICE`), once for each connection. Where no such program can
-/// be asked, nobody is the service. The service's place is also in a folder that only it can
-/// write to.
+/// be asked, nobody is the service. The place itself says nothing: the user's own programs may
+/// write to its folder too.
 fn kept_by(fd: RawFd, keeper: Keeper) -> bool {
     let Some(user) = poll::peer_user(fd) else {
         return false;
@@ -886,14 +889,20 @@ fn listens_path(place: &str) -> Option<PathBuf> {
 /// to, and the host's service, which every file lets in. A socket left there by a process that is
 /// gone is taken over; one that somebody listens at is not.
 fn listens_socket(path: &Path) -> io::Result<OwnedFd> {
-    let (address, length) = socket_address(path)?;
     let bind = |fd: &OwnedFd| {
-        // SAFETY: an address as long as is said.
-        unsafe { libc::bind(fd.as_raw_fd(), std::ptr::from_ref(&address).cast(), length) }
+        named(path, |path| {
+            let (address, length) = socket_address(path)?;
+            // SAFETY: an address as long as is said.
+            let made =
+                unsafe { libc::bind(fd.as_raw_fd(), std::ptr::from_ref(&address).cast(), length) };
+            if made == -1 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        })
     };
     let fd = unix_socket(true)?;
-    if bind(&fd) == -1 {
-        let error = io::Error::last_os_error();
+    if let Err(error) = bind(&fd) {
         if error.raw_os_error() != Some(libc::EADDRINUSE) {
             return Err(error);
         }
@@ -904,9 +913,7 @@ fn listens_socket(path: &Path) -> io::Result<OwnedFd> {
             }
             _ => return Err(error),
         }
-        if bind(&fd) == -1 {
-            return Err(io::Error::last_os_error());
-        }
+        bind(&fd)?;
     }
     let c_path = CString::new(path.as_os_str().as_bytes())?;
     // SAFETY: the path ends with a zero, and the socket's file was just made.

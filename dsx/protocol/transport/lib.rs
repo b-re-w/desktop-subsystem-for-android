@@ -36,6 +36,10 @@ pub mod listen_wake;
 pub mod local;
 pub mod memory;
 pub mod shared;
+// Unix sockets at paths of any length, on the hosts.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "socket_path.posix.rs"]
+pub mod socket_path;
 pub mod stop;
 pub mod stream;
 

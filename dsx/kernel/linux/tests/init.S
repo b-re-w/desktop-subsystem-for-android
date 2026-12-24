@@ -271,8 +271,10 @@
  * brings the pages around it, so a file takes a quarter as many faults as pages at most.
  * A third file has a page of zeros, which the disk leaves out: it reads as zeros, mapped and by a
  * read, a program that writes to its own copy of it changes nobody else's, and the file cannot be
- * opened to be written. The same ext4 in a file with holes from the start does all of it too, and
- * so does an EROFS there. That EROFS is also mounted from its file itself, without a loop device,
+ * opened to be written. The numbers read whole are, byte for byte, what a mapping of them shows,
+ * in this program and in another process that opens and maps the file itself. The same ext4 in a
+ * file with holes from the start does all of it too, and so does an EROFS there. That EROFS is also
+ * mounted from its file itself, without a loop device,
  * told where in it it begins, as Android mounts one in an APEX: it has the host's pages too.
  * Copies of the ext4 and the EROFS in files of /data are mounted with the host's pages too, and a
  * copy in a folder of /data that is encrypted without them. One behind dm-verity, as an updated
@@ -466,6 +468,7 @@
 #define FUTEX_WAIT	0
 #define FUTEX_WAKE	1
 #define FUTEX_WAIT_BITSET 9
+#define FUTEX_REQUEUE	3
 #define FUTEX_WAKE_OP	5
 #define FUTEX_PRIVATE	128
 /* For FUTEX_WAKE_OP: add 1 to the word. */
@@ -1229,7 +1232,8 @@ fault_after:
 	 * processor, two at least, this one included. The first one started sleeps on the gate,
 	 * which holds 0 throughout, so only a wake that finds it asleep lets it on. All of them
 	 * add to the sum at once. The kernel clears a thread's id and wakes whoever waits for
-	 * that when the thread ends.
+	 * that when the thread ends. The first one started ends only once this one sleeps on its
+	 * id, so nothing but that wake lets this one on.
 	 */
 	movl	$202, %eax		/* futex */
 	leaq	gate(%rip), %rdi
@@ -6866,6 +6870,24 @@ inner_checked:
 	movq	%r15, %rdi
 	movl	$NUMBERS, %esi
 	syscall
+	call	read_right
+	movl	$57, %eax		/* fork */
+	syscall
+	movl	$147, %ebx
+	testq	%rax, %rax
+	js	check_failed
+	jnz	1f
+	call	read_right
+	movl	$7, %ebx
+	jmp	failed
+1:	pushq	%r14
+	movq	%rax, %r14
+	movl	$0, child_status(%rip)
+	call	await
+	popq	%r14
+	movl	$148, %ebx
+	cmpl	$0x700, %eax
+	jne	check_failed
 	call	gap_right
 inner_unmount:
 	movl	$166, %eax		/* umount2 */
@@ -6875,6 +6897,56 @@ inner_unmount:
 	movl	$133, %ebx
 	testq	%rax, %rax
 	jnz	check_failed
+	ret
+
+/* Ends the program when a read of the inner numbers and a mapping made here differ in a byte. */
+read_right:
+	leaq	inner_numbers(%rip), %rdi
+	call	map_numbers
+	movq	%rax, %r13
+	movl	$9, %eax		/* mmap, for what is read */
+	xorl	%edi, %edi
+	movl	$NUMBERS, %esi
+	movl	$READ_WRITE, %edx
+	movl	$MAP_OWN, %r10d
+	movq	$-1, %r8
+	xorl	%r9d, %r9d
+	syscall
+	movl	$149, %ebx
+	cmpq	$-4095, %rax
+	jae	check_failed
+	movq	%rax, %r15
+	movl	$2, %eax		/* open, to read */
+	leaq	inner_numbers(%rip), %rdi
+	xorl	%esi, %esi
+	syscall
+	testq	%rax, %rax
+	js	check_failed
+	movq	%rax, %r12
+	xorl	%eax, %eax		/* read */
+	movq	%r12, %rdi
+	movq	%r15, %rsi
+	movl	$NUMBERS, %edx
+	syscall
+	cmpq	$NUMBERS, %rax
+	jne	check_failed
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	syscall
+	movl	$163, %ebx
+	movq	%r15, %rsi
+	movq	%r13, %rdi
+	movl	$(NUMBERS / 8), %ecx
+	repe cmpsq
+	jne	check_failed
+	movl	$11, %eax		/* munmap */
+	movq	%r15, %rdi
+	movl	$NUMBERS, %esi
+	syscall
+	movl	$11, %eax		/* munmap */
+	movq	%r13, %rdi
+	movl	$NUMBERS, %esi
+	syscall
 	ret
 
 /* Ends the program when the file whose second page is zeros is not as it was made. */
@@ -10951,7 +11023,11 @@ child:
 	movl	$CHILD_STATUS, %ebx
 	jmp	failed
 
-/* A thread the tenth check started. The first one sleeps until it is woken. */
+/*
+ * A thread the tenth check started. The first one sleeps until it is woken, and ends once the
+ * program sleeps on its id: moving who waits there to the same word moves nobody, and says how
+ * many they are.
+ */
 adder:
 	cmpq	$1, %r13
 	jne	1f
@@ -10965,7 +11041,23 @@ adder:
 	testq	%rax, %rax
 	jnz	failed
 1:	call	adds
-	movl	$60, %eax		/* exit */
+	cmpq	$1, %r13
+	jne	3f
+2:	movl	$202, %eax		/* futex */
+	leaq	ids + 4(%rip), %rdi
+	movl	$FUTEX_REQUEUE, %esi	/* not private, as the wait is */
+	xorl	%edx, %edx		/* wake nobody */
+	movl	$1, %r10d
+	movq	%rdi, %r8
+	syscall
+	movl	$118, %ebx
+	testq	%rax, %rax
+	js	failed
+	jnz	3f
+	movl	$24, %eax		/* sched_yield: it does not sleep yet */
+	syscall
+	jmp	2b
+3:	movl	$60, %eax		/* exit */
 	xorl	%edi, %edi
 	syscall
 	ud2

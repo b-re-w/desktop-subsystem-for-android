@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use dsa_host_core::adb_discovery::{
-    adb_server_port, mdns_instance_name, AdbAdvertise, AdbServerLink, AdbServerStarts,
+    adb_server_port, mdns_instance_name, AdbAdvertise, AdbServerLink, AdbServerStarts, NotHeard,
     ADB_SERVER_PORT_VARIABLE, MDNS_SERVICE_TYPE,
 };
 use dsa_host_core::queue::Bell;
@@ -107,7 +107,9 @@ pub fn adb_server_starts() -> AdbServerStarts {
             );
             ServerLog::follow(&log, bell)
                 .map(|hearing| Box::new(hearing) as Box<dyn Send>)
-                .map_err(|error| format!("adb's log {}: {error}", log.display()))
+                .map_err(|error| {
+                    NotHeard::Meanwhile(format!("adb's log {}: {error}", log.display()))
+                })
         }
     })
 }

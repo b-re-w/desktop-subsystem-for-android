@@ -312,9 +312,12 @@ impl MemorySnapshot {
     pub fn of(user: &str, android: &dyn UserAndroid, host: &dyn HostMemory) -> MemorySnapshot {
         let (processes, shared) = host.measure(user, android.vm_id().as_deref());
         let measured = Measured {
+            kernel: KERNELS.ask(user).map(|mut said| {
+                host.number_as_host(&processes, &mut said.processes);
+                said
+            }),
             processes,
             shared,
-            kernel: KERNELS.ask(user),
         };
         MemorySnapshot::new(android.guest_memory(), measured, &android.app_names())
     }
@@ -339,6 +342,11 @@ pub trait HostMemory: Send + Sync {
     /// share where the host itself counts it. `vm_id` is the runtime ID of its VM where it runs
     /// in one.
     fn measure(&self, user: &str, vm_id: Option<&str>) -> (Vec<HostProcessMemory>, Option<Shared>);
+
+    /// Gives each of `guests`, which the kernel's process named, the number its process has in
+    /// `measured`. A host whose kernel's process is in a container that numbers its processes
+    /// itself changes them; one whose numbers are already the host's says so by leaving them.
+    fn number_as_host(&self, measured: &[HostProcessMemory], guests: &mut Vec<types::GuestProcess>);
 }
 
 /// The process of each user's Android's kernel, which says when asked what Android's memory is.
@@ -1845,6 +1853,8 @@ mod tests {
         fn measure(&self, _: &str, _: Option<&str>) -> (Vec<HostProcessMemory>, Option<Shared>) {
             (Vec::new(), None)
         }
+
+        fn number_as_host(&self, _: &[HostProcessMemory], _: &mut Vec<types::GuestProcess>) {}
     }
 
     #[test]

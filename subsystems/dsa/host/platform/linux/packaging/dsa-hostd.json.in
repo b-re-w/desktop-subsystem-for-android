@@ -1,4 +1,8 @@
 {
+  "kernel_process": {
+    "program": "/usr/lib/dsa/bin/dsa-kernel",
+    "kernel": "/usr/lib/dsa/kernel/vmlinux"
+  },
   "vm_name": "dsa-android",
   "kernel": "/usr/lib/dsa/vm/@KERNEL_NAME@",
   "images_dir": "/var/lib/dsa",

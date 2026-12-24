@@ -45,7 +45,6 @@ fn main() -> std::process::ExitCode {
 
 #[cfg(target_os = "macos")]
 mod mac {
-    use std::os::unix::net::UnixStream;
     use std::path::PathBuf;
     use std::sync::{Arc, OnceLock};
 
@@ -78,7 +77,7 @@ mod mac {
 
     impl WindowManagerControl for WindowManager {
         fn runs(&mut self) -> bool {
-            UnixStream::connect(&self.socket).is_ok()
+            dsa_transport::socket_path::connect(&self.socket).is_ok()
         }
 
         fn end(&mut self) -> Result<(), String> {

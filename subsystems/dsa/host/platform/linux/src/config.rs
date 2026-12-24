@@ -20,14 +20,21 @@ use std::path::{Path, PathBuf};
 use dsa_host_core::host_config::{
     default_connect_timeout_secs, default_control_port, default_data_disk_size_gb,
     default_doze_delay_secs, default_log_port, default_processors, default_ready_timeout_secs,
-    default_stop_timeout_secs, default_true, HostConfigFile, UpdateSettings,
+    default_stop_timeout_secs, default_true, HostConfigFile, InstalledPackage, UpdateSettings,
 };
 use dsa_host_core::root_approval::FolderApprover;
 use dsa_host_core::update::policy::InstalledImage;
 use serde::Deserialize;
 
+/// The programs of an Android whose kernel is a program of this host.
+pub use dsa_host_core::host_config::InstalledKernel as KernelProcess;
+
 /// Where the configuration file is, unless `dsa-hostd` is told otherwise.
 pub const DEFAULT_CONFIG: &str = "/etc/dsa/dsa-hostd.json";
+/// What the installed package carries (`packaging/installed-package.json.in`), beside its programs
+/// ([`INSTALLED_PACKAGE_FILE`](dsa_host_core::host_config::INSTALLED_PACKAGE_FILE)).
+/// The package manager keeps an edited configuration through an upgrade and always replaces this.
+pub const INSTALLED_PACKAGE: &str = "/usr/lib/dsa/installed-package.json";
 /// Where the local API is served, which is where `dsa` looks.
 pub const DEFAULT_SOCKET: &str = "/run/dsa/host.sock";
 /// The machine's DSA folder.
@@ -83,6 +90,12 @@ pub struct HostConfig {
     /// More kernel command line, after the image's.
     #[serde(default)]
     pub kernel_cmdline: String,
+    /// Android's kernel as a program of this host, in place of a VM: `dsa-kernel`, with the
+    /// program of the guest's processes, `dsa-process`, beside it, and the kernel it runs. The
+    /// package installs all three and names them here, and in [`INSTALLED_PACKAGE`] for a
+    /// configuration from before it did. Without it, each user's Android runs in a VM.
+    #[serde(default)]
+    pub kernel_process: Option<KernelProcess>,
     /// The crosvm program; by default the one DSA's package installs beside the service.
     #[serde(default, deserialize_with = "optional_path")]
     pub crosvm: Option<PathBuf>,
@@ -285,6 +298,14 @@ impl HostConfig {
                 "test_data_disk must be an absolute path".into(),
             ));
         }
+        // The container is let into the folders of both, by their whole paths.
+        if (config.kernel_process.as_ref())
+            .is_some_and(|p| !p.program.is_absolute() || !p.kernel.is_absolute())
+        {
+            return Err(ConfigError(
+                "kernel_process must name its program and its kernel by absolute paths".into(),
+            ));
+        }
         if !config.socket.is_absolute() || !config.machine_dir.is_absolute() {
             return Err(ConfigError(
                 "socket and machine_dir must be absolute paths".into(),
@@ -293,10 +314,40 @@ impl HostConfig {
         Ok(config)
     }
 
+    /// Reads the file at `path`. The installed one ([`DEFAULT_CONFIG`]) follows what the installed
+    /// package carries ([`INSTALLED_PACKAGE`]); any other is used as it says.
     pub fn load(path: &Path) -> Result<HostConfig, ConfigError> {
+        let package = (path == Path::new(DEFAULT_CONFIG)).then(|| Path::new(INSTALLED_PACKAGE));
+        HostConfig::load_with(path, package)
+    }
+
+    fn load_with(path: &Path, package: Option<&Path>) -> Result<HostConfig, ConfigError> {
         let text = std::fs::read_to_string(path)
             .map_err(|e| ConfigError(format!("reading {}: {e}", path.display())))?;
-        HostConfig::parse(&text).map_err(|e| ConfigError(format!("{}: {e}", path.display())))
+        let mut config = HostConfig::parse(&text)
+            .map_err(|e| ConfigError(format!("{}: {e}", path.display())))?;
+        if let Some(package) = package {
+            let read = std::fs::read_to_string(package)
+                .map_err(|e| e.to_string())
+                .and_then(|text| InstalledPackage::parse(&text).map_err(|e| e.to_string()));
+            match read {
+                Ok(package) => {
+                    if let Some(note) = config.apply_package(&package) {
+                        eprintln!("{}: {note}", path.display());
+                    }
+                }
+                Err(why) => eprintln!("reading {}: {why}", package.display()),
+            }
+        }
+        Ok(config)
+    }
+
+    /// Has a configuration kept from a package that ran Android in a VM run it on the kernel
+    /// process `package` installed. Returns what it changed or found. The image needs nothing: the
+    /// store finds the package's among its complete ones.
+    pub fn apply_package(&mut self, package: &InstalledPackage) -> Option<String> {
+        let installed = package.kernel_process.as_ref()?;
+        installed.replace_vm(&mut self.kernel_process, self.kernel.as_deref())
     }
 
     pub fn settings_dir(&self) -> PathBuf {
@@ -418,6 +469,28 @@ mod tests {
     }
 
     #[test]
+    fn fr48_the_configuration_names_the_kernel_program_and_its_kernel() {
+        let none = HostConfig::parse(r#"{ "image_dir": "/a" }"#).unwrap();
+        assert_eq!(none.kernel_process, None);
+        let config = HostConfig::parse(
+            r#"{ "image_dir": "/a", "kernel_process": {
+                 "program": "/usr/lib/dsa/bin/dsa-kernel", "kernel": "/usr/lib/dsa/kernel/Image" } }"#,
+        )
+        .unwrap();
+        assert_eq!(
+            config.kernel_process,
+            Some(KernelProcess {
+                program: "/usr/lib/dsa/bin/dsa-kernel".into(),
+                kernel: "/usr/lib/dsa/kernel/Image".into(),
+            })
+        );
+        assert!(HostConfig::parse(
+            r#"{ "image_dir": "/a", "kernel_process": { "program": "dsa-kernel", "kernel": "/k" } }"#
+        )
+        .is_err());
+    }
+
+    #[test]
     fn fr14_a_configuration_without_an_image_is_refused() {
         assert!(HostConfig::parse("{}").is_err());
         assert!(HostConfig::parse(r#"{ "image_dir": "", "system_image": "" }"#).is_err());
@@ -431,6 +504,17 @@ mod tests {
 
     /// The configuration the Linux package writes (build-packages.sh fills it in).
     const PACKAGE_CONFIG: &str = include_str!("../packaging/dsa-hostd.json.in");
+    /// What it writes about itself beside its programs.
+    const PACKAGE_RECORD: &str = include_str!("../packaging/installed-package.json.in");
+
+    fn package_record() -> InstalledPackage {
+        let text = PACKAGE_RECORD
+            .replace("@IMAGE_VERSION@", "17.0.0-16373615-15")
+            .replace("@ANDROID_MAJOR@", "17")
+            .replace("@BUILD@", "1637361515");
+        assert!(!text.contains('@'), "a placeholder is left: {text}");
+        InstalledPackage::parse(&text).unwrap()
+    }
 
     fn package_config(version: &str, major: &str, build: &str) -> HostConfig {
         let text = PACKAGE_CONFIG
@@ -476,6 +560,85 @@ mod tests {
         );
         assert_eq!(config.vm_name, "dsa-android");
         assert!(config.gapps_project.is_none());
+    }
+
+    #[test]
+    fn fr48_the_packages_configuration_runs_android_on_the_kernel_process_it_installs() {
+        let config = package_config("17.0.0-16373615-15", "17", "1637361515");
+        let installed = KernelProcess {
+            program: "/usr/lib/dsa/bin/dsa-kernel".into(),
+            kernel: "/usr/lib/dsa/kernel/vmlinux".into(),
+        };
+        assert_eq!(config.kernel_process.as_ref(), Some(&installed));
+        // Its record names the same, and changes nothing in its own configuration.
+        let record = package_record();
+        assert_eq!(record.kernel_process.as_ref(), Some(&installed));
+        assert_eq!(config.clone().apply_package(&record), None);
+    }
+
+    #[test]
+    fn fr15_an_edited_configuration_from_the_vm_runs_android_on_the_installed_kernel_process() {
+        // What an older package wrote, with a line the user added, so an upgrade keeps it.
+        let old = r#"{
+            "kernel": "/usr/lib/dsa/vm/bzImage",
+            "images_dir": "/var/lib/dsa",
+            "first_image": { "version": "16.0.0-1", "android_major": 16, "build": 1 },
+            "doze_delay_secs": 90
+        }"#;
+        let mut config = HostConfig::parse(old).unwrap();
+        assert_eq!(config.kernel_process, None);
+        let record = package_record();
+        let note = config.apply_package(&record).unwrap();
+        assert!(note.contains("bzImage"), "{note}");
+        assert_eq!(config.kernel_process, record.kernel_process);
+        assert_eq!(config.doze_delay_secs, 90);
+        // Read again, nothing more changes.
+        assert_eq!(config.apply_package(&record), None);
+
+        // One the user named stays.
+        let own = old.replace(
+            r#""doze_delay_secs": 90"#,
+            r#""kernel_process": { "program": "/opt/k/dsa-kernel", "kernel": "/opt/k/vmlinux" }"#,
+        );
+        let mut config = HostConfig::parse(&own).unwrap();
+        let note = config.apply_package(&record).unwrap();
+        assert!(note.contains("keeping"), "{note}");
+        let kept = config.kernel_process.unwrap();
+        assert_eq!(kept.program, Path::new("/opt/k/dsa-kernel"));
+    }
+
+    #[test]
+    fn fr15_only_the_installed_configuration_follows_the_installed_package() {
+        let dir = std::env::temp_dir().join(format!("dsa-package-record-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (file, record) = (
+            dir.join("dsa-hostd.json"),
+            dir.join("installed-package.json"),
+        );
+        std::fs::write(&file, r#"{ "image_dir": "/a" }"#).unwrap();
+        std::fs::write(
+            &record,
+            r#"{ "first_image": { "version": "none", "android_major": 0, "build": 0 },
+                 "kernel_process": { "program": "/p/dsa-kernel", "kernel": "/p/vmlinux" } }"#,
+        )
+        .unwrap();
+        let with = HostConfig::load_with(&file, Some(&record)).unwrap();
+        assert_eq!(
+            with.kernel_process.unwrap().program,
+            Path::new("/p/dsa-kernel")
+        );
+        // A file of another place says itself what Android runs on.
+        assert_eq!(HostConfig::load(&file).unwrap().kernel_process, None);
+        // Without the record, or with one that cannot be read, the service still starts.
+        for unusable in [None, Some("{")] {
+            match unusable {
+                Some(text) => std::fs::write(&record, text).unwrap(),
+                None => std::fs::remove_file(&record).unwrap(),
+            }
+            let config = HostConfig::load_with(&file, Some(&record)).unwrap();
+            assert_eq!(config.kernel_process, None);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

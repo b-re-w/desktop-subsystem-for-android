@@ -2983,7 +2983,7 @@ impl<H: Host> Spaces for Guests<H> {
                         .start(&memory, queue_at, queue_pages, begins)
                         .ok()?;
                     starts = Some(starting);
-                    Some((Arc::new(guest), begins.host_at))
+                    Some((Arc::new(guest), begins))
                 }
                 None => None,
             };
@@ -2994,7 +2994,9 @@ impl<H: Host> Spaces for Guests<H> {
             // Another thread of the space may have started its process meanwhile: that one
             // stays, and the one started here ends when it is let go of.
             match (known.guest.clone(), fresh.take()) {
-                (None, Some((guest, host_at))) => {
+                // It registered barriers meanwhile, which a process is only started with.
+                (None, Some((_, begins))) if known.barriers != begins.barriers => continue,
+                (None, Some((guest, begins))) => {
                     // Its queue does not move while it has no process; where the host's pages
                     // are may have.
                     known.queue = Some(Changes::new(
@@ -3006,7 +3008,9 @@ impl<H: Host> Spaces for Guests<H> {
                     // What it begins with is whatever this process has, or was started with.
                     known.level = None;
                     self.level(&mut known);
-                    if let Some(address) = known.host_at.filter(|&now| Some(now) != host_at) {
+                    if let Some(address) =
+                        (known.host_at).filter(|&now| Some(now) != begins.host_at)
+                    {
                         guest.place_host(address);
                     }
                     let homed = self.adopt(space, &mut known, claim.as_ref());
