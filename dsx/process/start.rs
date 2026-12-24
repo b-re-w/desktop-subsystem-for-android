@@ -5,10 +5,9 @@
 /// The handles exist only once the process does, so this cannot come as arguments: it is the
 /// one line the new process reads from its input.
 ///
-/// On Linux the process starts with its descriptors at fixed numbers, which these name
-/// (`kernel::start_line`): `channel` holds its three sockets (the trap's, the control's
-/// and the files'), `stops` the table of passed descriptors and the bell, and `own_at` where the
-/// host's pages of the process are.
+/// On Linux the process starts with its descriptors at fixed numbers and is told of no queue
+/// (`kernel::start_line`): only `pool_len`, `barriers`, and in `own_at` where the host's pages of the
+/// process are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Start {
     /// The process's handle of the piece of the pool that holds its queue of changes. It is

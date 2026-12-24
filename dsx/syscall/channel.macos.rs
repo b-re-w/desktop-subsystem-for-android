@@ -5,7 +5,7 @@ use super::{Side, Slot};
 use crate::shared::{self, Mapping};
 use std::io::Result;
 use std::sync::atomic::AtomicU32;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const LEN: usize = 4096;
 /// Where the two sides' wake-ups are, behind the slot.
@@ -51,6 +51,11 @@ impl Shared {
         };
         // SAFETY: an atomic word, aligned, behind the slot.
         unsafe { self.memory.at(at) }
+    }
+
+    /// The time, for how long a side waits awake.
+    pub(crate) fn now(&self) -> Instant {
+        Instant::now()
     }
 
     pub(crate) fn wake(&self, side: Side) {

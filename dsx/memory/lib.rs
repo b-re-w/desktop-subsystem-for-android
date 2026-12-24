@@ -7,8 +7,10 @@
 //! process reach. Where the kernel would write a page table entry, it sends a [`Change`]
 //! instead, and the guest process's [`AddressSpace`] puts that page of the pool at the address
 //! the kernel chose: in its compartment on a host with compartments, at its own address on
-//! Linux.
+//! Linux, where the address space is in the kernel's process and acts on the guest's from
+//! outside.
 //!
+//! - `calls`: what a Linux host's kernel does in a guest process for its address space.
 //! - [`changes`]: the queue that carries the kernel's changes to a process.
 //! - [`code`]: the kernel's image file, whose code and read-only data the pool shows as pages of
 //!   the host's cache of the file.
@@ -27,9 +29,9 @@
 
 mod access;
 mod attach;
-#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-mod book;
+#[cfg(target_os = "linux")]
+#[path = "calls.linux.rs"]
+pub mod calls;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod changes;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
@@ -47,13 +49,16 @@ pub mod host_facts;
 #[cfg(target_os = "macos")]
 #[path = "mach.macos.rs"]
 mod mach;
-#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos"))]
 mod own;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod peer;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod pool;
 pub mod slots;
+#[cfg(target_os = "linux")]
+#[path = "small.linux.rs"]
+mod small;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod space;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
@@ -63,6 +68,8 @@ pub mod window;
 
 pub use access::Access;
 pub use attach::{Attach, Memory};
+#[cfg(target_os = "linux")]
+pub use calls::{Calls, Shows};
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub use changes::{Changes, Taken};
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
@@ -81,10 +88,10 @@ pub use pool::Pool;
 pub use pool::PoolFile;
 #[cfg(target_os = "macos")]
 pub use space::OwnPages;
+#[cfg(target_os = "linux")]
+pub use space::Room;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub use space::{AddressSpace, Change};
-#[cfg(target_os = "linux")]
-pub use space::{Room, FILE_NUMBERS};
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub use window::Window;
 

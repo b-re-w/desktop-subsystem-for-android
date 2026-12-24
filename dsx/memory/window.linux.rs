@@ -91,7 +91,7 @@ impl Range {
         }
         // A huge page would hold what lies between the few pages that are used.
         // SAFETY: the range is the one just mapped.
-        unsafe { crate::own::small_pages(made as u64, len) };
+        unsafe { crate::small::small_pages(made as u64, len) };
         Ok(())
     }
 

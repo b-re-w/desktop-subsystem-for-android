@@ -1,17 +1,26 @@
 //! What the trap has of an x86-64 processor: `syscall`, FS and GS, the registers and the XSAVE area
 //! of a signal's frame, and the processor's exceptions as the host's kernel tells a handler.
 
-use super::{Result, Trapped};
+use super::Trapped;
 use crate::channel::{Call, Frame, Request};
-use crate::pass::Processor;
-use std::arch::asm;
-use std::io::Error;
+use crate::own_call::own;
+use crate::pass::{Processor, MARKED};
+use std::arch::{asm, global_asm};
+use std::ops::Range;
 
 /// The processor whose calls the trap takes.
 pub(super) const THIS: Processor = Processor::X86_64;
 
 /// How many bytes of a guest thread's signal stack the host's kernel may put a frame in: all.
 pub(super) const HANDLER_STACK: usize = super::SIGNAL_STACK;
+
+/// The host's pages of a thread hold no code: the processor steps the guest's where it is.
+pub const CODE_AT: Option<u64> = None;
+
+/// The extended state the thread names ([`crate::Request::Extended`]) is the one it goes on with:
+/// whoever writes there changes it, but for these bytes, which tell the host's kernel how to read it
+/// back.
+pub const STATE_IN_PLACE: Option<Range<usize>> = Some(SW_BYTES..FXSAVE_LEN);
 
 /// What the trap has to know of the processor, found once.
 pub(super) struct Host {
@@ -45,88 +54,99 @@ impl Host {
     }
 }
 
-/// Has the host's kernel call `handler` for `signal`, and with `restart` make a call the signal
-/// broke off again.
-pub(super) fn handle(
-    signal: i32,
-    handler: extern "C" fn(i32, *mut libc::siginfo_t, *mut libc::c_void),
-    restart: bool,
-) -> Result<()> {
-    // SAFETY: a zeroed sigaction is a valid one; the fields set below are plain values.
-    let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
-    action.sa_sigaction = handler as usize;
-    // On the thread's own signal stack, with every signal held off while it runs but those of a
-    // fault: one in the handler would end the process without a word. A call the kick broke off is
-    // restarted by the host where Linux restarts calls: the handler then hands it to the guest's
-    // kernel as it stands.
-    action.sa_flags =
-        libc::SA_SIGINFO | libc::SA_ONSTACK | if restart { libc::SA_RESTART } else { 0 };
-    // SAFETY: `action.sa_mask` is this function's own.
-    unsafe { libc::sigfillset(&mut action.sa_mask) };
-    for fault in super::FAULTS {
-        // SAFETY: as above.
-        unsafe { libc::sigdelset(&mut action.sa_mask, fault) };
-    }
-    // SAFETY: `action` is a whole sigaction; no old one is asked for.
-    if unsafe { libc::sigaction(signal, &action, std::ptr::null_mut()) } != 0 {
-        return Err(Error::last_os_error());
-    }
-    Ok(())
+// Where a handler returns to: `rt_sigreturn`, marked as the filter wants it.
+global_asm!(
+    ".pushsection .text.dsx_signal_return, \"ax\", @progbits",
+    ".hidden dsx_signal_return",
+    ".globl dsx_signal_return",
+    ".type dsx_signal_return, @function",
+    // What unwinds the stack looks at the instruction before a return address.
+    "nop",
+    "dsx_signal_return:",
+    "movabs r9, {marked}",
+    "mov eax, 15",
+    "syscall",
+    ".size dsx_signal_return, . - dsx_signal_return",
+    ".popsection",
+    marked = const MARKED,
+);
+
+// long dsx_copy_own(void *into, u64 from, size_t len)
+//
+// Copies the process's own memory. 0, or 1 when it cannot be read: `copy_failed` sends the thread to
+// the end for that.
+global_asm!(
+    ".pushsection .text.dsx_copy_own, \"ax\", @progbits",
+    ".hidden dsx_copy_own",
+    ".hidden dsx_copy_own_at",
+    ".hidden dsx_copy_own_over",
+    ".hidden dsx_copy_own_failed",
+    ".globl dsx_copy_own, dsx_copy_own_at, dsx_copy_own_over, dsx_copy_own_failed",
+    ".type dsx_copy_own, @function",
+    "dsx_copy_own:",
+    "mov rcx, rdx",
+    "dsx_copy_own_at:",
+    "rep movsb",
+    "dsx_copy_own_over:",
+    "xor eax, eax",
+    "ret",
+    "dsx_copy_own_failed:",
+    "mov eax, 1",
+    "ret",
+    ".size dsx_copy_own, . - dsx_copy_own",
+    ".popsection",
+);
+
+extern "C" {
+    pub(super) fn dsx_signal_return();
+    pub(super) fn dsx_copy_own(into: *mut u8, from: u64, len: usize) -> u64;
+    fn dsx_copy_own_at();
+    fn dsx_copy_own_over();
+    fn dsx_copy_own_failed();
 }
 
-/// The most of [`super::enter`]'s extended state the thread keeps to go back to: more than any
-/// XSAVE area a processor has today (AMX's tiles make one about 11 KiB). A longer area has its
-/// first part put back, which is the state the host's own code may rely on.
-const HOME_EXTENDED: usize = 16 << 10;
+/// Whether the fault that raised `signal`, whose handler has `context`, is of a read in
+/// [`dsx_copy_own`]: it then goes on, without what it could not read.
+pub(super) fn copy_failed(signal: i32, context: &mut libc::ucontext_t) -> bool {
+    let address = |label: unsafe extern "C" fn()| label as *const () as libc::greg_t;
+    let at = &mut context.uc_mcontext.gregs[libc::REG_RIP as usize];
+    if signal == libc::SIGTRAP {
+        // A debugger watches the memory. The processor says so once it was read.
+        return (address(dsx_copy_own_at)..=address(dsx_copy_own_over)).contains(at);
+    }
+    if *at != address(dsx_copy_own_at) {
+        return false;
+    }
+    *at = address(dsx_copy_own_failed);
+    true
+}
 
-/// The registers [`super::enter`] had, to go back to when the thread ends, and its extended
-/// state: the first `home_len` bytes of `home_extended`.
+/// Makes a call that the thread's filter refuses ([`super::enter`]). The thread comes back with the
+/// guest's floating point and vector registers.
+pub(super) fn refused_call() {
+    // SAFETY: the call does not run: its handler takes the thread in, and leaves the registers as
+    // they were but for those named here.
+    unsafe {
+        asm!(
+            "syscall",
+            inlateout("rax") libc::SYS_getpid => _,
+            clobber_abi("C"),
+        );
+    }
+}
+
+/// The registers [`super::enter`] had, to go back to when the thread ends.
 pub(super) struct Kept {
     home: [libc::greg_t; 23],
-    home_extended: [u8; HOME_EXTENDED],
-    home_len: usize,
 }
 
 impl Kept {
-    pub(super) const NEW: Self = Self {
-        home: [0; 23],
-        home_extended: [0; HOME_EXTENDED],
-        home_len: 0,
-    };
+    pub(super) const NEW: Self = Self { home: [0; 23] };
 }
 
 /// The processor steps the guest's code where it is: no thread runs any in the host's pages.
 pub(super) fn in_slot(_state: &super::State, _at: u64) -> bool {
     false
-}
-
-/// A system call made by this code, which the filter lets through: what the host's kernel returns,
-/// an error's number negated. It touches nothing of the C library, which keeps its error in the
-/// thread's own data.
-///
-/// # Safety
-///
-/// The call is one the caller answers for.
-#[inline(always)]
-pub(super) unsafe fn raw(number: u64, arguments: [u64; 6]) -> u64 {
-    let result: u64;
-    // SAFETY: the caller's contract; `syscall` changes rcx and r11 and nothing else.
-    unsafe {
-        asm!(
-            "syscall",
-            inlateout("rax") number => result,
-            in("rdi") arguments[0],
-            in("rsi") arguments[1],
-            in("rdx") arguments[2],
-            in("r10") arguments[3],
-            in("r8") arguments[4],
-            in("r9") arguments[5],
-            lateout("rcx") _,
-            lateout("r11") _,
-            options(nostack),
-        );
-    }
-    result
 }
 
 const ARCH_SET_FS: u64 = 0x1002;
@@ -144,8 +164,8 @@ fn fs_base(fsgsbase: bool) -> u64 {
     let mut base = 0u64;
     // SAFETY: the host's kernel writes the base into `base`.
     unsafe {
-        raw(
-            libc::SYS_arch_prctl as u64,
+        own(
+            libc::SYS_arch_prctl,
             [
                 ARCH_GET_FS,
                 std::ptr::from_mut(&mut base) as u64,
@@ -170,15 +190,15 @@ unsafe fn set_fs_base(fsgsbase: bool, base: u64) {
         return;
     }
     // SAFETY: plain values; the caller's contract for what follows.
-    unsafe { raw(libc::SYS_arch_prctl as u64, [ARCH_SET_FS, base, 0, 0, 0, 0]) };
+    unsafe { own(libc::SYS_arch_prctl, [ARCH_SET_FS, base, 0, 0, 0, 0]) };
 }
 
 fn gs_base() -> u64 {
     let mut base = 0u64;
     // SAFETY: the host's kernel writes the base into `base`.
     unsafe {
-        raw(
-            libc::SYS_arch_prctl as u64,
+        own(
+            libc::SYS_arch_prctl,
             [
                 ARCH_GET_GS,
                 std::ptr::from_mut(&mut base) as u64,
@@ -250,7 +270,6 @@ const R: [libc::c_int; 18] = [
 /// Where in FXSAVE's area the host's kernel writes what software reads of the frame
 /// (`struct _fpx_sw_bytes`), and the magic word that says the XSAVE area follows.
 const SW_BYTES: usize = 464;
-const SW_BYTES_END: usize = 512;
 const FXSAVE_LEN: usize = 512;
 const FP_XSTATE_MAGIC1: u32 = 0x4650_5853;
 
@@ -280,8 +299,8 @@ impl Trapped<'_> {
     }
 
     /// The thread's extended state in its signal frame, as the host's kernel laid it out there:
-    /// an XSAVE area in the standard form, and the parts it holds.
-    fn extended_area(&mut self) -> Option<(&mut [u8], u64)> {
+    /// where an XSAVE area in the standard form is, its length, and the parts it holds.
+    fn extended_area(&self) -> Option<(u64, u64, u64)> {
         let area = self.context.uc_mcontext.fpregs.cast::<u8>();
         if area.is_null() {
             return None;
@@ -297,16 +316,12 @@ impl Trapped<'_> {
             )
         };
         let (len, features) = if magic == FP_XSTATE_MAGIC1 {
-            (len as usize, features)
+            (u64::from(len), features)
         } else {
             // FXSAVE alone: the x87 and SSE state.
-            (FXSAVE_LEN, 0b11)
+            (FXSAVE_LEN as u64, 0b11)
         };
-        // SAFETY: the host's kernel wrote `len` bytes there for this frame.
-        Some((
-            unsafe { std::slice::from_raw_parts_mut(area, len) },
-            features,
-        ))
+        Some((area as u64, len, features))
     }
 
     /// The call that raised SIGSYS, or `None` for one of another processor's kind.
@@ -353,76 +368,34 @@ impl Trapped<'_> {
         if frame[FRAME_GS] != gs_base() {
             // SAFETY: plain values; GS is not the host code's.
             unsafe {
-                raw(
-                    libc::SYS_arch_prctl as u64,
+                own(
+                    libc::SYS_arch_prctl,
                     [ARCH_SET_GS, frame[FRAME_GS], 0, 0, 0, 0],
                 )
             };
         }
     }
 
-    /// Writes the extended state into the kernel's memory ([`super::Thread::extended`]).
-    pub(super) fn give_extended(&mut self, at: u64, len: u64) -> (u64, u64) {
-        let memory = self.process.setup.memory;
-        match self.extended_area() {
-            Some((area, features)) if area.len() as u64 <= len => {
-                if memory.write_kernel(at, area) {
-                    (area.len() as u64, features)
-                } else {
-                    (0, features)
-                }
-            }
-            Some((_, features)) => (0, features),
-            None => (0, 0),
-        }
+    /// Where the extended state is ([`super::Thread::extended`]).
+    pub(super) fn give_extended(&mut self) -> (u64, u64, u64) {
+        self.extended_area().unwrap_or((0, 0, 0))
     }
 
-    /// Takes the extended state from the kernel's memory ([`super::Thread::set_extended`]).
+    /// Whether the thread goes on with the `len` bytes that were written at `at`
+    /// ([`super::Thread::set_extended`]).
     pub(super) fn take_extended(&mut self, at: u64, len: u64) -> bool {
-        let memory = self.process.setup.memory;
-        let Some((area, _)) = self.extended_area() else {
-            return false;
-        };
-        let Ok(len) = usize::try_from(len) else {
-            return false;
-        };
-        if len > area.len() || !(FXSAVE_LEN..=HOME_EXTENDED).contains(&len) {
-            return false;
-        }
-        // Read whole before any of it is taken, on the handler's own stack: the handler takes
-        // nothing from the heap.
-        let mut given = [0u8; HOME_EXTENDED];
-        if !memory.read_kernel(at, &mut given[..len]) {
-            return false;
-        }
-        // The words for software stay the host's: they tell it how to read the area back.
-        area[..SW_BYTES].copy_from_slice(&given[..SW_BYTES]);
-        area[SW_BYTES_END..len].copy_from_slice(&given[SW_BYTES_END..len]);
-        true
+        self.extended_area()
+            .is_some_and(|(area, most, _)| at == area && (FXSAVE_LEN as u64..=most).contains(&len))
     }
 
-    /// Keeps the registers and the extended state of the code that entered the thread.
+    /// Keeps the registers of the code that entered the thread.
     pub(super) fn keep_home(&mut self) {
         self.state.kept.home = self.context.uc_mcontext.gregs;
-        let mut home = [0u8; HOME_EXTENDED];
-        let mut home_len = 0;
-        if let Some((area, _)) = self.extended_area() {
-            home_len = area.len().min(HOME_EXTENDED);
-            home[..home_len].copy_from_slice(&area[..home_len]);
-        }
-        self.state.kept.home_extended = home;
-        self.state.kept.home_len = home_len;
     }
 
     /// Has the thread go on where it was entered, with what [`Trapped::keep_home`] kept.
     pub(super) fn go_home(&mut self) {
         self.context.uc_mcontext.gregs = self.state.kept.home;
-        let home = self.state.kept.home_extended;
-        let home_len = self.state.kept.home_len;
-        if let Some((area, _)) = self.extended_area() {
-            let len = area.len().min(home_len);
-            area[..len].copy_from_slice(&home[..len]);
-        }
     }
 
     /// The processor steps one instruction itself, by the flag in RFLAGS that the kernel sets: the

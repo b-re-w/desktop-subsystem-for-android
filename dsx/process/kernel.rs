@@ -149,13 +149,6 @@ impl Control {
     pub fn settle(&self) -> bool {
         self.done(Reply::Apply)
     }
-
-    /// Has the process let go of the pages of the host's at `at`, of a thread that ended, and
-    /// returns once its host thread is gone from them ([`Reply::Release`]). `false` when the
-    /// process is gone, and with it the thread.
-    pub fn release(&self, at: u64) -> bool {
-        self.done(Reply::Release(at))
-    }
 }
 
 /// Asks for a socket of the process's on `channel`, whose thread waits for the kernel's answer,

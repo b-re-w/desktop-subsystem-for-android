@@ -192,7 +192,7 @@ impl Running {
     fn give(&self, pipe: &OwnedFd, question: Question) -> Result<()> {
         let held = locked(&self.held);
         let (socket, _) = held.open.as_ref().ok_or(ErrorKind::BrokenPipe)?;
-        let sent = crate::kernel::send(socket, &[question as u8], Some(pipe.as_raw_fd()));
+        let sent = crate::handover::send(socket, &[question as u8], Some(pipe.as_raw_fd()));
         sent.map_err(|error| match error.raw_os_error() {
             // More descriptors are on their way than the host lets the user have.
             Some(libc::ETOOMANYREFS) => ErrorKind::WouldBlock.into(),
@@ -296,7 +296,7 @@ pub(crate) fn run() -> i32 {
                 .unwrap_or_else(|held| held.into_inner());
         }
         // SAFETY: the input is this process's own socket, and only this thread reads it.
-        let came = unsafe { crate::guest::receive(libc::STDIN_FILENO, 3, false) };
+        let came = unsafe { crate::handover::receive(libc::STDIN_FILENO, 3, false) };
         let Some((kind, pipe)) = came else { break };
         *locked(&open.count) += 1;
         let one = One(open.clone());

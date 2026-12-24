@@ -1,0 +1,140 @@
+//! What an address space on Linux has the host's kernel do in its guest process: map, move and
+//! protect memory there, and copy between it and the pool.
+//!
+//! The address space ([`crate::AddressSpace`]) is in the kernel's process, which decides, and the
+//! guest process is another one. The host's kernel changes a process's memory map only for a
+//! thread of that process, so whoever starts the guest processes gives the address space a
+//! [`Calls`] that has such a thread make them.
+
+use crate::{Access, PAGE};
+use std::io::{Error, ErrorKind, Result};
+use std::os::fd::{FromRawFd, OwnedFd, RawFd};
+
+/// No access: any touch of the pages fails.
+pub const NO_ACCESS: Access = Access {
+    read: false,
+    write: false,
+    execute: false,
+};
+
+/// What a mapping shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shows {
+    /// Nothing. It only keeps the addresses taken, with no memory set aside for it.
+    Nothing,
+    /// Private memory of the process's, all zeros.
+    Fresh,
+    /// The pool's bytes from here on, shared.
+    Pool(u64),
+    /// A file with no bytes ([`empty_file`]): also a debugger's read of it fails.
+    Empty,
+    /// The bytes from `at` of the file that was given as `number` ([`Calls::give_file`]), shared.
+    File { number: u32, at: u64 },
+}
+
+impl Shows {
+    /// The flags of its mapping, at an address the caller chose.
+    pub fn flags(self) -> libc::c_int {
+        libc::MAP_FIXED
+            | match self {
+                Shows::Nothing => libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE,
+                Shows::Fresh => libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+                Shows::Empty => libc::MAP_SHARED | libc::MAP_NORESERVE,
+                Shows::Pool(_) | Shows::File { .. } => libc::MAP_SHARED,
+            }
+    }
+}
+
+/// The calls an address space needs made in its guest process. Every address and length is in
+/// whole pages, and names only what the kernel says is the guest's, or the address space's own
+/// room ([`crate::Room`]).
+///
+/// They are made in the order they are asked for. One may be made later than it is asked for, as
+/// long as it is made before [`Calls::finish`] returns: its error is then the answer of a later
+/// call or of `finish`. Whoever sees an error lets the process end, since nobody knows which of
+/// the calls after it were made.
+pub trait Calls: Send {
+    /// Maps `shows` at `address` in place of what is there.
+    fn map(&mut self, address: u64, len: u64, access: Access, shows: Shows) -> Result<()>;
+
+    /// Changes what the guest's code may do with the pages. What is in them stays.
+    fn protect(&mut self, address: u64, len: u64, access: Access) -> Result<()>;
+
+    /// Moves the private pages at `from` to `to` in place of what is there, without copying them.
+    /// `from` keeps an empty mapping of the same kind: were it free for a moment, another mapping
+    /// could land there.
+    fn move_pages(&mut self, from: u64, len: u64, to: u64) -> Result<()>;
+
+    /// Copies the process's bytes at `from` into the pool at `at`.
+    fn save(&mut self, from: u64, len: u64, at: u64) -> Result<()>;
+
+    /// Copies the pool's bytes at `at` to `to` in the process.
+    fn load(&mut self, at: u64, len: u64, to: u64) -> Result<()>;
+
+    /// Has the pool's bytes at `at` read as zeros, with no memory behind them.
+    fn zero(&mut self, at: u64, len: u64) -> Result<()>;
+
+    /// Has [`Shows::File`] with `number` show the calling process's `file` from now on.
+    fn give_file(&mut self, number: u32, file: RawFd) -> Result<()>;
+
+    /// Lets go of what [`Calls::give_file`] gave. The pages already mapped from it stay.
+    fn take_file(&mut self, number: u32) -> Result<()>;
+
+    /// Returns once every call asked for was made.
+    fn finish(&mut self) -> Result<()>;
+}
+
+/// What the guest's code may do with a page, as the host's mappings say it.
+pub fn protection(access: Access) -> libc::c_int {
+    (if access.read { libc::PROT_READ } else { 0 })
+        | (if access.write { libc::PROT_WRITE } else { 0 })
+        | (if access.execute { libc::PROT_EXEC } else { 0 })
+}
+
+/// Refuses the `len` bytes from `at` of `file` when they go past the page its end is in: a touch
+/// of them would end the process that has them mapped.
+pub fn within_file(file: RawFd, at: u64, len: u64) -> Result<()> {
+    // SAFETY: the structure is plain data, and zero is a valid value of it.
+    let mut about: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: the call writes at most the structure to `about`; a value that is no descriptor
+    // of this process makes it fail.
+    if unsafe { libc::fstat(file, &mut about) } != 0 {
+        return Err(Error::last_os_error());
+    }
+    let pages = (about.st_size as u64).div_ceil(PAGE) * PAGE;
+    if at.checked_add(len).is_none_or(|end| end > pages) {
+        return Err(Error::new(
+            ErrorKind::UnexpectedEof,
+            "the pages are past the end of the file",
+        ));
+    }
+    Ok(())
+}
+
+/// A file in memory that has no bytes ([`Shows::Empty`]).
+pub fn empty_file() -> Result<OwnedFd> {
+    // SAFETY: the name ends in a zero byte; the flags are plain values.
+    let made = unsafe { libc::memfd_create(c"shelf".as_ptr(), libc::MFD_CLOEXEC) };
+    if made < 0 {
+        return Err(Error::last_os_error());
+    }
+    // SAFETY: the descriptor was made above and is this function's own.
+    Ok(unsafe { OwnedFd::from_raw_fd(made) })
+}
+
+/// Has `call` move the `len` bytes at `from` to `to`, whole or else page by page: the host moves
+/// only what one mapping of its holds, and pages that came to lie side by side from different
+/// places may be in several.
+pub fn move_whole_or_by_page(
+    from: u64,
+    len: u64,
+    to: u64,
+    mut call: impl FnMut(u64, u64, u64) -> Result<()>,
+) -> Result<()> {
+    match call(from, len, to) {
+        Err(error) if error.raw_os_error() == Some(libc::EFAULT) && len > PAGE => {
+            (0..len / PAGE).try_for_each(|page| call(from + page * PAGE, PAGE, to + page * PAGE))
+        }
+        moved => moved,
+    }
+}

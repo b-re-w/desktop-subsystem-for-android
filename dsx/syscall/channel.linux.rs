@@ -1,27 +1,42 @@
 //! A channel's shared memory and its two wake-ups on Linux: a file in memory that both
 //! processes map, and the host's futex on each side's own word of it. A side that sleeps waits
 //! on its word while the word says it sleeps; the other side clears the word and wakes it.
+//!
+//! Both sides make their calls without the C library, and as a guest thread's filter lets them run
+//! ([`crate::pass`]): the thread's side runs under one.
 
 use super::{Side, Slot};
+use crate::own_call::{on_descriptor, own};
 use std::io::{Error, Result};
 use std::os::fd::IntoRawFd;
 use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 use std::time::Duration;
 
 const LEN: usize = 4096;
-const _: () = assert!(std::mem::size_of::<Slot>() <= LEN);
+/// The file's length: the page both sides use, and one that only a guest process on an ARM64 host
+/// maps ([`crate::trap::CODE_AT`]). Neither takes memory before it is touched.
+const FILE_LEN: u64 = 2 * LEN as u64;
+
+/// The page's end holds what the thread's side says last ([`super::Channel::last_words`]): how long
+/// it is, and the text.
+const LAST: usize = LEN - 512;
+const LAST_MOST: usize = 512 - 8;
+const _: () = assert!(std::mem::size_of::<Slot>() <= ENDED);
+
+/// The word before it is the id of the thread that has the channel, for as long as the thread lives
+/// ([`super::Channel::ended_at`]).
+const ENDED: usize = LAST - 8;
 
 /// The descriptor a channel has no use for in its handles: one file is all it needs.
 const NONE: usize = usize::MAX;
 
 pub(crate) struct Shared {
+    /// The channel's file, -1 for a page that somebody else mapped and keeps.
     file: libc::c_int,
     view: *mut Slot,
     /// The process's bell, which this side rings when it asks while the kernel let its thread go
     /// ([`super::AWAY`]); -1 for none.
     bell: AtomicI32,
-    /// The view is at an address its opener chose, which keeps an empty mapping when it goes.
-    placed: bool,
 }
 
 // SAFETY: the view is only reached through `Slot`'s atomics, and the descriptor is of a file
@@ -33,7 +48,7 @@ unsafe impl Sync for Shared {}
 impl Shared {
     pub(crate) fn create() -> Result<Self> {
         // The other process is given a descriptor of its own, and may not change the length.
-        let file = dsx_memory::fixed_file(c"channel", LEN as u64, false)?;
+        let file = dsx_memory::fixed_file(c"channel", FILE_LEN, cfg!(target_arch = "aarch64"))?;
         // SAFETY: the descriptor is owned by the result.
         unsafe { Self::open([file.into_raw_fd() as usize, NONE, NONE]) }
     }
@@ -43,31 +58,14 @@ impl Shared {
     /// `handles[0]` is this process's own descriptor of a channel's file of at least `LEN`
     /// bytes, as [`Shared::handles`] gives it. The result owns it.
     pub(crate) unsafe fn open(handles: [usize; 3]) -> Result<Self> {
-        // SAFETY: the caller's contract.
-        unsafe { Self::open_at(handles, None) }
-    }
-
-    /// [`Shared::open`], mapped exactly at `at` when it is given, in place of what is there: the
-    /// host process of a guest process keeps everything of its own among its pages of the host
-    /// (`[host]`). Its page keeps an empty mapping when the channel goes.
-    ///
-    /// # Safety
-    ///
-    /// As [`Shared::open`]; the page at `at` is the caller's to replace.
-    pub(crate) unsafe fn open_at(handles: [usize; 3], at: Option<u64>) -> Result<Self> {
         let file = handles[0] as libc::c_int;
-        let (address, fixed) = match at {
-            Some(at) => (at as *mut libc::c_void, libc::MAP_FIXED),
-            None => (std::ptr::null_mut(), 0),
-        };
-        // SAFETY: a new shared mapping of the file, where the caller said or anywhere the host
-        // chooses.
+        // SAFETY: a new shared mapping of the file, wherever the host chooses.
         let view = unsafe {
             libc::mmap(
-                address,
+                std::ptr::null_mut(),
                 LEN,
                 libc::PROT_READ | libc::PROT_WRITE,
-                libc::MAP_SHARED | fixed,
+                libc::MAP_SHARED,
                 file,
                 0,
             )
@@ -82,8 +80,49 @@ impl Shared {
             file,
             view: view.cast(),
             bell: AtomicI32::new(-1),
-            placed: at.is_some(),
         })
+    }
+
+    /// The channel whose page is at `at` already, and stays there: this value neither unmaps it nor
+    /// closes its file.
+    ///
+    /// # Safety
+    ///
+    /// The page is mapped there, for reading and writing, for as long as the result is used.
+    unsafe fn mapped(at: u64) -> Self {
+        Self {
+            file: -1,
+            view: at as *mut Slot,
+            bell: AtomicI32::new(-1),
+        }
+    }
+
+    /// Nanoseconds on a clock that only goes on, for how long a side waits awake.
+    pub(crate) fn now(&self) -> Duration {
+        let mut now = [0u64; 2];
+        let clock = [
+            libc::CLOCK_MONOTONIC as u64,
+            std::ptr::from_mut(&mut now) as u64,
+            0,
+            0,
+            0,
+            0,
+        ];
+        // SAFETY: the call writes the two words, a `timespec` of the host's.
+        unsafe {
+            if self.file < 0 {
+                // A guest process has no function of the host's for it where the C library looks.
+                own(libc::SYS_clock_gettime, clock);
+            } else {
+                libc::clock_gettime(libc::CLOCK_MONOTONIC, now.as_mut_ptr().cast());
+            }
+        }
+        Duration::new(now[0], now[1] as u32)
+    }
+
+    fn word_at(&self, at: usize) -> &AtomicU32 {
+        // SAFETY: within the page, behind the slot, aligned; any bytes are an atomic word.
+        unsafe { &*self.view.cast::<u8>().add(at).cast::<AtomicU32>() }
     }
 
     pub(crate) fn ring(&self) {
@@ -94,8 +133,9 @@ impl Shared {
         let one = 1u64;
         // The bell is an eventfd: its count goes up by one, and whoever waits on it wakes. A
         // count that is full already wakes them as well.
+        let write = [bell as u64, std::ptr::from_ref(&one) as u64, 8, 0, 0, 0];
         // SAFETY: the eight bytes live for the call; the descriptor is open while `self` is used.
-        unsafe { libc::write(bell, std::ptr::from_ref(&one).cast(), 8) };
+        unsafe { on_descriptor(libc::SYS_write, write) };
     }
 
     pub(crate) fn rings(&self, bell: usize) {
@@ -126,13 +166,8 @@ impl Shared {
         // a file two processes map.
         // SAFETY: the word is mapped for as long as `self` lives; the call only wakes.
         unsafe {
-            libc::syscall(
-                libc::SYS_futex,
-                self.word(side).as_ptr(),
-                libc::FUTEX_WAKE,
-                1,
-                std::ptr::null::<libc::timespec>(),
-            );
+            let word = self.word(side).as_ptr() as u64;
+            own(libc::SYS_futex, [word, libc::FUTEX_WAKE as u64, 1, 0, 0, 0]);
         }
     }
 
@@ -143,59 +178,138 @@ impl Shared {
             tv_sec: most.as_secs() as libc::time_t,
             tv_nsec: most.subsec_nanos() as libc::c_long,
         });
-        let time = time.as_ref().map_or(std::ptr::null(), std::ptr::from_ref);
+        let at = time.as_ref().map_or(std::ptr::null(), std::ptr::from_ref);
         // The word says 1 while this side sleeps; once the other side clears it the wait does
         // not start, or ends.
         // SAFETY: the word is mapped for as long as `self` lives, and `time` outlives the call.
         let done = unsafe {
-            libc::syscall(
+            let word = self.word(side).as_ptr() as u64;
+            own(
                 libc::SYS_futex,
-                self.word(side).as_ptr(),
-                libc::FUTEX_WAIT,
-                1,
-                time,
+                [word, libc::FUTEX_WAIT as u64, 1, at as u64, 0, 0],
             )
         };
-        done == 0 || Error::last_os_error().raw_os_error() != Some(libc::ETIMEDOUT)
+        std::hint::black_box(&time);
+        done != (-i64::from(libc::ETIMEDOUT)) as u64
     }
 }
 
 impl Drop for Shared {
     fn drop(&mut self) {
-        // SAFETY: the mapping and the descriptor are this value's own. A view at a chosen
-        // address leaves an empty mapping that takes no memory, so the address is never free
-        // for something else to land on.
+        if self.file < 0 {
+            return;
+        }
+        // SAFETY: the mapping and the descriptor are this value's own.
         unsafe {
-            if self.placed {
-                libc::mmap(
-                    self.view.cast(),
-                    LEN,
-                    libc::PROT_NONE,
-                    libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE | libc::MAP_FIXED,
-                    -1,
-                    0,
-                );
-            } else {
-                libc::munmap(self.view.cast(), LEN);
-            }
+            libc::munmap(self.view.cast(), LEN);
             libc::close(self.file);
         }
     }
 }
 
 impl super::Channel {
-    /// [`super::Channel::open`] with the channel's page exactly at `at`, in place of what is
-    /// there, which keeps an empty mapping when the channel goes: the host process of a guest
-    /// process keeps everything of its own among its pages of the host.
+    /// The channel whose page is mapped at `at` already, and is somebody else's to unmap: the
+    /// thread's side in a guest process, whose memory the thread cannot change.
     ///
     /// # Safety
     ///
-    /// As [`super::Channel::open`]; the page at `at` is the caller's to replace.
-    pub unsafe fn open_at(handles: [usize; 3], spin: Duration, at: u64) -> std::io::Result<Self> {
-        Ok(Self {
+    /// The page is mapped there, for reading and writing, for as long as the result is used.
+    pub unsafe fn mapped(at: u64, spin: Duration) -> Self {
+        Self {
             // SAFETY: the caller's contract.
-            shared: unsafe { Shared::open_at(handles, Some(at))? },
+            shared: unsafe { Shared::mapped(at) },
             spin,
-        })
+        }
+    }
+
+    /// Where in the channel's page the word is that holds the id of the guest thread that has the
+    /// channel, and 0 once that thread is gone from the host. The host's kernel writes it and wakes
+    /// who waits for it, as the thread was made to have it do (`CLONE_CHILD_CLEARTID`).
+    pub const ENDED_AT: u64 = ENDED as u64;
+
+    /// Says that a thread is about to have the channel, whose end [`Channel::ended`] waits for.
+    ///
+    /// [`Channel::ended`]: super::Channel::ended
+    pub fn begins(&self) {
+        // Any number but 0: the thread's own takes its place.
+        self.shared.word_at(ENDED).store(1, Ordering::SeqCst);
+    }
+
+    /// Returns once the thread that has the channel ([`super::Channel::begins`]) is gone from the
+    /// host, or its process.
+    pub fn ended(&self) {
+        let word = self.shared.word_at(ENDED);
+        loop {
+            let now = word.load(Ordering::SeqCst);
+            if now == 0 {
+                return;
+            }
+            let wait = [
+                word.as_ptr() as u64,
+                libc::FUTEX_WAIT as u64,
+                u64::from(now),
+                0,
+                0,
+                0,
+            ];
+            // SAFETY: the word is mapped for as long as `self` lives.
+            unsafe { own(libc::SYS_futex, wait) };
+        }
+    }
+
+    /// The thread's process is gone, and its host threads with it: nobody waits for one any more
+    /// ([`super::Channel::ended`]).
+    pub fn process_ended(&self) {
+        let word = self.shared.word_at(ENDED);
+        word.store(0, Ordering::SeqCst);
+        let every = i32::MAX as u64;
+        let wake = [
+            word.as_ptr() as u64,
+            libc::FUTEX_WAKE as u64,
+            every,
+            0,
+            0,
+            0,
+        ];
+        // SAFETY: the word is mapped for as long as `self` lives.
+        unsafe { own(libc::SYS_futex, wake) };
+    }
+
+    /// Leaves `pieces` for the kernel's side as why the process cannot go on, as far as there is
+    /// room.
+    pub fn say_last(&self, pieces: &[&str]) {
+        let mut len = 0;
+        for byte in pieces.iter().flat_map(|piece| piece.bytes()) {
+            if len == LAST_MOST {
+                break;
+            }
+            // SAFETY: within the page's end, which holds nothing else.
+            unsafe {
+                self.shared
+                    .view
+                    .cast::<u8>()
+                    .add(LAST + 8 + len)
+                    .write_volatile(byte)
+            };
+            len += 1;
+        }
+        (self.shared.word_at(LAST)).store(len as u32, Ordering::Release);
+    }
+
+    /// What the thread's side left ([`super::Channel::say_last`]). The guest's code can write there
+    /// too, so what could move a terminal's cursor or change its colours is spelled out.
+    pub fn last_words(&self) -> Option<String> {
+        let len = self.shared.word_at(LAST).load(Ordering::Acquire) as usize;
+        let bytes: Vec<u8> = (0..len.min(LAST_MOST))
+            // SAFETY: within the page's end.
+            .map(|at| unsafe {
+                self.shared
+                    .view
+                    .cast::<u8>()
+                    .add(LAST + 8 + at)
+                    .read_volatile()
+            })
+            .collect();
+        (!bytes.is_empty()).then(|| bytes.escape_ascii().to_string())
     }
 }

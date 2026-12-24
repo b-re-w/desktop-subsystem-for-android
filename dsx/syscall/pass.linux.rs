@@ -1,21 +1,44 @@
 //! The seccomp filters of a guest process on Linux, made from the list of calls that pass.
 //!
 //! Every thread of a guest process has the first filter ([`filter`]) from before the guest's
-//! first instruction on: it lets the host's kernel carry out the calls the list sends there, and
-//! a call of the process's own host code, and has the host's kernel raise SIGSYS for every other
-//! call. A thread whose guest program adds a seccomp filter of its own, or that a debugger
-//! follows, or that is in a time namespace, gets one more ([`narrowing`]), which raises SIGSYS for
-//! the passed calls that must reach the guest's kernel on that thread after all. The host's kernel runs every filter a thread has,
-//! and SIGSYS wins over letting a call run.
+//! first instruction on. It answers from the call's number and its arguments, and from nothing
+//! else: the guest's code runs in the same addresses as the process's own host code, may jump
+//! into it with any registers and may write whatever that code reads, so where a call comes from
+//! says nothing about who asked for it. What a thread may have the host's kernel do is therefore a
+//! fixed list, whoever asks:
+//!
+//! - what the guest's code calls and the host's kernel carries out at once, with none of the
+//!   program's memory ([`Route::Host`]);
+//! - with a mark in the upper half of an argument that the host's kernel does not look at
+//!   ([`marked`]), what the handler of SIGSYS makes: the calls of the list, on a descriptor below
+//!   the process's own alone, the requests of graphics devices ([`GRAPHICS`]), and the few calls
+//!   that a handler needs to wait, to come back and to end ([`own_calls`]).
+//!
+//! Everything else raises SIGSYS, whatever its arguments are.
+//!
+//! The mark is no secret and guards nothing. It tells a call that the handler looked at from one
+//! that the guest's code makes in its own name, which has to reach the handler to be looked at. Code
+//! that forges it has a listed call run that the guest's kernel would have refused or seen: a
+//! read or a write that its own seccomp filter forbids, or that a lease, a freeze or a limit of the
+//! guest's holds back, on a descriptor it was passed, and a request of a graphics device that
+//! Android's own policy denies the app. For those the guest's kernel is no boundary against a
+//! hostile program. What holds is the host's kernel, by how the descriptor was opened: a file is
+//! passed only when it is open for no more than the guest may do ([`opened_within`]), and of a
+//! graphics device only its render node ([`may_be_given`]).
+//!
+//! A thread whose guest program adds a seccomp filter of its own, or that a debugger follows, or
+//! that is in a time namespace, gets one more ([`narrowing`]), which raises SIGSYS for the calls of
+//! the guest's code that must reach the guest's kernel on that thread after all. The host's kernel
+//! runs every filter a thread has, and SIGSYS wins over letting a call run.
 
 use super::{
-    arch_word, bpf, first_argument, Instruction, List, Narrowed, Processor, Route, Test,
+    arch_word, bpf, first_argument, Instruction, List, Narrowed, Processor, Route, Test, IOCTL,
     NARROWED_WORDS, READ, READ_AT, VERDICT_ALLOW, WRITE, WRITE_AT,
 };
 use std::fs::File;
 use std::io::{Error, Result};
-use std::ops::Range;
 use std::os::fd::AsRawFd;
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
 
 /// The host's kernel raises SIGSYS on the thread, and the call does not run.
 const TRAP: u32 = 0x0003_0000;
@@ -83,8 +106,118 @@ const TRAP_LEN: usize = 2;
 /// What `seccomp_data` holds, by its place.
 const NR: u32 = 0;
 const ARCH: u32 = 4;
-const IP_LOW: u32 = 8;
-const IP_HIGH: u32 = 12;
+
+/// What a call of the handler's has in the upper half of an argument that the host's kernel takes
+/// 32 bits of or none ([`marked`]). A pointer or a sign never looks like it.
+const MARK: u32 = 0x5d5a_d5a5;
+
+/// The argument that a call by a descriptor is marked in: the descriptor, an `int`.
+const MARKED_DESCRIPTOR: usize = 0;
+/// The argument that any other call is marked in. None of the calls here has a sixth but futex(),
+/// whose own is 32 bits.
+const MARKED_LAST: usize = 5;
+
+/// How many descriptor numbers right below the process's own are the kernel's to use: the guest
+/// has none there, and calls that the kernel has a thread make may name them ([`filter`]). The last
+/// of them is the bell ([`crate::Channel::rings`]).
+pub const LENT: u64 = 64;
+
+/// `arguments` as the handler of SIGSYS makes the call `number` with them, on a descriptor
+/// (`by_descriptor`) or not.
+pub fn marked(by_descriptor: bool, mut arguments: [u64; 6]) -> [u64; 6] {
+    let at = if by_descriptor {
+        MARKED_DESCRIPTOR
+    } else {
+        MARKED_LAST
+    };
+    arguments[at] = arguments[at] & u64::from(u32::MAX) | u64::from(MARK) << 32;
+    arguments
+}
+
+/// The last argument of a marked call that has fewer than six.
+pub const MARKED: u64 = (MARK as u64) << 32;
+
+/// The type of a graphics device's requests (`DRM_IOCTL_BASE`), whose drivers number their own.
+const DRM: u32 = b'd' as u32;
+
+/// The requests of a graphics device that only the holder of a screen has a use for, by number: a
+/// range each. The host's kernel refuses them on a render node, which is all a guest process has.
+const SCREEN_REQUESTS: [(u32, u32); 4] = [
+    // GEM_FLINK and GEM_OPEN: a buffer by a name that every program can guess.
+    (0x0a, 0x0b),
+    // AUTH_MAGIC.
+    (0x11, 0x11),
+    // SET_MASTER and DROP_MASTER.
+    (0x1e, 0x1f),
+    // The modes of a screen, up to the first request of a shared object.
+    (0xa0, 0xbe),
+];
+
+/// The other requests that a passed file of graphics takes, whole: those of a shared buffer
+/// (`linux/dma-buf.h`: SYNC, SET_NAME twice, EXPORT_SYNC_FILE, IMPORT_SYNC_FILE) and of a fence
+/// (`linux/sync_file.h`: MERGE, FILE_INFO, SET_DEADLINE). Other drivers use the same letters.
+const GRAPHICS: [u32; 8] = [
+    0x4008_6200,
+    0x4004_6201,
+    0x4008_6201,
+    0xc008_6202,
+    0x4008_6203,
+    0xc030_3e03,
+    0xc038_3e04,
+    0x4010_3e05,
+];
+
+/// What a marked call of [`own_calls`] may be: any, or one whose arguments are of these.
+type Limits = &'static [(usize, &'static [u32])];
+
+/// The calls that the handler of SIGSYS makes for itself and for the kernel and that the list does
+/// not name, by number.
+///
+/// - rt_sigprocmask(), rt_sigreturn() and sigaltstack(): it begins and ends.
+/// - arch_prctl() on x86-64: FS and GS, where the processor has no instruction for them.
+/// - exit() and exit_group().
+/// - seccomp(): one more filter for this thread alone. It can only take away.
+/// - futex_waitv(), futex_wait() and futex_requeue(): the guest's kernel has the thread wait for a
+///   futex of the program's own.
+/// - prctl() on ARM64: whether the host's kernel takes this thread's tagged addresses.
+fn own_calls(processor: Processor) -> &'static [(u32, Limits)] {
+    const FILTER: Limits = &[(0, &[1]), (1, &[0])];
+    const X86_64: [(u32, Limits); 10] = [
+        (14, &[]),
+        (15, &[]),
+        (60, &[]),
+        (131, &[]),
+        (158, &[(0, &[0x1001, 0x1002, 0x1003, 0x1004])]),
+        (231, &[]),
+        (317, FILTER),
+        (449, &[]),
+        (455, &[]),
+        (456, &[]),
+    ];
+    const ARM64: [(u32, Limits); 10] = [
+        (93, &[]),
+        (94, &[]),
+        (132, &[]),
+        (135, &[]),
+        (139, &[]),
+        (167, &[(0, &[55]), (1, &[0, 1])]),
+        (277, FILTER),
+        (449, &[]),
+        (455, &[]),
+        (456, &[]),
+    ];
+    match processor {
+        Processor::X86_64 => &X86_64,
+        Processor::Arm64 => &ARM64,
+    }
+}
+
+/// What the handler has futex() do that the guest's code may not: to wait on and to wake the shared
+/// word of a channel ([`crate::channel`]), and what the guest's kernel has the thread do with a
+/// futex of the program's own.
+const FUTEX_MARKED: &[u32] = &[
+    0, 1, 128, 129, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141,
+];
 
 fn argument_low(argument: usize) -> u32 {
     16 + 8 * argument as u32
@@ -192,38 +325,6 @@ impl Writer {
     }
 }
 
-/// Lets a call made from the host process's own code through: from its pages, `host`. The filter
-/// sees the address after the call's instruction, which is in the pages or just past them.
-fn allow_host_code(writer: &mut Writer, host: &Range<u64>) {
-    let allow = writer.label();
-    let guest = writer.label();
-    let below_end = writer.label();
-    at_least(writer, host.start.saturating_add(1), below_end, guest);
-    writer.here(below_end);
-    at_least(writer, host.end.saturating_add(1), guest, allow);
-    writer.here(allow);
-    writer.ret(VERDICT_ALLOW);
-    writer.here(guest);
-}
-
-/// On to `yes` when the address of the call is `value` or above, to `no` when not.
-fn at_least(writer: &mut Writer, value: u64, yes: Label, no: Label) {
-    let (high, low) = ((value >> 32) as u32, value as u32);
-    writer.load(IP_HIGH);
-    if low == 0 {
-        writer.jump(bpf::JGE, high, yes, no);
-    } else {
-        let same = writer.label();
-        let low_word = writer.label();
-        writer.jump(bpf::JGT, high, yes, same);
-        writer.here(same);
-        writer.jump(bpf::JEQ, high, low_word, no);
-        writer.here(low_word);
-        writer.load(IP_LOW);
-        writer.jump(bpf::JGE, low, yes, no);
-    }
-}
-
 /// Checks the architecture: a call of another processor's kind goes to the guest's kernel's host
 /// code, which reports it as the fault it would be there.
 fn check_arch(writer: &mut Writer, processor: Processor) {
@@ -298,13 +399,19 @@ fn when_holds(writer: &mut Writer, when: &[Vec<Test>], answer: &[Instruction]) {
     }
 }
 
-/// The first filter of every thread of a guest process on `processor`: the list's calls that the
-/// host's kernel carries out whatever their descriptors are, with none of the program's memory, and
-/// every call made from the host process's own pages `host`, run; every other call raises SIGSYS.
-pub fn filter(list: &List, processor: Processor, host: &Range<u64>) -> Result<Vec<Instruction>> {
+/// On to `yes` when the upper half of `argument` holds the mark, to `no` when not.
+fn is_marked(writer: &mut Writer, argument: usize, yes: Label, no: Label) {
+    writer.load(argument_high(argument));
+    writer.jump(bpf::JEQ, MARK, yes, no);
+}
+
+/// The first filter of every thread of a guest process on `processor`, whose own descriptors begin
+/// at `own_from`. See the module.
+pub fn filter(list: &List, processor: Processor, own_from: u64) -> Result<Vec<Instruction>> {
+    let own_from = u32::try_from(own_from).map_err(Error::other)?;
+    let allow = [Instruction::statement(bpf::RET | bpf::K, VERDICT_ALLOW)];
     let mut writer = Writer::default();
     check_arch(&mut writer, processor);
-    allow_host_code(&mut writer, host);
     writer.put_all(answer(processor));
     writer.load(NR);
     if processor == Processor::X86_64 {
@@ -315,51 +422,131 @@ pub fn filter(list: &List, processor: Processor, host: &Range<u64>) -> Result<Ve
         writer.put_all(trap(processor));
         writer.here(native);
     }
+    // Every entry starts with the call's number in the accumulator: a body that loaded an argument
+    // ended in a return.
     for entry in list.entries() {
-        let (Route::Host, Some(number)) = (entry.route, entry.numbers[processor.column()]) else {
-            // A call that passes by its descriptor is the host process's own code's to decide.
+        let Some(number) = entry.numbers[processor.column()] else {
             continue;
         };
-        if entry.memory.iter().any(Vec::is_empty) {
-            // The host process's own code makes it each time.
-            continue;
-        }
-        let body = writer.label();
-        let next = writer.label();
+        let (body, next) = (writer.label(), writer.label());
         writer.jump(bpf::JEQ, number, body, next);
         writer.here(body);
-        // Those that use memory first: the host process's own code makes them.
-        when_holds(&mut writer, &entry.memory, trap(processor));
-        if entry.when.is_empty() {
-            writer.ret(VERDICT_ALLOW);
-        } else {
-            let allow = Instruction::statement(bpf::RET | bpf::K, VERDICT_ALLOW);
-            when_holds(&mut writer, &entry.when, &[allow]);
-            writer.put_all(trap(processor));
+        let (ours, theirs) = (writer.label(), writer.label());
+        match entry.route {
+            Route::Descriptor { right, .. } => {
+                // Which descriptors were passed is in the process's table, which only the handler
+                // can read: a call of the guest's code goes there.
+                is_marked(&mut writer, MARKED_DESCRIPTOR, ours, theirs);
+                writer.here(ours);
+                let guests = writer.label();
+                writer.load(argument_low(MARKED_DESCRIPTOR));
+                writer.jump(bpf::JGE, own_from, theirs, guests);
+                writer.here(guests);
+                if right == IOCTL {
+                    allow_graphics(&mut writer, theirs);
+                } else if entry.when.is_empty() {
+                    writer.put_all(&allow);
+                } else {
+                    when_holds(&mut writer, &entry.when, &allow);
+                }
+                writer.here(theirs);
+            }
+            Route::Host => {
+                is_marked(&mut writer, MARKED_LAST, ours, theirs);
+                writer.here(ours);
+                if entry.name == "futex" {
+                    let done = Test::In {
+                        argument: 1,
+                        mask: 0xff,
+                        values: FUTEX_MARKED.to_vec(),
+                    };
+                    when_holds(&mut writer, &[vec![done]], &allow);
+                    writer.put_all(trap(processor));
+                } else if entry.when.is_empty() {
+                    writer.put_all(&allow);
+                } else {
+                    when_holds(&mut writer, &entry.when, &allow);
+                    writer.put_all(trap(processor));
+                }
+                writer.here(theirs);
+                // Those that use memory go to the handler, which makes them.
+                if !entry.memory.iter().any(Vec::is_empty) {
+                    when_holds(&mut writer, &entry.memory, trap(processor));
+                    if entry.when.is_empty() {
+                        writer.put_all(&allow);
+                    } else {
+                        when_holds(&mut writer, &entry.when, &allow);
+                    }
+                }
+            }
         }
+        writer.put_all(trap(processor));
         writer.here(next);
-        // Every entry starts with the call's number in the accumulator: a body that loaded an
-        // argument ended in a return.
+    }
+    for (number, limits) in own_calls(processor) {
+        let (body, next) = (writer.label(), writer.label());
+        writer.jump(bpf::JEQ, *number, body, next);
+        writer.here(body);
+        let (ours, refused) = (writer.label(), writer.label());
+        is_marked(&mut writer, MARKED_LAST, ours, refused);
+        writer.here(ours);
+        for (argument, values) in *limits {
+            let holds = writer.label();
+            let one = Test::In {
+                argument: *argument,
+                mask: u32::MAX,
+                values: values.to_vec(),
+            };
+            test(&mut writer, &one, holds, refused);
+            writer.here(holds);
+        }
+        writer.put_all(&allow);
+        writer.here(refused);
+        writer.put_all(trap(processor));
+        writer.here(next);
     }
     writer.put_all(trap(processor));
     writer.finish()
 }
 
-/// The most instructions a filter of [`narrowing`] has: the check of the host's code, what works
-/// the answer out, the load of the call's number, a jump and the answer for each call it may
+/// Lets ioctl() run with a request of a graphics device ([`GRAPHICS`]), and goes on to `refused`
+/// with any other.
+fn allow_graphics(writer: &mut Writer, refused: Label) {
+    let allowed = writer.label();
+    writer.load(argument_low(1));
+    for request in GRAPHICS {
+        let next = writer.label();
+        writer.jump(bpf::JEQ, request, allowed, next);
+        writer.here(next);
+    }
+    let device = writer.label();
+    writer.and(0xff00);
+    writer.jump(bpf::JEQ, DRM << 8, device, refused);
+    writer.here(device);
+    writer.load(argument_low(1));
+    writer.and(0xff);
+    for (first, last) in SCREEN_REQUESTS {
+        let (from, next) = (writer.label(), writer.label());
+        writer.jump(bpf::JGE, first, from, next);
+        writer.here(from);
+        writer.jump(bpf::JGT, last, next, refused);
+        writer.here(next);
+    }
+    writer.here(allowed);
+    writer.ret(VERDICT_ALLOW);
+}
+
+/// The most instructions a filter of [`narrowing`] has: the look for the mark, what works the
+/// answer out, the load of the call's number, a jump and the answer for each call it may
 /// name, the checks of those that name a time, and the last answer.
-pub const NARROWING_MOST: usize = 2 * AT_LEAST_MOST
-    + 2
-    + ANSWER_LEN
-    + (1 + TRAP_LEN) * NARROWED_CALLS
-    + MONOTONIC_MOST
-    + TRAP_LEN;
+pub const NARROWING_MOST: usize =
+    MARKS_LEN + 1 + ANSWER_LEN + (1 + TRAP_LEN) * NARROWED_CALLS + MONOTONIC_MOST + TRAP_LEN;
 
 /// Room for the checks of the calls that name a time on the monotonic clock.
 const MONOTONIC_MOST: usize = 64;
 
-/// The most instructions [`at_least`] writes.
-const AT_LEAST_MOST: usize = 5;
+/// How many instructions let a marked call through.
+const MARKS_LEN: usize = 5;
 
 /// How many calls a [`Narrowed`] may name.
 const NARROWED_CALLS: usize = NARROWED_WORDS * 64;
@@ -449,22 +636,6 @@ impl Fixed<'_> {
         }
         self.put(Instruction::statement(bpf::RET | bpf::K, VERDICT_ALLOW));
     }
-
-    /// As [`at_least`] writes it, with `yes` and `no` where the instructions it goes on to are.
-    fn at_least(&mut self, value: u64, yes: usize, no: usize) {
-        let (high, low) = ((value >> 32) as u32, value as u32);
-        self.put(Instruction::statement(bpf::LD | bpf::W | bpf::ABS, IP_HIGH));
-        if low == 0 {
-            self.jump(bpf::JGE, high, yes, no);
-        } else {
-            let same = self.len + 1;
-            self.jump(bpf::JGT, high, yes, same);
-            let low_word = self.len + 1;
-            self.jump(bpf::JEQ, high, low_word, no);
-            self.put(Instruction::statement(bpf::LD | bpf::W | bpf::ABS, IP_LOW));
-            self.jump(bpf::JGE, low, yes, no);
-        }
-    }
 }
 
 /// How many instructions [`Fixed::test`] writes for `one`.
@@ -475,37 +646,28 @@ fn test_len(one: &Test) -> usize {
     }
 }
 
-/// How many instructions [`at_least`] writes for `value`.
-fn at_least_len(value: u64) -> usize {
-    if value as u32 == 0 {
-        2
-    } else {
-        AT_LEAST_MOST
-    }
-}
-
 /// The filter a thread gets on top of its first one when calls the list passes must reach the
 /// guest's kernel on that thread: those `narrowed` names raise SIGSYS, and on a thread with a
-/// monotonic clock of its own ([`Narrowed::add_monotonic`]) those that name a time on it, unless
-/// the host process's own code makes them. It is written into `into`, and is the start of it.
+/// monotonic clock of its own ([`Narrowed::add_monotonic`]) those that name a time on it. A call that
+/// the handler makes ([`marked`]) is left to the first filter, since the handler knows what is
+/// narrowed, and the guest's kernel has the thread make calls that it carried out itself. The filter
+/// is written into `into`, and is the start of it.
 ///
 /// The trap writes it from its signal handler, so nothing here takes memory from the program's
 /// allocator.
 pub fn narrowing<'a>(
     list: &List,
     processor: Processor,
-    host: &Range<u64>,
     narrowed: &Narrowed,
     into: &'a mut [Instruction; NARROWING_MOST],
 ) -> &'a [Instruction] {
     let mut program = Fixed { into, len: 0 };
-    // As [`allow_host_code`] writes it.
-    let (start, end) = (host.start.saturating_add(1), host.end.saturating_add(1));
-    let below_end = at_least_len(start);
-    let allow = below_end + at_least_len(end);
-    let guest = allow + 1;
-    program.at_least(start, below_end, guest);
-    program.at_least(end, guest, allow);
+    let load = |offset| Instruction::statement(bpf::LD | bpf::W | bpf::ABS, offset);
+    let (allow, guests) = (MARKS_LEN - 1, MARKS_LEN);
+    program.put(load(argument_high(MARKED_DESCRIPTOR)));
+    program.jump(bpf::JEQ, MARK, allow, 2);
+    program.put(load(argument_high(MARKED_LAST)));
+    program.jump(bpf::JEQ, MARK, allow, guests);
     program.put(Instruction::statement(bpf::RET | bpf::K, VERDICT_ALLOW));
     program.put_all(answer(processor));
     program.put(Instruction::statement(bpf::LD | bpf::W | bpf::ABS, NR));
@@ -553,6 +715,23 @@ pub fn opened_within(file: &File, rights: u8) -> Result<bool> {
     Ok((!reads || rights & (READ | READ_AT) != 0) && (!writes || rights & (WRITE | WRITE_AT) != 0))
 }
 
+/// Whether the host may give a guest process a descriptor of `file` at all. Of a graphics device only
+/// its render node: a card's node sets the modes of the host's screens, and which requests a driver
+/// takes no filter can tell.
+pub fn may_be_given(file: &File) -> Result<bool> {
+    /// Linux's number for graphics devices (`DRM_MAJOR`).
+    const DRM_MAJOR: u32 = 226;
+    let about = file.metadata()?;
+    if !about.file_type().is_char_device() || libc::major(about.rdev()) as u32 != DRM_MAJOR {
+        return Ok(true);
+    }
+    // What the host's kernel calls the device, whatever its file is named and wherever its number
+    // lies.
+    let minor = libc::minor(about.rdev());
+    let device = std::fs::read_link(format!("/sys/dev/char/{DRM_MAJOR}:{minor}"))?;
+    Ok((device.file_name()).is_some_and(|name| name.to_string_lossy().starts_with("renderD")))
+}
+
 /// Gives the calling thread `program` as one more seccomp filter, and with `all_threads` every
 /// other thread of the process too. The thread may not gain privileges from then on, which a
 /// guest process never asks of the host.
@@ -588,19 +767,9 @@ impl Refused {
     }
 }
 
-/// As [`install`], taking nothing from the program's allocator, so that a signal handler may
-/// call it.
+/// As [`install`], taking nothing from the program's allocator.
 pub fn install_now(program: &[Instruction], all_threads: bool) -> std::result::Result<(), Refused> {
-    #[repr(C)]
-    struct Program {
-        len: u16,
-        filter: *const Instruction,
-    }
-    let len = u16::try_from(program.len()).map_err(|_| Refused::TooLong)?;
-    let program = Program {
-        len,
-        filter: program.as_ptr(),
-    };
+    let program = Program::new(program)?;
     let last = || {
         Refused::Host(
             Error::last_os_error()
@@ -617,7 +786,7 @@ pub fn install_now(program: &[Instruction], all_threads: bool) -> std::result::R
     } else {
         0
     };
-    // SAFETY: `program` points at `len` instructions, which the host's kernel copies before the
+    // SAFETY: `program` points at as many instructions as it says, which the host's kernel copies before the
     // call returns.
     let done = unsafe {
         libc::syscall(
@@ -632,6 +801,41 @@ pub fn install_now(program: &[Instruction], all_threads: bool) -> std::result::R
         // With TSYNC, a thread that could not take the filter: its id.
         id if id > 0 => Err(Refused::Thread(id)),
         _ => Err(last()),
+    }
+}
+
+/// Gives the calling guest thread `program` as one more filter, from the handler of SIGSYS under the
+/// first one ([`filter`]): marked, and with nothing of the C library's or the allocator's. The thread
+/// may gain no privileges already, or it would have no filter. 0, or the error's number negated.
+pub(crate) fn add(program: &[Instruction]) -> u64 {
+    let Ok(program) = Program::new(program) else {
+        return (-i64::from(libc::EINVAL)) as u64;
+    };
+    let arguments = [
+        u64::from(libc::SECCOMP_SET_MODE_FILTER),
+        0,
+        std::ptr::from_ref(&program) as u64,
+        0,
+        0,
+        0,
+    ];
+    // SAFETY: as in [`install_now`].
+    unsafe { crate::own_call::own(libc::SYS_seccomp, arguments) }
+}
+
+/// A filter as seccomp() takes it (`struct sock_fprog`).
+#[repr(C)]
+struct Program {
+    len: u16,
+    filter: *const Instruction,
+}
+
+impl Program {
+    fn new(program: &[Instruction]) -> std::result::Result<Self, Refused> {
+        Ok(Self {
+            len: u16::try_from(program.len()).map_err(|_| Refused::TooLong)?,
+            filter: program.as_ptr(),
+        })
     }
 }
 
@@ -665,15 +869,9 @@ mod tests {
         assert!(within(&File::open("/dev/null").unwrap(), 0));
     }
 
-    /// What the filter answers a call `number` made with the address `ip` after its instruction,
-    /// arguments all 0.
-    fn run(program: &[Instruction], processor: Processor, number: u32, ip: u64) -> u32 {
-        run_with(program, processor, number, ip, &[0; 6])
-    }
-
-    /// As [`run`], with the call's arguments: a plain run of the few instructions the filters
-    /// here are made of.
-    fn run_with(
+    /// What the filter answers the call `number` made with `arguments` from the address `ip`: a plain
+    /// run of the few instructions the filters here are made of.
+    fn run_from(
         program: &[Instruction],
         processor: Processor,
         number: u32,
@@ -687,8 +885,8 @@ mod tests {
         }
         data[(NR / 4) as usize] = number;
         data[(ARCH / 4) as usize] = arch_word(processor);
-        data[(IP_LOW / 4) as usize] = ip as u32;
-        data[(IP_HIGH / 4) as usize] = (ip >> 32) as u32;
+        data[2] = ip as u32;
+        data[3] = (ip >> 32) as u32;
         let (mut a, mut x, mut at) = (0u32, 0u32, 0usize);
         let mut memory = [None; 16];
         loop {
@@ -742,37 +940,77 @@ mod tests {
         }
     }
 
-    /// The host's pages of the process the tests below ask about, and an address of the guest's.
-    const HOST: Range<u64> = 0x7f12_3456_7000..0x7f12_3466_7000;
+    fn run_with(
+        program: &[Instruction],
+        processor: Processor,
+        number: u32,
+        arguments: &[u64; 6],
+    ) -> u32 {
+        run_from(program, processor, number, GUEST, arguments)
+    }
+
+    /// Pages of the host's in a guest process, where its handler is, and an address of the guest's.
+    const HOST: std::ops::Range<u64> = 0x7f12_3456_7000..0x7f12_3466_7000;
     const GUEST: u64 = 0x1000_0000;
+    const OWN_FROM: u64 = super::super::DESCRIPTORS;
+    const BOTH: [Processor; 2] = [Processor::X86_64, Processor::Arm64];
+
+    fn first(processor: Processor) -> Vec<Instruction> {
+        filter(&List::first(), processor, OWN_FROM).unwrap()
+    }
+
+    /// Whether a filter's `answer` raises SIGSYS, whatever it says with it.
+    fn trapped(answer: u32) -> bool {
+        assert!(answer & 0xffff_0000 == TRAP || answer == VERDICT_ALLOW);
+        answer != VERDICT_ALLOW
+    }
 
     /// The calls the host may carry out for a guest thread at all, whatever their arguments: those
-    /// of the list but ioctl(), whose commands no filter can tell for each descriptor, and the few
-    /// the handler of a call needs to come back from it, to wait and to end.
+    /// of the list, and the few the handler of a call needs to come back from it, to wait and to
+    /// end, or that the guest's kernel has the thread itself make.
     fn fixed(processor: Processor) -> Vec<u32> {
-        let ioctl = [16, 29][processor.column()];
         let listed = List::first();
         let mut numbers: Vec<u32> = (listed.entries().iter())
             .filter_map(|entry| entry.numbers[processor.column()])
-            .filter(|&number| number != ioctl)
             .collect();
         numbers.extend(match processor {
             // rt_sigprocmask, rt_sigreturn, exit, sigaltstack, arch_prctl, exit_group, seccomp
             Processor::X86_64 => &[14, 15, 60, 131, 158, 231, 317][..],
-            // exit, exit_group, sigaltstack, rt_sigprocmask, rt_sigreturn, seccomp
-            Processor::Arm64 => &[93, 94, 132, 135, 139, 277][..],
+            // exit, exit_group, sigaltstack, rt_sigprocmask, rt_sigreturn, prctl, seccomp
+            Processor::Arm64 => &[93, 94, 132, 135, 139, 167, 277][..],
         });
+        // futex_waitv, futex_wait and futex_requeue, whose numbers every processor shares.
+        numbers.extend([449, 455, 456]);
         numbers
     }
 
     /// Arguments that calls differ by: none, a descriptor of the guest's, small numbers, and each
     /// with something in the upper half of the argument, which the calls that take a whole number
-    /// do not look at.
+    /// do not look at, the mark among it.
     fn arguments() -> Vec<[u64; 6]> {
         let mut all = Vec::new();
-        for first in [0, 3, 1 << 32, 1 << 32 | 3, u64::MAX] {
-            for second in [0, 1, 128, 9 | 128, 1 << 32 | 128, 1 << 32] {
-                for last in [0, 1 << 32, u64::MAX] {
+        for first in [
+            0,
+            3,
+            55,
+            0x1002,
+            1 << 32,
+            1 << 32 | 3,
+            MARKED,
+            MARKED | 3,
+            u64::MAX,
+        ] {
+            for second in [
+                0,
+                1,
+                128,
+                9 | 128,
+                1 << 32 | 128,
+                1 << 32,
+                0xc030_3e03,
+                0x6400,
+            ] {
+                for last in [0, 1 << 32, MARKED, u64::MAX] {
                     all.push([first, second, 0, last, 0, last]);
                 }
             }
@@ -782,12 +1020,12 @@ mod tests {
 
     #[test]
     fn fr49_a_guest_threads_filter_answers_from_the_number_and_the_arguments_alone() {
-        for processor in [Processor::X86_64, Processor::Arm64] {
-            let program = filter(&List::first(), processor, &HOST).unwrap();
+        for processor in BOTH {
+            let program = first(processor);
             let mut by_address = Vec::new();
             for number in 0..600 {
                 let differs = arguments().iter().any(|arguments| {
-                    let from = |ip| run_with(&program, processor, number, ip, arguments);
+                    let from = |ip| run_from(&program, processor, number, ip, arguments);
                     let guest = from(GUEST);
                     [HOST.start + 4, HOST.start + 0x1234, HOST.end]
                         .iter()
@@ -807,97 +1045,231 @@ mod tests {
 
     #[test]
     fn fr49_a_guest_threads_filter_refuses_every_call_outside_the_fixed_list() {
-        for processor in [Processor::X86_64, Processor::Arm64] {
-            let program = filter(&List::first(), processor, &HOST).unwrap();
+        for processor in BOTH {
+            let program = first(processor);
             let fixed = fixed(processor);
+            let runs = |number: u32| {
+                arguments()
+                    .iter()
+                    .any(|arguments| !trapped(run_with(&program, processor, number, arguments)))
+            };
             let ran: Vec<u32> = (0..600)
                 .chain([X32, X32 | 1, u32::MAX])
                 .filter(|number| !fixed.contains(number))
-                .filter(|&number| {
-                    arguments().iter().any(|arguments| {
-                        [GUEST, HOST.start + 4, HOST.end].iter().any(|&ip| {
-                            let answer = run_with(&program, processor, number, ip, arguments);
-                            answer & 0xffff_0000 != TRAP
-                        })
-                    })
-                })
+                .filter(|&number| runs(number))
                 .collect();
             assert!(
                 ran.is_empty(),
                 "{processor:?}: {} calls run that are not on the fixed list: {ran:?}",
                 ran.len()
             );
+            // Nor is a call on the list that never runs.
+            let never: Vec<&u32> = fixed.iter().filter(|&&number| !runs(number)).collect();
+            assert!(never.is_empty(), "{processor:?}: {never:?} never run");
         }
     }
 
+    /// What a mapping is, and who may write it, is what keeps the host's own pages the host's.
     #[test]
-    fn fr49_a_guest_threads_filter_refuses_a_descriptor_of_the_processs_own() {
-        let own_from = super::super::DESCRIPTORS;
-        for processor in [Processor::X86_64, Processor::Arm64] {
-            let list = List::first();
-            let program = filter(&list, processor, &HOST).unwrap();
-            for entry in list.entries() {
-                let (Route::Descriptor { .. }, Some(number)) =
-                    (entry.route, entry.numbers[processor.column()])
-                else {
-                    continue;
-                };
-                for own in [own_from, own_from + 7, u64::from(u32::MAX)] {
-                    // The host's kernel looks at the lower half of a descriptor alone.
-                    for descriptor in [own, own | 1 << 32, own | u64::from(u32::MAX) << 32] {
-                        for ip in [GUEST, HOST.start + 4] {
-                            let arguments = [descriptor, 0, 0, 0, 0, 0];
-                            let answer = run_with(&program, processor, number, ip, &arguments);
-                            assert_eq!(
-                                answer & 0xffff_0000,
-                                TRAP,
-                                "{processor:?}: {} on descriptor {descriptor:#x} from {ip:#x}",
-                                entry.name
-                            );
-                        }
-                    }
+    fn fr49_no_guest_thread_changes_a_mapping() {
+        for processor in BOTH {
+            let program = first(processor);
+            // mmap, mprotect, munmap, brk, mremap, shmat, remap_file_pages, pkey_mprotect,
+            // process_vm_writev, and madvise, by what it is told to do.
+            let (mapping, madvise): (&[u32], u32) = match processor {
+                Processor::X86_64 => (&[9, 10, 11, 12, 25, 30, 216, 329, 311], 28),
+                Processor::Arm64 => (&[222, 226, 215, 214, 216, 196, 234, 288, 271], 233),
+            };
+            for arguments in arguments() {
+                for &number in mapping {
+                    let answer = run_with(&program, processor, number, &arguments);
+                    assert!(trapped(answer), "{processor:?}: {number} {arguments:?}");
+                }
+            }
+            for advice in 0..128 {
+                for last in [0, MARKED] {
+                    let arguments = [HOST.start, 4096, advice, 0, 0, last];
+                    let answer = run_with(&program, processor, madvise, &arguments);
+                    // Where the pages will be read, and when they are backed by large ones.
+                    let harmless = [0, 1, 2, 3, 20, 21].contains(&advice);
+                    assert_eq!(!trapped(answer), harmless, "madvise {advice}");
                 }
             }
         }
     }
 
     #[test]
-    fn fr49_only_a_call_from_the_host_pages_runs_whatever_it_is() {
-        let host = 0x7f12_3456_7000..0x7f12_3466_7000;
-        let program = filter(&List::first(), Processor::X86_64, &host).unwrap();
-        let getpid = 39;
-        // From the host's pages, the address after the call's instruction is in them or just
-        // past their end.
-        for ip in [host.start + 2, host.start + 0x1234, host.end] {
-            assert_eq!(run(&program, Processor::X86_64, getpid, ip), VERDICT_ALLOW);
+    fn fr49_a_guest_threads_filter_refuses_a_descriptor_of_the_processs_own() {
+        for processor in BOTH {
+            let list = List::first();
+            let program = first(processor);
+            for entry in list.entries() {
+                let (Route::Descriptor { right, .. }, Some(number)) =
+                    (entry.route, entry.numbers[processor.column()])
+                else {
+                    continue;
+                };
+                // A request that runs on a descriptor of the guest's.
+                let second = if right == IOCTL { 0xc008_6202 } else { 0 };
+                let answer = |descriptor| {
+                    let arguments = [descriptor, second, 0, 0, 0, 0];
+                    run_with(&program, processor, number, &arguments)
+                };
+                for own in [OWN_FROM, OWN_FROM + 7, u64::from(u32::MAX)] {
+                    // The host's kernel looks at the lower half of a descriptor alone.
+                    for upper in [0, 1 << 32, MARKED, u64::from(u32::MAX) << 32] {
+                        assert!(
+                            trapped(answer(own | upper)),
+                            "{processor:?}: {} on descriptor {own:#x} and {upper:#x}",
+                            entry.name
+                        );
+                    }
+                }
+                // The guest's own go to the handler, and what that found passed runs.
+                for theirs in [0, 3, OWN_FROM - 1] {
+                    assert!(trapped(answer(theirs)), "{}", entry.name);
+                    assert!(!trapped(answer(MARKED | theirs)), "{}", entry.name);
+                }
+            }
         }
-        // From anywhere else, even right beside them, the guest's kernel gets it.
-        for ip in [
-            host.start,
-            host.start - 0x1000,
-            host.end + 1,
-            host.end + 0x1000,
-            0x1000_0000,
-            0x7ff0_0000_0000,
-        ] {
-            assert_eq!(
-                run(&program, Processor::X86_64, getpid, ip),
-                TRAP,
-                "{ip:#x}"
-            );
+    }
+
+    #[test]
+    fn fr49_a_guest_threads_filter_lets_only_requests_of_graphics_run() {
+        for processor in BOTH {
+            let program = first(processor);
+            let (ioctl, prctl) = match processor {
+                Processor::X86_64 => (16, 157),
+                Processor::Arm64 => (29, 167),
+            };
+            let runs = |descriptor: u64, request: u64| {
+                let arguments = [descriptor, request, 0, 0, 0, 0];
+                !trapped(run_with(&program, processor, ioctl, &arguments))
+            };
+            let theirs = MARKED | 5;
+            // PRIME_FD_TO_HANDLE, a driver's own first and last, SYNCOBJ_CREATE and _WAIT.
+            for drm in [
+                0xc00c_642e_u64,
+                0xc040_6440,
+                0xc040_649f,
+                0xc008_64bf,
+                0xc028_64c3,
+            ] {
+                assert!(runs(theirs, drm), "{drm:#x}");
+                assert!(
+                    !runs(MARKED | OWN_FROM, drm),
+                    "{drm:#x} on the process's own"
+                );
+                assert!(!runs(5, drm), "{drm:#x} that nobody looked at");
+            }
+            for graphics in GRAPHICS {
+                assert!(runs(theirs, u64::from(graphics)), "{graphics:#x}");
+            }
+            for refused in [
+                // GEM_FLINK, GEM_OPEN, AUTH_MAGIC, SET_MASTER, DROP_MASTER, MODE_GETRESOURCES,
+                // MODE_ATOMIC and the last of the modes.
+                0xc008_640a_u64,
+                0xc010_640b,
+                0x4004_6411,
+                0x0000_641e,
+                0x0000_641f,
+                0xc040_64a0,
+                0xc038_64bc,
+                0xc008_64be,
+                // The neighbours of a shared buffer's and a fence's.
+                0x4008_6204,
+                0xc008_6201,
+                0x0000_6200,
+                0xc030_3e02,
+                0x4010_3e06,
+                // TIOCSTI, FIONBIO, FIONREAD, TIOCLINUX, SIOCGIFCONF, FS_IOC_GETFLAGS, and binder's.
+                0x5412,
+                0x5421,
+                0x541b,
+                0x541c,
+                0x8912,
+                0x8008_6601,
+                0xc030_6201,
+            ] {
+                assert!(!runs(theirs, refused), "{processor:?}: {refused:#x}");
+            }
+            // The tagged addresses of the calling thread, on or off, and nothing else of prctl().
+            for (option, value) in [
+                (55, 0),
+                (55, 1),
+                (55, 2),
+                (55, 3),
+                (22, 2),
+                (38, 1),
+                (56, 0),
+            ] {
+                let arguments = [option, value, 0, 0, 0, MARKED];
+                let ran = !trapped(run_with(&program, processor, prctl, &arguments));
+                let may = processor == Processor::Arm64 && option == 55 && value < 2;
+                assert_eq!(ran, may, "{processor:?}: prctl({option}, {value})");
+            }
+        }
+    }
+
+    /// The handler's own calls, made by the guest's code in its own name, are the guest kernel's.
+    #[test]
+    fn fr49_a_call_the_handler_needs_runs_only_as_the_handler_makes_it() {
+        for processor in BOTH {
+            let program = first(processor);
+            for (number, limits) in own_calls(processor) {
+                let mut arguments = [0; 6];
+                for (argument, values) in *limits {
+                    arguments[*argument] = u64::from(values[0]);
+                }
+                assert!(trapped(run_with(&program, processor, *number, &arguments)));
+                let ours = marked(false, arguments);
+                assert!(!trapped(run_with(&program, processor, *number, &ours)));
+                for (argument, _) in *limits {
+                    let mut other = ours;
+                    other[*argument] = 77;
+                    assert!(trapped(run_with(&program, processor, *number, &other)));
+                }
+            }
+            // Every thread's filters at once: the threads that make the process's mappings are
+            // among them.
+            let seccomp = [317, 277][processor.column()];
+            let all_threads = marked(false, [1, 1, 0, 0, 0, 0]);
+            assert!(trapped(run_with(
+                &program,
+                processor,
+                seccomp,
+                &all_threads
+            )));
+        }
+    }
+
+    #[test]
+    fn fr49_of_the_devices_of_graphics_only_a_render_node_is_given() {
+        assert!(may_be_given(&File::open("/dev/null").unwrap()).unwrap());
+        let Ok(nodes) = std::fs::read_dir("/dev/dri") else {
+            return;
+        };
+        for node in nodes.flatten() {
+            let name = node.file_name().to_string_lossy().into_owned();
+            let kind = node.file_type().unwrap();
+            // One this user may not open is not looked at.
+            let Ok(file) = File::open(node.path()) else {
+                continue;
+            };
+            if kind.is_char_device() {
+                assert_eq!(may_be_given(&file).unwrap(), name.starts_with("renderD"));
+            }
         }
     }
 
     #[test]
     fn fr49_an_arm64_filter_says_the_first_argument_the_hosts_kernel_writes_over() {
-        let host = 0x7f12_3456_7000..0x7f12_3466_7000;
-        let guest = 0x1000_0000;
         let arm = Processor::Arm64;
         let list = List::first();
-        let first = filter(&list, arm, &host).unwrap();
+        let first = first(arm);
         let mut room = [Instruction::statement(0, 0); NARROWING_MOST];
         let all = Narrowed::from_words([0; NARROWED_WORDS], true);
-        let narrowed = narrowing(&list, arm, &host, &all, &mut room).to_vec();
+        let narrowed = narrowing(&list, arm, &all, &mut room).to_vec();
         let kill = 129;
         let mapped = 0xffff_ffff_fdfe_u64;
         for program in [&first[..], &narrowed[..]] {
@@ -913,7 +1285,7 @@ mod tests {
                 mapped,
                 mapped - 2,
             ] {
-                let answer = run_with(program, arm, kill, guest, &[argument, 0, 0, 0, 0, 0]);
+                let answer = run_with(program, arm, kill, &[argument, 0, 0, 0, 0, 0]);
                 assert_eq!(answer & 0xffff_0000, TRAP);
                 let seen = if first_argument::TAKEN.contains(&(argument as u32)) {
                     // What the host's kernel leaves in x0.
@@ -924,43 +1296,23 @@ mod tests {
                 let found = first_argument::of((answer & 0xffff) as u16, seen, |at| at == argument);
                 assert_eq!(found, argument, "{argument:#x}");
             }
-            assert_eq!(run(program, arm, kill, host.start + 4), VERDICT_ALLOW);
         }
     }
 
     #[test]
-    fn fr49_host_pages_on_a_four_gib_line_are_found_as_well() {
-        // Pages whose ends have 0 in their low word: the high word alone decides.
-        let host = 0x7f00_0000_0000..0x7f01_0000_0000;
-        let program = filter(&List::first(), Processor::X86_64, &host).unwrap();
-        assert_eq!(
-            run(&program, Processor::X86_64, 39, host.start + 2),
-            VERDICT_ALLOW
-        );
-        assert_eq!(
-            run(&program, Processor::X86_64, 39, host.end),
-            VERDICT_ALLOW
-        );
-        assert_eq!(run(&program, Processor::X86_64, 39, host.end + 2), TRAP);
-        assert_eq!(run(&program, Processor::X86_64, 39, host.start - 2), TRAP);
-    }
-
-    #[test]
     fn fr49_in_a_time_namespace_only_the_calls_that_name_a_time_trap() {
-        let host = 0x7f12_3456_7000..0x7f12_3466_7000;
-        let guest = 0x1000_0000;
         let list = List::first();
         let mut narrowed = Narrowed::NONE;
         narrowed.add_monotonic();
         // A pointer whose low word alone is 0 is one all the same.
         let (time, high) = (0x7fff_1234_5678, 0x5_0000_0000);
-        for processor in [Processor::X86_64, Processor::Arm64] {
+        for processor in BOTH {
             let (futex, gettime) = match processor {
                 Processor::X86_64 => (202, 228),
                 Processor::Arm64 => (98, 113),
             };
             let mut room = [Instruction::statement(0, 0); NARROWING_MOST];
-            let program = narrowing(&list, processor, &host, &narrowed, &mut room);
+            let program = narrowing(&list, processor, &narrowed, &mut room);
             for (number, arguments, answer) in [
                 // FUTEX_WAIT_BITSET until a monotonic time, private or not.
                 (futex, [1, 9, 0, time, 0, 0], TRAP),
@@ -976,25 +1328,23 @@ mod tests {
                 (gettime, [6, time, 0, 0, 0, 0], TRAP),
                 (gettime, [0, time, 0, 0, 0, 0], VERDICT_ALLOW),
             ] {
-                let got = run_with(program, processor, number, guest, &arguments);
+                let got = run_with(program, processor, number, &arguments);
                 assert_eq!(got, answer, "{processor:?}: call {number} {arguments:?}");
-                let got = run_with(program, processor, number, host.start + 2, &arguments);
-                assert_eq!(got, VERDICT_ALLOW, "the host's own call {number}");
+                let ours = marked(false, arguments);
+                let got = run_with(program, processor, number, &ours);
+                assert_eq!(got, VERDICT_ALLOW, "the handler's own call {number}");
             }
         }
     }
 
     #[test]
     fn fr49_a_passed_call_that_uses_memory_is_left_to_the_host_code() {
-        let host = 0x7f12_3456_7000..0x7f12_3466_7000;
-        let guest = 0x1000_0000;
-        let list = List::first();
-        for processor in [Processor::X86_64, Processor::Arm64] {
+        for processor in BOTH {
             let (futex, gettime, getrandom, yields) = match processor {
                 Processor::X86_64 => (202, 228, 318, 24),
                 Processor::Arm64 => (98, 113, 278, 124),
             };
-            let program = filter(&list, processor, &host).unwrap();
+            let program = first(processor);
             for (number, arguments, answer) in [
                 // Wakes and a move without a look at the word: only the queue.
                 (futex, [1, 1 | 128, 1, 0, 0, 0], VERDICT_ALLOW),
@@ -1011,39 +1361,36 @@ mod tests {
                 (getrandom, [1, 2, 0, 0, 0, 0], TRAP),
                 (yields, [0; 6], VERDICT_ALLOW),
             ] {
-                let got = run_with(&program, processor, number, guest, &arguments);
+                let got = run_with(&program, processor, number, &arguments);
                 assert_eq!(got, answer, "{processor:?}: call {number} {arguments:?}");
+                // The handler makes each of them once it looked.
+                let ours = marked(false, arguments);
+                let got = run_with(&program, processor, number, &ours);
+                assert_eq!(got, VERDICT_ALLOW, "{processor:?}: the handler's {number}");
             }
         }
     }
 
     #[test]
     fn fr49_a_narrowing_traps_the_narrowed_calls_of_the_guest_and_no_other() {
-        let host = 0x7f12_3456_7000..0x7f12_3466_7000;
-        let guest = 0x1000_0000;
-        let (read, write) = (0, 1);
+        let x86 = Processor::X86_64;
+        let (read, write, yields) = (0, 1, 24);
+        let none = [0; 6];
         let mut words = [0u64; NARROWED_WORDS];
         words[0] = 1 << write;
         let mut room = [Instruction::statement(0, 0); NARROWING_MOST];
         let narrowed = Narrowed::from_words(words, false);
-        let program = narrowing(
-            &List::first(),
-            Processor::X86_64,
-            &host,
-            &narrowed,
-            &mut room,
-        );
-        assert_eq!(run(program, Processor::X86_64, write, guest), TRAP);
-        assert_eq!(run(program, Processor::X86_64, read, guest), VERDICT_ALLOW);
-        assert_eq!(
-            run(program, Processor::X86_64, write, host.start + 2),
-            VERDICT_ALLOW
-        );
+        let program = narrowing(&List::first(), x86, &narrowed, &mut room);
+        assert_eq!(run_with(program, x86, write, &none), TRAP);
+        assert_eq!(run_with(program, x86, read, &none), VERDICT_ALLOW);
+        let ours = marked(true, none);
+        assert_eq!(run_with(program, x86, write, &ours), VERDICT_ALLOW);
         let all = Narrowed::from_words([0; NARROWED_WORDS], true);
-        let program = narrowing(&List::first(), Processor::X86_64, &host, &all, &mut room);
-        assert_eq!(run(program, Processor::X86_64, read, guest), TRAP);
+        let program = narrowing(&List::first(), x86, &all, &mut room);
+        assert_eq!(run_with(program, x86, read, &none), TRAP);
+        assert_eq!(run_with(program, x86, yields, &none), TRAP);
         assert_eq!(
-            run(program, Processor::X86_64, read, host.end),
+            run_with(program, x86, yields, &marked(false, none)),
             VERDICT_ALLOW
         );
     }

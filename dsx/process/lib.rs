@@ -20,6 +20,9 @@
 //! - `guests`: the guest's processes as the host of the guest's kernel runs them: what
 //!   answers the kernel's calls with host processes, over what each host does to start and
 //!   reach one.
+//! - `handover`: a descriptor on its way between two processes, on Linux.
+//! - `hands`: the two threads of a guest process that map its memory and hold its descriptors for the
+//!   kernel's process, on Linux.
 //! - [`hypervisor`]: whether this computer lets a program run a guest's code, asked before a start.
 //! - [`kernel`]: how the kernel's process starts such a process and reaches it.
 //! - `keys`: pointer authentication as Linux gives it to a program on ARM64.
@@ -95,6 +98,18 @@ pub mod guest;
     all(target_os = "macos", target_arch = "aarch64")
 ))]
 pub mod guests;
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+#[path = "handover.linux.rs"]
+mod handover;
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+#[path = "hands.linux.rs"]
+mod hands;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod hypervisor;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]

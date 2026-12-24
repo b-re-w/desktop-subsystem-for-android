@@ -16,6 +16,8 @@
 //!   page's, and mean nothing. So a result is in no memory between the call and the pipe. A value
 //!   of [`LARGE`] and more, which an address is, is only said to be one. The pipe ends with the
 //!   process, which the kernel's process hears at once instead of an answer.
+//! - **A descriptor** goes over a Unix socket. The message that the thread's recvmsg() or sendmsg()
+//!   names is in the page too ([`Errands::take`], [`Errands::give`]).
 //! - **A new thread** of the guest is made by an order too (`clone` with a stack of its own). It
 //!   begins in the same instructions, and takes the filters that are written behind the page
 //!   ([`Errands::filters`]) before it touches its stack, so it runs nothing that the guest's code
@@ -43,14 +45,26 @@ const PAGE: usize = 4096;
 /// The pages a thread reads: the orders, then the new threads' filters.
 pub const PAGES_LEN: usize = 4 * PAGE;
 
-/// Where the parts of the pages are: the turn, how many orders there are, and the orders, each in
-/// 64 bytes.
+/// Where the parts of the pages are: the turn, how many orders there are, the orders, each in 64
+/// bytes, and the messages a descriptor goes with.
 const TURN: usize = 0;
 const COUNT: usize = 8;
 const ORDERS: usize = 64;
 const ORDER: usize = 64;
 /// How many orders the page holds.
-pub const ORDERS_MOST: usize = (PAGE - ORDERS) / ORDER;
+pub const ORDERS_MOST: usize = (TAKING - ORDERS) / ORDER;
+/// The message of [`Errands::take`]: only its `struct msghdr`.
+const TAKING: usize = GIVING - 64;
+/// The message of [`Errands::give`]: its `struct msghdr`, the one part it has, and the control
+/// message with the descriptor.
+const GIVING: usize = PAGE - 128;
+const GIVING_PART: usize = GIVING + 64;
+const GIVING_CONTROL: usize = GIVING + 80;
+
+/// How many bytes the control message of one descriptor takes (`CMSG_SPACE(4)`), and where in it the
+/// descriptor's number is.
+pub const CONTROL_LEN: usize = 24;
+const CONTROL_NUMBER: u64 = 16;
 
 /// Where what a new thread needs is: how many filters, where it goes on, for each filter what
 /// seccomp() is told of it (`struct sock_fprog`), and the filters themselves.
@@ -254,6 +268,56 @@ impl Errands {
     /// Has the thread make every call that waits.
     pub fn done(&self) -> Result<()> {
         self.tell(&mut self.waiting()).map(|_| ())
+    }
+
+    /// Writes the `struct msghdr` at `at`, with `parts` parts at `part` and its control message at
+    /// `control`.
+    fn message(&self, at: usize, [part, parts]: [u64; 2], control: u64) {
+        let words = [0, 0, part, parts, control, CONTROL_LEN as u64, 0];
+        for (index, word) in words.into_iter().enumerate() {
+            self.put(at + index * 8, word);
+        }
+    }
+
+    /// Has the thread take the descriptor that waits at its `socket` and returns where the process
+    /// was told its number, an `int`: in the [`CONTROL_LEN`] bytes at `control`, which the process may
+    /// write. So what is there is no more than a hint. `pages_at` is where the process has the pages.
+    ///
+    /// The host's kernel gives the descriptor the lowest free number of the thread's table. It writes
+    /// the message back last, which it cannot do in these pages: that error says that the rest was
+    /// done.
+    pub fn take(&self, socket: RawFd, pages_at: u64, control: u64) -> Result<u64> {
+        // An error of a call before this one is not to be taken for that.
+        self.done()?;
+        self.message(TAKING, [0, 0], control);
+        let flags = (libc::MSG_CMSG_CLOEXEC | libc::MSG_DONTWAIT) as u64;
+        let message = pages_at + TAKING as u64;
+        match self.call(libc::SYS_recvmsg, [socket as u64, message, flags, 0, 0, 0]) {
+            Err(error) if error.raw_os_error() == Some(libc::EFAULT) => {
+                Ok(control + CONTROL_NUMBER)
+            }
+            Err(error) => Err(error),
+            Ok(_) => Err(Error::other("the process may write its orders")),
+        }
+    }
+
+    /// Has the thread send its descriptor `number` over its `socket`, with one byte.
+    pub fn give(&self, socket: RawFd, pages_at: u64, number: RawFd) -> Result<()> {
+        let at = |place: usize| pages_at + place as u64;
+        self.message(GIVING, [at(GIVING_PART), 1], at(GIVING_CONTROL));
+        self.put(GIVING_PART, pages_at);
+        self.put(GIVING_PART + 8, 1);
+        // `struct cmsghdr`: how long it is, what it carries, and that.
+        self.put(GIVING_CONTROL, CONTROL_NUMBER + 4);
+        let kind = libc::SOL_SOCKET as u64 | (libc::SCM_RIGHTS as u64) << 32;
+        self.put(GIVING_CONTROL + 8, kind);
+        self.put(GIVING_CONTROL + 16, number as u64);
+        let flags = (libc::MSG_NOSIGNAL | libc::MSG_DONTWAIT) as u64;
+        self.call(
+            libc::SYS_sendmsg,
+            [socket as u64, at(GIVING), flags, 0, 0, 0],
+        )
+        .map(|_| ())
     }
 
     /// Has every thread that an order makes from now on take `programs`, one after the other,

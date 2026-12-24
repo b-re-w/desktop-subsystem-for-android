@@ -1,0 +1,31 @@
+//! `syscall` on an x86-64 processor.
+
+use std::arch::asm;
+
+/// A call to the host's kernel, and what that returned: a value, or an error's number negated. It
+/// touches nothing of the C library, which keeps its error in the thread's own data.
+///
+/// # Safety
+///
+/// The call is one the caller answers for.
+#[inline(always)]
+pub(crate) unsafe fn raw(number: u64, arguments: [u64; 6]) -> u64 {
+    let result: u64;
+    // SAFETY: the caller's contract; `syscall` changes rcx and r11 and nothing else.
+    unsafe {
+        asm!(
+            "syscall",
+            inlateout("rax") number => result,
+            in("rdi") arguments[0],
+            in("rsi") arguments[1],
+            in("rdx") arguments[2],
+            in("r10") arguments[3],
+            in("r8") arguments[4],
+            in("r9") arguments[5],
+            lateout("rcx") _,
+            lateout("r11") _,
+            options(nostack),
+        );
+    }
+    result
+}

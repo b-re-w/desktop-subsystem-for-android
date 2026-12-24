@@ -12,7 +12,7 @@
 //! both sides are asleep and nothing runs.
 
 use std::sync::atomic::{fence, AtomicU32, AtomicU64, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 #[cfg(windows)]
 #[path = "channel.mingw.rs"]
@@ -111,7 +111,10 @@ pub enum Request {
     /// The thread's extended state is in the pool where the kernel asked for it, `len` bytes
     /// of an XSAVE area in the standard form, with the parts `features` names (as the bits
     /// of XCR0). `len` is 0 when the place the kernel gave does not hold the area.
-    Extended { len: u64, features: u64 },
+    ///
+    /// On a host whose guest processes do not have the pool (Linux) it is at `at` of the process,
+    /// and stays there until the next reply. `at` is 0 on every other host.
+    Extended { at: u64, len: u64, features: u64 },
     /// Whether the thread took the extended state the kernel gave. It does not when the area
     /// is not one the thread can have, and is then as it was.
     ExtendedSet { taken: bool },
@@ -125,8 +128,7 @@ pub enum Request {
     /// ([`Reply::Word`]), or `None` when no page the process may write is there.
     Word(Option<u32>),
     /// What the host's kernel returned for a call the kernel had the thread make
-    /// ([`Reply::Host`]), or for a descriptor it had the thread take
-    /// ([`Reply::TakeDescriptor`]) or a filter it had it add ([`Reply::Narrow`]): the value, or the
+    /// ([`Reply::Host`]), or for a filter it had it add ([`Reply::Narrow`]): the value, or the
     /// error's number negated, as a raw system call returns it.
     Done(u64),
     /// The kernel asked the thread to stop, and it left its code between two instructions.
@@ -161,7 +163,9 @@ pub enum Reply {
     /// for it, and say [`Request::Extended`]. It is what a signal's frame holds.
     WantExtended { at: u64, len: u64 },
     /// Replace the thread's extended state with the `len` bytes of a standard XSAVE area in
-    /// the pool at `at`, and say [`Request::ExtendedSet`]: a signal's handler returned.
+    /// the pool at `at`, and say [`Request::ExtendedSet`]: a signal's handler returned. On a host
+    /// whose guest processes do not have the pool, `at` is where [`Request::Extended`] said the
+    /// state is, and the kernel's process wrote the bytes there.
     SetExtended { at: u64, len: u64 },
     /// Give the thread these debug registers, DR0 to DR3 and then DR7, from its next run on,
     /// and say [`Request::DebugSet`]: a debugger set a breakpoint or a watchpoint.
@@ -184,10 +188,6 @@ pub enum Reply {
     /// own, from [`Channel::handles`] as the kernel's side gave them to it). Sent on the
     /// process's control channel only, which then says [`Request::Spawned`] again. The new
     /// thread asks for its registers with [`Request::Start`].
-    ///
-    /// On a host whose threads have pages of the host's in the process, which cannot be handed a
-    /// handle by another process, the first word is where the thread's pages are instead, and
-    /// the channel's file comes over the process's socket to the kernel's process just before.
     Spawn([usize; 3]),
     /// Make a socket of the host's and say [`Request::Socket`]. To the host it is this process
     /// that reaches the network with it, whoever uses it then.
@@ -231,36 +231,19 @@ pub enum Reply {
         place: u64,
         until: [u64; 2],
     },
-    /// Take the host descriptor that comes next over the process's own socket, put it at
-    /// `number`, and say [`Request::Done`]: the kernel passes a descriptor of the guest's to the
-    /// host. Only a host whose kernel is Linux sends it.
-    TakeDescriptor { number: u64 },
-    /// Send these calls, which the list passes, to the kernel from now on, on this thread or on
-    /// every thread of the process, and say [`Request::Done`]: the guest's own seccomp filter
-    /// might not allow them, or a debugger follows the thread. `calls` is a bit for each call's
-    /// number, and `all` all calls. `monotonic` is those that name a time on the monotonic clock,
-    /// on this thread alone: it is in a time namespace. Only a host whose kernel is Linux sends it.
+    /// Send these calls, which the list passes, to the kernel from now on, on this thread, and say
+    /// [`Request::Done`]: the guest's own seccomp filter might not allow them, or a debugger follows
+    /// the thread. `calls` is a bit for each call's number, and `all` all calls. `monotonic` is
+    /// those that name a time on the monotonic clock: the thread is in a time namespace. Only a host
+    /// whose kernel is Linux sends it.
     Narrow {
         calls: [u64; NARROWED],
         all: bool,
         monotonic: bool,
-        all_threads: bool,
     },
     /// The process ends with this status, whatever its other threads are doing.
     Exit(i32),
-    /// The thread whose pages of the host's are at this address in the process has ended: the
-    /// process waits until its host thread is gone from them and lets go of what it kept there,
-    /// so the kernel may give the addresses to something else. Sent on the process's control
-    /// channel only, by a host whose threads have such pages. The process answers
-    /// [`Request::Applied`] once it is done, as for [`Reply::Apply`], and goes on at
-    /// [`Reply::Resume`].
-    Release(u64),
 }
-
-/// The number of [`Reply::TakeDescriptor`] that has the process keep the descriptor among its
-/// own, where no descriptor of the guest's is, and say its number in [`Request::Done`]: for a
-/// call the kernel then has the process make with it ([`Reply::Host`]), such as mapping a file.
-pub const OWN_DESCRIPTOR: u64 = u64::MAX;
 
 /// How many words [`Reply::Narrow`] names its calls in.
 pub const NARROWED: usize = 8;
@@ -324,12 +307,10 @@ const WORD: u32 = 15;
 const SET_DEBUG: u32 = 16;
 const PASS: u32 = 17;
 const HOST: u32 = 18;
-const TAKE_DESCRIPTOR: u32 = 19;
-const NARROW: u32 = 20;
-const RELEASE: u32 = 21;
-const SET_DEBUG_PAIRS: u32 = 22;
-const SET_KEYS: u32 = 23;
-const WAIT: u32 = 24;
+const NARROW: u32 = 19;
+const SET_DEBUG_PAIRS: u32 = 20;
+const SET_KEYS: u32 = 21;
+const WAIT: u32 = 22;
 
 const IDLE: u32 = 0;
 const CALLED: u32 = 1;
@@ -493,7 +474,9 @@ impl Channel {
             Request::Spawned => self.put(SPAWNED, &[]),
             Request::Stopped => self.put(STOPPED, &[]),
             Request::Renewed => self.put(RENEWED, &[]),
-            Request::Extended { len, features } => self.put(EXTENDED, &[*len, *features]),
+            Request::Extended { at, len, features } => {
+                self.put(EXTENDED, &[*len, *features, *at]);
+            }
             Request::ExtendedSet { taken } => self.put(EXTENDED_SET, &[*taken as u64]),
             Request::Socket(Ok(socket)) => self.put(SOCKET_MADE, &[*socket as u64]),
             Request::Socket(Err(error)) => self.put(NO_SOCKET, &[*error as u32 as u64]),
@@ -552,7 +535,6 @@ impl Channel {
                 datagrams: self.word(1) != 0,
             }),
             PROXY => Reply::Proxy(self.word(0) as usize),
-            RELEASE => Reply::Release(self.word(0)),
             SET_DEBUG => Reply::SetDebug(std::array::from_fn(|index| self.word(index))),
             SET_DEBUG_PAIRS => Reply::SetDebugPairs(std::array::from_fn(|index| self.word(index))),
             SET_KEYS => Reply::SetKeys {
@@ -566,14 +548,10 @@ impl Channel {
                 place: self.word(2 + ARGUMENTS),
                 until: [self.word(3 + ARGUMENTS), self.word(4 + ARGUMENTS)],
             },
-            TAKE_DESCRIPTOR => Reply::TakeDescriptor {
-                number: self.word(0),
-            },
             NARROW => Reply::Narrow {
                 calls: std::array::from_fn(|index| self.word(index)),
                 all: self.word(NARROWED) & 1 != 0,
-                all_threads: self.word(NARROWED) & 2 != 0,
-                monotonic: self.word(NARROWED) & 4 != 0,
+                monotonic: self.word(NARROWED) & 2 != 0,
             },
             WORD => Reply::Word {
                 address: self.word(0),
@@ -647,6 +625,7 @@ impl Channel {
             STOPPED => Request::Stopped,
             RENEWED => Request::Renewed,
             EXTENDED => Request::Extended {
+                at: self.word(2),
                 len: self.word(0),
                 features: self.word(1),
             },
@@ -688,7 +667,6 @@ impl Channel {
             Reply::WantFrame => self.put(WANT_FRAME, &[]),
             Reply::SetFrame(frame) => self.put(SET_FRAME, frame),
             Reply::Exit(status) => self.put(EXIT, &[*status as u64]),
-            Reply::Release(at) => self.put(RELEASE, &[*at]),
             Reply::Spawn(handles) => self.put(SPAWN, &handles.map(|handle| handle as u64)),
             Reply::End => self.put(END, &[]),
             Reply::Socket(socket) => {
@@ -738,17 +716,14 @@ impl Channel {
                 words[3 + ARGUMENTS..].copy_from_slice(until);
                 self.put(WAIT, &words);
             }
-            Reply::TakeDescriptor { number } => self.put(TAKE_DESCRIPTOR, &[*number]),
             Reply::Narrow {
                 calls,
                 all,
                 monotonic,
-                all_threads,
             } => {
                 let mut words = [0; NARROWED + 1];
                 words[..NARROWED].copy_from_slice(calls);
-                words[NARROWED] =
-                    u64::from(*all) | u64::from(*all_threads) << 1 | u64::from(*monotonic) << 2;
+                words[NARROWED] = u64::from(*all) | u64::from(*monotonic) << 1;
                 self.put(NARROW, &words);
             }
         }
@@ -895,7 +870,7 @@ impl Channel {
             return now;
         }
         if !self.spin.is_zero() {
-            let start = Instant::now();
+            let start = self.shared.now();
             loop {
                 for _ in 0..32 {
                     let now = state.load(Ordering::SeqCst);
@@ -904,7 +879,7 @@ impl Channel {
                     }
                     std::hint::spin_loop();
                 }
-                if start.elapsed() >= self.spin {
+                if self.shared.now() - start >= self.spin {
                     break;
                 }
             }

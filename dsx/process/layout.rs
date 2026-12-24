@@ -11,12 +11,11 @@
 //! | Part | Bytes | What |
 //! |---|---|---|
 //! | image | the program's segments | the host process's own program, moved here from wherever the host loaded it |
-//! | stack | [`STACK`] | the stack of the process's first thread, which waits on the control channel |
+//! | stack | [`STACK`] | the stack of the process's first thread while it starts |
 //! | descriptors | [`DESCRIPTORS_LEN`] | the table of passed descriptors, which the kernel's process writes |
-//! | control | one page | the control channel |
-//! | queue | [`QUEUE_PAGES`] pages | the queue of address space changes, mapped from the pool |
+//! | errands | [`ERRANDS`] | what the kernel's process has the process's two threads of its own do, mapped to be read alone |
 //! | room | `Room::len_for(pool)` | the address space's scratch area and its shelf |
-//! | heap | [`HEAP`] | the C library's memory, and whatever the host's kernel places where the process names no address |
+//! | heap | [`HEAP`] | the C library's memory while the process starts, and whatever the host's kernel places where the process names no address |
 //! | clock | [`CLOCK`] | the host's own function for the time, with the pages it reads, at the end; the guest's code calls it |
 //!
 //! A thread's run: its channel's page, its handler's stack ([`SIGNAL_STACK`]) and the stack of
@@ -35,16 +34,13 @@ pub const PAGE: u64 = 4096;
 /// The stack of the process's first thread: what a program's main thread has on most hosts.
 pub const STACK: u64 = 8 << 20;
 
-/// The most pages a queue of changes has: the guest's kernel makes one of at most four
-/// (`HOSTED_QUEUE_ORDER` 2).
-pub const QUEUE_PAGES: u64 = 4;
+/// The pages of what two threads of the process do for the kernel's process, four each
+/// (`errands.linux.rs`).
+pub const ERRANDS: u64 = 8 * PAGE;
 
-/// The room for the host process's own memory that is not the address space's: the C library's
-/// and Rust's, and the bookkeeping of the address space, which grows with how many runs of
-/// pages the guest maps (a few dozen bytes each; a process with every mapping Linux allows,
-/// 65530, needs a few MiB). The process stops with an error when it is full, as it does when
-/// the host refuses it memory.
-pub const HEAP: u64 = 256 << 20;
+/// The room for the host process's own memory that is not the address space's: the C library's and
+/// Rust's. It is used while the process starts; its guest threads take nothing from there.
+pub const HEAP: u64 = 16 << 20;
 
 /// The room for the pages of the host's own function for the time: more than any host's take.
 pub const CLOCK: u64 = 16 * PAGE;
@@ -52,8 +48,7 @@ pub const CLOCK: u64 = 16 * PAGE;
 /// A guest thread's handler's stack, which the trap runs on.
 pub const SIGNAL_STACK: u64 = HOST_THREAD_PAGES * PAGE;
 
-/// The stack of a guest thread's host thread: it only enters the trap, so a little more than the
-/// C library's least, with its own thread data at the top.
+/// The stack of a guest thread's host thread: it only enters the trap.
 pub const THREAD_STACK: u64 = 32 * PAGE;
 
 /// How many pages of the host each guest thread has: its channel's, then its handler's stack,
@@ -77,8 +72,7 @@ pub const THREAD_STACK_AT: u64 = PAGE + SIGNAL_STACK;
 pub struct Layout {
     pub stack: u64,
     pub descriptors: u64,
-    pub control: u64,
-    pub queue: u64,
+    pub errands: u64,
     pub room: u64,
     pub heap: u64,
     pub clock: u64,
@@ -92,15 +86,13 @@ impl Layout {
     pub fn new(image: u64, room_len: u64) -> Self {
         let stack = up(image);
         let descriptors = stack + STACK;
-        let control = descriptors + up(DESCRIPTORS_LEN as u64);
-        let queue = control + PAGE;
-        let room = queue + QUEUE_PAGES * PAGE;
+        let errands = descriptors + up(DESCRIPTORS_LEN as u64);
+        let room = errands + ERRANDS;
         let heap = room + up(room_len);
         Self {
             stack,
             descriptors,
-            control,
-            queue,
+            errands,
             room,
             heap,
             clock: heap + HEAP,
@@ -153,9 +145,8 @@ mod tests {
         let layout = Layout::new(5000, 3 * PAGE + 1);
         assert_eq!(layout.stack, 2 * PAGE);
         assert_eq!(layout.descriptors, layout.stack + STACK);
-        assert!(layout.control >= layout.descriptors + DESCRIPTORS_LEN as u64);
-        assert_eq!(layout.queue, layout.control + PAGE);
-        assert_eq!(layout.room, layout.queue + QUEUE_PAGES * PAGE);
+        assert!(layout.errands >= layout.descriptors + DESCRIPTORS_LEN as u64);
+        assert_eq!(layout.room, layout.errands + ERRANDS);
         assert_eq!(layout.heap, layout.room + 4 * PAGE);
         assert_eq!(layout.clock, layout.heap + HEAP);
         assert_eq!(layout.len, layout.clock + CLOCK);

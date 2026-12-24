@@ -45,6 +45,9 @@ pub mod compartment;
 pub mod compartment;
 pub mod counter;
 pub mod extended;
+#[cfg(target_os = "linux")]
+#[path = "own_call.linux.rs"]
+mod own_call;
 #[cfg(any(
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
     all(target_os = "macos", target_arch = "aarch64")

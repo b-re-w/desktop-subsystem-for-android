@@ -245,6 +245,7 @@ fn thread(process: &Process, channel: Channel) -> Result<Option<i32>, Failure> {
                 // A place too small, or not in the pool, holds nothing: the kernel hears 0.
                 let fits = area.len() as u64 <= len && process.pool.write(at, &area).is_ok();
                 request = Request::Extended {
+                    at: 0,
                     len: if fits { area.len() as u64 } else { 0 },
                     features: registers::features(&thread),
                 };
@@ -337,14 +338,9 @@ fn thread(process: &Process, channel: Channel) -> Result<Option<i32>, Failure> {
             Reply::Spawn(_) => return Err("the kernel asked a thread to start another".into()),
             Reply::Names(_) => return Err("the kernel asked a thread for names".into()),
             Reply::Proxy(_) => return Err("the kernel asked a thread for a way".into()),
-            Reply::Release(_) => return Err("the kernel asked a thread to let go of pages".into()),
             // Only a host whose kernel is Linux runs a guest's code with no compartment, where the
             // host's kernel carries out calls and holds descriptors of the guest's.
-            Reply::Pass(_)
-            | Reply::Host(_)
-            | Reply::Wait { .. }
-            | Reply::TakeDescriptor { .. }
-            | Reply::Narrow { .. } => {
+            Reply::Pass(_) | Reply::Host(_) | Reply::Wait { .. } | Reply::Narrow { .. } => {
                 return Err("the kernel asked a compartment's thread to pass a call".into())
             }
             Reply::End => return Ok(None),

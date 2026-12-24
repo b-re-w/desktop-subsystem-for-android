@@ -2,16 +2,16 @@
 //! signal's frame, the processor's exceptions as the host's kernel tells a handler, and the
 //! single step, which the host's kernel does not let a program turn on for itself.
 
-use super::{read_own, Result, Trapped, SIGNAL_STACK};
+use super::{read_own, Trapped, SIGNAL_STACK};
 use crate::aarch64::{
     self, abort, Records, FPSIMD_MAGIC, FPSIMD_RECORD, FRAME_PC, FRAME_PSTATE, FRAME_SP,
     FRAME_TPIDR, PSTATE_SS, PSTATE_USER, RECORDS_MOST, SVE_HEAD, SVE_LENGTH_MOST, SVE_MAGIC,
 };
 use crate::channel::{Call, Frame, Request};
-use crate::pass::{first_argument, Processor};
+use crate::pass::{first_argument, Processor, MARKED};
 use crate::step::{step, Copied, Step, PASSED, SLOT, TAKEN};
 use std::arch::{asm, global_asm};
-use std::io::Error;
+use std::ops::Range;
 
 /// The processor whose calls the trap takes.
 pub(super) const THIS: Processor = Processor::Arm64;
@@ -32,6 +32,19 @@ const _: () = assert!(
     FPSIMD_RECORD + OTHERS_MOST + EXTRA_LEN + END_LEN + RECORDS_MOST - FPSIMD_RECORD + END_LEN
         <= RESERVED_LEN + FRAME_GROWTH
 );
+
+/// Where in a thread's signal stack two pages are that show one page of its channel's file, the
+/// second one: the first page may be run and not written, the one behind it may be written and not
+/// run. The guest's instructions that run out of their place are there, a thread's slot.
+///
+/// Whoever writes there writes code that runs, the guest's own code too. The guest's kernel may have
+/// refused the program code that it wrote itself (SELinux' `execmem`); it is no boundary against
+/// one that does this.
+pub const CODE_AT: Option<u64> = Some(SLOT_AT);
+
+/// The extended state the thread names ([`crate::Request::Extended`]) is a copy: the thread takes
+/// what is written there when it is told to.
+pub const STATE_IN_PLACE: Option<Range<usize>> = None;
 
 /// What the trap has to know of the processor, found once.
 pub(super) struct Host {
@@ -75,8 +88,7 @@ impl Host {
     }
 }
 
-// Where a handler returns to: `rt_sigreturn`. The C library gives the host's kernel none on this
-// processor, which then returns through its vDSO, and a guest process has the host's no more.
+// Where a handler returns to: `rt_sigreturn`, marked as the filter wants it.
 global_asm!(
     ".pushsection .text.dsx_signal_return, \"ax\", @progbits",
     ".balign 4",
@@ -86,69 +98,93 @@ global_asm!(
     // What unwinds the stack looks at the instruction before a return address.
     "nop",
     "dsx_signal_return:",
+    "movz x5, #{low}, lsl #32",
+    "movk x5, #{high}, lsl #48",
     "mov x8, #139",
     "svc #0",
     ".size dsx_signal_return, . - dsx_signal_return",
     ".popsection",
+    low = const MARKED >> 32 & 0xffff,
+    high = const MARKED >> 48,
+);
+
+// long dsx_copy_own(void *into, u64 from, size_t len)
+//
+// Copies the process's own memory. 0, or 1 when it cannot be read: `copy_failed` sends the thread to
+// the end for that.
+global_asm!(
+    ".pushsection .text.dsx_copy_own, \"ax\", @progbits",
+    ".balign 4",
+    ".hidden dsx_copy_own",
+    ".hidden dsx_copy_own_at",
+    ".hidden dsx_copy_own_failed",
+    ".globl dsx_copy_own, dsx_copy_own_at, dsx_copy_own_failed",
+    ".type dsx_copy_own, @function",
+    "dsx_copy_own:",
+    "cbz x2, 3f",
+    "2:",
+    "dsx_copy_own_at:",
+    "ldrb w3, [x1], #1",
+    "strb w3, [x0], #1",
+    "subs x2, x2, #1",
+    "b.ne 2b",
+    "3:",
+    "mov x0, #0",
+    "ret",
+    "dsx_copy_own_failed:",
+    "mov x0, #1",
+    "ret",
+    ".size dsx_copy_own, . - dsx_copy_own",
+    ".popsection",
 );
 
 extern "C" {
-    fn dsx_signal_return();
+    pub(super) fn dsx_signal_return();
+    pub(super) fn dsx_copy_own(into: *mut u8, from: u64, len: usize) -> u64;
+    fn dsx_copy_own_at();
+    fn dsx_copy_own_failed();
 }
 
-/// Has the host's kernel call `handler` for `signal`, and with `restart` make a call the signal
-/// broke off again.
-pub(super) fn handle(
-    signal: i32,
-    handler: extern "C" fn(i32, *mut libc::siginfo_t, *mut libc::c_void),
-    restart: bool,
-) -> Result<()> {
-    /// `struct sigaction` as the host's kernel takes it, which the C library's differs from.
-    #[repr(C)]
-    struct Action {
-        handler: usize,
-        flags: u64,
-        restorer: usize,
-        mask: u64,
+/// Whether the fault whose handler has `context` is of a read in [`dsx_copy_own`]: it then goes on,
+/// without what it could not read. Memory that a debugger watches is such too: the processor says
+/// so before it is read, and would again.
+pub(super) fn copy_failed(_signal: i32, context: &mut libc::ucontext_t) -> bool {
+    let address = |label: unsafe extern "C" fn()| label as *const () as u64;
+    if context.uc_mcontext.pc != address(dsx_copy_own_at) {
+        return false;
     }
-    const SA_RESTORER: u64 = 0x0400_0000;
-    // On the thread's own signal stack, with every signal held off while it runs but those of a
-    // fault: one in the handler would end the process without a word. A call the kick broke off is
-    // restarted by the host where Linux restarts calls: the handler then hands it to the guest's
-    // kernel as it stands.
-    let restart = if restart { libc::SA_RESTART } else { 0 };
-    let action = Action {
-        handler: handler as usize,
-        flags: (libc::SA_SIGINFO | libc::SA_ONSTACK | restart) as u64 | SA_RESTORER,
-        restorer: dsx_signal_return as *const () as usize,
-        mask: super::FAULTS
-            .iter()
-            .fold(u64::MAX, |mask, fault| mask & !(1 << (fault - 1))),
-    };
-    // SAFETY: `action` is a whole action in the kernel's layout, whose mask is 8 bytes long; no
-    // old one is asked for.
-    let done = unsafe {
-        libc::syscall(
-            libc::SYS_rt_sigaction,
-            signal,
-            std::ptr::from_ref(&action),
-            std::ptr::null_mut::<Action>(),
-            std::mem::size_of::<u64>(),
-        )
-    };
-    if done != 0 {
-        return Err(Error::last_os_error());
+    context.uc_mcontext.pc = address(dsx_copy_own_failed);
+    true
+}
+
+/// Makes a call that the thread's filter refuses ([`super::enter`]). The thread comes back with the
+/// guest's floating point and vector registers.
+pub(super) fn refused_call() {
+    // SAFETY: the call does not run: its handler takes the thread in, and leaves the registers as
+    // they were but for those named here, which are all that a call may change and the lower halves
+    // of the vector registers that one keeps.
+    unsafe {
+        asm!(
+            "svc #0",
+            in("x8") libc::SYS_getpid,
+            out("v8") _,
+            out("v9") _,
+            out("v10") _,
+            out("v11") _,
+            out("v12") _,
+            out("v13") _,
+            out("v14") _,
+            out("v15") _,
+            clobber_abi("C"),
+        );
     }
-    Ok(())
 }
 
 /// What a guest thread keeps of its processor's.
 pub(super) struct Kept {
     /// The registers [`super::enter`] had, to go back to when the thread ends: x0 to x30, sp, pc
-    /// and pstate, and its `fpsimd_context`. The host's own code keeps nothing in SVE registers
-    /// over a call.
+    /// and pstate.
     home: [u64; 34],
-    home_vectors: [u8; FPSIMD_RECORD],
     /// The guest's kernel has the thread run one instruction and stop.
     stepping: bool,
     /// The instruction that is in the thread's slot now, when one is.
@@ -168,7 +204,6 @@ struct Out {
 impl Kept {
     pub(super) const NEW: Self = Self {
         home: [0; 34],
-        home_vectors: [0; FPSIMD_RECORD],
         stepping: false,
         copied: None,
     };
@@ -178,39 +213,22 @@ impl Kept {
 /// is far longer.
 const SLOT_AT: u64 = (std::mem::size_of::<super::State>() as u64).next_multiple_of(4096);
 
+/// Where the slot's page is mapped to be written, from where it runs.
+const WRITTEN_AT: u64 = 4096;
+
+/// Behind those two pages is room for a copy of the thread's extended state, which takes memory only
+/// on a thread that was asked for it.
+const EXTENDED_AT: u64 = SLOT_AT + 2 * WRITTEN_AT;
+/// The records, and the one a kernel may leave at the end of them.
+const EXTENDED_MOST: usize = RECORDS_MOST + END_LEN;
+// The handler's stack is what is left, and has far more than it needs.
+const _: () = assert!(EXTENDED_AT as usize + EXTENDED_MOST + (128 << 10) <= HANDLER_STACK);
+
 /// Whether a thread at `at` runs an instruction of the guest's code in its slot, which is among
 /// the host's pages: what it raises is the guest's.
 pub(super) fn in_slot(state: &super::State, at: u64) -> bool {
     let slot = std::ptr::from_ref(state) as u64 + SLOT_AT;
     state.kept.copied.is_some() && (slot..slot + 4 * SLOT as u64).contains(&at)
-}
-
-/// A system call made by this code, which the filter lets through: what the host's kernel returns,
-/// an error's number negated. It touches nothing of the C library, which keeps its error in the
-/// thread's own data.
-///
-/// # Safety
-///
-/// The call is one the caller answers for.
-#[inline(always)]
-pub(super) unsafe fn raw(number: u64, arguments: [u64; 6]) -> u64 {
-    let result: u64;
-    // SAFETY: the caller's contract; the kernel changes x0, and of the vector registers no part
-    // that a call keeps.
-    unsafe {
-        asm!(
-            "svc #0",
-            in("x8") number,
-            inlateout("x0") arguments[0] => result,
-            in("x1") arguments[1],
-            in("x2") arguments[2],
-            in("x3") arguments[3],
-            in("x4") arguments[4],
-            in("x5") arguments[5],
-            options(nostack),
-        );
-    }
-    result
 }
 
 /// The instruction at `at`, where the code may read it.
@@ -490,52 +508,50 @@ impl Trapped<'_> {
         self.state.kept.stepping = frame[FRAME_PSTATE] & PSTATE_SS != 0;
     }
 
-    /// Writes the extended state into the kernel's memory ([`super::Thread::extended`]). An ARM64
-    /// thread's records say themselves what they hold.
-    pub(super) fn give_extended(&mut self, at: u64, len: u64) -> (u64, u64) {
-        let memory = self.process.setup.memory;
-        let length = self.process.cpu.sve;
-        let Some(vectors) = self.vectors() else {
-            return (0, 0);
-        };
-        // On the handler's own stack: the handler takes nothing from the heap.
-        let mut area = [0; RECORDS_MOST];
-        let written = aarch64::write_records(vectors.fpsimd, length, vectors.sve, &mut area)
-            .filter(|&written| written as u64 <= len)
-            .filter(|&written| memory.write_kernel(at, &area[..written]));
-        (written.unwrap_or(0) as u64, 0)
+    /// The room for a copy of the extended state.
+    fn extended_room(&self) -> *mut [u8; EXTENDED_MOST] {
+        (std::ptr::from_ref(&*self.state) as u64 + EXTENDED_AT) as *mut [u8; EXTENDED_MOST]
     }
 
-    /// Takes the extended state from the kernel's memory ([`super::Thread::set_extended`]).
-    pub(super) fn take_extended(&mut self, at: u64, len: u64) -> bool {
-        let memory = self.process.setup.memory;
+    /// Copies the extended state to its room ([`super::Thread::extended`]). An ARM64 thread's records
+    /// say themselves what they hold.
+    pub(super) fn give_extended(&mut self) -> (u64, u64, u64) {
         let length = self.process.cpu.sve;
-        // The records and the one a kernel may leave at the end of them.
-        let mut given = [0; RECORDS_MOST + END_LEN];
+        let Some(vectors) = self.vectors() else {
+            return (0, 0, 0);
+        };
+        let room = self.extended_room();
+        // SAFETY: the room is this thread's own, page aligned, and nothing else uses it now.
+        let into = unsafe { &mut *room.cast::<[u8; RECORDS_MOST]>() };
+        let written = aarch64::write_records(vectors.fpsimd, length, vectors.sve, into);
+        (room as u64, written.unwrap_or(0) as u64, 0)
+    }
+
+    /// Takes the extended state that was written to the room ([`super::Thread::set_extended`]).
+    pub(super) fn take_extended(&mut self, at: u64, len: u64) -> bool {
+        let length = self.process.cpu.sve;
+        let room = self.extended_room();
+        // SAFETY: as in `give_extended`. The kernel's process wrote it and waits for the thread now.
+        let given = unsafe { &*room };
         let Some(given) = usize::try_from(len)
             .ok()
-            .and_then(|len| given.get_mut(..len))
+            .filter(|_| at == room as u64)
+            .and_then(|len| given.get(..len))
         else {
             return false;
         };
-        if !memory.read_kernel(at, given) {
-            return false;
-        }
         match aarch64::split_records(given, length) {
             Some(records) => self.set_vectors(records.fpsimd, length.zip(records.sve)),
             None => false,
         }
     }
 
-    /// Keeps the registers and the extended state of the code that entered the thread.
+    /// Keeps the registers of the code that entered the thread.
     pub(super) fn keep_home(&mut self) {
         let machine = &self.context.uc_mcontext;
         let home = &mut self.state.kept.home;
         home[..31].copy_from_slice(&machine.regs);
         home[31..].copy_from_slice(&[machine.sp, machine.pc, machine.pstate]);
-        if let Some(vectors) = self.vectors() {
-            self.state.kept.home_vectors.copy_from_slice(vectors.fpsimd);
-        }
     }
 
     /// Has the thread go on where it was entered, with what [`Trapped::keep_home`] kept.
@@ -544,8 +560,6 @@ impl Trapped<'_> {
         let machine = &mut self.context.uc_mcontext;
         machine.regs.copy_from_slice(&home[..31]);
         [machine.sp, machine.pc, machine.pstate] = [home[31], home[32], home[33]];
-        let vectors = self.state.kept.home_vectors;
-        self.set_vectors(&vectors, None);
     }
 
     /// Where the thread's slot is.
@@ -617,14 +631,7 @@ impl Trapped<'_> {
                 Some(self.stepped())
             }
             Step::Copy(copied) => {
-                if !fill_slot(slot, copied.slot()) {
-                    // The host gave no page to run the instruction in: the program ends, by
-                    // the signal for memory that is not there.
-                    return Some(Request::Exception {
-                        syndrome: aarch64::EC_INSTRUCTION_ABORT << 26 | LONG,
-                        address: pc,
-                    });
-                }
+                fill_slot(slot, copied.slot());
                 let machine = &mut self.context.uc_mcontext;
                 let mut out = Out {
                     at: pc,
@@ -727,37 +734,25 @@ fn exception(
 }
 
 /// Puts `instructions` into the slot at `slot` of the calling thread's own pages, ready to run.
-/// `false` when the host does not give the page for it.
-fn fill_slot(slot: u64, instructions: [u32; SLOT]) -> bool {
-    let protect = |protection: libc::c_int| {
-        // SAFETY: the page is the thread's own, and nothing but the slot is in it.
-        let done = unsafe {
-            raw(
-                libc::SYS_mprotect as u64,
-                [slot, 4096, protection as u64, 0, 0, 0],
-            )
-        };
-        done == 0
-    };
-    if !protect(libc::PROT_READ | libc::PROT_WRITE) {
-        return false;
-    }
-    // SAFETY: the page is writable now. It starts at a line of the caches, which is at least 16
-    // bytes long, so one line holds the slot: it is written back to where instructions are read
-    // from, and what was read from there before is dropped.
+fn fill_slot(slot: u64, instructions: [u32; SLOT]) {
+    let written = slot + WRITTEN_AT;
+    // SAFETY: the page at `written` is the thread's own, may be written and shows the slot's
+    // ([`CODE_AT`]). The slot starts at a line of the caches, which is at least 16 bytes long, so one
+    // line holds it: it is written back to where instructions are read from, and what was read from
+    // there before is dropped, by the address it runs at.
     unsafe {
-        (slot as *mut [u32; SLOT]).write_volatile(instructions);
+        (written as *mut [u32; SLOT]).write_volatile(instructions);
         asm!(
-            "dc cvau, {slot}",
+            "dc cvau, {written}",
             "dsb ish",
             "ic ivau, {slot}",
             "dsb ish",
             "isb",
+            written = in(reg) written,
             slot = in(reg) slot,
             options(nostack, preserves_flags),
         );
     }
-    protect(libc::PROT_READ | libc::PROT_EXEC)
 }
 
 #[cfg(test)]

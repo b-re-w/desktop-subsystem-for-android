@@ -14,9 +14,11 @@
 //! thread that made it (`SECCOMP_RET_TRAP`). The signal's handler is the guest process's own
 //! host code, in pages the guest's kernel set aside for it in the process's memory map, as it
 //! sets aside the pages of a vDSO: they show as `[host]` in `/proc/<pid>/maps`, and the guest's
-//! kernel never gives the guest anything there. The filter lets every call made from those
-//! pages through, so that code can do what the guest's kernel asks, and no call made from
-//! anywhere else.
+//! kernel never gives the guest anything there. The guest's code can jump into those pages all the
+//! same, and write what they hold, so the filter does not ask where a call comes from: it lets the
+//! few calls through that the handler needs, and a call of anybody's that is not on that list raises
+//! SIGSYS (`pass.linux.rs`). What the process's memory and its descriptors are is changed by threads
+//! that have no part in the guest's code (`dsx/process/errands.linux.rs`).
 //!
 //! The handler does one of these:
 //!
@@ -64,9 +66,9 @@
 //!
 //! - **The descriptor table** is the guest's kernel's: it gives every number, as Linux does.
 //!   The host process holds a host descriptor at the same number only for a descriptor the
-//!   guest's kernel passed, and the guest's kernel is the one that puts it there
-//!   ([`crate::Reply::TakeDescriptor`]) and closes it, on the process's own thread, before the
-//!   thread runs code again. The host's own descriptors of the process sit above every number
+//!   guest's kernel passed, and the guest's kernel is the one that has it put there and closed, by
+//!   a thread of the process that runs none of the guest's code, before the thread that asked runs
+//!   code again. The host's own descriptors of the process sit above every number
 //!   a descriptor may pass at ([`DESCRIPTORS`], or fewer where the host allows the process
 //!   fewer descriptors): a descriptor of the guest's above them stays the guest kernel's alone.
 //! - **The position in a file** is the guest's kernel's. So a regular file passes only for the
@@ -117,14 +119,17 @@
 //!
 //! # What the host itself must hold
 //!
-//! The handler is code in the guest process's own memory, which the guest's code can read,
-//! write and jump into. So whatever the host's kernel lets the handler do, a program that jumps
-//! into it can do too: make any call from the host code's addresses, keep using a host
-//! descriptor the guest's kernel took the rights of, or map its own memory differently. The
-//! checks above hold for the calls a program makes as Linux programs make them. Against a
-//! program that attacks the handler, the boundary is the host process: the host gives a guest
-//! process nothing of its own (no files, no network, no other process) beyond what the guest's
-//! kernel passed it, as AppContainer does on Windows.
+//! The handler is code in the guest process's own memory, which the guest's code can read and jump
+//! into, with whatever it wrote to the handler's stack. So whatever the host's kernel lets the handler
+//! do, a program that attacks it can do too. That is the fixed list of the filter, and no more:
+//!
+//! - It holds for a program that attacks the handler as for any other that it maps nothing, opens
+//!   nothing, reaches no other process and names no descriptor of the process's own. The files it has
+//!   are those the guest's kernel passed it, open for no more than it may do.
+//! - It does not hold for such a program that the guest's kernel hears of each call: with the
+//!   handler's mark it makes a listed call that its own seccomp filter, a debugger, a file lease or a
+//!   freeze of the guest's would have held back, and a request of a graphics device that the guest's
+//!   SELinux policy denies it (`pass.linux.rs`).
 //!
 //! # The list is data
 //!
@@ -138,7 +143,12 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 #[path = "pass.linux.rs"]
 mod host;
 #[cfg(target_os = "linux")]
-pub use host::{filter, install, install_now, narrowing, opened_within, Refused, NARROWING_MOST};
+pub(crate) use host::add;
+#[cfg(target_os = "linux")]
+pub use host::{
+    filter, install, install_now, marked, may_be_given, narrowing, opened_within, Refused, LENT,
+    MARKED, NARROWING_MOST,
+};
 
 /// The first list, as the project keeps it.
 pub const LIST: &str = include_str!("pass.calls");
@@ -242,6 +252,10 @@ pub const NEVER: &[&str] = &[
     "rt_tgsigqueueinfo",
     "pidfd_open",
     "pidfd_getfd",
+    "sendmsg",
+    "sendmmsg",
+    "recvmsg",
+    "recvmmsg",
     "pidfd_send_signal",
     "process_vm_readv",
     "process_vm_writev",

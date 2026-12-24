@@ -3,7 +3,7 @@
 
 use super::{Side, Slot};
 use std::io::{Error, Result};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE, WAIT_TIMEOUT};
 use windows_sys::Win32::System::Memory::{
     CreateFileMappingW, MapViewOfFile, UnmapViewOfFile, FILE_MAP_ALL_ACCESS,
@@ -96,6 +96,11 @@ impl Shared {
             Side::Kernel => self.kernel,
             Side::Caller => self.caller,
         }
+    }
+
+    /// The time, for how long a side waits awake.
+    pub(crate) fn now(&self) -> Instant {
+        Instant::now()
     }
 
     pub(crate) fn wake(&self, side: Side) {

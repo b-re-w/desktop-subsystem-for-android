@@ -81,7 +81,7 @@ fn zeros(len: usize) -> Result<*mut u8> {
         return Err(Error::last_os_error());
     }
     // SAFETY: the range was made above.
-    unsafe { crate::own::small_pages(words as u64, len as u64) };
+    unsafe { crate::small::small_pages(words as u64, len as u64) };
     Ok(words.cast())
 }
 
@@ -576,13 +576,9 @@ impl Drop for Section {
     }
 }
 
-/// A pool as a guest process has it on Linux: the descriptor of the pool's file, and no view of
-/// it.
-///
-/// The process maps from the file the pages its address space has ([`crate::AddressSpace`]),
-/// the pages of its queue of changes ([`crate::Changes::map`]), and nothing else of the pool. It
-/// reads and writes what the kernel asks of the kernel's memory with `pread` and `pwrite`, so the
-/// kernel's memory is reachable without a mapping of it.
+/// A pool through its file alone, with no view of it: its bytes are read and written with `pread`
+/// and `pwrite`. A guest process maps from the file the pages its address space has
+/// ([`crate::Shows::Pool`]) and nothing else of the pool.
 pub struct PoolFile {
     file: OwnedFd,
     len: u64,
@@ -614,15 +610,14 @@ impl PoolFile {
         self.len == 0
     }
 
-    pub(crate) fn descriptor(&self) -> libc::c_int {
+    /// The descriptor of the pool's file, for a mapping of it.
+    pub fn descriptor(&self) -> libc::c_int {
         self.file.as_raw_fd()
     }
 
     fn check(&self, at: u64, len: u64) -> Result<()> {
         match at.checked_add(len) {
             Some(end) if end <= self.len => Ok(()),
-            // No message: a guest process reads the pool from a signal handler, which takes nothing
-            // from the program's allocator.
             _ => Err(ErrorKind::InvalidInput.into()),
         }
     }
@@ -704,7 +699,7 @@ impl PoolFile {
     }
 
     /// Has the `len` bytes at `at` of the pool read as zeros, with no memory behind them.
-    pub(crate) fn zero(&self, at: u64, len: u64) -> Result<()> {
+    pub fn zero(&self, at: u64, len: u64) -> Result<()> {
         self.check(at, len)?;
         // SAFETY: the range is inside the file; the call drops the pages' contents and nothing
         // else.

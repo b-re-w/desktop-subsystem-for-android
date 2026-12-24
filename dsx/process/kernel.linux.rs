@@ -2,15 +2,12 @@
 //! the guest's code in itself, at the guest's addresses, from inside the host's own pages that
 //! the guest's kernel set aside in its memory map ([`crate::layout`]).
 //!
-//! The process is started with what it shares with the kernel's process at fixed descriptors
-//! ([`PROGRAM`] and on), which it moves among its own before any guest code runs. Everything
-//! else comes later over three sockets, since no process can put a descriptor into another:
-//!
-//! - the trap's socket: the descriptors a guest thread takes into the guest's table
-//!   ([`Reply::TakeDescriptor`]), one at a time;
-//! - the control's socket: a new thread's channel, just before [`Reply::Spawn`];
-//! - the files' socket: the files a change maps pages of ([`dsx_memory::Change::MapFile`]),
-//!   which the process takes before it applies its queue.
+//! The process is started with what it needs at fixed descriptors ([`PROGRAM`] and on), which it
+//! moves among its own before any guest code runs. Two of its threads then act for the kernel's
+//! process and run none of the guest's code ([`crate::hands`]): one changes its memory map, the other
+//! holds what the guest's threads have as descriptors and makes those threads. So everything that
+//! decides about the process is here: its queue of changes and its address space
+//! ([`dsx_memory::AddressSpace`]), the files it maps, and which descriptors it was passed.
 //!
 //! What the guest asks the host's resolver and its proxies is not asked in the process, but by
 //! another run of its program ([`crate::answers`]).
@@ -19,20 +16,23 @@
 //! rings when it asks, and its end are heard by the loop that carries the guest's connections
 //! ([`dsx_kernel::links::hear`]).
 
-use super::{ask_socket, Control};
 use crate::answers::{Answers, Question};
 use crate::debug::{self, Ask, Words};
-use crate::layout::{Layout, NO_SEQUENCES, PAGE};
+use crate::errands::PAGES_LEN;
+use crate::hands::{Given, Leader, Mapper, Maps};
+use crate::layout::{Layout, NO_SEQUENCES, PAGE, THREAD_PAGES};
 use crate::priority::Level;
 use crate::Start;
 use dsx_kernel::links::{hear, Hearing};
-use dsx_memory::{Peer, Pool, Room, FILE_NUMBERS};
-use dsx_syscall::channel::{Frame, Socket, OWN_DESCRIPTOR};
-use dsx_syscall::pass::{opened_within, Descriptors, DESCRIPTORS_LEN};
-use dsx_syscall::{Call, Channel, Reply, Request};
-use std::collections::VecDeque;
+use dsx_memory::calls::empty_file;
+use dsx_memory::{Access, AddressSpace, Changes, Peer, Pool, Room};
+use dsx_syscall::channel::{Frame, Socket};
+use dsx_syscall::pass::{may_be_given, opened_within, Descriptors, Instruction, DESCRIPTORS_LEN};
+use dsx_syscall::trap::{own_descriptors, STATE_IN_PLACE};
+use dsx_syscall::{Channel, Reply, Request};
+use std::collections::BTreeMap;
 use std::fs::File;
-use std::io::{Error, Result, Write};
+use std::io::{Error, ErrorKind, Result, Write};
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
@@ -44,42 +44,32 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 ///
 /// Its own program, which it maps again into the host's pages of the process.
 pub const PROGRAM: RawFd = 3;
-/// The pool's file.
-pub const POOL: RawFd = 4;
-/// The control channel's file.
-pub const CONTROL: RawFd = 5;
-/// The trap's socket ([`dsx_syscall::trap::Setup::socket`]).
-pub const TRAP_SOCKET: RawFd = 6;
-/// The control's socket, which a new thread's channel comes over.
-pub const CONTROL_SOCKET: RawFd = 7;
-/// The files' socket.
-pub const FILES_SOCKET: RawFd = 8;
+/// The pages of the thread that is to be the leader, its end of its pipe, and its socket.
+pub const LEADER: [RawFd; 3] = [4, 5, 6];
+/// The same of the thread that maps.
+pub const MAPPER: [RawFd; 3] = [7, 8, 9];
+/// The pool's file, for the thread that maps alone.
+pub const POOL: RawFd = 10;
+/// A file with no bytes, also for that thread.
+pub const EMPTY: RawFd = 11;
 /// The file of the table of passed descriptors, which the kernel's process writes.
-pub const DESCRIPTORS: RawFd = 9;
+pub const DESCRIPTORS: RawFd = 12;
 /// The process's bell: an eventfd its threads ring.
-pub const BELL: RawFd = 10;
+pub const BELL: RawFd = 13;
+/// How many there are.
+const HANDED: usize = 11;
 
-/// What a [`Start`] carries on Linux, where the handles are these fixed descriptors.
-pub fn start_line(
-    pool_len: u64,
-    changes_at: u64,
-    changes_pages: u64,
-    host_at: u64,
-    barriers: u64,
-) -> Start {
-    const NONE: usize = usize::MAX;
+/// What a [`Start`] carries on Linux, where the handles are these fixed descriptors, and the queue of
+/// changes stays with the kernel's process.
+pub fn start_line(pool_len: u64, host_at: u64, barriers: u64) -> Start {
     Start {
-        pool: POOL as usize,
+        pool: 0,
         pool_len,
-        channel: [
-            TRAP_SOCKET as usize,
-            CONTROL_SOCKET as usize,
-            FILES_SOCKET as usize,
-        ],
-        control: [CONTROL as usize, NONE, NONE],
-        stops: [DESCRIPTORS as usize, BELL as usize],
-        changes_at,
-        changes_pages,
+        channel: [0; 3],
+        control: [0; 3],
+        stops: [0; 2],
+        changes_at: 0,
+        changes_pages: 0,
         own_at: host_at,
         barriers,
     }
@@ -149,61 +139,6 @@ impl Drop for Table {
     }
 }
 
-/// A pair of connected Unix sockets that keep each message whole.
-fn pair() -> Result<(OwnedFd, OwnedFd)> {
-    let mut ends = [0; 2];
-    // SAFETY: `ends` has room for the two descriptors.
-    checked(unsafe {
-        libc::socketpair(
-            libc::AF_UNIX,
-            libc::SOCK_DGRAM | libc::SOCK_CLOEXEC,
-            0,
-            ends.as_mut_ptr(),
-        )
-    } as libc::c_long)?;
-    // SAFETY: made just now, and this function's own.
-    Ok(unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) })
-}
-
-/// Sends `bytes`, and `fd` with them when there is one, over `socket`, whose other end is a guest
-/// process's. When that has not taken what was sent before and there is no room, this does not wait
-/// for it: [`std::io::ErrorKind::WouldBlock`].
-pub(crate) fn send(socket: &OwnedFd, bytes: &[u8], fd: Option<RawFd>) -> Result<()> {
-    let mut io = libc::iovec {
-        iov_base: bytes.as_ptr().cast_mut().cast(),
-        iov_len: bytes.len(),
-    };
-    // Room for one descriptor's control message, aligned as the host's kernel reads it.
-    let mut control = [0u64; 4];
-    // SAFETY: a zeroed msghdr is valid; the fields set below point at this frame's own buffers.
-    let mut message: libc::msghdr = unsafe { std::mem::zeroed() };
-    message.msg_iov = &mut io;
-    message.msg_iovlen = 1;
-    if let Some(fd) = fd {
-        message.msg_control = control.as_mut_ptr().cast();
-        // SAFETY: plain arithmetic of the host's C library.
-        message.msg_controllen = unsafe { libc::CMSG_SPACE(4) } as usize;
-        // SAFETY: the control buffer has room for one header and one descriptor.
-        unsafe {
-            let header = libc::CMSG_FIRSTHDR(&message);
-            (*header).cmsg_level = libc::SOL_SOCKET;
-            (*header).cmsg_type = libc::SCM_RIGHTS;
-            (*header).cmsg_len = libc::CMSG_LEN(4) as usize;
-            libc::CMSG_DATA(header).cast::<RawFd>().write_unaligned(fd);
-        }
-    }
-    // SAFETY: the message's buffers live for the call.
-    let sent = unsafe {
-        libc::sendmsg(
-            socket.as_raw_fd(),
-            &message,
-            libc::MSG_NOSIGNAL | libc::MSG_DONTWAIT,
-        )
-    };
-    checked(sent as libc::c_long)?;
-    Ok(())
-}
-
 /// A guest process, from the kernel's side.
 pub struct Guest {
     /// The channel of the process's first thread, which starts once it is told where its pages
@@ -211,31 +146,35 @@ pub struct Guest {
     pub channel: Arc<Channel>,
     pid: libc::pid_t,
     child: Arc<Mutex<Child>>,
-    peer: Peer,
+    peer: Arc<Peer>,
     /// Who asks the host's resolver and its proxies for the process.
     answers: Answers,
+    pool: Arc<Pool>,
     /// Where the process keeps the pages of its own that are at no guest address.
     room: Room,
     /// Where the host's pages of the process are.
     host_at: u64,
-    control: Control,
-    trap_socket: OwnedFd,
-    control_socket: OwnedFd,
-    files_socket: OwnedFd,
+    held: Mutex<Held>,
+    mapper: Arc<Mapper>,
+    leader: Leader,
     /// The numbers the process has files by ([`Guest::give_file`]).
     file_numbers: Mutex<FileNumbers>,
     table: Table,
-    /// One descriptor at a time goes over the trap's socket, to the thread that takes it.
-    passing: Mutex<()>,
-    /// One descriptor at a time goes over the control's socket, with what the control is asked
-    /// for it.
-    handing: Mutex<()>,
+    /// The host threads of the guest's threads, each by where its channel is in this process.
+    started: Mutex<BTreeMap<usize, u32>>,
     /// The channels of the process's threads, closed when it ends.
     channels: Arc<Mutex<Vec<Weak<Channel>>>>,
     /// The kernel lets go of the process: its end is no news.
     let_go: Arc<AtomicBool>,
     _bell: Hearing,
     _end: Hearing,
+}
+
+/// The process's memory, as the kernel changes it.
+struct Held {
+    space: AddressSpace,
+    /// The end of the queue of changes that they are taken from.
+    changes: Changes,
 }
 
 /// The numbers a process has the files it was given by.
@@ -245,28 +184,40 @@ struct FileNumbers {
     next: u32,
     /// Those taken back, to be given again first.
     free: Vec<u32>,
-    /// Those taken back that the process has not been told of, oldest first: there was no room.
-    untold: VecDeque<u32>,
-    /// How many messages were sent.
-    sent: u64,
+}
+
+/// What a guest process is started for.
+pub struct Begin<'a> {
+    pub pool: &'a Arc<Pool>,
+    /// Where its queue of changes is in the pool, and how many pages it has.
+    pub queue: (u64, u64),
+    pub start: Start,
+    /// The host's pages of the process.
+    pub layout: Layout,
+    /// What each of its guest threads runs under ([`dsx_syscall::pass::filter`]), for a process whose
+    /// own descriptors begin where [`own_descriptors`] says.
+    pub filter: &'a [Instruction],
 }
 
 impl Guest {
-    /// Starts `program`, the host process of a guest process, over `pool`, with what `start`
-    /// ([`start_line`]) says and the host's pages of the process as `layout` says. `asked` is
-    /// called whenever it rings its bell or ends.
-    pub fn start(
-        program: &Path,
-        pool: &Arc<Pool>,
-        start: Start,
-        layout: Layout,
-        asked: Asked,
-    ) -> Result<Self> {
+    /// Starts `program`, the host process of a guest process, as `begin` says. `asked` is called
+    /// whenever it rings its bell or ends.
+    pub fn start(program: &Path, begin: Begin<'_>, asked: Asked) -> Result<Self> {
+        let Begin {
+            pool,
+            queue: (queue_at, queue_pages),
+            start,
+            layout,
+            filter,
+        } = begin;
         let channel = Arc::new(Channel::create(Channel::SPIN)?);
-        let control = Arc::new(Channel::create(Channel::SPIN)?);
-        let (trap_socket, trap_theirs) = pair()?;
-        let (control_socket, control_theirs) = pair()?;
-        let (files_socket, files_theirs) = pair()?;
+        let own_from = own_descriptors()?;
+        let (stack_at, pages_at) = (start.own_at + layout.stack, start.own_at + layout.errands);
+        let (leader, leaders) = Leader::new(own_from, pages_at, stack_at, filter)?;
+        let mappers_at = pages_at + PAGES_LEN as u64;
+        let (mapper, mappers) = Mapper::new(pool, own_from, mappers_at, stack_at)?;
+        let mapper = Arc::new(mapper);
+        let empty = empty_file()?;
         let table = Table::new()?;
         // SAFETY: plain values; the result is a new descriptor of this process's.
         let bell = checked(
@@ -276,16 +227,22 @@ impl Guest {
         let bell = unsafe { OwnedFd::from_raw_fd(bell as RawFd) };
         let image = File::open(program)?;
         // In the order of the fixed descriptors, from PROGRAM.
-        let handed: Vec<RawFd> = vec![
-            image.as_raw_fd(),
+        let of = |given: &Given| {
+            [
+                given.errands.pages.as_raw_fd(),
+                given.errands.answers.as_raw_fd(),
+                given.socket.as_raw_fd(),
+            ]
+        };
+        let mut handed = [image.as_raw_fd(); HANDED];
+        handed[1..4].copy_from_slice(&of(&leaders));
+        handed[4..7].copy_from_slice(&of(&mappers));
+        handed[7..].copy_from_slice(&[
             pool.handle() as RawFd,
-            control.handles()[0] as RawFd,
-            trap_theirs.as_raw_fd(),
-            control_theirs.as_raw_fd(),
-            files_theirs.as_raw_fd(),
+            empty.as_raw_fd(),
             table.file.as_raw_fd(),
             bell.as_raw_fd(),
-        ];
+        ]);
         let mut command = Command::new(program);
         command.stdin(Stdio::piped());
         let (name, value) = NO_SEQUENCES;
@@ -301,7 +258,7 @@ impl Guest {
                 crate::registers::before_program()?;
                 // Out of the way of the numbers they go to first, then where they go, without
                 // the flag that closes them in the program.
-                let mut high = [0; 8];
+                let mut high = [0; HANDED];
                 for (index, &fd) in handed.iter().enumerate() {
                     high[index] = libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 64);
                     if high[index] < 0 {
@@ -317,16 +274,20 @@ impl Guest {
             });
         }
         let mut child = command.spawn()?;
-        drop((image, trap_theirs, control_theirs, files_theirs));
+        // The pipes end with the process: no other has the ends that it writes.
+        drop((image, leaders, mappers, empty));
         let pid = child.id() as libc::pid_t;
         let ready = Peer::of(&child).and_then(|peer| {
             let mut input =
                 (child.stdin.take()).ok_or_else(|| Error::other("the new process has no input"))?;
             input.write_all(start.to_line().as_bytes())?;
-            Ok(peer)
+            let room = Room::new(start.own_at + layout.room, pool.len());
+            let mut space = AddressSpace::new(Box::new(Maps(mapper.clone())), room)?;
+            space.keep(start.own_at, layout.len);
+            Ok((Arc::new(peer), space, room))
         });
-        let peer = match ready {
-            Ok(peer) => peer,
+        let (peer, space, room) = match ready {
+            Ok(ready) => ready,
             Err(error) => {
                 // A process that was not told what it is has nothing to run.
                 let _ = child.kill();
@@ -335,10 +296,7 @@ impl Guest {
             }
         };
         let child = Arc::new(Mutex::new(child));
-        let channels = Arc::new(Mutex::new(vec![
-            Arc::downgrade(&channel),
-            Arc::downgrade(&control),
-        ]));
+        let channels = Arc::new(Mutex::new(vec![Arc::downgrade(&channel)]));
         // SAFETY: plain values; the call makes a descriptor of the process, which it then is.
         let process = checked(unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) })?;
         // SAFETY: made just now, and this function's own.
@@ -356,19 +314,24 @@ impl Guest {
         let let_go = Arc::new(AtomicBool::new(false));
         let (ended, watched, expected) = (child.clone(), channels.clone(), let_go.clone());
         let end = hear(process, move |_| {
-            // Whatever the process held is gone: nobody waits for its threads any more.
-            for channel in locked(&watched).iter() {
-                if let Some(channel) = channel.upgrade() {
-                    channel.close();
-                }
-            }
             // A process that ends by itself takes the guest's with it, and the guest's kernel can
-            // only say that it was killed: how the host's ended is said here.
+            // only say that it was killed: how the host's ended is said here, and what it said last.
+            let alone = !expected.load(Ordering::Acquire);
             if let Ok(Some(status)) = locked(&ended).try_wait() {
-                if !expected.load(Ordering::Acquire) {
+                if alone {
                     eprintln!(
                         "the host process {pid} of a guest process ended by itself: {status}"
                     );
+                }
+            }
+            // Whatever the process held is gone: nobody waits for its threads any more.
+            for channel in locked(&watched).iter() {
+                if let Some(channel) = channel.upgrade() {
+                    if let Some(said) = channel.last_words().filter(|_| alone) {
+                        eprintln!("the host process {pid} said last: {said}");
+                    }
+                    channel.process_ended();
+                    channel.close();
                 }
             }
             if let Some(asked) = asked.get() {
@@ -379,19 +342,21 @@ impl Guest {
         Ok(Self {
             channel,
             pid,
-            child: child.clone(),
+            child,
+            leader: leader.of(peer.clone()),
             peer,
             answers: Answers::new(program.to_path_buf()),
-            room: Room::new(start.own_at + layout.room, pool.len()),
+            pool: pool.clone(),
+            room,
             host_at: start.own_at,
-            control: Control::new(control, child),
-            trap_socket,
-            control_socket,
-            files_socket,
+            held: Mutex::new(Held {
+                space,
+                changes: Changes::new(pool.clone(), queue_at, queue_pages),
+            }),
+            mapper,
             file_numbers: Mutex::default(),
             table,
-            passing: Mutex::new(()),
-            handing: Mutex::new(()),
+            started: Mutex::default(),
             channels,
             let_go,
             _bell: bell,
@@ -412,7 +377,7 @@ impl Guest {
     /// Reads the bytes of the process's own memory that stand for those from byte `at` of the
     /// pool into `into`: from the page's place on the shelf, which cannot be read when the page
     /// is not there, or else from where the guest has it. A page that is on its way between the
-    /// two is where the process left it once it applied what is queued.
+    /// two is where the changes that are queued leave it.
     pub fn own_read(&self, at: u64, guest: u64, into: &mut [u8]) -> Result<()> {
         let read = |into: &mut [u8]| {
             (self.own_places(at, guest).into_iter().flatten())
@@ -462,122 +427,123 @@ impl Guest {
         Ok(channel)
     }
 
-    /// Starts the thread on `thread`, whose pages of the host's are at `address`: its channel's
-    /// file goes over the control's socket, and the control starts the thread there.
+    /// Starts the thread on `thread`, whose pages of the host's are at `address`.
     pub fn place_thread_host(&self, thread: &Channel, address: u64) {
-        let file = thread.handles()[0] as RawFd;
-        let started = self.hand(file, Reply::Spawn([address as usize, 0, 0]));
-        if !started {
+        if let Err(error) = self.start_thread(thread, address) {
             // The kernel waits for the thread's first request: it hears that there is none.
+            self.cannot("start a thread", &error);
+            thread.process_ended();
             thread.close();
         }
     }
 
-    /// Gives the process `file` over the control's socket and asks the control for `reply`,
-    /// which takes it.
-    fn hand(&self, file: RawFd, reply: Reply) -> bool {
-        let _handing = locked(&self.handing);
-        self.send(&self.control_socket, file).is_ok() && self.control.ask(reply)
+    fn start_thread(&self, thread: &Channel, address: u64) -> Result<()> {
+        {
+            let Held { space, .. } = &mut *locked(&self.held);
+            // The guest may have had pages of its own there before, which the kernel still keeps.
+            space.make_way(address, THREAD_PAGES)?;
+            space.keep(address, THREAD_PAGES * PAGE);
+            (self.mapper).map_thread(address, thread.handles()[0] as RawFd)?;
+        }
+        thread.begins();
+        let id = self.leader.start(address)?;
+        self.check_thread(id)?;
+        locked(&self.started).insert(std::ptr::from_ref(thread) as usize, id);
+        Ok(())
     }
 
-    /// Has the process apply what is queued for it and returns when it did.
-    pub fn settle(&self) -> bool {
-        let settled = self.control.settle();
-        if settled {
-            let _ = self.tell_taken(&mut locked(&self.file_numbers));
+    /// Whether the host's thread `id` is one of the process's now.
+    fn check_thread(&self, id: u32) -> Result<()> {
+        // SAFETY: plain values; no signal is sent.
+        checked(unsafe { libc::syscall(libc::SYS_tgkill, self.pid, id as libc::pid_t, 0) })?;
+        Ok(())
+    }
+
+    /// Returns once the host thread on `thread` is gone from its pages of the host's at `address`, and
+    /// they hold nothing any more.
+    fn thread_gone(&self, thread: &Channel, address: u64) {
+        thread.ended();
+        locked(&self.started).remove(&(std::ptr::from_ref(thread) as usize));
+        let Held { space, .. } = &mut *locked(&self.held);
+        if let Err(error) = self.mapper.unmap_thread(address) {
+            self.cannot("let go of a thread's pages", &error);
         }
-        settled
+        space.let_go(address);
+    }
+
+    /// The process could not be had do `what`: it ends, since nobody knows which part was done. One that
+    /// has ended does nothing any more, and that is no news.
+    fn cannot(&self, what: &str, error: &Error) {
+        if error.kind() == ErrorKind::BrokenPipe {
+            return;
+        }
+        eprintln!(
+            "the host process {} of a guest process ends, as it could not {what}: {error}",
+            self.pid
+        );
+        // It fails, or does nothing, for a process that has ended.
+        let _ = locked(&self.child).kill();
+    }
+
+    /// Applies what is queued for the process to its memory and returns when it is done: the changes
+    /// then hold for all its threads, also for those whose code runs, which go on running. `false` when
+    /// the process is gone, and with it whatever its threads had.
+    pub fn settle(&self) -> bool {
+        self.apply(&mut locked(&self.held))
+    }
+
+    fn apply(&self, held: &mut Held) -> bool {
+        let Held { space, changes } = held;
+        match changes.apply(|taken| space.apply(taken)) {
+            Ok(()) => true,
+            Err(error) => {
+                self.cannot("follow the kernel's changes of its memory", &error);
+                false
+            }
+        }
     }
 
     /// The process maps pages of the kernel's process's `file` from now on
     /// ([`dsx_memory::Change::MapFile`]), by the number this returns: one no other file of the
-    /// process has now, below [`FILE_NUMBERS`], so that the process finds the file by it in a
-    /// table and keeps no map of its own.
+    /// process has now.
     pub fn give_file(&self, file: u32) -> Result<u32> {
+        let mut held = locked(&self.held);
         let mut numbers = locked(&self.file_numbers);
-        self.tell_taken(&mut numbers)?;
-        let number = match numbers.free.pop() {
-            Some(number) => number,
-            None if numbers.next < FILE_NUMBERS => {
-                numbers.next += 1;
-                numbers.next - 1
+        let number = numbers.free.pop().unwrap_or(numbers.next);
+        if let Err(error) = held.space.give_file(number, file as RawFd) {
+            if number < numbers.next {
+                numbers.free.push(number);
             }
-            None => return Err(Error::from_raw_os_error(libc::EMFILE)),
-        };
-        // Sent under the lock: the process hears of a number in the order it was given and
-        // taken back.
-        if let Err(error) = send(
-            &self.files_socket,
-            &number.to_ne_bytes(),
-            Some(file as RawFd),
-        ) {
-            numbers.free.push(number);
             return Err(error);
         }
-        numbers.sent += 1;
+        numbers.next = numbers.next.max(number + 1);
         Ok(number)
     }
 
     /// Takes back what [`Guest::give_file`] gave as `number`.
     pub fn take_file(&self, number: u32) {
-        let mut numbers = locked(&self.file_numbers);
-        numbers.untold.push_back(number);
-        // What has no room is told once the process took what is there ([`Guest::settle`]).
-        let _ = self.tell_taken(&mut numbers);
-    }
-
-    /// Tells the process of the files that were taken back, as far as there is room. A number is
-    /// another file's only after.
-    fn tell_taken(&self, numbers: &mut FileNumbers) -> Result<()> {
-        while let Some(&number) = numbers.untold.front() {
-            send(&self.files_socket, &number.to_ne_bytes(), None)?;
-            numbers.sent += 1;
-            numbers.untold.pop_front();
-            numbers.free.push(number);
+        let mut held = locked(&self.held);
+        match held.space.take_file(number) {
+            Ok(()) => locked(&self.file_numbers).free.push(number),
+            Err(error) => self.cannot("let go of a file", &error),
         }
-        Ok(())
     }
 
-    /// Puts `file` into the process at the guest's descriptor `fd`, or among its own with
-    /// [`OWN_DESCRIPTOR`], on the thread on `thread`. Its number, or an error's number negated.
-    fn take(&self, thread: &Channel, fd: u64, file: RawFd) -> i64 {
-        let _passing = locked(&self.passing);
-        if let Err(error) = self.send(&self.trap_socket, file) {
-            return -i64::from(error.raw_os_error().unwrap_or(libc::EIO));
+    /// What the process's leader did, as the host's kernel returns it.
+    fn returned(done: Result<()>) -> i64 {
+        done.map_or_else(|error| Self::refused(&error), |()| 0)
+    }
+
+    fn refused(error: &Error) -> i64 {
+        -i64::from(error.raw_os_error().unwrap_or(libc::EIO))
+    }
+
+    /// Refuses a file that no guest process may have.
+    fn check_given(file: &File) -> Result<()> {
+        match may_be_given(file)? {
+            true => Ok(()),
+            false => Err(Error::from_raw_os_error(libc::EACCES)),
         }
-        thread.reply(Reply::TakeDescriptor { number: fd });
-        self.done(thread)
-    }
-
-    /// Sends `file` over `socket`, over which one goes at a time. The process took the one before
-    /// when it answered for it, so one with no room for this did not.
-    fn send(&self, socket: &OwnedFd, file: RawFd) -> Result<()> {
-        let sent = send(socket, &[0], Some(file));
-        if matches!(&sent, Err(error) if error.kind() == std::io::ErrorKind::WouldBlock) {
-            super::end(&self.child);
-        }
-        sent
-    }
-
-    /// Has the thread on `thread` make `call` on the host and returns what it returned.
-    fn host(&self, thread: &Channel, number: libc::c_long, arguments: [u64; 6]) -> i64 {
-        thread.reply(Reply::Host(Call {
-            number: number as u64,
-            arguments,
-            next: 0,
-        }));
-        self.done(thread)
-    }
-
-    /// What the thread on `thread` says it did, as the host's kernel returns it. A process whose
-    /// thread says anything else is ended.
-    fn done(&self, thread: &Channel) -> i64 {
-        match thread.next() {
-            Some(Request::Done(result)) => return result as i64,
-            Some(_) => super::end(&self.child),
-            None => {}
-        }
-        -i64::from(libc::ESRCH)
     }
 
     /// Waits for the process to end and returns how it ended.
@@ -607,7 +573,7 @@ impl crate::guests::Process for Guest {
     }
 
     fn set_debug(&self, place: u32, words: &Words) -> Option<bool> {
-        let set = debug::ask(place, &Ask::Set(*words));
+        let set = (self.check_thread(place)).and_then(|()| debug::ask(place, &Ask::Set(*words)));
         if let Err(why) = &set {
             eprintln!("the host did not take a debugger's breakpoints: {why}");
         }
@@ -626,9 +592,53 @@ impl crate::guests::Process for Guest {
         Guest::settle(self)
     }
 
-    #[cfg(feature = "settle-dump")]
-    fn settle_noting(&self, long: std::time::Duration, note: &dyn Fn(&str)) -> bool {
-        self.control.settle_noting(long, note)
+    fn apply(&self) -> Option<bool> {
+        Some(Guest::settle(self))
+    }
+
+    fn renew(&self, queue_at: u64, queue_pages: u64) -> Option<bool> {
+        let mut held = locked(&self.held);
+        // Whatever the guest's old program was given goes with it.
+        self.table.descriptors().clear();
+        let gone = held.space.clear().and_then(|()| self.leader.renew());
+        held.changes = Changes::new(self.pool.clone(), queue_at, queue_pages);
+        if let Err(error) = &gone {
+            self.cannot("let go of its old program", error);
+        }
+        Some(gone.is_ok())
+    }
+
+    fn placed(&self, thread: &Channel, said: u32) -> u32 {
+        let thread = std::ptr::from_ref(thread) as usize;
+        locked(&self.started).get(&thread).copied().unwrap_or(said)
+    }
+
+    fn with_word(
+        &self,
+        address: u64,
+        write: bool,
+        ask: &mut dyn FnMut() -> Option<u32>,
+    ) -> Option<u32> {
+        // Nothing takes the page away while the thread is at the word.
+        let mut held = locked(&self.held);
+        let there = self.apply(&mut held)
+            && address % 4 == 0
+            && held.space.may(address - address % PAGE, write);
+        there.then(ask).flatten()
+    }
+
+    fn read_thread(&self, at: u64, into: &mut [u8]) -> bool {
+        self.peer.read(at, into).is_ok()
+    }
+
+    fn write_extended(&self, at: u64, bytes: &[u8]) -> bool {
+        // What the host's kernel itself keeps among them stays.
+        let kept = STATE_IN_PLACE.unwrap_or(bytes.len()..bytes.len());
+        let (from, to) = (kept.start.min(bytes.len()), kept.end.min(bytes.len()));
+        let parts = [(0, &bytes[..from]), (to, &bytes[to..])];
+        (parts.into_iter())
+            .filter(|(_, part)| !part.is_empty())
+            .all(|(place, part)| self.peer.write(at + place as u64, part).is_ok())
     }
 
     fn host_id(&self) -> u32 {
@@ -637,10 +647,6 @@ impl crate::guests::Process for Guest {
 
     fn end(&self) {
         super::end(&self.child)
-    }
-
-    fn files_sent(&self) -> u64 {
-        locked(&self.file_numbers).sent
     }
 
     fn stop(&self, place: u32) {
@@ -673,8 +679,9 @@ impl crate::guests::Process for Guest {
         Guest::take_file(self, file)
     }
 
-    fn socket(&self, channel: &Channel, kind: Socket) -> Result<usize> {
-        (self.peer).fetch(ask_socket(channel, kind, &self.child)?)
+    fn socket(&self, _channel: &Channel, kind: Socket) -> Result<usize> {
+        let _held = locked(&self.held);
+        Ok(self.mapper.socket(kind)?.into_raw_fd() as usize)
     }
 
     fn names(&self, datagrams: bool) -> Result<usize> {
@@ -709,93 +716,70 @@ impl crate::guests::Process for Guest {
         Guest::place_thread_host(self, thread, address)
     }
 
-    fn pass_file(&self, thread: &Channel, fd: u64, file: &File, rights: u8) -> i64 {
+    fn pass_file(&self, _thread: &Channel, fd: u64, file: &File, rights: u8) -> i64 {
         // Its calls go on coming to the guest's kernel when it does not pass.
-        match opened_within(file, rights) {
-            Ok(true) => {}
-            Ok(false) => return -i64::from(libc::EACCES),
-            Err(error) => return -i64::from(error.raw_os_error().unwrap_or(libc::EIO)),
+        let passed = Self::check_given(file).and_then(|()| match opened_within(file, rights)? {
+            true => self.leader.pass(fd, file, rights),
+            false => Err(Error::from_raw_os_error(libc::EACCES)),
+        });
+        if passed.is_ok() {
+            // From now on, when the descriptor is in place.
+            self.table.descriptors().set(fd, rights);
         }
-        let taken = self.take(thread, fd, file.as_raw_fd());
-        if taken < 0 {
-            return taken;
-        }
-        // From now on, when the descriptor is in place.
-        self.table.descriptors().set(fd, rights);
-        0
+        Self::returned(passed)
     }
 
     fn map_file(
         &self,
-        thread: &Channel,
+        _thread: &Channel,
         address: u64,
         length: u64,
         file: &File,
         offset: u64,
         access: u64,
     ) -> i64 {
-        let own = self.take(thread, OWN_DESCRIPTOR, file.as_raw_fd());
-        if own < 0 {
-            return own;
-        }
-        let mut protection = 0;
-        for (bit, prot) in [
-            (1, libc::PROT_READ),
-            (2, libc::PROT_WRITE),
-            (4, libc::PROT_EXEC),
-        ] {
-            if access & bit != 0 {
-                protection |= prot;
-            }
-        }
-        let mapped = self.host(
-            thread,
-            libc::SYS_mmap,
-            [
-                address,
-                length,
-                protection as u64,
-                (libc::MAP_SHARED | libc::MAP_FIXED) as u64,
-                own as u64,
-                offset,
-            ],
-        );
-        // The mapping holds the file; the process's descriptor of it goes.
-        self.host(thread, libc::SYS_close, [own as u64, 0, 0, 0, 0, 0]);
-        if mapped < 0 {
-            return mapped;
-        }
-        0
+        let access = Access {
+            read: access & 1 != 0,
+            write: access & 2 != 0,
+            execute: access & 4 != 0,
+        };
+        let Held { space, .. } = &mut *locked(&self.held);
+        let mapped = Self::check_given(file)
+            .and_then(|()| space.make_way(address, length.div_ceil(PAGE)))
+            .and_then(|()| (self.mapper).map_device(address, length, access, file, offset));
+        Self::returned(mapped)
     }
 
-    fn hold_file(&self, thread: &Channel, file: &File) -> i64 {
-        self.take(thread, OWN_DESCRIPTOR, file.as_raw_fd())
+    fn hold_file(&self, _thread: &Channel, file: &File) -> i64 {
+        let lent = Self::check_given(file).and_then(|()| self.leader.lend(file));
+        lent.map_or_else(|error| Self::refused(&error), |number| number as i64)
     }
 
-    fn drop_own(&self, thread: &Channel, own: u64) {
-        self.host(thread, libc::SYS_close, [own, 0, 0, 0, 0, 0]);
+    fn drop_own(&self, _thread: &Channel, own: u64) {
+        if let Err(error) = self.leader.take_lent(own) {
+            self.cannot("close a file it was lent", &error);
+        }
     }
 
     fn fetch_file(&self, fd: u64) -> Result<File> {
-        let fd = i32::try_from(fd).map_err(|_| Error::from_raw_os_error(libc::EBADF))?;
-        // SAFETY: plain values; the call makes a descriptor of the process, or fails.
-        let process = checked(unsafe { libc::syscall(libc::SYS_pidfd_open, self.pid, 0) })?;
-        // SAFETY: made just now, and this function's own.
-        let process = unsafe { OwnedFd::from_raw_fd(process as RawFd) };
-        // SAFETY: plain values; the call makes a descriptor of this process's, or fails.
-        let got = checked(unsafe {
-            libc::syscall(libc::SYS_pidfd_getfd, process.as_raw_fd(), fd, 0u32)
-        })?;
-        // SAFETY: made just now, and this function's own.
-        Ok(unsafe { File::from_raw_fd(got as RawFd) })
+        self.leader.fetch_guests(fd)
     }
 
     fn pass_rights(&self, fd: u64, rights: u8) {
-        self.table.descriptors().set(fd, rights);
+        let table = self.table.descriptors();
+        // Those that go are gone first: the process's threads see them there.
+        table.set(fd, 0);
+        match self.leader.keeps(fd, rights) {
+            Ok(true) => table.set(fd, rights),
+            Ok(false) => {}
+            Err(error) => self.cannot("close a file of the guest's", &error),
+        }
     }
 
-    fn pass_close(&self, thread: &Channel, fd: u64) {
-        self.host(thread, libc::SYS_close, [fd, 0, 0, 0, 0, 0]);
+    fn pass_close(&self, _thread: &Channel, fd: u64) {
+        if let Err(error) = self.leader.close(fd) {
+            self.cannot("close a file of the guest's", &error);
+        }
     }
 
     fn pass_command(&self, fd: u64, command: u32) -> bool {
@@ -808,20 +792,22 @@ impl crate::guests::Process for Guest {
         narrowed: &[u64; dsx_kernel::spaces::NARROWED_WORDS],
         all: bool,
         monotonic: bool,
-        all_threads: bool,
     ) {
         thread.reply(Reply::Narrow {
             calls: *narrowed,
             all,
             monotonic,
-            all_threads,
         });
-        self.done(thread);
+        // A thread that did not take it would make calls that its guest's filter refuses.
+        match thread.next() {
+            Some(Request::Done(0)) | None => {}
+            Some(_) => super::end(&self.child),
+        }
     }
 
-    fn thread_ended(&self, _thread: &Channel, host_at: Option<u64>) {
+    fn thread_ended(&self, thread: &Channel, host_at: Option<u64>) {
         if let Some(at) = host_at {
-            self.control.release(at);
+            self.thread_gone(thread, at);
         }
     }
 

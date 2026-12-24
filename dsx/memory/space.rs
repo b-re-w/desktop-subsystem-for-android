@@ -24,13 +24,12 @@
 //!   the pool is mapped from the pool's file at the guest address, a page of the process's own
 //!   is its private memory right there, and a page of a file is mapped from the file. Nothing is
 //!   given or taken, and no thread has anything to forget: the host's page tables are the
-//!   process's.
+//!   process's. The guest's code reaches everything in that process, so what decides is in the
+//!   kernel's process, and the guest process only makes the calls ([`crate::Calls`]).
 
 pub use crate::attach::{Attach, Memory};
-use crate::book::Ordered;
 use crate::{Access, PAGE, VIEW};
 use std::collections::BTreeMap;
-use std::io::Result;
 
 #[cfg_attr(any(windows, target_os = "macos"), path = "space_compartment.rs")]
 #[cfg_attr(target_os = "linux", path = "space.linux.rs")]
@@ -186,13 +185,23 @@ pub(crate) struct Run {
     pub(crate) access: Access,
 }
 
-/// By guest address, the ranges that are attached now, in an ordered map: the host's own, or a
-/// [`crate::book::Book`] where the address space is reached from a signal handler.
+/// The entry of `map` with the greatest key at or below `key`.
+pub(crate) fn floor<V: Copy>(map: &BTreeMap<u64, V>, key: u64) -> Option<(u64, V)> {
+    (map.range(..=key).next_back()).map(|(&key, &value)| (key, value))
+}
+
+/// The entry of `map` with the least key at or above `key`.
+pub(crate) fn ceiling<V: Copy>(map: &BTreeMap<u64, V>, key: u64) -> Option<(u64, V)> {
+    map.range(key..).next().map(|(&key, &value)| (key, value))
+}
+
+/// By guest address, the ranges that are attached now.
 ///
 /// What goes through the ranges a change names is had one part at a time, each from where the
 /// last ended (`*_from`), so that the caller can change the runs between two parts and nothing
 /// is collected for it.
-pub(crate) struct Runs<M = BTreeMap<u64, Run>>(M);
+#[derive(Default)]
+pub(crate) struct Runs(BTreeMap<u64, Run>);
 
 /// `run` from `start`, cut to the bytes from `from` to `to`, with where the part starts.
 fn part_of(start: u64, run: Run, from: u64, to: u64) -> (u64, Run) {
@@ -204,56 +213,30 @@ fn part_of(start: u64, run: Run, from: u64, to: u64) -> (u64, Run) {
     (from, part)
 }
 
-impl<M: Ordered<Run>> Runs<M> {
-    /// No runs, kept in `map`.
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-    pub(crate) fn over(map: M) -> Self {
-        Self(map)
-    }
-
-    /// Writes down `run` as attached at `start`, where nothing is now. An error when the map
-    /// has no room for it.
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-    pub(crate) fn insert(&mut self, start: u64, run: Run) -> Result<()> {
-        self.0.insert(start, run)
-    }
-
-    /// The map the runs are kept in.
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-    pub(crate) fn map(&self) -> &M {
-        &self.0
+impl Runs {
+    /// Writes down `run` as attached at `start`, where nothing is now.
+    pub(crate) fn add(&mut self, start: u64, run: Run) {
+        self.0.insert(start, run);
     }
 
     /// Forgets what is attached in `pages` pages from `guest`.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-    pub(crate) fn forget_all(&mut self, guest: u64, pages: u64) -> Result<()> {
+    pub(crate) fn forget_all(&mut self, guest: u64, pages: u64) {
         let mut next = guest;
-        while let Some((start, piece)) = self.forget_from(guest, pages, next)? {
+        while let Some((start, piece)) = self.forget_from(guest, pages, next) {
             next = start + piece.pages * PAGE;
         }
-        Ok(())
-    }
-
-    /// Forgets every run.
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-    pub(crate) fn clear(&mut self) {
-        self.0.clear()
     }
 
     /// Every run, by where it starts.
     pub(crate) fn all(&self) -> impl Iterator<Item = (u64, Run)> + '_ {
-        let mut next = Some(0);
-        std::iter::from_fn(move || {
-            let (start, run) = self.0.ceiling(next?)?;
-            next = start.checked_add(1);
-            Some((start, run))
-        })
+        self.0.iter().map(|(&start, &run)| (start, run))
     }
 
     /// The run that holds the page at `guest`, with where it starts.
     pub(crate) fn holding(&self, guest: u64) -> Option<(u64, Run)> {
         let page = guest - guest % PAGE;
-        let (start, run) = self.0.floor(page)?;
+        let (start, run) = floor(&self.0, page)?;
         (page < start + run.pages * PAGE).then_some((start, run))
     }
 
@@ -274,12 +257,12 @@ impl<M: Ordered<Run>> Runs<M> {
         if from >= end {
             return None;
         }
-        if let Some((start, run)) = self.0.floor(from) {
+        if let Some((start, run)) = floor(&self.0, from) {
             if start + run.pages * PAGE > from {
                 return Some((start, run));
             }
         }
-        let (start, run) = self.0.ceiling(from)?;
+        let (start, run) = ceiling(&self.0, from)?;
         (start < end).then_some((start, run))
     }
 
@@ -350,46 +333,27 @@ impl<M: Ordered<Run>> Runs<M> {
 
     /// Forgets the first part of what is attached in `pages` pages from `guest` at or after
     /// `from`, and returns it with where it starts. What the run had outside those pages stays.
-    pub(crate) fn forget_from(
-        &mut self,
-        guest: u64,
-        pages: u64,
-        from: u64,
-    ) -> Result<Option<(u64, Run)>> {
+    pub(crate) fn forget_from(&mut self, guest: u64, pages: u64, from: u64) -> Option<(u64, Run)> {
         let end = guest + pages * PAGE;
         let from = from.max(guest);
-        let Some((start, run)) = self.first_in(from, end) else {
-            return Ok(None);
-        };
-        self.0.remove(start);
+        let (start, run) = self.first_in(from, end)?;
+        self.0.remove(&start);
         let run_end = start + run.pages * PAGE;
         if start < from {
             let (_, left) = part_of(start, run, start, from);
-            self.0.insert(start, left)?;
+            self.0.insert(start, left);
         }
         if run_end > end {
             let (_, right) = part_of(start, run, end, run_end);
-            self.0.insert(end, right)?;
+            self.0.insert(end, right);
         }
-        Ok(Some(part_of(start, run, start.max(from), run_end.min(end))))
+        Some(part_of(start, run, start.max(from), run_end.min(end)))
     }
 }
 
-impl Default for Runs {
-    fn default() -> Self {
-        Self(BTreeMap::new())
-    }
-}
-
-/// What a host that keeps its runs in its own map ([`BTreeMap`]) and may ask its allocator for
-/// memory has of them at once.
+/// What a host has of the runs that a change names all at once.
 #[cfg_attr(target_os = "linux", allow(dead_code))]
 impl Runs {
-    /// Writes down `run` as attached at `start`, where nothing is now.
-    pub(crate) fn add(&mut self, start: u64, run: Run) {
-        self.0.insert(start, run);
-    }
-
     /// Takes every run, and leaves none.
     pub(crate) fn take_all(&mut self) -> BTreeMap<u64, Run> {
         std::mem::take(&mut self.0)
@@ -400,8 +364,7 @@ impl Runs {
     pub(crate) fn forget(&mut self, guest: u64, pages: u64) -> Vec<(u64, Run)> {
         let mut pieces = Vec::new();
         let mut from = guest;
-        // The host's own map always has room.
-        while let Ok(Some((start, piece))) = self.forget_from(guest, pages, from) {
+        while let Some((start, piece)) = self.forget_from(guest, pages, from) {
             from = start + piece.pages * PAGE;
             pieces.push((start, piece));
         }
