@@ -674,6 +674,31 @@ fn fr44_a_copy_for_one_process_is_in_its_own_memory() {
     guest.guests.close(space, false);
 }
 
+/// The kernel filled a page for one process in its own memory, from a file the host cannot read
+/// for it, and then has the page be that process's: a copy of the page into itself. What the
+/// process finds is what the kernel wrote, and the kernel's memory for it is free again.
+#[test]
+fn fr44_a_page_the_kernel_filled_moves_into_the_memory_of_its_process() {
+    let Some(guest) = Adders::new() else { return };
+    let (space, thread) = guest.process(0);
+    guest.pool.commit(PAGE_AT, PAGE).unwrap();
+    guest.pool.write(PAGE_AT, &7u64.to_le_bytes()).unwrap();
+    assert!(guest.guests.own_copy(PAGE_AT, PAGE_AT, thread));
+    assert!(matches!(guest.owner(), Owner::Space { space: whose, .. } if whose == space));
+    assert_eq!(guest.own_word(PAGE_AT), Some(7));
+    guest.pool.shut(PAGE_AT, PAGE, false).unwrap();
+    let mut before = [1; 64];
+    guest.pool.read(PAGE_AT, &mut before).unwrap();
+    assert_eq!(before, [0; 64]);
+    guest.pool.shut(PAGE_AT, PAGE, true).unwrap();
+    guest
+        .guests
+        .map(space, DATA_AT, 1, PAGE_AT, Access::READ_WRITE);
+    assert_eq!(guest.add(thread), Left::Syscall);
+    assert_eq!(guest.own_word(PAGE_AT), Some(8));
+    guest.guests.close(space, false);
+}
+
 /// The kernel copies a page for a process that writes to it, and lets go of the copy without
 /// mapping it when another thread changed the mapping meanwhile. It is the first page of its own
 /// the process ever had. The next page there is zeros all the same.
