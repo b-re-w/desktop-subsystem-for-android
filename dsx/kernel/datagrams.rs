@@ -406,6 +406,28 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
+    thread_local! {
+        /// How often the host reported on this thread that a datagram's time to live ended, for a
+        /// test that has it say so.
+        static EXPIRED: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+    }
+
+    /// The host's report that nobody was there, as the one that a datagram's time to live ended
+    /// when a test wants that: no router is near that says so. Only a build of these tests has the
+    /// call of this.
+    #[cfg(windows)]
+    pub(super) fn reported(error: i32) -> i32 {
+        use windows_sys::Win32::Networking::WinSock::{WSAECONNRESET, WSAENETRESET};
+        match EXPIRED.get() {
+            Some(count) if error == WSAECONNRESET => {
+                EXPIRED.set(Some(count + 1));
+                WSAENETRESET
+            }
+            _ => error,
+        }
+    }
+
     /// A socket as a guest process makes one, and until the test ends the same for the test.
     #[cfg(windows)]
     fn socket() -> (usize, ManuallyDrop<UdpSocket>) {
@@ -558,6 +580,29 @@ mod tests {
         guest.told();
         assert_eq!(guest.take(), Err(ECONNREFUSED));
         assert_eq!(guest.take(), Err(AGAIN));
+        guest.hears_nothing_but(b"later");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn fr28_the_guest_hears_nothing_of_a_datagram_whose_time_to_live_ended() {
+        let peer = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let guest = Guest::of(&peer);
+        drop(peer);
+        EXPIRED.set(Some(0));
+        // It comes before the wait for the next begins, which the host refuses then: told twice.
+        let socket = guest.same.try_clone().unwrap();
+        THEN.set(Some(Box::new(move || {
+            socket.send(b"far away").unwrap();
+            wait_for_news(&socket);
+        })));
+        assert_eq!(guest.take(), Err(AGAIN));
+        assert_eq!(EXPIRED.get(), Some(2));
+        // It ends the wait.
+        guest.links.send(guest.link, None, b"far away").unwrap();
+        guest.told();
+        assert_eq!(guest.take(), Err(AGAIN));
+        assert_eq!(EXPIRED.get(), Some(3));
         guest.hears_nothing_but(b"later");
     }
 
