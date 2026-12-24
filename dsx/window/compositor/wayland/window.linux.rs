@@ -569,6 +569,9 @@ impl State {
             }
             if let Some(window) = self.windows.get_mut(&task_id) {
                 window.model.frame_shown((frame.width, frame.height));
+                // What the window shows now, for a picture of it, as for a GPU frame.
+                window.last_gpu = None;
+                window.last = Some(frame);
             }
             return;
         }
