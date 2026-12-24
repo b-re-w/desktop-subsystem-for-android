@@ -391,6 +391,9 @@ static void limit_set(struct task_struct *task)
 /*
  * A limit that is so much more than `task`'s process ran until now is about to be set: what its
  * threads ran is counted first. Otherwise the limit would be reached by what they ran before it.
+ *
+ * Those of the current process are taken back for that, and the caller waits for them. Nobody waits
+ * for another process's, whose threads may never leave their code: the host says what they ran.
  */
 static void count_first(struct task_struct *task)
 {
@@ -406,7 +409,9 @@ static void count_first(struct task_struct *task)
 	get_task_struct(leader);
 	rcu_read_unlock();
 	limits = limits_of(leader);
-	if (lock_task_sighand(leader, &flags)) {
+	if (!same_thread_group(leader, current)) {
+		hosted_look_process(leader);
+	} else if (lock_task_sighand(leader, &flags)) {
 		sweep(leader, limits);
 		unlock_task_sighand(leader, &flags);
 		wait_event_killable(swept_wait, !READ_ONCE(limits->owed));
