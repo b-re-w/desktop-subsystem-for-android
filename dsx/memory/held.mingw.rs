@@ -45,3 +45,15 @@ pub(crate) fn held(bases: &[*const u8]) -> [u16; FEW] {
     }
     pages
 }
+
+/// Says for each page from `at` on whether this process holds it: 1 in `held` when it does.
+pub(crate) fn pages(at: *const u8, held: &mut [u8]) {
+    for (few, held) in held.chunks_mut(FEW * PAGES).enumerate() {
+        let from = at.wrapping_add(few * FEW * VIEW as usize);
+        let bases: [_; FEW] = std::array::from_fn(|view| from.wrapping_add(view * VIEW as usize));
+        let told = self::held(&bases[..held.len().div_ceil(PAGES)]);
+        for (page, held) in held.iter_mut().enumerate() {
+            *held = (told[page / PAGES] >> (page % PAGES) & 1) as u8;
+        }
+    }
+}

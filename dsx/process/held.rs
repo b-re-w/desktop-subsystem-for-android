@@ -1,8 +1,9 @@
-//! The pages of files that a guest process holds, as it tells the kernel's process when asked.
+//! The pages of files and of the kernel's memory that a guest process holds, as it tells the
+//! kernel's process when asked.
 //!
 //! The host says of each process which pages it holds, and of no page which file it is of. The
 //! process that shows a file knows that, so each is asked, and the kernel's process counts a page
-//! that several hold once ([`crate::guests::Guests::files_held`]). Nothing is kept between two
+//! that several hold once ([`crate::guests::Guests::in_memory`]). Nothing is kept between two
 //! questions, and a compartment that rests goes on resting.
 
 use dsx_memory::file::Held;

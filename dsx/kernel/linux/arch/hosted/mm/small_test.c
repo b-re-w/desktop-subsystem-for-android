@@ -69,9 +69,8 @@ static int __init small_test(void)
 	hosted_free_count(&first);
 	much = one_ends(share);
 	hosted_free_count(&then);
-	/* Where the host counts by the page there is nothing it has to be told. */
 	counted = then.held + freed / 4 * 3 <= first.held &&
-		  (hosted_host->memory_ready ? then.back >= first.back + freed / 4 * 3 : !then.back);
+		  then.told >= first.told + freed / 4 * 3;
 	for (at = 0; at < PAGES; at++) {
 		if (!pages[at])
 			continue;
@@ -83,12 +82,12 @@ static int __init small_test(void)
 		}
 	}
 	/* Something else may have some of them by now. */
-	pr_info("hosted_small: %s: of %lu pages freed one by one the host has %lu back, %lu of them marked (passes %lu, %lu, %lu; counted as held %lu, then %lu, as back %lu, then %lu)\n",
+	pr_info("hosted_small: %s: of %lu pages freed one by one the host has %lu back, %lu of them marked (passes %lu, %lu, %lu; counted as held %lu, then %lu, as told of %lu, then %lu)\n",
 		freed && few == before && much > before && dropped >= freed / 4 * 3 &&
 				marked >= freed / 4 * 3 && counted ?
 			"PASSED" : "FAILED",
-		freed, dropped, marked, before, few, much, first.held, then.held, first.back,
-		then.back);
+		freed, dropped, marked, before, few, much, first.held, then.held, first.told,
+		then.told);
 	kvfree(pages);
 	return 0;
 }

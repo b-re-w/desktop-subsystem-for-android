@@ -397,9 +397,9 @@ impl Process {
         }
     }
 
-    /// The pages of files that the process holds.
-    fn held_files(&self) -> Vec<Held> {
-        let mut held = Vec::new();
+    /// The pages of files and of the kernel's memory that the process holds.
+    fn held(&self) -> Vec<Held> {
+        let mut held = self.pool.held_pieces();
         let mut done = None;
         loop {
             // Whoever applies changes waits for a few views at most.
@@ -619,7 +619,7 @@ fn control_loop(starts: &Arc<Process>, control: &Channel) -> ! {
                 Ok(())
             }
             Some(Reply::Files(pipe)) => {
-                tell_files(starts, pipe);
+                tell_held(starts, pipe);
                 Ok(())
             }
             Some(other) => Err(format!("the kernel asked the control for {other:?}").into()),
@@ -633,17 +633,17 @@ fn control_loop(starts: &Arc<Process>, control: &Channel) -> ! {
     }
 }
 
-/// Says over `pipe` which pages of files the process holds, on a thread that ends with it: the
-/// kernel may want the control's meanwhile. The kernel's side sees the end at once when there is
-/// no such thread.
-fn tell_files(process: &Arc<Process>, pipe: usize) {
+/// Says over `pipe` which pages of files and of the kernel's memory the process holds, on a thread
+/// that ends with it: the kernel may want the control's meanwhile. The kernel's side sees the end
+/// at once when there is no such thread.
+fn tell_held(process: &Arc<Process>, pipe: usize) {
     // SAFETY: the kernel's process gave this process the handle, for this alone.
     let mut pipe = unsafe { names::open(pipe) };
     let process = process.clone();
     let _ = std::thread::Builder::new()
         .name("files".into())
         .stack_size(HOST_STACK)
-        .spawn(move || held::tell(&process.held_files(), &mut pipe));
+        .spawn(move || held::tell(&process.held(), &mut pipe));
 }
 
 /// Starts the guest thread whose channel the kernel's process made these handles of.

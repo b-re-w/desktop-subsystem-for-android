@@ -135,13 +135,13 @@ pub trait Host: Send + Sync + 'static {
         None
     }
 
-    /// Whether the guest's processes say which pages of files they hold ([`Process::files_held`]):
-    /// so on a host that does not count such pages by itself.
-    const TELLS_FILES: bool = false;
+    /// Whether the guest's processes say which pages of files and of the pool they hold
+    /// ([`Process::held`]): so on a host that does not count such pages by itself.
+    const TELLS_HELD: bool = false;
 
-    /// The pages of files shown in `pool` that this process itself holds, where the guest's
-    /// processes say theirs.
-    fn files_held(_pool: &Pool) -> Vec<file::Held> {
+    /// The pages of `pool`, and of the files shown in it, that this process itself holds, where the
+    /// guest's processes say theirs.
+    fn held(_pool: &Pool) -> Vec<file::Held> {
         Vec::new()
     }
 
@@ -303,9 +303,9 @@ pub trait Process: Send + Sync + 'static {
     /// detach the last page of the file.
     fn take_file(&self, _file: u32) {}
 
-    /// The pages of files that the process holds, by its own names for them, on a host where the
-    /// processes say them ([`Host::TELLS_FILES`]). An error when the process is gone.
-    fn files_held(&self) -> std::io::Result<Vec<file::Held>> {
+    /// The pages that the process holds of files, by its own names for them, and of the pool, on a
+    /// host where the processes say them ([`Host::TELLS_HELD`]). An error when the process is gone.
+    fn held(&self) -> std::io::Result<Vec<file::Held>> {
         Err(std::io::ErrorKind::Unsupported.into())
     }
 
@@ -941,6 +941,16 @@ pub struct KernelMemory {
     pub own: u64,
 }
 
+/// What is in the host's memory now, in bytes, each page once however many processes hold it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct InMemory {
+    /// Of the kernel's memory. A page that nobody touched, or that went back to the host, is not in
+    /// it, though the host keeps room for it.
+    pub kernel: u64,
+    /// Of files.
+    pub files: u64,
+}
+
 /// The guest's processes on this host. One of these answers one kernel.
 ///
 /// Pages are claimed first, then a thread is locked, then its space. A thread is locked for as
@@ -1139,29 +1149,20 @@ impl<H: Host> Guests<H> {
     }
 
     /// How many bytes of the host's memory the kernel's memory takes, each page once however many
-    /// processes show it: what the pool takes ([`Pool::taken`]) without the pages whose bytes are
-    /// in the memory of the process that uses them, where the host counts them. `None` where the
-    /// pool cannot say.
-    ///
-    /// It reads the entry of each page of the pieces that are there and holds nothing that a
-    /// guest's fault waits for.
+    /// processes show it, where the host counts them ([`Pool::taken`]). `None` elsewhere.
     pub fn taken(&self) -> Option<u64> {
-        let (memory, owners) = (self.memory.get()?, self.owners.get()?);
-        let away: u64 = (memory.pieces().into_iter())
-            .map(|at| owners.away_in(at, VIEW.min(memory.len() - at)))
-            .sum();
-        Some(memory.taken()?.saturating_sub(away))
+        self.memory.get()?.taken()
     }
 
-    /// How many bytes of files the guest's processes and this one hold in the host's memory, each
-    /// page once however many hold it. `None` where the host counts them. An error when the
-    /// processes did not all say it within `wait`: one that is there and does not answer is not to
-    /// hold up whoever asks. While the thread that asks waits for such a one, nobody is asked again.
-    pub fn files_held(&'static self, wait: Duration) -> Option<std::io::Result<u64>> {
-        H::TELLS_FILES.then(|| self.files_told(wait))
+    /// What the guest's processes and this one hold in the host's memory, each page once however many
+    /// hold it. `None` where the host counts it. An error when the processes did not all say it within
+    /// `wait`: one that is there and does not answer is not to hold up whoever asks. While the thread
+    /// that asks waits for such a one, nobody is asked again.
+    pub fn in_memory(&'static self, wait: Duration) -> Option<std::io::Result<InMemory>> {
+        H::TELLS_HELD.then(|| self.told_held(wait))
     }
 
-    fn files_told(&'static self, wait: Duration) -> std::io::Result<u64> {
+    fn told_held(&'static self, wait: Duration) -> std::io::Result<InMemory> {
         let (tells, told) = mpsc::sync_channel(1);
         let asks = move || {
             let alone = match self.asking.try_lock() {
@@ -1169,12 +1170,12 @@ impl<H: Host> Guests<H> {
                 Err(TryLockError::Poisoned(alone)) => alone.into_inner(),
                 Err(TryLockError::WouldBlock) => return,
             };
-            let held = self.ask_files();
+            let held = self.ask_held();
             // Whoever hears of it may ask again at once.
             drop(alone);
             let _ = tells.send(held);
         };
-        (std::thread::Builder::new().name("files held".into()))
+        (std::thread::Builder::new().name("pages held".into()))
             .stack_size(256 << 10)
             .spawn(asks)?;
         let late = std::io::ErrorKind::TimedOut;
@@ -1182,35 +1183,47 @@ impl<H: Host> Guests<H> {
     }
 
     /// Asks each process in its turn. Nothing that a guest's fault waits for is held meanwhile.
-    fn ask_files(&self) -> u64 {
+    fn ask_held(&self) -> InMemory {
         let spaces: Vec<Arc<Mutex<Space<H>>>> = self.held().spaces.values().cloned().collect();
         let mut once = BTreeMap::<(u32, u64), u16>::new();
+        let pieces: BTreeSet<u64> = (self.memory.get().into_iter())
+            .flat_map(|memory| H::pieces(memory))
+            .collect();
         for space in spaces {
             let Some(guest) = locked(&space).guest.clone() else {
                 continue;
             };
             // What a process that is gone held is not held any more.
-            let Ok(held) = guest.files_held() else {
+            let Ok(held) = guest.held() else {
                 continue;
             };
             let ours: BTreeMap<u32, u32> = (locked(&space).files.iter())
                 .map(|(&ours, &theirs)| (theirs, ours))
                 .collect();
             for one in held {
-                if let Some(&file) = ours.get(&one.file) {
+                let file = match one.file {
+                    // Only pieces there are: a process says what it likes.
+                    file::POOL => pieces.contains(&one.at).then_some(file::POOL),
+                    file => ours.get(&file).copied(),
+                };
+                if let Some(file) = file {
                     *once.entry((file, one.at)).or_default() |= one.pages;
                 }
             }
         }
-        let own = self.memory.get().map(|memory| H::files_held(memory));
+        let own = self.memory.get().map(|memory| H::held(memory));
         for one in own.into_iter().flatten() {
             *once.entry((one.file, one.at)).or_default() |= one.pages;
         }
-        let pages: u64 = once
-            .values()
-            .map(|pages| u64::from(pages.count_ones()))
-            .sum();
-        pages * PAGE
+        let mut all = InMemory::default();
+        for (&(file, _), pages) in &once {
+            let of = match file {
+                file::POOL => &mut all.kernel,
+                _ => &mut all.files,
+            };
+            *of += u64::from(pages.count_ones()) * PAGE;
+        }
+        all
     }
 
     fn held(&self) -> MutexGuard<'_, Held<H>> {
@@ -3716,10 +3729,14 @@ mod tests {
             Err(std::io::ErrorKind::Unsupported.into())
         }
 
-        const TELLS_FILES: bool = true;
+        const TELLS_HELD: bool = true;
 
-        fn files_held(_pool: &Pool) -> Vec<file::Held> {
-            vec![part(1, 0, 0b1001)]
+        fn held(_pool: &Pool) -> Vec<file::Held> {
+            vec![part(1, 0, 0b1001), part(file::POOL, VIEW, 0b0110)]
+        }
+
+        fn pieces(_pool: &Pool) -> Vec<u64> {
+            vec![VIEW, 2 * VIEW]
         }
     }
 
@@ -3729,7 +3746,7 @@ mod tests {
     }
 
     impl Process for NoProcess {
-        fn files_held(&self) -> std::io::Result<Vec<file::Held>> {
+        fn held(&self) -> std::io::Result<Vec<file::Held>> {
             drop(locked(&self.silent));
             let gone = std::io::ErrorKind::BrokenPipe;
             self.holds.clone().ok_or_else(|| gone.into())
@@ -3865,7 +3882,7 @@ mod tests {
 
     /// Each process calls a file by a name of its own, and this process by another.
     #[test]
-    fn nfr1_a_page_of_a_file_that_several_processes_hold_is_counted_once() {
+    fn nfr1_a_page_that_several_processes_hold_is_counted_once() {
         let guests: &'static _ = Box::leak(Box::new(Guests::with_host(NoHost)));
         guests.begin(&Arc::new(Pool::create(4 * VIEW).unwrap()));
         let silent = Arc::new(Mutex::new(()));
@@ -3881,7 +3898,11 @@ mod tests {
         };
         begin(
             &[(1, 70), (2, 71)],
-            Some(vec![part(70, 0, 0b0011), part(71, 0, 0b0001)]),
+            Some(vec![
+                part(70, 0, 0b0011),
+                part(71, 0, 0b0001),
+                part(file::POOL, VIEW, 0b1100),
+            ]),
         );
         begin(
             &[(1, 80)],
@@ -3890,14 +3911,22 @@ mod tests {
                 part(80, VIEW, 0x8000),
                 // Of no file the process was given.
                 part(81, 0, 0xffff),
+                part(file::POOL, 2 * VIEW, 1),
+                // Of no piece there is.
+                part(file::POOL, 3 * VIEW, 0xffff),
             ]),
         );
         // One that ended holds nothing.
         begin(&[(1, 90)], None);
         // Of file 1 the first four pages and one of the next part, and one page of file 2.
         let soon = Duration::from_secs(20);
-        let held = |wait| guests.files_held(wait).unwrap().ok();
-        assert_eq!(held(soon), Some(6 * PAGE));
+        // Of the pool three pages of one piece and one of the other.
+        let all = InMemory {
+            kernel: 4 * PAGE,
+            files: 6 * PAGE,
+        };
+        let held = |wait| guests.in_memory(wait).unwrap().ok();
+        assert_eq!(held(soon), Some(all));
         // One that does not answer holds up nobody, and is asked by one thread at most.
         let quiet = locked(&silent);
         assert_eq!(held(Duration::from_millis(50)), None);
@@ -3906,7 +3935,7 @@ mod tests {
         while guests.asking.try_lock().is_err() {
             std::thread::yield_now();
         }
-        assert_eq!(held(soon), Some(6 * PAGE));
+        assert_eq!(held(soon), Some(all));
     }
 
     fn space(queue: bool) -> Space<NoHost> {
