@@ -13,6 +13,14 @@
  * Then two processes do so one after the other: the second is refused while the first has the
  * threads, and has them once the first let go of them, and once it ended without doing so.
  *
+ * Then threads that only count do so in a register, on a page of their own and on one they share,
+ * all the time, while their process is copied: what a thread wrote is what it reads next, whichever
+ * thread's write has the page copied. A copy of the process has the pages as they were, whatever is
+ * written meanwhile.
+ *
+ * Last, as many threads as a large Android process has wait while another process stops them and
+ * reads their registers and memory, and it says how long each of that took. No time is wrong here.
+ *
  * It ends with 7 when all is right. Otherwise it says what is not, and ends with 1.
  */
 
@@ -25,6 +33,10 @@ typedef unsigned int half;
 #define THREADS 8
 #define TOUCHERS 6		/* the threads from this one on touch address 0 */
 #define STACK 32768
+#define COUNTERS 4
+#define COPIES 100
+#define MANY 160
+#define SMALL_STACK 8192
 
 #define SIGTRAP 5
 #define SIGSEGV 11
@@ -41,6 +53,7 @@ typedef unsigned int half;
 
 #define NO_WAIT 1			/* WNOHANG */
 #define ANY_KIND 0x40000000		/* __WALL */
+#define PEEK 2
 #define DETACH 17
 #define GET_SET 0x4204
 #define SEIZE 0x4206
@@ -48,6 +61,7 @@ typedef unsigned int half;
 #define STOPPED (SIGTRAP | 128 << 8)	/* PTRACE_EVENT_STOP */
 #define SET_GENERAL 1			/* NT_PRSTATUS */
 #define SET_POINTER 0x401		/* NT_ARM_TLS */
+#define MONOTONIC 1
 
 /*
  * What a thread has for itself, on a page of its own. Its thread pointer is where this is, and the
@@ -84,16 +98,20 @@ void begin(void);
 
 #if defined(__x86_64__)
 
-enum { READ = 0, WRITE = 1, SIGACTION = 13, FORK = 57, EXIT = 60, WAIT4 = 61, PTRACE = 101,
-       FUTEX = 202, EXIT_ALL = 231, PIPE = 293 };
+enum { READ = 0, WRITE = 1, SIGACTION = 13, NUMBER = 39, FORK = 57, EXIT = 60, WAIT4 = 61,
+       PTRACE = 101, FUTEX = 202, CLOCK = 228, EXIT_ALL = 231, PIPE = 293,
+       READ_OTHER = 310 };
 
+/* The fifth argument is 1 and the sixth 0, for process_vm_readv: the others take fewer. */
 static long call(long number, long a, long b, long c, long d)
 {
 	register long r10 __asm__("r10") = d;
+	register long r8 __asm__("r8") = 1;
+	register long r9 __asm__("r9") = 0;
 	long result;
 
 	__asm__ volatile("syscall" : "=a" (result)
-			 : "a" (number), "D" (a), "S" (b), "d" (c), "r" (r10)
+			 : "a" (number), "D" (a), "S" (b), "d" (c), "r" (r10), "r" (r8), "r" (r9)
 			 : "rcx", "r11", "memory");
 	return result;
 }
@@ -219,8 +237,9 @@ WITH_REGISTERS("touch", "	xorl %eax, %eax\n	movq (%rax), %rax\n"));
 
 #elif defined(__aarch64__)
 
-enum { READ = 63, WRITE = 64, SIGACTION = 134, EXIT = 93, WAIT4 = 260, PTRACE = 117, FUTEX = 98,
-       EXIT_ALL = 94, PIPE = 59, CLONE = 220 };
+enum { READ = 63, WRITE = 64, SIGACTION = 134, NUMBER = 172, EXIT = 93, WAIT4 = 260,
+       PTRACE = 117, FUTEX = 98, EXIT_ALL = 94, PIPE = 59, CLONE = 220, CLOCK = 113,
+       READ_OTHER = 270 };
 
 static long call(long number, long a, long b, long c, long d)
 {
@@ -229,10 +248,11 @@ static long call(long number, long a, long b, long c, long d)
 	register long x1 __asm__("x1") = b;
 	register long x2 __asm__("x2") = c;
 	register long x3 __asm__("x3") = d;
-	register long x4 __asm__("x4") = 0;
+	register long x4 __asm__("x4") = 1;
+	register long x5 __asm__("x5") = 0;
 
 	__asm__ volatile("svc #0" : "+r" (x0)
-			 : "r" (x8), "r" (x1), "r" (x2), "r" (x3), "r" (x4) : "memory");
+			 : "r" (x8), "r" (x1), "r" (x2), "r" (x3), "r" (x4), "r" (x5) : "memory");
 	return x0;
 }
 
@@ -377,6 +397,18 @@ static long numbers[THREADS];
 static struct { half turn, end; } pairs[2];
 static int pipes[2][2];
 static volatile half done;
+
+/* The threads that count, and the page they share, a word each. */
+static struct own counting[COUNTERS];
+static char counting_stacks[COUNTERS][STACK] __attribute__((aligned(PAGE)));
+static volatile word together[PAGE / sizeof(word)] __attribute__((aligned(PAGE)));
+static volatile half counted;
+
+/* The threads that wait to be read. */
+static struct own many[MANY];
+static char small_stacks[MANY][SMALL_STACK] __attribute__((aligned(PAGE)));
+static long many_numbers[MANY];
+static half read_all;
 
 /* One line, in one write: the text and two numbers. */
 static __attribute__((noreturn)) void wrong(const char *what, word one, word two)
@@ -527,10 +559,40 @@ static void touch_nothing(struct own *own)
 	} while (!done);
 }
 
+/*
+ * Counts until told to stop. What it wrote last is in a register, and has to be on both pages: on
+ * the shared one another thread's write may have the page copied at any moment.
+ */
+static void count_on(struct own *own, word side)
+{
+	volatile word *mine = &own->count, *ours = &together[side];
+	word count = 0, has;
+
+	while (!counted) {
+		has = *mine;
+		if (has != count)
+			wrong("a page of a thread's own lost what it wrote, had and has:", count, has);
+		has = *ours;
+		if (has != count)
+			wrong("a page threads share lost what one wrote, had and has:", count, has);
+		count++;
+		*mine = count;
+		*ours = count;
+	}
+}
+
 void work(struct own *own)
 {
 	half number = (half)(own - owns);
 
+	if (own >= counting && own < counting + COUNTERS) {
+		count_on(own, own - counting);
+		number = ~0U;
+	} else if (own >= many && own < many + MANY) {
+		while (!__atomic_load_n(&read_all, __ATOMIC_ACQUIRE))
+			call(FUTEX, (long)&read_all, WAIT_OWN, 0, 0);
+		number = ~0U;
+	}
 	switch (number / 2) {
 	case 0:
 		take_turns(own, number & 1, 0, WAIT_OWN, WAKE_OWN);
@@ -541,8 +603,9 @@ void work(struct own *own)
 	case 2:
 		pass_bytes(own, number & 1);
 		break;
-	default:
+	case 3:
 		touch_nothing(own);
+		break;
 	}
 	__atomic_store_n(&own->gone, 1, __ATOMIC_RELEASE);
 	call(FUTEX, (long)&own->gone, WAKE_OWN, 1, 0);
@@ -713,6 +776,172 @@ static void two_after_another(void)
 	ends_well(second, "the second of two that stop the threads ended with:");
 }
 
+/* Waits until the threads of `these` are at their end. */
+static void all_gone(struct own *these, word count)
+{
+	word at;
+
+	for (at = 0; at < count; at++)
+		while (!__atomic_load_n(&these[at].gone, __ATOMIC_ACQUIRE))
+			call(FUTEX, (long)&these[at].gone, WAIT_OWN, 0, 0);
+}
+
+/*
+ * In a copy of the process: a page is what it was however it is read, before this process has one
+ * of its own and after, while the threads of the first process go on writing theirs.
+ */
+static void stays(volatile word *counts, volatile word *beside)
+{
+	word before = *counts;
+
+	*beside = 1;
+	if (*counts != before)
+		wrong("a copy of the process has what was written later, had and has:", before,
+		      *counts);
+}
+
+static void count_while_copied(void)
+{
+	word at, copy;
+
+	for (at = 0; at < COUNTERS; at++) {
+		counting[at].self = (word)&counting[at];
+		must(start_thread((word)counting_stacks[at] + STACK, &counting[at]),
+		     "starting a thread that counts failed:");
+	}
+	for (copy = 0; copy < COPIES; copy++) {
+		long child = must(copy_process(), "copying the process failed:");
+
+		if (!child) {
+			stays(&together[0], &together[COUNTERS]);
+			for (at = 0; at < COUNTERS; at++)
+				stays(&counting[at].count, &counting[at].touched);
+			leave(ANSWER);
+		}
+		ends_well(child, "a copy of the process that counts ended with:");
+	}
+	counted = 1;
+	all_gone(counting, COUNTERS);
+	for (at = 0; at < COUNTERS; at++)
+		if (!counting[at].count)
+			wrong("a thread did not count:", at, 0);
+}
+
+static word now(void)
+{
+	word time[2] = { 0, 0 };
+
+	must(call(CLOCK, MONOTONIC, (long)time, 0, 0), "the time failed:");
+	return time[0] * 1000000000UL + time[1];
+}
+
+/* What each part of reading the threads took, in the order it is said. */
+enum { STOPPING, REGISTERS, WORD, SAME_WORD, PART, SAME_PART, LETTING_GO, PARTS };
+
+/* One line: the microseconds that each part took for one thread. */
+static void say_times(const word *took)
+{
+	static const char *const names[PARTS] = {
+		"stopping ", ", registers ", ", a word ", ", that word again ",
+		", a page ", ", that page again ", ", letting go "
+	};
+	char line[256];
+	word at = 0, part;
+	const char *from;
+
+	for (from = "traced: microseconds for each of 160 threads: "; *from; from++)
+		line[at++] = *from;
+	for (part = 0; part < PARTS; part++) {
+		word each = took[part] / MANY / 1000, unit = 1;
+
+		for (from = names[part]; *from; from++)
+			line[at++] = *from;
+		while (each / unit >= 10)
+			unit *= 10;
+		for (; unit; unit /= 10)
+			line[at++] = '0' + each / unit % 10;
+	}
+	line[at++] = '\n';
+	call(WRITE, 1, (long)line, (long)at, 0);
+}
+
+/* As the program that writes down why a process crashed: stops all, then reads each of them. */
+static void read_many(long process)
+{
+	static char page[PAGE];
+	word took[PARTS] = { 0 }, at, part, began;
+
+	began = now();
+	for (at = 0; at < MANY; at++) {
+		int status = 0;
+
+		must(call(PTRACE, SEIZE, many_numbers[at], 0, 0), "seizing one of many failed:");
+		must(call(PTRACE, INTERRUPT, many_numbers[at], 0, 0),
+		     "interrupting one of many failed:");
+		if (must(call(WAIT4, many_numbers[at], (long)&status, ANY_KIND, 0),
+			 "waiting for one of many failed:") != many_numbers[at] ||
+		    status >> 8 != STOPPED)
+			wrong("one of many did not stop:", at, status);
+	}
+	took[STOPPING] = now() - began;
+	began = now();
+	for (at = 0; at < MANY; at++) {
+		word registers[64];
+		struct { word *at; word length; } all = { registers, sizeof(registers) };
+
+		must(call(PTRACE, GET_SET, many_numbers[at], SET_GENERAL, (long)&all),
+		     "reading the registers of one of many failed:");
+	}
+	took[REGISTERS] = now() - began;
+	for (part = WORD; part <= SAME_PART; part++) {
+		began = now();
+		for (at = 0; at < MANY; at++) {
+			char *top = small_stacks[at] + SMALL_STACK - PAGE;
+			struct { void *at; word length; } to = { page, PAGE }, from = { top, PAGE };
+			word value = 0;
+
+			if (part <= SAME_WORD) {
+				must(call(PTRACE, PEEK, many_numbers[at], (long)&many[at].self,
+					  (long)&value), "reading a word of one of many failed:");
+				if (value != (word)&many[at])
+					wrong("a word of one of many reads as another:", at, value);
+			} else if (must(call(READ_OTHER, process, (long)&to, 1, (long)&from),
+					"reading a page of one of many failed:") != PAGE) {
+				wrong("a page of one of many was read in part:", at, 0);
+			}
+		}
+		took[part] = now() - began;
+	}
+	began = now();
+	for (at = 0; at < MANY; at++)
+		must(call(PTRACE, DETACH, many_numbers[at], 0, 0), "letting one of many go failed:");
+	took[LETTING_GO] = now() - began;
+	say_times(took);
+}
+
+static void read_while_waiting(long own_number)
+{
+	long process;
+	word at;
+
+	for (at = 0; at < MANY; at++) {
+		many[at].self = (word)&many[at];
+		/* Each stack's page is there: a page nobody wrote is not read from the process. */
+		small_stacks[at][SMALL_STACK - PAGE] = 1;
+		many_numbers[at] = must(start_thread((word)small_stacks[at] + SMALL_STACK, &many[at]),
+					"starting one of many failed:");
+	}
+	process = must(copy_process(), "copying the process failed:");
+	if (!process) {
+		read_many(own_number);
+		leave(ANSWER);
+	}
+	ends_well(process, "the process that reads many threads ended with:");
+	__atomic_store_n(&read_all, 1, __ATOMIC_RELEASE);
+	call(FUTEX, (long)&read_all, WAKE_OWN, MANY, 0);
+	all_gone(many, MANY);
+}
+
 void begin(void)
 {
 	struct { void (*handler)(int, char *, char *); word flags; void (*restorer)(void);
@@ -745,12 +974,12 @@ void begin(void)
 	two_after_another();
 
 	done = 1;
-	for (at = 0; at < THREADS; at++) {
-		while (!__atomic_load_n(&owns[at].gone, __ATOMIC_ACQUIRE))
-			call(FUTEX, (long)&owns[at].gone, WAIT_OWN, 0, 0);
+	all_gone(owns, THREADS);
+	for (at = 0; at < THREADS; at++)
 		if (!owns[at].count)
 			wrong("a thread did nothing:", at, 0);
-	}
+	count_while_copied();
+	read_while_waiting(call(NUMBER, 0, 0, 0, 0));
 	call(WRITE, 1, (long)well, sizeof(well) - 1, 0);
 	leave(ANSWER);
 }
