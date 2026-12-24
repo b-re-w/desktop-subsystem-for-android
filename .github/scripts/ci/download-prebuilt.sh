@@ -48,10 +48,16 @@ while IFS=$'\t' read -r id run branch; do
   echo "run $run ($branch) has it"
   mkdir -p "$out"
   # Through the artifact API, which serves the artifact while the run's other jobs still go.
-  zip="$(mktemp)"
-  gh api "repos/$repo/actions/artifacts/$id/zip" > "$zip"
-  unzip -q -o "$zip" -d "$out"
-  rm "$zip"
+  folder="$(mktemp -d)"
+  gh api "repos/$repo/actions/artifacts/$id/zip" > "$folder/artifact.zip"
+  if command -v unzip > /dev/null; then
+    unzip -q -o "$folder/artifact.zip" -d "$out"
+  else
+    # Git Bash on windows-latest has no unzip; PowerShell's Expand-Archive is always there.
+    ZIP="$(cygpath -w "$folder/artifact.zip")" INTO="$(cygpath -w "$out")" pwsh -NoProfile -Command \
+      '$ErrorActionPreference = "Stop"; Expand-Archive -LiteralPath $env:ZIP -DestinationPath $env:INTO -Force'
+  fi
+  rm -r "$folder"
   ls -l "$out"
   exit 0
 done <<<"$ordered"
