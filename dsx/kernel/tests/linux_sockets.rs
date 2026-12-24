@@ -4,7 +4,7 @@
 
 use dsx_kernel::datagrams::{Wanted, AGAIN as NO_DATAGRAM};
 use dsx_kernel::links::{
-    listening_again, Keeper, Links, Listening, Program, BROKEN, BYTES, ENDED, MADE, SPACE,
+    lent, listening_again, Keeper, Links, Listening, Program, BROKEN, BYTES, ENDED, MADE, SPACE,
 };
 use dsx_kernel::listens::AGAIN as NOBODY;
 use std::io::{Read, Write};
@@ -533,5 +533,40 @@ fn xfr16_a_program_of_the_host_is_given_the_hosts_own_descriptor_of_a_buffer() {
     drop(host);
     guest.wait(link, BROKEN);
     assert_eq!(guest.links.give(link, &buffer, b"late"), Err(libc::EPIPE));
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
+fn xfr16_a_program_that_takes_memory_hears_the_kernel_before_a_buffer() {
+    let folder = std::env::temp_dir().join(format!("dsx-give-first-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let place = folder.join("buffers");
+    let listener = UnixListener::bind(&place).unwrap();
+    let guest = Guest::new(&[Program {
+        name: "buffers".to_owned(),
+        place: place.to_string_lossy().into_owned(),
+        keeper: Keeper::User,
+        memory: Some(lent::Access::Read),
+    }]);
+    let link = guest.links.open(b"buffers").unwrap();
+    let (mut host, _) = listener.accept().unwrap();
+    assert_ne!(guest.wait(link, MADE | ENDED) & MADE, 0);
+
+    // The buffer is the first thing the guest's program sends.
+    let buffer = std::fs::File::create(folder.join("buffer")).unwrap();
+    guest.until(|| match guest.links.give(link, &buffer, b"what it is") {
+        Ok(()) => true,
+        Err(error) => {
+            assert_eq!(error, libc::EAGAIN);
+            false
+        }
+    });
+    let mut head = vec![0; lent::HEAD_LEN];
+    host.read_exact(&mut head).unwrap();
+    assert_eq!(head, lent::Head::none(), "the kernel did not speak first");
+    let (bytes, given) = receive_given(&host);
+    assert_eq!(bytes, b"what it is");
+    assert!(given.is_some(), "no descriptor came");
+    guest.links.close(link);
     std::fs::remove_dir_all(&folder).unwrap();
 }

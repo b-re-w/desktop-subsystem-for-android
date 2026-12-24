@@ -1623,6 +1623,12 @@ impl Links {
             return Err(NOBODY);
         }
         let carrier = link.carrier.get().ok_or(NOT_NOW)?;
+        // The program hears from the kernel before anything the guest sends, this included.
+        state.say_none();
+        link.go_on(&mut state);
+        if state.broken {
+            return Err(NOBODY);
+        }
         if !state.made || state.putting || state.writing || state.out.length > 0 {
             state.giving = true;
             return Err(NOT_NOW);
