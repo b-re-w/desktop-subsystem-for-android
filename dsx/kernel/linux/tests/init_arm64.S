@@ -261,6 +261,15 @@
  * told an error, and so it is for a timeline that is closed. A kernel without them has no such
  * device, and the check passes over it.
  *
+ * Then it checks what the host keeps no place for: 61. the host's folder is mounted again with a
+ * folder of the guest's for records. A file there is given to root with a mode of its own, and
+ * both are there; a setuid bit is not kept. Once another file has its name, which the host put
+ * there, that one has the mode and is the mount's owner's.
+ *
+ * Then it checks that the host can take a folder back: 62. that mount is shut down while a file
+ * of it is open and in the program's memory. Reading the file and opening it again give EIO,
+ * the memory is not there any more, and the host's other mount goes on.
+ *
  * Then it writes one line and ends with status 7. A kernel that runs it has started a guest
  * process, given it memory, taken its system calls, entered handlers and returned from them,
  * and ended the process, and says so when it reports that its first program ended with that
@@ -279,6 +288,8 @@
 #define FENCE_INFO_SIZE	56
 #define FENCE_STATUS	32
 #define FENCE_COUNT	40
+/* Shuts a file system down: _IOR('X', 125, __u32). */
+#define FS_IOC_SHUTDOWN	0x8004587d
 #define SIGUSR1		10
 #define SIGSEGV		11
 #define SIGALRM		14
@@ -320,6 +331,8 @@
 .equ	SYS_fallocate, 47
 .equ	SYS_faccessat, 48
 .equ	SYS_chdir, 49
+.equ	SYS_fchmodat, 53
+.equ	SYS_fchownat, 54
 .equ	SYS_openat, 56
 .equ	SYS_close, 57
 .equ	SYS_pipe2, 59
@@ -8534,6 +8547,169 @@ render_done:
 	call_kernel write
 fences_done:
 
+	mov	w9, #61
+	str_at	w9, check_now
+	/* 61. What the guest says of a host's file is kept, and is not another file's. */
+	mov	w19, #80
+	mov	x0, #AT_FDCWD
+	addr	x1, records_dir
+	mov	x2, #0700
+	call_kernel mkdirat
+	cbnz	x0, check_failed
+	mov	x0, #AT_FDCWD
+	addr	x1, recorded_dir
+	mov	x2, #0755
+	call_kernel mkdirat
+	cbnz	x0, check_failed
+	addr	x0, records_type
+	addr	x1, records_dir
+	addr	x2, records_type
+	mov	x3, #0
+	addr	x4, nothing_more
+	call_kernel mount
+	cbnz	x0, check_failed
+	mov	w19, #81
+	addr	x0, shared_name
+	addr	x1, recorded_dir
+	addr	x2, shared_type
+	mov	x3, #0
+	addr	x4, recorded_options
+	call_kernel mount
+	cbnz	x0, check_failed
+	mov	w19, #82
+	mov	x0, #AT_FDCWD
+	addr	x1, recorded_path
+	mov	x2, #0101
+	mov	x3, #0644
+	call_kernel openat
+	tbnz	x0, #63, check_failed
+	call_kernel close
+	mov	x0, #AT_FDCWD
+	addr	x1, recorded_path
+	mov	x2, #0
+	mov	x3, #0
+	mov	x4, #0
+	call_kernel fchownat
+	cbnz	x0, check_failed
+	mov	x0, #AT_FDCWD
+	addr	x1, recorded_path
+	mov	x2, #04711
+	call_kernel fchmodat
+	cbnz	x0, check_failed
+	mov	x0, #AT_FDCWD
+	addr	x1, recorded_path
+	addr	x2, about_file
+	mov	x3, #0
+	call_kernel newfstatat
+	mov	w19, #83
+	cbnz	x0, check_failed
+	addr	x9, about_file
+	ldr	w0, [x9, #STAT_MODE]
+	ldr	w1, =0100711
+	cmp	w0, w1
+	b.ne	check_failed
+	ldr	w0, [x9, #STAT_UID]
+	cmp	w0, #0
+	b.ne	check_failed
+	mov	w19, #84
+	mov	x0, #AT_FDCWD
+	addr	x1, replaced_path
+	mov	x2, #0
+	call_kernel unlinkat
+	cbnz	x0, check_failed
+	mov	x0, #AT_FDCWD
+	addr	x1, replaced_path
+	mov	x2, #0101
+	mov	x3, #0666
+	call_kernel openat
+	tbnz	x0, #63, check_failed
+	call_kernel close
+	mov	x0, #AT_FDCWD
+	addr	x1, recorded_path
+	addr	x2, about_file
+	mov	x3, #0
+	call_kernel newfstatat
+	mov	w19, #85
+	cbnz	x0, check_failed
+	addr	x9, about_file
+	ldr	w0, [x9, #STAT_MODE]
+	ldr	w1, =0100711
+	cmp	w0, w1
+	b.ne	check_failed
+	ldr	w0, [x9, #STAT_UID]
+	cmp	w0, #OWNER
+	b.ne	check_failed
+	mov	w19, #86
+	mov	x0, #AT_FDCWD
+	addr	x1, recorded_path
+	mov	x2, #0
+	call_kernel unlinkat
+	cbnz	x0, check_failed
+
+	mov	w0, #62
+	addr	x1, check_now
+	str	w0, [x1]
+	/* 62. A folder that is taken away while a file of it is in use is not reached any more. */
+	mov	w19, #87
+	mov	x0, #AT_FDCWD
+	addr	x1, taken_path
+	mov	x2, #0
+	mov	x3, #0
+	call_kernel openat
+	tbnz	x0, #63, check_failed
+	mov	x20, x0
+	mov	w19, #88
+	mov	x0, #0
+	ldr	x1, =PAGE
+	mov	x2, #1			/* PROT_READ */
+	mov	x3, #1			/* MAP_SHARED */
+	mov	x4, x20
+	mov	x5, #0
+	call_kernel mmap
+	tbnz	x0, #63, check_failed
+	mov	x21, x0
+	ldrb	w0, [x21]
+	mov	w19, #89
+	mov	x0, #AT_FDCWD
+	addr	x1, recorded_dir
+	mov	x2, #0
+	mov	x3, #0
+	call_kernel openat
+	tbnz	x0, #63, check_failed
+	ldr	x1, =FS_IOC_SHUTDOWN
+	addr	x2, shutdown_how
+	call_kernel ioctl
+	cbnz	x0, check_failed
+	mov	w19, #90
+	mov	x0, x20
+	addr	x1, about_file
+	mov	x2, #1
+	call_kernel read
+	cmn	x0, #EIO
+	b.ne	check_failed
+	mov	w19, #91
+	mov	x0, #AT_FDCWD
+	addr	x1, taken_path
+	mov	x2, #0
+	mov	x3, #0
+	call_kernel openat
+	cmn	x0, #EIO
+	b.ne	check_failed
+	mov	w19, #92
+	mov	x0, #1
+	mov	x1, x21			/* the page that was the file's */
+	mov	x2, #1
+	call_kernel write
+	cmn	x0, #EFAULT
+	b.ne	check_failed
+	mov	w19, #93
+	mov	x0, #AT_FDCWD
+	addr	x1, word_path
+	mov	x2, #0
+	mov	x3, #0
+	call_kernel openat
+	tbnz	x0, #63, check_failed
+
 	mov	x0, #1
 	addr	x1, line
 	ldr	x2, =(line_end - line)
@@ -9755,6 +9931,27 @@ shared_type:
 	.asciz	"hosted"
 shared_options:
 	.asciz	"uid=1000,gid=1000"
+/* The records of the host's files: where they are kept, and the folder mounted with them. */
+records_dir:
+	.asciz	"/records"
+records_type:
+	.asciz	"tmpfs"
+nothing_more:
+	.byte	0
+recorded_dir:
+	.asciz	"/recorded"
+recorded_options:
+	.asciz	"uid=1000,gid=1000,records=/records"
+recorded_path:
+	.asciz	"/recorded/kept.txt"
+replaced_path:
+	.asciz	"/host/kept.txt"
+taken_path:
+	.asciz	"/recorded/word.txt"
+/* How a file system is shut down: with nothing of it written first. */
+	.balign	4
+shutdown_how:
+	.long	2
 word_path:
 	.asciz	"/host/word.txt"
 absent_path:

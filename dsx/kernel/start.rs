@@ -33,6 +33,7 @@ use crate::spaces::{
 };
 use crate::time::{processor, set_processor, Shared, Time};
 use dsx_files::folder::{About, Errno, Folders};
+pub use dsx_files::folder::{Connect, EVERY_DRIVE};
 use dsx_memory::{Access, CodeFile, Pool, Window};
 
 /// Why a thread left its code, as the kernel's `struct hosted_left` lays it out.
@@ -77,6 +78,9 @@ pub struct Options {
     pub processors: usize,
     /// The host's folders the kernel can mount: what it calls each, and where it is.
     pub folders: Vec<(String, PathBuf)>,
+    /// How the program is reached that offers more folders, which come and go while the kernel
+    /// runs: it opens their files for this process.
+    pub offered: Option<Connect>,
     /// The host's programs the guest can connect to: what it calls each, and where it answers
     /// (a named pipe's whole name on Windows).
     pub links: Vec<Program>,
@@ -1584,9 +1588,16 @@ fn folder_find(name: *const u8, length: u64) -> i64 {
 }
 
 kernel_abi! {
-fn folder_space(folder: u64, total: *mut u64, free: *mut u64) -> i64 {
+fn folder_space(
+    folder: u64,
+    path: *const u8,
+    length: u64,
+    total: *mut u64,
+    free: *mut u64,
+) -> i64 {
     with_folders(|folders| {
-        let space = folders.space(folder as usize)?;
+        // SAFETY: the kernel passes bytes it keeps until this returns.
+        let space = folders.space(folder as usize, unsafe { given(path, length) })?;
         // SAFETY: the kernel passes two words of its own to be written.
         unsafe {
             *total = space.0;
@@ -2956,6 +2967,9 @@ fn run_from(
     let command_line =
         CString::new(options.command_line.as_str()).map_err(|_| StartError::CommandLine)?;
     let folders = Folders::new(&options.folders).map_err(StartError::Folders)?;
+    if let Some(connect) = &options.offered {
+        (folders.follow(connect.clone())).map_err(StartError::Folders)?;
+    }
 
     // The kernel's physical memory is a pool: what the kernel hands a process as a page is a
     // page of it, which that process's own view of the pool holds as well.

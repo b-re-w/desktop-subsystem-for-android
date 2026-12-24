@@ -3,6 +3,7 @@
 //!
 //! - [`paths`]: where the host keeps its files, a port each host fills in.
 //! - [`file_write`]: writing a file so that a reader never sees half of it.
+//! - [`file_names`]: a name a user reads, made into a file's name every host takes.
 //! - [`file_share`]: the user's host folders in the guest's shared storage, served over 9P,
 //!   and each host's way of finding those folders and acting as their user.
 //! - [`guest_view`]: the guest's whole file tree, shown to the host's programs by path, served
@@ -13,6 +14,7 @@
 //!   user can change, and [`safe_paths`], the path comparisons they check with and the names no
 //!   file can take on some hosts.
 
+pub mod file_names;
 pub mod file_share;
 pub mod file_write;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]

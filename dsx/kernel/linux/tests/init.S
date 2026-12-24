@@ -253,6 +253,15 @@
  * told an error, and so it is for a timeline that is closed. A kernel without them has no such
  * device, and the check passes over it.
  *
+ * Then it checks what the host keeps no place for: 61. the host's folder is mounted again with a
+ * folder of the guest's for records. A file there is given to root with a mode of its own, and
+ * both are there; a setuid bit is not kept. Once another file has its name, which the host put
+ * there, that one has the mode and is the mount's owner's.
+ *
+ * Then it checks that the host can take a folder back: 62. that mount is shut down while a file
+ * of it is open and in the program's memory. Reading the file and opening it again give EIO,
+ * the memory is not there any more, and the host's other mount goes on.
+ *
  * Then it writes one line and ends with status 7. A kernel that runs it has started a guest
  * process, given it memory, taken its system calls, entered handlers and returned from them,
  * and ended the process, and says so when it reports that its first program ended with that
@@ -271,6 +280,8 @@
 #define FENCE_INFO_SIZE	56
 #define FENCE_STATUS	32
 #define FENCE_COUNT	40
+/* Shuts a file system down: _IOR('X', 125, __u32). */
+#define FS_IOC_SHUTDOWN	0x8004587d
 #define SIGUSR1		10
 #define SIGSEGV		11
 #define SIGALRM		14
@@ -4815,6 +4826,175 @@ render_done:
 	movl	$(fences_line_end - fences_line), %edx
 	syscall
 fences_done:
+
+	movl	$61, check_now(%rip)
+	/* 61. What the guest says of a host's file is kept, and is not another file's. */
+	movl	$80, %ebx
+	movl	$83, %eax		/* mkdir */
+	leaq	records_dir(%rip), %rdi
+	movl	$0700, %esi
+	syscall
+	testq	%rax, %rax
+	jnz	check_failed
+	movl	$83, %eax		/* mkdir */
+	leaq	recorded_dir(%rip), %rdi
+	movl	$0755, %esi
+	syscall
+	testq	%rax, %rax
+	jnz	check_failed
+	movl	$165, %eax		/* mount */
+	leaq	records_type(%rip), %rdi
+	leaq	records_dir(%rip), %rsi
+	leaq	records_type(%rip), %rdx
+	xorl	%r10d, %r10d
+	leaq	nothing_more(%rip), %r8
+	syscall
+	testq	%rax, %rax
+	jnz	check_failed
+	movl	$81, %ebx
+	movl	$165, %eax		/* mount */
+	leaq	shared_name(%rip), %rdi
+	leaq	recorded_dir(%rip), %rsi
+	leaq	shared_type(%rip), %rdx
+	xorl	%r10d, %r10d
+	leaq	recorded_options(%rip), %r8
+	syscall
+	testq	%rax, %rax
+	jnz	check_failed
+	movl	$82, %ebx
+	movl	$85, %eax		/* creat */
+	leaq	recorded_path(%rip), %rdi
+	movl	$0644, %esi
+	syscall
+	testq	%rax, %rax
+	js	check_failed
+	movq	%rax, %rdi
+	movl	$3, %eax		/* close */
+	syscall
+	movl	$92, %eax		/* chown */
+	leaq	recorded_path(%rip), %rdi
+	xorl	%esi, %esi
+	xorl	%edx, %edx
+	syscall
+	testq	%rax, %rax
+	jnz	check_failed
+	movl	$90, %eax		/* chmod */
+	leaq	recorded_path(%rip), %rdi
+	movl	$04711, %esi
+	syscall
+	testq	%rax, %rax
+	jnz	check_failed
+	movl	$4, %eax		/* stat */
+	leaq	recorded_path(%rip), %rdi
+	leaq	about_file(%rip), %rsi
+	syscall
+	movl	$83, %ebx
+	testq	%rax, %rax
+	jnz	check_failed
+	cmpl	$0100711, about_file + STAT_MODE(%rip)
+	jne	check_failed
+	cmpl	$0, about_file + STAT_UID(%rip)
+	jne	check_failed
+	movl	$84, %ebx
+	movl	$87, %eax		/* unlink */
+	leaq	replaced_path(%rip), %rdi
+	syscall
+	testq	%rax, %rax
+	jnz	check_failed
+	movl	$85, %eax		/* creat */
+	leaq	replaced_path(%rip), %rdi
+	movl	$0666, %esi
+	syscall
+	testq	%rax, %rax
+	js	check_failed
+	movq	%rax, %rdi
+	movl	$3, %eax		/* close */
+	syscall
+	movl	$4, %eax		/* stat */
+	leaq	recorded_path(%rip), %rdi
+	leaq	about_file(%rip), %rsi
+	syscall
+	movl	$85, %ebx
+	testq	%rax, %rax
+	jnz	check_failed
+	cmpl	$0100711, about_file + STAT_MODE(%rip)
+	jne	check_failed
+	cmpl	$OWNER, about_file + STAT_UID(%rip)
+	jne	check_failed
+	movl	$86, %ebx
+	movl	$87, %eax		/* unlink */
+	leaq	recorded_path(%rip), %rdi
+	syscall
+	testq	%rax, %rax
+	jnz	check_failed
+
+	movl	$62, check_now(%rip)
+	/* 62. A folder that is taken away while a file of it is in use is not reached any more. */
+	movl	$87, %ebx
+	movl	$2, %eax		/* open */
+	leaq	taken_path(%rip), %rdi
+	xorl	%esi, %esi
+	syscall
+	testq	%rax, %rax
+	js	check_failed
+	movq	%rax, %r12
+	movl	$88, %ebx
+	movl	$9, %eax		/* mmap */
+	xorl	%edi, %edi
+	movl	$PAGE, %esi
+	movl	$1, %edx		/* PROT_READ */
+	movl	$1, %r10d		/* MAP_SHARED */
+	movq	%r12, %r8
+	xorl	%r9d, %r9d
+	syscall
+	cmpq	$-4095, %rax
+	jae	check_failed
+	movq	%rax, %r13
+	movb	(%r13), %al
+	movl	$89, %ebx
+	movl	$2, %eax		/* open */
+	leaq	recorded_dir(%rip), %rdi
+	xorl	%esi, %esi
+	syscall
+	testq	%rax, %rax
+	js	check_failed
+	movq	%rax, %rdi
+	movl	$16, %eax		/* ioctl */
+	movl	$FS_IOC_SHUTDOWN, %esi
+	leaq	shutdown_how(%rip), %rdx
+	syscall
+	testq	%rax, %rax
+	jnz	check_failed
+	movl	$90, %ebx
+	xorl	%eax, %eax		/* read */
+	movq	%r12, %rdi
+	leaq	about_file(%rip), %rsi
+	movl	$1, %edx
+	syscall
+	cmpq	$-EIO, %rax
+	jne	check_failed
+	movl	$91, %ebx
+	movl	$2, %eax		/* open */
+	leaq	taken_path(%rip), %rdi
+	xorl	%esi, %esi
+	syscall
+	cmpq	$-EIO, %rax
+	jne	check_failed
+	movl	$92, %ebx
+	movl	$1, %eax		/* write, from the page that was the file's */
+	movl	$1, %edi
+	movq	%r13, %rsi
+	movl	$1, %edx
+	syscall
+	cmpq	$-EFAULT, %rax
+	jne	check_failed
+	movl	$93, %ebx
+	movl	$2, %eax		/* open */
+	leaq	word_path(%rip), %rdi
+	xorl	%esi, %esi
+	syscall
+	testq	%rax, %rax
+	js	check_failed
 
 	movl	$1, %eax		/* write */
 	movl	$1, %edi
@@ -9415,6 +9595,27 @@ shared_type:
 	.asciz	"hosted"
 shared_options:
 	.asciz	"uid=1000,gid=1000"
+/* The records of the host's files: where they are kept, and the folder mounted with them. */
+records_dir:
+	.asciz	"/records"
+records_type:
+	.asciz	"tmpfs"
+nothing_more:
+	.byte	0
+recorded_dir:
+	.asciz	"/recorded"
+recorded_options:
+	.asciz	"uid=1000,gid=1000,records=/records"
+recorded_path:
+	.asciz	"/recorded/kept.txt"
+replaced_path:
+	.asciz	"/host/kept.txt"
+taken_path:
+	.asciz	"/recorded/word.txt"
+/* How a file system is shut down: with nothing of it written first. */
+	.balign	4
+shutdown_how:
+	.long	2
 word_path:
 	.asciz	"/host/word.txt"
 absent_path:

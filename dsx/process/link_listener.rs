@@ -5,6 +5,9 @@
 //! Only the user's own programs reach it, and those of the one container it names: the guest's
 //! kernel runs in one, where being the user's is not enough. Another program of the user can also
 //! connect ([`connect`]), as an entry of the start menu does to ask for an app.
+//!
+//! A program that opens the files of the host's folders for the kernel answers at such a place
+//! too: its connections carry open files ([`LinkListener::accept_passing`], [`connect_passing`]).
 //! Nothing here waits on a timer: an accept sleeps until a connection comes or the listener's
 //! closer is used.
 
@@ -15,7 +18,7 @@ mod host;
 #[path = "link_listener.posix.rs"]
 mod host;
 
-pub use host::{connect, LinkListener};
+pub use host::{connect, connect_passing, LinkListener};
 
 /// What a connection to the place carries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

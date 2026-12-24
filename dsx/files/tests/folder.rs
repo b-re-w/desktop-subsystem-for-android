@@ -103,7 +103,7 @@ fn fr29_a_file_is_read_as_the_host_has_it() {
     assert_eq!(folders.read(open, 0, &mut bytes), Ok(18));
     assert_eq!(folders.look(docs, b"/word.txt"), Err(errno::ENOENT));
     folders.close(open);
-    assert_eq!(folders.read(open, 0, &mut bytes), Err(errno::EBADF));
+    assert_eq!(folders.read(open, 0, &mut bytes), Err(errno::EIO));
 }
 
 #[test]
@@ -190,7 +190,7 @@ fn fr29_a_new_file_of_the_same_name_is_another_file() {
     .unwrap();
     let after = folders.look(0, b"/word.txt").unwrap();
     assert_ne!((before.id, before.born), (after.id, after.born));
-    let (total, free) = folders.space(0).unwrap();
+    let (total, free) = folders.space(0, b"/").unwrap();
     assert!(total > 0 && free <= total);
 }
 
@@ -403,14 +403,17 @@ fn fr29_room_is_kept_for_a_file() {
     let mut bytes = [1; 20];
     assert_eq!(folders.read(open, 0, &mut bytes), Ok(20));
     assert_eq!(&bytes, b"from the host\n\0\0\0\0\0\0");
-    let (_, free) = folders.space(0).unwrap();
+    let (_, free) = folders.space(0, b"/").unwrap();
     assert_eq!(
         folders.reserve(open, 0, free + (1 << 40)),
         Err(errno::ENOSPC)
     );
     assert_eq!(folders.about(open).unwrap().size, 10 + (1 << 20));
     // Other programs use the disk meanwhile, so it is only told from one that was filled.
-    assert!(folders.space(0).unwrap().1 > free / 2, "the room is back");
+    assert!(
+        folders.space(0, b"/").unwrap().1 > free / 2,
+        "the room is back"
+    );
 }
 
 #[test]
@@ -514,4 +517,50 @@ fn link(to: &Path, at: &Path) {
     }
     #[cfg(not(windows))]
     std::os::unix::fs::symlink(to, at).unwrap();
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn x_fr21_the_hosts_drives_are_listed_when_asked() {
+    let folders = Folders::new(&[("mnt".into(), dsx_files::folder::EVERY_DRIVE.into())]).unwrap();
+    let mnt = folders.find("mnt").unwrap();
+    let root = folders.look(mnt, b"/").unwrap();
+    assert_eq!((root.kind, root.read_only), (FOLDER, 1));
+    let (open, _) = folders.open(mnt, b"/", READ).unwrap();
+    let drives = names(&folders, open, 4096);
+    assert!(!drives.is_empty());
+    // Each is a folder with an id of its own, and says how large its own disk is.
+    for (name, id, kind) in &drives {
+        let path = format!("/{name}");
+        let about = folders.look(mnt, path.as_bytes()).unwrap();
+        assert_eq!((about.id, about.kind), (*id, *kind));
+        assert_eq!(*kind, FOLDER);
+        assert!(folders.space(mnt, path.as_bytes()).unwrap().0 > 0);
+    }
+    folders.close(open);
+
+    // The guest makes no drive and names none.
+    assert_eq!(folders.make(mnt, b"/new", FOLDER), Err(errno::EACCES));
+    assert_eq!(folders.remove(mnt, b"/new", FOLDER), Err(errno::EACCES));
+    assert_eq!(folders.look(mnt, b"/no-such-drive"), Err(errno::ENOENT));
+}
+
+#[cfg(windows)]
+#[test]
+fn x_fr21_a_file_is_reached_through_its_drive() {
+    let scratch = Scratch::new("drive");
+    let file = scratch.0.join("shared/word.txt");
+    let text = file.to_str().unwrap();
+    let path = format!(
+        "/{}{}",
+        text[..1].to_lowercase(),
+        text[2..].replace('\\', "/")
+    );
+    let folders = Folders::new(&[("mnt".into(), dsx_files::folder::EVERY_DRIVE.into())]).unwrap();
+    let (open, about) = folders.open(0, path.as_bytes(), READ | WRITE).unwrap();
+    assert_eq!(folders.about(open), Ok(about));
+    assert_eq!(folders.write(open, END, b"and the guest\n"), Ok(14));
+    folders.close(open);
+    let whole = std::fs::read(&file).unwrap();
+    assert!(whole.ends_with(b"and the guest\n"));
 }

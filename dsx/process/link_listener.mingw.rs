@@ -7,6 +7,7 @@ use super::Carries;
 use crate::service_pipe::ServicePipe;
 use dsx_base::user::current_user_sid;
 use dsx_base::wait::{deadline_after, new_event, wait_until_deadline};
+use dsx_files::folder::Passing;
 use dsx_kernel::links::{open_own, Keeper};
 use dsx_transport::stream::{FramedConnection, RawStreamConnection};
 use dsx_transport::{Closer, Connection, Listener, TransportError};
@@ -26,8 +27,8 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX,
 };
 use windows_sys::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE,
-    PIPE_UNLIMITED_INSTANCES,
+    ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId, PIPE_REJECT_REMOTE_CLIENTS,
+    PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES,
 };
 use windows_sys::Win32::System::Threading::{SetEvent, WaitForMultipleObjects};
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
@@ -173,8 +174,9 @@ impl LinkListener {
     }
 }
 
-impl Listener for LinkListener {
-    fn accept(&mut self, timeout: Option<Duration>) -> Result<Box<dyn Connection>, TransportError> {
+impl LinkListener {
+    /// The next program that connects.
+    fn pipe(&mut self, timeout: Option<Duration>) -> Result<OwnedHandle, TransportError> {
         loop {
             let pipe = match self.next.take() {
                 Some(pipe) => pipe,
@@ -189,13 +191,30 @@ impl Listener for LinkListener {
             // The next program finds an instance before this one is served.
             self.next = instance(&self.place, &self.who, false).ok();
             if came == Ok(true) {
-                let stream = ServicePipe::served(pipe)?;
-                return Ok(match self.carries {
-                    Carries::Frames => Box::new(FramedConnection::new(stream)),
-                    Carries::Bytes => Box::new(RawStreamConnection::new(stream)),
-                });
+                return Ok(pipe);
             }
         }
+    }
+
+    /// Waits for a program to connect, and gives a connection that takes open files to it.
+    pub fn accept_passing(&mut self) -> Result<Passing, TransportError> {
+        let pipe = self.pipe(None)?;
+        let mut client = 0;
+        // SAFETY: a connected pipe, and a number the call fills.
+        if unsafe { GetNamedPipeClientProcessId(pipe.as_raw_handle(), &mut client) } == 0 {
+            return Err(io::Error::last_os_error().into());
+        }
+        Ok(Passing::served(ServicePipe::served(pipe)?, client)?)
+    }
+}
+
+impl Listener for LinkListener {
+    fn accept(&mut self, timeout: Option<Duration>) -> Result<Box<dyn Connection>, TransportError> {
+        let stream = ServicePipe::served(self.pipe(timeout)?)?;
+        Ok(match self.carries {
+            Carries::Frames => Box::new(FramedConnection::new(stream)),
+            Carries::Bytes => Box::new(RawStreamConnection::new(stream)),
+        })
     }
 
     fn closer(&self) -> Closer {
@@ -211,4 +230,10 @@ impl Listener for LinkListener {
 pub fn connect(place: &str) -> io::Result<Box<dyn Connection>> {
     let pipe = open_own(place, Keeper::User)?;
     Ok(Box::new(FramedConnection::new(ServicePipe::served(pipe)?)))
+}
+
+/// [`connect`], for a connection that brings open files.
+pub fn connect_passing(place: &str) -> io::Result<Passing> {
+    let pipe = open_own(place, Keeper::User)?;
+    Ok(Passing::connected(ServicePipe::served(pipe)?))
 }

@@ -43,6 +43,8 @@
 //!   runs, `/sys` read only, where the devices are described and the control groups are, and
 //!   the sockets of the sound server, PipeWire and D-Bus, each alone and not the folder it is
 //!   in. The host's `/dev` is held where no Landlock rule reaches, for the nodes shown later.
+//! - **The folders of the sockets it was let connect to**, where its programs connect, and make
+//!   sockets of their own, but read, remove and replace nothing.
 //! - **The desktop's proxy settings**, which the program that starts the container follows and
 //!   keeps in a file of a folder of its own, shown read only, as the desktop keeps them where
 //!   the container cannot reach (the user's home, dconf's database).
@@ -99,6 +101,9 @@ const GO_ROOM: usize = libc::PIPE_BUF;
 pub(crate) enum Right {
     None,
     Read,
+    /// Connect to the sockets there, and make its own beside them: nothing there is removed,
+    /// so none can take another's place.
+    Connect,
     Write,
 }
 
@@ -196,6 +201,21 @@ impl Container {
             folders.push((folder, right));
         }
         Ok(())
+    }
+
+    /// Lets the programs inside into the folder of the socket `place`: to connect, and to make
+    /// the one beside it that says when its program listens again. One that an earlier container
+    /// left there goes first, as the programs inside may remove nothing.
+    pub(crate) fn admit_connecting(&self, place: &Path) -> Result<()> {
+        let (Some(folder), Some(name)) = (place.parent(), place.file_name()) else {
+            return Err(ErrorKind::InvalidInput.into());
+        };
+        let mut listens = name.to_owned();
+        listens.push(".listens");
+        match std::fs::remove_file(folder.join(listens)) {
+            Err(why) if why.kind() != ErrorKind::NotFound => Err(why),
+            _ => self.admit(folder, Right::Connect),
+        }
     }
 
     pub(crate) fn start(
@@ -336,6 +356,7 @@ mod landlock {
     pub const WRITE_FILE: u64 = 1 << 1;
     pub const READ_FILE: u64 = 1 << 2;
     pub const READ_DIR: u64 = 1 << 3;
+    pub const MAKE_SOCK: u64 = 1 << 9;
     /// Every right of the first ABI: removing and making each kind of file.
     pub const ABI_1: u64 = (1 << 13) - 1;
     pub const REFER: u64 = 1 << 13;
@@ -398,6 +419,8 @@ enum Place {
         /// to bind a mount of another namespace (EINVAL). Set in that process only.
         opened: Cell<libc::c_int>,
         writable: bool,
+        /// A folder of the host's sockets ([`Right::Connect`]).
+        sockets: bool,
         /// The flags the host's mount of it has that a mount namespace may not drop, for a
         /// bind that is made read only.
         locked: libc::c_ulong,
@@ -670,7 +693,7 @@ impl Plan {
         }
         wanted.push((own.clone(), Some(false)));
         for (folder, right) in folders {
-            wanted.push((folder.clone(), Some(*right == Right::Write)));
+            wanted.push((folder.clone(), Some(*right != Right::Read)));
         }
         let mut places = Vec::new();
         let mut made = Vec::<PathBuf>::new();
@@ -715,6 +738,7 @@ impl Plan {
                     opened: Cell::new(-1),
                     writable: writable == Some(true)
                         || DEVICES.contains(&path.to_str().unwrap_or("")),
+                    sockets: folders.contains(&(path.clone(), Right::Connect)),
                     file,
                 }
             };
@@ -1528,12 +1552,13 @@ unsafe fn build(plan: &Plan, report: i32, group: &[u8], handoff: i32) -> ! {
     // SAFETY: the caller's contract; every pointer is into `plan`, which lives until execve.
     unsafe {
         let none = std::ptr::null::<libc::c_char>();
-        // Nothing done here reaches the host's mounts.
+        // Nothing done here reaches the host's mounts, and a drive that the host mounts later in
+        // a folder that is shown is shown too.
         if libc::mount(
             none,
             c"/".as_ptr(),
             none,
-            libc::MS_REC | libc::MS_PRIVATE,
+            libc::MS_REC | libc::MS_SLAVE,
             std::ptr::null(),
         ) != 0
         {
@@ -1847,6 +1872,8 @@ unsafe fn rules(plan: &Plan, report: i32, group: &[u8]) {
                     READ_FILE | WRITE_FILE | TRUNCATE | IOCTL_DEV,
                     report,
                 ),
+                // Whom a socket lets in is its program's to say; Landlock has no rule for it.
+                Place::Bound { sockets: true, .. } => add(path.as_ptr(), MAKE_SOCK, report),
                 Place::Bound { writable: true, .. } => add(path.as_ptr(), u64::MAX, report),
                 Place::Bound { .. } => add(path.as_ptr(), read, report),
                 Place::Link(_) => {}

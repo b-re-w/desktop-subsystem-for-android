@@ -187,9 +187,10 @@ call space_settle(space: u64)
 /// where the file ends. file_list writes names of an open folder, from number `from` on
 /// and as many as fit (struct hosted_name), and returns how many bytes they take: 0 after
 /// the last. The host reads the names when `from` is 0 and keeps them until then again.
-/// folder_space says how large the folder's disk is and what is free of it, in bytes.
+/// folder_space says how large the disk is that a path is on and what is free of it, in
+/// bytes.
 call folder_find(name: text, length: u64) -> i64
-call folder_space(folder: u64, total: words_out, free: words_out) -> i64
+call folder_space(folder: u64, path: text, length: u64, total: words_out, free: words_out) -> i64
 call file_look(folder: u64, path: text, length: u64, about: about_out) -> i64
 call file_open(folder: u64, path: text, length: u64, how: u64, about: about_out, open: words_out) -> i64
 call file_close(open: u64)

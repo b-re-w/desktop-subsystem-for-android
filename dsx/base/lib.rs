@@ -4,6 +4,7 @@
 //! core. The plain files are the same on every host; a file with a host's suffix is that
 //! host's own.
 //!
+//! - [`app_bundle`]: the text of a macOS application bundle's `Info.plist`.
 //! - [`background_process`]: starting a helper program without the busy pointer (the starting
 //!   part on Windows only).
 //! - [`child_probe`]: running this program again, briefly, to ask something of a driver stack
@@ -13,8 +14,10 @@
 //! - [`crc32`]: the CRC-32 that zip archives, PNG images and disk headers keep.
 //! - `com_apartment` (Windows): COM for as long as the process runs.
 //! - `dbus` (Linux): D-Bus proxies, the desktop portal's requests, and what a failed call means.
+//! - [`desktop_entry`]: the text of a freedesktop.org desktop entry.
 //! - [`hex`]: bytes as lower-case hexadecimal text.
 //! - [`hour_format`]: whether the host's time format shows a 24-hour clock.
+//! - [`icon_files`]: Windows' and macOS' icon files, made from PNG images.
 //! - [`identity`]: the names a subsystem goes by, which the core shows for it.
 //! - [`inflate`]: a raw DEFLATE decoder.
 //! - [`input_trace`]: a trace of where a touch's time goes on its way to the screen.
@@ -28,6 +31,7 @@
 //! - [`png`]: PNG images in and out.
 //! - [`resize_trace`]: a trace of where the time goes between a window taking a new size and
 //!   showing a frame of it.
+//! - [`sandbox`]: when a guest is a sandbox, and how its apps are named then.
 //! - `security` (macOS): the part of CoreFoundation and Security.framework the host calls.
 //! - [`ui_language`]: the fourteen languages a subsystem's own user interface is shown in, and
 //!   how the system's display language picks one.
@@ -35,6 +39,7 @@
 //! - `user` (Windows): the host's users, their tokens and the sessions they are signed in to.
 //! - `wait` (Windows): timed waits on kernel objects that never end before their deadline.
 
+pub mod app_bundle;
 pub mod background_process;
 pub mod child_probe;
 pub mod clock_trace;
@@ -46,8 +51,10 @@ pub mod crc32;
 #[cfg(target_os = "linux")]
 #[path = "dbus.linux.rs"]
 pub mod dbus;
+pub mod desktop_entry;
 pub mod hex;
 pub mod hour_format;
+pub mod icon_files;
 pub mod identity;
 pub mod inflate;
 pub mod input_trace;
@@ -62,6 +69,7 @@ pub mod percent;
 pub mod permissions;
 pub mod png;
 pub mod resize_trace;
+pub mod sandbox;
 #[cfg(target_os = "macos")]
 #[path = "security.macos.rs"]
 pub mod security;

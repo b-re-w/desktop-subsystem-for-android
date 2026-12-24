@@ -10,7 +10,6 @@
 //!
 //! Whoever measures the guest's memory sets the event `Local\dsx-kernel-memory-<process id>`.
 
-use dsx_kernel::links::Program;
 use dsx_process::contain::Container;
 use dsx_process::devices::{self, Names};
 use std::ffi::OsString;
@@ -115,12 +114,8 @@ pub fn while_inside(
     run()
 }
 
-/// The container needs no word of the host's programs its own connect to.
-pub fn let_connect(
-    _container: &Container,
-    _links: &[Program],
-    _app_audio: Option<&str>,
-) -> std::io::Result<()> {
+/// Each pipe names the container it lets in itself.
+pub fn let_connect(_container: &Container, _places: &[&str]) -> std::io::Result<()> {
     Ok(())
 }
 
