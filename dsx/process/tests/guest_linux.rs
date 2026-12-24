@@ -21,6 +21,7 @@ mod first_files;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 /// What the program writes before it ends.
@@ -808,12 +809,25 @@ fn device_program(minor: u64) -> Vec<u8> {
     elf(&code, entry)
 }
 
+/// The render node of the tests is one file, which a test fills as it needs it. Who holds this has
+/// it alone: the tests of this file run at once, and one that made it shorter meanwhile would take
+/// the memory away from under the other's program.
+static NODE: Mutex<()> = Mutex::new(());
+
+/// The render node, for as long as the first part is kept.
+fn node() -> (MutexGuard<'static, ()>, PathBuf) {
+    // A test that failed while it held the node left nothing the next one needs.
+    let alone = NODE.lock().unwrap_or_else(|failed| failed.into_inner());
+    let node = std::env::var_os("DSX_TEST_NODE").expect("DSX_TEST_NODE");
+    (alone, node.into())
+}
+
 /// The host's kernel maps a device's memory in a guest process, and the guest's kernel has no
 /// page of it. A file stands for the render node, which the host's kernel maps the same way.
 #[test]
 #[ignore = "needs a kernel image, a static host process and a file as a render node (.github/scripts/kernel/with-node.sh)"]
 fn fr49_a_devices_memory_outlives_a_fork_and_goes_with_its_map() {
-    let node = PathBuf::from(std::env::var_os("DSX_TEST_NODE").expect("DSX_TEST_NODE"));
+    let (_alone, node) = node();
     let name = node.file_name().unwrap().to_str().unwrap();
     let minor = name.strip_prefix("renderD").unwrap().parse().unwrap();
     let mut filled = vec![0; 8192];
@@ -1048,7 +1062,7 @@ fn numbers_program(node: u64, card: u64) -> Vec<u8> {
 #[test]
 #[ignore = "needs a kernel image, a static host process and a file as a render node (.github/scripts/kernel/with-node.sh)"]
 fn fr49_the_hosts_render_node_and_a_card_of_the_guests_have_their_own_numbers() {
-    let node = PathBuf::from(std::env::var_os("DSX_TEST_NODE").expect("DSX_TEST_NODE"));
+    let (_alone, node) = node();
     let name = node.file_name().unwrap().to_str().unwrap();
     let minor = name.strip_prefix("renderD").unwrap().parse().unwrap();
     std::fs::write(&node, vec![FILLED; 4096]).unwrap();
