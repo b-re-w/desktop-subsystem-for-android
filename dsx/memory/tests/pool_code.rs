@@ -52,6 +52,20 @@ fn fr48_code_shown_from_a_file_runs_in_the_pool_and_a_write_is_the_process_s_own
     unsafe { *pool.address(VIEW + PAGE) = 9 };
     let after = pool.code_pages(VIEW, VIEW).unwrap();
     assert_eq!(after.own, PAGE, "the page written is this process's own");
+    #[cfg(windows)]
+    {
+        pool.rest_code().unwrap();
+        let rested = pool.code_pages(VIEW, VIEW).unwrap();
+        assert_eq!(rested.cached, 0, "the file's pages are let go of");
+        assert_eq!(
+            rested.own, PAGE,
+            "and the process's own is not to be written out"
+        );
+        assert_eq!(code(), 42, "each is back as it is used");
+        assert!(pool.code_pages(VIEW, VIEW).unwrap().cached >= PAGE);
+        // SAFETY: as above.
+        assert_eq!(unsafe { *pool.address(VIEW + PAGE) }, 9);
+    }
     drop(pool);
     drop(file);
     assert_eq!(

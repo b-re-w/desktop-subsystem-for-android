@@ -315,8 +315,9 @@ impl AddressSpace {
     /// Such a page is in the host's cache of the file with or without this process, and to the
     /// host it is memory in use for as long as a process holds it. A process comes to hold more
     /// than it touches: pages are taken up in the compartment as they are attached, with those
-    /// around them. Holding them again costs the touch of a page nothing that can be measured
-    /// next to what it costs in a compartment that was just made, so this is for one that rests.
+    /// around them. Each page that is touched again costs its thread one fault, some 12 us in a
+    /// compartment that stands, and none can be measured in one that was just made. So this is for a
+    /// process that rests, or whose guest is done with what it did.
     ///
     /// A few at a time, since [`VIEW`] bytes take about 15 us and whoever applies changes waits. What a
     /// process wrote stays held: the host would write it to its disk sooner.
