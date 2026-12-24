@@ -7,11 +7,9 @@
 #                   dsa-process, dsa-compositor, dsa-gfx and dsa-devices> --image <image folder>
 #                   [--addon <ARM translation package>] --logs <folder> [--package <app>] [--start-timeout <seconds>]
 #
-# The programs, the unit and the AppArmor profile go where the package puts them, and the service is
-# the system's: root with the capabilities of its unit and no others. The kernel runs as this
-# user, in this user's session, with the window manager and the device lender, on a headless
-# Wayland compositor. The script waits for Android to be Active (boot completed and the agent
-# connected), which the CLI hears from the service, and for Android to say it displayed an app's
+# DSA is installed as its package does it, in a session of this user's (linux-session.sh). The script
+# waits for Android to be Active (boot completed and the agent connected), which the CLI hears from
+# the service, and for Android to say it displayed an app's
 # window, which it writes in its log once the window has drawn. The timeouts are the only bound. Then
 # it reads the kernel's console log and Android's log for what the image needs of the kernel
 # (kernel-lines.tsv). Android is then started once more, with the add-on installed where one is
@@ -25,7 +23,7 @@
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
-packaging="$here/../../../subsystems/dsa/host/platform/linux/packaging"
+source "$here/linux-session.sh"
 kernel="" programs="" image="" addon="" logs="" package=com.android.settings start_timeout=1200
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -40,52 +38,13 @@ while [[ $# -gt 0 ]]; do
     esac
     shift 2
 done
-for file in "$kernel" "$image/system.vhdx" "$image/image.json" "$programs/dsa" \
-    "$programs"/dsa-{linux-hostd,kernel,process,compositor,gfx,devices}; do
+for file in "$kernel" "$image/system.vhdx" "$image/image.json" "${dsa_programs[@]/#/$programs/}"; do
     [[ -f "$file" ]] || { echo "::error::$file is missing"; exit 1; }
 done
 
-sudo install -d /usr/lib/dsa/bin /usr/lib/dsa/kernel /etc/dsa
-sudo install -m 0755 "$programs"/dsa "$programs"/dsa-* /usr/lib/dsa/bin/
-sudo install -m 0644 "$kernel" /usr/lib/dsa/kernel/vmlinux
-if [[ -d /sys/kernel/security/apparmor ]]; then
-    sudo install -m 0644 "$packaging/apparmor/dsa-container" /etc/apparmor.d/dsa-container
-    sudo apparmor_parser -r -W /etc/apparmor.d/dsa-container
-fi
-jq -n --arg image "$image" '{
-    image_dir: $image,
-    socket: "/run/dsa/host.sock",
-    data_disk_size_gb: 16,
-    kernel_process: { program: "/usr/lib/dsa/bin/dsa-kernel", kernel: "/usr/lib/dsa/kernel/vmlinux" }
-}' | sudo tee /etc/dsa/dsa-hostd.json
-sudo install -m 0644 "$packaging/systemd/dsa-hostd.service" /etc/systemd/system/dsa-hostd.service
-sudo systemctl daemon-reload
+install_dsa "$kernel" "$programs" "$image"
+open_session "$logs"
 
-# The user's session: their service manager with its bus and /run/user/<uid>, as a sign-in makes
-# them, their keyring, and a compositor.
-sudo loginctl enable-linger "$USER"
-sudo systemctl start "user@$(id -u).service"
-XDG_RUNTIME_DIR="/run/user/$(id -u)"
-export XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
-# DSA keeps the key of the disk Android's data is on in the user's keyring, which a sign-in with a
-# password opens on a desktop. The password is of this session's own, new keyring only.
-printf 'a test keyring\n' | gnome-keyring-daemon --unlock --components=secrets
-[[ "$(gdbus call --session --dest org.freedesktop.secrets --object-path /org/freedesktop/secrets \
-    --method org.freedesktop.Secret.Service.ReadAlias default)" == *collection* ]] \
-    || { echo "::error::the session has no keyring to keep keys in"; exit 1; }
-# The debug protocol lets the pictures below be taken, and only a renderer that draws has any to
-# give: the headless desktop's own default draws nothing. The desktop is one color with nothing on
-# it, so whatever else a picture shows is a window.
-background=204060
-printf '[shell]\nbackground-color=0xff%s\npanel-position=none\nlocking=false\n' "$background" \
-    > "$logs/weston.ini"
-weston --config="$logs/weston.ini" --debug --backend=headless --renderer=pixman --socket=wayland-dsa \
-    --idle-time=0 --width=1920 --height=1080 > "$logs/weston.log" 2>&1 &
-started=($!)
-timeout 30 bash -c 'until [[ -S "$XDG_RUNTIME_DIR/wayland-dsa" ]]; do sleep 0.2; done'
-export WAYLAND_DISPLAY=wayland-dsa
-
-dsa() { /usr/lib/dsa/bin/dsa "$@"; }
 adb="${DSA_ADB:-${ANDROID_HOME:-/usr/local/lib/android/sdk}/platform-tools/adb}"
 [[ -x "$adb" ]] || { echo "::error::$adb is missing"; exit 1; }
 # This user has no key of adb's until adb runs below. One that is there is theirs to remove.
@@ -93,17 +52,10 @@ adb="${DSA_ADB:-${ANDROID_HOME:-/usr/local/lib/android/sdk}/platform-tools/adb}"
 problems=()
 with_addon=0
 sudo systemctl start dsa-hostd.service || problems+=("the service did not start")
-# It writes down what it and the desktop tell each other, for picture_of_the_window.
-WAYLAND_DEBUG=client /usr/lib/dsa/bin/dsa-compositor > "$logs/compositor.log" 2>&1 &
-started+=($!)
-/usr/lib/dsa/bin/dsa-devices > "$logs/devices.log" 2>&1 &
-started+=($!)
-# Android's log as it comes, from before each boot, so a boot that never completes still leaves its
-# crash records here.
-follow_log() {
+start_programs "$logs"
+follow_starts_log() {
     stream="$logs/$1.txt"
-    /usr/lib/dsa/bin/dsa logcat -b all > "$stream" 2> "$logs/$1-errors.txt" &
-    started+=($!)
+    follow_log "$stream" "$logs/$1-errors.txt"
 }
 
 # Read as it is written: it ends at the line, or at the time given.
@@ -158,7 +110,7 @@ trim_through_adb() {
 boot() {
     local from=$SECONDS
     dsa settings set developer-mode on || { problems+=("developer mode was not turned on"); return; }
-    follow_log logcat-stream
+    follow_starts_log logcat-stream
     dsa start --wait --timeout "$start_timeout" || { problems+=("Android did not start"); return; }
     echo "Android was Active $((SECONDS - from)) s after the start"
     dsa status || problems+=("dsa status failed")
@@ -177,7 +129,7 @@ boot_again() {
         with_addon=1
     fi
     dsa stop --wait || { problems+=("Android did not stop"); return; }
-    follow_log logcat-stream-again
+    follow_starts_log logcat-stream-again
     dsa start --wait --timeout "$start_timeout" \
         || { problems+=("Android did not start a second time"); return; }
     dsa arm-translation status || problems+=("dsa arm-translation status failed")
@@ -191,9 +143,8 @@ if [[ ${#problems[@]} -eq 0 ]]; then boot_again; fi
 
 dsa stop --wait || problems+=("Android did not stop")
 "$adb" kill-server || true
-kill "${started[@]:1}" 2> /dev/null || true
-sudo systemctl stop dsa-hostd.service || true
-kill "${started[0]}" 2> /dev/null || true
+stop_programs
+close_session
 sudo journalctl -u dsa-hostd.service --no-pager > "$logs/dsa-hostd.log" || true
 sudo dmesg > "$logs/dmesg.txt" || true
 cp ~/.local/share/dsa/logs/*.log* "$logs/" 2> /dev/null || true

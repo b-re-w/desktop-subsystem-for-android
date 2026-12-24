@@ -10,6 +10,7 @@ workflow="$root/.github/workflows/test-image.yml"
 script="$root/.github/scripts/kernel-boot/boot-android.ps1"
 lines="$root/.github/scripts/kernel-boot/kernel-lines.tsv"
 linux_script="$root/.github/scripts/kernel-boot/boot-android.sh"
+linux_session="$root/.github/scripts/kernel-boot/linux-session.sh"
 job() { sed -n "/^  $1:\$/,/^  [a-z0-9-]*:\$/p" "$workflow"; }
 kernel="$(job hosted-kernel)"
 boot="$(job kernel-boot)"
@@ -84,7 +85,7 @@ grep -Fq 'if: failure()' <<<"$boot"
 linux="$(job kernel-boot-linux)"
 test -n "$linux" || { echo "there is no kernel-boot-linux job"; exit 1; }
 # On both processors: no hypervisor is needed there, so the ARM64 runner boots the arm64 image.
-grep -Fq 'needs: [image, boot-image, hosted-kernel, hosted-kernel-arm64]' <<<"$linux"
+grep -Fq 'needs: [image, boot-image, hosted-kernel, hosted-kernel-arm64, graphics-test-apps]' <<<"$linux"
 grep -Fq 'arch: [x86_64, arm64]' <<<"$linux"
 grep -Fq "runs-on: \${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}" <<<"$linux"
 grep -Fq "format('boot-image-android-{0}-arm64', matrix.android)" <<<"$linux"
@@ -96,9 +97,10 @@ grep -Fq 'apt-get install -y --no-install-recommends adb' <<<"$adb_step"
 grep -Fq 'DSA_ADB=/usr/bin/adb' <<<"$adb_step"
 grep -Fq 'adb="${DSA_ADB:-' "$linux_script"
 grep -Fq 'boot-android.sh' <<<"$linux"
-grep -Fq 'kernel_process: {' "$linux_script"
-grep -Fq 'systemd/dsa-hostd.service' "$linux_script"
-grep -Fq 'apparmor/dsa-container' "$linux_script"
+grep -Fq 'source "$here/linux-session.sh"' "$linux_script"
+grep -Fq 'kernel_process: {' "$linux_session"
+grep -Fq 'systemd/dsa-hostd.service' "$linux_session"
+grep -Fq 'apparmor/dsa-container' "$linux_session"
 grep -Fq 'dsa start --wait --timeout "$start_timeout"' "$linux_script"
 grep -Fq 'dsa arm-translation install "$addon"' "$linux_script"
 grep -Fq 'scripts/translator/download-package.sh' <<<"$linux"
@@ -111,14 +113,14 @@ grep -Fq 'for disk in /metadata /mnt/vendor/dsa-data' "$linux_script"
 grep -Fq 'on erofs, is in memory twice' "$linux_script"
 grep -Fq 'the kernel keeps a copy of what is read of .* of /[^ ]+/apex/[^ ]+:' "$linux_script"
 # The desktop is drawn, and each start passes only with a picture of the window with a page in it.
-grep -Fq -- '--renderer=pixman' "$linux_script"
+grep -Fq -- '--renderer=pixman' "$linux_session"
 for picture in window window-again; do
   grep -Eq "^    picture_of_the_window $picture\$" "$linux_script"
 done
 grep -Fq 'setup-uv' <<<"$linux"
 # A picture is taken when the desktop says a frame of the window was shown, not again and again.
-grep -Fq 'WAYLAND_DEBUG=client /usr/lib/dsa/bin/dsa-compositor' "$linux_script"
+grep -Fq 'WAYLAND_DEBUG=client /usr/lib/dsa/bin/dsa-compositor' "$linux_session"
 grep -Fq 'wp_presentation_feedback@[0-9]+\.presented' "$linux_script"
-if grep -Eiq '^[^#]*(sleep [1-9]|SECONDS \+)' "$linux_script"; then echo "the Linux boot script looks again and again"; exit 1; fi
-if grep -Fq 'crosvm' "$linux_script"; then echo "the Linux boot uses crosvm"; exit 1; fi
+if grep -Ehiq '^[^#]*(sleep [1-9]|SECONDS \+)' "$linux_script" "$linux_session"; then echo "the Linux boot script looks again and again"; exit 1; fi
+if grep -hFq 'crosvm' "$linux_script" "$linux_session"; then echo "the Linux boot uses crosvm"; exit 1; fi
 echo "kernel process boot workflow: ok"
