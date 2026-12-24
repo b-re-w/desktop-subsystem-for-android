@@ -102,7 +102,7 @@ jobs:
           - { version: "2025", arch: x64, kernel: bzImage, target: x86_64-pc-windows-msvc }
           - { version: 11-arm, arch: arm64, kernel: Image, target: aarch64-pc-windows-msvc }
     runs-on: windows-${{ matrix.version }}
-    timeout-minutes: 60
+    timeout-minutes: 75
     defaults:
       run:
         shell: pwsh
@@ -141,7 +141,9 @@ jobs:
       - name: Keep the Rust build between runs
         uses: Swatinem/rust-cache@v2.9.3
         with:
-          workspaces: subsystems/dsa -> target
+          workspaces: |
+            subsystems/dsa -> target
+            dsx -> target
           key: installer-${{ matrix.version }}-${{ matrix.arch }}
           save-if: ${{ github.ref == 'refs/heads/develop' }}
 
@@ -1607,6 +1609,22 @@ jobs:
             throw "the configuration does not name the folder for setup files"
           }
 
+      # The firewall's rules for the program of Android's processes, from a first installation
+      # through repairs and upgrades to uninstalling. The package here has no Android, so
+      # another program listens in dsa-process.exe's place: the core's own test of a program
+      # that listens in the app container Android's processes are in.
+      - name: Build a program that listens
+        working-directory: dsx
+        run: |
+          $built = cargo test -p dsx-process --test reach --no-run --target $env:RUST_TARGET --message-format json
+          if ($LASTEXITCODE -ne 0) { throw "building the program that listens failed" }
+          $listener = $built | ConvertFrom-Json | Where-Object { $_.executable -and $_.target.name -eq 'reach' } | Select-Object -First 1
+          if (-not $listener) { throw "cargo named no program" }
+          "LISTENER=$($listener.executable)" >> $env:GITHUB_ENV
+
+      - name: fr28_the_installer_sets_the_firewall_for_android_apps (installed)
+        run: .github/scripts/installer/firewall-rules.ps1 made $env:PROGRAM_DIR $env:LISTENER
+
       # The same package as a newer version, offered by a signed program list. dsa update
       # makes the installed service download it, run its setup.exe and restart as it. The
       # list is staged beside the mirror and put in place just before dsa update, so the
@@ -1690,6 +1708,9 @@ jobs:
           Invoke-Step 'a same-version rebuild installed with REINSTALL=ALL REINSTALLMODE=vamus' 'same-version-vamus.log' @('/i', "`"$msi`"", 'REINSTALL=ALL', 'REINSTALLMODE=vamus')
           if ((Get-Entries)[0].PSChildName -eq $after) { throw "the second rebuild did not replace the first" }
           Remove-Item -Force $userMark, $machineMark
+
+      - name: fr28_the_installer_sets_the_firewall_for_android_apps (repaired and reinstalled)
+        run: .github/scripts/installer/firewall-rules.ps1 kept $env:PROGRAM_DIR
 
       - name: Build version 0.0.10 and offer it in the program list
         run: |
@@ -1840,6 +1861,9 @@ jobs:
           & "$env:PROGRAM_DIR\dsa.exe" settings set input-trace off | Out-Null
           & "$env:PROGRAM_DIR\dsa.exe" settings set resize-trace off | Out-Null
 
+      - name: fr28_the_installer_sets_the_firewall_for_android_apps (updated)
+        run: .github/scripts/installer/firewall-rules.ps1 kept $env:PROGRAM_DIR
+
       # The update put new executables in place, and the installer made their native images
       # again: NGen knows each at the version installed now.
       - name: fr17_native_images_are_made_again_for_the_updated_apps
@@ -1848,6 +1872,9 @@ jobs:
           foreach ($app in 'DsaSettings', 'DsaApkInstaller') {
             Assert-NativeImage "$env:PROGRAM_DIR\settings\$app.exe"
           }
+
+      - name: fr28_the_installer_sets_the_firewall_for_android_apps (uninstall that fails)
+        run: .github/scripts/installer/firewall-rules.ps1 cancelled $env:PROGRAM_DIR
 
       - name: Uninstall
         run: |
@@ -1917,6 +1944,9 @@ jobs:
           $ours = 5566, 5567, 5568, 5569, 5572, 5580, 5604, 5605 | ForEach-Object { '{0:x8}-facb-11e6-bd58-64006a7986d3' -f $_ }
           $left = $ours | Where-Object { Test-Path "$base\$_" }
           if ($left) { throw "DSA's service IDs are still registered after uninstall: $($left -join ', ')" }
+
+      - name: fr28_the_installer_sets_the_firewall_for_android_apps (uninstalled)
+        run: .github/scripts/installer/firewall-rules.ps1 removed $env:PROGRAM_DIR
 
       # Removing DSA removed the apps' native images with their files.
       - name: fr17_native_images_are_removed_on_uninstall

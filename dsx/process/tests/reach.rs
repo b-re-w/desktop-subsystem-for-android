@@ -10,7 +10,7 @@
 use dsx_process::contain::Container;
 use std::fs::File;
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
-use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::os::windows::io::FromRawHandle;
 use std::time::Duration;
 use windows_sys::Win32::System::Pipes::CreatePipe;
@@ -132,6 +132,11 @@ fn pipe() -> (File, File) {
 fn inside() {
     let v4 = TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
     let v6 = TcpListener::bind((Ipv6Addr::UNSPECIFIED, 0)).unwrap();
+    // The host asks about a program that waits for datagrams too, where it has no rule for it.
+    let _datagrams = [
+        UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap(),
+        UdpSocket::bind((Ipv6Addr::UNSPECIFIED, 0)).unwrap(),
+    ];
     let port = |listener: &TcpListener| listener.local_addr().unwrap().port();
     println!("ports {} {}", port(&v4), port(&v6));
     std::io::stdout().flush().unwrap();
