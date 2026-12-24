@@ -201,9 +201,10 @@ pub(crate) fn create(
                     Some(u64::from(memory_mb)),
                     &in_session,
                 )
-                + &dsa_host_core::adb_keys::bootconfig(&dsa_host_core::adb_keys::key_files(
-                    &home, None,
-                ))
+                + &with_rights(Some(&access), || {
+                    let files = dsa_host_core::adb_keys::key_files(&home, None);
+                    Ok(dsa_host_core::adb_keys::bootconfig(&files))
+                })?
                 + &data_space
                     .map(|space| space.bootconfig())
                     .unwrap_or_default()
@@ -319,6 +320,11 @@ pub(crate) fn create(
     let adb = AdbLinks::start(take(device::ADB))
         .map_err(|why| format!("adb's connections cannot be taken: {why}"))?;
     session.set_adb_connect(Arc::new(move |_| adb.take(Duration::from_secs(5))));
+    // The user's adb key as it is when adb connects: adb may have made it since Android started.
+    session.set_adb_key(crate::adb_discovery::adb_key_of(
+        &account.home,
+        Arc::clone(&access),
+    ));
     // Developer mode's port is attached to the user's own adb server, and advertised over mDNS on
     // the loopback address, so adb finds it without `adb connect`.
     session.set_adb_server(crate::adb_discovery::adb_server_of(uid));

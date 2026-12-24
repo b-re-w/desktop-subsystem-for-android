@@ -553,16 +553,17 @@ pub fn create_user_android(
         )
     }));
     // The user's adb key as it is when adb connects: adb may have made it since Android started.
-    session.set_adb_key({
-        let files = dsa_host_core::adb_keys::key_files(&account.home, None);
-        Arc::new(move || dsa_host_core::adb_keys::current(&files))
-    });
+    let theirs = crate::kernel_android::rights_of(&crate::kernel_android::folders_of(uid)?);
+    session.set_adb_key(crate::adb_discovery::adb_key_of(
+        &account.home,
+        Arc::clone(&theirs),
+    ));
     // Developer mode's port is attached to the user's own adb server, and advertised over
     // mDNS on the loopback address, so adb finds it without `adb connect`.
     session.set_adb_server(crate::adb_discovery::adb_server_of(uid));
     session.set_adb_server_starts(crate::adb_discovery::adb_server_starts_of(
         account.home.clone(),
-        crate::kernel_android::rights_of(&crate::kernel_android::folders_of(uid)?),
+        theirs,
     ));
     session.set_adb_advertise(crate::adb_discovery::advertiser());
     session.serve_log_port(Box::new(log_listener), build);

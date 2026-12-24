@@ -30,6 +30,7 @@ use dsa_host_core::adb_discovery::{
 };
 use dsa_host_core::backup::FileAccess;
 use dsa_host_core::queue::Bell;
+use dsa_host_core::session::AdbKeySource;
 use dsa_host_unix::kernel_process::with_rights;
 use dsa_host_unix::paths::c_path;
 use dsa_host_unix::wake::ListenWake;
@@ -123,6 +124,21 @@ pub fn user_server_port(uid: u32) -> Option<u16> {
         }
     }
     None
+}
+
+/// The public key the adb of the user whose home folder is `home` signs with, as it is each time it
+/// is asked for. The file is theirs, so it is read with their rights.
+pub fn adb_key_of(home: &Path, as_user: FileAccess) -> AdbKeySource {
+    let files = dsa_host_core::adb_keys::key_files(home, None);
+    Arc::new(move || {
+        with_rights(Some(&as_user), || {
+            Ok(dsa_host_core::adb_keys::current(&files))
+        })
+        .unwrap_or_else(|why| {
+            eprintln!("adb key: the user's key cannot be read: {why}");
+            None
+        })
+    })
 }
 
 /// When the user's adb server port was last looked up, and what was found.
@@ -487,6 +503,33 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.folder);
         }
+    }
+
+    #[test]
+    fn fr36_the_users_adb_key_is_read_with_their_rights_each_time_adb_connects() {
+        let home = Home::new("adb-key");
+        let asked = Arc::new(Mutex::new(0));
+        let counted = Arc::clone(&asked);
+        let own: FileAccess = Arc::new(move |work: &mut dyn FnMut()| {
+            *counted.lock().unwrap() += 1;
+            work();
+            Ok(())
+        });
+        let key = adb_key_of(&home.folder, own);
+        assert_eq!(key(), None, "adb has made none yet");
+        // adb makes one while Android runs.
+        let public = "A".repeat(700);
+        std::fs::create_dir_all(home.folder.join(".android")).unwrap();
+        std::fs::write(
+            home.folder.join(".android/adbkey.pub"),
+            format!("{public} someone@computer\n"),
+        )
+        .unwrap();
+        assert_eq!(key(), Some(public));
+        assert_eq!(*asked.lock().unwrap(), 2);
+        // Without the user's rights it is not read, whatever the service itself may read.
+        let refused: FileAccess = Arc::new(|_: &mut dyn FnMut()| Err("signed out".into()));
+        assert_eq!(adb_key_of(&home.folder, refused)(), None);
     }
 
     const SOON: Duration = Duration::from_secs(10);
