@@ -120,6 +120,10 @@ class TaskComposer {
     void uploadCpuWritten(std::vector<CpuLayer>& layers);
     // Layer `id` was destroyed: what is kept of its damage goes.
     void forgetLayer(int64_t id);
+    // A new client (a SurfaceFlinger that started again) takes the place of the last one: what
+    // is kept by layer ID goes, since the new client's layers have the IDs of the last one's.
+    // Each task's next frame counts as changed everywhere.
+    void clientConnected();
     // Returns once the host has finished with every frame handed over.
     void drain();
 

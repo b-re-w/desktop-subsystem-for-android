@@ -305,6 +305,16 @@ void TaskComposer::forgetLayer(int64_t id) {
     mUploads.forgetLayer(id);
 }
 
+void TaskComposer::clientConnected() {
+    // The last client's frame names its layers until it is composed.
+    mPipeline.drain();
+    std::lock_guard<std::mutex> lock(mMutex);
+    mUploads.forgetLayers();
+    for (auto& entry : mOutputs) {
+        entry.second.damage = FrameDamage{};
+    }
+}
+
 void TaskComposer::drain() { mPipeline.drain(); }
 
 void TaskComposer::compose(Frame& frame, double presentedMs) {
