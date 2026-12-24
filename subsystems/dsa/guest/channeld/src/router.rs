@@ -87,8 +87,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use dsa_protocol::control::envelope::Body;
 use dsa_protocol::control::{
     AddonImage, AddonImagePart, AddonImageRead, ArmTranslationState, BluetoothUse, Envelope,
-    FileSharing, GappsState, GoogleDeviceId, GraphicsWaits, GuestBoot, GuestMemory, GuestSharedMemory,
-    HostCertificates, LocationRequest, PowerHintKind, RootElevationConfig, TaskRemoved,
+    FileSharing, GappsState, GoogleDeviceId, GraphicsWaits, GuestBoot, GuestMemory,
+    GuestSharedMemory, HostCertificates, LocationRequest, PowerHintKind, RootElevationConfig,
+    TaskRemoved,
 };
 
 use crate::arm_translation::ArmTranslation;
