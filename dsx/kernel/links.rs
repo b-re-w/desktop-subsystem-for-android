@@ -324,13 +324,17 @@ trait Carrier: Send + Sync {
     /// Has the program use that memory, in the host's own time. `link` ends when the program
     /// cannot be reached with it.
     fn lend(&self, _link: &Arc<Link>, _loan: Loan) {}
-    /// The socket it is carried by, if it is one.
+    /// The host said that the other side answered: this side's address, or `Err` when the
+    /// connection was closed meanwhile.
     #[cfg_attr(
         not(windows),
-        expect(dead_code, reason = "only Windows asks a carrier for its socket")
+        expect(
+            dead_code,
+            reason = "only Windows says so apart from the socket itself"
+        )
     )]
-    fn socket(&self) -> Option<usize> {
-        None
+    fn met(&self) -> Result<Option<SocketAddr>, ()> {
+        Err(())
     }
     /// The other side sees the end. Nothing that was started goes on.
     fn close(&self);
