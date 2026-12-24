@@ -1566,7 +1566,6 @@ again:
 		/* Copied before any lock: the program's memory may be a mapping of this file. */
 		got = copy_from_iter(page_address(pages) + offset, length, from);
 		if (!got) {
-			data_unwritten(inode);
 			err = -EFAULT;
 			break;
 		}
@@ -1584,14 +1583,15 @@ again:
 				       i_size_read(inode), (int)err);
 		}
 #endif
-		if (err) {
-			data_unwritten(inode);
+		if (err)
 			break;
-		}
 		iocb->ki_pos = pos + got;
 		done += got;
 		waited = false;
 	}
+	/* ext4 may have kept room for some of it. */
+	if (err)
+		data_unwritten(inode);
 	/* The file has no room for it, or a checkpoint none for what was there. */
 	if (err == -ENOSPC && !waited && data_room_back(FS(inode->i_sb), seen)) {
 		iov_iter_revert(from, got);
