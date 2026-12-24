@@ -33,6 +33,14 @@ impl Socket {
                     let alone = libc::c_int::from(ipv6_alone);
                     sockets::set(socket, libc::IPPROTO_IPV6, libc::IPV6_V6ONLY, &alone);
                 }
+                // The port is had again while connections of who had it before still end. Linux
+                // still refuses it when somebody listens at it. macOS would then give every
+                // address of a port that another has at one, and who comes there reaches that one.
+                #[cfg(target_os = "linux")]
+                {
+                    let again: libc::c_int = 1;
+                    sockets::set(socket, libc::SOL_SOCKET, libc::SO_REUSEADDR, &again);
+                }
                 sockets::have(socket, at)?;
                 sockets::here(socket).ok_or_else(last)
             })
