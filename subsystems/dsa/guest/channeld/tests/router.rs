@@ -812,12 +812,16 @@ fn fr2_the_host_hears_when_the_agent_dies() {
 }
 
 #[test]
-fn fr20_developer_mode_reaches_the_switch_and_no_client() {
+fn fr20_developer_mode_reaches_the_switch_and_then_the_agent() {
     let (router, _host) = router();
     let switched = Arc::new(Mutex::new(Vec::new()));
     let seen = Arc::clone(&switched);
-    let router = router.on_developer_mode(move |on| seen.lock().unwrap().push(on));
     let agent = Arc::new(Recorder::default());
+    let told = Arc::clone(&agent);
+    let router = router.on_developer_mode(move |on| {
+        // How many of the host's words the agent had when init was asked.
+        seen.lock().unwrap().push((on, told.frames().len()));
+    });
     router.subscribe(AGENT, agent.clone());
 
     router.host_connected();
@@ -830,8 +834,12 @@ fn fr20_developer_mode_reaches_the_switch_and_no_client() {
     router.from_host(&mode(false));
     router.from_host(&mode(true));
 
-    assert_eq!(*switched.lock().unwrap(), vec![true, false, true]);
-    assert!(agent.frames().is_empty(), "the agent is not told");
+    assert_eq!(
+        *switched.lock().unwrap(),
+        vec![(true, 0), (false, 1), (true, 2)],
+        "init is asked before the agent is told"
+    );
+    assert_eq!(agent.frames(), vec![mode(true), mode(false), mode(true)]);
 }
 
 #[test]

@@ -542,7 +542,13 @@ REMOVED_INIT_SCRIPTS = ["VENDOR/etc/init/seriallogging.rc"]
 # (its image store downloads, checks and trial-boots each one), and the system disk is read
 # only, so the daemon never has an update to apply. It started at every boot and stayed, about
 # 3.5 MiB for the guest's whole life. Its init script goes with it, so init never starts it.
-REMOVED_SYSTEM_FILES = ["SYSTEM/etc/init/update_engine.rc", "SYSTEM/bin/update_engine"]
+#
+# set_adb, which the published build runs once Android has booted: it turns Android's adb setting
+# on (settings put global adb_enabled 1), and the framework then starts adbd, whatever the user's
+# developer mode is. The agent makes that setting follow developer mode, and nothing else sets it.
+ADB_SWITCHED_ON_AT_BOOT = ["SYSTEM_EXT/etc/init/set_adb.rc", "SYSTEM_EXT/bin/set_adb.sh"]
+REMOVED_SYSTEM_FILES = ["SYSTEM/etc/init/update_engine.rc", "SYSTEM/bin/update_engine",
+                        *ADB_SWITCHED_ON_AT_BOOT]
 
 # The user's disk. The super partition's UUID is how first-stage init finds the disk, so it
 # is fixed and passed on the kernel command line.
@@ -4363,6 +4369,15 @@ def adb_key_problems(names, read, info):
             or "adb_keys" not in [line.split(" ", 1)[0] for line in read(ROOT_FS_CONFIG).decode().splitlines()]):
         problems.append(f"{ROOT_FS_CONFIG} has no line for adb_keys, so the system image cannot be made")
     return problems
+
+
+def adb_switch_problems(names, read):
+    """What in the image turns Android's adb setting on by itself, which has the framework start
+    adbd while the user's developer mode is off: an init script, or a script one runs."""
+    return [f"{name} turns Android's adb setting on, so adbd runs with developer mode off"
+            for name in sorted(names)
+            if name.endswith(".sh") or (name.endswith(".rc") and "/etc/init/" in name)
+            if b"adb_enabled" in read(name) or b"set_adb" in read(name)]
 
 
 # Starts Android's first process in the first language the host passes at each boot. A system

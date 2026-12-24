@@ -7988,6 +7988,11 @@ fn fr20_developer_mode_starts_adbd_and_opens_a_loopback_port_that_reaches_it() {
     session.developer_mode(false, 0).unwrap();
     assert_eq!(next_body(&mut agent), developer_mode(false));
     assert_eq!(session.adb_address(), None);
+
+    // An agent that was gone while it was turned off leaves nothing on.
+    report_agent(&session, &mut agent, false);
+    report_boot(&mut agent, true, true);
+    assert_eq!(next_body(&mut agent), developer_mode(false));
     assert!(
         std::net::TcpStream::connect(address).is_err(),
         "the port is closed"

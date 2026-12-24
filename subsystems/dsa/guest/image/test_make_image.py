@@ -5898,9 +5898,9 @@ class DeveloperModeTests(unittest.TestCase):
         self.assertIn("ro.build.type=user", props)
 
     def test_fr36_the_users_adb_key_is_there_before_adbd_can_start_and_the_framework_never_rewrites_it(self):
-        # Android starts adbd itself once it has booted, before the host says that developer mode is
-        # on, and a client that connects without the key stays unauthorized. So the key is written
-        # at post-fs-data, on no condition but that the host passed one, and never later.
+        # A client that connects without the key stays unauthorized. So the key is written at
+        # post-fs-data, before any service that could start adbd, on no condition but that the
+        # host passed one.
         rc = (Path(__file__).with_name("dsa-adb.rc")).read_text()
         commands = [line for line in rc.splitlines() if line and not line.startswith("#")]
         self.assertEqual(commands[:6], ["on post-fs-data",
@@ -5978,6 +5978,25 @@ class DeveloperModeTests(unittest.TestCase):
         self.assertIn("(allow dsa_channeld dsa_adb_prop (property_service (set)))", channeld)
         adb = (Path(__file__).parent / "sepolicy/adb.cil").read_text()
         self.assertNotRegex(adb, r"\(allow (?!vendor_init)\S+ dsa_adb_prop \(property_service")
+
+    def test_fr20_nothing_in_the_image_turns_adb_on_by_itself(self):
+        # The published build's own script turns Android's adb setting on at each boot, and the
+        # framework starts adbd for it.
+        script = "SYSTEM_EXT/etc/init/set_adb.rc"
+        program = "SYSTEM_EXT/bin/set_adb.sh"
+        self.assertTrue(make_image.removed(script))
+        self.assertTrue(make_image.removed(program))
+        files = {
+            script: b"on property:sys.boot_completed=1\n    start set_adb\n",
+            program: b"settings put global adb_enabled 1\n",
+            "SYSTEM/etc/init/other.rc": b"on boot\n    start other\n",
+            "SYSTEM/framework/services.jar": b"adb_enabled",
+        }
+        self.assertEqual(len(make_image.adb_switch_problems(set(files), files.get)), 2)
+        kept = {name for name in files if not make_image.removed(name)}
+        self.assertEqual(make_image.adb_switch_problems(kept, files.get), [])
+        for name in Path(__file__).parent.glob("*.rc"):
+            self.assertNotIn("adb_enabled", name.read_text(), name)
 
     def test_fr20_without_vsock_adbd_listens_inside_the_guest_and_only_the_daemon_is_let_in(self):
         rc = (Path(__file__).with_name("dsa-adb.rc")).read_text()

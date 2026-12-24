@@ -41,10 +41,11 @@
 //!   Only the agent may say so: the platform gives the router a check for the caller, and
 //!   [`agent_caller`] is the rule it applies to what binder and the kernel say of the caller.
 //!
-//! - The host's `DeveloperMode` stops here too: it goes to the platform's developer mode
-//!   switch ([`Router::on_developer_mode`]), which has init start or stop adbd. A guest boots
-//!   with it off; the host says when it is on.
-//! - The host's `DevicePortListening` stops here too: it goes to the platform's count of the
+//! - The host's `DeveloperMode` goes to the platform's developer mode switch
+//!   ([`Router::on_developer_mode`]), which has init start or stop adbd, and then to the agent,
+//!   which has Android's own adb setting agree. A guest boots with it off; the host says when it
+//!   is on.
+//! - The host's `DevicePortListening` stops here: it goes to the platform's count of the
 //!   host's device ports ([`Router::on_device_port`]), which the guest's HALs wait on.
 //! - The host's `PowerOff` goes to the agent alone, which has Android shut down. With
 //!   `at_once`, while no agent is connected, and when the agent that was told goes away, the
@@ -1038,13 +1039,13 @@ impl Router {
     /// Passes a frame from the host to every listener.
     pub fn from_host(&self, frame: &[u8]) {
         let body = dsa_protocol::decode(frame).ok().and_then(|e| e.body);
-        if let Some(Body::DeveloperMode(mode)) = body {
-            // For the daemon alone: no client of the channel acts on it.
+        if let Some(Body::DeveloperMode(mode)) = &body {
+            // init starts or stops adbd first; the agent hears of it as well, and has the
+            // framework agree.
             self.set_developer_mode(mode.on);
-            return;
         }
         if let Some(Body::DevicePortListening(listening)) = &body {
-            // For the daemon alone, like developer mode: the HALs hear of it through the count.
+            // For the daemon alone: the HALs hear of it through the count.
             if let Some(switch) = &self.device_port {
                 switch(listening.port);
             }
@@ -1095,7 +1096,7 @@ impl Router {
             return;
         }
         if let Some(body) = &body {
-            // For the daemon alone, like developer mode.
+            // For the daemon alone.
             if self.arm_translation_message(body) {
                 return;
             }

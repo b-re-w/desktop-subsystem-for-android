@@ -1140,6 +1140,9 @@ struct Shared {
     bluetooth: Mutex<bluetooth::relay::Relay>,
     /// Whether the user's developer mode is on, which each agent that connects is told.
     developer_mode: AtomicBool,
+    /// Whether an agent may have been told that it is on. An agent that connects is then told
+    /// where it stands even when it is off, so a turn it did not hear of leaves nothing on.
+    developer_mode_told: AtomicBool,
     /// Who reads the guest's log, its recent records, and the dumps and diagnostics under way.
     logs: Mutex<LogHub>,
     /// The running boot's secret, which a connection on the log port must prove it knows.
@@ -2170,6 +2173,7 @@ impl Session {
             language: Mutex::new(language::relay::Relay::new()),
             bluetooth: Mutex::new(bluetooth::relay::Relay::new()),
             developer_mode: AtomicBool::new(false),
+            developer_mode_told: AtomicBool::new(false),
             logs: Mutex::new(LogHub::default()),
             boot_secret: Mutex::new(None),
             log_port_stop: Stop::new(),
@@ -2353,6 +2357,9 @@ impl Session {
         let open = bridge.as_ref().map(|(_, bridge)| bridge.address().port());
         drop(bridge);
         self.follow_adb_port(open);
+        self.shared
+            .developer_mode_told
+            .fetch_or(on, Ordering::SeqCst);
         if self.shared.developer_mode.swap(on, Ordering::SeqCst) != on {
             send_quietly(
                 &self.shared,
@@ -8343,8 +8350,9 @@ impl Worker {
                 self.send_body(Body::LinkHandling(control::LinkHandling { in_guest: true }));
             }
             // A guest boots with adbd stopped.
-            if self.shared.developer_mode.load(Ordering::SeqCst) {
-                self.send_body(Body::DeveloperMode(control::DeveloperMode { on: true }));
+            if self.shared.developer_mode_told.load(Ordering::SeqCst) {
+                let on = self.shared.developer_mode.load(Ordering::SeqCst);
+                self.send_body(Body::DeveloperMode(control::DeveloperMode { on }));
             }
             // A guest boots with no host folder mounted.
             if let Some(body @ Body::FileSharing(control::FileSharing { on: true, .. })) =

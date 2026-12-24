@@ -4,9 +4,9 @@
 # them as the device's own. adb then connects without the approval prompt a phone shows, which the
 # guest has no screen for: adbd asks for one on a verified, locked boot.
 #
-# Written before anything can start adbd, whether developer mode is on or not. Android itself starts
-# adbd when it has booted (set_adb.rc and the framework's AdbService), before the host says that
-# developer mode is on. A client that connected before the key was there was asked for an approval
+# Written before anything can start adbd, whether developer mode is on or not. The framework starts
+# adbd by itself when its adb setting says so (AdbService), with no word to this script. A client
+# that connected before the key was there was asked for an approval
 # nobody can give, and adb keeps such a connection as unauthorized and refuses to make another.
 #
 # Not in /data/misc/adb/adb_keys: that list is the framework's, which rewrites it from its own

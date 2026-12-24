@@ -81,6 +81,8 @@ import io.github.thisisthepy.dsa.agent.print.AppPrintDocument
 import io.github.thisisthepy.dsa.agent.requests.HostRequests
 import io.github.thisisthepy.dsa.agent.requests.RequestResult
 import io.github.thisisthepy.dsa.agent.requests.TaskActions
+import io.github.thisisthepy.dsa.agent.settings.AdbSettingPort
+import io.github.thisisthepy.dsa.agent.settings.DeveloperModeSync
 import io.github.thisisthepy.dsa.agent.settings.DeviceNamePort
 import io.github.thisisthepy.dsa.agent.settings.DeviceNameSync
 import io.github.thisisthepy.dsa.agent.settings.SystemSettingsPort
@@ -251,6 +253,7 @@ class Agent(
     diagnosticsRunner: (Runnable) -> Unit = { Thread(it, "dsa-diagnostics").start() },
     systemSettings: SystemSettingsPort = SystemSettingsPort.NONE,
     deviceName: DeviceNamePort = DeviceNamePort.NONE,
+    adbSetting: AdbSettingPort = AdbSettingPort.NONE,
     wifi: WifiPort = WifiPort.NONE,
     /** Where the host's connection becomes the device's, for a guest without a network of its own. */
     deviceNetwork: io.github.thisisthepy.dsa.agent.network.DeviceNetworkPort =
@@ -516,6 +519,7 @@ class Agent(
     private val clipboardSync = ClipboardSync(clipboard, { frame -> channel.send(frame) }, log, isConnected = { channel.connected })
     private val settingsSync = SystemSettingsSync(systemSettings, log)
     private val deviceNameSync = DeviceNameSync(deviceName, log)
+    private val developerModeSync = DeveloperModeSync(adbSetting, log)
     private val focusTrace = io.github.thisisthepy.dsa.agent.accessibility.FocusTraceLog()
     private val diagnosticsCollector = DiagnosticsCollector(
         diagnostics, { frame -> channel.send(frame) }, log, diagnosticsRunner, focusTrace::text,
@@ -1475,6 +1479,7 @@ class Agent(
         }
         if (sharedFolders.handle(envelope)) return true
         if (hostCertificates.handle(envelope)) return true
+        if (developerModeSync.handle(envelope)) return true
         if (clipboardSync.handle(envelope)) return true
         if (notificationForwarder.handle(envelope)) return true
         if (backgroundApps.handle(envelope)) return true
