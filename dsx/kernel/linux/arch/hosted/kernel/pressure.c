@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
 /*
  * Pressure (PSI) beside guest threads that the host lets go (HOSTED_LEFT_AWAY). "Full" says that
- * somebody waits for memory or a disk while nobody works, and Android's lmkd ends apps by it. The
- * task of a let-go thread sleeps, so its work would be none, and one task that waits would make a
- * whole guest stand still in the figures.
+ * somebody waits for memory or a disk while nobody works. The task of a let-go thread sleeps, so its
+ * work would be none, and one task that waits would make a whole guest stand still in the figures.
+ *
+ * These are the kernel's own figures: /proc/pressure/io and cpu, and the files of the first cgroup.
+ * /proc/pressure/memory, by which Android's lmkd ends apps, is the host's (mm/pressure.c): the host
+ * sees its threads run by itself, let go or not.
  *
  * The kernel cannot count such a thread as one that works from the letting go until it asks: it waits
  * on futexes and in other calls of the host's by itself, unseen, as most threads of an app do most
@@ -171,8 +174,8 @@ int __wrap_psi_show(struct seq_file *file, struct psi_group *group, enum psi_res
 }
 
 /*
- * The kernel's thread that watches for the pressure a program waits for, which lmkd does, asks this
- * each time before it collects. It does so while something waits, as its timer has gone off and is
+ * The kernel's thread that watches for the pressure a program asked to be told of asks this each
+ * time before it collects. It does so while something waits, as its timer has gone off and is
  * not set again; it asks at other moments too, at which there is nothing to do.
  */
 bool __real_kthread_should_stop(void);

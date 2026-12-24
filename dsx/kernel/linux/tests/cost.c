@@ -1375,29 +1375,40 @@ static void waits_for_memory(void)
 		rest(1000);
 }
 
-/* For how long everybody waited for memory while nobody worked, in nanoseconds. */
-static word everybody_waited(void)
+/*
+ * The kernel's own pressure of memory over all of the guest. /proc/pressure/memory is the host's
+ * (mm/pressure.c), which no program here can have rise.
+ */
+static const char pressure_of_all[] = "/cg/memory.pressure";
+
+/* For how long everybody waited while nobody worked, as the file `path` says, in nanoseconds. */
+static word everybody_waited(const char *path)
 {
 	word at;
 
-	if (!has_file("/proc/pressure/memory"))
+	if (!has_file(path))
 		return NONE;
 	at = after(after(0, "full "), "total=");
 	return number(&at) * 1000;
 }
 
+static word read_pressure(void)
+{
+	return everybody_waited("/proc/pressure/io");
+}
+
 /*
- * Whether the kernel says what Android's lmkd ends an app by. It begins to watch as a task begins or
- * ends to wait, which the one here does every two seconds at the latest.
+ * Whether a program that watches the pressure is told. The kernel begins to watch as a task begins
+ * or ends to wait, which the one here does every two seconds at the latest.
  */
-static int lmkd_is_told(void)
+static int watcher_is_told(void)
 {
 	struct { int file; short wanted, came; } watched = { 0, 2, 0 };
 	static const char full[] = "full 700000 1000000";
 	word until[2] = { 5, 0 };
 	long told;
 
-	watched.file = (int)must(call(OPENAT, AT_CWD, (long)"/proc/pressure/memory", 2, 0, 0, 0),
+	watched.file = (int)must(call(OPENAT, AT_CWD, (long)pressure_of_all, 2, 0, 0, 0),
 				 "the pressure's file");
 	must(call(WRITE, watched.file, (long)full, sizeof(full), 0, 0, 0), "a watch of the pressure");
 	told = must(call(PPOLL, (long)&watched, 1, (long)until, 0, 8, 0), "ppoll");
@@ -1419,12 +1430,12 @@ static void pressure_beside_a_loop(void)
 		waits_for_memory();
 	rest(500);
 	from = clock_now();
-	before = everybody_waited();
-	if (!lmkd_is_told())
+	before = everybody_waited(pressure_of_all);
+	if (!watcher_is_told())
 		must(-1, "nobody was told that all of the guest waits for memory");
-	waited = everybody_waited() - before;
+	waited = everybody_waited(pressure_of_all) - before;
 	if (waited < (clock_now() - from) / 2)
-		told_wrong("/proc/pressure/memory, of a guest that waits,", waited, clock_now() - from);
+		told_wrong("/cg/memory.pressure, of a guest that waits,", waited, clock_now() - from);
 
 	for (at = 0; at < 2; at++) {
 		loops[at] = must(call(CLONE, SIGCHLD, 0, 0, 0, 0, 0), "fork");
@@ -1434,12 +1445,12 @@ static void pressure_beside_a_loop(void)
 	/* What was before is out of the watch's window then. */
 	rest(1000);
 	from = clock_now();
-	before = everybody_waited();
-	if (lmkd_is_told())
+	before = everybody_waited(pressure_of_all);
+	if (watcher_is_told())
 		must(-1, "all of the guest is said to wait for memory beside a thread that computes");
-	waited = everybody_waited() - before;
+	waited = everybody_waited(pressure_of_all) - before;
 	if (waited > (clock_now() - from) * 13 / 20)
-		told_wrong("/proc/pressure/memory, beside a thread that computes,", waited,
+		told_wrong("/cg/memory.pressure, beside a thread that computes,", waited,
 			   clock_now() - from);
 	for (at = 0; at < 2; at++) {
 		call(KILL, loops[at], SIGKILL, 0, 0, 0, 0);
@@ -1522,7 +1533,7 @@ static void time_reads_of_threads(void)
 	time_read("... the time of one of them", read_clock_of_thread);
 	time_read("... /proc/<pid>/stat of it", read_stat_of_process);
 	time_read("... /proc/stat beside it", read_processors);
-	time_read("... /proc/pressure/memory beside it", everybody_waited);
+	time_read("... /proc/pressure/io beside it", read_pressure);
 	leave(far_too_long ? 2 : ANSWER);
 }
 

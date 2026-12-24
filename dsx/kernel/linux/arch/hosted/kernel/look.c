@@ -209,7 +209,7 @@ u64 __wrap_get_cpu_iowait_time_us(int cpu, u64 *updated)
 
 typedef int (*show_t)(struct seq_file *file, void *at);
 
-enum { SCHEDSTAT, STAT, UPTIME, UIDS, PRESSURE_IO, PRESSURE_MEMORY, PRESSURE_CPU, SHOWN };
+enum { SCHEDSTAT, STAT, UPTIME, UIDS, PRESSURE_IO, PRESSURE_CPU, SHOWN };
 
 /* What shows each of them. It is the same function whenever one is opened. */
 static show_t shows[SHOWN];
@@ -251,12 +251,6 @@ static int show_pressure_io(struct seq_file *file, void *at)
 	return READ_ONCE(shows[PRESSURE_IO])(file, at);
 }
 
-static int show_pressure_memory(struct seq_file *file, void *at)
-{
-	hosted_look_pressure();
-	return READ_ONCE(shows[PRESSURE_MEMORY])(file, at);
-}
-
 static int show_pressure_cpu(struct seq_file *file, void *at)
 {
 	hosted_look_pressure();
@@ -272,7 +266,6 @@ static show_t show_of(struct file *file, show_t show, void *data)
 		[UPTIME] = show_uptime,
 		[UIDS] = show_uids,
 		[PRESSURE_IO] = show_pressure_io,
-		[PRESSURE_MEMORY] = show_pressure_memory,
 		[PRESSURE_CPU] = show_pressure_cpu,
 	};
 	const struct dentry *entry = file->f_path.dentry;
@@ -298,10 +291,9 @@ static show_t show_of(struct file *file, show_t show, void *data)
 		which = UIDS;
 	} else if (!strcmp(entry->d_parent->d_name.name, "pressure") &&
 		   IS_ROOT(entry->d_parent->d_parent)) {
+		/* The one of memory is the host's own (mm/pressure.c). */
 		if (!strcmp(name, "io"))
 			which = PRESSURE_IO;
-		else if (!strcmp(name, "memory"))
-			which = PRESSURE_MEMORY;
 		else if (!strcmp(name, "cpu"))
 			which = PRESSURE_CPU;
 		else
