@@ -7338,6 +7338,13 @@ checks_38:
 	DATA_STEP
 	call_kernel ioctl
 	cbnz	x0, data_failed
+	/* It is not cut from now on. */
+	addr	x0, tree_path
+	mov	x1, #PAGE
+	DATA_STEP
+	call_kernel truncate
+	cmn	x0, #EPERM
+	b.ne	data_failed
 3:	mov	x0, x22
 	addr	x1, text
 	mov	x2, #TEXT_SIZE

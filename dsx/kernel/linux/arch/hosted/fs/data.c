@@ -2387,6 +2387,9 @@ static int data_setattr(struct mnt_idmap *idmap, struct dentry *dentry, struct i
 	err = setattr_prepare(idmap, dentry, attr);
 	if (err)
 		return err;
+	/* ext4 has the file as a plain one, and would not refuse it. */
+	if (size && di->tree)
+		return -EPERM;
 	/* ext4 is told what is to change; it works out the rest itself. */
 	if (lower_attr.ia_valid & (ATTR_KILL_SUID | ATTR_KILL_SGID))
 		lower_attr.ia_valid &= ~ATTR_MODE;

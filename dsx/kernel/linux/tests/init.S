@@ -4149,6 +4149,14 @@ probed_fault_after:
 	syscall
 	testq	%rax, %rax
 	jnz	data_failed
+	/* It is not cut from now on. */
+	movl	$76, %eax		/* truncate */
+	leaq	tree_path(%rip), %rdi
+	movl	$PAGE, %esi
+	DATA_STEP
+	syscall
+	cmpq	$-EPERM, %rax
+	jne	data_failed
 3:	xorl	%eax, %eax		/* read */
 	movq	%r12, %rdi
 	leaq	text(%rip), %rsi
