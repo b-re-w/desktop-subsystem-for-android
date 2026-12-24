@@ -20,6 +20,7 @@ use crate::hosted_boot::{
 };
 use crate::kernel_launch::KernelFolder;
 use crate::verified_boot::{BootImage, CheckedBoot, MappedCopy, VerifiedBoot, Verifier};
+use dsx_files::folder::set_length;
 
 /// Makes the file at the path a sparse one, before it has a size: the host's own call.
 pub type MakeSparse = fn(&Path) -> Result<(), String>;
@@ -249,7 +250,7 @@ pub fn prepare_data_disk(
             fs::OpenOptions::new()
                 .write(true)
                 .open(&disk)
-                .and_then(|file| file.set_len(bytes))
+                .and_then(|file| set_length(&file, bytes))
                 .map_err(|why| format!("growing {}: {why}", disk.display()))?;
             return Ok(bytes);
         }
@@ -271,7 +272,7 @@ pub fn prepare_data_disk(
     fs::OpenOptions::new()
         .write(true)
         .open(&making)
-        .and_then(|file| file.set_len(bytes))
+        .and_then(|file| set_length(&file, bytes))
         .map_err(|why| format!("sizing {}: {why}", making.display()))?;
     // Its files' bytes are none yet: an earlier disk's go first.
     prepare_contents(folder, true)?;
@@ -368,6 +369,30 @@ mod tests {
         fs::remove_file(folder.join(DATA_FILE)).unwrap();
         prepare_data_disk(&folder, 2, 0, sparse_already).unwrap();
         assert!(!spare.exists());
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// On Windows the platform's own call makes the file one with holes.
+    #[cfg(unix)]
+    #[test]
+    fn nfr9_what_is_written_on_the_users_disk_takes_its_own_room_only() {
+        use std::os::unix::fs::{FileExt, MetadataExt};
+        const MIB: u64 = 1 << 20;
+        let folder =
+            std::env::temp_dir().join(format!("dsa-kernel-boot-room-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        let bytes = prepare_data_disk(&folder, 2, 0, sparse_already).unwrap();
+        let disk = fs::OpenOptions::new()
+            .write(true)
+            .open(folder.join(DATA_FILE))
+            .unwrap();
+        // Each on the disk before the next is written, as a file system writes them.
+        for at in [0, MIB, 9 * MIB, 24 * MIB, bytes / 2, bytes - 8 * MIB] {
+            disk.write_all_at(&[7; 4096], at).unwrap();
+            disk.sync_all().unwrap();
+        }
+        let taken = disk.metadata().unwrap().blocks() * 512;
+        assert!(taken <= MIB, "{taken} bytes of the disk for six pages");
         fs::remove_dir_all(&folder).unwrap();
     }
 }

@@ -1057,6 +1057,13 @@ struct hosted_host {
 	 */
 	long (*file_fill)(unsigned long open, unsigned long at, unsigned long length);
 	/*
+	 * Says that `length` bytes of an open file are about to be written at byte `at`, past byte `from`,
+	 * up to which the file held something. Nothing is written between the two, and the host's disk
+	 * has no room for that part. Nobody else writes after `from` until it returns, and the file may be
+	 * longer then.
+	 */
+	long (*file_skip)(unsigned long open, unsigned long from, unsigned long at, unsigned long length);
+	/*
 	 * No task of the kernel's runs the code of address space `space` any more, and some wait for threads of
 	 * it that were let go (guest_wait): the host stops the process for good, and gives those tasks as if
 	 * their threads had asked once none of its code runs. The process's memory is there until space_close.

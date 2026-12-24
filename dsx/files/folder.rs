@@ -687,11 +687,31 @@ impl Folders {
         call(self.known(open)?.file()?).map_err(number_of)
     }
 
-    /// Makes an open file `size` bytes long.
+    /// Makes an open file `size` bytes long. A [`DIRECT`] one has holes where it grew, which stay
+    /// around what is written there: nobody else writes there before this returns.
     pub fn resize(&self, open: u64, size: u64) -> Result<(), Errno> {
         let open = self.known(open)?;
-        open.opener
-            .change_open(open.file()?, &open.path, Change::Length(size))
+        let file = open.file()?;
+        let before = match open.direct {
+            true => Some(file.metadata().map_err(number_of)?),
+            false => None,
+        };
+        (open.opener).change_open(file, &open.path, Change::Length(size))?;
+        let Some(before) = before else {
+            return Ok(());
+        };
+        if size == 0 {
+            host::emptied(file, &open.holes, &before);
+        }
+        host::keep_holes(file, before.len()).map_err(number_of)
+    }
+
+    /// Says that `length` bytes are about to be written at `at`, and nothing of what is before them
+    /// from `from` on, where the file has held nothing yet: that part takes no room on the disk.
+    /// Nobody else writes after `from` before this returns, and the file may be longer then.
+    pub fn skip(&self, open: u64, from: u64, at: u64, length: u64) -> Result<(), Errno> {
+        let open = self.known(open)?;
+        host::skip(open.file()?, &open.holes, from, at, length).map_err(number_of)
     }
 
     /// Returns when what was written to an open file, or the names in an open folder, are on
@@ -896,6 +916,14 @@ fn entries(
 /// it has there.
 pub fn every_drive() -> Vec<(String, PathBuf)> {
     host::drives()
+}
+
+/// Makes `file` `size` bytes long. Where it grew it has holes on a host whose files may have them,
+/// and they stay around what is written there. Nobody else writes there before this returns.
+pub fn set_length(file: &File, size: u64) -> io::Result<()> {
+    let before = file.metadata()?.len();
+    file.set_len(size)?;
+    host::keep_holes(file, before)
 }
 
 /// Has `write` write zeros to all of `range`, at most 64 KiB at a time, from memory that begins at

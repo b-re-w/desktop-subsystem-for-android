@@ -847,6 +847,11 @@ call memory_held(at: u64, pages: u64, held: bytes_out)
 /// byte `at` on, which are within the file. What it holds there is as before, and nobody
 /// else may write there meanwhile.
 call file_fill(open: u64, at: u64, length: u64) -> i64
+/// Says that `length` bytes of an open file are about to be written at byte `at`, past byte `from`,
+/// up to which the file held something. Nothing is written between the two, and the host's disk
+/// has no room for that part. Nobody else writes after `from` until it returns, and the file may be
+/// longer then.
+call file_skip(open: u64, from: u64, at: u64, length: u64) -> i64
 /// No task of the kernel's runs the code of address space `space` any more, and some wait for threads of
 /// it that were let go (guest_wait): the host stops the process for good, and gives those tasks as if
 /// their threads had asked once none of its code runs. The process's memory is there until space_close.
