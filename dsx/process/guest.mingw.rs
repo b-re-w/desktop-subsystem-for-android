@@ -16,7 +16,7 @@ use crate::socket::HostSocket;
 use crate::Start;
 use crate::{names, proxy};
 use dsx_kernel::spaces::WORD_LOAD;
-use dsx_memory::{AddressSpace, Changes, Pool, VIEW};
+use dsx_memory::{AddressSpace, Change, Changes, Pool, VIEW};
 use dsx_syscall::{Channel, Compartment, Reply, Request, Stops, SyscallTrap};
 use spent::{clock, Applying, Asked, Passed, Spent, Timed};
 use std::collections::BTreeMap;
@@ -317,10 +317,16 @@ impl Process {
         }
         let locked = clock();
         let timed = Timed::new(&self.compartment);
-        let mut count = 0;
-        let applied = changes.apply(|taken| space.apply(&timed, taken.inspect(|_| count += 1)));
+        let (mut count, mut let_go) = (0, 0);
+        let applied = changes.apply(|taken| {
+            let counted = taken.inspect(|change| {
+                count += 1;
+                let_go += u64::from(matches!(change, Change::Take { .. }));
+            });
+            space.apply(&timed, counted)
+        });
         self.note_refused(space);
-        space.tell_idle(changes);
+        let named = space.tell_idle(changes);
         if let Some(began) = began.filter(|began| began.elapsed() >= Duration::from_secs(1)) {
             eprintln!(
                 "settle: process {} applied {count} changes after {:?}, with the lock after {:?}",
@@ -331,7 +337,7 @@ impl Process {
         }
         let passed = self.applying().applied(began, locked, count, timed);
         applied?;
-        Ok(passed)
+        Ok(passed.with_pieces(named, let_go))
     }
 }
 

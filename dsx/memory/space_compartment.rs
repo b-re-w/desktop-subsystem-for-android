@@ -185,11 +185,13 @@ impl AddressSpace {
 
     /// Names to the kernel, through `changes`, the pieces of the pool that this process was given
     /// and has no page of after the changes it applied. It keeps them until the kernel has it let
-    /// go of them ([`Change::Take`]): a change that uses one again may be on its way.
+    /// go of them ([`Change::Take`]): a change that uses one again may be on its way. Returns how
+    /// many it named.
     ///
     /// For whoever applied `changes`, before anyone applies more.
     #[cfg(windows)]
-    pub fn tell_idle(&mut self, changes: &Changes) {
+    pub fn tell_idle(&mut self, changes: &Changes) -> u64 {
+        let mut named = 0;
         let (pool, in_pieces) = (&self.pool, &self.in_pieces);
         self.changed.retain(|&piece| {
             if in_pieces.contains_key(&piece) || !pool.has_given(piece) {
@@ -198,8 +200,11 @@ impl AddressSpace {
             }
             // One that a queue is read in is idle once the queue is another, and one there was no
             // room for is named the next time.
-            pool.is_pinned(piece) || !changes.tell_idle(piece)
+            let told = !pool.is_pinned(piece) && changes.tell_idle(piece);
+            named += u64::from(told);
+            !told
         });
+        named
     }
 
     /// Has the pieces that hold the `len` bytes from `at` looked at by [`AddressSpace::tell_idle`].

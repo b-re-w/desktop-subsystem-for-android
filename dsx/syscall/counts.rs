@@ -74,8 +74,12 @@ pub enum Work {
     Settling,
     Released,
     Releasing,
+    /// The pieces of the kernel's memory it named as having no page of, and those it let go of as
+    /// the kernel had it.
+    NamedIdle,
+    LetGo,
 }
-const WORKS: usize = 15;
+const WORKS: usize = 17;
 
 #[repr(C)]
 struct Number {

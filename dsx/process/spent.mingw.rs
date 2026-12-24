@@ -90,6 +90,7 @@ impl Applying {
             locked,
             took,
             calls: one,
+            ..Passed::default()
         }
     }
 }
@@ -103,15 +104,26 @@ pub struct Passed {
     locked: Duration,
     took: Duration,
     calls: [Count; 4],
+    named: u64,
+    let_go: u64,
 }
 
 impl Passed {
+    /// The pass also named `named` pieces that the process has no page of, and let go of `let_go`.
+    pub fn with_pieces(self, named: u64, let_go: u64) -> Self {
+        Self {
+            named,
+            let_go,
+            ..self
+        }
+    }
+
     /// Counts the pass for the thread of `channel`, which made it, in a build that counts.
     pub fn tell(&self, _channel: &Channel) {
         #[cfg(feature = "settle-dump")]
         {
             use dsx_syscall::channel::counts::Work;
-            if self.changes == 0 {
+            if self.changes == 0 && self.named == 0 {
                 return;
             }
             let ns = |took: Duration| took.as_nanos() as u64;
@@ -129,6 +141,8 @@ impl Passed {
                 (Work::Settling, ns(settled.1)),
                 (Work::Released, released.0),
                 (Work::Releasing, ns(released.1)),
+                (Work::NamedIdle, self.named),
+                (Work::LetGo, self.let_go),
             ] {
                 _channel.did(work, more);
             }

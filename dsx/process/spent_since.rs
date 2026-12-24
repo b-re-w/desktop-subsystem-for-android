@@ -167,7 +167,7 @@ impl std::fmt::Display for Told<'_> {
             to,
             " its code {} runs {} us, {} exits answered here; {} changes in {} passes {} us and \
              {} us for the lock (attached {} in {} us, detached {} in {} us, settled {} in {} \
-             us, released {} in {} us);",
+             us, released {} in {} us; named {} pieces idle and let go of {});",
             count(Work::Runs),
             us(Work::Ran),
             count(Work::LeftForHost),
@@ -183,6 +183,8 @@ impl std::fmt::Display for Told<'_> {
             us(Work::Settling),
             count(Work::Released),
             us(Work::Releasing),
+            count(Work::NamedIdle),
+            count(Work::LetGo),
         )?;
         let mut numbers: Vec<_> = counts.numbers.iter().filter(|one| one.1 .0 != 0).collect();
         numbers.sort_by_key(|(_, (_, took))| std::cmp::Reverse(*took));
