@@ -66,7 +66,7 @@ pub fn live(mut input: impl BufRead, run: impl FnOnce(Start) -> Result<i32, Fail
         Ok(status) => status,
         Err(error) => {
             eprintln!("the guest process cannot run: {error}");
-            FAILED
+            crate::crash::leave(FAILED)
         }
     }
 }
@@ -85,7 +85,7 @@ pub fn end_with(ended: Result<Option<i32>, Failure>) {
         Ok(Some(status)) => std::process::exit(status),
         Err(error) => {
             eprintln!("the guest process cannot run: {error}");
-            std::process::exit(FAILED)
+            crate::crash::leave(FAILED)
         }
     }
 }

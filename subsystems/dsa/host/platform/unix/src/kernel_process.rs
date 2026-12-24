@@ -32,6 +32,7 @@ use dsa_host_core::backup::FileAccess;
 use dsa_host_core::boot_initrd::{write_boot_initrd, TransientFile};
 use dsa_host_core::boot_signs::{BootSigns, BootWords};
 use dsa_host_core::console_record::{ConsoleFile, ConsoleLog};
+use dsa_host_core::crash_record::Records;
 use dsa_host_core::file_share::{ShareHost, Sharing, FOLDERS};
 use dsa_host_core::host_keys::Secret;
 use dsa_host_core::host_virtualization::HostVirtualization;
@@ -375,6 +376,25 @@ pub fn names(service: &Path) -> Vec<(&'static str, String)> {
     ]
 }
 
+/// What stays of each boot of the Android whose console is in `console_log`: beside it.
+pub fn records(console_log: &Path, as_user: Option<FileAccess>) -> Records {
+    Records::new(records_folder(console_log), as_user)
+}
+
+fn records_folder(console_log: &Path) -> PathBuf {
+    console_log.with_file_name("crash")
+}
+
+/// Makes `folder`, which only the user who makes it may look into.
+fn private_folder(folder: &Path) -> Result<(), String> {
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(folder)
+        .map_err(|why| format!("creating {}: {why}", folder.display()))
+}
+
 /// Why this computer cannot run Android's programs, if it cannot.
 pub fn cannot_run() -> Option<String> {
     let why = dsx_process::hypervisor::usable().err()?;
@@ -384,8 +404,10 @@ pub fn cannot_run() -> Option<String> {
 impl KernelLauncher {
     /// Starts the user's Android with `setup`, reading the rest from `boot` at each start.
     pub fn new(setup: KernelSetup, boot: KernelBootSource) -> KernelLauncher {
+        let mut record = KernelRecord::new(setup.words);
+        record.keep_in(records(&setup.console_log, setup.as_user.clone()));
         KernelLauncher {
-            record: KernelRecord::new(setup.words),
+            record,
             hypervisor: dsx_process::hypervisor::usable,
             setup,
             boot,
@@ -465,22 +487,29 @@ impl KernelLauncher {
             as_user: setup.as_user.clone(),
         };
         let first_files = first.folder.join("first-files");
+        let bootconfig = boot.bootconfig.clone() + &self.record.bootconfig();
         first.files = Some(with_rights(as_user, || {
-            use std::os::unix::fs::DirBuilderExt;
-            // Only the user may look into it: the files hold the boot's secret.
-            std::fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(&first.folder)
-                .map_err(|why| format!("creating {}: {why}", first.folder.display()))?;
+            // The files hold the boot's secret.
+            private_folder(&first.folder)?;
             write_boot_initrd(
                 &boot.initrd,
                 boot.properties.as_deref(),
                 secret,
-                &boot.bootconfig,
+                &bootconfig,
                 &first_files,
             )
         })?);
+        if let Err(why) = with_rights(as_user, || {
+            private_folder(&records_folder(&setup.console_log))
+        }) {
+            eprintln!("what stays of Android's boots may not be kept: {why}");
+        }
+        // Written with the user's own rights, so a folder of theirs may be a link.
+        let kept = ConsoleFile {
+            path: setup.console_log.clone(),
+            user_folder: None,
+        };
+        let last_lines = self.record.begin_lines(&kept);
         let shared = (self.shares.as_ref()).map_or_else(Vec::new, KernelShares::folders);
         let arguments = dsa_host_core::kernel_launch::arguments(&KernelStart {
             // The one beside the kernel program.
@@ -497,6 +526,7 @@ impl KernelLauncher {
             links: &setup.links,
             names: &setup.names,
             data_disk: data_disk_key.is_some(),
+            last_lines: last_lines.as_deref().and_then(Path::to_str),
         });
 
         let container = match &setup.account {
@@ -505,7 +535,15 @@ impl KernelLauncher {
         }
         .map(Arc::new)
         .map_err(|why| format!("the container for Android could not be made: {why}"))?;
-        with_rights(as_user, || let_in(&container, setup, &boot, &first.folder))?;
+        with_rights(as_user, || {
+            let_in(
+                &container,
+                setup,
+                &boot,
+                &first.folder,
+                last_lines.as_deref(),
+            )
+        })?;
 
         let header = dsa_host_core::console_log::boot_header(
             env!("CARGO_PKG_VERSION"),
@@ -513,14 +551,7 @@ impl KernelLauncher {
             Some(&boot.version),
             arguments.last().map_or("", String::as_str),
         );
-        let console = with_rights(as_user, || {
-            // Written with the user's own rights, so a folder of theirs may be a link.
-            let kept = ConsoleFile {
-                path: setup.console_log.clone(),
-                user_folder: None,
-            };
-            Ok(ConsoleLog::begin_boot(&kept, &header))
-        })?;
+        let console = with_rights(as_user, || Ok(ConsoleLog::begin_boot(&kept, &header)))?;
         // Where the user's apps and their data are.
         let data = (boot.folders.iter())
             .find(|folder| folder.writable)
@@ -528,7 +559,8 @@ impl KernelLauncher {
         let no_pipe = |why| format!("the kernel's console could not be made: {why}");
         let (mut printed, output) = pipe().map_err(no_pipe)?;
         let (input, mut orders) = pipe().map_err(no_pipe)?;
-        // The key is the first of the input, which the pipe holds until the kernel reads it.
+        self.record.watch(&mut orders)?;
+        // The key is next on the input, which the pipe holds until the kernel reads it.
         if let Some(key) = &data_disk_key {
             orders
                 .write_all(key.bytes())
@@ -538,6 +570,7 @@ impl KernelLauncher {
         // The thread that reads what the kernel prints is there before the program runs, so
         // nothing after the program's start can fail and leave it, or its number, behind.
         let run = self.record.started(console, data);
+        let started = run.clone();
         let (follow, followed) = mpsc::channel::<(Arc<Contained>, BootFolder)>();
         let reader = {
             let (process, shares) = (self.kernel.clone(), self.shares.clone());
@@ -551,7 +584,9 @@ impl KernelLauncher {
                 while let Ok(read @ 1..) = printed.read(&mut bytes) {
                     // It prints once it has read its first files, and needs them no more.
                     first = None;
-                    run.printed(&bytes[..read]);
+                    for fallen in run.printed(&bytes[..read]) {
+                        run.fell(&fallen, &kernel);
+                    }
                 }
                 let code = kernel.wait().map_err(|why| why.to_string());
                 drop(first);
@@ -577,6 +612,7 @@ impl KernelLauncher {
             }
         };
         self.kernel.started(kernel.id());
+        started.runs();
         if let Some(shares) = &self.shares {
             shares.started(Arc::clone(&container));
         }
@@ -597,12 +633,13 @@ impl KernelLauncher {
 }
 
 /// Lets `container` into what a start of `boot` with `setup` uses, whose first files are in
-/// `first`.
+/// `first` and whose last lines go in the file `last_lines`.
 fn let_in(
     container: &Container,
     setup: &KernelSetup,
     boot: &KernelBoot,
     first: &Path,
+    last_lines: Option<&Path>,
 ) -> Result<(), String> {
     let admit = |folder: &Path, writing: bool| {
         match writing {
@@ -623,6 +660,9 @@ fn let_in(
     }
     for path in setup.reads.iter().filter(|path| path.exists()) {
         admit(path, false)?;
+    }
+    if let Some(file) = last_lines {
+        admit(file, true)?;
     }
     // To connect to a Unix socket is to write to it.
     for path in setup.sockets.iter().filter(|path| path.exists()) {
@@ -670,6 +710,7 @@ impl GuestLauncher for KernelLauncher {
         let Some(running) = &self.running else {
             return Ok(());
         };
+        self.record.stopping();
         running
             .kernel
             .end()

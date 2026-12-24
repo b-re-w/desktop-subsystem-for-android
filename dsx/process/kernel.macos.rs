@@ -314,6 +314,7 @@ impl Guest {
         ];
         let mut command = Command::new(program);
         command.stdin(Stdio::piped());
+        command.envs(crate::crash::for_guests());
         // SAFETY: only calls a child may make between fork and exec: each descriptor goes to its
         // fixed number, there open to the program, and nothing else is.
         unsafe {

@@ -568,8 +568,8 @@ pub fn create_user_android(
     })
 }
 
-/// The host's logs that go in a user's diagnostics: the console of their Android, and
-/// crosvm's own log.
+/// The host's logs that go in a user's diagnostics: the console of their Android, crosvm's own
+/// log, and what is kept of the boots that ended.
 pub fn host_logs_of(user: &str) -> Vec<HostFile> {
     let Ok(files) = UserFiles::of(&host_paths(), user) else {
         return Vec::new();
@@ -589,6 +589,7 @@ pub fn host_logs_of(user: &str) -> Vec<HostFile> {
             path,
             only_user: None,
         })
+        .chain(dsa_host_unix::kernel_process::records(&files.console_log, None).files())
         .collect()
 }
 

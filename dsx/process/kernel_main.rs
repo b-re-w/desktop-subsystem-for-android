@@ -4,8 +4,8 @@
 //! [--folder <name>=<path>]...
 //! [--offered <place> | --service-offered <place>] [--link <name>=<place>]...
 //! [--service-link <name>=<place>]... [--link-memory <name>=<read|write>]... [--memory <MiB>]
-//! [--power-button] [--orders] [--first-files <archive>] [<the devices' names>]...
-//! [--disk-key <disk>]... <kernel image> [command line]`. The process ends with the code the kernel
+//! [--power-button] [--orders] [--crash-watch] [--first-files <archive>] [<the devices' names>]...
+//! [--disk-key <disk>]... [--last-lines <file>] <kernel image> [command line]`. The process ends with the code the kernel
 //! halted with, or with another of [`code`]'s after saying why. Each subsystem ships this program under its
 //! own name ([`crate::programs::kernel`]).
 //!
@@ -46,6 +46,12 @@
 //! first, in the order the options are given. Whoever starts this program writes them into the
 //! pipe it gives it, so the key is never in a file or on a command line. The kernel takes it as
 //! it adds the disk, and this process forgets it then.
+//!
+//! `--crash-watch` says that whoever started this program keeps a record when it ends wrongly: the
+//! word it is to say comes first on the input, before the keys ([`crate::crash`]).
+//!
+//! `--last-lines` names a file that the guest's programs' last lines go in, and that the last
+//! boot's are in ([`crate::last_lines`]).
 //!
 //! With `--power-button` the end of this program's input is the machine's power button: the
 //! kernel is asked to power off, which ends the guest's programs and writes what is not on its
@@ -109,6 +115,11 @@ pub struct Command {
     pub power_button: bool,
     /// The input is orders ([`crate::orders`]), and not typed for the console.
     pub orders: bool,
+    /// The program that started this one keeps a record when it ends wrongly: the word it is to
+    /// say comes first on the input ([`crate::crash`]).
+    pub crash_watch: bool,
+    /// The file of the last lines ([`crate::last_lines`]).
+    pub last_lines: Option<String>,
     /// The archive of the guest's first files.
     pub first_files: Option<OsString>,
     /// The encrypted disks, whose keys come on the input in this order.
@@ -137,6 +148,8 @@ impl Command {
             memory: 64,
             power_button: false,
             orders: false,
+            crash_watch: false,
+            last_lines: None,
             first_files: None,
             disk_keys: Vec::new(),
             names: host::names(),
@@ -169,6 +182,14 @@ impl Command {
                     command.orders = true;
                     Some(())
                 }
+                Some(crate::crash::OPTION) => {
+                    command.crash_watch = true;
+                    Some(())
+                }
+                Some(crate::last_lines::OPTION) => arguments
+                    .next()
+                    .and_then(|file| file.into_string().ok())
+                    .map(|file| command.last_lines = Some(file)),
                 Some("--first-files") => arguments
                     .next()
                     .map(|file| command.first_files = Some(file)),
@@ -236,6 +257,10 @@ impl Command {
             known?;
         };
         command.rest = arguments.collect();
+        // Both are between this program and the one that started it, and not for the run inside.
+        if (command.crash_watch || command.last_lines.is_some()) && command.inside.is_some() {
+            return None;
+        }
         // Without a container this program is whoever started it.
         if command.user.is_some() && command.inside.is_none() {
             return None;
@@ -268,8 +293,8 @@ pub fn usage(name: &str) -> String {
          [--folder <name>=<path>]... [--offered <place> | --service-offered <place>] \
          [--link <name>=<place>]... \
          [--service-link <name>=<place>]... [--link-memory <name>=<read|write>]... \
-         [--memory <MiB>] [--power-button] [--orders] \
-         [--first-files <archive>] {} [--disk-key <disk>]... <kernel image> [command line]",
+         [--memory <MiB>] [--power-button] [--orders] [--crash-watch] \
+         [--first-files <archive>] {} [--disk-key <disk>]... [--last-lines <file>] <kernel image> [command line]",
         host::NAME_USAGE
     )
 }
@@ -569,6 +594,8 @@ pub fn run(program: &Kernel<'_>) -> ExitCode {
         memory,
         power_button,
         orders,
+        crash_watch,
+        last_lines,
         first_files,
         disk_keys,
         names,
@@ -619,6 +646,13 @@ pub fn run(program: &Kernel<'_>) -> ExitCode {
             }
         };
     }
+    // The word comes before the keys, and all that this process says of its end after it.
+    if crash_watch {
+        if let Err(why) = crate::crash::follow(std::io::stdin().lock()) {
+            eprintln!("what to say of a crash did not come on the input: {why}");
+            return ExitCode::from(code::NOT_RUN);
+        }
+    }
     let command_line = rest
         .first()
         .map(|line| line.to_string_lossy().into_owned())
@@ -648,6 +682,13 @@ pub fn run(program: &Kernel<'_>) -> ExitCode {
         dsx_kernel::start::give_disk_key(disk, key);
         key.fill(0);
     }
+    // Without them the guest runs as well.
+    let last_lines = last_lines.map_or(0, |file| {
+        crate::last_lines::map(&file, std::io::stdin().lock()).unwrap_or_else(|why| {
+            eprintln!("the last lines of the guest's programs are not kept: {why}");
+            0
+        })
+    });
     let devices = devices::Devices::new();
     let build = format!("{} {}", program.name, program.version);
     let listening = (names.listening_ports.clone())
@@ -672,8 +713,18 @@ pub fn run(program: &Kernel<'_>) -> ExitCode {
         // Its other processors may wait for ever for the one that is gone.
         on_fault: Some(|fault| {
             eprintln!("{fault}");
-            std::process::exit(fault_code(&fault).into())
+            let ended = fault_code(&fault).into();
+            crate::crash::fall(ended, 0, fault.stack);
+            std::process::exit(ended as i32)
         }),
+        // A kernel that panicked said why on its console; its memory goes when this returns.
+        on_halt: Some(|halted, stack| {
+            if halted == code::PANICKED.into() {
+                let ended = halt_code(code::PANICKED, host_refused());
+                crate::crash::fall(ended.into(), 0, stack);
+            }
+        }),
+        last_lines,
     };
     // Each piece is written through at once, so what the kernel said last is not lost if it
     // takes the process down.

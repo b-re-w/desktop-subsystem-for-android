@@ -17,6 +17,9 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 #[cfg_attr(unix, path = "fault.posix.rs")]
 mod host;
 
+#[cfg(target_os = "linux")]
+pub use host::others_go_to;
+
 /// What the kernel's code did that the processor or the host refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FaultKind {

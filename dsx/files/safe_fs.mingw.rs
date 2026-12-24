@@ -299,6 +299,19 @@ pub fn append_itself(path: &Path) -> Result<File, String> {
     Ok(file)
 }
 
+/// Opens the plain file at `path` to read it, checked as [`check_itself`] checks through the
+/// handle it is read with.
+pub fn read_itself(path: &Path) -> Result<File, String> {
+    let file = open_itself(
+        path,
+        GENERIC_READ | SYNCHRONIZE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+    )
+    .map_err(|e| format!("opening {}: {e}", path.display()))?;
+    check_kind(&file, path, false)?;
+    Ok(file)
+}
+
 /// Opens the plain file at `path` to read it and then remove it, checked as
 /// [`check_plain_file`] checks, and so that nobody else writes or removes it meanwhile. `None`
 /// when it is not there.

@@ -56,6 +56,7 @@ use dsa_protocol::auth::BootSecret;
 use dsx_memory::host_facts::HostFacts;
 use dsx_process::contain::{Contained, Container, Reachable};
 use dsx_process::hypervisor::Unusable;
+use dsx_process::last_lines;
 use dsx_process::sign::Signing;
 use windows_sys::Win32::System::Pipes::CreatePipe;
 
@@ -345,6 +346,7 @@ fn arguments(
     shares: bool,
     by_service: bool,
     data_disk: bool,
+    last_lines: bool,
     graphics_memory: bool,
 ) -> Vec<String> {
     // The devices the kernel's process uses itself, under the names the user knows.
@@ -388,6 +390,8 @@ fn arguments(
         links: &links(id, by_service, graphics_memory),
         names: &names,
         data_disk,
+        // Only the service writes in its folder: it gives the kernel's process the open file.
+        last_lines: last_lines.then_some(last_lines::ON_INPUT),
     })
 }
 
@@ -438,6 +442,12 @@ impl KernelLauncher {
     /// computer of another kind would.
     pub fn with_hypervisor(mut self, usable: fn() -> Result<(), Unusable>) -> KernelLauncher {
         self.hypervisor = usable;
+        self
+    }
+
+    /// Has what stays of each boot kept in `records`.
+    pub fn with_records(mut self, records: dsa_host_core::crash_record::Records) -> KernelLauncher {
+        self.record.keep_in(records);
         self
     }
 
@@ -529,7 +539,7 @@ impl KernelLauncher {
                 &crate::machine_user_folder::folder_sddl(&self.user),
             )?;
         }
-        let more = checked + &(self.bootconfig)(&vm);
+        let more = checked + &(self.bootconfig)(&vm) + &self.record.bootconfig();
         boot.files = Some(write_boot_initrd(
             &initrd,
             properties.as_deref(),
@@ -537,6 +547,7 @@ impl KernelLauncher {
             &more,
             &first_files,
         )?);
+        let last_lines = self.record.begin_lines(&self.console).is_some();
         let arguments = arguments(
             &self.guest_program,
             &vm,
@@ -546,6 +557,7 @@ impl KernelLauncher {
             self.shares.is_some(),
             by_service,
             data_disk_key.is_some(),
+            last_lines,
             self.graphics.is_some(),
         );
 
@@ -594,7 +606,8 @@ impl KernelLauncher {
         let no_pipe = |why| format!("the kernel's console could not be made: {why}");
         let (mut printed, output) = pipe().map_err(no_pipe)?;
         let (input, mut orders) = pipe().map_err(no_pipe)?;
-        // The key is the first of the input, which the pipe holds until the kernel reads it.
+        self.record.watch(&mut orders)?;
+        // The key is next on the input, which the pipe holds until the kernel reads it.
         if let Some(key) = &data_disk_key {
             orders
                 .write_all(key.bytes())
@@ -612,6 +625,7 @@ impl KernelLauncher {
         // The thread that reads what the kernel prints is there before the program runs, so
         // there is nothing after it that can fail and leave it running with nobody to end it.
         let run = self.record.started(console, data);
+        let started = run.clone();
         let (follow, followed) = std::sync::mpsc::channel::<(Arc<Contained>, BootFolder)>();
         let reader = move || {
             // None comes when the program could not be started.
@@ -623,7 +637,9 @@ impl KernelLauncher {
             while let Ok(read @ 1..) = printed.read(&mut bytes) {
                 // It prints once it has read its first files, and needs them no more.
                 boot = None;
-                run.printed(&bytes[..read]);
+                for fallen in run.printed(&bytes[..read]) {
+                    run.fell(&fallen, &kernel);
+                }
             }
             let code = kernel.wait().map_err(|why| why.to_string());
             drop(boot);
@@ -639,6 +655,10 @@ impl KernelLauncher {
             .start_into(&self.program, &words, &input, &output)
             .map_err(|why| format!("{} could not be started: {why}", self.program.display()))?;
         self.slot.set_process(kernel.id());
+        started.runs();
+        if let Some(Err(why)) = started.with_lines(|lines| lines.give(&kernel, &mut orders)) {
+            eprintln!("the end of Android's log will not be kept: {why}");
+        }
         // The kernel's end is the only one left to write with, so reading ends when it does.
         drop((input, output));
         self.orders.begin(orders);
@@ -683,6 +703,7 @@ impl GuestLauncher for KernelLauncher {
         let Some(running) = &self.running else {
             return Ok(());
         };
+        self.record.stopping();
         running
             .kernel
             .end()

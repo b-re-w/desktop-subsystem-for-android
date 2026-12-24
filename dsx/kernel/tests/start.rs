@@ -156,6 +156,8 @@ fn options() -> Options {
         own_addresses: None,
         listening: None,
         on_fault: None,
+        on_halt: None,
+        last_lines: 0,
     }
 }
 
@@ -419,6 +421,31 @@ fn nfr5_a_fault_of_the_hosts_code_in_the_kernels_process_is_told_before_it_ends(
         matches!(signal, Some(libc::SIGSEGV | libc::SIGBUS)),
         "{signal:?}"
     );
+}
+
+#[test]
+fn fr21_a_halt_is_told_once_with_its_stack_while_the_kernels_memory_is_there() {
+    let _alone = alone();
+    static TOLD: std::sync::Mutex<Vec<i32>> = std::sync::Mutex::new(Vec::new());
+    let telling = Options {
+        on_halt: Some(|code, stack| {
+            // SAFETY: the stack the kernel halted on, which is still there.
+            unsafe { std::ptr::read_volatile((stack & !7) as *const u64) };
+            TOLD.lock().unwrap().push(code);
+        }),
+        ..options()
+    };
+    assert_eq!(
+        run(&sample(), &telling, &mut |_| {}).unwrap(),
+        Ended::Halted(7)
+    );
+    assert_eq!(*TOLD.lock().unwrap(), [7]);
+    // The next kernel's halt is none of this one's.
+    assert_eq!(
+        run(&sample(), &options(), &mut |_| {}).unwrap(),
+        Ended::Halted(7)
+    );
+    assert_eq!(*TOLD.lock().unwrap(), [7]);
 }
 
 #[test]

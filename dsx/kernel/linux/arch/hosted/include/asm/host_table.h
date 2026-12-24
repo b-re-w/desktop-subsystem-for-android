@@ -893,6 +893,11 @@ struct hosted_host {
 	 */
 	void (*page_rest)(unsigned long at, unsigned long length);
 	/*
+	 * Where the memory for the programs' last lines is (struct hosted_last_lines), which the program that
+	 * started the kernel's process holds too. 0 without any.
+	 */
+	unsigned long last_lines;
+	/*
 	 * The entries at `page_owners` are there by the part, each of which speaks of 1 <<
 	 * `page_owners_shift` bytes of the kernel's memory. `page_owners_there` has a byte for each part,
 	 * 1 for one that is there. The pages that any other speaks of are the kernel's, and nobody touches

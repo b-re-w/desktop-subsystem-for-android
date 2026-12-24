@@ -293,6 +293,22 @@ struct hosted_network {
 
 /* The code the kernel halts with when it panicked. */
 #define HOSTED_HALT_PANIC	2
+/* The code it halts with when the guest asked to start again, and not to be off. */
+#define HOSTED_HALT_RESTART	7
+
+/*
+ * The last lines of a boot, in memory the program that started this kernel holds too
+ * (last_lines). Before the start: the last boot's, `console` bytes of its console and then
+ * `programs` bytes its programs wrote, and `written` is HOSTED_NONE_WRITTEN. From when the kernel
+ * took those: a ring its programs write, `written` bytes since the start.
+ */
+#define HOSTED_NONE_WRITTEN	(~0ULL)
+struct hosted_last_lines {
+	__u64 written;
+	__u32 console;
+	__u32 programs;
+	char text[(64 << 10) - 16];
+};
 
 extern const struct hosted_host *hosted_host;
 

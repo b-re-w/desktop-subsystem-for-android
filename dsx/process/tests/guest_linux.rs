@@ -19,7 +19,7 @@
 mod first_files;
 
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
@@ -413,6 +413,201 @@ extern "C" {
     static reads_the_time_end: u8;
 }
 
+// A program that prints the last lines of the boot before, the console's and then the programs', and
+// writes ten thousand lines of its own to /dev/pmsg0. It ends with status 7, and with another one
+// when a call failed.
+#[cfg(target_arch = "x86_64")]
+std::arch::global_asm!(
+    ".pushsection .rodata.keeps_lines,\"a\",@progbits",
+    ".globl keeps_lines",
+    ".globl keeps_lines_end",
+    "keeps_lines:",
+    "sub rsp, 4096",
+    // mkdir, and mount the two file systems.
+    "lea rdi, [rip + 90f]",
+    "mov esi, 493",
+    "mov eax, 83",
+    "syscall",
+    "mov r12d, 2",
+    "lea rsi, [rip + 90f]",
+    "lea rdx, [rip + 91f]",
+    "call 60f",
+    "mov r12d, 3",
+    "lea rsi, [rip + 92f]",
+    "lea rdx, [rip + 93f]",
+    "call 60f",
+    "mov r12d, 4",
+    "lea rdi, [rip + 94f]",
+    "call 50f",
+    "mov r12d, 5",
+    "lea rdi, [rip + 95f]",
+    "call 50f",
+    // open(/dev/pmsg0, O_WRONLY)
+    "mov r12d, 6",
+    "lea rdi, [rip + 96f]",
+    "mov esi, 1",
+    "mov eax, 2",
+    "syscall",
+    "test eax, eax",
+    "js 70f",
+    "mov ebx, eax",
+    "mov r12d, 8",
+    "mov r13d, 10000",
+    "2: mov edi, ebx",
+    "lea rsi, [rip + 97f]",
+    "mov edx, 7",
+    "mov eax, 1",
+    "syscall",
+    "cmp rax, 7",
+    "jne 70f",
+    "dec r13d",
+    "jnz 2b",
+    "mov r12d, 7",
+    // exit_group
+    "70: mov edi, r12d",
+    "mov eax, 231",
+    "syscall",
+    "ud2",
+    // Prints the file rdi names.
+    "50: xor esi, esi",
+    "mov eax, 2",
+    "syscall",
+    "test eax, eax",
+    "js 70b",
+    "mov edi, eax",
+    "lea rsi, [rsp + 8]",
+    "mov edx, 4000",
+    "xor eax, eax",
+    "syscall",
+    "test rax, rax",
+    "jle 70b",
+    "mov rdx, rax",
+    "mov edi, 1",
+    "lea rsi, [rsp + 8]",
+    "mov eax, 1",
+    "syscall",
+    "ret",
+    // Mounts the file system rdx names at rsi.
+    "60: mov rdi, rdx",
+    "xor r10d, r10d",
+    "xor r8d, r8d",
+    "mov eax, 165",
+    "syscall",
+    "test eax, eax",
+    "jnz 70b",
+    "ret",
+    "90: .asciz \"/last\"",
+    "91: .asciz \"pstore\"",
+    "92: .asciz \"/dev\"",
+    "93: .asciz \"devtmpfs\"",
+    "94: .asciz \"/last/console-ramoops-0\"",
+    "95: .asciz \"/last/pmsg-ramoops-0\"",
+    "96: .asciz \"/dev/pmsg0\"",
+    "97: .ascii \"a line\\n\"",
+    "keeps_lines_end:",
+    ".popsection",
+);
+
+// As above, for ARM64.
+#[cfg(target_arch = "aarch64")]
+std::arch::global_asm!(
+    ".pushsection .rodata.keeps_lines,\"a\",@progbits",
+    ".p2align 2",
+    ".globl keeps_lines",
+    ".globl keeps_lines_end",
+    "keeps_lines:",
+    "sub sp, sp, #4096",
+    // mkdirat, and mount the two file systems. w20: the status of the step that fails.
+    "mov x0, #-100",
+    "adr x1, 90f",
+    "mov x2, #493",
+    "mov x8, #34",
+    "svc #0",
+    "mov w20, #2",
+    "adr x1, 90f",
+    "adr x2, 91f",
+    "bl 60f",
+    "mov w20, #3",
+    "adr x1, 92f",
+    "adr x2, 93f",
+    "bl 60f",
+    "mov w20, #4",
+    "adr x1, 94f",
+    "bl 50f",
+    "mov w20, #5",
+    "adr x1, 95f",
+    "bl 50f",
+    // openat(AT_FDCWD, /dev/pmsg0, O_WRONLY, 0)
+    "mov w20, #6",
+    "mov x0, #-100",
+    "adr x1, 96f",
+    "mov x2, #1",
+    "mov x3, #0",
+    "mov x8, #56",
+    "svc #0",
+    "tbnz w0, #31, 70f",
+    "mov w21, w0",
+    "mov w20, #8",
+    "mov w22, #10000",
+    "2: mov w0, w21",
+    "adr x1, 97f",
+    "mov x2, #7",
+    "mov x8, #64",
+    "svc #0",
+    "cmp x0, #7",
+    "b.ne 70f",
+    "subs w22, w22, #1",
+    "b.ne 2b",
+    "mov w20, #7",
+    // exit_group
+    "70: mov w0, w20",
+    "mov x8, #94",
+    "svc #0",
+    "brk #0",
+    // Prints the file x1 names.
+    "50: mov x0, #-100",
+    "mov x2, #0",
+    "mov x3, #0",
+    "mov x8, #56",
+    "svc #0",
+    "tbnz w0, #31, 70b",
+    "mov x1, sp",
+    "mov x2, #4000",
+    "mov x8, #63",
+    "svc #0",
+    "cmp x0, #0",
+    "b.le 70b",
+    "mov x2, x0",
+    "mov x0, #1",
+    "mov x1, sp",
+    "mov x8, #64",
+    "svc #0",
+    "ret",
+    // Mounts the file system x2 names at x1.
+    "60: mov x0, x2",
+    "mov x3, #0",
+    "mov x4, #0",
+    "mov x8, #40",
+    "svc #0",
+    "cbnz w0, 70b",
+    "ret",
+    "90: .asciz \"/last\"",
+    "91: .asciz \"pstore\"",
+    "92: .asciz \"/dev\"",
+    "93: .asciz \"devtmpfs\"",
+    "94: .asciz \"/last/console-ramoops-0\"",
+    "95: .asciz \"/last/pmsg-ramoops-0\"",
+    "96: .asciz \"/dev/pmsg0\"",
+    "97: .ascii \"a line\\n\"",
+    "keeps_lines_end:",
+    ".popsection",
+);
+
+extern "C" {
+    static keeps_lines: u8;
+    static keeps_lines_end: u8;
+}
+
 #[cfg(target_arch = "x86_64")]
 #[test]
 #[ignore = "needs a kernel image and a static host process (DSX_TEST_KERNEL_IMAGE, DSX_TEST_PROCESS_KERNEL)"]
@@ -440,14 +635,50 @@ fn fr49_a_guest_program_on_linux_reads_the_hosts_time_without_a_call() {
     );
 }
 
-/// Runs the kernel with `program` as its first, and gives what came out of its console.
-fn run(name: &str, program: &[u8]) -> String {
-    run_with(name, program, None, "")
+#[test]
+#[ignore = "needs a kernel image and a static host process (DSX_TEST_KERNEL_IMAGE, DSX_TEST_PROCESS_KERNEL)"]
+fn fr21_what_guest_programs_wrote_last_outlives_the_kernel_and_the_next_boot_has_it() {
+    use dsx_process::last_lines::{LastLines, OPTION, ROOM};
+    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("guest-linux-last-lines");
+    let file = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(&path)
+        .unwrap();
+    let lines = LastLines::new(file);
+    lines
+        .begin(b"the console before\n", b"the programs before\n")
+        .unwrap();
+    // SAFETY: both are in the bytes of one section, in this order.
+    let code = unsafe {
+        let (start, end) = (&raw const keeps_lines, &raw const keeps_lines_end);
+        std::slice::from_raw_parts(start, end as usize - start as usize)
+    };
+    let options = [OPTION, path.to_str().unwrap()];
+    let said = run_with("guest-linux-lines", &elf(code, 0), &options, "");
+    assert!(
+        said.contains(&format!(
+            "Attempted to kill init! exitcode=0x{:08x}",
+            u32::from(STATUS) << 8
+        )),
+        "a step of the program failed: its status says which"
+    );
+    assert!(said.contains("the console before") && said.contains("the programs before"));
+    // The kernel's process is gone, and wrote more than there is room for: the newest are left.
+    let written = "a line\n".repeat(10_000);
+    let expected = &written.as_bytes()[written.len() - ROOM..];
+    assert!(lines.left().unwrap().as_deref() == Some(expected));
 }
 
-/// [`run`], with a folder of the host's that the guest's kernel knows as `shared`, and `line` as
-/// its command line.
-fn run_with(name: &str, program: &[u8], shared: Option<&Path>, line: &str) -> String {
+/// Runs the kernel with `program` as its first, and gives what came out of its console.
+fn run(name: &str, program: &[u8]) -> String {
+    run_with(name, program, &[], "")
+}
+
+/// [`run`], with `options` for the kernel's program and `line` as the kernel's command line.
+fn run_with(name: &str, program: &[u8], options: &[&str], line: &str) -> String {
     let image = std::env::var_os("DSX_TEST_KERNEL_IMAGE").expect("DSX_TEST_KERNEL_IMAGE");
     let kernel = std::env::var_os("DSX_TEST_PROCESS_KERNEL").expect("DSX_TEST_PROCESS_KERNEL");
     let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
@@ -457,12 +688,7 @@ fn run_with(name: &str, program: &[u8], shared: Option<&Path>, line: &str) -> St
 
     let mut command = Command::new(kernel);
     command.arg("--first-files").arg(&files);
-    if let Some(shared) = shared {
-        command
-            .arg("--folder")
-            .arg(format!("shared={}", shared.display()));
-    }
-    command.arg(image);
+    command.args(options).arg(image);
     if !line.is_empty() {
         command.arg(line);
     }
@@ -918,7 +1144,7 @@ fn fr49_a_passed_call_finds_the_programs_memory_and_a_wake_its_thread_wherever_t
     let said = run_with(
         "guest-memory",
         &memory_program(),
-        Some(&shared),
+        &["--folder", &format!("shared={}", shared.display())],
         "hosted_disk_writable=spare=shared/disk.img",
     );
     assert!(

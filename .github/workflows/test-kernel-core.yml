@@ -322,6 +322,7 @@ jobs:
             DSX_TEST_PROCESS_KERNEL="$PWD/target/release/dsx-process-kernel" \
             cargo test -q -p dsx-process --test guest_linux -- --ignored --exact --nocapture \
             fr49_a_guest_program_runs_in_its_own_host_process_on_linux \
+            fr21_what_guest_programs_wrote_last_outlives_the_kernel_and_the_next_boot_has_it \
             fr49_a_passed_call_finds_the_programs_memory_and_a_wake_its_thread_wherever_the_page_is \
             fr49_a_guest_program_on_linux_reads_the_hosts_time_without_a_call
           # The memory of a device, which only the host's kernel maps, for a process and its child.
@@ -700,6 +701,7 @@ jobs:
             DSX_TEST_PROCESS_KERNEL="$PWD/target/release/dsx-process-kernel" \
             cargo test -q -p dsx-process --test guest_linux -- --ignored --exact --nocapture \
             fr49_a_guest_program_runs_in_its_own_host_process_on_linux \
+            fr21_what_guest_programs_wrote_last_outlives_the_kernel_and_the_next_boot_has_it \
             fr49_a_passed_call_finds_the_programs_memory_and_a_wake_its_thread_wherever_the_page_is
           # The memory of a device, which only the host's kernel maps, for a process and its child.
           DSX_TEST_KERNEL_IMAGE="$DSX_KERNEL_OUT/vmlinux" \

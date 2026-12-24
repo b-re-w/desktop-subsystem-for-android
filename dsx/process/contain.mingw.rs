@@ -610,7 +610,7 @@ impl Container {
         }
         Ok(Contained {
             process: made.hProcess,
-            _tie: tied?,
+            tie: tied?,
         })
     }
 }
@@ -727,7 +727,7 @@ fn quoted(text: &str) -> Result<String> {
 
 pub(crate) struct Contained {
     process: HANDLE,
-    _tie: Tie,
+    tie: Tie,
 }
 
 // SAFETY: the handle is of a kernel object any thread may use.
@@ -739,6 +739,16 @@ impl Contained {
     pub(crate) fn id(&self) -> u32 {
         // SAFETY: the handle is this value's own and open.
         unsafe { GetProcessId(self.process) }
+    }
+
+    /// The process, open with every right for as long as this is kept.
+    pub(crate) fn handle(&self) -> HANDLE {
+        self.process
+    }
+
+    /// Whether the open `process` is this one or one that it started.
+    pub(crate) fn holds(&self, process: HANDLE) -> Result<bool> {
+        self.tie.holds(process)
     }
 
     pub(crate) fn end(&self) -> Result<()> {
