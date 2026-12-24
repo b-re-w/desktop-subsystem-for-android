@@ -854,12 +854,17 @@ _start:
 	call	whole
 	jne	failed
 
-	/* 2. The timer fires while the program sleeps: the sleep ends early, with EINTR. */
+	/*
+	 * 2. The timer fires while the program sleeps: the sleep ends early, with EINTR. The timer
+	 * goes on until then: the host may keep the program from its sleep for longer than any one
+	 * wait of the timer, and a signal that came before the sleep would not end it.
+	 */
 	movl	$0, seen(%rip)
 	movabsq	$VALUE, %rax
 	movq	%rax, %xmm0
 	movq	%rax, %r12
-	call	timer
+	leaq	often(%rip), %rsi
+	call	timer_as
 	movl	$32, %ebx
 	testq	%rax, %rax
 	jnz	failed
@@ -876,6 +881,11 @@ _start:
 	movl	$35, %ebx
 	call	whole
 	jne	failed
+	leaq	not_any_more(%rip), %rsi
+	call	timer_as
+	movl	$32, %ebx
+	testq	%rax, %rax
+	jnz	failed
 
 	/* 3. The timer fires while the code runs: only the handler ends this loop. */
 	movl	$0, seen(%rip)
