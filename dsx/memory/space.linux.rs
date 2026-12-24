@@ -647,9 +647,15 @@ impl AddressSpace {
             if place != mapped || stays(start, run, guest, at) {
                 continue;
             }
+            let len = pages * PAGE;
             // SAFETY: the pages are this process's own private memory at the guest's
-            // addresses; what goes there next takes the place of the empty mapping left.
-            unsafe { self.shelf.put(guest, at, pages * PAGE)? };
+            // addresses; what goes there next takes the place of the empty mapping left. Another
+            // thread of the guest may be using the address: until the next page is there it
+            // faults, where it would read zeros from the empty mapping and write into it.
+            unsafe {
+                protect(guest, len, libc::PROT_NONE)?;
+                self.shelf.put(guest, at, len)?;
+            }
             self.owned.put(at, pages, Place::Shelf)?;
         }
         Ok(())
@@ -723,10 +729,7 @@ impl AddressSpace {
                     };
                     continue;
                 }
-                Some(Place::Shelf) => unsafe {
-                    self.shelf.move_to(at, len, to)?;
-                    protect(to, len, prot)?;
-                },
+                Some(Place::Shelf) => unsafe { self.shelf.move_to(at, len, to, prot)? },
                 Some(Place::Pool) => {
                     unsafe {
                         map_fixed(to, len, prot, libc::MAP_SHARED, self.pool.descriptor(), at)?
@@ -1023,5 +1026,112 @@ fn run(pages: u64, from: Source, at: u64, access: Access) -> Run {
         from,
         at,
         access,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::own::MOVED;
+    use crate::Pool;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    const POOL: u64 = 64 * PAGE;
+
+    /// Addresses of this process that take no memory.
+    fn reserve(len: u64) -> u64 {
+        // SAFETY: a new mapping anywhere the host chooses; nothing of this process is touched.
+        let at = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                len as usize,
+                libc::PROT_NONE,
+                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE,
+                -1,
+                0,
+            )
+        };
+        assert_ne!(at, libc::MAP_FAILED);
+        at as u64
+    }
+
+    /// What the host lets this process do with the page at `address`, as `rw-p`.
+    fn access_at(address: u64) -> String {
+        let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
+        (maps.lines())
+            .find_map(|line| {
+                let (range, rest) = line.split_once(' ')?;
+                let (from, to) = range.split_once('-')?;
+                let from = u64::from_str_radix(from, 16).ok()?;
+                let to = u64::from_str_radix(to, 16).ok()?;
+                (from <= address && address < to).then(|| rest[..4].to_string())
+            })
+            .expect("nothing is mapped there")
+    }
+
+    fn own(guest: u64, at: u64, access: Access) -> Change {
+        Change::MapOwn {
+            guest,
+            pages: 1,
+            at,
+            own: at,
+            access,
+        }
+    }
+
+    /// A page a forked child shares is mapped for reading alone. One thread of the parent writes
+    /// it and gets a copy in its place; what the others can do at the address meanwhile is looked
+    /// at each time the host has moved a page and before anything else happens.
+    #[test]
+    fn fr49_no_thread_finds_an_empty_page_where_a_copy_takes_the_place_of_a_shared_one() {
+        let pool = Arc::new(Pool::create(POOL).unwrap());
+        // SAFETY: a plain call; the copy is this test's own descriptor of the pool's file.
+        let copy = unsafe { libc::dup(pool.handle() as libc::c_int) };
+        assert!(copy >= 0);
+        // SAFETY: the descriptor was made above and nothing else uses it.
+        let file = Arc::new(unsafe { PoolFile::open(copy as usize, POOL) });
+        let room = Room::new(reserve(Room::len_for(POOL)), POOL);
+        let at = reserve(POOL);
+        // SAFETY: the room and the guest's addresses were set aside above for this alone.
+        let mut space = unsafe { AddressSpace::new(file, room) }.unwrap();
+        let (shared, copied) = (5 * PAGE, 6 * PAGE);
+        let write = |byte: u8| {
+            // SAFETY: the test mapped a page there that it may write.
+            unsafe { (at as *mut u8).write_bytes(byte, PAGE as usize) }
+        };
+        for (page, byte) in [(copied, 6), (shared, 5)] {
+            space.apply([own(at, page, Access::READ_WRITE)]).unwrap();
+            write(byte);
+        }
+        space
+            .apply([Change::ReadOnly {
+                guest: at,
+                pages: 1,
+            }])
+            .unwrap();
+        let seen: Rc<RefCell<Vec<(&str, String)>>> = Rc::default();
+        let told = seen.clone();
+        MOVED.set(Some(Box::new(move |from, to| {
+            let moved = if to == at { "came" } else { "left" };
+            assert!(from == at || to == at);
+            told.borrow_mut().push((moved, access_at(at)));
+        })));
+        // The copy, first for reading alone, then what was there for writing.
+        space.apply([own(at, copied, Access::READ)]).unwrap();
+        space.apply([own(at, shared, Access::READ_WRITE)]).unwrap();
+        MOVED.set(None);
+        let right = [
+            ("left", "---p"),
+            ("came", "r--p"),
+            ("left", "---p"),
+            ("came", "rw-p"),
+        ];
+        assert_eq!(
+            seen.take(),
+            right.map(|(what, how)| (what, how.to_string()))
+        );
+        // SAFETY: the page is mapped there.
+        assert_eq!(unsafe { (at as *const u8).read() }, 5);
     }
 }
