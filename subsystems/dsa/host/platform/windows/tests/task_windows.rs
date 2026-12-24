@@ -24,6 +24,7 @@ use dsa_host_core::ime::{ImeCursor, ImeEditor, ImeEvent, InputKind};
 use dsa_host_core::input::{buttons, PointerAction, PointerEvent, PointerTool};
 use dsa_host_core::keys::{keycode, meta, KeyAction, KeyEvent};
 use dsa_host_core::queue::Bell;
+use dsa_host_core::renderer::RendererProcessMemory;
 use dsa_host_core::settings::MemorySettings;
 use dsa_host_core::tasks::{AppInfo, Bounds, Task, TaskEvent, TaskRequest};
 use dsa_host_windows::app_window::window::OpenWindow;
@@ -87,6 +88,26 @@ impl DisplayPresenter for CapturingPresenter {
     }
     fn adapter_luid(&self) -> Option<[u8; 8]> {
         None
+    }
+
+    fn forget_display(&self, display_id: u32) {
+        let _ = display_id;
+    }
+
+    fn device_generation(&self) -> u64 {
+        0
+    }
+
+    fn on_device_change(&self, changed: Arc<dyn Fn() + Send + Sync>) {
+        let _ = changed;
+    }
+
+    fn memory(&self) -> Option<RendererProcessMemory> {
+        None
+    }
+
+    fn give_back(&self) -> Option<RendererProcessMemory> {
+        self.memory()
     }
 }
 
@@ -164,6 +185,19 @@ impl HostLauncher<dsa_host_core::tasks::AppInfo> for InProcessHosts {
         });
         Ok(())
     }
+
+    fn start_showing(
+        &mut self,
+        package: &str,
+        app: Option<&dsa_host_core::tasks::AppInfo>,
+    ) -> Result<dsa_host_windows::compositor::hosts::ProgramIcon, String> {
+        self.start(package, app)
+            .map(|()| dsa_host_windows::compositor::hosts::ProgramIcon::AsGiven)
+    }
+
+    fn ended(&mut self, _package: &str, _app: Option<&dsa_host_core::tasks::AppInfo>) {}
+
+    fn exited(&mut self, _package: &str) {}
 }
 
 struct Running {
@@ -1783,6 +1817,18 @@ impl DisplayPresenter for ResettingPresenter {
     }
     fn on_device_change(&self, changed: Arc<dyn Fn() + Send + Sync>) {
         self.told.lock().unwrap().push(changed);
+    }
+
+    fn forget_display(&self, display_id: u32) {
+        let _ = display_id;
+    }
+
+    fn memory(&self) -> Option<RendererProcessMemory> {
+        None
+    }
+
+    fn give_back(&self) -> Option<RendererProcessMemory> {
+        self.memory()
     }
 }
 

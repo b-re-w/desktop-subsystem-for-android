@@ -18,6 +18,7 @@
 #include <asm/futex.h>
 #include <asm/host.h>
 #include <asm/own.h>
+#include <asm/pass.h>
 
 /* A page of the current process, held for the kernel to use: see hold_page(). */
 struct held {
@@ -221,6 +222,38 @@ static bool reached(struct held *page, unsigned long offset, void *kernel, unsig
 	return copied(page->at + offset, bytes, count);
 }
 
+/*
+ * Does the bytes from `address` on, `count` at most, where the process has a device's memory
+ * (kernel/device.c), which is no page of the kernel's. How many are done, 0 where it has none.
+ */
+static unsigned long device_bytes(unsigned long address, void *kernel, unsigned long count,
+				  int what)
+{
+	bool write = what != FROM_USER;
+	struct mm_struct *mm = current->mm;
+	struct vm_area_struct *vma;
+	unsigned long now = 0;
+
+	if (!mm || !hosted_host->passes)
+		return 0;
+	if (!faulthandler_disabled())
+		mmap_read_lock(mm);
+	else if (irqs_disabled() || !mmap_read_trylock(mm))
+		return 0;
+	vma = vma_lookup(mm, address);
+	if (vma && (vma->vm_flags & (write ? VM_WRITE : VM_READ))) {
+		now = min(count, vma->vm_end - address);
+		if (what == CLEAR_USER) {
+			kernel = page_address(ZERO_PAGE(0));
+			now = min(now, PAGE_SIZE);
+		}
+		if (!hosted_device_bytes(vma, address, kernel, now, write))
+			now = 0;
+	}
+	mmap_read_unlock(mm);
+	return now;
+}
+
 /* Returns how many bytes were not done. */
 static unsigned long user_bytes(unsigned long address, void *kernel, unsigned long count,
 				int what)
@@ -236,9 +269,15 @@ static unsigned long user_bytes(unsigned long address, void *kernel, unsigned lo
 		bool done;
 
 		if (!hold_page(&page, address, write, false)) {
-			if (hosted_user_fault(address, write ? HOSTED_ACCESS_WRITE :
-							       HOSTED_ACCESS_READ, false))
+			if (!hosted_user_fault(address, write ? HOSTED_ACCESS_WRITE :
+								HOSTED_ACCESS_READ, false))
+				continue;
+			now = device_bytes(address, kernel, count, what);
+			if (!now)
 				break;
+			address += now;
+			kernel += now;
+			count -= now;
 			continue;
 		}
 		if (page.elsewhere)
@@ -381,7 +420,8 @@ unknown:
  * Another process's memory, as a debugger, /proc/<pid>/cmdline and environ, and BPF read and
  * write it. Where a page is that process's own, the host reads or writes the bytes there, and
  * the page stays the process's: the kernel's own way (get_user_pages) would bring it into the
- * kernel's memory for good. Anything else goes the kernel's way, a page at a time. The linker
+ * kernel's memory for good. A device's memory has no page the kernel's way could take, so it is
+ * copied as for the process itself. Anything else goes the kernel's way, a page at a time. The linker
  * sends every caller here (--wrap in the Makefile).
  */
 int __real_access_remote_vm(struct mm_struct *mm, unsigned long addr, void *buf, int len,
@@ -407,19 +447,36 @@ static int remote_bytes(struct mm_struct *mm, unsigned long address, void *buf, 
 	return done ? now : 0;
 }
 
+/* The same where the process has a device's memory, as a driver's own access to it does. */
+static int remote_device_bytes(struct mm_struct *mm, unsigned long address, void *buf, int len,
+			       unsigned int gup_flags)
+{
+	bool write = gup_flags & FOLL_WRITE;
+	struct vm_area_struct *vma = vma_lookup(mm, address);
+	int now;
+
+	if (!vma || !((vma->vm_flags & (write ? VM_WRITE : VM_READ)) || (gup_flags & FOLL_FORCE)))
+		return 0;
+	now = min_t(unsigned long, len, vma->vm_end - address);
+	return hosted_device_bytes(vma, address, buf, now, write) ? now : 0;
+}
+
 int __wrap_access_remote_vm(struct mm_struct *mm, unsigned long addr, void *buf, int len,
 			    unsigned int gup_flags)
 {
 	bool write = gup_flags & FOLL_WRITE;
 	int done = 0;
 
-	if (!hosted_host->page_owners)
+	if (!hosted_host->page_owners && !hosted_host->passes)
 		return __real_access_remote_vm(mm, addr, buf, len, gup_flags);
 	while (done < len) {
 		int now = 0;
 
 		if (!mmap_read_lock_killable(mm)) {
 			now = remote_bytes(mm, addr + done, buf + done, len - done, write);
+			if (!now)
+				now = remote_device_bytes(mm, addr + done, buf + done, len - done,
+							  gup_flags);
 			mmap_read_unlock(mm);
 		}
 		if (!now) {
