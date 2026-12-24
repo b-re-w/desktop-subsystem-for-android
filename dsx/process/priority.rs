@@ -19,6 +19,8 @@ mod host;
 #[cfg(windows)]
 pub(crate) use host::Ahead;
 pub(crate) use host::{give, own};
+#[cfg(target_os = "linux")]
+pub(crate) use host::{give_thread, give_worker};
 
 /// How fast the guest as a whole is to work.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

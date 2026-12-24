@@ -1280,6 +1280,113 @@ fn nfr5_what_the_host_has_for_a_thread_goes_after_its_end() {
     });
 }
 
+/// A program that says that it is only kept (`oom_score_adj`), makes a thread, says [`LOOK`] and sleeps
+/// as that thread does.
+fn kept_program() -> Vec<u8> {
+    const HERE: u64 = -100i64 as u64;
+    const AT: u64 = 0x1000_0000;
+    // CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD
+    const THREAD: u64 = 0x1_0f00;
+    let mut data = LOOK.to_vec();
+    data.resize(data.len().next_multiple_of(8), 0);
+    let mut place = |bytes: &[u8]| {
+        let at = BASE + HEADERS + data.len() as u64;
+        data.extend(bytes);
+        data.resize(data.len().next_multiple_of(8), 0);
+        at
+    };
+    let long = place(&[600u64.to_le_bytes(), 0u64.to_le_bytes()].concat());
+    let (folder, kind) = (place(b"/seen\0"), place(b"proc\0"));
+    let (file, kept) = (place(b"/seen/self/oom_score_adj\0"), place(b"950"));
+
+    let mut steps = Steps::default();
+    // To read and write, private, anonymous and at that address.
+    steps.call(number::MMAP, &[AT, 4096, 3, 0x32, u64::MAX, 0]);
+    steps.expect(AT, 20);
+    steps.write(AT, 0);
+    steps.call(libc::SYS_mkdirat as u64, &[HERE, folder, 0o755]);
+    steps.expect(0, 21);
+    steps.call(libc::SYS_mount as u64, &[kind, folder, kind, 0, 0]);
+    steps.expect(0, 22);
+    // The first descriptor after the three the program has.
+    steps.call(number::OPENAT, &[HERE, file, libc::O_WRONLY as u64, 0]);
+    steps.expect(3, 23);
+    steps.call(number::WRITE, &[3, kept, 3]);
+    steps.expect(3, 24);
+    let sleep = |steps: &mut Steps| steps.call(libc::SYS_nanosleep as u64, &[long, 0]);
+    let mut thread = Steps::default();
+    thread.write(AT, 1);
+    sleep(&mut thread);
+    thread.call(libc::SYS_exit as u64, &[0]);
+    steps.call(number::CLONE, &[THREAD, 0, 0, 0, 0]);
+    steps.branch(0, true, &thread);
+    let mut runs = Steps::default();
+    runs.read(AT);
+    steps.until(1, &runs);
+    steps.call(number::WRITE, &[1, BASE + HEADERS, LOOK.len() as u64]);
+    steps.expect(LOOK.len() as u64, 25);
+    sleep(&mut steps);
+    steps.call(number::EXIT_GROUP, &[STATUS.into()]);
+    // An instruction of ARM64 is at a multiple of four.
+    data.resize(data.len().next_multiple_of(4), 0);
+    let entry = data.len() as u64;
+    data.extend(steps.0);
+    elf(&data, entry)
+}
+
+/// What the host's scheduler was told of the thread `id`: its nice value, how long it runs at a time,
+/// and the most of a processor's speed that is asked for it.
+fn treated(id: u32) -> (i32, u64, u32) {
+    // `struct sched_attr`, in words of four bytes.
+    let mut told = [0u32; 14];
+    let len = size_of_val(&told);
+    // SAFETY: the call writes at most as many bytes as said.
+    let got = unsafe { libc::syscall(libc::SYS_sched_getattr, id, told.as_mut_ptr(), len, 0) };
+    assert_eq!(got, 0, "{}", std::io::Error::last_os_error());
+    let runtime = u64::from(told[6]) | u64::from(told[7]) << 32;
+    (told[4] as i32, runtime, told[13])
+}
+
+/// The host puts a program that is only kept behind every other. The two threads of its process that
+/// act for the kernel's process are not behind with it: the kernel waits for what they do.
+#[test]
+#[ignore = "needs a kernel image and a static host process (DSX_TEST_KERNEL_IMAGE, DSX_TEST_PROCESS_KERNEL)"]
+fn nfr1_what_works_for_the_kernel_is_not_put_behind_with_its_process() {
+    while_runs("guest-kept", &kept_program(), |guest| {
+        let status = std::fs::read_to_string(format!("/proc/{guest}/status")).unwrap();
+        let parent = status.lines().find_map(|line| line.strip_prefix("PPid:"));
+        let kernels = treated(parent.unwrap().trim().parse().unwrap());
+        let mut threads: Vec<(u32, _)> = std::fs::read_dir(format!("/proc/{guest}/task"))
+            .unwrap()
+            .map(|it| it.unwrap().file_name().to_str().unwrap().parse().unwrap())
+            .map(|id| (id, treated(id)))
+            .collect();
+        threads.sort_unstable();
+        println!("the kernel's process: {kernels:?}\nthe threads: {threads:?}");
+        let as_kernel = |it: &&(u32, (i32, u64, u32))| it.1 == kernels;
+        let usual = treated(std::process::id());
+        if kernels == usual && threads.iter().all(|it| it.1 == usual) {
+            println!("this host's kernel treats every thread the same");
+            return;
+        }
+        assert_eq!(
+            threads.len(),
+            4,
+            "two of the program's and two of the kernel's"
+        );
+        assert_eq!(threads.iter().filter(as_kernel).count(), 2);
+        let leader = threads.iter().find(|it| it.0 == guest).unwrap();
+        assert_eq!(leader.1, kernels);
+        // The program's two have the same, which is not the kernel's.
+        let others: Vec<_> = threads.iter().filter(|it| !as_kernel(it)).collect();
+        assert_eq!(others[0].1, others[1].1);
+        assert!(others[0].1 .0 >= kernels.0 && others[0].1 .2 <= kernels.2);
+        if kernels.1 != usual.1 {
+            assert_eq!((kernels.1, others[0].1 .1), (100_000, usual.1));
+        }
+    });
+}
+
 /// One line of a process's `/proc/<pid>/maps`.
 #[derive(Debug)]
 struct Mapped {

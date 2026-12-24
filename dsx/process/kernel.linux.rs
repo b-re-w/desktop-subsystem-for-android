@@ -166,14 +166,23 @@ pub struct Guest {
     /// The numbers the process has files by ([`Guest::give_file`]).
     file_numbers: Mutex<FileNumbers>,
     table: Table,
-    /// The host threads of the guest's threads, each by where its channel is in this process.
-    started: Mutex<BTreeMap<usize, u32>>,
+    started: Mutex<Threads>,
     /// The channels of the process's threads, closed when it ends.
     channels: Arc<Mutex<Vec<Weak<Channel>>>>,
     /// The kernel lets go of the process: its end is no news.
     let_go: Arc<AtomicBool>,
     _bell: Hearing,
     _end: Hearing,
+}
+
+/// The host threads of the guest's threads.
+#[derive(Default)]
+struct Threads {
+    /// Each by where its channel is in this process.
+    ids: BTreeMap<usize, u32>,
+    /// What they have beside the host's other programs. The process's two others act for the
+    /// kernel's process, and have what that has.
+    level: Option<Level>,
 }
 
 /// The process's memory, as the kernel changes it.
@@ -634,7 +643,14 @@ impl Guest {
             (thread.place()).ok_or_else(|| Error::other("the channel is not the process's"))?;
         let id = self.leader.start(address, channel)?;
         self.check_thread(id)?;
-        locked(&self.started).insert(std::ptr::from_ref(thread) as usize, id);
+        let mut started = locked(&self.started);
+        started.ids.insert(std::ptr::from_ref(thread) as usize, id);
+        // It began with what the thread has that made it, one of those that act for the kernel.
+        if let Some(level) = started.level {
+            if let Err(why) = crate::priority::give_thread(id as libc::pid_t, level) {
+                eprintln!("a thread of a guest process could not be made {level:?}: {why}");
+            }
+        }
         Ok(())
     }
 
@@ -776,7 +792,11 @@ impl crate::guests::Process for Guest {
 
     fn placed(&self, thread: &Channel, said: u32) -> u32 {
         let thread = std::ptr::from_ref(thread) as usize;
-        locked(&self.started).get(&thread).copied().unwrap_or(said)
+        locked(&self.started)
+            .ids
+            .get(&thread)
+            .copied()
+            .unwrap_or(said)
     }
 
     fn with_word(
@@ -819,12 +839,37 @@ impl crate::guests::Process for Guest {
 
     fn give_level(&self, level: Level) -> Result<()> {
         self.answers.give_level(level);
-        // Its number is no other process's as long as nobody waited for its end.
-        let mut child = locked(&self.child);
-        match child.try_wait()? {
-            Some(_) => Ok(()),
-            None => crate::priority::give(self.pid, level),
+        let mut started = locked(&self.started);
+        started.level = Some(level);
+        for &id in started.ids.values() {
+            // One that has ended has nothing to be given, and its number may be another's.
+            if self.check_thread(id).is_ok() {
+                crate::priority::give_thread(id as libc::pid_t, level)?;
+            }
         }
+        Ok(())
+    }
+
+    fn kernel_has(&self, level: Level) -> Result<()> {
+        let mapper = {
+            let held = self.memory.hold();
+            match held.memory.mapper.id() {
+                Ok(id) => id,
+                Err(error) => {
+                    self.cannot("say which thread maps", &error);
+                    return Ok(());
+                }
+            }
+        };
+        // The numbers are no other process's as long as nobody waited for its end.
+        let mut child = locked(&self.child);
+        if child.try_wait()?.is_none() {
+            // The leader is the process's first thread.
+            for thread in [self.pid, mapper] {
+                crate::priority::give_worker(thread, level)?;
+            }
+        }
+        Ok(())
     }
 
     fn own_read(&self, at: u64, guest: u64, into: &mut [u8]) -> Result<()> {
@@ -971,7 +1016,7 @@ impl crate::guests::Process for Guest {
     }
 
     fn thread_ended(&self, thread: &Arc<Channel>, host_at: Option<u64>) {
-        locked(&self.started).remove(&(Arc::as_ptr(thread) as usize));
+        (locked(&self.started).ids).remove(&(Arc::as_ptr(thread) as usize));
         if let Some(at) = host_at {
             self.memory.leaves(thread.clone(), at);
         }

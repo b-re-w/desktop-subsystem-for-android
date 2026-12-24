@@ -191,6 +191,12 @@ impl Mapper {
         Ok(())
     }
 
+    /// The thread's own number at the host.
+    pub(crate) fn id(&self) -> Result<libc::pid_t> {
+        let id = self.errands().call(libc::SYS_gettid, [0; 6])?;
+        Ok(id as libc::pid_t)
+    }
+
     /// Whether everything asked of the thread is done, or the process is gone.
     pub(crate) fn idle(&self) -> bool {
         self.errands().idle()

@@ -284,6 +284,12 @@ pub trait Process: Send + Sync + 'static {
     /// Gives the process what `level` stands for on the host. Called when it changes.
     fn give_level(&self, level: Level) -> std::io::Result<()>;
 
+    /// The kernel's process has `level` now. A host where threads of the process act for it gives them
+    /// that one, not the process's.
+    fn kernel_has(&self, _level: Level) -> std::io::Result<()> {
+        Ok(())
+    }
+
     /// Reads the bytes of the process's own memory that stand for those from byte `at` of the
     /// pool into `into`, inside one page. `guest` is where the kernel last mapped the page in
     /// the process, 0 when it did not say: a host whose processes hold their own pages at their
@@ -985,14 +991,21 @@ impl<H: Host> Guests<H> {
     pub fn work(&self, speed: Speed) {
         let before = std::mem::replace(&mut *locked(&self.speed), speed);
         let own = Level::of(State::Front, speed);
-        if own != Level::of(State::Front, before) {
+        let changes = own != Level::of(State::Front, before);
+        if changes {
             if let Err(why) = crate::priority::own(own) {
                 eprintln!("the kernel's process could not be made {own:?}: {why}");
             }
         }
         let spaces: Vec<_> = self.held().spaces.values().cloned().collect();
         for space in spaces {
-            self.level(&mut locked(&space));
+            let mut space = locked(&space);
+            if let Some(guest) = space.guest.as_ref().filter(|_| changes) {
+                if let Err(why) = guest.kernel_has(own) {
+                    eprintln!("what works for the kernel could not be made {own:?}: {why}");
+                }
+            }
+            self.level(&mut space);
         }
     }
 
