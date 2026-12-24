@@ -5,10 +5,11 @@ use crate::links::host::Busy;
 use crate::links::sockets::{self, last, number_of};
 use std::cell::UnsafeCell;
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::os::windows::io::OwnedSocket;
+use std::sync::{Arc, Mutex, PoisonError};
 use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::Networking::WinSock::{
-    listen, AcceptEx, IPPROTO_IPV6, IPV6_V6ONLY, SOCKADDR_STORAGE, SOCKET, SOL_SOCKET,
+    listen, AcceptEx, IPPROTO_IPV6, IPV6_V6ONLY, SOCKADDR_STORAGE, SOCKET, SOCK_STREAM, SOL_SOCKET,
     SO_UPDATE_ACCEPT_CONTEXT,
 };
 
@@ -29,6 +30,8 @@ pub(super) struct Socket {
     ipv6: bool,
     ipv6_alone: bool,
     told: Told,
+    /// Keep other programs from the port while this has it ([`sockets::have_alone`]).
+    taken: Mutex<Vec<OwnedSocket>>,
 }
 
 impl Socket {
@@ -44,7 +47,7 @@ impl Socket {
         if at.is_ipv6() {
             sockets::set(socket, IPPROTO_IPV6, IPV6_V6ONLY, &u32::from(ipv6_alone));
         }
-        sockets::have(socket, at)?;
+        let taken = sockets::have_alone(socket, at, SOCK_STREAM, ipv6_alone)?;
         let here = sockets::here(socket).ok_or_else(last)?;
         let this = Self {
             busy,
@@ -52,6 +55,7 @@ impl Socket {
             ipv6: at.is_ipv6(),
             ipv6_alone,
             told: Told(UnsafeCell::new([0; 2 * ADDRESS])),
+            taken: Mutex::new(taken),
         };
         Ok((this, here))
     }
@@ -94,6 +98,9 @@ impl Socket {
     /// The port is free from here on.
     pub(super) fn abandon(&self) {
         self.busy.abandon();
+        (self.taken.lock())
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
     }
 
     pub(super) fn close(&self) {

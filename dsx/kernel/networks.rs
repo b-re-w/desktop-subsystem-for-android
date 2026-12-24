@@ -121,7 +121,7 @@ fn follow(known: &Mutex<Known>) -> bool {
 }
 
 /// The host's networks as it says them now, those it would rather reach the internet by first.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 pub(crate) fn host_now() -> std::io::Result<Vec<Network>> {
     host::now()
 }

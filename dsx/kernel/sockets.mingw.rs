@@ -2,19 +2,22 @@
 
 use super::host::Busy;
 use super::{Carrier, Link, Setting};
+use crate::networks;
 use std::io;
-use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
+use std::os::windows::io::{AsRawSocket, FromRawSocket, OwnedSocket};
 use std::sync::{Arc, OnceLock};
 use windows_sys::core::GUID;
 use windows_sys::Win32::Foundation::{self as win32, HANDLE};
 use windows_sys::Win32::Networking::WinSock::{
     self as winsock, bind, closesocket, getpeername, getsockname, ioctlsocket, recv, setsockopt,
-    shutdown, WSAGetLastError, WSAIoctl, WSARecv, WSAStartup, AF_INET, AF_INET6, FIONBIO, IN6_ADDR,
-    IN6_ADDR_0, IN_ADDR, IN_ADDR_0, IPPROTO_TCP, LINGER, LPFN_CONNECTEX, SD_SEND,
-    SIO_GET_EXTENSION_FUNCTION_POINTER, SOCKADDR, SOCKADDR_IN, SOCKADDR_IN6, SOCKADDR_IN6_0,
-    SOCKADDR_STORAGE, SOCKET, SOCKET_ERROR, SOL_SOCKET, SO_KEEPALIVE, SO_LINGER,
-    SO_UPDATE_CONNECT_CONTEXT, TCP_KEEPCNT, TCP_KEEPIDLE, TCP_KEEPINTVL, TCP_NODELAY, WSABUF,
-    WSADATA, WSAEACCES, WSAID_CONNECTEX,
+    shutdown, WSAGetLastError, WSAIoctl, WSARecv, WSASocketW, WSAStartup, AF_INET, AF_INET6,
+    FIONBIO, IN6_ADDR, IN6_ADDR_0, INVALID_SOCKET, IN_ADDR, IN_ADDR_0, IPPROTO_IPV6, IPPROTO_TCP,
+    IPV6_V6ONLY, LINGER, LPFN_CONNECTEX, SD_SEND, SIO_GET_EXTENSION_FUNCTION_POINTER, SOCKADDR,
+    SOCKADDR_IN, SOCKADDR_IN6, SOCKADDR_IN6_0, SOCKADDR_STORAGE, SOCKET, SOCKET_ERROR, SOL_SOCKET,
+    SO_EXCLUSIVEADDRUSE, SO_KEEPALIVE, SO_LINGER, SO_UPDATE_CONNECT_CONTEXT, TCP_KEEPCNT,
+    TCP_KEEPIDLE, TCP_KEEPINTVL, TCP_NODELAY, WSABUF, WSADATA, WSAEACCES, WSAID_CONNECTEX,
+    WSA_FLAG_NO_HANDLE_INHERIT,
 };
 
 /// The version of the host's sockets this asks for: 2.2.
@@ -359,6 +362,94 @@ pub(crate) fn have(socket: usize, at: SocketAddr) -> Result<(), i32> {
         WSAEACCES => Err(IN_USE),
         error => Err(error_number(error as u32)),
     }
+}
+
+/// Has `socket`, one of `sort` (`SOCK_STREAM` or `SOCK_DGRAM`), have the address `at`, where no
+/// other program is reached then.
+///
+/// Windows gives a program every address of a port that another has at one of them, and whoever
+/// comes to that one reaches the other. Only a socket that is to be alone is refused then. It is
+/// refused as well when the other has the port at localhost only, where nobody comes to the guest
+/// from. So the port is then taken at each of the computer's addresses first, which is refused
+/// where another has it. Who keeps the sockets that are returned keeps others from taking it there
+/// later: a connection goes to who listens, not to one of these. A datagram would go to them.
+pub(crate) fn have_alone(
+    socket: usize,
+    at: SocketAddr,
+    sort: i32,
+    ipv6_alone: bool,
+) -> Result<Vec<OwnedSocket>, i32> {
+    set(socket, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, &1u32);
+    match have(socket, at) {
+        Err(IN_USE) if at.ip().is_unspecified() && at.port() != 0 => {}
+        had => return had.map(|()| Vec::new()),
+    }
+    let mut taken = Vec::new();
+    let both = at.is_ipv6() && !ipv6_alone;
+    if both {
+        // Another's socket for every address of one kind does not keep one for both kinds out,
+        // and has who comes to an address of its kind.
+        for every in [
+            IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+            IpAddr::V6(Ipv6Addr::UNSPECIFIED),
+        ] {
+            taken.push(take(SocketAddr::new(every, at.port()), sort, false)?);
+        }
+    }
+    for network in networks::host_now().map_err(number_of)? {
+        let here = match network.address {
+            IpAddr::V4(ip) if both || at.is_ipv4() => SocketAddrV4::new(ip, at.port()).into(),
+            IpAddr::V6(ip) if at.is_ipv6() => {
+                let scope = if ip.is_unicast_link_local() {
+                    network.index
+                } else {
+                    0
+                };
+                SocketAddrV6::new(ip, at.port(), 0, scope).into()
+            }
+            _ => continue,
+        };
+        match take(here, sort, true) {
+            Ok(it) => taken.push(it),
+            // The computer has just left that network.
+            Err(NO_ADDRESS) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    set(socket, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, &0u32);
+    have(socket, at)?;
+    Ok(taken)
+}
+
+/// The kernel's error number for an address that is not this computer's (`EADDRNOTAVAIL`).
+const NO_ADDRESS: i32 = 99;
+
+/// A socket of this process's that has `at` and does nothing with it.
+fn take(at: SocketAddr, sort: i32, alone: bool) -> Result<OwnedSocket, i32> {
+    let family = if at.is_ipv6() { AF_INET6 } else { AF_INET };
+    // SAFETY: the call takes values only.
+    let socket = unsafe {
+        WSASocketW(
+            family.into(),
+            sort,
+            0,
+            std::ptr::null(),
+            0,
+            WSA_FLAG_NO_HANDLE_INHERIT,
+        )
+    };
+    if socket == INVALID_SOCKET {
+        return Err(error_number(last_error() as u32));
+    }
+    // SAFETY: made just now, and nobody else's.
+    let socket = unsafe { OwnedSocket::from_raw_socket(socket as _) };
+    let number = socket.as_raw_socket() as SOCKET;
+    if at.is_ipv6() {
+        set(number, IPPROTO_IPV6, IPV6_V6ONLY, &1u32);
+    }
+    set(number, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, &u32::from(alone));
+    have(number, at)?;
+    Ok(socket)
 }
 
 /// Has `link` be the connection that `socket` is already, and returns whose it is.

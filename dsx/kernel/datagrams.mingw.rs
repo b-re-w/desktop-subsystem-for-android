@@ -13,8 +13,8 @@ use windows_sys::Win32::Networking::WinSock::{
     IPV6_DONTFRAG, IPV6_DROP_MEMBERSHIP, IPV6_MREQ, IPV6_MULTICAST_HOPS, IPV6_MULTICAST_IF,
     IPV6_MULTICAST_LOOP, IPV6_V6ONLY, IP_ADD_MEMBERSHIP, IP_DONTFRAGMENT, IP_DROP_MEMBERSHIP,
     IP_MREQ, IP_MULTICAST_IF, IP_MULTICAST_LOOP, IP_MULTICAST_TTL, MSG_PEEK, SIO_UDP_CONNRESET,
-    SOCKADDR_STORAGE, SOCKET, SOCKET_ERROR, SOL_SOCKET, SO_BROADCAST, SO_RCVBUF, SO_REUSEADDR,
-    WSABUF,
+    SOCKADDR_STORAGE, SOCKET, SOCKET_ERROR, SOCK_DGRAM, SOL_SOCKET, SO_BROADCAST, SO_RCVBUF,
+    SO_REUSEADDR, WSABUF,
 };
 
 pub(super) struct Socket {
@@ -66,7 +66,13 @@ impl Socket {
         if wanted.shared {
             sockets::set(socket, SOL_SOCKET, SO_REUSEADDR, &1u32);
         }
-        take_address(at, wanted, |at| sockets::have(socket, at))?;
+        take_address(at, wanted, |at| {
+            if wanted.shared {
+                return sockets::have(socket, at);
+            }
+            // What was taken for it would get its datagrams, so nothing of that is kept.
+            sockets::have_alone(socket, at, SOCK_DGRAM, wanted.ipv6_alone).map(drop)
+        })?;
         let mut at_once = 1;
         // SAFETY: a word of this function's.
         if unsafe { ioctlsocket(socket, FIONBIO, &mut at_once) } != 0 {
