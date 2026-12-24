@@ -800,6 +800,11 @@ fn run_with(name: &str, program: &[u8], options: &[&str], line: &str) -> String 
     let said = String::from_utf8_lossy(&said);
     let told = String::from_utf8_lossy(&told);
     println!("{said}\n{told}\nthe kernel's process ended: {status:?}");
+    // A status has room for one of the two, and the number of an error may be any.
+    let wrong = said.lines().find_map(|line| line.split_once(WRONG));
+    if let Some((_, step)) = wrong {
+        panic!("{WRONG}{step}: its status is the number of the error the step had");
+    }
     said.into_owned()
 }
 
@@ -845,6 +850,9 @@ mod number {
     pub const PIPE2: u64 = 59;
 }
 
+/// What a program says before the number of the step that did not find what it should.
+const WRONG: &str = "the program went wrong at step";
+
 /// A program written as its steps. Each step has one result, which the next looks at.
 #[derive(Default)]
 struct Steps(Vec<u8>);
@@ -864,6 +872,28 @@ impl Steps {
         }
         self.put(0, number);
         self.0.extend([0x0f, 0x05]);
+    }
+
+    /// Writes `text`, and ends the process with the last result taken from 0 as its status: the
+    /// number of the error, if it was one.
+    fn fail(&mut self, text: &[u8]) {
+        // mov r12, rax
+        self.0.extend([0x49, 0x89, 0xc4]);
+        self.put(7, 1);
+        // lea rsi, [rip + what is between here and the text]
+        self.0.extend([0x48, 0x8d, 0x35]);
+        let between = self.0.len();
+        self.0.extend([0; 4]);
+        self.put(2, text.len() as u64);
+        self.put(0, number::WRITE);
+        self.0.extend([0x0f, 0x05]);
+        // mov rdi, r12; neg rdi
+        self.0.extend([0x4c, 0x89, 0xe7, 0x48, 0xf7, 0xdf]);
+        self.put(0, number::EXIT_GROUP);
+        self.0.extend([0x0f, 0x05]);
+        let past = (self.0.len() - between - 4) as u32;
+        self.0[between..between + 4].copy_from_slice(&past.to_le_bytes());
+        self.0.extend(text);
     }
 
     /// The byte at `address`.
@@ -927,6 +957,30 @@ impl Steps {
         self.word(0xd400_0001);
     }
 
+    /// Writes `text`, and ends the process with the last result taken from 0 as its status: the
+    /// number of the error, if it was one.
+    fn fail(&mut self, text: &[u8]) {
+        // mov x19, x0
+        self.word(0xaa00_03f3);
+        self.put(0, 1);
+        let from = self.0.len();
+        self.word(0);
+        self.put(2, text.len() as u64);
+        self.put(8, number::WRITE);
+        // svc #0
+        self.word(0xd400_0001);
+        // neg x0, x19
+        self.word(0xcb13_03e0);
+        self.put(8, number::EXIT_GROUP);
+        self.word(0xd400_0001);
+        // adr x1, the text, which is a multiple of four away
+        let past = (self.0.len() - from) as u32 / 4;
+        let adr = 0x1000_0001 | past << 5;
+        self.0[from..from + 4].copy_from_slice(&adr.to_le_bytes());
+        self.0.extend(text);
+        self.0.resize(self.0.len().next_multiple_of(4), 0);
+    }
+
     /// The byte at `address`.
     fn read(&mut self, address: u64) {
         self.put(9, address);
@@ -964,10 +1018,11 @@ impl Steps {
 }
 
 impl Steps {
-    /// Ends the process with the status `otherwise` where the result is not `value`.
-    fn expect(&mut self, value: u64, otherwise: u64) {
+    /// Says that the step `step` went wrong where the result is not `value`, and ends the process
+    /// with the number of the error as its status ([`Steps::fail`]).
+    fn expect(&mut self, value: u64, step: u64) {
         let mut end = Steps::default();
-        end.call(number::EXIT_GROUP, &[otherwise]);
+        end.fail(format!("{WRONG} {step}\n").as_bytes());
         self.branch(value, false, &end);
     }
 }
@@ -1142,7 +1197,7 @@ fn fr49_a_devices_memory_outlives_a_fork_and_goes_with_its_map() {
     let said = run("guest-device", &device_program(minor));
     assert!(
         said.contains(std::str::from_utf8(SAID).unwrap().trim_end()),
-        "a step of the program did not find what it should: its status says which"
+        "the program did not come to its end"
     );
     let left = std::fs::read(&node).unwrap();
     assert_eq!(left[1..4], WRITTEN, "the processes used another memory");
@@ -1159,7 +1214,7 @@ const MARK: usize = 8;
 /// and one that a new process shares until it is written. Then a thread sleeps on a futex that is
 /// not private while the disk's first page is read straight into the futex's page, which takes the
 /// page into the guest's kernel and back, and a wake has to find the thread. It ends with
-/// [`STATUS`], or with the number of the step that went wrong.
+/// [`STATUS`], or says the step that went wrong.
 fn memory_program() -> Vec<u8> {
     const HERE: u64 = -100i64 as u64;
     const PAGE: u64 = 4096;
@@ -1292,7 +1347,7 @@ fn fr49_a_passed_call_finds_the_programs_memory_and_a_wake_its_thread_wherever_t
             "Attempted to kill init! exitcode=0x{:08x}",
             u32::from(STATUS) << 8
         )),
-        "a step of the program did not find what it should: its status says which"
+        "the program did not come to its end"
     );
 }
 
@@ -1306,7 +1361,7 @@ fn socket_address(at: std::net::SocketAddrV4) -> [u8; 16] {
 }
 
 /// A program that listens and takes datagrams at every address of `port`, connects to `caller` to
-/// say so, and writes [`SAID`] to who comes. It ends with [`STATUS`], or with the number of the step
+/// say so, and writes [`SAID`] to who comes. It ends with [`STATUS`], or says the step
 /// that went wrong.
 fn listening_program(port: u16, caller: std::net::SocketAddrV4) -> Vec<u8> {
     let every = std::net::SocketAddrV4::new(std::net::Ipv4Addr::UNSPECIFIED, port);
@@ -1380,7 +1435,7 @@ fn fr28_a_guest_program_listens_at_a_port_the_host_has_at_localhost() {
             "Attempted to kill init! exitcode=0x{:08x}",
             u32::from(STATUS) << 8
         )),
-        "a step of the program did not find what it should: its status says which"
+        "the program did not come to its end"
     );
     let heard = heard.recv_timeout(Duration::from_secs(10)).unwrap();
     assert_eq!(heard.unwrap(), SAID);
@@ -1389,7 +1444,7 @@ fn fr28_a_guest_program_listens_at_a_port_the_host_has_at_localhost() {
 /// A program that opens a card of the guest kernel's own, `card`, and the host's render node of
 /// minor number `node`, by their numbers, and finds both under their names in /sys. The guest's
 /// kernel answers for the card, and the node's memory is the host's. It ends with [`STATUS`], or
-/// with the number of the step that went wrong.
+/// says the step that went wrong.
 fn numbers_program(node: u64, card: u64) -> Vec<u8> {
     const HERE: u64 = -100i64 as u64;
     const PAGE: u64 = 4096;
@@ -1470,6 +1525,6 @@ fn fr49_the_hosts_render_node_and_a_card_of_the_guests_have_their_own_numbers() 
             "Attempted to kill init! exitcode=0x{:08x}",
             u32::from(STATUS) << 8
         )),
-        "a step of the program did not find what it should: its status says which"
+        "the program did not come to its end"
     );
 }
