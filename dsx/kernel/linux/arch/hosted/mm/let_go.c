@@ -16,27 +16,28 @@
  * The inodes and names that nobody holds go by the same rule, by their own marks. An inode that has
  * pages stays with them.
  *
- * What the last program read has to go as well, without anybody saying again that nobody looks. The
- * kernel itself says when a disk came to rest: its writeback ends with nothing left to write, which
- * is about half a minute after the last change of a file. The first time that happens after the host's
- * word, there is one more pass. What is still there then is not used by anybody since the host's
- * word. A guest that writes on and on has no such moment; nothing here waits for one, and the host
- * has other occasions to say its word again. When its memory is short, what is left goes at once
- * (shortage.c), since each page that stayed is on the list that goes first.
+ * What the last program used has to go as well, and that no other program followed is a thing only
+ * time can say. So a pass that kept something has one more follow it, LATER, which the host's next
+ * word moves on. That one is the last until the host says its word again: at rest nothing here wakes.
+ * It may find a shell open, whose files were used since then and stay. When the host's memory is
+ * short before, what is left goes at once (shortage.c), since each page that stayed is on the list
+ * that goes first.
  *
  * Android is not started so: its apps' files are the host's to keep, and its own disk is small.
  */
 
-#include <linux/backing-dev.h>
 #include <linux/dax.h>
 #include <linux/fs.h>
 #include <linux/init.h>
+#include <linux/list_lru.h>
 #include <linux/memcontrol.h>
 #include <linux/mm.h>
+#include <linux/mutex.h>
 #include <linux/nodemask.h>
 #include <linux/pagemap.h>
 #include <linux/pagevec.h>
 #include <linux/sched.h>
+#include <linux/shrinker.h>
 #include <linux/string.h>
 #include <linux/swap.h>
 #include <linux/vmstat.h>
@@ -45,13 +46,23 @@
 #include <asm/host.h>
 #include <asm/report.h>
 
+#include "../../../fs/internal.h"
 #include "../../../mm/internal.h"
 
 static bool files __read_mostly;
-/* The host's word came, and the pass for it did not begin. */
-static bool asked;
-/* A pass for the host's word is over, and no disk came to rest since. */
-static bool once_more;
+
+/*
+ * Linux writes a change of a file to the disk once it is 30 seconds old, and looks for such changes
+ * every 5. By now it has written what the last program changed, by itself, and that can go too.
+ */
+#define LATER	(40 * HZ)
+
+struct pass {
+	/* Nobody said anything since the pass before it. */
+	bool is_last;
+	/* Something may go the next time. */
+	bool kept;
+};
 
 static int __init let_go_ask(char *what)
 {
@@ -71,13 +82,18 @@ static bool was_used(struct folio *folio)
 	return true;
 }
 
-static void drop_unused(struct address_space *mapping)
+static void drop_unused(struct address_space *mapping, struct pass *pass)
 {
 	struct folio_batch batch;
 	pgoff_t next = 0;
 	unsigned int at;
 
-	/* What is on its way to the disk can go once it is there. */
+	/*
+	 * Only what the disk has can go. The last pass finds changes that it does not have when the
+	 * computer slept meanwhile or the disk is slow: Linux is about to write them, and does now.
+	 */
+	if (pass->is_last)
+		filemap_flush(mapping);
 	filemap_fdatawait_keep_errors(mapping);
 	folio_batch_init(&batch);
 	while (filemap_get_folios(mapping, &next, ULONG_MAX, &batch)) {
@@ -87,11 +103,13 @@ static void drop_unused(struct address_space *mapping)
 			/* A file that is only in memory has no other copy. */
 			if (folio_mapped(folio) || folio_test_swapbacked(folio))
 				continue;
-			if (was_used(folio) || !folio_trylock(folio))
+			if (was_used(folio) || !folio_trylock(folio)) {
+				pass->kept = true;
 				continue;
+			}
 			/* Nor does one that is held or changed go. */
-			if (folio->mapping == mapping)
-				mapping_evict_folio(mapping, folio);
+			if (folio->mapping == mapping && !mapping_evict_folio(mapping, folio))
+				pass->kept = true;
 			folio_unlock(folio);
 		}
 		folio_batch_release(&batch);
@@ -100,7 +118,7 @@ static void drop_unused(struct address_space *mapping)
 }
 
 /* Goes through the inodes as drop_pagecache_sb() does. */
-static void drop_files(struct super_block *sb, void *unused)
+static void drop_files(struct super_block *sb, void *pass)
 {
 	struct inode *inode, *last = NULL;
 
@@ -118,7 +136,7 @@ static void drop_files(struct super_block *sb, void *unused)
 
 		/* The pages of such a file are the host's (disk.c). */
 		if (!dax_mapping(inode->i_mapping))
-			drop_unused(inode->i_mapping);
+			drop_unused(inode->i_mapping, pass);
 		/* The one held keeps the place in the list. */
 		iput(last);
 		last = inode;
@@ -144,28 +162,75 @@ static void drop_names(void)
 	}
 }
 
-static void drop(struct work_struct *work)
+/*
+ * A name holds its inode, which nobody can have used either when its last name went just now. The
+ * look above took place before that, and there may be no other.
+ */
+static void drop_inodes(struct super_block *sb, void *unused)
 {
-	bool by_host = xchg(&asked, false);
+	struct shrink_control look = { .gfp_mask = GFP_KERNEL };
+
+	for_each_online_node(look.nid) {
+		look.memcg = mem_cgroup_iter(NULL, NULL, NULL);
+		do {
+			look.nr_to_scan = list_lru_shrink_count(&sb->s_inode_lru, &look);
+			if (look.nr_to_scan)
+				prune_icache_sb(sb, &look);
+			cond_resched();
+		} while ((look.memcg = mem_cgroup_iter(NULL, look.memcg, NULL)));
+	}
+}
+
+/* One pass at a time. */
+static DEFINE_MUTEX(passing);
+
+/* Whether something was kept that may go the next time. */
+static bool drop(bool is_last)
+{
+	struct pass pass = { .is_last = is_last };
 
 	/* Pages that were read just now wait on lists of the processors, which hold them. */
 	lru_add_drain_all();
-	iterate_supers(drop_files, NULL);
+	iterate_supers(drop_files, &pass);
 	drop_names();
+	iterate_supers(drop_inodes, NULL);
 	/* /proc/vmstat says how often. */
 	count_vm_event(DROP_PAGECACHE);
 	count_vm_event(DROP_SLAB);
 	hosted_small_let_go();
-	WRITE_ONCE(once_more, by_host);
+	return pass.kept;
 }
 
-static DECLARE_WORK(dropping, drop);
+static void drop_last(struct work_struct *work);
+static DECLARE_DELAYED_WORK(last, drop_last);
+
+static void drop_last(struct work_struct *work)
+{
+	mutex_lock(&passing);
+	/* The host's word came as this one was due, which moved it on: what was just used stays. */
+	if (!delayed_work_pending(&last))
+		drop(true);
+	mutex_unlock(&passing);
+}
+
+static void drop_now(struct work_struct *work)
+{
+	mutex_lock(&passing);
+	if (drop(false))
+		mod_delayed_work(system_unbound_wq, &last, LATER);
+	else
+		cancel_delayed_work(&last);
+	mutex_unlock(&passing);
+}
+
+static DECLARE_WORK(dropping, drop_now);
 
 /* Asked again before it began, it makes one pass; while it goes on, one more after it. */
 void hosted_let_go_interrupt(void)
 {
 	if (READ_ONCE(files)) {
-		WRITE_ONCE(asked, true);
+		/* First, so that the last one does not come between this and the pass for it. */
+		mod_delayed_work(system_unbound_wq, &last, LATER);
 		queue_work(system_unbound_wq, &dropping);
 	} else {
 		hosted_small_let_go();
@@ -173,54 +238,30 @@ void hosted_let_go_interrupt(void)
 }
 
 #ifdef CONFIG_HOSTED_TEST_MEMORY
-/* The test says itself when a disk rests: one that does meanwhile would be counted. */
-static bool testing;
-
-static bool in_test(void)
+bool hosted_let_go_test_files(bool now)
 {
-	return READ_ONCE(testing);
-}
-#else
-static bool in_test(void)
-{
-	return false;
-}
-#endif
-
-/* A disk came to rest. */
-static void rests(void)
-{
-	if (READ_ONCE(once_more) && xchg(&once_more, false))
-		queue_work(system_unbound_wq, &dropping);
-}
-
-/* The writeback of a disk, each time it wakes (--wrap in the Makefile). */
-void __real_wb_workfn(struct work_struct *work);
-void __wrap_wb_workfn(struct work_struct *work);
-void __wrap_wb_workfn(struct work_struct *work)
-{
-	struct bdi_writeback *wb = container_of(to_delayed_work(work), struct bdi_writeback, dwork);
-
-	__real_wb_workfn(work);
-	/* It wakes again by itself while there is something left. */
-	if (!bdi_has_dirty_io(wb->bdi) && !in_test())
-		rests();
-}
-
-#ifdef CONFIG_HOSTED_TEST_MEMORY
-bool hosted_let_go_test(bool on, bool now)
-{
-	WRITE_ONCE(testing, on);
+	if (!now)
+		cancel_delayed_work_sync(&last);
 	return xchg(&files, now);
-}
-
-void hosted_let_go_test_rests(void)
-{
-	rests();
 }
 
 void hosted_let_go_test_wait(void)
 {
 	flush_work(&dropping);
+}
+
+bool hosted_let_go_test_waits(void)
+{
+	return delayed_work_pending(&last);
+}
+
+void hosted_let_go_test_last(bool is_moved)
+{
+	if (is_moved) {
+		drop_last(&last.work);
+		return;
+	}
+	mod_delayed_work(system_unbound_wq, &last, 0);
+	flush_delayed_work(&last);
 }
 #endif

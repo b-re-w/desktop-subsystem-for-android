@@ -10,9 +10,9 @@
  * nfr2_a_guest_nobody_looks_at_drops_the_files_nothing_used_since
  *
  * Then the host says that nobody looks. A guest that keeps files keeps them. One that was started to
- * let go of them keeps those that were used since the last time, however often that is, and what was
- * used by the last word goes when a disk comes to rest after it, once. The changed page stays, and
- * so does one that somebody holds.
+ * let go of them keeps those that were used since the last time, however often that is. What was not
+ * used since the last word goes in the one pass that comes some time after it, but not when a new
+ * word came as that was due. The changed page stays, and so does one that somebody holds.
  */
 
 #include <linux/anon_inodes.h>
@@ -95,13 +95,6 @@ static unsigned long __init nobody_looks(struct address_space *mapping)
 	return there(mapping, 0, 2 * PAGES);
 }
 
-static unsigned long __init disk_rests(struct address_space *mapping)
-{
-	hosted_let_go_test_rests();
-	hosted_let_go_test_wait();
-	return there(mapping, 0, 2 * PAGES);
-}
-
 static void __init use(struct address_space *mapping, unsigned long count)
 {
 	pgoff_t at;
@@ -120,16 +113,17 @@ static void __init use(struct address_space *mapping, unsigned long count)
 
 static void __init let_go_test(struct address_space *mapping)
 {
-	unsigned long had, kept, first, again, rested, later, last, passes, told;
-	bool files = hosted_let_go_test(true, false), changed;
+	unsigned long had, kept, first, again, moved, later, last, passes, told;
+	bool files = hosted_let_go_test_files(false), changed, waits;
 	struct folio *held;
 
 	/* What a command reads: some pages that were there and some that were not. */
 	use(mapping, USED);
 	had = there(mapping, 0, 2 * PAGES);
 	kept = nobody_looks(mapping);
+	waits = !hosted_let_go_test_waits();
 
-	hosted_let_go_test(true, true);
+	hosted_let_go_test_files(true);
 	hosted_report_round_now();
 	passes = hosted_small_passes();
 	nobody_looks(mapping);
@@ -137,24 +131,32 @@ static void __init let_go_test(struct address_space *mapping)
 	/* The same command again and again finds its pages, and nothing else is left. */
 	use(mapping, USED);
 	again = nobody_looks(mapping);
-	/* Then nobody does anything, and a disk comes to rest, for the first time and once more. */
+	/* The last pass was due as that word came. It is still to come. */
+	hosted_let_go_test_last(true);
+	moved = there(mapping, 0, 2 * PAGES);
+	waits &= hosted_let_go_test_waits();
+	/* It comes as another shell is open, which used half of the pages, and none follows it. */
 	use(mapping, USED / 2);
 	held = filemap_get_folio(mapping, USED - 1);
-	rested = disk_rests(mapping);
-	later = disk_rests(mapping);
+	hosted_let_go_test_last(false);
+	later = there(mapping, 0, 2 * PAGES);
+	waits &= !hosted_let_go_test_waits();
+	/* The next word has one follow again. */
 	last = nobody_looks(mapping);
+	waits &= hosted_let_go_test_waits();
 	changed = there(mapping, CHANGED, 1);
-	hosted_let_go_test(false, files);
+	hosted_let_go_test_files(false);
+	hosted_let_go_test_files(files);
 	hosted_report_round_now();
 	told = hosted_small_passes();
 	/* The changed page is among all but the first count. */
-	pr_info("hosted_let_go: %s: of %lu pages %lu stayed as the host said that nobody looks; where files go too, all %lu of %lu that were used stayed, %lu when they were used again, %lu once a disk rested with half used, %lu as it rested again, and %lu at the last word, the changed one %s (passes %lu, then %lu)\n",
+	pr_info("hosted_let_go: %s: of %lu pages %lu stayed as the host said that nobody looks; where files go too, all %lu of %lu that were used stayed, %lu when they were used again, %lu as the last pass was moved on, %lu after it with half used, and %lu at the next word, the changed one %s; the last pass waited %s (passes %lu, then %lu)\n",
 		!IS_ERR(held) && had > USED && kept == had && first == USED && again == USED + 1 &&
-				rested == USED / 2 + 2 && later == rested && last == 2 &&
-				changed && told > passes ?
+				moved == again && later == USED / 2 + 2 && last == 2 && changed &&
+				waits && told > passes ?
 			"PASSED" : "FAILED",
-		had, kept, first, USED, again, rested, later, last, changed ? "too" : "not",
-		passes, told);
+		had, kept, first, USED, again, moved, later, last, changed ? "too" : "not",
+		waits ? "when it should" : "when it should not, or did not", passes, told);
 	if (!IS_ERR(held))
 		folio_put(held);
 }
