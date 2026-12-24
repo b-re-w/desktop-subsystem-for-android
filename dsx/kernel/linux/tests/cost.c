@@ -419,6 +419,55 @@ static void time_pages(word rounds)
 	tell("a page mapped, touched and unmapped", rounds, 20000);
 }
 
+/*
+ * A thousand steps of plain work, which asks the kernel for nothing: integer steps, then reads of
+ * one word in each page of so much memory, each of which says where the next one is.
+ */
+static void time_work(word rounds, word most)
+{
+	static const struct {
+		word pages;
+		const char *what;
+	} walks[] = {
+		{ 512, "1000 reads, one a page, over 2 MiB" },
+		{ 8192, "1000 reads, one a page, over 32 MiB" },
+		{ 65536, "1000 reads, one a page, over 256 MiB" },
+	};
+	word at, step, from, walk;
+
+	for (at = 0; at < rounds; at++) {
+		from = counter();
+		steps(1000);
+		took[at] = counter() - from;
+	}
+	tell("1000 integer steps", rounds, 1000);
+	for (walk = 0; walk < sizeof(walks) / sizeof(walks[0]); walk++) {
+		word pages = walks[walk].pages;
+		char *memory;
+		word *next;
+
+		if (pages > most)
+			break;
+		memory = map(pages, READ_WRITE);
+		/* An odd number of pages on is no stride a processor foresees, and meets every page. */
+		for (at = 0; at < pages; at++) {
+			word to = (at + 2531) % pages;
+
+			*(word *)(memory + at * PAGE + at % 61 * 64) =
+				(word)(memory + to * PAGE + to % 61 * 64);
+		}
+		next = (word *)memory;
+		for (at = 0; at < rounds; at++) {
+			from = counter();
+			for (step = 0; step < 1000; step++)
+				next = (word *)*(volatile word *)next;
+			took[at] = counter() - from;
+		}
+		tell(walks[walk].what, rounds, 10000);
+		must(call(MUNMAP, (long)memory, (long)(pages * PAGE), 0, 0, 0, 0), "munmap");
+	}
+}
+
 /* A process that ends at once, or one that runs this program for it, `rounds` times. */
 static void time_processes(char *own, char **environment, word rounds, const char *made,
 			   const char *all, const char *run)
@@ -566,6 +615,7 @@ void begin(word *start)
 	put("cost: nanoseconds                                 ");
 	put("  10th/100     median   90th/100       mean  >20us");
 	say();
+	time_work(ROUNDS / part, part == 1 ? 65536 : 512);
 	time_calls(ROUNDS / part);
 	time_wakes(ROUNDS / 2 / part);
 	time_pages(2000 / part);
