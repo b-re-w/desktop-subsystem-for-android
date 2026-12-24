@@ -3,7 +3,7 @@
 
 // The page is in x19, the turn it saw last in w20, the pipe in x21. While it carries orders out,
 // x22 counts those left and x23 is at the next, then at the bell to ring; while it waits awake, x23 is
-// when it began to. The stack pointer is 0 all along: a thread that comes back from a call with another
+// when it began to. How many were left when one failed last is in x25. The stack pointer is 0 all along: a thread that comes back from a call with another
 // one is new, and goes on at 7. The calls that are no order's have the mark in x5 by which the filter of
 // a guest's thread knows them.
 use dsx_syscall::pass::MARKED;
@@ -54,6 +54,7 @@ std::arch::global_asm!(
     "mov w20, w9",
     "ldr x22, [x19, #8]",
     "add x23, x19, #64",
+    "cbz x22, 17f",
     "4:",
     "ldr x8, [x23]",
     "ldp x0, x1, [x23, #8]",
@@ -72,6 +73,7 @@ std::arch::global_asm!(
     "add x23, x19, #24",
     "b 16f",
     "5:",
+    "mov x25, x22",
     "add x23, x19, #40",
     // The result as a length of 11 bits, and one more with the rest where that is not 0, which the
     // first says with its bit 11: an error, a small value, or 0 for a large one.
@@ -109,6 +111,11 @@ std::arch::global_asm!(
     "mov x2, #8",
     "svc #0",
     "b 2b",
+    // No order at all: how many were left when one failed last.
+    "17:",
+    "mov x0, x25",
+    "add x23, x19, #24",
+    "b 16b",
     // A new thread. It takes its filters one by one, and touches its stack only after.
     "7:",
     "add x24, x19, #4096",

@@ -402,8 +402,9 @@ impl Memory {
         if error.kind() == ErrorKind::BrokenPipe {
             return;
         }
+        let call = (self.mapper.named(error)).map_or(String::new(), |call| format!(", of {call}"));
         eprintln!(
-            "the host process {} of a guest process ends, as it could not {what}: {error}",
+            "the host process {} of a guest process ends, as it could not {what}: {error}{call}",
             self.pid
         );
         // It fails, or does nothing, for a process that has ended.
@@ -993,7 +994,10 @@ impl crate::guests::Process for Guest {
         let mut held = self.memory.hold();
         // Whatever the guest's old program was given goes with it.
         self.table.descriptors().clear();
-        let gone = held.space.clear().and_then(|()| self.leader.renew());
+        let gone = held.space.clear().and_then(|()| {
+            let renewed = self.leader.renew();
+            renewed.map_err(|error| self.leader.named(error))
+        });
         held.changes = Changes::new(self.pool.clone(), queue_at, queue_pages);
         if let Err(error) = &gone {
             self.cannot("let go of its old program", error);
@@ -1176,7 +1180,7 @@ impl crate::guests::Process for Guest {
 
     fn drop_own(&self, _thread: &Channel, own: u64) {
         if let Err(error) = self.leader.take_lent(own) {
-            self.cannot("close a file it was lent", &error);
+            self.cannot("close a file it was lent", &self.leader.named(error));
         }
     }
 
@@ -1191,13 +1195,13 @@ impl crate::guests::Process for Guest {
         match self.leader.keeps(fd, rights) {
             Ok(true) => table.set(fd, rights),
             Ok(false) => {}
-            Err(error) => self.cannot("close a file of the guest's", &error),
+            Err(error) => self.cannot("close a file of the guest's", &self.leader.named(error)),
         }
     }
 
     fn pass_close(&self, _thread: &Channel, fd: u64) {
         if let Err(error) = self.leader.close(fd) {
-            self.cannot("close a file of the guest's", &error);
+            self.cannot("close a file of the guest's", &self.leader.named(error));
         }
     }
 

@@ -25,6 +25,9 @@
 //! - **An errand that nobody waits for** ([`Errands::leave`]) has the thread ring a bell after its
 //!   answer, which the kernel's process reads before the next errand. Where only a failure is news, it
 //!   rings for that alone ([`Errands::leave_quietly`]).
+//! - **Which call failed** the thread says when it is asked next, which is what no order at all
+//!   means: how many were left. So an error costs no more than any answer, and what cannot be mended is
+//!   still told by its call ([`Errands::named`]).
 //! - **A descriptor** goes over a Unix socket. The message that the thread's recvmsg() or sendmsg()
 //!   names is in the page too ([`Errands::take`], [`Errands::give`]).
 //! - **A new thread** of the guest is made by an order too (`clone` with a stack of its own). It
@@ -151,10 +154,50 @@ pub struct Theirs {
 struct Waiting {
     /// Orders written and not told yet.
     orders: usize,
-    /// The thread was told some whose answer nobody has read ([`Errands::leave`]).
-    owed: bool,
+    /// How many the thread was told whose answer nobody has read ([`Errands::leave`]).
+    owed: usize,
+    /// The call that failed last, until another errand is done.
+    failed: Option<Failed>,
     /// The process is stopped, or about to be ([`Errands::end`]).
     over: bool,
+}
+
+/// A call that failed.
+struct Failed {
+    number: u64,
+    arguments: [u64; 6],
+    error: i32,
+}
+
+impl std::fmt::Display for Failed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        const NAMES: [(libc::c_long, &str); 16] = [
+            (libc::SYS_mmap, "mmap"),
+            (libc::SYS_mprotect, "mprotect"),
+            (libc::SYS_mremap, "mremap"),
+            (libc::SYS_madvise, "madvise"),
+            (libc::SYS_pread64, "pread64"),
+            (libc::SYS_pwrite64, "pwrite64"),
+            (libc::SYS_dup3, "dup3"),
+            (libc::SYS_close, "close"),
+            (libc::SYS_close_range, "close_range"),
+            (libc::SYS_recvmsg, "recvmsg"),
+            (libc::SYS_sendmsg, "sendmsg"),
+            (libc::SYS_socket, "socket"),
+            (libc::SYS_clone, "clone"),
+            (libc::SYS_prctl, "prctl"),
+            (libc::SYS_getpid, "getpid"),
+            (libc::SYS_gettid, "gettid"),
+        ];
+        match NAMES.iter().find(|name| name.0 as u64 == self.number) {
+            Some((_, name)) => write!(f, "{name}(")?,
+            None => write!(f, "call {}(", self.number)?,
+        }
+        for (index, argument) in self.arguments.iter().enumerate() {
+            write!(f, "{}{argument:#x}", if index == 0 { "" } else { ", " })?;
+        }
+        write!(f, ")")
+    }
 }
 
 /// One such thread, from the side of the kernel's process.
@@ -239,14 +282,26 @@ impl Errands {
         unsafe { self.view.add(at).cast::<u64>().write_volatile(value) };
     }
 
+    /// What [`Errands::put`] put there.
+    fn got(&self, at: usize) -> u64 {
+        assert!(at % 8 == 0 && at + 8 <= PAGES_LEN);
+        // SAFETY: inside the view, aligned; only this side writes there.
+        unsafe { self.view.add(at).cast::<u64>().read_volatile() }
+    }
+
     /// Reads the answer that nobody waited for, if one is owed: the pages are the thread's until then.
     fn settle(&self, waiting: &mut Waiting) -> Result<()> {
         if waiting.over {
             return Err(ErrorKind::BrokenPipe.into());
         }
+        self.owed(waiting).map(|_| ())
+    }
+
+    /// The answer that nobody waited for, 0 when none is owed.
+    fn owed(&self, waiting: &mut Waiting) -> Result<u64> {
         match std::mem::take(&mut waiting.owed) {
-            true => self.answer().map(|_| ()),
-            false => Ok(()),
+            0 => Ok(0),
+            count => self.heard(waiting, count),
         }
     }
 
@@ -273,12 +328,45 @@ impl Errands {
             0 => Ok(0),
             count => {
                 self.wake(count, [0, 0]);
-                self.answer()
+                self.heard(waiting, count)
             }
         }
     }
 
-    /// Has the thread carry out `count` orders, and then ring the first bell when it did all, and the
+    /// What came of the `count` orders that the thread was told last, which are in the page still.
+    fn heard(&self, waiting: &mut Waiting, count: usize) -> Result<u64> {
+        waiting.failed = None;
+        let answer = self.answer();
+        let Some(error) = (answer.as_ref().err()).and_then(|error| error.raw_os_error()) else {
+            return answer;
+        };
+        let left = match count {
+            1 => 1,
+            _ => {
+                self.wake(0, [0, 0]);
+                self.answer()? as usize
+            }
+        };
+        if let Some(index) = count.checked_sub(left) {
+            let at = ORDERS + index * ORDER;
+            waiting.failed = Some(Failed {
+                number: self.got(at),
+                arguments: std::array::from_fn(|index| self.got(at + 8 + index * 8)),
+                error,
+            });
+        }
+        answer
+    }
+
+    /// The call that `error` is of, with its arguments, if it is what came of the last errand.
+    pub fn named(&self, error: &Error) -> Option<String> {
+        let waiting = self.waiting();
+        let failed = waiting.failed.as_ref()?;
+        (error.raw_os_error() == Some(failed.error)).then(|| failed.to_string())
+    }
+
+    /// Has the thread carry out `count` orders, or say how many were left when one failed last if that is
+    /// 0, and then ring the first bell when it did all, and the
     /// second when one failed, unless that is 0.
     fn wake(&self, count: usize, [done, failed]: [u64; 2]) {
         self.put(COUNT, count as u64);
@@ -410,7 +498,7 @@ impl Errands {
         let count = std::mem::take(&mut waiting.orders);
         if count > 0 {
             self.wake(count, bells);
-            waiting.owed = true;
+            waiting.owed = count;
         }
     }
 
@@ -421,10 +509,7 @@ impl Errands {
         if waiting.over {
             return Err(ErrorKind::BrokenPipe.into());
         }
-        match std::mem::take(&mut waiting.owed) {
-            true => self.answer(),
-            false => Ok(0),
-        }
+        self.owed(&mut waiting)
     }
 
     /// Has the thread make every call that waits, and none after them: every errand from here on fails
@@ -461,7 +546,7 @@ impl Errands {
         if told.is_ok() {
             let count = std::mem::take(&mut waiting.orders);
             self.wake(count, [bell; 2]);
-            waiting.owed = true;
+            waiting.owed = count;
         }
         waiting.over = true;
     }
@@ -470,23 +555,23 @@ impl Errands {
     /// for, or, unless `waits`, is not there yet. An error is that there is none.
     pub fn parted(&self, waits: bool) -> Option<Result<libc::pid_t>> {
         let mut waiting = self.waiting();
-        if !waiting.over || !waiting.owed || !(waits || self.said(0)) {
+        if !waiting.over || waiting.owed == 0 || !(waits || self.said(0)) {
             return None;
         }
-        waiting.owed = false;
+        waiting.owed = 0;
         Some(self.answer().map(|pid| pid as libc::pid_t))
     }
 
     /// Whether the thread has done all it was told, or is gone. The next errand waits for no earlier
     /// one then.
     pub fn idle(&self) -> bool {
-        !self.waiting().owed || self.said(0)
+        self.waiting().owed == 0 || self.said(0)
     }
 
     /// As [`Errands::idle`]. When it is not, the thread rings `bell` once it is, however it was left.
     pub fn idle_or_rings(&self, bell: u64) -> bool {
         let waiting = self.waiting();
-        if !waiting.owed {
+        if waiting.owed == 0 {
             return true;
         }
         self.put(RINGS, bell);

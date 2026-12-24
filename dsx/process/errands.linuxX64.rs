@@ -3,7 +3,7 @@
 
 // The page is in rbx, the turn it saw last in r12, the pipe in r13. While it carries orders out,
 // r14 counts those left and r15 is at the next, then at the bell to ring; while it waits awake, r15 is
-// when it began to. The stack pointer is 0 all along: a thread that comes back from a call with another
+// when it began to. How many were left when one failed last is in rbp. The stack pointer is 0 all along: a thread that comes back from a call with another
 // one is new, and goes on at 7. The calls that are no order's have the mark in r9 by which the filter of
 // a guest's thread knows them.
 use dsx_syscall::pass::MARKED;
@@ -52,6 +52,8 @@ std::arch::global_asm!(
     "mov r12d, eax",
     "mov r14, [rbx + 8]",
     "lea r15, [rbx + 64]",
+    "test r14, r14",
+    "jz 17f",
     "4:",
     "mov rax, [r15]",
     "mov rdi, [r15 + 8]",
@@ -73,6 +75,7 @@ std::arch::global_asm!(
     "lea r15, [rbx + 24]",
     "jmp 16f",
     "5:",
+    "mov rbp, r14",
     "lea r15, [rbx + 40]",
     // The result as a length of 11 bits, and one more with the rest where that is not 0, which the
     // first says with its bit 11: an error, a small value, or 0 for a large one.
@@ -114,6 +117,11 @@ std::arch::global_asm!(
     "mov edx, 8",
     "syscall",
     "jmp 2b",
+    // No order at all: how many were left when one failed last.
+    "17:",
+    "mov rax, rbp",
+    "lea r15, [rbx + 24]",
+    "jmp 16b",
     // A new thread. It takes its filters one by one, and touches its stack only after.
     "7:",
     "mov r14, [rbx + 4096]",

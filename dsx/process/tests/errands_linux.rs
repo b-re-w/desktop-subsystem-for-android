@@ -175,6 +175,11 @@ fn fr49_calls_that_wait_are_made_in_turn_up_to_the_first_that_fails() {
     let failed = errands.done().unwrap_err();
     assert_eq!(failed.raw_os_error(), Some(libc::EBADF));
     assert!(!writable(), "nothing is made after one that failed");
+    // Which it was is known, and nothing else's error is taken for it.
+    let named = Some("close(0xffffffff, 0x0, 0x0, 0x0, 0x0, 0x0)".to_string());
+    assert_eq!(errands.named(&failed), named);
+    let other = std::io::Error::from_raw_os_error(libc::EPERM);
+    assert_eq!(errands.named(&other), None);
     // More than the page holds go in parts.
     for _ in 0..ORDERS_MOST {
         errands.later(libc::SYS_mprotect, protect(none)).unwrap();
@@ -245,6 +250,8 @@ fn nfr5_an_errand_that_nobody_waits_for_rings_a_bell_when_it_is_done() {
     rung();
     let failed = errands.left().unwrap_err();
     assert_eq!(failed.raw_os_error(), Some(libc::EBADF));
+    let named = Some("close(0xffffffff, 0x0, 0x0, 0x0, 0x0, 0x0)".to_string());
+    assert_eq!(errands.named(&failed), named);
     // Who finds it busy may still ask for the bell.
     errands.later(libc::SYS_read, read).unwrap();
     errands.leave_quietly(bell as u64);

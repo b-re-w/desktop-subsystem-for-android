@@ -233,6 +233,11 @@ impl Mapper {
         &self.hand.errands
     }
 
+    /// The call that `error` is of ([`Errands::named`]).
+    pub(crate) fn named(&self, error: &Error) -> Option<String> {
+        self.errands().named(error)
+    }
+
     /// Has the guest threads' runs at `runs` taken away, no more than [`RUNS_MOST`], and does not wait
     /// for it: [`Mapper::idle`] says when it is done. An empty mapping stays, which takes no memory,
     /// until the kernel maps something there.
@@ -458,7 +463,16 @@ impl Leader {
 
     fn settle(&self, table: &mut Table) {
         if let Some(made) = table.making.take() {
-            made(self.hand.errands.left().map(|id| id as u32));
+            let made_as = self.hand.errands.left().map(|id| id as u32);
+            made(made_as.map_err(|error| self.named(error)));
+        }
+    }
+
+    /// `error`, which says the call it is of too if that was one of the thread's ([`Errands::named`]).
+    pub(crate) fn named(&self, error: Error) -> Error {
+        match self.hand.errands.named(&error) {
+            Some(call) => Error::new(error.kind(), format!("{error}, of {call}")),
+            None => error,
         }
     }
 
@@ -1005,7 +1019,10 @@ mod tests {
             leader.start(at, 0, made).unwrap();
             looks();
             let made = told.try_recv().expect("it is told of by then");
-            assert_eq!(made.unwrap_err().raw_os_error(), Some(libc::EBADF));
+            // The page of the channel, which is the second it maps.
+            let why = made.unwrap_err().to_string();
+            let page = format!("mmap({:#x}, 0x1000, 0x3, ", at + THREAD_CHANNEL);
+            assert!(why.contains(&page), "{why}");
         };
         let rung = || {
             let mut count = 0u64;
@@ -1020,8 +1037,6 @@ mod tests {
         });
         // Whoever has another errand is told of its own.
         fails(&|| leader.close(3).unwrap());
-        rung();
-        leader.rung();
         fails(&|| leader.made());
         let ended = leader.hand.errands.call(libc::SYS_exit, [0; 6]);
         assert_eq!(ended.unwrap_err().kind(), ErrorKind::BrokenPipe);

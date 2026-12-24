@@ -85,9 +85,9 @@ fn meet(at: u64, len: u64, other: u64, other_len: u64) -> bool {
 fn whole_or_by_page(at: u64, len: u64, what: impl Fn(u64, u64) -> Result<()>) -> Result<()> {
     match what(at, len) {
         Err(error) if error.raw_os_error() == Some(libc::ENOENT) && len > PAGE => {
-            (0..len / PAGE).try_for_each(|page| what(at + page * PAGE, PAGE).map_err(ended))
+            (0..len / PAGE).try_for_each(|page| what(at + page * PAGE, PAGE))
         }
-        done => done.map_err(ended),
+        done => done,
     }
 }
 
@@ -96,6 +96,19 @@ fn ended(error: Error) -> Error {
     match error.raw_os_error() {
         Some(libc::ESRCH) => ErrorKind::BrokenPipe.into(),
         _ => error,
+    }
+}
+
+/// Why `what` could not be done from here to the `len` bytes at `at`, which only the message says: the
+/// process has no part in it.
+fn failed(error: Error, what: &str, at: u64, len: u64) -> Error {
+    let error = ended(error);
+    match error.raw_os_error() {
+        Some(_) => Error::new(
+            error.kind(),
+            format!("{error}, of {what} from outside at {at:#x}, {len:#x} bytes"),
+        ),
+        None => error,
     }
 }
 
@@ -124,19 +137,17 @@ impl Looked {
             return Ok(());
         };
         for (at, len, what) in due {
-            match what {
+            let done = match what {
                 // Written at once: a page of its own, rather than the host's page of zeros first.
-                Due::Zeros { write: true } if len == PAGE => {
-                    outside.put(at, &ZEROS, true).map_err(ended)?
-                }
+                Due::Zeros { write: true } if len == PAGE => outside.put(at, &ZEROS, true),
                 Due::Zeros { write: true } => {
-                    whole_or_by_page(at, len, |at, len| outside.zeros(at, len))?
+                    whole_or_by_page(at, len, |at, len| outside.zeros(at, len))
                 }
                 Due::Zeros { write: false } => (0..len / PAGE)
-                    .try_for_each(|page| outside.put(at + page * PAGE, &ZEROS, false))
-                    .map_err(ended)?,
-                Due::Open => whole_or_by_page(at, len, |at, len| outside.writable(at, len, true))?,
-            }
+                    .try_for_each(|page| outside.put(at + page * PAGE, &ZEROS, false)),
+                Due::Open => whole_or_by_page(at, len, |at, len| outside.writable(at, len, true)),
+            };
+            done.map_err(|error| failed(error, &format!("{what:?}"), at, len))?;
         }
         Ok(())
     }
@@ -264,7 +275,8 @@ impl Looked {
             How::Open | How::Closed if usual && how == wanted => return Ok(()),
             How::Open | How::Closed if usual && !self.asked => {
                 if let Some(outside) = &self.outside {
-                    whole_or_by_page(at, len, |at, len| outside.writable(at, len, access.write))?;
+                    whole_or_by_page(at, len, |at, len| outside.writable(at, len, access.write))
+                        .map_err(|error| failed(error, &format!("{wanted:?}"), at, len))?;
                 }
                 self.mark(at, len, wanted);
                 return Ok(());
