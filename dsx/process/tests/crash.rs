@@ -47,12 +47,41 @@ fn halt(code: u8) -> Vec<u8> {
     .collect()
 }
 
-/// A kernel image that halts with `code` at once.
-fn halting(code: u8) -> Vec<u8> {
+/// A kernel's code that has the host print 64 bytes from address 16, where nothing is: the host's
+/// own code faults, on the thread the kernel called it on.
+#[cfg(target_arch = "x86_64")]
+fn print_nothing() -> Vec<u8> {
+    [
+        &[0x53][..],          // push rbx
+        &[0x48, 0x89, 0xfb],  // mov rbx, rdi
+        &[0xbf, 16, 0, 0, 0], // mov edi, 16
+        &[0xbe, 64, 0, 0, 0], // mov esi, 64
+        &[0xff, 0x53, 0x28],  // call [rbx + 40]: print
+        &[0x0f, 0x0b],        // ud2
+    ]
+    .concat()
+}
+
+/// As above, with the table in `x0`.
+#[cfg(target_arch = "aarch64")]
+fn print_nothing() -> Vec<u8> {
+    [
+        0xf940_1410u32, // ldr x16, [x0, #40]: print
+        0xd280_0200,    // mov x0, #16
+        0xd280_0801,    // mov x1, #64
+        0xd63f_0200,    // blr x16
+        0xd420_0000,    // brk #0
+    ]
+    .iter()
+    .flat_map(|word| word.to_le_bytes())
+    .collect()
+}
+
+/// A kernel image whose code is `program`.
+fn image_of(program: Vec<u8>) -> Vec<u8> {
     const HEADER: usize = 64;
     const PART: usize = 56;
     const START: usize = HEADER + 2 * PART;
-    let program = halt(code);
     // What every kernel says of itself: its memory begins at a multiple of 1 MiB.
     let note = [
         &4u32.to_le_bytes()[..],
@@ -124,12 +153,12 @@ struct Run {
 }
 
 impl Run {
-    fn start(which: &str, options: &[&str], halts_with: u8) -> Run {
+    fn start(which: &str, options: &[&str], program: Vec<u8>) -> Run {
         let name = format!("dsx.test.crash.{which}.{}", std::process::id());
         let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(&name);
         std::fs::create_dir_all(&folder).unwrap();
         let image = folder.join("image");
-        std::fs::write(&image, halting(halts_with)).unwrap();
+        std::fs::write(&image, image_of(program)).unwrap();
         let container = Container::open(&name).unwrap();
         container
             .admit(Path::new(KERNEL).parent().unwrap())
@@ -164,9 +193,10 @@ impl Drop for Run {
     }
 }
 
-#[test]
-fn fr21_nfr5_a_panicked_kernels_process_waits_until_its_stacks_are_written() {
-    let mut run = Run::start("panic", &[OPTION], code::PANICKED);
+/// Runs `program` until it says that it cannot go on, has its dump written, and ends it. What it
+/// said, and the dump. It says so once.
+fn written(which: &str, program: Vec<u8>) -> (Fallen, Vec<u8>) {
+    let mut run = Run::start(which, &[OPTION], program);
     let mut watch = Watch::new([0x5a; WORD]);
     watch.begin(&mut run.input).unwrap();
     let (mut shown, mut fallen) = (Vec::new(), None::<Fallen>);
@@ -182,7 +212,6 @@ fn fr21_nfr5_a_panicked_kernels_process_waits_until_its_stacks_are_written() {
     }
     let fallen = fallen.unwrap();
     assert!(fallen.kernel);
-    assert_eq!(fallen.code, code::PANICKED.into());
     let path = run.folder.join("dump");
     let file = File::create(&path).unwrap();
     fallen.dump(&run.kernel, &file).unwrap();
@@ -200,6 +229,42 @@ fn fr21_nfr5_a_panicked_kernels_process_waits_until_its_stacks_are_written() {
     // Nothing else is left that prints.
     let mut rest = Vec::new();
     run.printed.read_to_end(&mut rest).unwrap();
+    watch.read(&rest, |_| {}, |again| panic!("said again: {again:?}"));
+    (fallen, dump)
+}
+
+#[test]
+fn fr21_nfr5_a_panicked_kernels_process_waits_until_its_stacks_are_written() {
+    let (fallen, _) = written("panic", halt(code::PANICKED));
+    assert_eq!(fallen.code, code::PANICKED.into());
+}
+
+/// The system does not ask the program's own filter there: the thread's stack has the kernel's
+/// functions between the fault and what would call it.
+#[test]
+fn fr21_nfr5_a_fault_of_the_hosts_code_that_the_kernel_called_is_written_down() {
+    let (fallen, dump) = written("called", print_nothing());
+    #[cfg(target_os = "linux")]
+    {
+        assert_eq!(fallen.code, 128 + libc::SIGSEGV as u32);
+        drop(dump);
+    }
+    #[cfg(windows)]
+    {
+        const ACCESS_VIOLATION: u32 = 0xc000_0005;
+        const EXCEPTION_STREAM: u32 = 6;
+        assert_eq!(fallen.code, ACCESS_VIOLATION);
+        let word = |at: usize| u32::from_le_bytes(dump[at..at + 4].try_into().unwrap());
+        // The header has the number of streams and where their directory is; an entry of it has
+        // the kind, the length and the place.
+        let stream = (0..word(8) as usize)
+            .map(|index| word(12) as usize + 12 * index)
+            .find(|&entry| word(entry) == EXCEPTION_STREAM)
+            .expect("the dump says what the exception was");
+        let exception = word(stream + 8) as usize;
+        assert_eq!(word(exception), fallen.thread, "whose it was");
+        assert_eq!(word(exception + 8), ACCESS_VIOLATION);
+    }
 }
 
 #[test]
@@ -209,7 +274,7 @@ fn fr21_a_kernel_that_halts_or_that_nobody_watches_ends_at_once() {
         ("again", &[OPTION], code::RESTARTED),
         ("alone", &[], code::PANICKED),
     ] {
-        let mut run = Run::start(which, options, halts_with);
+        let mut run = Run::start(which, options, halt(halts_with));
         if !options.is_empty() {
             run.input.write_all(&[0x5a; WORD]).unwrap();
         }
