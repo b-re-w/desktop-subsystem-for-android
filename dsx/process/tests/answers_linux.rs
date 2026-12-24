@@ -67,6 +67,17 @@ fn runs_of(program: &Path) -> Vec<libc::pid_t> {
         .collect()
 }
 
+/// Has `answers` answer a question whole. Its program certainly runs then, and does until the pipe
+/// this returns is dropped.
+///
+/// The start of a program alone does not say so: the host lets who starts one go on a moment before
+/// it shows the new process as a run of that program.
+fn answering(answers: &Answers) -> File {
+    let mut pipe = ask(answers, Question::NamesInStream).unwrap();
+    localhost(&mut pipe);
+    pipe
+}
+
 /// Whether `happens` within [`AT_MOST`].
 fn soon(mut happens: impl FnMut() -> bool) -> bool {
     let begun = Instant::now();
@@ -226,27 +237,31 @@ fn fr28_who_answers_names_ends_with_the_last_question() {
     }
     assert!(soon(|| runs_of(&program).is_empty()));
     // And with its guest process, whatever it is in the middle of.
+    let answered = answering(&answers);
     let asking = ask(&answers, Question::NamesInStream).unwrap();
     assert_eq!(runs_of(&program).len(), 1);
     drop(answers);
     assert!(runs_of(&program).is_empty());
-    drop(asking);
+    drop((answered, asking));
 }
 
 #[test]
 fn fr28_who_asks_hears_at_once_that_who_answers_died() {
     let program = program_of("dies-one");
-    let answers = Answers::new(program.clone());
     for question in [
         Question::NamesInStream,
         Question::NamesInDatagrams,
         Question::Proxy,
     ] {
+        // Its end waits for the end of every run, so the next question finds none on its way out.
+        let answers = Answers::new(program.clone());
+        let _answered = answering(&answers);
         // It holds the question, whose bytes did not all come yet.
         let mut asking = ask(&answers, question).unwrap();
         asking.write_all(&[0]).unwrap();
-        let [run] = runs_of(&program)[..] else {
-            panic!("one run of the app's program answers");
+        let runs = runs_of(&program);
+        let [run] = runs[..] else {
+            panic!("one run of the app's program answers, not {runs:?}");
         };
         // SAFETY: plain values; it is a child of this process, which did not wait for it.
         assert_eq!(unsafe { libc::kill(run, libc::SIGKILL) }, 0);
@@ -266,6 +281,7 @@ fn fr28_who_asks_hears_at_once_that_who_answers_died() {
 fn fr28_a_flood_of_questions_is_refused_and_costs_the_app_that_asks_alone() {
     let programs = ["flood-one", "flood-two"].map(program_of);
     let [flooded, other] = programs.each_ref().map(|it| Answers::new(it.clone()));
+    let _answered = answering(&flooded);
     // Each waits for a question's bytes, which never come.
     let mut waiting = Vec::new();
     let refused = loop {
