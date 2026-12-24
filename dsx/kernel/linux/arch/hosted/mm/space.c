@@ -122,6 +122,9 @@ int init_new_context(struct task_struct *task, struct mm_struct *mm)
 	mm->context.host_at = 0;
 	mm->context.vdso = 0;
 	mm->context.state = HOSTED_STATE_FRONT;
+	mm->context.own = HOSTED_STATE_FRONT;
+	atomic_set(&mm->context.callers, 0);
+	spin_lock_init(&mm->context.telling);
 #ifdef CONFIG_HOSTED_TOUCHED
 	mm->context.touched = NULL;
 #endif
@@ -248,14 +251,19 @@ bool hosted_spaces_ending(void)
  */
 static void space_over(struct mm_struct *mm)
 {
+	unsigned long space = mm->context.space;
 	struct ending *ending;
 	unsigned long flags;
 
-	if (!mm->context.space)
+	if (!space)
 		return;
 	hosted_held_end(mm);
 	hosted_own_pieces_end(mm);
 	hosted_pass_end(mm);
+	/* A call to the process that ends only now holds the address space, and tells nothing (mm/state.c). */
+	spin_lock(&mm->context.telling);
+	mm->context.space = 0;
+	spin_unlock(&mm->context.telling);
 	/*
 	 * A process that goes on for the next child does not end, and its maker may make that one as soon
 	 * as it hears of this one's end.
@@ -264,7 +272,7 @@ static void space_over(struct mm_struct *mm)
 				       kmalloc(sizeof(*ending), GFP_NOWAIT | __GFP_NOWARN);
 	if (ending) {
 		INIT_WORK(&ending->work, space_ends);
-		ending->space = mm->context.space;
+		ending->space = space;
 		ending->queue = mm->context.queue;
 		ending->shared = mm->context.forked;
 		atomic_inc(&endings_left);
@@ -275,9 +283,8 @@ static void space_over(struct mm_struct *mm)
 		spin_unlock_irqrestore(&endings_lock, flags);
 	} else {
 		/* Also short of memory: what the process has is wanted back now. */
-		space_end(mm->context.space, mm->context.queue, mm->context.forked);
+		space_end(space, mm->context.queue, mm->context.forked);
 	}
-	mm->context.space = 0;
 	mm->context.queue = 0;
 	hosted_small_ended(mm);
 }

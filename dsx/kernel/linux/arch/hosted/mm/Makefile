@@ -18,6 +18,11 @@ endif
 obj-$(CONFIG_CROSS_MEMORY_ATTACH) += process_vm.o
 obj-$(CONFIG_PAGE_REPORTING) += away.o let_go.o lists.o report.o shortage.o small.o stacks.o
 obj-$(CONFIG_HOSTED_PROCESS_STATES) += state.o
+ifeq ($(CONFIG_ANDROID_BINDER_IPC),y)
+obj-$(CONFIG_HOSTED_PROCESS_STATES) += calls.o
+# binder's own headers: its calls and their trace points.
+CFLAGS_calls.o := -I$(srctree)/drivers/android
+endif
 obj-$(CONFIG_HOSTED_TOUCHED) += touched.o
 # What the compiler has every access call is not to call itself. The compile check builds this file
 # in a kernel without the option too.

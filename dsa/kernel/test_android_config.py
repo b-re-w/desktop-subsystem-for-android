@@ -159,6 +159,22 @@ class AndroidKernelConfigTests(unittest.TestCase):
         self.assertIn("#define NOTICED_MOST\t200", state)
         self.assertIn("#define CACHED_LEAST\t900", state)
 
+    def test_nfr10_the_hosted_kernel_tells_the_host_of_a_process_one_in_front_waits_for(self):
+        # binder says when a call begins and when it is over, however it ends: no list of
+        # processes, and nothing that looks at them.
+        makefile = (HOSTED_ARCH / "mm" / "Makefile").read_text()
+        self.assertIn("obj-$(CONFIG_HOSTED_PROCESS_STATES) += calls.o", makefile)
+        calls = (HOSTED_ARCH / "mm" / "calls.c").read_text()
+        self.assertIn("register_trace_binder_transaction(call_begins, NULL)", calls)
+        self.assertIn("register_trace_binder_txn_latency_free(call_ends, NULL)", calls)
+        # A call that nobody waits for raises nobody.
+        self.assertIn("call->flags & TF_ONE_WAY", calls)
+        self.assertIn("atomic_read(&mm->context.callers)", (HOSTED_ARCH / "mm" / "state.c").read_text())
+        # A call to a process that is in front by itself, as nearly all are, only reads.
+        begins = calls[calls.index("static void call_begins"):]
+        self.assertLess(begins.index("called->context.own) == HOSTED_STATE_FRONT"),
+                        begins.index("kmalloc("))
+
     def test_fr1_memfds_of_the_hosted_kernel_answer_the_ashmem_ioctls_too(self):
         # The kernel that runs as a host process has no ashmem driver either: without this,
         # Android 16's system_server stops with "Failed to create ashmem".

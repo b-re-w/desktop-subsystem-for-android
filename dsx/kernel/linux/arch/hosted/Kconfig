@@ -231,8 +231,9 @@ config HOSTED_PROCESS_STATES
 	  For a guest whose manager of apps writes each process's oom_score_adj when its state
 	  changes, on Android's scale: up to 200 the user notices it, from 900 on it does nothing
 	  and is only kept, and between it works out of sight. The host is told once when that
-	  changes, and gives the process's host process the priority that goes with it. Leave it
-	  out for a guest that writes oom_score_adj for other reasons.
+	  changes, and gives the process's host process the priority that goes with it. A process
+	  counts as noticed too while one the user notices waits for its answer to a call through
+	  binder. Leave it out for a guest that writes oom_score_adj for other reasons.
 
 config HOSTED_PROGRAM_NAMES
 	bool "Let the guest say by which names the host is to run processes"
