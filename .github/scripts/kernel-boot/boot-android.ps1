@@ -178,6 +178,11 @@ if (-not $console) {
     foreach ($line in ($twice | Where-Object { $_.Line.Contains(', on erofs,') } | Select-Object -First 5)) {
         $problems.Add("a file of the image is in memory twice: $($line.Line)")
     }
+    # The same of the files in an APEX that are compressed, or that no host's pages are used for.
+    $kept = @(Select-String -LiteralPath $console.FullName -Pattern 'the kernel keeps a copy of what is read of .* of /\S+/apex/\S+:')
+    foreach ($line in ($kept | Select-Object -First 5)) {
+        $problems.Add("what is read of an APEX is in memory twice: $($line.Line)")
+    }
     Select-String -LiteralPath $console.FullName -SimpleMatch -Pattern 'avb', 'verity', 'cpuset', 'bow', '/data' |
         Select-Object -First 80 | ForEach-Object { Write-Host $_.Line }
     # The add-on disk's own partition and the one over the add-on's image are each a mount.

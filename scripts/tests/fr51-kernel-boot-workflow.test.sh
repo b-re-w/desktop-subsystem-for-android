@@ -37,6 +37,11 @@ grep -Fq 'DSA_AVB_PUBLIC_KEY=$modulus' <<<"$boot"
 grep -Eq 'needs: \[image, boot-image, hosted-kernel\]' <<<"$boot"
 grep -Fq 'runs-on: windows-latest' <<<"$boot"
 
+# Nothing of an APEX may be in the guest's memory beside the host's pages: neither a whole file
+# system the kernel could not show, nor compressed files in one it did.
+grep -Fq "'is in memory twice'" "$script"
+grep -Fq "the kernel keeps a copy of what is read of .* of /\S+/apex/\S+:" "$script"
+
 # Through the service, with the kernel process set, and the window manager on software Vulkan.
 grep -Fq 'kernel_process      = @{ program = $KernelProgram }' "$script"
 grep -Fq 'New-Service -Name DsaHost' "$script"

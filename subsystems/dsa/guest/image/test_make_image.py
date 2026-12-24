@@ -7103,6 +7103,75 @@ class ListBottomRoomTests(unittest.TestCase):
         self.assertIn("processor_problems(signed, args.arch,", main)
         self.assertLess(main.index("processor_problems("), main.index("add_img_to_target_files"))
 
+    @staticmethod
+    def erofs_apex(build_info, compressed=False):
+        """The virt APEX as Android 17 publishes it: its payload is an erofs."""
+        apex = io.BytesIO()
+        with zipfile.ZipFile(apex, "w") as outer:
+            outer.writestr("apex_manifest.pb", b"manifest")
+            outer.writestr("apex_build_info.pb", build_info)
+            outer.writestr("apex_payload.img", bytes(1024) + b"\xe2\xe1\xf5\xe0" + bytes(3068))
+        if not compressed:
+            return apex.getvalue()
+        capex = io.BytesIO()
+        with zipfile.ZipFile(capex, "w") as outer:
+            outer.writestr("original_apex", apex.getvalue())
+        return capex.getvalue()
+
+    def test_nfr1_an_apex_with_an_erofs_payload_gets_an_ext4_whose_files_have_the_hosts_pages(self):
+        # Fields 5 (min_sdk_version), 7 (no_hashtree), 10 (payload_fs_type) and 13
+        # (erofs_pcluster_size) of apex_build_info.pb.
+        before = b"\x2a\x0237" + b"\x38\x01" + b"\x52\x05erofs" + b"\x6a\x0532768"
+        after = b"\x2a\x0237" + b"\x38\x01" + b"\x6a\x0532768" + b"\x52\x04ext4"
+        tools = self.fake_apex_tools([])
+        packed_with = []
+
+        def run(*cmd, **kw):
+            tool = Path(str(cmd[0])).name
+            if tool == "deapexer":
+                (Path(cmd[-1]) / "bin").mkdir(parents=True)
+                (Path(cmd[-1]) / "bin/crosvm").write_bytes(b"crosvm")
+                return
+            if tool == "apexer":
+                packed_with.append(Path(cmd[cmd.index("--build_info") + 1]).read_bytes())
+            tools(*cmd, **kw)
+
+        for compressed, name in ((False, "SYSTEM/apex/com.android.virt.apex"),
+                                 (True, "SYSTEM/apex/com.android.virt.capex")):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp, \
+                    patch.object(make_image, "run", run):
+                apex = self.erofs_apex(before, compressed)
+                edited = make_image.with_ext4_payload(apex, name, Path(tmp) / "otatools", Path(tmp))
+                self.assertEqual(packed_with.pop(), after)
+                # A second look finds nothing left to do, and the image's own check nothing wrong.
+                self.assertEqual(make_image.with_ext4_payload(edited, name, Path(tmp) / "otatools", Path(tmp)), edited)
+                self.assertEqual(packed_with, [])
+                signed = Path(tmp) / "signed.zip"
+                for data, problems in ((edited, 0), (apex, 1)):
+                    with zipfile.ZipFile(signed, "w") as z:
+                        z.writestr(name, data)
+                    self.assertEqual(len(make_image.erofs_payload_problems(signed)), problems)
+                if compressed:
+                    with zipfile.ZipFile(io.BytesIO(edited)) as outer:
+                        edited = outer.read("original_apex")
+                with zipfile.ZipFile(io.BytesIO(edited)) as outer:
+                    # Signing packs the payload again by the build information in the APEX.
+                    self.assertEqual(outer.read("apex_build_info.pb"), after)
+                    self.assertEqual(outer.getinfo("apex_payload.img").compress_type, zipfile.ZIP_STORED)
+                    with zipfile.ZipFile(io.BytesIO(outer.read("apex_payload.img"))) as payload:
+                        self.assertEqual(payload.read("bin/crosvm"), b"crosvm")
+
+    def test_nfr1_only_an_apex_with_an_erofs_payload_is_packed_again(self):
+        ext4 = self.bluetooth_apex(b"app")
+        erofs = self.erofs_apex(b"")
+        with patch.object(make_image, "run") as run:
+            self.assertEqual(make_image.with_ext4_payload(ext4, "a.apex", Path("otatools"), Path(".")), ext4)
+            # Without otatools nothing can pack it.
+            self.assertEqual(make_image.with_ext4_payload(erofs, "a.apex", None, Path(".")), erofs)
+        run.assert_not_called()
+        main = inspect.getsource(make_image.main)
+        self.assertIn("problems += erofs_payload_problems(signed)", main)
+
     def test_fr34_without_otatools_the_permission_apex_is_left_as_it_is(self):
         capex = self.permission_capex(b"controller")
         with patch.object(make_image, "run") as run:
