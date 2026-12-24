@@ -755,6 +755,7 @@ mod tests {
     use crate::errands::{begin, hold_signals, map, turn_at, PAGES_LEN};
     use dsx_memory::calls::empty_file;
     use dsx_memory::{AddressSpace, Change, Room};
+    use dsx_syscall::pass::{bpf, Instruction, VERDICT_ALLOW};
     use std::sync::atomic::AtomicU32;
 
     const POOL_LEN: u64 = 64 * PAGE;
@@ -1081,9 +1082,11 @@ mod tests {
         }
         let own_from = 960;
         let pages_at = room(PAGES_LEN as u64);
+        // A new thread runs nothing without a filter of its own: this one lets every call run.
+        let runs = Instruction::statement(bpf::RET | bpf::K, VERDICT_ALLOW);
         let filters = Filters {
             maker: Vec::new(),
-            thread: Vec::new(),
+            thread: vec![runs],
         };
         let (leader, given) = LeaderToBe::new(own_from, pages_at, room(STACK), &filters).unwrap();
         let channels = empty_file().unwrap();
@@ -1099,6 +1102,9 @@ mod tests {
                 assert!(libc::dup3(file, number, libc::O_CLOEXEC) >= 0);
             }
             map(&given.errands.pages, pages_at, over).unwrap();
+            // The new threads have this from the thread that calls here, as a guest process's have it
+            // from its first one: a thread may take a filter then.
+            assert_eq!(libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0), 0);
             let had = hold_signals();
             begin(pages_at, given.errands.answers.as_raw_fd()).unwrap();
             libc::pthread_sigmask(libc::SIG_SETMASK, &had, std::ptr::null_mut());
