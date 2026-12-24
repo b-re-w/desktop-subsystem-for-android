@@ -12,11 +12,15 @@
 //!   guest draws its first frame) until it has been stopped for [`STOP_LINGER`]. The linger
 //!   keeps a restart of Android (stop, then start) from ending and starting the renderer.
 //! - Where the guest's graphics connections wait for a renderer that is not there
-//!   ([`Presence::rest_without_renderer`]), it also ends once Android has rested for
-//!   [`REST_LINGER`]: dozing or frozen with its screen off, and nothing in the guest has asked
+//!   ([`Presence::connections_wait`]), a start of Android brings none by itself: the guest's
+//!   kernel and services come up first, and draw nothing. The first connection does, which the
+//!   guest's composer opens while SurfaceFlinger is still to be started.
+//! - There it also ends once Android has rested for [`REST_LINGER`]: dozing or frozen with its screen off, and nothing in the guest has asked
 //!   for graphics meanwhile ([`Presence::guest_asked`]). It starts again when the user opens an
 //!   app ([`SharedPresence::task_event`]), with the first such connection, or as Android leaves
-//!   its rest, whichever comes first.
+//!   its rest, whichever comes first. The first rest after a start in which no app was opened
+//!   has no last window to linger after: the renderer, which only the start itself used, ends
+//!   as that rest begins.
 //! - A rest does not mean no window: one that is minimized lets the screen go off too, and the
 //!   app behind it goes on with what it had. Pictures an app keeps as hardware bitmaps exist
 //!   only in the renderer, and an app that finds its device gone draws them empty. So the
@@ -68,12 +72,21 @@ enum Phase {
     Unknown,
     /// Android runs: starting, active, dozing, frozen, stalled or stopping.
     Running,
+    /// Android starts, where the guest's first graphics connection can wait for the renderer,
+    /// and none has come yet.
+    Starting,
     /// Android runs and rests, where the renderer may end meanwhile. `asked` is when the rest
-    /// began or the guest last asked for graphics.
-    Resting { asked: Instant },
-    /// Android is stopped, since `since`. `after_running` when it ran before in this process's
-    /// life, so the renderer lingers.
-    Stopped { since: Instant, after_running: bool },
+    /// began or the guest last asked for graphics; `None` in the rest that follows a start in
+    /// which no app was opened, until the guest asks.
+    Resting { asked: Option<Instant> },
+    /// Android is stopped, since `since`. `after_running` when a renderer was wanted for it
+    /// until then, so the renderer lingers. `asked` when a graphics connection came since: the
+    /// next start's, whose state is reported later than it.
+    Stopped {
+        since: Instant,
+        after_running: bool,
+        asked: bool,
+    },
 }
 
 /// Whether Android runs, and what follows from it for the host's processes.
@@ -83,8 +96,11 @@ pub struct Presence {
     released: bool,
     probing: bool,
     linger: Duration,
-    /// Whether the renderer may end while Android rests.
-    rests: bool,
+    /// Whether an app was opened since Android started, as far as is known: true until a start
+    /// has been seen.
+    app_opened: bool,
+    /// Whether the guest's graphics connections wait for a renderer that is not there.
+    waits: bool,
     rest_linger: Duration,
     /// The last state read.
     state: Option<SessionState>,
@@ -181,7 +197,8 @@ impl Presence {
             released: false,
             probing: false,
             linger,
-            rests: false,
+            app_opened: true,
+            waits: false,
             rest_linger: REST_LINGER,
             state: None,
             holders: Vec::new(),
@@ -206,7 +223,9 @@ impl Presence {
     /// Takes an event of the tasks' watch.
     pub fn task_event(&mut self, event: &TaskEvent) {
         match event {
+            TaskEvent::Launched { .. } => self.app_opened = true,
             TaskEvent::Updated(task) => {
+                self.app_opened = true;
                 self.tasks
                     .insert(task.task_id, (task.package_name.clone(), task.uid));
             }
@@ -240,7 +259,7 @@ impl Presence {
         let Phase::Resting { asked } = self.phase else {
             return Kept::default();
         };
-        if self.probing || now.saturating_duration_since(asked) < self.rest_linger {
+        if self.probing || self.lingers(asked, now) {
             return Kept::default();
         }
         let by: Vec<GraphicsHolder> = (self.holders.iter())
@@ -272,48 +291,65 @@ impl Presence {
             return;
         };
         self.state = Some(state);
+        let wanted = self.wanted_by_android(now);
         if android_runs(state) {
-            let rests = self.rests && matches!(state, SessionState::Dozing | SessionState::Frozen);
+            let starts = state == SessionState::Starting;
+            if starts && matches!(self.phase, Phase::Stopped { .. }) {
+                self.app_opened = false;
+            }
+            let rests = self.waits && matches!(state, SessionState::Dozing | SessionState::Frozen);
+            // A start that stalls is still one, and stopping draws nothing by itself.
+            let up = !matches!(
+                state,
+                SessionState::Starting | SessionState::Stalled | SessionState::Stopping
+            );
             self.phase = match self.phase {
+                // A renderer that still lingers from before a restart stays for it.
+                Phase::Stopped { asked: false, .. } if starts && self.waits && !wanted => {
+                    Phase::Starting
+                }
+                Phase::Starting if self.waits && !up => Phase::Starting,
                 Phase::Resting { asked } if rests => Phase::Resting { asked },
-                _ if rests => Phase::Resting { asked: now },
+                Phase::Resting { asked } if self.waits && state == SessionState::Stopping => {
+                    Phase::Resting { asked }
+                }
+                _ if rests => Phase::Resting {
+                    asked: self.app_opened.then_some(now),
+                },
                 _ => Phase::Running,
             };
             self.released = false;
             return;
         }
-        match self.phase {
-            Phase::Stopped { .. } => {}
-            Phase::Running | Phase::Resting { .. } => {
-                self.phase = Phase::Stopped {
-                    since: now,
-                    after_running: true,
-                }
-            }
-            Phase::Unknown => {
-                self.phase = Phase::Stopped {
-                    since: now,
-                    after_running: false,
-                }
-            }
+        if !matches!(self.phase, Phase::Stopped { .. }) {
+            self.phase = Phase::Stopped {
+                since: now,
+                after_running: wanted,
+                asked: false,
+            };
         }
     }
 
-    /// Whether the renderer may end while Android rests, from `now` on. Only a host that keeps
-    /// the guest's graphics connections for a renderer that is not there may say so: elsewhere
-    /// the guest's programs would find nothing to draw with.
-    pub fn rest_without_renderer(&mut self, may: bool, now: Instant) {
-        if self.rests != may {
-            self.rests = may;
+    /// Whether the guest's graphics connections wait, from `now` on, for a renderer that is not
+    /// there, so that Android may start and rest without one. Only a host that keeps them for
+    /// the next renderer may say so: elsewhere the guest's programs would find nothing to draw
+    /// with.
+    pub fn connections_wait(&mut self, wait: bool, now: Instant) {
+        if self.waits != wait {
+            self.waits = wait;
             self.observe(self.state, now);
         }
     }
 
     /// The guest asked for graphics at `now`: one of its programs opened a connection. A
-    /// renderer that ended for the rest is wanted again, and the rest begins anew.
+    /// renderer that ended for the rest is wanted again, and the rest begins anew. The first
+    /// one of a start brings the start's renderer.
     pub fn guest_asked(&mut self, now: Instant) {
-        if let Phase::Resting { asked } = &mut self.phase {
-            *asked = now;
+        match &mut self.phase {
+            Phase::Resting { asked } => *asked = Some(now),
+            Phase::Starting => self.phase = Phase::Running,
+            Phase::Stopped { asked, .. } => *asked = true,
+            Phase::Unknown | Phase::Running => {}
         }
     }
 
@@ -329,19 +365,26 @@ impl Presence {
 
     /// Whether the graphics renderer should run at `now`.
     pub fn renderer_wanted(&self, now: Instant) -> bool {
-        if self.probing {
-            return true;
-        }
+        self.probing || self.wanted_by_android(now)
+    }
+
+    /// Whether a rest in which the guest last asked at `asked` still lingers at `now`.
+    fn lingers(&self, asked: Option<Instant>, now: Instant) -> bool {
+        asked.is_some_and(|asked| now.saturating_duration_since(asked) < self.rest_linger)
+    }
+
+    /// [`renderer_wanted`](Self::renderer_wanted), a probe aside.
+    fn wanted_by_android(&self, now: Instant) -> bool {
         match self.phase {
-            Phase::Unknown => false,
+            Phase::Unknown | Phase::Starting => false,
             Phase::Running => true,
             Phase::Resting { asked } => {
-                now.saturating_duration_since(asked) < self.rest_linger
-                    || self.holders.iter().any(|holder| self.holds(holder))
+                self.lingers(asked, now) || self.holders.iter().any(|holder| self.holds(holder))
             }
             Phase::Stopped {
                 since,
                 after_running,
+                ..
             } => after_running && now.saturating_duration_since(since) < self.linger,
         }
     }
@@ -358,11 +401,12 @@ impl Presence {
             Phase::Stopped {
                 since,
                 after_running: true,
+                ..
             } => {
                 let end = since + self.linger;
                 (now < end).then_some(end)
             }
-            Phase::Resting { asked } => {
+            Phase::Resting { asked: Some(asked) } => {
                 let end = asked + self.rest_linger;
                 (now < end).then_some(end)
             }
@@ -397,6 +441,7 @@ impl Presence {
             Phase::Stopped {
                 since,
                 after_running,
+                ..
             } => Some(if after_running {
                 since + self.linger
             } else {
@@ -555,9 +600,9 @@ impl SharedPresence {
         self.settle();
     }
 
-    /// [`Presence::rest_without_renderer`], from now on.
-    pub fn rest_without_renderer(&self, may: bool) {
-        self.lock().rest_without_renderer(may, Instant::now());
+    /// [`Presence::connections_wait`], from now on.
+    pub fn connections_wait(&self, may: bool) {
+        self.lock().connections_wait(may, Instant::now());
         self.changed.notify_all();
         self.bells.ring();
         self.settle();
@@ -573,7 +618,10 @@ impl SharedPresence {
     /// asks for graphics.
     pub fn task_event(&self, event: &TaskEvent) {
         match event {
-            TaskEvent::Launched { .. } => self.guest_asked(),
+            TaskEvent::Launched { .. } => self.change(|presence| {
+                presence.task_event(event);
+                presence.guest_asked(Instant::now());
+            }),
             TaskEvent::Updated(_) | TaskEvent::Removed { .. } => {
                 self.change(|presence| presence.task_event(event))
             }
@@ -725,7 +773,7 @@ mod tests {
         let start = Instant::now();
         let rest = REST_LINGER.as_secs();
         let mut presence = Presence::new();
-        presence.rest_without_renderer(true, start);
+        presence.connections_wait(true, start);
         presence.observe(Some(SessionState::Active), start);
         assert_eq!(presence.wanted_changes_at(start), None, "a window is open");
         assert!(presence.renderer_wanted(at(start, 10 * rest)));
@@ -755,7 +803,7 @@ mod tests {
         let start = Instant::now();
         let rest = REST_LINGER.as_secs();
         let mut presence = Presence::new();
-        presence.rest_without_renderer(true, start);
+        presence.connections_wait(true, start);
         presence.observe(Some(SessionState::Dozing), start);
         presence.guest_asked(at(start, 10));
         assert!(
@@ -782,17 +830,17 @@ mod tests {
         assert!(presence.renderer_wanted(at(start, 100_000)));
         assert_eq!(presence.wanted_changes_at(start), None);
         // Once they can, a rest under way counts from then.
-        presence.rest_without_renderer(true, at(start, 500));
+        presence.connections_wait(true, at(start, 500));
         let end = at(start, 500) + REST_LINGER;
         assert_eq!(presence.wanted_changes_at(at(start, 500)), Some(end));
-        presence.rest_without_renderer(false, at(start, 501));
+        presence.connections_wait(false, at(start, 501));
         assert!(presence.renderer_wanted(end));
     }
 
     #[test]
     fn nfr1_the_supervisor_hears_the_guest_ask_only_when_no_renderer_runs() {
         let shared = SharedPresence::new();
-        shared.rest_without_renderer(true);
+        shared.connections_wait(true);
         shared.observe(Some(SessionState::Dozing));
         let bell = crate::queue::Bell::new();
         shared.ring_on_change(&bell);
@@ -810,10 +858,166 @@ mod tests {
         assert!(shared.renderer_wanted());
     }
 
+    /// An Android that starts at `start` from a stop, on a host where its connections wait.
+    fn starting(start: Instant) -> Presence {
+        let mut presence = Presence::new();
+        presence.connections_wait(true, start);
+        presence.observe(Some(SessionState::Stopped), start);
+        presence.observe(Some(SessionState::Starting), start);
+        presence
+    }
+
+    #[test]
+    fn nfr1_a_start_has_no_renderer_until_the_guest_first_asks_for_graphics() {
+        let start = Instant::now();
+        let mut presence = starting(start);
+        assert!(!presence.renderer_wanted(start));
+        assert_eq!(presence.wanted_changes_at(start), None);
+        // Nothing but the guest changes that, however long the start takes.
+        presence.observe(Some(SessionState::Starting), at(start, 20));
+        presence.observe(Some(SessionState::Stalled), at(start, 400));
+        presence.observe(None, at(start, 401));
+        assert!(!presence.renderer_wanted(at(start, 500)));
+        // Its composer connects: the renderer is there for the rest of the start.
+        presence.guest_asked(at(start, 501));
+        assert!(presence.renderer_wanted(at(start, 501)));
+        presence.observe(Some(SessionState::Starting), at(start, 502));
+        assert!(presence.renderer_wanted(at(start, 10_000)));
+        presence.observe(Some(SessionState::Active), at(start, 10_001));
+        assert!(presence.renderer_wanted(at(start, 20_000)));
+    }
+
+    #[test]
+    fn nfr1_a_connection_that_comes_before_the_start_is_reported_is_not_lost() {
+        let start = Instant::now();
+        let mut presence = Presence::new();
+        presence.connections_wait(true, start);
+        presence.observe(Some(SessionState::Stopped), start);
+        presence.guest_asked(at(start, 1));
+        assert!(!presence.renderer_wanted(at(start, 1)));
+        presence.observe(Some(SessionState::Starting), at(start, 2));
+        assert!(presence.renderer_wanted(at(start, 2)));
+    }
+
+    #[test]
+    fn nfr1_a_probe_during_a_start_ends_with_its_answer() {
+        let start = Instant::now();
+        let mut presence = Presence::new();
+        presence.connections_wait(true, start);
+        presence.observe(Some(SessionState::Stopped), start);
+        presence.probe();
+        presence.observe(Some(SessionState::Starting), at(start, 1));
+        assert!(presence.renderer_wanted(at(start, 1)));
+        presence.probe_done();
+        assert!(!presence.renderer_wanted(at(start, 2)));
+        presence.guest_asked(at(start, 3));
+        assert!(presence.renderer_wanted(at(start, 3)));
+    }
+
+    #[test]
+    fn nfr1_a_start_whose_guest_cannot_wait_has_its_renderer_at_once() {
+        let start = Instant::now();
+        // Found out during the start: the guest takes its connections elsewhere.
+        let mut presence = starting(start);
+        presence.connections_wait(false, at(start, 1));
+        assert!(presence.renderer_wanted(at(start, 1)));
+        // A window manager that comes up in the middle of a start does not know what of the
+        // guest is connected already.
+        let mut presence = Presence::new();
+        presence.connections_wait(true, start);
+        presence.observe(Some(SessionState::Starting), start);
+        assert!(presence.renderer_wanted(start));
+    }
+
+    #[test]
+    fn nfr1_the_renderer_of_a_start_without_an_app_ends_as_android_begins_to_rest() {
+        let start = Instant::now();
+        let mut presence = starting(start);
+        presence.guest_asked(at(start, 15));
+        presence.observe(Some(SessionState::Active), at(start, 40));
+        assert!(presence.renderer_wanted(at(start, 69)), "the screen is on");
+        presence.observe(Some(SessionState::Dozing), at(start, 70));
+        assert!(!presence.renderer_wanted(at(start, 70)));
+        assert_eq!(presence.wanted_changes_at(at(start, 70)), None);
+        // Whatever asks after that has one, for as long as in any rest.
+        presence.guest_asked(at(start, 100));
+        assert!(presence.renderer_wanted(at(start, 100)));
+        let end = at(start, 100) + REST_LINGER;
+        assert_eq!(presence.wanted_changes_at(at(start, 100)), Some(end));
+        assert!(!presence.renderer_wanted(end));
+    }
+
+    #[test]
+    fn nfr4_a_rest_after_an_app_still_lingers_for_the_next_one() {
+        let start = Instant::now();
+        for event in [
+            TaskEvent::Launched {
+                package_name: "com.example.app".into(),
+            },
+            opened(7, "com.example.app", 10_101),
+        ] {
+            let mut presence = starting(start);
+            presence.guest_asked(at(start, 15));
+            presence.observe(Some(SessionState::Active), at(start, 40));
+            presence.task_event(&event);
+            presence.task_event(&TaskEvent::Removed { task_id: 7 });
+            presence.observe(Some(SessionState::Dozing), at(start, 100));
+            let end = at(start, 100) + REST_LINGER;
+            assert_eq!(presence.wanted_changes_at(at(start, 100)), Some(end));
+            assert!(presence.renderer_wanted(at(start, 101)));
+
+            // The next start begins with no app again.
+            presence.observe(Some(SessionState::Stopped), at(start, 1000));
+            presence.observe(Some(SessionState::Starting), at(start, 2000));
+            presence.guest_asked(at(start, 2015));
+            presence.observe(Some(SessionState::Dozing), at(start, 2070));
+            assert!(!presence.renderer_wanted(at(start, 2070)));
+        }
+    }
+
+    #[test]
+    fn nfr1_stopping_an_android_that_has_no_renderer_starts_none() {
+        let start = Instant::now();
+        let late = 2 * REST_LINGER.as_secs();
+        let mut rested = resting(start);
+        assert!(!rested.renderer_wanted(at(start, late)));
+        let mut begun = starting(start);
+        for presence in [&mut rested, &mut begun] {
+            presence.observe(Some(SessionState::Stopping), at(start, late));
+            assert!(!presence.renderer_wanted(at(start, late)));
+            presence.observe(Some(SessionState::Stopped), at(start, late + 1));
+            assert!(!presence.renderer_wanted(at(start, late + 1)));
+            assert!(presence.release_due(at(start, late + 1)));
+        }
+        // One whose programs draw while it stops has its renderer.
+        let mut presence = resting(start);
+        presence.observe(Some(SessionState::Stopping), at(start, late));
+        presence.guest_asked(at(start, late + 1));
+        assert!(presence.renderer_wanted(at(start, late + 1)));
+    }
+
+    #[test]
+    fn nfr1_the_first_connection_of_a_start_wakes_the_supervisor() {
+        let shared = SharedPresence::new();
+        shared.connections_wait(true);
+        shared.observe(Some(SessionState::Stopped));
+        shared.observe(Some(SessionState::Starting));
+        let bell = crate::queue::Bell::new();
+        shared.ring_on_change(&bell);
+        let mut seen = 0;
+        shared.guest_asked();
+        bell.wait_until(&mut seen, Some(Instant::now()));
+        assert_eq!(seen, 1);
+        assert!(shared.renderer_wanted());
+        shared.guest_asked();
+        bell.wait_until(&mut seen, Some(Instant::now()));
+        assert_eq!(seen, 1, "it runs already");
+    }
+
     #[test]
     fn nfr4_opening_an_app_starts_the_renderer_before_the_app_asks_for_it() {
         let shared = SharedPresence::new();
-        shared.rest_without_renderer(true);
+        shared.connections_wait(true);
         shared.observe(Some(SessionState::Dozing));
         let long_ago = Instant::now().checked_sub(REST_LINGER * 2).unwrap();
         shared.lock().guest_asked(long_ago);
@@ -847,7 +1051,7 @@ mod tests {
     /// An Android that rests from `start` on, with its renderer free to end.
     fn resting(start: Instant) -> Presence {
         let mut presence = Presence::new();
-        presence.rest_without_renderer(true, start);
+        presence.connections_wait(true, start);
         presence.observe(Some(SessionState::Dozing), start);
         presence
     }
@@ -1011,7 +1215,7 @@ mod tests {
     #[test]
     fn nfr1_the_last_release_past_the_linger_rings_and_each_change_is_told_once() {
         let shared = SharedPresence::new();
-        shared.rest_without_renderer(true);
+        shared.connections_wait(true);
         shared.observe(Some(SessionState::Dozing));
         let (tx, told) = std::sync::mpsc::channel();
         shared.tell_kept(move |kept| {
@@ -1024,7 +1228,9 @@ mod tests {
 
         // The linger's end is an event of its own: whoever follows it says so.
         let long_ago = Instant::now().checked_sub(REST_LINGER * 2).unwrap();
-        shared.lock().phase = Phase::Resting { asked: long_ago };
+        shared.lock().phase = Phase::Resting {
+            asked: Some(long_ago),
+        };
         shared.settle();
         assert_eq!(told.try_recv().unwrap(), [40]);
         shared.settle();
@@ -1047,11 +1253,13 @@ mod tests {
     #[test]
     fn nfr1_a_linger_that_begins_anew_under_a_holder_wakes_the_supervisor_for_its_end() {
         let shared = SharedPresence::new();
-        shared.rest_without_renderer(true);
+        shared.connections_wait(true);
         shared.observe(Some(SessionState::Dozing));
         shared.hold(vec![holder(40, "com.example.app", 10_101, true, true)]);
         let long_ago = Instant::now().checked_sub(REST_LINGER * 2).unwrap();
-        shared.lock().phase = Phase::Resting { asked: long_ago };
+        shared.lock().phase = Phase::Resting {
+            asked: Some(long_ago),
+        };
         assert_eq!(shared.wanted_changes_at(), None, "only the holder ends it");
         let bell = crate::queue::Bell::new();
         shared.ring_on_change(&bell);

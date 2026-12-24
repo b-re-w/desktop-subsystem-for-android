@@ -390,7 +390,7 @@ fn nfr5_a_rest_does_not_end_the_renderer_under_a_minimized_app() {
     let window = Arc::new(Window::default());
     let stop = Stop::new();
     let presence = SharedPresence::with_rest_linger(Duration::from_millis(300));
-    presence.rest_without_renderer(true);
+    presence.connections_wait(true);
     presence.observe(Some(SessionState::Active));
     presence.task_event(&TaskEvent::Updated(Task {
         task_id: 7,
