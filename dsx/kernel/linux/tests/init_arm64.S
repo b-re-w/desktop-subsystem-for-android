@@ -1026,9 +1026,14 @@ _start:
 	mov	w19, #24
 	cbnz	x9, failed
 
-	/* 2. The timer fires while the program sleeps: the sleep ends early, with EINTR. */
+	/*
+	 * 2. The timer fires while the program sleeps: the sleep ends early, with EINTR. The timer
+	 * goes on until then: the host may keep the program from its sleep for longer than any one
+	 * wait of the timer, and a signal that came before the sleep would not end it.
+	 */
 	str_at	wzr, seen
-	bl	timer
+	addr	x1, often
+	bl	timer_as
 	mov	w19, #32
 	cbnz	x0, failed
 	addr	x0, long_sleep
@@ -1045,6 +1050,10 @@ _start:
 	b.ne	failed
 	mov	w19, #35
 	cbnz	x9, failed
+	addr	x1, not_any_more
+	bl	timer_as
+	mov	w19, #32
+	cbnz	x0, failed
 
 	/*
 	 * 3. The timer fires while the code runs: only the handler ends this loop. The handler names
