@@ -193,7 +193,7 @@ pub struct InRam {
 pub fn count_once(processes: &[Vec<Region>]) -> (Vec<InRam>, Shared) {
     let several = shown_by_several(processes);
     let mut counted = Counted::default();
-    let mut shared = Shared::default();
+    let (mut shared_kb, mut files_kb) = (0, 0);
     let each = (processes.iter())
         .map(|regions| {
             // A process that shows the same part twice has it once.
@@ -209,16 +209,20 @@ pub fn count_once(processes: &[Vec<Region>]) -> (Vec<InRam>, Shared) {
                 let shown = own.add(region);
                 let first = counted.add(region);
                 has.all_kb += share(region.resident_kb, shown);
-                shared.files_kb += share(region.file_kb, first);
+                files_kb += share(region.file_kb, first);
                 // What several show is counted at the first of them, and in none of them.
                 let others = several.has(region);
                 let alone = shown.min(region.length.saturating_sub(others));
                 has.alone_kb += share(memory_kb, alone);
-                shared.kb += share(memory_kb, first.saturating_sub(alone));
+                shared_kb += share(memory_kb, first.saturating_sub(alone));
             }
             has
         })
         .collect();
+    let shared = Shared {
+        kb: Some(shared_kb),
+        files_kb,
+    };
     (each, shared)
 }
 
@@ -381,7 +385,7 @@ mod tests {
         assert_eq!(has[1], in_ram(1280 + 256, 0));
         assert_eq!(has[2], in_ram(64 + 512, 256));
         let once = Shared {
-            kb: 1024 + 256 + 256,
+            kb: Some(1024 + 256 + 256),
             files_kb: 64,
         };
         assert_eq!(shared, once);

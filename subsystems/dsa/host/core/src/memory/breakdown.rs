@@ -18,11 +18,13 @@
 //! The third (`files_kb`) is the pages of Android's files on the host's disks that its processes
 //! hold. They are the host's cache of those files, which it can drop without writing them, but a
 //! page that a process holds is in use to the host like any other, so the total has it. What the
-//! host's cache keeps of them that no process holds is free to the host, and is in no number. Where
-//! nobody can say which pages the processes hold, the number is the pages their tables have.
+//! host's cache keeps of them that no process holds is free to the host, and is in no number. They
+//! are part of what is shared: with that cache, and mostly with other processes. When a process
+//! does not say which it holds, what is shared is not counted, and that is said.
 //!
 //! In no number is the code of DSA's own programs, of their libraries and of the host's, which
-//! every process that runs them shares with the host's cache of those files.
+//! every process that runs them shares with the host's cache of those files. On Linux the code of
+//! the guest's processes' own program, a few MiB, is among the files.
 
 use std::collections::BTreeMap;
 
@@ -46,8 +48,9 @@ pub struct Measured {
 /// What processes share, each page once, in KiB, as the host says it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Shared {
-    pub kb: u64,
-    /// Clean pages of files.
+    /// Memory. `None` where the guest's kernel's process says it.
+    pub kb: Option<u64>,
+    /// Clean pages of files, which are in no process's private memory.
     pub files_kb: u64,
 }
 
@@ -467,18 +470,22 @@ pub fn breakdown(measured: &Measured, apps: &[AppName]) -> MemoryBreakdown {
             _ => of_system.push(row),
         }
     }
-    let shared_kb = (measured.shared.map(|shared| shared.kb))
+    let kernel_kb = (measured.shared.and_then(|shared| shared.kb))
         .or_else(|| kernel.and_then(|kernel| kernel.in_use_kb));
     let used_for = kernel.and_then(|kernel| kernel.used_for.as_ref());
-    let mut kernels = kernel_rows(shared_kb.unwrap_or(0), used_for);
+    let mut kernels = kernel_rows(kernel_kb.unwrap_or(0), used_for);
     let free_kb = (kernels.iter())
         .find(|row| row.about == "held_free")
         .map_or(0, |row| row.size_kb);
     if !of_kernel.pids.is_empty() {
         kernels.push(of_kernel);
     }
-    let files_kb = (measured.shared.map(|shared| shared.files_kb))
-        .unwrap_or_else(|| kernel.map_or(0, |kernel| kernel.files_in_place_kb));
+    // Without the kernel's part of it, what is shared is not counted.
+    let files_kb = kernel_kb.map_or(0, |_| match measured.shared {
+        Some(shared) => shared.files_kb,
+        None => kernel.map_or(0, |kernel| kernel.files_in_place_kb),
+    });
+    let shared_kb = kernel_kb.map(|kb| kb + files_kb);
     if files_kb > 0 {
         of_system.push(MemoryRow {
             size_kb: files_kb,
@@ -492,7 +499,7 @@ pub fn breakdown(measured: &Measured, apps: &[AppName]) -> MemoryBreakdown {
         (MemoryPart::Programs, programs.into_values().collect()),
     ];
     MemoryBreakdown {
-        total_kb: private_kb + shared_kb.unwrap_or(0) + files_kb,
+        total_kb: private_kb + shared_kb.unwrap_or(0),
         private_kb,
         shared_kb,
         files_kb,
@@ -565,12 +572,6 @@ pub fn report(memory: &MemoryBreakdown) -> String {
             mib(memory.private_kb)
         ),
     });
-    if memory.files_kb > 0 {
-        text.push_str(&format!(
-            "  + {} MiB of files that Android's programs hold, counted once\n",
-            mib(memory.files_kb)
-        ));
-    }
     if memory.parts.is_empty() {
         text.push_str("  no process of this Android is running\n");
     }
@@ -613,7 +614,7 @@ pub fn log_fields(memory: &MemoryBreakdown) -> String {
     let shared = match memory.shared_kb {
         Some(kb) => format!(
             "sections in use {} MiB, free inside sections {} MiB",
-            mib(kb),
+            mib(kb - memory.files_kb),
             mib(memory.free_kb)
         ),
         None => "sections in use not counted".into(),

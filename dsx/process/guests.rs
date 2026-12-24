@@ -1057,13 +1057,14 @@ impl<H: Host> Guests<H> {
     }
 
     /// How many bytes of files the guest's processes and this one hold in the host's memory, each
-    /// page once however many hold it. `None` where the processes do not say, and when they did not
-    /// all say it within `wait`: one that is there and does not answer is not to hold up whoever
-    /// asks. While the thread that asks waits for such a one, nobody is asked again.
-    pub fn files_held(&'static self, wait: Duration) -> Option<u64> {
-        if !H::TELLS_FILES {
-            return None;
-        }
+    /// page once however many hold it. `None` where the host counts them. An error when the
+    /// processes did not all say it within `wait`: one that is there and does not answer is not to
+    /// hold up whoever asks. While the thread that asks waits for such a one, nobody is asked again.
+    pub fn files_held(&'static self, wait: Duration) -> Option<std::io::Result<u64>> {
+        H::TELLS_FILES.then(|| self.files_told(wait))
+    }
+
+    fn files_told(&'static self, wait: Duration) -> std::io::Result<u64> {
         let (tells, told) = mpsc::sync_channel(1);
         let asks = move || {
             let alone = match self.asking.try_lock() {
@@ -1078,13 +1079,13 @@ impl<H: Host> Guests<H> {
         };
         (std::thread::Builder::new().name("files held".into()))
             .stack_size(256 << 10)
-            .spawn(asks)
-            .ok()?;
-        told.recv_timeout(wait).ok()?
+            .spawn(asks)?;
+        let late = std::io::ErrorKind::TimedOut;
+        told.recv_timeout(wait).map_err(|_| late.into())
     }
 
     /// Asks each process in its turn. Nothing that a guest's fault waits for is held meanwhile.
-    fn ask_files(&self) -> Option<u64> {
+    fn ask_files(&self) -> u64 {
         let spaces: Vec<Arc<Mutex<Space<H>>>> = self.held().spaces.values().cloned().collect();
         let mut once = BTreeMap::<(u32, u64), u16>::new();
         for space in spaces {
@@ -1104,14 +1105,15 @@ impl<H: Host> Guests<H> {
                 }
             }
         }
-        for one in H::files_held(self.memory.get()?) {
+        let own = self.memory.get().map(|memory| H::files_held(memory));
+        for one in own.into_iter().flatten() {
             *once.entry((one.file, one.at)).or_default() |= one.pages;
         }
         let pages: u64 = once
             .values()
             .map(|pages| u64::from(pages.count_ones()))
             .sum();
-        Some(pages * PAGE)
+        pages * PAGE
     }
 
     fn held(&self) -> MutexGuard<'_, Held<H>> {
@@ -3513,16 +3515,17 @@ mod tests {
         begin(&[(1, 90)], None);
         // Of file 1 the first four pages and one of the next part, and one page of file 2.
         let soon = Duration::from_secs(20);
-        assert_eq!(guests.files_held(soon), Some(6 * PAGE));
+        let held = |wait| guests.files_held(wait).unwrap().ok();
+        assert_eq!(held(soon), Some(6 * PAGE));
         // One that does not answer holds up nobody, and is asked by one thread at most.
         let quiet = locked(&silent);
-        assert_eq!(guests.files_held(Duration::from_millis(50)), None);
-        assert_eq!(guests.files_held(soon), None);
+        assert_eq!(held(Duration::from_millis(50)), None);
+        assert_eq!(held(soon), None);
         drop(quiet);
         while guests.asking.try_lock().is_err() {
             std::thread::yield_now();
         }
-        assert_eq!(guests.files_held(soon), Some(6 * PAGE));
+        assert_eq!(held(soon), Some(6 * PAGE));
     }
 
     fn space(queue: bool) -> Space<NoHost> {

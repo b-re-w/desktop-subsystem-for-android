@@ -2418,7 +2418,7 @@ fn nfr1_dsa_memory_json_has_the_total_its_parts_and_the_balloon() {
     assert_eq!(json["host"][2]["on_memory_page"], true);
     let breakdown = &json["breakdown"];
     assert_eq!(breakdown["private_kb"], (38 + 9) * MIB);
-    assert_eq!(breakdown["shared_kb"], 600 * MIB);
+    assert_eq!(breakdown["shared_kb"], (600 + 115) * MIB);
     assert_eq!(breakdown["total_kb"], (647 + 115) * MIB);
     assert_eq!(breakdown["files_kb"], 115 * MIB);
     let parts = breakdown["parts"].as_array().unwrap();

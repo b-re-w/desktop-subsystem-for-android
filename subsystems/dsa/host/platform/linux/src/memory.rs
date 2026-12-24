@@ -24,6 +24,15 @@ pub fn private_kb(smaps_rollup: &str) -> Option<u64> {
     Some(clean + dirty + swap)
 }
 
+/// The memory only a process of a hosted kernel's has, from its `smaps_rollup`, in KiB, and its
+/// share of the pages of files in RAM: a page that several processes show is divided among them, so
+/// the shares of all are each page once. Its clean pages are of files, so they are in the second
+/// alone.
+pub fn hosted_kb(smaps_rollup: &str) -> Option<(u64, u64)> {
+    let private = private_kb(smaps_rollup)? - kb_field(smaps_rollup, "Private_Clean:")?;
+    Some((private, kb_field(smaps_rollup, "Pss_File:")?))
+}
+
 /// The VM's memory from its crosvm process's `/proc/<pid>/status`, in KiB: resident and
 /// swapped out, shared with its device processes or not.
 pub fn vm_kb(status: &str) -> Option<u64> {
@@ -97,7 +106,11 @@ pub fn vm(pid: u32) -> Option<(HostProcessMemory, Shared)> {
         private_kb: vm_kb(&status).unwrap_or(working_set_kb),
         private_working_set_kb: Some(working_set_kb - files_kb),
     };
-    Some((memory, Shared { kb: 0, files_kb }))
+    let shared = Shared {
+        kb: Some(0),
+        files_kb,
+    };
+    Some((memory, shared))
 }
 
 /// The resident pages a process maps from files (`RssFile` of a `/proc/<pid>/status`), in
@@ -124,6 +137,7 @@ impl HostMemory for ProcHostMemory {
         // A VM's process has all of its guest's memory, so nothing more is shared. Where the
         // kernel is a process of the host, it says what is.
         let mut shared = None;
+        let mut hosted_files_kb = 0;
         if let Some((memory, files)) = vm_id
             .and_then(|cid| cid.parse().ok())
             .and_then(crate::launcher::vm_process)
@@ -155,12 +169,28 @@ impl HostMemory for ProcHostMemory {
             let owned = std::fs::read_to_string(entry.path().join("status"))
                 .ok()
                 .and_then(|status| owner_uid(&status));
-            if owned == Some(uid) {
-                found.extend(process(pid, role));
+            if owned != Some(uid) {
+                continue;
             }
+            let Some(mut memory) = process(pid, role) else {
+                continue;
+            };
+            if matches!(role, HostRole::Kernel | HostRole::GuestProcess) {
+                let rollup = std::fs::read_to_string(entry.path().join("smaps_rollup"));
+                if let Some((private_kb, files_kb)) = rollup.ok().as_deref().and_then(hosted_kb) {
+                    memory.private_kb = private_kb;
+                    hosted_files_kb += files_kb;
+                }
+            }
+            found.push(memory);
         }
         found.sort_by_key(|process| (process.role.rank(), process.pid));
-        (found, shared)
+        // The rest of what its processes share the kernel's process says.
+        let hosted = (hosted_files_kb > 0).then_some(Shared {
+            kb: None,
+            files_kb: hosted_files_kb,
+        });
+        (found, shared.or(hosted))
     }
 }
 
@@ -178,6 +208,9 @@ mod tests {
         assert_eq!(owner_uid(status), Some(1000));
         let rollup = "Rss: 9 kB\nPrivate_Clean:  100 kB\nPrivate_Dirty:  700000 kB\nSwap: 20 kB\n";
         assert_eq!(private_kb(rollup), Some(700_120));
+        // A page of a file is in one of the two numbers of a hosted kernel's process.
+        let rollup = format!("{rollup}Pss_File:  60 kB\n");
+        assert_eq!(hosted_kb(&rollup), Some((700_020, 60)));
         assert_eq!(role_of("dsa-kernel"), Some(HostRole::Kernel));
         assert_eq!(role_of("dsa-process"), Some(HostRole::GuestProcess));
         assert_eq!(role_of("dsa-compositor"), Some(HostRole::WindowManager));

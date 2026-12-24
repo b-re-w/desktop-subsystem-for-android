@@ -2610,14 +2610,16 @@ pub struct KernelMemoryUse {
 pub struct KernelMemory {
     /// The kernel's memory that takes room of the host's. All of it is memory the host shares
     /// between processes, also what the kernel alone uses, so no process's private memory has it.
-    /// Unset where the host itself counts what processes share.
+    /// Unset where the host itself counts what processes share, and when a process did not say in
+    /// time which pages of files it holds: what is shared is then not known.
     #[prost(uint64, optional, tag = "1")]
     pub in_use_kb: ::core::option::Option<u64>,
     /// Unset when the kernel did not say in time.
     #[prost(message, optional, tag = "2")]
     pub used_for: ::core::option::Option<KernelMemoryUse>,
-    /// The pages of files of the host that processes of the guest have in their memory in place,
-    /// each once. They are the host's file cache, which it drops without writing them.
+    /// The pages of files of the host that processes of the guest hold in its RAM, each once. They
+    /// are the host's file cache, which it drops without writing them. 0 where the host itself
+    /// counts them.
     #[prost(uint64, tag = "3")]
     pub files_in_place_kb: u64,
     #[prost(message, repeated, tag = "4")]
@@ -2658,7 +2660,7 @@ pub struct MemoryPartUse {
 /// The memory of the caller's Android and all of DSA's programs on the host, each page once.
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct MemoryBreakdown {
-    /// private_kb, shared_kb and files_kb together, and the parts together.
+    /// private_kb and shared_kb together, and the parts together.
     #[prost(uint64, tag = "1")]
     pub total_kb: u64,
     /// What each process has alone, over all the parts: what the host's own task list shows.
@@ -2668,7 +2670,7 @@ pub struct MemoryBreakdown {
     /// nobody could count it: the total is then without it.
     #[prost(uint64, optional, tag = "3")]
     pub shared_kb: ::core::option::Option<u64>,
-    /// The pages of Android's files that its processes hold, each once: the host drops them when
+    /// Of shared_kb, the pages of Android's files that its processes hold: the host drops them when
     /// something else needs the room, and reads them again.
     #[prost(uint64, tag = "4")]
     pub files_kb: u64,

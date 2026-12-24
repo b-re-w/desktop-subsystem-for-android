@@ -418,8 +418,14 @@ fn kernel_memory(
     use dsx_protocol::host_api::types::{GuestProcess, KernelMemory, KernelMemoryUse};
     let told = dsx_kernel::start::census(CENSUS_WAIT).unwrap_or_default();
     let hosts = guests.host_ids();
+    let files = guests.files_held(CENSUS_WAIT).transpose();
+    if let Err(why) = &files {
+        eprintln!("kernel memory: a guest process did not say which files it holds: {why}");
+    }
+    // Without the files, what is shared is not known, and no part of it is said to be all.
+    let taken = files.is_ok().then(|| guests.taken()).flatten();
     KernelMemory {
-        in_use_kb: guests.taken().map(|bytes| {
+        in_use_kb: taken.map(|bytes| {
             let pieces = bytes >> 10;
             told.figures.map_or(pieces, |has| has.in_use(pieces))
         }),
@@ -434,9 +440,7 @@ fn kernel_memory(
             lent_kb: has.lent,
             free_kb: has.free,
         }),
-        // Where nobody says which pages the processes hold, those their tables have.
-        files_in_place_kb: (guests.files_held(CENSUS_WAIT).map(|bytes| bytes >> 10))
-            .unwrap_or_else(|| told.figures.map_or(0, |has| has.files_in_place)),
+        files_in_place_kb: files.ok().flatten().map_or(0, |bytes| bytes >> 10),
         processes: (told.processes.into_iter())
             .filter_map(|process| {
                 Some(GuestProcess {
