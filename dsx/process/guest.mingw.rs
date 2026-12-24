@@ -6,6 +6,8 @@
 //! a thread out of its compartment, and one on the process's control channel, to start the
 //! threads the kernel asks for, and those that answer names.
 
+#[path = "heap.mingw.rs"]
+mod heap;
 #[path = "spent.mingw.rs"]
 mod spent;
 
@@ -506,9 +508,12 @@ fn thread(
     // The last thread that began to wait finds that the others wait for as long already. A wait
     // may end a little early, so this does not ask for all of it.
     let rest = || {
-        if let Err(error) = compartment.rest(LONG * 9 / 10) {
+        match compartment.rest(LONG * 9 / 10) {
+            // The partition's blocks are free now, and no thread of the process works.
+            Ok(true) => heap::give_back(),
+            Ok(false) => {}
             // It is as it was: the process only keeps more than it has to.
-            eprintln!("the guest process cannot rest: {error}");
+            Err(error) => eprintln!("the guest process cannot rest: {error}"),
         }
     };
     let mut request = Request::Start {
