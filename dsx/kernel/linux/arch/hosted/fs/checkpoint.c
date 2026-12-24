@@ -440,22 +440,18 @@ static int file_keep(struct checkpoint *now, unsigned long ino, struct kept_file
 
 /*
  * `length` more bytes are about to be written to a file that was made. The numbers that wait are added
- * before they stand for more than a little of the host's room. The caller holds `lock`.
+ * before they stand for more than a little of the host's room. That page is not asked room for: it is one
+ * for 1 MiB that was, and what was written to a page in memory cannot be refused for it any more. The
+ * caller holds `lock`.
  */
-static int made_note(struct checkpoint *now, loff_t length, bool given)
+static void made_note(struct checkpoint *now, loff_t length)
 {
-	int error;
-
 	if (!now->made)
-		return 0;
+		return;
 	now->loose += length;
-	if (now->loose < BACK_STEP)
-		return 0;
-	error = given ? 0 : now->of.take(now->of.data, PAGE_SIZE);
-	if (!error)
-		error = entry_add(now, 0, 0, 0, 0, 0);
-	/* What was written to a page in memory is not lost for this. */
-	return given ? 0 : error;
+	/* One that cannot be added is tried again with the next write. */
+	if (now->loose >= BACK_STEP)
+		entry_add(now, 0, 0, 0, 0, 0);
 }
 
 int checkpoint_gather(struct checkpoint *now, unsigned long ino, unsigned long open, loff_t pos,
@@ -476,7 +472,7 @@ int checkpoint_gather(struct checkpoint *now, unsigned long ino, unsigned long o
 		goto unlock;
 	/* Nothing was there. */
 	if (xa_is_value(xa_load(&now->files, ino))) {
-		error = made_note(now, length, given);
+		made_note(now, length);
 		goto unlock;
 	}
 	file = file_get(now, ino, open);
