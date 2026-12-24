@@ -241,6 +241,8 @@ static bool reached(struct held *page, unsigned long offset, void *kernel, unsig
 	unsigned long at = __pa(page->at) + offset;
 	void *bytes = what == CLEAR_USER ? page_address(ZERO_PAGE(0)) : kernel;
 
+	if (what == FROM_USER && count == PAGE_SIZE && hosted_page_filled(kernel, page->at))
+		return true;
 	if (hosted_host->page_reach(at, bytes, count, what != FROM_USER))
 		return true;
 	if (!hosted_page_bring(page->at)) {

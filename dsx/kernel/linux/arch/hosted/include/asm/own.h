@@ -10,6 +10,13 @@ bool hosted_page_elsewhere(const void *page);
 /* hosted_page_here() from where nothing may sleep: false when the host has no memory for it. */
 bool hosted_page_bring(const void *page);
 
+/*
+ * Has the host copy the page at `from`, whose bytes are in the running process's memory, to the
+ * one at `to`, which is new and that process's own as well, where the task fills such pages.
+ * False when it does not, or the page is for something else: the caller copies then.
+ */
+bool hosted_page_filled(void *to, const void *from);
+
 struct mm_struct;
 struct page;
 struct scatterlist;

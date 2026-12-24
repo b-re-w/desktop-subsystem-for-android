@@ -4155,7 +4155,7 @@ bringer:
 	mov	w19, #97
 	b.ne	failed
 	mov	x0, #0
-	mov	x1, #(5 * PAGE)
+	mov	x1, #(6 * PAGE)
 	mov	x2, #READ_WRITE
 	mov	x3, #MAP_OWN
 	mov	x4, #-1
@@ -4166,7 +4166,7 @@ bringer:
 	b.lt	failed
 	mov	x23, x0
 	ldr	w1, =UFFDIO_REGISTER
-	mov	x2, #(5 * PAGE)
+	mov	x2, #(6 * PAGE)
 	mov	x3, #(MODE_MISSING | MODE_WP)
 	bl	ask_uffd
 	mov	w19, #99
@@ -4223,6 +4223,31 @@ bringer:
 	ldr	w9, [x10]
 	ldr	w10, =BROUGHT
 	cmp	w9, w10
+	b.ne	check_failed
+	/* So is a copy of a whole page of the program's own, which the kernel never has. */
+	add	x10, x23, #(5 * PAGE)
+	str	w9, [x10, #-4]
+	bl	count_anon
+	add	x0, x23, #(5 * PAGE)
+	ldr	w1, =UFFDIO_COPY
+	add	x2, x23, #(4 * PAGE)
+	mov	x3, #PAGE
+	bl	ask_uffd
+	mov	w19, #4
+	b.ne	check_failed
+	mov	x12, #1
+	bl	came_to_it
+	mov	w19, #5
+	b.ne	check_failed
+	mov	w19, #6
+	add	x10, x23, #(5 * PAGE)
+	ldr	w9, [x10]
+	ldr	w11, =BROUGHT
+	cmp	w9, w11
+	b.ne	check_failed
+	add	x10, x23, #(6 * PAGE)
+	ldr	w9, [x10, #-4]
+	cmp	w9, w11
 	b.ne	check_failed
 
 	/* The three between are brought as zeros. Two are written before anybody asks. */
@@ -4295,7 +4320,11 @@ bringer:
 	cmp	x11, x10
 	b.ne	failed
 
-	/* Shared memory: the file is x25. Its first page is not there, and its second is. */
+	/*
+	 * Shared memory: the file is x25. Its first and its third page are not there, and its second
+	 * is. Where the pages were stays on the stack.
+	 */
+	str	x23, [sp, #-16]!
 	addr	x0, pagemap_name	/* any name */
 	mov	x1, #0
 	call_kernel memfd_create
@@ -4303,7 +4332,7 @@ bringer:
 	cmp	x0, #0
 	b.lt	failed
 	mov	x25, x0
-	mov	x1, #(2 * PAGE)
+	mov	x1, #(3 * PAGE)
 	call_kernel ftruncate
 	cbnz	x0, failed
 	mov	x0, x25
@@ -4314,7 +4343,7 @@ bringer:
 	cmp	x0, #4
 	b.ne	failed
 	mov	x0, #0
-	mov	x1, #(2 * PAGE)
+	mov	x1, #(3 * PAGE)
 	mov	x2, #READ_WRITE
 	mov	x3, #MAP_SHARED
 	mov	x4, x25
@@ -4324,7 +4353,7 @@ bringer:
 	b.lt	failed
 	mov	x23, x0
 	ldr	w1, =UFFDIO_REGISTER
-	mov	x2, #(2 * PAGE)
+	mov	x2, #(3 * PAGE)
 	mov	x3, #(MODE_MISSING | MODE_MINOR)
 	bl	ask_uffd
 	b.ne	failed
@@ -4360,6 +4389,26 @@ bringer:
 	b.ne	failed
 	add	x9, x23, #PAGE
 	ldr	w9, [x9]
+	ldr	w10, =BROUGHT
+	cmp	w9, w10
+	b.ne	failed
+	/* A page of the program's own that is copied to shared memory is read from the file. */
+	add	x0, x23, #(2 * PAGE)
+	ldr	w1, =UFFDIO_COPY
+	ldr	x2, [sp]
+	add	x2, x2, #(4 * PAGE)
+	mov	x3, #PAGE
+	bl	ask_uffd
+	b.ne	failed
+	str_at	wzr, text+64
+	mov	x0, x25
+	addr	x1, text+64
+	mov	x2, #4
+	ldr	x3, =(3 * PAGE - 4)
+	call_kernel pread64
+	cmp	x0, #4
+	b.ne	failed
+	ldr_at	w9, text+64
 	ldr	w10, =BROUGHT
 	cmp	w9, w10
 	b.ne	failed

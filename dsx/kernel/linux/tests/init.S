@@ -9530,7 +9530,7 @@ bringer:
 	jnz	failed
 	movl	$9, %eax		/* mmap */
 	xorl	%edi, %edi
-	movl	$(5 * PAGE), %esi
+	movl	$(6 * PAGE), %esi
 	movl	$READ_WRITE, %edx
 	movl	$MAP_OWN, %r10d
 	movq	$-1, %r8
@@ -9541,7 +9541,7 @@ bringer:
 	js	failed
 	movq	%rax, %r13
 	movq	%r13, %rdi
-	movl	$(5 * PAGE), %edx
+	movl	$(6 * PAGE), %edx
 	movl	$(MODE_MISSING | MODE_WP), %ecx
 	movl	$UFFDIO_REGISTER, %esi
 	call	ask_uffd
@@ -9592,6 +9592,25 @@ bringer:
 	jne	check_failed
 	movl	$3, %ebx
 	cmpl	$BROUGHT, (4 * PAGE)(%r13)
+	jne	check_failed
+	/* So is a copy of a whole page of the program's own, which the kernel never has. */
+	movl	$BROUGHT, (5 * PAGE - 4)(%r13)
+	call	count_anon
+	leaq	(5 * PAGE)(%r13), %rdi
+	leaq	(4 * PAGE)(%r13), %rdx
+	movl	$PAGE, %ecx
+	movl	$UFFDIO_COPY, %esi
+	call	ask_uffd
+	movl	$4, %ebx
+	jnz	check_failed
+	movl	$1, %esi
+	call	came_to_it
+	movl	$5, %ebx
+	jne	check_failed
+	movl	$6, %ebx
+	cmpl	$BROUGHT, (5 * PAGE)(%r13)
+	jne	check_failed
+	cmpl	$BROUGHT, (6 * PAGE - 4)(%r13)
 	jne	check_failed
 
 	/* The three between are brought as zeros. Two are written before anybody asks. */
@@ -9655,7 +9674,11 @@ bringer:
 	cmpq	%rax, regions(%rip)
 	jne	failed
 
-	/* Shared memory: the file is r15. Its first page is not there, and its second is. */
+	/*
+	 * Shared memory: the file is r15. Its first and its third page are not there, and its second
+	 * is. Where the pages were stays on the stack.
+	 */
+	pushq	%r13
 	movl	$319, %eax		/* memfd_create */
 	leaq	pagemap_name(%rip), %rdi	/* any name */
 	xorl	%esi, %esi
@@ -9666,7 +9689,7 @@ bringer:
 	movq	%rax, %r15
 	movl	$77, %eax		/* ftruncate */
 	movq	%r15, %rdi
-	movl	$(2 * PAGE), %esi
+	movl	$(3 * PAGE), %esi
 	syscall
 	testq	%rax, %rax
 	jnz	failed
@@ -9680,7 +9703,7 @@ bringer:
 	jne	failed
 	movl	$9, %eax		/* mmap */
 	xorl	%edi, %edi
-	movl	$(2 * PAGE), %esi
+	movl	$(3 * PAGE), %esi
 	movl	$READ_WRITE, %edx
 	movl	$MAP_SHARED, %r10d
 	movq	%r15, %r8
@@ -9690,7 +9713,7 @@ bringer:
 	js	failed
 	movq	%rax, %r13
 	movq	%r13, %rdi
-	movl	$(2 * PAGE), %edx
+	movl	$(3 * PAGE), %edx
 	movl	$(MODE_MISSING | MODE_MINOR), %ecx
 	movl	$UFFDIO_REGISTER, %esi
 	call	ask_uffd
@@ -9724,6 +9747,25 @@ bringer:
 	movl	$140, %ebx
 	jnz	failed
 	cmpl	$BROUGHT, PAGE(%r13)
+	jne	failed
+	/* A page of the program's own that is copied to shared memory is read from the file. */
+	leaq	(2 * PAGE)(%r13), %rdi
+	movq	(%rsp), %rdx
+	addq	$(4 * PAGE), %rdx
+	movl	$PAGE, %ecx
+	movl	$UFFDIO_COPY, %esi
+	call	ask_uffd
+	jnz	failed
+	movl	$0, text + 64(%rip)
+	movl	$17, %eax		/* pread64 */
+	movq	%r15, %rdi
+	leaq	text + 64(%rip), %rsi
+	movl	$4, %edx
+	movl	$(3 * PAGE - 4), %r10d
+	syscall
+	cmpq	$4, %rax
+	jne	failed
+	cmpl	$BROUGHT, text + 64(%rip)
 	jne	failed
 	movl	$7, %ebx
 	jmp	failed
