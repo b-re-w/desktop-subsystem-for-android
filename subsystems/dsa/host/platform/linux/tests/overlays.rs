@@ -1817,23 +1817,66 @@ fn fr32_the_play_services_components_turned_off_are_read_from_the_package_dump()
     );
 }
 
-/// Waits until the agent says that it turned Play services' components off, in the log from the
-/// line numbered `from` on, for [GMS_WAIT] at most, and returns the package's dump.
+/// Whether `line` is the agent's word that it turned components of Play services off: the first
+/// time since it started, and each time after that, when it found some turned back on.
+fn components_turned_off(line: &str) -> bool {
+    line.contains("turned off Google Play services components a desktop does not use")
+        || line.contains("turned off again Google Play services components it had turned back on")
+}
+
+#[test]
+fn fr32_the_agents_word_on_the_components_it_turned_off_is_known() {
+    assert!(components_turned_off(
+        "12-24 21:19:13.645   980  1008 I DsaAgent: turned off Google Play services components a desktop does not use: crisis alerts (CrisisAlertsPersistentService)"
+    ));
+    assert!(components_turned_off(
+        "12-24 21:19:34.714   980  1008 I DsaAgent: turned off again Google Play services components it had turned back on: crisis alerts (CrisisAlertsPersistentService)"
+    ));
+    assert!(!components_turned_off(
+        "12-24 21:19:34.714   980  1008 W DsaAgent: could not turn off Google Play services components a desktop does not use"
+    ));
+}
+
+/// Waits until the agent has said, in the log from the line numbered `from` on, that it turned
+/// Play services' components off, and the package's dump shows them off, for [GMS_WAIT] at most,
+/// and returns the last dump. The agent may say so more than once: it waits for a burst of
+/// changes to end, and one that goes on for longer is more than one to it. So the dump is read
+/// after each time it says so, until nothing is wrong with it.
 fn dump_once_off(booted: &Booted, from: usize, problems: &mut Vec<String>) -> String {
-    let said = booted.log.wait_for(from, GMS_WAIT, |line| {
-        line.contains("turned off Google Play services components a desktop does not use")
-            .then_some(())
-    });
-    if said.is_none() {
+    let deadline = Instant::now() + GMS_WAIT;
+    let mut at = from;
+    let mut dump = None;
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let mut passed = 0;
+        let said = booted.log.wait_for(at, left, |line| {
+            passed += 1;
+            components_turned_off(line).then_some(())
+        });
+        if said.is_none() {
+            break;
+        }
+        at += passed;
+        let shown = booted
+            .adb
+            .shell(&format!("dumpsys package {GMS_PACKAGE}"))
+            .unwrap_or_default();
+        let done = play_services_component_problems(&shown, "").is_empty();
+        dump = Some(shown);
+        if done {
+            break;
+        }
+    }
+    dump.unwrap_or_else(|| {
         problems.push(format!(
             "Google Play services: the agent did not log which components it turned off within {} s",
             GMS_WAIT.as_secs()
         ));
-    }
-    booted
-        .adb
-        .shell(&format!("dumpsys package {GMS_PACKAGE}"))
-        .unwrap_or_default()
+        booted
+            .adb
+            .shell(&format!("dumpsys package {GMS_PACKAGE}"))
+            .unwrap_or_default()
+    })
 }
 
 /// The agent with Play services installed. The probe stands in for it, since the small Google
@@ -1857,6 +1900,9 @@ fn play_services_problems(booted: &Booted, apk: &Path, problems: &mut Vec<String
         problems.push(format!("Google Play services: {problem}"));
     }
 
+    // From before they are turned back on: the shell takes longer over it than the agent waits for
+    // more changes, so the agent may have turned the last one off before the update is done.
+    let from = android_log_from_now(booted);
     let enable = probe_services(GMS_PROBE_MANIFEST)
         .iter()
         .map(|service| format!("pm enable {GMS_PACKAGE}/{service} >/dev/null"))
@@ -1868,7 +1914,6 @@ fn play_services_problems(booted: &Booted, apk: &Path, problems: &mut Vec<String
         ));
         return;
     }
-    let from = android_log_from_now(booted);
     if let Err(why) = adb.run(&["install", "-r", "-t", &apk.to_string_lossy()]) {
         problems.push(format!("Google Play services: updating the probe: {why}"));
         return;
