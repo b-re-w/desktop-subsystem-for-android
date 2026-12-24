@@ -4,12 +4,12 @@
 //! What the host says goes to the guest as the guest kernel numbers it (`poll::guest`): Linux
 //! numbers its errors as the guest's kernel does, and macOS's are told as Linux numbers them.
 
-use super::host::{checked, Busy, Watch, ABORTED};
+use super::host::{checked, waits_in_no_call, Busy, Watch, ABORTED};
 use super::{Carrier, Link, Setting};
 use crate::poll::{self, errno};
 use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
-use std::os::fd::{FromRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::sync::Arc;
 
 /// How long a connection is quiet before the host asks whether the other side is there.
@@ -355,25 +355,23 @@ pub(super) fn connect(
     to: SocketAddr,
 ) -> Result<(), i32> {
     // SAFETY: the caller gives the socket away.
-    let busy = unsafe { Busy::of(socket) }.map_err(number_of)?;
-    let begun = busy
-        .with(|socket| {
-            if let Some(from) = from {
-                have(socket, from)?;
-            }
-            let to = Address::of(to);
-            let (at, length) = to.at();
-            // SAFETY: an address as long as is said. The socket does not wait in calls.
-            match unsafe { libc::connect(socket, at, length) } {
-                0 => Ok(()),
-                _ => match last() {
-                    errno::EINPROGRESS => Ok(()),
-                    error => Err(error),
-                },
-            }
-        })
-        .ok_or(NO_WORD)?;
-    begun?;
+    let socket = unsafe { OwnedFd::from_raw_fd(socket as RawFd) };
+    waits_in_no_call(&socket).map_err(number_of)?;
+    if let Some(from) = from {
+        have(socket.as_raw_fd(), from)?;
+    }
+    let to = Address::of(to);
+    let (at, length) = to.at();
+    // SAFETY: an address as long as is said. The socket does not wait in calls.
+    if unsafe { libc::connect(socket.as_raw_fd(), at, length) } != 0 {
+        match last() {
+            errno::EINPROGRESS => {}
+            error => return Err(error),
+        }
+    }
+    // In the loop only now: Linux says of a socket that is not connecting yet that it hung up,
+    // asked or not, and the loop, hearing that late, would take it for the other side's answer.
+    let busy = Busy::looped(socket).map_err(number_of)?;
     // To wait for the answer counts as writing: the socket is not closed meanwhile.
     link.state().writing = true;
     let watch = busy.watch();
