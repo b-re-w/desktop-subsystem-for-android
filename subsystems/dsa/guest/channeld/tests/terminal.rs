@@ -2,8 +2,10 @@
 #![cfg(target_os = "linux")]
 
 use std::os::fd::OwnedFd;
-use std::os::unix::net::UnixStream;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::PathBuf;
 use std::process::{Child, Command};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -45,6 +47,14 @@ struct Rig {
     control: FromGuest,
     /// Each word to init, in order.
     switched: Arc<Mutex<Vec<bool>>>,
+    /// The socket init makes for the daemon.
+    socket: PathBuf,
+}
+
+impl Drop for Rig {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.socket);
+    }
 }
 
 fn rig(host_listens: bool) -> Rig {
@@ -53,13 +63,22 @@ fn rig(host_listens: bool) -> Rig {
     let switched = Arc::new(Mutex::new(Vec::new()));
     // What init does: it starts the program, and ends and reaps it.
     let running: Mutex<Option<Child>> = Mutex::new(None);
+    static RIGS: AtomicUsize = AtomicUsize::new(0);
+    let number = RIGS.fetch_add(1, Ordering::Relaxed);
+    let name = format!("dsa-shell-{}-{number}", std::process::id());
+    let socket = std::env::temp_dir().join(name);
+    let listener = UnixListener::bind(&socket).map_err(|why| why.to_string());
+    let connects = socket.clone();
     let words = Arc::clone(&switched);
     let switch = move |on: bool| {
         words.lock().unwrap().push(on);
         let mut running = running.lock().unwrap();
         if on {
             let program = env!("CARGO_BIN_EXE_dsa-channeld");
-            let started = Command::new(program).arg("--shell-host").spawn();
+            let started = Command::new(program)
+                .arg("--shell-host")
+                .arg(&connects)
+                .spawn();
             *running = Some(started.map_err(|why| why.to_string())?);
         } else if let Some(mut child) = running.take() {
             let _ = child.kill();
@@ -79,10 +98,11 @@ fn rig(host_listens: bool) -> Rig {
     // SAFETY: takes nothing and cannot fail.
     let user = unsafe { libc::getuid() };
     Rig {
-        terminals: Terminals::new(to_host, Box::new(switch), Box::new(connect), user),
+        terminals: Terminals::new(to_host, Box::new(switch), Box::new(connect), listener, user),
         shells,
         control,
         switched,
+        socket,
     }
 }
 

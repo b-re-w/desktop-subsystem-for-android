@@ -932,7 +932,9 @@ mod daemon {
             };
         }
         if std::env::args().nth(1).as_deref() == Some("--shell-host") {
-            return match dsa_guest_channeld::shell_host::run() {
+            let socket = std::env::args_os().nth(2);
+            let socket = socket.unwrap_or(dsa_guest_channeld::shell_host::SOCKET.into());
+            return match dsa_guest_channeld::shell_host::run(socket.as_ref()) {
                 Ok(()) => 0,
                 Err(error) => {
                     say!("shell host failed: {error}");
@@ -1102,6 +1104,7 @@ mod daemon {
                     Ok(socket)
                 })
             },
+            dsa_guest_channeld::shell_host::listener(),
             dsa_guest_channeld::shell_host::SHELL_UID,
         );
         // The host's key map touches on a touchscreen of their own, made now, before Android's

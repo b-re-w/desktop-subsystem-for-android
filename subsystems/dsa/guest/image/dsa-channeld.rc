@@ -15,6 +15,9 @@ service dsa_channeld /vendor/bin/dsa-channeld
     # each of those watches. The user is system, not root, so init raises these in the ambient
     # set for the exec.
     capabilities SYS_PTRACE SYS_RESOURCE DAC_OVERRIDE
+    # Where the shell host connects (dsa_shell below). The socket has the label of the shell
+    # domain, so the shell host stays within its own domain when it connects (terminal.cil).
+    socket dsa_shell stream 0660 root shell u:r:shell:s0
     stdio_to_kmsg
     # Every pointer event passes through here on its way to the agent; it must not wait
     # behind apps. Only the framework's display and input threads go ahead of it.

@@ -5859,6 +5859,9 @@ SU_SOCKET_CONTEXTS = [
     (r"/dev/socket/dsa_su ", r"/dev/socket/dsa_su u:object_r:dsa_su_socket:s0"),
     (r"/dev/socket/dsa_su_relay ", r"/dev/socket/dsa_su_relay u:object_r:dsa_su_relay_socket:s0"),
 ]
+# Where the shell host connects to the daemon: a socket init makes when it starts the daemon.
+SHELL_SOCKET = "/dev/socket/dsa_shell"
+SHELL_SOCKET_CONTEXT = (rf"{SHELL_SOCKET} ", f"{SHELL_SOCKET} u:object_r:dsa_shell_socket:s0")
 # Features the VM lacks; SystemConfig drops them wherever else they are declared.
 UNAVAILABLE_FEATURES = "VENDOR/etc/permissions/dsa-unavailable-features.xml"
 # The PC feature (android.hardware.type.pc), declared only when the user's device identity says
@@ -7051,6 +7054,7 @@ def update_vendor_file_contexts(fc_text, channeld=False, hwcomposer=False, power
         entries.append(("/dev/block/by-name/userdata", USERDATA_DEVICE_CONTEXT))
         # The elevation helper's sockets: init gives a socket file the label its path has here.
         entries += SU_SOCKET_CONTEXTS
+        entries.append(SHELL_SOCKET_CONTEXT)
         # KeyMint's root key, readable only by KeyMint.
         entries.append((f"{KEYMINT_KEY_DIR}(", KEYMINT_KEY_CONTEXT))
         # The host's root certificates, which the daemon writes and every domain reads.

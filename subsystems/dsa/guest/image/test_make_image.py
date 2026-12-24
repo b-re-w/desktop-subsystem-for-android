@@ -11311,7 +11311,8 @@ class TerminalImageTests(unittest.TestCase):
     def test_fr46_the_shell_stays_in_androids_own_enforcing_domain(self):
         rules = [line for line in self.POLICY.splitlines() if line and not line.startswith(";")]
         self.assertFalse([line for line in rules if "typepermissive" in line or "typetransition" in line])
-        self.assertEqual(re.findall(r"\(type\s+(\S+)\)", "\n".join(rules)), ["dsa_shell_prop"])
+        self.assertEqual(re.findall(r"\(type\s+(\S+)\)", "\n".join(rules)),
+                         ["dsa_shell_prop", "dsa_shell_socket"])
 
     # What each release's own sources say of what the shell host rests on, read at the commits
     # framework-lock.json pins: the names of the groups (system/core's
@@ -11326,7 +11327,7 @@ class TerminalImageTests(unittest.TestCase):
             # adb shell's groups, from the adb daemon's main.cpp.
             "adb_shell": ["adb", "log", "input", "inet", "net_bt", "net_bt_admin", "sdcard_r", "sdcard_rw",
                           "net_bw_stats", "readproc", "uhid", "ext_data_rw", "ext_obb_rw", "readtracefs"],
-            "policy": {"shell", "vendor_init", "property_type", "vendor_property_type"},
+            "policy": {"shell", "vendor_init", "property_type", "vendor_property_type", "file_type"},
             "shell_entry": "/system/bin/sh",
         }
         for release in ("16", "17")
@@ -11386,10 +11387,12 @@ class TerminalImageTests(unittest.TestCase):
                         scripts = "".join(image.read(name).decode() for name in image.namelist()
                                           if name.endswith("dsa-channeld.rc"))
                         self.assertEqual(image.read("VENDOR/bin/dsa-channeld"), daemon.read_bytes())
+                        contexts = image.read("VENDOR/etc/selinux/vendor_file_contexts")
                     self.assertIn("service dsa_shell /system/bin/sh ", scripts)
                     self.assertEqual(policy.count("(type dsa_shell_prop)"), 1)
-                    self.assertIn("connectto", self._allowed(policy, "shell", "dsa_channeld",
-                                                             "unix_stream_socket"))
+                    self.assertIn("accept", self._allowed(policy, "dsa_channeld", "shell",
+                                                          "unix_stream_socket"))
+                    self.assertIn(b"/dev/socket/dsa_shell u:object_r:dsa_shell_socket:s0", contexts.splitlines())
 
     def test_fr46_the_shell_is_handed_its_connection_and_opens_none(self):
         # What the platform's neverallows of both releases keep to a few domains is to connect a
@@ -11402,6 +11405,29 @@ class TerminalImageTests(unittest.TestCase):
         self.assertNotIn("(allow shell dsa_host", self.POLICY)
         self.assertEqual(make_image.HOST_PROGRAM_DEVICES["shell"],
                          ("dsa_host_control_device", "0600 system system"))
+
+    def test_fr46_neither_side_connects_to_a_socket_of_the_others_domain(self):
+        # system/sepolicy's private/domain.te of Android 16 (android-16.0.0_r2) and 17
+        # (android-17.0.0_r1) refuses both ways (neverallow_establish_socket_comms between
+        # coredomain, which shell is, and every domain that is not, as the daemon's), and lets
+        # a domain use a socket that is connected already.
+        for source, target in (("shell", "dsa_channeld"), ("dsa_channeld", "shell")):
+            for kind in ("unix_stream_socket", "vsock_socket"):
+                allowed = self._allowed(self.POLICY, source, target, kind)
+                self.assertFalse({"connectto", "connect", "sendto"} & allowed, (source, kind))
+        # The shell host connects within its own domain, which every domain may: the socket init
+        # makes for the daemon has that label. Its file is no type of the platform's.
+        rc = (self.HERE / "dsa-channeld.rc").read_text()
+        start = rc.index("service dsa_channeld ")
+        daemon = [line.strip() for line in rc[start:rc.index("\n\n", start)].splitlines()]
+        self.assertIn("socket dsa_shell stream 0660 root shell u:r:shell:s0", daemon)
+        self.assertEqual(self._allowed(self.POLICY, "shell", "dsa_shell_socket", "sock_file"), {"write"})
+        self.assertEqual(re.findall(r"\(typeattributeset\s+(\S+)\s+\(dsa_shell_socket\)\)", self.POLICY),
+                         ["file_type"])
+        contexts = make_image.update_vendor_file_contexts("", channeld=True).splitlines()
+        self.assertIn("/dev/socket/dsa_shell u:object_r:dsa_shell_socket:s0", contexts)
+        source = (self.HERE.parent / "channeld" / "src" / "shell_host.rs").read_text()
+        self.assertIn(f'pub const SOCKET: &str = "{make_image.SHELL_SOCKET}";', source)
 
     def test_fr46_only_the_daemon_starts_the_shell_host(self):
         setters = re.findall(r"\(allow\s+(\S+)\s+dsa_shell_prop\s+\(property_service", self.POLICY)

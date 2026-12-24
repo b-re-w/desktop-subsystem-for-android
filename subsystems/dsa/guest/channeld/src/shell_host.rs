@@ -9,9 +9,10 @@
 //!    channel's handshake, and says which shell it is for with the `ShellOpen` that asked for
 //!    it. The bytes of a shell never wait beside another's, nor beside the messages that
 //!    Android's windows and input depend on.
-//! 2. The daemon opens its abstract socket [`SOCKET_NAME`], then sets the property, and waits
-//!    for the shell host to connect; one that is not the shell user is refused. Listening
-//!    before asking means the shell host never finds the socket missing.
+//! 2. The daemon sets the property and waits for the shell host to connect to [`SOCKET`]; one
+//!    that is not the shell user is refused. init makes that socket for the daemon, with the
+//!    label of the shell domain, so the shell host connects within its own domain: the platform
+//!    lets no domain of its own connect to one of the vendor's, nor the other way round.
 //! 3. The daemon hands the `ShellOpen` and the connection to the shell host, which carries the
 //!    shell on it alone from then on: `ShellInput`, `ShellResize` and `ShellClose` from the
 //!    host, `ShellOutput` and `ShellExited` to it. The end of the connection hangs the shell
@@ -26,15 +27,11 @@
 use std::fs::File;
 use std::io;
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
-use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::Path;
 use std::process::Command;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
-
-#[cfg(target_os = "android")]
-use std::os::android::net::SocketAddrExt;
-#[cfg(target_os = "linux")]
-use std::os::linux::net::SocketAddrExt;
 
 use dsa_guest_transport::host::{borrowed, framed};
 use dsa_protocol::control::envelope::Body;
@@ -48,8 +45,8 @@ use crate::to_host::ToHost;
 /// The property init starts the shell host on (1) and stops it on (0).
 pub const PROPERTY: &str = "vendor.dsa.shell";
 
-/// The daemon's abstract socket the shell host connects to.
-pub const SOCKET_NAME: &[u8] = b"dsa_shell_host";
+/// The socket the shell host connects to, which init makes for the daemon.
+pub const SOCKET: &str = "/dev/socket/dsa_shell";
 
 /// The host's port for the shells' connections, where the guest's kernel has no device for it.
 pub const SHELL_PORT: u32 = 5002;
@@ -91,6 +88,26 @@ fn wait_until_closed(host: &mut dyn Connection) {
     while matches!(host.recv(None), Ok(_) | Err(TransportError::Timeout)) {}
 }
 
+/// The daemon's end of [`SOCKET`], which init passed to this program. It is taken once.
+pub fn listener() -> Result<UnixListener, String> {
+    let socket = crate::su_helper::init_fd("dsa_shell")
+        .and_then(|fd| {
+            // SAFETY: takes no pointer.
+            match unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } {
+                0 => Ok(fd),
+                _ => Err(io::Error::last_os_error()),
+            }
+        })
+        .map_err(|why| why.to_string())?;
+    // SAFETY: init opened it for this program, and nothing else here takes it.
+    let listener = unsafe { UnixListener::from_raw_fd(socket) };
+    // SAFETY: a socket that init has bound.
+    match unsafe { libc::listen(listener.as_raw_fd(), 4) } {
+        0 => Ok(listener),
+        _ => Err(io::Error::last_os_error().to_string()),
+    }
+}
+
 /// Turns the shell host on (`true`) or off; on Android, by setting [`PROPERTY`].
 pub type Switch = Box<dyn Fn(bool) -> Result<(), String> + Send + Sync>;
 
@@ -120,17 +137,26 @@ pub struct Terminals {
     to_host: ToHost,
     switch: Switch,
     connect: Connect,
+    /// Where the shell host connects, or why there is no such place.
+    listener: Result<UnixListener, String>,
     /// The user the shell host has to be.
     user: u32,
     now: Mutex<Now>,
 }
 
 impl Terminals {
-    pub fn new(to_host: ToHost, switch: Switch, connect: Connect, user: u32) -> Arc<Terminals> {
+    pub fn new(
+        to_host: ToHost,
+        switch: Switch,
+        connect: Connect,
+        listener: Result<UnixListener, String>,
+        user: u32,
+    ) -> Arc<Terminals> {
         Arc::new(Terminals {
             to_host,
             switch,
             connect,
+            listener,
             user,
             now: Mutex::default(),
         })
@@ -202,12 +228,15 @@ impl Terminals {
         Err("the program that runs the shells ended".into())
     }
 
-    /// Listens, has init start the shell host, and waits for it to connect.
+    /// Has init start the shell host, and waits for it to connect.
     fn start(self: &Arc<Self>, generation: u64) -> Result<ShellHost, String> {
-        let address = SocketAddr::from_abstract_name(SOCKET_NAME).map_err(|e| e.to_string())?;
-        let listener = UnixListener::bind_addr(&address).map_err(|e| e.to_string())?;
+        let listener = self.listener.as_ref().map_err(String::clone)?;
+        // One that init stopped before it was heard may have left its connection.
+        while readable_within(listener, Duration::ZERO).map_err(|e| e.to_string())? {
+            listener.accept().map_err(|e| e.to_string())?;
+        }
         (self.switch)(true)?;
-        let started = accept_within(&listener, INIT_WAIT)
+        let started = accept_within(listener, INIT_WAIT)
             .and_then(|stream| self.greet(stream, generation).map_err(|e| e.to_string()));
         if started.is_err() {
             let _ = (self.switch)(false);
@@ -343,11 +372,10 @@ fn open_process(pid: libc::pid_t) -> io::Result<OwnedFd> {
     Ok(unsafe { OwnedFd::from_raw_fd(fd as libc::c_int) })
 }
 
-/// `--shell-host`: connects to the daemon and runs the shells it hands over, each on its own
-/// connection to the host, until the daemon goes away.
-pub fn run() -> io::Result<()> {
-    let address = SocketAddr::from_abstract_name(SOCKET_NAME)?;
-    let stream = UnixStream::connect_addr(&address)?;
+/// `--shell-host`: connects to the daemon at `socket` and runs the shells it hands over, each on
+/// its own connection to the host, until the daemon goes away.
+pub fn run(socket: &Path) -> io::Result<()> {
+    let stream = UnixStream::connect(socket)?;
     let ends = Arc::new(Mutex::new(Passing::new(stream.try_clone()?)));
     let mut daemon = Passing::new(stream);
     while let Some((asked, socket)) = daemon.receive()? {
