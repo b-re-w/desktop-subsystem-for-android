@@ -224,14 +224,41 @@ mod tests {
         }
     }
 
+    /// Set for this program where it runs one test alone.
+    const ALONE: &str = "DSX_TEST_ALONE";
+
     /// A thread that works for the kernel makes one of the guest's, which has nothing of its maker's: also
     /// before anybody gave it the level of its process.
+    ///
+    /// It runs in a process of its own: other tests here have their process work as the kernel's, which
+    /// gives each of its threads the short slice ([`own`]), and those they make after that.
     #[test]
     fn nfr1_a_thread_that_works_for_the_kernel_keeps_its_short_slice_and_a_guests_has_none() {
+        if std::env::var_os(ALONE).is_none() {
+            let name = concat!(
+                module_path!(),
+                "::nfr1_a_thread_that_works_for_the_kernel_keeps_its_short_slice_and_a_guests_has_none"
+            );
+            // The harness names a test without its crate.
+            let name = name.split_once("::").unwrap().1;
+            let ran = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([name, "--exact", "--nocapture", "--test-threads=1"])
+                .env(ALONE, "1")
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&ran.stdout);
+            let failed = String::from_utf8_lossy(&ran.stderr);
+            println!("{said}");
+            assert!(ran.status.success(), "{}: {said}{failed}", ran.status);
+            assert!(said.contains("1 passed"), "it did not run: {said}");
+            return;
+        }
         // SAFETY: plain calls about the calling thread.
         let this = || unsafe { libc::syscall(libc::SYS_gettid) } as libc::pid_t;
         // SAFETY: as above.
         let nice = |thread| unsafe { libc::getpriority(libc::PRIO_PROCESS, thread as libc::id_t) };
+        // Whoever started this one may have a slice of its own.
+        give_thread(this(), Level::Usual).unwrap();
         let begun = (slice(this()), nice(this()));
         let maker = std::thread::spawn(move || {
             makes_usual_threads().unwrap();
@@ -250,7 +277,7 @@ mod tests {
         });
         let (short, begins, guests) = maker.join().unwrap();
         println!("a slice was {begun:?}, a worker's {short:?} ns, a guest thread's {begins:?}");
-        assert_eq!(begins, begun);
+        assert_eq!(begins, (begun.0, begun.1.max(0)));
         assert_eq!(guests, begun.0);
         if short[0] == begun.0 {
             println!("this host's kernel has one length for all (before Linux 6.12)");
