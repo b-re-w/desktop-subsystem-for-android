@@ -503,6 +503,28 @@ public interface EnvelopeOrBuilder extends
   io.github.thisisthepy.dsa.control.v1.DeveloperMode getDeveloperMode();
 
   /**
+   * <code>.dsa.control.v1.AdbKey adb_key = 142;</code>
+   * @return Whether the adbKey field is set.
+   */
+  boolean hasAdbKey();
+  /**
+   * <code>.dsa.control.v1.AdbKey adb_key = 142;</code>
+   * @return The adbKey.
+   */
+  io.github.thisisthepy.dsa.control.v1.AdbKey getAdbKey();
+
+  /**
+   * <code>.dsa.control.v1.AdbKeyInPlace adb_key_in_place = 143;</code>
+   * @return Whether the adbKeyInPlace field is set.
+   */
+  boolean hasAdbKeyInPlace();
+  /**
+   * <code>.dsa.control.v1.AdbKeyInPlace adb_key_in_place = 143;</code>
+   * @return The adbKeyInPlace.
+   */
+  io.github.thisisthepy.dsa.control.v1.AdbKeyInPlace getAdbKeyInPlace();
+
+  /**
    * <code>.dsa.control.v1.ArmTranslationRemove arm_translation_remove = 152;</code>
    * @return Whether the armTranslationRemove field is set.
    */

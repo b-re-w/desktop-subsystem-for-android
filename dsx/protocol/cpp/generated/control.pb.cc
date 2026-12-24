@@ -1357,6 +1357,33 @@ struct DeveloperModeDefaultTypeInternal {
   };
 };
 PROTOBUF_ATTRIBUTE_NO_DESTROY PROTOBUF_CONSTINIT PROTOBUF_ATTRIBUTE_INIT_PRIORITY1 DeveloperModeDefaultTypeInternal _DeveloperMode_default_instance_;
+PROTOBUF_CONSTEXPR AdbKey::AdbKey(
+    ::_pbi::ConstantInitialized): _impl_{
+    /*decltype(_impl_.public_key_)*/{&::_pbi::fixed_address_empty_string, ::_pbi::ConstantInitialized{}}
+  , /*decltype(_impl_._cached_size_)*/{}} {}
+struct AdbKeyDefaultTypeInternal {
+  PROTOBUF_CONSTEXPR AdbKeyDefaultTypeInternal()
+      : _instance(::_pbi::ConstantInitialized{}) {}
+  ~AdbKeyDefaultTypeInternal() {}
+  union {
+    AdbKey _instance;
+  };
+};
+PROTOBUF_ATTRIBUTE_NO_DESTROY PROTOBUF_CONSTINIT PROTOBUF_ATTRIBUTE_INIT_PRIORITY1 AdbKeyDefaultTypeInternal _AdbKey_default_instance_;
+PROTOBUF_CONSTEXPR AdbKeyInPlace::AdbKeyInPlace(
+    ::_pbi::ConstantInitialized): _impl_{
+    /*decltype(_impl_.public_key_)*/{&::_pbi::fixed_address_empty_string, ::_pbi::ConstantInitialized{}}
+  , /*decltype(_impl_.error_)*/{&::_pbi::fixed_address_empty_string, ::_pbi::ConstantInitialized{}}
+  , /*decltype(_impl_._cached_size_)*/{}} {}
+struct AdbKeyInPlaceDefaultTypeInternal {
+  PROTOBUF_CONSTEXPR AdbKeyInPlaceDefaultTypeInternal()
+      : _instance(::_pbi::ConstantInitialized{}) {}
+  ~AdbKeyInPlaceDefaultTypeInternal() {}
+  union {
+    AdbKeyInPlace _instance;
+  };
+};
+PROTOBUF_ATTRIBUTE_NO_DESTROY PROTOBUF_CONSTINIT PROTOBUF_ATTRIBUTE_INIT_PRIORITY1 AdbKeyInPlaceDefaultTypeInternal _AdbKeyInPlace_default_instance_;
 PROTOBUF_CONSTEXPR ArmTranslationRemove::ArmTranslationRemove(
     ::_pbi::ConstantInitialized): _impl_{
     /*decltype(_impl_._cached_size_)*/{}} {}
@@ -31874,6 +31901,466 @@ void DeveloperMode::InternalSwap(DeveloperMode* other) {
 
 std::string DeveloperMode::GetTypeName() const {
   return "dsa.control.v1.DeveloperMode";
+}
+
+
+// ===================================================================
+
+class AdbKey::_Internal {
+ public:
+};
+
+AdbKey::AdbKey(::PROTOBUF_NAMESPACE_ID::Arena* arena,
+                         bool is_message_owned)
+  : ::PROTOBUF_NAMESPACE_ID::MessageLite(arena, is_message_owned) {
+  SharedCtor(arena, is_message_owned);
+  // @@protoc_insertion_point(arena_constructor:dsa.control.v1.AdbKey)
+}
+AdbKey::AdbKey(const AdbKey& from)
+  : ::PROTOBUF_NAMESPACE_ID::MessageLite() {
+  AdbKey* const _this = this; (void)_this;
+  new (&_impl_) Impl_{
+      decltype(_impl_.public_key_){}
+    , /*decltype(_impl_._cached_size_)*/{}};
+
+  _internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
+  _impl_.public_key_.InitDefault();
+  #ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
+    _impl_.public_key_.Set("", GetArenaForAllocation());
+  #endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
+  if (!from._internal_public_key().empty()) {
+    _this->_impl_.public_key_.Set(from._internal_public_key(), 
+      _this->GetArenaForAllocation());
+  }
+  // @@protoc_insertion_point(copy_constructor:dsa.control.v1.AdbKey)
+}
+
+inline void AdbKey::SharedCtor(
+    ::_pb::Arena* arena, bool is_message_owned) {
+  (void)arena;
+  (void)is_message_owned;
+  new (&_impl_) Impl_{
+      decltype(_impl_.public_key_){}
+    , /*decltype(_impl_._cached_size_)*/{}
+  };
+  _impl_.public_key_.InitDefault();
+  #ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
+    _impl_.public_key_.Set("", GetArenaForAllocation());
+  #endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
+}
+
+AdbKey::~AdbKey() {
+  // @@protoc_insertion_point(destructor:dsa.control.v1.AdbKey)
+  if (auto *arena = _internal_metadata_.DeleteReturnArena<std::string>()) {
+  (void)arena;
+    return;
+  }
+  SharedDtor();
+}
+
+inline void AdbKey::SharedDtor() {
+  GOOGLE_DCHECK(GetArenaForAllocation() == nullptr);
+  _impl_.public_key_.Destroy();
+}
+
+void AdbKey::SetCachedSize(int size) const {
+  _impl_._cached_size_.Set(size);
+}
+
+void AdbKey::Clear() {
+// @@protoc_insertion_point(message_clear_start:dsa.control.v1.AdbKey)
+  uint32_t cached_has_bits = 0;
+  // Prevent compiler warnings about cached_has_bits being unused
+  (void) cached_has_bits;
+
+  _impl_.public_key_.ClearToEmpty();
+  _internal_metadata_.Clear<std::string>();
+}
+
+const char* AdbKey::_InternalParse(const char* ptr, ::_pbi::ParseContext* ctx) {
+#define CHK_(x) if (PROTOBUF_PREDICT_FALSE(!(x))) goto failure
+  while (!ctx->Done(&ptr)) {
+    uint32_t tag;
+    ptr = ::_pbi::ReadTag(ptr, &tag);
+    switch (tag >> 3) {
+      // string public_key = 1;
+      case 1:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 10)) {
+          auto str = _internal_mutable_public_key();
+          ptr = ::_pbi::InlineGreedyStringParser(str, ptr, ctx);
+          CHK_(ptr);
+          CHK_(::_pbi::VerifyUTF8(str, nullptr));
+        } else
+          goto handle_unusual;
+        continue;
+      default:
+        goto handle_unusual;
+    }  // switch
+  handle_unusual:
+    if ((tag == 0) || ((tag & 7) == 4)) {
+      CHK_(ptr);
+      ctx->SetLastTag(tag);
+      goto message_done;
+    }
+    ptr = UnknownFieldParse(
+        tag,
+        _internal_metadata_.mutable_unknown_fields<std::string>(),
+        ptr, ctx);
+    CHK_(ptr != nullptr);
+  }  // while
+message_done:
+  return ptr;
+failure:
+  ptr = nullptr;
+  goto message_done;
+#undef CHK_
+}
+
+uint8_t* AdbKey::_InternalSerialize(
+    uint8_t* target, ::PROTOBUF_NAMESPACE_ID::io::EpsCopyOutputStream* stream) const {
+  // @@protoc_insertion_point(serialize_to_array_start:dsa.control.v1.AdbKey)
+  uint32_t cached_has_bits = 0;
+  (void) cached_has_bits;
+
+  // string public_key = 1;
+  if (!this->_internal_public_key().empty()) {
+    ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::VerifyUtf8String(
+      this->_internal_public_key().data(), static_cast<int>(this->_internal_public_key().length()),
+      ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::SERIALIZE,
+      "dsa.control.v1.AdbKey.public_key");
+    target = stream->WriteStringMaybeAliased(
+        1, this->_internal_public_key(), target);
+  }
+
+  if (PROTOBUF_PREDICT_FALSE(_internal_metadata_.have_unknown_fields())) {
+    target = stream->WriteRaw(_internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).data(),
+        static_cast<int>(_internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).size()), target);
+  }
+  // @@protoc_insertion_point(serialize_to_array_end:dsa.control.v1.AdbKey)
+  return target;
+}
+
+size_t AdbKey::ByteSizeLong() const {
+// @@protoc_insertion_point(message_byte_size_start:dsa.control.v1.AdbKey)
+  size_t total_size = 0;
+
+  uint32_t cached_has_bits = 0;
+  // Prevent compiler warnings about cached_has_bits being unused
+  (void) cached_has_bits;
+
+  // string public_key = 1;
+  if (!this->_internal_public_key().empty()) {
+    total_size += 1 +
+      ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::StringSize(
+        this->_internal_public_key());
+  }
+
+  if (PROTOBUF_PREDICT_FALSE(_internal_metadata_.have_unknown_fields())) {
+    total_size += _internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).size();
+  }
+  int cached_size = ::_pbi::ToCachedSize(total_size);
+  SetCachedSize(cached_size);
+  return total_size;
+}
+
+void AdbKey::CheckTypeAndMergeFrom(
+    const ::PROTOBUF_NAMESPACE_ID::MessageLite& from) {
+  MergeFrom(*::_pbi::DownCast<const AdbKey*>(
+      &from));
+}
+
+void AdbKey::MergeFrom(const AdbKey& from) {
+  AdbKey* const _this = this;
+  // @@protoc_insertion_point(class_specific_merge_from_start:dsa.control.v1.AdbKey)
+  GOOGLE_DCHECK_NE(&from, _this);
+  uint32_t cached_has_bits = 0;
+  (void) cached_has_bits;
+
+  if (!from._internal_public_key().empty()) {
+    _this->_internal_set_public_key(from._internal_public_key());
+  }
+  _this->_internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
+}
+
+void AdbKey::CopyFrom(const AdbKey& from) {
+// @@protoc_insertion_point(class_specific_copy_from_start:dsa.control.v1.AdbKey)
+  if (&from == this) return;
+  Clear();
+  MergeFrom(from);
+}
+
+bool AdbKey::IsInitialized() const {
+  return true;
+}
+
+void AdbKey::InternalSwap(AdbKey* other) {
+  using std::swap;
+  auto* lhs_arena = GetArenaForAllocation();
+  auto* rhs_arena = other->GetArenaForAllocation();
+  _internal_metadata_.InternalSwap(&other->_internal_metadata_);
+  ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr::InternalSwap(
+      &_impl_.public_key_, lhs_arena,
+      &other->_impl_.public_key_, rhs_arena
+  );
+}
+
+std::string AdbKey::GetTypeName() const {
+  return "dsa.control.v1.AdbKey";
+}
+
+
+// ===================================================================
+
+class AdbKeyInPlace::_Internal {
+ public:
+};
+
+AdbKeyInPlace::AdbKeyInPlace(::PROTOBUF_NAMESPACE_ID::Arena* arena,
+                         bool is_message_owned)
+  : ::PROTOBUF_NAMESPACE_ID::MessageLite(arena, is_message_owned) {
+  SharedCtor(arena, is_message_owned);
+  // @@protoc_insertion_point(arena_constructor:dsa.control.v1.AdbKeyInPlace)
+}
+AdbKeyInPlace::AdbKeyInPlace(const AdbKeyInPlace& from)
+  : ::PROTOBUF_NAMESPACE_ID::MessageLite() {
+  AdbKeyInPlace* const _this = this; (void)_this;
+  new (&_impl_) Impl_{
+      decltype(_impl_.public_key_){}
+    , decltype(_impl_.error_){}
+    , /*decltype(_impl_._cached_size_)*/{}};
+
+  _internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
+  _impl_.public_key_.InitDefault();
+  #ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
+    _impl_.public_key_.Set("", GetArenaForAllocation());
+  #endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
+  if (!from._internal_public_key().empty()) {
+    _this->_impl_.public_key_.Set(from._internal_public_key(), 
+      _this->GetArenaForAllocation());
+  }
+  _impl_.error_.InitDefault();
+  #ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
+    _impl_.error_.Set("", GetArenaForAllocation());
+  #endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
+  if (!from._internal_error().empty()) {
+    _this->_impl_.error_.Set(from._internal_error(), 
+      _this->GetArenaForAllocation());
+  }
+  // @@protoc_insertion_point(copy_constructor:dsa.control.v1.AdbKeyInPlace)
+}
+
+inline void AdbKeyInPlace::SharedCtor(
+    ::_pb::Arena* arena, bool is_message_owned) {
+  (void)arena;
+  (void)is_message_owned;
+  new (&_impl_) Impl_{
+      decltype(_impl_.public_key_){}
+    , decltype(_impl_.error_){}
+    , /*decltype(_impl_._cached_size_)*/{}
+  };
+  _impl_.public_key_.InitDefault();
+  #ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
+    _impl_.public_key_.Set("", GetArenaForAllocation());
+  #endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
+  _impl_.error_.InitDefault();
+  #ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
+    _impl_.error_.Set("", GetArenaForAllocation());
+  #endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
+}
+
+AdbKeyInPlace::~AdbKeyInPlace() {
+  // @@protoc_insertion_point(destructor:dsa.control.v1.AdbKeyInPlace)
+  if (auto *arena = _internal_metadata_.DeleteReturnArena<std::string>()) {
+  (void)arena;
+    return;
+  }
+  SharedDtor();
+}
+
+inline void AdbKeyInPlace::SharedDtor() {
+  GOOGLE_DCHECK(GetArenaForAllocation() == nullptr);
+  _impl_.public_key_.Destroy();
+  _impl_.error_.Destroy();
+}
+
+void AdbKeyInPlace::SetCachedSize(int size) const {
+  _impl_._cached_size_.Set(size);
+}
+
+void AdbKeyInPlace::Clear() {
+// @@protoc_insertion_point(message_clear_start:dsa.control.v1.AdbKeyInPlace)
+  uint32_t cached_has_bits = 0;
+  // Prevent compiler warnings about cached_has_bits being unused
+  (void) cached_has_bits;
+
+  _impl_.public_key_.ClearToEmpty();
+  _impl_.error_.ClearToEmpty();
+  _internal_metadata_.Clear<std::string>();
+}
+
+const char* AdbKeyInPlace::_InternalParse(const char* ptr, ::_pbi::ParseContext* ctx) {
+#define CHK_(x) if (PROTOBUF_PREDICT_FALSE(!(x))) goto failure
+  while (!ctx->Done(&ptr)) {
+    uint32_t tag;
+    ptr = ::_pbi::ReadTag(ptr, &tag);
+    switch (tag >> 3) {
+      // string public_key = 1;
+      case 1:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 10)) {
+          auto str = _internal_mutable_public_key();
+          ptr = ::_pbi::InlineGreedyStringParser(str, ptr, ctx);
+          CHK_(ptr);
+          CHK_(::_pbi::VerifyUTF8(str, nullptr));
+        } else
+          goto handle_unusual;
+        continue;
+      // string error = 2;
+      case 2:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 18)) {
+          auto str = _internal_mutable_error();
+          ptr = ::_pbi::InlineGreedyStringParser(str, ptr, ctx);
+          CHK_(ptr);
+          CHK_(::_pbi::VerifyUTF8(str, nullptr));
+        } else
+          goto handle_unusual;
+        continue;
+      default:
+        goto handle_unusual;
+    }  // switch
+  handle_unusual:
+    if ((tag == 0) || ((tag & 7) == 4)) {
+      CHK_(ptr);
+      ctx->SetLastTag(tag);
+      goto message_done;
+    }
+    ptr = UnknownFieldParse(
+        tag,
+        _internal_metadata_.mutable_unknown_fields<std::string>(),
+        ptr, ctx);
+    CHK_(ptr != nullptr);
+  }  // while
+message_done:
+  return ptr;
+failure:
+  ptr = nullptr;
+  goto message_done;
+#undef CHK_
+}
+
+uint8_t* AdbKeyInPlace::_InternalSerialize(
+    uint8_t* target, ::PROTOBUF_NAMESPACE_ID::io::EpsCopyOutputStream* stream) const {
+  // @@protoc_insertion_point(serialize_to_array_start:dsa.control.v1.AdbKeyInPlace)
+  uint32_t cached_has_bits = 0;
+  (void) cached_has_bits;
+
+  // string public_key = 1;
+  if (!this->_internal_public_key().empty()) {
+    ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::VerifyUtf8String(
+      this->_internal_public_key().data(), static_cast<int>(this->_internal_public_key().length()),
+      ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::SERIALIZE,
+      "dsa.control.v1.AdbKeyInPlace.public_key");
+    target = stream->WriteStringMaybeAliased(
+        1, this->_internal_public_key(), target);
+  }
+
+  // string error = 2;
+  if (!this->_internal_error().empty()) {
+    ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::VerifyUtf8String(
+      this->_internal_error().data(), static_cast<int>(this->_internal_error().length()),
+      ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::SERIALIZE,
+      "dsa.control.v1.AdbKeyInPlace.error");
+    target = stream->WriteStringMaybeAliased(
+        2, this->_internal_error(), target);
+  }
+
+  if (PROTOBUF_PREDICT_FALSE(_internal_metadata_.have_unknown_fields())) {
+    target = stream->WriteRaw(_internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).data(),
+        static_cast<int>(_internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).size()), target);
+  }
+  // @@protoc_insertion_point(serialize_to_array_end:dsa.control.v1.AdbKeyInPlace)
+  return target;
+}
+
+size_t AdbKeyInPlace::ByteSizeLong() const {
+// @@protoc_insertion_point(message_byte_size_start:dsa.control.v1.AdbKeyInPlace)
+  size_t total_size = 0;
+
+  uint32_t cached_has_bits = 0;
+  // Prevent compiler warnings about cached_has_bits being unused
+  (void) cached_has_bits;
+
+  // string public_key = 1;
+  if (!this->_internal_public_key().empty()) {
+    total_size += 1 +
+      ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::StringSize(
+        this->_internal_public_key());
+  }
+
+  // string error = 2;
+  if (!this->_internal_error().empty()) {
+    total_size += 1 +
+      ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::StringSize(
+        this->_internal_error());
+  }
+
+  if (PROTOBUF_PREDICT_FALSE(_internal_metadata_.have_unknown_fields())) {
+    total_size += _internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).size();
+  }
+  int cached_size = ::_pbi::ToCachedSize(total_size);
+  SetCachedSize(cached_size);
+  return total_size;
+}
+
+void AdbKeyInPlace::CheckTypeAndMergeFrom(
+    const ::PROTOBUF_NAMESPACE_ID::MessageLite& from) {
+  MergeFrom(*::_pbi::DownCast<const AdbKeyInPlace*>(
+      &from));
+}
+
+void AdbKeyInPlace::MergeFrom(const AdbKeyInPlace& from) {
+  AdbKeyInPlace* const _this = this;
+  // @@protoc_insertion_point(class_specific_merge_from_start:dsa.control.v1.AdbKeyInPlace)
+  GOOGLE_DCHECK_NE(&from, _this);
+  uint32_t cached_has_bits = 0;
+  (void) cached_has_bits;
+
+  if (!from._internal_public_key().empty()) {
+    _this->_internal_set_public_key(from._internal_public_key());
+  }
+  if (!from._internal_error().empty()) {
+    _this->_internal_set_error(from._internal_error());
+  }
+  _this->_internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
+}
+
+void AdbKeyInPlace::CopyFrom(const AdbKeyInPlace& from) {
+// @@protoc_insertion_point(class_specific_copy_from_start:dsa.control.v1.AdbKeyInPlace)
+  if (&from == this) return;
+  Clear();
+  MergeFrom(from);
+}
+
+bool AdbKeyInPlace::IsInitialized() const {
+  return true;
+}
+
+void AdbKeyInPlace::InternalSwap(AdbKeyInPlace* other) {
+  using std::swap;
+  auto* lhs_arena = GetArenaForAllocation();
+  auto* rhs_arena = other->GetArenaForAllocation();
+  _internal_metadata_.InternalSwap(&other->_internal_metadata_);
+  ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr::InternalSwap(
+      &_impl_.public_key_, lhs_arena,
+      &other->_impl_.public_key_, rhs_arena
+  );
+  ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr::InternalSwap(
+      &_impl_.error_, lhs_arena,
+      &other->_impl_.error_, rhs_arena
+  );
+}
+
+std::string AdbKeyInPlace::GetTypeName() const {
+  return "dsa.control.v1.AdbKeyInPlace";
 }
 
 
@@ -94182,6 +94669,8 @@ class Envelope::_Internal {
   static const ::dsa::control::v1::DisplayVsync& display_vsync(const Envelope* msg);
   static const ::dsa::control::v1::PowerHint& power_hint(const Envelope* msg);
   static const ::dsa::control::v1::DeveloperMode& developer_mode(const Envelope* msg);
+  static const ::dsa::control::v1::AdbKey& adb_key(const Envelope* msg);
+  static const ::dsa::control::v1::AdbKeyInPlace& adb_key_in_place(const Envelope* msg);
   static const ::dsa::control::v1::ArmTranslationRemove& arm_translation_remove(const Envelope* msg);
   static const ::dsa::control::v1::ArmTranslationQuery& arm_translation_query(const Envelope* msg);
   static const ::dsa::control::v1::ArmTranslationState& arm_translation_state(const Envelope* msg);
@@ -94590,6 +95079,14 @@ Envelope::_Internal::power_hint(const Envelope* msg) {
 const ::dsa::control::v1::DeveloperMode&
 Envelope::_Internal::developer_mode(const Envelope* msg) {
   return *msg->_impl_.body_.developer_mode_;
+}
+const ::dsa::control::v1::AdbKey&
+Envelope::_Internal::adb_key(const Envelope* msg) {
+  return *msg->_impl_.body_.adb_key_;
+}
+const ::dsa::control::v1::AdbKeyInPlace&
+Envelope::_Internal::adb_key_in_place(const Envelope* msg) {
+  return *msg->_impl_.body_.adb_key_in_place_;
 }
 const ::dsa::control::v1::ArmTranslationRemove&
 Envelope::_Internal::arm_translation_remove(const Envelope* msg) {
@@ -96173,6 +96670,36 @@ void Envelope::set_allocated_developer_mode(::dsa::control::v1::DeveloperMode* d
     _impl_.body_.developer_mode_ = developer_mode;
   }
   // @@protoc_insertion_point(field_set_allocated:dsa.control.v1.Envelope.developer_mode)
+}
+void Envelope::set_allocated_adb_key(::dsa::control::v1::AdbKey* adb_key) {
+  ::PROTOBUF_NAMESPACE_ID::Arena* message_arena = GetArenaForAllocation();
+  clear_body();
+  if (adb_key) {
+    ::PROTOBUF_NAMESPACE_ID::Arena* submessage_arena =
+      ::PROTOBUF_NAMESPACE_ID::Arena::InternalGetOwningArena(adb_key);
+    if (message_arena != submessage_arena) {
+      adb_key = ::PROTOBUF_NAMESPACE_ID::internal::GetOwnedMessage(
+          message_arena, adb_key, submessage_arena);
+    }
+    set_has_adb_key();
+    _impl_.body_.adb_key_ = adb_key;
+  }
+  // @@protoc_insertion_point(field_set_allocated:dsa.control.v1.Envelope.adb_key)
+}
+void Envelope::set_allocated_adb_key_in_place(::dsa::control::v1::AdbKeyInPlace* adb_key_in_place) {
+  ::PROTOBUF_NAMESPACE_ID::Arena* message_arena = GetArenaForAllocation();
+  clear_body();
+  if (adb_key_in_place) {
+    ::PROTOBUF_NAMESPACE_ID::Arena* submessage_arena =
+      ::PROTOBUF_NAMESPACE_ID::Arena::InternalGetOwningArena(adb_key_in_place);
+    if (message_arena != submessage_arena) {
+      adb_key_in_place = ::PROTOBUF_NAMESPACE_ID::internal::GetOwnedMessage(
+          message_arena, adb_key_in_place, submessage_arena);
+    }
+    set_has_adb_key_in_place();
+    _impl_.body_.adb_key_in_place_ = adb_key_in_place;
+  }
+  // @@protoc_insertion_point(field_set_allocated:dsa.control.v1.Envelope.adb_key_in_place)
 }
 void Envelope::set_allocated_arm_translation_remove(::dsa::control::v1::ArmTranslationRemove* arm_translation_remove) {
   ::PROTOBUF_NAMESPACE_ID::Arena* message_arena = GetArenaForAllocation();
@@ -99821,6 +100348,16 @@ Envelope::Envelope(const Envelope& from)
           from._internal_developer_mode());
       break;
     }
+    case kAdbKey: {
+      _this->_internal_mutable_adb_key()->::dsa::control::v1::AdbKey::MergeFrom(
+          from._internal_adb_key());
+      break;
+    }
+    case kAdbKeyInPlace: {
+      _this->_internal_mutable_adb_key_in_place()->::dsa::control::v1::AdbKeyInPlace::MergeFrom(
+          from._internal_adb_key_in_place());
+      break;
+    }
     case kArmTranslationRemove: {
       _this->_internal_mutable_arm_translation_remove()->::dsa::control::v1::ArmTranslationRemove::MergeFrom(
           from._internal_arm_translation_remove());
@@ -101265,6 +101802,18 @@ void Envelope::clear_body() {
     case kDeveloperMode: {
       if (GetArenaForAllocation() == nullptr) {
         delete _impl_.body_.developer_mode_;
+      }
+      break;
+    }
+    case kAdbKey: {
+      if (GetArenaForAllocation() == nullptr) {
+        delete _impl_.body_.adb_key_;
+      }
+      break;
+    }
+    case kAdbKeyInPlace: {
+      if (GetArenaForAllocation() == nullptr) {
+        delete _impl_.body_.adb_key_in_place_;
       }
       break;
     }
@@ -103542,6 +104091,22 @@ const char* Envelope::_InternalParse(const char* ptr, ::_pbi::ParseContext* ctx)
         } else
           goto handle_unusual;
         continue;
+      // .dsa.control.v1.AdbKey adb_key = 142;
+      case 142:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 114)) {
+          ptr = ctx->ParseMessage(_internal_mutable_adb_key(), ptr);
+          CHK_(ptr);
+        } else
+          goto handle_unusual;
+        continue;
+      // .dsa.control.v1.AdbKeyInPlace adb_key_in_place = 143;
+      case 143:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 122)) {
+          ptr = ctx->ParseMessage(_internal_mutable_adb_key_in_place(), ptr);
+          CHK_(ptr);
+        } else
+          goto handle_unusual;
+        continue;
       // .dsa.control.v1.ArmTranslationRemove arm_translation_remove = 152;
       case 152:
         if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 194)) {
@@ -105636,6 +106201,20 @@ uint8_t* Envelope::_InternalSerialize(
         _Internal::guest_memory_pressure(this).GetCachedSize(), target, stream);
   }
 
+  // .dsa.control.v1.AdbKey adb_key = 142;
+  if (_internal_has_adb_key()) {
+    target = ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::
+      InternalWriteMessage(142, _Internal::adb_key(this),
+        _Internal::adb_key(this).GetCachedSize(), target, stream);
+  }
+
+  // .dsa.control.v1.AdbKeyInPlace adb_key_in_place = 143;
+  if (_internal_has_adb_key_in_place()) {
+    target = ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::
+      InternalWriteMessage(143, _Internal::adb_key_in_place(this),
+        _Internal::adb_key_in_place(this).GetCachedSize(), target, stream);
+  }
+
   // .dsa.control.v1.ArmTranslationRemove arm_translation_remove = 152;
   if (_internal_has_arm_translation_remove()) {
     target = ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::
@@ -107093,6 +107672,20 @@ size_t Envelope::ByteSizeLong() const {
       total_size += 2 +
         ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::MessageSize(
           *_impl_.body_.developer_mode_);
+      break;
+    }
+    // .dsa.control.v1.AdbKey adb_key = 142;
+    case kAdbKey: {
+      total_size += 2 +
+        ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::MessageSize(
+          *_impl_.body_.adb_key_);
+      break;
+    }
+    // .dsa.control.v1.AdbKeyInPlace adb_key_in_place = 143;
+    case kAdbKeyInPlace: {
+      total_size += 2 +
+        ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::MessageSize(
+          *_impl_.body_.adb_key_in_place_);
       break;
     }
     // .dsa.control.v1.ArmTranslationRemove arm_translation_remove = 152;
@@ -108935,6 +109528,16 @@ void Envelope::MergeFrom(const Envelope& from) {
           from._internal_developer_mode());
       break;
     }
+    case kAdbKey: {
+      _this->_internal_mutable_adb_key()->::dsa::control::v1::AdbKey::MergeFrom(
+          from._internal_adb_key());
+      break;
+    }
+    case kAdbKeyInPlace: {
+      _this->_internal_mutable_adb_key_in_place()->::dsa::control::v1::AdbKeyInPlace::MergeFrom(
+          from._internal_adb_key_in_place());
+      break;
+    }
     case kArmTranslationRemove: {
       _this->_internal_mutable_arm_translation_remove()->::dsa::control::v1::ArmTranslationRemove::MergeFrom(
           from._internal_arm_translation_remove());
@@ -110444,6 +111047,14 @@ Arena::CreateMaybeMessage< ::dsa::control::v1::ClipboardSharing >(Arena* arena) 
 template<> PROTOBUF_NOINLINE ::dsa::control::v1::DeveloperMode*
 Arena::CreateMaybeMessage< ::dsa::control::v1::DeveloperMode >(Arena* arena) {
   return Arena::CreateMessageInternal< ::dsa::control::v1::DeveloperMode >(arena);
+}
+template<> PROTOBUF_NOINLINE ::dsa::control::v1::AdbKey*
+Arena::CreateMaybeMessage< ::dsa::control::v1::AdbKey >(Arena* arena) {
+  return Arena::CreateMessageInternal< ::dsa::control::v1::AdbKey >(arena);
+}
+template<> PROTOBUF_NOINLINE ::dsa::control::v1::AdbKeyInPlace*
+Arena::CreateMaybeMessage< ::dsa::control::v1::AdbKeyInPlace >(Arena* arena) {
+  return Arena::CreateMessageInternal< ::dsa::control::v1::AdbKeyInPlace >(arena);
 }
 template<> PROTOBUF_NOINLINE ::dsa::control::v1::ArmTranslationRemove*
 Arena::CreateMaybeMessage< ::dsa::control::v1::ArmTranslationRemove >(Arena* arena) {
