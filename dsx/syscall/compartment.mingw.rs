@@ -877,6 +877,21 @@ mod tests {
     use crate::partition::Hypervisor;
     use crate::{Access, Exit, Pages};
 
+    /// The hypervisor's turn, for one test at a time: a process holds one partition at a time, and
+    /// what is asked of a second one fails. `None` where the hypervisor is off.
+    fn hypervisor() -> Option<std::sync::MutexGuard<'static, ()>> {
+        static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+        if Partition::available() {
+            return Some(
+                ONE_AT_A_TIME
+                    .lock()
+                    .unwrap_or_else(|held| held.into_inner()),
+            );
+        }
+        eprintln!("skipped: this computer's hypervisor is off");
+        None
+    }
+
     /// How often the thread stopped because the hypervisor had no page for what its code
     /// touched, whether the hypervisor then found the page or the host was told.
     fn pages_missed(thread: &crate::Thread) -> u64 {
@@ -900,10 +915,9 @@ mod tests {
 
     #[test]
     fn nfr1_a_threads_registers_are_kept_in_no_more_than_they_take() {
-        if !Partition::available() {
-            eprintln!("skipped: this computer's hypervisor is off");
+        let Some(_turn) = hypervisor() else {
             return;
-        }
+        };
         let compartment = crate::Compartment::new(SyscallTrap::Target).unwrap();
         let thread = compartment.thread(0x40_0000, 0x60_0000).unwrap();
         let held = thread.host().sit().unwrap();
@@ -938,10 +952,9 @@ mod tests {
 
     #[test]
     fn nfr1_a_thread_that_finds_the_partition_there_needs_no_stack_to_make_one() {
-        if !Partition::available() {
-            eprintln!("skipped: this computer's hypervisor is off");
+        let Some(_turn) = hypervisor() else {
             return;
-        }
+        };
         let compartment = crate::Compartment::new(SyscallTrap::Target).unwrap();
         std::thread::scope(|threads| {
             threads.spawn(|| {
@@ -962,10 +975,9 @@ mod tests {
         const TOUCHES: &[u8] = &[
             0x80, 0x0E, 0x01, 0x48, 0x81, 0xC6, 0, 0x10, 0, 0, 0xFF, 0xC9, 0x75, 0xF2, 0x0F, 0x05,
         ];
-        if !Partition::available() {
-            eprintln!("skipped: this computer's hypervisor is off");
+        let Some(_turn) = hypervisor() else {
             return;
-        }
+        };
         let compartment = crate::Compartment::new(SyscallTrap::Target).unwrap();
         let mut text = Pages::new(TOUCHES.len());
         text.bytes_mut()[..TOUCHES.len()].copy_from_slice(TOUCHES);
