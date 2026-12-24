@@ -119,7 +119,19 @@ struct thread_struct {
 	 * thread is gone from them (mm/host.c); NULL for none.
 	 */
 	struct mm_struct *host_mm;
+	/*
+	 * Limits on processor time (kernel/limits.c): whether the host's thread runs the program by
+	 * itself (HOSTED_AWAY), and what is kept for a process that has a limit, with its first
+	 * thread, NULL until then.
+	 */
+	int away;
+	struct hosted_limits *limits;
 };
+
+/* What `away` is: also when the thread's time is waited for as it runs. */
+#define HOSTED_HERE		0
+#define HOSTED_AWAY		1
+#define HOSTED_AWAY_OWED	2
 
 /*
  * The pages the host writes a thread's extended state into: more than any area takes. The

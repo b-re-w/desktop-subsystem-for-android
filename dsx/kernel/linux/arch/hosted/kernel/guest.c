@@ -305,6 +305,8 @@ void hosted_guest_interrupt(void)
 			put_task_struct(task);
 		}
 	} while (count == ARRAY_SIZE(tasks));
+	if (hosted_host->passes)
+		hosted_limits_rung();
 }
 
 /* Give the host's new thread the extended state its maker left for it. */
@@ -383,6 +385,7 @@ void hosted_guest(void)
 			local_irq_disable();
 			goto run;
 		}
+		hosted_limits_prepare();
 		hosted_pass_enter();
 		if (test_thread_flag(TIF_SINGLESTEP))
 			hosted_step_prepare(regs);
@@ -420,6 +423,12 @@ void hosted_guest(void)
 			resume_user_mode_work(regs);
 			continue;
 		}
+		if (hosted_limits_enter()) {
+			local_irq_enable();
+			continue;
+		}
+		if (hosted_host->passes)
+			WRITE_ONCE(thread->away, HOSTED_AWAY);
 run:
 		thread->in_syscall = false;
 		hosted_host->guest_run(thread->guest, (unsigned long *)regs, thread->changed,
@@ -430,6 +439,9 @@ run:
 		thread->broken_off = left.reason == HOSTED_LEFT_INTERRUPT;
 		local_irq_enable();
 		thread->broken_off = false;
+		/* It did not go away after all. */
+		if (left.reason != HOSTED_LEFT_AWAY && thread->away)
+			hosted_limits_back();
 		/*
 		 * The program ran, if only to be broken off: pages it lent may be back now. One that
 		 * the host let go only begins to run, and the look is work the task would take it back
@@ -456,6 +468,7 @@ run:
 			break;
 		case HOSTED_LEFT_AWAY:
 			guest_away(thread, AWAY_ALL, NULL, 0);
+			hosted_limits_back();
 			asked = true;
 			break;
 		case HOSTED_LEFT_BROKEN:

@@ -451,6 +451,22 @@ pub trait Process: Send + Sync + 'static {
     /// host thread is gone from them: the kernel gives the addresses to something else then.
     fn thread_ended(&self, _thread: &Channel, _host_at: Option<u64>) {}
 
+    /// As [`Spaces::clock`], of this process.
+    fn clock(&self) -> u64 {
+        0
+    }
+
+    /// Has `rings` run once this process ran for `at` nanoseconds ([`Process::clock`]), for `owner`
+    /// ([`Spaces::alarm`]). It may run at once, and on another thread.
+    fn alarm(
+        &self,
+        _owner: u64,
+        _at: u64,
+        _rings: Arc<dyn Fn() + Send + Sync>,
+    ) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
     /// The process went on with another program ([`Reply::Renew`]): what it was given for the
     /// old one goes. Called before its thread runs on.
     fn renewed(&self) {}
@@ -690,6 +706,8 @@ struct AwaysHeld<P> {
     threads: BTreeMap<u64, Away<P>>,
     /// Tasks whose threads asked, for [`Spaces::woken`].
     woken: VecDeque<u64>,
+    /// Owners whose time came, for [`Spaces::rung`].
+    rung: VecDeque<u64>,
 }
 
 impl<P: Process> Aways<P> {
@@ -698,6 +716,7 @@ impl<P: Process> Aways<P> {
             held: Mutex::new(AwaysHeld {
                 threads: BTreeMap::new(),
                 woken: VecDeque::new(),
+                rung: VecDeque::new(),
             }),
             wake: OnceLock::new(),
         }
@@ -708,7 +727,7 @@ impl<P: Process> Aways<P> {
     fn rung(&self) {
         let woke = {
             let mut held = locked(&self.held);
-            let AwaysHeld { threads, woken } = &mut *held;
+            let AwaysHeld { threads, woken, .. } = &mut *held;
             let before = woken.len();
             for away in (threads.values_mut()).filter(|it| !it.asked && it.channel.asked()) {
                 away.asked = true;
@@ -2929,7 +2948,7 @@ impl<H: Host> Spaces for Guests<H> {
 
     fn wait(&self, thread: u64, task: u64) -> spaces::Waited {
         let mut held = locked(&self.aways.held);
-        let AwaysHeld { threads, woken } = &mut *held;
+        let AwaysHeld { threads, woken, .. } = &mut *held;
         let Some(away) = threads.get_mut(&thread) else {
             return spaces::Waited::Asked;
         };
@@ -2972,6 +2991,36 @@ impl<H: Host> Spaces for Guests<H> {
         let count = tasks.len().min(held.woken.len());
         for (place, task) in tasks.iter_mut().zip(held.woken.drain(..count)) {
             *place = task;
+        }
+        count
+    }
+
+    fn clock(&self, thread: u64) -> u64 {
+        let guest = (self.thread(thread)).map(|(_, known)| locked(&known).guest.clone());
+        guest.map_or(0, |guest| guest.clock())
+    }
+
+    fn alarm(&self, thread: u64, owner: u64, at: u64) -> i64 {
+        let Some((_, known)) = self.thread(thread) else {
+            return GONE;
+        };
+        let guest = locked(&known).guest.clone();
+        let aways = self.aways.clone();
+        let rings = Arc::new(move || {
+            locked(&aways.held).rung.push_back(owner);
+            aways.wake();
+        });
+        match guest.alarm(owner, at, rings) {
+            Ok(()) => 0,
+            Err(why) => -i64::from(why.raw_os_error().unwrap_or(5)),
+        }
+    }
+
+    fn rung(&self, owners: &mut [u64]) -> usize {
+        let mut held = locked(&self.aways.held);
+        let count = owners.len().min(held.rung.len());
+        for (place, owner) in owners.iter_mut().zip(held.rung.drain(..count)) {
+            *place = owner;
         }
         count
     }

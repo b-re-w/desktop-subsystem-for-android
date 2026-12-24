@@ -41,5 +41,6 @@ void hosted_ran_away(u64 own, u64 host)
 		account_user_time(current, own);
 	if (host)
 		account_system_index_time(current, host, CPUTIME_SYSTEM);
+	hosted_limits_ran(both);
 	local_irq_enable();
 }

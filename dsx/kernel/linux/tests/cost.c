@@ -12,6 +12,8 @@
  *   cost          the whole table, in well under a minute
  *   cost check    a tenth of the rounds, and status 7 when nothing took far too long
  *
+ * It also checks that limits on the time on a processor hold for a program that makes no calls.
+ *
  * On x86-64 the first two lines tell where a call's time goes. `cpuid` leaves the compartment and is
  * answered in the program's own host process, so it costs the way out and back alone. A system
  * call has that too, and the way to the kernel's process and back on top. `cpuid` also says on
@@ -31,8 +33,15 @@ typedef unsigned int half;
 #define READ_WRITE 3
 #define READ_ONLY 1
 #define MAP_OWN 0x22		/* MAP_PRIVATE | MAP_ANONYMOUS */
+#define SIGKILL 9
 #define SIGUSR1 10
 #define SIGCHLD 17
+#define SIGXCPU 24
+#define SIGPROF 27
+#define ITIMER_REAL 0
+#define ITIMER_PROF 2
+#define RLIMIT_CPU 0
+#define SECOND 1000000000UL
 #define FUTEX_WAIT_OWN 128
 #define FUTEX_WAKE_OWN 129
 #define AT_CWD (-100)
@@ -44,7 +53,8 @@ typedef unsigned int half;
 enum { READ = 0, WRITE = 1, MMAP = 9, MPROTECT = 10, MUNMAP = 11, GETPPID = 110, CLONE = 56,
        EXECVE = 59, EXIT = 60, WAIT4 = 61, FUTEX = 202, SETAFFINITY = 203, GETAFFINITY = 204,
        CLOCK = 228, EXIT_ALL = 231, OPENAT = 257, GETPID = 39, KILL = 62, SIGACTION = 13,
-       PIPE = 293, GETRUSAGE = 98, MKNODAT = 259, UNLINKAT = 263 };
+       PIPE = 293, GETRUSAGE = 98, MKNODAT = 259, UNLINKAT = 263, MKDIRAT = 258,
+       PRLIMIT = 302, SETITIMER = 38, NANOSLEEP = 35, MOUNT = 165, UMOUNT = 166, CLOSE = 3 };
 
 static long call(long number, long a, long b, long c, long d, long e, long f)
 {
@@ -116,7 +126,8 @@ __asm__(
 enum { READ = 63, WRITE = 64, MMAP = 222, MPROTECT = 226, MUNMAP = 215, GETPPID = 173, CLONE = 220,
        EXECVE = 221, EXIT = 93, WAIT4 = 260, FUTEX = 98, SETAFFINITY = 122, GETAFFINITY = 123,
        CLOCK = 113, EXIT_ALL = 94, OPENAT = 56, GETPID = 172, KILL = 129, SIGACTION = 134,
-       PIPE = 59, GETRUSAGE = 165, MKNODAT = 33, UNLINKAT = 35 };
+       PIPE = 59, GETRUSAGE = 165, MKNODAT = 33, UNLINKAT = 35, MKDIRAT = 34,
+       PRLIMIT = 261, SETITIMER = 103, NANOSLEEP = 101, MOUNT = 40, UMOUNT = 39, CLOSE = 57 };
 
 static long call(long number, long a, long b, long c, long d, long e, long f)
 {
@@ -414,7 +425,7 @@ static void time_calls(word rounds)
 	tell("a byte written (/dev/null)", rounds, 2000);
 }
 
-/* Whose turn it is: 0 the first thread's, 1 the other's, 2 the other's to end. */
+/* Whose turn it is: 0 the first thread's, 1 the other's, 2 the other's to end, 3 to only compute. */
 static half turn;
 
 static void pass_turn(half to)
@@ -435,6 +446,8 @@ static void await_turn(half mine)
 void other(void);
 void other(void)
 {
+	while (turn == 3)
+		steps(1000);
 	for (;;) {
 		await_turn(1);
 		if (__atomic_load_n(&turn, __ATOMIC_SEQ_CST) == 2)
@@ -667,6 +680,175 @@ static void check_neighbours(void)
 	}
 }
 
+/* The process's own time on a processor. */
+static word own_time(void)
+{
+	word at[2];
+
+	call(CLOCK, 2, (long)at, 0, 0, 0, 0);
+	return at[0] * SECOND + at[1];
+}
+
+static void handle(int signal)
+{
+	struct { void (*handler)(int); word flags; void (*restorer)(void); word held; } action = {
+		on_signal, 0x04000000, handled, 0,
+	};
+
+	signals = 0;
+	must(call(SIGACTION, signal, (long)&action, 0, sizeof(action.held), 0, 0), "rt_sigaction");
+}
+
+/* `which` rings once `first` is over, and each `next` after, in microseconds. */
+static void timer(long which, word first, word next)
+{
+	word setting[4] = { next / 1000000, next % 1000000, first / 1000000, first % 1000000 };
+
+	must(call(SETITIMER, which, (long)setting, 0, 0, 0, 0), "setitimer");
+}
+
+static void rest(word milliseconds)
+{
+	word time[2] = { milliseconds / 1000, milliseconds % 1000 * 1000000 };
+
+	call(NANOSLEEP, (long)time, 0, 0, 0, 0, 0);
+}
+
+static half ends[2];
+
+/* The soft limit's signal finds a loop that asks the kernel for nothing, and the hard one ends it. */
+static void loops_past_its_limit(void)
+{
+	word limits[2] = { 1, 2 }, ran;
+
+	handle(SIGXCPU);
+	must(call(PRLIMIT, 0, RLIMIT_CPU, (long)limits, 0, 0, 0), "prlimit");
+	while (!signals)
+		steps(1000);
+	ran = own_time();
+	if (ran < SECOND * 9 / 10 || ran > SECOND * 3 / 2)
+		leave(2);
+	must(call(WRITE, ends[1], (long)&ran, 1, 0, 0, 0), "a byte for the maker");
+	for (;;)
+		steps(1000);
+}
+
+static void loops_under_a_timer(void)
+{
+	word from, ran;
+
+	handle(SIGPROF);
+	from = own_time();
+	timer(ITIMER_PROF, 20000, 20000);
+	while (signals < 3)
+		steps(1000);
+	ran = own_time() - from;
+	leave(ran < SECOND / 25 || ran > SECOND ? 2 : ANSWER);
+}
+
+/*
+ * The time of a timer begins as it is set, whatever another thread, which asks the kernel for
+ * nothing, ran before. That one runs as long as the clock does, so the timer takes as long too.
+ */
+static void waits_beside_a_loop(void)
+{
+	word from, took_all;
+
+	turn = 3;
+	must(start_thread((word)(stack + sizeof(stack))), "a thread");
+	rest(300);
+	handle(SIGPROF);
+	from = clock_now();
+	timer(ITIMER_PROF, 200000, 0);
+	while (!signals)
+		rest(10);
+	took_all = clock_now() - from;
+	leave(took_all < SECOND / 8 ? 2 : ANSWER);
+}
+
+static void loops_without_a_limit(void)
+{
+	while (own_time() < SECOND / 10)
+		steps(100000);
+	leave(ANSWER);
+}
+
+/* How a child that does what `does` does ended. One that hears of no limit ends after a while. */
+static half child_that(void (*does)(void))
+{
+	half status = 0;
+	long child = must(call(CLONE, SIGCHLD, 0, 0, 0, 0, 0), "fork");
+
+	if (!child) {
+		timer(ITIMER_REAL, 30000000, 0);
+		does();
+		leave(1);
+	}
+	must(call(WAIT4, child, (long)&status, 0, 0, 0, 0), "wait4");
+	return status;
+}
+
+static void ends_with(half status, half wanted, const char *what)
+{
+	if (status == wanted)
+		return;
+	put("cost: ");
+	put(what);
+	put(": status ");
+	put_number(status, 0);
+	put(" where it should be ");
+	put_number(wanted, 0);
+	say();
+	leave(1);
+}
+
+/* How often the kernel asked the host to ring for a limit (kernel/limits.c). */
+static word rings_asked(void)
+{
+	char text[32];
+	word number = 0;
+	long file, length, at;
+
+	file = must(call(OPENAT, AT_CWD, (long)"/sys/module/limits/parameters/armed", 0, 0, 0, 0),
+		    "how often the host was asked to ring");
+	length = must(call(READ, file, (long)text, sizeof(text), 0, 0, 0), "read");
+	for (at = 0; at < length && text[at] >= '0' && text[at] <= '9'; at++)
+		number = number * 10 + (word)(text[at] - '0');
+	call(CLOSE, file, 0, 0, 0, 0, 0);
+	return number;
+}
+
+/*
+ * Limits on the time on a processor hold for a program that makes no calls, which a host may run
+ * by itself. Where only the kernel's first program runs beside this, a process without a limit is
+ * seen to ask nothing of the host; among an Android's processes others may have limits.
+ */
+static void check_limits(int alone)
+{
+	char byte;
+
+	must(call(PIPE, (long)ends, 0, 0, 0, 0, 0), "pipe2");
+	ends_with(child_that(loops_past_its_limit), SIGKILL, "a loop past its limit of time");
+	/* It wrote as the soft limit's signal came. Nobody else can, so this does not wait. */
+	call(CLOSE, ends[1], 0, 0, 0, 0, 0);
+	if (call(READ, ends[0], (long)&byte, 1, 0, 0, 0) != 1)
+		must(-1, "the soft limit's signal did not come before the hard limit");
+	call(CLOSE, ends[0], 0, 0, 0, 0, 0);
+	ends_with(child_that(loops_under_a_timer), ANSWER << 8, "a loop under a timer of its time");
+	ends_with(child_that(waits_beside_a_loop), ANSWER << 8, "a timer of time beside a loop");
+	if (alone) {
+		word before;
+
+		call(MKDIRAT, AT_CWD, (long)"/sys", 0700, 0, 0, 0);
+		must(call(MOUNT, (long)"sysfs", (long)"/sys", (long)"sysfs", 0, 0, 0), "sysfs");
+		before = rings_asked();
+		ends_with(child_that(loops_without_a_limit), ANSWER << 8, "a loop without a limit");
+		if (rings_asked() != before)
+			must(-1, "the host was asked to ring for a process without a limit");
+		must(call(UMOUNT, (long)"/sys", 0, 0, 0, 0, 0), "umount");
+	}
+}
+
 /* An app's process has some thousands of pages of its own in a thousand maps or more. */
 static void grow(void)
 {
@@ -785,6 +967,8 @@ void begin(word *start)
 	time_pages(2000 / part);
 	check_shared();
 	check_neighbours();
+	/* The kernel's first program made this one, or a shell did. */
+	check_limits(call(GETPPID, 0, 0, 0, 0, 0, 0) == 1);
 	time_processes(arguments[0], environment, part == 1 ? 20 : 4, "a process made, until its maker goes on",
 		       "a process made, ended and waited for", "the same with a program run in it");
 	grow();

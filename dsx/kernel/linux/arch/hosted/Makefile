@@ -76,6 +76,12 @@ LDFLAGS_vmlinux += --wrap=unpin_user_page --wrap=unpin_user_pages \
 		   --wrap=unpin_user_folio --wrap=unpin_folio --wrap=unpin_folios \
 		   --wrap=sys_vmsplice
 
+# A limit on processor time is the host's to watch while it runs a process's code by itself: who sets
+# one tells kernel/limits.c.
+LDFLAGS_vmlinux += --wrap=update_rlimit_cpu --wrap=sys_setitimer --wrap=sys_timer_settime \
+		   --wrap=sys_clock_nanosleep --wrap=posix_timer_set_common \
+		   --wrap=posixtimer_deliver_signal
+
 # What a task that waits in the kernel is doing is asked of the host where its registers are not all
 # the kernel's, in kernel/ptrace.c.
 LDFLAGS_vmlinux += --wrap=task_current_syscall

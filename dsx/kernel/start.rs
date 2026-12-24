@@ -2896,6 +2896,36 @@ fn guests_woken(tasks: *mut u64, capacity: u64) -> u64 {
 }
 
 kernel_abi! {
+fn guest_clock(thread: u64) -> u64 {
+    match (spaces(), thread.checked_sub(1)) {
+        (Some(spaces), Some(thread)) => spaces.clock(thread),
+        _ => 0,
+    }
+}
+}
+
+kernel_abi! {
+fn guest_alarm(thread: u64, owner: u64, at: u64) -> i64 {
+    match (spaces(), thread.checked_sub(1)) {
+        (Some(spaces), Some(thread)) => spaces.alarm(thread, owner, at),
+        _ => crate::spaces::NOT_SUPPORTED,
+    }
+}
+}
+
+kernel_abi! {
+fn guests_rung(owners: *mut u64, capacity: u64) -> u64 {
+    let Some(spaces) = spaces() else {
+        return 0;
+    };
+    // SAFETY: the kernel passes room of its own for `capacity` words, which nothing else uses
+    // meanwhile.
+    let owners = unsafe { std::slice::from_raw_parts_mut(owners, capacity as usize) };
+    spaces.rung(owners) as u64
+}
+}
+
+kernel_abi! {
 fn guest_keys(thread: u64, keys: *const u64, enabled: u64) -> u64 {
     // SAFETY: the kernel gives KEY_WORDS words in its own memory, which it does not change
     // during the call.

@@ -2,7 +2,7 @@
 always-$(KBUILD_BUILTIN) := vmlinux.lds
 
 obj-y := setup.o process.o time.o irq.o ptrace.o stacktrace.o guest.o ran.o syscall.o syscall_table.o \
-	 pass.o pass_here.o device.o
+	 pass.o pass_here.o device.o limits.o
 obj-$(CONFIG_TTY) += console.o
 obj-$(CONFIG_SMP) += smp.o
 obj-$(CONFIG_CGROUPS) += freeze.o

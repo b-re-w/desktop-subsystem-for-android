@@ -688,6 +688,25 @@ struct hosted_host {
 	 */
 	unsigned long (*guests_woken)(unsigned long *tasks, unsigned long capacity);
 	/*
+	 * The nanoseconds that the host process of guest thread `thread` ran on the host's processors
+	 * until now, all its threads together, as the host counts them: 0 when it is gone. Only where
+	 * some calls pass (passes).
+	 */
+	unsigned long (*guest_clock)(unsigned long thread);
+	/*
+	 * Has the host set HOSTED_IRQ_GUEST in the first processor's word, and guests_rung give `owner`,
+	 * once the host process of guest thread `thread` ran for `at` nanoseconds (guest_clock). It does
+	 * so once, and in place of what was asked for `owner` and that process before. With 0 for `at`
+	 * it does nothing for `owner` any more. 0, or a negative error number, and then it says nothing.
+	 * Only where some calls pass (passes).
+	 */
+	long (*guest_alarm)(unsigned long thread, unsigned long owner, unsigned long at);
+	/*
+	 * The owners guest_alarm named whose time came since the kernel last called, as many as
+	 * `capacity` at `owners`. How many; those left over come with the next call.
+	 */
+	unsigned long (*guests_rung)(unsigned long *owners, unsigned long capacity);
+	/*
 	 * The process of guest thread `thread` holds the host's open file or shared object `object`
 	 * among its own descriptors, for a call device_start has the thread make with it. Its number
 	 * there, or a negative error number. It is there until device_drop.

@@ -277,8 +277,28 @@ pub trait Spaces: Sync {
         0
     }
 
+    /// The nanoseconds the host process of `thread` ran until now, all its threads together, as the
+    /// host counts them. 0 when it is gone, and on a host that lets no thread go.
+    fn clock(&self, _thread: u64) -> u64 {
+        0
+    }
+
+    /// Has [`Spaces::rung`] give `owner` once the host process of `thread` ran for `at` nanoseconds
+    /// ([`Spaces::clock`]), after what [`Spaces::on_wake`] gave was called. It does so once, and in
+    /// place of what was asked for `owner` and that process before; with 0 for `at`, never. 0, or a
+    /// negative error number.
+    fn alarm(&self, _thread: u64, _owner: u64, _at: u64) -> i64 {
+        NOT_SUPPORTED
+    }
+
+    /// The owners whose time came since the kernel last called, as many as fit in `owners`. How
+    /// many; those left over come with the next call.
+    fn rung(&self, _owners: &mut [u64]) -> usize {
+        0
+    }
+
     /// What the host calls once a task waits no more ([`Spaces::wait`]): it has the kernel ask
-    /// [`Spaces::woken`] which. Called once, before any thread runs.
+    /// [`Spaces::woken`] and [`Spaces::rung`] which. Called once, before any thread runs.
     fn on_wake(&self, _wake: Box<dyn Fn() + Send + Sync>) {}
 
     /// Whether a process that the kernel let go of has not ended yet: its memory is still to come
@@ -548,7 +568,7 @@ impl State {
 pub const NARROWED_WORDS: usize = 8;
 
 /// EOPNOTSUPP negated, for a host that passes no call.
-const NOT_SUPPORTED: i64 = -95;
+pub(crate) const NOT_SUPPORTED: i64 = -95;
 
 /// A thread's registers as the kernel keeps them: its `struct pt_regs`, in the order the
 /// processor's programs and debuggers know, then its thread pointers. On x86-64 those are the

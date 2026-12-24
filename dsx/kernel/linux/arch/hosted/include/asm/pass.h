@@ -67,6 +67,28 @@ void hosted_guest_away_interruptible(void);
  * while it was let go: they are counted as its time (kernel/ran.c).
  */
 void hosted_ran_away(u64 own, u64 host);
+
+/*
+ * Limits on processor time of processes whose threads the host lets go (kernel/limits.c). For a
+ * process with none each is a look at what Linux keeps of its limits.
+ */
+/* Before the current thread runs its code, with interrupts on. */
+void hosted_limits_prepare(void);
+/*
+ * Just before it does, with interrupts off: the host rings in time. True when there is something
+ * to do first, a signal or what hosted_limits_prepare() does.
+ */
+bool hosted_limits_enter(void);
+/* The current thread ran for `ran` while it was let go, which was counted, with interrupts off. */
+void hosted_limits_ran(u64 ran);
+/* The current thread is back, and its time is counted. */
+void hosted_limits_back(void);
+/* From the tick, and from the interrupt that says that the host rang. */
+void hosted_limits_tick(void);
+void hosted_limits_rung(void);
+/* The current task's process ends, or goes on with another program: the host rings no more. */
+void hosted_limits_end(void);
+
 struct futex_vector;
 /* The same, and also once a wake found one of the `count` futexes the task is queued on. */
 void hosted_guest_away_queued(struct futex_vector *queued, unsigned int count);
