@@ -17,6 +17,11 @@
 # (kernel-lines.tsv). Android is then started once more with an add-on installed, whose disk the
 # kernel has to mount. Each time a picture of the desktop is kept beside the logs, and it has to show
 # the app's window with a page in it (window_picture.py).
+#
+# Developer mode is on, and adb runs for the first time once Android already does: it gets in with the
+# key it makes then, which the service gives Android as adb connects. Through it Android trims its file
+# systems (`sm fstrim`, what it does by itself once a day), and both ext4s of the user's disk have to
+# have been trimmed.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -81,6 +86,10 @@ timeout 30 bash -c 'until [[ -S "$XDG_RUNTIME_DIR/wayland-dsa" ]]; do sleep 0.2;
 export WAYLAND_DISPLAY=wayland-dsa
 
 dsa() { /usr/lib/dsa/bin/dsa "$@"; }
+adb="${ANDROID_HOME:-/usr/local/lib/android/sdk}/platform-tools/adb"
+[[ -x "$adb" ]] || { echo "::error::$adb is missing"; exit 1; }
+# This user has no key of adb's until adb runs below. One that is there is theirs to remove.
+[[ ! -e ~/.android/adbkey ]] || { echo "::error::adb has run already: there is a ~/.android/adbkey"; exit 1; }
 problems=()
 with_addon=0
 sudo systemctl start dsa-hostd.service || problems+=("the service did not start")
@@ -134,8 +143,21 @@ picture_of_the_window() {
     problems+=("$1.png: $said")
 }
 
+# nfr9_androids_own_trim_reaches_both_disks, and
+# fr36_a_key_adb_made_after_androids_start_is_in_place_before_adb_reaches_adbd on this host.
+trim_through_adb() {
+    local address=127.0.0.1:58526
+    "$adb" start-server && "$adb" connect "$address" || { problems+=("adb did not connect"); return; }
+    timeout 60 "$adb" -s "$address" wait-for-device \
+        || { problems+=("adb did not get in with the key it made after Android's start"); return; }
+    # It ends once vold has trimmed them all.
+    timeout 120 "$adb" -s "$address" shell sm fstrim \
+        || problems+=("Android did not end the trim it was asked for within two minutes")
+}
+
 boot() {
     local from=$SECONDS
+    dsa settings set developer-mode on || { problems+=("developer mode was not turned on"); return; }
     follow_log logcat-stream
     dsa start --wait --timeout "$start_timeout" || { problems+=("Android did not start"); return; }
     echo "Android was Active $((SECONDS - from)) s after the start"
@@ -144,6 +166,7 @@ boot() {
     dsa launch "$package" || problems+=("$package did not open")
     drew_a_window
     picture_of_the_window window
+    trim_through_adb
     dsa logcat -d -b all > "$logs/logcat.txt" || problems+=("dsa logcat failed")
 }
 
@@ -164,6 +187,7 @@ if [[ ${#problems[@]} -eq 0 ]]; then boot; fi
 if [[ ${#problems[@]} -eq 0 ]]; then boot_with_addon; with_addon=1; fi
 
 dsa stop --wait || problems+=("Android did not stop")
+"$adb" kill-server || true
 kill "${started[@]:1}" 2> /dev/null || true
 sudo systemctl stop dsa-hostd.service || true
 kill "${started[0]}" 2> /dev/null || true
@@ -186,6 +210,17 @@ else
             done
         fi
     done < "$here/kernel-lines.tsv"
+    for disk in /metadata /mnt/vendor/dsa-data; do
+        grep -aEqs "Trimmed [1-9][0-9]* bytes on $disk " "$logs"/logcat{,-stream}.txt \
+            || problems+=("Android's trim gave back nothing of $disk, so what is free there keeps its room on the host's disk")
+    done
+    # Android's APEXes are file systems in files of the image, whose pages are the host's already.
+    # The kernel says which one it keeps a second copy of all the same, and why, and the same of the
+    # files in an APEX that are compressed, or that no host's pages are used for.
+    while IFS= read -r line; do
+        problems+=("what is read of an APEX is in memory twice: $line")
+    done < <(grep -aE -e ', on erofs, is in memory twice' \
+        -e 'the kernel keeps a copy of what is read of .* of /[^ ]+/apex/[^ ]+:' "$console" | head -5)
     if [[ $with_addon -eq 1 ]]; then
         # The add-on disk's own partition and the one over the add-on's image are each a mount.
         mounted="$(cat "$logs"/android-console*.log* \

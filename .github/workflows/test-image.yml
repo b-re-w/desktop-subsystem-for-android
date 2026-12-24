@@ -1677,6 +1677,9 @@ jobs:
           # Lavapipe is the only Vulkan driver on the runner; naming it keeps it so.
           icd="$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -n 1)"
           export VK_ICD_FILENAMES="$icd" VK_DRIVER_FILES="$icd"
+          # adb runs for the first time once Android does, and makes its key then.
+          "${ANDROID_HOME:-/usr/local/lib/android/sdk}/platform-tools/adb" kill-server || true
+          rm -f ~/.android/adbkey ~/.android/adbkey.pub
           bash .github/scripts/kernel-boot/boot-android.sh \
             --kernel .scratch/kernel-boot/kernel/vmlinux --programs .scratch/kernel-boot/programs \
             --image "$KERNEL_BOOT_IMAGE" --addon .scratch/kernel-boot/addon --logs .scratch/kernel-boot/logs

@@ -87,6 +87,14 @@ grep -Fq 'apparmor/dsa-container' "$linux_script"
 grep -Fq 'dsa start --wait --timeout "$start_timeout"' "$linux_script"
 grep -Fq 'dsa arm-translation install "$addon"' "$linux_script"
 grep -Fq 'scripts/translator/download-package.sh' <<<"$linux"
+# adb makes its key once Android runs, gets in with it, and has Android trim both of its disks.
+grep -Fq 'rm -f ~/.android/adbkey ~/.android/adbkey.pub' <<<"$linux"
+grep -Fq 'dsa settings set developer-mode on' "$linux_script"
+grep -Fq 'shell sm fstrim' "$linux_script"
+grep -Fq 'for disk in /metadata /mnt/vendor/dsa-data' "$linux_script"
+# Nor may anything of an APEX be in memory twice there.
+grep -Fq 'on erofs, is in memory twice' "$linux_script"
+grep -Fq 'the kernel keeps a copy of what is read of .* of /[^ ]+/apex/[^ ]+:' "$linux_script"
 # The desktop is drawn, and each start passes only with a picture of the window with a page in it.
 grep -Fq -- '--renderer=pixman' "$linux_script"
 for picture in window window-with-addon; do
