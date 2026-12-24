@@ -90,8 +90,8 @@ void hosted_small_ended(struct mm_struct *mm)
 		ask(&asked_by_ends);
 }
 
-/* The host says that nobody looks at the guest. With the wake lock of then it makes one pass. */
-void hosted_let_go_interrupt(void)
+/* Nobody looks at the guest any more (let_go.c). With the wake lock of then it makes one pass. */
+void hosted_small_let_go(void)
 {
 	ask(&asked_by_host);
 }

@@ -6,6 +6,11 @@
  * again. When the host says that its memory began to be short, most of the first go and most of the
  * second stay, a page that was changed stays, and the free memory goes back in the round that
  * follows at once.
+ *
+ * nfr2_a_guest_nobody_looks_at_drops_every_file_nothing_uses
+ *
+ * Then the host says that nobody looks. A guest that keeps files keeps them. One that was started to
+ * let go of them has none of these pages left, but the changed one and one that somebody holds.
  */
 
 #include <linux/anon_inodes.h>
@@ -78,15 +83,23 @@ static unsigned long __init there(struct address_space *mapping, pgoff_t from, u
 
 static int __init shortage_test(void)
 {
-	unsigned long passes, once, again, had, changed, told, read = 0;
+	unsigned long passes, once, again, had, changed, told, kept, left, read = 0;
 	struct address_space *mapping;
+	struct folio *held;
+	struct inode *inode;
 	struct file *file;
 	pgoff_t at;
+	bool files;
 
 	file = anon_inode_create_getfile("hosted_shortage", &no_operations, NULL, O_RDWR, NULL);
 	if (IS_ERR(file))
 		return PTR_ERR(file);
-	mapping = file_inode(file)->i_mapping;
+	/* An inode like those of files on a disk: its file system knows it. */
+	inode = new_inode(file_inode(file)->i_sb);
+	fput(file);
+	if (!inode)
+		return -ENOMEM;
+	mapping = inode->i_mapping;
 	for (at = 0; at < 2 * PAGES; at++)
 		read += read_one(mapping, at);
 	lru_add_drain_all();
@@ -115,7 +128,40 @@ static int __init shortage_test(void)
 				changed && told > passes ?
 			"PASSED" : "FAILED",
 		had, once, again, changed ? "too" : "not", passes, told);
-	fput(file);
+
+	files = hosted_let_go_test_files(false);
+	local_irq_disable();
+	hosted_let_go_interrupt();
+	local_irq_enable();
+	hosted_let_go_test_wait();
+	kept = there(mapping, 0, 2 * PAGES);
+	/* Whatever of the second half there is. */
+	held = NULL;
+	for (at = PAGES; at < 2 * PAGES; at++) {
+		held = filemap_get_folio(mapping, at);
+		if (!IS_ERR(held))
+			break;
+	}
+	hosted_let_go_test_files(true);
+	hosted_report_round_now();
+	passes = hosted_small_passes();
+	local_irq_disable();
+	hosted_let_go_interrupt();
+	local_irq_enable();
+	hosted_let_go_test_wait();
+	hosted_let_go_test_files(files);
+	left = there(mapping, 0, 2 * PAGES);
+	changed = there(mapping, CHANGED, 1);
+	hosted_report_round_now();
+	told = hosted_small_passes();
+	pr_info("hosted_let_go: %s: of %lu pages %lu stayed as the host said that nobody looks, and %lu where files go too, the changed one %s (passes %lu, then %lu)\n",
+		!IS_ERR_OR_NULL(held) && kept == once + again && left == 2 && changed &&
+				told > passes ?
+			"PASSED" : "FAILED",
+		once + again, kept, left, changed ? "too" : "not", passes, told);
+	if (!IS_ERR_OR_NULL(held))
+		folio_put(held);
+	iput(inode);
 	return 0;
 }
 late_initcall_sync(shortage_test);

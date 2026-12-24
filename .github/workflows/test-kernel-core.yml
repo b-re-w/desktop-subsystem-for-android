@@ -1595,6 +1595,13 @@ jobs:
             tail -n 24 "$RUNNER_TEMP/tests.txt"
             exit 1
           fi
+          # A guest that was started to lets go of every file nothing uses once nobody looks.
+          if ! grep -a "hosted_let_go: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "files stayed as nobody looked at the guest, or went from one that keeps them" >&2
+            grep -a "hosted_let_go" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
           # The pages that a journal wrote go with its commit.
           if ! grep -a "hosted_journal: PASSED" "$RUNNER_TEMP/tests.txt"; then
             echo "what a journal wrote stayed in memory, or something else went" >&2
