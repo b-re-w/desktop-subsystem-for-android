@@ -2256,27 +2256,30 @@ static bool data_nothing(unsigned long host, loff_t pos, loff_t end, struct page
  * no page of it gets into the cache. Those that are there already may be written from it at any time:
  * their locks keep that off, from before the piece is read until it is cleared. host_lock would not, as
  * nobody holds it while pages are written.
+ *
+ * Says whether the file has to have its name (given_hold()) first, and then did nothing: that waits for
+ * ext4's journal, and nobody can read the file meanwhile. With `named` it has it, or gets it here.
  */
-static void data_rest(struct inode *inode, unsigned long host, loff_t start, loff_t from, loff_t to,
-		      unsigned long one)
+static bool data_rest(struct inode *inode, unsigned long host, loff_t start, loff_t from, loff_t to,
+		      unsigned long one, bool named)
 {
 	struct data_inode *di = DI(inode);
 	loff_t end = min_t(loff_t, start + one, round_up(READ_ONCE(di->host_end), PAGE_SIZE));
 	loff_t near = to < end ? to : from - PAGE_SIZE;
 	struct given *given = &FS(inode->i_sb)->given;
 	struct folio *folios[DATA_PAGES];
+	bool counts = false, unnamed = false;
 	unsigned int held = 0, order;
-	bool counts = false;
 	struct page *pages;
 	loff_t pos, past;
 
 	/* The kernel has no buffer for larger ones, and no host that is known has them. */
 	if (one > PAGE_SIZE * DATA_PAGES || start >= end || (from <= start && to >= end) ||
 	    di->tree || di->verity_busy)
-		return;
+		return false;
 	pages = data_bounce(&order);
 	if (!pages)
-		return;
+		return false;
 	/* Mostly the rest is in use, which the page beside what was cleared says. */
 	if (!data_nothing(host, near, near + PAGE_SIZE, pages, 0))
 		goto free;
@@ -2285,7 +2288,8 @@ static void data_rest(struct inode *inode, unsigned long host, loff_t start, lof
 	counts = hosted_ext4_having(di->lower, &pos, min(from, end), &past);
 	pos = to;
 	counts = counts || hosted_ext4_having(di->lower, &pos, end, &past);
-	if (counts && given_hold(given, inode->i_ino, true))
+	unnamed = counts && !named;
+	if (unnamed || (counts && given_hold(given, inode->i_ino, true)))
 		goto free;
 	for (pos = start; pos < end; pos += PAGE_SIZE) {
 		struct folio *folio = filemap_lock_folio(inode->i_mapping, pos >> PAGE_SHIFT);
@@ -2313,6 +2317,7 @@ unlock:
 		given_put(given, inode->i_ino);
 free:
 	__free_pages(pages, order);
+	return unnamed;
 }
 
 /* As data_rest(), of the pieces at the two ends of what a hole made zeros. */
@@ -2335,9 +2340,9 @@ static void data_rest_ends(struct inode *inode, loff_t pos, loff_t end)
 		return;
 	first = round_down(pos, one);
 	last = round_down(end - 1, one);
-	data_rest(inode, host, first, pos, end, one);
+	data_rest(inode, host, first, pos, end, one, true);
 	if (last != first)
-		data_rest(inode, host, last, pos, end, one);
+		data_rest(inode, host, last, pos, end, one, true);
 }
 
 static long data_fallocate_once(struct file *file, int mode, loff_t offset, loff_t length)
@@ -3734,8 +3739,10 @@ free:
  */
 static void data_trim(struct inode *inode, loff_t cut)
 {
+	struct given *given = &FS(inode->i_sb)->given;
 	struct data_inode *di = DI(inode);
 	long one = READ_ONCE(FS(inode->i_sb)->as_one);
+	bool named = false, again;
 	long host;
 
 	/* The host has not said it yet: 64 KiB is what a Windows host has. */
@@ -3744,16 +3751,23 @@ static void data_trim(struct inode *inode, loff_t cut)
 	cut = round_up(cut, PAGE_SIZE);
 	/* The host's file is not closed between its cut and the look at its last piece. */
 	atomic_inc(&di->opens);
-	filemap_invalidate_lock(inode->i_mapping);
-	mutex_lock(&di->host_lock);
-	host = data_host(inode, false);
-	if (host > 0 && data_cut_end(inode, host))
-		di->tail_clean = true;
-	/* A page on its way to the host's file needs this lock to get there. */
-	mutex_unlock(&di->host_lock);
-	if (host > 0 && di->holes && cut && one > (long)PAGE_SIZE)
-		data_rest(inode, host, round_down(cut - 1, one), cut, cut, one);
-	filemap_invalidate_unlock(inode->i_mapping);
+	do {
+		filemap_invalidate_lock(inode->i_mapping);
+		mutex_lock(&di->host_lock);
+		host = data_host(inode, false);
+		if (host > 0 && data_cut_end(inode, host))
+			di->tail_clean = true;
+		/* A page on its way to the host's file needs this lock to get there. */
+		mutex_unlock(&di->host_lock);
+		again = host > 0 && di->holes && cut && one > (long)PAGE_SIZE &&
+			data_rest(inode, host, round_down(cut - 1, one), cut, cut, one, named);
+		filemap_invalidate_unlock(inode->i_mapping);
+		/* Once more at most: it has its name then. The file may have changed, so all is looked at anew. */
+		again = again && !given_hold(given, inode->i_ino, true);
+		named |= again;
+	} while (again);
+	if (named)
+		given_put(given, inode->i_ino);
 	atomic_dec(&di->opens);
 	data_host_idle(inode);
 }
