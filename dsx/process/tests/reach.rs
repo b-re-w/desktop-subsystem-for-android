@@ -12,7 +12,7 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::os::windows::io::FromRawHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows_sys::Win32::System::Pipes::CreatePipe;
 
 const TEST: &str = "fr28_programs_of_the_host_reach_a_listener_in_the_container_over_loopback";
@@ -217,12 +217,16 @@ fn beside() {
     let sender = UdpSocket::bind((own, 0)).unwrap();
     sender.send_to(b"inside", (own, port)).unwrap();
     let mut room = [0; 100];
+    let begun = Instant::now();
     loop {
         match links.receive(link, &mut room) {
             Ok((count, _)) => break assert_eq!(&room[..count], b"inside"),
             Err(error) => assert_eq!(error, AGAIN),
         }
-        raised.recv_timeout(DROPPED).expect("no datagram came");
+        // It may be told of other things without end.
+        let left = DROPPED.saturating_sub(begun.elapsed());
+        let told = !left.is_zero() && raised.recv_timeout(left).is_ok();
+        assert!(told, "within {DROPPED:?} no datagram came");
     }
 
     let place = links
@@ -232,9 +236,13 @@ fn beside() {
     links.listen(place, None, 8).unwrap();
     println!("ports {port} {port}");
     std::io::stdout().flush().unwrap();
-    // The test ends this process when it could not reach it.
+    // The test ends this process when it could not reach it, which it knows before this gives up.
+    let limit = 4 * DROPPED;
+    let begun = Instant::now();
     while links.state(place) & BYTES == 0 {
-        raised.recv().unwrap();
+        let left = limit.saturating_sub(begun.elapsed());
+        let told = !left.is_zero() && raised.recv_timeout(left).is_ok();
+        assert!(told, "within {limit:?} nobody came to {every}");
     }
     let (_, whose) = links.accept(place, None).unwrap();
     assert_eq!(whose.ip(), own);

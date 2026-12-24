@@ -9,7 +9,7 @@ use dsx_kernel::links::{Links, BYTES};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const SOON: Duration = Duration::from_secs(10);
 /// The kernel's error number for a port that another has (`EADDRINUSE`).
@@ -71,9 +71,19 @@ impl Guest {
         Self { links, raised }
     }
 
-    fn told(&self) {
-        self.raised.recv_timeout(SOON).expect("nobody was told");
-        while self.links.news(&mut [0; 4]) > 0 {}
+    /// What `look` finds, which it looks for again each time the kernel is told of something.
+    fn until<T>(&self, what: &str, mut look: impl FnMut() -> Option<T>) -> T {
+        let begun = Instant::now();
+        loop {
+            if let Some(found) = look() {
+                return found;
+            }
+            // It may be told of other things without end.
+            let left = SOON.saturating_sub(begun.elapsed());
+            let told = !left.is_zero() && self.raised.recv_timeout(left).is_ok();
+            assert!(told, "within {SOON:?} there was not {what}");
+            while self.links.news(&mut [0; 4]) > 0 {}
+        }
     }
 
     fn bind(&self, at: SocketAddr) -> Result<u64, i32> {
@@ -82,9 +92,9 @@ impl Guest {
     }
 
     fn accept(&self, place: u64) -> (u64, SocketAddr) {
-        while self.links.state(place) & BYTES == 0 {
-            self.told();
-        }
+        self.until("a connection", || {
+            (self.links.state(place) & BYTES != 0).then_some(())
+        });
         self.links.accept(place, None).unwrap()
     }
 
@@ -100,13 +110,13 @@ impl Guest {
 
     fn next(&self, link: u64) -> Vec<u8> {
         let mut room = [0; 100];
-        loop {
-            match self.links.receive(link, &mut room) {
-                Ok((count, _)) => return room[..count].to_vec(),
-                Err(error) => assert_eq!(error, AGAIN),
+        self.until("a datagram", || match self.links.receive(link, &mut room) {
+            Ok((count, _)) => Some(room[..count].to_vec()),
+            Err(error) => {
+                assert_eq!(error, AGAIN);
+                None
             }
-            self.told();
-        }
+        })
     }
 }
 
