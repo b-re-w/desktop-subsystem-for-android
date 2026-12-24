@@ -1,4 +1,5 @@
-//! When a guest process that was told to stop has stopped. The host tells the kernel's process that
+//! When a guest process that was told to stop has stopped: one that cannot be killed yet, as the host has
+//! no room for another that would keep its memory. The host tells the kernel's process that
 //! started it, with a signal (SIGCHLD), and the loop that carries the guest's connections asks which one
 //! it was ([`dsx_kernel::links::hear`]): no thread waits for it alone, and nobody asks in between.
 
@@ -24,8 +25,8 @@ fn told() -> MutexGuard<'static, BTreeMap<libc::pid_t, Heard>> {
     TOLD.lock().unwrap_or_else(|held| held.into_inner())
 }
 
-/// Hears of this process's children from now on. Asked for before the first is told to stop.
-pub(crate) fn listen() -> Result<()> {
+/// Hears of this process's children from now on, once one is told to stop.
+fn listen() -> Result<()> {
     static LISTENS: Mutex<bool> = Mutex::new(false);
     let mut listens = LISTENS.lock().unwrap_or_else(|held| held.into_inner());
     if *listens {
@@ -126,10 +127,12 @@ fn look() {
 
 /// Tells the child `pid` to stop, and calls `heard` once none of its threads runs. A process that ends
 /// before that is news of its own.
-pub(crate) fn stop(pid: libc::pid_t, heard: Heard) {
+pub(crate) fn stop(pid: libc::pid_t, heard: Heard) -> Result<()> {
+    listen()?;
     told().insert(pid, heard);
     // SAFETY: plain values. The number is the child's until somebody waited for its end.
     unsafe { libc::kill(pid, libc::SIGSTOP) };
+    Ok(())
 }
 
 /// Nobody waits for `pid` to stop any more.
@@ -146,7 +149,6 @@ mod tests {
 
     #[test]
     fn nfr5_a_process_that_was_told_to_stop_is_heard_to_have() {
-        listen().unwrap();
         let start = || {
             (Command::new("sleep")
                 .arg("600")
@@ -157,7 +159,7 @@ mod tests {
         let (mut stops, mut other) = (start(), start());
         let (tell, heard) = mpsc::channel();
         let pid = stops.id() as libc::pid_t;
-        stop(pid, Box::new(move || _ = tell.send(())));
+        stop(pid, Box::new(move || _ = tell.send(()))).unwrap();
         // Another child's end is no news of this one.
         other.kill().unwrap();
         other.wait().unwrap();

@@ -462,3 +462,79 @@ fn nfr5_a_thread_whose_errands_ended_is_waited_for_by_nobody() {
     errands.leave(0);
     assert!(errands.idle());
 }
+
+/// A process whose first thread waits in a call of the host's that nothing but a kill breaks off is told to
+/// part: it is gone once it is killed, however long that wait would be, and its memory is still there.
+#[test]
+fn nfr5_a_process_that_was_killed_leaves_its_memory() {
+    use std::os::unix::fs::FileExt;
+    const LONG: libc::timespec = libc::timespec {
+        tv_sec: 600,
+        tv_nsec: 0,
+    };
+    let (errands, theirs) = Errands::new().unwrap();
+    let place = room(PAGES_LEN as u64, libc::PROT_NONE);
+    let own = room(PAGE, libc::PROT_READ | libc::PROT_WRITE);
+    // SAFETY: the new process has a copy of this one's memory and makes nothing but calls to the host.
+    let first = unsafe { libc::fork() };
+    if first == 0 {
+        // SAFETY: as above; the room is this process's alone.
+        unsafe {
+            (own as *mut u8).write_volatile(1);
+            errands::hold_signals();
+            if errands::map(&theirs.pages, place, none).is_err()
+                || errands::begin(place, theirs.answers.as_raw_fd()).is_err()
+            {
+                libc::_exit(1);
+            }
+            // The child has this memory until it ends, and this thread waits for that (TASK_KILLABLE).
+            let flags = libc::CLONE_VM | libc::CLONE_VFORK | libc::SIGCHLD;
+            let stack = room(16 * PAGE, libc::PROT_READ | libc::PROT_WRITE) + 16 * PAGE;
+            libc::clone(sleeps, stack as *mut _, flags, own as *mut _);
+            libc::_exit(2);
+        }
+    }
+    extern "C" fn sleeps(own: *mut libc::c_void) -> libc::c_int {
+        // SAFETY: a page of this process's, and plain values. It ends with the one that made it.
+        unsafe {
+            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
+            own.cast::<u8>().write_volatile(7);
+            libc::nanosleep(&LONG, std::ptr::null_mut());
+        }
+        0
+    }
+    assert!(first > 0);
+    drop(theirs);
+    let memory = std::fs::File::open(format!("/proc/{first}/mem")).unwrap();
+    let byte = || {
+        let mut byte = [0];
+        memory.read_exact_at(&mut byte, own).map(|()| byte[0])
+    };
+    while byte().unwrap() != 7 {
+        std::thread::yield_now();
+    }
+
+    assert!(errands.parted(true).is_none(), "nobody asked for it");
+    // What was asked before and fails is no reason to have none.
+    errands.later(libc::SYS_close, [u64::MAX; 6]).unwrap();
+    errands.part(0);
+    let keeps = errands.parted(true).unwrap().unwrap();
+    assert!(errands.parted(true).is_none(), "it is said once");
+    assert!(errands.call(libc::SYS_getppid, [0; 6]).is_err());
+    let ended = |pid| {
+        let mut how = 0;
+        // SAFETY: a child of this process's, and room for how it ended.
+        unsafe {
+            libc::kill(pid, libc::SIGKILL);
+            assert_eq!(libc::waitpid(pid, &mut how, 0), pid);
+        }
+        libc::WIFSIGNALED(how) && libc::WTERMSIG(how) == libc::SIGKILL
+    };
+    assert!(ended(first));
+    assert_eq!(byte().unwrap(), 7);
+    assert!(ended(keeps));
+    // Its memory goes with the last, which is the one that slept: it was killed as its parent ended.
+    while byte().is_ok() {
+        std::thread::yield_now();
+    }
+}

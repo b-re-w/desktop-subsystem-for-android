@@ -422,11 +422,17 @@ struct Table {
 }
 
 impl Leader {
-    /// As [`Mapper::end`].
-    pub(crate) fn end(&self) {
+    /// As [`Mapper::end`], and has a second process there that keeps the memory when this one is killed
+    /// ([`Errands::part`]). It waits for nothing: the process's bell rings once [`Leader::parted`] knows.
+    pub(crate) fn part(&self) {
         // Whoever has the table is not done with it yet.
         let _table = locked(&self.table);
-        self.hand.errands.end();
+        self.hand.errands.part(self.own_from - BELL_BELOW);
+    }
+
+    /// As [`Errands::parted`].
+    pub(crate) fn parted(&self, waits: bool) -> Option<Result<libc::pid_t>> {
+        self.hand.errands.parted(waits)
     }
 
     /// The first number that no guest's descriptor has: those lent begin there.

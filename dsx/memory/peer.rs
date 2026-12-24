@@ -88,6 +88,13 @@ impl Peer {
         self.0.read(address, into)
     }
 
+    /// The peer's memory is written as that of the process `pid` from now on, a child of this one that has
+    /// the same memory and stays when the peer itself is killed. It is read as before.
+    #[cfg(target_os = "linux")]
+    pub fn goes_on_as(&self, pid: i32) {
+        self.0.goes_on_as(pid);
+    }
+
     /// Writes `bytes` to the peer's memory at `address`. Fails when any of it is not there.
     ///
     /// On Linux it also fails where the peer's code may not write: the peer has to have applied

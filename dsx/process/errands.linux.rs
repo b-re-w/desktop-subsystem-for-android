@@ -73,6 +73,8 @@ const ORDERS: usize = 64;
 const ORDER: usize = 64;
 /// How many orders the page holds.
 pub const ORDERS_MOST: usize = (TAKING - ORDERS) / ORDER;
+/// How many wait at most for the next errand: [`Errands::part`] has room for its own.
+const ORDERS_KEPT: usize = ORDERS_MOST - 3;
 /// The message of [`Errands::take`]: only its `struct msghdr`.
 const TAKING: usize = GIVING - 64;
 /// The message of [`Errands::give`]: its `struct msghdr`, the one part it has, and the control
@@ -370,7 +372,7 @@ impl Errands {
     pub fn later(&self, number: libc::c_long, arguments: [u64; 6]) -> Result<()> {
         let mut waiting = self.waiting();
         self.order(&mut waiting, number, arguments)?;
-        if waiting.orders == ORDERS_MOST {
+        if waiting.orders >= ORDERS_KEPT {
             self.tell(&mut waiting)?;
         }
         Ok(())
@@ -399,6 +401,47 @@ impl Errands {
         // What fails now is not asked for again.
         let _ = self.tell(&mut waiting);
         waiting.over = true;
+    }
+
+    /// As [`Errands::end`], but with one errand more, which nobody waits for: a second process that has
+    /// this one's memory, and stays when this one is killed. The thread rings `bell` once it is there.
+    /// [`Errands::parted`] says which it is.
+    ///
+    /// The second process is a child of this one's parent. It runs these same instructions with the same
+    /// registers and does nothing any more, while the thread that made it waits for it (`CLONE_VFORK`) and
+    /// so is told nothing either: only one of them reads the pages. It ends with its parent. One whose
+    /// parent ended before it could say so finds nobody at the pipe, and ends too.
+    pub fn part(&self, bell: u64) {
+        let mut waiting = self.waiting();
+        // What fails now is not asked for again, and keeps nothing after it from being made.
+        let _ = self.tell(&mut waiting);
+        let flags = (libc::CLONE_VM | libc::CLONE_VFORK | libc::CLONE_PARENT) as u64;
+        let ends = [libc::PR_SET_PDEATHSIG as u64, libc::SIGKILL as u64];
+        // The new process carries out what comes after the call that made it.
+        let orders = [
+            (libc::SYS_clone, [flags, 0]),
+            (libc::SYS_prctl, ends),
+            (libc::SYS_getpid, [0; 2]),
+        ];
+        let told = (orders.into_iter())
+            .try_for_each(|(call, [a, b])| self.order(&mut waiting, call, [a, b, 0, 0, 0, 0]));
+        if told.is_ok() {
+            let count = std::mem::take(&mut waiting.orders);
+            self.wake(count, bell);
+            waiting.owed = true;
+        }
+        waiting.over = true;
+    }
+
+    /// The process that [`Errands::part`] made, once: `None` when that was said already or was not asked
+    /// for, or, unless `waits`, is not there yet. An error is that there is none.
+    pub fn parted(&self, waits: bool) -> Option<Result<libc::pid_t>> {
+        let mut waiting = self.waiting();
+        if !waiting.over || !waiting.owed || !(waits || self.said(0)) {
+            return None;
+        }
+        waiting.owed = false;
+        Some(self.answer().map(|pid| pid as libc::pid_t))
     }
 
     /// Whether the thread has done all it was told, or is gone. The next errand waits for no earlier

@@ -28,9 +28,11 @@ use std::io::{Error, ErrorKind, Result};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::FileExt;
 use std::process::Child;
+use std::sync::atomic::{AtomicI32, Ordering};
 
 pub(crate) struct Peer {
-    pid: libc::pid_t,
+    /// Whose memory is written.
+    pid: AtomicI32,
     process: OwnedFd,
     memory: File,
 }
@@ -46,7 +48,7 @@ impl Peer {
         // SAFETY: the descriptor was made above and is this value's own.
         let process = unsafe { OwnedFd::from_raw_fd(process as libc::c_int) };
         Ok(Self {
-            pid,
+            pid: AtomicI32::new(pid),
             process,
             memory: File::open(format!("/proc/{pid}/mem"))?,
         })
@@ -75,7 +77,12 @@ impl Peer {
             })
     }
 
+    pub(crate) fn goes_on_as(&self, pid: libc::pid_t) {
+        self.pid.store(pid, Ordering::Release);
+    }
+
     pub(crate) fn write(&self, address: u64, bytes: &[u8]) -> Result<()> {
+        let pid = self.pid.load(Ordering::Acquire);
         let mut done = 0;
         while done < bytes.len() {
             let local = libc::iovec {
@@ -87,7 +94,7 @@ impl Peer {
                 iov_len: bytes.len() - done,
             };
             // SAFETY: the call reads `bytes` and writes only the peer's memory.
-            let written = unsafe { libc::process_vm_writev(self.pid, &local, 1, &remote, 1, 0) };
+            let written = unsafe { libc::process_vm_writev(pid, &local, 1, &remote, 1, 0) };
             match written {
                 written if written < 0 => return Err(Error::last_os_error()),
                 0 => {

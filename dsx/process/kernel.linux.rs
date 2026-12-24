@@ -162,7 +162,7 @@ pub struct Guest {
     /// Where the host's pages of the process are.
     host_at: u64,
     memory: Arc<Memory>,
-    leader: Leader,
+    leader: Arc<Leader>,
     /// The numbers the process has files by ([`Guest::give_file`]).
     file_numbers: Mutex<FileNumbers>,
     table: Table,
@@ -171,9 +171,7 @@ pub struct Guest {
     channels: Arc<Mutex<Vec<Weak<Channel>>>>,
     /// The kernel lets go of the process: its end is no news.
     let_go: Arc<AtomicBool>,
-    /// Whether it runs: [`RUNS`], [`STOPS`] or [`STANDS`].
-    stands: Arc<AtomicU8>,
-    asked: Asked,
+    parting: Arc<Parting>,
     _bell: Hearing,
     _end: Hearing,
 }
@@ -184,6 +182,95 @@ const RUNS: u8 = 0;
 const STOPS: u8 = 1;
 /// It has stopped: none of its threads runs.
 const STANDS: u8 = 2;
+
+/// How the process ends that the guest's kernel has nobody run any more, while its memory stays.
+///
+/// A second process has the memory then, and runs nothing ([`Leader::part`]): the first is killed as soon
+/// as that is there, and stands once it is gone, which its end says. Where the host has no room for one
+/// more process, the first is stopped instead, and stands once each of its threads has.
+struct Parting {
+    child: Arc<Mutex<Child>>,
+    leader: Arc<Leader>,
+    peer: Arc<Peer>,
+    /// Whether the process runs: [`RUNS`], [`STOPS`] or [`STANDS`].
+    stands: AtomicU8,
+    /// The second process, until the kernel lets go of the memory.
+    keeps: Mutex<Option<libc::pid_t>>,
+    asked: Asked,
+}
+
+impl Parting {
+    fn runs(&self) -> bool {
+        self.stands.load(Ordering::Acquire) == RUNS
+    }
+
+    /// The bell rang, or the process ended: the second one may be there.
+    fn look(self: &Arc<Self>) {
+        if self.runs() {
+            return;
+        }
+        let parted = {
+            // Whoever lets go of the memory meanwhile finds the second process here.
+            let mut keeps = locked(&self.keeps);
+            let parted = self.leader.parted(false);
+            if let Some(Ok(pid)) = parted {
+                *keeps = Some(pid);
+                self.peer.goes_on_as(pid);
+            }
+            parted
+        };
+        match parted {
+            // It fails, or does nothing, for a process that has ended.
+            Some(Ok(_)) => _ = locked(&self.child).kill(),
+            Some(Err(_)) => self.stop(),
+            None => {}
+        }
+        // The news of its end may have come before it was told to stop.
+        if !matches!(locked(&self.child).try_wait(), Ok(None)) {
+            self.stand();
+        }
+    }
+
+    fn stop(self: &Arc<Self>) {
+        let mut child = locked(&self.child);
+        // The number is another process's once somebody waited for this one's end.
+        if !matches!(child.try_wait(), Ok(None)) {
+            return;
+        }
+        let it = self.clone();
+        let stopped = crate::stops::stop(child.id() as libc::pid_t, Box::new(move || it.stand()));
+        if stopped.is_err() {
+            let _ = child.kill();
+        }
+    }
+
+    fn stand(&self) {
+        if self.stands.swap(STANDS, Ordering::AcqRel) == STANDS {
+            return;
+        }
+        if let Some(asked) = self.asked.get() {
+            asked();
+        }
+    }
+
+    /// The first process has ended, and the memory is needed no more.
+    fn over(&self) {
+        let mut keeps = locked(&self.keeps);
+        if let Some(Ok(pid)) = self.leader.parted(true) {
+            *keeps = Some(pid);
+        }
+        let Some(pid) = keeps.take() else {
+            return;
+        };
+        // SAFETY: plain values. The number is the child's until it is waited for, here alone.
+        unsafe {
+            libc::kill(pid, libc::SIGKILL);
+            while libc::waitpid(pid, std::ptr::null_mut(), 0) < 0
+                && Error::last_os_error().kind() == ErrorKind::Interrupted
+            {}
+        }
+    }
+}
 
 /// The host threads of the guest's threads.
 #[derive(Default)]
@@ -421,7 +508,6 @@ impl Guest {
             layout,
             filter,
         } = begin;
-        crate::stops::listen()?;
         let places = Channels::new()?;
         let channel = Arc::new(places.channel(Channel::SPIN)?);
         let own_from = own_descriptors()?;
@@ -531,7 +617,17 @@ impl Guest {
             asked: asked.clone(),
             rang: AtomicBool::new(false),
         });
+        let leader = Arc::new(leader.of(peer.clone()));
+        let parting = Arc::new(Parting {
+            child: child.clone(),
+            leader: leader.clone(),
+            peer: peer.clone(),
+            stands: AtomicU8::new(RUNS),
+            keeps: Mutex::default(),
+            asked: asked.clone(),
+        });
         let (rung, its_memory) = (asked.clone(), memory.clone());
+        let parts = parting.clone();
         let bell = hear(bell, move |fd| {
             let mut count = 0u64;
             // SAFETY: eight bytes of this frame's, which an eventfd writes; it waits for nothing.
@@ -540,15 +636,16 @@ impl Guest {
                 asked();
             }
             its_memory.rung();
+            parts.look();
             true
         })?;
         let let_go = Arc::new(AtomicBool::new(false));
         let (ended, watched, expected) = (child.clone(), channels.clone(), let_go.clone());
-        let (asks, its_memory) = (asked.clone(), memory.clone());
+        let (parted, its_memory) = (parting.clone(), memory.clone());
         let end = hear(process, move |_| {
             // A process that ends by itself takes the guest's with it, and the guest's kernel can
             // only say that it was killed: how the host's ended is said here, and what it said last.
-            let alone = !expected.load(Ordering::Acquire);
+            let alone = !expected.load(Ordering::Acquire) && parted.runs();
             if let Ok(Some(status)) = locked(&ended).try_wait() {
                 if alone {
                     eprintln!(
@@ -557,6 +654,7 @@ impl Guest {
                 }
             }
             its_memory.gone.store(true, Ordering::Release);
+            parted.look();
             // Whatever the process held is gone, and nobody waits for what its threads say any more.
             for channel in locked(&watched).iter() {
                 if let Some(channel) = channel.upgrade() {
@@ -576,7 +674,7 @@ impl Guest {
             places,
             pid,
             child,
-            leader: leader.of(peer.clone()),
+            leader,
             peer,
             answers: Answers::new(program.to_path_buf()),
             pool: pool.clone(),
@@ -588,8 +686,7 @@ impl Guest {
             started: Mutex::default(),
             channels,
             let_go,
-            stands: Arc::new(AtomicU8::new(RUNS)),
-            asked: asks,
+            parting,
             _bell: bell,
             _end: end,
         })
@@ -769,6 +866,9 @@ impl Guest {
 
     /// Has the process stop for good, once it did what was asked of it. Its memory stays, to be read and
     /// written from outside, until it is let go of. This does not wait until it stands.
+    ///
+    /// The process is killed, since nothing less ends a thread that waits in a call of the host's for what
+    /// a kill alone breaks off. Another one keeps the memory ([`Parting`]).
     fn halt(&self) {
         let mut held = self.memory.hold();
         if held.over {
@@ -777,25 +877,11 @@ impl Guest {
         self.apply(&mut held);
         held.over = true;
         self.memory.mapper.end();
-        self.leader.end();
-        self.stands.store(STOPS, Ordering::Release);
+        self.parting.stands.store(STOPS, Ordering::Release);
+        self.parting.leader.part();
         drop(held);
-        let mut child = locked(&self.child);
-        // The number is another process's once somebody waited for this one's end, which is news of its
-        // own.
-        if !matches!(child.try_wait(), Ok(None)) {
-            return;
-        }
-        let (stands, asked) = (self.stands.clone(), self.asked.clone());
-        crate::stops::stop(
-            self.pid,
-            Box::new(move || {
-                stands.store(STANDS, Ordering::Release);
-                if let Some(asked) = asked.get() {
-                    asked();
-                }
-            }),
-        );
+        // It may have rung before.
+        self.parting.look();
     }
 
     /// Waits for the process to end and returns how it ended.
@@ -809,9 +895,12 @@ impl Drop for Guest {
         // The kernel lets go of the process: it ends here, whatever its threads are doing.
         self.let_go.store(true, Ordering::Release);
         crate::stops::forget(self.pid);
-        let mut child = locked(&self.child);
-        let _ = child.kill();
-        let _ = child.wait();
+        {
+            let mut child = locked(&self.child);
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        self.parting.over();
     }
 }
 
@@ -899,11 +988,11 @@ impl crate::guests::Process for Guest {
     }
 
     fn halted(&self) -> bool {
-        self.stands.load(Ordering::Acquire) != RUNS
+        !self.parting.runs()
     }
 
     fn stands(&self) -> bool {
-        self.stands.load(Ordering::Acquire) == STANDS
+        self.parting.stands.load(Ordering::Acquire) == STANDS
     }
 
     fn stop(&self, place: u32) {

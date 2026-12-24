@@ -785,6 +785,13 @@ fn run(start: Start) -> std::result::Result<Infallible, Failure> {
     // That thread has its table. What it needs to map the kernel's memory is in no other: no guest
     // thread is there yet, and each has the table of this thread.
     close(own_from + hands::MAPPER_ANSWERS, u64::from(u32::MAX))?;
+    // The C library had the host write in its memory when this thread ends. That may be long before the
+    // process's memory goes, and nobody waits for it.
+    // SAFETY: plain values; the length is that of the list's head, which the host checks.
+    unsafe {
+        libc::syscall(libc::SYS_set_tid_address, 0);
+        libc::syscall(libc::SYS_set_robust_list, 0, 3 * size_of::<usize>());
+    }
     // SAFETY: as above, and nothing comes after.
     unsafe { errands::become_one(leader_at, (own_from + hands::LEADER_ANSWERS) as RawFd) }
 }
