@@ -311,6 +311,7 @@ impl Process {
         if !cfg!(feature = "settle-dump") {
             let applied = changes.apply(|taken| space.apply(&self.compartment, taken));
             self.note_refused(space);
+            space.tell_idle(changes);
             return Ok(applied?);
         }
         let locked = clock();
@@ -318,6 +319,7 @@ impl Process {
         let mut count = 0;
         let applied = changes.apply(|taken| space.apply(&timed, taken.inspect(|_| count += 1)));
         self.note_refused(space);
+        space.tell_idle(changes);
         if let Some(began) = began.filter(|began| began.elapsed() >= Duration::from_secs(1)) {
             eprintln!(
                 "settle: process {} applied {count} changes after {:?}, with the lock after {:?}",
@@ -608,6 +610,8 @@ fn thread(
                 memory.0.clear(compartment)?;
                 // The old queue's pages are the kernel's again once this is answered.
                 memory.1 = Changes::new(process.pool.clone(), changes_at, changes_pages);
+                let (space, changes) = &mut *memory;
+                space.tell_idle(changes);
                 request = Request::Renewed;
                 continue;
             }
@@ -625,6 +629,7 @@ fn thread(
                 let (space, changes) = &mut *memory;
                 changes.apply(|taken| space.apply(compartment, taken))?;
                 process.note_refused(space);
+                space.tell_idle(changes);
                 let held = space.word(address, op != WORD_LOAD).and_then(|word| {
                     // SAFETY: the word is aligned, in a page attached for writing, which stays
                     // while the address space is held; the process's code reaches it at once,

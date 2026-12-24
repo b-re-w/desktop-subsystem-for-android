@@ -2,7 +2,7 @@
 //! is the same memory in every view.
 #![cfg(windows)]
 
-use dsx_memory::{Access, AddressSpace, Attach, Change, Memory, Pool, PAGE, VIEW};
+use dsx_memory::{Access, AddressSpace, Attach, Change, Changes, Memory, Pool, PAGE, VIEW};
 use std::cell::RefCell;
 use std::sync::Arc;
 
@@ -137,19 +137,81 @@ fn fr48_a_process_attaches_only_the_pieces_of_the_pool_it_was_given() {
         [(VIEW, VIEW), (2 * VIEW, VIEW), (VIEW, VIEW)],
         "each piece goes from the compartment with its last page, and one taken back again"
     );
-    assert_eq!(
-        pieces(&there),
-        [] as [u64; 0],
-        "no view of a piece none of whose pages is attached"
-    );
+    assert_eq!(pieces(&there), [2 * VIEW], "the one that was not taken");
 
-    // A page of the piece the process kept is attached again, and its view is back.
+    // A page of the piece the process kept is attached again.
     space
         .apply(&compartment, [map(AT, 1, last + 1, Access::READ)])
         .unwrap();
     assert_eq!(pieces(&there), [2 * VIEW]);
     there.read(2 * VIEW, &mut read).unwrap();
     assert_eq!(&read, b"two");
+}
+
+/// The process names each piece that it has no page of any more, once, and has none after the
+/// kernel took them: more pieces than fit in one go are named in the next ones. The piece that its
+/// queue is in is never one of them, until the queue is another.
+#[test]
+fn nfr1_a_process_names_the_pieces_it_has_no_page_of() {
+    const PIECES: u64 = 80;
+    let pool = Arc::new(Pool::create(PIECES * VIEW).unwrap());
+    pool.commit(0, PIECES * VIEW).unwrap();
+    let there = Arc::new(Pool::open(pool.len()).unwrap());
+    let give = |at: u64| Change::Give {
+        at,
+        handle: duplicate(pool.piece(at).unwrap().0) as u64,
+    };
+    let compartment = Recorder {
+        pool_base: there.address(0) as usize,
+        ..Recorder::default()
+    };
+    // SAFETY: the handle is made for this view alone.
+    unsafe { there.give(0, duplicate(pool.piece(0).unwrap().0)) }.unwrap();
+    let (kernel, queue) = (
+        Changes::new(pool.clone(), 0, 2),
+        Changes::new(there.clone(), 0, 2),
+    );
+    let mut space = AddressSpace::new(there.clone());
+    let mut apply = |changes: &[Change]| {
+        for &change in changes {
+            assert!(kernel.push(change));
+        }
+        queue
+            .apply(|taken| space.apply(&compartment, taken))
+            .unwrap();
+        space.tell_idle(&queue);
+        std::iter::from_fn(|| kernel.idle()).collect::<Vec<_>>()
+    };
+    let of = |piece: u64| piece * VIEW / PAGE;
+    // Every piece but the last two has a page attached, the one before the last was given alone.
+    for piece in 1..PIECES - 2 {
+        let named = apply(&[
+            give(piece * VIEW),
+            map(AT + piece * PAGE, 1, of(piece), Access::READ),
+        ]);
+        assert!(named.is_empty(), "piece {piece}: {named:?}");
+    }
+    let named = apply(&[give((PIECES - 2) * VIEW)]);
+    assert_eq!(named, [((PIECES - 2) * VIEW, kernel.written())]);
+    assert_eq!(pieces(&there).len() as u64, PIECES - 1);
+
+    let mut named = apply(&[Change::Unmap {
+        guest: AT,
+        pages: PIECES,
+    }]);
+    let mut taken = vec![(PIECES - 2) * VIEW];
+    while !named.is_empty() {
+        let takes: Vec<Change> = (named.iter()).map(|&(at, _)| Change::Take { at }).collect();
+        taken.extend(named.iter().map(|&(at, _)| at));
+        named = apply(&takes);
+    }
+    taken.sort_unstable();
+    let all: Vec<u64> = (1..PIECES - 1).map(|piece| piece * VIEW).collect();
+    assert_eq!(taken, all, "each once, and not the queue's");
+    apply(&[Change::Take {
+        at: (PIECES - 2) * VIEW,
+    }]);
+    assert_eq!(pieces(&there), [0]);
 }
 
 /// A second handle of this process to what `handle` names.

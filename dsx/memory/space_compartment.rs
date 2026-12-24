@@ -16,13 +16,17 @@
 //!
 //! On Windows, the pages of the pool that the process does reach are in pieces of the pool it
 //! was given ([`Change::Give`]), each memory of its own to the compartment, until it lets go of
-//! them ([`Change::Take`]). On macOS the process maps the whole pool, and attaches it a piece
-//! at a time all the same.
+//! them ([`Change::Take`]). It names those it has no page of any more
+//! ([`AddressSpace::tell_idle`]), and the kernel takes them back unless a change on its way
+//! reaches them. On macOS the process maps the whole pool, and attaches it a piece at a time all
+//! the same.
 
 use super::{Attach, Change, Memory, Run, Runs, Source};
 use crate::file::View;
 use crate::own::Own;
 use crate::refusal::is_refusal;
+#[cfg(windows)]
+use crate::Changes;
 use crate::{Pool, PAGE, VIEW};
 use std::borrow::Borrow;
 use std::collections::btree_map::Entry;
@@ -72,8 +76,12 @@ pub struct AddressSpace {
     // The host had no memory for a page of the process's own, which was left out.
     refused: bool,
     // How many pages of each piece of the pool are attached. A piece none of whose pages are
-    // is no part of the compartment, and the process has no view of it.
+    // is no part of the compartment.
     in_pieces: BTreeMap<u64, u64>,
+    // The pieces to name to the kernel once no page of them is attached: those that a change
+    // reached or left since they were last looked at ([`AddressSpace::tell_idle`]).
+    #[cfg(windows)]
+    changed: BTreeSet<u64>,
 }
 
 /// The places for a process's own pages, made before its address space (macOS).
@@ -108,6 +116,8 @@ impl AddressSpace {
 
     fn over(pool: Arc<Pool>, own: Option<Own>) -> Self {
         Self {
+            #[cfg(windows)]
+            changed: pool.given().into_iter().collect(),
             pool,
             own,
             runs: Runs::default(),
@@ -149,7 +159,7 @@ impl AddressSpace {
     }
 
     /// Lets go of the pieces of the pool that `runs` were in, where no page of them is attached
-    /// any more: the compartment releases them, and the process keeps them without a view.
+    /// any more: the compartment releases them, and the kernel is to hear of them.
     fn idle<T: Attach>(&mut self, to: &T, runs: &[(u64, Run)]) -> Result<(), T::Error> {
         let mut idle = BTreeSet::new();
         for (_, run) in runs.iter().filter(|(_, run)| run.from == Source::Pool) {
@@ -168,9 +178,35 @@ impl AddressSpace {
                 write: true,
             })?;
             #[cfg(windows)]
-            self.pool.hide(piece)?;
+            self.changed.insert(piece);
         }
         Ok(())
+    }
+
+    /// Names to the kernel, through `changes`, the pieces of the pool that this process was given
+    /// and has no page of after the changes it applied. It keeps them until the kernel has it let
+    /// go of them ([`Change::Take`]): a change that uses one again may be on its way.
+    ///
+    /// For whoever applied `changes`, before anyone applies more.
+    #[cfg(windows)]
+    pub fn tell_idle(&mut self, changes: &Changes) {
+        let (pool, in_pieces) = (&self.pool, &self.in_pieces);
+        self.changed.retain(|&piece| {
+            if in_pieces.contains_key(&piece) || !pool.has_given(piece) {
+                // Looked at again when its last page goes, or when it is given again.
+                return false;
+            }
+            // One that a queue is read in is idle once the queue is another, and one there was no
+            // room for is named the next time.
+            pool.is_pinned(piece) || !changes.tell_idle(piece)
+        });
+    }
+
+    /// Has the pieces that hold the `len` bytes from `at` looked at by [`AddressSpace::tell_idle`].
+    #[cfg(windows)]
+    fn look_at(&mut self, at: u64, len: u64) {
+        let pieces = (at - at % VIEW..at + len).step_by(VIEW as usize);
+        self.changed.extend(pieces);
     }
 
     /// Attaches `run`, whose views are there.
@@ -181,9 +217,6 @@ impl AddressSpace {
             // and the pool's view does not move.
             Source::Pool => {
                 // Each piece of the pool is memory of its own, which the process was given.
-                // A piece whose view went with its last attached page has one again.
-                #[cfg(windows)]
-                self.pool.show(run.at, len)?;
                 let mut done = 0;
                 while done < len {
                     let at = run.at + done;
@@ -238,11 +271,7 @@ impl AddressSpace {
         }
         let at = run.at + (guest - start);
         let address = match run.from {
-            Source::Pool => {
-                #[cfg(windows)]
-                self.pool.show(at - at % PAGE, PAGE).ok()?;
-                self.pool.address(at)
-            }
+            Source::Pool => self.pool.address(at),
             Source::Own => self.own.as_ref()?.address(at),
             Source::File(file) => {
                 let (view, _) = self.views.get(&(file, at - at % VIEW, run.access.write))?;
@@ -369,6 +398,8 @@ impl AddressSpace {
                     // SAFETY: the kernel's process made the handle for this process alone.
                     #[cfg(windows)]
                     unsafe { self.pool.give(at, handle as usize) }?;
+                    #[cfg(windows)]
+                    self.look_at(at, 1);
                 }
                 Change::Take { at } => {
                     let memory = Memory {
@@ -407,8 +438,6 @@ impl AddressSpace {
             return Err(std::io::Error::other("the process has no pages of its own").into());
         };
         let len = pages * PAGE;
-        #[cfg(windows)]
-        self.pool.show(at, len)?;
         // A page the process was told of and never had attached is zeros. The host may have no
         // memory for one, and then the zeros are written where they are to go: it is the only
         // kind of page that takes any here.
@@ -461,6 +490,9 @@ impl AddressSpace {
             let at = at + (start - guest);
             self.put(to, start, Run { from, at, ..run })?;
         }
+        // A piece may have been given for the copy alone.
+        #[cfg(windows)]
+        self.look_at(at, len);
         Ok(())
     }
 
@@ -489,8 +521,6 @@ impl AddressSpace {
             self.take(to, start, run.pages)?;
         }
         self.settle(to)?;
-        #[cfg(windows)]
-        self.pool.show(at, len)?;
         if let Some(own) = &self.own {
             // SAFETY: both are `len` bytes of whole pages that are there, one in the pool and
             // one not, and nothing is attached to write to them meanwhile.
@@ -502,17 +532,9 @@ impl AddressSpace {
                 );
             }
         }
-        // A piece none of whose pages is attached any more was shown for the copy alone.
+        // A piece may have been given for the copy alone.
         #[cfg(windows)]
-        {
-            let mut piece = at - at % VIEW;
-            while piece < at + len {
-                if !self.in_pieces.contains_key(&piece) {
-                    self.pool.hide(piece)?;
-                }
-                piece += VIEW;
-            }
-        }
+        self.look_at(at, len);
         for (start, run) in attached {
             let from = Source::Own;
             let at = place + (start - guest);
@@ -658,6 +680,9 @@ impl AddressSpace {
         self.in_pieces.clear();
         let attached: Vec<(u64, Run)> = attached.into_iter().collect();
         self.idle(to, &attached)?;
+        // Also those that were named already: the queue they were named in is read no more.
+        #[cfg(windows)]
+        self.changed.extend(self.pool.given());
         for (key, (view, _)) in std::mem::take(&mut self.views) {
             to.release(shown(&view, key))?;
         }

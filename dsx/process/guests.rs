@@ -296,6 +296,29 @@ pub trait Process: Send + Sync + 'static {
     /// Forgets the piece at `piece`, whatever it was: the process lets go of it.
     fn piece_taken(&self, _piece: u64) {}
 
+    /// Keeps that the change numbered `number` of the process's queue reaches the piece at
+    /// `piece`, which the process has or is given in a change before.
+    fn piece_named(&self, _piece: u64, _number: u64) {}
+
+    /// Forgets the piece at `piece`, which the process says it had no page of when it had applied
+    /// `applied` changes, and says whether it did: the process is then to let go of it. Not when a
+    /// later change names the piece ([`Process::piece_named`]), nor when the process has none
+    /// there: what the process says may be anything.
+    fn piece_idle(&self, _piece: u64, _applied: u64) -> bool {
+        false
+    }
+
+    /// Keeps the piece at `piece` with the process, whatever it says of it, until
+    /// [`Process::piece_released`] was called as often: it reads or writes there without a page of
+    /// it mapped.
+    fn piece_held(&self, _piece: u64) {}
+
+    /// Undoes one [`Process::piece_held`]. `true` when the process said meanwhile that it is done
+    /// with the piece, which is forgotten: the process is then to let go of it.
+    fn piece_released(&self, _piece: u64) -> bool {
+        false
+    }
+
     /// Forgets the piece at `piece` if it is the one numbered `made`, and says whether it was:
     /// the process is then to let go of it.
     fn piece_gone(&self, _piece: u64, _made: u64) -> bool {
@@ -1343,27 +1366,29 @@ impl<H: Host> Guests<H> {
     }
 
     /// Has the process of `thread`, which waits in the kernel, have the pieces of the kernel's
-    /// memory that hold the `len` bytes from `at`, for it to read or write them itself. `false`
-    /// when the thread or its process is gone.
-    fn reach(&self, thread: u64, at: u64, len: u64) -> bool {
-        let Some((space, _)) = self.thread(thread) else {
-            return false;
-        };
-        let Some(memory) = self.memory.get() else {
-            return false;
-        };
-        let end = at.saturating_add(len).min(memory.len());
-        if let Some(its) = self.space(space) {
+    /// memory that hold the `len` bytes from `at` while `ask` has it read or write them itself.
+    /// `None` when the thread or its process is gone, or when `ask` says so.
+    fn reaching<T>(
+        &self,
+        thread: u64,
+        at: u64,
+        len: u64,
+        ask: impl FnOnce() -> Option<T>,
+    ) -> Option<T> {
+        let (space, _) = self.thread(thread)?;
+        let end = at.saturating_add(len).min(self.memory.get()?.len());
+        let its = self.space(space)?;
+        let pieces = || (at - at % VIEW..end).step_by(VIEW as usize);
+        {
             let mut its = locked(&its);
-            let mut piece = at - at % VIEW;
             // The process is given a piece as a page of it is mapped there; the pages are not
             // mapped, so a change that maps none brings each piece.
-            while piece < end {
-                its.wants(piece);
-                piece += VIEW;
-            }
+            pieces().for_each(|piece| its.wants(piece));
         }
-        self.applied_by(thread, space)
+        let asked = (self.applied_by(thread, space)).then(ask).flatten();
+        let mut its = locked(&its);
+        pieces().for_each(|piece| its.done_with(piece));
+        asked
     }
 
     /// The process of `space`, when the kernel's process may read and write its own pages in its
@@ -1845,14 +1870,23 @@ impl<H: Host> Space<H> {
     }
 
     /// Has the process be given the piece at `piece` of the kernel's memory, behind every change
-    /// before.
+    /// before, and keep it until [`Space::done_with`].
     fn wants(&mut self, piece: u64) {
-        let has = (self.guest.as_ref()).is_some_and(|guest| guest.holds_piece(&self.memory, piece));
-        if !has {
+        let has = (self.guest.as_ref()).filter(|guest| guest.holds_piece(&self.memory, piece));
+        if let Some(guest) = has {
+            guest.piece_held(piece);
+        } else {
             self.change(Change::Give {
                 at: piece,
                 handle: 0,
             });
+        }
+    }
+
+    /// Undoes one [`Space::wants`] of the same piece.
+    fn done_with(&mut self, piece: u64) {
+        if (self.guest.as_ref()).is_some_and(|guest| guest.piece_released(piece)) {
+            self.change(Change::Take { at: piece });
         }
     }
 
@@ -1880,7 +1914,19 @@ impl<H: Host> Space<H> {
             }
             piece += VIEW;
         }
+        // The change itself comes behind the pieces it needs. One that is a piece is there with it.
+        let alone = matches!(change, Change::Give { .. });
+        let name = |queue: &Changes| {
+            let number = queue.written() + u64::from(!alone);
+            for piece in (at - at % VIEW..end).step_by(VIEW as usize) {
+                guest.piece_named(piece, number);
+                if alone {
+                    guest.piece_held(piece);
+                }
+            }
+        };
         if wanted.is_empty() {
+            name(queue);
             return true;
         }
         // A piece and a stale one it replaces take two places each, and the change one more.
@@ -1906,7 +1952,30 @@ impl<H: Host> Space<H> {
                 Err(_) => {}
             }
         }
+        name(queue);
         true
+    }
+
+    /// Has the process let go of the pieces it said it has no page of any more, unless a change
+    /// queued since reaches them. Only the kernel's side can tell, so the process keeps a piece
+    /// until it hears of it.
+    fn take_idle(&mut self) {
+        let (Some(guest), Some(queue), false) = (&self.guest, &self.queue, self.passing) else {
+            return;
+        };
+        // No more than a queue holds: a process may go on naming pieces for as long as it is
+        // heard.
+        for _ in 0..queue.capacity() {
+            if queue.room() == 0 {
+                return;
+            }
+            let Some((piece, applied)) = queue.idle() else {
+                return;
+            };
+            if guest.piece_idle(piece, applied) {
+                queue.push(Change::Take { at: piece });
+            }
+        }
     }
 
     /// The process of this space goes on in `next`, which has none. What came for the old program
@@ -1927,8 +1996,10 @@ impl<H: Host> Space<H> {
         next.guest = self.guest.take();
     }
 
-    /// Moves late changes into the queue while it has room. `true` when none is left.
+    /// Moves late changes into the queue while it has room. `true` when none is left. The process
+    /// is about to apply them, so the pieces it is done with go in first.
     fn queue_late(&mut self) -> bool {
+        self.take_idle();
         self.files_full = false;
         while let Some(&change) = self.late.front() {
             let mut change = change;
@@ -2886,31 +2957,27 @@ impl<H: Host> Spaces for Guests<H> {
 
     fn extended(&self, thread: u64, at: u64, capacity: u64) -> Option<(u64, u64)> {
         self.ready(at, capacity);
-        if !self.reach(thread, at, capacity) {
-            return None;
-        }
-        let (_, known) = self.thread(thread)?;
-        let known = locked(&known);
-        let asked = Reply::WantExtended { at, len: capacity };
-        // The kernel reads as many bytes there as the thread says.
-        let taken = known.ask(asked, |it| match it {
-            Request::Extended { len, features } if len <= capacity => Some((len, features)),
-            _ => None,
+        let taken = self.reaching(thread, at, capacity, || {
+            let (_, known) = self.thread(thread)?;
+            let asked = Reply::WantExtended { at, len: capacity };
+            // The kernel reads as many bytes there as the thread says.
+            let taken = locked(&known).ask(asked, |it| match it {
+                Request::Extended { len, features } if len <= capacity => Some((len, features)),
+                _ => None,
+            });
+            taken
         });
         taken.filter(|&(len, _)| len != 0)
     }
 
     fn set_extended(&self, thread: u64, at: u64, len: u64) -> bool {
-        if !self.reach(thread, at, len) {
-            return false;
-        }
-        let Some((_, known)) = self.thread(thread) else {
-            return false;
-        };
-        let known = locked(&known);
-        let taken = known.ask(Reply::SetExtended { at, len }, |it| match it {
-            Request::ExtendedSet { taken } => Some(taken),
-            _ => None,
+        let taken = self.reaching(thread, at, len, || {
+            let (_, known) = self.thread(thread)?;
+            let taken = locked(&known).ask(Reply::SetExtended { at, len }, |it| match it {
+                Request::ExtendedSet { taken } => Some(taken),
+                _ => None,
+            });
+            taken
         });
         taken == Some(true)
     }
@@ -3352,7 +3419,7 @@ mod tests {
     /// A process that is given pieces, unless it is to take those before first.
     #[derive(Default)]
     struct Holder {
-        pieces: Mutex<BTreeMap<u64, u64>>,
+        pieces: Mutex<crate::pieces::Pieces>,
         full: Mutex<bool>,
         told: Mutex<u32>,
     }
@@ -3416,21 +3483,36 @@ mod tests {
             if *locked(&self.full) {
                 return Err(std::io::ErrorKind::WouldBlock.into());
             }
-            locked(&self.pieces).insert(piece, made);
+            locked(&self.pieces).give(piece, made);
             Ok(1)
         }
 
         fn has_any_piece(&self, piece: u64) -> bool {
-            locked(&self.pieces).contains_key(&piece)
+            locked(&self.pieces).made(piece).is_some()
+        }
+
+        fn given(&self) -> Vec<u64> {
+            locked(&self.pieces).all()
+        }
+
+        fn piece_named(&self, piece: u64, number: u64) {
+            locked(&self.pieces).name(piece, number)
+        }
+
+        fn piece_idle(&self, piece: u64, applied: u64) -> bool {
+            locked(&self.pieces).idle(piece, applied)
+        }
+
+        fn piece_held(&self, piece: u64) {
+            locked(&self.pieces).hold(piece)
+        }
+
+        fn piece_released(&self, piece: u64) -> bool {
+            locked(&self.pieces).release(piece)
         }
 
         fn piece_gone(&self, piece: u64, made: u64) -> bool {
-            let mut pieces = locked(&self.pieces);
-            let had = pieces.get(&piece) == Some(&made);
-            if had {
-                pieces.remove(&piece);
-            }
-            had
+            locked(&self.pieces).gone(piece, made)
         }
 
         fn let_go(&self) -> bool {
@@ -3472,6 +3554,58 @@ mod tests {
         // The piece, and what it is for.
         assert_eq!(space.queue.as_ref().unwrap().written(), 2);
         assert!(guest.has_any_piece(VIEW));
+    }
+
+    /// A process whose pages of a piece are all gone says so, and is told to let go of the piece
+    /// before the next changes, unless one of those it had not applied by then uses it again.
+    #[cfg(windows)]
+    #[test]
+    fn nfr1_a_process_lets_go_of_a_piece_that_it_has_no_page_of() {
+        let (mut space, guest) = space_with_pieces();
+        let process = Changes::new(space.memory.clone(), 0, 1);
+        space.change(pools(VIEW));
+        assert_eq!(process.take().len(), 2, "the piece, and the page");
+        space.change(Change::Unmap {
+            guest: 0x10000,
+            pages: 1,
+        });
+        assert_eq!(process.take().len(), 1);
+        assert!(process.tell_idle(VIEW));
+        // Queued before the kernel hears of it: the process keeps the piece.
+        space.change(pools(VIEW));
+        assert!(space.queue_late());
+        assert_eq!(process.take(), [pools(VIEW)]);
+        assert_eq!(guest.given(), [VIEW]);
+
+        assert!(process.tell_idle(VIEW));
+        // Not one of the process's, whatever it says.
+        assert!(process.tell_idle(3 * VIEW + 5));
+        assert!(space.queue_late());
+        assert_eq!(process.take(), [Change::Take { at: VIEW }]);
+        assert!(guest.given().is_empty());
+        space.change(pools(VIEW));
+        let again = process.take();
+        assert!(matches!(again[..], [Change::Give { at: VIEW, .. }, _]));
+    }
+
+    /// A piece that a thread reads or writes without a page of it mapped stays until it is done.
+    #[cfg(windows)]
+    #[test]
+    fn nfr1_a_piece_a_thread_reads_itself_stays_until_it_is_done() {
+        let (mut space, guest) = space_with_pieces();
+        let process = Changes::new(space.memory.clone(), 0, 1);
+        space.wants(VIEW);
+        assert!(matches!(
+            process.take()[..],
+            [Change::Give { at: VIEW, .. }]
+        ));
+        assert!(process.tell_idle(VIEW));
+        assert!(space.queue_late());
+        assert!(process.take().is_empty(), "it is read still");
+        assert_eq!(guest.given(), [VIEW]);
+        space.done_with(VIEW);
+        assert_eq!(process.take(), [Change::Take { at: VIEW }]);
+        assert!(guest.given().is_empty());
     }
 
     /// The kernel lets go of a piece while its process goes on with another program: the process
