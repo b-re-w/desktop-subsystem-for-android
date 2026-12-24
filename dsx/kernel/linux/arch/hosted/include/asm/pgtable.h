@@ -137,6 +137,7 @@ static inline pte_t pte_mkold(pte_t pte)	{ return __pte(pte_val(pte) & ~_PAGE_AC
  * (hosted_space_around): each would be a fault of its own else. An entry of a page that is on the
  * swap or on its way elsewhere has other things in these bits.
  */
+#define __HAVE_ARCH_MOVE_PTE
 #define move_pte(pte, old_addr, new_addr)	(pte_present(pte) ? pte_mkold(pte) : (pte))
 static inline pte_t pte_mkwrite_novma(pte_t pte) { return __pte(pte_val(pte) | _PAGE_WRITE); }
 static inline pte_t pte_mkdirty(pte_t pte)	{ return __pte(pte_val(pte) | _PAGE_DIRTY); }
