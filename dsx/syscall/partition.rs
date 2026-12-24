@@ -361,16 +361,27 @@ impl<H: Hypervisor> Compartment<H> {
                 return Ok(held);
             }
             drop(held);
-            let _waking = self.waking.lock().unwrap_or_else(|held| held.into_inner());
-            if self.rests() {
-                // Changes may come and be folded again as long as this takes. From the tables'
-                // unfolding until the partition stands they may not: it would go on with the
-                // memory the tables were in before.
-                let made = Partition::new(self.trap)?;
-                let _ways = self.ways();
-                *(self.partition.write()).unwrap_or_else(|held| held.into_inner()) = Some(made);
-            }
+            self.stand()?;
         }
+    }
+
+    /// Makes the partition again if the compartment rests. A function of its own: a partition
+    /// takes KiB of the stack while it is made, and every thread comes by
+    /// [`Compartment::standing`] each time its code runs, which would keep those KiB in its stack
+    /// for as long as it lives.
+    #[cold]
+    #[inline(never)]
+    fn stand(&self) -> Result<(), Error> {
+        let _waking = self.waking.lock().unwrap_or_else(|held| held.into_inner());
+        if self.rests() {
+            // Changes may come and be folded again as long as this takes. From the tables'
+            // unfolding until the partition stands they may not: it would go on with the
+            // memory the tables were in before.
+            let made = Partition::new(self.trap)?;
+            let _ways = self.ways();
+            *(self.partition.write()).unwrap_or_else(|held| held.into_inner()) = Some(made);
+        }
+        Ok(())
     }
 
     /// The page tables, unfolded if the compartment rested since they were last used. No
