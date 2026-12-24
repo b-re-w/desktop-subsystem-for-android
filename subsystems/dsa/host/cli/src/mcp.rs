@@ -3,8 +3,8 @@
 //! `launch`, `tree`, `screenshot`, `tap`, `drag`, `move`, `scroll`, `key` and `text` over the
 //! same requests, for the apps it was started with and no other. Nothing is kept once it ends.
 
-use std::collections::HashMap;
 use std::io::{BufRead, Write};
+use std::sync::{mpsc, Arc, Mutex};
 
 use dsa_host_core::host_api::{ClientError, InputStream};
 use dsx_window::gestures::{Gesture, Space, DRAG_MS};
@@ -20,6 +20,10 @@ use crate::Connect;
 /// What a server started without an app says.
 const NO_APPS: &str = "no app was named when this server was started, so it can use none; start \
      it with the apps to use, such as dsa mcp --app com.android.settings";
+
+/// The versions of the protocol this server speaks, the newest first. They differ in nothing it
+/// uses.
+const VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
 /// The tools, whose `package` is one of `apps`. None without an app.
 fn tools(apps: &[String]) -> Value {
@@ -141,23 +145,57 @@ fn tools(apps: &[String]) -> Value {
 struct Server<'a, 'c> {
     apps: &'a [String],
     connect: &'a mut Connect<'c>,
-    /// The watch of each task's tree, so a later look needs no whole read of it.
-    trees: HashMap<i32, TreeWatch>,
+    client: Arc<Mutex<Client>>,
     /// The input, so the mouse stays over the app where a call left it.
     input: Option<InputStream>,
 }
 
-/// Serves `apps` until standard input ends.
+/// The program this server is for, as its end of standard input shows it.
+#[derive(Default)]
+struct Client {
+    /// It closed its end: nobody is there for an answer, or for what an app is made to do.
+    gone: bool,
+    /// A call that uses an app runs.
+    calling: bool,
+}
+
+impl Client {
+    fn of(client: &Mutex<Client>) -> std::sync::MutexGuard<'_, Client> {
+        client.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// Serves `apps` until standard input ends. Standard input is read on a thread of its own, so
+/// its end is seen while a call holds a finger or a key down: the process then ends at once, and
+/// with its connections the service lets go of whatever they held.
 pub fn serve(apps: &[String], connect: &mut Connect<'_>) -> Result<String, String> {
+    let client = Arc::new(Mutex::new(Client::default()));
+    let (read, lines) = mpsc::channel();
+    let reader = Arc::clone(&client);
+    std::thread::Builder::new()
+        .name("dsa-mcp-input".into())
+        .spawn(move || {
+            for line in std::io::stdin().lock().lines() {
+                let Ok(line) = line else { break };
+                if read.send(line).is_err() {
+                    return;
+                }
+            }
+            let mut client = Client::of(&reader);
+            client.gone = true;
+            if client.calling {
+                std::process::exit(0);
+            }
+        })
+        .map_err(|e| format!("could not read standard input: {e}"))?;
     let mut server = Server {
         apps,
         connect,
-        trees: HashMap::new(),
+        client,
         input: None,
     };
     let mut stdout = std::io::stdout();
-    for line in std::io::stdin().lock().lines() {
-        let line = line.map_err(|e| e.to_string())?;
+    for line in lines {
         if line.trim().is_empty() {
             continue;
         }
@@ -186,7 +224,11 @@ impl Server<'_, '_> {
         let params = &message["params"];
         let result = match message["method"].as_str().unwrap_or_default() {
             "initialize" => json!({
-                "protocolVersion": params["protocolVersion"].as_str().unwrap_or("2025-06-18"),
+                // The version asked for when this server speaks it, else the newest it does.
+                "protocolVersion": VERSIONS
+                    .into_iter()
+                    .find(|version| params["protocolVersion"] == *version)
+                    .unwrap_or(VERSIONS[0]),
                 "capabilities": { "tools": {} },
                 "serverInfo": { "name": "dsa", "version": env!("CARGO_PKG_VERSION") },
                 "instructions": if self.apps.is_empty() {
@@ -199,7 +241,12 @@ impl Server<'_, '_> {
             "tools/list" => json!({ "tools": tools(self.apps) }),
             "tools/call" => {
                 let name = params["name"].as_str().unwrap_or_default();
-                match self.call(name, &params["arguments"]) {
+                let called = match self.begin_call() {
+                    Ok(()) => self.call(name, &params["arguments"]),
+                    Err(why) => Err(why),
+                };
+                Client::of(&self.client).calling = false;
+                match called {
                     Ok(content) => json!({ "content": content, "isError": false }),
                     Err(why) => json!({
                         "content": [{ "type": "text", "text": why }],
@@ -216,6 +263,17 @@ impl Server<'_, '_> {
             }
         };
         Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
+    }
+
+    /// Says a call runs from now on, so the end of the client ends it. Refused when the client
+    /// is gone already: an app does nothing for nobody.
+    fn begin_call(&mut self) -> Result<(), String> {
+        let mut client = Client::of(&self.client);
+        if client.gone {
+            return Err("standard input ended".into());
+        }
+        client.calling = true;
+        Ok(())
     }
 
     /// The app a call names, which must be one of the server's.
@@ -275,14 +333,18 @@ impl Server<'_, '_> {
                 let mut client = (self.connect)()?;
                 let task = app_task(&mut client, &package)?;
                 let scale = window_scale(&mut client, task.task_id)?;
-                let watch = self.watch(task.task_id)?;
+                // Watched for this call alone: Android reads the app's nodes only while a watch
+                // lasts, and the nodes' IDs are the same in the next.
+                let watch = TreeWatch::open(client, task.task_id)?;
                 text(tree_json(&task, scale, &watch.tree))
             }
             "tree_action" => {
                 let node = args["node"].as_str().ok_or("node is missing")?;
                 let action = args["action"].as_str().ok_or("action is missing")?;
-                let task = app_task(&mut (self.connect)()?, &package)?;
-                self.watch(task.task_id)?.act(
+                let mut client = (self.connect)()?;
+                let task = app_task(&mut client, &package)?;
+                window_scale(&mut client, task.task_id)?;
+                TreeWatch::open(client, task.task_id)?.act(
                     node,
                     action,
                     args["value"].as_str().unwrap_or_default(),
@@ -361,23 +423,13 @@ impl Server<'_, '_> {
             }
             "text" => {
                 let typed = args["text"].as_str().ok_or("text is missing")?;
-                let task = app_task(&mut (self.connect)()?, &package)?;
+                let mut client = (self.connect)()?;
+                let task = app_task(&mut client, &package)?;
+                window_scale(&mut client, task.task_id)?;
                 self.send(|stream| send_text(stream, task.task_id, typed))?;
                 text(json!({ "task_id": task.task_id }))
             }
             other => Err(format!("there is no tool {other}")),
-        }
-    }
-
-    /// The watch of task `task_id`'s tree with every change that has come. A watch that ended,
-    /// as when its app closed, is dropped.
-    fn watch(&mut self, task_id: i32) -> Result<&mut TreeWatch, String> {
-        self.trees.retain(|_, watch| watch.catch_up().is_ok());
-        match self.trees.entry(task_id) {
-            std::collections::hash_map::Entry::Occupied(watch) => Ok(watch.into_mut()),
-            std::collections::hash_map::Entry::Vacant(place) => {
-                Ok(place.insert(TreeWatch::open((self.connect)()?, task_id)?))
-            }
         }
     }
 
@@ -417,7 +469,7 @@ mod tests {
         let mut server = Server {
             apps: &apps,
             connect: &mut connect,
-            trees: HashMap::new(),
+            client: Arc::default(),
             input: None,
         };
         server.answer(&message.to_string()).unwrap()
@@ -479,6 +531,25 @@ mod tests {
         // A named app gets as far as the service.
         let why = call(&["com.a"], "launch", json!({ "package": "com.a" }));
         assert_eq!(why, "no service here");
+    }
+
+    #[test]
+    fn fr45_mcp_speaks_only_the_versions_it_knows() {
+        let version = |asked: &str| {
+            let start = ask(
+                &["com.a"],
+                json!({
+                    "id": 1, "method": "initialize",
+                    "params": { "protocolVersion": asked },
+                }),
+            );
+            start["result"]["protocolVersion"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+        assert_eq!(version("2024-11-05"), "2024-11-05");
+        assert_eq!(version("2031-01-01"), VERSIONS[0]);
     }
 
     #[test]

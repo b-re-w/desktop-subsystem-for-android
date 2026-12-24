@@ -1315,6 +1315,120 @@ fn fr45_a_point_of_dsa_screenshot_is_the_point_the_app_gets() {
     assert_ne!(downs[2].pointer_id, downs[3].pointer_id);
 }
 
+/// `dsa mcp` for the apps of `apps`, as a program runs it.
+fn mcp(endpoint: &str, apps: &[&str]) -> std::process::Child {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_dsa"));
+    command.arg("mcp");
+    for app in apps {
+        command.args(["--app", app]);
+    }
+    command
+        .args([endpoint_flag(), endpoint])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("running dsa mcp")
+}
+
+/// Has `server` call the tool `name`, without waiting for its answer.
+fn mcp_call(server: &mut std::process::Child, name: &str, arguments: serde_json::Value) {
+    use std::io::Write;
+    let call = serde_json::json!({
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": { "name": name, "arguments": arguments },
+    });
+    writeln!(server.stdin.as_mut().unwrap(), "{call}").unwrap();
+}
+
+#[test]
+fn fr45_an_mcp_connection_that_ends_lets_go_of_a_finger_it_holds() {
+    use dsa_host_core::android_api::conformance::sample_task;
+    use dsa_host_core::input::PointerAction;
+    use dsa_host_core::tasks::TaskEvent;
+    let ((listener, _, user), endpoint) = local_pair();
+    let androids = Arc::new(FakeAndroids::default());
+    let _service = RunningService::start(listener, androids.clone());
+    assert!(dsa(&endpoint, "start").status.success());
+    let android = androids.of(&user).unwrap();
+    android.publish(TaskEvent::Updated(sample_task(5, "App")));
+    let mut server = mcp(&endpoint, &["com.example.app"]);
+    mcp_call(
+        &mut server,
+        "tap",
+        serde_json::json!({
+            "package": "com.example.app", "x": 1, "y": 1, "touch": true, "hold_ms": 60_000,
+        }),
+    );
+    let action = |place: usize| {
+        android.wait_until(Duration::from_secs(10), |android| {
+            let pointers = android.pointers.lock().unwrap();
+            pointers.get(place).map(|event| event.action)
+        })
+    };
+    assert_eq!(action(0), Some(PointerAction::Down));
+    drop(server.stdin.take());
+    // Long before the hold is over.
+    assert_eq!(action(1), Some(PointerAction::Cancel));
+    assert!(server.wait().unwrap().success());
+}
+
+#[test]
+fn fr45_an_mcp_connection_reads_no_tree_between_its_calls() {
+    use dsa_host_core::accessibility::{GuestAccessibility, Node, TreeUpdate};
+    use dsa_host_core::android_api::conformance::sample_task;
+    use dsa_host_core::tasks::TaskEvent;
+    use std::io::BufRead;
+    let ((listener, _, user), endpoint) = local_pair();
+    let androids = Arc::new(FakeAndroids::default());
+    let _service = RunningService::start(listener, androids.clone());
+    assert!(dsa(&endpoint, "start").status.success());
+    let android = androids.of(&user).unwrap();
+    android.publish(TaskEvent::Updated(sample_task(5, "App")));
+    let mut server = mcp(&endpoint, &["com.example.app"]);
+    let mut answers = std::io::BufReader::new(server.stdout.take().unwrap()).lines();
+    for call in 1..=2 {
+        mcp_call(
+            &mut server,
+            "tree",
+            serde_json::json!({ "package": "com.example.app" }),
+        );
+        let watches = |count: usize| {
+            let seen = android.wait_until(Duration::from_secs(10), |android| {
+                let watches = android.accessibility_watches.lock().unwrap();
+                (watches.len() >= count).then(|| watches.clone())
+            });
+            seen.expect("a word on the watch of the tree")
+        };
+        let begun = call as usize * 2 - 1;
+        assert_eq!(watches(begun).last(), Some(&(5, true)));
+        // An app still opening has no window to read: that is not its tree yet.
+        let opening = TreeUpdate {
+            task_id: 5,
+            epoch: call,
+            full: true,
+            ..Default::default()
+        };
+        let shown = TreeUpdate {
+            roots: vec![1],
+            nodes: vec![Node {
+                id: 1,
+                stable_id: "1f-a".into(),
+                ..Default::default()
+            }],
+            ..opening.clone()
+        };
+        for tree in [opening, shown] {
+            android.publish_accessibility(5, GuestAccessibility::Tree(tree));
+        }
+        let answer = answers.next().unwrap().unwrap();
+        assert!(answer.contains("1f-a"), "{answer}");
+        // The call is answered, and the watch ends with it while the connection stays.
+        assert_eq!(watches(begun + 1).last(), Some(&(5, false)));
+    }
+    drop(server.stdin.take());
+    assert!(server.wait().unwrap().success());
+}
+
 #[test]
 fn fr44_dsa_key_names_the_app_the_keys_and_the_hold() {
     use dsa_host_core::keys::keycode;

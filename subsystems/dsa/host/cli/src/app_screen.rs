@@ -541,13 +541,6 @@ impl TreeWatch {
         Ok(message)
     }
 
-    /// Takes every change that has already come, without waiting for more. An error when the
-    /// watch has ended.
-    pub fn catch_up(&mut self) -> Result<(), String> {
-        while self.next(Duration::ZERO)?.is_some() {}
-        Ok(())
-    }
-
     /// Does the action `action` names, with the `value` it takes, on the node whose ID is `node`
     /// and waits for the app's answer.
     pub fn act(&mut self, node: &str, action: &str, value: &str) -> Result<(), String> {
