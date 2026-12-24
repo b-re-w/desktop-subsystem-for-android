@@ -30,9 +30,9 @@ use windows_sys::Win32::System::Threading::{
 };
 
 use dsa_host_core::adb_discovery::{
-    adb_server_port, emulator_scan_reaches, mdns_instance_name, AdbAdvertise, AdbServerLink,
+    adb_server_port, mdns_instance_name, server_start_probe_ports, AdbAdvertise, AdbServerLink,
     AdbServerStarts, ADB_EMU_VARIABLE, ADB_SCAN_END_VARIABLE, ADB_SERVER_PORT_VARIABLE,
-    MDNS_SERVICE_TYPE, SERVER_START_PROBE_PORT,
+    MDNS_SERVICE_TYPE,
 };
 use dsa_host_core::queue::Bell;
 
@@ -125,27 +125,35 @@ fn user_variable(sid: &str, name: &str) -> Option<String> {
 }
 
 /// Hears each adb server of the user with `sid` start, while auto-connect waits for one: it
-/// listens on [`SERVER_START_PROBE_PORT`], which a starting server connects to, unless the
-/// user's `ADB_EMU` or `ADB_LOCAL_TRANSPORT_MAX_PORT` keeps the server from it.
+/// listens on the first free port of those a starting server connects to
+/// ([`server_start_probe_ports`]), of which the user's `ADB_EMU` or
+/// `ADB_LOCAL_TRANSPORT_MAX_PORT` may leave none.
 pub fn adb_server_starts_of(sid: &str) -> AdbServerStarts {
     let sid = sid.to_string();
     Arc::new(move |bell: Bell| {
         let adb_emu = user_variable(&sid, ADB_EMU_VARIABLE);
         let scan_end = user_variable(&sid, ADB_SCAN_END_VARIABLE);
-        if !emulator_scan_reaches(
-            adb_emu.as_deref(),
-            scan_end.as_deref(),
-            SERVER_START_PROBE_PORT,
-        ) {
+        let ports = server_start_probe_ports(adb_emu.as_deref(), scan_end.as_deref());
+        if ports.is_empty() {
             return Err(format!(
-                "the user's {ADB_EMU_VARIABLE} or {ADB_SCAN_END_VARIABLE} keeps a starting adb \
-                 server from port {SERVER_START_PROBE_PORT}"
+                "{ADB_EMU_VARIABLE} or {ADB_SCAN_END_VARIABLE} keeps a starting adb server from \
+                 connecting to any port"
             ));
         }
-        StartProbe::open(SERVER_START_PROBE_PORT, bell)
-            .map(|probe| Box::new(probe) as Box<dyn Send>)
-            .map_err(|error| format!("port {SERVER_START_PROBE_PORT}: {error}"))
+        first_free_probe(&ports, &bell).map(|(_, probe)| Box::new(probe) as Box<dyn Send>)
     })
+}
+
+/// Listens on the first of `ports` nothing else has, and says which one it is.
+fn first_free_probe(ports: &[u16], bell: &Bell) -> Result<(u16, StartProbe), String> {
+    let mut refused = String::from("no port to listen on");
+    for port in ports {
+        match StartProbe::open(*port, bell.clone()) {
+            Ok(probe) => return Ok((*port, probe)),
+            Err(error) => refused = format!("port {port}: {error}"),
+        }
+    }
+    Err(refused)
 }
 
 /// `CF_REJECT`: a condition function's answer that turns the connection away.
@@ -524,4 +532,37 @@ pub fn advertise(port: u16) -> Option<Box<dyn Send>> {
 /// The advertiser developer mode uses on Windows.
 pub fn advertiser() -> AdbAdvertise {
     std::sync::Arc::new(advertise)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::{Ipv4Addr, TcpListener, TcpStream};
+
+    #[test]
+    fn nfr3_a_server_start_is_heard_on_the_next_port_when_the_first_is_taken() {
+        let taken = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let free = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let ports = [&taken, &free].map(|port| port.local_addr().unwrap().port());
+        let bell = Bell::new();
+        assert!(first_free_probe(&ports, &bell).is_err(), "both are taken");
+        drop(free);
+        let (port, probe) = first_free_probe(&ports, &bell).unwrap();
+        assert_eq!(port, ports[1]);
+
+        let (told, tell) = mpsc::channel();
+        let listening = bell.clone();
+        let heard = std::thread::spawn(move || {
+            let mut seen = 0;
+            if listening.wait(&mut seen) {
+                let _ = told.send(());
+            }
+        });
+        // What a starting server's scan does; it is turned away as by a closed port.
+        assert!(TcpStream::connect((Ipv4Addr::LOCALHOST, port)).is_err());
+        tell.recv_timeout(Duration::from_secs(10)).unwrap();
+        drop(probe);
+        bell.close();
+        heard.join().unwrap();
+    }
 }
