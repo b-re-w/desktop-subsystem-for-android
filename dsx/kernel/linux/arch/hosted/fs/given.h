@@ -49,7 +49,7 @@ int given_start(struct given *given, struct vfsmount *mnt, const struct cred *cr
  * The file `ino` has its name in the folder until given_put(), and for as long after as it has pages that
  * are given. A crash that leaves ext4 with blocks that it is given from here on leaves the name too. With
  * `durable` the name is on ext4's disk when this returns: what the host is told next is not undone by a
- * crash, and what ext4 is told is.
+ * crash, and what ext4 is told is. That waits for ext4's journal, so no lock of a file is held then.
  */
 int given_hold(struct given *given, unsigned long ino, bool durable);
 void given_put(struct given *given, unsigned long ino);

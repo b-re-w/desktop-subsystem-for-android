@@ -57,7 +57,10 @@
 
 struct given_file {
 	struct maple_tree pages;
-	/* Whether it has a name in the folder, and whether that is on ext4's disk for sure. */
+	/*
+	 * Whether it has a name in the folder, and whether that is on ext4's disk for sure. Who holds the
+	 * file may find the second out, and nobody takes either back while it is held.
+	 */
 	bool named, durable;
 	/* Those who need the name whether there are pages or not. */
 	unsigned int holds;
@@ -398,17 +401,18 @@ int given_hold(struct given *given, unsigned long ino, bool durable)
 	mutex_unlock(&given->lock);
 	if (error)
 		goto unlock;
-	/* Only who holds names_lock changes these two, and the file stays while it is held. */
 	if (!file->named) {
 		error = name_change(given, ino, true);
 		file->named = !error;
 	}
-	if (!error && durable && !file->durable) {
-		error = hosted_ext4_commit(given->mnt->mnt_sb);
-		file->durable = !error;
-	}
 unlock:
 	mutex_unlock(&given->names_lock);
+	/* Who needs the name of another file, maybe with that file locked, does not wait for this. */
+	if (!error && durable && !READ_ONCE(file->durable)) {
+		error = hosted_ext4_commit(given->mnt->mnt_sb);
+		if (!error)
+			WRITE_ONCE(file->durable, true);
+	}
 	if (error && !IS_ERR(file))
 		given_put(given, ino);
 	memalloc_nofs_restore(nofs);

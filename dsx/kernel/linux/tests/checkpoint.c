@@ -18,6 +18,9 @@
  *  5. The same, as the kernel ended before it was told: what was kept is there, and the ext4 has the
  *     checkpoint's mark.
  *
+ * First a file's pages are made zeros while the ext4 takes no change, so that has to wait. Who reads the
+ * file, or changes what the ext4 has no part in, does not wait with it.
+ *
  * Given a word after its own name, it is on a volume of the host that has little left for the guest, and
  * first checks that what a file lets go of can be written again at once, though the host has it back only
  * once the ext4's disk has that: a large file is removed and another one written, again and again, and
@@ -64,6 +67,8 @@ typedef unsigned int half;
 #define REMOUNT 32
 #define BLKGETSIZE64 0x80081272
 #define FITRIM 0xc0185879
+#define FIFREEZE 0xc0045877
+#define FITHAW 0xc0045878
 #define DM_DEV_CREATE 0xc138fd03
 #define DM_DEV_REMOVE 0xc138fd04
 #define DM_DEV_RESUME 0xc138fd06	/* DM_DEV_SUSPEND, without the flag to suspend */
@@ -79,7 +84,8 @@ typedef unsigned int half;
 enum { READ = 0, WRITE = 1, CLOSE = 3, LSEEK = 8, MMAP = 9, MUNMAP = 11, IOCTL = 16, PREAD = 17,
        PWRITE = 18, MSYNC = 26, FSYNC = 74, FTRUNCATE = 77, FSTAT = 5, SYNC = 162, MOUNT = 165, UMOUNT = 166,
        EXIT_ALL = 231, OPENAT = 257, MKDIRAT = 258, MKNODAT = 259, UNLINKAT = 263, FALLOCATE = 285,
-       RENAMEAT = 316, STATFS = 137, CLONE = 56, WAIT = 61, KILL = 62, SETRESUID = 117, CLOCK_GETTIME = 228 };
+       RENAMEAT = 316, STATFS = 137, CLONE = 56, WAIT = 61, KILL = 62, SETRESUID = 117, CLOCK_GETTIME = 228,
+       YIELD = 24 };
 
 static long call(long number, long a, long b, long c, long d, long e, long f)
 {
@@ -109,7 +115,7 @@ enum { MKNODAT = 33, MKDIRAT = 34, UNLINKAT = 35, IOCTL = 29, UMOUNT = 39, MOUNT
        FALLOCATE = 47, OPENAT = 56, CLOSE = 57, LSEEK = 62, READ = 63, WRITE = 64, PREAD = 67,
        PWRITE = 68, SYNC = 81, FSYNC = 82, FSTAT = 80, EXIT_ALL = 94, MUNMAP = 215, MMAP = 222, MSYNC = 227,
        RENAMEAT = 276, STATFS = 43, CLONE = 220, WAIT = 260, KILL = 129,
-       SETRESUID = 147, CLOCK_GETTIME = 113 };
+       SETRESUID = 147, CLOCK_GETTIME = 113, YIELD = 124 };
 
 static long call(long number, long a, long b, long c, long d, long e, long f)
 {
@@ -1440,12 +1446,92 @@ static void run_full(void)
 	CHECK(left + taken / 2 >= had);
 }
 
+/* -------- a hole that waits for the ext4 -------- */
+
+#define HELD "/data/cp-held"
+#define HELD_SIZE (16 * PAGE)
+
+/* Whether the process `process` waits in the kernel for something that no signal ends. */
+static int waits(long process)
+{
+	char path[32] = "/proc/", *end = path + 6;
+	char stat[128];
+	long file, length;
+
+	put_number(end, (word)process);
+	while (*end)
+		end++;
+	memcpy(end, "/stat", 6);
+	file = MUST(open_file(path, 0));
+	length = MUST(call(READ, file, (long)stat, sizeof(stat), 0, 0, 0));
+	close_file(file);
+	/* Its number, its name in brackets, and then this. */
+	while (length > 0 && stat[length - 1] != ')')
+		length--;
+	/* It did not end: then it waited for nothing. */
+	CHECK(length > 0 && stat[length + 1] != 'Z');
+	return stat[length + 1] == 'D';
+}
+
+/*
+ * Before the host lets go of the pages, the ext4 has to have the file's name on its disk. It is frozen here,
+ * so the other process waits for that until it is not. If it had the file locked meanwhile, this process
+ * would wait for it, and never let the ext4 go on.
+ */
+static void run_held(void)
+{
+	long file, ext4 = MUST(open_file("/meta_root", 0)), other, olds[8];
+	int status = 0;
+	word count = 0, i;
+	char name[64];
+
+	/* A file with a number that an earlier one had may find that one's name still there: then another. */
+	for (;;) {
+		call(UNLINKAT, AT_CWD, (long)HELD, 0, 0, 0, 0);
+		file = MUST(open_file(HELD, READ_WRITE | MADE));
+		name_of(file, name);
+		if (!there(name))
+			break;
+		CHECK(count < 8);
+		olds[count++] = file;
+	}
+	while (count)
+		close_file(olds[--count]);
+	write_all(file, 0, HELD_SIZE);
+	MUST(call(FSYNC, file, 0, 0, 0, 0, 0));
+	MUST(call(IOCTL, ext4, FIFREEZE, 0, 0, 0, 0));
+	other = MUST(call(CLONE, SIGCHLD, 0, 0, 0, 0, 0));
+	if (!other) {
+		MUST(call(FALLOCATE, file, ZERO_RANGE, 0, HELD_SIZE, 0, 0));
+		leave(0);
+	}
+	while (!waits(other))
+		call(YIELD, 0, 0, 0, 0, 0, 0);
+	CHECK(all_changed(file, 0));
+	/* A part of a page: the ext4 keeps its block, and is told nothing. */
+	MUST(call(FALLOCATE, file, PUNCH_HOLE, PAGE, 100, 0, 0));
+	CHECK(call(PREAD, file, (long)bytes, PAGE, PAGE, 0, 0) == (long)PAGE);
+	for (i = 0; i < PAGE; i++)
+		CHECK(bytes[i] == (i < 100 ? 0 : CHANGED));
+	MUST(call(IOCTL, ext4, FITHAW, 0, 0, 0, 0));
+	CHECK(call(WAIT, other, (long)&status, 0, 0, 0, 0) == other && status == 0);
+	for (i = 0; i < HELD_SIZE; i++) {
+		if (i % PAGE == 0)
+			CHECK(call(PREAD, file, (long)bytes, PAGE, (long)i, 0, 0) == (long)PAGE);
+		CHECK(bytes[i % PAGE] == 0);
+	}
+	close_file(ext4);
+	close_file(file);
+	MUST(remove(HELD));
+}
+
 void begin(word *start);
 void begin(word *start)
 {
 	word of;
 	int has;
 
+	run_held();
 	/* How many words it was given. */
 	if (start[0] > 1) {
 		if (!there(LEFT))
