@@ -237,6 +237,14 @@ config HOSTED_TEST_MEMORY
 	  memory, and checks that no refused page leaves the allocator and that the program which
 	  is needed least is ended when nothing else helps. For a kernel that is made to be tested.
 
+config HOSTED_TEST_PRESSURE
+	bool "Let a program wait as for memory"
+	depends on PSI && PROC_FS
+	help
+	  Who writes to /proc/hosted_stall waits a second, counted as a wait for memory, so that a
+	  test program can check what the kernel says of its pressure. For a kernel that is made to
+	  be tested.
+
 config HOSTED_TEST_SU_GUARD
 	bool "Test that su is there only for the users the host allows"
 	depends on HOSTED_SU_GUARD

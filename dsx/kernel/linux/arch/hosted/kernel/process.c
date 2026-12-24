@@ -13,6 +13,7 @@
 #include <linux/random.h>
 #include <linux/sched.h>
 #include <linux/sched/debug.h>
+#include <linux/sched/signal.h>
 #include <linux/sched/task.h>
 #include <linux/sched/task_stack.h>
 #include <linux/string.h>
@@ -138,6 +139,9 @@ void exit_thread(struct task_struct *task)
 {
 	if (task == current && (task->flags & PF_EXITING))
 		hosted_look_home_end();
+	/* With a new program, or with the last thread. */
+	if (task == current && (!(task->flags & PF_EXITING) || !atomic_read(&task->signal->live)))
+		hosted_limits_end();
 	if (task->thread.guest)
 		hosted_host->guest_close(task->thread.guest);
 	task->thread.guest = 0;

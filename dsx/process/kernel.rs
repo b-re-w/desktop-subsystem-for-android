@@ -31,9 +31,12 @@ mod host;
 ))]
 pub use host::*;
 
+#[cfg(windows)]
+use crate::child::Child;
 use dsx_syscall::channel::Socket;
 use dsx_syscall::{Channel, Reply, Request};
 use std::io::Result;
+#[cfg(not(windows))]
 use std::process::Child;
 use std::sync::{Arc, Mutex, MutexGuard};
 

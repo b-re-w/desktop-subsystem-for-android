@@ -46,10 +46,19 @@
 //! - [`Start`]: what the kernel's process hands a guest process when it starts it.
 //! - [`tie`]: a guest process's life, tied to the kernel's process.
 
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+#[path = "alarms.linux.rs"]
+mod alarms;
 pub mod awake;
 #[cfg(windows)]
 #[path = "beside.mingw.rs"]
 mod beside;
+#[cfg(windows)]
+#[path = "child.mingw.rs"]
+pub mod child;
 #[cfg(all(
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64")
@@ -165,6 +174,16 @@ pub mod sign;
     all(target_os = "macos", target_arch = "aarch64")
 ))]
 mod socket;
+#[cfg(feature = "settle-dump")]
+#[cfg(any(
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+mod spent_since;
 mod start;
 pub mod terminal;
 #[cfg(any(windows, target_os = "macos"))]

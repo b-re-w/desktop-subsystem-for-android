@@ -622,6 +622,8 @@ impl<H: Hypervisor> Compartment<H> {
             compartment: self,
             seat: self.seats.seat()?,
             affinity: PhantomData,
+            #[cfg(feature = "counts")]
+            left_for_host: std::cell::Cell::default(),
         })
     }
 
@@ -680,9 +682,18 @@ pub struct Thread<'a, H: Hypervisor> {
     /// Where the thread stands: on a processor, or beside them all with its registers kept.
     seat: Arc<Seat<H::Saved>>,
     affinity: PhantomData<H::Affinity>,
+    #[cfg(feature = "counts")]
+    left_for_host: std::cell::Cell<u64>,
 }
 
 impl<H: Hypervisor> Thread<'_, H> {
+    /// How often the code left the compartment since this was asked before, for something that is
+    /// answered here and that [`Thread::run`] does not tell.
+    #[cfg(feature = "counts")]
+    pub fn left_for_host(&self) -> u64 {
+        self.left_for_host.take()
+    }
+
     pub fn place(&self) -> usize {
         self.seat.place()
     }
@@ -757,7 +768,10 @@ impl<H: Hypervisor> Thread<'_, H> {
             if self.seat.take_stop() {
                 return hypervisor.stopped(held.index);
             }
-            match hypervisor.run(held.index)? {
+            let ran = hypervisor.run(held.index)?;
+            #[cfg(feature = "counts")]
+            self.left_for_host.set(self.left_for_host.get() + 1);
+            match ran {
                 Ran::Again => continue,
                 Ran::Memory { at, unless } => {
                     match self.compartment.attach_late(held.partition(), at)? {
@@ -781,6 +795,8 @@ impl<H: Hypervisor> Thread<'_, H> {
         // An entry that is there refused the code. The tables may allow more by now than the
         // processor remembers, and an exception that leaves the compartment does not have it
         // look again.
+        #[cfg(feature = "counts")]
+        self.left_for_host.set(self.left_for_host.get() - 1);
         let outdated = H::outdated(&left);
         held.processor().outdated.store(outdated, Ordering::Relaxed);
         Ok(left)

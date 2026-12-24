@@ -56,7 +56,7 @@ use dsx_kernel::spaces::{
 use dsx_memory::file;
 use dsx_memory::slots::Places;
 use dsx_memory::{Access, Change, Changes, Pool, PAGE, VIEW};
-use dsx_syscall::channel::Socket;
+use dsx_syscall::channel::{Socket, STATE};
 use dsx_syscall::{Channel, Frame, Reply, Request};
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -108,6 +108,12 @@ pub trait Host: Send + Sync + 'static {
     /// says `true`: one page of the guest's among many of the pool's would hold a whole page of
     /// the host's.
     const OWN_SLOTS: bool = false;
+
+    /// Whether a thread writes its extended state into the pool itself, and reads it there: on a
+    /// host whose processes map the whole pool. Elsewhere it goes through the thread's channel. A
+    /// process would have to be given the piece of the pool for each signal, and to let go of it
+    /// again, and that piece holds more of the kernel's memory than the state.
+    const STATE_IN_POOL: bool = false;
 
     /// Starts the host process of a guest process over `pool`. Its queue of changes is in
     /// `queue_pages` committed, zeroed pages of the pool from `queue_at`.
@@ -219,6 +225,11 @@ pub trait Process: Send + Sync + 'static {
     fn start_steps(&self) -> &str {
         ""
     }
+
+    /// The channels of the process's threads that are there, for what they count
+    /// ([`Guests::say_spent`]).
+    #[cfg(feature = "settle-dump")]
+    fn channels(&self) -> Vec<Arc<Channel>>;
 
     /// Starts another thread of the process and returns its channel. The new thread says
     /// [`Request::Start`] on it once it can run, and waits for its registers.
@@ -474,6 +485,29 @@ pub trait Process: Send + Sync + 'static {
     /// host thread is gone from them: the kernel gives the addresses to something else then.
     fn thread_ended(&self, _thread: &Channel, _host_at: Option<u64>) {}
 
+    /// As [`Spaces::clock`], of this process.
+    fn clock(&self) -> u64 {
+        0
+    }
+
+    /// The nanoseconds the thread at `place` ran since it began, as the host counts them: it may be
+    /// late by one of the host's ticks, and is never more than the thread ran. `None` when the
+    /// thread is gone, and on a host that lets no thread go.
+    fn thread_clock(&self, _place: u32) -> Option<u64> {
+        None
+    }
+
+    /// Has `rings` run once this process ran for `at` nanoseconds ([`Process::clock`]), for `owner`
+    /// ([`Spaces::alarm`]). It may run at once, and on another thread.
+    fn alarm(
+        &self,
+        _owner: u64,
+        _at: u64,
+        _rings: Arc<dyn Fn() + Send + Sync>,
+    ) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
     /// The process went on with another program ([`Reply::Renew`]): what it was given for the
     /// old one goes. Called before its thread runs on.
     fn renewed(&self) {}
@@ -701,6 +735,8 @@ struct Away<P> {
     task: Option<u64>,
     /// It asked: the kernel's task waits no more, or does not begin to.
     asked: bool,
+    /// When it was let go, or its time was last asked ([`Spaces::ran`]).
+    since: std::time::Instant,
 }
 
 /// The threads that were let go, and the kernel's tasks to wake. Shared with what the host calls
@@ -714,6 +750,8 @@ struct AwaysHeld<P> {
     threads: BTreeMap<u64, Away<P>>,
     /// Tasks whose threads asked, for [`Spaces::woken`].
     woken: VecDeque<u64>,
+    /// Owners whose time came, for [`Spaces::rung`].
+    rung: VecDeque<u64>,
 }
 
 impl<P: Process> Aways<P> {
@@ -722,6 +760,7 @@ impl<P: Process> Aways<P> {
             held: Mutex::new(AwaysHeld {
                 threads: BTreeMap::new(),
                 woken: VecDeque::new(),
+                rung: VecDeque::new(),
             }),
             wake: OnceLock::new(),
         }
@@ -732,7 +771,7 @@ impl<P: Process> Aways<P> {
     fn rung(&self) {
         let woke = {
             let mut held = locked(&self.held);
-            let AwaysHeld { threads, woken } = &mut *held;
+            let AwaysHeld { threads, woken, .. } = &mut *held;
             let before = woken.len();
             for away in (threads.values_mut()).filter(|it| !it.asked && it.channel.asked()) {
                 away.asked = true;
@@ -761,6 +800,14 @@ impl<P: Process> Aways<P> {
     fn has(&self, guest: &Arc<P>) -> bool {
         (locked(&self.held).threads.values()).any(|away| Arc::ptr_eq(&away.guest, guest))
     }
+}
+
+/// The times one thread said it ran, no longer together than what `passed`: its process wrote them,
+/// which may be anybody's.
+fn possible([own, host]: [u64; 2], passed: std::time::Duration) -> [u64; 2] {
+    let passed = u64::try_from(passed.as_nanos()).unwrap_or(u64::MAX);
+    let own = own.min(passed);
+    [own, host.min(passed - own)]
 }
 
 /// The spaces and the threads there are. It is never locked while a process is waited for, and
@@ -924,6 +971,10 @@ pub struct Guests<H: Host = ThisHost> {
     speed: Mutex<Speed>,
     /// Held by the thread that asks the processes which pages of files they hold.
     asking: Mutex<()>,
+    /// Where the time of the guest's threads went since it was said before. Nothing else is
+    /// locked under it.
+    #[cfg(feature = "settle-dump")]
+    spent: Mutex<crate::spent_since::SpentSince>,
 }
 
 impl<H: Host> Guests<H> {
@@ -941,7 +992,40 @@ impl<H: Host> Guests<H> {
             places: OnceLock::new(),
             speed: Mutex::default(),
             asking: Mutex::default(),
+            #[cfg(feature = "settle-dump")]
+            spent: Mutex::default(),
         }
+    }
+
+    /// Says where the time of every thread of the guest went since this was asked before, and
+    /// asks none of them. `names` gives the guest's number and the name of the process of each
+    /// space, after the threads were looked at.
+    #[cfg(feature = "settle-dump")]
+    pub fn say_spent(&self, names: impl FnOnce() -> BTreeMap<u64, (u32, String)>) {
+        let spaces: Vec<_> = (self.held().spaces.iter())
+            .map(|(&number, space)| (number, space.clone()))
+            .collect();
+        let mut threads = Vec::new();
+        for (space, its) in spaces {
+            let guest = locked(&its).guest.clone();
+            for channel in guest.iter().flat_map(|guest| guest.channels()) {
+                let host = guest.as_ref().map_or(0, |guest| guest.host_id());
+                threads.push((space, host, channel.counts()));
+            }
+        }
+        let said = locked(&self.spent).say(threads, names);
+        // In one write: guest processes write to the same console.
+        eprint!("{said}");
+    }
+
+    /// Keeps what the thread of `known`, which ends, spent since it was last said.
+    #[cfg(feature = "settle-dump")]
+    fn spent_by(&self, known: &Mutex<Thread<H::Process>>) {
+        let (host, counts) = {
+            let known = locked(known);
+            (known.guest.host_id(), known.channel.counts())
+        };
+        locked(&self.spent).ended(host, &counts);
     }
 
     /// Has every process of the guest work at `speed` from now on, and this process, which works
@@ -1163,6 +1247,7 @@ impl<H: Host> Guests<H> {
                     place,
                     task: None,
                     asked: false,
+                    since: std::time::Instant::now(),
                 },
             );
             known.channel.let_go(reply);
@@ -1473,6 +1558,13 @@ impl<H: Host> Guests<H> {
             }
             owners.set(at, Owner::Kernel);
         }
+    }
+
+    /// `thread`, when it waits for what the kernel says. One that was let go does not: what it asks
+    /// next would be lost.
+    fn asked(&self, thread: u64) -> Option<Arc<Mutex<Thread<H::Process>>>> {
+        let (_, known) = self.thread(thread)?;
+        (!self.aways.let_go(thread)).then_some(known)
     }
 
     /// Has the process of `thread`, which waits in the kernel, have the pieces of the kernel's
@@ -2601,6 +2693,10 @@ impl<H: Host> Spaces for Guests<H> {
             held.threads = left;
             (gone, held.spaces.remove(&space))
         };
+        #[cfg(feature = "settle-dump")]
+        for (_, known) in gone.0.values() {
+            self.spent_by(known);
+        }
         drop(gone);
     }
 
@@ -2706,6 +2802,12 @@ impl<H: Host> Spaces for Guests<H> {
     fn unmap(&self, space: u64, guest: u64, pages: u64) {
         if let Some(space) = self.space(space) {
             locked(&space).unmap(guest, pages);
+        }
+    }
+
+    fn read_only(&self, space: u64, guest: u64, pages: u64) {
+        if let Some(space) = self.space(space) {
+            locked(&space).change(Change::ReadOnly { guest, pages });
         }
     }
 
@@ -2955,6 +3057,8 @@ impl<H: Host> Spaces for Guests<H> {
         // The kernel's task closes its thread itself, so it does not wait for it meanwhile.
         let gone = self.held().threads.remove(&thread);
         if let Some((space, known)) = gone {
+            #[cfg(feature = "settle-dump")]
+            self.spent_by(&known);
             let known = locked(&known);
             // Not before the thread is held: whoever holds it asks one that was not let go.
             locked(&self.aways.held).threads.remove(&thread);
@@ -3038,6 +3142,7 @@ impl<H: Host> Spaces for Guests<H> {
                     place,
                     task: None,
                     asked: false,
+                    since: std::time::Instant::now(),
                 },
             );
             known.channel.let_go(reply);
@@ -3058,7 +3163,7 @@ impl<H: Host> Spaces for Guests<H> {
 
     fn wait(&self, thread: u64, task: u64) -> spaces::Waited {
         let mut held = locked(&self.aways.held);
-        let AwaysHeld { threads, woken } = &mut *held;
+        let AwaysHeld { threads, woken, .. } = &mut *held;
         let Some(away) = threads.get_mut(&thread) else {
             return spaces::Waited::Asked;
         };
@@ -3079,6 +3184,31 @@ impl<H: Host> Spaces for Guests<H> {
         spaces::Waited::Kept
     }
 
+    fn ran(&self, thread: u64) -> [u64; 2] {
+        let mut held = locked(&self.aways.held);
+        let Some(away) = held.threads.get_mut(&thread) else {
+            return [0; 2];
+        };
+        let passed = away.since.elapsed();
+        away.since += passed;
+        possible(away.channel.ran(), passed)
+    }
+
+    fn runs(&self, thread: u64) -> [u64; 2] {
+        let (channel, guest, place, since) = match locked(&self.aways.held).threads.get(&thread) {
+            Some(away) => (
+                away.channel.clone(),
+                away.guest.clone(),
+                away.place,
+                away.since,
+            ),
+            None => return [0; 2],
+        };
+        // The host is asked with nothing held: whoever wants a thread that asked need not wait.
+        let ran = channel.runs(|| guest.thread_clock(place));
+        possible(ran, since.elapsed())
+    }
+
     fn take(&self, thread: u64) {
         let held = locked(&self.aways.held);
         if let Some(away) = held.threads.get(&thread).filter(|away| !away.asked) {
@@ -3091,6 +3221,39 @@ impl<H: Host> Spaces for Guests<H> {
         let count = tasks.len().min(held.woken.len());
         for (place, task) in tasks.iter_mut().zip(held.woken.drain(..count)) {
             *place = task;
+        }
+        count
+    }
+
+    fn clock(&self, thread: u64) -> u64 {
+        // One that is away is asked about by others too, who wait for nobody that runs it.
+        let away = (locked(&self.aways.held).threads.get(&thread)).map(|away| away.guest.clone());
+        let guest =
+            away.or_else(|| (self.thread(thread)).map(|(_, known)| locked(&known).guest.clone()));
+        guest.map_or(0, |guest| guest.clock())
+    }
+
+    fn alarm(&self, thread: u64, owner: u64, at: u64) -> i64 {
+        let Some((_, known)) = self.thread(thread) else {
+            return GONE;
+        };
+        let guest = locked(&known).guest.clone();
+        let aways = self.aways.clone();
+        let rings = Arc::new(move || {
+            locked(&aways.held).rung.push_back(owner);
+            aways.wake();
+        });
+        match guest.alarm(owner, at, rings) {
+            Ok(()) => 0,
+            Err(why) => -i64::from(why.raw_os_error().unwrap_or(5)),
+        }
+    }
+
+    fn rung(&self, owners: &mut [u64]) -> usize {
+        let mut held = locked(&self.aways.held);
+        let count = owners.len().min(held.rung.len());
+        for (place, owner) in owners.iter_mut().zip(held.rung.drain(..count)) {
+            *place = owner;
         }
         count
     }
@@ -3152,6 +3315,20 @@ impl<H: Host> Spaces for Guests<H> {
 
     fn extended(&self, thread: u64, at: u64, capacity: u64) -> Option<(u64, u64)> {
         self.ready(at, capacity);
+        if !H::STATE_IN_POOL {
+            let known = self.asked(thread)?;
+            let known = locked(&known);
+            let (len, features) = known.ask(Reply::WantState, |it| match it {
+                Request::Extended { len, features } => Some((len, features)),
+                _ => None,
+            })?;
+            if len == 0 || len > capacity {
+                return None;
+            }
+            let area = known.channel.state_left(len)?;
+            let written = self.memory.get()?.write(at, &area).is_ok();
+            return written.then_some((len, features));
+        }
         let taken = self.reaching(thread, at, capacity, || {
             let (_, known) = self.thread(thread)?;
             let asked = Reply::WantExtended { at, len: capacity };
@@ -3166,6 +3343,23 @@ impl<H: Host> Spaces for Guests<H> {
     }
 
     fn set_extended(&self, thread: u64, at: u64, len: u64) -> bool {
+        if !H::STATE_IN_POOL {
+            let (Some(known), Some(memory)) = (self.asked(thread), self.memory.get()) else {
+                return false;
+            };
+            let mut area = vec![0; len.min(STATE as u64 + 1) as usize];
+            if memory.read(at, &mut area).is_err() {
+                return false;
+            }
+            let known = locked(&known);
+            let taken = known.channel.leave_state(&area).then(|| {
+                known.ask(Reply::SetState { len }, |it| match it {
+                    Request::ExtendedSet { taken } => Some(taken),
+                    _ => None,
+                })
+            });
+            return taken.flatten() == Some(true);
+        }
         let taken = self.reaching(thread, at, len, || {
             let (_, known) = self.thread(thread)?;
             let taken = locked(&known).ask(Reply::SetExtended { at, len }, |it| match it {
@@ -3514,6 +3708,8 @@ mod tests {
         holds: Option<Vec<file::Held>>,
         /// Held while it does not answer.
         silent: Arc<Mutex<()>>,
+        /// How long each of its threads ran.
+        ran: AtomicU64,
     }
 
     impl Host for NoHost {
@@ -3552,6 +3748,11 @@ mod tests {
             unreachable!("no process starts in these tests")
         }
 
+        #[cfg(feature = "settle-dump")]
+        fn channels(&self) -> Vec<Arc<Channel>> {
+            Vec::new()
+        }
+
         fn thread(&self) -> std::io::Result<Arc<Channel>> {
             Err(std::io::ErrorKind::Unsupported.into())
         }
@@ -3567,6 +3768,14 @@ mod tests {
         fn end(&self) {}
 
         fn stop(&self, _place: u32) {}
+
+        fn clock(&self) -> u64 {
+            2 * self.ran.load(Ordering::Relaxed)
+        }
+
+        fn thread_clock(&self, _place: u32) -> Option<u64> {
+            Some(self.ran.load(Ordering::Relaxed))
+        }
 
         fn give_level(&self, level: Level) -> std::io::Result<()> {
             locked(&self.levels).push(level);
@@ -3584,6 +3793,50 @@ mod tests {
         fn give_file(&self, _file: u32) -> std::io::Result<u32> {
             Err(std::io::ErrorKind::Unsupported.into())
         }
+    }
+
+    #[test]
+    fn fr48_no_thread_ran_longer_than_the_time_that_passed() {
+        let passed = std::time::Duration::from_nanos(1_000);
+        assert_eq!(possible([600, 300], passed), [600, 300]);
+        assert_eq!(possible([600, 700], passed), [600, 400]);
+        assert_eq!(possible([u64::MAX, u64::MAX], passed), [1_000, 0]);
+    }
+
+    /// Others see what a thread runs that was let go and asks for nothing, as often as they look, and
+    /// see nothing of a thread that is not away.
+    #[test]
+    fn fr48_what_a_thread_that_is_away_runs_is_seen_while_it_runs() {
+        let guests = Guests::with_host(NoHost);
+        let guest = Arc::new(NoProcess::default());
+        let channel = Arc::new(Channel::create(Channel::SPIN).unwrap());
+        channel.let_go(Reply::Resume);
+        let began = std::time::Instant::now();
+        locked(&guests.aways.held).threads.insert(
+            3,
+            Away {
+                channel,
+                guest: guest.clone(),
+                place: 1,
+                task: None,
+                asked: false,
+                since: began,
+            },
+        );
+        assert_eq!(guests.runs(3), [0, 0]);
+        while began.elapsed() < std::time::Duration::from_micros(10) {
+            std::hint::spin_loop();
+        }
+        guest.ran.store(5_000, Ordering::Relaxed);
+        assert_eq!(guests.runs(3), [5_000, 0]);
+        assert_eq!(guests.runs(3), [5_000, 0]);
+        assert_eq!(guests.clock(3), 10_000);
+        // It was not away for longer than that, whatever is said of it.
+        guest.ran.store(u64::MAX, Ordering::Relaxed);
+        let [own, host] = guests.runs(3);
+        assert!(own <= began.elapsed().as_nanos() as u64, "{own}");
+        assert_eq!(host, 0);
+        assert_eq!((guests.runs(4), guests.clock(4)), ([0, 0], 0));
     }
 
     #[test]
@@ -3726,6 +3979,11 @@ mod tests {
     impl Process for Holder {
         fn channel(&self) -> Arc<Channel> {
             unreachable!("no process starts in these tests")
+        }
+
+        #[cfg(feature = "settle-dump")]
+        fn channels(&self) -> Vec<Arc<Channel>> {
+            Vec::new()
         }
 
         fn thread(&self) -> std::io::Result<Arc<Channel>> {
@@ -4255,6 +4513,31 @@ mod tests {
             })
             .collect();
         assert_eq!(slots, [2100, 2202]);
+    }
+
+    #[test]
+    fn nfr4_a_process_that_forks_hears_of_a_range_once_behind_what_came_before() {
+        let mut space = space(true);
+        // One that needs nothing of the process: here is none that could be given a piece.
+        let before = Change::Unmap {
+            guest: 5 * PAGE,
+            pages: 1,
+        };
+        let forked = Change::ReadOnly {
+            guest: 0,
+            pages: 2048,
+        };
+        space.change(before);
+        space.change(forked);
+        let queue = space.queue.as_ref().unwrap();
+        assert_eq!(queue.take(), [before, forked]);
+        // One that finds no room waits, and is not lost or passed by a later one.
+        while space.late.is_empty() {
+            space.change(forked);
+        }
+        space.change(before);
+        let late: Vec<Change> = space.late.iter().copied().collect();
+        assert_eq!(late, [forked, before]);
     }
 
     #[test]

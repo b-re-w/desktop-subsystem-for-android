@@ -94,7 +94,8 @@
  * files are to be the host's own pages, finds the right number at the start of each page of a
  * long file there, reads the file, writes to its own mapping of it without changing it, has the
  * copies that makes in its own memory and none in the kernel's, runs a program from it, and says
- * what a page and such a program cost. tests/disk.sh makes the disk.
+ * what a page and such a program cost. A second program there (tests/cost.c) times the kernel's
+ * answers one by one and ends well when none takes far too long. tests/disk.sh makes the disk.
  * A kernel that was given none passes over the check.
  *
  * Then it checks the Internet's protocols: 27. it turns the guest's own network device on, and
@@ -551,6 +552,8 @@
 /* How long the thirty-fourth check runs code of its own: how often, and the turns of each. */
 #define OWN_TIMES	1024
 #define OWN_TURNS	0x100000
+/* The microseconds of it that are counted as its own then. */
+#define OWN_LEAST	50000
 
 /* Where a process's own count of faults is in what getrusage writes. */
 #define USAGE_FAULTS	64
@@ -2572,6 +2575,12 @@ fault_after:
 	movl	$(ran_cost_end - ran_cost), %edx
 	leaq	ran_digits_end(%rip), %rdi
 	call	say_cost
+	/* It says itself what took too long. */
+	leaq	cost_from_disk(%rip), %rbx
+	call	forked
+	movl	$55, %ebx
+	cmpl	$0x700, %eax
+	jne	failed
 5:
 	/* 27. */
 	movl	$41, %eax		/* socket */
@@ -3033,18 +3042,24 @@ probed_fault_after:
 	jne	failed
 2:
 	/*
-	 * 34. The kernel's clock sees which code ran only when it ticks, so the program's own code
-	 * runs until a tick found it. In all its turns, about a third of a second, many ticks come.
+	 * 34. The kernel's clock may see which code ran only when it ticks, so the program's own code
+	 * runs until OWN_LEAST of it was counted. In all its turns, about a third of a second, many
+	 * ticks come, and all it asks meanwhile takes far less.
 	 */
 	movl	$176, %ebx
 	movl	$OWN_TIMES, %ebp
+	call	faults
+	imulq	$1000000, usage(%rip), %r14
+	addq	usage + 8(%rip), %r14
 1:	movl	$OWN_TURNS, %ecx
 3:	decl	%ecx
 	jnz	3b
 	call	faults
-	movq	usage(%rip), %rax
-	orq	usage + 8(%rip), %rax
-	jnz	4f
+	imulq	$1000000, usage(%rip), %rax
+	addq	usage + 8(%rip), %rax
+	subq	%r14, %rax
+	cmpq	$OWN_LEAST, %rax
+	jge	4f
 	decl	%ebp
 	jnz	1b
 	jmp	failed
@@ -6770,6 +6785,16 @@ from_disk:
 	movl	$59, %eax		/* execve */
 	leaq	image_program(%rip), %rdi
 	leaq	own_arguments(%rip), %rsi
+	xorl	%edx, %edx
+	syscall
+	movl	$56, %ebx
+	jmp	failed
+
+/* Its last child runs the program that times the kernel's answers, for a tenth of the rounds. */
+cost_from_disk:
+	movl	$59, %eax		/* execve */
+	leaq	cost_path(%rip), %rdi
+	leaq	cost_arguments(%rip), %rsi
 	xorl	%edx, %edx
 	syscall
 	movl	$56, %ebx
@@ -11118,6 +11143,10 @@ numbers_path:
 	.asciz	"/image/numbers.txt"
 image_program:
 	.asciz	"/image/init"
+cost_path:
+	.asciz	"/image/cost"
+cost_check:
+	.asciz	"check"
 /* What the host process is given for the eighteenth check. */
 shared_name:
 	.asciz	"shared"
@@ -11988,6 +12017,8 @@ link_wait:
 	.balign	8
 own_arguments:
 	.quad	0, 0, 0
+cost_arguments:
+	.quad	cost_path, cost_check, 0
 
 	.balign	8
 /*

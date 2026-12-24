@@ -56,6 +56,7 @@ pub fn start_line(pool_len: u64, changes_at: u64, changes_pages: u64) -> Start {
         changes_pages,
         own_at: 0,
         barriers: 0,
+        platform: Vec::new(),
     }
 }
 
@@ -132,6 +133,14 @@ impl Watch {
     /// The process that is watched.
     pub fn child(&self) -> &Arc<Mutex<Child>> {
         &self.child
+    }
+
+    /// The channels that the kernel's side still holds.
+    #[cfg(feature = "settle-dump")]
+    pub fn channels(&self) -> Vec<Arc<Channel>> {
+        (locked(&self.channels).iter())
+            .filter_map(Weak::upgrade)
+            .collect()
     }
 
     /// Closes `channel` too when the process ends. Those the kernel's side let go of are
@@ -520,6 +529,11 @@ impl Guest {
 impl crate::guests::Process for Guest {
     fn channel(&self) -> Arc<Channel> {
         self.channel.clone()
+    }
+
+    #[cfg(feature = "settle-dump")]
+    fn channels(&self) -> Vec<Arc<Channel>> {
+        self.watch.channels()
     }
 
     fn thread(&self) -> Result<Arc<Channel>> {

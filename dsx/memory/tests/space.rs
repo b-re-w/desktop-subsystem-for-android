@@ -642,3 +642,52 @@ fn nfr1_a_process_that_rests_holds_no_page_of_a_file_it_only_reads() {
     drop((space, read, written, on_disk));
     let _ = std::fs::remove_file(path);
 }
+
+/// A process that forks may write none of its pages until the kernel says so again. One change
+/// says it for a range, whose pages stay attached from where they are; what it could only read, and
+/// what is beside the range, is not touched.
+#[test]
+fn nfr4_a_range_is_read_only_at_once_however_its_pages_lie() {
+    let (mut space, compartment) = space();
+    space
+        .apply(
+            &compartment,
+            [
+                map(AT, 2, 9, Access::READ_WRITE),
+                map(AT + 2 * PAGE, 1, 3, Access::READ_WRITE),
+                map(AT + 3 * PAGE, 1, 7, Access::READ_EXECUTE),
+                map(AT + 5 * PAGE, 1, 5, Access::READ_WRITE),
+            ],
+        )
+        .unwrap();
+    let pages = space.pages();
+    compartment.calls.borrow_mut().clear();
+    compartment.released.borrow_mut().clear();
+    // From the second page on, over the one that is not there.
+    let change = Change::ReadOnly {
+        guest: AT + PAGE,
+        pages: 4,
+    };
+    space.apply(&compartment, [change]).unwrap();
+    assert_eq!(
+        *compartment.calls.borrow(),
+        ["attach 0x401000+1 pool 10 r", "attach 0x402000+1 pool 3 r",]
+    );
+    assert!(compartment.released.borrow().is_empty());
+    assert_eq!(space.pages(), pages);
+    assert_eq!(space.lookup(AT), Some((9 * PAGE, Access::READ_WRITE)));
+    assert_eq!(space.lookup(AT + PAGE), Some((10 * PAGE, Access::READ)));
+    assert_eq!(
+        space.lookup(AT + 3 * PAGE),
+        Some((7 * PAGE, Access::READ_EXECUTE))
+    );
+    assert_eq!(space.lookup(AT + 4 * PAGE), None);
+    assert_eq!(
+        space.lookup(AT + 5 * PAGE),
+        Some((5 * PAGE, Access::READ_WRITE))
+    );
+    // Said again, nothing is left to do.
+    compartment.calls.borrow_mut().clear();
+    space.apply(&compartment, [change]).unwrap();
+    assert!(compartment.calls.borrow().is_empty());
+}

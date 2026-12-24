@@ -2633,6 +2633,14 @@ fn space_unmap(space: u64, guest: u64, pages: u64) {
 }
 
 kernel_abi! {
+fn space_read_only(space: u64, guest: u64, pages: u64) {
+    if let (Some(spaces), Some(space)) = (spaces(), space.checked_sub(1)) {
+        spaces.read_only(space, guest, pages);
+    }
+}
+}
+
+kernel_abi! {
 fn space_settle(space: u64) {
     if let (Some(spaces), Some(space)) = (spaces(), space.checked_sub(1)) {
         spaces.settle(space);
@@ -3005,6 +3013,34 @@ fn guest_wait(thread: u64, task: u64) -> u64 {
 }
 
 kernel_abi! {
+/// # Safety
+///
+/// `times` are two words of the kernel's own, valid until this returns.
+unsafe fn guest_ran(thread: u64, times: *mut u64) {
+    let ran = match (spaces(), thread.checked_sub(1)) {
+        (Some(spaces), Some(thread)) => spaces.ran(thread),
+        _ => [0; 2],
+    };
+    // SAFETY: the caller's contract.
+    unsafe { times.cast::<[u64; 2]>().write(ran) };
+}
+}
+
+kernel_abi! {
+/// # Safety
+///
+/// `times` are two words of the kernel's own, valid until this returns.
+unsafe fn guest_runs(thread: u64, times: *mut u64) {
+    let runs = match (spaces(), thread.checked_sub(1)) {
+        (Some(spaces), Some(thread)) => spaces.runs(thread),
+        _ => [0; 2],
+    };
+    // SAFETY: the caller's contract.
+    unsafe { times.cast::<[u64; 2]>().write(runs) };
+}
+}
+
+kernel_abi! {
 fn guest_take(thread: u64) {
     if let (Some(spaces), Some(thread)) = (spaces(), thread.checked_sub(1)) {
         spaces.take(thread);
@@ -3021,6 +3057,36 @@ fn guests_woken(tasks: *mut u64, capacity: u64) -> u64 {
     // meanwhile.
     let tasks = unsafe { std::slice::from_raw_parts_mut(tasks, capacity as usize) };
     spaces.woken(tasks) as u64
+}
+}
+
+kernel_abi! {
+fn guest_clock(thread: u64) -> u64 {
+    match (spaces(), thread.checked_sub(1)) {
+        (Some(spaces), Some(thread)) => spaces.clock(thread),
+        _ => 0,
+    }
+}
+}
+
+kernel_abi! {
+fn guest_alarm(thread: u64, owner: u64, at: u64) -> i64 {
+    match (spaces(), thread.checked_sub(1)) {
+        (Some(spaces), Some(thread)) => spaces.alarm(thread, owner, at),
+        _ => crate::spaces::NOT_SUPPORTED,
+    }
+}
+}
+
+kernel_abi! {
+fn guests_rung(owners: *mut u64, capacity: u64) -> u64 {
+    let Some(spaces) = spaces() else {
+        return 0;
+    };
+    // SAFETY: the kernel passes room of its own for `capacity` words, which nothing else uses
+    // meanwhile.
+    let owners = unsafe { std::slice::from_raw_parts_mut(owners, capacity as usize) };
+    spaces.rung(owners) as u64
 }
 }
 

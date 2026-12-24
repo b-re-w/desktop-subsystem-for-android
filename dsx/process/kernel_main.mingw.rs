@@ -7,7 +7,8 @@
 //! says which app each output plays and the icon its line shows, and takes the volumes the user
 //! sets.
 //!
-//! Whoever measures the guest's memory sets the event `Local\dsx-kernel-memory-<process id>`.
+//! Whoever measures the guest's memory sets the event `dsx-kernel-memory-<process id>`, which is
+//! among the container's own names ([`tell_memory_when_asked`]).
 //! `--kernel-memory` is the pipe of the host's service that asks what the guest's memory is, when
 //! the user's memory is counted. `--listening-ports` is the pipe of the host's service that is told
 //! where the guest's programs listen for connections.
@@ -129,8 +130,13 @@ pub fn own_addresses() -> Option<dsx_kernel::guard::Ask> {
     None
 }
 
-/// Calls `tell` whenever the event `Local\dsx-kernel-memory-<process id>` is set. The thread
-/// only waits for the event.
+/// Calls `tell` whenever the event `dsx-kernel-memory-<process id>` is set. The thread only waits
+/// for the event.
+///
+/// This process runs in its container, whose names are apart from the session's: what it calls
+/// `Local\` is `\Sessions\<session>\AppContainerNamedObjects\<the container's SID>\`, with session
+/// 0 when the host's service started it. A program outside does not find the event as `Local\` of
+/// any session: it opens the whole name with `NtOpenEvent`.
 pub fn tell_memory_when_asked(tell: Box<dyn Fn() + Send>) {
     use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
     use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject, INFINITE};

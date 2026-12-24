@@ -53,12 +53,8 @@ fn place(name: &str) -> usize {
     index.unwrap_or_else(|| panic!("the host's table has no {name}")) * size_of::<u64>()
 }
 
-/// [`place`] as the one byte of an instruction that has no room for more.
-fn near(name: &str) -> u8 {
-    i8::try_from(place(name)).unwrap() as u8
-}
-
-/// The lowest byte of [`place`] in an instruction with four bytes for it.
+/// The lowest byte of [`place`] in an instruction. Each has four bytes for it, also where one
+/// would do, so that a new entry in the table never moves one out of an instruction's reach.
 fn low(name: &str) -> u8 {
     u16::try_from(place(name)).unwrap().to_le_bytes()[0]
 }
@@ -80,16 +76,24 @@ fn sample() -> Vec<u8> {
     let mut code: Vec<u8> = Vec::new();
     code.extend([0x53]); // push rbx
     code.extend([0x48, 0x89, 0xfb]); // mov rbx, rdi
-    code.extend([0x48, 0x8d, 0x3d, 30, 0, 0, 0]); // lea rdi, [rip + message]
+    code.extend([0x48, 0x8d, 0x3d, 42, 0, 0, 0]); // lea rdi, [rip + message]
     code.extend([0xbe, MESSAGE.len() as u8, 0, 0, 0]); // mov esi, length
-    code.extend([0xff, 0x53, near("print")]); // call [rbx + print]
-    code.extend([0x48, 0x8b, 0x7b, near("command_line")]); // mov rdi, [rbx + command_line]
+    code.extend([0xff, 0x93, low("print"), high("print"), 0, 0]); // call [rbx + print]
+    code.extend([
+        0x48,
+        0x8b,
+        0xbb,
+        low("command_line"),
+        high("command_line"),
+        0,
+        0,
+    ]); // mov rdi, [rbx + command_line]
     code.extend([0xbe, 5, 0, 0, 0]); // mov esi, 5
-    code.extend([0xff, 0x53, near("print")]); // call [rbx + print]
+    code.extend([0xff, 0x93, low("print"), high("print"), 0, 0]); // call [rbx + print]
     code.extend([0xbf, 7, 0, 0, 0]); // mov edi, 7
-    code.extend([0xff, 0x53, near("halt")]); // call [rbx + halt]
+    code.extend([0xff, 0x93, low("halt"), high("halt"), 0, 0]); // call [rbx + halt]
     code.extend([0x0f, 0x0b]); // ud2
-    assert_eq!(code.len(), 41, "the message follows the code");
+    assert_eq!(code.len(), 53, "the message follows the code");
     code.extend(MESSAGE);
     image_of(&code)
 }
@@ -186,11 +190,11 @@ fn fr48_a_kernel_with_nothing_to_run_waits_in_the_host_until_its_timer_runs_out(
         0x53, // push rbx
         0x48, 0x89, 0xfb, // mov rbx, rdi
         0xbf, 0x00, 0x2d, 0x31, 0x01, // mov edi, 20_000_000
-        0xff, 0x53, near("timer"), // call [rbx + timer]
-        0xff, 0x53, near("idle"), // call [rbx + idle]
-        0x48, 0x8b, 0x43, near("pending"), // mov rax, [rbx + pending]: the word of waiting interrupts
+        0xff, 0x93, low("timer"), high("timer"), 0, 0, // call [rbx + timer]
+        0xff, 0x93, low("idle"), high("idle"), 0, 0, // call [rbx + idle]
+        0x48, 0x8b, 0x83, low("pending"), high("pending"), 0, 0, // mov rax, [rbx + pending]: the word of waiting interrupts
         0x8b, 0x38, // mov edi, [rax]
-        0xff, 0x53, near("halt"), // call [rbx + halt]
+        0xff, 0x93, low("halt"), high("halt"), 0, 0, // call [rbx + halt]
         0x0f, 0x0b, // ud2
     ]);
     let before = std::time::Instant::now();
@@ -218,7 +222,7 @@ fn fr48_a_timer_of_a_millisecond_goes_off_on_time_and_not_on_the_hosts_clock_tic
         0x48, 0x89, 0xfb, // mov rbx, rdi
         0x41, 0x54, // push r12
         0x41, 0x56, // push r14: the stack is 16 bytes aligned again
-        0xff, 0x53, near("clock"), // call [rbx + clock]
+        0xff, 0x93, low("clock"), high("clock"), 0, 0, // call [rbx + clock]
         0x49, 0x89, 0xc6, // mov r14, rax
         0x41, 0xbc, // mov r12d, ROUNDS
     ];
@@ -228,9 +232,9 @@ fn fr48_a_timer_of_a_millisecond_goes_off_on_time_and_not_on_the_hosts_clock_tic
     code.extend(MILLISECOND.to_le_bytes());
     #[rustfmt::skip]
     code.extend([
-        0xff, 0x53, near("timer"), // call [rbx + timer]
-        0xff, 0x53, near("idle"), // call [rbx + idle]
-        0x48, 0x8b, 0x43, near("pending"), // mov rax, [rbx + pending]: the word of waiting interrupts
+        0xff, 0x93, low("timer"), high("timer"), 0, 0, // call [rbx + timer]
+        0xff, 0x93, low("idle"), high("idle"), 0, 0, // call [rbx + idle]
+        0x48, 0x8b, 0x83, low("pending"), high("pending"), 0, 0, // mov rax, [rbx + pending]: the word of waiting interrupts
         0x48, 0xc7, 0x00, 0, 0, 0, 0, // mov qword [rax], 0: taken
         0x41, 0xff, 0xcc, // dec r12d
         0x75, 0, // jnz round
@@ -239,7 +243,7 @@ fn fr48_a_timer_of_a_millisecond_goes_off_on_time_and_not_on_the_hosts_clock_tic
     code[after - 1] = (round as isize - after as isize) as i8 as u8;
     #[rustfmt::skip]
     code.extend([
-        0xff, 0x53, near("clock"), // call [rbx + clock]
+        0xff, 0x93, low("clock"), high("clock"), 0, 0, // call [rbx + clock]
         0x4c, 0x29, 0xf0, // sub rax, r14: the nanoseconds of all rounds
         0x31, 0xd2, // xor edx, edx
         0xb9, // mov ecx, the nanoseconds in a microsecond of each round
@@ -249,7 +253,7 @@ fn fr48_a_timer_of_a_millisecond_goes_off_on_time_and_not_on_the_hosts_clock_tic
     code.extend([
         0x48, 0xf7, 0xf1, // div rcx
         0x89, 0xc7, // mov edi, eax
-        0xff, 0x53, near("halt"), // call [rbx + halt]
+        0xff, 0x93, low("halt"), high("halt"), 0, 0, // call [rbx + halt]
         0x0f, 0x0b, // ud2
     ]);
     let Ended::Halted(round_micros) = run(&image_of(&code), &options(), &mut |_| {}).unwrap()
@@ -278,14 +282,14 @@ fn fr48_a_processor_the_kernel_starts_runs_on_a_thread_of_its_own_and_interrupts
         0xbf, 1, 0, 0, 0, // mov edi, 1
         0xff, 0x93, low("processor_start"), high("processor_start"), 0, 0, // call [rbx + processor_start]
         0x48, 0x85, 0xc0, // test rax, rax
-        0x75, 0x08, // jnz started
+        0x75, 0x0b, // jnz started
         0xbf, 99, 0, 0, 0, // mov edi, 99
-        0xff, 0x53, near("halt"), // call [rbx + halt]
+        0xff, 0x93, low("halt"), high("halt"), 0, 0, // call [rbx + halt]
         // started:
-        0xff, 0x53, near("idle"), // call [rbx + idle]
-        0x48, 0x8b, 0x43, near("pending"), // mov rax, [rbx + pending]: the words of waiting interrupts
+        0xff, 0x93, low("idle"), high("idle"), 0, 0, // call [rbx + idle]
+        0x48, 0x8b, 0x83, low("pending"), high("pending"), 0, 0, // mov rax, [rbx + pending]: the words of waiting interrupts
         0x8b, 0x38, // mov edi, [rax]: the first processor's
-        0xff, 0x53, near("halt"), // call [rbx + halt]
+        0xff, 0x93, low("halt"), high("halt"), 0, 0, // call [rbx + halt]
         0x0f, 0x0b, // ud2
     ];
     let second = first.len() as i32 - 11;
@@ -326,14 +330,14 @@ fn fr48_the_kernels_clock_counts_nanoseconds_and_never_goes_back() {
         0x48, 0x89, 0xfb, // mov rbx, rdi
         0x41, 0x54, // push r12
         0x50, // push rax: the stack is 16 bytes aligned again
-        0xff, 0x53, near("clock"), // call [rbx + clock]
+        0xff, 0x93, low("clock"), high("clock"), 0, 0, // call [rbx + clock]
         0x49, 0x89, 0xc4, // mov r12, rax
         0x49, 0x81, 0xc4, 0x40, 0x42, 0x0f, 0x00, // add r12, 1_000_000
-        0xff, 0x53, near("clock"), // again: call [rbx + clock]
+        0xff, 0x93, low("clock"), high("clock"), 0, 0, // again: call [rbx + clock]
         0x4c, 0x39, 0xe0, // cmp rax, r12
-        0x72, 0xf8, // jb again
+        0x72, 0xf5, // jb again
         0xbf, 0x05, 0x00, 0x00, 0x00, // mov edi, 5
-        0xff, 0x53, near("halt"), // call [rbx + halt]
+        0xff, 0x93, low("halt"), high("halt"), 0, 0, // call [rbx + halt]
         0x0f, 0x0b, // ud2
     ]);
     let before = std::time::Instant::now();
@@ -462,9 +466,9 @@ fn nfr5_a_fault_on_one_processor_is_told_at_once_while_another_waits() {
         0x48, 0x8d, 0x35, 0, 0, 0, 0, // lea rsi, [rip + second]
         0xbf, 1, 0, 0, 0, // mov edi, 1
         0xff, 0x93, low("processor_start"), high("processor_start"), 0, 0, // call [rbx + processor_start]
-        0xff, 0x53, near("idle"), // call [rbx + idle]
+        0xff, 0x93, low("idle"), high("idle"), 0, 0, // call [rbx + idle]
         0x31, 0xff, // xor edi, edi
-        0xff, 0x53, near("halt"), // call [rbx + halt]
+        0xff, 0x93, low("halt"), high("halt"), 0, 0, // call [rbx + halt]
         0x0f, 0x0b, // ud2
     ];
     let second = code.len();
@@ -501,12 +505,12 @@ fn nfr5_a_fault_in_code_the_kernel_made_is_reported_too() {
         0x4c, 0x8b, 0x23, // mov r12, [rbx]: where its memory is
         0x66, 0x41, 0xc7, 0x84, 0x24, 0x40, 0x00, 0x08, 0x00, 0x0f,
         0x0b, // mov word [r12 + 0x80040], ud2
-        0x48, 0x8b, 0x7b, near("vmalloc_start"), // mov rdi, [rbx + vmalloc_start]
+        0x48, 0x8b, 0xbb, low("vmalloc_start"), high("vmalloc_start"), 0, 0, // mov rdi, [rbx + vmalloc_start]
         0xbe, 1, 0, 0, 0, // mov esi, 1
         0xba, 0x00, 0x00, 0x08, 0x00, // mov edx, 0x80000
         0xb9, 5, 0, 0, 0, // mov ecx, 5: to be read and run
         0xff, 0x93, low("kernel_map"), high("kernel_map"), 0, 0, // call [rbx + kernel_map]
-        0x48, 0x8b, 0x43, near("vmalloc_start"), // mov rax, [rbx + vmalloc_start]
+        0x48, 0x8b, 0x83, low("vmalloc_start"), high("vmalloc_start"), 0, 0, // mov rax, [rbx + vmalloc_start]
         0x48, 0x83, 0xc0, 0x40, // add rax, 0x40
         0xff, 0xe0, // jmp rax
     ];
@@ -528,13 +532,13 @@ fn nfr5_a_kernel_goes_on_after_a_touch_it_said_may_fail() {
         0x48, 0x89, 0xfb, // mov rbx, rdi
         0x48, 0x8d, 0x3d, 20, 0, 0, 0, // lea rdi, [rip + touch]
         0x48, 0x8d, 0x35, 20, 0, 0, 0, // lea rsi, [rip + after]
-        0x48, 0x8d, 0x15, 21, 0, 0, 0, // lea rdx, [rip + failed]
+        0x48, 0x8d, 0x15, 24, 0, 0, 0, // lea rdx, [rip + failed]
         0xff, 0x93, low("fault_continue"), high("fault_continue"), 0, 0, // call [rbx + fault_continue]
         0x8b, 0x04, 0x25, 0x00, 0x10, 0x00, 0x00, // touch: mov eax, [0x1000]
         0xbf, 98, 0, 0, 0, // after: mov edi, 98
-        0xff, 0x53, near("halt"), // call [rbx + halt]
+        0xff, 0x93, low("halt"), high("halt"), 0, 0, // call [rbx + halt]
         0xbf, 8, 0, 0, 0, // failed: mov edi, 8
-        0xff, 0x53, near("halt"), // call [rbx + halt]
+        0xff, 0x93, low("halt"), high("halt"), 0, 0, // call [rbx + halt]
         0x0f, 0x0b, // ud2
     ];
     let ended = run(&image_of(&code), &options(), &mut |_| {}).unwrap();
@@ -568,13 +572,13 @@ fn nfr5_a_kernel_does_not_go_on_when_the_hosts_report_went_past_its_stack() {
             0x48, 0x81, 0xc4, stack[0], stack[1], 0, 0, // add rsp, stack
             0x48, 0x8d, 0x3d, 20, 0, 0, 0, // lea rdi, [rip + touch]
             0x48, 0x8d, 0x35, 20, 0, 0, 0, // lea rsi, [rip + after]
-            0x48, 0x8d, 0x15, 21, 0, 0, 0, // lea rdx, [rip + failed]
+            0x48, 0x8d, 0x15, 24, 0, 0, 0, // lea rdx, [rip + failed]
             0xff, 0x93, low("fault_continue"), high("fault_continue"), 0, 0, // call [rbx + fault_continue]
             0x8b, 0x04, 0x25, 0x00, 0x10, 0x00, 0x00, // touch: mov eax, [0x1000]
             0xbf, 98, 0, 0, 0, // after: mov edi, 98
-            0xff, 0x53, near("halt"), // call [rbx + halt]
+            0xff, 0x93, low("halt"), high("halt"), 0, 0, // call [rbx + halt]
             0xbf, 8, 0, 0, 0, // failed: mov edi, 8
-            0xff, 0x53, near("halt"), // call [rbx + halt]
+            0xff, 0x93, low("halt"), high("halt"), 0, 0, // call [rbx + halt]
             0x0f, 0x0b, // ud2
         ];
         code.resize(OWN_STACK, 0);
@@ -607,7 +611,7 @@ fn nfr1_the_kernel_has_memory_made_ready_and_sees_that_it_is() {
         0x41, 0x0f, 0xb6, 0x7c, 0x24, 1, // movzx edi, byte [r12 + 1]
         0x41, 0xc1, 0xe5, 8, // shl r13d, 8
         0x44, 0x09, 0xef, // or edi, r13d
-        0xff, 0x53, near("halt"), // call [rbx + halt]
+        0xff, 0x93, low("halt"), high("halt"), 0, 0, // call [rbx + halt]
         0x0f, 0x0b, // ud2
     ];
     let ended = run(&image_of(&code), &options(), &mut |_| {}).unwrap();
@@ -627,13 +631,13 @@ fn nfr2_the_kernel_asks_for_room_and_says_what_it_ended() {
         0x48, 0x89, 0xfb, // mov rbx, rdi
         0xbf, 0x05, 0x00, 0x00, 0x00, // mov edi, 5
         0xbe, 0x84, 0x03, 0x00, 0x00, // mov esi, 900
-        0x48, 0x8d, 0x15, 0x1b, 0x00, 0x00, 0x00, // lea rdx, [rip + 27]: the name
+        0x48, 0x8d, 0x15, 0x1e, 0x00, 0x00, 0x00, // lea rdx, [rip + 30]: the name
         0xb9, 0x03, 0x00, 0x00, 0x00, // mov ecx, 3
         0xff, 0x93, low("memory_ended"), high("memory_ended"), 0, 0, // call [rbx + memory_ended]
         0xbf, 0x00, 0x10, 0x00, 0x00, // mov edi, 0x1000
         0xff, 0x93, low("memory_room"), high("memory_room"), 0, 0, // call [rbx + memory_room]
         0x89, 0xc7, // mov edi, eax
-        0xff, 0x53, near("halt"), // call [rbx + halt]
+        0xff, 0x93, low("halt"), high("halt"), 0, 0, // call [rbx + halt]
         b'a', b'p', b'p',
     ];
     let ended = run(&image_of(&code), &options(), &mut |_| {}).unwrap();
@@ -650,7 +654,7 @@ fn fr48_a_kernel_on_a_stack_of_its_own_calls_the_host_and_is_left_from_there() {
         0x48, 0x89, 0xfb, // mov rbx, rdi
         0x48, 0x8d, 0x25, 0xde, 0xff, 0x00, 0x00, // lea rsp, [rip + 65502]: 16 bytes aligned
         0xbf, 0x09, 0x00, 0x00, 0x00, // mov edi, 9
-        0xff, 0x53, near("halt"), // call [rbx + halt]
+        0xff, 0x93, low("halt"), high("halt"), 0, 0, // call [rbx + halt]
         0x0f, 0x0b, // ud2
     ];
     code.resize(OWN_STACK, 0);
@@ -697,7 +701,7 @@ fn nfr1_memory_the_kernel_frees_goes_back_to_the_host() {
         0x41, 0x02, 0x84, 0x24, 0x00, 0x00, 0x08, 0x00, // add al, [r12 + 0x80000]
         0x41, 0x02, 0x84, 0x24, 0x00, 0x00, 0x09, 0x00, // add al, [r12 + 0x90000]
         0x0f, 0xb6, 0xf8, // movzx edi, al
-        0xff, 0x53, near("halt"), // call [rbx + halt]
+        0xff, 0x93, low("halt"), high("halt"), 0, 0, // call [rbx + halt]
         0x0f, 0x0b, // ud2
     ];
     let ended = run(&image_of(&code), &options(), &mut |_| {}).unwrap();
@@ -716,7 +720,7 @@ fn nfr1_memory_at_the_kernels_own_addresses_is_there_when_it_asks_and_goes_back(
     let code = [
         0x48, 0x83, 0xec, 0x08, // sub rsp, 8
         0x48, 0x89, 0xfb, // mov rbx, rdi
-        0x4c, 0x8b, 0x6b, near("vmalloc_start"), // mov r13, [rbx + vmalloc_start]
+        0x4c, 0x8b, 0xab, low("vmalloc_start"), high("vmalloc_start"), 0, 0, // mov r13, [rbx + vmalloc_start]
         0x45, 0x31, 0xf6, // xor r14d, r14d
         0x4c, 0x89, 0xef, // mov rdi, r13
         0xbe, 0x00, 0x00, 0x08, 0x00, // mov esi, 0x80000
@@ -739,7 +743,7 @@ fn nfr1_memory_at_the_kernels_own_addresses_is_there_when_it_asks_and_goes_back(
         0x41, 0xc1, 0xe6, 4, // shl r14d, 4
         0x45, 0x0a, 0x75, 0x00, // or r14b, [r13]
         0x44, 0x89, 0xf7, // mov edi, r14d
-        0xff, 0x53, near("halt"), // call [rbx + halt]
+        0xff, 0x93, low("halt"), high("halt"), 0, 0, // call [rbx + halt]
         0x0f, 0x0b, // ud2
     ];
     let ended = run(&image_of(&code), &options(), &mut |_| {}).unwrap();
@@ -763,7 +767,7 @@ fn nfr1_the_host_writes_to_memory_the_kernel_has_not_touched() {
         0x49, 0x83, 0xbc, 0x24, 0xf8, 0xff, 0x07, 0x00, 0x00, // cmp qword [r12 + 0x7fff8], 0
         0x40, 0x0f, 0x95, 0xc7, // setne dil
         0x21, 0xc7, // and edi, eax
-        0xff, 0x53, near("halt"), // call [rbx + halt]
+        0xff, 0x93, low("halt"), high("halt"), 0, 0, // call [rbx + halt]
         0x0f, 0x0b, // ud2
     ];
     let ended = run(&image_of(&code), &options(), &mut |_| {}).unwrap();
@@ -791,7 +795,7 @@ fn fr48_the_kernels_random_numbers_begin_with_the_hosts() {
         0x48, 0x3b, 0x4c, 0x24, 0x08, // cmp rcx, [rsp + 8]
         0x74, 0x02, // jz out
         0x89, 0xc7, // mov edi, eax
-        0xff, 0x53, near("halt"), // out: call [rbx + halt]
+        0xff, 0x93, low("halt"), high("halt"), 0, 0, // out: call [rbx + halt]
         0x0f, 0x0b, // ud2
     ];
     let ended = run(&image_of(&code), &options(), &mut |_| {}).unwrap();
@@ -809,9 +813,9 @@ fn fr48_the_kernel_finds_the_guests_first_files_in_its_memory() {
         0x48, 0x8b, 0x3b, // mov rdi, [rbx]: where the kernel's memory is
         0x48, 0x03, 0xbb, low("first_files"), high("first_files"), 0, 0, // add rdi, [rbx + first_files]
         0x48, 0x8b, 0xb3, low("first_files_size"), high("first_files_size"), 0, 0, // mov rsi, [rbx + first_files_size]
-        0xff, 0x53, near("print"), // call [rbx + print]
+        0xff, 0x93, low("print"), high("print"), 0, 0, // call [rbx + print]
         0xbf, 0x07, 0x00, 0x00, 0x00, // mov edi, 7
-        0xff, 0x53, near("halt"), // call [rbx + halt]
+        0xff, 0x93, low("halt"), high("halt"), 0, 0, // call [rbx + halt]
         0x0f, 0x0b, // ud2
     ];
     // More than a page, and not a whole number of them.
@@ -839,9 +843,9 @@ fn nfr1_the_kernel_has_all_its_memory_from_the_start() {
         0x48, 0x89, 0xfb, // mov rbx, rdi
         0x48, 0x8d, 0xbb, low("first_files"), high("first_files"), 0, 0, // lea rdi, [rbx + first_files]
         0xbe, 0x08, 0x00, 0x00, 0x00, // mov esi, 8
-        0xff, 0x53, near("print"), // call [rbx + print]
+        0xff, 0x93, low("print"), high("print"), 0, 0, // call [rbx + print]
         0xbf, 0x07, 0x00, 0x00, 0x00, // mov edi, 7
-        0xff, 0x53, near("halt"), // call [rbx + halt]
+        0xff, 0x93, low("halt"), high("halt"), 0, 0, // call [rbx + halt]
         0x0f, 0x0b, // ud2
     ];
     // It takes up no part of its memory later: the first files are at the end of all of it.
@@ -896,30 +900,30 @@ fn space_user(close: bool) -> Vec<u8> {
     let mut code = vec![
         0x48, 0x83, 0xec, 0x08, // sub rsp, 8
         0x48, 0x89, 0xfb, // mov rbx, rdi
-        0xff, 0x53, near("space_open"), // call [rbx + space_open]
+        0xff, 0x93, low("space_open"), high("space_open"), 0, 0, // call [rbx + space_open]
         0x49, 0x89, 0xc4, // mov r12, rax
         0x4c, 0x89, 0xe7, // mov rdi, r12
         0xbe, 0x00, 0x00, 0x40, 0x00, // mov esi, 0x400000
         0xba, 0x02, 0x00, 0x00, 0x00, // mov edx, 2
         0xb9, 0x00, 0x30, 0x00, 0x00, // mov ecx, 0x3000
         0x41, 0xb8, 0x03, 0x00, 0x00, 0x00, // mov r8d, 3
-        0xff, 0x53, near("space_map"), // call [rbx + space_map]
+        0xff, 0x93, low("space_map"), high("space_map"), 0, 0, // call [rbx + space_map]
         0x4c, 0x89, 0xe7, // mov rdi, r12
         0xbe, 0x00, 0x10, 0x40, 0x00, // mov esi, 0x401000
         0xba, 0x01, 0x00, 0x00, 0x00, // mov edx, 1
-        0xff, 0x53, near("space_unmap"), // call [rbx + space_unmap]
+        0xff, 0x93, low("space_unmap"), high("space_unmap"), 0, 0, // call [rbx + space_unmap]
     ];
     if close {
         #[rustfmt::skip]
         code.extend([
             0x4c, 0x89, 0xe7, // mov rdi, r12
-            0xff, 0x53, near("space_close"), // call [rbx + space_close]
+            0xff, 0x93, low("space_close"), high("space_close"), 0, 0, // call [rbx + space_close]
         ]);
     }
     #[rustfmt::skip]
     code.extend([
         0x44, 0x89, 0xe7, // mov edi, r12d
-        0xff, 0x53, near("halt"), // call [rbx + halt]
+        0xff, 0x93, low("halt"), high("halt"), 0, 0, // call [rbx + halt]
         0x0f, 0x0b, // ud2
     ]);
     code
@@ -968,9 +972,9 @@ fn thread_user() -> Vec<u8> {
     vec![
         0x48, 0x81, 0xec, 0xd8, 0x00, 0x00, 0x00, // sub rsp, 216
         0x48, 0x89, 0xfb, // mov rbx, rdi
-        0xff, 0x53, near("space_open"), // call [rbx + space_open]
+        0xff, 0x93, low("space_open"), high("space_open"), 0, 0, // call [rbx + space_open]
         0x48, 0x89, 0xc7, // mov rdi, rax
-        0xff, 0x53, near("guest_open"), // call [rbx + guest_open]
+        0xff, 0x93, low("guest_open"), high("guest_open"), 0, 0, // call [rbx + guest_open]
         0x49, 0x89, 0xc4, // mov r12, rax
         0x4c, 0x89, 0xe7, // mov rdi, r12
         0x48, 0x89, 0xe6, // mov rsi, rsp: the registers
@@ -981,7 +985,7 @@ fn thread_user() -> Vec<u8> {
         0xff, 0x93, low("guest_close"), high("guest_close"), 0, 0, // call [rbx + guest_close]
         0x8b, 0x7c, 0x24, 0x78, // mov edi, [rsp + 120]: orig_ax
         0x03, 0xbc, 0x24, 0xb8, 0x00, 0x00, 0x00, // add edi, [rsp + 184]: the reason
-        0xff, 0x53, near("halt"), // call [rbx + halt]
+        0xff, 0x93, low("halt"), high("halt"), 0, 0, // call [rbx + halt]
         0x0f, 0x0b, // ud2
     ]
 }
@@ -1018,9 +1022,17 @@ impl Spaces for OneCall {
     fn unmap(&self, space: u64, guest: u64, pages: u64) {
         self.spaces.unmap(space, guest, pages)
     }
+    fn read_only(&self, space: u64, guest: u64, pages: u64) {
+        self.spaces.read_only(space, guest, pages)
+    }
     fn settle(&self, _space: u64) {}
     fn forget_file(&self, _file: u32) {}
     fn state(&self, _space: u64, _state: State) {}
+
+    /// Its thread is never away.
+    fn ran(&self, _thread: u64) -> [u64; 2] {
+        [0; 2]
+    }
 
     fn thread_open(&self, space: u64) -> Option<u64> {
         self.saw(format!("open in {space}"));
@@ -1074,7 +1086,7 @@ fn extended_user() -> Vec<u8> {
         0x41, 0x01, 0xc4, // add r12d, eax
         0x44, 0x03, 0x24, 0x24, // add r12d, [rsp]
         0x44, 0x89, 0xe7, // mov edi, r12d
-        0xff, 0x53, near("halt"), // call [rbx + halt]
+        0xff, 0x93, low("halt"), high("halt"), 0, 0, // call [rbx + halt]
         0x0f, 0x0b, // ud2
     ]
 }
@@ -1188,9 +1200,9 @@ fn fr51_a_kernels_memory_begins_at_a_multiple_of_what_its_image_says() {
         0x53, // push rbx
         0x48, 0x89, 0xfb, // mov rbx, rdi
         0xbe, 0x08, 0x00, 0x00, 0x00, // mov esi, 8
-        0xff, 0x53, near("print"), // call [rbx + print]
+        0xff, 0x93, low("print"), high("print"), 0, 0, // call [rbx + print]
         0xbf, 0x07, 0x00, 0x00, 0x00, // mov edi, 7
-        0xff, 0x53, near("halt"), // call [rbx + halt]
+        0xff, 0x93, low("halt"), high("halt"), 0, 0, // call [rbx + halt]
         0x0f, 0x0b, // ud2
     ];
     let mut printed = Vec::new();
@@ -1230,21 +1242,21 @@ fn fr46_bytes_the_host_gives_the_console_reach_the_kernel_through_an_interrupt()
         0x48, 0x83, 0xec, 0x20, // sub rsp, 32
         0x48, 0x8d, 0x3d, 0, 0, 0, 0, // lea rdi, [rip + ready]
         0xbe, 6, 0, 0, 0, // mov esi, 6
-        0xff, 0x53, near("print"), // call [rbx + print]
+        0xff, 0x93, low("print"), high("print"), 0, 0, // call [rbx + print]
         // again:
-        0xff, 0x53, near("idle"), // call [rbx + idle]
-        0x48, 0x8b, 0x43, near("pending"), // mov rax, [rbx + pending]: the words of waiting interrupts
+        0xff, 0x93, low("idle"), high("idle"), 0, 0, // call [rbx + idle]
+        0x48, 0x8b, 0x83, low("pending"), high("pending"), 0, 0, // mov rax, [rbx + pending]: the words of waiting interrupts
         0x48, 0xc7, 0x00, 0, 0, 0, 0, // mov qword [rax], 0: taken
         0x48, 0x89, 0xe7, // mov rdi, rsp
         0xbe, 32, 0, 0, 0, // mov esi, 32
         0xff, 0x93, low("input"), high("input"), 0, 0, // call [rbx + input]
         0x48, 0x85, 0xc0, // test rax, rax
-        0x74, 0xdf, // jz again
+        0x74, 0xd9, // jz again
         0x48, 0x89, 0xe7, // mov rdi, rsp
         0x48, 0x89, 0xc6, // mov rsi, rax
-        0xff, 0x53, near("print"), // call [rbx + print]
+        0xff, 0x93, low("print"), high("print"), 0, 0, // call [rbx + print]
         0xbf, 7, 0, 0, 0, // mov edi, 7
-        0xff, 0x53, near("halt"), // call [rbx + halt]
+        0xff, 0x93, low("halt"), high("halt"), 0, 0, // call [rbx + halt]
         0x0f, 0x0b, // ud2
     ];
     let ready = code.len() as i32 - 15;
@@ -1274,30 +1286,30 @@ fn fr10_a_kernel_hears_that_the_guests_programs_are_to_rest_and_to_go_on() {
         0x48, 0x83, 0xec, 0x20, // sub rsp, 32
         0x48, 0x8d, 0x3d, 0, 0, 0, 0, // lea rdi, [rip + ready]
         0xbe, 6, 0, 0, 0, // mov esi, 6
-        0xff, 0x53, near("print"), // call [rbx + print]
+        0xff, 0x93, low("print"), high("print"), 0, 0, // call [rbx + print]
         // again:
-        0xff, 0x53, near("idle"), // call [rbx + idle]
-        0x48, 0x8b, 0x43, near("pending"), // mov rax, [rbx + pending]: the words of waiting interrupts
+        0xff, 0x93, low("idle"), high("idle"), 0, 0, // call [rbx + idle]
+        0x48, 0x8b, 0x83, low("pending"), high("pending"), 0, 0, // mov rax, [rbx + pending]: the words of waiting interrupts
         0xf7, 0x00, 0, 0x20, 0, 0, // test dword [rax], 8192
-        0x74, 0xf1, // jz again
+        0x74, 0xeb, // jz again
         0x48, 0xc7, 0x00, 0, 0, 0, 0, // mov qword [rax], 0: taken
         0xff, 0x93, low("frozen"), high("frozen"), 0, 0, // call [rbx + frozen]
         0x48, 0x85, 0xc0, // test rax, rax
-        0x74, 0x11, // jz out
+        0x74, 0x14, // jz out
         0x48, 0x8d, 0x3d, 0, 0, 0, 0, // lea rdi, [rip + rest]
         0xbe, 5, 0, 0, 0, // mov esi, 5
-        0xff, 0x53, near("print"), // call [rbx + print]
-        0xeb, 0xce, // jmp again
+        0xff, 0x93, low("print"), high("print"), 0, 0, // call [rbx + print]
+        0xeb, 0xc5, // jmp again
         // out:
         0xbf, 7, 0, 0, 0, // mov edi, 7
-        0xff, 0x53, near("halt"), // call [rbx + halt]
+        0xff, 0x93, low("halt"), high("halt"), 0, 0, // call [rbx + halt]
         0x0f, 0x0b, // ud2
     ];
     let ready = code.len() as i32 - 15;
     code[11..15].copy_from_slice(&ready.to_le_bytes());
     code.extend(b"ready\n");
-    let rest = code.len() as i32 - 63;
-    code[59..63].copy_from_slice(&rest.to_le_bytes());
+    let rest = code.len() as i32 - 72;
+    code[68..72].copy_from_slice(&rest.to_le_bytes());
     code.extend(b"rest\n");
     let mut shown = Vec::new();
     let ended = run(&image_of(&code), &options(), &mut |text| {
@@ -1323,14 +1335,14 @@ fn fr2_a_kernel_hears_that_it_is_to_power_off() {
         0x48, 0x83, 0xec, 0x20, // sub rsp, 32
         0x48, 0x8d, 0x3d, 0, 0, 0, 0, // lea rdi, [rip + ready]
         0xbe, 6, 0, 0, 0, // mov esi, 6
-        0xff, 0x53, near("print"), // call [rbx + print]
+        0xff, 0x93, low("print"), high("print"), 0, 0, // call [rbx + print]
         // again:
-        0xff, 0x53, near("idle"), // call [rbx + idle]
-        0x48, 0x8b, 0x43, near("pending"), // mov rax, [rbx + pending]: the words of waiting interrupts
+        0xff, 0x93, low("idle"), high("idle"), 0, 0, // call [rbx + idle]
+        0x48, 0x8b, 0x83, low("pending"), high("pending"), 0, 0, // mov rax, [rbx + pending]: the words of waiting interrupts
         0xf7, 0x00, 0x80, 0, 0, 0, // test dword [rax], 128
-        0x74, 0xf1, // jz again
+        0x74, 0xeb, // jz again
         0xbf, 7, 0, 0, 0, // mov edi, 7
-        0xff, 0x53, near("halt"), // call [rbx + halt]
+        0xff, 0x93, low("halt"), high("halt"), 0, 0, // call [rbx + halt]
         0x0f, 0x0b, // ud2
     ];
     let ready = code.len() as i32 - 15;

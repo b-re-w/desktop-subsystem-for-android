@@ -78,14 +78,14 @@ int hosted_user_fault(unsigned long address, unsigned int access, bool own)
 		}
 		/*
 		 * The kernel does nothing more for a page its tables already held, so what is
-		 * attached is brought in step here whatever it did.
+		 * attached is brought in step here whatever it did. Pages around it that the tables
+		 * hold and the process has not used are attached with it, or each would cost the
+		 * process a fault of its own next.
 		 */
-		if (unused)
+		if (unused || ((attached || (access & HOSTED_ACCESS_WRITE) ||
+				!hosted_space_shown(vma, address)) &&
+			       !hosted_space_given(vma, address)))
 			hosted_space_around(vma, address);
-		else if ((attached || (access & HOSTED_ACCESS_WRITE) ||
-			  !hosted_space_shown(vma, address)) &&
-			 !hosted_space_given(vma, address))
-			hosted_space_sync(mm, address, address + PAGE_SIZE);
 		hosted_space_check_back(vma, address);
 		mmap_read_unlock(mm);
 		/*

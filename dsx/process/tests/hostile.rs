@@ -181,6 +181,9 @@ struct Manner {
     /// The number of a process that was ended, or 0.
     ended: AtomicU64,
     made: AtomicU64,
+    /// The extended state of every thread, and how much longer than it is a thread says it is.
+    state: Mutex<Vec<u8>>,
+    longer: AtomicU64,
 }
 
 /// A host whose processes are only their answers: each applies its queue, or acts as [`Manner`]
@@ -207,12 +210,24 @@ impl Host for Fake {
     ) -> std::io::Result<FakeProcess> {
         let channel = Arc::new(Channel::create(Channel::SPIN)?);
         let theirs = channel.clone();
-        // The thread says it starts, and then that it did whatever it is told.
+        let manner = self.0.clone();
+        // The thread says it starts, gives and takes its extended state, and says that it did
+        // whatever else it is told.
         std::thread::spawn(move || {
             let mut request = Request::Start { place: 0 };
             while let Some(reply) = theirs.request(request) {
                 request = match reply {
                     Reply::End => return,
+                    Reply::WantState => {
+                        let state = manner.state.lock().unwrap();
+                        assert!(theirs.leave_state(&state));
+                        let len = state.len() as u64 + manner.longer.load(Ordering::SeqCst);
+                        Request::Extended { len, features: 3 }
+                    }
+                    Reply::SetState { len } => {
+                        *manner.state.lock().unwrap() = theirs.state_left(len).unwrap();
+                        Request::ExtendedSet { taken: true }
+                    }
                     _ => Request::Renewed,
                 };
             }
@@ -230,6 +245,11 @@ impl Host for Fake {
 impl Process for FakeProcess {
     fn channel(&self) -> Arc<Channel> {
         self.channel.clone()
+    }
+
+    #[cfg(feature = "settle-dump")]
+    fn channels(&self) -> Vec<Arc<Channel>> {
+        vec![self.channel.clone()]
     }
 
     fn thread(&self) -> std::io::Result<Arc<Channel>> {
@@ -443,4 +463,37 @@ fn nfr5_a_thread_that_leaves_its_code_for_what_no_code_asks_ends_its_process() {
     let left = guests.run(0, made[0].1, &mut registers, true, &AtomicU64::new(0));
     assert_eq!(left, Left::Gone);
     assert_eq!(manner.ended.load(Ordering::SeqCst), 1);
+}
+
+/// A signal's frame needs the thread's extended state twice, going in and coming back. A process
+/// that was given a piece of the kernel's memory for it would have to apply that change, which the
+/// thread here answers wrongly, and would see what else the piece holds.
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn nfr4_a_threads_extended_state_changes_nothing_of_its_processs_memory() {
+    const AREA: u64 = 32 * PAGE;
+    const ROOM: u64 = 4 * PAGE;
+    let manner = Arc::new(Manner::default());
+    let state: Vec<u8> = (0..1099u32).map(|at| at as u8).collect();
+    *manner.state.lock().unwrap() = state.clone();
+    let (guests, made) = guest(&manner, &[16 * PAGE]);
+    let (_, thread) = made[0];
+
+    let told = guests.extended(thread, AREA, ROOM);
+    assert_eq!(told, Some((state.len() as u64, 3)));
+    let there = guests.set_extended(thread, AREA + 9, 900);
+    assert!(there);
+    assert_eq!(*manner.state.lock().unwrap(), state[9..909]);
+
+    assert_eq!(guests.extended(thread, AREA, 899), None, "no room for it");
+    assert!(!guests.set_extended(thread, AREA, ROOM), "longer than any");
+    manner.longer.store(ROOM, Ordering::SeqCst);
+    assert_eq!(
+        guests.extended(thread, AREA, ROOM),
+        None,
+        "it says too much"
+    );
+    manner.longer.store(u64::MAX - 900, Ordering::SeqCst);
+    assert_eq!(guests.extended(thread, AREA, u64::MAX), None);
+    assert_eq!(manner.ended.load(Ordering::SeqCst), 0);
 }

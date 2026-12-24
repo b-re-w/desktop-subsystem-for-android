@@ -1463,6 +1463,13 @@ jobs:
             tail -n 24 "$RUNNER_TEMP/tests.txt"
             exit 1
           fi
+          # Who lets go of an ended process goes on, and a kernel thread has the host end it.
+          if ! grep -a "hosted_end: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "a process's end on the host held somebody up, or never came" >&2
+            grep -a "hosted_end" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
           # An allocation that needs the free blocks the host is being told of waits for them and
           # gets them, instead of the kernel being out of memory with most of it free.
           grep -a "hosted_report: " "$RUNNER_TEMP/tests.txt" || true

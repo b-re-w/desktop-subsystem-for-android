@@ -13,8 +13,54 @@ use windows_sys::Win32::System::Threading::{
     CreateEventW, SetEvent, WaitForSingleObject, INFINITE,
 };
 
-const LEN: usize = 4096;
+/// A page, and one more for the counts of a build that has them.
+const LEN: usize = if cfg!(feature = "counts") { 8192 } else { 4096 };
 const _: () = assert!(std::mem::size_of::<Slot>() <= LEN);
+
+/// The host's clock, which both processes of a channel read alike, in nanoseconds.
+#[cfg(feature = "counts")]
+pub(crate) fn now() -> u64 {
+    use windows_sys::Win32::System::Performance::{
+        QueryPerformanceCounter, QueryPerformanceFrequency,
+    };
+    static RATE: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
+    let rate = *RATE.get_or_init(|| {
+        let mut rate = 0;
+        // SAFETY: the call writes one number; it does not fail on any Windows this runs on.
+        unsafe { QueryPerformanceFrequency(&mut rate) };
+        rate
+    });
+    let mut counts = 0;
+    // SAFETY: as above.
+    unsafe { QueryPerformanceCounter(&mut counts) };
+    (counts as u128 * 1_000_000_000 / rate as u128) as u64
+}
+
+/// The host's number of the calling thread.
+#[cfg(feature = "counts")]
+pub(crate) fn thread() -> u64 {
+    // SAFETY: a plain question.
+    u64::from(unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() })
+}
+
+/// The host's processor that the calling thread is on, in its group.
+#[cfg(feature = "counts")]
+pub(crate) fn processor() -> usize {
+    // SAFETY: a plain question.
+    unsafe { windows_sys::Win32::System::Threading::GetCurrentProcessorNumber() as usize }
+}
+
+/// What the host counted as the calling thread's time, which only a thread that is let go is asked
+/// for ([`super::Channel::let_go`]). None is on this host: a processor of the kernel's stays with
+/// each while its code runs, and the kernel counts that processor's time itself.
+pub(crate) fn used() -> u64 {
+    unreachable!("no thread is let go on this host")
+}
+
+/// As [`used`].
+pub(crate) fn parts() -> [u64; 2] {
+    unreachable!("no thread is let go on this host")
+}
 
 pub(crate) struct Shared {
     section: HANDLE,
