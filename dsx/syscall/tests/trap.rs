@@ -198,6 +198,72 @@ fn fr49_a_passed_call_runs_on_the_host_and_any_other_raises_sigsys() {
     assert_eq!(shared.get(8), 0x7eed, "a marked call off the list ran");
 }
 
+/// The kernel's process holds the sockets of a guest process's connections, and connects them on
+/// the guest kernel's processors. Whatever runs in the guest process, that never waits.
+#[test]
+fn nfr5_a_guest_process_cannot_have_a_shared_socket_wait() {
+    let kind = libc::SOCK_STREAM | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC;
+    // SAFETY: plain values.
+    let socket = unsafe { libc::socket(libc::AF_INET, kind, 0) };
+    assert!(socket >= 0);
+    let own_from = trap::own_descriptors().unwrap();
+    let program = pass::filter(&List::first(), Processor::this().unwrap(), own_from).unwrap();
+    let mut off: libc::c_int = 0;
+    let long = libc::linger {
+        l_onoff: 1,
+        l_linger: 60_000,
+    };
+    let calls = [
+        (libc::SYS_fcntl, [libc::F_SETFL as u64, 0, 0, 0]),
+        (
+            libc::SYS_ioctl,
+            [libc::FIONBIO, std::ptr::from_mut(&mut off) as u64, 0, 0],
+        ),
+        (
+            libc::SYS_setsockopt,
+            [
+                libc::SOL_SOCKET as u64,
+                libc::SO_LINGER as u64,
+                std::ptr::from_ref(&long) as u64,
+                std::mem::size_of_val(&long) as u64,
+            ],
+        ),
+    ];
+    for (number, [second, third, fourth, fifth]) in calls {
+        for by_descriptor in [None, Some(false), Some(true)] {
+            let plain = [socket as u64, second, third, fourth, fifth, 0];
+            let [a, b, c, d, e, f] =
+                by_descriptor.map_or(plain, |marks| pass::marked(marks, plain));
+            // As code that broke into the host process's own, which every call here comes from.
+            let status = in_child(|| {
+                pass::install(&program, false).unwrap();
+                // SAFETY: pointers to this frame's own, which live through the call.
+                unsafe { libc::syscall(number, a, b, c, d, e, f) };
+            });
+            assert_eq!(status, -libc::SIGSYS, "the call {number} ran");
+        }
+    }
+    // The child had the same socket, with one set of flags for both.
+    let mut linger = libc::linger {
+        l_onoff: 0,
+        l_linger: 0,
+    };
+    let mut length = std::mem::size_of_val(&linger) as libc::socklen_t;
+    // SAFETY: plain values, and room of this frame's as large as is said.
+    unsafe {
+        assert_ne!(libc::fcntl(socket, libc::F_GETFL) & libc::O_NONBLOCK, 0);
+        let asked = libc::getsockopt(
+            socket,
+            libc::SOL_SOCKET,
+            libc::SO_LINGER,
+            std::ptr::from_mut(&mut linger).cast(),
+            &mut length,
+        );
+        assert_eq!((asked, linger.l_onoff), (0, 0));
+        libc::close(socket);
+    }
+}
+
 #[test]
 fn fr49_a_guest_thread_reaches_the_guest_kernel_and_its_passed_reads_do_not() {
     let shared = Shared::new();

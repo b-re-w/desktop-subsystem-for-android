@@ -1262,6 +1262,45 @@ mod tests {
         }
     }
 
+    /// The calls that have a descriptor's other holders wait: `fcntl` with `F_SETFL` and `ioctl`
+    /// with `FIONBIO`, which take `O_NONBLOCK` off, and `setsockopt` with `SO_LINGER`, which has
+    /// `close` wait for the other side. The kernel's process holds the sockets of a guest
+    /// process's connections too, with one set of flags for both, and connects and closes them on
+    /// the guest kernel's processors: a wait there would hold one of those until the host gives up.
+    #[test]
+    fn nfr5_no_code_of_a_guest_process_has_the_kernel_wait_on_a_shared_descriptor() {
+        for processor in BOTH {
+            let program = first(processor);
+            let (fcntl, ioctl, setsockopt) = match processor {
+                Processor::X86_64 => (72, 16, 54),
+                Processor::Arm64 => (25, 29, 208),
+            };
+            let level = libc::SOL_SOCKET as u64;
+            for (number, second, third) in [
+                (fcntl, libc::F_SETFL as u64, 0),
+                (fcntl, libc::F_SETFL as u64, libc::O_RDWR as u64),
+                (ioctl, libc::FIONBIO, 0x1000),
+                (setsockopt, level, libc::SO_LINGER as u64),
+            ] {
+                // A word's upper half is not looked at by the host's kernel either.
+                for second in [second, second | 1 << 32] {
+                    let plain = [3, second, third, 0, 0, 0];
+                    for arguments in [plain, marked(false, plain), marked(true, plain)] {
+                        for ip in [GUEST, HOST.start + 4] {
+                            for number in [number, number | X32] {
+                                let got = run_from(&program, processor, number, ip, &arguments);
+                                assert!(
+                                    trapped(got),
+                                    "{processor:?}: call {number} {arguments:x?} from {ip:#x}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn fr49_an_arm64_filter_says_the_first_argument_the_hosts_kernel_writes_over() {
         let arm = Processor::Arm64;

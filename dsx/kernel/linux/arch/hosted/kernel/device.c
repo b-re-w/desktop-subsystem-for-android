@@ -29,6 +29,8 @@
  *   eventfd of the host's instead, and the host tells when it did (HOSTED_IRQ_DEVICE).
  * - A map of the file or of a buffer is the host kernel's map, at the address this kernel chose,
  *   which a child made by fork has too.
+ *   Where this kernel itself reads or writes there for the process (a pipe's bytes, a debugger's
+ *   word), the host maps the bytes in the kernel's process for that one copy.
  * - poll() asks the host whether the object is ready, and has it tell once when it becomes so
  *   (HOSTED_IRQ_DEVICE): nothing looks on a timer.
  *
@@ -631,6 +633,31 @@ static const struct vm_operations_struct object_vm_ops = {
 	.mprotect	= object_vma_mprotect,
 	.mremap		= object_vma_mremap,
 };
+
+bool hosted_device_bytes(struct vm_area_struct *vma, unsigned long address, void *kernel,
+			 unsigned long count, bool write)
+{
+	unsigned long offset = offset_in_page(address), length = PAGE_ALIGN(offset + count);
+	struct hosted_object *object;
+	unsigned long window;
+	int error;
+
+	if (vma->vm_ops != &object_vm_ops)
+		return false;
+	object = vma->vm_file->private_data;
+	window = hosted_host->device_window(object->object,
+					    (vma->vm_pgoff << PAGE_SHIFT) +
+					    (address - offset - vma->vm_start), length, write);
+	if (!window)
+		return false;
+	/* The device may have taken its memory away: the touch then fails, as the process's would. */
+	if (write)
+		error = hosted_try_copy((void *)(window + offset), kernel, count);
+	else
+		error = hosted_try_copy(kernel, (void *)(window + offset), count);
+	hosted_host->device_window_close(window, length);
+	return !error;
+}
 
 void hosted_devices_inherit(void)
 {
