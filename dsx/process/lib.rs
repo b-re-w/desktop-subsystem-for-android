@@ -43,6 +43,9 @@
 //! - [`tie`]: a guest process's life, tied to the kernel's process.
 
 pub mod awake;
+#[cfg(windows)]
+#[path = "child.mingw.rs"]
+pub mod child;
 #[cfg(all(
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64")

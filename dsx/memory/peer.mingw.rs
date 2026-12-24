@@ -3,8 +3,7 @@
 
 use std::ffi::c_void;
 use std::io::{Error, ErrorKind, Result};
-use std::os::windows::io::AsRawHandle;
-use std::process::Child;
+use std::os::windows::io::{AsRawHandle, BorrowedHandle};
 use windows_sys::Win32::Foundation::{
     CloseHandle, DuplicateHandle, DUPLICATE_CLOSE_SOURCE, DUPLICATE_SAME_ACCESS, HANDLE,
 };
@@ -64,11 +63,11 @@ fn duplicate(handle: HANDLE, to: HANDLE) -> Result<HANDLE> {
 }
 
 impl Peer {
-    pub(crate) fn of(child: &Child) -> Result<Self> {
+    pub(crate) fn of(process: BorrowedHandle<'_>) -> Result<Self> {
         // SAFETY: the pseudo handle of this process needs no closing.
         let own = unsafe { GetCurrentProcess() };
         Ok(Self {
-            process: duplicate(child.as_raw_handle().cast(), own)?,
+            process: duplicate(process.as_raw_handle().cast(), own)?,
         })
     }
 
