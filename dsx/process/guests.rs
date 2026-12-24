@@ -1349,7 +1349,7 @@ impl<H: Host> Guests<H> {
                 owners.set(at, Owner::Space { space, guest });
             }
             if held && (!own || owners.is_double(at)) {
-                Self::hold(owners, at);
+                owners.hold(at);
             }
             match runs.last_mut() {
                 Some((_, pages, last)) if *last == own => *pages += 1,
@@ -1535,7 +1535,7 @@ impl<H: Host> Guests<H> {
                 let mut space = locked(&space);
                 // The process has the page from the kernel's memory where it is mapped.
                 if space.held {
-                    (0..pages).for_each(|page| Self::hold(owners, at + page * PAGE));
+                    (0..pages).for_each(|page| owners.hold(at + page * PAGE));
                 }
                 space.change(Change::Bring {
                     guest,
@@ -1591,15 +1591,6 @@ impl<H: Host> Guests<H> {
         let mut its = locked(&its);
         pieces().for_each(|piece| its.done_with(piece));
         asked
-    }
-
-    /// Notes that a driver of the host's may hold the page at `at` ([`Owners::hold`]).
-    fn hold(owners: &Owners, at: u64) {
-        if !owners.hold(at) {
-            // Another program must not have memory that a driver may write to for this one.
-            eprintln!("the host has no memory left to note what a device may use");
-            std::process::abort();
-        }
     }
 
     /// Takes the memory of the `pages` pages of `run`, which are free, out of the kernel's memory. A
@@ -2650,7 +2641,7 @@ impl<H: Host> Spaces for Guests<H> {
             (its.queue_at, its.queue_pages)
         };
         // The queue of its changes is memory of the kernel's that the process has too.
-        (0..queue_pages).for_each(|page| Self::hold(owners, queue_at + page * PAGE));
+        (0..queue_pages).for_each(|page| owners.hold(queue_at + page * PAGE));
         // Whoever gives the process one of them now may not have seen yet that the driver holds it.
         let _claim = self.moves.claim(at, pages * PAGE);
         for page in 0..pages {
@@ -2660,9 +2651,9 @@ impl<H: Host> Spaces for Guests<H> {
                 continue;
             }
             match owners.of(at) {
-                Owner::Kernel => Self::hold(owners, at),
+                Owner::Kernel => owners.hold(at),
                 // In its own memory, which goes back to the host alone.
-                Owner::Space { .. } if owners.is_double(at) => Self::hold(owners, at),
+                Owner::Space { .. } if owners.is_double(at) => owners.hold(at),
                 Owner::Space { .. } | Owner::New => {}
             }
         }
@@ -4357,6 +4348,64 @@ mod tests {
         let mut bytes = [0; PAGE as usize];
         pool.read(4 * PAGE, &mut bytes).unwrap();
         assert_eq!(bytes, [8; PAGE as usize]);
+    }
+
+    /// The mark of a held page brings the part of the table it is in, wherever the page is, and the
+    /// part goes again once its pages are free. Where the host has no memory for one, the pages of
+    /// the whole part leave the pool as they are free.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn lfr8_a_held_page_is_noted_where_the_table_was_not_there_yet() {
+        let guests = Guests::with_host(NoHost);
+        let part = Owners::part();
+        let pool = Arc::new(Pool::create(4 * part).unwrap());
+        guests.begin(&pool);
+        let owners = guests.owners.get().unwrap();
+        let with = guests.open(0, 1).unwrap();
+        let (had, given, unnoted) = (part, 2 * part, 3 * part);
+        let write = |at| pool.write(at, &[7; PAGE as usize]).unwrap();
+        let stays = |at| {
+            let mut bytes = [0; PAGE as usize];
+            pool.read(at, &mut bytes).unwrap();
+            bytes == [7; PAGE as usize]
+        };
+        let map = |at| guests.map(with, 0x1000_0000 + at, 1, at, Access::READ_WRITE);
+        for at in [had, given, unnoted] {
+            write(at);
+            write(at + PAGE);
+        }
+        map(had);
+        assert_eq!(
+            owners.held_bytes(),
+            0,
+            "nothing to say of the kernel's pages"
+        );
+        guests.device_holds(with, had, 1);
+        // The other part is that of the queue of the program's changes.
+        let one = owners.held_bytes() / 2;
+        assert_eq!(one * PAGE / 16, part);
+        map(given);
+        assert_eq!(owners.held_bytes(), 3 * one);
+        assert!(owners.hold_part(unnoted));
+
+        for at in [had, given, unnoted] {
+            guests.drop_pages(at, 2);
+            assert!(!stays(at), "the driver holds what the next program gets");
+        }
+        assert!(stays(had + PAGE) && stays(given + PAGE));
+        assert!(!stays(unnoted + PAGE), "nobody knows that it is not held");
+
+        // They are free, and their parts go with what was said of them.
+        for at in [had, given] {
+            assert_eq!(owners.leave(at, part), 1);
+            owners.let_go(at, part);
+        }
+        assert_eq!(owners.held_bytes(), one);
+        for at in [had, given] {
+            write(at);
+            guests.drop_pages(at, 1);
+            assert!(stays(at), "held by nobody any more");
+        }
     }
 
     #[test]

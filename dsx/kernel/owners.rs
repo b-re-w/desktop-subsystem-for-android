@@ -35,6 +35,9 @@ const GONE: u8 = 0;
 const THERE: u8 = 1;
 /// Its memory is there still, for who looked before: nobody else may touch it.
 const LEAVING: u8 = 2;
+/// Its memory is not there, and a driver of the host's may hold any page it speaks of
+/// ([`Owners::hold_part`]), in the kernel's `asm/host.h` as `HOSTED_OWNERS_HELD`.
+const HELD_PART: u8 = 3;
 // In the second word, whose address is of a whole page: a driver of the host's may hold the page of
 // the kernel's memory ([`Owners::hold`]), in the kernel's `asm/host.h` as `HOSTED_PAGE_HELD`; and
 // the process may have the page in the kernel's memory although it is its own
@@ -100,7 +103,8 @@ impl Owners {
 
     /// How many bytes of the table are there.
     pub fn held_bytes(&self) -> u64 {
-        let there = (self.there.iter()).filter(|part| part.load(Ordering::Relaxed) != GONE);
+        let there = (self.there.iter())
+            .filter(|part| matches!(part.load(Ordering::Relaxed), THERE | LEAVING));
         (there.count() * Table::part()) as u64
     }
 
@@ -135,6 +139,13 @@ impl Owners {
             .is_err()
         {
             return false;
+        }
+        // Each page has a mark of its own from here on.
+        if self.there[part].load(Ordering::Relaxed) == HELD_PART {
+            let first = part as u64 * self.part_pages;
+            for page in first..(first + self.part_pages).min(self.pages) {
+                self.word(page * PAGE, 1).fetch_or(HELD, Ordering::Relaxed);
+            }
         }
         self.there[part].store(THERE, Ordering::Release);
         true
@@ -234,15 +245,28 @@ impl Owners {
     /// Says that a driver of the host's may hold the page at `at` of the kernel's memory, whatever
     /// the kernel does with it: a process had it that has the driver take memory of its own by
     /// its address. The page keeps the mark until [`Owners::release`], and
-    /// its part of the table is there that long: the page is not free. `false` when the host has
-    /// no memory left for the mark.
-    #[must_use]
-    pub fn hold(&self, at: u64) -> bool {
-        let ready = self.ready(at);
-        if ready {
-            self.word(at, 1).fetch_or(HELD, Ordering::Release);
+    /// its part of the table is there that long: the page is not free.
+    pub fn hold(&self, at: u64) {
+        assert!(at / PAGE < self.pages);
+        while !self.ready(at) {
+            if self.hold_part(at) {
+                return;
+            }
         }
-        ready
+        self.word(at, 1).fetch_or(HELD, Ordering::Release);
+    }
+
+    /// What [`Owners::hold`] says where the host has no memory for the page's part of the table:
+    /// the driver may hold any page the part speaks of. It takes no memory. Each of them that is
+    /// free leaves the kernel's memory then, which costs a page that nobody holds no more than its
+    /// next use costs. `false` when the part is there after all.
+    pub fn hold_part(&self, at: u64) -> bool {
+        let _changing = self.changing();
+        let gone = !self.is_there(at);
+        if gone {
+            self.there[(at / Self::part()) as usize].store(HELD_PART, Ordering::Release);
+        }
+        gone
     }
 
     /// Says that a process has its own page at `at` in the kernel's memory, as it does with one it
@@ -259,9 +283,10 @@ impl Owners {
     /// The page at `at` is nobody's now. Whether [`Owners::hold`] was said of it: then what the
     /// driver may still hold has to leave the kernel's memory before the page is used again.
     pub fn release(&self, at: u64) -> bool {
-        // An entry that is not there has no mark.
-        if !self.is_there(at) {
-            return false;
+        // An entry that is not there has no mark of its own.
+        match self.there[(at / Self::part()) as usize].load(Ordering::Acquire) {
+            THERE => {}
+            part => return part == HELD_PART,
         }
         let word = self.word(at, 1);
         // Most pages have no mark, and their entries are not written.

@@ -81,6 +81,13 @@ static bool owners_there(unsigned long at)
 	       1;
 }
 
+/* Whether a driver may hold any page of that part, which the host had no memory for. */
+static bool owners_held(unsigned long at)
+{
+	return smp_load_acquire(&hosted_host->page_owners_there[at >> hosted_host->page_owners_shift]) ==
+	       HOSTED_OWNERS_HELD;
+}
+
 /*
  * The entry of the page at physical address `at`, NULL where the host has none: the page is in
  * the kernel's memory.
@@ -369,9 +376,15 @@ void arch_free_page(struct page *page, int order)
 	/* At its start the kernel frees all of its memory here once, which is no process's. */
 	for (page_at = at; page_at < end; page_at = round_down(page_at, part) + part) {
 		unsigned long next = min(end, round_down(page_at, part) + part);
+		/* Asked first: when the part comes now, each of its pages has its own mark by then. */
+		bool held = owners_held(page_at);
 		struct hosted_owner *owner = owner_of(page_at);
 		unsigned long number;
 
+		if (held) {
+			hosted_host->page_drop(at, 1UL << order);
+			return;
+		}
 		for (number = 0; owner && number < (next - page_at) >> PAGE_SHIFT; number++) {
 			if (READ_ONCE(owner[number].space) ||
 			    READ_ONCE(owner[number].guest) & HOSTED_PAGE_HELD) {

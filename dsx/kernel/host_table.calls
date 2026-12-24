@@ -760,7 +760,8 @@ value last_lines u64
 /// The entries at `page_owners` are there by the part, each of which speaks of 1 <<
 /// `page_owners_shift` bytes of the kernel's memory. `page_owners_there` has a byte for each part,
 /// 1 for one that is there. The pages that any other speaks of are the kernel's, and nobody touches
-/// their entries, so that the host needs no memory for them.
+/// their entries, so that the host needs no memory for them. HOSTED_OWNERS_HELD is one the host had
+/// no memory for as device_holds spoke of a page in it: each of its pages counts as held then.
 ///
 /// page_owners_ready has the part of the page at `at` be there, and returns 0 when the host has
 /// no memory for it. The parts that speak of nothing but the `length` bytes from `at`, which are

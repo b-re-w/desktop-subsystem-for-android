@@ -134,7 +134,7 @@ fn lfr8_a_page_a_driver_may_hold_is_marked_until_it_is_let_go() {
         guest: 0x7000,
     };
     assert!(!owners.release(5 * PAGE));
-    assert!(owners.hold(5 * PAGE));
+    owners.hold(5 * PAGE);
     assert_eq!(owners.of(5 * PAGE), Owner::Kernel);
     let entry = (owners.address() + 5 * 16) as *const u64;
     // SAFETY: the second word of the sixth page's entry, while `owners` lives.
@@ -151,4 +151,32 @@ fn lfr8_a_page_a_driver_may_hold_is_marked_until_it_is_let_go() {
     owners.double(5 * PAGE);
     assert!(owners.is_double(5 * PAGE) && !owners.release(5 * PAGE));
     assert!(!owners.is_double(5 * PAGE));
+}
+
+/// Where the host has no memory for a part of the table, every page the part speaks of counts as
+/// held, and no memory is taken to say so. A part that comes after knows it of each page.
+#[test]
+fn lfr8_a_mark_the_host_has_no_memory_for_holds_for_the_whole_part() {
+    let part = Owners::part();
+    let owners = Owners::new(3 * part);
+    let byte = |at: u64| {
+        // SAFETY: a byte for each part, while `owners` lives.
+        unsafe { *((owners.there() + at / part) as *const u8) }
+    };
+    assert!(owners.hold_part(part + PAGE));
+    assert_eq!((byte(0), byte(part), byte(2 * part)), (0, 3, 0));
+    assert_eq!(owners.held_bytes(), 0);
+    assert_eq!(owners.of(part + PAGE), Owner::Kernel);
+    for at in [part, 2 * part - PAGE] {
+        assert!(owners.release(at) && owners.release(at), "it is not known");
+    }
+    assert!(!owners.release(0) && !owners.release(2 * part));
+
+    assert!(owners.ready(part));
+    assert_eq!(byte(part), 1);
+    assert!(!owners.hold_part(part), "a page of it has its own mark");
+    for at in [part, 2 * part - PAGE] {
+        assert!(owners.release(at));
+        assert!(!owners.release(at), "said once");
+    }
 }
