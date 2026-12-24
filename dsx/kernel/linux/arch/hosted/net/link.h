@@ -26,7 +26,7 @@ void hosted_link_leave(unsigned long link);
 struct sock *hosted_link_after(unsigned long *link);
 
 /*
- * Has the host ask a process for each socket that lacks one of the host's (sockets_wanted). It waits
+ * Has the host ask the processes of each socket that lacks one of the host's (sockets_wanted). It waits
  * for none of them.
  */
 void hosted_links_seek(void);

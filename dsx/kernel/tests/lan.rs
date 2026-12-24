@@ -235,7 +235,7 @@ impl Guest {
                     false => libc::SOCK_STREAM,
                 };
                 (self.links)
-                    .adopt(number, |it| Ok(make(kind(it)).unwrap().later))
+                    .adopt(number, 1, |it| Ok(make(kind(it)).unwrap().later))
                     .unwrap();
             }
         };

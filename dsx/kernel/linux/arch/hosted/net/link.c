@@ -266,8 +266,8 @@ static int is_of(const void *sk, struct file *file, unsigned int fd)
 }
 
 /*
- * Has the host ask the process of a program that has the socket open for what it lacks. Threads mostly
- * have their files together, which are gone through once.
+ * Has the host ask each process that has the socket open for what it lacks: one of them may never
+ * answer. Threads mostly have their files together, which are gone through once.
  */
 static void seek(const struct sock *sk, unsigned long link)
 {
@@ -275,24 +275,25 @@ static void seek(const struct sock *sk, unsigned long link)
 	struct task_struct *process, *task;
 
 	rcu_read_lock();
-	for_each_process_thread(process, task) {
-		unsigned long thread = READ_ONCE(task->thread.guest);
-		bool found = false;
+	for_each_process(process) {
+		for_each_thread(process, task) {
+			unsigned long thread = READ_ONCE(task->thread.guest);
+			bool found = false;
 
-		if (!thread)
-			continue;
-		task_lock(task);
-		if (task->files && task->files != without) {
-			found = iterate_fd(task->files, 0, is_of, sk);
-			if (!found)
-				without = task->files;
+			if (!thread)
+				continue;
+			task_lock(task);
+			if (task->files && task->files != without) {
+				found = iterate_fd(task->files, 0, is_of, sk);
+				if (!found)
+					without = task->files;
+			}
+			task_unlock(task);
+			/* A thread that has just ended names no process. */
+			if (found && !hosted_host->socket_adopt(thread, task_tgid_nr(task), link))
+				break;
 		}
-		task_unlock(task);
-		/* A process that has just ended is none that makes it. */
-		if (found && !hosted_host->socket_adopt(thread, link))
-			goto done;
 	}
-done:
 	rcu_read_unlock();
 }
 

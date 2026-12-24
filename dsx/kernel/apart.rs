@@ -15,9 +15,9 @@
 //!   address by then stays that program's, as the guest was told long ago that it has the port. The
 //!   other addresses go on, and that one is asked for again at the next change.
 //! - A socket is a guest process's own. In a call of a program its thread makes it ([`Make::now`]).
-//!   Otherwise nothing waits: the kernel is asked for a program that has the guest's socket open
-//!   ([`Shared::wants`]), whose process is asked for one of the host's and gives it when it does
-//!   ([`Later`]). One that never does keeps its own sockets from an address, and nobody else's.
+//!   Otherwise nothing waits: the kernel is asked for the programs that have the guest's socket open
+//!   ([`Shared::wants`]), and the process of each is asked for one of the host's ([`Later`]). What the
+//!   first of them gives is taken. One that never does keeps nothing from the others.
 //! - It stays so until the guest closes its socket.
 //!
 //! What a socket is asked for with, and how it shows that another has every address, is each
@@ -365,7 +365,7 @@ pub(crate) struct Asks {
     pub(crate) at: SocketAddr,
     ipv6_alone: bool,
     how: How,
-    /// It is of the process that was found last to have the guest's socket.
+    /// It is of the process that made a socket last, or asked for who came.
     later: Mutex<Later>,
     left: Mutex<Left>,
 }
@@ -374,19 +374,20 @@ pub(crate) struct Asks {
 #[derive(Default)]
 struct Left {
     at: Vec<At>,
-    /// A process was asked for a socket and has not answered. It is asked for one at a time, however
-    /// often the networks change meanwhile.
-    asked: bool,
-    /// The kernel is to find a program that has the socket open, and has not yet.
+    /// The guest processes that were asked for a socket and have not answered. Each is asked for one at
+    /// a time, however often the networks change meanwhile.
+    asked: Vec<u64>,
+    /// The kernel is to find the programs that have the socket open, and has not yet.
     wanted: bool,
 }
 
 impl Left {
-    /// What the process is to be asked for next, for IPv6 or not.
-    fn next(&mut self) -> Option<bool> {
-        let next = self.at.first().map(|it| it.at.is_ipv6());
-        self.asked = next.is_some();
-        next
+    /// What the process `of` is to be asked for next, for IPv6 or not.
+    fn next(&mut self, of: u64) -> Option<bool> {
+        self.asked.retain(|&it| it != of);
+        let next = self.at.first()?.at.is_ipv6();
+        self.asked.push(of);
+        Some(next)
     }
 }
 
@@ -434,10 +435,10 @@ impl Asks {
     /// Whether sockets are missing that some process is to make, whether it was asked or not.
     pub(crate) fn is_behind(&self) -> bool {
         let left = locked(&self.left);
-        left.wanted || left.asked
+        left.wanted || !left.at.is_empty()
     }
 
-    /// Has the kernel find a program that has the guest's socket open ([`adopt`]). With `raise` it
+    /// Has the kernel find the programs that have the guest's socket open ([`adopt`]). With `raise` it
     /// is not looking already.
     pub(crate) fn want(&self, raise: bool) {
         locked(&self.left).wanted = true;
@@ -474,8 +475,9 @@ pub(crate) trait Several: Send + Sync + 'static {
     /// before the networks change again.
     fn lacks(&self);
 
-    /// Another process makes the sockets from now on.
-    fn adopted(&self) {}
+    /// The process of `later` has the guest's socket. It was asked for nothing before when it is
+    /// `new`: others that were asked may never answer.
+    fn adopted(&self, _later: &Later, _new: bool) {}
 }
 
 /// Has a socket at each address there is now, which `now` makes. With `first` the guest waits for the
@@ -491,6 +493,7 @@ pub(crate) fn fill<T: Several>(it: &T, now: &Now, first: bool) -> Result<(), i32
         Err(_) => return Ok(()),
     };
     locked(&asks.left).wanted = false;
+    let wanted = left.clone();
     let mut shown = [false; 2];
     let mut next = 0;
     while let Some(at) = left.get(next).copied() {
@@ -506,6 +509,8 @@ pub(crate) fn fill<T: Several>(it: &T, now: &Now, first: bool) -> Result<(), i32
             Err(_) => it.lacks(),
         }
     }
+    // What a process was asked for before is there now.
+    (locked(&asks.left).at).retain(|at| !wanted.contains(at));
     if first {
         for ipv6 in asks.kinds().filter(|&ipv6| !shown[usize::from(ipv6)]) {
             sockets::nobody_has_all(&make, asks.at.port(), ipv6, asks.how).map_err(refusal)?;
@@ -525,63 +530,62 @@ pub(crate) fn follow<T: Several>(it: &T, raise: bool) {
     }
 }
 
-/// Asks the process of `later` for what is missing.
-fn adopt<T: Several>(it: &T, later: Later) {
+/// Asks the process `of`, which `later` is of, for what is missing, unless it was asked already.
+fn adopt<T: Several>(it: &T, of: u64, later: Later) {
     let asks = it.asks();
-    asks.made_by(later);
-    let next = {
+    let (next, new) = {
         // Held while the host is asked, so that whoever asked last is heard last.
         let mut left = locked(&asks.left);
         left.wanted = false;
         if let Ok(networks) = networks() {
             left.at = it.missing(&networks);
         }
-        match left.asked {
-            true => None,
-            false => left.next(),
+        match left.asked.contains(&of) {
+            true => (None, false),
+            false => (left.next(of), true),
         }
     };
     if let Some(ipv6) = next {
-        ask(it, ipv6);
+        ask(it, of, later.clone(), ipv6);
     }
-    it.adopted();
+    it.adopted(&later, new);
 }
 
-fn ask<T: Several>(it: &T, ipv6: bool) {
+fn ask<T: Several>(it: &T, of: u64, later: Later, ipv6: bool) {
     let who = it.this();
-    let later = it.asks().later();
+    let next = later.clone();
     later(
         ipv6,
         Box::new(move |made| {
             let made = made.map(Owned::of);
             if let Some(it) = who.upgrade() {
-                came(&*it, ipv6, made);
+                came(&*it, of, next, ipv6, made);
             }
         }),
     );
 }
 
-/// The process answered.
-fn came<T: Several>(it: &T, ipv6: bool, made: io::Result<Owned>) {
+/// The process `of` answered.
+fn came<T: Several>(it: &T, of: u64, later: Later, ipv6: bool, made: io::Result<Owned>) {
     let asks = it.asks();
     let socket = match made {
         Ok(socket) => socket,
         Err(why) => {
-            {
+            let missing = {
                 let mut left = locked(&asks.left);
-                left.at.clear();
-                left.asked = false;
-            }
-            if !asks.lost(&why) {
+                left.asked.retain(|&it| it != of);
+                !left.at.is_empty()
+            };
+            if missing && !asks.lost(&why) {
                 it.lacks();
             }
             return;
         }
     };
+    asks.made_by(later.clone());
     let at = {
-        let mut left = locked(&asks.left);
-        let first = left.at.iter().position(|it| it.at.is_ipv6() == ipv6);
-        first.map(|it| left.at.remove(it))
+        let left = locked(&asks.left);
+        left.at.iter().find(|it| it.at.is_ipv6() == ipv6).copied()
     };
     let mut again = Vec::new();
     if let Some(at) = at {
@@ -589,14 +593,18 @@ fn came<T: Several>(it: &T, ipv6: bool, made: io::Result<Owned>) {
             Ok(_) | Err(IN_USE | NO_ADDRESS) => {}
             Err(_) => it.lacks(),
         }
+    } else {
+        // Another had it by then, and may not answer again.
+        it.adopted(&later, true);
     }
     let next = {
         let mut left = locked(&asks.left);
+        left.at.retain(|it| Some(*it) != at);
         left.at.extend(again);
-        left.next()
+        left.next(of)
     };
     if let Some(ipv6) = next {
-        ask(it, ipv6);
+        ask(it, of, later, ipv6);
     }
 }
 
@@ -605,11 +613,11 @@ fn came<T: Several>(it: &T, ipv6: bool, made: io::Result<Owned>) {
 pub(crate) trait Follower: Send + Sync {
     fn networks_changed(&self);
 
-    /// The process of `later`, which has the socket, is to make what this wants.
-    fn adopt(&self, later: Later);
+    /// The process `of`, which `later` is of and which has the socket, is to make what this wants.
+    fn adopt(&self, of: u64, later: Later);
 
-    /// Whether the kernel has yet to find that process.
-    fn is_wanting(&self) -> bool;
+    /// Whether this lacks a socket that some process is to make.
+    fn is_behind(&self) -> bool;
 }
 
 impl<T: Several> Follower for T {
@@ -617,12 +625,12 @@ impl<T: Several> Follower for T {
         follow(self, false);
     }
 
-    fn adopt(&self, later: Later) {
-        adopt(self, later);
+    fn adopt(&self, of: u64, later: Later) {
+        adopt(self, of, later);
     }
 
-    fn is_wanting(&self) -> bool {
-        self.asks().is_wanting()
+    fn is_behind(&self) -> bool {
+        self.asks().is_behind()
     }
 }
 
@@ -807,7 +815,7 @@ mod tests {
         assert_eq!(*locked(&it.let_go), ["192.0.2.7"]);
         assert_eq!(it.has(), ["127.0.0.1"]);
         assert!(it.asks.is_wanting());
-        it.adopt(later.clone());
+        it.adopt(1, later.clone());
         assert_eq!(it.has(), ["127.0.0.1", "198.51.100.7"]);
         assert!(!it.asks.is_behind() && !*locked(&it.lacks));
         // What is no refusal is asked for again before the networks change.
@@ -815,7 +823,7 @@ mod tests {
         for (why, again) in [(IN_USE, false), (NO_SOCKET, true)] {
             *locked(&it.refused) = Some(("192.0.2.7", why));
             it.networks_changed();
-            it.adopt(later.clone());
+            it.adopt(1, later.clone());
             assert_eq!(it.has(), ["127.0.0.1"]);
             assert_eq!(*locked(&it.lacks), again);
         }
@@ -1005,7 +1013,7 @@ mod tests {
             /// As the kernel does, which finds a process that answers at once.
             fn changed(&self) {
                 for number in self.networks_changed() {
-                    self.links.adopt(number, |it| Ok(later(it))).unwrap();
+                    self.links.adopt(number, 2, |it| Ok(later(it))).unwrap();
                 }
             }
 
@@ -1335,9 +1343,11 @@ mod tests {
             host_is_at(&[HERE, THERE]);
             assert_eq!(guest.networks_changed(), [stuck, quick, link]);
             let silent = Silent::default();
-            (guest.links).adopt(stuck, |_| Ok(silent.later())).unwrap();
+            (guest.links)
+                .adopt(stuck, 1, |_| Ok(silent.later()))
+                .unwrap();
             for number in [quick, link] {
-                guest.links.adopt(number, |it| Ok(later(it))).unwrap();
+                guest.links.adopt(number, 2, |it| Ok(later(it))).unwrap();
             }
             reached(quick, second.port());
             let asks = other("127.0.0.9", 0);
@@ -1348,7 +1358,9 @@ mod tests {
             // It is asked once, however often the networks change, and others still have theirs.
             host_is_at(&[THERE]);
             assert_eq!(guest.networks_changed(), [stuck]);
-            (guest.links).adopt(stuck, |_| Ok(silent.later())).unwrap();
+            (guest.links)
+                .adopt(stuck, 1, |_| Ok(silent.later()))
+                .unwrap();
             assert_eq!(locked(&silent.0).len(), 1);
             reached(quick, second.port());
 
@@ -1359,11 +1371,46 @@ mod tests {
             // A process that is known to be gone is passed over.
             let known = guest
                 .links
-                .adopt(stuck, |_| Err(io::ErrorKind::NotFound.into()));
-            assert!(known.is_err() && guest.links.is_wanting(stuck));
-            guest.links.adopt(stuck, |it| Ok(later(it))).unwrap();
-            assert!(!guest.links.is_wanting(stuck));
+                .adopt(stuck, 2, |_| Err(io::ErrorKind::NotFound.into()));
+            assert!(known.is_err() && guest.links.is_behind(stuck));
+            guest.links.adopt(stuck, 2, |it| Ok(later(it))).unwrap();
+            assert!(!guest.links.is_behind(stuck));
             reached(stuck, first.port());
+        }
+
+        /// Two programs have one socket, and the process of the first does not answer.
+        #[test]
+        fn nfr5_a_process_that_does_not_answer_keeps_no_address_from_who_shares_its_socket() {
+            host_is_at(&[HERE]);
+            let guest = Guest::new();
+            let (_one, first) = at_localhost();
+            let (_two, second) = datagrams_at_localhost();
+            let place = guest.listen(first);
+            let link = guest.datagrams(second).unwrap();
+            guest.hears_nothing(link);
+            host_is_at(&[HERE, THERE]);
+            let silent = Silent::default();
+            assert_eq!(guest.networks_changed(), [place, link]);
+            for number in [place, link] {
+                (guest.links)
+                    .adopt(number, 1, |_| Ok(silent.later()))
+                    .unwrap();
+                assert!(guest.links.is_behind(number));
+                (guest.links).adopt(number, 2, |it| Ok(later(it))).unwrap();
+                assert!(!guest.links.is_behind(number));
+            }
+            let reached = || {
+                let stream = TcpStream::connect((THERE, first.port())).unwrap();
+                assert_eq!(guest.accept(place).1, stream.local_addr().unwrap());
+            };
+            reached();
+            // Its answer is one too many when it comes, and so is that it ended.
+            silent.answers(gone);
+            assert_eq!(guest.wanted(), []);
+            reached();
+            let asks = other("127.0.0.9", 0);
+            asks.send_to(b"there", (THERE, second.port())).unwrap();
+            assert_eq!(guest.next(link).0, b"there");
         }
 
         #[test]
@@ -1377,7 +1424,9 @@ mod tests {
             host_is_at(&[HERE, THERE]);
             assert_eq!(guest.networks_changed(), numbers);
             for number in numbers {
-                (guest.links).adopt(number, |_| Ok(silent.later())).unwrap();
+                (guest.links)
+                    .adopt(number, 2, |_| Ok(silent.later()))
+                    .unwrap();
                 guest.links.close(number);
             }
             // The answer comes to nobody, and the kernel is asked for nobody.
@@ -1400,10 +1449,10 @@ mod tests {
             assert_eq!(guest.networks_changed(), [link]);
             let ended = guest
                 .links
-                .adopt(link, |_| Ok(Arc::new(|_, done| done(gone()))));
+                .adopt(link, 2, |_| Ok(Arc::new(|_, done| done(gone()))));
             assert!(ended.is_ok());
             assert_eq!(guest.wanted(), [link]);
-            guest.links.adopt(link, |it| Ok(later(it))).unwrap();
+            guest.links.adopt(link, 2, |it| Ok(later(it))).unwrap();
             asks.send_to(b"there", (THERE, every.port())).unwrap();
             assert_eq!(guest.next(link).0, b"there");
 
@@ -1425,7 +1474,9 @@ mod tests {
             host_is_at(&[THERE]);
             let silent = Silent::default();
             assert_eq!(guest.networks_changed(), [link]);
-            (guest.links).adopt(link, |_| Ok(silent.later())).unwrap();
+            (guest.links)
+                .adopt(link, 2, |_| Ok(silent.later()))
+                .unwrap();
             // Its thread makes the socket in the call, and what was asked for before is one too many.
             let asks = other("127.0.0.9", 0);
             let now = |ipv6| Ok(socket(ipv6, true));

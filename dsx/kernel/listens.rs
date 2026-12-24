@@ -336,9 +336,11 @@ impl Several for Apart {
     }
 
     /// The process that was to make the sockets for who comes next may have been gone.
-    fn adopted(&self) {
+    fn adopted(&self, later: &Later, new: bool) {
         if locked(&self.queue).backlog.is_some() {
-            self.wait_at_each();
+            for place in self.places() {
+                self.wait_with(&place, later, new);
+            }
         }
     }
 }
@@ -353,25 +355,47 @@ impl Apart {
         })
     }
 
-    /// Has the host tell who comes next to each.
-    fn wait_at_each(&self) {
-        let places: Vec<_> = (locked(&self.parts).iter())
-            .map(|it| it.1.clone())
-            .collect();
-        for place in places {
-            self.wait(&place);
+    fn places(&self) -> Vec<Arc<Place>> {
+        let parts = locked(&self.parts);
+        parts.iter().map(|it| it.1.clone()).collect()
+    }
+
+    /// Has the host tell who comes next to each. The sockets for them are made at once by `now`, also
+    /// where a process was asked for one and has not answered.
+    fn wait_at_each(&self, now: Option<&Now>) {
+        for place in self.places() {
+            let Some(now) = now.filter(|_| host::GIVEN) else {
+                self.wait(&place);
+                continue;
+            };
+            let lacks = {
+                let state = place.state();
+                state.next.is_none() && !state.over
+            };
+            if !lacks || !locked(&self.queue).has_room() {
+                continue;
+            }
+            match now(place.here.is_ipv6()) {
+                Ok(socket) => self.provide(&place, Some(socket)),
+                Err(_) => self.lacks(),
+            }
         }
     }
 
     /// Has the host tell who comes next to `place`, unless as many wait here as the guest wants kept:
     /// the host keeps the others then.
     fn wait(&self, place: &Arc<Place>) {
+        self.wait_with(place, &self.asks.later(), false);
+    }
+
+    /// With `anyway` also where another process was asked and has not answered.
+    fn wait_with(&self, place: &Arc<Place>, later: &Later, anyway: bool) {
         if !locked(&self.queue).has_room() {
             return;
         }
         {
             let mut state = place.state();
-            if state.next.is_some() || state.over || state.asked {
+            if state.next.is_some() || state.over || (state.asked && !anyway) {
                 return;
             }
             state.asked = host::GIVEN;
@@ -381,7 +405,6 @@ impl Apart {
         }
         // This may be the host's thread that says who came, which is not to wait for a process.
         let (who, there) = (self.this.clone(), Arc::downgrade(place));
-        let later = self.asks.later();
         later(
             place.here.is_ipv6(),
             Box::new(move |made| {
@@ -395,11 +418,15 @@ impl Apart {
 
     /// The process answered for `place`.
     fn given(&self, place: &Arc<Place>, made: std::io::Result<Owned>) {
-        place.state().asked = false;
+        let lacks = {
+            let mut state = place.state();
+            state.asked = false;
+            state.next.is_none() && !state.over
+        };
         match made {
             Ok(socket) => self.provide(place, Some(socket.give())),
             Err(why) => {
-                if !self.asks.lost(&why) {
+                if lacks && !self.asks.lost(&why) {
                     self.lacks();
                 }
             }
@@ -443,7 +470,7 @@ impl Apart {
         let mut done = match now {
             Some(now) if missing => apart::fill(self, now, true),
             // The kernel did not know the socket yet when the networks changed.
-            Some(now) if self.asks.is_wanting() => apart::fill(self, now, false),
+            Some(now) if self.asks.is_behind() => apart::fill(self, now, false),
             None if missing => Err(NO_SOCKET),
             _ => Ok(()),
         };
@@ -461,7 +488,7 @@ impl Apart {
         }
         if done.is_ok() {
             drop(parts);
-            self.wait_at_each();
+            self.wait_at_each(now);
             return Ok(());
         }
         // Nobody is to come to a socket whose program was told that it does not listen. The
@@ -476,15 +503,19 @@ impl Apart {
         done
     }
 
-    fn take(&self) -> Result<usize, i32> {
+    fn take(&self, now: Option<&Now>) -> Result<usize, i32> {
         let (came, missing) = {
             let mut queue = locked(&self.queue);
             (queue.came.pop_front(), std::mem::take(&mut queue.missing))
         };
-        if missing {
-            apart::follow(self, true);
+        match now {
+            Some(now) if missing || self.asks.is_behind() => {
+                let _ = apart::fill(self, now, false);
+            }
+            None if missing => apart::follow(self, true),
+            _ => {}
         }
-        self.wait_at_each();
+        self.wait_at_each(now);
         came.unwrap_or(Err(AGAIN)).map(Owned::give)
     }
 
@@ -684,11 +715,12 @@ impl Listens {
         }
     }
 
-    /// The socket of who came, which is the caller's to close.
-    pub(crate) fn take(&self, number: u64) -> Result<usize, i32> {
+    /// The socket of who came, which is the caller's to close. What one with a socket for each address
+    /// lacks is made by `now`.
+    pub(crate) fn take(&self, number: u64, now: Option<&Now>) -> Result<usize, i32> {
         match self.place(number).ok_or(GONE)? {
             Held::One(place) => Place::taken(&mut place.state()),
-            Held::Apart(apart) => apart.take(),
+            Held::Apart(apart) => apart.take(now),
         }
     }
 

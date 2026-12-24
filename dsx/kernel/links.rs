@@ -1100,7 +1100,7 @@ impl Shared {
         followers.push(who);
     }
 
-    /// The kernel is to find a program that has the socket `number` open. With `raise` it is told
+    /// The kernel is to find the programs that have the socket `number` open. With `raise` it is told
     /// so, and otherwise it asks by itself soon.
     pub(crate) fn wants(&self, number: u64, raise: bool) {
         apart::locked(&self.wanted).insert(number);
@@ -1452,7 +1452,7 @@ impl Links {
     }
 
     /// Takes the numbers of sockets that lack one of the host's at some address: the kernel is to
-    /// find a program that has each open, whose process makes them ([`Links::adopt`]). How many it
+    /// find the programs that have each open, whose processes make them ([`Links::adopt`]). How many it
     /// put into `to`, and it is asked again when that is full.
     pub fn wanted(&self, to: &mut [u64]) -> usize {
         let mut wanted = apart::locked(&self.shared.wanted);
@@ -1464,22 +1464,23 @@ impl Links {
         count
     }
 
-    /// Whether the socket `number` lacks one, and no program was found for it.
-    pub fn is_wanting(&self, number: u64) -> bool {
-        self.apart(number).is_some_and(|it| it.is_wanting())
+    /// Whether the socket `number` lacks one that some process is to make.
+    pub fn is_behind(&self, number: u64) -> bool {
+        self.apart(number).is_some_and(|it| it.is_behind())
     }
 
-    /// The process that `later` is of makes what the socket `number` lacks, when it does: this waits
-    /// for nothing. `later` is told whether the socket is for datagrams, and is asked only when it has
+    /// The process `of`, which `later` is of, makes what the socket `number` lacks, when it does and
+    /// no other did before: this waits for nothing. `later` is told whether the socket is for datagrams, and is asked only when it has
     /// a socket for each address. What it fails with is returned.
     pub fn adopt(
         &self,
         number: u64,
+        of: u64,
         later: impl FnOnce(bool) -> io::Result<Later>,
     ) -> io::Result<()> {
         let datagrams = self.datagrams.apart(number).is_some();
         if let Some(it) = self.apart(number) {
-            it.adopt(later(datagrams)?);
+            it.adopt(of, later(datagrams)?);
         }
         Ok(())
     }
@@ -1531,7 +1532,17 @@ impl Links {
     /// [`crate::listens::AGAIN`] when nobody came, which the state says by [`BYTES`], and
     /// [`crate::listens::WENT`] when they left again.
     pub fn accept(&self, place: u64, socket: Option<usize>) -> Result<(u64, SocketAddr), i32> {
-        let came = self.listens.take(place);
+        self.accept_with(place, socket, None)
+    }
+
+    /// As [`Links::accept`], with `now` as [`Links::listen_with`].
+    pub fn accept_with(
+        &self,
+        place: u64,
+        socket: Option<usize>,
+        now: Option<&Now>,
+    ) -> Result<(u64, SocketAddr), i32> {
+        let came = self.listens.take(place, now);
         // What is wrong with it is heard of when the next one is asked for.
         let _ = self.listens.provide(place, socket);
         let link = self.begin();

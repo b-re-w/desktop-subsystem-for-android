@@ -1062,11 +1062,11 @@ struct hosted_host {
 	 */
 	unsigned long (*sockets_wanted)(unsigned long *links, unsigned long capacity);
 	/*
-	 * The process of the guest thread `thread`, any one there is, makes what the socket `link` wants:
-	 * a program there has it open. This does not wait for it. 0, or -ESRCH when the process is gone and
-	 * another is to be found.
+	 * The process of the guest thread `thread`, any one there is, which the kernel knows by `process`,
+	 * makes what the socket `link` wants: a program there has it open. Each such process is named, as one
+	 * may never answer. This does not wait for it. 0, or -ESRCH when the process is gone.
 	 */
-	long (*socket_adopt)(unsigned long thread, unsigned long link);
+	long (*socket_adopt)(unsigned long thread, unsigned long process, unsigned long link);
 };
 
 #endif

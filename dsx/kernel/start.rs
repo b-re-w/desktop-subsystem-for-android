@@ -814,15 +814,16 @@ fn sockets_wanted(to: *mut u64, capacity: u64) -> u64 {
 }
 
 kernel_abi! {
-/// The process of `thread` makes the host's sockets that the socket `link` lacks.
-fn socket_adopt(thread: u64, link: u64) -> i64 {
+/// The process of `thread`, which the kernel calls `process`, makes the host's sockets that the
+/// socket `link` lacks.
+fn socket_adopt(thread: u64, process: u64, link: u64) -> i64 {
     const ESRCH: i64 = 3;
     let (Some(links), Some(spaces), Some(thread)) = (links(), spaces(), thread.checked_sub(1))
     else {
         return -ESRCH;
     };
     links
-        .adopt(link, |datagrams| spaces.sockets(thread, datagrams))
+        .adopt(link, process, |datagrams| spaces.sockets(thread, datagrams))
         .map_or(-ESRCH, |()| 0)
 }
 }
@@ -1713,17 +1714,15 @@ fn socket_accept(thread: u64, place: u64, from: *mut Address) -> i64 {
     let Some(links) = links() else {
         return nobody;
     };
-    if links.state(place) & BYTES == 0 {
-        // The kernel found no program that had it open when it was looked for.
-        if links.is_wanting(place) {
-            socket_adopt(thread, place);
-        }
+    // One that lacks a socket at an address has it made by whoever asks.
+    if links.state(place) & BYTES == 0 && !links.is_behind(place) {
         return nobody;
     }
     let Some(socket) = socket_for(links, thread, place) else {
         return NO_SOCKET;
     };
-    match links.accept(place, socket) {
+    let now = now_of(thread, false);
+    match links.accept_with(place, socket, called(thread, &now)) {
         Ok((link, whose)) => {
             // SAFETY: the kernel passes room of its own to be written.
             unsafe { *from = Address::of(whose) };
