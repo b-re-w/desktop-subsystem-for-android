@@ -27,7 +27,17 @@ extern unsigned long hosted_user_end;
 #define TASK_SIZE_MAX		TASK_SIZE
 #define STACK_TOP		TASK_SIZE
 #define STACK_TOP_MAX		TASK_SIZE
+/*
+ * Where the mappings of a program begin when they grow up: at a third of the addresses, as on
+ * x86-64, or at a quarter, as on ARM64. x86-64 also has a rule of its own for which way they grow
+ * (mm/places_x86_64.c).
+ */
+#ifdef CONFIG_HOSTED_ARM64
+#define TASK_UNMAPPED_BASE	PAGE_ALIGN(TASK_SIZE / 4)
+#else
 #define TASK_UNMAPPED_BASE	PAGE_ALIGN(TASK_SIZE / 3)
+#define HAVE_ARCH_PICK_MMAP_LAYOUT 1
+#endif
 
 #ifndef __ASSEMBLY__
 

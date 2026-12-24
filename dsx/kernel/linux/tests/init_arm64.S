@@ -104,9 +104,10 @@
  * long file there, reads the file, writes to its own mapping of it without changing it, has the
  * copies that makes in its own memory and none in the kernel's, runs a program from it, and says
  * what a page and such a program cost. A second program there (tests/cost.c) times the kernel's
- * answers one by one and ends well when none takes far too long, and a third (tests/traced.c) has
- * its threads stopped, read and let go of by another process, and keeps their registers and memory.
- * tests/disk.sh makes the disk. A kernel that was given none passes over the check.
+ * answers one by one and ends well when none takes far too long, a third (tests/places.c) says
+ * whether its memory is where it asked for it, and a fourth (tests/traced.c) has its threads stopped,
+ * read and let go of by another process, and keeps their registers and memory. tests/disk.sh makes the
+ * disk. A kernel that was given none passes over the check.
  *
  * Then it checks the Internet's protocols: 27. it turns the guest's own network device on, and
  * reads from a connection what it wrote to the other end, once at 127.0.0.1 and once at ::1.
@@ -3374,6 +3375,12 @@ checks_24:
 	ldr	x2, =(ran_cost_end - ran_cost)
 	addr	x7, ran_digits_end
 	bl	say_cost
+	/* It says itself what is not in its place. */
+	addr	x19, places_from_disk
+	bl	forked
+	mov	w19, #55
+	cmp	w0, #0x700
+	b.ne	failed
 	/* It says itself what took too long. */
 	addr	x19, cost_from_disk
 	bl	forked
@@ -3383,7 +3390,7 @@ checks_24:
 	/* So does this one say what a thread that was stopped did not keep. */
 	addr	x19, traced_from_disk
 	bl	forked
-	mov	w19, #55
+	mov	w19, #119
 	cmp	w0, #0x700
 	b.ne	failed
 5:
@@ -12120,6 +12127,15 @@ from_disk:
 	mov	w19, #56
 	b	failed
 
+/* Another runs the program that asks for memory in certain places. */
+places_from_disk:
+	addr	x0, places_path
+	addr	x1, places_arguments
+	mov	x2, #0
+	call_kernel execve
+	mov	w19, #56
+	b	failed
+
 /* Its last child runs the program that times the kernel's answers, for a tenth of the rounds. */
 cost_from_disk:
 	addr	x0, cost_path
@@ -12524,6 +12540,8 @@ numbers_path:
 	.asciz	"/image/numbers.txt"
 image_program:
 	.asciz	"/image/init"
+places_path:
+	.asciz	"/image/places"
 cost_path:
 	.asciz	"/image/cost"
 traced_path:
@@ -13398,6 +13416,8 @@ link_wait:
 	.balign	8
 own_arguments:
 	.quad	0, 0, 0
+places_arguments:
+	.quad	places_path, 0
 cost_arguments:
 	.quad	cost_path, cost_check, 0
 traced_arguments:

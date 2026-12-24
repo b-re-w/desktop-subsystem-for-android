@@ -21,12 +21,14 @@ config HOSTED
 	# here does it under RCU, or with interrupts off, and has none that is NULL.
 	select ARCH_SUPPORTS_PT_RECLAIM
 	select ARCH_SUPPORTS_SCHED_MC
+	# Where a program's memory goes is x86-64's own rule there (mm/places_x86_64.c).
+	select ARCH_HAS_ELF_RANDOMIZE
 	select ARCH_HAS_PTE_SPECIAL
 	select ARCH_HAS_VDSO_TIME_DATA
 	select ARCH_STACKWALK
 	select ARCH_USES_PG_ARCH_2 if HOSTED_ARM64
 	select ARCH_WANT_DEFAULT_BPF_JIT
-	select ARCH_WANT_DEFAULT_TOPDOWN_MMAP_LAYOUT
+	select ARCH_WANT_DEFAULT_TOPDOWN_MMAP_LAYOUT if HOSTED_ARM64
 	select ARCH_WANT_FRAME_POINTERS
 	select GENERIC_CPU_DEVICES
 	select GENERIC_GETTIMEOFDAY

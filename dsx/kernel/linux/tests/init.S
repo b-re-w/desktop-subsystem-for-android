@@ -97,9 +97,10 @@
  * long file there, reads the file, writes to its own mapping of it without changing it, has the
  * copies that makes in its own memory and none in the kernel's, runs a program from it, and says
  * what a page and such a program cost. A second program there (tests/cost.c) times the kernel's
- * answers one by one and ends well when none takes far too long, and a third (tests/traced.c) has
- * its threads stopped, read and let go of by another process, and keeps their registers and memory.
- * tests/disk.sh makes the disk. A kernel that was given none passes over the check.
+ * answers one by one and ends well when none takes far too long, a third (tests/places.c) says
+ * whether its memory is where it asked for it, and a fourth (tests/traced.c) has its threads stopped,
+ * read and let go of by another process, and keeps their registers and memory. tests/disk.sh makes the
+ * disk. A kernel that was given none passes over the check.
  *
  * Then it checks the Internet's protocols: 27. it turns the guest's own network device on, and
  * reads from a connection what it wrote to the other end, once at 127.0.0.1 and once at ::1.
@@ -2718,6 +2719,12 @@ broken_wait:
 	movl	$(ran_cost_end - ran_cost), %edx
 	leaq	ran_digits_end(%rip), %rdi
 	call	say_cost
+	/* It says itself what is not in its place. */
+	leaq	places_from_disk(%rip), %rbx
+	call	forked
+	movl	$55, %ebx
+	cmpl	$0x700, %eax
+	jne	failed
 	/* It says itself what took too long. */
 	leaq	cost_from_disk(%rip), %rbx
 	call	forked
@@ -2727,7 +2734,7 @@ broken_wait:
 	/* So does this one say what a thread that was stopped did not keep. */
 	leaq	traced_from_disk(%rip), %rbx
 	call	forked
-	movl	$55, %ebx
+	movl	$119, %ebx
 	cmpl	$0x700, %eax
 	jne	failed
 5:
@@ -7908,6 +7915,16 @@ from_disk:
 	movl	$56, %ebx
 	jmp	failed
 
+/* Another runs the program that asks for memory in certain places. */
+places_from_disk:
+	movl	$59, %eax		/* execve */
+	leaq	places_path(%rip), %rdi
+	leaq	places_arguments(%rip), %rsi
+	xorl	%edx, %edx
+	syscall
+	movl	$56, %ebx
+	jmp	failed
+
 /* Its last child runs the program that times the kernel's answers, for a tenth of the rounds. */
 cost_from_disk:
 	movl	$59, %eax		/* execve */
@@ -12354,6 +12371,8 @@ numbers_path:
 	.asciz	"/image/numbers.txt"
 image_program:
 	.asciz	"/image/init"
+places_path:
+	.asciz	"/image/places"
 cost_path:
 	.asciz	"/image/cost"
 traced_path:
@@ -13305,6 +13324,8 @@ link_wait:
 	.balign	8
 own_arguments:
 	.quad	0, 0, 0
+places_arguments:
+	.quad	places_path, 0
 cost_arguments:
 	.quad	cost_path, cost_check, 0
 traced_arguments:
