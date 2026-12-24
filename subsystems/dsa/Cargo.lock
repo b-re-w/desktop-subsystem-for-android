@@ -517,6 +517,7 @@ dependencies = [
  "dsa-guest-transport",
  "dsa-host-core",
  "dsx-files",
+ "dsx-process",
  "dsx-protocol",
  "dsx-protocol-schema",
  "dsx-shell",

@@ -10149,8 +10149,8 @@ fn fr46_a_shell_is_asked_for_over_the_control_channel_and_has_a_connection_of_it
     let link = session.open_shell(&plain("false")).unwrap();
     let passing = thread::spawn(move || dsa_host_core::terminal::pass(Box::new(client), link));
     let mut input = dsx_process::shell_client::ShellStream::new(Box::new(program));
-    let mut keys = input.input().unwrap();
-    dsx_process::console::TerminalInput::write(&mut keys, b"\x03").unwrap();
+    let keys = input.input().unwrap();
+    dsx_process::console::TerminalInput::write(&keys, b"\x03").unwrap();
     assert_eq!(
         input.reply(),
         Ok(dsx_process::shell_client::ShellReply::Exited {
@@ -10209,8 +10209,8 @@ fn fr46_a_key_for_an_open_shell_wakes_a_frozen_guest() {
     let passing = thread::spawn(move || dsa_host_core::terminal::pass(Box::new(client), link));
     session.freeze().expect("the guest is frozen");
     let stream = dsx_process::shell_client::ShellStream::new(Box::new(program));
-    let mut keys = stream.input().unwrap();
-    dsx_process::console::TerminalInput::write(&mut keys, b"a").unwrap();
+    let keys = stream.input().unwrap();
+    dsx_process::console::TerminalInput::write(&keys, b"a").unwrap();
     assert!(session.wait_for(SessionState::Active, WAIT));
     drop((keys, stream));
     passing.join().unwrap().unwrap();

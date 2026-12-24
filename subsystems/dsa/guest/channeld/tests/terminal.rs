@@ -1,21 +1,26 @@
 //! The shells of the host's terminal, from the daemon's side to the shell host's own process.
 #![cfg(target_os = "linux")]
 
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 use dsa_guest_channeld::shell_host::Terminals;
 use dsa_guest_channeld::to_host::{self, FromGuest};
 use dsa_guest_transport::host::framed;
+use dsa_host_core::terminal::{pass, ShellLink};
 use dsa_protocol::control::envelope::Body;
 use dsa_protocol::control::{Envelope, ShellClose, ShellInput, ShellOpen, ShellResize};
-use dsa_transport::Connection;
+use dsa_protocol::SHELL_INPUT_WINDOW;
+use dsa_transport::{Connection, TransportError};
+use dsx_process::console::TerminalInput;
+use dsx_process::shell_client::{ShellReply, ShellStream};
 
 const WAIT: Duration = Duration::from_secs(20);
 
@@ -34,6 +39,7 @@ fn to_its_end(shell: &mut dyn Connection) -> (Vec<u8>, i32) {
     loop {
         match next(shell) {
             Body::ShellOutput(output) => wrote.extend(output.data),
+            Body::ShellInputTaken(_) => {}
             Body::ShellExited(exited) => return (wrote, exited.exit_code),
             other => panic!("a shell said {other:?}"),
         }
@@ -121,20 +127,162 @@ impl Rig {
         assert_eq!(next(&mut *shell), asked);
         shell
     }
+
+    /// A shell with the host's service between it and a command line, as `dsa shell` has it.
+    fn attach(&self, command: &[&str], pty: bool) -> (ShellStream, Passing) {
+        let shell = ShellLink::new(1, self.open(1, command, pty));
+        let (program, service) = UnixStream::pair().unwrap();
+        let service = framed(service.into());
+        let passing = std::thread::spawn(move || pass(service, shell));
+        (ShellStream::new(framed(program.into())), passing)
+    }
 }
 
-// One test: the shell host finds the daemon by a name of the whole computer.
+type Passing = JoinHandle<Result<(), TransportError>>;
+
+/// More than anything between a command line and a program holds.
+const MUCH: usize = 64 * SHELL_INPUT_WINDOW;
+
+/// All a shell writes until `what` is in it.
+fn until(shell: &mut ShellStream, what: &str) -> String {
+    let mut wrote = String::new();
+    while !wrote.contains(what) {
+        match shell.reply().unwrap() {
+            ShellReply::Output { data, .. } => wrote.push_str(&String::from_utf8_lossy(&data)),
+            end => panic!("the shell ended with {end:?} after {wrote:?}"),
+        }
+    }
+    wrote
+}
+
+/// The process whose number is the first line of `wrote`.
+fn process(wrote: &str) -> OwnedFd {
+    let number: libc::pid_t = wrote.lines().next().unwrap().trim().parse().unwrap();
+    // SAFETY: takes no pointer and gives a new descriptor.
+    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, number, 0) };
+    assert!(fd >= 0, "{}", std::io::Error::last_os_error());
+    // SAFETY: just made, and nobody else has it.
+    unsafe { OwnedFd::from_raw_fd(fd as i32) }
+}
+
+/// Sleeps until the process has ended.
+fn ends(process: &OwnedFd) {
+    let mut wait = libc::pollfd {
+        fd: process.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: one valid pollfd.
+    let ready = unsafe { libc::poll(&mut wait, 1, WAIT.as_millis() as i32) };
+    assert_eq!(ready, 1, "the guest's command still runs");
+}
+
+#[test]
+fn fr46_a_command_line_that_is_killed_ends_a_command_that_reads_nothing() {
+    let rig = rig(true);
+    for pty in [false, true] {
+        let script = "echo $$; exec sleep 1000";
+        let (mut shell, passing) = rig.attach(&["sh", "-c", script], pty);
+        let process = process(&until(&mut shell, "\n"));
+        shell.input().unwrap().write(&vec![b'\n'; MUCH]).unwrap();
+        drop(shell);
+        ends(&process);
+        passing.join().unwrap().unwrap();
+    }
+}
+
+#[test]
+fn fr46_a_file_larger_than_every_window_comes_through_cat_byte_for_byte() {
+    let rig = rig(true);
+    let (mut shell, passing) = rig.attach(&["cat"], false);
+    let file: Vec<u8> = (0..MUCH as u32 + 5)
+        .map(|at| (at ^ (at >> 9)) as u8)
+        .collect();
+    let input = shell.input().unwrap();
+    let sent = file.clone();
+    let reads = std::thread::spawn(move || {
+        let mut left = &sent[..];
+        while !left.is_empty() {
+            // As the command line reads its standard input: what there is room for.
+            let part = input.room().unwrap().min(left.len());
+            input.write(&left[..part]).unwrap();
+            left = &left[part..];
+        }
+        input.end().unwrap();
+    });
+    let mut came = Vec::new();
+    let end = loop {
+        match shell.reply().unwrap() {
+            ShellReply::Output { data, .. } => came.extend(data),
+            end => break end,
+        }
+    };
+    reads.join().unwrap();
+    assert_eq!(
+        end,
+        ShellReply::Exited {
+            code: 0,
+            error: None
+        }
+    );
+    assert!(came == file, "{} bytes of {}", came.len(), file.len());
+    drop(shell);
+    passing.join().unwrap().unwrap();
+}
+
+#[test]
+fn fr46_a_size_reaches_a_command_that_reads_nothing_while_input_waits() {
+    let rig = rig(true);
+    let script = "stty raw -echo; trap 'stty size; exit 5' WINCH; echo ready; \
+                  while :; do sleep 0.1; done";
+    let (mut shell, passing) = rig.attach(&["sh", "-c", script], true);
+    until(&mut shell, "ready");
+    let input = shell.input().unwrap();
+    input.write(&vec![b'a'; MUCH]).unwrap();
+    input.resize(50, 132).unwrap();
+    until(&mut shell, "50 132");
+    assert_eq!(
+        shell.reply().unwrap(),
+        ShellReply::Exited {
+            code: 5,
+            error: None
+        }
+    );
+    drop(shell);
+    passing.join().unwrap().unwrap();
+}
+
+#[test]
+fn fr46_a_command_line_that_reads_no_output_holds_up_neither_input_nor_its_leaving() {
+    let rig = rig(true);
+    let script = "echo $$; exec yes";
+    let (mut shell, passing) = rig.attach(&["sh", "-c", script], false);
+    let process = process(&until(&mut shell, "\n"));
+    // Nothing reads what `yes` writes from here on.
+    let input = shell.input().unwrap();
+    input.write(&vec![b'a'; MUCH]).unwrap();
+    input.resize(50, 132).unwrap();
+    drop(shell);
+    ends(&process);
+    passing.join().unwrap().unwrap();
+}
+
 #[test]
 fn fr46_each_shell_has_a_connection_of_its_own_and_none_holds_another_up() {
     let rig = rig(true);
-    // One that never reads its input is given more than anything on the way holds.
+    // One that never reads its input has as much of it waiting as the host may send.
     let mut deaf = rig.open(1, &["sleep", "1000"], false);
-    let mut to_deaf = deaf.try_clone_sender().unwrap();
-    let stuck = std::thread::spawn(move || {
-        let data = vec![b'a'; 64 << 10];
-        let input = frame(Body::ShellInput(ShellInput { shell_id: 1, data }));
-        while to_deaf.send(&input).is_ok() {}
-    });
+    let data = vec![b'a'; SHELL_INPUT_WINDOW];
+    let input = frame(Body::ShellInput(ShellInput { shell_id: 1, data }));
+    deaf.send(&input).unwrap();
+    let mut taken = 0;
+    while taken < SHELL_INPUT_WINDOW {
+        match next(&mut *deaf) {
+            Body::ShellInputTaken(part) => taken += part.count as usize,
+            other => panic!("a shell said {other:?}"),
+        }
+    }
+    deaf.send(&input).unwrap();
 
     let mut failing = rig.open(2, &["false"], false);
     assert_eq!(to_its_end(&mut *failing), (Vec::new(), 1));
@@ -177,10 +325,16 @@ fn fr46_each_shell_has_a_connection_of_its_own_and_none_holds_another_up() {
     // The host's side of the deaf one leaves: it is hung up although it reads nothing, and init
     // stops the shell host after it. The next shell starts it again.
     deaf.close();
-    stuck.join().unwrap();
     let mut next_one = rig.open(5, &["sh", "-c", "exit 3"], false);
     assert_eq!(to_its_end(&mut *next_one), (Vec::new(), 3));
     drop(next_one);
+
+    // A host that sends more than it may is hung up on.
+    let mut rude = rig.open(6, &["sleep", "1000"], false);
+    let data = vec![b'a'; 3 * SHELL_INPUT_WINDOW];
+    rude.send(&frame(Body::ShellInput(ShellInput { shell_id: 6, data })))
+        .unwrap();
+    assert_eq!(rude.recv(Some(WAIT)), Err(TransportError::Closed));
 }
 
 #[test]

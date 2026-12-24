@@ -188,6 +188,13 @@ impl AndroidUser for FakeAndroid {
                 messages.change(|all| all.push(told.clone()));
                 match told {
                     Said::ShellInput(input) => {
+                        say(
+                            &mut guest,
+                            Said::ShellInputTaken(control::ShellInputTaken {
+                                count: input.data.len() as u32,
+                                ..Default::default()
+                            }),
+                        );
                         say(&mut guest, output(input.data, false));
                         if !pty {
                             say(&mut guest, output(b"read".to_vec(), true));
@@ -506,7 +513,7 @@ pub fn shell_carries_input_output_and_size(make: MakeLocal<'_>) {
         *android.shells_opened.lock().unwrap(),
         [shell_spec(&[], true)]
     );
-    let mut input = shell.input().expect("a handle for the terminal's input");
+    let input = shell.input().expect("a handle for the terminal's input");
     // Ctrl+C is a byte like any other: the guest's terminal makes it a signal.
     input.write(b"ls\r\x03").unwrap();
     assert_eq!(
@@ -559,7 +566,7 @@ pub fn shell_gives_the_exit_code(make: MakeLocal<'_>) {
             .open_shell(&shell_spec(&["cat"], false))
             .unwrap(),
     );
-    let mut input = cat.input().unwrap();
+    let input = cat.input().unwrap();
     input.write(b"\x00\xff\r\n").unwrap();
     input.end().unwrap();
     assert_eq!(

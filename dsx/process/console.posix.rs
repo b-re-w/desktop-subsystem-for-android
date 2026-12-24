@@ -69,7 +69,7 @@ extern "C" fn on_resize(_: libc::c_int) {
 /// Carries standard input's bytes to the shell on a thread of its own and ends its input when
 /// standard input ends; with a terminal (`pty`), also each change of the window's size.
 pub fn carry_input(input: impl TerminalInput, pty: bool) {
-    let input = std::sync::Arc::new(std::sync::Mutex::new(input));
+    let input = std::sync::Arc::new(input);
     if pty {
         if let Some(mut sizes) = resize_events() {
             let input = std::sync::Arc::clone(&input);
@@ -77,7 +77,7 @@ pub fn carry_input(input: impl TerminalInput, pty: bool) {
                 let mut byte = [0u8; 64];
                 while matches!(sizes.read(&mut byte), Ok(n) if n > 0) {
                     if let Some((rows, cols)) = size() {
-                        if lock(&input).resize(rows, cols).is_err() {
+                        if input.resize(rows, cols).is_err() {
                             return;
                         }
                     }
@@ -85,13 +85,7 @@ pub fn carry_input(input: impl TerminalInput, pty: bool) {
             });
         }
     }
-    std::thread::spawn(move || {
-        if carry_bytes(&mut std::io::stdin().lock(), |bytes| {
-            lock(&input).write(bytes)
-        }) {
-            let _ = lock(&input).end();
-        }
-    });
+    std::thread::spawn(move || carry_bytes(&mut std::io::stdin().lock(), &*input));
 }
 
 /// The read end of a pipe that gets a byte at each `SIGWINCH`.
@@ -111,8 +105,4 @@ fn resize_events() -> Option<std::fs::File> {
     }
     // SAFETY: the read end, owned by the returned file from now on.
     Some(unsafe { std::fs::File::from_raw_fd(fds[0]) })
-}
-
-fn lock<T>(input: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    input.lock().unwrap_or_else(|e| e.into_inner())
 }

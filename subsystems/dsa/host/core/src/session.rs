@@ -9751,8 +9751,10 @@ impl Worker {
                 .shared
                 .shells
                 .opened(refused.shell_id, Err(refused.error)),
-            Some(Body::ShellOutput(_)) => {
-                eprintln!("control channel: dropping a shell's output, which has its own connection");
+            Some(Body::ShellOutput(_)) | Some(Body::ShellInputTaken(_)) => {
+                eprintln!(
+                    "control channel: dropping a shell's word, which has a connection of its own"
+                );
             }
             Some(Body::UserAuthRequest(request)) => self.user_auth_request(request),
             Some(Body::InstallCheck(check)) => self.install_check(check),

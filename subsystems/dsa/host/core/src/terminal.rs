@@ -9,7 +9,9 @@
 //! handshake ([`SHELL_PORT`]). [`pass`] then carries what the terminal and the shell say to each
 //! other. Nothing gathers in between: a terminal that takes no more holds up its own shell, and
 //! a shell that reads nothing its own terminal, and neither the control channel, on which
-//! Android's windows and input depend.
+//! Android's windows and input depend. The terminal's program sends only as much input as the
+//! guest said that the shell took ([`dsa_protocol::SHELL_INPUT_WINDOW`]), and the guest always
+//! reads, so [`pass`] always reads too, and hears at once that the program is gone.
 
 use std::any::Any;
 use std::collections::HashMap;
@@ -168,6 +170,9 @@ fn to_client(body: Option<Body>) -> Option<envelope::Body> {
             data: output.data,
             stderr: output.stderr,
         }),
+        Body::ShellInputTaken(taken) => {
+            envelope::Body::ShellInputTaken(types::ShellInputTaken { count: taken.count })
+        }
         Body::ShellExited(exited) => envelope::Body::ShellExited(types::ShellExited {
             exit_code: exited.exit_code,
             error: exited.error,
@@ -328,8 +333,10 @@ mod tests {
     }
 
     use dsa_transport::memory::connection_pair;
+    use dsa_transport::Closer;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
+    use std::time::Duration;
 
     #[test]
     fn fr46_the_guest_answers_for_the_shell_it_was_asked_for() {
@@ -446,6 +453,12 @@ mod tests {
                 stderr: true,
             })))
             .unwrap();
+        guest
+            .send(&encode(Body::ShellInputTaken(control::ShellInputTaken {
+                shell_id: 3,
+                count: 40_000,
+            })))
+            .unwrap();
         guest.send(&ending(1)).unwrap();
         assert_eq!(
             heard(&mut program),
@@ -453,6 +466,10 @@ mod tests {
                 data: b"err".to_vec(),
                 stderr: true
             })
+        );
+        assert_eq!(
+            heard(&mut program),
+            envelope::Body::ShellInputTaken(types::ShellInputTaken { count: 40_000 })
         );
         // The program hears the end although it still sends to a shell that is gone.
         say(
@@ -486,6 +503,120 @@ mod tests {
         );
         assert_eq!(guest.recv(None), Err(TransportError::Closed));
         drop(program);
+        passing.join().unwrap().unwrap();
+    }
+
+    /// A terminal's program that takes one message each time it is let.
+    struct Slow {
+        connection: Box<dyn Connection>,
+        /// Told when a message is on its way to the program.
+        sends: Sender<()>,
+        lets: Arc<Mutex<Receiver<()>>>,
+    }
+
+    struct SlowSender {
+        sender: Box<dyn FrameSender>,
+        sends: Sender<()>,
+        lets: Arc<Mutex<Receiver<()>>>,
+    }
+
+    impl FrameSender for SlowSender {
+        fn send(&mut self, frame: &[u8]) -> Result<(), TransportError> {
+            let _ = self.sends.send(());
+            let let_through = self.lets.lock().unwrap().recv();
+            let_through.map_err(|_| TransportError::Closed)?;
+            self.sender.send(frame)
+        }
+    }
+
+    impl Connection for Slow {
+        fn send(&mut self, frame: &[u8]) -> Result<(), TransportError> {
+            self.connection.send(frame)
+        }
+        fn recv(&mut self, timeout: Option<Duration>) -> Result<Vec<u8>, TransportError> {
+            self.connection.recv(timeout)
+        }
+        fn close(&mut self) {
+            self.connection.close();
+        }
+        fn try_clone_sender(&self) -> Option<Box<dyn FrameSender>> {
+            Some(Box::new(SlowSender {
+                sender: self.connection.try_clone_sender()?,
+                sends: self.sends.clone(),
+                lets: Arc::clone(&self.lets),
+            }))
+        }
+        fn closer(&self) -> Result<Closer, TransportError> {
+            self.connection.closer()
+        }
+    }
+
+    /// A shell's connection that counts what was read of it.
+    struct Counted(Box<dyn Connection>, Arc<AtomicUsize>);
+
+    impl Connection for Counted {
+        fn send(&mut self, frame: &[u8]) -> Result<(), TransportError> {
+            self.0.send(frame)
+        }
+        fn recv(&mut self, timeout: Option<Duration>) -> Result<Vec<u8>, TransportError> {
+            let frame = self.0.recv(timeout)?;
+            self.1.fetch_add(1, Ordering::SeqCst);
+            Ok(frame)
+        }
+        fn close(&mut self) {
+            self.0.close();
+        }
+        fn try_clone_sender(&self) -> Option<Box<dyn FrameSender>> {
+            self.0.try_clone_sender()
+        }
+        fn closer(&self) -> Result<Closer, TransportError> {
+            self.0.closer()
+        }
+    }
+
+    #[test]
+    fn fr46_a_program_that_reads_no_output_has_none_gathered_for_it_and_is_still_heard() {
+        let ((mut program, client), (shell, mut guest)) = (connection_pair(), connection_pair());
+        let ((sends, sending), (lets, let_through)) = (channel(), channel());
+        let client = Slow {
+            connection: Box::new(client),
+            sends,
+            lets: Arc::new(Mutex::new(let_through)),
+        };
+        let read = Arc::new(AtomicUsize::new(0));
+        let shell = Counted(Box::new(shell), Arc::clone(&read));
+        let link = ShellLink::new(3, Box::new(shell));
+        let passing = std::thread::spawn(move || pass(Box::new(client), link));
+        for _ in 0..5 {
+            guest
+                .send(&encode(Body::ShellOutput(control::ShellOutput {
+                    shell_id: 3,
+                    data: vec![b'y'; 8192],
+                    stderr: false,
+                })))
+                .unwrap();
+        }
+        for taken in 1..=3 {
+            sending.recv().unwrap();
+            // Nothing is read of the shell beyond what is on its way to the program.
+            assert_eq!(read.load(Ordering::SeqCst), taken);
+            if taken < 3 {
+                lets.send(()).unwrap();
+            }
+        }
+        // What the program says still gets there, and so does its leaving.
+        say(
+            &mut program,
+            envelope::Body::ShellInput(types::ShellInput { data: vec![3] }),
+        );
+        let frame = guest.recv(None).unwrap();
+        assert!(matches!(
+            dsa_protocol::decode(&frame).unwrap().body,
+            Some(Body::ShellInput(_))
+        ));
+        drop(program);
+        drop(lets);
+        assert_eq!(guest.recv(None), Err(TransportError::Closed));
         passing.join().unwrap().unwrap();
     }
 

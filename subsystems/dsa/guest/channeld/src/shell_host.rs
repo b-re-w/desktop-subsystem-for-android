@@ -15,8 +15,10 @@
 //!    lets no domain of its own connect to one of the vendor's, nor the other way round.
 //! 3. The daemon hands the `ShellOpen` and the connection to the shell host, which carries the
 //!    shell on it alone from then on: `ShellInput`, `ShellResize` and `ShellClose` from the
-//!    host, `ShellOutput` and `ShellExited` to it. The end of the connection hangs the shell
-//!    up (`SIGHUP` to its process group).
+//!    host, `ShellOutput`, `ShellInputTaken` and `ShellExited` to it. The connection is always
+//!    read: input the shell does not take waits beside it, at most [`SHELL_INPUT_WINDOW`] bytes,
+//!    since the host sends no more. So a size is followed whatever input waits, and the end of the
+//!    connection hangs the shell up at once.
 //! 4. The shell host says when a shell has ended. After the last one the daemon has init stop
 //!    it, so nothing stays resident.
 //!
@@ -26,7 +28,7 @@
 
 use std::fs::File;
 use std::io;
-use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::process::Command;
@@ -35,7 +37,8 @@ use std::time::Duration;
 
 use dsa_guest_transport::host::{borrowed, framed};
 use dsa_protocol::control::envelope::Body;
-use dsa_protocol::control::{Envelope, ShellExited, ShellOpen, ShellOutput};
+use dsa_protocol::control::{Envelope, ShellExited, ShellInputTaken, ShellOpen, ShellOutput};
+use dsa_protocol::SHELL_INPUT_WINDOW;
 use dsa_transport::{Connection, TransportError};
 use dsx_files::passing::{Passing, LONGEST};
 use dsx_shell::{Said, NOT_STARTED};
@@ -403,7 +406,6 @@ pub fn run(socket: &Path) -> io::Result<()> {
 /// Runs one shell until it has ended and the host has heard so, or until the host leaves.
 fn serve(open: ShellOpen, socket: OwnedFd) -> io::Result<()> {
     let id = open.shell_id;
-    let waits = socket.try_clone()?;
     let mut host = framed(socket);
     let sender = host
         .try_clone_sender()
@@ -416,13 +418,17 @@ fn serve(open: ShellOpen, socket: OwnedFd) -> io::Result<()> {
                 data,
                 stderr,
             })),
+            Said::Taken(count) => frame(Body::ShellInputTaken(ShellInputTaken {
+                shell_id: id,
+                count: count as u32,
+            })),
             Said::Exited(code) => exited(id, code, String::new()),
         };
         lock(&sender).send(&frame).map_err(io::Error::other)
     };
     let cells = |count: u32| u16::try_from(count).unwrap_or(u16::MAX);
     let terminal = open.pty.then(|| (cells(open.rows), cells(open.cols)));
-    let mut shell = match dsx_shell::start(command(&open), terminal, say) {
+    let mut shell = match dsx_shell::start(command(&open), terminal, SHELL_INPUT_WINDOW, say) {
         Ok(shell) => shell,
         Err(why) => {
             let why = format!("Android could not start a shell: {why}");
@@ -438,19 +444,20 @@ fn serve(open: ShellOpen, socket: OwnedFd) -> io::Result<()> {
             Err(TransportError::Timeout) => continue,
             Err(_) => break,
         };
-        let taken = match body(&frame) {
-            Some(Body::ShellInput(input)) => shell.write(&input.data, Some(waits.as_fd())),
+        match body(&frame) {
+            Some(Body::ShellInput(input)) => {
+                if let Err(why) = shell.write(&input.data) {
+                    eprintln!("a shell of the host's terminal is hung up: {why}");
+                    break;
+                }
+            }
+            // One that ended meanwhile has no size.
             Some(Body::ShellResize(size)) => {
-                // One that ended meanwhile has no size.
                 let _ = shell.resize(cells(size.rows), cells(size.cols));
-                Ok(())
             }
             Some(Body::ShellClose(close)) if close.hang_up => break,
-            Some(Body::ShellClose(_)) => shell.end_input(Some(waits.as_fd())),
-            _ => Ok(()),
-        };
-        if taken.is_err() {
-            break;
+            Some(Body::ShellClose(_)) => shell.end_input(),
+            _ => {}
         }
     }
     // The host's side left: after the shell's end, or its terminal was closed.

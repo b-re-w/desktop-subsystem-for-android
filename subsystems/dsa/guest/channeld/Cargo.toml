@@ -35,3 +35,5 @@ libc = "0.2"
 dsa-protocol-schema.workspace = true
 # The host's DNS service, which the guest's DNS stub is tested against.
 dsa-host-core.workspace = true
+# The host's command line at the other end of a shell.
+dsx-process.workspace = true

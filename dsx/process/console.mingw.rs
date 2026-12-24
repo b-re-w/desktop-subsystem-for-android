@@ -3,7 +3,9 @@
 //! Raw input turns off line editing, echo and Ctrl+C handling, and turns on virtual terminal
 //! input, so every key (Ctrl+C as byte 3, the arrows as escape sequences) goes to the guest's
 //! terminal as it is. The console's input records carry both the keys and each change of the
-//! window's size, so one blocking read takes both: nothing looks at the size on a timer.
+//! window's size, so one blocking read takes both: nothing looks at the size on a timer. The
+//! sizes come in line behind the keys, so the keys that the shell has no room for are taken out of
+//! the console and kept, up to a bound, for a size behind them to go out at once.
 
 use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::System::Console::{
@@ -85,19 +87,16 @@ impl Drop for Raw {
 
 /// Carries the console's keys and size changes (`pty`), or standard input's bytes, to the
 /// shell on a thread of its own, and ends the shell's input when standard input ends.
-pub fn carry_input(mut input: impl TerminalInput, pty: bool) {
+pub fn carry_input(input: impl TerminalInput, pty: bool) {
     std::thread::spawn(move || {
         if !pty {
-            if carry_bytes(&mut std::io::stdin().lock(), |bytes| input.write(bytes)) {
-                let _ = input.end();
-            }
-            return;
+            return carry_bytes(&mut std::io::stdin().lock(), &input);
         }
         let console = handle(STD_INPUT_HANDLE);
         // SAFETY: zero is a valid INPUT_RECORD.
         let mut records: [INPUT_RECORD; 64] = unsafe { std::mem::zeroed() };
         let mut units: Vec<u16> = Vec::new();
-        loop {
+        while input.keeps_more() {
             let mut count = 0;
             // SAFETY: the console's input handle, a buffer of 64 records, and an out count;
             // the call waits until at least one record comes.
