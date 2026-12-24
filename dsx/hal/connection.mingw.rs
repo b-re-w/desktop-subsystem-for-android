@@ -1,6 +1,6 @@
 //! What Windows says of the connection it reaches the internet by.
 
-use super::{Address, Back, Carrier, Connection, Wake, MOST_BARS};
+use super::{Address, Carrier, Connection, Wake, MOST_BARS};
 use dsx_kernel::networks::Networks;
 use std::ffi::c_void;
 use windows::Networking::Connectivity::{
@@ -94,39 +94,6 @@ impl Watch {
 impl Drop for Watch {
     fn drop(&mut self) {
         if let Some(status) = self.status {
-            let _ = NetworkInformation::RemoveNetworkStatusChanged(status);
-        }
-    }
-}
-
-/// Has Windows call when the internet is reached, which it finds out by asking for it. A network
-/// that stayed while what is behind it was away changes nothing else.
-pub(super) struct Internet(Option<i64>);
-
-impl Internet {
-    pub(super) fn new(back: Back) -> Self {
-        let status = NetworkInformation::NetworkStatusChanged(
-            &NetworkStatusChangedEventHandler::new(move |_| {
-                let reached = NetworkInformation::GetInternetConnectionProfile();
-                if reached.is_ok_and(|it| reaches_internet(&it)) {
-                    back();
-                }
-                Ok(())
-            }),
-        );
-        Self(
-            status
-                .inspect_err(|error| {
-                    eprintln!("connection: Windows tells of no return of the internet: {error}");
-                })
-                .ok(),
-        )
-    }
-}
-
-impl Drop for Internet {
-    fn drop(&mut self) {
-        if let Some(status) = self.0 {
             let _ = NetworkInformation::RemoveNetworkStatusChanged(status);
         }
     }

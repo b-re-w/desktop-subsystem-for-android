@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -15,7 +15,7 @@ use dsa_host_core::update::service::{
     open_updates, open_updates_or_disable, Download, DownloadAnnouncer, UpdateCheck, UpdateChecker,
     UpdateNotices, Updates, UpdatesConfig, FIRST_CHECK_DELAY, FIRST_IMAGE_RETRY, SETTINGS_RECHECK,
 };
-use dsa_host_core::update::store::{Fetch, FetchError};
+use dsa_host_core::update::store::Fetch;
 use dsa_host_core::update::versions::{AndroidVersions, Channel};
 use ed25519_dalek::{Signer, SigningKey};
 use sha2::{Digest, Sha256};
@@ -299,17 +299,12 @@ fn settings() -> UpdateSettings {
 
 /// A server whose signed list offers 16.0.2.
 fn server_of_a_newer_image() -> Counting {
-    server_of("16.0.2", 16, 2, vec![16])
-}
-
-/// A server whose signed list supports `supported` and offers the image `version`.
-fn server_of(version: &str, major: u32, build: u64, supported: Vec<u32>) -> Counting {
-    let contents = format!("image {version}").into_bytes();
-    let url = format!("mem://images/{version}/system.vhdx");
+    let contents = b"image 16.0.2".to_vec();
+    let url = "mem://images/16.0.2/system.vhdx".to_string();
     let entry = ImageEntry {
-        version: version.into(),
-        android_major: major,
-        build,
+        version: "16.0.2".into(),
+        android_major: 16,
+        build: 2,
         files: vec![FileEntry {
             name: "system.vhdx".into(),
             url: url.clone(),
@@ -319,7 +314,7 @@ fn server_of(version: &str, major: u32, build: u64, supported: Vec<u32>) -> Coun
     };
     let list = serde_json::to_vec(&Manifest {
         format: FORMAT,
-        supported_majors: supported,
+        supported_majors: vec![16],
         images: vec![entry],
     })
     .unwrap();
@@ -472,107 +467,27 @@ fn fr14_first_image_failure_tells_when_it_retries() {
     assert!(rig.checker.next_check() >= rig.base + FIRST_IMAGE_RETRY);
 }
 
-/// The computer's network with a server behind it, which a test takes away and brings back as
-/// the host's own word does.
-struct Network {
-    up: AtomicBool,
-    server: Counting,
-    check_now: Arc<dsa_host_core::update::service::CheckNow>,
-}
-
-impl Network {
-    fn comes_back(&self) {
-        self.up.store(true, Ordering::SeqCst);
-        self.check_now.network_back();
-    }
-    fn calls(&self) -> usize {
-        self.server.calls.load(Ordering::Relaxed)
-    }
-}
-
-impl Fetch for Network {
-    fn fetch(&self, url: &str, out: &mut dyn Write) -> Result<u64, String> {
-        self.server.fetch(url, out)
-    }
-    fn download(&self, url: &str, out: &mut dyn Write) -> Result<u64, FetchError> {
-        if self.up.load(Ordering::SeqCst) {
-            return self.server.download(url, out);
-        }
-        self.server.calls.fetch_add(1, Ordering::Relaxed);
-        Err(FetchError::Network(format!("{url}: no server was reached")))
-    }
-}
-
-/// A computer that runs Android 16, whose user has just chosen 17.
-fn seventeen_chosen() -> Rig {
-    let rig = rig(true);
+#[test]
+fn fr14_a_chosen_version_that_cannot_be_downloaded_is_tried_again_soon_and_told() {
+    let mut rig = rig(true);
     rig.updates.store.follow_supported(&[16, 17]).unwrap();
     rig.updates
         .store
         .choose_retrying(Channel::Major(17), false)
         .unwrap();
-    rig.updates.check_now.request();
-    rig
-}
-
-#[test]
-fn fr14_a_chosen_version_the_network_failed_comes_when_the_network_is_back() {
-    let mut rig = seventeen_chosen();
-    let network = Network {
-        up: AtomicBool::new(false),
-        server: server_of("17.0.1", 17, 2, vec![16, 17]),
-        check_now: Arc::clone(&rig.updates.check_now),
-    };
     let bell = dsa_host_core::queue::Bell::new();
     rig.updates.notices.ring_on_change(&bell);
-    assert!(rig.checker.tick(rig.base, &network));
+    rig.updates.check_now.request();
+    assert!(rig.checker.tick(rig.base, &Counting::nothing()));
     let notice = rig.updates.notices.get().unwrap();
-    assert!(notice.contains("network is back"), "{notice}");
+    assert!(
+        notice.contains("could not be downloaded yet") && notice.contains("in 5 minutes"),
+        "{notice}"
+    );
+    assert!(rig.checker.next_check() < rig.base + FIRST_IMAGE_RETRY * 2);
     let mut seen = 0;
     bell.wait_until(&mut seen, Some(Instant::now()));
     assert_ne!(seen, 0, "a watch of the status hears of the notice");
-
-    // No time that passes tries again, short of the regular check.
-    let tried = network.calls();
-    assert!(!rig
-        .checker
-        .tick(rig.base + Duration::from_secs(12 * 3600), &network));
-    assert_eq!(network.calls(), tried);
-
-    let soon = rig.base + Duration::from_secs(1);
-    network.comes_back();
-    assert!(rig.checker.tick(soon, &network), "tried at once");
-    let state = rig.updates.store.state().unwrap();
-    assert_eq!(state.current.android_major, 17);
-    // Nothing waits any more, so another network changes nothing.
-    let tried = network.calls();
-    network.comes_back();
-    assert!(!rig.checker.tick(soon, &network));
-    assert_eq!(network.calls(), tried);
-}
-
-#[test]
-fn fr14_what_the_network_did_not_fail_waits_for_the_list_or_the_user() {
-    let mut rig = seventeen_chosen();
-    // The server answers that the file is not there.
-    let network = Network {
-        up: AtomicBool::new(true),
-        server: Counting::nothing(),
-        check_now: Arc::clone(&rig.updates.check_now),
-    };
-    assert!(rig.checker.tick(rig.base, &network));
-    let notice = rig.updates.notices.get().unwrap();
-    assert!(notice.contains("next reads the release list"), "{notice}");
-    let day = Duration::from_secs(24 * 3600);
-    assert!(rig.checker.next_check() >= rig.base + day);
-
-    let soon = rig.base + Duration::from_secs(1);
-    network.comes_back();
-    assert!(!rig.checker.tick(soon, &network), "no network mends it");
-    let tried = network.calls();
-    rig.updates.check_now.request();
-    assert!(rig.checker.tick(soon, &network), "the user chose again");
-    assert!(network.calls() > tried);
 }
 
 #[test]

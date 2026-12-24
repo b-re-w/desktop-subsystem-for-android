@@ -861,9 +861,7 @@ impl ProgramUpdates {
         if let Err(failure) = download_checked(&expected, &staging, &*self.fetch, &mut |_| {}) {
             let _ = fs::remove_file(&staging);
             return Err(match failure {
-                DownloadFailure::Download(why) | DownloadFailure::Network(why) => {
-                    ProgramError::Download(why)
-                }
+                DownloadFailure::Download(why) => ProgramError::Download(why),
                 DownloadFailure::Store(why) => ProgramError::Store(why),
             });
         }

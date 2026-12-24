@@ -123,13 +123,6 @@ pub(crate) fn host_now() -> std::io::Result<Vec<Network>> {
     host::now()
 }
 
-/// Whether one of `networks` leads to others. A cellular one has no gateway to name.
-fn lead_out(networks: &[(Network, String)]) -> bool {
-    networks
-        .iter()
-        .any(|(it, _)| it.gateway.is_some() || it.kind == Kind::Cellular)
-}
-
 /// The host's networks, followed for one guest.
 pub struct Networks {
     known: Arc<Mutex<Known>>,
@@ -141,31 +134,12 @@ impl Networks {
     /// `changed` is called, on a thread of the host's, when [`Networks::now`] says something else
     /// than before, until this is dropped.
     pub fn new(changed: impl Fn() + Send + Sync + 'static) -> Self {
-        Self::telling(move |_| changed())
-    }
-
-    /// As [`Networks::new`], but `changed` hears only the changes that leave the host with a
-    /// network that leads to others: one that came back, or another in its place.
-    pub fn leading_out(changed: impl Fn() + Send + Sync + 'static) -> Self {
-        Self::telling(move |networks| {
-            if lead_out(networks) {
-                changed();
-            }
-        })
-    }
-
-    fn telling(changed: impl Fn(&[(Network, String)]) + Send + Sync + 'static) -> Self {
         let known = Arc::<Mutex<Known>>::default();
         let watch = host::Watch::new({
             let known = known.clone();
             Box::new(move || {
                 if follow(&known) {
-                    let networks = known
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .networks
-                        .clone();
-                    changed(&networks);
+                    changed();
                 }
             })
         });
@@ -198,30 +172,5 @@ mod tests {
         assert_eq!(names.name(Kind::Cellular, 9), "rmnet0");
         assert_eq!(names.name(Kind::Wired, 12), "eth0");
         assert_eq!(names.name(Kind::Wifi, 7), "wlan0");
-    }
-
-    #[test]
-    fn fr14_a_network_leads_out_through_its_gateway_or_the_cellular_one() {
-        let of = |kind, gateway: Option<&str>| {
-            let network = Network {
-                address: "192.0.2.2".parse().unwrap(),
-                prefix: 24,
-                index: 1,
-                mtu: 1500,
-                kind,
-                gateway: gateway.map(|it| it.parse().unwrap()),
-                temporary: false,
-                deprecated: false,
-            };
-            (network, String::new())
-        };
-        // What is left when the cable is pulled, such as a network of virtual machines.
-        assert!(!lead_out(&[]));
-        assert!(!lead_out(&[of(Kind::Wired, None)]));
-        assert!(lead_out(&[
-            of(Kind::Wired, None),
-            of(Kind::Wifi, Some("192.0.2.1"))
-        ]));
-        assert!(lead_out(&[of(Kind::Cellular, None)]));
     }
 }

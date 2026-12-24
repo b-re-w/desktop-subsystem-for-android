@@ -5,7 +5,7 @@ use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::thread;
 
-use dsa_host_core::update::store::{Fetch, FetchError};
+use dsa_host_core::update::store::Fetch;
 use dsa_host_windows::https::WinHttpFetch;
 
 /// Answers one request with `status` and `body`, and returns the request line it got.
@@ -116,18 +116,6 @@ fn fr36_a_passkey_check_does_not_follow_a_redirect() {
     .unwrap_err();
     assert!(error.contains("redirect"), "{error}");
     server.join().unwrap();
-}
-
-#[test]
-fn fr14_a_download_says_whether_the_network_failed_it() {
-    let fetch = WinHttpFetch::default();
-    let (base, server) = serve_once("404 Not Found", b"none".to_vec());
-    let missing = fetch.download(&format!("{base}/image"), &mut Vec::new());
-    assert!(matches!(missing, Err(FetchError::Other(_))), "{missing:?}");
-    server.join().unwrap();
-    // Nothing listens there any more.
-    let nobody = fetch.download(&format!("{base}/image"), &mut Vec::new());
-    assert!(matches!(nobody, Err(FetchError::Network(_))), "{nobody:?}");
 }
 
 #[test]

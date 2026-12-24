@@ -26,30 +26,6 @@ use super::policy::{check_for, InstalledImage};
 use super::versions::{self, Channel, ChooseError, VersionReport};
 use super::{from_hex, to_hex, UpdateError};
 
-/// Why nothing was fetched.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum FetchError {
-    /// No server answered, or the answer stopped halfway: another try may work once the
-    /// computer's network is another or back.
-    Network(String),
-    /// Anything else, such as a server that says the file is not there, or a full disk.
-    Other(String),
-}
-
-impl std::fmt::Display for FetchError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            FetchError::Network(why) | FetchError::Other(why) => f.write_str(why),
-        }
-    }
-}
-
-impl From<String> for FetchError {
-    fn from(why: String) -> Self {
-        FetchError::Other(why)
-    }
-}
-
 /// Downloads a URL.
 pub trait Fetch {
     /// Writes the body of `url` to `out`, returning how many bytes were written.
@@ -65,12 +41,6 @@ pub trait Fetch {
     ) -> Result<u64, String> {
         let _ = user_agent;
         self.fetch(url, out)
-    }
-
-    /// As [`Fetch::fetch`], saying whether it was the network that failed. A fetcher that
-    /// reads from a network says so here.
-    fn download(&self, url: &str, out: &mut dyn Write) -> Result<u64, FetchError> {
-        self.fetch(url, out).map_err(FetchError::Other)
     }
 }
 
@@ -1292,8 +1262,6 @@ impl<W: Write> Write for Hashing<'_, W> {
 pub(crate) enum DownloadFailure {
     /// The download failed, or what arrived is not what the list describes.
     Download(String),
-    /// The network did not carry the file.
-    Network(String),
     /// Writing the file failed.
     Store(String),
 }
@@ -1331,10 +1299,9 @@ pub(crate) fn download_checked(
         list: file.list,
         progress,
     };
-    fetch.download(file.url, &mut writer).map_err(|e| match e {
-        FetchError::Network(e) => DownloadFailure::Network(format!("{}: {e}", file.name)),
-        FetchError::Other(e) => DownloadFailure::Download(format!("{}: {e}", file.name)),
-    })?;
+    fetch
+        .fetch(file.url, &mut writer)
+        .map_err(|e| DownloadFailure::Download(format!("{}: {e}", file.name)))?;
     writer.flush().map_err(|e| stored("writing", &e))?;
     let written = writer.written;
     let actual: [u8; 32] = writer.hash.finalize().into();
@@ -1378,7 +1345,6 @@ fn download(
     download_checked(&expected, &folder.join(&file.name), fetch, progress).map_err(|failure| {
         match failure {
             DownloadFailure::Download(why) => UpdateError::Download(why),
-            DownloadFailure::Network(why) => UpdateError::Network(why),
             DownloadFailure::Store(why) => UpdateError::Store(why),
         }
     })

@@ -7,7 +7,7 @@
 use std::io::Write;
 use std::path::Path;
 
-use dsa_host_core::update::store::{Fetch, FetchError};
+use dsa_host_core::update::store::Fetch;
 
 /// Fetches `https:` and `http:` URLs with curl, and `file:` URLs and paths directly.
 pub struct CurlFetch;
@@ -24,9 +24,5 @@ impl Fetch for CurlFetch {
         out: &mut dyn Write,
     ) -> Result<u64, String> {
         dsa_host_unix::fetch::fetch_with_curl_as(Path::new("/usr/bin/curl"), url, user_agent, out)
-    }
-
-    fn download(&self, url: &str, out: &mut dyn Write) -> Result<u64, FetchError> {
-        dsa_host_unix::fetch::download_with_curl(Path::new("/usr/bin/curl"), url, None, out)
     }
 }

@@ -15,7 +15,7 @@ use std::io::Write;
 use std::time::Duration;
 
 use dsa_host_core::passkeys::asset_links::HttpsGet;
-use dsa_host_core::update::store::{Fetch, FetchError, FileFetch};
+use dsa_host_core::update::store::Fetch;
 use windows_sys::Win32::Networking::WinHttp::{
     WinHttpCloseHandle, WinHttpConnect, WinHttpCrackUrl, WinHttpOpen, WinHttpOpenRequest,
     WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest,
@@ -90,17 +90,6 @@ pub fn get_as(
     user_agent: Option<&str>,
     out: &mut dyn Write,
 ) -> Result<u64, String> {
-    get_telling(url, policy, user_agent, out).map_err(|e| e.to_string())
-}
-
-/// As [`get_as`], saying whether it was the network that failed: no server answered, or the
-/// answer stopped halfway.
-fn get_telling(
-    url: &str,
-    policy: &Policy,
-    user_agent: Option<&str>,
-    out: &mut dyn Write,
-) -> Result<u64, FetchError> {
     let url_w = wide(url);
     let mut parts = URL_COMPONENTS {
         dwStructSize: std::mem::size_of::<URL_COMPONENTS>() as u32,
@@ -112,17 +101,20 @@ fn get_telling(
     };
     // SAFETY: a NUL-terminated URL that outlives `parts`, whose pointers point into it.
     if unsafe { WinHttpCrackUrl(url_w.as_ptr(), 0, 0, &mut parts) } == 0 {
-        return Err(format!("{url:?} is not a URL ({})", last_error("WinHttpCrackUrl")).into());
+        return Err(format!(
+            "{url:?} is not a URL ({})",
+            last_error("WinHttpCrackUrl")
+        ));
     }
     let secure = match parts.nScheme {
         WINHTTP_INTERNET_SCHEME_HTTPS => true,
         WINHTTP_INTERNET_SCHEME_HTTP if !policy.https_only => false,
         WINHTTP_INTERNET_SCHEME_HTTP => {
-            return Err(
-                format!("{url:?} is not an https address, and only https is read here").into(),
-            )
+            return Err(format!(
+                "{url:?} is not an https address, and only https is read here"
+            ))
         }
-        _ => return Err(format!("{url:?} is neither https nor http").into()),
+        _ => return Err(format!("{url:?} is neither https nor http")),
     };
     // SAFETY: the component pointers point into `url_w` with the lengths WinHTTP gave.
     let (host, path) = unsafe {
@@ -202,24 +194,17 @@ fn get_telling(
             return Err(format!(
                 "{url}: {}",
                 last_error("turning redirects off for the request")
-            )
-            .into());
+            ));
         }
     }
     // SAFETY: a valid request with no extra headers or body.
     if unsafe { WinHttpSendRequest(request.0, std::ptr::null(), 0, std::ptr::null(), 0, 0, 0) } == 0
     {
-        return Err(FetchError::Network(format!(
-            "{url}: {}",
-            last_error("sending the request")
-        )));
+        return Err(format!("{url}: {}", last_error("sending the request")));
     }
     // SAFETY: a sent request.
     if unsafe { WinHttpReceiveResponse(request.0, std::ptr::null_mut()) } == 0 {
-        return Err(FetchError::Network(format!(
-            "{url}: {}",
-            last_error("receiving the response")
-        )));
+        return Err(format!("{url}: {}", last_error("receiving the response")));
     }
     let mut status = 0u32;
     let mut size = std::mem::size_of::<u32>() as u32;
@@ -235,10 +220,10 @@ fn get_telling(
         )
     } == 0
     {
-        return Err(format!("{url}: {}", last_error("reading the status")).into());
+        return Err(format!("{url}: {}", last_error("reading the status")));
     }
     if let Some(problem) = status_problem(url, status, policy.follow_redirects) {
-        return Err(problem.into());
+        return Err(problem);
     }
     let chunk = match policy.limit {
         Some(limit) => (limit + 1).clamp(1, 1 << 20) as usize,
@@ -258,10 +243,7 @@ fn get_telling(
             )
         } == 0
         {
-            return Err(FetchError::Network(format!(
-                "{url}: {}",
-                last_error("reading the body")
-            )));
+            return Err(format!("{url}: {}", last_error("reading the body")));
         }
         if read == 0 {
             return Ok(total);
@@ -271,8 +253,7 @@ fn get_telling(
             if total > limit {
                 return Err(format!(
                     "{url}: the document is larger than {limit} bytes, the most that is read"
-                )
-                .into());
+                ));
             }
         }
         out.write_all(&buffer[..read as usize])
@@ -295,17 +276,6 @@ impl Default for WinHttpFetch {
     }
 }
 
-impl WinHttpFetch {
-    fn policy(&self) -> Policy {
-        Policy {
-            timeout: self.timeout,
-            https_only: false,
-            follow_redirects: true,
-            limit: None,
-        }
-    }
-}
-
 impl Fetch for WinHttpFetch {
     fn fetch(&self, url: &str, out: &mut dyn Write) -> Result<u64, String> {
         self.fetch_as(url, None, out)
@@ -317,11 +287,13 @@ impl Fetch for WinHttpFetch {
         user_agent: Option<&str>,
         out: &mut dyn Write,
     ) -> Result<u64, String> {
-        get_as(url, &self.policy(), user_agent, out)
-    }
-
-    fn download(&self, url: &str, out: &mut dyn Write) -> Result<u64, FetchError> {
-        get_telling(url, &self.policy(), None, out)
+        let policy = Policy {
+            timeout: self.timeout,
+            https_only: false,
+            follow_redirects: true,
+            limit: None,
+        };
+        get_as(url, &policy, user_agent, out)
     }
 }
 
@@ -336,7 +308,7 @@ impl Fetch for UrlFetch {
         if lower.starts_with("https://") || lower.starts_with("http://") {
             self.0.fetch(url, out)
         } else {
-            FileFetch.fetch(url, out)
+            dsa_host_core::update::store::FileFetch.fetch(url, out)
         }
     }
 
@@ -350,16 +322,7 @@ impl Fetch for UrlFetch {
         if lower.starts_with("https://") || lower.starts_with("http://") {
             self.0.fetch_as(url, user_agent, out)
         } else {
-            FileFetch.fetch(url, out)
-        }
-    }
-
-    fn download(&self, url: &str, out: &mut dyn Write) -> Result<u64, FetchError> {
-        let lower = url.to_ascii_lowercase();
-        if lower.starts_with("https://") || lower.starts_with("http://") {
-            self.0.download(url, out)
-        } else {
-            FileFetch.download(url, out)
+            dsa_host_core::update::store::FileFetch.fetch(url, out)
         }
     }
 }
