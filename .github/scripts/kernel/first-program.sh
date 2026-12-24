@@ -26,6 +26,14 @@ removed() {
   find "$1/contents" -type f -size 28672c | wc -l
 }
 
+# Whatever else a run did: no thread of a guest went on with registers of an earlier time.
+if [ "$run" = first ] || [ "$run" = again ] || [ "$run" = inside ]; then
+  if grep "is given registers that are not whole" "$said"; then
+    echo "the kernel gave a thread registers it had not taken from the host" >&2
+    exit 1
+  fi
+fi
+
 case $run in
 cut)
   shared=$3
@@ -94,6 +102,10 @@ first)
   fi
   if ! grep -q "init: a process with a program from a disk run in it took" "$said"; then
     echo "the program did not use the disk it was given" >&2
+    exit 1
+  fi
+  if ! grep -q "traced: threads that others stopped and let go kept their registers and memory" "$said"; then
+    echo "threads that another process stopped and let go of were not seen to go on as before" >&2
     exit 1
   fi
   if ! grep -q "init: the host's first files are here" "$said"; then

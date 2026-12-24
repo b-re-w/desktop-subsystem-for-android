@@ -97,8 +97,9 @@
  * long file there, reads the file, writes to its own mapping of it without changing it, has the
  * copies that makes in its own memory and none in the kernel's, runs a program from it, and says
  * what a page and such a program cost. A second program there (tests/cost.c) times the kernel's
- * answers one by one and ends well when none takes far too long. tests/disk.sh makes the disk.
- * A kernel that was given none passes over the check.
+ * answers one by one and ends well when none takes far too long, and a third (tests/traced.c) has
+ * its threads stopped, read and let go of by another process, and keeps their registers and memory.
+ * tests/disk.sh makes the disk. A kernel that was given none passes over the check.
  *
  * Then it checks the Internet's protocols: 27. it turns the guest's own network device on, and
  * reads from a connection what it wrote to the other end, once at 127.0.0.1 and once at ::1.
@@ -2719,6 +2720,12 @@ broken_wait:
 	call	say_cost
 	/* It says itself what took too long. */
 	leaq	cost_from_disk(%rip), %rbx
+	call	forked
+	movl	$55, %ebx
+	cmpl	$0x700, %eax
+	jne	failed
+	/* So does this one say what a thread that was stopped did not keep. */
+	leaq	traced_from_disk(%rip), %rbx
 	call	forked
 	movl	$55, %ebx
 	cmpl	$0x700, %eax
@@ -7911,6 +7918,16 @@ cost_from_disk:
 	movl	$56, %ebx
 	jmp	failed
 
+/* And one the program whose threads another process stops. */
+traced_from_disk:
+	movl	$59, %eax		/* execve */
+	leaq	traced_path(%rip), %rdi
+	leaq	traced_arguments(%rip), %rsi
+	xorl	%edx, %edx
+	syscall
+	movl	$56, %ebx
+	jmp	failed
+
 /* The thirty-ninth check's child has /data go back to what it was before a checkpoint. */
 checkpoint_from_disk:
 	leaq	checkpoint_arguments(%rip), %rsi
@@ -12339,6 +12356,8 @@ image_program:
 	.asciz	"/image/init"
 cost_path:
 	.asciz	"/image/cost"
+traced_path:
+	.asciz	"/image/traced"
 checkpoint_path:
 	.asciz	"/image/checkpoint"
 full_word:
@@ -13288,6 +13307,8 @@ own_arguments:
 	.quad	0, 0, 0
 cost_arguments:
 	.quad	cost_path, cost_check, 0
+traced_arguments:
+	.quad	traced_path, 0
 checkpoint_arguments:
 	.quad	checkpoint_path, 0
 full_checkpoint_arguments:
