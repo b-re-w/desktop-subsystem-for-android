@@ -10,6 +10,7 @@
 #include <linux/nospec.h>
 #include <linux/printk.h>
 #include <linux/ptrace.h>
+#include <linux/ratelimit.h>
 #include <linux/resume_user_mode.h>
 #include <linux/sched.h>
 #include <linux/sched/signal.h>
@@ -60,6 +61,9 @@ void hosted_regs_whole(struct task_struct *task)
 	/* A thread that is gone has no registers to give: the next run ends the task. */
 	if (told == HOSTED_REGISTERS_ALL)
 		thread->whole = true;
+	else
+		pr_err_ratelimited("hosted: %s[%d] gave no registers (%lu)\n", task->comm,
+				   task_pid_nr(task), told);
 	/*
 	 * The thread still holds the call's number or argument where the result goes; what the
 	 * kernel has there is the result so far.
@@ -72,6 +76,16 @@ void hosted_regs_change(struct task_struct *task)
 {
 	hosted_regs_whole(task);
 	task->thread.changed = true;
+}
+
+/*
+ * The thread runs on with exactly the registers the kernel has then, so every one is taken from the
+ * host first: those the run did not hand over would go back as they were before it.
+ */
+void hosted_call_again(bool restart_block)
+{
+	hosted_regs_change(current);
+	hosted_syscall_again(&current->thread.regs, restart_block);
 }
 
 static long carry_out(long number, const unsigned long *arguments)
@@ -150,7 +164,7 @@ static void guest_signals(struct pt_regs *regs)
 				}
 				fallthrough;
 			case -ERESTARTNOINTR:
-				hosted_syscall_again(regs, false);
+				hosted_call_again(false);
 				break;
 			}
 			thread->in_syscall = false;
@@ -168,12 +182,10 @@ static void guest_signals(struct pt_regs *regs)
 		case -ERESTARTNOHAND:
 		case -ERESTARTSYS:
 		case -ERESTARTNOINTR:
-			hosted_syscall_again(regs, false);
-			thread->changed = true;
+			hosted_call_again(false);
 			break;
 		case -ERESTART_RESTARTBLOCK:
-			hosted_syscall_again(regs, true);
-			thread->changed = true;
+			hosted_call_again(true);
 			break;
 		}
 		thread->in_syscall = false;
@@ -431,6 +443,10 @@ void hosted_guest(void)
 		if (hosted_host->passes)
 			WRITE_ONCE(thread->away, HOSTED_AWAY);
 run:
+		/* The thread would run on with registers of an earlier time. */
+		if (unlikely(thread->changed && !thread->whole))
+			pr_err_ratelimited("hosted: %s[%d] is given registers that are not whole\n",
+					   current->comm, task_pid_nr(current));
 		thread->in_syscall = false;
 		hosted_host->guest_run(thread->guest, (unsigned long *)regs, thread->changed,
 				       &left);
@@ -481,16 +497,12 @@ run:
 			if (!signal_pending(current)) {
 				/*
 				 * Nothing for the thread: the host's kernel makes the call again.
-				 * The thread is given all its registers back, so every one is
-				 * taken from the host first: those the run did not hand over
-				 * would otherwise go back as they were before the run. The host
-				 * writes neither the call's number nor its first argument, which
-				 * hosted_syscall_broken() kept, and the result stays. A wait that
-				 * goes on to its end does so by way of restart_syscall.
+				 * The host writes neither the call's number nor its first
+				 * argument, which hosted_syscall_broken() kept, and the result
+				 * stays. A wait that goes on to its end does so by way of
+				 * restart_syscall.
 				 */
-				hosted_regs_whole(current);
-				hosted_syscall_again(regs, left.until != 0);
-				thread->changed = true;
+				hosted_call_again(left.until != 0);
 				thread->in_syscall = false;
 			}
 			break;

@@ -167,8 +167,10 @@ struct hosted_left;
 bool hosted_syscall_needs_registers(long number);
 /* The thread left for a system call, whose number and arguments the host wrote. */
 void hosted_syscall_enter(struct pt_regs *regs);
-/* Has the thread make its system call again, or restart_syscall in its place. */
+/* Writes to `regs` that the system call is made again, or restart_syscall in its place. */
 void hosted_syscall_again(struct pt_regs *regs, bool restart_block);
+/* Has the current thread do so, with every other register as it has it. */
+void hosted_call_again(bool restart_block);
 /* The thread did not leave for a system call. */
 void hosted_no_syscall(struct pt_regs *regs);
 /*

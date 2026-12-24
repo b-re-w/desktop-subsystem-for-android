@@ -26,6 +26,14 @@ removed() {
   find "$1/contents" -type f -size 28672c | wc -l
 }
 
+# Whatever else a run did: no thread of a guest went on with registers of an earlier time.
+if [ "$run" = first ] || [ "$run" = again ] || [ "$run" = inside ]; then
+  if grep "is given registers that are not whole" "$said"; then
+    echo "the kernel gave a thread registers it had not taken from the host" >&2
+    exit 1
+  fi
+fi
+
 case $run in
 cut)
   shared=$3
