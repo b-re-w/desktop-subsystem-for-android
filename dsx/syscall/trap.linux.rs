@@ -251,7 +251,8 @@ struct State {
 ///
 /// `stack_at` is where the guest's kernel set aside [`SIGNAL_STACK`] bytes of the thread's own
 /// host pages in the process's memory map: the handler's stack is there. The thread comes back with
-/// every signal held off. Its floating point and vector registers are the guest's then.
+/// every signal held off. Its floating point and vector registers are the guest's then. A process that
+/// cannot go on ends here, as one does whose thread runs already ([`lost`]).
 ///
 /// # Safety
 ///
@@ -297,8 +298,12 @@ pub unsafe fn enter(channel: Channel, stack_at: u64) -> After {
     };
     if stack(&alternate) != 0 {
         // SAFETY: the state was written above, and nothing else reaches it.
-        unsafe { std::ptr::drop_in_place(state) };
-        return After::Lost("the host refused a guest thread's signal stack");
+        let channel = unsafe { &(*state).channel };
+        lost(
+            process,
+            channel,
+            "the host refused a guest thread's signal stack",
+        );
     }
     // The guest's code runs with the signals let in that the thread has here.
     hold(0);
@@ -311,6 +316,11 @@ pub unsafe fn enter(channel: Channel, stack_at: u64) -> After {
     // SAFETY: the state was written above and the handler is done with it.
     unsafe {
         let after = (*state).after;
+        if after == After::Run {
+            // The guest's code would have gone on in the host's, right behind the call above.
+            let why = "the guest's kernel let a thread run that it gave no registers";
+            lost(process, &(*state).channel, why);
+        }
         std::ptr::drop_in_place(state);
         after
     }
@@ -982,12 +992,16 @@ fn run(process: &'static Process, mut trapped: Trapped<'_>, mut request: Request
             trapped.go_home();
         }
         After::Exit(status) => end_process(status),
-        After::Lost(why) => {
-            channel.say_last(&["the guest process cannot go on: ", why]);
-            ring_lost(process);
-            end_process(LOST_STATUS)
-        }
+        After::Lost(why) => lost(process, channel, why),
     }
+}
+
+/// Ends the process, which cannot go on: `why` is left on the thread's channel, and whoever writes down
+/// what the process was doing hears of it first ([`ring_lost`]).
+fn lost(process: &Process, channel: &Channel, why: &str) -> ! {
+    channel.say_last(&["the guest process cannot go on: ", why]);
+    ring_lost(process);
+    end_process(LOST_STATUS)
 }
 
 /// Rings the bell with this thread's number in the upper half, and waits for the kernel's process
