@@ -279,6 +279,55 @@ pub enum Reply {
     Release(u64),
 }
 
+impl Reply {
+    /// Which reply it is, without what it carries: for telling what a thread was asked.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Return(..) => "Return",
+            Self::Resume => "Resume",
+            Self::Apply => "Apply",
+            Self::WantFrame => "WantFrame",
+            Self::SetFrame(..) => "SetFrame",
+            Self::WantExtended { .. } => "WantExtended",
+            Self::SetExtended { .. } => "SetExtended",
+            Self::WantState => "WantState",
+            Self::SetState { .. } => "SetState",
+            Self::SetDebug(..) => "SetDebug",
+            Self::SetDebugPairs(..) => "SetDebugPairs",
+            Self::SetKeys { .. } => "SetKeys",
+            Self::Renew { .. } => "Renew",
+            Self::Spawn(..) => "Spawn",
+            Self::Socket(..) => "Socket",
+            Self::Names(..) => "Names",
+            Self::Proxy(..) => "Proxy",
+            Self::Files(..) => "Files",
+            Self::Word { .. } => "Word",
+            Self::End => "End",
+            Self::Pass(..) => "Pass",
+            Self::Host(..) => "Host",
+            Self::Wait { .. } => "Wait",
+            Self::TakeDescriptor { .. } => "TakeDescriptor",
+            Self::Narrow { .. } => "Narrow",
+            Self::Exit(..) => "Exit",
+            Self::Release(..) => "Release",
+        }
+    }
+}
+
+impl Request {
+    /// The request as a message tells it: with what it carries where that is a few words, and as its
+    /// name alone where it is a call or a thread's registers.
+    pub fn told(&self) -> String {
+        const SHORT: usize = 80;
+        let mut told = format!("{self:?}");
+        if told.len() > SHORT {
+            let name = told.find(|it: char| !it.is_alphanumeric());
+            told.truncate(name.unwrap_or(SHORT));
+        }
+        told
+    }
+}
+
 /// The number of [`Reply::TakeDescriptor`] that has the process keep the descriptor among its
 /// own, where no descriptor of the guest's is, and say its number in [`Request::Done`]: for a
 /// call the kernel then has the process make with it ([`Reply::Host`]), such as mapping a file.

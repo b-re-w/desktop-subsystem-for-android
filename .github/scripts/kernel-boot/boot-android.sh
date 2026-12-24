@@ -51,6 +51,9 @@ adb="${DSA_ADB:-${ANDROID_HOME:-/usr/local/lib/android/sdk}/platform-tools/adb}"
 [[ ! -e ~/.android/adbkey ]] || { echo "::error::adb has run already: there is a ~/.android/adbkey"; exit 1; }
 problems=()
 with_addon=0
+# Whether the Android that was started last got to running. When it did not, that is the one error:
+# what the checks below miss then only follows from it.
+android_runs=0
 sudo systemctl start dsa-hostd.service || problems+=("the service did not start")
 start_programs "$logs"
 follow_starts_log() {
@@ -112,6 +115,7 @@ boot() {
     dsa settings set developer-mode on || { problems+=("developer mode was not turned on"); return; }
     follow_starts_log logcat-stream
     dsa start --wait --timeout "$start_timeout" || { problems+=("Android did not start"); return; }
+    android_runs=1
     echo "Android was Active $((SECONDS - from)) s after the start"
     dsa status || problems+=("dsa status failed")
     follow_shown_frames
@@ -130,8 +134,10 @@ boot_again() {
     fi
     dsa stop --wait || { problems+=("Android did not stop"); return; }
     follow_starts_log logcat-stream-again
+    android_runs=0
     dsa start --wait --timeout "$start_timeout" \
         || { problems+=("Android did not start a second time"); return; }
+    android_runs=1
     dsa arm-translation status || problems+=("dsa arm-translation status failed")
     follow_shown_frames
     dsa launch "$package" || problems+=("$package did not open the second time")
@@ -141,7 +147,7 @@ boot_again() {
 if [[ ${#problems[@]} -eq 0 ]]; then boot; fi
 if [[ ${#problems[@]} -eq 0 ]]; then boot_again; fi
 
-dsa stop --wait || problems+=("Android did not stop")
+dsa stop --wait || [[ $android_runs -eq 0 ]] || problems+=("Android did not stop")
 "$adb" kill-server || true
 stop_programs
 close_session
@@ -150,7 +156,9 @@ sudo dmesg > "$logs/dmesg.txt" || true
 cp ~/.local/share/dsa/logs/*.log* "$logs/" 2> /dev/null || true
 
 console="$logs/android-console.log"
-if [[ ! -s "$console" ]]; then
+if [[ $android_runs -eq 0 ]]; then
+    echo "Android did not get to running, so nothing it said is checked"
+elif [[ ! -s "$console" ]]; then
     problems+=("the kernel wrote no console log")
 else
     while IFS=$'\t' read -r kind line meaning; do

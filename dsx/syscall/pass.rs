@@ -680,6 +680,10 @@ fn parse_test(text: &str) -> Result<Test, String> {
     }
 }
 
+/// How many bytes a channel's shared memory takes ([`crate::channel`]): a page, and one more for the
+/// counts of a build that has them. Whoever sets addresses aside for a channel sets this aside.
+pub const CHANNEL_LEN: usize = if cfg!(feature = "counts") { 8192 } else { 4096 };
+
 /// How many pages of its own the host process has for each guest thread, which the guest's
 /// kernel sets aside in the process's memory map as it does the pages of the host's code: the
 /// stack the thread's handler runs on. Pages nothing touched take no memory.

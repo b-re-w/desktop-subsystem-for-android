@@ -386,6 +386,16 @@ jobs:
         working-directory: dsx
         run: bash ../.github/scripts/kernel/linux-guest.sh near "$DSX_KERNEL_OUT"
 
+      # The Image test boots Android with programs that say where a guest thread's time went, whose
+      # channels are longer. Last, as they take the place of the ones above.
+      - name: Run the kernel's first program with the programs the Image test boots
+        if: ${{ !cancelled() && steps.first.outcome == 'success' }}
+        working-directory: dsx
+        run: |
+          cargo build -q --release -p dsx-process --bin dsx-process-kernel --features settle-dump
+          cargo rustc -q --release -p dsx-process --bin dsx-process-host --features settle-dump -- -C target-feature=+crt-static
+          bash ../.github/scripts/kernel/linux-guest.sh first "$DSX_KERNEL_OUT"
+
       # The programs and test executables that the build linked are made again by the next run
       # in seconds and are the large part of the folder; the compiled dependencies stay.
       - name: Drop what the cache does not need
@@ -790,6 +800,16 @@ jobs:
         if: ${{ !cancelled() && steps.first.outcome == 'success' }}
         working-directory: dsx
         run: bash ../.github/scripts/kernel/linux-guest.sh near "$DSX_KERNEL_OUT"
+
+      # The Image test boots Android with programs that say where a guest thread's time went, whose
+      # channels are longer. Last, as they take the place of the ones above.
+      - name: Run the kernel's first program with the programs the Image test boots
+        if: ${{ !cancelled() && steps.first.outcome == 'success' }}
+        working-directory: dsx
+        run: |
+          cargo build -q --release -p dsx-process --bin dsx-process-kernel --features settle-dump
+          cargo rustc -q --release -p dsx-process --bin dsx-process-host --features settle-dump -- -C target-feature=+crt-static
+          bash ../.github/scripts/kernel/linux-guest.sh first "$DSX_KERNEL_OUT"
 
       - name: Drop what the cache does not need
         if: ${{ !cancelled() && steps.cargo.outputs.cache-hit != 'true' }}

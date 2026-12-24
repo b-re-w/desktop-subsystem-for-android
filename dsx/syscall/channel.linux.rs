@@ -8,8 +8,7 @@ use std::os::fd::IntoRawFd;
 use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 use std::time::Duration;
 
-/// A page, and one more for the counts of a build that has them.
-const LEN: usize = if cfg!(feature = "counts") { 8192 } else { 4096 };
+const LEN: usize = crate::pass::CHANNEL_LEN;
 const _: () = assert!(std::mem::size_of::<Slot>() <= LEN);
 
 /// The descriptor a channel has no use for in its handles: one file is all it needs.
@@ -113,7 +112,8 @@ impl Shared {
     ///
     /// # Safety
     ///
-    /// As [`Shared::open`]; the page at `at` is the caller's to replace.
+    /// As [`Shared::open`]; the [`crate::pass::CHANNEL_LEN`] bytes at `at` are the caller's to
+    /// replace.
     pub(crate) unsafe fn open_at(handles: [usize; 3], at: Option<u64>) -> Result<Self> {
         let file = handles[0] as libc::c_int;
         let (address, fixed) = match at {
@@ -244,13 +244,14 @@ impl Drop for Shared {
 }
 
 impl super::Channel {
-    /// [`super::Channel::open`] with the channel's page exactly at `at`, in place of what is
+    /// [`super::Channel::open`] with the channel's memory exactly at `at`, in place of what is
     /// there, which keeps an empty mapping when the channel goes: the host process of a guest
     /// process keeps everything of its own among its pages of the host.
     ///
     /// # Safety
     ///
-    /// As [`super::Channel::open`]; the page at `at` is the caller's to replace.
+    /// As [`super::Channel::open`]; the [`crate::pass::CHANNEL_LEN`] bytes at `at` are the caller's to
+    /// replace.
     pub unsafe fn open_at(handles: [usize; 3], spin: Duration, at: u64) -> std::io::Result<Self> {
         Ok(Self {
             // SAFETY: the caller's contract.
