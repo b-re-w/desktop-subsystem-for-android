@@ -54,10 +54,11 @@ expected="DSA-v1.2.0-linux-x64.deb
 DSA-v1.2.0-linux-x64.rpm
 DSA-v1.2.0-linux-arm64.deb
 DSA-v1.2.0-linux-arm64.rpm
+hosted-kernel-source-arm64.tar.gz
 kernel-source-arm64.tar.gz"
 [[ "$out" == "$expected" ]] || fail "the Linux files are not named DSA-v<version>-linux-<arch>.deb and .rpm with the arm64 kernel's source: $out"
-# The x86_64 packages alone ship no arm64 kernel; their kernel's source is the Windows
-# installer's kernel-source.tar.gz.
+# The x86_64 packages alone ship no arm64 kernel; the sources of their kernels are the Windows
+# installer's kernel-source.tar.gz and hosted-kernel-source.tar.gz.
 [[ "$(bash "$assets" names --version 1.2.0 --linux x64)" == "DSA-v1.2.0-linux-x64.deb
 DSA-v1.2.0-linux-x64.rpm" ]] || fail "the x86_64 Linux packages alone are named with an arm64 kernel source"
 if bash "$assets" names --version 1.2.0 --linux amd64 >/dev/null 2>&1; then
@@ -102,6 +103,13 @@ for set in "--macos 17" "--linux arm64" "--macos 17 --linux x64"; do
     [[ "$out" == *"kernel-source-arm64.tar.gz is missing"* ]] || fail "the missing arm64 source is not named ($set): $out"
     mv "$scratch/held" "$dir/kernel-source-arm64.tar.gz"
 done
+# The arm64 Linux packages carry the kernel Android runs with too, and its source goes with them.
+mv "$dir/hosted-kernel-source-arm64.tar.gz" "$scratch/held"
+if out="$(bash "$assets" check "${full[@]}" "$dir" 2>&1)"; then
+    fail "a release with the arm64 Linux packages and without the source of their kernel was accepted"
+fi
+[[ "$out" == *"hosted-kernel-source-arm64.tar.gz is missing"* ]] || fail "the missing source is not named: $out"
+mv "$scratch/held" "$dir/hosted-kernel-source-arm64.tar.gz"
 mv "$dir/kernel-source-arm64.tar.gz" "$scratch/held"
 x64="$scratch/x64"
 mkdir -p "$x64"
@@ -125,6 +133,16 @@ grep -Fq -- '--kernel-source .scratch/kernel-source/kernel-source-arm64.tar.gz' 
 grep -Fq 'name: hosted-kernel-arm64-macos' <<<"$(job macos-package)" || fail "the macOS packages do not carry the kernel this run built for them"
 grep -Fq 'hosted-kernel-source-arm64-macos.tar.gz' <<<"$(job macos-package)" || fail "the macOS packages do not take the source of their kernel"
 grep -Fq 'publish-kernel-source.sh" --hosted-macos' "$publish" || fail "the macOS packages are published without their kernel's source"
+# The Linux packages run Android with the kernel this run built for their processor, and the
+# release carries its source: the x86_64 one's from the Windows installer job.
+linux_text="$(job linux-packages)"
+grep -Fq 'name: hosted-kernel-${{ matrix.image_arch }}' <<<"$linux_text" || fail "the Linux packages do not carry the kernel this run built for them"
+grep -Fq 'hosted-kernel: .scratch/hosted-kernel/vmlinux' <<<"$linux_text" || fail "the Linux packages are built without the kernel Android runs with"
+grep -Fq "needs.hosted-kernel.result == 'success'" <<<"$linux_text" || fail "the Linux packages do not wait for their kernel"
+grep -Fq 'mv .scratch/hosted-kernel/hosted-kernel-source-arm64.tar.gz "$out/"' <<<"$linux_text" || fail "the arm64 Linux packages do not take the source of their kernel"
+grep -Fq -- '-name hosted-kernel-source-arm64.tar.gz' <<<"$(job unix-publish)" || fail "the arm64 Linux packages are published without the source of their kernel"
+grep -Fq 'publish-kernel-source.sh" --hosted --version' "$publish" || fail "the arm64 Linux packages are published without their kernel's source"
+grep -Fq 'hosted-kernel/hosted-kernel-source.tar.gz' <<<"$(job installer)" || fail "the release has no source of the x86_64 Linux packages' kernel"
 # The ARM64 installers carry the kernel dsa-kernel.exe runs, built for arm64, and the release
 # carries its source under its own name.
 installer_arm64="$(job installer-arm64)"
@@ -259,7 +277,7 @@ grep -Fq -- '--no-repo' "$root/.github/actions/linux-packages/action.yml" \
 
 # fr15_the_linux_packages_service_updates_the_image_from_its_architectures_list
 packaging="$root/subsystems/dsa/host/platform/linux/packaging"
-grep -Fq '"$here/dsa-hostd.json.in"' "$packaging/build-packages.sh" || fail "the Linux package does not write its configuration from dsa-hostd.json.in"
+grep -Fq 'fill_in dsa-hostd.json.in "$stage/etc/dsa/dsa-hostd.json"' "$packaging/build-packages.sh" || fail "the Linux package does not write its configuration from dsa-hostd.json.in"
 for key in '"images_dir": "/var/lib/dsa"' '"first_image"' '"list_url": "@IMAGE_LIST_URL@"' '"trusted_keys": ["@TRUSTED_KEY@"]' '"channel": "@CHANNEL@"'; do
     grep -Fq "$key" "$packaging/dsa-hostd.json.in" || fail "the Linux package's configuration lacks $key"
 done

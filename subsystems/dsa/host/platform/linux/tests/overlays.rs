@@ -352,7 +352,7 @@ fn console_logs() -> String {
     // The service acts for the user whose socket connection reaches it: this test's.
     // SAFETY: no preconditions.
     let uid = unsafe { libc::getuid() };
-    let mut files = dsa_host_linux::service::host_logs_of(&format!("uid:{uid}"));
+    let mut files = dsa_host_linux::service::host_logs_of(&format!("uid:{uid}"), true);
     // The older log first.
     files.reverse();
     files

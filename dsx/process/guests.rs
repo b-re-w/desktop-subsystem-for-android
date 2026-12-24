@@ -259,9 +259,9 @@ pub trait Process: Send + Sync + 'static {
     fn host_id(&self) -> u32;
 
     /// Ends the process, which did what no host process of a guest does: something else than it
-    /// was asked for runs in it. Its channels close then, as when it ends by itself. This waits
-    /// for nothing.
-    fn end(&self);
+    /// was asked for runs in it. `why` says what that was and what came. Its channels close then, as
+    /// when it ends by itself. This waits for nothing.
+    fn end(&self, why: &str);
 
     /// Asks the thread that said `place` in its [`Request::Start`] to leave its code. Its
     /// request is the news that it did.
@@ -534,10 +534,10 @@ fn touch(write: bool, execute: bool) -> Access {
 /// Why a thread left its code, as the kernel hears it, from the thread's `request`. It writes
 /// what the kernel reads of a call into `registers`, and what the thread is owed for its next
 /// run into `owed`.
-fn left(request: Option<Request>, registers: &mut Registers, owed: &mut Owed) -> Left {
+fn left(request: Option<&Request>, registers: &mut Registers, owed: &mut Owed) -> Left {
     match request {
         Some(Request::Syscall(call)) => {
-            registers::take_call(&call, registers);
+            registers::take_call(call, registers);
             *owed = Owed::Result;
             Left::Syscall
         }
@@ -552,13 +552,13 @@ fn left(request: Option<Request>, registers: &mut Registers, owed: &mut Owed) ->
             // The call comes after its result: ARM64 has the first argument in the result's
             // register, and the kernel keeps it for a call that is made again before it puts the
             // result there.
-            registers[registers::RESULT] = result;
-            registers::take_call(&call, registers);
+            registers[registers::RESULT] = *result;
+            registers::take_call(call, registers);
             *owed = Owed::Result;
             Left::Broken {
                 number: call.number,
-                result,
-                until,
+                result: *result,
+                until: *until,
             }
         }
         Some(Request::Memory {
@@ -566,22 +566,22 @@ fn left(request: Option<Request>, registers: &mut Registers, owed: &mut Owed) ->
             write,
             execute,
         }) => Left::Memory {
-            address,
-            access: touch(write, execute),
+            address: *address,
+            access: touch(*write, *execute),
         },
         Some(Request::Refused {
             address,
             write,
             execute,
         }) => Left::Refused {
-            address,
-            access: touch(write, execute),
+            address: *address,
+            access: touch(*write, *execute),
         },
         // An interrupt took it out, or one did a while ago and the thread had already
         // left for something else: the kernel looks at what waits and runs it again.
         Some(Request::Stopped) => Left::Interrupt,
         // The processor's own exception, as its kind of processor tells it.
-        Some(request) => registers::exception(&request).unwrap_or(Left::Gone),
+        Some(request) => registers::exception(request).unwrap_or(Left::Gone),
         None => Left::Gone,
     }
 }
@@ -591,17 +591,17 @@ fn left(request: Option<Request>, registers: &mut Registers, owed: &mut Owed) ->
 type Placed = (Vec<(u64, u64, bool)>, Vec<u64>);
 
 /// Where a thread that started runs, from its first request.
-fn started(request: Request) -> Option<u32> {
+fn started(request: &Request) -> Option<u32> {
     match request {
-        Request::Start { place } => Some(place),
+        Request::Start { place } => Some(*place),
         _ => None,
     }
 }
 
 /// What a call that a thread made on the host returned.
-fn done(request: Request) -> Option<u64> {
+fn done(request: &Request) -> Option<u64> {
     match request {
-        Request::Done(result) => Some(result),
+        Request::Done(result) => Some(*result),
         _ => None,
     }
 }
@@ -703,10 +703,10 @@ impl<P: Process> Thread<P> {
     /// no code makes ends the process.
     fn came_back(&mut self, registers: &mut Registers) -> Left {
         let request = self.next();
-        let asked = request.is_some();
-        let why = left(request, registers, &mut self.owed);
-        if asked && why == Left::Gone {
-            self.guest.end();
+        let why = left(request.as_ref(), registers, &mut self.owed);
+        if let (Left::Gone, Some(said)) = (&why, &request) {
+            let said = said.told();
+            (self.guest).end(&format!("a thread left its code, and said {said}"));
         }
         why
     }
@@ -714,23 +714,26 @@ impl<P: Process> Thread<P> {
     /// What the thread says to `reply`, by `take`, which knows every answer there is to it. `None`
     /// when the thread is gone. One that says something else runs what is no host process of a
     /// guest any more, which ends it.
-    fn ask<T>(&self, reply: Reply, take: impl FnOnce(Request) -> Option<T>) -> Option<T> {
+    fn ask<T>(&self, reply: Reply, take: impl FnOnce(&Request) -> Option<T>) -> Option<T> {
+        let asked = reply.name();
         self.channel.reply(reply);
-        self.answer(take)
+        self.answer(asked, take)
     }
 
-    /// As [`Thread::ask`], when the thread was told already.
-    fn answer<T>(&self, take: impl FnOnce(Request) -> Option<T>) -> Option<T> {
-        let taken = take(self.channel.next()?);
+    /// As [`Thread::ask`], when the thread was told `asked` already.
+    fn answer<T>(&self, asked: &str, take: impl FnOnce(&Request) -> Option<T>) -> Option<T> {
+        let said = self.channel.next()?;
+        let taken = take(&said);
         if taken.is_none() {
-            self.guest.end();
+            let said = said.told();
+            (self.guest).end(&format!("a thread was told {asked}, and said {said}"));
         }
         taken
     }
 
     /// Has the thread, which waits in the kernel, have its process apply what is queued.
     fn apply(&self) -> bool {
-        self.ask(Reply::Apply, |it| (it == Request::Applied).then_some(()))
+        self.ask(Reply::Apply, |it| (*it == Request::Applied).then_some(()))
             .is_some()
     }
 }
@@ -2468,16 +2471,25 @@ fn follow<H: Host>(
         let before = its.queue.as_ref().map(Changes::written);
         drop(its);
         // It was asked to take the files since, was sent none, and has not taken them.
-        if sent.is_some() && sent == full {
-            guest.end();
+        if let Some(sent) = sent.filter(|_| sent == full) {
+            guest.end(&format!(
+                "it was to take the files it was sent, {sent} in all, said it did, and has not"
+            ));
             return false;
         }
         full = sent;
         if !ask(&guest) {
             return false;
         }
-        if !locked(space).followed(before) {
-            guest.end();
+        let its = locked(space);
+        if !its.followed(before) {
+            let applied = its.queue.as_ref().map_or(0, Changes::applied);
+            drop(its);
+            guest.end(&format!(
+                "it was to apply the {} changes queued so far and said it did, and its queue counts \
+                 {applied}",
+                before.unwrap_or(0)
+            ));
             return false;
         }
         if queued {
@@ -2723,7 +2735,7 @@ impl<H: Host> Spaces for Guests<H> {
             expected,
         };
         let held = known.ask(asked, |it| match it {
-            Request::Word(held) => Some(held),
+            Request::Word(held) => Some(*held),
             _ => None,
         });
         if let Some((words, place)) = debugged {
@@ -3137,7 +3149,7 @@ impl<H: Host> Spaces for Guests<H> {
             reads.add(&queue);
         }
         drop(queue);
-        let renewed = |it| (it == Request::Renewed).then_some(());
+        let renewed = |it: &Request| (*it == Request::Renewed).then_some(());
         let passed = known.apply() && known.ask(renew, renewed).is_some();
         let (mut old, mut next) = (locked(&old), locked(&next));
         old.passing = false;
@@ -3198,7 +3210,7 @@ impl<H: Host> Spaces for Guests<H> {
                     let reads = Arc::new(Reads::default());
                     reads.add(&queue);
                     guest.keep(Box::new(reads.clone()));
-                    Some((Arc::new(guest), reads, begins.host_at))
+                    Some((Arc::new(guest), reads, begins))
                 }
                 None => None,
             };
@@ -3209,7 +3221,9 @@ impl<H: Host> Spaces for Guests<H> {
             // Another thread of the space may have started its process meanwhile: that one
             // stays, and the one started here ends when it is let go of.
             match (known.guest.clone(), fresh.take()) {
-                (None, Some((guest, reads, host_at))) => {
+                // It registered barriers meanwhile, which a process is only started with.
+                (None, Some((_, _, begins))) if known.barriers != begins.barriers => continue,
+                (None, Some((guest, reads, begins))) => {
                     // Its queue does not move while it has no process; where the host's pages
                     // are may have.
                     known.queue = Some(Changes::new(
@@ -3222,7 +3236,9 @@ impl<H: Host> Spaces for Guests<H> {
                     // What it begins with is whatever this process has, or was started with.
                     known.level = None;
                     self.level(&mut known);
-                    if let Some(address) = known.host_at.filter(|&now| Some(now) != host_at) {
+                    if let Some(address) =
+                        (known.host_at).filter(|&now| Some(now) != begins.host_at)
+                    {
                         guest.place_host(address);
                     }
                     let homed = self.adopt(space, &mut known, claim.as_ref());
@@ -3254,7 +3270,7 @@ impl<H: Host> Spaces for Guests<H> {
         };
         if self.host.host_thread_pages() == 0 {
             let asked = std::time::Instant::now();
-            made.place = Some(made.answer(started)?);
+            made.place = Some(made.answer("to start", started)?);
             if let Some(starting) = starts {
                 let now = std::time::Instant::now();
                 lives::started(space, now - starting);
@@ -3347,7 +3363,7 @@ impl<H: Host> Spaces for Guests<H> {
         };
         if met.is_some() {
             self.running().remove(&processor);
-            return left(met, registers, &mut known.owed);
+            return left(met.as_ref(), registers, &mut known.owed);
         }
         let owed = std::mem::replace(&mut known.owed, Owed::Nothing);
         let reply = match owed {
@@ -3523,7 +3539,7 @@ impl<H: Host> Spaces for Guests<H> {
             return Told::All;
         }
         let frame = known.ask(Reply::WantFrame, |it| match it {
-            Request::Frame(frame) => Some(frame),
+            Request::Frame(frame) => Some(*frame),
             _ => None,
         });
         let Some(frame) = frame else {
@@ -3542,7 +3558,7 @@ impl<H: Host> Spaces for Guests<H> {
             let known = self.asked(thread)?;
             let known = locked(&known);
             let (len, features) = known.ask(Reply::WantState, |it| match it {
-                Request::Extended { len, features } => Some((len, features)),
+                Request::Extended { len, features } => Some((*len, *features)),
                 _ => None,
             })?;
             if len == 0 || len > capacity {
@@ -3557,7 +3573,7 @@ impl<H: Host> Spaces for Guests<H> {
             let asked = Reply::WantExtended { at, len: capacity };
             // The kernel reads as many bytes there as the thread says.
             let taken = locked(&known).ask(asked, |it| match it {
-                Request::Extended { len, features } if len <= capacity => Some((len, features)),
+                Request::Extended { len, features } if *len <= capacity => Some((*len, *features)),
                 _ => None,
             });
             taken
@@ -3577,7 +3593,7 @@ impl<H: Host> Spaces for Guests<H> {
             let known = locked(&known);
             let taken = known.channel.leave_state(&area).then(|| {
                 known.ask(Reply::SetState { len }, |it| match it {
-                    Request::ExtendedSet { taken } => Some(taken),
+                    Request::ExtendedSet { taken } => Some(*taken),
                     _ => None,
                 })
             });
@@ -3586,7 +3602,7 @@ impl<H: Host> Spaces for Guests<H> {
         let taken = self.reaching(thread, at, len, || {
             let (_, known) = self.thread(thread)?;
             let taken = locked(&known).ask(Reply::SetExtended { at, len }, |it| match it {
-                Request::ExtendedSet { taken } => Some(taken),
+                Request::ExtendedSet { taken } => Some(*taken),
                 _ => None,
             });
             taken
@@ -3602,7 +3618,7 @@ impl<H: Host> Spaces for Guests<H> {
         let set = known.place.and_then(|it| known.guest.set_debug(it, &words));
         let taken = set.unwrap_or_else(|| {
             let taken = known.ask(registers::debug_reply(words), |it| match it {
-                Request::DebugSet { taken } => Some(taken),
+                Request::DebugSet { taken } => Some(*taken),
                 _ => None,
             });
             taken == Some(true)
@@ -3622,7 +3638,7 @@ impl<H: Host> Spaces for Guests<H> {
         };
         let known = locked(&known);
         let taken = known.ask(reply, |it| match it {
-            Request::KeysSet { taken } => Some(taken),
+            Request::KeysSet { taken } => Some(*taken),
             _ => None,
         });
         taken == Some(true)
@@ -3766,7 +3782,9 @@ impl<H: Host> Spaces for Guests<H> {
         // Held before it counts as back: until its answer is taken, nobody else asks it anything.
         let known = locked(&known);
         locked(&self.aways.held).threads.remove(&thread);
-        known.answer(done).map_or(GONE, |result| result as i64)
+        known
+            .answer("to make a call of the host's", done)
+            .map_or(GONE, |result| result as i64)
     }
 
     fn drop_own(&self, thread: u64, own: u64) {
@@ -3907,7 +3925,7 @@ impl<H: Host> Spaces for Guests<H> {
         }
         known.guest.place_thread_host(&known.channel, address);
         if known.place.is_none() {
-            known.place = known.answer(started);
+            known.place = known.answer("to start", started);
         }
     }
 }
@@ -3992,7 +4010,7 @@ mod tests {
             0
         }
 
-        fn end(&self) {}
+        fn end(&self, _why: &str) {}
 
         fn stop(&self, _place: u32) {}
 
@@ -4239,7 +4257,7 @@ mod tests {
             0
         }
 
-        fn end(&self) {}
+        fn end(&self, _why: &str) {}
 
         fn stop(&self, _place: u32) {}
 
@@ -5225,7 +5243,7 @@ mod tests {
             result: 512u64.wrapping_neg(),
             until: 0,
         };
-        let left_with = left(Some(broke), &mut registers, &mut Owed::Nothing);
+        let left_with = left(Some(&broke), &mut registers, &mut Owed::Nothing);
         assert_eq!(
             left_with,
             Left::Broken {
@@ -5248,7 +5266,7 @@ mod tests {
         };
         let mut registers: Registers = [0; spaces::REGISTERS];
         let mut owed = Owed::Nothing;
-        let left_with = left(Some(Request::Syscall(call)), &mut registers, &mut owed);
+        let left_with = left(Some(&Request::Syscall(call)), &mut registers, &mut owed);
         assert_eq!(left_with, Left::Syscall);
         assert_eq!(registers[spaces::ORIG_AX], 202);
         let arguments: Vec<u64> = spaces::ARGUMENTS.iter().map(|&at| registers[at]).collect();
@@ -5264,7 +5282,7 @@ mod tests {
             until: 7_000,
         };
         assert_eq!(
-            left(Some(broke), &mut registers, &mut owed),
+            left(Some(&broke), &mut registers, &mut owed),
             Left::Broken {
                 number: 202,
                 result: 516u64.wrapping_neg(),
@@ -5289,7 +5307,7 @@ mod tests {
                 execute,
             },
         };
-        let mut left_for = |request| left(Some(request), &mut registers, &mut owed);
+        let mut left_for = |request| left(Some(&request), &mut registers, &mut owed);
         assert_eq!(left_for(touched(false, false)), access(true, false, false));
         assert_eq!(left_for(touched(true, false)), access(false, true, false));
         assert_eq!(left_for(touched(false, true)), access(false, false, true));

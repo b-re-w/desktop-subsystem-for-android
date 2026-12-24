@@ -7,4 +7,3 @@ obj-$(CONFIG_HOSTED_TEST_MEMORY) += small_test.o table_test.o end_test.o
 obj-$(CONFIG_CROSS_MEMORY_ATTACH) += process_vm.o
 obj-$(CONFIG_PAGE_REPORTING) += lists.o report.o small.o
 obj-$(CONFIG_HOSTED_PROCESS_STATES) += state.o
-obj-$(CONFIG_HOSTED_TEST_MAPPED_APK) += mapped_apk_test.o

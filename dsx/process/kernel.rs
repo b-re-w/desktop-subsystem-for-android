@@ -44,14 +44,17 @@ fn locked<T>(it: &Mutex<T>) -> MutexGuard<'_, T> {
     it.lock().unwrap_or_else(|held| held.into_inner())
 }
 
-/// Ends the guest process `child`, which did what no host process of a guest does, and says so.
-/// Its channels close then, as they do when it ends by itself. This waits for nothing.
-pub(crate) fn end(child: &Mutex<Child>) {
+/// Ends the guest process `child`, which did what no host process of a guest does, and says so with
+/// `why`: what it was asked, and what came. Its channels close then, as they do when it ends by
+/// itself. This waits for nothing.
+pub(crate) fn end(child: &Mutex<Child>, why: &str) {
     let mut child = locked(child);
     let number = child.id();
     // It fails, or does nothing, for a process that has ended.
     let _ = child.kill();
-    eprintln!("the host process {number} of a guest process did what it was not asked, and ends");
+    eprintln!(
+        "the host process {number} of a guest process did what it was not asked, and ends: {why}"
+    );
 }
 
 /// A guest process's control channel: one thread of the process waits on it, apart from the
@@ -86,8 +89,12 @@ impl Control {
     fn said(&self, said: Option<Request>, wanted: Request) -> bool {
         match said {
             Some(said) if said == wanted => true,
-            Some(_) => {
-                end(&self.child);
+            Some(said) => {
+                let (wanted, said) = (wanted.told(), said.told());
+                end(
+                    &self.child,
+                    &format!("its control was to say {wanted}, and said {said}"),
+                );
                 false
             }
             None => false,
@@ -170,8 +177,12 @@ pub fn ask_socket(channel: &Channel, kind: Socket, child: &Mutex<Child>) -> Resu
         Some(Request::Socket(Ok(socket))) => Ok(socket),
         Some(Request::Socket(Err(error))) => Err(std::io::Error::from_raw_os_error(error)),
         said => {
-            if said.is_some() {
-                end(child);
+            if let Some(said) = said {
+                let said = said.told();
+                end(
+                    child,
+                    &format!("a thread was asked for a socket, and said {said}"),
+                );
             }
             Err(std::io::ErrorKind::BrokenPipe.into())
         }

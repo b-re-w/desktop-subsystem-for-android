@@ -23,6 +23,7 @@
 # runs instead missed a renderer that was there: most runs of checks.yml build none, and a day of
 # them pushed the last that did out of the newest 40.
 set -euo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/../ci/gh-again.sh"
 
 if [[ $# -ne 3 ]]; then
     echo "usage: find-renderer-run.sh <owner/repo> <artifact> <job>" >&2

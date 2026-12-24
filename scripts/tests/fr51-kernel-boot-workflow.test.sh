@@ -8,6 +8,8 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 workflow="$root/.github/workflows/test-image.yml"
 script="$root/.github/scripts/kernel-boot/boot-android.ps1"
+lines="$root/.github/scripts/kernel-boot/kernel-lines.tsv"
+linux_script="$root/.github/scripts/kernel-boot/boot-android.sh"
 job() { sed -n "/^  $1:\$/,/^  [a-z-]*:\$/p" "$workflow"; }
 kernel="$(job hosted-kernel)"
 boot="$(job kernel-boot)"
@@ -18,9 +20,9 @@ test -f "$script" || { echo "there is no boot script"; exit 1; }
 
 # The kernel is the hosted one with Android's options, and its configuration is checked against
 # what the image needs: dm-verity, dm-bow, the old cpuset controller, and no swap or zram.
-# The test kernel adds its own checks to those options, never others.
-grep -Fq 'DSX_KERNEL_CONFIG: ${{ github.workspace }}/.scratch/kernel-core/hosted-test.config' <<<"$kernel"
-grep -Fq '{ cat dsa/kernel/hosted.config; echo; echo CONFIG_HOSTED_TEST_MAPPED_APK=y; } > "$DSX_KERNEL_CONFIG"' <<<"$kernel"
+# It has no option that is only for a test: the boot is timed on it.
+grep -Fq 'DSX_KERNEL_CONFIG: ${{ github.workspace }}/dsa/kernel/hosted.config' <<<"$kernel"
+if grep -Eq 'CONFIG_[A-Z_]*TEST' <<<"$kernel"; then echo "the kernel that boots Android does a test's work"; exit 1; fi
 for option in CONFIG_DM_VERITY CONFIG_DM_BOW CONFIG_CPUSETS_V1 CONFIG_EFI_PARTITION CONFIG_HOSTED_SU_GUARD CONFIG_LSM CONFIG_SWAP CONFIG_ZRAM; do
   grep -Fq "$option" <<<"$kernel" || { echo "the kernel job does not check $option"; exit 1; }
 done
@@ -58,8 +60,10 @@ for line in 'androidboot.fstab_suffix=dsa_hosted' 'Returning avb_handle with sta
     "Failed to setup verity for '/odm'" 'Failed to create bow device' 'controller cpuset is not found' \
     'swapon_all' 'failed to create temporary tombstone' 'cppreopts took' '--compilation-reason=first-boot' \
     'is kOatContextOutOfDate'; do
-  grep -Fq -- "$line" "$script" || { echo "the boot script does not look for: $line"; exit 1; }
+  grep -Fq -- "$line" "$lines" || { echo "the boot scripts do not look for: $line"; exit 1; }
 done
+grep -Fq 'kernel-lines.tsv' "$script"
+grep -Fq 'kernel-lines.tsv' "$linux_script"
 # An add-on is installed and Android started again: the kernel mounts the add-on disk's partitions.
 grep -Fq 'scripts/translator/download-package.sh "android${{ matrix.android }}" .scratch/kernel-boot/addon' <<<"$boot"
 grep -Fq -- '-Addon "$scratch\addon"' <<<"$boot"
@@ -68,4 +72,40 @@ grep -Fq '(device (addons\d+)\): mounted' "$script"
 # The logs are kept when the boot fails.
 grep -Fq 'name: kernel-boot-logs-android-${{ matrix.android }}' <<<"$boot"
 grep -Fq 'if: failure()' <<<"$boot"
+
+# The same on Linux: the service with the unit and the profile the package installs, so that it has
+# the capabilities of an installed one, and the kernel process, not a VM.
+linux="$(job kernel-boot-linux)"
+test -n "$linux" || { echo "there is no kernel-boot-linux job"; exit 1; }
+grep -Eq 'needs: \[image, boot-image, hosted-kernel\]' <<<"$linux"
+grep -Fq 'runs-on: ubuntu-latest' <<<"$linux"
+grep -Fq 'DSA_AVB_PUBLIC_KEY=' <<<"$linux"
+grep -Fq 'boot-android.sh' <<<"$linux"
+grep -Fq 'kernel_process: {' "$linux_script"
+grep -Fq 'systemd/dsa-hostd.service' "$linux_script"
+grep -Fq 'apparmor/dsa-container' "$linux_script"
+grep -Fq 'dsa start --wait --timeout "$start_timeout"' "$linux_script"
+grep -Fq 'dsa arm-translation install "$addon"' "$linux_script"
+grep -Fq 'scripts/translator/download-package.sh' <<<"$linux"
+# adb makes its key once Android runs, gets in with it, and has Android trim both of its disks.
+grep -Fq 'rm -f ~/.android/adbkey ~/.android/adbkey.pub' <<<"$linux"
+grep -Fq 'dsa settings set developer-mode on' "$linux_script"
+grep -Fq 'shell sm fstrim' "$linux_script"
+grep -Fq 'for disk in /metadata /mnt/vendor/dsa-data' "$linux_script"
+# Nor may anything of an APEX be in memory twice there.
+grep -Fq 'on erofs, is in memory twice' "$linux_script"
+grep -Fq 'the kernel keeps a copy of what is read of .* of /[^ ]+/apex/[^ ]+:' "$linux_script"
+# An Android that did not start is the one error: what its logs lack then only follows from it.
+grep -Fq 'if [[ $android_runs -eq 0 ]]; then' "$linux_script"
+# The desktop is drawn, and each start passes only with a picture of the window with a page in it.
+grep -Fq -- '--renderer=pixman' "$linux_script"
+for picture in window window-with-addon; do
+  grep -Eq "^    picture_of_the_window $picture\$" "$linux_script"
+done
+grep -Fq 'setup-uv' <<<"$linux"
+# A picture is taken when the desktop says a frame of the window was shown, not again and again.
+grep -Fq 'WAYLAND_DEBUG=client /usr/lib/dsa/bin/dsa-compositor' "$linux_script"
+grep -Fq 'wp_presentation_feedback@[0-9]+\.presented' "$linux_script"
+if grep -Eiq '^[^#]*(sleep [1-9]|SECONDS \+)' "$linux_script"; then echo "the Linux boot script looks again and again"; exit 1; fi
+if grep -Fq 'crosvm' "$linux_script"; then echo "the Linux boot uses crosvm"; exit 1; fi
 echo "kernel process boot workflow: ok"

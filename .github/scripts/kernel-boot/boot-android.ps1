@@ -160,29 +160,16 @@ if (-not $console) {
     $logcat = (@($logcatPath, (Join-Path $logs 'logcat-stream.txt'), (Join-Path $logs 'logcat-stream-addon.txt')) |
         Where-Object { Test-Path -LiteralPath $_ } |
         ForEach-Object { Get-Content -Raw -LiteralPath $_ }) -join "`n"
-    $required = [ordered]@{
-        'androidboot.fstab_suffix=dsa_hosted' = 'the boot did not name the mount table without swap (fstab.dsa_hosted)'
-        'dsa_su: su guard ready' = 'the kernel started without the su guard, so every app finds su'
-        'Returning avb_handle with status: Success' = 'first stage init did not open verified boot with the host''s vbmeta digest'
+    # What each host's boot has to print, and must not (kernel-lines.tsv): the line and what its
+    # absence, or its presence, means.
+    $required = [ordered]@{}
+    $forbidden = [ordered]@{}
+    foreach ($entry in Get-Content -LiteralPath (Join-Path $PSScriptRoot 'kernel-lines.tsv')) {
+        $kind, $line, $meaning = $entry -split "`t", 3
+        if ($kind -eq 'required') { $required[$line] = $meaning } else { $forbidden[$line] = $meaning }
     }
     foreach ($line in $required.Keys) {
         if (-not $text.Contains($line)) { $problems.Add($required[$line]) }
-    }
-    $forbidden = [ordered]@{
-        'Failed to read vbmeta partitions'      = 'first stage init found no vbmeta to verify'
-        'Failed to open AvbHandle'              = 'verified boot did not open'
-        "Failed to setup verity for '/odm'"     = 'odm was not mounted with dm-verity'
-        'Failed to create bow device'           = 'the kernel has no dm-bow, so /data cannot keep a checkpoint'
-        'Failed to add bow target'              = 'the kernel has no dm-bow, so /data cannot keep a checkpoint'
-        'failed to create temporary tombstone'  = 'a program that hung or crashed left no trace, as /data refused the file'
-        "Unable to write to file '/sys/kernel/security/dsa_su/control'" = 'the su guard was not told where su is, so every app finds it'
-        'controller cpuset is not found'        = 'the cpuset controller Android mounts is missing'
-        'swapon_all'                            = 'init started a swap on the kernel process'
-        'zram0'                                 = 'init touched zram on the kernel process'
-        # A first boot waits for each of these, and the image leaves it nothing of the kind to do.
-        'cppreopts took'                        = 'the first boot copied compiled apps to /data'
-        '--compilation-reason=first-boot'       = 'the first boot compiled an app of the image'
-        'is kOatContextOutOfDate'               = 'an app of the image is compiled for other shared libraries than Android loads it with'
     }
     foreach ($line in $forbidden.Keys) {
         foreach ($where in @(@{ name = $console.Name; text = $text }, @{ name = 'logcat'; text = $logcat })) {
@@ -217,10 +204,6 @@ if (-not $console) {
     if ($mounted.Count -ne 2) {
         $problems.Add("Android was started with an add-on, and the kernel mounted $($mounted.Count) partitions of the add-on disk, not the disk's own and the add-on's image")
     }
-    # The test kernel's walks of PermissionController.apk, read and mapped, in two programs.
-    $walks = @(Select-String -LiteralPath $console.FullName -SimpleMatch -Pattern 'hosted mapped apk:')
-    $walks | ForEach-Object { Write-Host $_.Line }
-    if ($walks.Count -eq 0) { Write-Host 'the kernel said nothing of PermissionController.apk read and mapped' }
 }
 
 if ($problems.Count -gt 0) {

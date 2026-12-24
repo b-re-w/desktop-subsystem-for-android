@@ -367,7 +367,6 @@ void arch_free_page(struct page *page, int order)
 	unsigned long part = 1UL << hosted_host->page_owners_shift;
 	unsigned long page_at;
 
-	hosted_views_freed(page, order);
 	/* A page given from a piece of a process's is freed alone, as it was given. */
 	if (!order)
 		own_page_freed(page_to_pfn(page));

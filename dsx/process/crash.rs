@@ -339,8 +339,13 @@ pub(crate) fn leave(code: i32) -> ! {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// Held while a test starts a program with the standard library's `Command`, which on Windows
+    /// hands on every handle that can be inherited then: another test's too, unless that test
+    /// holds this while it has some.
+    pub(crate) static STARTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     const FALLEN: Fallen = Fallen {
         kernel: true,
@@ -416,6 +421,7 @@ mod tests {
 
     #[test]
     fn nfr5_a_panic_of_any_thread_ends_a_guest_process() {
+        let starts = STARTS.lock().unwrap_or_else(|held| held.into_inner());
         let mut child = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "crash::tests::panics_on_a_thread", "--ignored"])
             .stdin(std::process::Stdio::piped())
@@ -423,6 +429,7 @@ mod tests {
             .stderr(std::process::Stdio::null())
             .spawn()
             .unwrap();
+        drop(starts);
         let input = child.stdin.take();
         let (tell, told) = std::sync::mpsc::channel();
         std::thread::spawn(move || tell.send(child.wait().unwrap().code()));
