@@ -206,6 +206,9 @@ pub(crate) fn own(socket: RawFd, at: SocketAddr, how: How) -> Result<bool, i32> 
         // Nothing but another for every address refuses that one.
         return have(socket, at).map(|()| at.ip().is_unspecified());
     }
+    if at.is_ipv6() && at.ip().is_unspecified() && !is_for_ipv6_alone(socket) {
+        return own_of_both(socket, at.port(), how).map(|()| true);
+    }
     match have(socket, at) {
         Err(IN_USE) if !how.datagrams && how.one_of_all => {
             beside(socket);
@@ -215,34 +218,76 @@ pub(crate) fn own(socket: RawFd, at: SocketAddr, how: How) -> Result<bool, i32> 
     }
 }
 
-/// Whether another program has `at`, asked for with a socket of this process's own, which is let go
-/// of at once. A host that gives none has no answer.
-pub(crate) fn is_taken(at: SocketAddr, how: How) -> bool {
-    let family = if at.is_ipv6() {
-        libc::AF_INET6
-    } else {
-        libc::AF_INET
+/// Has `socket`, one for both kinds, have `port` at every address with no other program there.
+///
+/// macOS gives it one that another program has at every address of IPv4, and who comes over IPv4
+/// then reaches that program. A socket for IPv4 is refused there, so one has the port first. The
+/// other is given it beside that one by the same rule, so nobody comes between the two.
+#[cfg(target_os = "macos")]
+fn own_of_both(socket: RawFd, port: u16, how: How) -> Result<(), i32> {
+    // Each of these is another port while the ones before are held.
+    let mut passed = Vec::new();
+    loop {
+        let ipv4 = question(false, how).map_err(number_of)?;
+        have(ipv4.as_raw_fd(), (Ipv4Addr::UNSPECIFIED, port).into())?;
+        let chosen = here(ipv4.as_raw_fd()).ok_or_else(last)?.port();
+        match have(socket, (Ipv6Addr::UNSPECIFIED, chosen).into()) {
+            // Any port will do, and this one is another's for IPv6.
+            Err(IN_USE) if port == 0 => passed.push(ipv4),
+            had => return had,
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn is_for_ipv6_alone(socket: RawFd) -> bool {
+    let mut alone: libc::c_int = 0;
+    let mut length = size_of::<libc::c_int>() as libc::socklen_t;
+    // SAFETY: room of the size given.
+    let asked = unsafe {
+        libc::getsockopt(
+            socket,
+            libc::IPPROTO_IPV6,
+            libc::IPV6_V6ONLY,
+            std::ptr::from_mut(&mut alone).cast(),
+            &mut length,
+        )
     };
+    asked == 0 && alone != 0
+}
+
+/// A socket of this process's own to ask the host with. No program this process starts gets it,
+/// which would keep the address.
+fn question(ipv6: bool, how: How) -> io::Result<OwnedFd> {
+    let family = if ipv6 { libc::AF_INET6 } else { libc::AF_INET };
     let kind = match how.datagrams {
         true => libc::SOCK_DGRAM,
         false => libc::SOCK_STREAM,
     };
-    // No program this process starts gets it, which would keep the address.
     #[cfg(target_os = "linux")]
     let kind = kind | libc::SOCK_CLOEXEC;
     // SAFETY: plain values.
     let socket = unsafe { libc::socket(family, kind, 0) };
     if socket < 0 {
-        return false;
+        return Err(io::Error::last_os_error());
     }
-    // SAFETY: made just now, and this function's to close.
+    // SAFETY: made just now, and the caller's to close.
     let socket = unsafe { OwnedFd::from_raw_fd(socket) };
-    let socket = socket.as_raw_fd();
     #[cfg(target_os = "macos")]
     // SAFETY: plain values; the socket is open.
     unsafe {
-        libc::fcntl(socket, libc::F_SETFD, libc::FD_CLOEXEC)
+        libc::fcntl(socket.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC)
     };
+    Ok(socket)
+}
+
+/// Whether another program has `at`, asked for with a socket of this process's own, which is let go
+/// of at once. A host that gives none has no answer.
+pub(crate) fn is_taken(at: SocketAddr, how: How) -> bool {
+    let Ok(socket) = question(at.is_ipv6(), how) else {
+        return false;
+    };
+    let socket = socket.as_raw_fd();
     if at.is_ipv6() {
         let alone: libc::c_int = 1;
         set(socket, libc::IPPROTO_IPV6, libc::IPV6_V6ONLY, &alone);

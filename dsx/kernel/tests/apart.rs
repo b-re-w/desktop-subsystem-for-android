@@ -161,6 +161,27 @@ fn fr28_a_port_the_host_has_at_its_network_or_everywhere_is_not_the_guests() {
     }
 }
 
+/// Who comes to it over IPv4 is not promised to a server for IPv6 alone.
+#[test]
+fn fr28_a_port_the_host_has_everywhere_over_ipv4_is_the_guests_for_ipv6_alone() {
+    let guest = Guest::new();
+    let host = TcpListener::bind((EVERY, 0)).unwrap();
+    let at = every(true, host.local_addr().unwrap().port());
+    let first = socket(true, false);
+    let bound = (guest.links).bind_with(first, at, true, || make(false));
+    assert_eq!(guest.links.here(bound.unwrap()), Some(at));
+    let host = UdpSocket::bind((EVERY, 0)).unwrap();
+    let at = every(true, host.local_addr().unwrap().port());
+    let wanted = Wanted {
+        exact: true,
+        ipv6_alone: true,
+        ..Wanted::default()
+    };
+    let first = socket(true, true);
+    let bound = (guest.links).datagrams_with(first, at, wanted, || make(true));
+    assert!(bound.is_ok(), "{bound:?}");
+}
+
 /// As when a server is started again: its connections still end.
 #[test]
 fn fr28_a_port_is_had_again_while_its_connections_last() {
@@ -303,6 +324,22 @@ mod of_macos {
             // Who asks for one address beside others is not told of one who has all.
             assert_eq!(everywhere, [false, false, false, true]);
         }
+    }
+
+    /// So one for IPv4 has to ask, and may have the port meanwhile.
+    #[test]
+    fn fr28_macos_gives_one_for_both_kinds_a_port_that_ipv4_has_everywhere() {
+        let both = Ipv6Addr::UNSPECIFIED;
+        let ipv4 = UdpSocket::from(have(true, (EVERY, 0).into(), false).unwrap());
+        let port = ipv4.local_addr().unwrap().port();
+        let _both = UdpSocket::bind((both, port)).expect("datagrams beside IPv4's");
+        drop(ipv4);
+        assert!(!given(true, port)[0], "beside one for both kinds");
+        let ipv4 = TcpListener::from(have(false, (EVERY, 0).into(), false).unwrap());
+        let port = ipv4.local_addr().unwrap().port();
+        let _both = TcpListener::bind((both, port)).expect("connections beside IPv4's");
+        drop(ipv4);
+        assert!(!given(false, port)[0], "beside one for both kinds");
     }
 
     #[test]
