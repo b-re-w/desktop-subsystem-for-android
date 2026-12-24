@@ -79,6 +79,10 @@ static MAPS_START: AtomicU64 = AtomicU64::new(0);
 static MAPS_END: AtomicU64 = AtomicU64::new(0);
 static MADE: AtomicBool = AtomicBool::new(false);
 static LEAVE: AtomicU64 = AtomicU64::new(0);
+// The first fault has the words from here on, which its thread claims with this. `KIND` comes
+// last and says that they are whole.
+static CLAIMED: AtomicBool = AtomicBool::new(false);
+static FOLLOWED: AtomicBool = AtomicBool::new(false);
 static KIND: AtomicU32 = AtomicU32::new(0);
 static AT: AtomicU64 = AtomicU64::new(0);
 static ADDRESS: AtomicU64 = AtomicU64::new(0);
@@ -107,6 +111,8 @@ impl Watch {
     /// sends the thread to `leave`.
     pub(crate) fn new(image: Range<u64>, maps: Range<u64>, leave: u64) -> io::Result<Watch> {
         KIND.store(0, Ordering::Release);
+        FOLLOWED.store(false, Ordering::Release);
+        CLAIMED.store(false, Ordering::Release);
         go_on(0, 0, 0);
         LEAVE.store(leave, Ordering::Release);
         MAPS_END.store(maps.end, Ordering::Release);
@@ -124,7 +130,7 @@ impl Watch {
     }
 }
 
-/// The fault that was taken since the last [`Watch`] began, if one was.
+/// The first fault that was taken since the last [`Watch`] began, if one was.
 pub(crate) fn taken() -> Option<Fault> {
     let kind = match KIND.load(Ordering::Acquire) {
         0 => return None,
@@ -342,9 +348,50 @@ fn kernel_code(instruction: u64) -> bool {
     within(&IMAGE_START, &IMAGE_END) || within(&MAPS_START, &MAPS_END)
 }
 
+/// A short line, on the stack of the thread that writes it: the room of [`Last`] stays free for a
+/// process that ends meanwhile.
+struct Short {
+    text: [u8; 128],
+    length: usize,
+}
+
+impl fmt::Write for Short {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        let room = &mut self.text[self.length..];
+        let count = text.len().min(room.len());
+        room[..count].copy_from_slice(&text.as_bytes()[..count]);
+        self.length += count;
+        Ok(())
+    }
+}
+
+/// Says that another fault followed the first, and where. It takes no lock and allocates nothing:
+/// the thread is in the host's handler of the fault.
+fn tell_followed(at: u64, made: bool) {
+    let mut line = Short {
+        text: [0; 128],
+        length: 0,
+    };
+    let _ = match made {
+        false => writeln!(
+            line,
+            "another fault of the kernel followed at image offset {at:#x}"
+        ),
+        true => writeln!(
+            line,
+            "another fault followed in code the kernel made, at offset {at:#x}"
+        ),
+    };
+    host::write(&line.text[..line.length]);
+}
+
 /// Called by the host's handler. If `instruction` is the kernel's, the fault is written down
-/// with the processor's `flags`, and the address to continue the thread at is returned. Unless the stack is `whole`, the host
-/// wrote past its end to say so, and the kernel does not go on with what it lost there.
+/// with the processor's `flags`, and the address to continue the thread at is returned. Unless
+/// the stack is `whole`, the host wrote past its end to say so, and the kernel does not go on
+/// with what it lost there.
+///
+/// The fault of another processor that comes after the first does not take its place: the first is
+/// nearly always the cause. That one followed is said at once, once, and its thread leaves too.
 fn note(
     instruction: u64,
     mut kind: FaultKind,
@@ -370,6 +417,12 @@ fn note(
             return Some(GO_ON.load(Ordering::Acquire));
         }
         kind = FaultKind::Stack;
+    }
+    if CLAIMED.swap(true, Ordering::AcqRel) {
+        if !FOLLOWED.swap(true, Ordering::AcqRel) {
+            tell_followed(at, made);
+        }
+        return Some(LEAVE.load(Ordering::Acquire));
     }
     AT.store(at, Ordering::Release);
     MADE.store(made, Ordering::Release);

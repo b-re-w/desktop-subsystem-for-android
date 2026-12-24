@@ -602,6 +602,52 @@ fn nfr5_a_fault_on_one_processor_is_told_at_once_while_another_waits() {
     assert_eq!(*TOLD.lock().unwrap(), [fault], "told once");
 }
 
+/// The first fault is nearly always the cause of the next, so it is the one that is kept.
+#[test]
+fn nfr5_the_first_fault_is_kept_when_another_processor_faults_after_it() {
+    const CHILD: &str = "DSX_TEST_TWO_FAULTS";
+    const NAME: &str = "nfr5_the_first_fault_is_kept_when_another_processor_faults_after_it";
+    let _alone = alone();
+    // The first processor starts the second at `second` and waits for an interrupt. The second's
+    // first instruction cannot run, and only who is told of that wakes the first, whose next
+    // instruction cannot run either.
+    let mut code: Vec<u8> = vec![
+        0x53, // push rbx
+        0x48, 0x89, 0xfb, // mov rbx, rdi
+        0x48, 0x8d, 0x35, 0, 0, 0, 0, // lea rsi, [rip + second]
+        0xbf, 1, 0, 0, 0, // mov edi, 1
+        0xff, 0x93, 208, 0, 0, 0, // call [rbx + 208]: processor_start
+        0xff, 0x53, 0x50, // call [rbx + 80]: idle
+        0x0f, 0x0b, // ud2
+    ];
+    let second = code.len();
+    code[7..11].copy_from_slice(&(second as i32 - 11).to_le_bytes());
+    code.extend([0x0f, 0x0b]); // ud2
+    if std::env::var_os(CHILD).is_some() {
+        let two = Options {
+            processors: 2,
+            on_fault: Some(|_| give_input(b"wake")),
+            ..options()
+        };
+        // Twice: the next kernel's first fault is kept as well.
+        for _ in 0..2 {
+            let Ended::Faulted(fault) = run(&image_of(&code), &two, &mut |_| {}).unwrap() else {
+                panic!("the kernel faulted");
+            };
+            assert_eq!(fault.at, CODE + second as u64, "the first one's place");
+        }
+        return;
+    }
+    let (status, said) = ended_alone(NAME, CHILD, "1");
+    assert!(status.success(), "{status}: {said}");
+    let line = format!(
+        "another fault of the kernel followed at image offset {:#x}",
+        CODE + second as u64 - 2
+    );
+    let told = said.lines().filter(|said| **said == line).count();
+    assert_eq!(told, 2, "one line for each kernel: {said}");
+}
+
 #[test]
 fn nfr5_a_fault_in_code_the_kernel_made_is_reported_too() {
     let _alone = alone();
