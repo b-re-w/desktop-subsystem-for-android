@@ -40,6 +40,7 @@ use dsx_window::drag::{self, DragChunk, DragItem, DragOffer, DragOut, DragRead};
 use dsx_window::ime::ImeEvent;
 use dsx_window::input::{CaptureInput, InputEvent, PointerEvent, StreamPointers};
 use dsx_window::keys::KeyEvent;
+use dsx_window::screenshot::CaptureAsk;
 use dsx_window::tasks::{AppSettingsPage, TaskRequest, TaskRequestError};
 use dsx_window::touch_gestures::TouchGesturesState;
 use dsx_window::widget_stacks;
@@ -149,13 +150,13 @@ pub trait UserGuest: Send + Sync {
     /// Passes a key pressed or released in a task's window to this guest.
     fn key(&self, event: &KeyEvent) -> Result<(), TaskRequestError>;
     /// Asks the window manager for the frame task `task_id`'s window shows, for a picture
-    /// of the app (`scale_only`: only the scale the window shows it at); it answers with
-    /// AnswerCaptureFrame naming `capture_id`. False when the guest has no such task.
+    /// of the app, or for what else `ask` says; it answers with AnswerCaptureFrame naming
+    /// `capture_id`. False when the guest has no such task.
     fn capture_frame(
         &self,
         task_id: i32,
         capture_id: u64,
-        scale_only: bool,
+        ask: CaptureAsk,
     ) -> Result<bool, TaskRequestError>;
     /// A program is about to use task `task_id`, whose window need not be shown. A guest that
     /// rests because no window is shown wakes as for a window shown, and this returns once the

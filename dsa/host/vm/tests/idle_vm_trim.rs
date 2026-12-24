@@ -250,7 +250,7 @@ impl UserGuest for FakeAndroid {
         &self,
         task_id: i32,
         capture_id: u64,
-        scale_only: bool,
+        ask: dsa_host_core::screenshot::CaptureAsk,
     ) -> Result<bool, TaskRequestError> {
         if !self.tasks.lock().unwrap().contains(&task_id) {
             return Ok(false);
@@ -258,7 +258,7 @@ impl UserGuest for FakeAndroid {
         self.tell(TaskEvent::CaptureFrame {
             task_id,
             capture_id,
-            scale_only,
+            ask,
         });
         Ok(true)
     }

@@ -20,6 +20,7 @@
 use std::io::Write as _;
 use std::sync::{Arc, OnceLock};
 
+use crate::compositor::task_frames::{Frame, Shown};
 use crate::compositor::window_hosts::FromHost;
 use wayland_client::protocol::wl_data_source::{self, WlDataSource};
 use wayland_client::protocol::wl_shm::Format;
@@ -752,24 +753,54 @@ impl State {
                 cut,
             ),
         };
-        let image = screenshot::app_content(&frame.pixels, frame.width, frame.height, cut)
-            .ok_or("the window shows nothing under its title bar")?;
-        Ok((image, frame.no_secure_layer))
+        picture_of(&frame, cut)
     }
 
     /// Reads the whole frame `task_id`'s window shows for the picture `capture_id` of the app
     /// and reports it as a PNG in the task's pixels, with the scale the window shows it at. It
     /// is encoded on a thread of its own, so the windows keep answering.
     pub(crate) fn capture(&mut self, task_id: i32, capture_id: u64) {
+        let frame = self.read_frame(task_id, Part::Whole);
+        self.answer_captures(task_id, vec![capture_id], frame);
+    }
+
+    /// The next frame of `task_id`'s window is here, from `display_id`: the pictures that waited
+    /// for it, while the window was minimized, are answered from it, whatever the window makes
+    /// of it. It is read only when one does wait.
+    pub(crate) fn frame_for_pictures(&mut self, task_id: i32, display_id: u32, frame: &Shown) {
+        if !self.next.wait_for(task_id) {
+            return;
+        }
+        let capture_ids = self.next.take_ids(task_id);
+        let frame = match frame {
+            Shown::Pixels(frame) => picture_of(frame, 0),
+            Shown::Gpu(frame) => self
+                .read_gpu_frame(display_id, *frame, 0)
+                .and_then(|frame| picture_of(&frame, 0)),
+        };
+        self.answer_captures(task_id, capture_ids, frame);
+    }
+
+    /// Reports `frame` of `task_id`'s window for each of `capture_ids`.
+    fn answer_captures(
+        &mut self,
+        task_id: i32,
+        capture_ids: Vec<u64>,
+        frame: Result<(png::Rgba, bool), String>,
+    ) {
         let scale = self
             .windows
             .get(&task_id)
             .map(|window| window.model.frame_scale);
         let events = self.events.clone();
-        let answer = move |capture| {
-            events.send(Event::Report(FromHost::FrameCaptured { task_id, capture }));
+        let answer = move |capture: FrameCapture| {
+            capture.answer_all(&capture_ids, |capture| {
+                events.send(Event::Report(FromHost::FrameCaptured { task_id, capture }));
+            });
         };
-        let (scale, image, no_secure_layer) = match (scale, self.read_frame(task_id, Part::Whole)) {
+        // Each answer takes the name of its own picture.
+        let capture_id = 0;
+        let (scale, image, no_secure_layer) = match (scale, frame) {
             (None, _) => return answer(FrameCapture::no_window(capture_id)),
             (Some(_), Err(why)) => return answer(FrameCapture::failed(capture_id, why)),
             (Some(scale), Ok((image, no_secure_layer))) => (scale, image, no_secure_layer),
@@ -804,6 +835,13 @@ impl State {
         device.set_selection(Some(&source), serial);
         self.data_state.replace_source(source);
     }
+}
+
+/// `frame` less its top `cut` rows, and whether it is known to hold no secure layer.
+fn picture_of(frame: &Frame, cut: u32) -> Result<(png::Rgba, bool), String> {
+    let image = screenshot::app_content(&frame.pixels, frame.width, frame.height, cut)
+        .ok_or("the window shows nothing under its title bar")?;
+    Ok((image, frame.no_secure_layer))
 }
 
 impl Dispatch<WlSurface, MenuSurface> for State {
@@ -893,5 +931,28 @@ impl Dispatch<WlDataSource, Arc<Shot>> for State {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fr45_a_picture_is_the_whole_frame_and_says_whether_it_may_hold_a_secure_layer() {
+        let frame = |no_secure_layer| Frame {
+            width: 1,
+            height: 2,
+            pixels: vec![1, 2, 3, 0xff, 4, 5, 6, 0xff],
+            no_secure_layer,
+        };
+        let (image, no_secure_layer) = picture_of(&frame(true), 0).unwrap();
+        assert_eq!((image.width, image.height), (1, 2));
+        assert_eq!(image.pixels, [3, 2, 1, 0xff, 6, 5, 4, 0xff]);
+        assert!(no_secure_layer);
+        assert!(!picture_of(&frame(false), 0).unwrap().1);
+        let (under, _) = picture_of(&frame(true), 1).unwrap();
+        assert_eq!(under.pixels, [6, 5, 4, 0xff]);
+        assert!(picture_of(&frame(true), 2).is_err());
     }
 }

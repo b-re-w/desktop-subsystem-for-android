@@ -142,6 +142,7 @@ pub mod menu_bar;
 #[cfg(target_os = "macos")]
 #[path = "compositor/metal.macos.rs"]
 pub mod metal;
+pub mod next_frame;
 #[cfg(windows)]
 #[path = "compositor/occlusion.mingw.rs"]
 pub mod occlusion;

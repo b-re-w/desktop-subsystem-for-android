@@ -41,9 +41,12 @@ pub fn app_content(frame: &CapturedFrame, part: Part) -> Option<Shot> {
 /// layer. The window is neither activated nor shown for it, so a covered or minimized window
 /// gives its app's frame all the same. The menu's Screenshot and [`capture`] both take it here.
 fn read(presenter: &WindowPresenter, part: Part) -> Result<(Shot, bool), String> {
-    let frame = presenter
-        .capture()?
-        .ok_or("the app has not drawn its window yet")?;
+    shot_of(presenter.capture()?, part)
+}
+
+/// `part` of a frame that was read, and whether it is known to hold no secure layer.
+fn shot_of(frame: Option<CapturedFrame>, part: Part) -> Result<(Shot, bool), String> {
+    let frame = frame.ok_or("the app has not drawn its window yet")?;
     let shot = app_content(&frame, part).ok_or("the window shows nothing under its title bar")?;
     Ok((shot, frame.no_secure_layer))
 }
@@ -122,24 +125,70 @@ pub fn capture(
     capture_id: u64,
     report: super::window::Report,
 ) {
-    let answer =
-        move |capture: FrameCapture| (report)(FromHost::FrameCaptured { task_id, capture });
-    let fallback = answer.clone();
-    let spawned = std::thread::Builder::new()
-        .name(presenter.looks().names.thread("app-window-screenshot"))
-        .spawn(move || {
-            let scale = presenter.scale();
-            answer(match read(&presenter, Part::Whole) {
-                Ok((shot, no_secure_layer)) => FrameCapture::of(
-                    capture_id,
-                    (shot.width, shot.height),
-                    scale,
-                    no_secure_layer,
-                    || png(&shot),
-                ),
-                Err(why) => FrameCapture::failed(capture_id, why),
-            });
+    let scale = presenter.scale();
+    answer(
+        presenter.looks().names.thread("app-window-screenshot"),
+        task_id,
+        vec![capture_id],
+        scale,
+        report,
+        move || read(&presenter, Part::Whole),
+    );
+}
+
+/// Answers the pictures `capture_ids` of the app with `frame`, the next frame of its minimized
+/// window, in texture `texture_id`. The frame is read before this returns, so the window manager
+/// may then be told that it was shown; it is encoded on a thread of its own.
+pub fn capture_next(
+    presenter: &WindowPresenter,
+    task_id: i32,
+    capture_ids: Vec<u64>,
+    (texture_id, content): (u64, (u32, u32)),
+    report: super::window::Report,
+) {
+    let frame = presenter
+        .capture_frame(texture_id, content)
+        .and_then(|frame| shot_of(frame, Part::Whole));
+    answer(
+        presenter.looks().names.thread("app-window-screenshot"),
+        task_id,
+        capture_ids,
+        presenter.scale(),
+        report,
+        move || frame,
+    );
+}
+
+/// Reports the picture `read` gives, as a PNG with the `scale` its window shows it at, for each
+/// of `capture_ids`, on a thread named `thread`.
+fn answer(
+    thread: String,
+    task_id: i32,
+    capture_ids: Vec<u64>,
+    scale: (u32, u32),
+    report: super::window::Report,
+    read: impl FnOnce() -> Result<(Shot, bool), String> + Send + 'static,
+) {
+    let send = move |capture: FrameCapture| {
+        capture.answer_all(&capture_ids, |capture| {
+            (report)(FromHost::FrameCaptured { task_id, capture })
+        })
+    };
+    // Each answer takes the name of its own picture.
+    let capture_id = 0;
+    let fallback = send.clone();
+    let spawned = std::thread::Builder::new().name(thread).spawn(move || {
+        send(match read() {
+            Ok((shot, no_secure_layer)) => FrameCapture::of(
+                capture_id,
+                (shot.width, shot.height),
+                scale,
+                no_secure_layer,
+                || png(&shot),
+            ),
+            Err(why) => FrameCapture::failed(capture_id, why),
         });
+    });
     if let Err(e) = spawned {
         fallback(FrameCapture::failed(
             capture_id,

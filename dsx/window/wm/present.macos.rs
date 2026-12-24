@@ -16,8 +16,8 @@
 //! A surface is at least as large as the frames written into it and is made again only when
 //! a frame does not fit, so resizing a window does not remake it; each frame says how much of
 //! the surface it fills. A window whose route is withdrawn (it was closed, or minimized: a
-//! minimized window here shows nothing) lets go of its surfaces at once, and the renderer of
-//! what it held for that display.
+//! minimized window here shows nothing) lets go of its surfaces at once, its window host too
+//! (`FramesReleased`), and the renderer of what it held for that display.
 //!
 //! A frame that waits while the window host still shows the last one goes without its answer
 //! after [`super::frame_slots::PRESENT_WAIT`]. The presenter says when the next such deadline
@@ -42,7 +42,7 @@ use crate::compositor::resize_queue::DrawnFrames;
 use crate::compositor::window_hosts::HostId;
 use crate::compositor::window_manager::Route;
 use dsx_protocol::window_host::types::envelope::Body;
-use dsx_protocol::window_host::types::{Frame, FrameTexture};
+use dsx_protocol::window_host::types::{Frame, FrameTexture, FramesReleased};
 
 use super::frame_sink::FrameSink;
 use super::frame_slots::{earlier_due, surface_id, Announce, FrameSlots, SLOTS};
@@ -120,9 +120,14 @@ impl Shown {
         }
     }
 
-    /// The window shows nothing for now: its surfaces go, and the next frame makes new ones,
-    /// which its window host is told of.
+    /// The window shows nothing for now: its surfaces go, here and in its window host, and the
+    /// next frame makes new ones, which its window host is told of.
     fn release(&mut self) {
+        if let (true, Some(link)) = (self.surfaces.iter().any(Option::is_some), &self.link) {
+            link.send(Body::FramesReleased(FramesReleased {
+                task_id: self.window,
+            }));
+        }
         self.surfaces = std::array::from_fn(|_| None);
         self.slots.reset();
         self.copying = None;
@@ -989,7 +994,16 @@ mod tests {
         presenter.set_routes(&[]);
         assert!(presenter.target_for(1, 100, 80, true).is_null());
         assert_eq!(presenter.host_of(7), Some(HOST));
-        bodies(&sent);
+        // Its window host lets go of them too, and is told so once.
+        let released = |sent: &Mutex<Vec<Vec<u8>>>| {
+            bodies(sent)
+                .iter()
+                .filter(|body| matches!(body, Body::FramesReleased(of) if of.task_id == 7))
+                .count()
+        };
+        assert_eq!(released(&sent), 1);
+        presenter.set_routes(&[]);
+        assert_eq!(released(&sent), 0);
         // Shown again: a new surface, told to its window host.
         presenter.set_routes(&[route(7, Some(HOST))]);
         assert_ne!(draw(&presenter, (100, 80)), before);
@@ -997,6 +1011,39 @@ mod tests {
             bodies(&sent).as_slice(),
             [Body::FrameTexture(_), Body::Frame(_)]
         ));
+    }
+
+    #[test]
+    fn fr45_a_picture_of_a_minimized_window_holds_surfaces_only_while_it_waits() {
+        let (presenter, _) = presenter();
+        let (link, sent) = HostLink::recording(HOST, 1);
+        presenter.set_routes(&[route(7, Some(HOST))]);
+        connect(&presenter, 7, link);
+        draw(&presenter, (100, 80));
+        presenter.presented(HOST, 7, 1, Instant::now());
+        presenter.set_routes(&[]);
+        bodies(&sent);
+        for _ in 0..2 {
+            // A picture is asked for: the window has a route, and one frame is drawn for it.
+            presenter.set_routes(&[route(7, Some(HOST))]);
+            draw(&presenter, (100, 80));
+            let told = bodies(&sent);
+            assert!(
+                matches!(
+                    told.as_slice(),
+                    [Body::FrameTexture(FrameTexture { texture_id, .. }), Body::Frame(frame)]
+                        if frame.texture_id == *texture_id
+                ),
+                "{told:?}"
+            );
+            // Answered: the route goes, and what was held for the window with it.
+            presenter.set_routes(&[]);
+            assert!(matches!(
+                bodies(&sent).as_slice(),
+                [Body::FramesReleased(FramesReleased { task_id: 7 })]
+            ));
+            assert!(presenter.target_for(1, 100, 80, true).is_null());
+        }
     }
 
     #[test]

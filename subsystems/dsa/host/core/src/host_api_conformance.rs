@@ -48,6 +48,7 @@ use crate::notifications::{
 use crate::print::{
     Duplex, PageRange, PrintDocument, PrintEvent, PrintLayout, PrintOutcome, PrintRequest,
 };
+use crate::screenshot::CaptureAsk;
 use crate::session::{BackgroundRequest, SessionState};
 use crate::settings::{
     GuestKey, GuestSettings, GuestValue, MemorySettings, Settings, SettingsStore,
@@ -1117,13 +1118,13 @@ impl<P: Send + Sync + 'static> UserGuest for FakeGuest<P> {
         &self,
         task_id: i32,
         capture_id: u64,
-        scale_only: bool,
+        ask: CaptureAsk,
     ) -> Result<bool, TaskRequestError> {
         // As a session does: through the watches of the tasks.
         let event = TaskEvent::CaptureFrame {
             task_id,
             capture_id,
-            scale_only,
+            ask,
         };
         let mut tasks = self.tasks.lock().unwrap();
         if !tasks.0.apply(&event) {
@@ -1638,6 +1639,10 @@ macro_rules! host_api_conformance {
             $crate::host_api_conformance::a_picture_needs_a_window_manager_that_stays(
                 &mut || $make,
             );
+        }
+        #[test]
+        fn fr45_a_picture_nobody_gives_is_taken_back_from_the_window_manager() {
+            $crate::host_api_conformance::a_picture_nobody_gives_is_taken_back(&mut || $make);
         }
         #[test]
         fn fr44_dsa_key_reaches_the_window_of_the_apps_focused_task_and_releases_after_the_hold() {
@@ -3008,6 +3013,41 @@ pub fn a_picture_needs_a_window_manager_that_stays(make: MakeLocal<'_>) {
     let detail = refused(&mut *connector);
     assert!(detail.contains("went away"), "{detail}");
     gone.join().unwrap();
+}
+
+pub fn a_picture_nobody_gives_is_taken_back(make: MakeLocal<'_>) {
+    use dsx_window::screenshot::ScreenshotSize;
+    let (listener, mut connector, user) = make();
+    let androids = Arc::new(PlainGuests::default());
+    let _service = RunningService::start(listener, androids.clone());
+    connect(&mut *connector).start().unwrap();
+    let android = androids.of(&user).unwrap();
+    android.publish(TaskEvent::Updated(sample_task(4, "Game")));
+    // A window manager that never answers: it would hold a minimized window's frames for the
+    // picture, so it hears when nobody waits for it any more.
+    let mut manager = silent_window_manager(&mut *connector);
+    let refused = connect(&mut *connector).take_screenshot(4, ScreenshotSize::Android, false);
+    assert!(refused.is_err());
+    let mut asked = Vec::new();
+    while asked.len() < 2 {
+        match manager.next(WAIT).expect("watching") {
+            Some(TaskEvent::CaptureFrame {
+                task_id,
+                capture_id,
+                ask,
+            }) => asked.push((task_id, capture_id, ask)),
+            Some(_) => {}
+            None => panic!("only {asked:?} came"),
+        }
+    }
+    let capture_id = asked[0].1;
+    assert_eq!(
+        asked,
+        [
+            (4, capture_id, CaptureAsk::Frame),
+            (4, capture_id, CaptureAsk::Ended)
+        ]
+    );
 }
 
 pub fn press_keys_reach_the_apps_window(make: MakeLocal<'_>) {

@@ -12,7 +12,7 @@ use std::time::Duration;
 use dsx_protocol::host_api::types::{self, response, ErrorCode};
 use dsx_transport::local::Peer;
 use dsx_window::gestures::View;
-use dsx_window::screenshot::{fit, secure_picture, FrameCapture, ScreenshotSize, Shot};
+use dsx_window::screenshot::{fit, secure_picture, CaptureAsk, FrameCapture, ScreenshotSize, Shot};
 use dsx_window::tasks::TaskRequestError;
 
 use crate::dispatch::{ApiService, UserGuest};
@@ -201,7 +201,12 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
         peer: &Peer,
         take: &types::TakeScreenshot,
     ) -> response::Body {
-        let frame = match self.ask_window(peer, take.task_id, take.scale_only) {
+        let ask = if take.scale_only {
+            CaptureAsk::Scale
+        } else {
+            CaptureAsk::Frame
+        };
+        let frame = match self.ask_window(peer, take.task_id, ask) {
             Ok(frame) => frame,
             Err(refused) => return *refused,
         };
@@ -217,14 +222,16 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
         }
     }
 
-    /// Asks the window manager for the frame the window of task `task_id` shows (`scale_only`:
-    /// only the scale it shows the task at) and waits for its answer. The guest is ready for the
-    /// program that asks first, so what the window shows is the app as it runs.
+    /// Asks the window manager for the frame the window of task `task_id` shows (or, as `ask`
+    /// says, only the scale it shows the task at) and waits for its answer. The guest is ready
+    /// for the program that asks first, so what the window shows is the app as it runs. A
+    /// picture that ends without an answer is taken back from the window manager, which then
+    /// holds nothing for it.
     fn ask_window(
         &self,
         peer: &Peer,
         task_id: i32,
-        scale_only: bool,
+        ask: CaptureAsk,
     ) -> Result<FrameCapture, Refused> {
         let guest = self
             .guests()
@@ -241,7 +248,7 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
             self.captures().end(&peer.user, capture_id);
             Err(Box::new(error(code, why)))
         };
-        match guest.capture_frame(task_id, capture_id, scale_only) {
+        match guest.capture_frame(task_id, capture_id, ask) {
             Ok(true) => {}
             Ok(false) => {
                 return refused(ErrorCode::NoWindow, format!("there is no task {task_id}"));
@@ -258,6 +265,8 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
                 );
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {
+                // A task that went meanwhile took its window and the picture with it.
+                let _ = guest.capture_frame(task_id, capture_id, CaptureAsk::Ended);
                 return refused(
                     ErrorCode::Unavailable,
                     format!("the window manager did not answer for the window of task {task_id}"),

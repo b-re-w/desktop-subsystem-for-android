@@ -18,6 +18,7 @@ use crate::accessibility::{Node, Role};
 use crate::compositor::caption::CaptionBand;
 use crate::compositor::display_model::DisplayModel;
 use crate::compositor::dock_menu::DockShortcuts;
+use crate::compositor::next_frame::NextFrames;
 use crate::compositor::window_hosts::{
     connect_window_host, report_to_wire, to_host_from_wire, FromHost, ToHost,
 };
@@ -32,7 +33,7 @@ use crate::key_map::MapEnd;
 use crate::key_map_follow::KeyMapFeed;
 use crate::program_names::names;
 use crate::records::AppPlaces;
-use crate::screenshot::{FrameCapture, Part};
+use crate::screenshot::{FrameCapture, Part, WindowPicture};
 use crate::ui_automation::AppTrees;
 use crate::wm::frame_slots::{replaces, SLOTS};
 use dsx_protocol::window_host::types::{envelope::Body, Attach, FramePresented, WindowCovered};
@@ -144,20 +145,8 @@ impl WindowEvents for Events {
     fn shown(&mut self, shown: bool) {
         // The key map's overlay goes with the window into the Dock, and comes back with it.
         super::key_map::window_changed(self.task_id);
-        if !shown {
-            // A window in the Dock shows no frames: its surfaces go, and the window manager
-            // stops sending frames until it comes back.
-            let task_id = self.task_id;
-            on_main(move || {
-                STATE.with(|state| {
-                    if let Ok(mut state) = state.try_borrow_mut() {
-                        state
-                            .textures
-                            .retain(|_, texture| texture.task_id != task_id);
-                    }
-                })
-            });
-        }
+        // A window in the Dock shows no frames: the window manager stops sending them until it
+        // comes back, and says when its surfaces go ([`frames_released`]).
         report(
             &self.reports,
             FromHost::Shown {
@@ -303,6 +292,11 @@ struct State {
     /// Textures announced before their surface's Mach port came: the task of each, and whether
     /// its frames are known to hold no secure layer.
     awaited: HashMap<u64, (i32, bool)>,
+    /// The pictures of minimized windows, each answered from its window's next frame.
+    next: NextFrames,
+    /// The frame that came for a window such a picture waits for, by window, while its surface's
+    /// Mach port is still on the way: its texture and the pixels it fills.
+    early: HashMap<i32, (u64, (u32, u32))>,
     reports: Option<Reports>,
     input: Option<Sender<InputEvent>>,
     files: Option<Sender<PathBuf>>,
@@ -621,6 +615,9 @@ fn handle(message: ToHost) {
                 .textures
                 .retain(|_, texture| texture.task_id != task_id);
             state.awaited.retain(|_, (task, _)| *task != task_id);
+            // The window manager answers the pictures a window that went owed.
+            state.next.take(task_id);
+            state.early.remove(&task_id);
             if state.windows.is_empty() {
                 // The app has no window left: its Dock icon goes with this process.
                 quit();
@@ -804,6 +801,17 @@ fn handle(message: ToHost) {
         ToHost::Capture {
             task_id,
             capture_id,
+            picture: WindowPicture::Next,
+        } => STATE.with(|state| state.borrow_mut().next.wait(task_id, capture_id, ())),
+        ToHost::Capture {
+            capture_id,
+            picture: WindowPicture::Ended,
+            ..
+        } => STATE.with(|state| state.borrow_mut().next.ended(capture_id)),
+        ToHost::Capture {
+            task_id,
+            capture_id,
+            picture: WindowPicture::Shown,
         } => {
             let (frame, reports) = STATE.with(|state| {
                 let state = state.borrow();
@@ -813,7 +821,7 @@ fn handle(message: ToHost) {
                 )
             });
             if let Some(reports) = reports {
-                answer_capture(reports, task_id, capture_id, frame);
+                answer_captures(reports, task_id, vec![capture_id], frame);
             }
         }
         // The window host's `WindowTasks` took it before it reached this thread, so the
@@ -952,29 +960,93 @@ fn read_frame(state: &State, task_id: i32, part: Part) -> Option<Result<ReadFram
             .get(&texture_id)
             .ok_or("the window's frame is gone")?;
         let cut = part.rows_cut(window.band_rows_in_frame());
-        let shot = frame
-            .surface
-            .read(|pixels, stride| screenshot::app_content(pixels, stride, content, cut))?
-            .ok_or("the window shows nothing under its title bar")?;
-        Ok(ReadFrame {
-            shot,
-            scale: window.frame_scale(),
-            no_secure_layer: frame.no_secure_layer,
-        })
+        read_surface(frame, content, cut, window.frame_scale())
     };
     Some(read())
 }
 
-/// Answers the picture `capture_id` of the app with `frame`, encoded as a PNG on a thread of its
-/// own so the windows keep answering.
-fn answer_capture(
+/// Reads the frame that fills `content` of `frame`'s surface, less its top `cut` rows, for a
+/// window that shows it at `scale`.
+fn read_surface(
+    frame: &FrameSurface,
+    content: (u32, u32),
+    cut: u32,
+    scale: (u32, u32),
+) -> Result<ReadFrame, String> {
+    let shot = frame
+        .surface
+        .read(|pixels, stride| screenshot::app_content(pixels, stride, content, cut))?
+        .ok_or("the window shows nothing under its title bar")?;
+    Ok(ReadFrame {
+        shot,
+        scale,
+        no_secure_layer: frame.no_secure_layer,
+    })
+}
+
+/// A frame for task `task_id`'s window is in texture `texture_id`: the pictures that waited for
+/// it, while its window was minimized, are answered from it, whether or not the window takes it.
+/// A frame whose surface is still on the way answers them when that comes; the window manager
+/// writes nothing else into the surface until a later frame came.
+fn frame_for_pictures(state: &mut State, task_id: i32, texture_id: u64, content: (u32, u32)) {
+    if !state.next.wait_for(task_id) {
+        return;
+    }
+    let (Some(reports), Some(scale)) = (
+        state.reports.clone(),
+        state.windows.get(&task_id).map(TaskWindow::frame_scale),
+    ) else {
+        return;
+    };
+    if let Some((capture_ids, read)) = next_picture(state, task_id, texture_id, content, scale) {
+        answer_captures(reports, task_id, capture_ids, Some(read));
+    }
+}
+
+/// The pictures that waited for the frame of task `task_id` in texture `texture_id`, and the
+/// frame, which its window shows at `scale`; `None` while its surface is not here, which it is
+/// then remembered for.
+fn next_picture(
+    state: &mut State,
+    task_id: i32,
+    texture_id: u64,
+    content: (u32, u32),
+    scale: (u32, u32),
+) -> Option<(Vec<u64>, Result<ReadFrame, String>)> {
+    let Some(frame) = state.textures.get(&texture_id) else {
+        state.early.insert(task_id, (texture_id, content));
+        return None;
+    };
+    let read = read_surface(frame, content, 0, scale);
+    state.early.remove(&task_id);
+    Some((state.next.take_ids(task_id), read))
+}
+
+/// The window manager let go of task `task_id`'s surfaces: they go here too. The next frame
+/// comes in new ones.
+fn frames_released(state: &mut State, task_id: i32) {
+    state
+        .textures
+        .retain(|_, texture| texture.task_id != task_id);
+    state.awaited.retain(|_, (task, _)| *task != task_id);
+    state.early.remove(&task_id);
+}
+
+/// Answers the pictures `capture_ids` of the app with `frame`, encoded as a PNG on a thread of
+/// its own so the windows keep answering.
+fn answer_captures(
     reports: Reports,
     task_id: i32,
-    capture_id: u64,
+    capture_ids: Vec<u64>,
     frame: Option<Result<ReadFrame, String>>,
 ) {
-    let send =
-        move |capture: FrameCapture| report(&reports, FromHost::FrameCaptured { task_id, capture });
+    let send = move |capture: FrameCapture| {
+        capture.answer_all(&capture_ids, |capture| {
+            report(&reports, FromHost::FrameCaptured { task_id, capture })
+        })
+    };
+    // Each answer takes the name of its own picture.
+    let capture_id = 0;
     let frame = match frame {
         None => return send(FrameCapture::no_window(capture_id)),
         Some(Err(why)) => return send(FrameCapture::failed(capture_id, why)),
@@ -1055,15 +1127,22 @@ fn surface_arrived(texture_id: u64, surface: Surface) {
     STATE.with(|state| {
         let mut state = state.borrow_mut();
         match state.awaited.remove(&texture_id) {
-            Some((task_id, no_secure_layer)) => keep_texture(
-                &mut state,
-                texture_id,
-                FrameSurface {
-                    task_id,
-                    no_secure_layer,
-                    surface,
-                },
-            ),
+            Some((task_id, no_secure_layer)) => {
+                keep_texture(
+                    &mut state,
+                    texture_id,
+                    FrameSurface {
+                        task_id,
+                        no_secure_layer,
+                        surface,
+                    },
+                );
+                if let Some((early, content)) = state.early.get(&task_id).copied() {
+                    if early == texture_id {
+                        frame_for_pictures(&mut state, task_id, texture_id, content);
+                    }
+                }
+            }
             None => {
                 // Its FrameTexture is still on the way. Only the newest few are kept, so a
                 // surface whose announcement never comes is not held for long.
@@ -1079,6 +1158,7 @@ fn surface_arrived(texture_id: u64, surface: Surface) {
 fn frame(task_id: i32, texture_id: u64, sequence: u64, content: (u32, u32)) {
     STATE.with(|state| {
         let mut state = state.borrow_mut();
+        frame_for_pictures(&mut state, task_id, texture_id, content);
         let State {
             windows,
             textures,
@@ -1287,6 +1367,9 @@ pub fn run_window_host(host: MacHostRun) -> Result<(), String> {
                 Body::FrameTexture(t) => {
                     on_main(move || texture(t.task_id, t.texture_id, t.handle, t.no_secure_layer))
                 }
+                Body::FramesReleased(released) => on_main(move || {
+                    STATE.with(|state| frames_released(&mut state.borrow_mut(), released.task_id))
+                }),
                 Body::Frame(f) => {
                     on_main(move || frame(f.task_id, f.texture_id, f.sequence, (f.width, f.height)))
                 }
@@ -1356,6 +1439,46 @@ mod tests {
         assert_eq!(keep(7, again), [first[0], first[2], other, again]);
         // The one it replaced, coming late, is not kept.
         assert_eq!(keep(7, first[1]), [first[0], first[2], other, again]);
+    }
+
+    #[test]
+    fn fr45_a_minimized_windows_picture_is_the_frame_that_comes_and_its_surface_goes_after() {
+        let mut state = State::default();
+        let surface = |no_secure_layer| {
+            let surface = Surface::create(2, 1, false).expect("a surface");
+            surface
+                .write_rgba(2, 1, &[1, 2, 3, 255, 4, 5, 6, 255])
+                .expect("the frame");
+            FrameSurface {
+                task_id: 7,
+                no_secure_layer,
+                surface,
+            }
+        };
+        let id = surface_id(1, 0);
+        state.next.wait(7, 40, ());
+        state.next.wait(7, 41, ());
+        // The frame came before its surface's Mach port: the pictures wait on.
+        assert!(next_picture(&mut state, 7, id, (2, 1), (1, 1)).is_none());
+        assert_eq!(state.early.get(&7), Some(&(id, (2, 1))));
+        assert!(state.next.wait_for(7));
+        keep_texture(&mut state, id, surface(true));
+        let (ids, read) = next_picture(&mut state, 7, id, (2, 1), (1, 1)).expect("the frame");
+        assert_eq!(ids, [40, 41]);
+        let read = read.expect("read");
+        assert_eq!(read.shot.rgba, [1, 2, 3, 255, 4, 5, 6, 255]);
+        assert!(read.no_secure_layer);
+        assert!(state.early.is_empty());
+        assert!(!state.next.wait_for(7));
+        // A frame that may hold a secure layer says so, and leaves without its pixels.
+        let id = surface_id(2, 0);
+        keep_texture(&mut state, id, surface(false));
+        let (_, read) = next_picture(&mut state, 7, id, (2, 1), (1, 1)).expect("the frame");
+        assert!(!read.expect("read").no_secure_layer);
+        // The window manager let go of them: none is held for the minimized window.
+        state.awaited.insert(surface_id(3, 1), (7, true));
+        frames_released(&mut state, 7);
+        assert!(state.textures.is_empty() && state.awaited.is_empty());
     }
 
     #[test]

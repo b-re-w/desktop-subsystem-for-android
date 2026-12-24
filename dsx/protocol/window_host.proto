@@ -332,10 +332,22 @@ message PadInput {
 
 // Window manager to window host: read the frame the task's window shows, for a picture of the
 // app (TakeScreenshot), and answer with WindowFrameCaptured naming `capture_id`. The window is
-// not activated, shown or moved; a covered or minimized window is read all the same.
+// not activated, shown or moved; a covered or minimized window is read all the same. With
+// `next_frame` (the window is minimized), the picture is the next frame that comes for the window
+// after this message, which the window manager has the guest draw. With `ended`, the picture is no
+// longer waited for: nothing is answered.
 message CaptureWindowFrame {
   int32 task_id = 1;
   uint64 capture_id = 2;
+  bool next_frame = 3;
+  bool ended = 4;
+}
+
+// Window manager to window host: the task's window takes no frames for now (it is minimized and
+// no picture of it is asked for), and the window manager let go of every texture announced for it
+// before this message. The window host lets go of them too; the next frame comes in new ones.
+message FramesReleased {
+  int32 task_id = 1;
 }
 
 // Window host to window manager: the whole frame the task's window shows, as a PNG in the task's
@@ -841,5 +853,6 @@ message Envelope {
     WindowPresented window_presented = 78;
     CaptureWindowFrame capture_window_frame = 79;
     WindowFrameCaptured window_frame_captured = 80;
+    FramesReleased frames_released = 81;
   }
 }

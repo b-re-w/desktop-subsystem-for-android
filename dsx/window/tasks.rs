@@ -710,12 +710,12 @@ pub enum TaskEvent<A, P> {
     Launched { package_name: String },
     /// Read the frame the window of the task shows, for a picture of the app, and
     /// answer naming `capture_id`. Passed on as it comes, for a task the guest has, and not part
-    /// of the tasks a late watcher starts from. With `scale_only` no frame is read: the answer
-    /// gives only the scale the window shows the task at.
+    /// of the tasks a late watcher starts from. `ask` says when only the scale is wanted, or
+    /// that the picture is no longer waited for.
     CaptureFrame {
         task_id: i32,
         capture_id: u64,
-        scale_only: bool,
+        ask: crate::screenshot::CaptureAsk,
     },
 }
 

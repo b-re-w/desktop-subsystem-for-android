@@ -174,7 +174,7 @@ impl dsa_host_core::host_api::UserGuest for Listening {
         &self,
         _: i32,
         _: u64,
-        _: bool,
+        _: dsa_host_core::screenshot::CaptureAsk,
     ) -> Result<bool, dsa_host_core::tasks::TaskRequestError> {
         Ok(false)
     }

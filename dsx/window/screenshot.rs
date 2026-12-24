@@ -224,10 +224,50 @@ impl FrameCapture {
         }
     }
 
+    /// The same answer for each of `capture_ids`, the pictures that waited for one frame, to
+    /// `answer`.
+    pub fn answer_all(self, capture_ids: &[u64], answer: impl Fn(FrameCapture)) {
+        let Some((last, rest)) = capture_ids.split_last() else {
+            return;
+        };
+        for capture_id in rest {
+            answer(FrameCapture {
+                capture_id: *capture_id,
+                ..self.clone()
+            });
+        }
+        answer(FrameCapture {
+            capture_id: *last,
+            ..self
+        });
+    }
+
     /// The scale as one number: window pixels per task pixel, 1 when the ratio is no scale.
     pub fn scale_factor(&self) -> f32 {
         View::new(self.width, self.height, self.scale).scale
     }
+}
+
+/// What a program's picture of an app asks of the window manager.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CaptureAsk {
+    /// The app's whole frame.
+    Frame,
+    /// No frame: only the scale the window shows the task at.
+    Scale,
+    /// Nothing more: the picture asked for before is no longer waited for.
+    Ended,
+}
+
+/// What a picture of an app asks of the window that shows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowPicture {
+    /// The frame the window shows.
+    Shown,
+    /// The next frame that comes for the window, which shows none now: it is minimized.
+    Next,
+    /// Nothing more: the picture is no longer waited for.
+    Ended,
 }
 
 /// A local date and time, to the second.

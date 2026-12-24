@@ -141,6 +141,7 @@ use crate::app_window::AppWindowLooks;
 use crate::key_map::KeyMapModel;
 use crate::key_map_follow::KeyMapFeed;
 use crate::records::AppPlaces;
+use crate::screenshot::WindowPicture;
 use crate::ui_automation::AppTrees;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, SendMessageW, SetForegroundWindow, SC_CLOSE,
@@ -3405,6 +3406,7 @@ impl Ui {
                     ToHost::Capture {
                         task_id,
                         capture_id,
+                        picture: WindowPicture::Shown,
                     } => {
                         let presenter = self
                             .open
@@ -3424,6 +3426,8 @@ impl Ui {
                             }),
                         }
                     }
+                    // The connection's thread takes the others: the frame comes to it too.
+                    ToHost::Capture { .. } => {}
                     // The window host's `WindowTasks` takes it, before it reaches this thread;
                     // the window itself shows the same.
                     ToHost::ShownTask { .. } => {}

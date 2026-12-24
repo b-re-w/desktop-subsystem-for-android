@@ -30,6 +30,7 @@ use super::window_mode::WindowMode;
 use crate::guest_model::{AppModel, GuestModel};
 use crate::keys::{KeysOutcome, PressedKeys};
 use crate::media::{MediaCommand, MediaLook, Playback};
+use crate::screenshot::WindowPicture;
 use crate::tasks::{is_valid_shortcut_id, AppLook, AppSettingsPage, Bounds, TaskRequest};
 
 /// The argument that names the package a window host shows, for a program started by hand or by
@@ -137,11 +138,12 @@ pub enum ToHost {
         /// The press the window answers ([`FromHost::KeysAnswered`]) when the keys go down.
         press_id: u64,
     },
-    /// Read the frame the window shows, for a picture of the app, and answer
+    /// Read the frame `picture` says, for a picture of the app, and answer
     /// ([`FromHost::FrameCaptured`]) naming `capture_id`. The window is not activated.
     Capture {
         task_id: i32,
         capture_id: u64,
+        picture: WindowPicture,
     },
     /// A game controller's buttons and sticks changed while the window has the keyboard focus
     /// (`connected` false: it went away), sent on each change: the window's key map works
@@ -942,12 +944,16 @@ impl<A: HostedApp> WindowHosts<A> {
             WindowChange::Capture {
                 task_id,
                 capture_id,
+                picture,
             } => {
                 let actions = self.forward(ToHost::Capture {
                     task_id: *task_id,
                     capture_id: *capture_id,
+                    picture: *picture,
                 });
-                if self.packages.contains_key(task_id) {
+                if *picture == WindowPicture::Ended {
+                    self.captures.remove(capture_id);
+                } else if self.packages.contains_key(task_id) {
                     self.captures.insert(*capture_id, *task_id);
                 } else {
                     // No window host shows the task: the picture is answered so at once.
@@ -1532,9 +1538,11 @@ pub fn window_change(message: &ToHost, package: &str) -> Option<WindowChange> {
         ToHost::Capture {
             task_id,
             capture_id,
+            picture,
         } => WindowChange::Capture {
             task_id,
             capture_id,
+            picture,
         },
         ToHost::CaptionTone { task_id, tone } => WindowChange::CaptionTone { task_id, tone },
         ToHost::Mode {
@@ -1770,9 +1778,12 @@ pub fn to_wire(message: &ToHost) -> Body {
         ToHost::Capture {
             task_id,
             capture_id,
+            picture,
         } => Body::CaptureWindowFrame(dsx_protocol::window_host::types::CaptureWindowFrame {
             task_id,
             capture_id,
+            next_frame: picture == WindowPicture::Next,
+            ended: picture == WindowPicture::Ended,
         }),
         ToHost::Pad {
             task_id,
@@ -1978,6 +1989,11 @@ pub fn to_host_from_wire(body: &Body) -> Option<ToHost> {
         Body::CaptureWindowFrame(capture) => ToHost::Capture {
             task_id: capture.task_id,
             capture_id: capture.capture_id,
+            picture: match (capture.ended, capture.next_frame) {
+                (true, _) => WindowPicture::Ended,
+                (false, true) => WindowPicture::Next,
+                (false, false) => WindowPicture::Shown,
+            },
         },
         Body::PadInput(pad) => ToHost::Pad {
             task_id: pad.task_id,

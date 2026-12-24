@@ -108,6 +108,7 @@ use crate::notifications::{
 };
 use crate::print::{PrintEvent, PrintLayout, PrintOutcome};
 use crate::resize_trace;
+use crate::screenshot::CaptureAsk;
 use crate::session::{BackgroundRequest, GuestIdleWatch, Session, SessionError, SessionState};
 use crate::share::{ShareOutcome, ShareRequest};
 use crate::system_settings::SystemSettings;
@@ -489,11 +490,9 @@ impl UserGuest for Session {
         &self,
         task_id: i32,
         capture_id: u64,
-        scale_only: bool,
+        ask: CaptureAsk,
     ) -> Result<bool, TaskRequestError> {
-        Ok(Session::capture_frame(
-            self, task_id, capture_id, scale_only,
-        ))
+        Ok(Session::capture_frame(self, task_id, capture_id, ask))
     }
 
     fn ready_task(&self, task_id: i32) {
@@ -2509,5 +2508,20 @@ mod task_event_tests {
             event_from_wire(event_to_wire(launched.clone())),
             Some(launched)
         );
+    }
+
+    #[test]
+    fn fr45_what_is_asked_of_a_picture_reaches_the_window_manager_as_it_was_said() {
+        for ask in [CaptureAsk::Frame, CaptureAsk::Scale, CaptureAsk::Ended] {
+            let capture = TaskEvent::CaptureFrame {
+                task_id: 7,
+                capture_id: 40,
+                ask,
+            };
+            assert_eq!(
+                event_from_wire(event_to_wire(capture.clone())),
+                Some(capture)
+            );
+        }
     }
 }

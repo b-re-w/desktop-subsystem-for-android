@@ -180,6 +180,7 @@ use crate::power_hints::PowerHint;
 use crate::print::{self, PrintEvent, PrintLayout, PrintOutcome, PrintRequest};
 use crate::root_approval::RootApproval;
 use crate::root_elevation::{AppLevel, Level};
+use crate::screenshot::CaptureAsk;
 use crate::share::{ShareOutcome, ShareRequest};
 use crate::system_settings::SystemSettings;
 use crate::tasks::{
@@ -2866,13 +2867,12 @@ impl Session {
     }
 
     /// Asks the window manager for the frame the window of a task shows, for a picture
-    /// of the app, through the watches of the tasks; with `scale_only`, only the scale the window
-    /// shows the task at. False when the guest has no such task.
-    pub fn capture_frame(&self, task_id: i32, capture_id: u64, scale_only: bool) -> bool {
+    /// of the app, or for what else `ask` says, through the watches of the tasks. False when the guest has no such task.
+    pub fn capture_frame(&self, task_id: i32, capture_id: u64, ask: CaptureAsk) -> bool {
         self.shared.publish_task_told(TaskEvent::CaptureFrame {
             task_id,
             capture_id,
-            scale_only,
+            ask,
         })
     }
 

@@ -5,6 +5,7 @@ use std::fmt::Debug;
 use dsx_protocol::host_api::types;
 use dsx_window::ime::{ImeCursor, ImeEditor};
 use dsx_window::keys::WindowKeys;
+use dsx_window::screenshot::CaptureAsk;
 use dsx_window::tasks::{
     AppShortcut, Bounds, FullScreenRequest, OverlayWindow, PinShortcutRequest, StatusBarAppearance,
     TableApp, Task, TaskOrientation,
@@ -245,11 +246,12 @@ pub fn event_to_wire<A: GuestApp>(event: TaskEventOf<A>) -> types::TaskEvent {
         GuestTaskEvent::CaptureFrame {
             task_id,
             capture_id,
-            scale_only,
+            ask,
         } => Event::CaptureFrame(types::CaptureFrame {
             task_id,
             capture_id,
-            scale_only,
+            scale_only: ask == CaptureAsk::Scale,
+            ended: ask == CaptureAsk::Ended,
         }),
     };
     types::TaskEvent { body: Some(body) }
@@ -302,7 +304,11 @@ pub fn event_from_wire<A: GuestApp>(event: types::TaskEvent) -> Option<TaskEvent
         Event::CaptureFrame(capture) => GuestTaskEvent::CaptureFrame {
             task_id: capture.task_id,
             capture_id: capture.capture_id,
-            scale_only: capture.scale_only,
+            ask: match (capture.ended, capture.scale_only) {
+                (true, _) => CaptureAsk::Ended,
+                (false, true) => CaptureAsk::Scale,
+                (false, false) => CaptureAsk::Frame,
+            },
         },
     })
 }

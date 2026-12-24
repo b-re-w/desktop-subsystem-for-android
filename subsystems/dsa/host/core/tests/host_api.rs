@@ -499,7 +499,7 @@ impl UserGuest for Notifying {
         &self,
         _: i32,
         _: u64,
-        _: bool,
+        _: dsa_host_core::screenshot::CaptureAsk,
     ) -> Result<bool, dsa_host_core::tasks::TaskRequestError> {
         Ok(false)
     }
@@ -582,7 +582,7 @@ impl UserGuest for CrashedAndroid {
         &self,
         _: i32,
         _: u64,
-        _: bool,
+        _: dsa_host_core::screenshot::CaptureAsk,
     ) -> Result<bool, dsa_host_core::tasks::TaskRequestError> {
         Ok(false)
     }
@@ -732,7 +732,7 @@ impl UserGuest for Booting {
         &self,
         _: i32,
         _: u64,
-        _: bool,
+        _: dsa_host_core::screenshot::CaptureAsk,
     ) -> Result<bool, dsa_host_core::tasks::TaskRequestError> {
         Ok(false)
     }
@@ -890,7 +890,7 @@ impl UserGuest for Stalled {
         &self,
         _: i32,
         _: u64,
-        _: bool,
+        _: dsa_host_core::screenshot::CaptureAsk,
     ) -> Result<bool, dsa_host_core::tasks::TaskRequestError> {
         Ok(false)
     }
@@ -1253,7 +1253,7 @@ impl UserGuest for RootRecorder {
         &self,
         _: i32,
         _: u64,
-        _: bool,
+        _: dsa_host_core::screenshot::CaptureAsk,
     ) -> Result<bool, dsa_host_core::tasks::TaskRequestError> {
         Ok(false)
     }
@@ -1483,7 +1483,7 @@ impl UserGuest for StaysStarting {
         &self,
         _: i32,
         _: u64,
-        _: bool,
+        _: dsa_host_core::screenshot::CaptureAsk,
     ) -> Result<bool, dsa_host_core::tasks::TaskRequestError> {
         Ok(false)
     }
@@ -1592,7 +1592,7 @@ impl UserGuest for Reporting {
         &self,
         _: i32,
         _: u64,
-        _: bool,
+        _: dsa_host_core::screenshot::CaptureAsk,
     ) -> Result<bool, dsa_host_core::tasks::TaskRequestError> {
         Ok(false)
     }

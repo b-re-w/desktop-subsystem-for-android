@@ -14,6 +14,7 @@ use crate::compositor::window_mode::{picture_in_picture_place, WindowMode};
 use crate::ime::ImeCursor;
 use crate::input::PointerMapper;
 use crate::keys::KeyMapper;
+use crate::screenshot::WindowPicture;
 use crate::tasks::AppLook as App;
 use wayland_client::protocol::wl_surface::{self, WlSurface};
 use wayland_client::{Connection, Dispatch, QueueHandle};
@@ -467,7 +468,19 @@ impl State {
             WindowChange::Capture {
                 task_id,
                 capture_id,
+                picture: WindowPicture::Shown,
             } => self.capture(*task_id, *capture_id),
+            // The desktop suspended the window: it is answered from its next frame.
+            WindowChange::Capture {
+                task_id,
+                capture_id,
+                picture: WindowPicture::Next,
+            } => self.next.wait(*task_id, *capture_id, ()),
+            WindowChange::Capture {
+                capture_id,
+                picture: WindowPicture::Ended,
+                ..
+            } => self.next.ended(*capture_id),
             WindowChange::Keys {
                 task_id,
                 key_codes,
@@ -529,6 +542,8 @@ impl State {
         {
             self.close_menu();
         }
+        // The window manager answers the pictures the window owed.
+        self.next.take(task_id);
         self.leave_pip(task_id);
         self.key_map_closed(task_id);
         // A pointer held for a pointer capture is let go with the window.
