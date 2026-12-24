@@ -987,7 +987,8 @@ fn fr34_settings_opens_with_a_large_title_that_folds_and_lists_its_rows_in_round
     };
     match adb.shell(
         "echo $(getprop ro.boot.verifiedbootstate) $(getprop ro.boot.vbmeta.device_state); \
-         getprop ro.boot.vbmeta.digest; getprop ro.adb.secure; getprop ro.boot.dsa.adb_key",
+         getprop ro.boot.vbmeta.digest; getprop ro.adb.secure; getprop ro.boot.dsa.adb_key; \
+         readlink /adb_keys",
     ) {
         Ok(out) => {
             let lines: Vec<&str> = out.lines().map(str::trim).collect();
@@ -1008,6 +1009,13 @@ fn fr34_settings_opens_with_a_large_title_that_folds_and_lists_its_rows_in_round
             }
             if lines.get(3).is_none_or(|key| key.is_empty()) {
                 failures.push("the boot carries no adb key from the service".into());
+            }
+            // The link that has the key in front of adbd whenever it starts.
+            if lines.get(4) != Some(&"/data/misc/adb/dsa_adb_keys") {
+                failures.push(format!(
+                    "/adb_keys leads to {:?}, not to the file init writes the key into",
+                    lines.get(4)
+                ));
             }
         }
         Err(why) => failures.push(format!("reading the boot's verified boot state: {why}")),

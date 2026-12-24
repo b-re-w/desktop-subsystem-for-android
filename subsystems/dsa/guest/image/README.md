@@ -427,7 +427,10 @@ aapt2 from the Android SDK's build-tools for the system screen overlays.
   client (`ro.adb.secure=1`): a user build's adbd ignores 0 on a verified, locked boot. The
   guest has no SystemUI to show the approval prompt, so the host passes the user's adb public key
   (`adbkey.pub` in their `.android` folder) in each boot's bootconfig, and `dsa-adb.rc` has init
-  write it into `/data/misc/adb/adb_keys` whenever developer mode turns adbd on.
+  write it into `/data/misc/adb/dsa_adb_keys` at each boot, before anything can start adbd.
+  `/adb_keys`, which adbd reads first, is a link to that file. The framework's own list
+  (`/data/misc/adb/adb_keys`) is left to the framework, which drops keys that were not used for a
+  week.
   The host bridges that port to `127.0.0.1:58526` (the `adb-port` setting), so
   `adb connect 127.0.0.1:58526` reaches it. `sepolicy/adb.cil` lets adbd listen on vsock.
 - The control channel daemon (`/vendor/bin/dsa-channeld`) is added and runs in its own

@@ -1,27 +1,31 @@
 # Developer mode's adb key. The host passes the user's adb public key in each boot's bootconfig
-# (androidboot.dsa.adb_key, which init reads as ro.boot.dsa.adb_key), and init writes it into
-# adbd's list of keys whenever developer mode turns adbd on (vendor.dsa.adb, dsa-channeld.rc). adb
-# then connects without the approval prompt a phone shows, which the guest has no screen for:
-# adbd asks for one on a verified, locked boot. adbd reads the list at each connection. A boot
-# without a key writes nothing, since init does not expand a property that is not set, and the
-# list stays as it was.
+# (androidboot.dsa.adb_key, which init reads as ro.boot.dsa.adb_key). init writes it into a file of
+# its own, which /adb_keys leads to: adbd takes its keys from there first, and the framework counts
+# them as the device's own. adb then connects without the approval prompt a phone shows, which the
+# guest has no screen for: adbd asks for one on a verified, locked boot.
+#
+# Written before anything can start adbd, whether developer mode is on or not. Android itself starts
+# adbd when it has booted (set_adb.rc and the framework's AdbService), before the host says that
+# developer mode is on. A client that connected before the key was there was asked for an approval
+# nobody can give, and adb keeps such a connection as unauthorized and refuses to make another.
+#
+# Not in /data/misc/adb/adb_keys: that list is the framework's, which rewrites it from its own
+# records and takes a key out of it that was not used for a week. The keys it holds are left alone.
+# Only the key of this boot counts, so the last boot's is removed first.
 #
 # A system script, because only init itself may write /data/misc/adb, which is the platform's: a
-# vendor script's commands run as vendor_init. init.rc makes /data/misc/adb at post-fs-data, so a
-# developer mode that is on before then is handled there.
-#
+# vendor script's commands run as vendor_init. init.usb.rc makes /data/misc/adb at post-fs-data and
+# is read before this script, so the folder is there.
+on post-fs-data
+    rm /data/misc/adb/dsa_adb_keys
+
+on post-fs-data && property:ro.boot.dsa.adb_key=*
+    write /data/misc/adb/dsa_adb_keys ${ro.boot.dsa.adb_key}
+    chown system shell /data/misc/adb/dsa_adb_keys
+    chmod 0640 /data/misc/adb/dsa_adb_keys
+
 # A guest whose kernel is a program of the host has no vsock, and no program of the host can open a
 # socket of the guest. The host says so (androidboot.dsa.adb), and adbd then listens on a socket of
 # the guest, which dsa-channeld ties to the host's adb.
 on early-init && property:ro.boot.dsa.adb=device
     setprop service.adb.listen_addrs localabstract:dsa-adb
-
-on property:vendor.dsa.adb=1
-    write /data/misc/adb/adb_keys ${ro.boot.dsa.adb_key}
-    chown system shell /data/misc/adb/adb_keys
-    chmod 0640 /data/misc/adb/adb_keys
-
-on post-fs-data && property:vendor.dsa.adb=1
-    write /data/misc/adb/adb_keys ${ro.boot.dsa.adb_key}
-    chown system shell /data/misc/adb/adb_keys
-    chmod 0640 /data/misc/adb/adb_keys

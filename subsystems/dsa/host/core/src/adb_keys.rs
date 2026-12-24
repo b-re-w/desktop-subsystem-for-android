@@ -2,11 +2,12 @@
 //! adb connects without the approval prompt a phone shows.
 //!
 //! Android's adbd on a user build, booted verified and locked, asks every adb client to sign a
-//! token, and accepts a client whose key is in `/data/misc/adb/adb_keys`. An unknown key needs
+//! token, and accepts a client whose key is in one of its lists of keys. An unknown key needs
 //! the user's approval in a dialog the guest cannot show: it has no SystemUI. So at each boot
 //! the host reads the key the user's adb signs with (`adbkey.pub` beside `adbkey`, in the
 //! user's `.android` folder), and passes it in the boot's bootconfig ([`BOOTCONFIG_KEY`]).
-//! init writes it into `adb_keys` whenever developer mode turns adbd on (`dsa-adb.rc`).
+//! init writes it where adbd reads it before anything can start adbd (`dsa-adb.rc`). The service's
+//! log says at each start whether Android was given a key, never the key itself.
 //!
 //! The key is public: what adb proves is that it holds the private half, which never leaves the
 //! user's folder. A user without a key yet (adb makes one the first time it runs) has none to
@@ -48,18 +49,42 @@ pub fn key_files(home: &Path, android_user_home: Option<&Path>) -> Vec<PathBuf> 
 }
 
 /// The bootconfig line that gives the guest the key in the first of `files` that holds one;
-/// nothing when none does.
+/// nothing when none does. Says which in the service's log.
 pub fn bootconfig(files: &[PathBuf]) -> String {
-    files
-        .iter()
-        .find_map(|file| {
-            std::fs::read_to_string(file)
-                .ok()
-                .as_deref()
-                .and_then(public_key)
-        })
-        .map(|key| format!("{BOOTCONFIG_KEY} = \"{key}\"\n"))
-        .unwrap_or_default()
+    let (line, said) = given(files);
+    eprintln!("{said}");
+    line
+}
+
+/// The bootconfig line of [`bootconfig`], and what the log says of it.
+fn given(files: &[PathBuf]) -> (String, String) {
+    let mut missed = Vec::new();
+    for file in files {
+        match std::fs::read_to_string(file) {
+            Ok(text) => match public_key(&text) {
+                Some(key) => {
+                    return (
+                        format!("{BOOTCONFIG_KEY} = \"{key}\"\n"),
+                        format!(
+                            "adb key: this start gives Android the public key in {}",
+                            file.display()
+                        ),
+                    )
+                }
+                None => missed.push(format!("{} holds no adb public key", file.display())),
+            },
+            Err(why) => missed.push(format!("{}: {why}", file.display())),
+        }
+    }
+    if missed.is_empty() {
+        missed.push("the user's home folder is not known".into());
+    }
+    let said = format!(
+        "adb key: this start gives Android no key, so adb stays unauthorized until Android starts \
+         again with one, which adb makes the first time it runs ({})",
+        missed.join("; ")
+    );
+    (String::new(), said)
 }
 
 #[cfg(test)]
@@ -86,6 +111,32 @@ mod tests {
             format!("androidboot.dsa.adb_key = \"{}\"\n", key())
         );
         assert_eq!(bootconfig(&[dir.join("none")]), "");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fr36_the_log_says_whether_a_start_gave_android_a_key_and_never_the_key() {
+        let dir = std::env::temp_dir().join(format!("dsa-adb-keys-said-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (none, cut, whole) = (dir.join("none"), dir.join("cut"), dir.join("whole"));
+        std::fs::write(&cut, &key()[..100]).unwrap();
+        std::fs::write(&whole, key()).unwrap();
+
+        let (line, said) = given(&[none.clone(), cut.clone()]);
+        assert_eq!(line, "");
+        assert!(said.contains("gives Android no key"), "{said}");
+        assert!(said.contains(&none.display().to_string()), "{said}");
+        assert!(
+            said.contains(&format!("{} holds no adb public key", cut.display())),
+            "{said}"
+        );
+        assert!(given(&[]).1.contains("home folder is not known"));
+
+        let (line, said) = given(&[none, whole.clone()]);
+        assert!(line.contains(&key()));
+        assert!(said.contains(&whole.display().to_string()), "{said}");
+        assert!(!said.contains(&key()[..20]), "{said}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -5897,20 +5897,53 @@ class DeveloperModeTests(unittest.TestCase):
         self.assertNotIn("ro.adb.secure=0", props)
         self.assertIn("ro.build.type=user", props)
 
-    def test_fr36_init_writes_the_users_adb_key_the_host_passes_whenever_developer_mode_is_on(self):
+    def test_fr36_the_users_adb_key_is_there_before_adbd_can_start_and_the_framework_never_rewrites_it(self):
+        # Android starts adbd itself once it has booted, before the host says that developer mode is
+        # on, and a client that connects without the key stays unauthorized. So the key is written
+        # at post-fs-data, on no condition but that the host passed one, and never later.
         rc = (Path(__file__).with_name("dsa-adb.rc")).read_text()
-        for trigger in ("on property:vendor.dsa.adb=1\n", "on post-fs-data && property:vendor.dsa.adb=1\n"):
-            block = rc[rc.index(trigger):]
-            self.assertTrue(block.startswith(trigger + "    write /data/misc/adb/adb_keys ${ro.boot.dsa.adb_key}\n"
-                                             "    chown system shell /data/misc/adb/adb_keys\n"
-                                             "    chmod 0640 /data/misc/adb/adb_keys\n"), block)
+        commands = [line for line in rc.splitlines() if line and not line.startswith("#")]
+        self.assertEqual(commands[:6], ["on post-fs-data",
+                                        "    rm /data/misc/adb/dsa_adb_keys",
+                                        "on post-fs-data && property:ro.boot.dsa.adb_key=*",
+                                        "    write /data/misc/adb/dsa_adb_keys ${ro.boot.dsa.adb_key}",
+                                        "    chown system shell /data/misc/adb/dsa_adb_keys",
+                                        "    chmod 0640 /data/misc/adb/dsa_adb_keys"])
+        self.assertEqual(rc.count("${ro.boot.dsa.adb_key}"), 1)
+        # The framework rewrites adb_keys from its own records and drops keys unused for a week.
+        self.assertFalse([line for line in commands if line.split()[-1] == "/data/misc/adb/adb_keys"
+                          or "/data/misc/adb/adb_keys " in line])
         # A system script: only init itself may write /data/misc/adb.
         self.assertTrue(make_image.ADB_RC.startswith("SYSTEM/etc/init/"))
         self.assertIn("system/etc/init/dsa-adb.rc 0 0 644 capabilities=0x0", make_image.TRACE_FS_CONFIG)
         adb = (Path(__file__).parent / "sepolicy/adb.cil").read_text()
-        self.assertIn("(allow init adb_keys_file (file (create open write setattr getattr)))", adb)
+        self.assertIn("(allow init adb_keys_file (dir (search write add_name remove_name)))", adb)
+        self.assertIn("(allow init adb_keys_file (file (create open write setattr getattr unlink)))", adb)
         source = Path(make_image.__file__).read_text()
         self.assertIn('zout.writestr(ADB_RC, (HERE / "dsa-adb.rc").read_bytes())', source)
+        self.assertIn("zout.writestr(link_entry(ADB_KEYS_LINK), ADB_KEYS_FILE)", source)
+
+    def test_fr36_adbd_is_led_to_the_users_key_by_a_link_in_the_root_folder(self):
+        def problems(link, config):
+            data = io.BytesIO()
+            with zipfile.ZipFile(data, "w") as archive:
+                archive.writestr(make_image.ADB_RC, Path(__file__).with_name("dsa-adb.rc").read_bytes())
+                if link is not None:
+                    archive.writestr(*link)
+                archive.writestr(make_image.ROOT_FS_CONFIG, config)
+            with zipfile.ZipFile(data) as archive:
+                return make_image.adb_key_problems(set(archive.namelist()), archive.read, archive.getinfo)
+
+        build = "init 0 0 644 capabilities=0x0\n"
+        config = make_image.add_filesystem_config(build, make_image.ADB_KEYS_FS_CONFIG)
+        self.assertEqual(config, build + "adb_keys 0 0 644 capabilities=0x0\n")
+        link = make_image.link_entry(make_image.ADB_KEYS_LINK)
+        self.assertEqual(problems((link, make_image.ADB_KEYS_FILE), config), [])
+        self.assertEqual(len(problems((link, make_image.ADB_KEYS_FILE), build)), 1)
+        self.assertEqual(len(problems(None, config)), 1)
+        # A build's own keys, and a file in the link's place, are not the user's key.
+        self.assertEqual(len(problems((link, "/product/etc/security/adb_keys"), config)), 1)
+        self.assertEqual(len(problems((make_image.ADB_KEYS_LINK, make_image.ADB_KEYS_FILE), config)), 1)
 
     def test_fr30_the_first_process_starts_in_the_first_language_the_host_passes(self):
         rc = (Path(__file__).with_name("dsa-language.rc")).read_text()
