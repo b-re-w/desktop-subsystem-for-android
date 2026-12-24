@@ -56,7 +56,7 @@ use dsx_kernel::spaces::{
 use dsx_memory::file;
 use dsx_memory::slots::Places;
 use dsx_memory::{Access, Change, Changes, Pool, PAGE, VIEW};
-use dsx_syscall::channel::{Socket, STATE};
+use dsx_syscall::channel::{Socket, Stayed, STATE};
 use dsx_syscall::{Channel, Frame, Reply, Request};
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -741,9 +741,9 @@ impl<P: Process> Thread<P> {
 /// A thread, with the space it is of.
 type Known<P> = (u64, Arc<Mutex<Thread<P>>>);
 
-/// The thread whose code runs on each of the kernel's processors: its process, and where in it
-/// the thread runs.
-type Running<P> = BTreeMap<usize, (Arc<P>, u32)>;
+/// The thread whose code runs on each of the kernel's processors: its process, where in it the
+/// thread runs, and its channel.
+type Running<P> = BTreeMap<usize, (Arc<P>, u32, Arc<Channel>)>;
 
 /// A thread that was let go ([`Left::Away`]): its code runs on the host until it asks.
 struct Away<P> {
@@ -754,8 +754,13 @@ struct Away<P> {
     task: Option<u64>,
     /// It asked: the kernel's task waits no more, or does not begin to.
     asked: bool,
+    /// A processor of the kernel's is still near it ([`Spaces::run_near`]), or was until it had an
+    /// interrupt: no bell is rung for the thread.
+    near: bool,
     /// When it was let go, or its time was last asked ([`Spaces::ran`]).
     since: std::time::Instant,
+    /// What the kernel counted of its time itself since its last answer, while a processor was near.
+    counted: std::time::Duration,
 }
 
 /// The threads that were let go, and the kernel's tasks to wake. Shared with what the host calls
@@ -881,6 +886,13 @@ fn possible([own, host]: [u64; 2], passed: std::time::Duration) -> [u64; 2] {
     let passed = u64::try_from(passed.as_nanos()).unwrap_or(u64::MAX);
     let own = own.min(passed);
     [own, host.min(passed - own)]
+}
+
+/// What is left of the times one thread ran, once `counted` of it was counted before.
+fn rest([own, host]: [u64; 2], counted: std::time::Duration) -> [u64; 2] {
+    let counted = u64::try_from(counted.as_nanos()).unwrap_or(u64::MAX);
+    let left = counted.saturating_sub(own);
+    [own.saturating_sub(counted), host.saturating_sub(left)]
 }
 
 /// The spaces and the threads there are. It is never locked while a process is waited for, and
@@ -1336,7 +1348,9 @@ impl<H: Host> Guests<H> {
                     place,
                     task: None,
                     asked: false,
+                    near: false,
                     since: std::time::Instant::now(),
+                    counted: std::time::Duration::ZERO,
                 },
             );
             known.channel.let_go(reply);
@@ -1352,6 +1366,154 @@ impl<H: Host> Guests<H> {
         let space = self.space(space)?;
         let space = locked(&space);
         space.guest.clone()
+    }
+
+    /// [`Spaces::run`], or [`Spaces::run_near`] with `near`.
+    fn run_thread(
+        &self,
+        processor: usize,
+        thread: u64,
+        registers: &mut Registers,
+        (set, near): (bool, bool),
+        waiting: &AtomicU64,
+    ) -> Left {
+        let Some((space, whose)) = self.thread(thread) else {
+            return Left::Gone;
+        };
+        // The thread is this processor's until it is back: nobody else has a word for it.
+        let mut known = locked(&whose);
+        // A thread that never started has no code to run: the host was not told where its
+        // pages of the host's are.
+        let Some(place) = known.place else {
+            return Left::Gone;
+        };
+        // The kernel's newest word about the registers replaces an answer not yet had.
+        if set {
+            known.owed = Owed::Frame(to_frame(registers));
+        } else if matches!(known.owed, Owed::Result) {
+            known.owed = Owed::Returned(registers[registers::RESULT]);
+        }
+        // A thread that was let go and asked: what it asked is taken first, and nothing is
+        // answered before.
+        let near_it = (locked(&self.aways.held).threads.get(&thread)).map(|away| away.near);
+        match near_it {
+            // It runs on, and had its answer when the processor was near it before.
+            Some(true) if near => {
+                (self.running()).insert(
+                    processor,
+                    (known.guest.clone(), place, known.channel.clone()),
+                );
+                drop(known);
+                return self.stay(processor, thread, &whose, registers, waiting);
+            }
+            Some(true) => return self.go(thread, &mut known, registers),
+            Some(false) => {
+                locked(&self.aways.held).threads.remove(&thread);
+                return known.came_back(registers);
+            }
+            None => {}
+        }
+        // Before it looks for changes, for `settle`. From here an interrupt takes the
+        // thread out of its code, too.
+        (self.running()).insert(
+            processor,
+            (known.guest.clone(), place, known.channel.clone()),
+        );
+        let caught_up = (self.space(space))
+            .is_some_and(|space| follow(&space, false, |_| true, |_| known.apply()));
+        if !caught_up {
+            self.running().remove(&processor);
+            return Left::Gone;
+        }
+        // An interrupt that waits already is seen now, and the thread keeps what it is owed
+        // for its next run.
+        if waiting.load(Ordering::Acquire) != 0 {
+            self.running().remove(&processor);
+            return Left::Interrupt;
+        }
+        // Nor does a thread go on that stands at a breakpoint where its process would run past it.
+        let met = match (&known.debug, &known.owed) {
+            (Some(words), Owed::Frame(frame)) => known.guest.stands_at(words, frame),
+            _ => None,
+        };
+        if met.is_some() {
+            self.running().remove(&processor);
+            return left(met.as_ref(), registers, &mut known.owed);
+        }
+        let owed = std::mem::replace(&mut known.owed, Owed::Nothing);
+        let reply = match owed {
+            Owed::Frame(frame) => Reply::SetFrame(*frame),
+            Owed::Returned(result) => Reply::Return(result),
+            Owed::Nothing | Owed::Result => Reply::Resume,
+        };
+        if self.host.runs_free() {
+            // Kept before the thread can ask, so its bell finds it.
+            locked(&self.aways.held).threads.insert(
+                thread,
+                Away {
+                    channel: known.channel.clone(),
+                    guest: known.guest.clone(),
+                    place,
+                    task: None,
+                    asked: false,
+                    near,
+                    since: std::time::Instant::now(),
+                    counted: std::time::Duration::ZERO,
+                },
+            );
+            if near {
+                known.channel.reply_near(reply);
+                drop(known);
+                return self.stay(processor, thread, &whose, registers, waiting);
+            }
+            known.channel.let_go(reply);
+            self.running().remove(&processor);
+            return Left::Away;
+        }
+        known.channel.reply(reply);
+        let why = known.came_back(registers);
+        self.running().remove(&processor);
+        why
+    }
+
+    /// Stays near `thread`, which runs on after its answer and is `whose`, until it asks. It is kept
+    /// among those that were let go all the while, and not held, for whoever asks about it: nobody
+    /// says a word to it that it would not hear.
+    fn stay(
+        &self,
+        processor: usize,
+        thread: u64,
+        whose: &Mutex<Thread<H::Process>>,
+        registers: &mut Registers,
+        waiting: &AtomicU64,
+    ) -> Left {
+        let channel = locked(whose).channel.clone();
+        let stayed = channel.stay(|| waiting.load(Ordering::SeqCst) != 0);
+        self.running().remove(&processor);
+        let mut known = locked(whose);
+        match stayed {
+            Stayed::Asked => {
+                locked(&self.aways.held).threads.remove(&thread);
+                known.came_back(registers)
+            }
+            Stayed::Broken => Left::RunsOn,
+            Stayed::Waits => self.go(thread, &mut known, registers),
+        }
+    }
+
+    /// Lets `thread` go, which a processor was near until now. What it asked meanwhile is taken.
+    fn go(&self, thread: u64, known: &mut Thread<H::Process>, registers: &mut Registers) -> Left {
+        if let Some(away) = locked(&self.aways.held).threads.get_mut(&thread) {
+            // The processor's time until now is counted as the thread's, whatever it did.
+            away.counted = away.since.elapsed();
+            away.since += away.counted;
+            away.near = false;
+        }
+        if known.channel.go() {
+            return Left::Away;
+        }
+        locked(&self.aways.held).threads.remove(&thread);
+        known.came_back(registers)
     }
 
     fn running(&self) -> MutexGuard<'_, Running<H::Process>> {
@@ -3044,14 +3206,14 @@ impl<H: Host> Spaces for Guests<H> {
         // with one that runs is asked. A thread that starts to run meanwhile is put in `running`
         // before it looks for changes: either it is seen here, or it sees the changes.
         let runs = |guest: &Arc<H::Process>| {
-            (self.running().values()).any(|(running, _)| Arc::ptr_eq(running, guest))
+            (self.running().values()).any(|(running, ..)| Arc::ptr_eq(running, guest))
                 || self.aways.has(guest)
         };
         #[cfg(feature = "settle-dump")]
         let ask = |guest: &H::Process| {
             let its = |other: &Arc<H::Process>| std::ptr::eq(Arc::as_ptr(other), guest);
             let counted = (self.running().values())
-                .filter(|(running, _)| its(running))
+                .filter(|(running, ..)| its(running))
                 .count();
             let away = (locked(&self.aways.held).threads.values()).any(|away| its(&away.guest));
             let process = guest.host_id();
@@ -3318,85 +3480,28 @@ impl<H: Host> Spaces for Guests<H> {
         set: bool,
         waiting: &AtomicU64,
     ) -> Left {
-        let Some((space, known)) = self.thread(thread) else {
-            return Left::Gone;
-        };
-        // The thread is this processor's until it is back: nobody else has a word for it.
-        let mut known = locked(&known);
-        // A thread that never started has no code to run: the host was not told where its
-        // pages of the host's are.
-        let Some(place) = known.place else {
-            return Left::Gone;
-        };
-        // The kernel's newest word about the registers replaces an answer not yet had.
-        if set {
-            known.owed = Owed::Frame(to_frame(registers));
-        } else if matches!(known.owed, Owed::Result) {
-            known.owed = Owed::Returned(registers[registers::RESULT]);
-        }
-        // A thread that was let go and asked: what it asked is taken first, and nothing is
-        // answered before.
-        let away = locked(&self.aways.held).threads.remove(&thread);
-        if away.is_some() {
-            return known.came_back(registers);
-        }
-        // Before it looks for changes, for `settle`. From here an interrupt takes the
-        // thread out of its code, too.
-        self.running()
-            .insert(processor, (known.guest.clone(), place));
-        let caught_up = (self.space(space))
-            .is_some_and(|space| follow(&space, false, |_| true, |_| known.apply()));
-        if !caught_up {
-            self.running().remove(&processor);
-            return Left::Gone;
-        }
-        // An interrupt that waits already is seen now, and the thread keeps what it is owed
-        // for its next run.
-        if waiting.load(Ordering::Acquire) != 0 {
-            self.running().remove(&processor);
-            return Left::Interrupt;
-        }
-        // Nor does a thread go on that stands at a breakpoint where its process would run past it.
-        let met = match (&known.debug, &known.owed) {
-            (Some(words), Owed::Frame(frame)) => known.guest.stands_at(words, frame),
-            _ => None,
-        };
-        if met.is_some() {
-            self.running().remove(&processor);
-            return left(met.as_ref(), registers, &mut known.owed);
-        }
-        let owed = std::mem::replace(&mut known.owed, Owed::Nothing);
-        let reply = match owed {
-            Owed::Frame(frame) => Reply::SetFrame(*frame),
-            Owed::Returned(result) => Reply::Return(result),
-            Owed::Nothing | Owed::Result => Reply::Resume,
-        };
-        if self.host.runs_free() {
-            // Kept before the thread can ask, so its bell finds it.
-            locked(&self.aways.held).threads.insert(
-                thread,
-                Away {
-                    channel: known.channel.clone(),
-                    guest: known.guest.clone(),
-                    place,
-                    task: None,
-                    asked: false,
-                    since: std::time::Instant::now(),
-                },
-            );
-            known.channel.let_go(reply);
-            self.running().remove(&processor);
-            return Left::Away;
-        }
-        known.channel.reply(reply);
-        let why = known.came_back(registers);
-        self.running().remove(&processor);
-        why
+        self.run_thread(processor, thread, registers, (set, false), waiting)
+    }
+
+    fn run_near(
+        &self,
+        processor: usize,
+        thread: u64,
+        registers: &mut Registers,
+        set: bool,
+        waiting: &AtomicU64,
+    ) -> Left {
+        self.run_thread(processor, thread, registers, (set, true), waiting)
     }
 
     fn interrupt(&self, processor: usize) {
-        if let Some((guest, place)) = self.running().get(&processor) {
-            guest.stop(*place);
+        if let Some((guest, place, channel)) = self.running().get(&processor) {
+            if self.host.runs_free() {
+                // The thread is not disturbed: the processor that is near it leaves.
+                channel.break_off();
+            } else {
+                guest.stop(*place);
+            }
         }
     }
 
@@ -3430,22 +3535,25 @@ impl<H: Host> Spaces for Guests<H> {
         };
         let passed = away.since.elapsed();
         away.since += passed;
-        possible(away.channel.ran(), passed)
+        let counted = std::mem::take(&mut away.counted);
+        possible(rest(away.channel.ran(), counted), passed)
     }
 
     fn runs(&self, thread: u64) -> [u64; 2] {
-        let (channel, guest, place, since) = match locked(&self.aways.held).threads.get(&thread) {
-            Some(away) => (
-                away.channel.clone(),
-                away.guest.clone(),
-                away.place,
-                away.since,
-            ),
-            None => return [0; 2],
-        };
+        let (channel, guest, place, since, counted) =
+            match locked(&self.aways.held).threads.get(&thread) {
+                Some(away) => (
+                    away.channel.clone(),
+                    away.guest.clone(),
+                    away.place,
+                    away.since,
+                    away.counted,
+                ),
+                None => return [0; 2],
+            };
         // The host is asked with nothing held: whoever wants a thread that asked need not wait.
         let ran = channel.runs(|| guest.thread_clock(place));
-        possible(ran, since.elapsed())
+        possible(rest(ran, counted), since.elapsed())
     }
 
     fn take(&self, thread: u64) {
@@ -4065,7 +4173,9 @@ mod tests {
                 place: 1,
                 task: None,
                 asked: false,
+                near: false,
                 since: began,
+                counted: std::time::Duration::ZERO,
             },
         );
         assert_eq!(guests.runs(3), [0, 0]);

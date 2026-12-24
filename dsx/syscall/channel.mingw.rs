@@ -49,6 +49,9 @@ pub(crate) fn processor() -> usize {
     unsafe { windows_sys::Win32::System::Threading::GetCurrentProcessorNumber() as usize }
 }
 
+/// Whether the kernel lets a thread go while its code runs ([`super::Channel::let_go`]).
+pub(crate) const LETS_GO: bool = false;
+
 /// What the host counted as the calling thread's time, which only a thread that is let go is asked
 /// for ([`super::Channel::let_go`]). None is on this host: a processor of the kernel's stays with
 /// each while its code runs, and the kernel counts that processor's time itself.

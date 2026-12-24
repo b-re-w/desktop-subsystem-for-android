@@ -505,6 +505,17 @@ pub(crate) enum Side {
     Caller,
 }
 
+/// Why the kernel's side stays no longer near a thread that runs on ([`Channel::stay`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stayed {
+    /// The thread asked for something, or the channel is closed: [`Channel::next`] does not wait.
+    Asked,
+    /// Something else wants the kernel's side.
+    Broken,
+    /// The thread waits in a call of the host's ([`Channel::waits_in`]).
+    Waits,
+}
+
 /// One end of a channel. The same type serves both ends: the guest thread's side uses
 /// [`Channel::request`], the kernel's side [`Channel::next`] and [`Channel::reply`].
 pub struct Channel {
@@ -696,9 +707,10 @@ impl Channel {
         slot.state
             .compare_exchange(IDLE, CALLED, Ordering::SeqCst, Ordering::SeqCst)
             .ok()?;
-        match away {
-            true => self.shared.ring(),
-            false => self.wake(Side::Kernel),
+        // The kernel's side may have let the thread go since the look above ([`Channel::go`]). The
+        // mark stays then: it may be there for the next request already.
+        if away || self.wake(Side::Kernel) == Err(AWAY) {
+            self.shared.ring();
         }
         let (state, _slept) = self.wait(Side::Caller, late, |state| {
             state == ANSWERED || state == CLOSED
@@ -777,9 +789,9 @@ impl Channel {
             // The kernel's side writes nothing else; if it did, the thread cannot go on.
             _ => return None,
         };
-        // Let go with this answer: no processor of the kernel's is with it from here on. The mark is
+        // The kernel may let the thread go with this answer, or while it runs on after it. It is
         // there before the answer is seen as taken, for who looks meanwhile ([`Channel::runs`]).
-        if slot.kernel_asleep.load(Ordering::SeqCst) == AWAY {
+        if host::LETS_GO {
             slot.used.store(host::used(), Ordering::Relaxed);
         }
         slot.state
@@ -972,7 +984,7 @@ impl Channel {
             .compare_exchange(TAKEN, ANSWERED, Ordering::SeqCst, Ordering::SeqCst)
             .is_ok()
         {
-            self.wake(Side::Caller);
+            let _ = self.wake(Side::Caller);
         }
     }
 
@@ -984,6 +996,64 @@ impl Channel {
         // Before the reply: the thread may ask again as soon as it has it.
         self.asleep(Side::Kernel).store(AWAY, Ordering::SeqCst);
         self.reply(reply);
+    }
+
+    /// [`Channel::reply`], after which the kernel's side stays near while the thread runs on: it
+    /// waits in [`Channel::stay`], and may let the thread go meanwhile ([`Channel::go`]).
+    pub fn reply_near(&self, reply: Reply) {
+        // A mark that a request found too late to take away ([`Channel::go`]).
+        self.asleep(Side::Kernel).store(0, Ordering::SeqCst);
+        self.reply(reply);
+    }
+
+    /// Waits near a thread that runs on ([`Channel::reply_near`]) until it asks, until it waits in a
+    /// call of the host's, or until `broken` says that something else wants the kernel's side, whose
+    /// news [`Channel::break_off`] brings. It takes nothing and tells the thread nothing.
+    pub fn stay(&self, broken: impl Fn() -> bool) -> Stayed {
+        let asleep = self.asleep(Side::Kernel);
+        loop {
+            // Whoever has news stores it first and then looks at this word, and this side does it
+            // the other way round: one of the two always sees the other.
+            asleep.store(1, Ordering::SeqCst);
+            fence(Ordering::SeqCst);
+            let news = if self.asked() {
+                Some(Stayed::Asked)
+            } else if broken() {
+                Some(Stayed::Broken)
+            } else if self.slot().waits.load(Ordering::SeqCst) % 2 == 1 {
+                Some(Stayed::Waits)
+            } else {
+                None
+            };
+            if let Some(news) = news {
+                asleep.store(0, Ordering::SeqCst);
+                return news;
+            }
+            self.shared.sleep(Side::Kernel, None);
+        }
+    }
+
+    /// Has [`Channel::stay`] look at what its `broken` says, which changed before.
+    pub fn break_off(&self) {
+        // The change is seen before the word is read, as in [`Channel::stay`] the other way round.
+        fence(Ordering::SeqCst);
+        let _ = self.wake(Side::Kernel);
+    }
+
+    /// Lets a thread go that the kernel's side stayed near ([`Channel::stay`]), as if it had been
+    /// with its last answer ([`Channel::let_go`]). `false` when it asked already: its request is to
+    /// be taken now, and nothing of what it ran is left for [`Channel::ran`].
+    pub fn go(&self) -> bool {
+        let asleep = self.asleep(Side::Kernel);
+        asleep.store(AWAY, Ordering::SeqCst);
+        // The thread stores its request first and then looks for the mark.
+        if !self.asked() {
+            return true;
+        }
+        // It may have found the mark, taken it away and counted its time.
+        asleep.store(0, Ordering::SeqCst);
+        self.ran();
+        false
     }
 
     /// The nanoseconds a thread that was let go ran since this was last asked, in its own code and
@@ -1034,7 +1104,8 @@ impl Channel {
 
     /// The thread has the host's kernel make `call` now, in which it may wait, with its stack at
     /// `stack`: for a kernel's side that let it go and is asked what the thread does
-    /// ([`Channel::waiting`]). A few stores before a call that may sleep.
+    /// ([`Channel::waiting`]). A few stores before a call that may sleep; a kernel's side that stayed
+    /// near ([`Channel::stay`]) is woken, once.
     pub fn waits_in(&self, call: &Call, stack: u64) {
         let slot = self.slot();
         let count = slot.waits.load(Ordering::Relaxed);
@@ -1047,7 +1118,10 @@ impl Channel {
         for (to, &from) in arguments.iter().zip(&call.arguments) {
             to.store(from, Ordering::Relaxed);
         }
-        slot.waits.store(count | 1, Ordering::Release);
+        slot.waits.store(count | 1, Ordering::SeqCst);
+        fence(Ordering::SeqCst);
+        // A kernel's side that stayed near does not wait for as long as the host's kernel does.
+        let _ = self.wake(Side::Kernel);
     }
 
     /// The call of [`Channel::waits_in`] is over.
@@ -1116,12 +1190,10 @@ impl Channel {
     }
 
     /// Wakes `side` if it sleeps. It costs a call into the host only then. Any other word there
-    /// stays ([`AWAY`]): `side` may have gone on already and said something new.
-    fn wake(&self, side: Side) {
+    /// stays ([`AWAY`]), and is returned: `side` may have gone on already and said something new.
+    fn wake(&self, side: Side) -> Result<(), u32> {
         let slept = (self.asleep(side)).compare_exchange(1, 0, Ordering::SeqCst, Ordering::SeqCst);
-        if slept.is_ok() {
-            self.shared.wake(side);
-        }
+        slept.map(|_| self.shared.wake(side))
     }
 
     /// Has the thread's side ring `bell`, a descriptor of the process's own, when it asks while
