@@ -468,9 +468,15 @@ static long mount_data(void)
 		    (long)"contents=shared/contents", 0);
 }
 
+/*
+ * As Android mounts it. Without noinit_itable the ext4 makes the inode tables of its groups zeros at a time of
+ * its own, up to seconds after the mount. dm-bow has no call for zeros, so they would be written, and
+ * what was there kept: 16 MiB of the host's volume for each group, which no file of /data has.
+ */
 static void mount_both(const char *disk)
 {
-	MUST(call(MOUNT, (long)disk, (long)"/meta_root", (long)"ext4", 0, (long)"discard", 0));
+	MUST(call(MOUNT, (long)disk, (long)"/meta_root", (long)"ext4", 0,
+		  (long)"discard,noinit_itable", 0));
 	MUST(mount_data());
 }
 
@@ -1098,25 +1104,56 @@ static word microseconds(void)
 	return now[0] * 1000000 + now[1] / 1000;
 }
 
+#define CALLS "/proc/hosted_data_calls"
+
+/* Does it for the part `part` of what the kernel counts, if it does, and says how long it took. */
+static word rewrite(long calls, word part, word most)
+{
+	char digit = (char)('0' + part);
+	word began, times, took;
+	long file;
+
+	if (calls >= 0)
+		MUST(call(WRITE, calls, (long)&digit, 1, 0, 0, 0));
+	began = microseconds();
+	for (times = 0; times < most; times++) {
+		file = MUST(open_file(AGAIN, READ_WRITE | MADE | EMPTIED));
+		write_all(file, 0, REWRITTEN);
+		if (part % 2)
+			MUST(call(FSYNC, file, 0, 0, 0, 0, 0));
+		close_file(file);
+	}
+	took = microseconds() - began;
+	/* What is still under way is this part's. */
+	call(SYNC, 0, 0, 0, 0, 0, 0);
+	if (calls >= 0)
+		MUST(call(WRITE, calls, (long)"-", 1, 0, 0, 0));
+	return took;
+}
+
 /*
  * Says how long it takes, and how long when each is on the disk before the next. The first is to wait for
  * no disk, so on one that takes long to have things it is much the shorter.
+ *
+ * A kernel that counts what it costs the host can also have each wait for ext4's journal after the cut, as
+ * all once did. It is done in both ways in turn then, on the same disk, and what each cost is said.
  */
 static void run_rewrites(void)
 {
-	word began, took[2], synced, times;
-	long file;
+	/* Whichever way comes first in one turn is the second in the next. */
+	static const word ways[] = { 0, 1, 1, 0, 0, 1 };
+	word took[4] = {}, turn, turns = sizeof(ways) / sizeof(*ways), synced;
+	long calls = open_file(CALLS, READ_WRITE), file, length;
 
-	for (synced = 0; synced < 2; synced++) {
-		began = microseconds();
-		for (times = 0; times < REWRITES; times++) {
-			file = MUST(open_file(AGAIN, READ_WRITE | MADE | EMPTIED));
-			write_all(file, 0, REWRITTEN);
-			if (synced)
-				MUST(call(FSYNC, file, 0, 0, 0, 0, 0));
-			close_file(file);
-		}
-		took[synced] = microseconds() - began;
+	if (calls != -ENOENT)
+		MUST(calls);
+	for (turn = 0; turn < turns; turn++) {
+		word way = ways[turn] * 2;
+
+		if (way && calls < 0)
+			continue;
+		for (synced = 0; synced < 2; synced++)
+			took[way + synced] += rewrite(calls, way + synced, REWRITES * 2 / turns);
 	}
 	file = MUST(open_file(AGAIN, READ_WRITE));
 	CHECK(all_changed(file, 0));
@@ -1127,6 +1164,14 @@ static void run_rewrites(void)
 	say_number(", microseconds: ", took[0]);
 	say_number(", and with each on the disk: ", took[1]);
 	say("\n");
+	if (calls < 0)
+		return;
+	say_number("init: the same with a wait for the journal after each cut, microseconds: ", took[2]);
+	say_number(", and with each on the disk: ", took[3]);
+	say("\ninit: what that cost the host, 0 and 1 without that wait, 2 and 3 with it, 1 and 3 on the disk:\n");
+	while ((length = MUST(call(READ, calls, (long)bytes, sizeof(bytes), 0, 0, 0))) > 0)
+		MUST(call(WRITE, 1, (long)bytes, length, 0, 0, 0));
+	close_file(calls);
 }
 
 /* -------- what was given, when the kernel starts again -------- */
@@ -1333,7 +1378,7 @@ static void run_given_after(void)
 static void run_full(void)
 {
 	long file, filled = 0;
-	word length, at, had, taken;
+	word length, at, had, taken, left;
 	char *page;
 
 	make_files();
@@ -1385,7 +1430,14 @@ static void run_full(void)
 	check_before();
 	CHECK(!there(FILL) && !there(KEPT));
 	/* The file that took the room is gone, and its room with it. */
-	CHECK(free_pages() + taken / 2 >= had);
+	left = free_pages();
+	if (left + taken / 2 < had) {
+		say_number("checkpoint: pages that were free: ", had);
+		say_number(", that a file took: ", taken);
+		say_number(", that are free without it: ", left);
+		say("\n");
+	}
+	CHECK(left + taken / 2 >= had);
 }
 
 void begin(word *start);

@@ -2,6 +2,7 @@
 obj-y := folder.o pages.o places.o records.o
 obj-$(CONFIG_HOSTED_DISK) += disk.o pieces.o room.o
 obj-$(CONFIG_HOSTED_DATA) += checkpoint.o data.o given.o left.o taken.o
+obj-$(CONFIG_HOSTED_TEST_DATA_CALLS) += calls_test.o
 ifeq ($(CONFIG_HOSTED_DATA)$(CONFIG_HOSTED_TEST_MEMORY),yy)
 obj-y += taken_test.o
 endif
