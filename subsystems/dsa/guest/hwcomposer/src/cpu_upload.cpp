@@ -264,6 +264,11 @@ bool CpuUploads::upload(HostRenderer& host, uint32_t colorBuffer, const BufferRe
     bool noPicture = false;
     uint64_t print = 0;
     uint8_t* packed = nullptr;
+    // The staging memory is done with when this returns, however the copy went.
+    struct StagingUse {
+        HostRenderer& host;
+        ~StagingUse() { host.stagingDone(); }
+    } stagingUse{host};
     const bool ok = readPlanes(buffer, [&](const uint8_t* bytes) {
         print = dsx::fingerprint(bytes, mapped, sources, planes, layout);
         if (print == 0) {

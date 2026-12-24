@@ -1552,12 +1552,13 @@ unsafe fn build(plan: &Plan, report: i32, group: &[u8], handoff: i32) -> ! {
     // SAFETY: the caller's contract; every pointer is into `plan`, which lives until execve.
     unsafe {
         let none = std::ptr::null::<libc::c_char>();
-        // Nothing done here reaches the host's mounts.
+        // Nothing done here reaches the host's mounts, and a drive that the host mounts later in
+        // a folder that is shown is shown too.
         if libc::mount(
             none,
             c"/".as_ptr(),
             none,
-            libc::MS_REC | libc::MS_PRIVATE,
+            libc::MS_REC | libc::MS_SLAVE,
             std::ptr::null(),
         ) != 0
         {

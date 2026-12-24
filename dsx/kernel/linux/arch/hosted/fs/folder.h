@@ -9,6 +9,8 @@
 #include <linux/mutex.h>
 #include <linux/xarray.h>
 
+#include "records.h"
+
 struct folder_inode {
 	struct inode inode;
 	/*
@@ -20,12 +22,20 @@ struct folder_inode {
 	struct mutex showing;
 	/* Some piece was shown to be written. */
 	bool written;
+	/* The guest has a record of the file, as it was read or written last (records.c). */
+	bool recorded;
+	/* The host lets nobody write the file. */
+	bool read_only;
+	struct record record;
 };
 
 static inline struct folder_inode *folder_inode(struct inode *inode)
 {
 	return container_of(inode, struct folder_inode, inode);
 }
+
+/* Whether the folder that has the file was taken away (folder.c). */
+bool folder_is_gone(struct inode *inode);
 
 /* Asks the host what an open file is now (folder.c). */
 int folder_refresh(struct file *file);

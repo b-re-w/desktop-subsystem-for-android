@@ -230,7 +230,16 @@ unsafe extern "system" fn ended(
 ) {
     // SAFETY: the reference [`Watch::start`] gave, taken back once.
     let watched = unsafe { Arc::from_raw(context.cast_const().cast::<Watched>()) };
-    let status = locked(&watched.child).wait();
+    let (number, status) = {
+        let mut child = locked(&watched.child);
+        (child.id(), child.wait())
+    };
+    // The guest's process is killed with it, which is all that the guest's kernel can say: what
+    // the host ended it for is said here.
+    let code = status.as_ref().ok().and_then(ExitStatus::code);
+    if let Some(why) = code.and_then(|code| crate::ended::by_the_host(code as u32)) {
+        eprintln!("the host process {number} of a guest process was ended by the host: {why}");
+    }
     for channel in locked(&watched.channels).iter() {
         if let Some(channel) = channel.upgrade() {
             channel.close();

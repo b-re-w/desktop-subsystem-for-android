@@ -931,6 +931,14 @@ struct hosted_host {
 	 * 65536: 0 for each where the host puts its processors in no groups.
 	 */
 	unsigned int (*processor_group)(unsigned int processor);
+	/*
+	 * Gives the program that serves connection `link` the host's own descriptor of the GPU's object
+	 * `object`, with the `length` bytes at `bytes`, in one piece after everything sent before. 0, or a
+	 * negative error number: -EAGAIN while what was sent before is not on its way, after which the host
+	 * sets HOSTED_IRQ_LINK and names the connection in link_news once it is; -EOPNOTSUPP for a program
+	 * or a host that takes no descriptor.
+	 */
+	long (*link_give)(unsigned long link, unsigned long object, const void *bytes, unsigned long length);
 };
 
 #endif

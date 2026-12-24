@@ -87,6 +87,7 @@ impl Watch {
         let watched = channels.clone();
         let pid = child.id() as libc::pid_t;
         let there = Arc::new(Mutex::new(Some(pid)));
+        let number = pid;
         let known = there.clone();
         let child = Arc::new(Mutex::new(child));
         let waited = child.clone();
@@ -100,6 +101,14 @@ impl Watch {
                     *there = None;
                     locked(&waited).wait()
                 };
+                // The guest's process is killed with it, which is all that the guest's kernel can
+                // say: what the host ended it for is said here.
+                let code = status.as_ref().ok().and_then(ExitStatus::code);
+                if let Some(why) = code.and_then(|code| crate::ended::by_the_host(code as u32)) {
+                    eprintln!(
+                        "the host process {number} of a guest process was ended by the host: {why}"
+                    );
+                }
                 for channel in locked(&watched).iter() {
                     if let Some(channel) = channel.upgrade() {
                         channel.close();
