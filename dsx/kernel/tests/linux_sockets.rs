@@ -303,16 +303,63 @@ fn fr49_a_guest_connects_to_another_computer_with_its_own_socket() {
     guest.links.close(link);
 }
 
+/// A program that takes nobody and whose queue is full: the host's kernel answers whoever comes
+/// next nothing, as an address that is not there does. Asking for the connection does not wait
+/// for that, since the guest's thread that asks is on one of its kernel's processors. Its end
+/// comes as the host's word.
+#[test]
+fn fr49_asking_for_a_connection_nobody_answers_does_not_wait() {
+    let other = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    // SAFETY: the listener is open; Linux takes the new length of its queue, which holds one.
+    assert_eq!(unsafe { libc::listen(other.as_raw_fd(), 0) }, 0);
+    let to = other.local_addr().unwrap();
+    let first = TcpStream::connect(to).unwrap();
+    // The first one is made as soon as Linux answered it, which is before it is in the queue: until
+    // it is there, the next one is answered too. Linux says when somebody can be taken.
+    let mut queued = libc::pollfd {
+        fd: other.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: one entry, which outlives the call.
+    let ready = unsafe { libc::poll(&mut queued, 1, SOON.as_millis() as libc::c_int) };
+    assert_eq!((ready, queued.revents), (1, libc::POLLIN));
+    let guest = Guest::new(&[]);
+    // Nobody is taken before all of these are back.
+    let waiting: Vec<_> = (0..3)
+        .map(|_| guest.links.connect(socket(false), None, to).unwrap())
+        .collect();
+    for link in &waiting {
+        assert_eq!(guest.links.state(*link) & (MADE | ENDED), 0);
+    }
+    // One is given up, as a signal or a time limit in the guest has it: it goes at once.
+    guest.links.close(waiting[2]);
+    assert_eq!(guest.links.state(waiting[2]), ENDED | BROKEN);
+    // With room for all, the others are made when the host asks again, and the guest hears so.
+    // SAFETY: as above.
+    assert_eq!(unsafe { libc::listen(other.as_raw_fd(), 8) }, 0);
+    for link in &waiting[..2] {
+        assert_eq!(guest.wait(*link, MADE | ENDED) & (MADE | ENDED), MADE);
+        guest.links.close(*link);
+    }
+    drop(first);
+}
+
 #[test]
 fn fr49_a_connection_nobody_answers_says_why() {
-    let gone = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    let to = gone.local_addr().unwrap();
-    drop(gone);
     let guest = Guest::new(&[]);
+    // A port that is held and not listened at: one let go may be the next socket's of anybody.
+    let held = guest
+        .links
+        .bind(socket(false), (Ipv4Addr::LOCALHOST, 0).into(), false)
+        .unwrap();
+    let to = guest.links.here(held).unwrap();
     let link = guest.links.connect(socket(false), None, to).unwrap();
-    let state = guest.wait(link, ENDED);
+    let state = guest.wait(link, MADE | ENDED);
     assert_eq!(state & MADE, 0);
     assert_eq!(guest.links.error(link), libc::ECONNREFUSED);
+    guest.links.close(link);
+    guest.links.close(held);
 }
 
 #[test]
