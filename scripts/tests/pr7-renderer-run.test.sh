@@ -62,21 +62,12 @@ echo 'fn main() {}' > "$repo/subsystems/dsa/host/main.rs"
 head="$(commit 'a test and the host change')"
 
 # A stand-in gh that answers from files: $RUNS/<workflow> holds "<run> <sha>" lines, $JOBS/<run>
-# the job's conclusion, $ARTIFACTS/<run> the artifact's ID; a commit's trees come from the
-# repository above, with a directory that is not the renderer's beside them.
+# the job's conclusion, $ARTIFACTS/<run> the ID of the artifact while the run holds it; a commit's
+# trees come from the repository above, with a directory that is not the renderer's beside them.
 mkdir -p "$work/bin" "$work/runs" "$work/jobs" "$work/artifacts"
 cat > "$work/bin/gh" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
-args=("$@")
-if [[ "$1 $2" == "run list" ]]; then
-    for ((i = 0; i < ${#args[@]}; i++)); do
-        if [[ "${args[$i]}" == --workflow ]]; then
-            cat "$RUNS/${args[$((i + 1))]}" 2>/dev/null || true
-        fi
-    done
-    exit 0
-fi
 [[ "$1" == api ]] || { echo "unexpected gh $*" >&2; exit 1; }
 path="$2"
 [[ "$path" == --paginate ]] && path="$3"
@@ -93,9 +84,15 @@ case "$path" in
         run="${path#*actions/runs/}"
         cat "$JOBS/${run%%/*}" 2>/dev/null || true
         ;;
-    repos/*/actions/runs/*/artifacts*)
-        run="${path#*actions/runs/}"
-        cat "$ARTIFACTS/${run%%/*}" 2>/dev/null || true
+    repos/*/actions/artifacts\?name=host-gfxstream-windows\&*)
+        cat "$RUNS"/* | while read -r run sha; do
+            id="$(cat "$ARTIFACTS/$run" 2>/dev/null || true)"
+            [[ -z "$id" ]] || printf '%s %s %s\r\n' "$run" "$sha" "$id"
+        done
+        ;;
+    repos/*/actions/runs/*)
+        file="$(grep -l "^${path##*/} " "$RUNS"/*)"
+        printf '.github/workflows/%s\r\n' "${file##*/}"
         ;;
     *) echo "unexpected gh $*" >&2; exit 1 ;;
 esac
@@ -131,6 +128,18 @@ printf '47700000000 %s\n' "$head" > "$work/runs/checks.yml"
 echo success > "$work/jobs/47700000000"
 echo 903 > "$work/artifacts/47700000000"
 [[ "$(find_renderer)" == "47700000000 903" ]] || fail "a Checks run of the same sources was not taken first"
+
+# However many newer runs there are that built no renderer, it is found.
+for ((run = 0; run < 100; run++)); do
+    printf '478%08d %s\n' "$run" "$head"
+done >> "$work/runs/checks.yml"
+[[ "$(find_renderer)" == "47700000000 903" ]] || fail "newer runs without a renderer hid the one there is"
+
+# Another workflow's artifact of that name is not a renderer that was tested.
+printf '47900000000 %s\n' "$head" > "$work/runs/other.yml"
+echo success > "$work/jobs/47900000000"
+echo 904 > "$work/artifacts/47900000000"
+[[ "$(find_renderer)" == "47700000000 903" ]] || fail "another workflow's artifact was taken"
 
 # A run whose renderer job did not pass, or whose artifact is gone, is passed over.
 echo failure > "$work/jobs/47700000000"
