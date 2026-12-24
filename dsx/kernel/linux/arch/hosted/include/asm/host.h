@@ -288,7 +288,7 @@ struct hosted_network {
 /* A guest process is gone, after the host refused memory. Only the first processor gets it. */
 #define HOSTED_IRQ_ROOM		32768UL
 /* Queues of closed spaces are the kernel's again (queues_free). Only the first processor gets it. */
-#define HOSTED_IRQ_QUEUE	65536UL
+#define HOSTED_IRQ_QUEUE	131072UL
 
 /*
  * What a process is to the user (space_state): one they notice, one that works out of sight, and

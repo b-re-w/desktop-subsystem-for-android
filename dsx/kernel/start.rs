@@ -2509,7 +2509,7 @@ fn space_close(space: u64, shared: u64) -> u64 {
 
 /// The interrupt that tells the kernel that queues of closed spaces are its own again
 /// ([`queues_free`]). Its first processor takes it.
-const IRQ_QUEUE: u64 = 65536;
+const IRQ_QUEUE: u64 = 131072;
 
 kernel_abi! {
 fn queues_free(queues: *mut u64, capacity: u64) -> u64 {
