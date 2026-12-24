@@ -186,6 +186,12 @@ again)
     echo "the guest's data did not grow to the host's disk while it was in use" >&2
     exit 1
   fi
+  # The ext4 read two bitmaps of each group it added, a page each, and keeps none of them.
+  if ! sed -n 's/.*the ext4 grew by \([0-9]*\) groups: \([0-9]*\) pages .*/\1 \2/p' "$said" |
+    awk '{ groups += $1; pages += $2 } END { exit !(groups && pages >= 2 * groups) }'; then
+    echo "the kernel kept what it read of the disk to have the guest's data grow" >&2
+    exit 1
+  fi
   ;;
 inside)
   for line in "Attempted to kill init! exitcode=0x00000700" "init: a guest program runs" "init: a word to a program of the host and back took" "init: a program of the host that started again was waited for and reached" "init: another computer answered" "init: another computer answered a datagram" "init: the host's resolver answered a name" "init: what goes through the host is counted, and kept back" "init: the host's proxy answered for the way" "init: a rule of the guest's own forbids a way, and its last rule leaves the host's" "init: a fence waited for another process, and a killed program's ended with an error" "init: what /data synced was there after the kernel ended"; do
