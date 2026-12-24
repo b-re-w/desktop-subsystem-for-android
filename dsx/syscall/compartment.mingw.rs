@@ -868,6 +868,41 @@ mod tests {
         }
     }
 
+    /// How much of this thread's stack was used at some time, but for less than a page.
+    #[inline(never)]
+    fn stack_used() -> usize {
+        use windows_sys::Win32::System::Memory::{VirtualQuery, MEMORY_BASIC_INFORMATION};
+        use windows_sys::Win32::System::Threading::GetCurrentThreadStackLimits;
+        let (mut low, mut high) = (0, 0);
+        let mut there = MEMORY_BASIC_INFORMATION::default();
+        // SAFETY: both only write what they are given, and the second is told its size.
+        unsafe {
+            GetCurrentThreadStackLimits(&mut low, &mut high);
+            let here = (&raw const there).cast();
+            let told = VirtualQuery(here, &mut there, size_of_val(&there));
+            assert_ne!(told, 0);
+        }
+        // Windows commits a stack page by page as it is used, so what was used is one range.
+        high - there.BaseAddress as usize
+    }
+
+    #[test]
+    fn nfr1_a_thread_that_finds_the_partition_there_needs_no_stack_to_make_one() {
+        if !Partition::available() {
+            eprintln!("skipped: this computer's hypervisor is off");
+            return;
+        }
+        let compartment = crate::Compartment::new(SyscallTrap::Target).unwrap();
+        std::thread::scope(|threads| {
+            threads.spawn(|| {
+                let before = stack_used();
+                drop(compartment.awake().unwrap());
+                let more = stack_used() - before;
+                assert!(more <= 4096, "{more} bytes of stack more");
+            });
+        });
+    }
+
     #[test]
     fn fr48_attached_pages_are_ready_before_the_code_touches_them() {
         const CODE_AT: u64 = 0x40_0000;
