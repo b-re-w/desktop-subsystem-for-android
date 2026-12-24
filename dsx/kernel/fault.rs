@@ -156,6 +156,25 @@ fn leaves(to: u64) -> bool {
     to == LEAVE.load(Ordering::Acquire)
 }
 
+/// The flags of a thread that leaves the kernel's code with `_kernels`: those that the host's own
+/// code has where a function is called. It goes on there and not in the kernel, whose flags are
+/// none of its. The host's code copies backwards with the direction flag set, and the trap flag
+/// stops it after one instruction, so that the kernel's fault is never told.
+#[cfg(target_arch = "x86_64")]
+fn hosts_flags(_kernels: u64) -> u64 {
+    // Interrupts are on, and the bit beside the first is always set.
+    0x202
+}
+
+/// As on x86-64. The kernel's code changes no other flags here than the conditions and what kind
+/// of jump came last; the rest are the thread's own from before it entered the kernel.
+#[cfg(target_arch = "aarch64")]
+fn hosts_flags(kernels: u64) -> u64 {
+    const CONDITIONS: u64 = 0xf000_0000;
+    const JUMP: u64 = 0b11 << 10;
+    kernels & !(CONDITIONS | JUMP)
+}
+
 /// Where a thread whose fault [`note`] took goes on at `to` with its stack pointer at `sp`: in
 /// the kernel's code, it goes there by the way that brings it to the interrupts that wait
 /// ([`crate::interrupt::resume`]), unless `to` leaves the kernel.

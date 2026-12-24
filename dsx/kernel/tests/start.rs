@@ -359,7 +359,6 @@ fn ended_alone(test: &str, child: &str, value: &str) -> (std::process::ExitStatu
 /// The kernel's flags stay with the kernel's code. With its trap flag the host's code would stop
 /// again on the way out, and end the process with that in place of the fault; with its direction
 /// flag it would copy backwards.
-#[cfg(target_os = "linux")]
 #[test]
 fn nfr5_a_fault_with_flags_the_host_never_has_is_told_once_and_leaves_them_in_the_kernel() {
     const CHILD: &str = "DSX_TEST_KERNEL_FLAGS";
@@ -389,6 +388,19 @@ fn nfr5_a_fault_with_flags_the_host_never_has_is_told_once_and_leaves_them_in_th
         assert_eq!((fault.kind, fault.at), (FaultKind::Instruction, CODE + 6));
         assert_eq!(fault.flags & !RESUME, FLAGS, "{fault}");
         assert_eq!(flags & NOT_THE_HOSTS, 0, "the host's code has {flags:#x}");
+        // An instruction that ends is no fault of its own: the processor stops after it, still in
+        // the kernel's code.
+        let code = image_of(&[
+            0x68, 0x03, 0x4f, 0x00, 0x00, // push 0x4f03
+            0x9d, // popfq
+            0x90, // nop
+            0x0f, 0x0b, // ud2
+        ]);
+        let Ended::Faulted(fault) = run(&code, &options(), &mut |_| {}).unwrap() else {
+            panic!("the kernel faulted");
+        };
+        assert_eq!((fault.kind, fault.at), (FaultKind::Instruction, CODE + 7));
+        assert_eq!(fault.flags & !RESUME, FLAGS, "{fault}");
         // The host's thread is as it was.
         let ended = run(&sample(), &options(), &mut |_| {}).unwrap();
         assert_eq!(ended, Ended::Halted(7));

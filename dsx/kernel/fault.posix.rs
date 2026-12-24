@@ -7,7 +7,7 @@ use std::io;
 use std::mem;
 use std::ptr;
 
-use super::{going_on, leaves, note, FaultKind, Last};
+use super::{going_on, hosts_flags, leaves, note, FaultKind, Last};
 
 /// The last two are the end of a program that stops itself: an instruction made for that, which
 /// also fills the room between functions, and a library's abort.
@@ -115,7 +115,8 @@ extern "C" fn taken(signal: c_int, info: *mut libc::siginfo_t, context: *mut c_v
     {
         Some(leave) => {
             if leaves(leave) {
-                hosts_flags(context);
+                let hosts = hosts_flags(flags(context));
+                set_flags(context, hosts);
             }
             go_on(context, leave);
             // `leave` returns to where this thread entered the kernel: its second argument.
@@ -409,18 +410,12 @@ fn flags(context: &libc::ucontext_t) -> u64 {
     unsafe { (*context.uc_mcontext).__ss.__cpsr }.into()
 }
 
-/// Gives the thread the flags that the host's own code has where a function is called: it goes on
-/// there and not in the kernel, whose flags are none of its. The host's code copies backwards
-/// with the direction flag set, and the trap flag stops it after one instruction, so that the
-/// kernel's fault is never told.
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-fn hosts_flags(context: &mut libc::ucontext_t) {
-    // Interrupts are on, and the bit beside the first is always set.
-    const CALLED: i64 = 0x202;
+fn set_flags(context: &mut libc::ucontext_t, flags: u64) {
     const NESTED: i32 = 0x4000;
-    context.uc_mcontext.gregs[libc::REG_EFL as usize] = CALLED;
+    context.uc_mcontext.gregs[libc::REG_EFL as usize] = flags as i64;
     // The host does not take the nested task flag from the context: the thread keeps the one it
-    // has when the handler returns.
+    // has when the handler returns, and nobody's code is to have it.
     // SAFETY: only that flag changes, which no code of the host's looks at.
     unsafe {
         std::arch::asm!(
@@ -432,21 +427,15 @@ fn hosts_flags(context: &mut libc::ucontext_t) {
     }
 }
 
-/// As on x86-64. The kernel's code changes no other flags here than the conditions and what kind
-/// of jump came last; the rest are the thread's own from before it entered the kernel.
-#[cfg(target_arch = "aarch64")]
-fn hosts_flags(context: &mut libc::ucontext_t) {
-    const CONDITIONS: u32 = 0xf000_0000;
-    const JUMP: u32 = 0b11 << 10;
-    #[cfg(target_os = "linux")]
-    {
-        context.uc_mcontext.pstate &= !u64::from(CONDITIONS | JUMP);
-    }
-    #[cfg(target_os = "macos")]
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+fn set_flags(context: &mut libc::ucontext_t, flags: u64) {
+    context.uc_mcontext.pstate = flags;
+}
+
+#[cfg(target_os = "macos")]
+fn set_flags(context: &mut libc::ucontext_t, flags: u64) {
     // SAFETY: as in pc.
-    unsafe {
-        (*context.uc_mcontext).__ss.__cpsr &= !(CONDITIONS | JUMP);
-    }
+    unsafe { (*context.uc_mcontext).__ss.__cpsr = flags as u32 };
 }
 
 /// The register of a call's second argument: rsi, or x1.
@@ -510,15 +499,11 @@ mod tests {
         #[cfg(target_os = "macos")]
         {
             context.uc_mcontext = &raw mut machine;
-            // SAFETY: as in pc.
-            unsafe { (*context.uc_mcontext).__ss.__cpsr = 0xf000_0c00 | OWN as u32 };
         }
-        #[cfg(target_os = "linux")]
-        {
-            context.uc_mcontext.pstate = 0xf000_0c00 | OWN;
-        }
+        set_flags(&mut context, 0xf000_0c00 | OWN);
         assert_eq!(flags(&context), 0xf000_0c00 | OWN);
-        hosts_flags(&mut context);
+        let hosts = hosts_flags(flags(&context));
+        set_flags(&mut context, hosts);
         assert_eq!(flags(&context), OWN, "only the thread's own is left");
     }
 }
