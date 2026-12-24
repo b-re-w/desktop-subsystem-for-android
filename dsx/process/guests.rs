@@ -97,6 +97,12 @@ pub trait Host: Send + Sync + 'static {
     /// the process move it into its own ([`Change::Home`]), then lets its copy go.
     const OWN_UNPLACED: bool = true;
 
+    /// Whether the kernel's process finds a page of a process's own by where the guest has it
+    /// ([`Process::own_read`]). A page that the guest's kernel mapped at another address is there
+    /// only once the process has applied that change, and nothing tells the address it was to come
+    /// to from one that holds zeros.
+    const OWN_AT_GUEST: bool = false;
+
     /// As [`Spaces::breakpoints`].
     fn breakpoints(&self) -> Option<(u8, u8)> {
         None
@@ -592,9 +598,20 @@ fn left(request: Option<Request>, registers: &mut Registers, owed: &mut Owed) ->
     }
 }
 
-/// The runs of pages as a space is to have them ([`Guests::placed`]), and those of them that
-/// were new to the kernel.
-type Placed = (Vec<(u64, u64, bool)>, Vec<u64>);
+/// The runs of pages as a space is to have them ([`Guests::placed`]), those of them that were new
+/// to the kernel, and whether one of the space's own was at another address before.
+type Placed = (Vec<(u64, u64, bool)>, Vec<u64>, bool);
+
+/// The last change that has a page of a process's own be at another address than before.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LastMove {
+    /// There was none.
+    Never,
+    /// It waits to go into the queue.
+    Late,
+    /// It is one of the first changes that went into the queue, as many as this.
+    Queued(u64),
+}
 
 /// Where a thread that started runs, from its first request.
 fn started(request: Request) -> Option<u32> {
@@ -648,6 +665,9 @@ struct Space<H: Host> {
     /// How many changes the queue had when the last one that gives back pages of the process's
     /// own went into it ([`Space::own_reachable`]).
     last_drop: Option<u64>,
+    /// Which change it is after which every page of the process's own is where the kernel has it
+    /// ([`Space::own_moved`]).
+    last_move: LastMove,
     /// While the space has no process yet: the pages of its own that the kernel put in its
     /// memory for it, each where the space has it and where the kernel does. They go into the
     /// process's memory when it starts ([`Guests::adopt`]).
@@ -1418,7 +1438,7 @@ impl<H: Host> Guests<H> {
     /// caller has claimed the pages.
     fn placed(&self, space: u64, guest: u64, pages: u64, at: u64) -> Placed {
         let Some(owners) = self.owners.get() else {
-            return (vec![(at, pages, false)], Vec::new());
+            return (vec![(at, pages, false)], Vec::new(), false);
         };
         // A space with no process yet has nowhere to put a page: what the kernel writes for a
         // program before it runs stays in the kernel's memory.
@@ -1454,6 +1474,7 @@ impl<H: Host> Guests<H> {
             self.leave(first, pages);
         }
         let mut runs: Vec<(u64, u64, bool)> = Vec::new();
+        let mut moved = false;
         for page in 0..pages {
             let at = at + page * PAGE;
             let owner = owners.of(at);
@@ -1467,6 +1488,7 @@ impl<H: Host> Guests<H> {
                 // memory, where both are.
                 if matches!(owner, Owner::Space { guest: was, .. } if was != 0 && was != guest) {
                     owners.double(at);
+                    moved = true;
                 }
                 owners.set(at, Owner::Space { space, guest });
             }
@@ -1478,7 +1500,7 @@ impl<H: Host> Guests<H> {
                 _ => runs.push((at, 1, own)),
             }
         }
-        (runs, fresh)
+        (runs, fresh, moved)
     }
 
     /// Moves the pages of its own that the kernel put in its memory for `space` before its
@@ -1731,9 +1753,14 @@ impl<H: Host> Guests<H> {
     }
 
     /// The process of `space`, when the kernel's process may read and write its own pages in its
-    /// memory ([`Space::own_reachable`]). The caller has claimed the one it means.
+    /// memory ([`Space::own_reachable`]). The caller has claimed the one it means. Where the pages
+    /// are found by the guest's addresses, the process puts them there first if it has not yet.
     fn reachable(&self, space: u64) -> Option<Arc<H::Process>> {
-        let space = self.space(space)?;
+        let number = space;
+        let space = self.space(number)?;
+        if H::OWN_AT_GUEST && !locked(&space).own_moved() && !self.applied(number) {
+            return None;
+        }
         let space = locked(&space);
         space.own_reachable().then(|| space.guest.clone()).flatten()
     }
@@ -2009,6 +2036,7 @@ impl<H: Host> Space<H> {
             queue: None,
             late: VecDeque::new(),
             last_drop: None,
+            last_move: LastMove::Never,
             early: Vec::new(),
             copied: BTreeSet::new(),
             guest: None,
@@ -2167,6 +2195,24 @@ impl<H: Host> Space<H> {
             // Counters that wrap: what is applied is at or past the last drop.
             (Some(last), Some(queue)) => queue.applied().wrapping_sub(last) < 1 << 63,
             (Some(_), None) => false,
+        }
+    }
+
+    /// The changes before this have a page of the process's own be at another address.
+    fn has_moved(&mut self) {
+        self.last_move = match &self.queue {
+            Some(queue) if self.late.is_empty() => LastMove::Queued(queue.written()),
+            _ => LastMove::Late,
+        };
+    }
+
+    /// Whether every page of the process's own is at the address the kernel mapped it at last: the
+    /// process has applied the change that moved one there.
+    fn own_moved(&self) -> bool {
+        match (self.last_move, &self.queue) {
+            (LastMove::Never, _) => true,
+            (LastMove::Queued(last), Some(queue)) => queue.applied_since(last),
+            _ => false,
         }
     }
 
@@ -2352,6 +2398,9 @@ impl<H: Host> Space<H> {
                 return false;
             }
             self.late.pop_front();
+        }
+        if self.last_move == LastMove::Late {
+            self.has_moved();
         }
         true
     }
@@ -2871,7 +2920,7 @@ impl<H: Host> Spaces for Guests<H> {
         if at < memory.len() {
             // Until the changes are queued: the page is then where its entry says.
             let _claim = self.moves.claim(at, pages * PAGE);
-            let (runs, fresh) = self.placed(space, guest, pages, at);
+            let (runs, fresh, moved) = self.placed(space, guest, pages, at);
             for &(from, pages, _) in runs.iter().filter(|(.., own)| !own) {
                 self.ready(from, pages * PAGE);
             }
@@ -2904,6 +2953,9 @@ impl<H: Host> Spaces for Guests<H> {
                         access,
                     }
                 });
+            }
+            if moved {
+                space.has_moved();
             }
             // After the changes, which forget what they replace.
             space.early.extend(early);
@@ -4467,7 +4519,7 @@ mod tests {
                 assert!(owners.ready(at));
                 owners.set(at, Owner::New);
             }
-            let (runs, _) = guests.placed(1, 0x10_0000, pages, first);
+            let (runs, ..) = guests.placed(1, 0x10_0000, pages, first);
             assert_eq!(runs, [(first, pages, true)]);
             pool.shut(first, pages * PAGE, false).unwrap();
             let mut there = vec![1; (pages * PAGE) as usize];
@@ -4949,6 +5001,158 @@ mod tests {
         assert_eq!(left(&mut space), [(0, 4), (6, 2), (10, 10), (22, 2)]);
         space.forget_devices(0, 24 * PAGE);
         assert_eq!(left(&mut space), [(0, 20), (22, 2)], "the host's stay");
+    }
+
+    /// A host where a process's own pages are found by the guest's addresses, as on Linux.
+    struct AtGuestHost;
+
+    /// A process with one page of its own, which is at `there` once it has applied what is queued.
+    struct Mover {
+        queue: Changes,
+        there: Mutex<u64>,
+        settled: Mutex<u32>,
+    }
+
+    impl Host for AtGuestHost {
+        type Process = Mover;
+
+        const OWN_UNPLACED: bool = false;
+
+        const OWN_AT_GUEST: bool = true;
+
+        fn start(
+            &self,
+            _pool: &Arc<Pool>,
+            _queue_at: u64,
+            _queue_pages: u64,
+            _begins: Begins,
+        ) -> std::io::Result<Mover> {
+            Err(std::io::ErrorKind::Unsupported.into())
+        }
+    }
+
+    impl Process for Mover {
+        fn channel(&self) -> Arc<Channel> {
+            unreachable!("no process starts in these tests")
+        }
+
+        #[cfg(feature = "settle-dump")]
+        fn channels(&self) -> Vec<Arc<Channel>> {
+            Vec::new()
+        }
+
+        fn thread(&self) -> std::io::Result<Arc<Channel>> {
+            Err(std::io::ErrorKind::Unsupported.into())
+        }
+
+        fn settle(&self) -> bool {
+            *locked(&self.settled) += 1;
+            self.queue.apply(|changes| {
+                for change in changes {
+                    if let Change::MapOwn { guest, .. } = change {
+                        *locked(&self.there) = guest;
+                    }
+                }
+            });
+            true
+        }
+
+        fn host_id(&self) -> u32 {
+            0
+        }
+
+        fn end(&self) {}
+
+        fn over(&self) {}
+
+        fn stop(&self, _place: u32) {}
+
+        fn give_level(&self, _level: Level) -> std::io::Result<()> {
+            Ok(())
+        }
+
+        // Where the page is not, the host reads zeros and says nothing of it.
+        fn own_read(&self, _at: u64, guest: u64, into: &mut [u8]) -> std::io::Result<()> {
+            let here = *locked(&self.there) == guest;
+            into.fill(if here { 0x5A } else { 0 });
+            Ok(())
+        }
+
+        fn own_write(&self, _at: u64, _guest: u64, _bytes: &[u8]) -> std::io::Result<()> {
+            Err(std::io::ErrorKind::Unsupported.into())
+        }
+
+        fn give_file(&self, _file: u32) -> std::io::Result<u32> {
+            Err(std::io::ErrorKind::Unsupported.into())
+        }
+    }
+
+    /// The kernel moves the pages of a new program's arguments to their place on its stack, and
+    /// reads them there before the process has applied anything.
+    #[test]
+    fn fr48_a_page_that_was_moved_is_read_once_it_is_at_its_new_address() {
+        const BEFORE: u64 = 0x7000_0000;
+        const AFTER: u64 = 0x6000_0000;
+        let pool = Arc::new(Pool::create(4 * VIEW).unwrap());
+        pool.commit(0, VIEW).unwrap();
+        let guests = Guests::with_host(AtGuestHost);
+        guests.begin(&pool);
+        let guest = Arc::new(Mover {
+            queue: Changes::new(pool.clone(), 0, 1),
+            there: Mutex::new(BEFORE),
+            settled: Mutex::default(),
+        });
+        let mut space = Space::new(pool.clone(), 0, 1, None);
+        space.queue = Some(Changes::new(pool, 0, 1));
+        space.guest = Some(guest.clone());
+        (guests.held().spaces).insert(1, Arc::new(Mutex::new(space)));
+        let owners = guests.owners.get().unwrap();
+        assert!(owners.ready(VIEW));
+        let its = Owner::Space {
+            space: 1,
+            guest: BEFORE,
+        };
+        owners.set(VIEW, its);
+        let read = || {
+            let mut bytes = [1; 4];
+            // SAFETY: the bytes are there for the call.
+            let done = unsafe { guests.own_bytes(VIEW + 8, bytes.as_mut_ptr(), 4, false) };
+            done.then_some(bytes)
+        };
+        assert_eq!(read(), Some([0x5A; 4]));
+        assert_eq!(*locked(&guest.settled), 0, "it is where it was");
+
+        guests.map(1, AFTER, 1, VIEW, Access::READ_WRITE);
+        assert_eq!(read(), Some([0x5A; 4]), "the page is on its way");
+        assert_eq!(read(), Some([0x5A; 4]));
+        assert_eq!(*locked(&guest.settled), 1, "it is there since");
+
+        // At the same address again, nothing moves.
+        guests.map(1, AFTER, 1, VIEW, Access::READ_WRITE);
+        assert_eq!(read(), Some([0x5A; 4]));
+        assert_eq!(*locked(&guest.settled), 1);
+    }
+
+    #[test]
+    fn fr48_a_page_moved_by_a_change_that_waits_is_not_there_yet() {
+        let mut space = space(false);
+        assert!(space.own_moved(), "nothing was moved");
+        space.change(Change::MapOwn {
+            guest: VIEW,
+            pages: 1,
+            at: VIEW,
+            own: VIEW,
+            access: Access::READ_WRITE,
+        });
+        space.has_moved();
+        assert!(!space.own_moved(), "the change waits for a queue");
+        // The queue reads as if the process had one.
+        space.queue = Some(Changes::new(space.memory.clone(), 0, 1));
+        assert!(!space.own_moved());
+        assert!(space.queue_late());
+        assert!(!space.own_moved(), "the change is not applied");
+        space.queue.as_ref().unwrap().apply(|_| ());
+        assert!(space.own_moved());
     }
 
     #[test]
