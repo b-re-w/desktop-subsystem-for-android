@@ -1382,7 +1382,7 @@ jobs:
           # What an ext4 whose write failed says.
           broken='Aborting journal|EXT4-fs error|EXT4-fs warning.*error|JBD2: .*(error|Error)|I/O error|Remounting filesystem read-only'
           synced="init: a file of /data was written and synced"
-          run 2>&1 | tee "$RUNNER_TEMP/full-1.txt" | { grep -q -m 1 -F "$synced" && taskkill //F //IM dsx-process-kernel.exe; cat > /dev/null; } || true
+          run " ended" 2>&1 | tee "$RUNNER_TEMP/full-1.txt" | { grep -q -m 1 -F "$synced" && taskkill //F //IM dsx-process-kernel.exe; cat > /dev/null; } || true
           cat "$RUNNER_TEMP/full-1.txt"
           grep -q -F "$synced" "$RUNNER_TEMP/full-1.txt"
           if [ "$(stat -c %s V:/full/data.img.spare)" -ne 16842752 ]; then
@@ -1449,7 +1449,7 @@ jobs:
             df --output=avail -B1 W:/ | tail -1 | tr -d ' '
           }
           synced="init: a file of /data was written and synced"
-          run 2>&1 | tee "$RUNNER_TEMP/near-1.txt" | { grep -q -m 1 -F "$synced" && taskkill //F //IM dsx-process-kernel.exe; cat > /dev/null; } || true
+          run " ended" 2>&1 | tee "$RUNNER_TEMP/near-1.txt" | { grep -q -m 1 -F "$synced" && taskkill //F //IM dsx-process-kernel.exe; cat > /dev/null; } || true
           cat "$RUNNER_TEMP/near-1.txt"
           grep -q -F "$synced" "$RUNNER_TEMP/near-1.txt"
           keeps=$((512 * 1048576))

@@ -202,6 +202,9 @@
  * room, and is told so at once of room it asks for beyond that, while what the file has already is
  * written again. Before that, a checkpoint takes all the room there is: a change that has to keep what
  * was there is refused, nothing waits, and /data goes back to what it was.
+ * With the word "ended" or "left" the host ends the kernel once it said that a file was synced. It does
+ * nothing more then, however late that is: what it had done by then would be on the disk of the next
+ * kernel, such as a file with fs-verity, which cannot be emptied. With "left" it removes files first.
  *
  * Then it checks that the kernel's own code takes interrupts: 40. two threads on two processors
  * each have the kernel make the other pass a barrier, again and again, at the same time, so that
@@ -3694,7 +3697,15 @@ probed_fault_after:
 	movl	$1, %edi
 	DATA_STEP
 	syscall
-	movl	$3, %eax		/* close */
+	/* The host ends the kernel here: nothing is done that the next one would find half done. */
+	cmpb	$'e', given_word(%rip)
+	je	7f
+	cmpb	$'l', given_word(%rip)
+	jne	8f
+7:	movl	$34, %eax		/* pause */
+	syscall
+	jmp	7b
+8:	movl	$3, %eax		/* close */
 	movq	%r12, %rdi
 	DATA_STEP
 	syscall
