@@ -144,6 +144,8 @@ struct State {
     watching: bool,
     /// The host has yet to take the last datagram.
     sending: bool,
+    /// What the host said while it sent for the guest: the last of it, until the kernel takes it.
+    said: Option<i32>,
     here: SocketAddr,
     /// The host's programs it heard from, which it may answer.
     heard: Peers,
@@ -179,6 +181,15 @@ impl Place {
     fn went(&self) {
         let mut state = self.state();
         state.sending = false;
+        self.settle(state);
+    }
+
+    /// The host said `error` of the socket to a call the guest's program does not wait for. It hears
+    /// it once, from the next that looks, as of any error of a socket.
+    #[cfg(unix)]
+    fn said(&self, error: i32) {
+        let mut state = self.state();
+        state.said = Some(error);
         self.settle(state);
     }
 
@@ -237,6 +248,7 @@ impl Datagrams {
             state: Mutex::new(State {
                 watching: false,
                 sending: false,
+                said: None,
                 here,
                 heard: Peers::default(),
                 over: false,
@@ -284,6 +296,9 @@ impl Datagrams {
     pub(crate) fn receive(&self, number: u64, to: &mut [u8]) -> Result<(usize, SocketAddr), i32> {
         let place = self.place(number).ok_or(GONE)?;
         let mut state = place.state();
+        if let Some(error) = state.said.take() {
+            return Err(error);
+        }
         loop {
             if let Some(came) = place.socket.receive(to)? {
                 if let Some(guard) = &self.guard {
@@ -372,6 +387,16 @@ mod tests {
         /// What a test does on this thread once, after a socket was found empty and before the host
         /// is asked to tell of the next datagram.
         static THEN: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+        /// What a test does on this thread once as the guest sends, for which the host has no room
+        /// then.
+        #[cfg(unix)]
+        static FULL: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+    }
+
+    /// Only a build of these tests has the call of this, too.
+    #[cfg(unix)]
+    pub(super) fn no_room() -> bool {
+        FULL.take().map(|then| then()).is_some()
     }
 
     /// Only a build of these tests has the call of this.
@@ -531,6 +556,37 @@ mod tests {
         assert_eq!(guest.take(), Err(AGAIN));
         guest.links.send(guest.link, None, b"anybody?").unwrap();
         guest.told();
+        assert_eq!(guest.take(), Err(ECONNREFUSED));
+        assert_eq!(guest.take(), Err(AGAIN));
+        guest.hears_nothing_but(b"later");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fr28_a_refusal_told_to_a_datagram_that_waited_for_room_costs_neither() {
+        // A port that the host gives to nobody who asks for any, so it is free again below.
+        let peer = (20000..32768)
+            .find_map(|port| UdpSocket::bind((Ipv4Addr::LOCALHOST, port)).ok())
+            .unwrap();
+        let at = peer.local_addr().unwrap();
+        let guest = Guest::of(&peer);
+        let socket = guest.same.try_clone().unwrap();
+        let (back, there) = channel();
+        FULL.set(Some(Box::new(move || {
+            drop(peer);
+            socket.send(b"anybody?").unwrap();
+            wait_for_news(&socket);
+            back.send(UdpSocket::bind(at).unwrap()).unwrap();
+        })));
+        guest.links.send(guest.link, None, b"late").unwrap();
+        let peer = there.try_recv().expect("the datagram did not wait");
+        peer.set_read_timeout(Some(SOON)).unwrap();
+        let mut room = [0; 100];
+        let count = peer.recv(&mut room).expect("the datagram was lost");
+        assert_eq!(&room[..count], b"late");
+        // The kernel is told of the refusal, and that the next datagram may be sent.
+        guest.raised.recv_timeout(SOON).expect("nobody was told");
+        guest.raised.recv_timeout(SOON).expect("nobody was told");
         assert_eq!(guest.take(), Err(ECONNREFUSED));
         assert_eq!(guest.take(), Err(AGAIN));
         guest.hears_nothing_but(b"later");
