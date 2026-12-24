@@ -98,6 +98,64 @@ fn x_fr21_a_folder_comes_and_goes_while_the_kernel_runs() {
     assert_eq!(folders.look(shared, b"/a.txt"), Err(errno::EIO));
 }
 
+/// The names in the folder that `open` stands for, with what each is.
+fn names(folders: &Folders, open: u64) -> Vec<(String, u32)> {
+    let mut found: Vec<(String, u32)> = Vec::new();
+    let mut bytes = vec![0; 4096];
+    loop {
+        let length = folders.list(open, found.len() as u64, &mut bytes).unwrap();
+        if length == 0 {
+            found.sort();
+            return found;
+        }
+        let mut at = 0;
+        while at < length {
+            let word = |at: usize| u32::from_ne_bytes(bytes[at..at + 4].try_into().unwrap());
+            let end = at + 16 + word(at + 12) as usize;
+            let name = String::from_utf8(bytes[at + 16..end].to_vec()).unwrap();
+            found.push((name, word(at + 8)));
+            at = end.next_multiple_of(8);
+        }
+    }
+}
+
+#[test]
+fn x_fr21_an_offered_folder_is_listed_and_synced_without_being_given() {
+    let scratch = Scratch::new("list");
+    let work = scratch.0.join("work");
+    // More names than one message has room for.
+    std::fs::create_dir_all(work.join("many")).unwrap();
+    std::fs::write(work.join("a.txt"), "a").unwrap();
+    let long = "x".repeat(200);
+    for number in 0..1500 {
+        std::fs::write(work.join("many").join(format!("{long}{number:04}")), "").unwrap();
+    }
+    let offered = Arc::new(Offered::new());
+    offered.add("work", &work).unwrap();
+    let folders = followed(&offered, &scratch);
+    let shared = folders.find("work").unwrap();
+
+    let (root, about) = folders.open(shared, b"/", READ).unwrap();
+    assert_eq!(about.kind, FOLDER);
+    assert_eq!(folders.about(root).unwrap().id, about.id);
+    assert_eq!(
+        names(&folders, root),
+        [("a.txt".to_owned(), FILE), ("many".to_owned(), FOLDER)]
+    );
+    folders.sync(root).unwrap();
+    assert!(folders.with_file(root, |_| Ok(())).is_err());
+    let (many, _) = folders.open(shared, b"/many", READ).unwrap();
+    let found = names(&folders, many);
+    assert_eq!(found.len(), 1500);
+    assert_eq!(found[7], (format!("{long}0007"), FILE));
+
+    // Another folder of that name is not the one that was opened.
+    let before = folders.open(shared, b"/many", READ).unwrap().0;
+    std::fs::rename(work.join("many"), work.join("moved")).unwrap();
+    std::fs::create_dir(work.join("many")).unwrap();
+    assert_eq!(folders.list(before, 0, &mut [0; 4096]), Err(errno::ENOENT));
+}
+
 #[test]
 fn x_fr21_the_drives_are_offered_as_one_folder() {
     let scratch = Scratch::new("drives");

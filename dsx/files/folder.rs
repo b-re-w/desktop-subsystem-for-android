@@ -11,7 +11,9 @@
 //!
 //! The files are opened by this process itself, or by a program with the user's rights beside
 //! the container this process runs in ([`Offered`]): that one gives the open file, which is read
-//! and written from here as one's own, and its folders can come and go while the kernel runs.
+//! and written from here as one's own, and its folders can come and go while the kernel runs. It
+//! gives no open folder: from one of those a path may lead anywhere the user may go. It says what
+//! the folder is and which names it has.
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -19,6 +21,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
+
+use dsx_base::number::number;
 
 use crate::file_share::ninep::{check_name, errno, errno_of};
 
@@ -93,7 +97,7 @@ pub struct About {
 }
 
 /// One name in a folder.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Entry {
     id: u64,
     kind: u32,
@@ -120,8 +124,11 @@ trait Opener: Send + Sync {
     fn remove(&self, path: &str, kind: u32) -> Result<(), Errno>;
     fn rename(&self, from: &str, to: &str, replace: bool) -> Result<(), Errno>;
     fn space(&self, path: &str) -> Result<(u64, u64), Errno>;
-    /// The host's drives, when they are what `/` has.
-    fn drives(&self) -> Result<Vec<(String, About)>, Errno>;
+    /// The names in the folder at `path`, when it is the one with `id`.
+    fn list(&self, path: &str, id: u64) -> Result<Vec<Entry>, Errno>;
+    /// Returns when the names in the folder at `path` are on the disk, when it is the one with
+    /// `id`.
+    fn sync(&self, path: &str, id: u64) -> Result<(), Errno>;
     /// Changes the file at `path`, when it is the one with `id`.
     fn change(&self, path: &str, id: u64, change: Change) -> Result<(), Errno>;
     /// Changes a file this process has open, which was opened by `path`.
@@ -130,22 +137,15 @@ trait Opener: Send + Sync {
 
 /// A file or folder that was opened.
 struct Opened {
-    /// `None` for the folder that has the drives.
+    /// `None` for the folder that has the drives, and for whatever this process has only by its
+    /// path.
     file: Option<File>,
     /// Tells the ids of one drive's files from another's: each drive counts its own.
     drive: u64,
+    about: About,
 }
 
-impl Opened {
-    fn about(&self) -> Result<About, Errno> {
-        about(self.file.as_ref(), self.drive).map_err(number_of)
-    }
-}
-
-fn about(file: Option<&File>, drive: u64) -> io::Result<About> {
-    let Some(file) = file else {
-        return Ok(DRIVES);
-    };
+fn about(file: &File, drive: u64) -> io::Result<About> {
     let mut about = host::about(file)?;
     about.id ^= drive;
     Ok(about)
@@ -251,7 +251,7 @@ impl Own {
                 };
                 let path = host::drive(drive).ok_or(errno::ENOENT)?;
                 // A drive with no disk in it is not there.
-                Place::new(path, drive_number(drive)).map_err(|_| errno::ENOENT)?
+                Place::new(path, number(drive.as_bytes())).map_err(|_| errno::ENOENT)?
             }
         };
         let mut whole = place.path.clone();
@@ -281,22 +281,50 @@ impl Own {
     }
 }
 
+impl Own {
+    /// Opens what is at `path`, when it is the one with `id`.
+    fn known(&self, path: &str, id: u64, purpose: host::For) -> Result<Opened, Errno> {
+        let opened = self.open(path, purpose)?;
+        if opened.about.id == id {
+            Ok(opened)
+        } else {
+            Err(errno::ENOENT)
+        }
+    }
+
+    /// The host's drives. One with no disk in it is left out.
+    fn drives(&self) -> Vec<Entry> {
+        let drive = |(name, _): (String, PathBuf)| {
+            let about = self.look(&format!("/{name}")).ok()?;
+            Some(Entry {
+                id: about.id,
+                kind: about.kind,
+                name,
+            })
+        };
+        host::drives().into_iter().filter_map(drive).collect()
+    }
+}
+
 impl Opener for Own {
     fn open(&self, path: &str, purpose: host::For) -> Result<Opened, Errno> {
         use host::For;
         match self.below(path)? {
             Some(below) => {
-                let opened = Opened {
-                    file: Some(below.place.open(&below.path, purpose)?),
-                    drive: below.place.drive,
-                };
+                let file = below.place.open(&below.path, purpose)?;
+                let drive = below.place.drive;
                 // What is neither a file nor a folder is not given to anybody.
-                opened.about()?;
-                Ok(opened)
+                let about = about(&file, drive).map_err(number_of)?;
+                Ok(Opened {
+                    file: Some(file),
+                    drive,
+                    about,
+                })
             }
             None if matches!(purpose, For::Looking | For::Reading) => Ok(Opened {
                 file: None,
                 drive: 0,
+                about: DRIVES,
             }),
             None if matches!(purpose, For::Changing) => Err(errno::EACCES),
             None => Err(errno::EISDIR),
@@ -304,7 +332,7 @@ impl Opener for Own {
     }
 
     fn look(&self, path: &str) -> Result<About, Errno> {
-        self.open(path, host::For::Looking)?.about()
+        Ok(self.open(path, host::For::Looking)?.about)
     }
 
     fn is_spelled(&self, path: &str) -> Result<bool, Errno> {
@@ -320,7 +348,7 @@ impl Opener for Own {
     fn make(&self, path: &str, kind: u32) -> Result<About, Errno> {
         let (parent, name) = self.parent(path)?;
         let file = host::make(&parent.file, name, kind == FOLDER).map_err(number_of)?;
-        about(Some(&file), parent.drive).map_err(number_of)
+        about(&file, parent.drive).map_err(number_of)
     }
 
     fn remove(&self, path: &str, kind: u32) -> Result<(), Errno> {
@@ -342,23 +370,26 @@ impl Opener for Own {
         }
     }
 
-    fn drives(&self) -> Result<Vec<(String, About)>, Errno> {
-        if matches!(self, Own::Folder(_)) {
-            return Err(errno::ENOTDIR);
+    fn list(&self, path: &str, id: u64) -> Result<Vec<Entry>, Errno> {
+        match self.known(path, id, host::For::Reading)? {
+            Opened {
+                file: Some(file),
+                drive,
+                ..
+            } => entries(self, &file, path, drive),
+            _ => Ok(self.drives()),
         }
-        // One with no disk in it is left out.
-        let look = |name: &str| self.look(&format!("/{name}")).ok();
-        Ok(host::drives()
-            .into_iter()
-            .filter_map(|(name, _)| look(&name).map(|about| (name, about)))
-            .collect())
+    }
+
+    fn sync(&self, path: &str, id: u64) -> Result<(), Errno> {
+        match self.known(path, id, host::For::Reading)?.file {
+            Some(folder) => host::sync(&folder).map_err(number_of),
+            None => Ok(()),
+        }
     }
 
     fn change(&self, path: &str, id: u64, change: Change) -> Result<(), Errno> {
-        let opened = self.open(path, host::For::Changing)?;
-        if opened.about()?.id != id {
-            return Err(errno::ENOENT);
-        }
+        let opened = self.known(path, id, host::For::Changing)?;
         change.make(opened.file.as_ref().ok_or(errno::EACCES)?)
     }
 
@@ -380,16 +411,11 @@ const DRIVES: About = About {
     folds: host::FOLDS,
 };
 
-/// A number for the drive called `name` that no other drive is likely to have (FNV-1a).
-fn drive_number(name: &str) -> u64 {
-    name.bytes().fold(0xcbf2_9ce4_8422_2325, |number, byte| {
-        (number ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
-    })
-}
-
 struct Open {
-    /// `None` for the folder that has the drives.
+    /// [`Opened::file`]
     file: Option<File>,
+    /// Which file it is.
+    id: u64,
     folder: usize,
     opener: Arc<dyn Opener>,
     path: String,
@@ -397,8 +423,8 @@ struct Open {
     drive: u64,
     /// The file was opened to go past the host's cache.
     direct: bool,
-    /// The file's id, when it was opened to be written.
-    written: Option<u64>,
+    /// It was opened to be written.
+    written: bool,
     /// The guest set the file's times, and nothing was written since.
     timed: AtomicBool,
     /// The host was told that the file may have holes.
@@ -536,16 +562,17 @@ impl Folders {
         let path = text(path)?;
         let opener = self.shelf.opener(folder)?;
         let opened = opener.open(path, purpose)?;
-        let about = opened.about()?;
+        let about = opened.about;
         let number = self.next.fetch_add(1, Ordering::Relaxed);
         let open = Arc::new(Open {
             file: opened.file,
+            id: about.id,
             folder,
             opener,
             path: path.to_owned(),
             drive: opened.drive,
             direct: matches!(purpose, host::For::Direct),
-            written: (how & WRITE != 0).then_some(about.id),
+            written: how & WRITE != 0,
             timed: AtomicBool::new(false),
             holes: AtomicBool::new(false),
             entries: Mutex::new(Vec::new()),
@@ -566,7 +593,13 @@ impl Folders {
     /// What the host says of an open file, also after its name is gone.
     pub fn about(&self, open: u64) -> Result<About, Errno> {
         let open = self.known(open)?;
-        about(open.file.as_ref(), open.drive).map_err(number_of)
+        match &open.file {
+            Some(file) => about(file, open.drive).map_err(number_of),
+            None => {
+                let about = open.opener.look(&open.path)?;
+                (about.id == open.id).then_some(about).ok_or(errno::ENOENT)
+            }
+        }
     }
 
     /// Reads from byte `at` of an open file, until `into` is full or the file ends.
@@ -632,9 +665,10 @@ impl Folders {
     /// Returns when what was written to an open file, or the names in an open folder, are on
     /// the disk.
     pub fn sync(&self, open: u64) -> Result<(), Errno> {
-        match &self.known(open)?.file {
+        let open = self.known(open)?;
+        match &open.file {
             Some(file) => host::sync(file).map_err(number_of),
-            None => Ok(()),
+            None => open.opener.sync(&open.path, open.id),
         }
     }
 
@@ -726,7 +760,7 @@ impl Folders {
     /// Where the file `id` is open to be written.
     fn writers(&self, folder: usize, id: u64) -> Vec<Arc<Open>> {
         (self.shelf.files().values())
-            .filter(|open| open.folder == folder && open.written == Some(id))
+            .filter(|open| open.folder == folder && open.written && open.id == id)
             .cloned()
             .collect()
     }
@@ -743,18 +777,8 @@ impl Folders {
         let mut entries = open.entries.lock().unwrap_or_else(|held| held.into_inner());
         if from == 0 {
             *entries = match &open.file {
-                Some(file) => host::names(file)
-                    .map_err(number_of)?
-                    .into_iter()
-                    .filter_map(|found| entry(&open, found))
-                    .collect(),
-                None => (open.opener.drives()?.into_iter())
-                    .map(|(name, about)| Entry {
-                        id: about.id,
-                        kind: about.kind,
-                        name,
-                    })
-                    .collect(),
+                Some(file) => self::entries(&*open.opener, file, &open.path, open.drive)?,
+                None => open.opener.list(&open.path, open.id)?,
             };
         }
         let mut done = 0;
@@ -799,23 +823,33 @@ fn name(path: &[u8]) -> Result<&str, Errno> {
     std::str::from_utf8(path).map_err(|_| errno::EINVAL)
 }
 
-fn entry(folder: &Open, found: host::Found) -> Option<Entry> {
-    let name = found.name.to_str()?;
-    check_name(name).ok()?;
-    let (id, kind) = match found.is {
-        Some((id, kind)) => (id ^ folder.drive, kind),
-        // A link: what matters is where it leads.
-        None => {
-            let path = format!("{}/{name}", folder.path.trim_end_matches('/'));
-            let about = folder.opener.look(&path).ok()?;
-            (about.id, about.kind)
-        }
+/// The names in `folder`, which `opener` opened by `path` on `drive`.
+fn entries(
+    opener: &dyn Opener,
+    folder: &File,
+    path: &str,
+    drive: u64,
+) -> Result<Vec<Entry>, Errno> {
+    let entry = |found: host::Found| {
+        let name = found.name.to_str()?;
+        check_name(name).ok()?;
+        let (id, kind) = match found.is {
+            Some((id, kind)) => (id ^ drive, kind),
+            // A link: what matters is where it leads.
+            None => {
+                let path = format!("{}/{name}", path.trim_end_matches('/'));
+                let about = opener.look(&path).ok()?;
+                (about.id, about.kind)
+            }
+        };
+        Some(Entry {
+            id,
+            kind,
+            name: name.to_owned(),
+        })
     };
-    Some(Entry {
-        id,
-        kind,
-        name: name.to_owned(),
-    })
+    let names = host::names(folder).map_err(number_of)?;
+    Ok(names.into_iter().filter_map(entry).collect())
 }
 
 /// Where each drive of the host is that the guest sees at `/` of [`EVERY_DRIVE`] now, by the name

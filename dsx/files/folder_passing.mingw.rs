@@ -9,12 +9,21 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use windows_sys::Win32::Foundation::{DuplicateHandle, DUPLICATE_SAME_ACCESS, HANDLE};
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcess, PROCESS_DUP_HANDLE};
 
+use dsx_transport::stream::StreamSocket;
+use dsx_transport::Closer;
+
 use super::offered::LONGEST;
 
 /// A pipe's bytes both ways.
-trait Stream: Read + Write + Send {}
+trait Stream: Read + Write + Send {
+    fn closer(&self) -> Result<Closer>;
+}
 
-impl<T: Read + Write + Send> Stream for T {}
+impl<T: StreamSocket + 'static> Stream for T {
+    fn closer(&self) -> Result<Closer> {
+        StreamSocket::closer(self)
+    }
+}
 
 /// One end of such a connection.
 pub struct Passing {
@@ -25,7 +34,7 @@ pub struct Passing {
 
 impl Passing {
     /// The end that gives files, to the process `client`, which the host says has the other end.
-    pub fn served(stream: impl Read + Write + Send + 'static, client: u32) -> Result<Passing> {
+    pub fn served(stream: impl StreamSocket + 'static, client: u32) -> Result<Passing> {
         // SAFETY: plain call; what it gives is owned here.
         let client = unsafe {
             let client = OpenProcess(PROCESS_DUP_HANDLE, 0, client);
@@ -41,11 +50,16 @@ impl Passing {
     }
 
     /// The end that is given files.
-    pub fn connected(stream: impl Read + Write + Send + 'static) -> Passing {
+    pub fn connected(stream: impl StreamSocket + 'static) -> Passing {
         Passing {
             stream: Box::new(stream),
             client: None,
         }
+    }
+
+    /// What ends the connection from another thread, whatever waits on it.
+    pub(super) fn closer(&self) -> Result<Closer> {
+        self.stream.closer()
     }
 
     /// Sends `bytes`, and `file` with them.

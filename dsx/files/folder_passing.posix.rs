@@ -6,6 +6,9 @@ use std::io::{Error, ErrorKind, Read, Result, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 
+use dsx_transport::stream::shut_down_both_ways;
+use dsx_transport::Closer;
+
 use super::offered::LONGEST;
 
 /// One end of such a connection.
@@ -25,6 +28,14 @@ fn one() -> usize {
 impl Passing {
     pub fn new(stream: UnixStream) -> Passing {
         Passing { stream }
+    }
+
+    /// What ends the connection from another thread, whatever waits on it.
+    pub(super) fn closer(&self) -> Result<Closer> {
+        let stream = self.stream.try_clone()?;
+        Ok(Closer::new(move || {
+            shut_down_both_ways(|how| stream.shutdown(how));
+        }))
     }
 
     /// Sends `bytes`, and `file` with them.
