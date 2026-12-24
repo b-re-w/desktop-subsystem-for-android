@@ -409,8 +409,9 @@ impl Slot {
             }
         }
         let in_host = share(ran, self.in_host.load(Ordering::Relaxed));
-        self.ran[0].fetch_add(ran - in_host, Ordering::Relaxed);
-        self.ran[1].fetch_add(in_host, Ordering::Relaxed);
+        // Whoever finds them here finds that the thread is no longer let go ([`Channel::runs`]).
+        self.ran[0].fetch_add(ran - in_host, Ordering::Release);
+        self.ran[1].fetch_add(in_host, Ordering::Release);
     }
 }
 
@@ -669,13 +670,14 @@ impl Channel {
             // The kernel's side writes nothing else; if it did, the thread cannot go on.
             _ => return None,
         };
-        slot.state
-            .compare_exchange(ANSWERED, IDLE, Ordering::SeqCst, Ordering::SeqCst)
-            .ok()?;
-        // Let go with this answer: no processor of the kernel's is with it from here on.
+        // Let go with this answer: no processor of the kernel's is with it from here on. The mark is
+        // there before the answer is seen as taken, for who looks meanwhile ([`Channel::runs`]).
         if slot.kernel_asleep.load(Ordering::SeqCst) == AWAY {
             slot.used.store(host::used(), Ordering::Relaxed);
         }
+        slot.state
+            .compare_exchange(ANSWERED, IDLE, Ordering::SeqCst, Ordering::SeqCst)
+            .ok()?;
         Some(reply)
     }
 
@@ -883,6 +885,35 @@ impl Channel {
             .ran
             .each_ref()
             .map(|ran| ran.swap(0, Ordering::Relaxed))
+    }
+
+    /// What [`Channel::ran`] would give by now, also for a thread that was let go and runs on. It
+    /// takes nothing, and it is never more than what [`Channel::ran`] gives once the thread asked.
+    /// `now` says how many nanoseconds the thread ran since it began, not more than it did, and is
+    /// only asked for a thread that runs on. What it ran since its last answer is shared out as the
+    /// host last did.
+    pub fn runs(&self, now: impl FnOnce() -> Option<u64>) -> [u64; 2] {
+        let slot = self.slot();
+        // Before the look at whether it runs on: it counts these once it does no more.
+        let [own, host] = slot.ran.each_ref().map(|ran| ran.load(Ordering::Acquire));
+        let runs_on = || {
+            slot.state.load(Ordering::SeqCst) == IDLE
+                && slot.kernel_asleep.load(Ordering::SeqCst) == AWAY
+        };
+        if !runs_on() {
+            return [own, host];
+        }
+        let from = slot.used.load(Ordering::Acquire);
+        // It may have asked meanwhile. What it ran is counted then, or about to be.
+        let Some(now) = now().filter(|_| runs_on()) else {
+            return [own, host];
+        };
+        let more = now.saturating_sub(from);
+        let in_host = share(more, slot.in_host.load(Ordering::Relaxed));
+        [
+            own.saturating_add(more - in_host),
+            host.saturating_add(in_host),
+        ]
     }
 
     /// Whether the thread asked for something that the kernel's side has not taken yet, or the

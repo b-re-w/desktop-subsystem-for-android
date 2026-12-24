@@ -267,6 +267,13 @@ pub trait Spaces: Sync {
     /// was with it, so the kernel saw nothing of them. 0 on a host that lets no thread go.
     fn ran(&self, thread: u64) -> [u64; 2];
 
+    /// What [`Spaces::ran`] would give by now for `thread`, which is away, also while it runs on. It
+    /// takes nothing, and is never more than what [`Spaces::ran`] gives later. 0 for a thread that is
+    /// not away.
+    fn runs(&self, _thread: u64) -> [u64; 2] {
+        [0; 2]
+    }
+
     /// The kernel wants `thread`, which is away, back before it asks by itself: the host takes
     /// it out of its code, or out of a call the host's kernel makes for it, and it asks then.
     fn take(&self, _thread: u64) {}

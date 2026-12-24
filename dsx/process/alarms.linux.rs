@@ -62,6 +62,34 @@ pub(crate) fn ran(pid: libc::pid_t) -> Result<u64> {
     Ok(now.tv_sec as u64 * 1_000_000_000 + now.tv_nsec as u64)
 }
 
+/// The nanoseconds thread `thread` of process `pid` ran until now. Only a thread of the process itself
+/// is told this to the moment, so it is as of the host's last tick for one that runs.
+pub(crate) fn thread_ran(pid: libc::pid_t, thread: u32) -> Result<u64> {
+    let first = |text: String| text.split_ascii_whitespace().next()?.parse::<u64>().ok();
+    let ran = std::fs::read_to_string(format!("/proc/{pid}/task/{thread}/schedstat"));
+    match ran.ok().and_then(first) {
+        Some(ran) if ran != 0 => Ok(ran),
+        // A host's kernel built without this file, or that keeps nothing in it.
+        _ => thread_ticks(&std::fs::read_to_string(format!(
+            "/proc/{pid}/task/{thread}/stat"
+        ))?)
+        .ok_or_else(|| Error::from_raw_os_error(libc::ENODATA)),
+    }
+}
+
+/// The nanoseconds a thread ran, from the line `stat` that `/proc` has of it, which counts in
+/// hundredths of a second.
+fn thread_ticks(stat: &str) -> Option<u64> {
+    // The program's name is between brackets, and may have any character. The state follows it.
+    let (_, after) = stat.rsplit_once(')')?;
+    let mut fields = after.split_ascii_whitespace().skip(11);
+    let mut ticks = || fields.next()?.parse::<u64>().ok();
+    let ran = ticks()?.checked_add(ticks()?)?;
+    // SAFETY: a plain question.
+    let second = u64::try_from(unsafe { libc::sysconf(libc::_SC_CLK_TCK) }).ok()?;
+    ran.checked_mul(1_000_000_000)?.checked_div(second)
+}
+
 /// Has the thread that hears the timers' signals be there. For a caller that holds something the
 /// thread may wait for, before it takes that: [`Alarm::new`] waits for the thread the first time.
 pub(crate) fn ready() -> Result<()> {
@@ -261,5 +289,33 @@ mod tests {
         told.recv_timeout(Duration::from_secs(20)).unwrap();
         drop(alarm);
         assert!(told.recv_timeout(Duration::from_millis(200)).is_err());
+    }
+
+    /// Another thread's time is read where the host keeps it, or in ticks where it keeps no more.
+    #[test]
+    fn fr48_the_time_a_thread_ran_is_read_from_outside() {
+        let stat = "17 (a) b (c) R 1 1 1 0 -1 0 0 0 0 0 250 50 9 9 20 0 1 0";
+        // Linux counts in hundredths of a second here on every processor.
+        assert_eq!(thread_ticks(stat), Some(3_000_000_000));
+        assert_eq!(thread_ticks("17 (a) R 1 1"), None);
+        let (tell, told) = mpsc::channel();
+        let (stop, stopped) = mpsc::channel::<()>();
+        let other = std::thread::spawn(move || {
+            // SAFETY: a plain question.
+            tell.send(unsafe { libc::gettid() }).unwrap();
+            while stopped.try_recv() == Err(mpsc::TryRecvError::Empty) {
+                std::hint::spin_loop();
+            }
+        });
+        let thread = told.recv().unwrap() as u32;
+        // SAFETY: a plain question.
+        let process = unsafe { libc::getpid() };
+        let began = std::time::Instant::now();
+        while thread_ran(process, thread).unwrap() < 40_000_000 {
+            assert!(began.elapsed() < std::time::Duration::from_secs(30));
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        drop(stop);
+        other.join().unwrap();
     }
 }

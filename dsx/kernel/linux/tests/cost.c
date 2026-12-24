@@ -12,7 +12,8 @@
  *   cost          the whole table, in well under a minute
  *   cost check    a tenth of the rounds, and status 7 when nothing took far too long
  *
- * It also checks that limits on the time on a processor hold for a program that makes no calls.
+ * It also checks that limits on the time on a processor hold for a program that makes no calls, and
+ * that whoever reads how long it ran finds what it ran until then.
  *
  * On x86-64 the first two lines tell where a call's time goes. `cpuid` leaves the compartment and is
  * answered in the program's own host process, so it costs the way out and back alone. A system
@@ -42,10 +43,14 @@ typedef unsigned int half;
 #define ITIMER_PROF 2
 #define RLIMIT_CPU 0
 #define SECOND 1000000000UL
+#define NONE (~0UL)
+#define TICK 10000000UL		/* what Linux tells programs times in: a hundredth of a second */
+#define REMOVE_DIRECTORY 0x200
 #define FUTEX_WAIT_OWN 128
 #define FUTEX_WAKE_OWN 129
 #define AT_CWD (-100)
 #define ENOENT 2
+#define EBUSY 16
 #define DEVICE 0x2180		/* S_IFCHR, for its owner to read and write */
 
 #if defined(__x86_64__)
@@ -54,7 +59,9 @@ enum { READ = 0, WRITE = 1, MMAP = 9, MPROTECT = 10, MUNMAP = 11, GETPPID = 110,
        EXECVE = 59, EXIT = 60, WAIT4 = 61, FUTEX = 202, SETAFFINITY = 203, GETAFFINITY = 204,
        CLOCK = 228, EXIT_ALL = 231, OPENAT = 257, GETPID = 39, KILL = 62, SIGACTION = 13,
        PIPE = 293, GETRUSAGE = 98, MKNODAT = 259, UNLINKAT = 263, MKDIRAT = 258,
-       PRLIMIT = 302, SETITIMER = 38, NANOSLEEP = 35, MOUNT = 165, UMOUNT = 166, CLOSE = 3 };
+       PRLIMIT = 302, SETITIMER = 38, NANOSLEEP = 35, MOUNT = 165, UMOUNT = 166, CLOSE = 3,
+       GETITIMER = 36, TIMES = 100, TIMER_CREATE = 222, TIMER_SETTIME = 223, TIMER_GETTIME = 224,
+       SOCKET = 41, SENDTO = 44, RECVFROM = 45, GETUID = 102 };
 
 static long call(long number, long a, long b, long c, long d, long e, long f)
 {
@@ -127,7 +134,9 @@ enum { READ = 63, WRITE = 64, MMAP = 222, MPROTECT = 226, MUNMAP = 215, GETPPID 
        EXECVE = 221, EXIT = 93, WAIT4 = 260, FUTEX = 98, SETAFFINITY = 122, GETAFFINITY = 123,
        CLOCK = 113, EXIT_ALL = 94, OPENAT = 56, GETPID = 172, KILL = 129, SIGACTION = 134,
        PIPE = 59, GETRUSAGE = 165, MKNODAT = 33, UNLINKAT = 35, MKDIRAT = 34,
-       PRLIMIT = 261, SETITIMER = 103, NANOSLEEP = 101, MOUNT = 40, UMOUNT = 39, CLOSE = 57 };
+       PRLIMIT = 261, SETITIMER = 103, NANOSLEEP = 101, MOUNT = 40, UMOUNT = 39, CLOSE = 57,
+       GETITIMER = 102, TIMES = 153, TIMER_CREATE = 107, TIMER_SETTIME = 110, TIMER_GETTIME = 108,
+       SOCKET = 198, SENDTO = 206, RECVFROM = 207, GETUID = 174 };
 
 static long call(long number, long a, long b, long c, long d, long e, long f)
 {
@@ -446,13 +455,17 @@ static void await_turn(half mine)
 void other(void);
 void other(void)
 {
-	while (turn == 3)
-		steps(1000);
 	for (;;) {
+		half now;
+
 		await_turn(1);
-		if (__atomic_load_n(&turn, __ATOMIC_SEQ_CST) == 2)
+		now = __atomic_load_n(&turn, __ATOMIC_SEQ_CST);
+		if (now == 2)
 			break;
-		pass_turn(0);
+		if (now == 1)
+			pass_turn(0);
+		while (__atomic_load_n(&turn, __ATOMIC_SEQ_CST) == 3)
+			steps(1000);
 	}
 	for (;;)
 		call(EXIT, 0, 0, 0, 0, 0, 0);
@@ -849,6 +862,573 @@ static void check_limits(int alone)
 	}
 }
 
+/* Reads up to `room` bytes of the file `path`. How many, or NONE when it cannot be opened. */
+static word read_file(const char *path, char *text, word room)
+{
+	long file = call(OPENAT, AT_CWD, (long)path, 0, 0, 0, 0), more;
+	word length = 0;
+
+	if (file < 0)
+		return NONE;
+	while (length < room &&
+	       (more = must(call(READ, file, (long)text + (long)length, (long)(room - length), 0, 0, 0),
+			    path)))
+		length += (word)more;
+	call(CLOSE, file, 0, 0, 0, 0, 0);
+	return length;
+}
+
+static void write_file(const char *path, const char *text)
+{
+	long file = must(call(OPENAT, AT_CWD, (long)path, 1, 0, 0, 0), path);
+	word length = 0;
+
+	while (text[length])
+		length++;
+	must(call(WRITE, file, (long)text, (long)length, 0, 0, 0), path);
+	call(CLOSE, file, 0, 0, 0, 0, 0);
+}
+
+static char text[16384];
+static word text_length;
+
+static int has_file(const char *path)
+{
+	text_length = read_file(path, text, sizeof(text));
+	return text_length != NONE;
+}
+
+/* Where in the text of the last file `what` is over, or 0 when it is not in it after `from`. */
+static word after(word from, const char *what)
+{
+	word at, same;
+
+	for (at = from; at < text_length; at++) {
+		for (same = 0; what[same] && at + same < text_length; same++)
+			if (text[at + same] != what[same])
+				break;
+		if (!what[same])
+			return at + same;
+	}
+	return 0;
+}
+
+/* The number that begins at or after `*at` there, which is after it then. */
+static word number(word *at)
+{
+	word number = 0;
+
+	while (*at < text_length && (text[*at] < '0' || text[*at] > '9'))
+		++*at;
+	for (; *at < text_length && text[*at] >= '0' && text[*at] <= '9'; ++*at)
+		number = number * 10 + (word)(text[*at] - '0');
+	return number;
+}
+
+/* The path of a file of the other thread's in /proc. */
+static long other_thread;
+static const char *of_thread(const char *name)
+{
+	static char path[64];
+	const char *parts[] = { "/proc/self/task/", 0, "/", name };
+	char digits[20];
+	word length = 0, part, count = 0;
+	long left = other_thread;
+
+	for (part = 0; part < 4; part++) {
+		const char *from = parts[part];
+
+		if (from) {
+			while (*from)
+				path[length++] = *from++;
+			continue;
+		}
+		do {
+			digits[count++] = (char)('0' + left % 10);
+			left /= 10;
+		} while (left);
+		while (count)
+			path[length++] = digits[--count];
+	}
+	path[length] = 0;
+	return path;
+}
+
+/* The time in a file `stat` of a thread or a process: the 14th and the 15th field. */
+static word time_in_stat(const char *path)
+{
+	word at, field;
+
+	if (!has_file(path))
+		return NONE;
+	/* The state follows the name, which is this program's, and then the numbers. */
+	at = after(0, ") ");
+	for (field = 4; field < 14; field++)
+		number(&at);
+	field = number(&at);
+	return (field + number(&at)) * TICK;
+}
+
+static word read_getrusage(void)
+{
+	static word usage[18];
+
+	must(call(GETRUSAGE, 0, (long)usage, 0, 0, 0, 0), "getrusage");
+	return (usage[0] + usage[2]) * SECOND + (usage[1] + usage[3]) * 1000;
+}
+
+static word read_times(void)
+{
+	word times[4];
+
+	must(call(TIMES, (long)times, 0, 0, 0, 0, 0), "times");
+	return (times[0] + times[1]) * TICK;
+}
+
+static word read_clock_of_thread(void)
+{
+	word at[2];
+
+	/* As the C library names the clock of a thread. */
+	must(call(CLOCK, (int)(~(half)other_thread << 3 | 6), (long)at, 0, 0, 0, 0),
+	     "the other thread's clock");
+	return at[0] * SECOND + at[1];
+}
+
+static word read_stat_of_process(void)
+{
+	return time_in_stat("/proc/self/stat");
+}
+
+static word read_stat_of_thread(void)
+{
+	return time_in_stat(of_thread("stat"));
+}
+
+static word read_schedstat(void)
+{
+	word at = 0;
+
+	return has_file(of_thread("schedstat")) ? number(&at) : NONE;
+}
+
+static word read_sched(void)
+{
+	word at, whole;
+
+	if (!has_file(of_thread("sched")))
+		return NONE;
+	at = after(0, "se.sum_exec_runtime");
+	/* Milliseconds, with six digits after the point. */
+	whole = number(&at);
+	return whole * 1000000 + number(&at);
+}
+
+/* The time that /proc/stat says all processors worked for programs, and what they were idle. */
+static word processors, idle_time;
+static word read_processors(void)
+{
+	word at = 0, busy, line;
+
+	if (!has_file("/proc/stat"))
+		return NONE;
+	busy = number(&at);
+	busy += number(&at);
+	busy += number(&at);
+	idle_time = number(&at);
+	idle_time = (idle_time + number(&at)) * TICK;
+	processors = 0;
+	for (line = at; (line = after(line, "\ncpu")); )
+		processors++;
+	return busy * TICK;
+}
+
+/* What Android's figures of the battery are made of, for this program's user. */
+static word read_user(void)
+{
+	word uid = (word)call(GETUID, 0, 0, 0, 0, 0, 0), at = 0, own, host;
+
+	if (!has_file("/proc/uid_cputime/show_uid_stat"))
+		return NONE;
+	while (at < text_length) {
+		word user = number(&at);
+
+		own = number(&at);
+		host = number(&at);
+		if (user == uid)
+			return (own + host) * 1000;
+	}
+	return NONE;
+}
+
+static word read_cgroup(void)
+{
+	word at;
+
+	if (!has_file("/cg/a/cpu.stat"))
+		return NONE;
+	at = after(0, "usage_usec");
+	return number(&at) * 1000;
+}
+
+static word read_cgroup_of_all(void)
+{
+	word at;
+
+	if (!has_file("/cg/cpu.stat"))
+		return NONE;
+	at = after(0, "usage_usec");
+	return number(&at) * 1000;
+}
+
+static word read_cpuacct(void)
+{
+	word at = 0;
+
+	return has_file("/ca/a/cpuacct.usage") ? number(&at) : NONE;
+}
+
+static word read_cpuacct_stat(void)
+{
+	word at = 0, own;
+
+	if (!has_file("/ca/a/cpuacct.stat"))
+		return NONE;
+	own = number(&at);
+	return (own + number(&at)) * TICK;
+}
+
+/* A message to the kernel's own families of messages, with one attribute, and its answer. */
+static struct {
+	half length;
+	unsigned short type, flags;
+	half number, from;
+	unsigned char command, version;
+	unsigned short nothing;
+	char attributes[4096];
+} message;
+#define HEADER 20UL
+
+static word ask_family(word family, word command, word attribute, const void *value, word length)
+{
+	word address[2] = { 16, 0 };	/* sockaddr_nl of the kernel, with four bytes to spare */
+	unsigned short *head = (unsigned short *)message.attributes;
+	static long socket = -1;
+	long got;
+
+	if (socket < 0)
+		socket = call(SOCKET, 16, 3, 16, 0, 0, 0);
+	if (socket < 0)
+		return 0;
+	message.length = (half)(HEADER + 4 + ((length + 3) & ~3UL));
+	message.type = (unsigned short)family;
+	message.flags = 1;
+	message.command = (unsigned char)command;
+	message.version = 1;
+	head[0] = (unsigned short)(4 + length);
+	head[1] = (unsigned short)attribute;
+	memcpy(message.attributes + 4, value, length);
+	must(call(SENDTO, socket, (long)&message, message.length, 0, (long)address, 12), "sendto");
+	got = must(call(RECVFROM, socket, (long)&message, sizeof(message), 0, 0, 0), "recvfrom");
+	/* A refusal is a message of type 2. */
+	return (word)got > HEADER && message.type != 2 ? (word)got - HEADER : 0;
+}
+
+/* The value of the first attribute `type` between `from` and `*to`, which is its end then. */
+static char *attribute_in(char *from, char **to, word type)
+{
+	while (from + 4 <= *to) {
+		unsigned short *head = (unsigned short *)from;
+
+		if (head[0] < 4)
+			break;
+		if ((head[1] & 0x3fff) == type) {
+			*to = from + head[0];
+			return from + 4;
+		}
+		from += (head[0] + 3) & ~3;
+	}
+	return 0;
+}
+
+static word time_in_taskstats(word of, half pid)
+{
+	static word family;
+	char *at, *end;
+
+	if (!family) {
+		end = message.attributes + ask_family(16, 3, 2, "TASKSTATS", 10);
+		at = attribute_in(message.attributes, &end, 1);
+		if (!at)
+			return NONE;
+		family = *(unsigned short *)at;
+	}
+	/* An ordinary user may not ask. The answer has the figures inside another attribute. */
+	end = message.attributes + ask_family(family, 1, of, &pid, sizeof(pid));
+	at = attribute_in(message.attributes, &end, of + 3);
+	if (at)
+		at = attribute_in(at, &end, 3);
+	/* cpu_run_virtual_total */
+	return at ? *(word *)__builtin_assume_aligned(at + 72, 4) : NONE;
+}
+
+static word read_taskstats_of_thread(void)
+{
+	return time_in_taskstats(1, (half)other_thread);
+}
+
+static word read_taskstats_of_process(void)
+{
+	return time_in_taskstats(2, (half)call(GETPID, 0, 0, 0, 0, 0, 0));
+}
+
+/* Timers say what is left. From the first of these on, the process has a limit that is far away. */
+#define FAR 100000UL
+static word read_getitimer(void)
+{
+	static int set;
+	word left[4];
+
+	if (!set)
+		timer(ITIMER_PROF, FAR * 1000000, 0);
+	set = 1;
+	must(call(GETITIMER, ITIMER_PROF, (long)left, 0, 0, 0, 0), "getitimer");
+	return FAR * SECOND - left[2] * SECOND - left[3] * 1000;
+}
+
+static word read_timer_gettime(void)
+{
+	/* It says nothing when its time comes: SIGEV_NONE after a value and a signal. */
+	static half event[16] = { 0, 0, 0, 1 }, made;
+	static int set;
+	word left[4] = { 0, 0, FAR, 0 };
+
+	if (!set) {
+		must(call(TIMER_CREATE, 2, (long)event, (long)&made, 0, 0, 0), "timer_create");
+		must(call(TIMER_SETTIME, made, 0, (long)left, 0, 0, 0), "timer_settime");
+	}
+	set = 1;
+	must(call(TIMER_GETTIME, made, (long)left, 0, 0, 0, 0), "timer_gettime");
+	return FAR * SECOND - left[2] * SECOND - left[3];
+}
+
+/* Whether only the kernel's first program runs beside this one. */
+static int alone;
+
+static const struct {
+	const char *what;
+	word (*read)(void);
+	/* It counts others too. */
+	int others;
+} readers[] = {
+	{ "getrusage", read_getrusage, 0 },
+	{ "times", read_times, 0 },
+	{ "the process's clock", own_time, 0 },
+	{ "a thread's clock", read_clock_of_thread, 0 },
+	{ "/proc/<pid>/stat", read_stat_of_process, 0 },
+	{ "/proc/<pid>/task/<tid>/stat", read_stat_of_thread, 0 },
+	{ "schedstat", read_schedstat, 0 },
+	{ "sched", read_sched, 0 },
+	{ "taskstats of a thread", read_taskstats_of_thread, 0 },
+	{ "taskstats of a process", read_taskstats_of_process, 0 },
+	{ "/proc/stat", read_processors, 1 },
+	{ "/proc/uid_cputime/show_uid_stat", read_user, 1 },
+	{ "cpu.stat of a cgroup", read_cgroup, 0 },
+	{ "cpu.stat of all", read_cgroup_of_all, 1 },
+	{ "cpuacct.usage", read_cpuacct, 0 },
+	{ "cpuacct.stat", read_cpuacct_stat, 0 },
+	{ "getitimer", read_getitimer, 0 },
+	{ "timer_gettime", read_timer_gettime, 0 },
+};
+
+static void told_wrong(const char *what, word told, word passed)
+{
+	put("cost: ");
+	put(what);
+	put(" told ");
+	put_number(told, 0);
+	put(" ns while a thread computed for ");
+	put_number(passed, 0);
+	say();
+	leave(2);
+}
+
+/*
+ * A thread computes and asks the kernel for nothing. Whoever reads a time that it is part of finds
+ * that it goes on, and as fast as the clock does; one that a busy host lets run less still gets a
+ * quarter of a processor. Nothing is counted twice once the thread asks for something.
+ */
+static void reads_beside_a_loop(void)
+{
+	word began = clock_now(), had = own_time(), at, ran, lived;
+
+	if (alone) {
+		write_file("/ca/a/cgroup.procs", "0");
+		write_file("/cg/a/cgroup.procs", "0");
+	}
+	turn = 3;
+	other_thread = must(start_thread((word)(stack + sizeof(stack))), "a thread");
+	rest(50);
+	for (at = 0; at < sizeof(readers) / sizeof(readers[0]); at++) {
+		word from = clock_now(), before = readers[at].read(), after, passed;
+
+		if (before == NONE) {
+			put("cost: not here to be read: ");
+			put(readers[at].what);
+			say();
+			continue;
+		}
+		rest(100);
+		after = readers[at].read();
+		passed = clock_now() - from;
+		if (after < before + passed / 4 ||
+		    (after > before + passed * 3 / 2 + 3 * TICK && (alone || !readers[at].others)))
+			told_wrong(readers[at].what, after - before, passed);
+	}
+	ran = own_time();
+	pass_turn(2);
+	rest(50);
+	lived = clock_now() - began;
+	at = own_time();
+	if (at < ran || at - had > lived * 5 / 4 + 3 * TICK)
+		told_wrong("the process's clock, once the thread had ended,", at - had, lived);
+	leave(ANSWER);
+}
+
+/* What /proc/uptime says that the processors were idle. */
+static word read_idle(void)
+{
+	word at = 0;
+
+	if (!has_file("/proc/uptime"))
+		return NONE;
+	number(&at);
+	number(&at);
+	idle_time = number(&at) * SECOND;
+	return idle_time += number(&at) * TICK;
+}
+
+/*
+ * The processors are not idle for as long as a thread computes, wherever it does: what they were
+ * idle and what it ran are together no more than the time that passed for all of them. What they
+ * were idle only grows from one look to the next.
+ */
+static void idles_beside_a_loop(void)
+{
+	word (*const looks[])(void) = { read_processors, read_idle };
+	word look, at;
+
+	turn = 3;
+	must(start_thread((word)(stack + sizeof(stack))), "a thread");
+	rest(50);
+	for (look = 0; look < 2; look++) {
+		word from = clock_now(), ran = own_time(), before, passed;
+
+		if (looks[look]() == NONE)
+			continue;
+		before = idle_time;
+		for (at = 0; at < 20; at++) {
+			word last = idle_time;
+
+			rest(10);
+			looks[look]();
+			if (idle_time < last)
+				must(-1, "the processors were idle for less than before");
+		}
+		ran = own_time() - ran;
+		passed = clock_now() - from;
+		/* Others that come and go beside this program are counted at their own times. */
+		if (alone && idle_time - before + ran > processors * passed + passed / 4 + 3 * TICK)
+			told_wrong(look ? "/proc/uptime, of idle processors," :
+					  "/proc/stat, of idle processors,",
+				   idle_time - before, passed);
+	}
+	leave(ANSWER);
+}
+
+/* The last task of a cgroup leaves it only once it runs no more, which may be after its maker heard. */
+static void remove_cgroup(const char *path)
+{
+	word tries;
+	long result = 0;
+
+	for (tries = 0; tries < 500; tries++) {
+		result = call(UNLINKAT, AT_CWD, (long)path, REMOVE_DIRECTORY, 0, 0, 0);
+		if (result != -EBUSY)
+			break;
+		rest(10);
+	}
+	must(result, path);
+}
+
+static void check_reads(void)
+{
+	if (alone) {
+		char byte;
+
+		if (read_file("/proc/self/stat", &byte, 1) == NONE) {
+			call(MKDIRAT, AT_CWD, (long)"/proc", 0755, 0, 0, 0);
+			must(call(MOUNT, (long)"proc", (long)"/proc", (long)"proc", 0, 0, 0), "proc");
+		}
+		call(MKDIRAT, AT_CWD, (long)"/ca", 0700, 0, 0, 0);
+		call(MKDIRAT, AT_CWD, (long)"/cg", 0700, 0, 0, 0);
+		must(call(MOUNT, (long)"cgroup", (long)"/ca", (long)"cgroup", 0, (long)"cpuacct", 0),
+		     "cgroups of cpuacct");
+		must(call(MOUNT, (long)"cgroup2", (long)"/cg", (long)"cgroup2", 0, 0, 0), "cgroups");
+		must(call(MKDIRAT, AT_CWD, (long)"/ca/a", 0700, 0, 0, 0), "a cgroup of cpuacct");
+		must(call(MKDIRAT, AT_CWD, (long)"/cg/a", 0700, 0, 0, 0), "a cgroup");
+	}
+	ends_with(child_that(reads_beside_a_loop), ANSWER << 8, "the time of a loop, as others read it");
+	ends_with(child_that(idles_beside_a_loop), ANSWER << 8, "the processors' time beside a loop");
+	if (alone) {
+		remove_cgroup("/ca/a");
+		remove_cgroup("/cg/a");
+		must(call(UMOUNT, (long)"/ca", 0, 0, 0, 0, 0), "umount");
+		must(call(UMOUNT, (long)"/cg", 0, 0, 0, 0, 0), "umount");
+	}
+}
+
+static word read_rounds;
+
+static void time_read(const char *what, word (*read)(void))
+{
+	word at, from;
+
+	if (read() == NONE)
+		return;
+	for (at = 0; at < read_rounds; at++) {
+		from = counter();
+		read();
+		took[at] = counter() - from;
+	}
+	tell(what, read_rounds, 200000);
+}
+
+/* What it costs to read a time: of a process that waits, of one that computes, and of all. */
+#define THREADS 4
+static void time_reads_of_threads(void)
+{
+	word at;
+
+	time_read("the process's own time read, of one thread", own_time);
+	turn = 0;
+	for (at = 1; at <= THREADS; at++)
+		other_thread = must(start_thread((word)(stack + at * sizeof(stack) / THREADS)),
+				    "a thread");
+	rest(50);
+	time_read("... with four more threads that wait", own_time);
+	time_read("... /proc/<pid>/stat of it", read_stat_of_process);
+	time_read("... /proc/stat beside it", read_processors);
+	__atomic_store_n(&turn, 3, __ATOMIC_SEQ_CST);
+	call(FUTEX, (long)&turn, FUTEX_WAKE_OWN, THREADS, 0, 0, 0);
+	rest(50);
+	time_read("... with four more threads that compute", own_time);
+	time_read("... the time of one of them", read_clock_of_thread);
+	time_read("... /proc/<pid>/stat of it", read_stat_of_process);
+	time_read("... /proc/stat beside it", read_processors);
+	leave(far_too_long ? 2 : ANSWER);
+}
+
 /* An app's process has some thousands of pages of its own in a thousand maps or more. */
 static void grow(void)
 {
@@ -968,7 +1548,11 @@ void begin(word *start)
 	check_shared();
 	check_neighbours();
 	/* The kernel's first program made this one, or a shell did. */
-	check_limits(call(GETPPID, 0, 0, 0, 0, 0, 0) == 1);
+	alone = call(GETPPID, 0, 0, 0, 0, 0, 0) == 1;
+	check_limits(alone);
+	check_reads();
+	read_rounds = 500 / part;
+	ends_with(child_that(time_reads_of_threads), ANSWER << 8, "the reads of a time");
 	time_processes(arguments[0], environment, part == 1 ? 20 : 4, "a process made, until its maker goes on",
 		       "a process made, ended and waited for", "the same with a program run in it");
 	grow();

@@ -953,6 +953,12 @@ struct hosted_host {
 	 * 65536: 0 for each where the host puts its processors in no groups.
 	 */
 	unsigned int (*processor_group)(unsigned int processor);
+	/*
+	 * What guest_ran would write at `times` by now for guest thread `thread`, which was let go, also
+	 * while it runs on. It takes nothing, and never says more than guest_ran does later. Both are 0 for
+	 * a thread that is not away. Only where some calls pass (passes).
+	 */
+	void (*guest_runs)(unsigned long thread, unsigned long *times);
 };
 
 #endif

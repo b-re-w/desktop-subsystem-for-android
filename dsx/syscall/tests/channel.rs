@@ -351,6 +351,67 @@ fn fr48_a_thread_let_go_says_how_long_it_ran() {
     assert!(ran[3][1] > ran[3][0], "{ran:?}");
 }
 
+/// What a thread that was let go ran can be asked while it runs on and asks for nothing. Asking
+/// takes nothing: the whole of it comes once the thread asks.
+#[cfg(target_os = "linux")]
+#[test]
+fn fr48_a_thread_let_go_shows_what_it_ran_while_it_runs_on() {
+    use std::os::unix::thread::JoinHandleExt;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    const RUN: Duration = Duration::from_millis(40);
+    let channel = Arc::new(Channel::create(Channel::SPIN).unwrap());
+    let stop = Arc::new(AtomicBool::new(false));
+    let caller = {
+        let (channel, stop) = (channel.clone(), stop.clone());
+        std::thread::spawn(move || {
+            assert!(channel.call(call(1)).is_some());
+            while !stop.load(Ordering::Relaxed) {
+                std::hint::spin_loop();
+            }
+            assert!(channel.call(call(2)).is_some());
+        })
+    };
+    let mut clock = 0;
+    // SAFETY: the thread is not joined before this test's end, and the call writes one number.
+    let told = unsafe { libc::pthread_getcpuclockid(caller.as_pthread_t(), &mut clock) };
+    assert_eq!(told, 0);
+    let ran_there = || {
+        let mut now = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: the call writes one time.
+        assert_eq!(unsafe { libc::clock_gettime(clock, &mut now) }, 0);
+        Some(now.tv_sec as u64 * 1_000_000_000 + now.tv_nsec as u64)
+    };
+    let whole = |[own, host]: [u64; 2]| Duration::from_nanos(own + host);
+    assert!(matches!(channel.next(), Some(Request::Syscall(_))));
+    // One that waits for its answer runs nothing, and its clock is not asked.
+    let runs = channel.runs(|| unreachable!("the thread waits for its answer"));
+    assert_eq!(whole(runs), Duration::ZERO);
+    channel.let_go(Reply::Return(0));
+    let (began, mut shown) = (std::time::Instant::now(), Duration::ZERO);
+    while shown < RUN {
+        assert!(began.elapsed() < Duration::from_secs(30), "{shown:?}");
+        std::thread::sleep(Duration::from_millis(5));
+        let now = whole(channel.runs(ran_there));
+        assert!(now >= shown, "{now:?} after {shown:?}");
+        shown = now;
+    }
+    // A host that cannot say how long the thread ran has nothing to add.
+    assert_eq!(whole(channel.runs(|| None)), Duration::ZERO);
+    stop.store(true, Ordering::Relaxed);
+    while !channel.asked() {
+        std::thread::yield_now();
+    }
+    let asked = whole(channel.runs(|| unreachable!("the thread asked")));
+    assert!(asked >= shown, "{asked:?} after {shown:?}");
+    assert_eq!(whole(channel.ran()), asked);
+    assert!(matches!(channel.next(), Some(Request::Syscall(_))));
+    channel.reply(Reply::Return(0));
+    caller.join().unwrap();
+}
+
 /// Each stretch of a request is counted where it belongs, whichever side slept.
 #[cfg(feature = "counts")]
 #[test]

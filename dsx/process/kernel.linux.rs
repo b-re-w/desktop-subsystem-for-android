@@ -710,6 +710,10 @@ impl crate::guests::Process for Guest {
         self.while_it_is(alarms::ran).unwrap_or(0)
     }
 
+    fn thread_clock(&self, place: u32) -> Option<u64> {
+        self.while_it_is(|pid| alarms::thread_ran(pid, place)).ok()
+    }
+
     fn alarm(&self, owner: u64, at: u64, rings: Arc<dyn Fn() + Send + Sync>) -> Result<()> {
         Guest::alarm(self, owner, at, rings)
     }

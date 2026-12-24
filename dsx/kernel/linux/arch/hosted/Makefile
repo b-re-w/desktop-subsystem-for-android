@@ -82,6 +82,22 @@ LDFLAGS_vmlinux += --wrap=update_rlimit_cpu --wrap=sys_setitimer --wrap=sys_time
 		   --wrap=sys_clock_nanosleep --wrap=posix_timer_set_common \
 		   --wrap=posixtimer_deliver_signal
 
+# Whoever reads how long a task, a process or a cgroup ran, or how long the processors had nothing to
+# do, has what let-go threads ran until then counted first, in kernel/look.c.
+LDFLAGS_vmlinux += --wrap=sys_clock_gettime --wrap=sys_getrusage --wrap=sys_times \
+		   --wrap=sys_getitimer --wrap=sys_timer_gettime
+ifdef CONFIG_PROC_FS
+LDFLAGS_vmlinux += --wrap=proc_tid_stat --wrap=proc_tgid_stat --wrap=proc_sched_show_task \
+		   --wrap=single_open --wrap=single_open_size \
+		   --wrap=get_cpu_idle_time_us --wrap=get_cpu_iowait_time_us
+endif
+ifdef CONFIG_CGROUPS
+LDFLAGS_vmlinux += --wrap=cgroup_base_stat_cputime_show
+endif
+ifdef CONFIG_TASKSTATS
+LDFLAGS_vmlinux += --wrap=genl_register_family
+endif
+
 # What a task that waits in the kernel is doing is asked of the host where its registers are not all
 # the kernel's, in kernel/ptrace.c.
 LDFLAGS_vmlinux += --wrap=task_current_syscall

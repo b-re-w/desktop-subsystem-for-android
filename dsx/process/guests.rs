@@ -456,6 +456,13 @@ pub trait Process: Send + Sync + 'static {
         0
     }
 
+    /// The nanoseconds the thread at `place` ran since it began, as the host counts them: it may be
+    /// late by one of the host's ticks, and is never more than the thread ran. `None` when the
+    /// thread is gone, and on a host that lets no thread go.
+    fn thread_clock(&self, _place: u32) -> Option<u64> {
+        None
+    }
+
     /// Has `rings` run once this process ran for `at` nanoseconds ([`Process::clock`]), for `owner`
     /// ([`Spaces::alarm`]). It may run at once, and on another thread.
     fn alarm(
@@ -2979,6 +2986,21 @@ impl<H: Host> Spaces for Guests<H> {
         possible(away.channel.ran(), passed)
     }
 
+    fn runs(&self, thread: u64) -> [u64; 2] {
+        let (channel, guest, place, since) = match locked(&self.aways.held).threads.get(&thread) {
+            Some(away) => (
+                away.channel.clone(),
+                away.guest.clone(),
+                away.place,
+                away.since,
+            ),
+            None => return [0; 2],
+        };
+        // The host is asked with nothing held: whoever wants a thread that asked need not wait.
+        let ran = channel.runs(|| guest.thread_clock(place));
+        possible(ran, since.elapsed())
+    }
+
     fn take(&self, thread: u64) {
         let held = locked(&self.aways.held);
         if let Some(away) = held.threads.get(&thread).filter(|away| !away.asked) {
@@ -2996,7 +3018,10 @@ impl<H: Host> Spaces for Guests<H> {
     }
 
     fn clock(&self, thread: u64) -> u64 {
-        let guest = (self.thread(thread)).map(|(_, known)| locked(&known).guest.clone());
+        // One that is away is asked about by others too, who wait for nobody that runs it.
+        let away = (locked(&self.aways.held).threads.get(&thread)).map(|away| away.guest.clone());
+        let guest =
+            away.or_else(|| (self.thread(thread)).map(|(_, known)| locked(&known).guest.clone()));
         guest.map_or(0, |guest| guest.clock())
     }
 
@@ -3417,6 +3442,8 @@ mod tests {
     #[derive(Default)]
     struct NoProcess {
         levels: Mutex<Vec<Level>>,
+        /// How long each of its threads ran.
+        ran: AtomicU64,
     }
 
     impl Host for NoHost {
@@ -3459,6 +3486,14 @@ mod tests {
 
         fn stop(&self, _place: u32) {}
 
+        fn clock(&self) -> u64 {
+            2 * self.ran.load(Ordering::Relaxed)
+        }
+
+        fn thread_clock(&self, _place: u32) -> Option<u64> {
+            Some(self.ran.load(Ordering::Relaxed))
+        }
+
         fn give_level(&self, level: Level) -> std::io::Result<()> {
             locked(&self.levels).push(level);
             Ok(())
@@ -3483,6 +3518,42 @@ mod tests {
         assert_eq!(possible([600, 300], passed), [600, 300]);
         assert_eq!(possible([600, 700], passed), [600, 400]);
         assert_eq!(possible([u64::MAX, u64::MAX], passed), [1_000, 0]);
+    }
+
+    /// Others see what a thread runs that was let go and asks for nothing, as often as they look, and
+    /// see nothing of a thread that is not away.
+    #[test]
+    fn fr48_what_a_thread_that_is_away_runs_is_seen_while_it_runs() {
+        let guests = Guests::with_host(NoHost);
+        let guest = Arc::new(NoProcess::default());
+        let channel = Arc::new(Channel::create(Channel::SPIN).unwrap());
+        channel.let_go(Reply::Resume);
+        let began = std::time::Instant::now();
+        locked(&guests.aways.held).threads.insert(
+            3,
+            Away {
+                channel,
+                guest: guest.clone(),
+                place: 1,
+                task: None,
+                asked: false,
+                since: began,
+            },
+        );
+        assert_eq!(guests.runs(3), [0, 0]);
+        while began.elapsed() < std::time::Duration::from_micros(10) {
+            std::hint::spin_loop();
+        }
+        guest.ran.store(5_000, Ordering::Relaxed);
+        assert_eq!(guests.runs(3), [5_000, 0]);
+        assert_eq!(guests.runs(3), [5_000, 0]);
+        assert_eq!(guests.clock(3), 10_000);
+        // It was not away for longer than that, whatever is said of it.
+        guest.ran.store(u64::MAX, Ordering::Relaxed);
+        let [own, host] = guests.runs(3);
+        assert!(own <= began.elapsed().as_nanos() as u64, "{own}");
+        assert_eq!(host, 0);
+        assert_eq!((guests.runs(4), guests.clock(4)), ([0, 0], 0));
     }
 
     #[test]

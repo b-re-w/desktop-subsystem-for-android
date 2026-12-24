@@ -2876,6 +2876,20 @@ unsafe fn guest_ran(thread: u64, times: *mut u64) {
 }
 
 kernel_abi! {
+/// # Safety
+///
+/// `times` are two words of the kernel's own, valid until this returns.
+unsafe fn guest_runs(thread: u64, times: *mut u64) {
+    let runs = match (spaces(), thread.checked_sub(1)) {
+        (Some(spaces), Some(thread)) => spaces.runs(thread),
+        _ => [0; 2],
+    };
+    // SAFETY: the caller's contract.
+    unsafe { times.cast::<[u64; 2]>().write(runs) };
+}
+}
+
+kernel_abi! {
 fn guest_take(thread: u64) {
     if let (Some(spaces), Some(thread)) = (spaces(), thread.checked_sub(1)) {
         spaces.take(thread);

@@ -252,20 +252,28 @@ bool hosted_limits_enter(void)
 	return false;
 }
 
-void hosted_limits_ran(u64 ran)
+void hosted_limits_ran(struct task_struct *task, u64 ran)
 {
-	struct hosted_limits *limits = smp_load_acquire(&current->group_leader->thread.limits);
+	struct hosted_limits *limits = smp_load_acquire(&task->group_leader->thread.limits);
 
 	/*
 	 * What a thread ran in a call the kernel had it make is not told apart from the kernel's own
 	 * time: that call may have begun before the last sweep, which does not break it off.
 	 */
-	if (limits && READ_ONCE(current->thread.away)) {
+	if (limits && READ_ONCE(task->thread.away)) {
 		smp_mb__before_atomic();
 		atomic64_add(ran, &limits->ran);
 	}
-	if (unlikely(limited()))
-		run_posix_cpu_timers();
+}
+
+void hosted_limits_due(void)
+{
+	if (likely(!limited()))
+		return;
+	/* As from a tick. */
+	local_irq_disable();
+	run_posix_cpu_timers();
+	local_irq_enable();
 }
 
 void hosted_limits_back(void)
@@ -347,7 +355,7 @@ void hosted_limits_end(void)
 		hosted_host->guest_alarm(current->thread.guest, task_tgid_nr(current), 0);
 }
 
-/* The record goes with the task, and a new task has none of its maker's. */
+/* The record goes with the task, and a new task has none of its maker's, nor of its time. */
 void arch_release_task_struct(struct task_struct *task)
 {
 	kfree(task->thread.limits);
@@ -358,6 +366,10 @@ int arch_dup_task_struct(struct task_struct *to, struct task_struct *from)
 	*to = *from;
 	to->thread.limits = NULL;
 	to->thread.away = HOSTED_HERE;
+	to->thread.absence = 0;
+	to->thread.counted[0] = 0;
+	to->thread.counted[1] = 0;
+	to->thread.looked = 0;
 	return 0;
 }
 
@@ -402,8 +414,7 @@ static void count_first(struct task_struct *task)
 	put_task_struct(leader);
 }
 
-/* Whether `clock` is one of processor time: not one of a device's, which is negative too. */
-static bool is_cpu_clock(clockid_t clock)
+bool hosted_is_cpu_clock(clockid_t clock)
 {
 	return clock < 0 && (clock & CLOCKFD_MASK) != CLOCKFD;
 }
@@ -419,7 +430,7 @@ static struct task_struct *timed_by(struct k_itimer *timer)
 
 	spin_lock_irqsave(&timer->it_lock, flags);
 	/* A timer that was deleted has the first bit there, and holds the pid no more. */
-	if (is_cpu_clock(timer->it_clock) && !((unsigned long)timer->it_signal & 1))
+	if (hosted_is_cpu_clock(timer->it_clock) && !((unsigned long)timer->it_signal & 1))
 		task = get_pid_task(timer->it.cpu.pid, CPUCLOCK_PERTHREAD(timer->it_clock) ?
 				    PIDTYPE_PID : PIDTYPE_TGID);
 	spin_unlock_irqrestore(&timer->it_lock, flags);
@@ -465,7 +476,7 @@ void __wrap_posix_timer_set_common(struct k_itimer *timer, struct itimerspec64 *
 
 	__real_posix_timer_set_common(timer, setting);
 	/* The caller holds the timer's lock, and with it the pid. */
-	if (!is_cpu_clock(timer->it_clock))
+	if (!hosted_is_cpu_clock(timer->it_clock))
 		return;
 	rcu_read_lock();
 	task = pid_task(timer->it.cpu.pid, CPUCLOCK_PERTHREAD(timer->it_clock) ?
@@ -485,7 +496,7 @@ bool __wrap_posixtimer_deliver_signal(struct kernel_siginfo *info, struct sigque
 	bool ret;
 
 	/* The queued signal holds the timer until the call. */
-	if (hosted_host->passes && is_cpu_clock(timer->it_clock) && timer->it_interval) {
+	if (hosted_host->passes && hosted_is_cpu_clock(timer->it_clock) && timer->it_interval) {
 		/* As the call itself does: the timer's lock is taken before this one. */
 		spin_unlock(&current->sighand->siglock);
 		task = timed_by(timer);
@@ -501,6 +512,23 @@ bool __wrap_posixtimer_deliver_signal(struct kernel_siginfo *info, struct sigque
 	return ret;
 }
 
+/* The same for the timer `id` of the current process. */
+static struct task_struct *timed_by_number(timer_t id)
+{
+	struct task_struct *task = NULL;
+	struct k_itimer *timer;
+
+	rcu_read_lock();
+	hlist_for_each_entry_rcu(timer, &current->signal->posix_timers, list) {
+		if (timer->it_id != id)
+			continue;
+		task = timed_by(timer);
+		break;
+	}
+	rcu_read_unlock();
+	return task;
+}
+
 long __real_sys_timer_settime(timer_t id, int flags,
 			      const struct __kernel_itimerspec __user *setting,
 			      struct __kernel_itimerspec __user *before);
@@ -512,23 +540,31 @@ long __wrap_sys_timer_settime(timer_t id, int flags,
 			      struct __kernel_itimerspec __user *before)
 {
 	struct task_struct *task = NULL;
-	struct k_itimer *timer;
 
-	if (hosted_host->passes && !(flags & TIMER_ABSTIME)) {
-		rcu_read_lock();
-		hlist_for_each_entry_rcu(timer, &current->signal->posix_timers, list) {
-			if (timer->it_id != id)
-				continue;
-			task = timed_by(timer);
-			break;
-		}
-		rcu_read_unlock();
-	}
+	if (hosted_host->passes && (!(flags & TIMER_ABSTIME) || before))
+		task = timed_by_number(id);
 	if (task) {
-		count_first(task);
+		/* A moment on the clock stays where it is: only what is left until the old one is told. */
+		if (flags & TIMER_ABSTIME)
+			hosted_look_process(task);
+		else
+			count_first(task);
 		put_task_struct(task);
 	}
 	return __real_sys_timer_settime(id, flags, setting, before);
+}
+
+long __real_sys_timer_gettime(timer_t id, struct __kernel_itimerspec __user *setting);
+long __wrap_sys_timer_gettime(timer_t id, struct __kernel_itimerspec __user *setting);
+long __wrap_sys_timer_gettime(timer_t id, struct __kernel_itimerspec __user *setting)
+{
+	struct task_struct *task = hosted_host->passes ? timed_by_number(id) : NULL;
+
+	if (task) {
+		hosted_look_process(task);
+		put_task_struct(task);
+	}
+	return __real_sys_timer_gettime(id, setting);
 }
 
 long __real_sys_clock_nanosleep(clockid_t clock, int flags,
@@ -544,7 +580,7 @@ long __wrap_sys_clock_nanosleep(clockid_t clock, int flags,
 	struct task_struct *task;
 
 	if (hosted_host->passes && !(flags & TIMER_ABSTIME) &&
-	    (clock == CLOCK_PROCESS_CPUTIME_ID || is_cpu_clock(clock))) {
+	    (clock == CLOCK_PROCESS_CPUTIME_ID || hosted_is_cpu_clock(clock))) {
 		pid_t of = clock < 0 ? CPUCLOCK_PID(clock) : 0;
 
 		rcu_read_lock();

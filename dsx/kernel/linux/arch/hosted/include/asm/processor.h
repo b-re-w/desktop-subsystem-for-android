@@ -126,6 +126,15 @@ struct thread_struct {
 	 */
 	int away;
 	struct hosted_limits *limits;
+	/*
+	 * The time of the host's thread while the task waits for it (kernel/ran.c): `absence` is odd
+	 * meanwhile, and another number each time. `counted` is what was counted of the time already, in
+	 * the program's own code and in the host's kernel, because somebody looked. `looked` is with the
+	 * process's first thread: what the host's clock of the process said when all of it was counted.
+	 */
+	unsigned long absence;
+	u64 counted[2];
+	u64 looked;
 };
 
 /* What `away` is: also when the thread's time is waited for as it runs. */

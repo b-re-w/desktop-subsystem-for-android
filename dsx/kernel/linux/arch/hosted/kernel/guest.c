@@ -248,6 +248,7 @@ static void guest_away(struct thread_struct *thread, unsigned long wanted,
 	unsigned long ran[2];
 	bool taken = false;
 
+	hosted_going_away();
 	for (;;) {
 		unsigned long waited;
 
