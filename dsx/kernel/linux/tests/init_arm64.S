@@ -628,6 +628,8 @@
 /* How long the thirty-fourth check runs code of its own: how often, and the turns of each. */
 #define OWN_TIMES	1024
 #define OWN_TURNS	0x100000
+/* The microseconds of it that are counted as its own then. */
+#define OWN_LEAST	50000
 
 /* Where a process's own count of faults is in what getrusage writes. */
 #define USAGE_FAULTS	64
@@ -3692,19 +3694,22 @@ probed_fault_after:
 	b.ne	failed
 2:
 	/*
-	 * 34. The kernel's clock sees which code ran only when it ticks, so the program's own code
-	 * runs until a tick found it. In all its turns, about a third of a second, many ticks come.
+	 * 34. The kernel's clock may see which code ran only when it ticks, so the program's own code
+	 * runs until OWN_LEAST of it was counted. In all its turns, about a third of a second, many
+	 * ticks come, and all it asks meanwhile takes far less.
 	 */
 	mov	w19, #176
 	mov	w23, #OWN_TIMES
+	bl	own_time
+	mov	x24, x0
 1:	mov	w9, #OWN_TURNS
 3:	subs	w9, w9, #1
 	b.ne	3b
-	bl	faults
-	ldr_at	x0, usage
-	ldr_at	x1, usage+8
-	orr	x0, x0, x1
-	cbnz	x0, 4f
+	bl	own_time
+	sub	x0, x0, x24
+	mov	w1, #OWN_LEAST
+	cmp	x0, x1
+	b.ge	4f
 	subs	w23, w23, #1
 	b.ne	1b
 	b	failed
@@ -10160,6 +10165,18 @@ faults:
 	addr	x1, usage
 	call_kernel getrusage
 	ldr_at	x22, usage+USAGE_FAULTS
+	ret
+
+/* The microseconds this process ran in its own code so far, to x0. */
+own_time:
+	stp	x29, x30, [sp, #-16]!
+	bl	faults
+	ldp	x29, x30, [sp], #16
+	ldr_at	x0, usage
+	ldr_at	x1, usage+8
+	mov	x2, #0x4240			/* 1000000 */
+	movk	x2, #0xf, lsl #16
+	madd	x0, x0, x2, x1
 	ret
 
 /* Where the instruction at x0 is in this program's file, or -1 when it is in none of it. */

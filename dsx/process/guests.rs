@@ -652,6 +652,8 @@ struct Away<P> {
 /// The threads that were let go, and the kernel's tasks to wake. Shared with what the host calls
 /// when a process rings its bell, which needs nothing else.
 struct Aways<P> {
+    /// When it was let go, or its time was last asked ([`Spaces::ran`]).
+    since: std::time::Instant,
     held: Mutex<AwaysHeld<P>>,
     wake: OnceLock<Box<dyn Fn() + Send + Sync>>,
 }
@@ -714,6 +716,14 @@ impl<P: Process> Aways<P> {
 struct Held<H: Host> {
     spaces: BTreeMap<u64, Arc<Mutex<Space<H>>>>,
     /// Each with the space it is of.
+/// The times one thread said it ran, no longer together than what `passed`: its process wrote them,
+/// which may be anybody's.
+fn possible([own, host]: [u64; 2], passed: std::time::Duration) -> [u64; 2] {
+    let passed = u64::try_from(passed.as_nanos()).unwrap_or(u64::MAX);
+    let own = own.min(passed);
+    [own, host.min(passed - own)]
+}
+
     threads: BTreeMap<u64, Known<H::Process>>,
     made: u64,
 }
@@ -1088,6 +1098,7 @@ impl<H: Host> Guests<H> {
         }
         (self.space(space)).is_some_and(|space| follow(&space, true, |_| true, |_| known.apply()))
     }
+                    since: std::time::Instant::now(),
 
     /// The pages from `at` for `pages` pages as `space` is to have them at `guest`: each run
     /// with where it begins, how many pages it has, and whether they are the process's own. The
@@ -2809,6 +2820,7 @@ impl<H: Host> Spaces for Guests<H> {
         }
     }
 
+                    since: std::time::Instant::now(),
     fn woken(&self, tasks: &mut [u64]) -> usize {
         let mut held = locked(&self.aways.held);
         let count = tasks.len().min(held.woken.len());
@@ -2850,6 +2862,16 @@ impl<H: Host> Spaces for Guests<H> {
                     registers::take_call(&call, registers);
                     registers[spaces::SP] = stack;
                     Told::Waits
+    fn ran(&self, thread: u64) -> [u64; 2] {
+        let mut held = locked(&self.aways.held);
+        let Some(away) = held.threads.get_mut(&thread) else {
+            return [0; 2];
+        };
+        let passed = away.since.elapsed();
+        away.since += passed;
+        possible(away.channel.ran(), passed)
+    }
+
                 }
                 None => Told::Nothing,
             };
@@ -3321,6 +3343,14 @@ mod tests {
 
     impl Host for ProbeHost {
         type Process = NoProcess;
+
+    #[test]
+    fn fr48_no_thread_ran_longer_than_the_time_that_passed() {
+        let passed = std::time::Duration::from_nanos(1_000);
+        assert_eq!(possible([600, 300], passed), [600, 300]);
+        assert_eq!(possible([600, 700], passed), [600, 400]);
+        assert_eq!(possible([u64::MAX, u64::MAX], passed), [1_000, 0]);
+    }
 
         fn start(
             &self,

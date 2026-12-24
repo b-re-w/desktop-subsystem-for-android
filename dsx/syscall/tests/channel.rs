@@ -272,3 +272,54 @@ fn fr49_a_thread_let_go_rings_for_each_request_however_soon_it_is_answered() {
     assert_eq!(lost, None, "this request did not ring");
     assert!(answered);
 }
+
+/// What a thread that was let go ran is what the host counted of it: its own code, and neither its
+/// sleep nor its wait for the answer.
+#[cfg(target_os = "linux")]
+#[test]
+fn fr48_a_thread_let_go_says_how_long_it_ran() {
+    const RUN: Duration = Duration::from_millis(40);
+    const SLEEP: Duration = Duration::from_millis(200);
+    let ran_here = || {
+        let mut now = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: the call writes one time.
+        unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut now) };
+        Duration::new(now.tv_sec as u64, now.tv_nsec as u32)
+    };
+    // SAFETY: plain values; the descriptor is this test's own until its end.
+    let bell = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) };
+    assert!(bell >= 0);
+    let channel = Arc::new(Channel::create(Channel::SPIN).unwrap());
+    // SAFETY: the bell is closed after the thread that asks has ended.
+    unsafe { channel.rings(bell as usize) };
+    let caller = {
+        let channel = channel.clone();
+        std::thread::spawn(move || {
+            assert!(channel.call(call(1)).is_some());
+            let from = ran_here();
+            while ran_here() - from < RUN {
+                std::hint::spin_loop();
+            }
+            assert!(channel.call(call(2)).is_some());
+            std::thread::sleep(SLEEP);
+            assert!(channel.call(call(3)).is_some());
+        })
+    };
+    let mut ran = Vec::new();
+    for _ in 0..3 {
+        assert!(matches!(channel.next(), Some(Request::Syscall(_))));
+        ran.push(Duration::from_nanos(channel.ran().iter().sum()));
+        channel.let_go(Reply::Return(0));
+    }
+    caller.join().unwrap();
+    // SAFETY: nobody rings it any more.
+    unsafe { libc::close(bell) };
+    // Nobody had let it go before its first request.
+    assert_eq!(ran[0], Duration::ZERO);
+    // The host tells whole microseconds, at either end of the stretch.
+    assert!(ran[1] + Duration::from_micros(4) >= RUN, "{ran:?}");
+    assert!(ran[2] < SLEEP / 2, "{ran:?}");
+}

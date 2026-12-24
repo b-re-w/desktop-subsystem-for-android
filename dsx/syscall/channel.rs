@@ -368,6 +368,10 @@ pub(crate) struct Slot {
 
 /// Which of the two sleepers a wake is for.
 #[derive(Clone, Copy)]
+    // Of a thread the kernel let go: what the host had counted as its time when it had its last
+    // answer, and what it took since, until the kernel's side has it ([`Channel::ran`]).
+    used: [AtomicU64; 2],
+    ran: [AtomicU64; 2],
 pub(crate) enum Side {
     Kernel,
     Caller,
@@ -527,6 +531,10 @@ impl Channel {
             .ok()?;
         match away {
             true => self.shared.ring(),
+            for ((ran, used), now) in slot.ran.iter().zip(&slot.used).zip(host::used()) {
+                let more = now.saturating_sub(used.load(Ordering::Relaxed));
+                ran.fetch_add(more, Ordering::Relaxed);
+            }
             false => self.wake(Side::Kernel),
         }
         if self.wait(Side::Caller, late, |state| {
@@ -614,6 +622,12 @@ impl Channel {
         self.take(Some((long, meanwhile)))
     }
 
+        // Let go with this answer: no processor of the kernel's is with it from here on.
+        if slot.kernel_asleep.load(Ordering::SeqCst) == AWAY {
+            for (used, now) in slot.used.iter().zip(host::used()) {
+                used.store(now, Ordering::Relaxed);
+            }
+        }
     /// Where the channel is, in words: what a side that waits on it longer than it should can
     /// say about the other side.
     pub fn stage(&self) -> &'static str {
@@ -808,6 +822,17 @@ impl Channel {
         let [number, next, at, arguments @ ..] = &slot.waits_in;
         number.store(call.number, Ordering::Relaxed);
         next.store(call.next, Ordering::Relaxed);
+    /// The nanoseconds a thread that was let go ran since this was last asked, in its own code and
+    /// in the host's kernel, as the host counted them: not what it slept, nor what it waited for
+    /// answers. For the kernel's side, once the thread asked ([`Channel::asked`]). The thread's
+    /// process wrote them, and may have written anything.
+    pub fn ran(&self) -> [u64; 2] {
+        self.slot()
+            .ran
+            .each_ref()
+            .map(|ran| ran.swap(0, Ordering::Relaxed))
+    }
+
         at.store(stack, Ordering::Relaxed);
         for (to, &from) in arguments.iter().zip(&call.arguments) {
             to.store(from, Ordering::Relaxed);

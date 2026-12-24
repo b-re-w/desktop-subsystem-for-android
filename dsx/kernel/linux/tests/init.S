@@ -523,6 +523,8 @@
 /* How long the thirty-fourth check runs code of its own: how often, and the turns of each. */
 #define OWN_TIMES	1024
 #define OWN_TURNS	0x100000
+/* The microseconds of it that are counted as its own then. */
+#define OWN_LEAST	50000
 
 /* Where a process's own count of faults is in what getrusage writes. */
 #define USAGE_FAULTS	64
@@ -2949,18 +2951,24 @@ probed_fault_after:
 	jne	failed
 2:
 	/*
-	 * 34. The kernel's clock sees which code ran only when it ticks, so the program's own code
-	 * runs until a tick found it. In all its turns, about a third of a second, many ticks come.
+	 * 34. The kernel's clock may see which code ran only when it ticks, so the program's own code
+	 * runs until OWN_LEAST of it was counted. In all its turns, about a third of a second, many
+	 * ticks come, and all it asks meanwhile takes far less.
 	 */
 	movl	$176, %ebx
 	movl	$OWN_TIMES, %ebp
+	call	faults
+	imulq	$1000000, usage(%rip), %r14
+	addq	usage + 8(%rip), %r14
 1:	movl	$OWN_TURNS, %ecx
 3:	decl	%ecx
 	jnz	3b
 	call	faults
-	movq	usage(%rip), %rax
-	orq	usage + 8(%rip), %rax
-	jnz	4f
+	imulq	$1000000, usage(%rip), %rax
+	addq	usage + 8(%rip), %rax
+	subq	%r14, %rax
+	cmpq	$OWN_LEAST, %rax
+	jge	4f
 	decl	%ebp
 	jnz	1b
 	jmp	failed

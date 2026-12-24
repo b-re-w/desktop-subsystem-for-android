@@ -14,6 +14,17 @@ const _: () = assert!(std::mem::size_of::<Slot>() <= LEN);
 /// The descriptor a channel has no use for in its handles: one file is all it needs.
 const NONE: usize = usize::MAX;
 
+/// The nanoseconds the calling thread has run until now, in its program's code and in the host's
+/// kernel. It is asked with a call that needs nothing of the C library's.
+pub(crate) fn used() -> [u64; 2] {
+    // SAFETY: a zeroed rusage is valid.
+    let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
+    // SAFETY: the call writes one rusage.
+    unsafe { libc::syscall(libc::SYS_getrusage, libc::RUSAGE_THREAD, &mut usage) };
+    [usage.ru_utime, usage.ru_stime]
+        .map(|time| time.tv_sec as u64 * 1_000_000_000 + time.tv_usec as u64 * 1_000)
+}
+
 pub(crate) struct Shared {
     file: libc::c_int,
     view: *mut Slot,
