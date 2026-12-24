@@ -3,6 +3,7 @@
 #![cfg(target_os = "linux")]
 
 use dsx_memory::{fixed_file, Pool, PAGE};
+use dsx_syscall::channel::Channels;
 use dsx_syscall::Channel;
 use std::os::fd::{AsRawFd, RawFd};
 
@@ -48,8 +49,9 @@ fn nfr5_a_guest_process_cannot_cut_the_pool_short_under_the_kernel() {
 
 #[test]
 fn nfr5_a_guest_process_cannot_cut_a_channel_short_under_the_kernel() {
-    let channel = Channel::create(Channel::SPIN).unwrap();
-    assert!(another_cannot_resize(channel.handles()[0] as RawFd));
+    let channels = Channels::new().unwrap();
+    let channel = channels.channel(Channel::SPIN).unwrap();
+    assert!(another_cannot_resize(channels.file().as_raw_fd()));
     // A touch of its memory ends this process if there is none.
     channel.close();
     assert!(channel.next().is_none());

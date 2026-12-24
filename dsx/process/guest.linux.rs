@@ -21,8 +21,8 @@
 //!    descriptors, and holds none of the kernel's memory where the guest's code reaches it.
 //!
 //! A guest thread is a host thread whose pages (its channel, its handler's stack and its own
-//! stack) are the run the guest's kernel set aside for it. The kernel's process has them mapped, and
-//! has the first thread make it there. It takes its filter before anything else, and then runs the
+//! stack) are the run the guest's kernel set aside for it. The kernel's process has the first thread
+//! map them and make it there. It takes its filter before anything else, and then runs the
 //! guest's code ([`enter_thread`]).
 //!
 //! The program is built static and position-independent (`-C target-feature=+crt-static`): it has
@@ -692,7 +692,7 @@ static MAPPER_WAITS_AT: AtomicU64 = AtomicU64::new(0);
 /// The second step: the placed copy starts what the kernel's process has the process do, and is a part
 /// of it from then on.
 fn run(start: Start) -> std::result::Result<Infallible, Failure> {
-    use crate::kernel::{BELL as GIVEN_BELL, DESCRIPTORS, EMPTY, LEADER, MAPPER, POOL};
+    use crate::kernel::{BELL as GIVEN_BELL, CHANNELS, DESCRIPTORS, EMPTY, LEADER, MAPPER, POOL};
     // SAFETY: plain values, before any thread is made.
     unsafe { mallopt(M_ARENA_MAX, 1) };
     let host_at = start.own_at;
@@ -749,6 +749,7 @@ fn run(start: Start) -> std::result::Result<Infallible, Failure> {
         (LEADER[1], own_from + hands::LEADER_ANSWERS),
         (LEADER[2], own_from + hands::LEADER_SOCKET),
         (refuses, own_from + hands::REFUSES),
+        (CHANNELS, own_from + hands::CHANNELS),
         (MAPPER[1], own_from + hands::MAPPER_ANSWERS),
         (MAPPER[2], own_from + hands::MAPPER_SOCKET),
         (POOL, own_from + hands::POOL),

@@ -365,6 +365,9 @@ pub(crate) enum Side {
     Caller,
 }
 
+#[cfg(target_os = "linux")]
+pub use host::Channels;
+
 /// One end of a channel. The same type serves both ends: the guest thread's side uses
 /// [`Channel::request`], the kernel's side [`Channel::next`] and [`Channel::reply`].
 pub struct Channel {

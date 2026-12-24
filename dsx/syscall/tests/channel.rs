@@ -359,3 +359,47 @@ fn nfr1_a_thread_waits_awake_again_once_the_kernel_works_on_its_memory() {
         "it waits once more, not on and on"
     );
 }
+
+/// The channels of a process's threads are parts of one file. One that is gone leaves nothing of what
+/// was in it to the next that has its part, and no memory.
+#[cfg(target_os = "linux")]
+#[test]
+fn nfr1_channels_in_one_file_are_apart_and_take_memory_only_while_they_are_there() {
+    use dsx_syscall::channel::Channels;
+    use std::os::fd::AsRawFd;
+    let channels = Channels::new().unwrap();
+    let blocks = || {
+        // SAFETY: zeroed is a valid value of the plain structure, which the call fills.
+        unsafe {
+            let mut about: libc::stat = std::mem::zeroed();
+            assert_eq!(libc::fstat(channels.file().as_raw_fd(), &mut about), 0);
+            about.st_blocks
+        }
+    };
+    assert_eq!(blocks(), 0);
+    let make = || Arc::new(channels.channel(Channel::SPIN).unwrap());
+    let (first, second) = (make(), make());
+    assert_ne!(first.place(), second.place());
+    let kernels = [kernel(first.clone()), kernel(second.clone())];
+    for number in 0..100 {
+        assert_eq!(first.call(call(number)), Some(2 * number + 1));
+        assert_eq!(second.call(call(number + 7)), Some(2 * number + 15));
+    }
+    first.say_last(&["the first's"]);
+    first.close();
+    second.close();
+    assert_eq!(kernels.map(|it| it.join().unwrap()), [100, 100]);
+    assert_eq!(second.last_words(), None);
+    let place = first.place();
+    let both = blocks();
+    drop(first);
+    assert_eq!(blocks(), both / 2);
+    let next = make();
+    assert_eq!(next.place(), place);
+    assert_eq!(next.last_words(), None);
+    assert!(!next.left());
+    let kernel = kernel(next.clone());
+    assert_eq!(next.call(call(1)), Some(3), "it is open again");
+    next.close();
+    assert_eq!(kernel.join().unwrap(), 1);
+}

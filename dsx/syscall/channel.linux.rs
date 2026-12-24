@@ -1,6 +1,9 @@
-//! A channel's shared memory and its two wake-ups on Linux: a file in memory that both
+//! A channel's shared memory and its two wake-ups on Linux: a page of a file in memory that both
 //! processes map, and the host's futex on each side's own word of it. A side that sleeps waits
 //! on its word while the word says it sleeps; the other side clears the word and wakes it.
+//!
+//! The channels of one process's threads are in one file ([`Channels`]), so that the process has each
+//! one it is to map by a descriptor that it has from the start.
 //!
 //! Both sides make their calls without the C library, and as a guest thread's filter lets them run
 //! ([`crate::pass`]): the thread's side runs under one.
@@ -8,14 +11,20 @@
 use super::{Side, Slot};
 use crate::own_call::{on_descriptor, own};
 use std::io::{Error, Result};
-use std::os::fd::IntoRawFd;
+use std::os::fd::{AsRawFd, BorrowedFd, IntoRawFd, OwnedFd};
 use std::sync::atomic::{AtomicI32, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const LEN: usize = 4096;
-/// The file's length: the page both sides use, and one that only a guest process on an ARM64 host
-/// maps ([`crate::trap::CODE_AT`]). Neither takes memory before it is touched.
-const FILE_LEN: u64 = 2 * LEN as u64;
+/// Whether a mapping of a channel's file may hold code, which only a guest process on an ARM64 host
+/// has there ([`crate::trap::CODE_AT`]).
+const RUNS: bool = cfg!(target_arch = "aarch64");
+/// How much of a file a channel has: the page both sides use, and on an ARM64 host one more that only
+/// the guest process maps. Neither takes memory before it is touched.
+const ROOM: u64 = if RUNS { 2 } else { 1 } * LEN as u64;
+/// How many channels a file has room for: more than a process has threads. It is a length and no more.
+const CHANNELS_MOST: u64 = 1 << 16;
 
 /// The page's end holds what the thread's side says last ([`super::Channel::last_words`]): how long
 /// it is, and the text.
@@ -30,9 +39,113 @@ const LEFT: usize = LAST - 8;
 /// The descriptor a channel has no use for in its handles: one file is all it needs.
 const NONE: usize = usize::MAX;
 
+/// Whose a channel's page is.
+enum Page {
+    /// Of a file of its own, by this descriptor. Both are this value's.
+    Own(libc::c_int),
+    /// The part from this byte of a file with others. The mapping is this value's.
+    Part(Arc<Channels>, u64),
+    /// Somebody else mapped it and keeps it.
+    Theirs,
+}
+
+/// A file with room for the channels of one process. Each that is made has a part of it, which is free
+/// again, and takes no memory, once the channel is dropped here. The process must have it mapped no
+/// more by then.
+pub struct Channels {
+    file: OwnedFd,
+    places: Mutex<Places>,
+}
+
+/// Which parts of the file are free: those from byte `next` on, and those that were given back.
+#[derive(Default)]
+struct Places {
+    next: u64,
+    back: Vec<u64>,
+}
+
+impl Channels {
+    pub fn new() -> Result<Arc<Self>> {
+        // The process has it too, and may not change the length.
+        let file = dsx_memory::fixed_file(c"channels", CHANNELS_MOST * ROOM, RUNS)?;
+        Ok(Arc::new(Self {
+            file,
+            places: Mutex::default(),
+        }))
+    }
+
+    /// What the process is given.
+    pub fn file(&self) -> BorrowedFd<'_> {
+        std::os::fd::AsFd::as_fd(&self.file)
+    }
+
+    /// Makes a channel, as [`super::Channel::create`] does.
+    pub fn channel(self: &Arc<Self>, spin: Duration) -> Result<super::Channel> {
+        let at = {
+            let mut places = self.places();
+            match places.back.pop() {
+                Some(at) => at,
+                None if places.next == CHANNELS_MOST * ROOM => {
+                    return Err(Error::from_raw_os_error(libc::EAGAIN));
+                }
+                None => {
+                    places.next += ROOM;
+                    places.next - ROOM
+                }
+            }
+        };
+        match view(self.file.as_raw_fd(), at) {
+            Ok(view) => Ok(super::Channel {
+                shared: Shared::new(Page::Part(self.clone(), at), view),
+                spin,
+            }),
+            Err(error) => {
+                self.places().back.push(at);
+                Err(error)
+            }
+        }
+    }
+
+    fn places(&self) -> std::sync::MutexGuard<'_, Places> {
+        self.places.lock().unwrap_or_else(|held| held.into_inner())
+    }
+
+    /// The part at `at` is mapped nowhere any more.
+    fn give_back(&self, at: u64) {
+        let how = libc::FALLOC_FL_PUNCH_HOLE | libc::FALLOC_FL_KEEP_SIZE;
+        // SAFETY: plain values, on this value's own file.
+        let empty = unsafe {
+            let file = self.file.as_raw_fd();
+            libc::fallocate(file, how, at as libc::off_t, ROOM as libc::off_t)
+        };
+        // One that keeps what is in it would begin the next channel in the middle of a call.
+        if empty == 0 {
+            self.places().back.push(at);
+        }
+    }
+}
+
+/// Maps the page of a channel at byte `at` of `file`, wherever the host chooses.
+fn view(file: libc::c_int, at: u64) -> Result<*mut Slot> {
+    // SAFETY: a new shared mapping.
+    let view = unsafe {
+        libc::mmap(
+            std::ptr::null_mut(),
+            LEN,
+            libc::PROT_READ | libc::PROT_WRITE,
+            libc::MAP_SHARED,
+            file,
+            at as libc::off_t,
+        )
+    };
+    if view == libc::MAP_FAILED {
+        return Err(Error::last_os_error());
+    }
+    Ok(view.cast())
+}
+
 pub(crate) struct Shared {
-    /// The channel's file, -1 for a page that somebody else mapped and keeps.
-    file: libc::c_int,
+    page: Page,
     view: *mut Slot,
     /// The process's bell, which this side rings when it asks while the kernel let its thread go
     /// ([`super::AWAY`]); -1 for none.
@@ -51,7 +164,7 @@ unsafe impl Sync for Shared {}
 impl Shared {
     pub(crate) fn create() -> Result<Self> {
         // The other process is given a descriptor of its own, and may not change the length.
-        let file = dsx_memory::fixed_file(c"channel", FILE_LEN, cfg!(target_arch = "aarch64"))?;
+        let file = dsx_memory::fixed_file(c"channel", ROOM, RUNS)?;
         // SAFETY: the descriptor is owned by the result.
         unsafe { Self::open([file.into_raw_fd() as usize, NONE, NONE]) }
     }
@@ -62,29 +175,23 @@ impl Shared {
     /// bytes, as [`Shared::handles`] gives it. The result owns it.
     pub(crate) unsafe fn open(handles: [usize; 3]) -> Result<Self> {
         let file = handles[0] as libc::c_int;
-        // SAFETY: a new shared mapping of the file, wherever the host chooses.
-        let view = unsafe {
-            libc::mmap(
-                std::ptr::null_mut(),
-                LEN,
-                libc::PROT_READ | libc::PROT_WRITE,
-                libc::MAP_SHARED,
-                file,
-                0,
-            )
-        };
-        if view == libc::MAP_FAILED {
-            let error = Error::last_os_error();
-            // SAFETY: the descriptor is this function's to close on failure, by the contract.
-            unsafe { libc::close(file) };
-            return Err(error);
+        match view(file, 0) {
+            Ok(view) => Ok(Self::new(Page::Own(file), view)),
+            Err(error) => {
+                // SAFETY: the descriptor is this function's to close on failure, by the contract.
+                unsafe { libc::close(file) };
+                Err(error)
+            }
         }
-        Ok(Self {
-            file,
-            view: view.cast(),
+    }
+
+    fn new(page: Page, view: *mut Slot) -> Self {
+        Self {
+            page,
+            view,
             bell: AtomicI32::new(-1),
             mapper: AtomicU64::new(0),
-        })
+        }
     }
 
     /// The channel whose page is at `at` already, and stays there: this value neither unmaps it nor
@@ -94,12 +201,7 @@ impl Shared {
     ///
     /// The page is mapped there, for reading and writing, for as long as the result is used.
     unsafe fn mapped(at: u64) -> Self {
-        Self {
-            file: -1,
-            view: at as *mut Slot,
-            bell: AtomicI32::new(-1),
-            mapper: AtomicU64::new(0),
-        }
+        Self::new(Page::Theirs, at as *mut Slot)
     }
 
     /// Nanoseconds on a clock that only goes on, for how long a side waits awake.
@@ -115,7 +217,7 @@ impl Shared {
         ];
         // SAFETY: the call writes the two words, a `timespec` of the host's.
         unsafe {
-            if self.file < 0 {
+            if matches!(self.page, Page::Theirs) {
                 // A guest process has no function of the host's for it where the C library looks.
                 own(libc::SYS_clock_gettime, clock);
             } else {
@@ -158,7 +260,10 @@ impl Shared {
     }
 
     pub(crate) fn handles(&self) -> [usize; 3] {
-        [self.file as usize, NONE, NONE]
+        match self.page {
+            Page::Own(file) => [file as usize, NONE, NONE],
+            Page::Part(..) | Page::Theirs => [NONE; 3],
+        }
     }
 
     pub(crate) fn slot(&self) -> &Slot {
@@ -211,13 +316,18 @@ impl Shared {
 
 impl Drop for Shared {
     fn drop(&mut self) {
-        if self.file < 0 {
+        if matches!(self.page, Page::Theirs) {
             return;
         }
-        // SAFETY: the mapping and the descriptor are this value's own.
-        unsafe {
-            libc::munmap(self.view.cast(), LEN);
-            libc::close(self.file);
+        // SAFETY: the mapping is this value's own.
+        unsafe { libc::munmap(self.view.cast(), LEN) };
+        match &self.page {
+            // SAFETY: so is the descriptor.
+            Page::Own(file) => unsafe {
+                libc::close(*file);
+            },
+            Page::Part(channels, at) => channels.give_back(*at),
+            Page::Theirs => {}
         }
     }
 }
@@ -234,6 +344,14 @@ impl super::Channel {
             // SAFETY: the caller's contract.
             shared: unsafe { Shared::mapped(at) },
             spin,
+        }
+    }
+
+    /// Where in the file of its [`Channels`] this one's part begins, if it has one there.
+    pub fn place(&self) -> Option<u64> {
+        match self.shared.page {
+            Page::Part(_, at) => Some(at),
+            Page::Own(_) | Page::Theirs => None,
         }
     }
 

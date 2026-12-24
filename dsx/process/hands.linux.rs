@@ -39,11 +39,13 @@ pub(crate) const LEADER_SOCKET: u64 = 2;
 /// A descriptor that no read, write or request takes, which stands where one of the guest's was
 /// ([`Leader::take_back`]).
 pub(crate) const REFUSES: u64 = 3;
+/// The file with the channels of the process's threads, whose pages each thread has mapped anyway.
+pub(crate) const CHANNELS: u64 = 4;
 /// The mapper's own, which only its table keeps: its ends, the pool, and a file with no bytes.
-pub(crate) const MAPPER_ANSWERS: u64 = 4;
-pub(crate) const MAPPER_SOCKET: u64 = 5;
-pub(crate) const POOL: u64 = 6;
-pub(crate) const EMPTY: u64 = 7;
+pub(crate) const MAPPER_ANSWERS: u64 = 5;
+pub(crate) const MAPPER_SOCKET: u64 = 6;
+pub(crate) const POOL: u64 = 7;
+pub(crate) const EMPTY: u64 = 8;
 /// The bell's distance down from there: the last of the numbers that are lent.
 pub(crate) const BELL_BELOW: u64 = 1;
 
@@ -59,6 +61,26 @@ const _: () = assert!(COPY_MOST < LARGE);
 /// The most runs of guest threads that one errand takes away: they fit in its page.
 pub(crate) const RUNS_MOST: usize = 32;
 const _: () = assert!(RUNS_MOST < ORDERS_MOST);
+
+/// `mmap` of `len` bytes at `at`, in place of what is there: of the file that the thread has as its
+/// number and from its byte in `file`, or of memory (`None`).
+fn show(
+    at: u64,
+    len: u64,
+    protection: libc::c_int,
+    flags: libc::c_int,
+    file: Option<(u64, u64)>,
+) -> [u64; 6] {
+    let (file, from) = file.unwrap_or((u64::MAX, 0));
+    [
+        at,
+        len,
+        protection as u64,
+        (flags | libc::MAP_FIXED) as u64,
+        file,
+        from,
+    ]
+}
 
 fn locked<T>(it: &Mutex<T>) -> MutexGuard<'_, T> {
     it.lock().unwrap_or_else(|held| held.into_inner())
@@ -156,56 +178,13 @@ impl Mapper {
         &self.hand.errands
     }
 
-    /// `mmap` of what the thread has as `file`, or of memory (`None`).
-    fn show(
-        &self,
-        at: u64,
-        len: u64,
-        protection: libc::c_int,
-        flags: libc::c_int,
-        file: Option<(u64, u64)>,
-    ) -> [u64; 6] {
-        let (file, from) = file.unwrap_or((u64::MAX, 0));
-        [
-            at,
-            len,
-            protection as u64,
-            (flags | libc::MAP_FIXED) as u64,
-            file,
-            from,
-        ]
-    }
-
-    /// Maps a guest thread's run of the host's pages at `at`: the page of its channel, whose file is
-    /// `channel`, and its stacks.
-    pub(crate) fn map_thread(&self, at: u64, channel: RawFd) -> Result<()> {
-        const BOTH: libc::c_int = libc::PROT_READ | libc::PROT_WRITE;
-        const RUN: libc::c_int = libc::PROT_READ | libc::PROT_EXEC;
-        self.hand.take(channel)?;
-        let map = |arguments| self.errands().later(libc::SYS_mmap, arguments);
-        let stacks = at + THREAD_SIGNAL_STACK;
-        let memory = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
-        map(self.show(stacks, SIGNAL_STACK + THREAD_STACK, BOTH, memory, None))?;
-        let page = |at, protection, from| {
-            let file = Some((COMES, from));
-            self.show(at, PAGE, protection, libc::MAP_SHARED, file)
-        };
-        map(page(at + THREAD_CHANNEL, BOTH, 0))?;
-        if let Some(code) = CODE_AT {
-            // The same page of the file twice: to run, and to write.
-            map(page(stacks + code, RUN, PAGE))?;
-            map(page(stacks + code + PAGE, BOTH, PAGE))?;
-        }
-        self.hand.close(COMES)
-    }
-
     /// Has the guest threads' runs at `runs` taken away, no more than [`RUNS_MOST`], and does not wait
     /// for it: the process's bell rings once it is done. An empty mapping stays, which takes no memory,
     /// until the kernel maps something there.
     pub(crate) fn take_threads(&self, runs: impl Iterator<Item = u64>) -> Result<()> {
         let flags = Shows::Nothing.flags();
         for at in runs {
-            let nothing = self.show(at, THREAD_PAGES * PAGE, protection(NO_ACCESS), flags, None);
+            let nothing = show(at, THREAD_PAGES * PAGE, protection(NO_ACCESS), flags, None);
             self.errands().later(libc::SYS_mmap, nothing)?;
         }
         self.errands().leave(self.own_from - BELL_BELOW);
@@ -228,7 +207,7 @@ impl Mapper {
     ) -> Result<()> {
         self.hand.take(file.as_raw_fd())?;
         let shown = Some((COMES, offset));
-        let map = self.show(address, len, protection(access), libc::MAP_SHARED, shown);
+        let map = show(address, len, protection(access), libc::MAP_SHARED, shown);
         let mapped = self.errands().call(libc::SYS_mmap, map);
         // The mapping holds the file.
         self.hand.close(COMES)?;
@@ -291,7 +270,7 @@ impl Calls for Maps {
                 Some((FILES + u64::from(number), at))
             }
         };
-        let map = it.show(address, len, protection(access), shows.flags(), file);
+        let map = show(address, len, protection(access), shows.flags(), file);
         it.errands().later(libc::SYS_mmap, map)
     }
 
@@ -513,9 +492,33 @@ impl Leader {
         (self.hand.errands.call(libc::SYS_close_range, every)).map(|_| ())
     }
 
-    /// Starts a guest thread on its run of the host's pages at `at`, with the process's first filter.
-    /// Its id.
-    pub(crate) fn start(&self, at: u64) -> Result<u32> {
+    /// Maps a guest thread's run of the host's pages at `at`, the page of its channel, which is at byte
+    /// `channel` of the channels' file, and its stacks, and starts the thread there with the process's
+    /// first filter. It is one errand. Returns the thread's id.
+    pub(crate) fn start(&self, at: u64, channel: u64) -> Result<u32> {
+        const BOTH: libc::c_int = libc::PROT_READ | libc::PROT_WRITE;
+        const RUN: libc::c_int = libc::PROT_READ | libc::PROT_EXEC;
+        let _table = locked(&self.table);
+        let map = |arguments| self.hand.errands.later(libc::SYS_mmap, arguments);
+        let stacks = at + THREAD_SIGNAL_STACK;
+        let memory = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
+        map(show(
+            stacks,
+            SIGNAL_STACK + THREAD_STACK,
+            BOTH,
+            memory,
+            None,
+        ))?;
+        let page = |at, protection, from| {
+            let file = Some((self.own_from + CHANNELS, channel + from));
+            show(at, PAGE, protection, libc::MAP_SHARED, file)
+        };
+        map(page(at + THREAD_CHANNEL, BOTH, 0))?;
+        if let Some(code) = CODE_AT {
+            // The same page of the file twice: to run, and to write.
+            map(page(stacks + code, RUN, PAGE))?;
+            map(page(stacks + code + PAGE, BOTH, PAGE))?;
+        }
         let flags = libc::CLONE_VM
             | libc::CLONE_FS
             | libc::CLONE_FILES
@@ -524,7 +527,6 @@ impl Leader {
             | libc::CLONE_SYSVSEM;
         let stack = at + THREAD_PAGES * PAGE;
         let clone = [flags as u64, stack, 0, 0, 0, 0];
-        let _table = locked(&self.table);
         Ok(self.hand.errands.call(libc::SYS_clone, clone)? as u32)
     }
 }

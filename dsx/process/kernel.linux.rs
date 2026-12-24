@@ -26,7 +26,7 @@ use crate::Start;
 use dsx_kernel::links::{hear, Hearing};
 use dsx_memory::calls::empty_file;
 use dsx_memory::{Access, AddressSpace, Changes, Peer, Pool, Room};
-use dsx_syscall::channel::{Frame, Socket};
+use dsx_syscall::channel::{Channels, Frame, Socket};
 use dsx_syscall::pass::{may_be_given, opened_within, Descriptors, Instruction, DESCRIPTORS_LEN};
 use dsx_syscall::trap::{own_descriptors, STATE_IN_PLACE};
 use dsx_syscall::{Channel, Reply, Request};
@@ -58,8 +58,10 @@ pub const EMPTY: RawFd = 11;
 pub const DESCRIPTORS: RawFd = 12;
 /// The process's bell: an eventfd its threads ring.
 pub const BELL: RawFd = 13;
+/// The file with the channels of its threads.
+pub const CHANNELS: RawFd = 14;
 /// How many there are.
-const HANDED: usize = 11;
+const HANDED: usize = 12;
 
 /// What a [`Start`] carries on Linux, where the handles are these fixed descriptors, and the queue of
 /// changes stays with the kernel's process.
@@ -143,9 +145,12 @@ impl Drop for Table {
 
 /// A guest process, from the kernel's side.
 pub struct Guest {
-    /// The channel of the process's first thread, which starts once it is told where its pages
-    /// of the host's are ([`Guest::place_thread_host`]).
-    pub channel: Arc<Channel>,
+    /// The channel of the process's first thread, until somebody has it ([`Guest::channel`]). The
+    /// thread starts once it is told where its pages of the host's are
+    /// ([`Guest::place_thread_host`]).
+    first: Mutex<Option<Arc<Channel>>>,
+    /// Where the process's threads have their channels.
+    places: Arc<Channels>,
     pid: libc::pid_t,
     child: Arc<Mutex<Child>>,
     peer: Arc<Peer>,
@@ -364,7 +369,8 @@ impl Guest {
             layout,
             filter,
         } = begin;
-        let channel = Arc::new(Channel::create(Channel::SPIN)?);
+        let places = Channels::new()?;
+        let channel = Arc::new(places.channel(Channel::SPIN)?);
         let own_from = own_descriptors()?;
         let (stack_at, pages_at) = (start.own_at + layout.stack, start.own_at + layout.errands);
         let (leader, leaders) = LeaderToBe::new(own_from, pages_at, stack_at, filter)?;
@@ -396,6 +402,7 @@ impl Guest {
             empty.as_raw_fd(),
             table.file.as_raw_fd(),
             bell.as_raw_fd(),
+            places.file().as_raw_fd(),
         ]);
         let mut command = Command::new(program);
         command.stdin(Stdio::piped());
@@ -507,7 +514,8 @@ impl Guest {
             false
         })?;
         Ok(Self {
-            channel,
+            first: Mutex::new(Some(channel)),
+            places,
             pid,
             child,
             leader: leader.of(peer.clone()),
@@ -583,7 +591,7 @@ impl Guest {
     /// Makes the channel of another thread of the process, which starts once it is told where
     /// its pages of the host's are ([`Guest::place_thread_host`]).
     pub fn thread(&self) -> Result<Arc<Channel>> {
-        let channel = Arc::new(Channel::create(Channel::SPIN)?);
+        let channel = Arc::new(self.places.channel(Channel::SPIN)?);
         let mut channels = locked(&self.channels);
         channels.retain(|known| known.strong_count() > 0);
         channels.push(Arc::downgrade(&channel));
@@ -606,9 +614,10 @@ impl Guest {
             // The guest may have had pages of its own there before, which the kernel still keeps.
             space.make_way(address, THREAD_PAGES)?;
             space.keep(address, THREAD_PAGES * PAGE);
-            (self.memory.mapper).map_thread(address, thread.handles()[0] as RawFd)?;
         }
-        let id = self.leader.start(address)?;
+        let channel =
+            (thread.place()).ok_or_else(|| Error::other("the channel is not the process's"))?;
+        let id = self.leader.start(address, channel)?;
         self.check_thread(id)?;
         locked(&self.started).insert(std::ptr::from_ref(thread) as usize, id);
         Ok(())
@@ -707,7 +716,7 @@ impl Drop for Guest {
 /// The guest process as the host's bookkeeping of the guest's processes reaches it.
 impl crate::guests::Process for Guest {
     fn channel(&self) -> Arc<Channel> {
-        self.channel.clone()
+        (locked(&self.first).take()).expect("the channel of the first thread is asked for once")
     }
 
     fn thread(&self) -> Result<Arc<Channel>> {
