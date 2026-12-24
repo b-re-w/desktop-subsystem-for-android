@@ -413,10 +413,11 @@ void hosted_guest(void)
 	struct thread_struct *thread = &current->thread;
 	struct pt_regs *regs = &thread->regs;
 	struct hosted_left left;
-	bool asked = false;
+	bool asked = false, runs_on = false;
+	unsigned long answered = 0;
 
 	for (;;) {
-		unsigned long work;
+		unsigned long how = 0, work;
 
 		/*
 		 * The host's thread exists before anything is asked of it: a signal that waits
@@ -440,6 +441,19 @@ void hosted_guest(void)
 		if (asked) {
 			asked = false;
 			local_irq_disable();
+			goto run;
+		}
+		/*
+		 * The thread ran on while an interrupt was handled. The processor goes back to it, unless
+		 * something else wants the one or the other, or the thread computes: it ran on for a whole
+		 * tick, and needs no processor of the kernel's for that.
+		 */
+		if (runs_on) {
+			runs_on = false;
+			local_irq_disable();
+			if (!(read_thread_flags() & (_TIF_NEED_RESCHED | AWAY_ALL)) &&
+			    jiffies - answered < 2)
+				how = HOSTED_RUN_NEAR;
 			goto run;
 		}
 		hosted_limits_prepare();
@@ -484,22 +498,35 @@ void hosted_guest(void)
 			local_irq_enable();
 			continue;
 		}
-		if (hosted_host->passes)
+		/*
+		 * The processor stays near the thread, whose next request then finds it: a task that slept
+		 * for each would wait to be woken and run again every time. What a thread with a limit runs
+		 * is counted only while it is away.
+		 */
+		if (hosted_host->passes) {
 			WRITE_ONCE(thread->away, HOSTED_AWAY);
+			if (!hosted_limited())
+				how = HOSTED_RUN_NEAR;
+		}
+		answered = jiffies;
 run:
+		if (thread->changed)
+			how |= HOSTED_RUN_SET;
 		/* The thread would run on with registers of an earlier time. */
 		if (unlikely(thread->changed && !thread->whole))
 			pr_err_ratelimited("hosted: %s[%d] is given registers that are not whole\n",
 					   current->comm, task_pid_nr(current));
 		thread->in_syscall = false;
-		hosted_host->guest_run(thread->guest, (unsigned long *)regs, thread->changed,
-				       &left);
+		hosted_host->guest_run(thread->guest, (unsigned long *)regs, how, &left);
 		thread->whole = false;
 		thread->changed = false;
 		/* What waits is handled as interrupts come on again: it finds the process's code. */
-		thread->broken_off = left.reason == HOSTED_LEFT_INTERRUPT;
+		runs_on = left.reason == HOSTED_LEFT_RUNS_ON;
+		thread->broken_off = left.reason == HOSTED_LEFT_INTERRUPT || runs_on;
 		local_irq_enable();
 		thread->broken_off = false;
+		if (runs_on)
+			continue;
 		/* It did not go away after all. */
 		if (left.reason != HOSTED_LEFT_AWAY && thread->away)
 			hosted_limits_back();

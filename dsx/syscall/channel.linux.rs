@@ -44,6 +44,9 @@ pub(crate) fn processor() -> usize {
     processor as usize
 }
 
+/// Whether the kernel lets a thread go while its code runs ([`super::Channel::let_go`]).
+pub(crate) const LETS_GO: bool = true;
+
 /// The nanoseconds the calling thread has run until now, to the moment. It is asked with a call that
 /// needs nothing of the C library's.
 pub(crate) fn used() -> u64 {

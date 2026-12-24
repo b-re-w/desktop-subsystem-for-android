@@ -110,7 +110,7 @@ grep -Fq 'dsa settings set developer-mode on' "$linux_script"
 grep -Fq 'shell sm fstrim' "$linux_script"
 grep -Fq 'for disk in /metadata /mnt/vendor/dsa-data' "$linux_script"
 # On each host and processor a program as large as system_server crashes, and has to leave its whole
-# tombstone in the time crash_dump gives itself. The program says that it crashes on its own, so
+# tombstone in the time tombstoned waits for it. The program says that it crashes on its own, so
 # that nobody's rights are needed for it.
 probe="$root/subsystems/dsa/guest/crash-probe"
 grep -Fq "name: guest-crash-probe\${{ matrix.arch == 'arm64' && '-arm64' || '' }}" <<<"$(job guest-programs)"

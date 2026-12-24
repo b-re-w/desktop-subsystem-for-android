@@ -25,6 +25,8 @@
  *
  * Last, as many threads as a large Android process has wait while another process stops them and
  * reads their registers and memory, and it says how long each of that took. No time is wrong here.
+ * But the reader has to run on: each read is answered at once, so a kernel that has the reader's task
+ * sleep and wakes it again for every call is what makes a crash report of many threads come too late.
  *
  * It ends with 7 when all is right. Otherwise it says what is not, and ends with 1.
  */
@@ -42,6 +44,10 @@ typedef unsigned int half;
 #define COPIES 100
 #define MANY 160
 #define SMALL_STACK 8192
+#define READS 1000
+#define THIS_THREAD 1			/* RUSAGE_THREAD */
+#define USAGE_WORDS 18
+#define SLEPT 16			/* ru_nvcsw's word in a struct rusage */
 
 #define SIGTRAP 5
 #define SIGSEGV 11
@@ -119,7 +125,7 @@ static long call(long number, long a, long b, long c, long d)
 #if defined(__x86_64__)
 
 enum { READ = 0, WRITE = 1, SIGACTION = 13, NUMBER = 39, FORK = 57, EXIT = 60, WAIT4 = 61,
-       PTRACE = 101, FUTEX = 202, CLOCK = 228, EXIT_ALL = 231, PIPE = 293,
+       PTRACE = 101, USAGE = 98, READ_AT = 17, FUTEX = 202, CLOCK = 228, EXIT_ALL = 231, PIPE = 293,
        READ_OTHER = 310, WRITE_OTHER = 311, OPEN = 257, CLOSE = 3, MAP = 9,
        PROTECT = 10, UNMAP = 11 };
 
@@ -263,7 +269,7 @@ WITH_REGISTERS("touch", "	xorl %eax, %eax\n	movq (%rax), %rax\n"));
 #elif defined(__aarch64__)
 
 enum { READ = 63, WRITE = 64, SIGACTION = 134, NUMBER = 172, EXIT = 93, WAIT4 = 260,
-       PTRACE = 117, FUTEX = 98, EXIT_ALL = 94, PIPE = 59, CLONE = 220, CLOCK = 113,
+       PTRACE = 117, USAGE = 165, READ_AT = 67, FUTEX = 98, EXIT_ALL = 94, PIPE = 59, CLONE = 220, CLOCK = 113,
        READ_OTHER = 270, WRITE_OTHER = 271, OPEN = 56, CLOSE = 57, MAP = 222,
        PROTECT = 226, UNMAP = 215 };
 
@@ -1211,6 +1217,73 @@ static void peek_other_addresses(struct own *own, long number)
 #endif
 }
 
+/* How often the calling thread slept until now. */
+static word slept(void)
+{
+	word usage[USAGE_WORDS] = { 0 };
+
+	must(call(USAGE, THIS_THREAD, (long)usage, 0, 0), "asking how often a thread slept failed:");
+	return usage[SLEPT];
+}
+
+/* The file of the memory of `process`, open. */
+static long memory_of(long process)
+{
+	static const char before[] = "/proc/", after[] = "/mem";
+	char path[40];
+	word at = 0, unit = 1, digit;
+
+	for (digit = 0; before[digit]; digit++)
+		path[at++] = before[digit];
+	while ((word)process / unit >= 10)
+		unit *= 10;
+	for (; unit; unit /= 10)
+		path[at++] = '0' + (word)process / unit % 10;
+	for (digit = 0; digit < sizeof(after); digit++)
+		path[at++] = after[digit];
+	return must(call(OPEN, -100, (long)path, 0, 0), "opening a process's memory failed:");
+}
+
+/* The three ways to read a stopped thread's memory, each over and over: the reader does not sleep. */
+static void read_on(long process)
+{
+	static const char *const sleeps[3] = {
+		"a reader of words (ptrace) slept, of as many reads:",
+		"a reader of /proc/<pid>/mem slept, of as many reads:",
+		"a reader by process_vm_readv slept, of as many reads:"
+	};
+	long file = memory_of(process);
+	word way, at, times[3];
+
+	for (way = 0; way < 3; way++) {
+		word before = slept();
+
+		for (at = 0; at < READS; at++) {
+			word value = 0;
+			void *from = &many[at % MANY].self;
+
+			if (way == 0)
+				must(call(PTRACE, PEEK, many_numbers[at % MANY], (long)from,
+					  (long)&value), "reading a word over and over failed:");
+			else if (way == 1)
+				must(call(READ_AT, file, (long)&value, sizeof(value), (long)from),
+				     "reading a process's memory over and over failed:");
+			else
+				must(reach_one(READ_OTHER, process, &value, from, sizeof(value)),
+				     "reading another process over and over failed:");
+			if (value != (word)from)
+				wrong("a word read over and over reads as another:", value, (word)from);
+		}
+		times[way] = slept() - before;
+	}
+	say("how often a reader slept in 0x3e8 reads, by word, by file, by process:", times, 3);
+	/* Another task may take the processor, and the clock looks in. Neither is there at each read. */
+	for (way = 0; way < 3; way++)
+		if (times[way] > READS / 10)
+			wrong(sleeps[way], times[way], READS);
+	call(CLOSE, file, 0, 0, 0);
+}
+
 /* As the program that writes down why a process crashed: stops all, then reads each of them. */
 static void read_many(long process)
 {
@@ -1259,6 +1332,7 @@ static void read_many(long process)
 		}
 		took[part] = now() - began;
 	}
+	read_on(process);
 	began = now();
 	for (at = 0; at < MANY; at++)
 		must(call(PTRACE, DETACH, many_numbers[at], 0, 0), "letting one of many go failed:");

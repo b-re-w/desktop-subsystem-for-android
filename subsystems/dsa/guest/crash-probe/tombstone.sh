@@ -1,14 +1,18 @@
 #!/system/bin/sh
 # Runs in Android as adb's shell user, beside dsa-crash-probe. The probe crashes with 161 threads and
 # thousands of mappings, as system_server would, and Android has to write its whole tombstone.
-# crash_dump ends itself 30 seconds after its start (its own alarm), so a tombstone that takes longer
-# is never finished, and the crash report of Android's largest process is lost.
+# tombstoned, which takes it from crash_dump, waits 10 seconds for it once crash_dump asked, and then
+# throws it away. (crash_dump ends itself too, 30 seconds after its start.) So a tombstone that takes
+# longer is never there, and the crash report of Android's largest process is lost.
 #
 # Meanwhile what crash_dump does is written once a second, to tell time it ran, time it waited for a
 # processor and time it waited for something else apart. Its stack and its call are written where the
 # shell user may read them.
 #
 # Ends with 0 when the tombstone is whole.
+
+# What this shell itself complains about is in the same place as what it says.
+exec 2>&1
 here=${0%/*}
 threads=161
 
@@ -49,6 +53,7 @@ watch_crash_dump "$probe" &
 watcher=$!
 
 crashed=
+requested=
 written=
 tombstone=
 while read -r -p -t 60 line; do
@@ -57,6 +62,7 @@ while read -r -p -t 60 line; do
     esac
     case "$line" in
         *"Fatal signal "*" in tid $probe "*) crashed=${line%% *} ;;
+        *"received crash request for pid $probe"*) requested=${line%% *} ;;
         *"Tombstone written to: "*)
             name=${line##*Tombstone written to: }
             file=/data/tombstones/${name##*/}
@@ -72,11 +78,14 @@ done
 kill "$reader" "$watcher" 2>/dev/null
 
 if [ -z "$tombstone" ]; then
-    echo "a program with $threads threads crashed, and Android finished no tombstone of it"
+    echo "a program with $threads threads crashed, and Android kept no tombstone of it: tombstoned waits 10 seconds"
     exit 1
 fi
 if [ -n "$crashed" ]; then
     echo "the tombstone was written $(between "$crashed" "$written") ms after the crash"
+fi
+if [ -n "$requested" ]; then
+    echo "tombstoned had it $(between "$requested" "$written") ms after it was asked, and waits 10000 ms"
 fi
 # Each thread has its line and its calls, and the open files come last.
 has=$(grep -c "^pid: $probe, tid: " "$tombstone")
@@ -87,3 +96,4 @@ if [ "$has" -ne "$threads" ] || [ "$calls" -ne "$threads" ] || ! grep -q '^open 
     tail -n 5 "$tombstone"
     exit 1
 fi
+echo "the tombstone is whole"

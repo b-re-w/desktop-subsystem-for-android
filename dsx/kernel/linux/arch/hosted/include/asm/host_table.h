@@ -68,7 +68,8 @@ struct hosted_host {
 	 *
 	 * guest_run runs the thread's code until it needs the kernel, and says why in `left`.
 	 * `registers` are the thread's, as struct pt_regs and the FS and GS bases after it
-	 * (HOSTED_REGISTERS words). With `set` the thread runs on with exactly these; without,
+	 * (HOSTED_REGISTERS words). With HOSTED_RUN_SET in `how` the thread runs on with exactly
+	 * these; without,
 	 * it runs on as it stands, with the word at ax as its system call's result if it left
 	 * for a system call. When it leaves for a system call, the host writes the number at
 	 * orig_ax, the six arguments and ip, and nothing else: guest_registers writes all the
@@ -83,6 +84,10 @@ struct hosted_host {
 	 * guest_run also returns, with HOSTED_LEFT_INTERRUPT, when an interrupt waits: before
 	 * the code runs if one waits already, and out of the running code when one arrives.
 	 *
+	 * A host that lets threads go keeps the processor near the thread with HOSTED_RUN_NEAR, and
+	 * without it lets the thread go. An interrupt then leaves the thread to its code
+	 * (HOSTED_LEFT_RUNS_ON), and the next guest_run comes back to it or lets it go.
+	 *
 	 * With HOSTED_LEFT_FAULT, `left` says which exception: on x86-64 its vector in detail, and
 	 * for the debug exception (1) DR6's bits in address; on ARM64 its syndrome (ESR) in detail
 	 * and the address it was about (FAR) in address, 0 where the exception has none.
@@ -94,7 +99,7 @@ struct hosted_host {
 	 */
 	unsigned long (*guest_open)(unsigned long space);
 	void (*guest_close)(unsigned long thread);
-	void (*guest_run)(unsigned long thread, unsigned long *registers, unsigned long set, struct hosted_left *left);
+	void (*guest_run)(unsigned long thread, unsigned long *registers, unsigned long how, struct hosted_left *left);
 	unsigned long (*guest_registers)(unsigned long thread, unsigned long *registers);
 	/*
 	 * The addresses a guest process has, from the first to the one after the last: what

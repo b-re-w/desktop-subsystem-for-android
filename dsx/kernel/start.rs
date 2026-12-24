@@ -53,6 +53,11 @@ const LEFT_INTERRUPT: u64 = 4;
 const LEFT_GONE: u64 = 5;
 const LEFT_BROKEN: u64 = 6;
 const LEFT_AWAY: u64 = 7;
+const LEFT_RUNS_ON: u64 = 8;
+/// The bits of the kernel's `guest_run`: the thread runs on with the registers given, and the
+/// processor stays near it ([`Spaces::run_near`]).
+const RUN_SET: u64 = 1;
+const RUN_NEAR: u64 = 2;
 
 /// The bits of `access` in `space_map`, as the kernel's `asm/host.h` names them.
 const ACCESS_READ: u32 = 1;
@@ -2741,14 +2746,19 @@ kernel_abi! {
 unsafe fn guest_run(
     thread: u64,
     registers: *mut Registers,
-    set: u64,
+    how: u64,
     left: *mut LeftWords,
 ) {
     let why = match (spaces(), thread.checked_sub(1), time()) {
         (Some(spaces), Some(thread), Some(time)) => {
             // SAFETY: the kernel keeps the registers until this returns.
             let registers = unsafe { &mut *registers };
-            spaces.run(processor(), thread, registers, set != 0, time.waiting())
+            let set = how & RUN_SET != 0;
+            if how & RUN_NEAR != 0 {
+                spaces.run_near(processor(), thread, registers, set, time.waiting())
+            } else {
+                spaces.run(processor(), thread, registers, set, time.waiting())
+            }
         }
         _ => Left::Gone,
     };
@@ -2816,6 +2826,12 @@ unsafe fn guest_run(
         },
         Left::Away => LeftWords {
             reason: LEFT_AWAY,
+            address: 0,
+            detail: 0,
+            until: 0,
+        },
+        Left::RunsOn => LeftWords {
+            reason: LEFT_RUNS_ON,
             address: 0,
             detail: 0,
             until: 0,
