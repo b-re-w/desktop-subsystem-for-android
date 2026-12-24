@@ -343,13 +343,28 @@ pub struct PadInput {
 }
 /// Window manager to window host: read the frame the task's window shows, for a picture of the
 /// app (TakeScreenshot), and answer with WindowFrameCaptured naming `capture_id`. The window is
-/// not activated, shown or moved; a covered or minimized window is read all the same.
+/// not activated, shown or moved; a covered or minimized window is read all the same. With
+/// `next_frame` (the window is minimized), the picture is the next frame that comes for the window
+/// after this message, which the window manager has the guest draw. With `ended`, the picture is no
+/// longer waited for: nothing is answered.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct CaptureWindowFrame {
     #[prost(int32, tag = "1")]
     pub task_id: i32,
     #[prost(uint64, tag = "2")]
     pub capture_id: u64,
+    #[prost(bool, tag = "3")]
+    pub next_frame: bool,
+    #[prost(bool, tag = "4")]
+    pub ended: bool,
+}
+/// Window manager to window host: the task's window takes no frames for now (it is minimized and
+/// no picture of it is asked for), and the window manager let go of every texture announced for it
+/// before this message. The window host lets go of them too; the next frame comes in new ones.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct FramesReleased {
+    #[prost(int32, tag = "1")]
+    pub task_id: i32,
 }
 /// Window host to window manager: the whole frame the task's window shows, as a PNG in the task's
 /// pixels, and the scale the window shows it at (`scale_num` window pixels per `scale_den` task
@@ -725,7 +740,8 @@ pub struct SetShownTask {
 ///    5 fill: fill the one-pixel fill swapchain with `colour` (0xAARRGGBB, opaque).
 ///    6 release frame: let the frame swapchain go (the window was minimized).
 ///    7 release all: let every swapchain of the window go (the window closed).
-///    8 read frame: read the newest frame back.
+///    8 read frame: read the newest frame back, or, with `texture_id`, the `width` x `height`
+///      frame in that texture, which need not have been presented.
 ///    9 tick: read what waits to be read (the band's copy, the frame statistics) and recover
 ///      from a GPU reset.
 ///    10 release splash: let the splash swapchain go (the first frame is shown).
@@ -899,7 +915,7 @@ pub struct SurfaceAnswer {
 pub struct Envelope {
     #[prost(
         oneof = "envelope::Body",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 30, 31, 32, 33, 34, 35, 36, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 30, 31, 32, 33, 34, 35, 36, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81"
     )]
     pub body: ::core::option::Option<envelope::Body>,
 }
@@ -1001,6 +1017,8 @@ pub mod envelope {
         CaptureWindowFrame(super::CaptureWindowFrame),
         #[prost(message, tag = "80")]
         WindowFrameCaptured(super::WindowFrameCaptured),
+        #[prost(message, tag = "81")]
+        FramesReleased(super::FramesReleased),
     }
 }
 /// The protocol version. CURRENT goes up when the meaning of existing messages changes.

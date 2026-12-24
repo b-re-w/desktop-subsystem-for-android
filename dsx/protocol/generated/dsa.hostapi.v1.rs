@@ -4144,7 +4144,8 @@ pub struct Screenshot {
 /// Service to the window manager, in a TaskEvent: read the frame the window of `task_id` shows
 /// from the task's buffer, and answer with AnswerCaptureFrame naming `capture_id`.
 /// With `scale_only`, no frame is read: the answer gives only the scale the window shows the
-/// task at.
+/// task at. With `ended`, the picture `capture_id` is no longer waited for: nothing is answered,
+/// and what the window manager holds for it goes.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct CaptureFrame {
     #[prost(int32, tag = "1")]
@@ -4153,6 +4154,8 @@ pub struct CaptureFrame {
     pub capture_id: u64,
     #[prost(bool, tag = "3")]
     pub scale_only: bool,
+    #[prost(bool, tag = "4")]
+    pub ended: bool,
 }
 /// The window manager's answer to CaptureFrame: the task's whole frame as a PNG in the task's
 /// pixels, and the scale its window shows it at; or why there is none. The service answers Done.
