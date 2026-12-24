@@ -5961,7 +5961,7 @@ class DeveloperModeTests(unittest.TestCase):
                                         "file": "create open write setattr getattr"},
         }
         for (domain, target), classes in asked.items():
-            granted = self._granted(policy, domain, target)
+            granted = ImageLayoutTests._granted(policy, domain, target)
             for cls, perms in classes.items():
                 self.assertLessEqual(set(perms.split()), granted.get(cls, set()), (domain, target, cls))
         # An image without the daemon gets init's rules and the types, which its property
