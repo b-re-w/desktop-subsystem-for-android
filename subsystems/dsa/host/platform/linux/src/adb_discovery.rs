@@ -25,7 +25,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use dsa_host_core::adb_discovery::{
-    adb_server_port, mdns_instance_name, AdbAdvertise, AdbServerLink, AdbServerStarts,
+    adb_server_port, mdns_instance_name, AdbAdvertise, AdbServerLink, AdbServerStarts, NotHeard,
     ADB_SERVER_PORT_VARIABLE, MDNS_SERVICE_TYPE,
 };
 use dsa_host_core::backup::FileAccess;
@@ -165,6 +165,7 @@ pub fn adb_server_starts_of(home: PathBuf, as_user: FileAccess) -> AdbServerStar
     Arc::new(move |bell: Bell| {
         StartWatch::open(home.join(".android"), Arc::clone(&as_user), bell)
             .map(|watch| Box::new(watch) as Box<dyn Send>)
+            .map_err(NotHeard::Refused)
     })
 }
 
@@ -338,7 +339,10 @@ impl ServerFiles {
         }
         if moved {
             if let Err(why) = self.watch() {
-                eprintln!("adb auto-connect: an adb server's start is no longer heard: {why}");
+                eprintln!(
+                    "adb auto-connect: an adb server's start is no longer heard ({why}); attach \
+                     DSA with `adb connect` once adb runs"
+                );
             }
         }
         started || moved
@@ -521,6 +525,14 @@ mod tests {
         while home.rang(A_WHILE) {}
         home.write("adb.5037");
         assert!(home.rang(SOON));
+    }
+
+    #[test]
+    fn nfr3_a_folder_that_cannot_be_watched_is_a_refusal_and_not_a_reason_to_look_on_the_clock() {
+        let home = Home::new("adb-no-folder");
+        std::fs::write(home.folder.join(".android"), "").unwrap();
+        let refused = (home.starts)(home.bell.clone()).err();
+        assert!(matches!(refused, Some(NotHeard::Refused(_))), "{refused:?}");
     }
 
     #[test]

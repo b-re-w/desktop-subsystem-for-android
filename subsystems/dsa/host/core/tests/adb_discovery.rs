@@ -5,7 +5,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use dsa_host_core::adb_discovery::fake::FakeAdbServer;
-use dsa_host_core::adb_discovery::{AutoConnect, AutoConnectState, AutoConnectWatcher, Wanted};
+use dsa_host_core::adb_discovery::{
+    AutoConnect, AutoConnectState, AutoConnectWatcher, NotHeard, Wanted,
+};
 use dsa_host_core::queue::Bell;
 
 const PORT: u16 = 58526;
@@ -467,9 +469,9 @@ fn nfr3_a_platform_that_cannot_hear_a_server_start_looks_for_one_on_the_clock() 
         Duration::from_millis(20),
     )
     .unwrap();
-    watcher.hear_server_starts(std::sync::Arc::new(
-        |_| Err("the port is taken".to_string()),
-    ));
+    watcher.hear_server_starts(std::sync::Arc::new(|_| {
+        Err(NotHeard::Meanwhile("the port is taken".to_string()))
+    }));
     watcher.set_developer_mode(Some(PORT));
     assert!(wait_for(&watcher, AutoConnectState::WaitingForServer));
     let before = tries.load(std::sync::atomic::Ordering::SeqCst);
@@ -477,6 +479,32 @@ fn nfr3_a_platform_that_cannot_hear_a_server_start_looks_for_one_on_the_clock() 
         .load(std::sync::atomic::Ordering::SeqCst)
         > before + 3));
     server.restart();
+    assert!(wait_for(&watcher, AutoConnectState::Attached));
+}
+
+#[test]
+fn nfr3_a_platform_whose_system_refuses_to_hear_a_server_start_never_looks_on_the_clock() {
+    let server = FakeAdbServer::start();
+    server.stop();
+    let (link, tries) = counted(&server);
+    let watcher = AutoConnectWatcher::start(
+        link,
+        std::sync::Arc::new(|| true),
+        Duration::from_millis(20),
+    )
+    .unwrap();
+    watcher.hear_server_starts(std::sync::Arc::new(|_| {
+        Err(NotHeard::Refused("no more watches".to_string()))
+    }));
+    watcher.set_developer_mode(Some(PORT));
+    assert!(wait_for(&watcher, AutoConnectState::WaitingForServer));
+    thread::sleep(Duration::from_millis(100));
+    let before = tries.load(std::sync::atomic::Ordering::SeqCst);
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(tries.load(std::sync::atomic::Ordering::SeqCst), before);
+    // Whatever else rings the watch still finds a server that started meanwhile.
+    server.restart();
+    watcher.bell().ring();
     assert!(wait_for(&watcher, AutoConnectState::Attached));
 }
 

@@ -31,7 +31,7 @@ use windows_sys::Win32::System::Threading::{
 
 use dsa_host_core::adb_discovery::{
     adb_server_port, emulator_scan_reaches, mdns_instance_name, AdbAdvertise, AdbServerLink,
-    AdbServerStarts, ADB_EMU_VARIABLE, ADB_SCAN_END_VARIABLE, ADB_SERVER_PORT_VARIABLE,
+    AdbServerStarts, NotHeard, ADB_EMU_VARIABLE, ADB_SCAN_END_VARIABLE, ADB_SERVER_PORT_VARIABLE,
     MDNS_SERVICE_TYPE, SERVER_START_PROBE_PORT,
 };
 use dsa_host_core::queue::Bell;
@@ -137,14 +137,16 @@ pub fn adb_server_starts_of(sid: &str) -> AdbServerStarts {
             scan_end.as_deref(),
             SERVER_START_PROBE_PORT,
         ) {
-            return Err(format!(
+            return Err(NotHeard::Meanwhile(format!(
                 "the user's {ADB_EMU_VARIABLE} or {ADB_SCAN_END_VARIABLE} keeps a starting adb \
                  server from port {SERVER_START_PROBE_PORT}"
-            ));
+            )));
         }
         StartProbe::open(SERVER_START_PROBE_PORT, bell)
             .map(|probe| Box::new(probe) as Box<dyn Send>)
-            .map_err(|error| format!("port {SERVER_START_PROBE_PORT}: {error}"))
+            .map_err(|error| {
+                NotHeard::Meanwhile(format!("port {SERVER_START_PROBE_PORT}: {error}"))
+            })
     })
 }
 
