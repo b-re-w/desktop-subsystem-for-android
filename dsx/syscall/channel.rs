@@ -305,6 +305,7 @@ impl Reply {
             Self::Names(..) => "Names",
             Self::Proxy(..) => "Proxy",
             Self::Files(..) => "Files",
+            Self::LetGo(..) => "LetGo",
             Self::Word { .. } => "Word",
             Self::End => "End",
             Self::Pass(..) => "Pass",
