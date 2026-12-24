@@ -44,16 +44,37 @@ pub(crate) fn processor() -> usize {
     processor
 }
 
-/// What the host counted as the calling thread's time, which only a thread that is let go is asked
-/// for ([`super::Channel::let_go`]). None is on this host: a processor of the kernel's stays with
-/// each while its code runs, and the kernel counts that processor's time itself.
+/// The nanoseconds the calling thread has run until now, which [`super::Channel::let_go`] has counted. No
+/// thread of a guest is let go on this host: a processor of the kernel's stays with each while its code
+/// runs, and the kernel counts that processor's time itself. The kernel's side that lets threads go is
+/// the same on every host, though, and its tests have such threads here too.
 pub(crate) fn used() -> u64 {
-    unreachable!("no thread is let go on this host")
+    let mut now = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: the call writes one time.
+    unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut now) };
+    now.tv_sec as u64 * 1_000_000_000 + now.tv_nsec as u64
 }
 
-/// As [`used`].
+/// [`used`], as the host shares it out between the thread's own code and the host's kernel.
 pub(crate) fn parts() -> [u64; 2] {
-    unreachable!("no thread is let go on this host")
+    // SAFETY: zeros are a valid record, which the call fills.
+    let mut about: libc::thread_basic_info = unsafe { std::mem::zeroed() };
+    let mut count = libc::THREAD_BASIC_INFO_COUNT;
+    // SAFETY: the record has room for `count` words. The thread's port is the C library's own, which
+    // this only borrows.
+    unsafe {
+        libc::thread_info(
+            libc::pthread_mach_thread_np(libc::pthread_self()),
+            libc::THREAD_BASIC_INFO as _,
+            std::ptr::from_mut(&mut about).cast(),
+            &mut count,
+        )
+    };
+    [about.user_time, about.system_time]
+        .map(|time| time.seconds as u64 * 1_000_000_000 + time.microseconds as u64 * 1_000)
 }
 
 pub(crate) struct Shared {

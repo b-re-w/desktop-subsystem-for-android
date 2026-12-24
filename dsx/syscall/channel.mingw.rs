@@ -4,13 +4,15 @@
 use super::{Side, Slot};
 use std::io::{Error, Result};
 use std::time::{Duration, Instant};
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE, WAIT_TIMEOUT};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, FILETIME, HANDLE, INVALID_HANDLE_VALUE, WAIT_TIMEOUT,
+};
 use windows_sys::Win32::System::Memory::{
     CreateFileMappingW, MapViewOfFile, UnmapViewOfFile, FILE_MAP_ALL_ACCESS,
     MEMORY_MAPPED_VIEW_ADDRESS, PAGE_READWRITE,
 };
 use windows_sys::Win32::System::Threading::{
-    CreateEventW, SetEvent, WaitForSingleObject, INFINITE,
+    CreateEventW, GetCurrentThread, GetThreadTimes, SetEvent, WaitForSingleObject, INFINITE,
 };
 
 /// A page, and one more for the counts of a build that has them.
@@ -50,16 +52,26 @@ pub(crate) fn processor() -> usize {
     unsafe { windows_sys::Win32::System::Threading::GetCurrentProcessorNumber() as usize }
 }
 
-/// What the host counted as the calling thread's time, which only a thread that is let go is asked
-/// for ([`super::Channel::let_go`]). None is on this host: a processor of the kernel's stays with
-/// each while its code runs, and the kernel counts that processor's time itself.
+/// What the host counted as the calling thread's time, in nanoseconds: what [`super::Channel::let_go`]
+/// has counted. No thread of a guest is let go on this host: a processor of the kernel's stays with each
+/// while its code runs, and the kernel counts that processor's time itself. The kernel's side that lets
+/// threads go is the same on every host, though, and its tests have such threads here too.
 pub(crate) fn used() -> u64 {
-    unreachable!("no thread is let go on this host")
+    parts().iter().sum()
 }
 
-/// As [`used`].
+/// [`used`], as the host shares it out between the thread's own code and the host's kernel. It counts by
+/// its ticks.
 pub(crate) fn parts() -> [u64; 2] {
-    unreachable!("no thread is let go on this host")
+    let mut times = [FILETIME::default(); 4];
+    let [made, ended, host, own] = &mut times;
+    // SAFETY: the call writes four times, for the calling thread, which may ask that of itself.
+    unsafe { GetThreadTimes(GetCurrentThread(), made, ended, host, own) };
+    // In units of 100 ns, in two halves.
+    let whole = |time: &FILETIME| {
+        ((u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime)) * 100
+    };
+    [whole(own), whole(host)]
 }
 
 pub(crate) struct Shared {
