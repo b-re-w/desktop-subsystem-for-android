@@ -154,7 +154,7 @@ impl Steps {
 
 /// What the threads of a guest process share.
 struct Process {
-    compartment: Compartment,
+    compartment: Arc<Compartment>,
     /// The address space, and the queue the kernel's changes to it come through. A thread
     /// takes the queued changes and applies them under the one lock, so they are applied in
     /// the order the kernel made them.
@@ -309,7 +309,7 @@ impl Process {
             .then(Ahead::now)
             .flatten();
         if !cfg!(feature = "settle-dump") {
-            let applied = changes.apply(|taken| space.apply(&self.compartment, taken));
+            let applied = changes.apply(|taken| space.apply(&*self.compartment, taken));
             self.note_refused(space);
             space.tell_idle(changes);
             applied?;
@@ -344,6 +344,41 @@ impl Process {
 fn run(start: Start, (entered, loaded): (Instant, Option<Loaded>)) -> Result<i32, Failure> {
     let line = entered.elapsed();
     let step = Instant::now();
+    if !Compartment::know(&start.platform) {
+        return Err("the kernel's process says of this computer what no compartment has".into());
+    }
+    // The kernel waits for the first thread's word before it goes on with the guest process that
+    // started this one, and that word needs no partition, which takes the host longer than all
+    // the rest here: another thread makes it from the start, and is the control's after that, for
+    // the threads the kernel starts after the first. It says it waits, and the kernel's answer is
+    // the next thread to start.
+    let compartment = Arc::new(Compartment::resting(SyscallTrap::Target)?);
+    let made = compartment.clone();
+    let (controls, controlled) = std::sync::mpsc::sync_channel::<(Arc<Process>, Arc<Channel>)>(1);
+    std::thread::Builder::new()
+        .name("threads".into())
+        .stack_size(HOST_STACK)
+        .spawn(move || {
+            Ahead::always();
+            let making = Instant::now();
+            if let Err(error) = made.awake() {
+                eprintln!("the guest process cannot run: {error}");
+                std::process::exit(FAILED)
+            }
+            if cfg!(feature = "settle-dump") {
+                eprintln!(
+                    "guest process {}: compartment made in {} us, while the kernel went on",
+                    std::process::id(),
+                    making.elapsed().as_micros()
+                );
+            }
+            // Nothing comes when the process cannot start: its first thread says why and ends it.
+            if let Ok((process, control)) = controlled.recv() {
+                control_loop(&process, &control)
+            }
+        })?;
+    let compartment_took = step.elapsed();
+    let step = Instant::now();
     // SAFETY: the kernel's process made these handles for this process alone, and nothing
     // else here uses them.
     let pool = unsafe {
@@ -366,14 +401,8 @@ fn run(start: Start, (entered, loaded): (Instant, Option<Loaded>)) -> Result<i32
     let channels = step.elapsed();
     let step = Instant::now();
     let changes = Changes::new(pool.clone(), start.changes_at, start.changes_pages);
-    if !Compartment::know(&start.platform) {
-        return Err("the kernel's process says of this computer what no compartment has".into());
-    }
     let process = Arc::new(Process {
-        // The kernel waits for the first thread's word before it goes on with the guest process
-        // that started this one, and that word needs no partition: the control's thread makes
-        // the partition meanwhile.
-        compartment: Compartment::resting(SyscallTrap::Target)?,
+        compartment,
         memory: Mutex::new((
             AddressSpace::with_own(pool.clone(), (start.own_at != 0).then_some(start.own_at)),
             changes,
@@ -384,8 +413,6 @@ fn run(start: Start, (entered, loaded): (Instant, Option<Loaded>)) -> Result<i32
         applying: Mutex::default(),
         spent: Mutex::default(),
     });
-    let compartment = step.elapsed();
-    let step = Instant::now();
     // It sleeps on the line of stops, since only this process can take a thread out of its
     // compartment, and lets go of memory the kernel is done with while every guest thread waits:
     // the host has a piece of the pool back only when no process has it any more. The thread
@@ -419,34 +446,15 @@ fn run(start: Start, (entered, loaded): (Instant, Option<Loaded>)) -> Result<i32
                 }
             }
         })?;
-    // The threads the kernel starts after the first. The thread says it waits, and the
-    // kernel's answer is the next thread to start.
-    let starts = process.clone();
-    std::thread::Builder::new()
-        .name("threads".into())
-        .stack_size(HOST_STACK)
-        .spawn(move || {
-            Ahead::always();
-            let making = std::time::Instant::now();
-            if let Err(error) = starts.compartment.awake() {
-                eprintln!("the guest process cannot run: {error}");
-                std::process::exit(FAILED)
-            }
-            if cfg!(feature = "settle-dump") {
-                eprintln!(
-                    "guest process {}: compartment made in {} us, while the kernel went on",
-                    std::process::id(),
-                    making.elapsed().as_micros()
-                );
-            }
-            control_loop(&starts, &control)
-        })?;
+    controls
+        .send((process.clone(), control))
+        .map_err(|_| "the thread that waits for the kernel's word is gone")?;
     let steps = Steps {
         loaded,
         line,
         pool: pool_took,
         channels,
-        compartment,
+        compartment: compartment_took,
         threads: step.elapsed(),
     };
     // The process ends when the kernel says so, on whichever thread it says it, or lets go of
@@ -511,7 +519,7 @@ fn thread(
     channel: Channel,
     steps: Option<Steps>,
 ) -> Result<Option<i32>, Failure> {
-    let compartment = &process.compartment;
+    let compartment: &Compartment = &process.compartment;
     let step = Instant::now();
     let seat = compartment.seat()?;
     let seated = step.elapsed();
