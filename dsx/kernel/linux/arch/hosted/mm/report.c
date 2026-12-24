@@ -32,6 +32,7 @@
 #include <asm/host.h>
 #include <asm/own.h>
 #include <asm/records.h>
+#include <asm/refused.h>
 #include <asm/report.h>
 
 static int give_back(struct page_reporting_dev_info *info, struct scatterlist *list,
@@ -132,7 +133,21 @@ static int give_back(struct page_reporting_dev_info *info, struct scatterlist *l
 		hosted_records_give_back(sg_page(one), get_order(one->length));
 	}
 	hosted_owners_give_back(list, at);
+	if (at)
+		hosted_room_came();
 	return at == count ? 0 : -EIO;
+}
+
+/* It waits two seconds for more to be freed, which is no use to who has no memory. */
+bool hosted_report_now(void)
+{
+	/* The round itself allocates, and would wait for the one after it. */
+	if (current_work() == &reporting.work.work)
+		return false;
+	if (!delayed_work_pending(&reporting.work))
+		return false;
+	mod_delayed_work(system_wq, &reporting.work, 0);
+	return true;
 }
 
 /*
@@ -156,10 +171,8 @@ void __wrap___putback_isolated_page(struct page *page, unsigned int order, int m
 
 int __wrap___isolate_free_page(struct page *page, unsigned int order)
 {
-	int pages;
+	int pages = __real___isolate_free_page(page, order);
 
-	hosted_records_isolate(page, order);
-	pages = __real___isolate_free_page(page, order);
 	if (pages && reporting_now())
 		atomic_long_add(pages, &held);
 	else if (pages)
@@ -207,6 +220,8 @@ static int wait_for_reported(struct notifier_block *block, unsigned long event, 
 	start = atomic_long_read(&returned);
 	*(unsigned long *)freed += start - told;
 	told = start;
+	/* So is memory that only waited for the host to have some for its records. */
+	*(unsigned long *)freed += hosted_records_again();
 	return NOTIFY_OK;
 }
 
@@ -224,6 +239,8 @@ static void round(struct work_struct *work)
 	hosted_lists_bound();
 	hosted_small_give_back(reporting.order);
 	hosted_lists_give_back();
+	/* Also when nothing went: who waited for the round goes on. */
+	hosted_room_came();
 }
 
 /* As when a large block is freed: two seconds from now, or with the round that comes already. */

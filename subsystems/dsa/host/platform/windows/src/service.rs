@@ -1430,6 +1430,12 @@ fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result
     let served = service.serve(Box::new(listener), stop_signal);
     eprintln!("{build}: stopping every user's Android");
     let not_stopped = androids.stop_all(grace);
+    // Each step of the stop has its line, so that a stop that hangs says after which one.
+    if not_stopped.is_empty() {
+        eprintln!("{build}: every user's Android has stopped");
+    } else {
+        eprintln!("{build}: not every user's Android stopped in the time it has");
+    }
     served
         .map_err(|error| format!("the local API could not take connections any more: {error}"))?;
     if not_stopped.is_empty() {

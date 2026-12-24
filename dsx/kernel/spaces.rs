@@ -93,7 +93,7 @@ pub trait Spaces: Sync {
     /// Puts a copy of the page at `from` of the kernel's memory into the page at `to`, which the
     /// kernel just took for the process of `thread` alone: in that process's memory, so `to`
     /// is its own from here on. `false` when the host did not, and the kernel copies the page
-    /// itself.
+    /// itself. `from` may be `to`: the kernel filled the page itself, and it moves there.
     fn own_copy(&self, _to: u64, _from: u64, _thread: u64) -> bool {
         false
     }
@@ -271,6 +271,16 @@ pub trait Spaces: Sync {
     /// What the host calls once a task waits no more ([`Spaces::wait`]): it has the kernel ask
     /// [`Spaces::woken`] which. Called once, before any thread runs.
     fn on_wake(&self, _wake: Box<dyn Fn() + Send + Sync>) {}
+
+    /// Whether a process that the kernel let go of has not ended yet: its memory is still to come
+    /// back. Always `false` on a host that refuses no memory.
+    fn leaving(&self) -> bool {
+        false
+    }
+
+    /// What the host calls each time a guest process is gone, and its memory with it. The last one
+    /// given holds. Never called on a host that refuses no memory.
+    fn on_ended(&self, _ended: Box<dyn Fn() + Send + Sync>) {}
 
     /// Writes all the thread's registers: every one but [`ORIG_AX`], [`CS`] and [`SS`], which
     /// are the kernel's to say. Of a thread that was let go ([`Left::Away`]), which nobody can
@@ -655,6 +665,9 @@ pub enum Left {
     Syscall,
     /// It touched `address` in a way nothing attached there allows.
     Memory { address: u64, access: Access },
+    /// As `Memory`, in a process that the host had no memory for: a page of its own that the
+    /// kernel mapped is not attached for that. The kernel makes room, and maps it again.
+    Refused { address: u64, access: Access },
     /// The processor raised the exception `vector`.
     #[cfg(target_arch = "x86_64")]
     Fault { vector: u64 },

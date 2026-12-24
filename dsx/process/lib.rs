@@ -143,6 +143,8 @@ pub mod link_listener;
 mod names;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod orders;
+#[cfg(any(windows, test))]
+mod pieces;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod priority;
 pub mod programs;

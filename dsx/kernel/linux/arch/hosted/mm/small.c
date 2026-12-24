@@ -32,6 +32,7 @@
 #include <linux/vmstat.h>
 
 #include <asm/host.h>
+#include <asm/refused.h>
 #include <asm/report.h>
 
 #include "../../../mm/internal.h"
@@ -167,6 +168,8 @@ static bool list_told(struct zone *zone, unsigned int order, int type)
 				break;
 		if (count)
 			put_back(zone, order, blocks, count, told);
+		if (told)
+			hosted_room_came();
 		done.blocks += told;
 		done.pages += (unsigned long)told << order;
 		if (told < count)

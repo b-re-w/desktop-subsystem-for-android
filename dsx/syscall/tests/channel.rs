@@ -196,6 +196,25 @@ fn fr48_an_arm64_exception_and_its_debug_registers_pass_whole() {
 }
 
 #[test]
+fn nfr2_a_touch_in_a_process_the_host_refused_memory_passes_whole() {
+    for (write, execute) in [(false, false), (true, false), (false, true)] {
+        let channel = Arc::new(Channel::create(Channel::SPIN).unwrap());
+        let touch = Request::Refused {
+            address: 0x7fff_dead_b000,
+            write,
+            execute,
+        };
+        let thread = {
+            let (channel, touch) = (channel.clone(), touch.clone());
+            std::thread::spawn(move || channel.request(touch))
+        };
+        assert_eq!(channel.next(), Some(touch));
+        channel.reply(Reply::Resume);
+        assert_eq!(thread.join().unwrap(), Some(Reply::Resume));
+    }
+}
+
+#[test]
 fn fr48_an_arm64_threads_pointer_authentication_keys_pass_whole() {
     let channel = Arc::new(Channel::create(Channel::SPIN).unwrap());
     let keys: [u64; KEYS] = std::array::from_fn(|index| 0x5eed_0000 + index as u64);

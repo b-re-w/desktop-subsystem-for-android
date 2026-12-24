@@ -99,8 +99,9 @@
  *
  * Then it checks a disk that is a file of the host: 26. it mounts the file system on it, whose
  * files are to be the host's own pages, finds the right number at the start of each page of a
- * long file there, reads the file, writes to its own mapping of it without changing it, runs a
- * program from it, and says what a page and such a program cost. tests/disk.sh makes the disk.
+ * long file there, reads the file, writes to its own mapping of it without changing it, has the
+ * copies that makes in its own memory and none in the kernel's, runs a program from it, and says
+ * what a page and such a program cost. tests/disk.sh makes the disk.
  * A kernel that was given none passes over the check.
  *
  * Then it checks the Internet's protocols: 27. it turns the guest's own network device on, and
@@ -3120,6 +3121,57 @@ checks_24:
 	ldr	x1, [x23, x9]
 	cmp	x0, x1
 	b.ne	failed
+	/*
+	 * Its copies of a page it writes at once, and of one it read before, are in its memory and not
+	 * in the kernel's. They hold what the file has and what was written, in a child as well, and
+	 * neither process sees the other's writes. The file's own pages, mapped at x23, stay.
+	 */
+	mov	w9, #26
+	str_at	w9, check_now
+	mov	x1, #NUMBERS
+	mov	x3, #MAP_PRIVATE
+	bl	map_file
+	mov	w19, #1
+	b.mi	check_failed
+	mov	x25, x0
+	bl	count_anon
+	mov	w19, #2
+	add	x10, x25, #PAGE
+	ldrb	w9, [x10]
+	cmp	w9, #'0'
+	b.ne	check_failed
+	mov	w9, #'x'
+	strb	w9, [x10]
+	strb	w9, [x25]
+	mov	x12, #2
+	bl	came_to_it
+	mov	w19, #3
+	b.ne	check_failed
+	mov	w2, #'x'
+	bl	copies_hold
+	mov	w19, #4
+	b.ne	check_failed
+	addr	x19, copies_child
+	bl	forked
+	mov	w19, #5
+	cmp	w0, #0x700
+	b.ne	check_failed
+	mov	w2, #'x'
+	bl	copies_hold
+	mov	w19, #6
+	b.ne	check_failed
+	mov	w2, #'z'
+	strb	w2, [x25]
+	add	x10, x25, #PAGE
+	strb	w2, [x10]
+	bl	copies_hold
+	mov	w19, #7
+	b.ne	check_failed
+	mov	x0, x25
+	mov	x1, #NUMBERS
+	call_kernel munmap
+	mov	w19, #8
+	cbnz	x0, check_failed
 	addr	x0, again
 	str_at	x0, own_arguments+8
 	addr	x1, began
@@ -4003,7 +4055,7 @@ bringer:
 	mov	w19, #97
 	b.ne	failed
 	mov	x0, #0
-	mov	x1, #(4 * PAGE)
+	mov	x1, #(5 * PAGE)
 	mov	x2, #READ_WRITE
 	mov	x3, #MAP_OWN
 	mov	x4, #-1
@@ -4014,7 +4066,7 @@ bringer:
 	b.lt	failed
 	mov	x23, x0
 	ldr	w1, =UFFDIO_REGISTER
-	mov	x2, #(4 * PAGE)
+	mov	x2, #(5 * PAGE)
 	mov	x3, #(MODE_MISSING | MODE_WP)
 	bl	ask_uffd
 	mov	w19, #99
@@ -4051,8 +4103,29 @@ bringer:
 	ldr_at	w9, seen
 	cmp	w9, #SIGALRM
 	b.ne	failed
+	/* A page that is brought is in the program's memory: the last one, which nobody waits for. */
+	mov	w9, #36
+	str_at	w9, check_now
+	bl	count_anon
+	add	x0, x23, #(4 * PAGE)
+	ldr	w1, =UFFDIO_COPY
+	addr	x2, text
+	mov	x3, #PAGE
+	bl	ask_uffd
+	mov	w19, #1
+	b.ne	check_failed
+	mov	x12, #1
+	bl	came_to_it
+	mov	w19, #2
+	b.ne	check_failed
+	mov	w19, #3
+	add	x10, x23, #(4 * PAGE)
+	ldr	w9, [x10]
+	ldr	w10, =BROUGHT
+	cmp	w9, w10
+	b.ne	check_failed
 
-	/* The other three are brought as zeros. Two are written before anybody asks. */
+	/* The three between are brought as zeros. Two are written before anybody asks. */
 	add	x0, x23, #PAGE
 	ldr	w1, =UFFDIO_ZEROPAGE
 	mov	x2, #(3 * PAGE)
@@ -8008,6 +8081,47 @@ app_work:
 	ret
 
 /*
+ * Counts to anon_before where the program's private pages are. The kernel writes to the pages of
+ * both counts first, so that they do not come to the program's memory between the two.
+ */
+count_anon:
+	stp	x29, x30, [sp, #-16]!
+	addr	x0, anon_before
+	bl	read_anon
+	addr	x0, anon_mthp
+	bl	read_anon
+	addr	x0, anon_before
+	bl	read_anon
+	ldp	x29, x30, [sp], #16
+	ret
+
+/*
+ * Whether x12 private pages came to the program's own memory since count_anon, and none to the
+ * kernel's: the flags are those of equal then, and on a host where all are in the kernel's.
+ */
+came_to_it:
+	stp	x29, x30, [sp, #-16]!
+	addr	x0, anon_mthp
+	bl	read_anon
+	ldp	x29, x30, [sp], #16
+	cmp	x0, #ANON_SIZE
+	b.ne	1f
+	addr	x9, anon_mthp
+	ldr	x10, [x9, #32]
+	cmp	x10, #0
+	b.eq	1f
+	addr	x11, anon_before
+	ldr	x10, [x9, #16]
+	ldr	x13, [x11, #16]
+	cmp	x10, x13
+	b.ne	1f
+	ldr	x10, [x9]
+	ldr	x13, [x11]
+	sub	x10, x10, x13
+	cmp	x10, x12
+1:	ret
+
+/*
  * Reads the five words of /proc/hosted_anon to x0, and leaves how many bytes it read in x0.
  * Spends x0-x5, x8-x11.
  */
@@ -10218,6 +10332,47 @@ with_address:
 	mov	x2, #28
 1:	svc	#0
 	ret
+
+/*
+ * Whether the first two pages at x25 are the file's at x23, which begin with '0', but for the
+ * letter w2 at the start of each: the flags are those of equal then. Spends x3-x7.
+ */
+copies_hold:
+	mov	x3, #0
+1:	add	x4, x23, x3
+	add	x5, x25, x3
+	ldr	x6, [x4]
+	and	w7, w6, #0xff
+	cmp	w7, #'0'
+	b.ne	2f
+	bfi	x6, x2, #0, #8
+	ldr	x7, [x5]
+	cmp	x6, x7
+	b.ne	2f
+	ldr	x6, [x4, #(PAGE - 8)]
+	ldr	x7, [x5, #(PAGE - 8)]
+	cmp	x6, x7
+	b.ne	2f
+	add	x3, x3, #PAGE
+	cmp	x3, #(2 * PAGE)
+	b.ne	1b
+2:	ret
+
+/* The twenty-sixth check's child has its maker's copies, and writes to its own. */
+copies_child:
+	mov	w2, #'x'
+	bl	copies_hold
+	mov	w19, #9
+	b.ne	check_failed
+	mov	w2, #'y'
+	strb	w2, [x25]
+	add	x10, x25, #PAGE
+	strb	w2, [x10]
+	bl	copies_hold
+	mov	w19, #10
+	b.ne	check_failed
+	mov	w19, #7
+	b	failed
 
 /* The twenty-sixth check's child runs this program again, from the disk. */
 from_disk:

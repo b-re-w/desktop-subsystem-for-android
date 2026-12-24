@@ -92,8 +92,9 @@
  *
  * Then it checks a disk that is a file of the host: 26. it mounts the file system on it, whose
  * files are to be the host's own pages, finds the right number at the start of each page of a
- * long file there, reads the file, writes to its own mapping of it without changing it, runs a
- * program from it, and says what a page and such a program cost. tests/disk.sh makes the disk.
+ * long file there, reads the file, writes to its own mapping of it without changing it, has the
+ * copies that makes in its own memory and none in the kernel's, runs a program from it, and says
+ * what a page and such a program cost. tests/disk.sh makes the disk.
  * A kernel that was given none passes over the check.
  *
  * Then it checks the Internet's protocols: 27. it turns the guest's own network device on, and
@@ -2475,6 +2476,54 @@ fault_after:
 	movb	$'x', %al
 	cmpq	%rax, IN_NUMBERS(%r13)
 	jne	failed
+	/*
+	 * Its copies of a page it writes at once, and of one it read before, are in its memory and not
+	 * in the kernel's. They hold what the file has and what was written, in a child as well, and
+	 * neither process sees the other's writes. The file's own pages, mapped at r13, stay.
+	 */
+	movl	$26, check_now(%rip)
+	movl	$NUMBERS, %esi
+	movl	$MAP_PRIVATE, %r10d
+	call	map_file
+	movl	$1, %ebx
+	js	check_failed
+	movq	%rax, %r15
+	call	count_anon
+	movl	$2, %ebx
+	cmpb	$'0', PAGE(%r15)
+	jne	check_failed
+	movb	$'x', PAGE(%r15)
+	movb	$'x', (%r15)
+	movl	$2, %esi
+	call	came_to_it
+	movl	$3, %ebx
+	jne	check_failed
+	movb	$'x', %dl
+	call	copies_hold
+	movl	$4, %ebx
+	jne	check_failed
+	leaq	copies_child(%rip), %rbx
+	call	forked
+	movl	$5, %ebx
+	cmpl	$0x700, %eax
+	jne	check_failed
+	movb	$'x', %dl
+	call	copies_hold
+	movl	$6, %ebx
+	jne	check_failed
+	movb	$'z', PAGE(%r15)
+	movb	$'z', (%r15)
+	movb	$'z', %dl
+	call	copies_hold
+	movl	$7, %ebx
+	jne	check_failed
+	movl	$11, %eax		/* munmap */
+	movq	%r15, %rdi
+	movl	$NUMBERS, %esi
+	syscall
+	movl	$8, %ebx
+	testq	%rax, %rax
+	jnz	check_failed
 	leaq	again(%rip), %rax
 	movq	%rax, own_arguments + 8(%rip)
 	leaq	began(%rip), %rsi
@@ -6070,6 +6119,41 @@ with_address:
 1:	syscall
 	ret
 
+/*
+ * Whether the first two pages at r15 are the file's at r13, which begin with '0', but for the
+ * letter dl at the start of each: the flags are those of equal then.
+ */
+copies_hold:
+	xorl	%ecx, %ecx
+1:	movq	(%r13,%rcx), %rax
+	cmpb	$'0', %al
+	jne	2f
+	movb	%dl, %al
+	cmpq	(%r15,%rcx), %rax
+	jne	2f
+	movq	(PAGE - 8)(%r13,%rcx), %rax
+	cmpq	(PAGE - 8)(%r15,%rcx), %rax
+	jne	2f
+	addq	$PAGE, %rcx
+	cmpq	$(2 * PAGE), %rcx
+	jne	1b
+2:	ret
+
+/* The twenty-sixth check's child has its maker's copies, and writes to its own. */
+copies_child:
+	movb	$'x', %dl
+	call	copies_hold
+	movl	$9, %ebx
+	jne	check_failed
+	movb	$'y', PAGE(%r15)
+	movb	$'y', (%r15)
+	movb	$'y', %dl
+	call	copies_hold
+	movl	$10, %ebx
+	jne	check_failed
+	movl	$7, %ebx
+	jmp	failed
+
 /* The twenty-sixth check's child runs this program again, from the disk. */
 from_disk:
 	movl	$59, %eax		/* execve */
@@ -8494,7 +8578,7 @@ bringer:
 	jnz	failed
 	movl	$9, %eax		/* mmap */
 	xorl	%edi, %edi
-	movl	$(4 * PAGE), %esi
+	movl	$(5 * PAGE), %esi
 	movl	$READ_WRITE, %edx
 	movl	$MAP_OWN, %r10d
 	movq	$-1, %r8
@@ -8505,7 +8589,7 @@ bringer:
 	js	failed
 	movq	%rax, %r13
 	movq	%r13, %rdi
-	movl	$(4 * PAGE), %edx
+	movl	$(5 * PAGE), %edx
 	movl	$(MODE_MISSING | MODE_WP), %ecx
 	movl	$UFFDIO_REGISTER, %esi
 	call	ask_uffd
@@ -8540,8 +8624,25 @@ bringer:
 	movl	$119, %ebx
 	cmpl	$SIGALRM, seen(%rip)
 	jne	failed
+	/* A page that is brought is in the program's memory: the last one, which nobody waits for. */
+	movl	$36, check_now(%rip)
+	call	count_anon
+	leaq	(4 * PAGE)(%r13), %rdi
+	leaq	text(%rip), %rdx
+	movl	$PAGE, %ecx
+	movl	$UFFDIO_COPY, %esi
+	call	ask_uffd
+	movl	$1, %ebx
+	jnz	check_failed
+	movl	$1, %esi
+	call	came_to_it
+	movl	$2, %ebx
+	jne	check_failed
+	movl	$3, %ebx
+	cmpl	$BROUGHT, (4 * PAGE)(%r13)
+	jne	check_failed
 
-	/* The other three are brought as zeros. Two are written before anybody asks. */
+	/* The three between are brought as zeros. Two are written before anybody asks. */
 	leaq	PAGE(%r13), %rdi
 	movl	$(3 * PAGE), %edx
 	xorl	%ecx, %ecx
@@ -9758,6 +9859,39 @@ app_work:
 	ret
 9:	movq	$-1, %rax
 	ret
+
+/*
+ * Counts to anon_before where the program's private pages are. The kernel writes to the pages of
+ * both counts first, so that they do not come to the program's memory between the two.
+ */
+count_anon:
+	leaq	anon_before(%rip), %rdi
+	call	read_anon
+	leaq	anon_mthp(%rip), %rdi
+	call	read_anon
+	leaq	anon_before(%rip), %rdi
+	jmp	read_anon
+
+/*
+ * Whether esi private pages came to the program's own memory since count_anon, and none to the
+ * kernel's: the flags are those of equal then, and on a host where all are in the kernel's.
+ */
+came_to_it:
+	pushq	%rsi
+	leaq	anon_mthp(%rip), %rdi
+	call	read_anon
+	popq	%rsi
+	cmpq	$ANON_SIZE, %rax
+	jne	1f
+	cmpq	$0, anon_mthp + 32(%rip)
+	je	1f
+	movq	anon_mthp + 16(%rip), %rax
+	cmpq	anon_before + 16(%rip), %rax
+	jne	1f
+	movq	anon_mthp(%rip), %rax
+	subq	anon_before(%rip), %rax
+	cmpq	%rsi, %rax
+1:	ret
 
 /* Reads the five words of /proc/hosted_anon to rdi, and leaves how many bytes it read in rax. */
 read_anon:

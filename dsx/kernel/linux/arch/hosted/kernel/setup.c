@@ -200,9 +200,11 @@ void __init setup_arch(char **command_line)
 	if (hosted_host->memory_ready) {
 		unsigned long image = PAGE_ALIGN((unsigned long)_end - hosted_memory_base);
 
-		hosted_host->memory_commit(image, min(memory - image,
-						      SZ_8M + min(memory, SZ_2G) / 256 +
-						      hosted_host->processors * SZ_256K));
+		if (!hosted_host->memory_commit(image,
+						min(memory - image,
+						    SZ_8M + min(memory, SZ_2G) / 256 +
+						    hosted_host->processors * SZ_256K)))
+			panic("hosted: the host refuses the memory the kernel starts with\n");
 	}
 
 	/*

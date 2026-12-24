@@ -17,6 +17,10 @@ config HOSTED
 	def_bool y
 	select ARCH_ENABLE_MEMORY_HOTPLUG
 	select ARCH_ENABLE_MEMORY_HOTREMOVE
+	# A page table that MADV_DONTNEED left empty goes while the process runs. Whoever walks one
+	# here does it under RCU, or with interrupts off, and has none that is NULL.
+	select ARCH_SUPPORTS_PT_RECLAIM
+	select ARCH_SUPPORTS_SCHED_MC
 	select ARCH_HAS_PTE_SPECIAL
 	select ARCH_HAS_VDSO_TIME_DATA
 	select ARCH_STACKWALK
@@ -220,8 +224,9 @@ config HOSTED_TEST_MEMORY
 	help
 	  Checks, once as the kernel starts, that it has all its memory from the start, that
 	  the records of a free block go back to the host, and that an allocation which needs the
-	  free blocks the host is being told of waits for them and gets them. For a kernel that is
-	  made to be tested.
+	  free blocks the host is being told of waits for them and gets them. Has the host refuse
+	  memory, and checks that no refused page leaves the allocator and that the program which
+	  is needed least is ended when nothing else helps. For a kernel that is made to be tested.
 
 config HOSTED_TEST_SU_GUARD
 	bool "Test that su is there only for the users the host allows"
