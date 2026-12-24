@@ -260,10 +260,11 @@ pub fn pass(client: Box<dyn Connection>, shell: ShellLink) -> Result<(), Transpo
 }
 
 /// One profile for each Android version in `majors` (the newest first), each running
-/// `dsa_exe shell --android <major>` and showing `dsa_exe`'s icon. Without known versions,
+/// `dsa_exe shell --android <major>` and showing the picture file `icon`. Without known versions,
 /// one profile opens the user's Android.
 pub fn android_profiles(
     dsa_exe: &str,
+    icon: &str,
     starting_folder: &str,
     majors: &[u32],
 ) -> Vec<TerminalProfile> {
@@ -275,7 +276,7 @@ pub fn android_profiles(
             PRODUCT,
             "Android",
             vec![dsa_exe.to_string(), "shell".into()],
-            dsa_exe,
+            icon,
             starting_folder,
         )];
     }
@@ -291,7 +292,7 @@ pub fn android_profiles(
                     ANDROID_OPTION.into(),
                     major.to_string(),
                 ],
-                dsa_exe,
+                icon,
                 starting_folder,
             )
         })
@@ -304,8 +305,16 @@ mod tests {
 
     #[test]
     fn fr46_one_profile_for_each_android_version_newest_first() {
-        let list = android_profiles(r"C:\Program Files\DSA\dsa.exe", "%USERPROFILE%", &[16, 17]);
+        let list = android_profiles(
+            r"C:\Program Files\DSA\dsa.exe",
+            r"C:\Program Files\DSA\dsa.ico",
+            "%USERPROFILE%",
+            &[16, 17],
+        );
         assert_eq!(list.len(), 2);
+        assert!(list
+            .iter()
+            .all(|p| p.icon == r"C:\Program Files\DSA\dsa.ico"));
         assert_eq!(list[0].name, "DSA (Android 17)");
         assert_eq!(list[1].command[2..], ["--android".to_string(), "16".into()]);
         assert!(list.iter().all(|p| !p.name.starts_with("Android")));
@@ -313,7 +322,7 @@ mod tests {
 
     #[test]
     fn fr46_without_known_versions_one_profile_opens_the_users_android() {
-        let list = android_profiles("dsa", "~", &[]);
+        let list = android_profiles("dsa", "", "~", &[]);
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].command, ["dsa", "shell"]);
     }

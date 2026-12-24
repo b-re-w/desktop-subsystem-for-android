@@ -664,7 +664,7 @@ pub fn serve(
                         let dsa = exe.with_file_name("dsa").display().to_string();
                         dsa_host_core::terminal::host::write_in(
                             &folder,
-                            &dsa_host_core::terminal::android_profiles(&dsa, "~", majors),
+                            &dsa_host_core::terminal::android_profiles(&dsa, "", "~", majors),
                         )
                     });
                 if let Err(why) = written {

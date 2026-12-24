@@ -322,6 +322,10 @@
                 <File Id="DsaExe" Source="$(SourceDir)\dsa.exe" KeyPath="yes" />
                 <Environment Id="Path" Name="PATH" Value="[INSTALLFOLDER]" Part="last" Action="set" System="yes" Permanent="no" />
             </Component>
+            <!-- The picture of DSA's profiles in Windows Terminal, which takes a picture file. -->
+            <Component Id="DsaIcon" Guid="*">
+                <File Id="DsaIcon" Source="$(SourceDir)\dsa.ico" KeyPath="yes" />
+            </Component>
             <!-- DSA's own notification area icon, with [Stop all] and [Start]. It is a program
                  of its own because [Stop all] ends the window manager. -->
             <Component Id="TrayExe" Guid="*">
