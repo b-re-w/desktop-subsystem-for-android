@@ -31,6 +31,7 @@ typedef unsigned int half;
 #define READ_WRITE 3
 #define READ_ONLY 1
 #define MAP_OWN 0x22		/* MAP_PRIVATE | MAP_ANONYMOUS */
+#define SIGUSR1 10
 #define SIGCHLD 17
 #define FUTEX_WAIT_OWN 128
 #define FUTEX_WAKE_OWN 129
@@ -40,7 +41,7 @@ typedef unsigned int half;
 
 enum { READ = 0, WRITE = 1, MMAP = 9, MPROTECT = 10, MUNMAP = 11, GETPPID = 110, CLONE = 56,
        EXECVE = 59, EXIT = 60, WAIT4 = 61, FUTEX = 202, SETAFFINITY = 203, GETAFFINITY = 204,
-       CLOCK = 228, EXIT_ALL = 231, OPENAT = 257 };
+       CLOCK = 228, EXIT_ALL = 231, OPENAT = 257, GETPID = 39, KILL = 62, SIGACTION = 13 };
 
 static long call(long number, long a, long b, long c, long d, long e, long f)
 {
@@ -101,13 +102,17 @@ __asm__(
 "	xorl %ebp, %ebp\n"
 "	call other\n"
 "	ud2\n"
-"1:	ret\n");
+"1:	ret\n"
+"	.globl handled\n"
+"handled:	movl $15, %eax\n"
+"	syscall\n"
+"	ud2\n");
 
 #elif defined(__aarch64__)
 
 enum { READ = 63, WRITE = 64, MMAP = 222, MPROTECT = 226, MUNMAP = 215, GETPPID = 173, CLONE = 220,
        EXECVE = 221, EXIT = 93, WAIT4 = 260, FUTEX = 98, SETAFFINITY = 122, GETAFFINITY = 123,
-       CLOCK = 113, EXIT_ALL = 94, OPENAT = 56 };
+       CLOCK = 113, EXIT_ALL = 94, OPENAT = 56, GETPID = 172, KILL = 129, SIGACTION = 134 };
 
 static long call(long number, long a, long b, long c, long d, long e, long f)
 {
@@ -164,7 +169,11 @@ __asm__(
 "	mov x29, #0\n"
 "	bl other\n"
 "	brk #1\n"
-"1:	ret\n");
+"1:	ret\n"
+"	.globl handled\n"
+"handled:	mov x8, #139\n"
+"	svc #0\n"
+"	brk #1\n");
 
 #else
 #error "this processor has no calls here"
@@ -313,6 +322,41 @@ static word tell(const char *what, word count, word far)
 static char *map(word pages, long access)
 {
 	return (char *)must(call(MMAP, 0, (long)(pages * PAGE), access, MAP_OWN, -1, 0), "mmap");
+}
+
+/* Where a signal's handler returns to, which ends the handling of it (rt_sigreturn). */
+void handled(void);
+
+static volatile word signals;
+
+static void on_signal(int signal)
+{
+	(void)signal;
+	signals++;
+}
+
+/*
+ * A signal the program sends itself: the call, the handler's frame with the thread's whole state in
+ * it, and the way back from it, which gives the thread that state again.
+ */
+static void time_signals(word rounds)
+{
+	/* SA_RESTORER: the handler returns to `handled`. No signal is held back meanwhile. */
+	struct { void (*handler)(int); word flags; void (*restorer)(void); word held; } action = {
+		on_signal, 0x04000000, handled, 0,
+	};
+	long self = call(GETPID, 0, 0, 0, 0, 0, 0);
+	word at, from;
+
+	must(call(SIGACTION, SIGUSR1, (long)&action, 0, sizeof(action.held), 0, 0), "rt_sigaction");
+	for (at = 0; at < rounds; at++) {
+		from = counter();
+		must(call(KILL, self, SIGUSR1, 0, 0, 0, 0), "kill");
+		took[at] = counter() - from;
+	}
+	if (signals != rounds)
+		must(-1, "a signal was not handled");
+	tell("a signal of its own, handled", rounds, 2000);
 }
 
 static void time_calls(word rounds)
@@ -617,6 +661,7 @@ void begin(word *start)
 	say();
 	time_work(ROUNDS / part, part == 1 ? 65536 : 512);
 	time_calls(ROUNDS / part);
+	time_signals(ROUNDS / part);
 	time_wakes(ROUNDS / 2 / part);
 	time_pages(2000 / part);
 	time_processes(arguments[0], environment, part == 1 ? 20 : 4, "a process made, until its maker goes on",
