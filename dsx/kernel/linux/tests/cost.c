@@ -41,7 +41,8 @@ typedef unsigned int half;
 
 enum { READ = 0, WRITE = 1, MMAP = 9, MPROTECT = 10, MUNMAP = 11, GETPPID = 110, CLONE = 56,
        EXECVE = 59, EXIT = 60, WAIT4 = 61, FUTEX = 202, SETAFFINITY = 203, GETAFFINITY = 204,
-       CLOCK = 228, EXIT_ALL = 231, OPENAT = 257, GETPID = 39, KILL = 62, SIGACTION = 13 };
+       CLOCK = 228, EXIT_ALL = 231, OPENAT = 257, GETPID = 39, KILL = 62, SIGACTION = 13,
+       PIPE = 293 };
 
 static long call(long number, long a, long b, long c, long d, long e, long f)
 {
@@ -112,7 +113,8 @@ __asm__(
 
 enum { READ = 63, WRITE = 64, MMAP = 222, MPROTECT = 226, MUNMAP = 215, GETPPID = 173, CLONE = 220,
        EXECVE = 221, EXIT = 93, WAIT4 = 260, FUTEX = 98, SETAFFINITY = 122, GETAFFINITY = 123,
-       CLOCK = 113, EXIT_ALL = 94, OPENAT = 56, GETPID = 172, KILL = 129, SIGACTION = 134 };
+       CLOCK = 113, EXIT_ALL = 94, OPENAT = 56, GETPID = 172, KILL = 129, SIGACTION = 134,
+       PIPE = 59 };
 
 static long call(long number, long a, long b, long c, long d, long e, long f)
 {
@@ -548,6 +550,48 @@ static void time_processes(char *own, char **environment, word rounds, const cha
 	}
 }
 
+/*
+ * A process made by fork has what its maker had when it was made, whatever the maker writes next,
+ * and the maker goes on with its own. The pages are in many maps that lie together, some of which
+ * nobody may write, so the maker's are taken from it as a range that its maps are only parts of.
+ */
+#define SHARED 64
+static void check_shared(void)
+{
+	char *pages = map(SHARED + 1, READ_WRITE);
+	half ends[2], status = 0;
+	word at;
+	long child;
+	char byte = 0;
+
+	for (at = 0; at < SHARED; at++)
+		*(volatile word *)(pages + at * PAGE) = at + 1;
+	for (at = 3; at < SHARED; at += 8)
+		must(call(MPROTECT, (long)(pages + at * PAGE), PAGE, READ_ONLY, 0, 0, 0), "mprotect");
+	must(call(PIPE, (long)ends, 0, 0, 0, 0, 0), "pipe2");
+	child = must(call(CLONE, SIGCHLD, 0, 0, 0, 0, 0), "fork");
+	if (!child) {
+		must(call(READ, ends[0], (long)&byte, 1, 0, 0, 0), "a byte of the maker's");
+		for (at = 0; at < SHARED; at++)
+			if (*(volatile word *)(pages + at * PAGE) != at + 1)
+				leave(1);
+		leave(ANSWER);
+	}
+	for (at = 0; at < SHARED; at++)
+		if (at % 8 != 3)
+			*(volatile word *)(pages + at * PAGE) = at + 1000;
+	/* One it had not touched before either. */
+	*(volatile word *)(pages + SHARED * PAGE) = 1;
+	must(call(WRITE, ends[1], (long)&byte, 1, 0, 0, 0), "a byte for the child");
+	must(call(WAIT4, child, (long)&status, 0, 0, 0, 0), "wait4");
+	if (status != ANSWER << 8)
+		must(-1, "a process made by fork saw what its maker wrote after");
+	for (at = 0; at < SHARED; at++)
+		if (*(volatile word *)(pages + at * PAGE) != (at % 8 != 3 ? at + 1000 : at + 1))
+			must(-1, "a process that forked lost what it wrote after");
+	must(call(MUNMAP, (long)pages, (SHARED + 1) * PAGE, 0, 0, 0, 0), "munmap");
+}
+
 /* An app's process has some thousands of pages of its own in a thousand maps or more. */
 static void grow(void)
 {
@@ -664,6 +708,7 @@ void begin(word *start)
 	time_signals(ROUNDS / part);
 	time_wakes(ROUNDS / 2 / part);
 	time_pages(2000 / part);
+	check_shared();
 	time_processes(arguments[0], environment, part == 1 ? 20 : 4, "a process made, until its maker goes on",
 		       "a process made, ended and waited for", "the same with a program run in it");
 	grow();

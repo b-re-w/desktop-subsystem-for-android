@@ -5,6 +5,7 @@
 #include <linux/spinlock_types.h>
 #include <linux/types.h>
 
+struct task_struct;
 struct xarray;
 
 /*
@@ -24,6 +25,11 @@ typedef struct {
 	unsigned long queue;
 	/* Whether a process was made by fork from this one, and may share pages with it. */
 	bool forked;
+	/*
+	 * The task that makes a process by fork from this one, once the host was told that nothing the
+	 * two share is written any more (mm/space.c), until that holds. NULL otherwise.
+	 */
+	struct task_struct *forking;
 	/*
 	 * Whether the process is a child made by fork whose maker had a device's memory mapped, and
 	 * has yet to have it mapped too (kernel/device.c).

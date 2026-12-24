@@ -195,6 +195,10 @@ pub trait Spaces: Sync {
     /// Nothing is at `guest` for `pages` pages any more.
     fn unmap(&self, space: u64, guest: u64, pages: u64);
 
+    /// The process may not write what it has in the `pages` pages from `guest` any more. Every
+    /// page stays where it is, and none comes.
+    fn read_only(&self, space: u64, guest: u64, pages: u64);
+
     /// The kernel took pages away from the space, or some of what a process may do with them,
     /// and needs it to be so now: it uses the pages for something else next. When this
     /// returns, every change before it holds for every thread of the space, also for one
@@ -739,6 +743,8 @@ impl Spaces for NoSpaces {
 
     fn unmap(&self, _space: u64, _guest: u64, _pages: u64) {}
 
+    fn read_only(&self, _space: u64, _guest: u64, _pages: u64) {}
+
     fn settle(&self, _space: u64) {}
 
     fn forget_file(&self, _file: u32) {}
@@ -922,6 +928,14 @@ impl Spaces for Recorded {
         if let Some(held) = self.record().open.get_mut(&space) {
             for page in 0..pages {
                 held.remove(&(guest + page * PAGE));
+            }
+        }
+    }
+
+    fn read_only(&self, space: u64, guest: u64, pages: u64) {
+        if let Some(held) = self.record().open.get_mut(&space) {
+            for (_, page) in held.range_mut(guest..guest + pages * PAGE) {
+                page.access = page.access.unwritten();
             }
         }
     }

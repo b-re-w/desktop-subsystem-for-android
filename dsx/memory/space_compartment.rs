@@ -413,6 +413,7 @@ impl AddressSpace {
                     self.pool.take(at)?;
                 }
                 Change::Unmap { guest, pages } => self.take(to, guest, pages)?,
+                Change::ReadOnly { guest, pages } => self.read_only(to, guest, pages)?,
             }
         }
         self.settle(to)
@@ -594,6 +595,27 @@ impl AddressSpace {
                 (was.from, run.from) != (Source::Pool, Source::Pool) || moved(*from, was)
             });
             self.leave(to, gone)?;
+        }
+        Ok(())
+    }
+
+    /// Has the process write nothing of what is attached in `pages` pages from `guest`. The pages
+    /// stay where they are, so nothing is counted, made or let go of but the views of files that
+    /// could be written.
+    fn read_only<T: Attach>(&mut self, to: &T, guest: u64, pages: u64) -> Result<(), T::Error> {
+        let written = self.attached(guest, pages).into_iter();
+        for (start, run) in written.filter(|(_, run)| run.access.write) {
+            let run = Run {
+                access: run.access.unwritten(),
+                ..run
+            };
+            if matches!(run.from, Source::File(_)) {
+                self.put(to, start, run)?;
+                continue;
+            }
+            self.attach(to, start, run)?;
+            self.runs.forget(start, run.pages);
+            self.runs.add(start, run);
         }
         Ok(())
     }

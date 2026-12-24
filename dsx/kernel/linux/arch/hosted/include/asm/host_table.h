@@ -61,6 +61,12 @@ struct hosted_host {
 	void (*space_map)(unsigned long space, unsigned long guest, unsigned long pages, unsigned long at, unsigned int access);
 	void (*space_unmap)(unsigned long space, unsigned long guest, unsigned long pages);
 	/*
+	 * The process of `space` may not write what it has in the `pages` pages from `guest` any more.
+	 * Every page stays where it is, and none comes where none is. A process that forks has this for
+	 * its own pages, wherever each of them lies.
+	 */
+	void (*space_read_only)(unsigned long space, unsigned long guest, unsigned long pages);
+	/*
 	 * A thread of a guest process, as the host runs it. guest_open gives a new one in
 	 * `space`, or 0 when the host cannot run one; guest_close ends one.
 	 *

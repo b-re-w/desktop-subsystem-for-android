@@ -990,6 +990,9 @@ impl Spaces for OneCall {
     fn unmap(&self, space: u64, guest: u64, pages: u64) {
         self.spaces.unmap(space, guest, pages)
     }
+    fn read_only(&self, space: u64, guest: u64, pages: u64) {
+        self.spaces.read_only(space, guest, pages)
+    }
     fn settle(&self, _space: u64) {}
     fn forget_file(&self, _file: u32) {}
     fn state(&self, _space: u64, _state: State) {}

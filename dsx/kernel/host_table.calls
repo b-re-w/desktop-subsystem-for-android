@@ -89,6 +89,10 @@ call space_open(queue_at: u64, queue_pages: u64) -> u64
 call space_close(space: u64, shared: u64)
 call space_map(space: u64, guest: u64, pages: u64, at: u64, access: u32)
 call space_unmap(space: u64, guest: u64, pages: u64)
+/// The process of `space` may not write what it has in the `pages` pages from `guest` any more.
+/// Every page stays where it is, and none comes where none is. A process that forks has this for
+/// its own pages, wherever each of them lies.
+call space_read_only(space: u64, guest: u64, pages: u64)
 /// A thread of a guest process, as the host runs it. guest_open gives a new one in
 /// `space`, or 0 when the host cannot run one; guest_close ends one.
 ///

@@ -43,6 +43,7 @@ int init_new_context(struct task_struct *task, struct mm_struct *mm)
 {
 	spin_lock_init(&mm->context.lock);
 	mm->context.forked = false;
+	mm->context.forking = NULL;
 	mm->context.devices_due = false;
 	INIT_LIST_HEAD(&mm->context.pieces);
 	mm->context.held = NULL;
@@ -696,9 +697,61 @@ void flush_tlb_all(void)
 	hosted_not_yet("flush_tlb_all");
 }
 
+/* The host's process writes nothing from `start` to `end` any more. */
+static void not_written(struct mm_struct *mm, unsigned long start, unsigned long end)
+{
+	if (start == end)
+		return;
+	/* Whoever read an entry before it changed has told of it by then. */
+	spin_lock(&mm->context.lock);
+	hosted_host->space_read_only(mm->context.space, start, (end - start) >> PAGE_SHIFT);
+	spin_unlock(&mm->context.lock);
+}
+
+/*
+ * A fork has taken from the tables of `mm` the right to write every page that is its child's too
+ * now. That is all it changed there, so that is all the host hears: a range at a time, however many
+ * pages are in it and wherever each of them lies. To tell it of the tables would be a call for each
+ * run of pages that lie together, also for all those that nobody could write before.
+ *
+ * Called with both address spaces locked, so that nobody else changes the entries meanwhile but for
+ * those who take pages away and say so themselves. The fork flushes all of `mm` next.
+ */
+void hosted_space_forked(struct mm_struct *mm)
+{
+	unsigned long start = 0, end = 0;
+	struct vm_area_struct *vma;
+	VMA_ITERATOR(vmi, mm, 0);
+
+	if (!mm->context.space)
+		return;
+	for_each_vma(vmi, vma) {
+		/* What is written for all who map it stays so, and these the child does not have. */
+		if (!is_cow_mapping(vma->vm_flags) ||
+		    (vma->vm_flags & (VM_DONTCOPY | VM_WIPEONFORK)))
+			continue;
+		/* It has no page of its own to write. */
+		if (!vma->anon_vma && !(vma->vm_flags & (VM_PFNMAP | VM_MIXEDMAP)))
+			continue;
+		if (vma->vm_start != end) {
+			not_written(mm, start, end);
+			start = vma->vm_start;
+		}
+		end = vma->vm_end;
+	}
+	not_written(mm, start, end);
+	mm->context.forking = current;
+}
+
 /* All of a process's memory is gone through and told of again: /proc/vmstat counts how often. */
 void flush_tlb_mm(struct mm_struct *mm)
 {
+	/* The host was told of what a fork changed: it only has to hold now. */
+	if (mm->context.forking == current) {
+		mm->context.forking = NULL;
+		hosted_host->space_settle(mm->context.space);
+		return;
+	}
 	count_vm_tlb_event(NR_TLB_LOCAL_FLUSH_ALL);
 	take_away(mm, 0, TASK_SIZE);
 }

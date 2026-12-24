@@ -2482,6 +2482,14 @@ fn space_unmap(space: u64, guest: u64, pages: u64) {
 }
 
 kernel_abi! {
+fn space_read_only(space: u64, guest: u64, pages: u64) {
+    if let (Some(spaces), Some(space)) = (spaces(), space.checked_sub(1)) {
+        spaces.read_only(space, guest, pages);
+    }
+}
+}
+
+kernel_abi! {
 fn space_settle(space: u64) {
     if let (Some(spaces), Some(space)) = (spaces(), space.checked_sub(1)) {
         spaces.settle(space);
