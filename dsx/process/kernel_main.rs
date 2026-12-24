@@ -60,8 +60,8 @@
 //! disks yet.
 //!
 //! With `--orders` the input is not the console's: each line of it is an order of whoever started
-//! this program ([`crate::orders`]), to have the guest's programs rest and go on, and to have them
-//! work faster or save power.
+//! this program ([`crate::orders`]), to have the guest's programs rest and go on, to have them work
+//! faster or save power, and to have the guest let go of what it does not use.
 //!
 //! The guest's sound, microphone, video codecs, cameras and sensors are this program's own: the
 //! guest reaches them as `audio`, `video`, `camera` and `sensors`, and this program uses the
