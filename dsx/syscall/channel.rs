@@ -519,10 +519,9 @@ impl Channel {
             true => self.shared.ring(),
             false => self.wake(Side::Kernel),
         }
-        if changes_memory {
-            self.shared.wake_mapper();
-        }
-        if self.wait(Side::Caller, late, |state| {
+        // Another thread of this process is to change its memory before the answer comes.
+        let mapped = changes_memory && self.shared.wake_mapper();
+        if self.wait(Side::Caller, mapped, late, |state| {
             state == ANSWERED || state == CLOSED
         }) == CLOSED
         {
@@ -617,7 +616,7 @@ impl Channel {
 
     fn take(&self, late: Option<(Duration, &dyn Fn())>) -> Option<Request> {
         let slot = self.slot();
-        if self.wait(Side::Kernel, late, |state| {
+        if self.wait(Side::Kernel, false, late, |state| {
             state == CALLED || state == CLOSED
         }) == CLOSED
         {
@@ -881,10 +880,12 @@ impl Channel {
     }
 
     /// Waits as `side` until the state is one `ready` accepts, and returns it. `late` is what to
-    /// do once if that takes longer than the time with it.
+    /// do once if that takes longer than the time with it. With `twice` the time awake begins again,
+    /// once, when the kernel's side is seen to have taken the request.
     fn wait(
         &self,
         side: Side,
+        twice: bool,
         mut late: Option<(Duration, &dyn Fn())>,
         ready: impl Fn(u32) -> bool,
     ) -> u32 {
@@ -894,7 +895,8 @@ impl Channel {
             return now;
         }
         if !self.spin.is_zero() {
-            let start = self.shared.now();
+            let mut start = self.shared.now();
+            let mut once_more = twice;
             loop {
                 for _ in 0..32 {
                     let now = state.load(Ordering::SeqCst);
@@ -902,6 +904,10 @@ impl Channel {
                         return now;
                     }
                     std::hint::spin_loop();
+                }
+                if once_more && state.load(Ordering::SeqCst) == TAKEN {
+                    once_more = false;
+                    start = self.shared.now();
                 }
                 if self.shared.now() - start >= self.spin {
                     break;

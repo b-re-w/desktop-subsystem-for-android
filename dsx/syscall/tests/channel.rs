@@ -300,3 +300,62 @@ fn nfr1_only_a_request_that_changes_memory_wakes_who_changes_it() {
     channel.close();
     kernel.join().unwrap();
 }
+
+/// How often a thread that makes `request` sleeps until its answer, when the kernel's side takes the
+/// request after `before` and answers it `after` that.
+#[cfg(target_os = "linux")]
+fn sleeps(request: Request, awake: Duration, before: Duration, after: Duration) -> i64 {
+    use std::sync::atomic::AtomicU32;
+    static WORD: AtomicU32 = AtomicU32::new(0);
+    let channel = Arc::new(Channel::create(awake).unwrap());
+    // SAFETY: a word of the test's own, for as long as it runs.
+    unsafe { channel.wakes(WORD.as_ptr() as u64) };
+    let caller = {
+        let channel = channel.clone();
+        std::thread::spawn(move || {
+            let slept = || {
+                // SAFETY: a zeroed value is a valid one, and it lives for the call.
+                unsafe {
+                    let mut used: libc::rusage = std::mem::zeroed();
+                    assert_eq!(libc::getrusage(libc::RUSAGE_THREAD, &mut used), 0);
+                    used.ru_nvcsw
+                }
+            };
+            let had = slept();
+            assert!(channel.request(request).is_some());
+            slept() - had
+        })
+    };
+    while !channel.asked() {
+        std::thread::yield_now();
+    }
+    std::thread::sleep(before);
+    assert!(channel.next().is_some());
+    std::thread::sleep(after);
+    channel.reply(Reply::Resume);
+    caller.join().unwrap()
+}
+
+/// What ends in a change of the memory takes the kernel's process longer than an ordinary call, so
+/// the thread stays awake as long again once the kernel has begun with it, and no longer.
+#[cfg(target_os = "linux")]
+#[test]
+fn nfr1_a_thread_waits_awake_again_once_the_kernel_works_on_its_memory() {
+    let touch = || Request::Memory {
+        address: 0x1000,
+        write: true,
+        execute: false,
+    };
+    let other = Request::Syscall(call(if cfg!(target_arch = "x86_64") {
+        110
+    } else {
+        173
+    }));
+    let [awake, before, after, long] = [2_000, 1_000, 1_500, 3_000].map(Duration::from_millis);
+    assert_eq!(sleeps(touch(), awake, before, after), 0);
+    assert!(sleeps(other, awake, before, after) > 0);
+    assert!(
+        sleeps(touch(), awake, before, long) > 0,
+        "it waits once more, not on and on"
+    );
+}

@@ -147,12 +147,14 @@ impl Shared {
         self.bell.store(bell as i32, Ordering::Relaxed);
     }
 
-    pub(crate) fn wake_mapper(&self) {
+    /// Whether there is one to wake.
+    pub(crate) fn wake_mapper(&self) -> bool {
         let word = self.mapper.load(Ordering::Relaxed);
         if word != 0 {
             // SAFETY: the word is mapped while `self` is used; the call only wakes.
             unsafe { own(libc::SYS_futex, [word, libc::FUTEX_WAKE as u64, 1, 0, 0, 0]) };
         }
+        word != 0
     }
 
     pub(crate) fn handles(&self) -> [usize; 3] {
