@@ -298,6 +298,40 @@ fn nfr5_a_process_that_does_not_answer_holds_up_no_other() {
 }
 
 #[test]
+fn fr44_a_page_freed_while_its_process_closes_is_handed_out_again_only_once_it_came() {
+    const FREED: u64 = 16 * PAGE;
+    let manner = Arc::new(Manner::default());
+    let (guests, made) = guest(&manner, &[FREED]);
+    // The process takes its time to bring the page, which a process forked from it still uses.
+    manner.silent.store(1, Ordering::SeqCst);
+    let early = std::thread::scope(|scope| {
+        let guests = &guests;
+        let space = made[0].0;
+        scope.spawn(move || guests.close(space, true));
+        manner.asked.pass();
+        let (tell, told) = mpsc::channel();
+        scope.spawn(move || {
+            // The other process frees the page, and the kernel hands it out as a new one.
+            guests.drop_pages(FREED, 1);
+            guests.owners().unwrap().set(FREED, Owner::New);
+            let _ = tell.send(());
+        });
+        let early = told.recv_timeout(Duration::from_secs(1)).is_ok();
+        manner.answers.open();
+        early
+    });
+    assert!(
+        !early,
+        "the page was handed out again while its old bytes were still to come into it"
+    );
+    assert_eq!(
+        guests.owners().unwrap().of(FREED),
+        Owner::New,
+        "the page does not read as zeros any more for whoever got it"
+    );
+}
+
+#[test]
 fn nfr5_a_process_that_says_it_applied_what_it_did_not_is_ended() {
     const PAGE_AT: u64 = 16 * PAGE;
     let manner = Arc::new(Manner::default());
