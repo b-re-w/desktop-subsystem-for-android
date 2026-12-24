@@ -1703,24 +1703,86 @@ fn fr28_the_daemons_line_tells_how_the_certificates_changed() {
     );
 }
 
+/// What Android's log says of one change of the host's roots, as its lines come: the daemon
+/// writes the certificates and says so, and only then lets the agent know, which tells the apps
+/// and says so too. The two lines stand in the log in either order all the same: the daemon's
+/// goes through the kernel's log and the agent's does not, and Android puts the two together as
+/// they reach it. So both are waited for, and not one after the other.
+struct TrustChange {
+    /// Whether there is to be a root more, and not one less.
+    added: bool,
+    written: bool,
+    told: bool,
+}
+
+impl TrustChange {
+    fn new(added: bool) -> Self {
+        TrustChange {
+            added,
+            written: false,
+            told: false,
+        }
+    }
+
+    /// Takes one more line, and says whether both have come.
+    fn hears(&mut self, line: &str) -> bool {
+        if let Some((more, fewer)) = certificates_changed(line) {
+            self.written |= if self.added { more > 0 } else { fewer > 0 };
+        }
+        if line.contains("Android trusts ") && line.contains("root certificates") {
+            let none = line.contains("trusts none ") || line.contains(" 0 added ");
+            self.told |= !(self.added && none);
+        }
+        self.written && self.told
+    }
+}
+
+#[test]
+fn fr28_a_change_of_the_roots_is_known_in_either_order_of_its_two_lines() {
+    let hears = |added: bool, lines: &[&str]| {
+        let mut change = TrustChange::new(added);
+        lines.iter().any(|line| change.hears(line))
+    };
+    let added = "12-24 21:09:51.122     0     0 W dsa-channeld: the host's root certificates: 2 added, 0 kept, 0 taken away, 0 already trusted";
+    let trusted = "12-24 21:09:51.530   976  1006 I DsaAgent: Android trusts the host's 1 added root certificates";
+    let untrusted = "12-24 21:09:57.338   976  1006 I DsaAgent: Android trusts none of the host's root certificates";
+    let taken = "12-24 21:09:57.339     0     0 W dsa-channeld: the host's root certificates: 0 added, 0 kept, 2 taken away, 0 already trusted";
+    assert!(hears(true, &[added, trusted]));
+    assert!(hears(true, &[trusted, added]));
+    assert!(hears(false, &[taken, untrusted]));
+    // As the two stood in a log of Android 17.
+    assert!(hears(false, &[untrusted, taken]));
+    // One of the two alone is not the change, nor is the other change.
+    for (change, line) in [
+        (true, added),
+        (true, trusted),
+        (false, taken),
+        (false, untrusted),
+    ] {
+        assert!(!hears(change, &[line, line]), "{line}");
+    }
+    assert!(!hears(true, &[untrusted, taken]));
+    assert!(!hears(true, &[untrusted, added]));
+    assert!(!hears(false, &[added, trusted]));
+}
+
 /// Returns once Android trusts a root more (`added`) or a root less than before, as a change
-/// on the host made after its log had `from` lines says: the daemon wrote the certificates,
-/// then the agent told the apps, and the apps have heard it.
+/// on the host made after its log had `from` lines says ([TrustChange]), and the apps have
+/// heard it.
 fn trust_changed(booted: &Booted, from: usize, added: bool) -> Result<(), String> {
-    let mut written = false;
+    let mut change = TrustChange::new(added);
     booted
         .log
-        .wait_for(from, TRUST_WAIT, |line| {
-            if let Some((more, fewer)) = certificates_changed(line) {
-                written |= if added { more > 0 } else { fewer > 0 };
-            }
-            (written && line.contains("Android trusts ") && line.contains("root certificates"))
-                .then_some(())
-        })
+        .wait_for(from, TRUST_WAIT, |line| change.hears(line).then_some(()))
         .ok_or_else(|| {
             format!(
-                "Android's certificates did not change within {} s after the host's did",
-                TRUST_WAIT.as_secs()
+                "Android's certificates did not change within {} s after the host's did ({})",
+                TRUST_WAIT.as_secs(),
+                match (change.written, change.told) {
+                    (false, false) => "neither the daemon nor the agent said so",
+                    (false, true) => "the daemon did not say so",
+                    _ => "the agent did not say so",
+                }
             )
         })?;
     booted.broadcasts_are_handled(TRUST_WAIT)
