@@ -61,12 +61,6 @@ struct hosted_host {
 	void (*space_map)(unsigned long space, unsigned long guest, unsigned long pages, unsigned long at, unsigned int access);
 	void (*space_unmap)(unsigned long space, unsigned long guest, unsigned long pages);
 	/*
-	 * The process of `space` may not write what it has in the `pages` pages from `guest` any more.
-	 * Every page stays where it is, and none comes where none is. A process that forks has this for
-	 * its own pages, wherever each of them lies.
-	 */
-	void (*space_read_only)(unsigned long space, unsigned long guest, unsigned long pages);
-	/*
 	 * A thread of a guest process, as the host runs it. guest_open gives a new one in
 	 * `space`, or 0 when the host cannot run one; guest_close ends one.
 	 *
@@ -681,12 +675,6 @@ struct hosted_host {
 	 */
 	unsigned long (*guest_wait)(unsigned long thread, unsigned long task);
 	/*
-	 * The nanoseconds guest thread `thread`, which was let go and asked, ran since the kernel last
-	 * called, as the host counted them: at `times` those in its own code, then those in the host's
-	 * kernel. No processor of the kernel's was with the thread, so no tick found it.
-	 */
-	void (*guest_ran)(unsigned long thread, unsigned long *times);
-	/*
 	 * The kernel wants guest thread `thread`, which was let go, back before it asks by itself: the
 	 * host takes it out of its code, or out of a call the host's kernel makes for it, and it asks.
 	 */
@@ -696,25 +684,6 @@ struct hosted_host {
 	 * `tasks`. How many; those left over come with the next call.
 	 */
 	unsigned long (*guests_woken)(unsigned long *tasks, unsigned long capacity);
-	/*
-	 * The nanoseconds that the host process of guest thread `thread` ran on the host's processors
-	 * until now, all its threads together, as the host counts them: 0 when it is gone. Only where
-	 * some calls pass (passes).
-	 */
-	unsigned long (*guest_clock)(unsigned long thread);
-	/*
-	 * Has the host set HOSTED_IRQ_GUEST in the first processor's word, and guests_rung give `owner`,
-	 * once the host process of guest thread `thread` ran for `at` nanoseconds (guest_clock). It does
-	 * so once, and in place of what was asked for `owner` and that process before. With 0 for `at`
-	 * it does nothing for `owner` any more. 0, or a negative error number, and then it says nothing.
-	 * Only where some calls pass (passes).
-	 */
-	long (*guest_alarm)(unsigned long thread, unsigned long owner, unsigned long at);
-	/*
-	 * The owners guest_alarm named whose time came since the kernel last called, as many as
-	 * `capacity` at `owners`. How many; those left over come with the next call.
-	 */
-	unsigned long (*guests_rung)(unsigned long *owners, unsigned long capacity);
 	/*
 	 * The process of guest thread `thread` holds the host's open file or shared object `object`
 	 * among its own descriptors, for a call device_start has the thread make with it. Its number
@@ -1029,6 +998,37 @@ struct hosted_host {
 	 * a thread that is not away. Only where some calls pass (passes).
 	 */
 	void (*guest_runs)(unsigned long thread, unsigned long *times);
+	/*
+	 * The process of `space` may not write what it has in the `pages` pages from `guest` any more.
+	 * Every page stays where it is, and none comes where none is. A process that forks has this for
+	 * its own pages, wherever each of them lies.
+	 */
+	void (*space_read_only)(unsigned long space, unsigned long guest, unsigned long pages);
+	/*
+	 * The nanoseconds guest thread `thread`, which was let go and asked, ran since the kernel last
+	 * called, as the host counted them: at `times` those in its own code, then those in the host's
+	 * kernel. No processor of the kernel's was with the thread, so no tick found it.
+	 */
+	void (*guest_ran)(unsigned long thread, unsigned long *times);
+	/*
+	 * The nanoseconds that the host process of guest thread `thread` ran on the host's processors
+	 * until now, all its threads together, as the host counts them: 0 when it is gone. Only where
+	 * some calls pass (passes).
+	 */
+	unsigned long (*guest_clock)(unsigned long thread);
+	/*
+	 * Has the host set HOSTED_IRQ_GUEST in the first processor's word, and guests_rung give `owner`,
+	 * once the host process of guest thread `thread` ran for `at` nanoseconds (guest_clock). It does
+	 * so once, and in place of what was asked for `owner` and that process before. With 0 for `at`
+	 * it does nothing for `owner` any more. 0, or a negative error number, and then it says nothing.
+	 * Only where some calls pass (passes).
+	 */
+	long (*guest_alarm)(unsigned long thread, unsigned long owner, unsigned long at);
+	/*
+	 * The owners guest_alarm named whose time came since the kernel last called, as many as
+	 * `capacity` at `owners`. How many; those left over come with the next call.
+	 */
+	unsigned long (*guests_rung)(unsigned long *owners, unsigned long capacity);
 };
 
 #endif

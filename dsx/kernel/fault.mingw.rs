@@ -158,17 +158,34 @@ unsafe extern "system" fn unhandled(exception: *const EXCEPTION_POINTERS) -> i32
     // SAFETY: as in `taken`.
     let (record, context) =
         unsafe { (&*(*exception).ExceptionRecord, &*(*exception).ContextRecord) };
-    // On a thread that is in the kernel it was told already (`leave`).
-    if crate::start::entered_from() == 0 {
-        tell(record, context);
+    // On a thread that is in the kernel it was told already, and heard of (`leave`).
+    if ends_at_once(record) {
+        return CONTINUE_SEARCH;
     }
-    // After those words: who hears may wait there until somebody ends the process.
+    tell(record, context);
+    // SAFETY: the exception is the one this was given.
+    unsafe { pass_on(exception) }
+}
+
+/// Whether an error of the host's code ends the process without the system asking [`unhandled`]:
+/// one on a thread that is in the kernel.
+fn ends_at_once(record: &EXCEPTION_RECORD) -> bool {
+    is_error(record) && crate::start::entered_from() != 0
+}
+
+/// Has who had the unhandled exceptions before hear of this one, and gives its answer. It may
+/// wait there until somebody ends the process, so it hears after the last words.
+///
+/// # Safety
+///
+/// `exception` is as the system gives it to a filter.
+unsafe fn pass_on(exception: *const EXCEPTION_POINTERS) -> i32 {
     let before = BEFORE.load(Ordering::Acquire);
     // SAFETY: the word is null, which is `None`, or what the system gave as the filter it had.
     let before =
         unsafe { std::mem::transmute::<*mut c_void, LPTOP_LEVEL_EXCEPTION_FILTER>(before) };
     match before {
-        // SAFETY: the exception is the one this was given.
+        // SAFETY: the caller's promise is passed on.
         Some(before) => unsafe { before(exception) },
         None => CONTINUE_SEARCH,
     }
@@ -179,7 +196,11 @@ fn is_error(record: &EXCEPTION_RECORD) -> bool {
     const ERROR: u32 = 0xc000_0000;
     const SOMEBODYS: u32 = 0x2000_0000;
     let code = record.ExceptionCode as u32;
-    code & (ERROR | SOMEBODYS) == ERROR || record.ExceptionCode == EXCEPTION_BREAKPOINT
+    code & (ERROR | SOMEBODYS) == ERROR
+        || matches!(
+            record.ExceptionCode,
+            EXCEPTION_BREAKPOINT | EXCEPTION_SINGLE_STEP
+        )
 }
 
 /// Writes what the exception was to the standard error, and what is on the thread's stack.
@@ -282,8 +303,14 @@ fn leave(to: Option<u64>, record: &EXCEPTION_RECORD, context: &mut CONTEXT) -> i
             CONTINUE_EXECUTION
         }
         None => {
-            if is_error(record) && crate::start::entered_from() != 0 {
+            if ends_at_once(record) {
                 tell(record, context);
+                let exception = EXCEPTION_POINTERS {
+                    ExceptionRecord: std::ptr::from_ref(record).cast_mut(),
+                    ContextRecord: context,
+                };
+                // SAFETY: both live until this returns. The process ends whatever the answer is.
+                unsafe { pass_on(&exception) };
             }
             CONTINUE_SEARCH
         }
