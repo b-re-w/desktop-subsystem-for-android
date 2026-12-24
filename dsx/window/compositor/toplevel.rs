@@ -499,7 +499,11 @@ impl Toplevel {
         reported
     }
 
-    /// The size `given` is of the window's pixels.
+    /// The size `given` is of the window's pixels. A window that keeps its shape has it wherever
+    /// it may be smaller than its place. Maximized it may not (xdg-shell has the window be
+    /// exactly the size it is given, or ends the program's connection), so it is that size with
+    /// its frame in the middle. Windows keeps such a window smaller than its place instead,
+    /// because there a window may choose its size while it is maximized (`WM_WINDOWPOSCHANGING`).
     fn size_of(&self, given: Given) -> (u32, u32) {
         let size = self.to_pixels(given.logical);
         match self.aspect.filter(|_| given.fits) {
