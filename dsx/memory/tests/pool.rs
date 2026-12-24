@@ -386,8 +386,8 @@ fn nfr1_a_pieces_commit_goes_back_when_the_last_process_lets_go_of_it() {
     for &one in &watched {
         assert_eq!(
             handles(one),
-            3,
-            "the maker's, the process's and the watcher's"
+            2,
+            "the maker's and the watcher's: the process has a view and no handle"
         );
     }
     assert_eq!(mapped(&there, PIECES), PIECES as usize);
@@ -396,12 +396,13 @@ fn nfr1_a_pieces_commit_goes_back_when_the_last_process_lets_go_of_it() {
     assert_eq!(pool.committed(), 0);
     assert_eq!(mapped(&pool, PIECES), 0, "the maker has no view left");
     for &one in &watched {
-        assert_eq!(
-            handles(one),
-            2,
-            "the process that was given it still holds it"
-        );
+        assert_eq!(handles(one), 1, "the maker closed its own");
     }
+    assert_eq!(
+        mapped(&there, PIECES),
+        PIECES as usize,
+        "the process that was given them still has them"
+    );
     let mut read = [1; 1];
     there.read(VIEW, &mut read).unwrap();
     assert_eq!(read, [0]);
@@ -524,29 +525,4 @@ fn handles(handle: HANDLE) -> u32 {
     };
     assert_eq!(status, 0);
     about.HandleCount
-}
-
-/// A piece kept without a view takes part in the free range around it, so taking a neighbour
-/// back, or showing the piece again, finds the addresses as the host has them.
-#[test]
-fn fr48_a_hidden_piece_lets_its_neighbours_come_and_go() {
-    let pool = Pool::create(8 * VIEW).unwrap();
-    pool.commit(0, 8 * VIEW).unwrap();
-    pool.write(3 * VIEW, b"three").unwrap();
-    let there = Pool::open(pool.len()).unwrap();
-    give(&pool, &there, VIEW);
-    give(&pool, &there, 3 * VIEW);
-    there.hide(3 * VIEW).unwrap();
-    assert_eq!(mapped(&there, 8), 1);
-    there.take(VIEW).unwrap();
-    assert_eq!(mapped(&there, 8), 0);
-    give(&pool, &there, 2 * VIEW);
-    let mut read = [0; 5];
-    there.read(3 * VIEW, &mut read).unwrap();
-    assert_eq!(&read, b"three", "shown again beside a new neighbour");
-    there.hide(2 * VIEW).unwrap();
-    there.hide(3 * VIEW).unwrap();
-    there.take(3 * VIEW).unwrap();
-    there.take(2 * VIEW).unwrap();
-    assert_eq!(mapped(&there, 8), 0);
 }

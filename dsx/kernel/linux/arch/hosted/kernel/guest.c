@@ -16,6 +16,7 @@
 #include <linux/sched/task.h>
 #include <linux/seccomp.h>
 #include <linux/signal.h>
+#include <linux/sizes.h>
 #include <linux/stddef.h>
 #include <linux/uaccess.h>
 
@@ -26,6 +27,7 @@
 #include <asm/own.h>
 #include <asm/pass.h>
 #include <asm/processor.h>
+#include <asm/refused.h>
 #include <asm/syscall.h>
 #include <asm/unistd.h>
 
@@ -183,11 +185,20 @@ static void guest_memory(struct pt_regs *regs, const struct hosted_left *left)
 {
 	void __user *address = (void __user *)left->address;
 	struct thread_struct *thread = &current->thread;
+	unsigned int access = left->detail & ~HOSTED_ACCESS_REFUSED;
 	int error = -EFAULT;
 
+	/* The page may be mapped already, and the fault below then has the host attach it again. */
+	if (left->detail & HOSTED_ACCESS_REFUSED) {
+		struct hosted_refusal refusal = {};
+
+		while (hosted_room(SZ_64K) != HOSTED_ROOM_THERE)
+			if (!hosted_refusal_step(GFP_HIGHUSER_MOVABLE, 0, &refusal))
+				return;
+	}
 	/* Outside the addresses a process has, there is nothing the kernel could bring. */
 	if (left->address >= hosted_user_start && left->address < hosted_user_end)
-		error = hosted_user_fault(left->address, left->detail, true);
+		error = hosted_user_fault(left->address, access, true);
 	if (!error)
 		return;
 	/*
@@ -195,7 +206,7 @@ static void guest_memory(struct pt_regs *regs, const struct hosted_left *left)
 	 * that found its page is none, for the handler of a later signal and for the probes, which
 	 * tell by this whether an instruction they moved had an exception of its own.
 	 */
-	hosted_note_memory_fault(thread, left->address, left->detail, error == -EACCES);
+	hosted_note_memory_fault(thread, left->address, access, error == -EACCES);
 	switch (error) {
 	case -ENOMEM:
 		pagefault_out_of_memory();
@@ -307,6 +318,34 @@ static bool take_extended(struct thread_struct *thread)
 	return taken;
 }
 
+/*
+ * Has the host run a thread for the task. A process it cannot start for want of memory is started
+ * once the kernel made room; one it cannot start with memory there is not.
+ */
+static bool open_thread(struct thread_struct *thread)
+{
+	/* What a host process takes until it runs, about. */
+	const unsigned long length = SZ_4M;
+	struct hosted_refusal refusal = {};
+	bool again = false;
+
+	for (;;) {
+		thread->guest = hosted_host->guest_open(current->mm->context.space);
+		if (thread->guest)
+			return hosted_host_thread_pages() && take_extended(thread);
+		while (hosted_room(length) != HOSTED_ROOM_THERE) {
+			again = false;
+			if (!hosted_refusal_step(GFP_KERNEL, 0, &refusal) ||
+			    fatal_signal_pending(current))
+				return false;
+		}
+		/* There was memory for it. Somebody else may have had it, but not twice. */
+		if (again)
+			return false;
+		again = true;
+	}
+}
+
 void hosted_guest(void)
 {
 	struct thread_struct *thread = &current->thread;
@@ -326,8 +365,7 @@ void hosted_guest(void)
 		 * in between is kept, and the host returns from the run at once for it.
 		 */
 		if (!thread->guest) {
-			thread->guest = hosted_host->guest_open(current->mm->context.space);
-			if (!thread->guest || !hosted_host_thread_pages() || !take_extended(thread)) {
+			if (!open_thread(thread)) {
 				pr_err("hosted: the host cannot run a thread of this process\n");
 				do_group_exit(SIGKILL);
 			}
@@ -389,8 +427,12 @@ run:
 		thread->broken_off = left.reason == HOSTED_LEFT_INTERRUPT;
 		local_irq_enable();
 		thread->broken_off = false;
-		/* The program ran, if only to be broken off: pages it lent may be back now. */
-		if (unlikely(READ_ONCE(thread->home_left)))
+		/*
+		 * The program ran, if only to be broken off: pages it lent may be back now. One that
+		 * the host let go only begins to run, and the look is work the task would take it back
+		 * for at once: it comes when the thread asks for something.
+		 */
+		if (left.reason != HOSTED_LEFT_AWAY && unlikely(READ_ONCE(thread->home_left)))
 			hosted_look_home();
 
 		/* No system call: what reads the registers finds that in the call's number. */

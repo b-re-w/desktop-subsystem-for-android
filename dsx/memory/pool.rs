@@ -182,7 +182,7 @@ impl Pool {
     }
 
     /// Maps the piece whose handle is `handle` where the piece that holds `at` goes, in place of
-    /// what this process had there.
+    /// what this process had there, and closes the handle: the view alone keeps the piece.
     ///
     /// # Safety
     ///
@@ -195,28 +195,31 @@ impl Pool {
         unsafe { self.host.give(at, handle) }
     }
 
-    /// Has the views of the pieces this process was given in the `len` bytes from `at` be there,
-    /// after they went because nothing was attached from them ([`Pool::hide`]).
+    /// Whether this process was given the piece that holds `at`, and has it. Never in the maker.
     #[cfg(windows)]
-    pub fn show(&self, at: u64, len: u64) -> Result<()> {
-        self.check(at, len)?;
-        self.host.show(at, len)
+    pub(crate) fn has_given(&self, at: u64) -> bool {
+        self.host.has_given(at)
     }
 
-    /// Takes away this process's view of the piece that holds `at`, which it keeps: nothing is
-    /// attached from it any more. The maker's views stay, and so do pinned ones.
+    /// Where each piece is that this process was given and has. None in the maker.
     #[cfg(windows)]
-    pub fn hide(&self, at: u64) -> Result<()> {
-        self.check(at, 1)?;
-        self.host.hide(at)
+    pub(crate) fn given(&self) -> Vec<u64> {
+        self.host.given()
     }
 
-    /// Keeps the views of the pieces in the `len` bytes from `at` there, attached or not, until
+    /// Whether a queue of changes is read in the piece that holds `at` ([`Pool::pin`]).
+    #[cfg(windows)]
+    pub(crate) fn is_pinned(&self, at: u64) -> bool {
+        self.host.is_pinned(at)
+    }
+
+    /// Says that the pieces in the `len` bytes from `at` are used, attached or not, until
     /// [`Pool::unpin`] says so as often.
     #[cfg(windows)]
     pub fn pin(&self, at: u64, len: u64) -> Result<()> {
         self.check(at, len)?;
-        self.host.pin(at, len)
+        self.host.pin(at, len);
+        Ok(())
     }
 
     /// Undoes one [`Pool::pin`] of the same bytes.
@@ -796,8 +799,6 @@ impl Pool {
     /// Copies the committed bytes at `at` out of the pool.
     pub fn read(&self, at: u64, into: &mut [u8]) -> Result<()> {
         self.check(at, into.len() as u64)?;
-        #[cfg(windows)]
-        self.host.show(at, into.len() as u64)?;
         // SAFETY: the range is inside the view; the caller names committed pages. Guest code
         // may change them meanwhile, and a copy of raw bytes takes whatever is there.
         unsafe { std::ptr::copy(self.address(at), into.as_mut_ptr(), into.len()) };
@@ -807,8 +808,6 @@ impl Pool {
     /// Copies `from` into the committed bytes at `at`.
     pub fn write(&self, at: u64, from: &[u8]) -> Result<()> {
         self.check(at, from.len() as u64)?;
-        #[cfg(windows)]
-        self.host.show(at, from.len() as u64)?;
         // SAFETY: as in `read`.
         unsafe { std::ptr::copy(from.as_ptr(), self.address(at), from.len()) };
         Ok(())

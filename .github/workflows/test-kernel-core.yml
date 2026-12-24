@@ -1415,10 +1415,39 @@ jobs:
             tail -n 24 "$RUNNER_TEMP/tests.txt"
             exit 1
           fi
+          # A page the host refused memory for never leaves the allocator, and what may not fail
+          # ends the program that is needed least.
+          if ! grep -a "hosted_refused: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "the kernel used memory the host had refused, or did not make room for it" >&2
+            grep -a "hosted_refused" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
+          # No trace has buffers before somebody turns it on.
+          if ! grep -a "hosted_drm_trace: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "a trace had buffers before it was turned on, or the graphics devices' had none after" >&2
+            grep -a "hosted_drm_trace" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
           # Free pages between pages in use go back once much of the memory of processes ended.
           if ! grep -a "hosted_small: PASSED" "$RUNNER_TEMP/tests.txt"; then
             echo "small free blocks did not go back to the host" >&2
             grep -a "hosted_small" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
+          # The processors of one group of the host share a cache, which worker threads are kept by.
+          if ! grep -a "hosted_groups: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "the processors do not share caches as the host groups them" >&2
+            grep -a "hosted_groups" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
+          # A page table that became empty goes back while its process runs.
+          if ! grep -a "hosted_table: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "an empty page table stayed, or its memory did not go back" >&2
+            grep -a "hosted_table" "$RUNNER_TEMP/tests.txt" || true
             tail -n 24 "$RUNNER_TEMP/tests.txt"
             exit 1
           fi

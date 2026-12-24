@@ -40,6 +40,7 @@
 
 #include <asm/host.h>
 #include <asm/hosted_link.h>
+#include <asm/refused.h>
 
 #include "link.h"
 #include "names.h"
@@ -122,10 +123,13 @@ int hosted_link_ready(struct page *page)
 {
 	const unsigned long *ready = hosted_host->memory_ready;
 	unsigned long at = round_down(page_to_phys(page), HOSTED_SHARE_PIECE);
+	struct hosted_refusal refusal = {};
 
 	if (!ready || test_bit(at >> HOSTED_READY_SHIFT, ready))
 		return 0;
-	hosted_host->memory_commit(at, HOSTED_SHARE_PIECE);
+	while (!hosted_commit(at, HOSTED_SHARE_PIECE))
+		if (!hosted_refusal_step(GFP_KERNEL, 0, &refusal))
+			return -ENOMEM;
 	return test_bit(at >> HOSTED_READY_SHIFT, ready) ? 0 : -ENOMEM;
 }
 

@@ -49,6 +49,13 @@
  * use at once since the start, in blocks of the largest size, for the blocks that were used are
  * used again before others, and the kernel's end gives it back.
  *
+ * The host may have no memory left for records. The split cannot wait for some, so the records of
+ * one such block, the next to be split, are there before it is: what the host promised for them is
+ * 64 KiB, and takes no memory until they are written. When the host refuses those of the one after
+ * it, the blocks whose records are not there leave the allocator's lists: it then finds no more
+ * memory than the kernel can use, and goes on as it does when memory runs out. They come back once
+ * the host has some (hosted_records_again()).
+ *
  * A host that has all of it there from the start (memory_ready is NULL) is only told what goes back.
  *
  * A record page that is new, or whose memory the host took, holds either what it held or zeros. A
@@ -74,6 +81,7 @@
 
 #include <asm/host.h>
 #include <asm/records.h>
+#include <asm/refused.h>
 
 #include "../../../mm/internal.h"
 
@@ -93,6 +101,17 @@ static unsigned long *walked __ro_after_init;
  */
 static unsigned long used_to;
 
+#define NO_BLOCK	ULONG_MAX
+
+/* The block nobody used whose records are there already, as it is the next. Under the zone's lock. */
+static unsigned long ahead = NO_BLOCK;
+/* Every block was used once: each has its records. Likewise. */
+static bool none_left;
+/* The free blocks whose records the host has no memory for, off the allocator's lists, likewise. */
+static LIST_HEAD(withheld);
+/* The zone they are of: all memory is of one. */
+static struct zone *withheld_from;
+
 /* Whether something reads a record of a page that is free or being allocated in full. */
 static bool records_are_read(void)
 {
@@ -111,36 +130,40 @@ static unsigned long address_of(unsigned long index)
 	return (unsigned long)vmemmap + (index << PAGE_SHIFT);
 }
 
-/* Has the pages of records from `at` to before `end` be there. */
-static void bring_pages(unsigned long at, unsigned long end)
+/* Has the pages of records from `at` to before `end` be there. False when the host refuses some. */
+static bool bring_pages(unsigned long at, unsigned long end)
 {
 	unsigned long from;
+	bool all = true;
 
 	for (from = find_next_zero_bit(there, end, at); from < end;
 	     from = find_next_zero_bit(there, end, at)) {
 		at = find_next_bit(there, end, from);
-		/* A host that has no more to give refuses the kernel's touch, which ends it. */
-		if (!hosted_host->kernel_commit(address_of(from), (at - from) << PAGE_SHIFT))
+		if (!hosted_commit_records(address_of(from), (at - from) << PAGE_SHIFT)) {
+			all = false;
 			continue;
+		}
 		smp_mb__before_atomic();
 		for (; from < at; from++)
 			set_bit(from, there);
 	}
 	/* What is there is read after this. */
 	smp_rmb();
+	return all;
 }
 
 /*
  * Has all records of the blocks of the largest size that `count` pages from page `pfn` are in be
  * there.
  */
-static void bring(unsigned long pfn, unsigned long count)
+static bool bring(unsigned long pfn, unsigned long count)
 {
 	unsigned long start = ALIGN_DOWN(pfn, MAX_ORDER_NR_PAGES);
 	unsigned long end = min(ALIGN(pfn + count, MAX_ORDER_NR_PAGES), covered);
 
-	if (there && start < end)
-		bring_pages(page_of(start), page_of(end - 1) + 1);
+	if (!there || start >= end)
+		return true;
+	return bring_pages(page_of(start), page_of(end - 1) + 1);
 }
 
 /* Has the first record of the free block of the largest size at page `pfn` be there. */
@@ -176,16 +199,17 @@ static void records_in_use(long blocks)
 /*
  * Has the records of `count` pages from page `pfn` be there before they are used, with those of the
  * blocks of the largest size that the pages are in. Whole page blocks of the pages can be walked
- * from then on.
+ * from then on. False when the host has no memory for some of them.
  */
-void hosted_records_commit(unsigned long pfn, unsigned long count)
+bool hosted_records_commit(unsigned long pfn, unsigned long count)
 {
 	unsigned long block;
+	bool all;
 
 	if (pfn >= covered)
-		return;
+		return true;
 	count = min(count, covered - pfn);
-	bring(pfn, count);
+	all = bring(pfn, count);
 	for (; count >= pageblock_nr_pages; pfn += pageblock_nr_pages, count -= pageblock_nr_pages) {
 		block = pfn >> pageblock_order;
 		if (test_bit(block, walked) || !block_there(pfn))
@@ -194,6 +218,7 @@ void hosted_records_commit(unsigned long pfn, unsigned long count)
 		if (!test_and_set_bit(block, walked))
 			records_in_use(1);
 	}
+	return all;
 }
 
 /* Has the records of the whole page block that page `pfn` is in be there. */
@@ -231,7 +256,8 @@ int __init hosted_records_start(unsigned long pages)
 	}
 	/* The kernel counts those of all memory as it lays them out (sparse_init()). */
 	records_in_use(-(long)(covered >> pageblock_order));
-	hosted_records_commit(0, PAGES_PER_SECTION);
+	if (!hosted_records_commit(0, PAGES_PER_SECTION))
+		return -ENOMEM;
 	/* Freeing the last pages looks for free ones after them to join. */
 	if (!IS_ALIGNED(pages, MAX_ORDER_NR_PAGES))
 		hosted_records_commit(pages, 1);
@@ -312,10 +338,13 @@ struct page *__wrap_pfn_to_online_page(unsigned long pfn)
  * Page blocks are about to be isolated, which goes through every record of theirs, and looks for a
  * free block they are inside from where the largest one could begin.
  */
-static void commit_around(unsigned long start, unsigned long end)
+static bool commit_around(unsigned long start, unsigned long end)
 {
+	/* What is off the allocator's lists cannot be isolated on them. */
+	if (!hosted_records_again() && !list_empty_careful(&withheld))
+		return false;
 	start = ALIGN_DOWN(start, MAX_ORDER_NR_PAGES);
-	hosted_records_commit(start, ALIGN(end, MAX_ORDER_NR_PAGES) - start);
+	return hosted_records_commit(start, ALIGN(end, MAX_ORDER_NR_PAGES) - start);
 }
 #endif
 
@@ -327,11 +356,11 @@ int __wrap_start_isolate_page_range(unsigned long start_pfn, unsigned long end_p
 int __wrap_start_isolate_page_range(unsigned long start_pfn, unsigned long end_pfn,
 				    enum pb_isolate_mode mode)
 {
-	int error;
+	int error = -ENOMEM;
 
 	atomic_inc(&taking_away);
-	commit_around(start_pfn, end_pfn);
-	error = __real_start_isolate_page_range(start_pfn, end_pfn, mode);
+	if (commit_around(start_pfn, end_pfn))
+		error = __real_start_isolate_page_range(start_pfn, end_pfn, mode);
 	atomic_dec(&taking_away);
 	return error;
 }
@@ -346,15 +375,126 @@ int __wrap_offline_pages(unsigned long start_pfn, unsigned long nr_pages, struct
 int __wrap_offline_pages(unsigned long start_pfn, unsigned long nr_pages, struct zone *zone,
 			 struct memory_group *group)
 {
-	int error;
+	int error = -ENOMEM;
 
 	atomic_inc(&taking_away);
-	commit_around(start_pfn, start_pfn + nr_pages);
-	error = __real_offline_pages(start_pfn, nr_pages, zone, group);
+	if (commit_around(start_pfn, start_pfn + nr_pages))
+		error = __real_offline_pages(start_pfn, nr_pages, zone, group);
 	atomic_dec(&taking_away);
 	return error;
 }
 #endif
+
+/* Whether the free block of the largest size that begins at `page` is one nobody used. */
+static bool never_used(struct page *page)
+{
+	unsigned long pfn = page_to_pfn(page);
+
+	return pfn < covered && test_bit_acquire(page_of(pfn), there) &&
+	       (pfn == READ_ONCE(ahead) || !block_there(pfn)) && PageBuddy(page) &&
+	       buddy_order(page) == MAX_PAGE_ORDER;
+}
+
+/* `blocks` more free blocks of the largest size are on the allocator's lists, or less. */
+static void count_blocks(struct zone *zone, long blocks)
+{
+	zone->free_area[MAX_PAGE_ORDER].nr_free += blocks;
+	__mod_zone_page_state(zone, NR_FREE_PAGES, blocks * MAX_ORDER_NR_PAGES);
+	__mod_zone_page_state(zone, NR_FREE_PAGES_BLOCKS, blocks * MAX_ORDER_NR_PAGES);
+}
+
+/* Takes the free blocks without records off the allocator's lists. With the zone's lock. */
+static void withhold(struct zone *zone)
+{
+	struct free_area *area = &zone->free_area[MAX_PAGE_ORDER];
+	struct page *page, *next;
+	long blocks = 0;
+	int type;
+
+	for (type = 0; type < MIGRATE_PCPTYPES; type++) {
+		list_for_each_entry_safe(page, next, &area->free_list[type], buddy_list) {
+			if (!never_used(page))
+				continue;
+			list_move_tail(&page->buddy_list, &withheld);
+			blocks++;
+		}
+	}
+	withheld_from = zone;
+	count_blocks(zone, -blocks);
+	pr_warn_ratelimited("hosted: the host has no memory for the records of %ld more blocks\n",
+			    blocks);
+}
+
+/*
+ * The block of the largest size at page `pfn` is in use from here on, with the zone's lock. If it
+ * was the next one, the one after it is: the first of its kind on the lists, since the allocator
+ * takes them in order. Those before it on its list were freed, so this looks at few.
+ */
+static void look_ahead(struct zone *zone, unsigned long pfn)
+{
+	struct free_area *area = &zone->free_area[MAX_PAGE_ORDER];
+	struct page *page;
+	int type;
+
+	if (!there || none_left || (ahead != NO_BLOCK && ahead != pfn) || !list_empty(&withheld))
+		return;
+	WRITE_ONCE(ahead, NO_BLOCK);
+	for (type = 0; type < MIGRATE_PCPTYPES; type++) {
+		list_for_each_entry(page, &area->free_list[type], buddy_list) {
+			if (!never_used(page))
+				continue;
+			if (bring(page_to_pfn(page), 1))
+				WRITE_ONCE(ahead, page_to_pfn(page));
+			else
+				withhold(zone);
+			return;
+		}
+	}
+	none_left = true;
+}
+
+/*
+ * Puts the blocks that withhold() took back on the allocator's lists if the host has memory for
+ * records again. How many pages came back. From any context.
+ */
+unsigned long hosted_records_again(void)
+{
+	unsigned long flags, pfn;
+	struct page *page, *next;
+	struct zone *zone;
+	long blocks = 0;
+
+	if (list_empty_careful(&withheld))
+		return 0;
+	zone = withheld_from;
+	spin_lock_irqsave(&zone->lock, flags);
+	if (list_empty(&withheld))
+		goto unlock;
+	pfn = page_to_pfn(list_first_entry(&withheld, struct page, buddy_list));
+	if (!bring(pfn, 1))
+		goto unlock;
+	WRITE_ONCE(ahead, pfn);
+	list_for_each_entry_safe(page, next, &withheld, buddy_list) {
+		list_move_tail(&page->buddy_list,
+			       &zone->free_area[MAX_PAGE_ORDER]
+					.free_list[get_pageblock_migratetype(page)]);
+		blocks++;
+	}
+	count_blocks(zone, blocks);
+unlock:
+	spin_unlock_irqrestore(&zone->lock, flags);
+	return blocks * MAX_ORDER_NR_PAGES;
+}
+
+/*
+ * The records of a block that is in use already are not there, and there is no way back from here.
+ * Only two processors that take whole blocks at once, as the host refuses, come to this.
+ */
+static void no_records(unsigned long pfn)
+{
+	panic("hosted: the host refuses memory for the records of the block at page %#lx, which is in use\n",
+	      pfn);
+}
 
 /*
  * The allocator asks this of each half it is about to put back as it splits a block, before it
@@ -368,8 +508,13 @@ int __wrap_offline_pages(unsigned long start_pfn, unsigned long nr_pages, struct
 bool __wrap___set_page_guard(struct zone *zone, struct page *page, unsigned int order);
 bool __wrap___set_page_guard(struct zone *zone, struct page *page, unsigned int order)
 {
-	if (order == MAX_PAGE_ORDER - 1)
-		bring(page_to_pfn(page), 1);
+	if (order == MAX_PAGE_ORDER - 1) {
+		unsigned long pfn = ALIGN_DOWN(page_to_pfn(page), MAX_ORDER_NR_PAGES);
+
+		if (!bring(pfn, 1))
+			no_records(pfn);
+		look_ahead(zone, pfn);
+	}
 	if (order == pageblock_order - 1)
 		commit_block(page_to_pfn(page));
 	return false;
@@ -378,12 +523,12 @@ bool __wrap___set_page_guard(struct zone *zone, struct page *page, unsigned int 
 /*
  * The free block of 2^`order` pages at `page` is about to leave the allocator's lists for another
  * reason than an allocation, which goes through its records right then. The caller has the zone's
- * lock. Those of a block that is smaller than the largest are there.
+ * lock. Those of a block that is smaller than the largest are there. False when the host has no
+ * memory for them.
  */
-void hosted_records_isolate(struct page *page, unsigned int order)
+bool hosted_records_isolate(struct page *page, unsigned int order)
 {
-	if (order == MAX_PAGE_ORDER)
-		bring(page_to_pfn(page), 1);
+	return order != MAX_PAGE_ORDER || bring(page_to_pfn(page), 1);
 }
 
 /* The records of memory that is in use as the kernel starts are written now. */
@@ -454,15 +599,6 @@ void __init __wrap_memblock_free_all(void)
 		node->first_deferred_pfn = ULONG_MAX;
 }
 
-/* Whether the free block of the largest size that begins at `page` is one nobody used. */
-static bool never_used(struct page *page)
-{
-	unsigned long pfn = page_to_pfn(page);
-
-	return test_bit_acquire(page_of(pfn), there) && !block_there(pfn) && PageBuddy(page) &&
-	       buddy_order(page) == MAX_PAGE_ORDER;
-}
-
 /*
  * The host has nothing behind the memory of a block that nobody used, so it need not be told of it:
  * the block is marked as one it was told of. That is once reporting has started, whose first look at
@@ -506,10 +642,12 @@ void hosted_records_put_back(struct page *page)
 	struct page *block = pfn_to_page(pfn);
 	struct page *unused;
 
-	if (!there || pfn >= covered || !block_there(pfn) || !PageBuddy(block) ||
+	/* With some off the lists nobody used is on them, and this block could join those. */
+	if (!there || pfn >= covered || pfn == ahead || !list_empty(&withheld) ||
+	    !block_there(pfn) || !PageBuddy(block) ||
 	    buddy_order(block) != MAX_PAGE_ORDER)
 		return;
-	while (used_to < covered && block_there(used_to))
+	while (used_to < covered && used_to != ahead && block_there(used_to))
 		used_to += MAX_ORDER_NR_PAGES;
 	if (used_to >= covered)
 		return;
@@ -523,11 +661,18 @@ void hosted_records_put_back(struct page *page)
 void hosted_records_ready(struct page *page, unsigned int order)
 {
 	unsigned long count = 1UL << order;
-	unsigned long i;
+	unsigned long flags, i;
+	struct zone *zone;
 
 	/* Those of a smaller block are there, and its page block can be walked, since the split. */
-	if (order >= pageblock_order)
-		hosted_records_commit(page_to_pfn(page), count);
+	if (order >= pageblock_order && !hosted_records_commit(page_to_pfn(page), count))
+		no_records(page_to_pfn(page));
+	if (order == MAX_PAGE_ORDER && page_to_pfn(page) == READ_ONCE(ahead)) {
+		zone = page_zone(page);
+		spin_lock_irqsave(&zone->lock, flags);
+		look_ahead(zone, page_to_pfn(page));
+		spin_unlock_irqrestore(&zone->lock, flags);
+	}
 	for (i = 0; i < count; i++)
 		if (!data_race(page[i].page_type))
 			atomic_set(&page[i]._mapcount, -1);
@@ -561,5 +706,10 @@ unsigned long hosted_records_test_missing(void)
 		}
 	}
 	return missing;
+}
+
+bool hosted_records_test_withheld(void)
+{
+	return !list_empty_careful(&withheld);
 }
 #endif

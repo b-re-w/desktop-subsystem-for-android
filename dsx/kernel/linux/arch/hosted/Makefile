@@ -84,6 +84,15 @@ LDFLAGS_vmlinux += --wrap=task_current_syscall
 # program, in mm/own.c.
 LDFLAGS_vmlinux += --wrap=iov_iter_get_pages2 --wrap=iov_iter_get_pages_alloc2
 
+# A page the kernel filled for one process, as that process first maps it, goes into the process's
+# memory: its copy of a page of a file, or one userfaultfd brings it. In mm/own.c.
+LDFLAGS_vmlinux += --wrap=folio_add_new_anon_rmap
+
+# The trace of the graphics devices is made when its parameter is set, in kernel/drm_trace.c.
+ifeq ($(CONFIG_DRM)$(CONFIG_TRACING),yy)
+LDFLAGS_vmlinux += --wrap=drm_trace_init --wrap=param_ops_ulong
+endif
+
 # The memory programs are told of is the host's, which counts the memory of every guest process:
 # who asks how much there is and how much is free gets the host's figures, in mm/pressure.c.
 LDFLAGS_vmlinux += --wrap=si_meminfo --wrap=si_mem_available
@@ -116,6 +125,20 @@ LDFLAGS_vmlinux += --wrap=start_isolate_page_range
 endif
 ifdef CONFIG_MEMORY_HOTREMOVE
 LDFLAGS_vmlinux += --wrap=offline_pages
+endif
+
+# A page the host has no memory for never leaves the allocator: every function of it that gives
+# pages to other files is mm/refused.c's first, which says there what the list is.
+LDFLAGS_vmlinux += --wrap=__alloc_frozen_pages_noprof --wrap=__alloc_pages_noprof \
+		   --wrap=__folio_alloc_noprof --wrap=get_free_pages_noprof \
+		   --wrap=get_zeroed_page_noprof --wrap=alloc_pages_exact_noprof \
+		   --wrap=alloc_pages_exact_nid_noprof --wrap=alloc_pages_bulk_noprof \
+		   --wrap=alloc_frozen_pages_nolock_noprof --wrap=alloc_pages_nolock_noprof
+ifdef CONFIG_CONTIG_ALLOC
+LDFLAGS_vmlinux += --wrap=alloc_contig_range_noprof --wrap=alloc_contig_pages_noprof
+endif
+ifdef CONFIG_MIGRATION
+LDFLAGS_vmlinux += --wrap=migrate_pages
 endif
 
 # Free blocks that page reporting takes off the allocator's lists, and puts back, are counted in

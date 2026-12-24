@@ -586,6 +586,32 @@ fn nfr1_the_kernel_has_memory_made_ready_and_sees_that_it_is() {
     assert_eq!(ended, Ended::Halted(1));
 }
 
+/// A kernel that was refused memory asks whether the host has some now, and says which program it
+/// ended for it.
+#[test]
+fn nfr2_the_kernel_asks_for_room_and_says_what_it_ended() {
+    let _alone = alone();
+    // Says that it ended the program "app" (process 5, oom_score_adj 900), asks for room for a page,
+    // and halts with the answer.
+    #[rustfmt::skip]
+    let code = [
+        0x48, 0x83, 0xec, 0x08, // sub rsp, 8
+        0x48, 0x89, 0xfb, // mov rbx, rdi
+        0xbf, 0x05, 0x00, 0x00, 0x00, // mov edi, 5
+        0xbe, 0x84, 0x03, 0x00, 0x00, // mov esi, 900
+        0x48, 0x8d, 0x15, 0x1b, 0x00, 0x00, 0x00, // lea rdx, [rip + 27]: the name
+        0xb9, 0x03, 0x00, 0x00, 0x00, // mov ecx, 3
+        0xff, 0x93, low("memory_ended"), high("memory_ended"), 0, 0, // call [rbx + memory_ended]
+        0xbf, 0x00, 0x10, 0x00, 0x00, // mov edi, 0x1000
+        0xff, 0x93, low("memory_room"), high("memory_room"), 0, 0, // call [rbx + memory_room]
+        0x89, 0xc7, // mov edi, eax
+        0xff, 0x53, near("halt"), // call [rbx + halt]
+        b'a', b'p', b'p',
+    ];
+    let ended = run(&image_of(&code), &options(), &mut |_| {}).unwrap();
+    assert_eq!(ended, Ended::Halted(1));
+}
+
 #[test]
 fn fr48_a_kernel_on_a_stack_of_its_own_calls_the_host_and_is_left_from_there() {
     let _alone = alone();

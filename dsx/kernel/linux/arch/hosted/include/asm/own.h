@@ -7,6 +7,9 @@
 /* Whether the bytes of the page at `page` are in a process's memory: see mm/own.c. */
 bool hosted_page_elsewhere(const void *page);
 
+/* hosted_page_here() from where nothing may sleep: false when the host has no memory for it. */
+bool hosted_page_bring(const void *page);
+
 struct mm_struct;
 struct page;
 struct scatterlist;

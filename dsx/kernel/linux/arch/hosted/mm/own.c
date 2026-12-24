@@ -16,7 +16,9 @@
  * reading or writing another process's memory. A page the kernel pinned to use for longer
  * (process_vm_readv, a disk's transfer straight to a program, io_uring's buffers) goes back into
  * the process's memory once the last pin goes (see unpinned()), and so does one a plain
- * get_user_pages() took (see after_get()). A page that a process lends the kernel that way again
+ * get_user_pages() took (see after_get()). A new page the kernel filled where it could not be
+ * reached (a copy of a page of a host file, one that userfaultfd brings) goes there as it is
+ * mapped (folio_add_new_anon_rmap). A page that a process lends the kernel that way again
  * and again stays in a piece of the kernel's memory that holds pages of that process alone (see
  * lent_again()). vmsplice copies what it is given rather than taking the program's pages into a
  * pipe.
@@ -57,6 +59,7 @@
 #include <asm/host.h>
 #include <asm/own.h>
 #include <asm/records.h>
+#include <asm/refused.h>
 #include <asm/tlbflush.h>
 
 /*
@@ -151,13 +154,10 @@ static void clear_for_one(void *page)
 	unsigned long at = __pa(page);
 	struct hosted_owner *owner = owner_of(at);
 
-	if (!owner && hosted_host->page_owners && at < hosted_host->memory_size) {
-		if (hosted_host->page_owners_ready(at))
-			owner = owner_of(at);
-		else if (hosted_host->memory_ready)
-			/* It is the kernel's after all, and arch_alloc_page() had nothing made ready. */
-			hosted_host->memory_commit(at, PAGE_SIZE);
-	}
+	/* Without one it is the kernel's after all, as arch_alloc_page() found before this. */
+	if (!owner && hosted_host->page_owners && at < hosted_host->memory_size &&
+	    hosted_host->page_owners_ready(at))
+		owner = owner_of(at);
 	if (owner)
 		WRITE_ONCE(owner->space, HOSTED_PAGE_NEW);
 	else
@@ -197,11 +197,52 @@ bool hosted_page_elsewhere_for(const void *page, struct mm_struct *mm)
 	return space && space != mm->context.space;
 }
 
+/* Whether the host has memory behind the part of the kernel's that the page at `at` is in. */
+static bool part_ready(unsigned long at)
+{
+	const unsigned long *ready = hosted_host->memory_ready;
+
+	return !ready || test_bit(at >> HOSTED_READY_SHIFT, ready);
+}
+
+/*
+ * A part of the kernel's memory reads as zeros when the host puts memory behind it, so a page of
+ * one that has none is clear already. Such a page is one the host just refused, which goes back to
+ * the allocator (mm/refused.c), or one whose allocation has it for a process alone.
+ */
+void hosted_clear_page(void *page)
+{
+	unsigned long at = __pa(page);
+
+	if (at >= hosted_host->memory_size || part_ready(at))
+		memset(page, 0, PAGE_SIZE);
+}
+EXPORT_SYMBOL(hosted_clear_page);
+
 /* Has the bytes of the page at `page` be in the kernel's memory, for good. */
+bool hosted_page_bring(const void *page)
+{
+	unsigned long at = __pa(page) & PAGE_MASK;
+
+	if (!space_of(at))
+		return true;
+	if (!part_ready(at) && !hosted_commit(at, PAGE_SIZE))
+		return false;
+	hosted_host->page_bring(at, current->thread.guest);
+	return true;
+}
+
+/* The same, and it waits for the host to have memory for them. */
 void hosted_page_here(const void *page)
 {
-	if (space_of(__pa(page)))
-		hosted_host->page_bring(__pa(page) & PAGE_MASK, current->thread.guest);
+	struct hosted_refusal refusal = {};
+
+	while (!hosted_page_bring(page)) {
+		if (!preemptible() || rcu_preempt_depth())
+			panic("hosted: the host refuses memory for a page that is used with a lock held\n");
+		/* The caller may hold what writing files out needs. */
+		hosted_refusal_step(GFP_NOIO | __GFP_NOFAIL, 0, &refusal);
+	}
 }
 
 void flush_anon_page(struct vm_area_struct *vma, struct page *page, unsigned long address)
@@ -210,11 +251,30 @@ void flush_anon_page(struct vm_area_struct *vma, struct page *page, unsigned lon
 }
 
 /*
+ * Whether the host has entries for who has the `length` bytes of new pages from `at`, so that they
+ * can be a process's own and the kernel never touches them.
+ */
+static bool entries_ready(unsigned long at, unsigned long length)
+{
+	unsigned long part = 1UL << hosted_host->page_owners_shift;
+	unsigned long end = at + length;
+
+	if (!hosted_host->page_owners || end > hosted_host->memory_size)
+		return false;
+	for (at = round_down(at, part); at < end; at += part)
+		if (!owners_there(at) && !hosted_host->page_owners_ready(at))
+			return false;
+	return true;
+}
+
+/*
  * Has the records of the pages say they are newly allocated, as their pages may have been given
  * back to the host while they were free (records.c), and has the host make the pages ready before
  * the kernel touches them. The host would do it on the touch as well, but it reports that on the
  * stack the kernel is on, which has no room for it: what it writes there is larger than 10 KiB on
  * a processor with large registers.
+ *
+ * Pages the host has no memory for are marked here, and go no further than mm/refused.c.
  */
 void arch_alloc_page(struct page *page, int order)
 {
@@ -227,7 +287,8 @@ void arch_alloc_page(struct page *page, int order)
 	if (!ready)
 		return;
 	/* What the allocation itself allocates, as it finds memory to free, is the kernel's. */
-	if (in_task() && current->thread.leaves_page && !(current->flags & PF_MEMALLOC))
+	if (in_task() && current->thread.leaves_page && !(current->flags & PF_MEMALLOC) &&
+	    entries_ready(at, length))
 		return;
 	/*
 	 * A large folio for an anonymous mapping, which clear_user_highpage() leaves to the
@@ -236,12 +297,13 @@ void arch_alloc_page(struct page *page, int order)
 	 */
 	if (in_task() && order && current->thread.leaves_large &&
 	    !(current->flags & PF_MEMALLOC) &&
-	    is_migrate_movable(get_pageblock_migratetype(page)))
+	    is_migrate_movable(get_pageblock_migratetype(page)) && entries_ready(at, length))
 		return;
 	for (part = at >> HOSTED_READY_SHIFT; part <= (at + length - 1) >> HOSTED_READY_SHIFT;
 	     part++) {
-		if (!test_bit(part, ready)) {
-			hosted_host->memory_commit(at, length);
+		if (!test_bit(part, ready) || hosted_test_refuses()) {
+			if (!hosted_commit(at, length))
+				set_page_private(page, HOSTED_REFUSED);
 			return;
 		}
 	}
@@ -338,6 +400,33 @@ void copy_user_highpage(struct page *to, struct page *from, unsigned long addres
 	/* A page of a host file, shown behind the memory: the host's cache has it without us. */
 	if (page_to_phys(from) >= hosted_host->memory_size)
 		hosted_host->file_rest(page_to_phys(from), PAGE_SIZE);
+}
+
+/*
+ * A new page is about to be mapped for the first time, in one process. What fills such a page
+ * leaves it in the kernel's memory where the host cannot read what it is copied from (a page of a
+ * host file) or where nothing says that it is for a process (what UFFDIO_COPY brings, and the
+ * copies fs/dax.c and fs/pages.c make for a program that writes to a file's page of its own). All
+ * of them are complete here and nobody else has them yet, so the host has the running process copy
+ * its own into its memory, and the kernel's is free again. A page that is there already, or that
+ * nobody wrote yet, stays as it is.
+ */
+void __real_folio_add_new_anon_rmap(struct folio *folio, struct vm_area_struct *vma,
+				    unsigned long address, rmap_t flags);
+void __wrap_folio_add_new_anon_rmap(struct folio *folio, struct vm_area_struct *vma,
+				    unsigned long address, rmap_t flags);
+
+void __wrap_folio_add_new_anon_rmap(struct folio *folio, struct vm_area_struct *vma,
+				    unsigned long address, rmap_t flags)
+{
+	unsigned long at = folio_pfn(folio) << PAGE_SHIFT;
+	unsigned long thread = current->thread.guest;
+
+	/* Where the host does not, the page stays the kernel's, which is as right. */
+	if (hosted_host->page_owners && thread && vma->vm_mm == current->mm &&
+	    !folio_test_large(folio) && !hosted_page_elsewhere(folio_address(folio)))
+		hosted_host->page_copy(at, at, thread);
+	__real_folio_add_new_anon_rmap(folio, vma, address, flags);
 }
 
 /*
@@ -859,16 +948,17 @@ static void untouched(unsigned long pfn, unsigned long pages)
 
 /*
  * Has the part of the kernel's memory that the page `pfn` is in be ready before a move writes
- * the page, as arch_alloc_page() does: a piece whose pages were all not given may not be.
+ * the page, as arch_alloc_page() does: a piece whose pages were all not given may not be. False
+ * when the host has no memory for it.
  */
-static void ready_to_give(unsigned long pfn)
+static bool ready_to_give(unsigned long pfn)
 {
-	const unsigned long *ready = hosted_host->memory_ready;
 	unsigned long at = pfn << PAGE_SHIFT;
 
-	if (ready && !test_bit(at >> HOSTED_READY_SHIFT, ready))
-		hosted_host->memory_commit(at, PAGE_SIZE);
+	return part_ready(at) || hosted_commit(at, PAGE_SIZE);
 }
+
+static void own_piece_page_back(struct folio *folio);
 
 /* A page of a piece of `mm`'s, for a page of `mm`'s to move to. NULL when there is none. */
 static struct folio *own_piece_page(struct mm_struct *mm)
@@ -924,10 +1014,14 @@ give:
 	piece->kept &= ~BIT(index);
 	set_bit(index, &piece->given);
 	spin_unlock_irqrestore(&own_pieces_lock, flags);
-	ready_to_give(piece->pfn + index);
 	folio = pfn_folio(piece->pfn + index);
 	/* A page that moves here was lent again; it is still one when the piece is let go. */
 	set_bit(PG_arch_1, &folio->flags.f);
+	if (!ready_to_give(folio_pfn(folio))) {
+		/* The page that was to move stays where it is. */
+		own_piece_page_back(folio);
+		return NULL;
+	}
 	return folio;
 }
 

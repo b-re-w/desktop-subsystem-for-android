@@ -163,6 +163,8 @@ struct Process {
     seated: Mutex<BTreeMap<usize, Seated>>,
     /// The kernel's memory, where it has a thread's extended state written and read.
     pool: Arc<Pool>,
+    /// The host had no memory for a page of the process's own, and no thread told the kernel yet.
+    refused: AtomicBool,
     /// What applying them was made of, in a build that says where the time goes.
     applying: Mutex<Applying>,
     /// Where the time of its threads that ended went, in such a build.
@@ -265,6 +267,30 @@ impl Process {
         self.spent().say(&self.applying(), pieces);
     }
 
+    /// Keeps in mind that `space` has a page left out as the host refused memory for it, for the
+    /// next thread that touches one.
+    fn note_refused(&self, space: &mut AddressSpace) {
+        if space.take_refused() {
+            self.refused.store(true, Ordering::Release);
+        }
+    }
+
+    /// `request` as the kernel is to hear it: a touch may be of the page that was left out.
+    fn told(&self, request: Request) -> Request {
+        match request {
+            Request::Memory {
+                address,
+                write,
+                execute,
+            } if self.refused.swap(false, Ordering::AcqRel) => Request::Refused {
+                address,
+                write,
+                execute,
+            },
+            request => request,
+        }
+    }
+
     /// Applies the changes the kernel queued, for code that runs or is about to.
     fn apply(&self) -> Result<(), Failure> {
         let began = clock();
@@ -283,12 +309,17 @@ impl Process {
             .then(Ahead::now)
             .flatten();
         if !cfg!(feature = "settle-dump") {
-            return Ok(changes.apply(|taken| space.apply(&self.compartment, taken))?);
+            let applied = changes.apply(|taken| space.apply(&self.compartment, taken));
+            self.note_refused(space);
+            space.tell_idle(changes);
+            return Ok(applied?);
         }
         let locked = clock();
         let timed = Timed::new(&self.compartment);
         let mut count = 0;
         let applied = changes.apply(|taken| space.apply(&timed, taken.inspect(|_| count += 1)));
+        self.note_refused(space);
+        space.tell_idle(changes);
         if let Some(began) = began.filter(|began| began.elapsed() >= Duration::from_secs(1)) {
             eprintln!(
                 "settle: process {} applied {count} changes after {:?}, with the lock after {:?}",
@@ -340,6 +371,7 @@ fn run(start: Start, (entered, loaded): (Instant, Option<Loaded>)) -> Result<i32
         )),
         seated: Mutex::default(),
         pool,
+        refused: AtomicBool::new(false),
         applying: Mutex::default(),
         spent: Mutex::default(),
     });
@@ -578,6 +610,8 @@ fn thread(
                 memory.0.clear(compartment)?;
                 // The old queue's pages are the kernel's again once this is answered.
                 memory.1 = Changes::new(process.pool.clone(), changes_at, changes_pages);
+                let (space, changes) = &mut *memory;
+                space.tell_idle(changes);
                 request = Request::Renewed;
                 continue;
             }
@@ -594,6 +628,8 @@ fn thread(
                     .unwrap_or_else(|held| held.into_inner());
                 let (space, changes) = &mut *memory;
                 changes.apply(|taken| space.apply(compartment, taken))?;
+                process.note_refused(space);
+                space.tell_idle(changes);
                 let held = space.word(address, op != WORD_LOAD).and_then(|word| {
                     // SAFETY: the word is aligned, in a page attached for writing, which stays
                     // while the address space is held; the process's code reaches it at once,
@@ -642,6 +678,6 @@ fn thread(
         let running = clock();
         let exit = thread.run()?;
         spent.ran(running);
-        request = registers::request(thread, exit)?;
+        request = process.told(registers::request(thread, exit)?);
     }
 }

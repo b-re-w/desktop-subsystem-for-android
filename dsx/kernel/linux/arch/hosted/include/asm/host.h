@@ -251,6 +251,8 @@ struct hosted_network {
 #define HOSTED_ACCESS_READ	1U
 #define HOSTED_ACCESS_WRITE	2U
 #define HOSTED_ACCESS_EXECUTE	4U
+/* With them in hosted_left.detail: the host had no memory for a page of the process. */
+#define HOSTED_ACCESS_REFUSED	8U
 
 #define HOSTED_IRQ_TIMER	1UL
 /* What one processor asks of another (interrupt_send). */
@@ -279,6 +281,8 @@ struct hosted_network {
 #define HOSTED_IRQ_CENSUS	16384UL
 /* The guest's programs are to rest, or to go on (frozen). Only the first processor gets it. */
 #define HOSTED_IRQ_FREEZE	8192UL
+/* A guest process is gone, after the host refused memory. Only the first processor gets it. */
+#define HOSTED_IRQ_ROOM		32768UL
 
 /*
  * What a process is to the user (space_state): one they notice, one that works out of sight, and
