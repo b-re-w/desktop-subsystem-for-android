@@ -618,6 +618,8 @@ fn serve_android(
     session.set_adb_server_starts(crate::adb_discovery::adb_server_starts_of(sid));
     session.set_adb_advertise(crate::adb_discovery::advertiser());
     session.serve_log_port(Box::new(log_listener), build);
+    // The shells of the user's terminal, each on a connection of its own.
+    session.serve_shells(Box::new(served(device::SHELL)), build);
     // The clock lines go to the service's log, beside the guest's console log.
     let user_name = sid.to_string();
     session.set_clock_trace(Some(ClockTrace::new(

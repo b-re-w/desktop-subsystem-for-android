@@ -38,6 +38,7 @@ dsx-hal = { path = "../../dsx/hal" }
 dsx-kernel = { path = "../../dsx/kernel" }
 dsx-memory = { path = "../../dsx/memory" }
 dsx-process = { path = "../../dsx/process" }
+dsx-shell = { path = "../../dsx/process/shell" }
 dsx-window = { path = "../../dsx/window" }
 dsx-gfx-sys = { path = "../../dsx/hal/graphics/renderer/sys" }
 # The protocol moved to the shared core. These keep their old names here, so the code that

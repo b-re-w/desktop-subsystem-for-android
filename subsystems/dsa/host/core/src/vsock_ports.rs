@@ -13,6 +13,7 @@ use crate::dns::DNS_PORT;
 use crate::file_share::SHARE_PORT;
 use crate::keymint_root::KEYMINT_PORT;
 use crate::sensors::SENSOR_PORT;
+use crate::terminal::SHELL_PORT;
 use crate::video::VIDEO_PORT;
 
 /// The names a guest whose kernel is a program of this host finds the same programs of the host
@@ -21,6 +22,8 @@ use crate::video::VIDEO_PORT;
 pub mod device {
     pub const CONTROL: &str = "control";
     pub const LOG: &str = "log";
+    /// A connection for each shell of the host's terminal (`crate::terminal`).
+    pub const SHELL: &str = "shell";
     pub const KEYMINT: &str = "keymint";
     pub const ADB: &str = "adb";
     pub const GRAPHICS: &str = "graphics";
@@ -96,7 +99,7 @@ impl VsockPort {
 }
 
 /// The number of ports in [`vsock_ports`].
-pub const VSOCK_PORT_COUNT: usize = 12;
+pub const VSOCK_PORT_COUNT: usize = 13;
 
 /// Every vsock port of the guest's VM. `control_port` and `log_port` are the host
 /// configuration's, which a test may move; the others are fixed.
@@ -105,6 +108,7 @@ pub fn vsock_ports(control_port: u32, log_port: u32) -> [VsockPort; VSOCK_PORT_C
     [
         VsockPort::host_listens(control_port, "control channel", Service),
         VsockPort::host_listens(log_port, "Android's log and diagnostics", Service),
+        VsockPort::host_listens(SHELL_PORT, "shells of the host's terminal", Service),
         VsockPort::host_listens(SHARE_PORT, "file server of the shared folders", Service),
         VsockPort::host_listens(KEYMINT_PORT, "KeyMint root key", Service),
         VsockPort::host_listens(DNS_PORT, "DNS queries", Service),
@@ -152,7 +156,7 @@ mod tests {
 
     #[test]
     fn pr1_the_service_alone_listens_on_its_ports() {
-        for number in [5000, 5001, SHARE_PORT, KEYMINT_PORT, DNS_PORT] {
+        for number in [5000, 5001, SHELL_PORT, SHARE_PORT, KEYMINT_PORT, DNS_PORT] {
             let p = port(number);
             assert!(p.host_may_listen(PortUser::Service), "{number}");
             assert!(!p.host_may_listen(PortUser::UserSession), "{number}");

@@ -5756,6 +5756,7 @@ HOST_PROGRAM_DEVICES = {
     "graphics-process": ("gpu_device", "0666 system graphics"),
     "control": ("dsa_host_control_device", "0600 system system"),
     "log": ("dsa_host_control_device", "0600 system system"),
+    "shell": ("dsa_host_control_device", "0600 system system"),
     "dns": ("dsa_host_control_device", "0600 system system"),
     "adb": ("dsa_host_control_device", "0600 system system"),
     "keymint": ("dsa_host_keymint_device", "0600 nobody nobody"),

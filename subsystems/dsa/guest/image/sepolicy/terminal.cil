@@ -1,6 +1,6 @@
 ; Desktop Subsystem for Android (DSA)
-; The host's terminal: `dsa shell` on the host opens a shell here over the control channel,
-; never through adb. init starts the shell host (dsa-channeld --shell-host) only while the host
+; The host's terminal: `dsa shell` on the host asks for a shell here over the control channel,
+; never through adb, and the shell has a connection to the host of its own. init starts the shell host (dsa-channeld --shell-host) only while the host
 ; has a shell open (vendor.dsa.shell, dsa-channeld.rc), as the shell user in Android's own shell
 ; domain, and the shells it starts stay in that domain. A shell may therefore do exactly what
 ; adb shell may, enforced by the platform's own rules, and asks for root through su as adb shell
@@ -19,3 +19,9 @@
 (allow shell dsa_channeld_exec (file (read open getattr map execute execute_no_trans)))
 ; It reaches the daemon on the daemon's abstract socket, which takes the shell user alone.
 (allow shell dsa_channeld (unix_stream_socket (connectto)))
+; The daemon hands it each shell's connection to the host, which the daemon opened: a socket of
+; the device the kernel has for the host's program, or a vsock socket in a VM. The shell domain
+; still opens neither itself.
+(allow shell dsa_channeld (fd (use)))
+(allow shell dsa_channeld (unix_stream_socket (read write getattr setopt getopt shutdown)))
+(allow shell dsa_channeld (vsock_socket (read write getattr setopt getopt shutdown)))

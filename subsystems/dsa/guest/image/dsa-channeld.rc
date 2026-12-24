@@ -226,8 +226,8 @@ on property:vendor.dsa.root_elevation=0
 # vendor.dsa.shell to 1 when the first shell opens and to 0 once the last one has ended. It
 # is what adb shell is from its first instruction: the shell user, adb shell's groups and
 # Android's own shell domain, which init may enter only through /system/bin/sh. It connects
-# back to the daemon, which carries each shell's bytes over the control channel, and holds no
-# socket of its own.
+# back to the daemon, which hands it a connection to the host for each shell, and opens none
+# itself.
 service dsa_shell /system/bin/sh -c "exec /vendor/bin/dsa-channeld --shell-host"
     user shell
     group shell adb log input inet net_bt net_bt_admin sdcard_r sdcard_rw net_bw_stats readproc uhid ext_data_rw ext_obb_rw readtracefs

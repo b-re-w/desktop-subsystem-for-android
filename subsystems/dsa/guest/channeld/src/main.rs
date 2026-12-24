@@ -1070,7 +1070,7 @@ mod daemon {
         // Until the host says otherwise, su exists for no app, whatever the image holds.
         su_config.hide_all();
         // The host's terminal: its shells run in the shell host, which init starts while one
-        // is open.
+        // is open, each on a connection of its own past the control channel's handshake.
         let terminals = dsa_guest_channeld::shell_host::Terminals::new(
             to_host.clone(),
             Box::new(|on| {
@@ -1079,6 +1079,30 @@ mod daemon {
                     if on { "1" } else { "0" },
                 )
             }),
+            {
+                let (credentials, cid) = (credentials.clone(), options.cid);
+                Box::new(move || {
+                    let limit = std::time::Duration::from_secs(10);
+                    let socket = HostConnector {
+                        name: "shell",
+                        cid,
+                        port: dsa_guest_channeld::shell_host::SHELL_PORT,
+                    }
+                    .open(limit)
+                    .map_err(|e| e.to_string())?;
+                    let mut connection =
+                        dsa_guest_transport::host::borrowed(&socket).map_err(|e| e.to_string())?;
+                    guest_connect(
+                        &mut *connection,
+                        &credentials.hello,
+                        &credentials.secret,
+                        limit,
+                    )
+                    .map_err(|e| e.to_string())?;
+                    Ok(socket)
+                })
+            },
+            dsa_guest_channeld::shell_host::SHELL_UID,
         );
         // The host's key map touches on a touchscreen of their own, made now, before Android's
         // framework starts: one that came later would change every app's configuration.

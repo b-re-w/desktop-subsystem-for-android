@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use dsa_protocol::host_api::types::{self, envelope, ErrorCode, Role};
 use dsa_protocol::host_api::{client_connect, decode, local_hello, send};
 use dsa_transport::local::LocalListener;
-use dsa_transport::Connector;
+use dsa_transport::{Connection, Connector};
 
 use crate::adb_discovery::AutoConnectState;
 use crate::addon_disk::{Addon, AddonDisk, Format};
@@ -30,14 +30,16 @@ use crate::apk::{self, InstallOutcome, InstallPart, InstallStatus, InstalledPack
 use crate::arm_translation::{GuestArmTranslation, Package};
 use crate::gapps::{self, GuestGapps};
 use crate::host_api::{
-    ClientError, HostApiService, ShellReply, UpdateProgram, UserAndroid, UserAndroids, UserGuest,
-    UserGuests,
+    ClientError, HostApiService, UpdateProgram, UserAndroid, UserAndroids, UserGuest, UserGuests,
 };
 use crate::host_api_conformance::{connect, facts, WAIT};
 use crate::session::SessionState;
 use crate::settings::{MemorySettings, Settings, SettingsStore};
 use crate::tasks::TaskRequestError;
-use crate::terminal::{Shell, ShellHub, ShellMessage, ShellSpec};
+use crate::terminal::{ShellLink, ShellSpec};
+use dsa_protocol::control::{self, envelope::Body as Said};
+use dsx_process::console::TerminalInput;
+use dsx_process::shell_client::{ShellReply, ShellStream};
 
 pub use crate::host_api_conformance::*;
 
@@ -79,11 +81,11 @@ pub struct FakeAndroidPart {
     pub run_as_arm: Mutex<Vec<(String, bool, bool)>>,
     /// The shells it opened, in order.
     pub shells_opened: Mutex<Vec<ShellSpec>>,
-    /// What each of its shells was told, in order, by the shell's id.
-    pub shell_messages: Arc<Waited<Vec<(u64, ShellMessage)>>>,
+    /// What its shells were told, in order: `ShellClose` with `hang_up` for one whose connection
+    /// ended before the shell did.
+    pub shell_messages: Arc<Waited<Vec<Said>>>,
     /// The version `getprop ro.build.version.release` prints in it.
     pub release: Mutex<String>,
-    shells: Arc<ShellHub>,
 }
 
 impl Default for FakeAndroidPart {
@@ -108,7 +110,6 @@ impl Default for FakeAndroidPart {
             shells_opened: Mutex::new(Vec::new()),
             shell_messages: Arc::default(),
             release: Mutex::new("17".into()),
-            shells: Arc::default(),
         }
     }
 }
@@ -143,42 +144,72 @@ impl AndroidUser for FakeAndroid {
     /// A shell with a few commands: `false` ends with 1, `getprop` prints the version, and any
     /// other writes back what it is given, says so on standard error where it has no terminal,
     /// and ends with 0 at the end of its input.
-    fn open_shell(&self, spec: &ShellSpec) -> Result<Shell, String> {
+    fn open_shell(&self, spec: &ShellSpec) -> Result<ShellLink, String> {
         self.running_or()?;
         self.shells_opened.lock().unwrap().push(spec.clone());
-        let (id, events) = self.shells.register();
-        let sink = {
-            let (shells, messages) = (Arc::clone(&self.shells), Arc::clone(&self.shell_messages));
-            let pty = spec.pty;
-            Box::new(move |id, message: ShellMessage| {
-                match &message {
-                    ShellMessage::Input(data) => {
-                        shells.output(id, data.clone(), false);
-                        if !pty {
-                            shells.output(id, b"read".to_vec(), true);
-                        }
-                    }
-                    ShellMessage::EndInput => shells.exited(id, 0, None),
-                    ShellMessage::Resize { .. } | ShellMessage::HangUp => {}
-                }
-                messages.change(|all| all.push((id, message)));
-                Ok(())
+        let (host, mut guest) = dsa_transport::memory::connection_pair();
+        let (messages, pty) = (Arc::clone(&self.shell_messages), spec.pty);
+        let say = |guest: &mut dyn Connection, body| {
+            let _ = guest.send(&dsa_protocol::encode(&control::Envelope {
+                body: Some(body),
+            }));
+        };
+        let output = |data, stderr| {
+            Said::ShellOutput(control::ShellOutput {
+                data,
+                stderr,
+                ..Default::default()
             })
         };
-        let forget = {
-            let shells = Arc::clone(&self.shells);
-            Box::new(move |id| shells.forget(id))
+        let exited = |exit_code| {
+            Said::ShellExited(control::ShellExited {
+                exit_code,
+                ..Default::default()
+            })
         };
-        match spec.command.first().map(String::as_str) {
-            Some("false") => self.shells.exited(id, 1, None),
+        let ends_with = match spec.command.first().map(String::as_str) {
+            Some("false") => Some(1),
             Some("getprop") => {
                 let release = format!("{}\n", self.release.lock().unwrap());
-                self.shells.output(id, release.into_bytes(), false);
-                self.shells.exited(id, 0, None);
+                say(&mut guest, output(release.into_bytes(), false));
+                Some(0)
             }
-            _ => {}
-        }
-        Ok(Shell::new(id, events, sink, forget))
+            _ => None,
+        };
+        std::thread::spawn(move || {
+            let mut ended = ends_with.is_some();
+            if let Some(code) = ends_with {
+                say(&mut guest, exited(code));
+            }
+            while let Ok(frame) = guest.recv(None) {
+                let Some(told) = dsa_protocol::decode(&frame).unwrap().body else {
+                    continue;
+                };
+                messages.change(|all| all.push(told.clone()));
+                match told {
+                    Said::ShellInput(input) => {
+                        say(&mut guest, output(input.data, false));
+                        if !pty {
+                            say(&mut guest, output(b"read".to_vec(), true));
+                        }
+                    }
+                    Said::ShellClose(_) => {
+                        say(&mut guest, exited(0));
+                        ended = true;
+                    }
+                    _ => {}
+                }
+            }
+            if !ended {
+                messages.change(|all| {
+                    all.push(Said::ShellClose(control::ShellClose {
+                        hang_up: true,
+                        ..Default::default()
+                    }))
+                });
+            }
+        });
+        Ok(ShellLink::new(0, Box::new(host)))
     }
     fn links_in_android(&self, on: bool) {
         self.links_in_android.lock().unwrap().push(on);
@@ -460,9 +491,11 @@ pub fn shell_carries_input_output_and_size(make: MakeLocal<'_>) {
     let (listener, mut connector, user) = make();
     let androids = Arc::new(FakeAndroids::default());
     let _service = RunningService::start(listener, androids.clone());
-    let mut shell = connect(&mut *connector)
-        .open_shell(&shell_spec(&[], true))
-        .expect("opening a shell");
+    let mut shell = ShellStream::new(
+        connect(&mut *connector)
+            .open_shell(&shell_spec(&[], true))
+            .expect("opening a shell"),
+    );
     let android = androids.of(&user).unwrap();
     assert_eq!(
         android.state(),
@@ -484,23 +517,23 @@ pub fn shell_carries_input_output_and_size(make: MakeLocal<'_>) {
         }
     );
     input.resize(50, 132).unwrap();
-    let told = |wanted: ShellMessage| {
+    let told = |wanted: Said| {
         android
             .shell_messages
-            .wait_for(WAIT, |all| {
-                all.iter()
-                    .any(|(_, message)| *message == wanted)
-                    .then_some(())
-            })
+            .wait_for(WAIT, |all| all.contains(&wanted).then_some(()))
             .unwrap_or_else(|| panic!("the guest's side never heard {wanted:?}"))
     };
-    told(ShellMessage::Resize {
+    told(Said::ShellResize(control::ShellResize {
         rows: 50,
         cols: 132,
-    });
+        ..Default::default()
+    }));
     drop(input);
     drop(shell);
-    told(ShellMessage::HangUp);
+    told(Said::ShellClose(control::ShellClose {
+        hang_up: true,
+        ..Default::default()
+    }));
 }
 
 /// A command's exit code is the shell's own (`false` gives 1), and without a terminal its
@@ -509,9 +542,11 @@ pub fn shell_gives_the_exit_code(make: MakeLocal<'_>) {
     let (listener, mut connector, user) = make();
     let androids = Arc::new(FakeAndroids::default());
     let _service = RunningService::start(listener, androids.clone());
-    let mut failing = connect(&mut *connector)
-        .open_shell(&shell_spec(&["false"], false))
-        .unwrap();
+    let mut failing = ShellStream::new(
+        connect(&mut *connector)
+            .open_shell(&shell_spec(&["false"], false))
+            .unwrap(),
+    );
     assert_eq!(
         failing.reply().unwrap(),
         ShellReply::Exited {
@@ -519,9 +554,11 @@ pub fn shell_gives_the_exit_code(make: MakeLocal<'_>) {
             error: None
         }
     );
-    let mut cat = connect(&mut *connector)
-        .open_shell(&shell_spec(&["cat"], false))
-        .unwrap();
+    let mut cat = ShellStream::new(
+        connect(&mut *connector)
+            .open_shell(&shell_spec(&["cat"], false))
+            .unwrap(),
+    );
     let mut input = cat.input().unwrap();
     input.write(b"\x00\xff\r\n").unwrap();
     input.end().unwrap();
@@ -552,7 +589,7 @@ pub fn shell_gives_the_exit_code(make: MakeLocal<'_>) {
         .shell_messages
         .lock()
         .iter()
-        .any(|(_, message)| *message == ShellMessage::HangUp));
+        .any(|message| matches!(message, Said::ShellClose(close) if close.hang_up)));
 }
 
 pub fn apk_is_installed(make: MakeLocal<'_>) {

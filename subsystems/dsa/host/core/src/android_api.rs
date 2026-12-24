@@ -58,7 +58,7 @@ pub use dsa_protocol::host_api::types::AppRootStatus;
 
 /// What the local API asks of one user's Android beyond [`UserAndroid`]. Each method has a
 /// default that says this Android cannot do it, which is what a guest without an Android part
-/// answers.
+/// answers, except those that say they have none.
 pub trait AndroidUser: Send + Sync {
     /// Lets the web links apps in this Android open go to apps in it (`on`), or to the host,
     /// as the user's setting says.
@@ -222,20 +222,25 @@ pub trait AndroidUser: Send + Sync {
             "this Android cannot say which apps it has installed".into(),
         ))
     }
-    /// Opens a shell in this Android for the host's terminal, which must be running.
+    /// Opens a shell in this Android, which must be running, for the host's terminal. It has no
+    /// default: a guest that cannot says so itself.
     fn open_shell(
         &self,
         spec: &crate::terminal::ShellSpec,
-    ) -> Result<crate::terminal::Shell, String> {
-        let _ = spec;
-        Err("this Android has no shell for the host's terminal".into())
-    }
+    ) -> Result<crate::terminal::ShellLink, String>;
 }
 
 /// An Android part that does nothing: what a guest without one answers through.
 struct NoAndroid;
 
-impl AndroidUser for NoAndroid {}
+impl AndroidUser for NoAndroid {
+    fn open_shell(
+        &self,
+        _: &crate::terminal::ShellSpec,
+    ) -> Result<crate::terminal::ShellLink, String> {
+        Err("this guest is no Android, so it has no shell of one".into())
+    }
+}
 
 static NO_ANDROID: NoAndroid = NoAndroid;
 
@@ -459,8 +464,8 @@ impl AndroidUser for Session {
     fn open_shell(
         &self,
         spec: &crate::terminal::ShellSpec,
-    ) -> Result<crate::terminal::Shell, String> {
-        Session::open_shell(self, spec).map_err(|e| e.to_string())
+    ) -> Result<crate::terminal::ShellLink, String> {
+        Session::open_shell(self, spec)
     }
     fn read_addon_image(
         &self,

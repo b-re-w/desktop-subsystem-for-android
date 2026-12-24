@@ -12,12 +12,10 @@
 //! prints the host's path for an Android file. A folder whose sharing is off has no path on
 //! the other side, and the command says so.
 
-use std::io::{IsTerminal, Write};
 use std::time::Duration;
 
-use dsa_host_core::host_api::ShellReply;
-use dsa_host_core::terminal::{self, PathPlaces, SharedFolder, Sharing, ShellSpec};
-use dsx_process::console;
+use dsa_host_core::terminal::{self, PathPlaces, SharedFolder, Sharing};
+use dsx_process::shell_client;
 
 /// The exit code for a shell that never ran: the service or Android could not be reached.
 const NOT_RUN: i32 = terminal::NOT_STARTED;
@@ -102,46 +100,9 @@ fn shell(args: &ShellArgs) -> Result<i32, String> {
             ));
         }
     }
-    let pty = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
-    let (rows, cols) = if pty {
-        console::size().unwrap_or((0, 0))
-    } else {
-        (0, 0)
-    };
-    let spec = ShellSpec {
-        command: args.command.clone(),
-        rows,
-        cols,
-        pty,
-    };
-    let mut stream = client.open_shell(&spec).map_err(|e| e.to_string())?;
-    let input = stream.input().map_err(|e| e.to_string())?;
-    // Raw input from here until the guard goes, also when this returns early.
-    let _raw = if pty { Some(console::raw()?) } else { None };
-    console::carry_input(input, pty);
-    let mut stdout = std::io::stdout().lock();
-    loop {
-        match stream.reply() {
-            Ok(ShellReply::Output { data, stderr }) => {
-                if stderr {
-                    let mut err = std::io::stderr().lock();
-                    let _ = err.write_all(&data);
-                    let _ = err.flush();
-                } else {
-                    let _ = stdout.write_all(&data);
-                    let _ = stdout.flush();
-                }
-            }
-            Ok(ShellReply::Exited { code, error }) => {
-                drop(_raw);
-                if let Some(why) = error {
-                    eprintln!("dsa: {why}");
-                }
-                return Ok(code);
-            }
-            Err(why) => return Err(format!("the shell's connection ended ({why})")),
-        }
-    }
+    let spec = shell_client::here(args.command.clone());
+    let connection = client.open_shell(&spec).map_err(|e| e.to_string())?;
+    shell_client::run(connection, spec.pty)
 }
 
 /// Runs `dsa path [-w|-u] <path>` and returns the exit code.

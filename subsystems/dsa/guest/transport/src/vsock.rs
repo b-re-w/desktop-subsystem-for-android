@@ -218,8 +218,9 @@ pub struct VsockConnector {
     pub port: u32,
 }
 
-impl Connector for VsockConnector {
-    fn connect(&mut self, timeout: Duration) -> Result<Box<dyn Connection>, TransportError> {
+impl VsockConnector {
+    /// The connected socket itself.
+    pub(crate) fn open(&self, timeout: Duration) -> Result<OwnedFd, TransportError> {
         let socket = VsockSocket::new()?;
         socket.set_nonblocking(true)?;
         let address = address(self.cid, self.port);
@@ -264,6 +265,13 @@ impl Connector for VsockConnector {
             }
         }
         socket.set_nonblocking(false)?;
+        Ok(socket.0)
+    }
+}
+
+impl Connector for VsockConnector {
+    fn connect(&mut self, timeout: Duration) -> Result<Box<dyn Connection>, TransportError> {
+        let socket = VsockSocket(self.open(timeout)?);
         Ok(Box::new(FramedConnection::new(socket)))
     }
 }

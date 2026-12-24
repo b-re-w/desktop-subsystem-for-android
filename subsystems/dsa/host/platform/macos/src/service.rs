@@ -408,6 +408,8 @@ fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, S
         session_config,
     );
     session.serve_log_port(take(dsa_host_core::vsock_ports::device::LOG), build);
+    // The shells of the user's terminal, each on a connection of its own.
+    session.serve_shells(take(dsa_host_core::vsock_ports::device::SHELL), build);
     session.set_device_name_source(Arc::new(move || identity.device_name()));
     crate::host_services::serve(
         &session,

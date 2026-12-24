@@ -32,6 +32,7 @@ use crate::session::BackgroundRequest;
 use crate::share::ShareOutcome;
 use crate::system_settings::SystemSettings;
 use crate::tasks::TaskRequestError;
+use crate::terminal::cell_count;
 use crate::update::alerts as update_alerts;
 
 use crate::host_api::*;
@@ -384,65 +385,12 @@ impl AndroidApi {
         if send(&mut *connection, Body::Response(answer)).is_err() {
             return;
         }
-        let bell = Bell::new();
-        shell.events().ring(&bell);
-        let shell = Mutex::new(shell);
-        let lock = || shell.lock().unwrap_or_else(|e| e.into_inner());
-        carry_stream::<Dsa>(
-            connection,
-            peer,
-            "carries a shell",
-            bell,
-            |out| loop {
-                let event = lock().events().try_recv();
-                match event {
-                    Ok(crate::terminal::ShellEvent::Output { data, stderr }) => {
-                        if !out.send(Body::ShellOutput(types::ShellOutput { data, stderr })) {
-                            return false;
-                        }
-                    }
-                    Ok(crate::terminal::ShellEvent::Exited { code, error }) => {
-                        lock().ended();
-                        out.send(Body::ShellExited(types::ShellExited {
-                            exit_code: code,
-                            error: error.unwrap_or_default(),
-                        }));
-                        return false;
-                    }
-                    Err(TryRecvError::Empty) => return true,
-                    Err(TryRecvError::Disconnected) => return false,
-                }
-            },
-            |frame, _| match decode(&frame) {
-                Ok(Envelope {
-                    body: Some(Body::ShellInput(input)),
-                }) => lock().input(input.data).is_ok(),
-                Ok(Envelope {
-                    body: Some(Body::ShellResize(size)),
-                }) => lock()
-                    .resize(cell_count(size.rows), cell_count(size.cols))
-                    .is_ok(),
-                Ok(Envelope {
-                    body: Some(Body::ShellInputEnd(_)),
-                }) => lock().end_input().is_ok(),
-                Ok(_) => {
-                    eprintln!(
-                        "local API: a client of {} sent something other than shell input on a \
-                         connection that carries a shell; closing its connection",
-                        peer.user
-                    );
-                    false
-                }
-                Err(why) => {
-                    eprintln!(
-                        "local API: a client of {} sent an unreadable frame on a connection that \
-                         carries a shell ({why}); dropping it",
-                        peer.user
-                    );
-                    true
-                }
-            },
-        );
+        if let Err(why) = crate::terminal::pass(connection, shell) {
+            eprintln!(
+                "local API: a shell of {} cannot be carried: {why}",
+                peer.user
+            );
+        }
     }
 
     /// Answers a WatchClipboard request, then passes the text and the images the client copies
@@ -1719,5 +1667,3 @@ impl crate::terminal::GuestToWake for AndroidToWake<'_> {
 fn wait_until_running(android: &dyn UserAndroid) -> Result<(), String> {
     crate::terminal::wait_until_running(&AndroidToWake(android), crate::terminal::START_WAIT)
 }
-
-use crate::terminal::cell_count;

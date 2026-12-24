@@ -1548,25 +1548,17 @@ impl HostApiClient {
     }
 
     /// Opens a shell in the caller's Android, starting it first when it is stopped, which can
-    /// take as long as a boot. The connection carries the shell from here on, so the client is
-    /// used up.
+    /// take as long as a boot. Gives the connection, which carries the shell from here on
+    /// ([`dsx_process::shell_client::run`]), so the client is used up.
     pub fn open_shell(
         mut self,
         spec: &crate::terminal::ShellSpec,
-    ) -> Result<ShellStream, ClientError> {
-        let (rows, cols) = spec.size();
+    ) -> Result<Box<dyn Connection>, ClientError> {
         match self.exchange(
-            request::Body::OpenShell(types::OpenShell {
-                command: spec.command.clone(),
-                rows: rows.into(),
-                cols: cols.into(),
-                pty: spec.pty,
-            }),
+            dsx_process::shell_client::open(spec),
             self.timeout() + Duration::from_secs(6 * 60),
         )? {
-            response::Body::Done(_) => Ok(ShellStream {
-                connection: self.0.into_connection(),
-            }),
+            response::Body::Done(_) => Ok(self.0.into_connection()),
             _ => Err(ClientError::Malformed(
                 "expected the answer that the shell is open".into(),
             )),
@@ -1931,111 +1923,6 @@ impl TaskStream {
                 Ok(_) => return Err(ClientError::Malformed("expected a task event".into())),
                 Err(error) => return Err(ClientError::Malformed(error.to_string())),
             }
-        }
-    }
-}
-
-/// A connection that carries a shell in the caller's Android, from
-/// [`HostApiClient::open_shell`]. [`ShellStream::input`] gives a handle another thread sends
-/// the terminal's input and size on, while this one waits for the shell's output.
-pub struct ShellStream {
-    connection: Box<dyn Connection>,
-}
-
-/// What a shell said, from [`ShellStream::reply`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ShellReply {
-    Output { data: Vec<u8>, stderr: bool },
-    Exited { code: i32, error: Option<String> },
-}
-
-/// Sends a terminal's input and size to its shell, from [`ShellStream::input`].
-pub struct ShellInput {
-    sender: Box<dyn dsa_transport::FrameSender>,
-}
-
-impl ShellInput {
-    fn send(&mut self, body: Body) -> Result<(), ClientError> {
-        self.sender
-            .send(&dsa_protocol::host_api::encode(&Envelope {
-                body: Some(body),
-            }))
-            .map_err(ClientError::Transport)
-    }
-
-    /// Bytes for the shell's standard input.
-    pub fn write(&mut self, data: &[u8]) -> Result<(), ClientError> {
-        self.send(Body::ShellInput(types::ShellInput {
-            data: data.to_vec(),
-        }))
-    }
-
-    /// The terminal changed size.
-    pub fn resize(&mut self, rows: u16, cols: u16) -> Result<(), ClientError> {
-        self.send(Body::ShellResize(types::ShellResize {
-            rows: rows.into(),
-            cols: cols.into(),
-        }))
-    }
-
-    /// Standard input ended.
-    pub fn end(&mut self) -> Result<(), ClientError> {
-        self.send(Body::ShellInputEnd(types::ShellInputEnd {}))
-    }
-}
-
-/// The host's terminal sends its keys and size to the shell through this.
-impl dsx_process::console::TerminalInput for ShellInput {
-    fn write(&mut self, data: &[u8]) -> Result<(), String> {
-        ShellInput::write(self, data).map_err(|e| e.to_string())
-    }
-
-    fn resize(&mut self, rows: u16, cols: u16) -> Result<(), String> {
-        ShellInput::resize(self, rows, cols).map_err(|e| e.to_string())
-    }
-
-    fn end(&mut self) -> Result<(), String> {
-        ShellInput::end(self).map_err(|e| e.to_string())
-    }
-}
-
-impl ShellStream {
-    /// A handle that sends input from another thread. An error when the transport cannot
-    /// send while it receives.
-    pub fn input(&self) -> Result<ShellInput, ClientError> {
-        self.connection
-            .try_clone_sender()
-            .map(|sender| ShellInput { sender })
-            .ok_or_else(|| {
-                ClientError::Malformed("this connection cannot send while it receives".into())
-            })
-    }
-
-    /// The shell's next output or its end, waiting as long as it takes. An error means the
-    /// connection ended without the shell's end.
-    pub fn reply(&mut self) -> Result<ShellReply, ClientError> {
-        loop {
-            let frame = match self.connection.recv(None) {
-                Ok(frame) => frame,
-                Err(TransportError::Timeout) => continue,
-                Err(error) => return Err(ClientError::Transport(error)),
-            };
-            return match decode(&frame) {
-                Ok(Envelope {
-                    body: Some(Body::ShellOutput(output)),
-                }) => Ok(ShellReply::Output {
-                    data: output.data,
-                    stderr: output.stderr,
-                }),
-                Ok(Envelope {
-                    body: Some(Body::ShellExited(exited)),
-                }) => Ok(ShellReply::Exited {
-                    code: exited.exit_code,
-                    error: (!exited.error.is_empty()).then_some(exited.error),
-                }),
-                Ok(_) => Err(ClientError::Malformed("expected shell output".into())),
-                Err(error) => Err(ClientError::Malformed(error.to_string())),
-            };
         }
     }
 }

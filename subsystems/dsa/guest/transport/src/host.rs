@@ -5,12 +5,12 @@
 //! the program listens on a vsock port.
 
 use std::fs::OpenOptions;
-use std::io;
+use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use dsa_transport::stream::FramedConnection;
+use dsa_transport::stream::{FramedConnection, StreamSocket};
 use dsa_transport::{Connection, Connector, TransportError};
 
 use crate::vsock::{VsockConnector, VsockSocket, VMADDR_CID_HOST};
@@ -60,16 +60,62 @@ pub fn runs_this_kernel() -> bool {
     Path::new("/dev/host-control").exists()
 }
 
-impl Connector for HostConnector {
-    fn connect(&mut self, timeout: Duration) -> Result<Box<dyn Connection>, TransportError> {
+impl HostConnector {
+    /// The connected socket itself, for a connection that another process of the guest takes over.
+    pub fn open(&self, timeout: Duration) -> Result<OwnedFd, TransportError> {
         if self.cid == VMADDR_CID_HOST {
             if let Some(fd) = link(self.name)? {
-                return Ok(Box::new(FramedConnection::new(VsockSocket::from(fd))));
+                return Ok(fd);
             }
         }
         let (cid, port) = (self.cid, self.port);
-        VsockConnector { cid, port }.connect(timeout)
+        VsockConnector { cid, port }.open(timeout)
     }
+}
+
+impl Connector for HostConnector {
+    fn connect(&mut self, timeout: Duration) -> Result<Box<dyn Connection>, TransportError> {
+        self.open(timeout).map(framed)
+    }
+}
+
+/// A connected socket as a connection that carries frames, and closes with it.
+pub fn framed(socket: OwnedFd) -> Box<dyn Connection> {
+    Box::new(FramedConnection::new(VsockSocket::from(socket)))
+}
+
+/// Frames over `socket`, which stays connected when the connection returned is dropped: for the
+/// first words on a socket that another process carries on with.
+pub fn borrowed(socket: &OwnedFd) -> io::Result<Box<dyn Connection>> {
+    let socket = VsockSocket::from(socket.try_clone()?);
+    Ok(Box::new(FramedConnection::new(Borrowed(socket))))
+}
+
+/// A socket that its user does not shut down.
+struct Borrowed(VsockSocket);
+
+impl Read for Borrowed {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.0.read(buffer)
+    }
+}
+
+impl Write for Borrowed {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+
+impl StreamSocket for Borrowed {
+    fn set_read_timeout(&mut self, timeout: Option<Duration>) -> io::Result<()> {
+        self.0.set_read_timeout(timeout)
+    }
+
+    fn shutdown(&mut self) {}
 }
 
 #[cfg(test)]
@@ -83,5 +129,18 @@ mod tests {
         // Something is there and gives no connection: that is an error, not a VM.
         let error = from_device(Path::new("/dev/null")).unwrap_err();
         assert_eq!(error.raw_os_error(), Some(libc::ENOTTY));
+    }
+
+    #[test]
+    fn fr46_a_borrowed_socket_stays_connected_for_who_carries_on() {
+        let (ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+        let (ours, mut theirs) = (OwnedFd::from(ours), framed(theirs.into()));
+        let mut first = borrowed(&ours).unwrap();
+        first.send(b"first").unwrap();
+        drop(first);
+        framed(ours).send(b"second").unwrap();
+        assert_eq!(theirs.recv(None).unwrap(), b"first");
+        assert_eq!(theirs.recv(None).unwrap(), b"second");
+        assert_eq!(theirs.recv(None), Err(TransportError::Closed));
     }
 }

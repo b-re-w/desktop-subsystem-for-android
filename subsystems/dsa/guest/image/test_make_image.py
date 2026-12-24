@@ -11288,6 +11288,12 @@ class TerminalImageTests(unittest.TestCase):
     HERE = Path(__file__).parent
     POLICY = (Path(__file__).parent / "sepolicy" / "terminal.cil").read_text()
 
+    @staticmethod
+    def _allowed(policy, source, target, kind):
+        """What the policy's allow rules let `source` do with `target` as a `kind`."""
+        rules = re.findall(rf"\(allow\s+{source}\s+{target}\s+\({kind}\s+\(([^()]*)\)\)\)", policy)
+        return {word for rule in rules for word in rule.split()}
+
     def test_fr46_the_shell_host_is_the_shell_user_from_its_start(self):
         rc = (self.HERE / "dsa-channeld.rc").read_text()
         start = rc.index("service dsa_shell ")
@@ -11382,8 +11388,20 @@ class TerminalImageTests(unittest.TestCase):
                         self.assertEqual(image.read("VENDOR/bin/dsa-channeld"), daemon.read_bytes())
                     self.assertIn("service dsa_shell /system/bin/sh ", scripts)
                     self.assertEqual(policy.count("(type dsa_shell_prop)"), 1)
-                    self.assertIn("connectto", make_image._allowed(policy, "shell", "dsa_channeld",
-                                                                   "unix_stream_socket"))
+                    self.assertIn("connectto", self._allowed(policy, "shell", "dsa_channeld",
+                                                             "unix_stream_socket"))
+
+    def test_fr46_the_shell_is_handed_its_connection_and_opens_none(self):
+        # What the platform's neverallows of both releases keep to a few domains is to connect a
+        # vsock socket, not to use one that was handed over.
+        for kind in ("unix_stream_socket", "vsock_socket"):
+            allowed = self._allowed(self.POLICY, "shell", "dsa_channeld", kind)
+            self.assertLessEqual({"read", "write", "shutdown"}, allowed, kind)
+            self.assertFalse({"create", "connect", "accept", "bind"} & allowed, kind)
+        self.assertIn("use", self._allowed(self.POLICY, "shell", "dsa_channeld", "fd"))
+        self.assertNotIn("(allow shell dsa_host", self.POLICY)
+        self.assertEqual(make_image.HOST_PROGRAM_DEVICES["shell"],
+                         ("dsa_host_control_device", "0600 system system"))
 
     def test_fr46_only_the_daemon_starts_the_shell_host(self):
         setters = re.findall(r"\(allow\s+(\S+)\s+dsa_shell_prop\s+\(property_service", self.POLICY)

@@ -476,8 +476,8 @@ pub struct Router {
     root_elevation: Option<RootElevationSwitch>,
     /// The su relay, which the host's su decisions answer.
     su_relay: Option<Arc<crate::su_relay::SuRelay>>,
-    /// Takes the host's shell messages, for the shells of the host's terminal.
-    shells: Option<ShellMessages>,
+    /// Takes the host's requests for a shell of its terminal.
+    shells: Option<ShellRequests>,
     /// Where the agent's diagnostics go instead of the host's control channel.
     diagnostics: Mutex<Option<Sender<Vec<u8>>>>,
 }
@@ -488,8 +488,8 @@ type DeveloperModeSwitch = Box<dyn Fn(bool) + Send + Sync>;
 /// Counts a device port the host has just started listening on.
 type DevicePortSwitch = Box<dyn Fn(u32) + Send + Sync>;
 
-/// Takes a shell message of the host's terminal, and says whether it was one.
-type ShellMessages = Box<dyn Fn(&Body) -> bool + Send + Sync>;
+/// Takes a request for a shell of the host's terminal, and says whether it was one.
+type ShellRequests = Box<dyn Fn(&Body) -> bool + Send + Sync>;
 
 /// Has init end every process, unmount /data and power the VM off.
 type PowerOffSwitch = Box<dyn Fn() + Send + Sync>;
@@ -654,7 +654,7 @@ impl Router {
         self
     }
 
-    /// Hands the host's shell messages to `shells`, which says whether it took one.
+    /// Hands the host's requests for a shell to `shells`, which says whether it took one.
     pub fn on_shells(mut self, shells: impl Fn(&Body) -> bool + Send + Sync + 'static) -> Router {
         self.shells = Some(Box::new(shells));
         self
@@ -1095,7 +1095,7 @@ impl Router {
             return;
         }
         if let (Some(shells), Some(body)) = (&self.shells, &body) {
-            // For the daemon alone: it carries them to the shell host.
+            // For the daemon alone: it has the shell host run them.
             if shells(body) {
                 return;
             }
