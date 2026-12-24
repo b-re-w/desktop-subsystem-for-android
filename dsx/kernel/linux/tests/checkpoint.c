@@ -462,9 +462,15 @@ static long mount_data(void)
 		    (long)"contents=shared/contents", 0);
 }
 
+/*
+ * As Android mounts it. Without noinit_itable the ext4 makes the inode tables of its groups zeros at a time of
+ * its own, up to seconds after the mount. dm-bow has no call for zeros, so they would be written, and
+ * what was there kept: 16 MiB of the host's volume for each group, which no file of /data has.
+ */
 static void mount_both(const char *disk)
 {
-	MUST(call(MOUNT, (long)disk, (long)"/meta_root", (long)"ext4", 0, (long)"discard", 0));
+	MUST(call(MOUNT, (long)disk, (long)"/meta_root", (long)"ext4", 0,
+		  (long)"discard,noinit_itable", 0));
 	MUST(mount_data());
 }
 
@@ -1251,7 +1257,7 @@ static void run_given_after(void)
 static void run_full(void)
 {
 	long file, filled = 0;
-	word length, at, had, taken;
+	word length, at, had, taken, left;
 	char *page;
 
 	make_files();
@@ -1303,7 +1309,14 @@ static void run_full(void)
 	check_before();
 	CHECK(!there(FILL) && !there(KEPT));
 	/* The file that took the room is gone, and its room with it. */
-	CHECK(free_pages() + taken / 2 >= had);
+	left = free_pages();
+	if (left + taken / 2 < had) {
+		say_number("checkpoint: pages that were free: ", had);
+		say_number(", that a file took: ", taken);
+		say_number(", that are free without it: ", left);
+		say("\n");
+	}
+	CHECK(left + taken / 2 >= had);
 }
 
 void begin(word *start);
