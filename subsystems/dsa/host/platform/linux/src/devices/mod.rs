@@ -53,7 +53,6 @@ pub mod settings;
 pub mod share;
 pub use dsx_hal::camera::host::v4l2;
 
-use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::thread::JoinHandle;
 
@@ -188,13 +187,13 @@ pub fn start_guest_ports(
 /// Records the monitors' refresh rate from the X display until `stop`, in an X11 session
 /// without Wayland, where no window manager hears it from Wayland
 /// ([`crate::monitor_refresh::follow_x11`]). In any other session it starts nothing.
-pub fn start_monitor_refresh(stop: &Arc<AtomicBool>, log: &Log) -> Option<JoinHandle<()>> {
+pub fn start_monitor_refresh(stop: &Stop, log: &Log) -> Option<JoinHandle<()>> {
     if !crate::monitor_refresh::in_x11_only_session() {
         return None;
     }
-    let (stop, run_log) = (Arc::clone(stop), Arc::clone(log));
+    let (stop, run_log) = (stop.clone(), Arc::clone(log));
     spawn("dsa-monitor-refresh", log, move || {
-        if let Err(why) = crate::monitor_refresh::follow_x11(stop, &*run_log) {
+        if let Err(why) = crate::monitor_refresh::follow_x11(&stop, &*run_log) {
             run_log(&format!(
                 "display: the monitors' refresh rate is not followed, so Android keeps the \
                  rate it booted with: {why}"

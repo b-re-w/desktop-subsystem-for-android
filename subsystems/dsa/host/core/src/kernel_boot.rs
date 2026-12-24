@@ -166,9 +166,8 @@ impl HostedBoot {
         verified: &VerifiedBoot,
     ) -> Result<(u64, String), String> {
         let data_disk = self.user_disks.join(DATA_FILE);
-        // The disk is as large as the volume it is on, read at each start: the kernel takes its
-        // partition list from the disk's size when it starts, so that is when a volume that grew
-        // can be used, whatever told the host it grew.
+        // The disk is as large as the volume it is on. The kernel takes its partition list from the
+        // size it has now, and grows both with the volume while it runs.
         fs::create_dir_all(&self.user_disks)
             .map_err(|why| format!("creating {}: {why}", self.user_disks.display()))?;
         let volume_bytes = (self.volume_bytes)(&data_disk)?;
@@ -231,7 +230,7 @@ fn attach_addons(
 /// so), and grown to the volume when the volume is larger than it now, with the folder of what
 /// `/data`'s files hold beside it (empty for a new disk). The setting does not grow a disk that
 /// is there. Returns its size in bytes, which the kernel's partition list follows. The kernel
-/// reads the size at each start, which is when a larger volume is used.
+/// grows it further when the volume grows while it runs.
 pub fn prepare_data_disk(
     folder: &Path,
     size_gb: u32,

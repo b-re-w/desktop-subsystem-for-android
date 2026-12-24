@@ -113,6 +113,7 @@ fn guest(code: &[u32], state: u64, kernel: impl FnOnce(&Channel) + Send + 'stati
             host: HOST,
             descriptors: table,
             socket: -1,
+            bell: -1,
             memory: &NO_MEMORY,
             report: 2,
         })

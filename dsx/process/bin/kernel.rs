@@ -2,7 +2,7 @@
 //! guest's processes as `dsx-process-host`, which it finds beside itself. A subsystem ships its
 //! own under its own name, around the same [`dsx_process::programs::kernel`].
 
-fn main() -> std::process::ExitCode {
+fn main() {
     dsx_process::programs::kernel(&dsx_process::programs::Kernel {
         name: "dsx-process-kernel",
         version: env!("CARGO_PKG_VERSION"),

@@ -336,7 +336,8 @@
 //! `dsa logs collect -o <file.zip>` saves what a problem report needs as one zip archive:
 //! Android's whole log, its tombstones, ANR traces and dropbox, pstore, a summary of the
 //! system services' state, and the DSA logs of this computer that concern the user who runs
-//! it. It takes a minute or more; `summary.txt` in the archive says what could not be gathered.
+//! it, with what was kept when Android ended wrongly (`host/crash/`: dumps of the threads and
+//! their stacks, and Android's last log lines). It takes a minute or more; `summary.txt` in the archive says what could not be gathered.
 //!
 //! The archive also holds one moment's memory: `host/memory.json` (what `dsa memory --json`
 //! prints), taken as the request comes in, `host/memory.txt`, the latest memory lines of the

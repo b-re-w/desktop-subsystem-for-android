@@ -51,6 +51,7 @@ pub fn main(input: impl BufRead) -> i32 {
     let now = Instant::now();
     // Keeps the initializer in the program: nothing else names it.
     std::hint::black_box(&CRT_STARTS);
+    crate::crash::follow_kernel();
     let loaded = loaded_in().map(|loaded| Loaded {
         loaded,
         runtime: CRT_STARTED.get().map(|at| now.duration_since(*at)),
@@ -424,7 +425,7 @@ fn run(start: Start, (entered, loaded): (Instant, Option<Loaded>)) -> Result<i32
                     if let Err(error) = asked.stop(place) {
                         // The kernel waits to hear from a thread that this process cannot stop.
                         eprintln!("the guest process cannot run: {error}");
-                        std::process::exit(FAILED)
+                        crate::crash::leave(FAILED)
                     }
                 }
                 if apply {
@@ -448,7 +449,7 @@ fn run(start: Start, (entered, loaded): (Instant, Option<Loaded>)) -> Result<i32
             let making = std::time::Instant::now();
             if let Err(error) = starts.compartment.awake() {
                 eprintln!("the guest process cannot run: {error}");
-                std::process::exit(FAILED)
+                crate::crash::leave(FAILED)
             }
             if cfg!(feature = "settle-dump") {
                 eprintln!(
@@ -504,7 +505,7 @@ fn control_loop(starts: &Arc<Process>, control: &Channel) -> ! {
         };
         if let Err(error) = started {
             eprintln!("the guest process cannot run: {error}");
-            std::process::exit(FAILED)
+            crate::crash::leave(FAILED)
         }
     }
 }

@@ -8356,6 +8356,8 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
                     data = without_primary_audio_module(data.decode()).encode()
                 elif name == VENDOR_PROPERTY_CONTEXTS:
                     data = update_vendor_property_contexts(data.decode()).encode()
+            if name.split("/", 1)[0] in PARTITION_DIRS and name.endswith((".apex", ".capex")):
+                data = with_ext4_payload(data, name, otatools, Path(dest).parent)
             if name == INIT_RC:
                 # The Widevine module's image, laid over /vendor/apex before apexd-bootstrap.
                 data = with_widevine_early(data.decode()).encode()
@@ -10076,6 +10078,8 @@ def compile_jobs(names, read, boot_image_rebuilt=False, device=None):
 # apps inside, so this key never reaches the image.
 APEX_REPACK_KEY = "external/avb/test/data/testkey_rsa4096.pem"
 APEX_REPACK_META = ["apex_manifest.pb", "apex_build_info.pb", "apex_manifest.json"]
+# The field of apex_build_info.pb (ApexBuildInfo) that names the payload's file system.
+APEX_PAYLOAD_FS_TYPE = 10
 
 
 def apex_tool_path(otatools):
@@ -10115,12 +10119,70 @@ def apex_payload(data, name, otatools, folder, env):
     return apex, folder / "payload"
 
 
-def edit_apex_apks(data, name, edit, otatools, work):
+def apex_payload_is_erofs(data):
+    """Whether the payload of an APEX, or of the one in a compressed APEX, is an erofs."""
+    if not zipfile.is_zipfile(io.BytesIO(data)):
+        return False
+    with zipfile.ZipFile(io.BytesIO(data)) as apex:
+        if CAPEX_ORIGINAL in apex.namelist():
+            return apex_payload_is_erofs(apex.read(CAPEX_ORIGINAL))
+        if "apex_payload.img" not in apex.namelist():
+            return False
+        with apex.open("apex_payload.img") as payload:
+            return int.from_bytes(payload.read(1028)[1024:], "little") == EROFS_MAGIC
+
+
+def build_info_for_ext4(info):
+    """An APEX's apex_build_info.pb that has apexer make the payload an ext4, which it also is
+    for an APEX that names no file system. Everything else in it stays as it is."""
+    out, at = b"", 0
+    while at < len(info):
+        start = at
+        key, at = _varint(info, at)
+        if key & 7 == 0:
+            _, at = _varint(info, at)
+        elif key & 7 == 2:
+            length, at = _varint(info, at)
+            at += length
+        else:
+            raise ValueError(f"apex_build_info.pb has a field of the unknown kind {key & 7}")
+        if at > len(info):
+            raise ValueError("apex_build_info.pb ends inside a field")
+        if key >> 3 != APEX_PAYLOAD_FS_TYPE:
+            out += info[start:at]
+    return out + bytes([APEX_PAYLOAD_FS_TYPE << 3 | 2, 4]) + b"ext4"
+
+
+def with_ext4_payload(data, name, otatools, work):
+    """The APEX `data` with its payload packed as an ext4, as the other APEXes have theirs, when
+    it is an erofs (Android 17's virt APEX). apexer compresses an erofs, and the host has no
+    pages of what compressed files hold: the guest would keep what it reads of them in memory
+    beside the file itself."""
+    if not apex_payload_is_erofs(data):
+        return data
+    if otatools is None:
+        print(f"not packing {name} as an ext4: there is no otatools to do it", flush=True)
+        return data
+    print(f"packing the payload of {name} as an ext4", flush=True)
+    return edit_apex_apks(data, name, lambda apk, _: apk, otatools, work, ext4=True)
+
+
+def erofs_payload_problems(signed):
+    """The APEXes of a signed target_files whose payload is still an erofs."""
+    with zipfile.ZipFile(signed) as z:
+        return [f"the payload of {name} is an erofs, whose files the guest keeps in memory a second time"
+                for name in sorted(z.namelist())
+                if name.split("/", 1)[0] in PARTITION_DIRS and name.endswith((".apex", ".capex"))
+                and apex_payload_is_erofs(z.read(name))]
+
+
+def edit_apex_apks(data, name, edit, otatools, work, ext4=False):
     """An APEX (or a compressed APEX), `data`, with each APK in its payload replaced by
     edit(apk, its name), packed again as sign_target_files_apks packs one: the payload image
     by apexer with the APEX's own manifest and build information, put back in the APEX, and
     compressed again when it was. Signing then signs the apps in it, the payload and the
-    container with the image's keys, as for every APEX. Returns `data` when no APK changed."""
+    container with the image's keys, as for every APEX. With `ext4` the payload becomes an ext4.
+    Returns `data` when no APK changed and `ext4` is not asked for."""
     otatools = Path(otatools).resolve()
     env = dict(os.environ, PATH=apex_tool_path(otatools))
     folder = Path(work).resolve() / f"apex-{Path(name).stem}"
@@ -10132,7 +10194,7 @@ def edit_apex_apks(data, name, edit, otatools, work):
         if after != before:
             apk.write_bytes(after)
             changed = True
-    if not changed:
+    if not changed and not ext4:
         shutil.rmtree(folder, ignore_errors=True)
         return data
     meta = folder / "meta"
@@ -10141,6 +10203,9 @@ def edit_apex_apks(data, name, edit, otatools, work):
         for member in APEX_REPACK_META:
             if member in z.namelist():
                 (meta / member).write_bytes(z.read(member))
+    build_info = meta / "apex_build_info.pb"
+    if ext4:
+        build_info.write_bytes(build_info_for_ext4(build_info.read_bytes()))
     # apexer writes the manifest into the payload itself, as signing's repack does.
     for leftover in ("apex_manifest.pb", "apex_manifest.json"):
         (payload / leftover).unlink(missing_ok=True)
@@ -10150,7 +10215,10 @@ def edit_apex_apks(data, name, edit, otatools, work):
     repacked = folder / "repacked.apex"
     with zipfile.ZipFile(apex) as zin, zipfile.ZipFile(repacked, "w") as zout:
         for info in zin.infolist():
-            if info.filename != "apex_payload.img":
+            if info.filename == build_info.name:
+                # Signing packs the payload again by what this says.
+                zout.writestr(info, build_info.read_bytes())
+            elif info.filename != "apex_payload.img":
                 zout.writestr(info, zin.read(info))
         zout.write(image, "apex_payload.img", compress_type=zipfile.ZIP_STORED)
     if name.endswith(".capex"):
@@ -11147,6 +11215,7 @@ def main():
     # Nothing boots the arm64 image before a release, so a file for the wrong processor has to
     # stop the image here.
     problems += processor_problems(signed, args.arch, otatools, work, env)
+    problems += erofs_payload_problems(signed)
     if problems:
         raise ValueError("; ".join(problems))
     compile_apps(signed, inputs / spec["files"]["dexpreopt_tools"]["name"], otatools, work, env,

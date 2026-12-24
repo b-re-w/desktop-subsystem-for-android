@@ -1,12 +1,13 @@
 //! The service's maker of direct-mapped system disks: one background thread for the whole
 //! service, which every user's boot asks for the current image's copy.
 //!
-//! When the service starts, and again whenever it is told an image was installed or replaced
-//! ([`DirectMappedImages::kick`]), the thread looks at the current image. A copy made by an
-//! earlier run is checked byte by byte against the image's hash first, since the file could
-//! have changed while the service was not running; one that is missing, unfinished or wrong
-//! is made (resuming an unfinished one) and checked. Copies of other images are removed. It
-//! runs at the lowest priority the host offers, so the user's Android and the desktop go first.
+//! When the service starts, and again each time the image store changed
+//! ([`DirectMappedImages::follow`]) or a boot found no copy, the thread looks at the current image.
+//! It sleeps until then. A copy made by an earlier run is checked byte by byte against the image's
+//! hash first, since the file could have changed while the service was not running; one that is
+//! missing, unfinished or wrong is made (resuming an unfinished one) and checked. Copies of other
+//! images are removed. It runs at the lowest priority the host offers, so the user's Android and
+//! the desktop go first.
 //!
 //! A boot uses a copy only once this run of the service has checked it
 //! ([`DirectMappedImages::boot_disk`]). Until then it starts with the image's own disk, as a
@@ -20,14 +21,14 @@ use std::time::{Duration, Instant};
 
 use super::{Failure, Progress, Ready, Store};
 use crate::direct_mapped::ImageSupport;
+use crate::queue::Bell;
+use crate::update::store::ImageStore;
 
 /// What the thread asks for the image the next boot starts from: its version and folder.
 pub type CurrentImage = Box<dyn Fn() -> Option<(String, PathBuf)> + Send + Sync>;
 /// Where the thread writes what it did.
 pub type Log = Arc<dyn Fn(&str) + Send + Sync>;
 
-/// How often the thread looks again without being told.
-const LOOK_AGAIN: Duration = Duration::from_secs(600);
 /// How long a boot waits for a check already under way.
 const WAIT_FOR_CHECK: Duration = Duration::from_secs(20);
 /// How often progress is written to the log.
@@ -35,7 +36,6 @@ const LOG_EVERY: Duration = Duration::from_secs(15);
 
 #[derive(Default)]
 struct State {
-    kicked: bool,
     stop: bool,
     /// Versions whose copy this run checked.
     checked: HashSet<String>,
@@ -51,6 +51,8 @@ pub struct DirectMappedImages {
     store: Store,
     state: Mutex<State>,
     changed: Condvar,
+    /// Wakes the thread to look at the current image.
+    wake: Bell,
     log: Log,
 }
 
@@ -86,11 +88,9 @@ impl DirectMappedImages {
     ) -> Arc<DirectMappedImages> {
         let images = Arc::new(DirectMappedImages {
             store,
-            state: Mutex::new(State {
-                kicked: true,
-                ..State::default()
-            }),
+            state: Mutex::default(),
             changed: Condvar::new(),
+            wake: Bell::new(),
             log,
         });
         let worker = Arc::clone(&images);
@@ -118,12 +118,18 @@ impl DirectMappedImages {
         &self.store
     }
 
+    /// Has the thread look at the current image each time `store` changes, whoever changed it:
+    /// a downloaded image, one installed by hand, or the way back to the image before.
+    pub fn follow(&self, store: &ImageStore) {
+        store.ring_on_change(&self.wake);
+        // What changed since the thread's first look.
+        self.kick();
+    }
+
     /// Tells the thread to look at the current image now: one was installed or replaced, or a
     /// boot found no copy.
     pub fn kick(&self) {
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        state.kicked = true;
-        self.changed.notify_all();
+        self.wake.ring();
     }
 
     /// Ends the thread after what it is doing; an unfinished copy is resumed next time.
@@ -131,6 +137,7 @@ impl DirectMappedImages {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.stop = true;
         self.changed.notify_all();
+        self.wake.close();
     }
 
     fn stopping(&self) -> bool {
@@ -348,25 +355,13 @@ impl DirectMappedImages {
     }
 
     fn run(&self, current: &CurrentImage) {
-        loop {
-            {
-                let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                let until = Instant::now() + LOOK_AGAIN;
-                while !state.kicked && !state.stop && Instant::now() < until {
-                    let left = until.saturating_duration_since(Instant::now());
-                    state = self
-                        .changed
-                        .wait_timeout(state, left)
-                        .unwrap_or_else(|e| e.into_inner())
-                        .0;
-                }
-                if state.stop {
-                    return;
-                }
-                state.kicked = false;
-            }
+        let mut seen = 0;
+        while !self.stopping() {
             if let Some((version, dir)) = current() {
                 self.keep(&version, &dir);
+            }
+            if !self.wake.wait(&mut seen) {
+                return;
             }
         }
     }
@@ -559,7 +554,7 @@ impl DirectMappedImages {
 /// The image the next boot starts from, for the disk maker: the update store's current one,
 /// else the one the configuration names.
 pub fn current_image(
-    store: Option<Arc<crate::update::store::ImageStore>>,
+    store: Option<Arc<ImageStore>>,
     configured: Option<std::path::PathBuf>,
 ) -> CurrentImage {
     Box::new(move || {

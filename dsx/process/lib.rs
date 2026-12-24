@@ -10,6 +10,8 @@
 //! - `console`: the terminal a command line runs in: its size, raw input, and its keys and
 //!   size changes carried to a shell in the guest.
 //! - [`contain`]: the host's container that the kernel's process and the guest processes run in.
+//! - [`crash`]: how a program of the guest's that ends wrongly waits until its starter wrote down
+//!   what it was doing.
 //! - `debug`: a guest thread's breakpoints and watchpoints, on Linux.
 //! - [`devices`]: the guest's sound, video codecs, cameras and sensors, which the kernel's
 //!   process serves through the host's own interfaces.
@@ -22,6 +24,8 @@
 //!   reach one.
 //! - [`hypervisor`]: whether this computer lets a program run a guest's code, asked before a start.
 //! - [`kernel`]: how the kernel's process starts such a process and reaches it.
+//! - [`last_lines`]: the last lines the guest's programs wrote, which outlive the kernel's
+//!   process.
 //! - `keys`: pointer authentication as Linux gives it to a program on ARM64.
 //! - [`layout`]: where everything of a guest process's host process is among the host's own
 //!   pages of the process, on a host whose guest processes run with no compartment.
@@ -56,6 +60,8 @@ mod clock;
 pub mod console;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod contain;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+pub mod crash;
 #[cfg(all(
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64")
@@ -103,6 +109,8 @@ mod kernel_main;
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
 #[path = "keys.linuxArm64.rs"]
 pub mod keys;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+pub mod last_lines;
 pub mod layout;
 #[cfg(any(
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),

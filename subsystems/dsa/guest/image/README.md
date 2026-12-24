@@ -268,6 +268,11 @@ aapt2 from the Android SDK's build-tools for the system screen overlays.
   `apexer` before signing, as signing itself packs it, and checks again after signing.
   `check-image.py` fails an image whose Settings lacks any of these edits, or the layouts and
   code they are made to.
+- An APEX whose payload is an erofs (Android 17's `com.android.virt`) gets an ext4 as its
+  payload, as every other APEX has: `make-image.py` packs it again with otatools. `apexer`
+  compresses the files of an erofs, and the host has no pages of what they hold, so the guest
+  would keep what it reads of them in memory a second time. An image that still has such an
+  APEX after signing is not made. The APEX takes more room on the disk for that.
 - With the input trace on (`androidboot.hardware.dsa_input_trace=1`), `dsa-trace.rc` makes every
   app's main thread log each message it takes 16 ms or more to handle, or starts 16 ms or more
   late.

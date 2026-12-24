@@ -21,3 +21,7 @@ pub fn check(path: &Path) -> Result<(), String> {
 pub fn append(path: &Path) -> Result<File, String> {
     safe_fs::append_itself(path)
 }
+
+pub fn read(path: &Path) -> Result<File, String> {
+    safe_fs::read_itself(path)
+}

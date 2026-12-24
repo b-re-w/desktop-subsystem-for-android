@@ -39,7 +39,7 @@ use dsa_host_core::settings::SettingsStore;
 use dsa_host_core::update::current::{current_image, CurrentImage};
 use dsa_host_core::update::service::{
     follow_waiting_image, open_updates_or_disable, run_update_checks, StoreVersions, UpdateCheck,
-    Updates, UpdatingAndroid, WAITING_IMAGE_CHECK,
+    Updates, UpdatingAndroid,
 };
 use dsa_host_core::window_manager::WindowManagerKeeper;
 use dsa_host_unix::paths::{Layout, UnixHostPaths};
@@ -446,6 +446,7 @@ pub fn create_user_android(
     // Developer mode's port is attached to the user's own adb server, and advertised over
     // mDNS on the loopback address, so adb finds it without `adb connect`.
     session.set_adb_server(crate::adb_discovery::adb_server_of(uid));
+    session.set_adb_server_starts(crate::adb_discovery::adb_server_starts_of(uid));
     session.set_adb_advertise(crate::adb_discovery::advertiser());
     session.serve_log_port(Box::new(log_listener), build);
     // The user's folders, served with the user's own rights.
@@ -527,22 +528,16 @@ pub fn create_user_android(
     }
     // The guest's display refreshes as fast as the user's fastest monitor, which their window
     // manager records; the power saver profile, which comes with the power, caps it at 60 Hz.
-    let (watched, refresh_user) = (Arc::downgrade(&session), user.to_string());
-    if let Err(error) = thread::Builder::new()
-        .name("dsa-monitor-refresh".into())
-        .spawn(move || {
-            dsa_host_core::guest_refresh::follow_monitors(
-                watched,
-                || {
-                    UserFiles::of(&host_paths(), &refresh_user)
-                        .ok()
-                        .and_then(|files| crate::monitor_refresh::read_record(&files.run_dir))
-                },
-                dsa_host_core::guest_refresh::MONITOR_POLL,
-            )
-        })
-    {
-        eprintln!("{user}: display: cannot follow the monitors' refresh rate: {error}");
+    let followed = UserFiles::of(&host_paths(), user).and_then(|files| {
+        let tmp = files.run_dir;
+        session
+            .follow_monitor_refresh(tmp.clone(), move || {
+                dsa_host_core::guest_refresh::read_record(&tmp)
+            })
+            .map_err(|error| error.to_string())
+    });
+    if let Err(why) = followed {
+        eprintln!("{user}: display: cannot follow the monitors' refresh rate: {why}");
     }
     // The guest's power HAL: its hints set how hard Linux runs the guest's processors.
     let hints = session.watch_power_hints();
@@ -567,14 +562,14 @@ pub fn create_user_android(
                 check_now: Arc::clone(&updates.check_now),
             });
             // An image downloaded while the user's Android runs is applied by restarting it.
-            follow_waiting_image(&android, WAITING_IMAGE_CHECK);
+            follow_waiting_image(&android);
             android as Arc<dyn UserAndroid>
         }
     })
 }
 
-/// The host's logs that go in a user's diagnostics: the console of their Android, and
-/// crosvm's own log.
+/// The host's logs that go in a user's diagnostics: the console of their Android, crosvm's own
+/// log, and what is kept of the boots that ended.
 pub fn host_logs_of(user: &str) -> Vec<HostFile> {
     let Ok(files) = UserFiles::of(&host_paths(), user) else {
         return Vec::new();
@@ -594,6 +589,7 @@ pub fn host_logs_of(user: &str) -> Vec<HostFile> {
             path,
             only_user: None,
         })
+        .chain(dsa_host_unix::kernel_process::records(&files.console_log, None).files())
         .collect()
 }
 
@@ -673,6 +669,11 @@ pub fn serve(config: HostConfig, build: &str, stop_signal: Stop) -> Result<(), S
         eprintln!("{build}: {line}");
     }
     let direct_mapped = start_direct_mapped(&config, updates.as_ref(), build);
+    // The direct-mapped system disk of a new image is made as soon as the image is there, in
+    // the background, before the next start of Android needs it.
+    if let (Some(images), Some(updates)) = (&direct_mapped, &updates) {
+        images.follow(&updates.store);
+    }
     check_raw_system_disk(&config, updates.as_ref(), build);
     if let (Some(updates), Some(settings)) = (&updates, config.update.clone()) {
         let check = UpdateCheck {
@@ -680,16 +681,11 @@ pub fn serve(config: HostConfig, build: &str, stop_signal: Stop) -> Result<(), S
             updates: updates.clone(),
             store: Arc::clone(&store),
             build: build.to_string(),
-            // A new image was downloaded and checked: its direct-mapped system disk is made
-            // now, in the background, before the next start of Android needs it.
-            on_new_image: direct_mapped
-                .clone()
-                .map(|images| Box::new(move || images.kick()) as Box<dyn Fn() + Send>),
         };
-        let stop = Arc::clone(&stop);
+        let stop = stop_signal.clone();
         if let Err(error) = thread::Builder::new()
             .name("dsa-updates".into())
-            .spawn(move || run_update_checks(check, &crate::fetch::CurlFetch, stop))
+            .spawn(move || run_update_checks(check, &crate::fetch::CurlFetch, &stop))
         {
             eprintln!("{build}: starting the update check failed: {error}");
         }

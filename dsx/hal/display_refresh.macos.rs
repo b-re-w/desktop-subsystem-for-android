@@ -1,16 +1,13 @@
 //! The Mac's displays: the refresh rate of the fastest and the scale of the main one, read from
 //! Core Graphics.
 //!
-//! The subsystem's service runs in the user's login session on a Mac, so it reads the
-//! displays' current modes itself, every [`MONITOR_POLL`] ([`follow`]), and hands the fastest
-//! rate to the guest's session.
+//! A program that runs AppKit in the user's login session hears each change of a display's mode,
+//! and each display that comes or goes, from Core Graphics ([`follow`]).
 
 use std::ffi::c_void;
-use std::sync::Weak;
+use std::sync::OnceLock;
 
-use super::{
-    dpi_from_mode, fastest, follow_monitors, hz_from_mode_rate, MonitorRefresh, MONITOR_POLL,
-};
+use super::{dpi_from_mode, fastest, hz_from_mode_rate};
 
 #[link(name = "CoreGraphics", kind = "framework")]
 extern "C" {
@@ -18,6 +15,10 @@ extern "C" {
     fn CGDisplayCopyDisplayMode(display: u32) -> *mut c_void;
     fn CGDisplayModeGetRefreshRate(mode: *mut c_void) -> f64;
     fn CGDisplayModeRelease(mode: *mut c_void);
+    fn CGDisplayRegisterReconfigurationCallback(
+        callback: extern "C" fn(u32, u32, *mut c_void),
+        context: *mut c_void,
+    ) -> i32;
     fn CGMainDisplayID() -> u32;
     fn CGDisplayModeGetWidth(mode: *mut c_void) -> usize;
     fn CGDisplayModeGetPixelWidth(mode: *mut c_void) -> usize;
@@ -144,10 +145,40 @@ pub fn fastest_display_hz() -> Option<u32> {
     fastest(rates)
 }
 
-/// Hands the fastest display's rate to `session` until it is gone. Run it on a thread of its
-/// own.
-pub fn follow<S: MonitorRefresh + ?Sized>(session: Weak<S>) {
-    follow_monitors(session, fastest_display_hz, MONITOR_POLL);
+/// `kCGDisplayBeginConfigurationFlag`: the displays are about to change, and are as before yet.
+const BEGINS: u32 = 1;
+
+/// What is told of each change, for as long as the program runs.
+static CHANGED: OnceLock<Box<dyn Fn(Option<u32>) + Send + Sync>> = OnceLock::new();
+
+extern "C" fn reconfigured(_display: u32, flags: u32, _context: *mut c_void) {
+    if flags & BEGINS != 0 {
+        return;
+    }
+    if let Some(changed) = CHANGED.get() {
+        changed(fastest_display_hz());
+    }
+}
+
+/// Tells `changed` the fastest display's rate now, and each time a display changed, came or
+/// went, for as long as the program runs. Call it once, on the main thread of a program that
+/// runs AppKit there: Core Graphics tells its changes on that thread.
+pub fn follow(changed: impl Fn(Option<u32>) + Send + Sync + 'static) -> Result<(), String> {
+    if CHANGED.set(Box::new(changed)).is_err() {
+        return Err("the displays are followed already".into());
+    }
+    // SAFETY: a callback of the program's own, which lives as long as it, and no context.
+    let error =
+        unsafe { CGDisplayRegisterReconfigurationCallback(reconfigured, std::ptr::null_mut()) };
+    if let Some(changed) = CHANGED.get() {
+        changed(fastest_display_hz());
+    }
+    if error != 0 {
+        return Err(format!(
+            "Core Graphics does not tell of its displays (error {error})"
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

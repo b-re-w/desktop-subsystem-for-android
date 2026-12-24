@@ -287,6 +287,7 @@ impl Guest {
         // handles it inherits, which need no console.
         let mut child = Command::new(program)
             .stdin(Stdio::piped())
+            .envs(crate::crash::for_guests())
             .creation_flags(DETACHED_PROCESS)
             .spawn()?;
         steps.done("host process");

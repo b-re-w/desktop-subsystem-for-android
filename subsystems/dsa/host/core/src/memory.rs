@@ -1836,6 +1836,7 @@ mod tests {
         fn stop_all(&self, _: Duration) -> Vec<(String, SessionState)> {
             Vec::new()
         }
+        fn ring_on_change(&self, _: &crate::queue::Bell) {}
     }
 
     struct NoProcesses;

@@ -94,6 +94,9 @@ pub struct Setup {
     /// Where the process says why it cannot go on: a descriptor of its own, since the guest's
     /// descriptors take the numbers a program's output has.
     pub report: i32,
+    /// The process's bell, where somebody writes down what a process was doing that cannot go
+    /// on: its kernel's process hears of it there, and ends it. -1 where nobody does.
+    pub bell: i32,
     pub memory: &'static dyn Memory,
 }
 
@@ -1021,6 +1024,7 @@ fn host_fault(process: &Process, signal: i32, info: &libc::siginfo_t, at: u64) {
     unsafe {
         let (report, text) = (process.setup.report as u64, line.as_ptr() as u64);
         raw(libc::SYS_write as u64, [report, text, len as u64, 0, 0, 0]);
+        ring_lost(process);
         raw(
             libc::SYS_exit_group as u64,
             [LOST_STATUS as u64, 0, 0, 0, 0, 0],
@@ -1082,11 +1086,40 @@ fn run(process: &'static Process, mut trapped: Trapped<'_>, mut request: Request
             }
             // SAFETY: plain values; the process ends here.
             unsafe {
+                ring_lost(process);
                 raw(
                     libc::SYS_exit_group as u64,
                     [LOST_STATUS as u64, 0, 0, 0, 0, 0],
                 );
             }
+        }
+    }
+}
+
+/// Rings the bell with this thread's number in the upper half, and waits for the kernel's process
+/// to end this one. Returns at once without a bell.
+///
+/// # Safety
+///
+/// The process cannot go on: no lock is let go of any more.
+unsafe fn ring_lost(process: &Process) {
+    if process.setup.bell < 0 {
+        return;
+    }
+    // SAFETY: plain values, and eight bytes of this frame's that live for the call.
+    unsafe {
+        let ring = raw(libc::SYS_gettid as u64, [0; 6]) << 32;
+        let at = std::ptr::from_ref(&ring) as u64;
+        let rung = raw(
+            libc::SYS_write as u64,
+            [process.setup.bell as u64, at, 8, 0, 0, 0],
+        );
+        if rung as i64 != 8 {
+            return;
+        }
+        loop {
+            // No descriptors and no end: only a signal wakes it.
+            raw(libc::SYS_ppoll as u64, [0; 6]);
         }
     }
 }

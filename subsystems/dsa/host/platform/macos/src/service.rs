@@ -38,7 +38,7 @@ use dsa_host_core::settings::SettingsStore;
 use dsa_host_core::update::current::current_image;
 use dsa_host_core::update::service::{
     follow_waiting_image, open_updates_or_disable, run_update_checks, StoreVersions, UpdateCheck,
-    Updates, UpdatingAndroid, WAITING_IMAGE_CHECK,
+    Updates, UpdatingAndroid,
 };
 use dsa_host_core::update::store::ImageStore;
 use dsa_host_core::window_manager::{WindowManagerHost, WindowManagerKeeper};
@@ -175,11 +175,11 @@ fn serve_user(
     shared.power.attach(&session);
     // The guest's display refreshes as fast as the Mac's fastest display, and at 60 Hz in Low
     // Power Mode, which comes with the power.
-    let watched = Arc::downgrade(&session);
-    if let Err(why) = thread::Builder::new()
-        .name("dsa-display-power".into())
-        .spawn(move || crate::display_power::follow(watched))
-    {
+    let tmp = shared.user.tmp();
+    let followed = session.follow_monitor_refresh(tmp.clone(), move || {
+        dsa_host_core::guest_refresh::read_record(&tmp)
+    });
+    if let Err(why) = followed {
         eprintln!("display: cannot follow the displays' refresh rate: {why}");
     }
     match &shared.updates {
@@ -196,7 +196,7 @@ fn serve_user(
                 check_now: Arc::clone(&updates.check_now),
             });
             // An image downloaded while the user's Android runs is applied by restarting it.
-            follow_waiting_image(&android, WAITING_IMAGE_CHECK);
+            follow_waiting_image(&android);
             android as Arc<dyn UserAndroid>
         }
     }
@@ -264,6 +264,9 @@ fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, S
             Arc::new(move |line: &str| eprintln!("{log_build}: {line}")),
         )
     };
+    if let Some(updates) = &shared.updates {
+        images.follow(&updates.store);
+    }
     let next_boot = dsa_host_core::kernel_boot::HostedBoot {
         id: name.to_string(),
         store: shared.updates.as_ref().map(|u| Arc::clone(&u.store)),
@@ -420,6 +423,7 @@ fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, S
             .map_err(|why| format!("adb's connections cannot be taken: {why}"))?;
     session.set_adb_connect(Arc::new(move |_| links.take(Duration::from_secs(5))));
     session.set_adb_server(crate::adb_discovery::adb_server());
+    session.set_adb_server_starts(crate::adb_discovery::adb_server_starts());
     session.set_adb_advertise(crate::adb_discovery::advertiser());
     // The user's folders are the kernel's own, used with the user's rights while they share them:
     // no file server is in between.
@@ -653,12 +657,11 @@ pub fn serve(
             updates: updates.clone(),
             store: Arc::clone(&settings),
             build: build.to_string(),
-            on_new_image: None,
         };
-        let stop = Arc::clone(&stop);
+        let stop = stop_signal.clone();
         if let Err(why) = thread::Builder::new()
             .name("dsa-updates".into())
-            .spawn(move || run_update_checks(check, &CurlFetch, stop))
+            .spawn(move || run_update_checks(check, &CurlFetch, &stop))
         {
             eprintln!("{build}: starting the update check failed: {why}");
         }
@@ -727,6 +730,7 @@ pub fn serve(
     };
     let host_memory: Arc<dyn HostMemory> = Arc::new(MacHostMemory);
     let logs_user = user.clone();
+    let logs_home = home.to_path_buf();
     let identity_shared = Arc::clone(&shared);
     let mut service = dsa_host_core::android_api::service(androids.clone(), build)
         .with_data_reset(Arc::new(reset))
@@ -737,23 +741,20 @@ pub fn serve(
             config.settings_dir(&user),
         )))
         .with_host_logs(Arc::new(move |_: &str| {
-            vec![
-                HostFile {
-                    name: "host/dsa-hostd.log".into(),
-                    path: logs_user.agent_log(),
+            let console_log = logs_user.console_log();
+            let logs = dsa_host_core::console_log::diagnostic_files(&console_log);
+            (logs.into_iter())
+                .chain([("host/dsa-hostd.log", logs_user.agent_log())])
+                .map(|(name, path)| HostFile {
+                    name: name.into(),
+                    path,
                     only_user: None,
-                },
-                HostFile {
-                    name: "host/android-console.log".into(),
-                    path: logs_user.console_log(),
-                    only_user: None,
-                },
-                HostFile {
-                    name: "host/android-console.1.log".into(),
-                    path: logs_user.console_log().with_extension("1.log"),
-                    only_user: None,
-                },
-            ]
+                })
+                // What is kept of the boots that ended, and macOS' own reports of the programs
+                // that ended wrongly.
+                .chain(dsa_host_unix::kernel_process::records(&console_log, None).files())
+                .chain(dsa_host_core::crash_record::system_reports(&logs_home))
+                .collect()
         }))
         .with_device_identities(
             Arc::new(FileDeviceIdentities::new(config.settings_dir(&user))),

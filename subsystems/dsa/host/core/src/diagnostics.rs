@@ -250,7 +250,8 @@ pub const CHANNELD_LINES: usize = 400;
 pub fn memory_files(host_files: &[HostFile]) -> Vec<(String, Vec<u8>)> {
     let mut lines = String::new();
     let mut channeld = String::new();
-    for file in host_files {
+    let logs = (host_files.iter()).filter(|file| !crate::crash_record::is_record(&file.name));
+    for file in logs {
         let Ok(data) = read_end(&file.path) else {
             continue;
         };

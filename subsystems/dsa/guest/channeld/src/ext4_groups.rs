@@ -21,9 +21,8 @@
 //!
 //! The same descriptors say which of the blocks ext4 counts as in use it never wrote
 //! ([`unwritten_bytes`]): the inode table past each group's used inodes when the group is not
-//! marked zeroed, and the bitmaps of groups whose bitmap is still uninitialized. The daemon
-//! takes them out of the use it reports to the host, which compares it with what the disk file
-//! holds.
+//! marked zeroed, and the bitmaps of groups whose bitmap is still uninitialized. The
+//! disk file holds nothing for them.
 //!
 //! The layout comes from the superblock and the group descriptor blocks, as ext4 lays them out
 //! on disk (little-endian). One without group descriptor checksums has no uninitialized groups
@@ -183,8 +182,8 @@ pub fn plan_release(layout: &Layout, table: &[u8]) -> Result<Option<Release>, St
     }))
 }
 
-/// The block device the file system is on, as [`release_zeroed_tables`] and
-/// [`device_unwritten_bytes`] use it.
+/// The block device the file system is on, as [`release_zeroed_tables`]
+/// uses it.
 pub trait BlockDevice {
     fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> io::Result<()>;
     fn write_at(&mut self, offset: u64, buf: &[u8]) -> io::Result<()>;
@@ -232,14 +231,6 @@ pub fn read_layout(device: &mut dyn BlockDevice) -> Result<(Layout, Vec<u8>), St
     let layout = Layout::parse(&dsa_ext4::read_superblock(&mut read)?)?;
     let table = dsa_ext4::read_descriptors(&layout, &mut read)?;
     Ok((layout, table))
-}
-
-/// The bytes the file system on `device` counts as in use but never wrote
-/// ([`unwritten_bytes`]). `device` may be mounted: its descriptors are read through the
-/// device's page cache, which holds the mounted file system's own copy of them.
-pub fn device_unwritten_bytes(device: &mut dyn BlockDevice) -> Result<u64, String> {
-    let (layout, table) = read_layout(device)?;
-    Ok(unwritten_bytes(&layout, &table))
 }
 
 /// What [`release_zeroed_tables`] did.
@@ -342,41 +333,10 @@ pub mod system {
     /// `BLKGETSIZE64`, `_IOR(0x12, 114, size_t)`: a block device's size in bytes.
     pub const BLKGETSIZE64: u32 = 0x8008_1272;
 
-    /// The environment variable init names the descriptor it opened for a service's
-    /// `file /dev/block/by-name/userdata r` in: `ANDROID_FILE_` and the path with every
-    /// character that is not a letter or a digit made `_`.
-    pub fn control_file_variable(path: &str) -> String {
-        let name: String = path
-            .chars()
-            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-            .collect();
-        format!("ANDROID_FILE_{name}")
-    }
-
     /// A block device open as a file.
     pub struct Device(pub File);
 
     impl Device {
-        /// The descriptor init opened for this service on `path` (read only), which lets a
-        /// daemon that may not open the device itself read it.
-        pub fn from_init(path: &str) -> io::Result<Device> {
-            use std::os::unix::io::FromRawFd;
-            let variable = control_file_variable(path);
-            let fd: i32 = std::env::var(&variable)
-                .map_err(|_| {
-                    io::Error::new(
-                        io::ErrorKind::NotFound,
-                        format!("init gave no descriptor for {path} ({variable})"),
-                    )
-                })?
-                .trim()
-                .parse()
-                .map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
-            // SAFETY: init opened this descriptor for this process alone and nothing else
-            // here owns it; the variable is read once.
-            Ok(Device(unsafe { File::from_raw_fd(fd) }))
-        }
-
         /// `path` opened to change it, only while no file system is mounted from it
         /// (O_EXCL on a block device fails with EBUSY while one is).
         pub fn open_unmounted(path: &str) -> io::Result<Device> {

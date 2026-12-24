@@ -297,7 +297,7 @@ static unsigned long user_bytes(unsigned long address, void *kernel, unsigned lo
 		unsigned long offset = offset_in_page(address);
 		unsigned long now = min(count, PAGE_SIZE - offset);
 		struct held page;
-		bool done;
+		bool done, rest;
 
 		if (!hold_page(&page, address, write, false)) {
 			if (!hosted_user_fault(address, write ? HOSTED_ACCESS_WRITE :
@@ -319,7 +319,11 @@ static unsigned long user_bytes(unsigned long address, void *kernel, unsigned lo
 			done = copied(page.at + offset, kernel, now);
 		else
 			done = copied(page.at + offset, page_address(ZERO_PAGE(0)), now);
+		/* A page of a file that programs share is in their memory, and not the kernel's. */
+		rest = !page.elsewhere && hosted_data_page(page.at);
 		let_go(&page);
+		if (rest)
+			hosted_page_rest(page.at);
 		if (page.refused && no_room(&refusal))
 			continue;
 		if (!done)

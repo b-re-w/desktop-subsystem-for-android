@@ -3,16 +3,22 @@
 //!
 //! A host's launcher starts the kernel's program, hands what it prints to [`KernelRun::printed`]
 //! and its end to [`KernelRun::ended`], and answers the session from the [`KernelRecord`] it
-//! keeps. So every host judges a boot alike.
+//! keeps. So every host judges a boot alike. A program of the boot's that ends wrongly says so on
+//! the same console ([`dsx_process::crash`]), and [`KernelRun::fell`] keeps what it was doing.
 
+use std::fs::File;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
+use dsx_process::contain::Contained;
+use dsx_process::crash::{Fallen, Watch, DUMP};
+use dsx_process::last_lines::LastLines;
 use dsx_process::orders::code;
 
 use crate::boot_signs::{explain_unfinished_boot, explain_unreachable_agent, BootSigns, BootWords};
-use crate::console_record::ConsoleLog;
+use crate::console_record::{ConsoleFile, ConsoleLog};
+use crate::crash_record::{LastEnd, Records};
 use crate::guest_crash::ConsoleWatch;
 use crate::kernel_launch::KernelEnd;
 use crate::session::{GuestExit, GuestStall};
@@ -24,11 +30,28 @@ use crate::start_failure::FailureSide;
 pub struct KernelRun {
     console: Arc<Mutex<Console>>,
     end: Arc<KernelEnd>,
+    records: Option<Records>,
+    /// Android's last lines, which whoever writes down the end takes.
+    lines: Arc<Mutex<Option<LastLines>>>,
 }
 
 struct Console {
     log: ConsoleLog,
     crash: ConsoleWatch,
+    /// Takes what the programs say as they end wrongly out of what they print.
+    watch: Option<Watch>,
+    /// The code the kernel's process said it ends with. The host has another, since it is ended
+    /// while it waits.
+    said: Option<u32>,
+    /// The launcher is ending it.
+    stopping: bool,
+}
+
+impl Console {
+    fn show(&mut self, bytes: &[u8]) {
+        self.log.record(bytes);
+        self.crash.feed(&String::from_utf8_lossy(bytes));
+    }
 }
 
 impl KernelRun {
@@ -36,15 +59,65 @@ impl KernelRun {
         self.console.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// The kernel's program printed `bytes`.
-    pub fn printed(&self, bytes: &[u8]) {
+    /// The kernel's program runs. Until its end is written, whoever finds this knows that there
+    /// was nobody to write it. A program that could not be started leaves the last boot's end.
+    pub fn runs(&self) {
+        if let Some(records) = &self.records {
+            records.write_end(LastEnd::Running);
+        }
+    }
+
+    /// Android's last lines, for a host that gives its program the open file.
+    pub fn with_lines<T>(&self, work: impl FnOnce(&LastLines) -> T) -> Option<T> {
+        let lines = self.lines.lock().unwrap_or_else(|held| held.into_inner());
+        lines.as_ref().map(work)
+    }
+
+    /// The kernel's program, or one it runs, printed `bytes`. Gives those that said they cannot
+    /// go on, each of which waits for [`KernelRun::fell`].
+    pub fn printed(&self, bytes: &[u8]) -> Vec<Fallen> {
         let mut console = self.console();
-        console.log.record(bytes);
-        console.crash.feed(&String::from_utf8_lossy(bytes));
+        let mut fallen = Vec::new();
+        match console.watch.take() {
+            Some(mut watch) => {
+                watch.read(bytes, |shown| console.show(shown), |one| fallen.push(one));
+                console.watch = Some(watch);
+            }
+            None => console.show(bytes),
+        }
+        fallen
+    }
+
+    /// Keeps what a program that waits was doing, and ends it.
+    pub fn fell(&self, fallen: &Fallen, kernel: &Contained) {
+        if fallen.kernel {
+            self.console().said = Some(fallen.code);
+        }
+        if let (Some(records), Some(ending)) = (&self.records, DUMP) {
+            records.keep(fallen, ending, |file| fallen.dump(kernel, file));
+        }
+        if let Err(why) = fallen.end(kernel) {
+            eprintln!("a program of Android's that cannot go on could not be ended: {why}");
+        }
     }
 
     /// The kernel's program ended with `code`, and everything it printed was handed over.
     pub fn ended(&self, code: Result<u32, String>) {
+        let (code, stopping) = {
+            let mut console = self.console();
+            let rest = (console.watch.as_mut()).map_or_else(Vec::new, Watch::rest);
+            console.show(&rest);
+            (console.said.map_or(code, Ok), console.stopping)
+        };
+        if let Some(records) = &self.records {
+            let lines = (self.lines.lock())
+                .unwrap_or_else(|held| held.into_inner())
+                .take();
+            if let Some(lines) = &lines {
+                records.keep_lines(lines);
+            }
+            records.write_end(LastEnd::of(&code, stopping));
+        }
         self.end.ended(code);
     }
 }
@@ -58,6 +131,11 @@ pub struct KernelRecord {
     run: Option<(KernelRun, Option<PathBuf>)>,
     report: Option<String>,
     crash: Option<String>,
+    records: Option<Records>,
+    /// What the kernel that starts next says its end with.
+    watch: Option<Watch>,
+    /// Where Android's last lines go in the boot that starts next.
+    lines: Option<LastLines>,
 }
 
 impl KernelRecord {
@@ -68,7 +146,48 @@ impl KernelRecord {
             run: None,
             report: None,
             crash: None,
+            records: None,
+            watch: None,
+            lines: None,
         }
+    }
+
+    /// Has what stays of each boot kept in `records`.
+    pub fn keep_in(&mut self, records: Records) {
+        self.records = Some(records);
+    }
+
+    /// The bootconfig line that tells the boot that starts why the last one ended.
+    pub fn bootconfig(&self) -> String {
+        (self.records.as_ref()).map_or_else(String::new, Records::bootconfig)
+    }
+
+    /// Makes the file for Android's last lines in the boot that starts, which finds the end of
+    /// the last boot in it: before the log `console` has the new boot. Gives where it is. Android
+    /// runs without it too.
+    pub fn begin_lines(&mut self, console: &ConsoleFile) -> Option<PathBuf> {
+        let records = self.records.as_ref()?;
+        match records.begin_lines(console) {
+            Ok(lines) => {
+                self.lines = Some(lines);
+                Some(records.ring())
+            }
+            Err(why) => {
+                eprintln!("the end of Android's log will not be kept: {why}");
+                None
+            }
+        }
+    }
+
+    /// Gives the kernel's program that starts next what it says its end with, first on its
+    /// `input`.
+    pub fn watch(&mut self, input: &mut File) -> Result<(), String> {
+        let watch = Watch::new(crate::crash_record::word()?);
+        watch
+            .begin(input)
+            .map_err(|why| format!("the kernel's input could not be written: {why}"))?;
+        self.watch = Some(watch);
+        Ok(())
     }
 
     /// Where whoever reads Android's log while it boots counts what it shows.
@@ -79,20 +198,34 @@ impl KernelRecord {
     /// A start begins: nothing of an earlier boot is said of it.
     pub fn starting(&mut self) {
         (self.run, self.report, self.crash) = (None, None, None);
+        (self.watch, self.lines) = (None, None);
         *self.log_signs.lock().unwrap_or_else(|e| e.into_inner()) = BootSigns::default();
     }
 
-    /// The kernel's program was started, and prints to `log`. The user's data is in `data`.
+    /// The kernel's program is about to be started, and prints to `log`. The user's data is in
+    /// `data`.
     pub fn started(&mut self, log: ConsoleLog, data: Option<PathBuf>) -> KernelRun {
         let run = KernelRun {
             console: Arc::new(Mutex::new(Console {
                 log,
                 crash: ConsoleWatch::new(),
+                watch: self.watch.take(),
+                said: None,
+                stopping: false,
             })),
             end: Arc::default(),
+            records: self.records.clone(),
+            lines: Arc::new(Mutex::new(self.lines.take())),
         };
         self.run = Some((run.clone(), data));
         run
+    }
+
+    /// The launcher ends the kernel that runs: one that had not ended by itself was stopped.
+    pub fn stopping(&self) {
+        if let Some(run) = self.running() {
+            run.console().stopping = true;
+        }
     }
 
     /// The launcher lets go of the kernel that ran, whose end [`KernelRecord::wait`] saw.
@@ -197,7 +330,6 @@ impl KernelRecord {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::console_record::ConsoleFile;
     use std::sync::atomic::{AtomicU32, Ordering};
 
     const WORDS: BootWords<'static> = BootWords {
@@ -217,6 +349,14 @@ mod tests {
         }
     }
 
+    /// The log in `folder`, which the host writes with its user's own rights.
+    fn log_in(folder: &std::path::Path) -> ConsoleFile {
+        ConsoleFile {
+            path: folder.join("android.log"),
+            user_folder: None,
+        }
+    }
+
     fn started() -> (KernelRecord, KernelRun, Folder) {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let number = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -224,13 +364,7 @@ mod tests {
         let folder = Folder(std::env::temp_dir().join(name));
         let mut record = KernelRecord::new(WORDS);
         record.starting();
-        let log = ConsoleLog::begin_boot(
-            &ConsoleFile {
-                path: folder.0.join("android.log"),
-                user_folder: None,
-            },
-            "a boot\n",
-        );
+        let log = ConsoleLog::begin_boot(&log_in(&folder.0), "a boot\n");
         let run = record.started(log, Some("/data/of/a".into()));
         (record, run, folder)
     }
@@ -299,6 +433,68 @@ mod tests {
         assert_eq!(record.explain_stall(GuestStall::AgentUnreachable), None);
         record.starting();
         assert_eq!(*record.log_signs().lock().unwrap(), BootSigns::default());
+    }
+
+    #[test]
+    fn fr21_the_end_of_each_boot_is_written_down_for_the_next() {
+        let folder = std::env::temp_dir().join(format!("dsa-kernel-ends-{}", std::process::id()));
+        let _gone = Folder(folder.clone());
+        let mut record = KernelRecord::new(WORDS);
+        record.keep_in(Records::new(folder.join("crash"), None));
+        assert_eq!(record.bootconfig(), "");
+        let mut boot = |ended: u32, stopping: bool| {
+            record.starting();
+            let log = ConsoleLog::begin_boot(&log_in(&folder), "a boot\n");
+            let before = record.bootconfig();
+            let run = record.started(log, None);
+            assert_eq!(record.bootconfig(), before, "it may not start at all");
+            run.runs();
+            let cut_off = record.bootconfig();
+            if stopping {
+                record.stopping();
+            }
+            run.ended(Ok(ended));
+            record.stopped();
+            (cut_off, record.bootconfig())
+        };
+        let (cut_off, next) = boot(code::RESTARTED.into(), true);
+        assert!(
+            cut_off.contains("hard"),
+            "a service that is gone wrote nothing more"
+        );
+        assert!(next.contains("\"reboot\""), "{next}");
+        assert!(boot(code::PANICKED.into(), false)
+            .1
+            .contains("kernel_panic"));
+        assert!(boot(1, true).1.contains("hard"));
+    }
+
+    #[test]
+    fn fr21_nfr5_a_kernel_that_said_its_end_ended_with_that() {
+        let folder = std::env::temp_dir().join(format!("dsa-kernel-said-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let _gone = Folder(folder.clone());
+        let mut record = KernelRecord::new(WORDS);
+        record.starting();
+        // The word goes first on the input, and is in no file and no report.
+        let path = folder.join("input");
+        record.watch(&mut File::create(&path).unwrap()).unwrap();
+        let word = std::fs::read(&path).unwrap();
+        assert_eq!(word.len(), dsx_process::crash::WORD);
+        let word: String = word.iter().map(|byte| format!("{byte:02x}")).collect();
+        let log = ConsoleLog::begin_boot(&log_in(&folder), "a boot\n");
+        let run = record.started(log, None);
+        assert_eq!(run.printed(ENTERED), []);
+        let line = format!("dsx-crash {word} kernel 10 11 3 0 0\n");
+        let fallen = run.printed(line.as_bytes());
+        assert_eq!((fallen.len(), fallen[0].code), (1, code::FAULTED.into()));
+        run.console().said = Some(fallen[0].code);
+        // It was ended while it waited, which is not whose failure it is.
+        run.ended(Ok(1));
+        assert_eq!(record.failure_side(), FailureSide::Guest);
+        assert!(!record.diagnostics().unwrap().contains(&word));
+        let kept = std::fs::read_to_string(folder.join("android.log")).unwrap();
+        assert!(!kept.contains(&word), "{kept}");
     }
 
     #[test]

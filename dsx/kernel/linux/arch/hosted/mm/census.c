@@ -195,9 +195,12 @@ void hosted_free_count(struct hosted_free *free)
 		pages = 1UL << order;
 		if (order >= whole)
 			continue;
-		if (!PageReported(page))
+		if (!PageReported(page)) {
 			free->held += pages;
-		else if (piece_there(pfn))
+			continue;
+		}
+		free->told += pages;
+		if (piece_there(pfn))
 			free->back += pages;
 	}
 	for_each_populated_zone(zone)

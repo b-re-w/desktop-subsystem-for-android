@@ -66,10 +66,16 @@ fn is_plain(path: &Path, what: &Metadata) -> Result<(), String> {
 }
 
 pub fn append(path: &Path) -> Result<File, String> {
-    // A pipe with this name that nothing reads fails at once, instead of holding the caller.
-    let file = OpenOptions::new()
-        .create(true)
-        .append(true)
+    open(path, OpenOptions::new().create(true).append(true))
+}
+
+pub fn read(path: &Path) -> Result<File, String> {
+    open(path, OpenOptions::new().read(true))
+}
+
+fn open(path: &Path, how: &mut OpenOptions) -> Result<File, String> {
+    // A pipe with this name that nothing uses does not hold the caller.
+    let file = how
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)
         .map_err(|why| format!("opening {}: {why}", path.display()))?;

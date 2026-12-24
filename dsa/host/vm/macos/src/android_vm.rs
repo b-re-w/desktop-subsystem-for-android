@@ -511,6 +511,9 @@ impl MacVmLauncher {
 }
 
 impl GuestLauncher for MacVmLauncher {
+    /// The VM's kernel was given the volume's numbers at its start and asks the host nothing.
+    fn watch_disk_volume(&mut self, _changed: dsa_host_core::host_volume::VolumeChanged) {}
+
     fn start(&mut self, secret: &BootSecret) -> Result<(), String> {
         if self.slot.get().is_some() {
             return Err("Android's VM is already running".into());
@@ -800,15 +803,6 @@ impl GuestLauncher for MacVmLauncher {
     fn memory_resizer(&mut self) -> Option<Box<dyn dsa_host_core::session::MemoryResizer>> {
         None
     }
-
-    /// The host's volume is not read for this disk file: the guest sees the disk's own size.
-    fn disk_facts(&mut self) -> Option<dsa_host_core::disk_room::DiskFacts> {
-        None
-    }
-
-    fn watch_disk_volume(&mut self, _changed: dsa_host_core::disk_room::VolumeChanged) {}
-
-    fn guest_disk_space(&mut self, _space: &dsa_host_core::disk_room::GuestSpace) {}
 
     /// The guest finds its regions on its own PCI bus, so the control channel names none.
     fn shared_memory(&self) -> Vec<dsa_protocol::control::GuestSharedMemory> {
