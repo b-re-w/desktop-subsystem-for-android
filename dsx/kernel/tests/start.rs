@@ -366,6 +366,7 @@ fn nfr5_a_fault_with_flags_the_host_never_has_is_told_once_and_leaves_them_in_th
         "nfr5_a_fault_with_flags_the_host_never_has_is_told_once_and_leaves_them_in_the_kernel";
     // Nested task, overflow, direction, interrupts, trap and carry.
     const FLAGS: u64 = 0x4f03;
+    const TRAP: u64 = 0x100;
     // The processor sets this one itself for the report of a fault.
     const RESUME: u64 = 0x1_0000;
     const NOT_THE_HOSTS: u64 = 0x4500;
@@ -400,7 +401,13 @@ fn nfr5_a_fault_with_flags_the_host_never_has_is_told_once_and_leaves_them_in_th
             panic!("the kernel faulted");
         };
         assert_eq!((fault.kind, fault.at), (FaultKind::Instruction, CODE + 7));
-        assert_eq!(fault.flags & !RESUME, FLAGS, "{fault}");
+        // Windows takes the trap flag out of what it tells of the stop that this flag made, and
+        // of no other fault: the first case has it there too.
+        let told = match cfg!(windows) {
+            true => FLAGS & !TRAP,
+            false => FLAGS,
+        };
+        assert_eq!(fault.flags & !RESUME, told, "{fault}");
         // The host's thread is as it was.
         let ended = run(&sample(), &options(), &mut |_| {}).unwrap();
         assert_eq!(ended, Ended::Halted(7));
