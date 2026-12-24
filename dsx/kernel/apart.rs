@@ -675,11 +675,14 @@ mod tests {
         NETWORKS.with_borrow(Clone::clone)
     }
 
-    /// The host is on networks where it has these addresses, one each, to this thread.
+    /// The host is on networks where it has these addresses, one each, to this thread. Each network
+    /// keeps its number while others come and go, as on a computer: an address on a network of another
+    /// number is another one, whose socket is asked for again.
     #[cfg(any(windows, target_os = "linux"))]
     fn host_is_at(addresses: &[&str]) {
-        let networks = (addresses.iter().enumerate())
-            .map(|(number, it)| network(it, number as u32 + 1))
+        let number = |it: &str| it.parse::<Ipv4Addr>().unwrap().octets()[3];
+        let networks = (addresses.iter())
+            .map(|it| network(it, number(it).into()))
             .collect();
         NETWORKS.set(Some(networks));
     }
