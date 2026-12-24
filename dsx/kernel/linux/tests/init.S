@@ -93,7 +93,9 @@
  * Then it checks a disk that is a file of the host: 26. it mounts the file system on it, whose
  * files are to be the host's own pages, finds the right number at the start of each page of a
  * long file there, reads the file, writes to its own mapping of it without changing it, runs a
- * program from it, and says what a page and such a program cost. tests/disk.sh makes the disk.
+ * program from it, and says what a page and such a program cost. A second program there
+ * (tests/cost.c) times the kernel's answers one by one and ends well when none takes far too
+ * long. tests/disk.sh makes the disk.
  * A kernel that was given none passes over the check.
  *
  * Then it checks the Internet's protocols: 27. it turns the guest's own network device on, and
@@ -2480,6 +2482,12 @@ fault_after:
 	movl	$(ran_cost_end - ran_cost), %edx
 	leaq	ran_digits_end(%rip), %rdi
 	call	say_cost
+	/* It says itself what took too long. */
+	leaq	cost_from_disk(%rip), %rbx
+	call	forked
+	movl	$55, %ebx
+	cmpl	$0x700, %eax
+	jne	failed
 5:
 	/* 27. */
 	movl	$41, %eax		/* socket */
@@ -5972,6 +5980,16 @@ from_disk:
 	movl	$59, %eax		/* execve */
 	leaq	image_program(%rip), %rdi
 	leaq	own_arguments(%rip), %rsi
+	xorl	%edx, %edx
+	syscall
+	movl	$56, %ebx
+	jmp	failed
+
+/* Its last child runs the program that times the kernel's answers, for a tenth of the rounds. */
+cost_from_disk:
+	movl	$59, %eax		/* execve */
+	leaq	cost_path(%rip), %rdi
+	leaq	cost_arguments(%rip), %rsi
 	xorl	%edx, %edx
 	syscall
 	movl	$56, %ebx
@@ -10217,6 +10235,10 @@ numbers_path:
 	.asciz	"/image/numbers.txt"
 image_program:
 	.asciz	"/image/init"
+cost_path:
+	.asciz	"/image/cost"
+cost_check:
+	.asciz	"check"
 /* What the host process is given for the eighteenth check. */
 shared_name:
 	.asciz	"shared"
@@ -11059,6 +11081,8 @@ link_wait:
 	.balign	8
 own_arguments:
 	.quad	0, 0, 0
+cost_arguments:
+	.quad	cost_path, cost_check, 0
 
 	.balign	8
 /*

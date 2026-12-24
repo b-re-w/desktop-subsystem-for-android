@@ -100,7 +100,9 @@
  * Then it checks a disk that is a file of the host: 26. it mounts the file system on it, whose
  * files are to be the host's own pages, finds the right number at the start of each page of a
  * long file there, reads the file, writes to its own mapping of it without changing it, runs a
- * program from it, and says what a page and such a program cost. tests/disk.sh makes the disk.
+ * program from it, and says what a page and such a program cost. A second program there
+ * (tests/cost.c) times the kernel's answers one by one and ends well when none takes far too
+ * long. tests/disk.sh makes the disk.
  * A kernel that was given none passes over the check.
  *
  * Then it checks the Internet's protocols: 27. it turns the guest's own network device on, and
@@ -3112,6 +3114,12 @@ checks_24:
 	ldr	x2, =(ran_cost_end - ran_cost)
 	addr	x7, ran_digits_end
 	bl	say_cost
+	/* It says itself what took too long. */
+	addr	x19, cost_from_disk
+	bl	forked
+	mov	w19, #55
+	cmp	w0, #0x700
+	b.ne	failed
 5:
 	/* 27. */
 	mov	x0, #AF_INET
@@ -10137,6 +10145,15 @@ from_disk:
 	mov	w19, #56
 	b	failed
 
+/* Its last child runs the program that times the kernel's answers, for a tenth of the rounds. */
+cost_from_disk:
+	addr	x0, cost_path
+	addr	x1, cost_arguments
+	mov	x2, #0
+	call_kernel execve
+	mov	w19, #56
+	b	failed
+
 /* The faults this process took so far, to x22. */
 faults:
 	mov	x0, #0			/* RUSAGE_SELF */
@@ -10446,6 +10463,10 @@ numbers_path:
 	.asciz	"/image/numbers.txt"
 image_program:
 	.asciz	"/image/init"
+cost_path:
+	.asciz	"/image/cost"
+cost_check:
+	.asciz	"check"
 /* What the host process is given for the eighteenth check. */
 shared_name:
 	.asciz	"shared"
@@ -11211,6 +11232,8 @@ link_wait:
 	.balign	8
 own_arguments:
 	.quad	0, 0, 0
+cost_arguments:
+	.quad	cost_path, cost_check, 0
 
 	.balign	8
 /*

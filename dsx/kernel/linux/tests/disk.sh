@@ -21,6 +21,8 @@ set -euo pipefail
 files="$(mktemp -d)"
 trap 'rm -rf "$files"' EXIT
 cp "$1" "$files/init"
+# The program that times the kernel's answers, which build.sh puts beside the test program.
+cp "$(dirname "$1")/cost" "$files/cost"
 # Lines of eight bytes, each its own number: 80 pages of them.
 seq -f '%07g' 0 40959 > "$files/numbers.txt"
 mkdir "$files/inner"
