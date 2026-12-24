@@ -340,6 +340,7 @@ impl AndroidApi {
     /// Answers an OpenShell request: starts the caller's Android when it is stopped and waits
     /// until it runs, opens the shell, then carries the client's input and size to it and its
     /// output and end to the client, until it ends or the client goes away (which hangs it up).
+    /// Android's shell starts in one folder, so a request that names another is refused.
     fn open_shell(
         &self,
         service: &HostApiService,
@@ -348,17 +349,36 @@ impl AndroidApi {
         id: u64,
         open: types::OpenShell,
     ) {
-        let opened = service
-            .guests()
-            .guest(&peer.user)
-            .map_err(|why| (ErrorCode::Unavailable, why))
+        let types::OpenShell {
+            command,
+            rows,
+            cols,
+            pty,
+            folder,
+            // Says what to do about a folder, and there is none.
+            folder_or_home: _,
+        } = open;
+        let nowhere_else = if folder.is_empty() {
+            Ok(())
+        } else {
+            let why = format!(
+                "a shell of Android cannot be told to start in a folder ({folder}); open it \
+                 without one"
+            );
+            Err((ErrorCode::UnknownRequest, why))
+        };
+        let opened = nowhere_else
+            .and_then(|()| {
+                let guest = service.guests().guest(&peer.user);
+                guest.map_err(|why| (ErrorCode::Unavailable, why))
+            })
             .and_then(|android| {
                 wait_until_running(&*android).map_err(|why| (ErrorCode::NotRunning, why))?;
                 let spec = crate::terminal::ShellSpec {
-                    command: open.command,
-                    rows: cell_count(open.rows),
-                    cols: cell_count(open.cols),
-                    pty: open.pty,
+                    command,
+                    rows: cell_count(rows),
+                    cols: cell_count(cols),
+                    pty,
                 };
                 self.android_parts
                     .of(&*android)

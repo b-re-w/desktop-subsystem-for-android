@@ -543,6 +543,53 @@ pub fn shell_carries_input_output_and_size(make: MakeLocal<'_>) {
     }));
 }
 
+/// A shell that is asked for in a folder does not open somewhere else without a word: the answer
+/// says why, and Android is not started for it. An empty folder is none.
+pub fn shell_in_a_folder_is_refused(make: MakeLocal<'_>) {
+    let (listener, mut connector, user) = make();
+    let androids = Arc::new(FakeAndroids::default());
+    let _service = RunningService::start(listener, androids.clone());
+    let mut ask = |folder: &str, folder_or_home| {
+        let mut connection = connector.connect(WAIT).unwrap();
+        client_connect(&mut *connection, &local_hello(Role::Client, "client"), WAIT).unwrap();
+        let request = types::Request {
+            id: 7,
+            body: Some(types::request::Body::OpenShell(types::OpenShell {
+                command: vec!["pwd".into()],
+                folder: folder.into(),
+                folder_or_home,
+                ..types::OpenShell::default()
+            })),
+        };
+        send(&mut *connection, envelope::Body::Request(request)).unwrap();
+        match decode(&connection.recv(Some(WAIT)).expect("an answer")) {
+            Ok(types::Envelope {
+                body: Some(envelope::Body::Response(response)),
+            }) => response.body,
+            other => panic!("expected an answer, got {other:?}"),
+        }
+    };
+    let opened = || {
+        let android = androids.of(&user)?;
+        let count = android.shells_opened.lock().unwrap().len();
+        Some((android.state(), count))
+    };
+    for folder_or_home in [false, true] {
+        let Some(types::response::Body::Error(error)) = ask("/sdcard", folder_or_home) else {
+            panic!("the folder was passed over");
+        };
+        assert_eq!(error.code, ErrorCode::UnknownRequest as i32);
+        assert!(error.detail.contains("/sdcard"), "{}", error.detail);
+        let untouched = opened().is_none_or(|now| now == (SessionState::Stopped, 0));
+        assert!(untouched, "{:?}", opened());
+    }
+    assert!(matches!(
+        ask("", false),
+        Some(types::response::Body::Done(_))
+    ));
+    assert_eq!(opened(), Some((SessionState::Active, 1)));
+}
+
 /// A command's exit code is the shell's own (`false` gives 1), and without a terminal its
 /// standard error stays apart and the end of the input reaches it, as a pipeline needs.
 pub fn shell_gives_the_exit_code(make: MakeLocal<'_>) {
@@ -2508,6 +2555,10 @@ macro_rules! android_api_conformance {
         #[test]
         fn fr46_a_shells_input_output_and_size_cross_and_closing_it_hangs_it_up() {
             $crate::android_api::conformance::shell_carries_input_output_and_size(&mut || $make);
+        }
+        #[test]
+        fn fr46_a_shell_asked_for_in_a_folder_is_refused_before_it_opens() {
+            $crate::android_api::conformance::shell_in_a_folder_is_refused(&mut || $make);
         }
         #[test]
         fn fr46_a_shell_command_gives_its_exit_code_and_its_errors_apart() {
