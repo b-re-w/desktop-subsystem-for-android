@@ -309,7 +309,12 @@ static show_t show_of(struct file *file, show_t show, void *data)
 	} else {
 		return show;
 	}
-	WRITE_ONCE(shows[which], show);
+	/*
+	 * single_open_size() opens by single_open(), whose call from there is wrapped, too: what comes
+	 * the second time is ours already, and would be what it calls itself.
+	 */
+	if (show != ours[which])
+		WRITE_ONCE(shows[which], show);
 	return ours[which];
 }
 
