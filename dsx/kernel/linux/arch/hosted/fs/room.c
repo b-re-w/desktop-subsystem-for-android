@@ -52,6 +52,7 @@
 
 #include <asm/host.h>
 
+#include "replay.h"
 #include "room.h"
 
 /* What a host gives room for at once, at most. */
@@ -664,6 +665,8 @@ int __wrap_jbd2_journal_load(journal_t *journal)
 	unsigned long long first = 0, place;
 	unsigned long number, count = 0;
 
+	if (!error)
+		error = hosted_ext4_replayed(journal);
 	if (error || !room)
 		return error;
 	/* The blocks that follow each other on the disk are given room together. */

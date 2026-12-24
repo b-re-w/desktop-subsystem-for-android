@@ -129,6 +129,7 @@ ended)
   said=$RUNNER_TEMP/ended.txt shared=$RUNNER_TEMP/ended
   synced="init: a file of /data was written and synced"
   folder "$shared"
+  bash "$here/first-program.sh" torn "$out" "$shared"
   # What the kernel prints is read as it comes. At the line, its process is killed: nothing of it
   # runs after.
   plain=$disks

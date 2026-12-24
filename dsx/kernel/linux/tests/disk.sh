@@ -25,6 +25,9 @@
 #
 # It is as a crash leaves it: a file of 100 bytes is on the ext4's list of what is not done, as one that
 # was being cut is. <the data's disk without its ending>.cut has the path of its host file.
+# The ext4 was also growing, from one group to two: what grew is in its journal, and its superblock
+# and descriptors are as before. <the same>.super is the first block of the disk with the superblock of
+# after, encrypted too. With it in its place, the crash came as the journal was written out.
 set -euo pipefail
 
 files="$(mktemp -d)"
@@ -83,8 +86,34 @@ if [ $# -ge 4 ]; then
   e2fsck -fy "$4" > /dev/null || [ $? -eq 1 ]
   number="$(debugfs -R 'stat /cut' "$4" 2>/dev/null | sed -n 's/^Inode: *\([0-9]*\).*/\1/p')"
   [ "$number" -gt 0 ]
-  debugfs -w -R "ssv last_orphan $number" "$4" > /dev/null
-  debugfs -R 'stats' "$4" 2>/dev/null | grep -q "First orphan inode: *$number\$"
+  grown="$files/grown"
+  cp --sparse=always "$4" "$grown"
+  truncate -s 256M "$grown" "$4"
+  resize2fs "$grown" > /dev/null 2>&1
+  debugfs -w -R "ssv last_orphan $number" "$grown" > /dev/null
+  debugfs -R 'stats' "$grown" 2>/dev/null | grep -q "First orphan inode: *$number\$"
+  debugfs -w -R 'feature needs_recovery' "$grown" > /dev/null
+  # What the two have different goes into the journal. Past the first group it is in its place already,
+  # as nothing has to be written there through the journal, and debugfs writes no such block.
+  blocks=
+  : > "$files/journal"
+  for block in $({ cmp -l "$4" "$grown" || true; } | awk '{ print int(($1 - 1) / 4096) }' | uniq); do
+    if [ "$block" -lt 32768 ]; then
+      dd if="$grown" bs=4096 skip="$block" count=1 status=none >> "$files/journal"
+      blocks="$blocks${blocks:+,}$block"
+    else
+      dd if="$grown" of="$4" bs=4096 skip="$block" seek="$block" count=1 conv=notrunc status=none
+    fi
+  done
+  printf 'jo\njw -b %s %s\njc\n' "$blocks" "$files/journal" | debugfs -w -f /dev/stdin "$4" > /dev/null
+  super="${4%.img}.super"
+  dd if="$grown" of="$super" bs=4096 count=1 status=none
+  # One group on the disk, and two once the journal is replayed.
+  [ "$(debugfs -R stats "$4" 2>/dev/null | sed -n 's/^Block count: *//p')" = 32768 ]
+  cp --sparse=always "$4" "$grown"
+  e2fsck -y -E journal_only "$grown" > /dev/null || [ $? -eq 1 ]
+  [ "$(debugfs -R stats "$grown" 2>/dev/null | sed -n 's/^Block count: *//p')" = 65536 ]
   printf '%x/%x' "$((number >> 12))" "$number" > "${4%.img}.cut"
   uv run "$(dirname "$0")/encrypt-disk.py" "$4" data "$5"
+  uv run "$(dirname "$0")/encrypt-disk.py" "$super" data "$5"
 fi

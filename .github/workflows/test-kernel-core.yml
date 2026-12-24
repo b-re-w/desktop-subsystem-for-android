@@ -159,6 +159,7 @@ jobs:
             .scratch/kernel-core/out/first.cpio
             .scratch/kernel-core/out/data.img
             .scratch/kernel-core/out/data.cut
+            .scratch/kernel-core/out/data.super
           if-no-files-found: error
           retention-days: 3
 
@@ -492,6 +493,7 @@ jobs:
             .scratch/kernel-core/out-arm64/first.cpio
             .scratch/kernel-core/out-arm64/data.img
             .scratch/kernel-core/out-arm64/data.cut
+            .scratch/kernel-core/out-arm64/data.super
           if-no-files-found: error
           retention-days: 3
 
@@ -617,6 +619,7 @@ jobs:
             .scratch/kernel-core/out-arm64-macos/first.cpio
             .scratch/kernel-core/out-arm64-macos/data.img
             .scratch/kernel-core/out-arm64-macos/data.cut
+            .scratch/kernel-core/out-arm64-macos/data.super
           if-no-files-found: error
           retention-days: 3
 
@@ -1311,6 +1314,8 @@ jobs:
           ECHO_PIPE: '\\.\pipe\dsx.test.echo'
         run: |
           export PEER_ADDRESS="$RUNNER_TEMP/ended/peer.addr"
+          # Its ext4 was growing when an earlier kernel ended, as the journal was written out.
+          bash ../.github/scripts/kernel/first-program.sh torn ../.scratch/kernel-core/out "$RUNNER_TEMP/ended"
           # When the step fails, what used the host's processors since the last kernel started.
           used="$RUNNER_TEMP/processor-time.txt"
           trap '[ $? -eq 0 ] || powershell.exe -NoProfile -NonInteractive -File ../.github/scripts/kernel/cpu-use.ps1 report "$(cygpath -w "$used")" < /dev/null' EXIT

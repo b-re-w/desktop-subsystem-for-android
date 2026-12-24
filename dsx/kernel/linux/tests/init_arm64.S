@@ -191,7 +191,8 @@
  * started the kernel sees in the host's folder. The ext4 is mounted
  * with `discard`, as Android's is: a block of the disk that held a file reads as zeros once the
  * file is removed, as the host has its room again. tests/disk.sh makes the disk; a kernel that was
- * given none passes over the check.
+ * given none passes over the check. That disk is as a crash leaves it while its ext4 grew: the ext4
+ * has the room of all of its groups, also of those that only its journal had.
  *
  * Given the word "full" by the kernel's command line, it is on a host's volume that is full, and
  * ends with the thirty-ninth check, with status 8: it makes folders until it is told that there is
@@ -530,6 +531,8 @@
 #define JUST_NOW	120
 /* Room for all of /proc/cpuinfo. */
 #define TEXT_SIZE	65536
+/* The blocks of a group of the data's ext4. */
+#define META_GROUP	32768
 #define HOSTED_LINK_CONNECT	0x48d0	/* asm/hosted_link.h */
 /* The memory a connection shares with a program of the host, and a word to write there. */
 #define SHARED_SIZE	(128 << 10)
@@ -6650,6 +6653,18 @@ checks_38:
 	DATA_STEP
 	call_kernel mount
 	cbnz	x0, data_failed
+	/* It has more free than the one group had that it began with. */
+	addr	x0, meta_root
+	addr	x1, text
+	DATA_STEP
+	call_kernel statfs
+	cbnz	x0, data_failed
+	DATA_STEP
+	addr	x9, text
+	ldr	x9, [x9, #24]		/* f_bfree */
+	mov	x10, #META_GROUP
+	cmp	x9, x10
+	b.ls	data_failed
 	mov	x0, #AT_FDCWD
 	addr	x1, data_root
 	mov	x2, #0755

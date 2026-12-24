@@ -12,6 +12,8 @@
 #
 #   first-program.sh cut <kernel out> <shared folder>: makes the host file of a file of the data that
 #     a crash left on the ext4's list as it was being cut (dsx/kernel/linux/tests/disk.sh)
+#   first-program.sh torn <kernel out> <shared folder>: puts the superblock of the data's disk where it
+#     belongs, as if the kernel ended as it wrote the journal of a growth out
 #   first-program.sh left <output> <shared folder>: the kernel ended with files that were removed and
 #     still open, whose host files are full
 set -eu
@@ -30,8 +32,17 @@ cut)
   mkdir -p "$(dirname "$cut")"
   head -c 28672 /dev/zero | tr '\0' x > "$cut"
   ;;
+torn)
+  shared=$3
+  dd if="$said/data.super" of="$shared/data.img" bs=4096 count=1 conv=notrunc status=none
+  ;;
 left)
   shared=$3
+  # nfr9_a_growth_that_a_crash_cut_short_as_it_was_written_out_is_mounted_whole
+  if ! grep -q "group descriptors corrupted!" "$said" || ! grep -q "was growing when the kernel ended: it is mounted again" "$said"; then
+    echo "the data's ext4 was not mounted again after its journal was replayed" >&2
+    exit 1
+  fi
   # Half of the 64 were open, so nothing could give their room back.
   if [ "$(removed "$shared")" -lt 32 ]; then
     echo "$(removed "$shared") host files of removed files are full after the host ended the kernel, not the 32 that were open" >&2
@@ -41,6 +52,11 @@ left)
   ;;
 first)
   shared=$3
+  # nfr9_a_growth_that_a_crash_left_in_the_journal_is_mounted_whole
+  if ! grep -q "was growing when the kernel ended: it is mounted again" "$said"; then
+    echo "the data's ext4 went on with the groups it had before its journal was replayed" >&2
+    exit 1
+  fi
   # nfr9_a_cut_that_a_crash_left_is_made_as_the_data_is_mounted
   if [ "$(stat -c %s "$shared/contents/$(cat "$shared/data.cut")")" != 4096 ]; then
     echo "a file that was being cut when the kernel ended kept its room on the host's disk" >&2
@@ -230,8 +246,8 @@ again)
       exit 1
     fi
   done
-  # The disk was made with 128 MiB.
-  if [ "$(stat -c %s "$shared/data.img")" -le 134217728 ] || ! grep -q "resized filesystem to" "$said"; then
+  # The disk was made with 256 MiB.
+  if [ "$(stat -c %s "$shared/data.img")" -le 268435456 ] || ! grep -q "resized filesystem to" "$said"; then
     echo "the guest's data did not grow to the host's disk while it was in use" >&2
     exit 1
   fi
@@ -251,7 +267,7 @@ inside)
   done
   ;;
 *)
-  echo "usage: first-program.sh first|again|left|inside <output> [shared folder], or cut <kernel out> <shared folder>" >&2
+  echo "usage: first-program.sh first|again|left|inside <output> [shared folder], or cut|torn <kernel out> <shared folder>" >&2
   exit 2
   ;;
 esac
