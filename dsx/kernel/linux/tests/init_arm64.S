@@ -12662,6 +12662,7 @@ stacks:
 /* The sixteenth check's long argument. The byte behind its letters stays zero. */
 long_argument:
 	.skip	LONG_ARGUMENT + 1
+	.balign	16		/* its end is odd, and code is put at text */
 /* What the seventh check read, and other files read whole. */
 text:
 	.skip	TEXT_SIZE
