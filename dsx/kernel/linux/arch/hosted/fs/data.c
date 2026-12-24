@@ -3610,9 +3610,14 @@ static int data_fill_super(struct super_block *sb, struct fs_context *fc)
 	struct inode *inode;
 	int err;
 
-	sb->s_stack_depth = lower_sb->s_stack_depth + 1;
-	if (sb->s_stack_depth > FILESYSTEM_MAX_STACK_DEPTH)
-		return invalf(fc, "hosted_data: too many file systems on one another");
+	/*
+	 * To what is laid over it this is the file system of a disk, and not one more layer: the ext4
+	 * is a part of it, which holds names and room and never what a file holds. Android sets how many
+	 * file systems may lie on one another by a /data that is a disk's. So the media provider lets
+	 * FUSE pass on only files of a file system that lies on no other, and answers a call that makes
+	 * or opens a file under /sdcard with EFAULT when the kernel refuses that.
+	 */
+	sb->s_stack_depth = lower_sb->s_stack_depth;
 	sb->s_magic = EXT4_SUPER_MAGIC;
 	sb->s_maxbytes = lower_sb->s_maxbytes;
 	sb->s_blocksize = lower_sb->s_blocksize;

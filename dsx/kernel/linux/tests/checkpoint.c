@@ -28,6 +28,9 @@
  * Then it takes all of it while the checkpoint lasts. A change of what a file holds is told that there is
  * no room then, and is not made; a file is removed all the same, and everything goes back.
  *
+ * Without such a word, it first has a FUSE file system pass on a file of /data, as Android's media
+ * provider does with each file of the shared storage.
+ *
  * It uses no library (cost.c says how it is built). It ends with status 7, or says the line of this file
  * that failed and ends with 1. A kernel without dm-bow has nothing to check: it says nothing then.
  */
@@ -50,6 +53,7 @@ typedef unsigned int half;
 #define DEVICE 0020600
 #define DATA_DISK 0x10302	/* 259:2 */
 #define DM_CONTROL 0xaec	/* 10:236 */
+#define FUSE_DEVICE 0xae5	/* 10:229 */
 #define PUNCH_HOLE 3		/* and FALLOC_FL_KEEP_SIZE */
 #define ZERO_RANGE 17		/* the same */
 #define REMOUNT 32
@@ -59,6 +63,8 @@ typedef unsigned int half;
 #define DM_DEV_REMOVE 0xc138fd04
 #define DM_DEV_RESUME 0xc138fd06	/* DM_DEV_SUSPEND, without the flag to suspend */
 #define DM_TABLE_LOAD 0xc138fd09
+#define FUSE_DEV_IOC_BACKING_OPEN 0x4010e501
+#define FUSE_DEV_IOC_BACKING_CLOSE 0x4004e502
 #define BOW_MAGIC 0x00574f42
 #define SIGKILL 9
 #define SIGCHLD 17
@@ -711,6 +717,82 @@ static void run(void)
 	CHECK(!there(KEPT));
 }
 
+/* -------- a file of /data that FUSE passes on -------- */
+
+#define PASSED "/data/cp-passed"
+
+/* What the kernel asks a file system's program first, and the start of any answer. */
+struct fuse_in {
+	half length, opcode;
+	word unique, node;
+	half uid, gid, pid, more;
+	half major, minor;
+};
+struct fuse_init {
+	half length;
+	int error;
+	word unique;
+	half major, minor, readahead, flags;
+	unsigned short background, congested;
+	half write_most, time_step;
+	unsigned short pages_most, map_alignment;
+	half flags2, stack_depth, unused[6];
+};
+
+/*
+ * The media provider tells the kernel that its file system lies on no more than one other, and then has
+ * it take each file that an app opens under /sdcard: its reads and writes go to the file of /data
+ * without the media provider. A file system that lies on others itself may not be what is passed on.
+ */
+static void run_under_fuse(void)
+{
+	static char options[64] = "rootmode=40000,user_id=0,group_id=0,fd=";
+	struct { int file; half flags; word padding; } passed = { 0, 0, 0 };
+	struct fuse_in *asked = (void *)bytes;
+	struct fuse_init answer;
+	word end = 0;
+	long device, file, id;
+	half number;
+
+	MUST(call(MKNODAT, AT_CWD, (long)"/cp-fuse", DEVICE, FUSE_DEVICE, 0, 0));
+	MUST(call(MKDIRAT, AT_CWD, (long)"/cp-sdcard", 0755, 0, 0, 0));
+	device = MUST(open_file("/cp-fuse", READ_WRITE));
+	while (options[end])
+		end++;
+	put_number(options + end, (word)device);
+	MUST(call(MOUNT, (long)"cp-fuse", (long)"/cp-sdcard", (long)"fuse", 0, (long)options, 0));
+
+	/* FUSE_INIT is the first thing it is asked. */
+	CHECK(call(READ, device, (long)bytes, sizeof(bytes), 0, 0, 0) >= (long)sizeof(*asked));
+	CHECK(asked->opcode == 26 && asked->major == 7);
+	memset(&answer, 0, sizeof(answer));
+	answer.length = sizeof(answer);
+	answer.unique = asked->unique;
+	answer.major = 7;
+	answer.minor = asked->minor;
+	answer.flags = 1U << 30;	/* FUSE_INIT_EXT: there is more in flags2 */
+	answer.write_most = PAGE;
+	answer.time_step = 1;
+	answer.flags2 = 1U << 5;	/* FUSE_PASSTHROUGH */
+	answer.stack_depth = 1;
+	CHECK(call(WRITE, device, (long)&answer, sizeof(answer), 0, 0, 0) == (long)sizeof(answer));
+
+	file = MUST(open_file(PASSED, READ_WRITE | MADE | EMPTIED));
+	passed.file = (int)file;
+	id = MUST(call(IOCTL, device, FUSE_DEV_IOC_BACKING_OPEN, (long)&passed, 0, 0, 0));
+	CHECK(id > 0);
+	number = (half)id;
+	MUST(call(IOCTL, device, FUSE_DEV_IOC_BACKING_CLOSE, (long)&number, 0, 0, 0));
+	close_file(file);
+	MUST(remove(PASSED));
+
+	close_file(device);
+	MUST(call(UMOUNT, (long)"/cp-sdcard", 0, 0, 0, 0, 0));
+	MUST(call(UNLINKAT, AT_CWD, (long)"/cp-sdcard", 0x200, 0, 0, 0));	/* AT_REMOVEDIR */
+	MUST(remove("/cp-fuse"));
+	say("init: a file of /data can be passed on by FUSE, as those of the shared storage are\n");
+}
+
 /* How many pages are free where `path` is: of /data what the guest may take, of /host all there is. */
 static word free_at(const char *path)
 {
@@ -984,6 +1066,8 @@ void begin(word *start)
 	if (start[0] > 1) {
 		run_unsynced();
 		run_again();
+	} else {
+		run_under_fuse();
 	}
 	MUST(call(MKNODAT, AT_CWD, (long)"/cp-disk", DISK, DATA_DISK, 0, 0));
 	MUST(call(MKNODAT, AT_CWD, (long)"/cp-control", DEVICE, DM_CONTROL, 0, 0));
