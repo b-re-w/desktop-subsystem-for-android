@@ -58,6 +58,11 @@ const FILES: u64 = 1;
 const COPY_MOST: u64 = 4 << 20;
 const _: () = assert!(COPY_MOST < LARGE);
 
+/// The most bytes copied by orders that nothing waits for, a page by each. The call's result is not
+/// looked at then: the host's kernel copies a page whole or says an error, as nothing but its end can
+/// be missing between one page and a file's.
+const COPY_ALONG: u64 = 16 * PAGE;
+
 /// The most runs of guest threads that one errand takes away: they fit in its page.
 pub(crate) const RUNS_MOST: usize = 32;
 const _: () = assert!(RUNS_MOST < ORDERS_MOST);
@@ -247,11 +252,21 @@ impl Mapper {
             .ok_or_else(|| ErrorKind::UnexpectedEof.into())
     }
 
-    /// Has `call` copy `len` bytes in parts, each from so far on and at most so long.
-    fn copy(&self, len: u64, call: impl Fn(u64, u64) -> Result<u64>) -> Result<()> {
+    /// Has `number`, a read or a write of the pool at a place in it, copy the `len` bytes that are at
+    /// `there` in the process and at byte `at` of the pool. A few pages go with the orders around them.
+    fn copy(&self, number: libc::c_long, there: u64, len: u64, at: u64) -> Result<()> {
+        let pool = self.own_from + POOL;
+        let part = |done, len| [pool, there + done, len, at + done, 0, 0];
+        if len <= COPY_ALONG {
+            return (0..len / PAGE)
+                .try_for_each(|page| self.errands().later(number, part(page * PAGE, PAGE)));
+        }
         let mut done = 0;
         while done < len {
-            match call(done, (len - done).min(COPY_MOST))? {
+            match self
+                .errands()
+                .call(number, part(done, (len - done).min(COPY_MOST)))?
+            {
                 0 => return Err(ErrorKind::UnexpectedEof.into()),
                 more => done += more,
             }
@@ -302,19 +317,11 @@ impl Calls for Maps {
     }
 
     fn save(&mut self, from: u64, len: u64, at: u64) -> Result<()> {
-        let pool = self.0.own_from + POOL;
-        self.0.copy(len, |done, len| {
-            let write = [pool, from + done, len, at + done, 0, 0];
-            self.0.errands().call(libc::SYS_pwrite64, write)
-        })
+        self.0.copy(libc::SYS_pwrite64, from, len, at)
     }
 
     fn load(&mut self, at: u64, len: u64, to: u64) -> Result<()> {
-        let pool = self.0.own_from + POOL;
-        self.0.copy(len, |done, len| {
-            let read = [pool, to + done, len, at + done, 0, 0];
-            self.0.errands().call(libc::SYS_pread64, read)
-        })
+        self.0.copy(libc::SYS_pread64, to, len, at)
     }
 
     fn zero(&mut self, at: u64, len: u64) -> Result<()> {
@@ -584,4 +591,195 @@ fn looks(file: &File) -> Result<[u64; 4]> {
     }
     let how = flags & (libc::O_ACCMODE | libc::O_PATH);
     Ok([about.st_dev, about.st_ino, about.st_rdev, how as u64])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::errands::{begin, hold_signals, map, turn_at, PAGES_LEN};
+    use dsx_memory::calls::empty_file;
+    use dsx_memory::{AddressSpace, Change, Room};
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    const POOL_LEN: u64 = 64 * PAGE;
+
+    /// `len` bytes of this process for one test alone, which take no memory.
+    fn room(len: u64) -> u64 {
+        let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
+        // SAFETY: a new mapping anywhere the host chooses.
+        let at = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                len as usize,
+                libc::PROT_NONE,
+                flags,
+                -1,
+                0,
+            )
+        };
+        assert_ne!(at, libc::MAP_FAILED);
+        at as u64
+    }
+
+    unsafe extern "C" fn none(_stack: u64) -> ! {
+        std::process::abort()
+    }
+
+    /// An address space of this process that a mapper of this process changes, and where that has its
+    /// pages.
+    struct Mapped {
+        pool: Arc<Pool>,
+        mapper: Arc<Mapper>,
+        space: AddressSpace,
+        at: u64,
+        pages_at: u64,
+    }
+
+    /// The mapper's descriptors are counted from `own_from`, which no other test's are.
+    fn mapped(own_from: u64) -> Mapped {
+        let pool = Arc::new(Pool::create(POOL_LEN).unwrap());
+        pool.commit(0, POOL_LEN).unwrap();
+        let pages_at = room(PAGES_LEN as u64);
+        let (mapper, given) = Mapper::new(&pool, own_from, pages_at, room(STACK)).unwrap();
+        let empty = empty_file().unwrap();
+        let theirs = [
+            (pool.handle() as RawFd, own_from + POOL),
+            (empty.as_raw_fd(), own_from + EMPTY),
+        ];
+        // SAFETY: the room is that thread's alone, and stays. Its descriptor table is a copy of this
+        // one's, which lets go of the numbers right after. This thread's signals are let in again.
+        unsafe {
+            for (file, number) in theirs {
+                assert!(libc::fcntl(number as RawFd, libc::F_GETFD) < 0);
+                assert!(libc::dup3(file, number as RawFd, libc::O_CLOEXEC) >= 0);
+            }
+            map(&given.errands.pages, pages_at, none).unwrap();
+            let had = hold_signals();
+            begin(pages_at, given.errands.answers.as_raw_fd()).unwrap();
+            libc::pthread_sigmask(libc::SIG_SETMASK, &had, std::ptr::null_mut());
+            for (_, number) in theirs {
+                libc::close(number as RawFd);
+            }
+        }
+        let mapper = Arc::new(mapper);
+        let own = Room::new(room(Room::len_for(POOL_LEN)), POOL_LEN);
+        let space = AddressSpace::new(Box::new(Maps(mapper.clone())), own).unwrap();
+        Mapped {
+            pool,
+            mapper,
+            space,
+            at: room(POOL_LEN),
+            pages_at,
+        }
+    }
+
+    impl Mapped {
+        /// How often the mapper was woken for `changes`.
+        fn wakes(&mut self, changes: &[Change]) -> u32 {
+            // SAFETY: the page stays mapped for as long as the test runs.
+            let turn = unsafe { &*(turn_at(self.pages_at) as *const AtomicU32) };
+            let before = turn.load(Ordering::SeqCst);
+            self.space.apply(changes).unwrap();
+            turn.load(Ordering::SeqCst) - before
+        }
+
+        fn end(self) {
+            let ended = self.mapper.errands().call(libc::SYS_exit, [0; 6]);
+            assert!(ended.is_err(), "its pipe ends with it");
+        }
+    }
+
+    fn fill(address: u64, pages: u64, byte: u8) {
+        // SAFETY: the test mapped writable pages there.
+        unsafe { (address as *mut u8).write_bytes(byte, (pages * PAGE) as usize) };
+    }
+
+    fn first_and_last(address: u64, pages: u64) -> [u8; 2] {
+        // SAFETY: the test mapped readable pages there.
+        [0, pages * PAGE - 1].map(|at| unsafe { ((address + at) as *const u8).read_volatile() })
+    }
+
+    /// While a thread of the guest waits, each time the mapper is woken costs as much as all it is told
+    /// then.
+    #[test]
+    fn nfr1_pages_that_move_between_the_pool_and_their_process_wake_its_mapper_once() {
+        let mut it = mapped(700);
+        let own = |guest, pages, at| Change::MapOwn {
+            guest,
+            pages,
+            at,
+            own: at,
+            access: Access::READ_WRITE,
+        };
+        // A page that the kernel made for the process goes from the pool to where it is mapped.
+        it.pool.write(4 * PAGE, &[7; PAGE as usize]).unwrap();
+        let home = Change::Home {
+            guest: 0,
+            pages: 1,
+            at: 4 * PAGE,
+            own: 4 * PAGE,
+        };
+        let at = it.at;
+        assert_eq!(it.wakes(&[home, own(at, 1, 4 * PAGE)]), 1);
+        assert_eq!(first_and_last(at, 1), [7, 7]);
+        // It is the process's: what the pool has there since is not seen.
+        it.pool.write(4 * PAGE, &[1; PAGE as usize]).unwrap();
+        assert_eq!(first_and_last(at, 1), [7, 7]);
+
+        // And pages of the process's go to the pool, mapped or not.
+        let more = at + 8 * PAGE;
+        assert_eq!(it.wakes(&[own(more, 3, 8 * PAGE)]), 1);
+        fill(more, 3, 9);
+        let bring = Change::Bring {
+            guest: more,
+            pages: 3,
+            at: 8 * PAGE,
+            own: 8 * PAGE,
+        };
+        assert_eq!(it.wakes(&[bring]), 1);
+        let mut pooled = vec![0; 3 * PAGE as usize];
+        it.pool.read(8 * PAGE, &mut pooled).unwrap();
+        assert_eq!(pooled, vec![9; 3 * PAGE as usize]);
+        assert_eq!(first_and_last(more, 3), [9, 9]);
+        it.end();
+    }
+
+    /// Many pages are copied by few calls, whose result is looked at.
+    #[test]
+    fn nfr1_many_pages_that_move_are_copied_whole() {
+        let mut it = mapped(720);
+        let pages = COPY_ALONG / PAGE + 8;
+        let at = it.at;
+        let own = Change::MapOwn {
+            guest: at,
+            pages,
+            at: 0,
+            own: 0,
+            access: Access::READ_WRITE,
+        };
+        it.wakes(&[own]);
+        fill(at, pages, 5);
+        let bring = Change::Bring {
+            guest: at,
+            pages,
+            at: 0,
+            own: 0,
+        };
+        it.wakes(&[bring]);
+        let mut pooled = vec![0; (pages * PAGE) as usize];
+        it.pool.read(0, &mut pooled).unwrap();
+        assert!(pooled.iter().all(|&byte| byte == 5));
+        let home = Change::Home {
+            guest: at,
+            pages,
+            at: 0,
+            own: 0,
+        };
+        it.wakes(&[home]);
+        it.pool
+            .write(0, &pooled.iter().map(|_| 1).collect::<Vec<_>>())
+            .unwrap();
+        assert_eq!(first_and_last(at, pages), [5, 5]);
+        it.end();
+    }
 }
