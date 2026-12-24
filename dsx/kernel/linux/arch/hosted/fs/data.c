@@ -109,6 +109,7 @@
 #include <asm/own.h>
 #include <asm/page.h>
 
+#include "calls_test.h"
 #include "checkpoint.h"
 #include "data.h"
 #include "given.h"
@@ -700,7 +701,9 @@ static int data_clear_tail(struct inode *inode, unsigned long host, loff_t size)
 	 * back with no room of the host's under them. Who writes does not wait for the disk here:
 	 * nobody has that room then, and data_stale() finds it before the file is written again.
 	 */
-	if (di->host_end > end)
+	if (IS_ENABLED(CONFIG_HOSTED_TEST_DATA_CALLS) && di->host_end > end && data_test_waits())
+		answer = hosted_ext4_commit(FS(inode->i_sb)->lower_sb);
+	if (!answer && di->host_end > end)
 		answer = data_keep(inode, host, end, di->host_end - end) ?:
 			 data_clear(inode, host, end, di->host_end - end);
 	if (!answer)
