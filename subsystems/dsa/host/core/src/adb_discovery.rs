@@ -25,7 +25,8 @@
 //! `client/main.cpp`, which starts the scan before the server listens, and its
 //! `client/transport_emulator.cpp`). So while it waits for a server, the platform listens on
 //! [`SERVER_START_PROBE_PORT`] and turns each connection away as a closed port would, which
-//! rings the watch ([`AdbServerStarts`]). The port is held only while no server runs, so an
+//! rings the watch ([`AdbServerStarts`]). On Linux a starting server also writes a file once it
+//! listens, and the platform hears that write instead of holding a port. The port is held only while no server runs, so an
 //! emulator started next to a running server keeps its usual port. Where the platform cannot
 //! listen there (the port is taken, the user turned the scan off, or the platform cannot turn a
 //! connection away without accepting it), the host looks again after a pause instead
@@ -203,7 +204,8 @@ pub type AdbServerLink = Arc<dyn Fn() -> io::Result<Box<dyn AdbServerStream>> + 
 
 /// Rings the bell it is given each time an adb server starts on this computer, for as long as
 /// the value it returns is kept: the platform listens on [`SERVER_START_PROBE_PORT`] and turns
-/// each connection away as a closed port would, so the starting server sees nothing there.
+/// each connection away as a closed port would, so the starting server sees nothing there, or it
+/// hears something else a server does as it starts.
 /// `Err` says why it cannot, and the watch then looks on [`SERVER_LOOK_INTERVAL`].
 pub type AdbServerStarts = Arc<dyn Fn(Bell) -> Result<Box<dyn Send>, String> + Send + Sync>;
 
@@ -821,11 +823,8 @@ fn watch(
                     Ok(heard) => {
                         hearing = Some(heard);
                         not_heard = None;
-                        eprintln!(
-                            "adb auto-connect: listening on 127.0.0.1:{SERVER_START_PROBE_PORT} \
-                             for an adb server to start"
-                        );
-                        // A server that started before the port listened rang nothing: one
+                        eprintln!("adb auto-connect: waiting to hear an adb server start");
+                        // A server that started before it was listened for rang nothing: one
                         // more look finds it.
                         continue;
                     }

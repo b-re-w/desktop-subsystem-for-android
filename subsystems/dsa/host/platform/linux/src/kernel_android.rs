@@ -99,12 +99,12 @@ fn make_service_links(folder: &Path, account: &Account) -> Result<(), String> {
 }
 
 /// Work on the files of `folders`' user, with that user's rights.
-fn rights_of(folders: &Arc<UserFolders>) -> FileAccess {
+pub(crate) fn rights_of(folders: &Arc<UserFolders>) -> FileAccess {
     let folders = Arc::clone(folders);
     Arc::new(move |work: &mut dyn FnMut()| folders.as_user(work))
 }
 
-fn folders_of(uid: u32) -> Result<Arc<UserFolders>, String> {
+pub(crate) fn folders_of(uid: u32) -> Result<Arc<UserFolders>, String> {
     UserFolders::for_uid(uid)
         .map(Arc::new)
         .map_err(|why| format!("the folders of user {uid}: {why}"))
@@ -322,6 +322,10 @@ pub(crate) fn create(
     // Developer mode's port is attached to the user's own adb server, and advertised over mDNS on
     // the loopback address, so adb finds it without `adb connect`.
     session.set_adb_server(crate::adb_discovery::adb_server_of(uid));
+    session.set_adb_server_starts(crate::adb_discovery::adb_server_starts_of(
+        account.home.clone(),
+        Arc::clone(&access),
+    ));
     session.set_adb_advertise(crate::adb_discovery::advertiser());
     // The user's folders are the kernel's own, used with the user's rights while they share them:
     // no file server is in between.
