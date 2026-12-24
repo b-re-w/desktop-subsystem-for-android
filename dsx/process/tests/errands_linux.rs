@@ -83,6 +83,37 @@ fn fr49_a_thread_makes_the_calls_it_is_told_and_says_what_they_returned() {
     end(&errands);
 }
 
+/// A result is said by one write or by two, and each value comes back as it is, up to those that are
+/// only said to be large.
+#[test]
+fn nfr1_a_result_comes_back_whole_whether_it_is_said_once_or_twice() {
+    let file = std::fs::File::open("/proc/self/exe").unwrap();
+    let (errands, _) = started(none);
+    // Where a file's reader is set to is what the call returns, and it may be past the file's end.
+    let seek = |to: u64| {
+        let to = [file.as_raw_fd() as u64, to, libc::SEEK_SET as u64, 0, 0, 0];
+        errands.call(libc::SYS_lseek, to).unwrap()
+    };
+    let around = |value: u64| [value - 1, value, value + 1];
+    for value in [1, 1_023, 1_024, 2_047, 2_048, 4_095, 4_096, 4 << 20] {
+        for value in around(value) {
+            assert_eq!(seek(value), value);
+        }
+    }
+    assert_eq!(seek(LARGE - 1), LARGE - 1);
+    for large in [LARGE, LARGE + 1, 1 << 24, 1 << 40] {
+        assert_eq!(seek(large), LARGE);
+    }
+    // One that takes longer than anybody waits awake for it.
+    let long = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 20_000_000,
+    };
+    let sleep = [std::ptr::from_ref(&long) as u64, 0, 0, 0, 0, 0];
+    assert_eq!(errands.call(libc::SYS_nanosleep, sleep).unwrap(), 0);
+    end(&errands);
+}
+
 /// A thread that is woken before its orders are there waits for them awake, for a moment alone, and
 /// carries them out as ever.
 #[test]

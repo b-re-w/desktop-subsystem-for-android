@@ -15,11 +15,13 @@
 //!   page says ([`AWAKE`]), and then sleeps again. A guest thread wakes it so when it asks for
 //!   something that ends in an order ([`turn_at`]): it wakes while the kernel works on the answer,
 //!   and not after. Nothing but a wake has it do that, and what it may do is only in the page.
-//! - **The answer** is what the last call it made returned. The thread says it with the lengths of
-//!   two writes to a pipe that keeps each write apart (`O_DIRECT`); the bytes themselves are the
-//!   page's, and mean nothing. So a result is in no memory between the call and the pipe. A value
-//!   of [`LARGE`] and more, which an address is, is only said to be one. The pipe ends with the
-//!   process, which the kernel's process hears at once instead of an answer.
+//! - **The answer** is what the last call it made returned. The thread says it with the length of a
+//!   write to a pipe that keeps each write apart (`O_DIRECT`), and of a second one for a value that
+//!   is neither small nor an error; the bytes themselves are the page's, and mean nothing. So a
+//!   result is in no memory between the call and the pipe. A value of [`LARGE`] and more, which an
+//!   address is, is only said to be one. The kernel's process looks for the answer for as long as a
+//!   side of a channel does before it sleeps. The pipe ends with the process, which the kernel's
+//!   process hears at once instead of an answer.
 //! - **A descriptor** goes over a Unix socket. The message that the thread's recvmsg() or sendmsg()
 //!   names is in the page too ([`Errands::take`], [`Errands::give`]).
 //! - **A new thread** of the guest is made by an order too (`clone` with a stack of its own). It
@@ -51,8 +53,8 @@ const PAGE: usize = 4096;
 /// The pages a thread reads: the orders, then the new threads' filters.
 pub const PAGES_LEN: usize = 4 * PAGE;
 
-/// How long a thread that was woken waits awake for its orders: as long as a guest thread does for
-/// its answer.
+/// How long a thread that was woken waits awake for its orders, and the kernel's process for what came
+/// of them: as long as a guest thread does for its answer.
 pub const AWAKE: Duration = Channel::SPIN;
 /// More than the processor's counter goes on in that time, however fast it is.
 const AWAKE_MOST: u64 = 1 << 18;
@@ -90,8 +92,16 @@ pub const FILTERS_MOST: usize = 4;
 const INSTRUCTIONS: usize = PROGRAMS + FILTERS_MOST * PROGRAM;
 const PROGRAM: usize = 16;
 
-/// The first result that is only said to be large: two lengths of 12 bits, less the errors.
-pub const LARGE: u64 = (1 << 24) - PAGE as u64;
+/// How a result is said: this much is added, so that an error is a small number too, and what is not
+/// below [`SAID_MOST`] then is 0. The host's kernel has no error of a greater number to say.
+const ERRORS: u64 = 1024;
+const SAID_MOST: u64 = 1 << 23;
+/// The first write has the lower bits, and this one when another follows with the rest.
+const FIRST_BITS: u32 = 11;
+const FOLLOWED: u64 = 1 << FIRST_BITS;
+
+/// The first result that is only said to be large.
+pub const LARGE: u64 = SAID_MOST - ERRORS;
 
 /// What a new thread's code is called with: the top of its stack.
 pub type Begins = unsafe extern "C" fn(stack: u64) -> !;
@@ -160,6 +170,12 @@ impl Errands {
         // SAFETY: made just now, and this function's own.
         let (answers, theirs) =
             unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) };
+        // This end alone does not wait in a read. Each end has its own setting.
+        // SAFETY: the descriptor is open; the flags are plain values.
+        checked(
+            unsafe { libc::fcntl(answers.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) }
+                as libc::c_long,
+        )?;
         // SAFETY: a new shared mapping of the file, wherever the host chooses.
         let view = unsafe {
             libc::mmap(
@@ -235,17 +251,22 @@ impl Errands {
                 std::ptr::null::<libc::timespec>(),
             )
         };
-        let (low, high) = (self.length()?, self.length()?);
-        match low | high << 12 {
+        let first = self.length()?;
+        let said = match first & FOLLOWED {
+            0 => first,
+            _ => (first & !FOLLOWED) | self.length()? << FIRST_BITS,
+        };
+        match said {
             0 => Ok(LARGE),
-            error @ 1..=4095 => Err(Error::from_raw_os_error(4096 - error as i32)),
-            value => Ok(value - 4096),
+            error @ 1..ERRORS => Err(Error::from_raw_os_error((ERRORS - error) as i32)),
+            value => Ok(value - ERRORS),
         }
     }
 
     /// One length the thread said, less the byte that every write has.
     fn length(&self) -> Result<u64> {
         let mut bytes = [std::mem::MaybeUninit::<u8>::uninit(); PAGE];
+        let start = Instant::now();
         loop {
             // SAFETY: room for as many bytes as said, which nothing reads.
             let read = unsafe {
@@ -260,12 +281,29 @@ impl Errands {
                 0 => return Err(ErrorKind::BrokenPipe.into()),
                 _ => {
                     let error = Error::last_os_error();
-                    if error.kind() != ErrorKind::Interrupted {
-                        return Err(error);
+                    match error.kind() {
+                        ErrorKind::Interrupted => {}
+                        ErrorKind::WouldBlock if start.elapsed() < AWAKE => {
+                            std::hint::spin_loop();
+                        }
+                        ErrorKind::WouldBlock => self.sleep(),
+                        _ => return Err(error),
                     }
                 }
             }
         }
+    }
+
+    /// Returns once there is an answer to read, or the pipe has ended.
+    fn sleep(&self) {
+        let mut waits = libc::pollfd {
+            fd: self.answers.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: one entry, which lives for the call. Whoever calls this reads again after it,
+        // whatever ended the wait.
+        unsafe { libc::poll(&mut waits, 1, -1) };
     }
 
     /// Has the thread make this call, after those that wait, and returns what it returned:

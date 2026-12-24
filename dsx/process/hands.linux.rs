@@ -12,7 +12,7 @@
 //! the process's memory says without a look from outside: the number of a descriptor that came is
 //! looked up in the process itself, and so is the thread that was made.
 
-use crate::errands::{Errands, Theirs, CONTROL_LEN};
+use crate::errands::{Errands, Theirs, CONTROL_LEN, LARGE};
 use crate::handover::{pair, receive, send};
 use crate::layout::{
     PAGE, SIGNAL_STACK, STACK, THREAD_CHANNEL, THREAD_PAGES, THREAD_SIGNAL_STACK, THREAD_STACK,
@@ -54,7 +54,8 @@ const COMES: u64 = 0;
 const FILES: u64 = 1;
 
 /// The most bytes copied by one call. A result further on is only said to be large.
-const COPY_MOST: u64 = 8 << 20;
+const COPY_MOST: u64 = 4 << 20;
+const _: () = assert!(COPY_MOST < LARGE);
 
 fn locked<T>(it: &Mutex<T>) -> MutexGuard<'_, T> {
     it.lock().unwrap_or_else(|held| held.into_inner())
