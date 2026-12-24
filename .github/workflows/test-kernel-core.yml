@@ -342,7 +342,7 @@ jobs:
         working-directory: dsx
         run: |
           DSX_TEST_PROCESS_HOST="$PWD/target/release/dsx-process-host" \
-            cargo test -q -p dsx-process --test answers_linux -- --nocapture --test-threads=1
+            cargo test -q -p dsx-process --test answers_linux --test errands_linux -- --nocapture --test-threads=1
           DSX_TEST_KERNEL_IMAGE="$DSX_KERNEL_OUT/vmlinux" \
             DSX_TEST_PROCESS_KERNEL="$PWD/target/release/dsx-process-kernel" \
             cargo test -q -p dsx-process --test guest_linux -- --ignored --exact --nocapture \
@@ -362,6 +362,18 @@ jobs:
             --test-threads=1 \
             fr49_a_guest_process_has_no_descriptor_of_the_kernels_memory \
             fr49_a_guest_process_cannot_write_the_queue_of_changes_or_the_books
+
+      # Printed, not held to a bound: a runner's times are compared with another build's.
+      - name: Measure calls, faults, processes and threads
+        if: ${{ !cancelled() && steps.programs.outcome == 'success' }}
+        working-directory: dsx
+        run: |
+          DSX_TEST_KERNEL_IMAGE="$DSX_KERNEL_OUT/vmlinux" \
+            DSX_TEST_PROCESS_KERNEL="$PWD/target/release/dsx-process-kernel" \
+            cargo test -q -p dsx-process --test guest_linux -- --ignored --exact --nocapture \
+            --test-threads=1 \
+            nfr1_what_calls_faults_processes_and_threads_take_is_measured \
+            nfr1_what_a_guest_process_that_waits_holds_is_measured
 
       # The kernel's own first program, tests/init.S, in guest processes of this host: processes,
       # threads, signals, memory, files, disks and the network, with the lines the Windows job
@@ -747,7 +759,7 @@ jobs:
         working-directory: dsx
         run: |
           DSX_TEST_PROCESS_HOST="$PWD/target/release/dsx-process-host" \
-            cargo test -q -p dsx-process --test answers_linux -- --nocapture --test-threads=1
+            cargo test -q -p dsx-process --test answers_linux --test errands_linux -- --nocapture --test-threads=1
           DSX_TEST_KERNEL_IMAGE="$DSX_KERNEL_OUT/vmlinux" \
             DSX_TEST_PROCESS_KERNEL="$PWD/target/release/dsx-process-kernel" \
             cargo test -q -p dsx-process --test guest_linux -- --ignored --exact --nocapture \
@@ -767,6 +779,18 @@ jobs:
             --test-threads=1 \
             fr49_a_guest_process_has_no_descriptor_of_the_kernels_memory \
             fr49_a_guest_process_cannot_write_the_queue_of_changes_or_the_books
+
+      # Printed, not held to a bound: a runner's times are compared with another build's.
+      - name: Measure calls, faults, processes and threads
+        if: ${{ !cancelled() && steps.programs.outcome == 'success' }}
+        working-directory: dsx
+        run: |
+          DSX_TEST_KERNEL_IMAGE="$DSX_KERNEL_OUT/vmlinux" \
+            DSX_TEST_PROCESS_KERNEL="$PWD/target/release/dsx-process-kernel" \
+            cargo test -q -p dsx-process --test guest_linux -- --ignored --exact --nocapture \
+            --test-threads=1 \
+            nfr1_what_calls_faults_processes_and_threads_take_is_measured \
+            nfr1_what_a_guest_process_that_waits_holds_is_measured
 
       # The kernel's own first program, tests/init_arm64.S, in guest processes of this host: processes,
       # threads, signals, memory, files, disks and the network, with the lines the Windows job

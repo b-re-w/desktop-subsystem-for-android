@@ -581,6 +581,19 @@ impl Steps {
         let back = self.0.len() + 4 - from;
         self.0.extend((-(back as i32)).to_le_bytes());
     }
+
+    /// Does `steps`, which have none of these in them, `times` times.
+    fn times(&mut self, times: u32, steps: &Steps) {
+        // mov ebx, times
+        self.0.push(0xbb);
+        self.0.extend(times.to_le_bytes());
+        let from = self.0.len();
+        self.0.extend(&steps.0);
+        // dec ebx; then jnz back to the first of the steps
+        self.0.extend([0xff, 0xcb, 0x0f, 0x85]);
+        let back = self.0.len() + 4 - from;
+        self.0.extend((-(back as i32)).to_le_bytes());
+    }
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -639,6 +652,17 @@ impl Steps {
         self.put(9, value);
         // cmp x0, x9; then b.ne back to the first of the steps
         self.word(0xeb09_001f);
+        let back = -((self.0.len() - from) as i32 / 4);
+        self.word(0x5400_0001 | (back as u32 & 0x7_ffff) << 5);
+    }
+
+    /// Does `steps`, which have none of these in them, `times` times.
+    fn times(&mut self, times: u32, steps: &Steps) {
+        self.put(19, times.into());
+        let from = self.0.len();
+        self.0.extend(&steps.0);
+        // subs x19, x19, #1; then b.ne back to the first of the steps
+        self.word(0xf100_0673);
         let back = -((self.0.len() - from) as i32 / 4);
         self.word(0x5400_0001 | (back as u32 & 0x7_ffff) << 5);
     }
@@ -1100,6 +1124,7 @@ struct Mapped {
     from: u64,
     to: u64,
     writable: bool,
+    runs: bool,
     shared: bool,
     name: String,
 }
@@ -1115,6 +1140,7 @@ fn maps(pid: u32) -> Vec<Mapped> {
                 from: u64::from_str_radix(from, 16).unwrap(),
                 to: u64::from_str_radix(to, 16).unwrap(),
                 writable: rights[1] == b'w',
+                runs: rights[2] == b'x',
                 shared: rights[3] == b's',
                 name: words.skip(3).collect::<Vec<_>>().join(" "),
             }
@@ -1231,10 +1257,8 @@ fn fr49_a_guest_process_cannot_write_the_queue_of_changes_or_the_books() {
         // The shelf has the program's own pages that are at none of its addresses. They are its
         // memory like any other.
         let shelf = room.shelf(0)..room.shelf(0) + start.pool_len;
-        let (queue, books) = (
-            start.own_at + layout.queue..start.own_at + layout.room,
-            shelf.end..room.at() + room.len(),
-        );
+        // What the kernel's process has the process's own threads do, and which descriptors passed.
+        let orders = start.own_at + layout.descriptors..start.own_at + layout.room;
         let maps = maps(guest);
         let writable = |range: &std::ops::Range<u64>| {
             (maps.iter())
@@ -1246,11 +1270,181 @@ fn fr49_a_guest_process_cannot_write_the_queue_of_changes_or_the_books() {
             .filter(|it| it.shared && it.name.contains("memfd:pool"))
             .filter(|it| it.from < shelf.start || it.to > shelf.end)
             .collect();
-        let (queue, books) = (writable(&queue), writable(&books));
-        println!("of the pool: {pool:#x?}\nthe queue: {queue:#x?}\nthe books: {books:#x?}");
+        let orders = writable(&orders);
+        // The program's own code, which those threads and the handler of a call run.
+        let program = start.own_at..start.own_at + layout.stack;
+        let code: Vec<&Mapped> = (writable(&program).into_iter())
+            .filter(|it| it.runs)
+            .collect();
+        println!("of the pool: {pool:#x?}\nthe orders: {orders:#x?}\nthe code: {code:#x?}");
+        // The queue and the books are pages of the pool, wherever they would be.
         assert!(
-            pool.is_empty() && queue.is_empty() && books.is_empty(),
+            pool.is_empty() && orders.is_empty() && code.is_empty(),
             "the program can write what says where its memory is"
         );
+    });
+}
+
+/// What [`timed_program`] does, and how often.
+const TIMED: [(&str, u32); 6] = [
+    ("a call the guest's kernel answers", 20_000),
+    ("a read that passes to the host's kernel", 20_000),
+    ("a first write to a page", 2_048),
+    ("a change of a page's rights, and back", 2_000),
+    ("a process made, ended and waited for", 200),
+    ("a thread made, until it runs", 500),
+];
+
+/// A program that does each of [`TIMED`] as often as that says, and writes the time before each
+/// and after the last into the file `times` of the host's folder.
+fn timed_program() -> Vec<u8> {
+    const HERE: u64 = -100i64 as u64;
+    const PAGE: u64 = 4096;
+    const AT: u64 = 0x1000_0000;
+    const FRESH: u64 = 0x2000_0000;
+    // CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD
+    const THREAD: u64 = 0x1_0f00;
+    let mut data = Vec::new();
+    let mut place = |bytes: &[u8]| {
+        let at = BASE + HEADERS + data.len() as u64;
+        data.extend(bytes);
+        data.resize(data.len().next_multiple_of(8), 0);
+        at
+    };
+    let folder = place(b"/words\0");
+    let shared = place(b"shared\0");
+    let kind = place(b"hosted\0");
+    let options = place(b"uid=0,gid=0\0");
+    let file = place(b"/words/words.txt\0");
+    let times = place(b"/words/times\0");
+
+    let mut steps = Steps::default();
+    // To read and write, private, anonymous and at that address.
+    steps.call(number::MMAP, &[AT, 4 * PAGE, 3, 0x32, u64::MAX, 0]);
+    steps.expect(AT, 20);
+    let (taken, other, here) = (AT, AT + PAGE, AT + 2 * PAGE);
+    for page in [taken, other, here] {
+        steps.write(page, 0);
+    }
+    steps.call(libc::SYS_mkdirat as u64, &[HERE, folder, 0o755]);
+    steps.expect(0, 21);
+    steps.call(libc::SYS_mount as u64, &[shared, folder, kind, 0, options]);
+    steps.expect(0, 22);
+    steps.call(number::OPENAT, &[HERE, file, 0, 0]);
+    steps.expect(3, 23);
+    let made = (libc::O_CREAT | libc::O_WRONLY | libc::O_TRUNC) as u64;
+    steps.call(number::OPENAT, &[HERE, times, made, 0o644]);
+    steps.expect(4, 24);
+    let fresh = u64::from(TIMED[2].1) * PAGE;
+    steps.call(number::MMAP, &[FRESH, fresh, 3, 0x32, u64::MAX, 0]);
+    steps.expect(FRESH, 25);
+
+    let look = |steps: &mut Steps, which: u64| {
+        let clock = libc::CLOCK_MONOTONIC as u64;
+        steps.call(libc::SYS_clock_gettime as u64, &[clock, taken + which * 16]);
+        steps.expect(0, 30 + which);
+    };
+    let mut once = Steps::default();
+    once.call(libc::SYS_getppid as u64, &[]);
+    look(&mut steps, 0);
+    steps.times(TIMED[0].1, &once);
+
+    let mut once = Steps::default();
+    once.call(libc::SYS_pread64 as u64, &[3, other, 8, 0]);
+    once.expect(8, 40);
+    look(&mut steps, 1);
+    steps.times(TIMED[1].1, &once);
+
+    look(&mut steps, 2);
+    for page in 0..u64::from(TIMED[2].1) {
+        steps.write(FRESH + page * PAGE, 1);
+    }
+
+    let mut once = Steps::default();
+    once.call(number::MPROTECT, &[other, PAGE, 1]);
+    once.call(number::MPROTECT, &[other, PAGE, 3]);
+    once.expect(0, 41);
+    once.write(other, 1);
+    look(&mut steps, 3);
+    steps.times(TIMED[3].1, &once);
+
+    let mut child = Steps::default();
+    child.call(number::EXIT_GROUP, &[0]);
+    let mut once = Steps::default();
+    // SIGCHLD
+    once.call(number::CLONE, &[17, 0, 0, 0, 0]);
+    once.branch(0, true, &child);
+    once.call(number::WAIT4, &[u64::MAX, other, 0, 0]);
+    look(&mut steps, 4);
+    steps.times(TIMED[4].1, &once);
+
+    let mut thread = Steps::default();
+    thread.write(here, 1);
+    thread.call(libc::SYS_exit as u64, &[0]);
+    let mut once = Steps::default();
+    once.write(here, 0);
+    once.call(number::CLONE, &[THREAD, 0, 0, 0, 0]);
+    once.branch(0, true, &thread);
+    let mut runs = Steps::default();
+    runs.read(here);
+    once.until(1, &runs);
+    look(&mut steps, 5);
+    steps.times(TIMED[5].1, &once);
+    look(&mut steps, 6);
+
+    let length = (TIMED.len() as u64 + 1) * 16;
+    steps.call(number::WRITE, &[4, taken, length]);
+    steps.expect(length, 42);
+    steps.call(number::EXIT_GROUP, &[STATUS.into()]);
+    let entry = data.len() as u64;
+    data.extend(steps.0);
+    elf(&data, entry)
+}
+
+/// Printed, and not held to a bound: it is compared with the same test of another build.
+#[test]
+#[ignore = "needs a kernel image and a static host process (DSX_TEST_KERNEL_IMAGE, DSX_TEST_PROCESS_KERNEL)"]
+fn nfr1_what_calls_faults_processes_and_threads_take_is_measured() {
+    let shared = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("guest-times-shared");
+    std::fs::create_dir_all(&shared).unwrap();
+    std::fs::write(shared.join("words.txt"), WORDS).unwrap();
+    for round in 1..=3 {
+        let said = run_with("guest-times", &timed_program(), Some(&shared), "");
+        assert!(ended_well(&said), "its status says which step went wrong");
+        let times: Vec<u128> = (std::fs::read(shared.join("times")).unwrap())
+            .chunks_exact(16)
+            .map(|it| {
+                let part = |from: usize| u64::from_le_bytes(it[from..from + 8].try_into().unwrap());
+                u128::from(part(0)) * 1_000_000_000 + u128::from(part(8))
+            })
+            .collect();
+        assert_eq!(times.len(), TIMED.len() + 1);
+        for ((what, count), took) in TIMED.iter().zip(times.windows(2)) {
+            let each = (took[1] - took[0]) / u128::from(*count);
+            println!("measured, round {round}: {what}: {each} ns");
+        }
+    }
+}
+
+/// Printed: the memory a guest process has while its program waits, its own and what it shares, and
+/// how many threads the host has for it.
+#[test]
+#[ignore = "needs a kernel image and a static host process (DSX_TEST_KERNEL_IMAGE, DSX_TEST_PROCESS_KERNEL)"]
+fn nfr1_what_a_guest_process_that_waits_holds_is_measured() {
+    while_it_runs("guest-memory-held", |guest, _| {
+        let read = |name: &str| std::fs::read_to_string(format!("/proc/{guest}/{name}")).unwrap();
+        for (name, wanted) in [
+            (
+                "smaps_rollup",
+                ["Pss", "Private", "Shared", "Rss"].as_slice(),
+            ),
+            ("status", ["Threads", "VmPTE"].as_slice()),
+        ] {
+            for line in read(name).lines() {
+                if wanted.iter().any(|it| line.starts_with(it)) {
+                    println!("measured, a guest process that waits: {line}");
+                }
+            }
+        }
     });
 }
