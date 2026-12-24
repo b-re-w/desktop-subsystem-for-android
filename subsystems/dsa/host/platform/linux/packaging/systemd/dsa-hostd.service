@@ -1,6 +1,6 @@
 # The DSA service: runs each user's Android and the local API at /run/dsa/host.sock.
 [Unit]
-Description=Desktop Subsystem for Android service
+Description=Desktop Subsystem for Android™ service
 Documentation=https://github.com/thisisthepy/desktop-subsystem-for-android
 After=network-online.target systemd-modules-load.service
 Wants=network-online.target

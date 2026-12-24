@@ -57,6 +57,8 @@ class Repository(unittest.TestCase):
         f"{tm.SETTINGS}/Pages/AboutPage.xaml",
         f"{tm.APK_INSTALLER}/InstallerWindow.xaml.cs",
         tm.RESOURCES,
+        tm.LINUX_SERVICE,
+        tm.METAINFO,
         f"{tm.SETUP_UI}/DsaSetup.csproj",
         f"{tm.WINDOWS}/settings/Directory.Build.props",
     ]
@@ -106,6 +108,10 @@ class Repository(unittest.TestCase):
     def test_nfr6_readme_first_mention_without_trademark_symbol_fails(self):
         self.edit("README.md", "Desktop Subsystem for Android™", "Desktop Subsystem for Android")
         self.assertTrue(any("first mention" in p for p in tm.check(self.root)))
+
+    def test_nfr6_linux_service_and_package_without_trademark_symbol_fail(self):
+        self.unmarked(tm.LINUX_SERVICE, "for Android™ service", "for Android service", "description")
+        self.unmarked(tm.METAINFO, "for Android™</name>", "for Android</name>", "metainfo.xml: name")
 
     def test_nfr6_window_title_with_microsoft_mark_fails(self):
         self.edit(f"{tm.SETTINGS}/Strings.resx", "<value>DSA Settings</value>", "<value>DSA for Windows</value>")

@@ -3,7 +3,7 @@
      package once it comes from DSA's package repository. -->
 <component type="desktop-application">
   <id>io.github.thisisthepy.DSA</id>
-  <name>Desktop Subsystem for Android</name>
+  <name>Desktop Subsystem for Android™</name>
   <summary>Runs Android apps in windows of their own on the desktop</summary>
   <summary xml:lang="ko">Android 앱을 바탕 화면에서 저마다의 창으로 실행합니다</summary>
   <summary xml:lang="ja">Android アプリをデスクトップ上でそれぞれのウィンドウで実行します</summary>
