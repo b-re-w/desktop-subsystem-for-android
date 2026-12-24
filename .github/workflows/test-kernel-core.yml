@@ -380,6 +380,7 @@ jobs:
             cargo test -q -p dsx-process --test guest_linux -- --ignored --exact --nocapture \
             --test-threads=1 \
             nfr1_what_calls_faults_processes_and_threads_take_is_measured \
+            nfr1_what_a_guest_threads_filter_takes_is_measured \
             nfr1_what_a_guest_process_that_waits_holds_is_measured
 
       # The kernel's own first program, tests/init.S, in guest processes of this host: processes,
@@ -804,6 +805,7 @@ jobs:
             cargo test -q -p dsx-process --test guest_linux -- --ignored --exact --nocapture \
             --test-threads=1 \
             nfr1_what_calls_faults_processes_and_threads_take_is_measured \
+            nfr1_what_a_guest_threads_filter_takes_is_measured \
             nfr1_what_a_guest_process_that_waits_holds_is_measured
 
       # The kernel's own first program, tests/init_arm64.S, in guest processes of this host: processes,

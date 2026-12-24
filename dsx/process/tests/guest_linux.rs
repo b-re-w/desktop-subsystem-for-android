@@ -449,6 +449,18 @@ fn run(name: &str, program: &[u8]) -> String {
 /// [`run`], with a folder of the host's that the guest's kernel knows as `shared`, and `line` as
 /// its command line.
 fn run_with(name: &str, program: &[u8], shared: Option<&Path>, line: &str) -> String {
+    run_heard(name, program, shared, line, |_, _| {})
+}
+
+/// [`run_with`], which calls `heard` whenever the kernel wrote more, with its process and all it
+/// wrote until then.
+fn run_heard(
+    name: &str,
+    program: &[u8],
+    shared: Option<&Path>,
+    line: &str,
+    mut heard: impl FnMut(u32, &[u8]) + Send + 'static,
+) -> String {
     let image = std::env::var_os("DSX_TEST_KERNEL_IMAGE").expect("DSX_TEST_KERNEL_IMAGE");
     let kernel = std::env::var_os("DSX_TEST_PROCESS_KERNEL").expect("DSX_TEST_PROCESS_KERNEL");
     let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
@@ -477,8 +489,11 @@ fn run_with(name: &str, program: &[u8], shared: Option<&Path>, line: &str) -> St
     let (mut out, mut errors) = (run.stdout.take().unwrap(), run.stderr.take().unwrap());
     let (send, ended) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let mut said = Vec::new();
-        let _ = out.read_to_end(&mut said);
+        let (mut said, mut some) = (Vec::new(), [0; 4096]);
+        while let Ok(count @ 1..) = out.read(&mut some) {
+            said.extend(&some[..count]);
+            heard(pid as u32, &said);
+        }
         let mut told = Vec::new();
         let _ = errors.read_to_end(&mut told);
         let _ = send.send((said, told, run.wait()));
@@ -1391,19 +1406,29 @@ fn fr49_a_guest_process_cannot_write_the_queue_of_changes_or_the_books() {
     });
 }
 
-/// What [`timed_program`] does, and how often.
-const TIMED: [(&str, u32); 6] = [
-    ("a call the guest's kernel answers", 20_000),
-    ("a read that passes to the host's kernel", 20_000),
-    ("a first write to a page", 2_048),
-    ("a change of a page's rights, and back", 2_000),
-    ("a process made, ended and waited for", 200),
-    ("a thread made, until it runs", 500),
+/// What [`timed_program`] does, and how often: with the host's processors free, and with every one
+/// of them busy.
+const TIMED: [(&str, [u32; 2]); 6] = [
+    ("a call the guest's kernel answers", [20_000, 2_000]),
+    ("a read that passes to the host's kernel", [20_000, 2_000]),
+    ("a first write to a page", [2_048, 1_024]),
+    ("a change of a page's rights, and back", [2_000, 500]),
+    (PROCESSES, [200, 20]),
+    ("a thread made, until it runs", [500, 50]),
 ];
+/// The one whose processor time is not measured: it is in processes that have ended.
+const PROCESSES: &str = "a process made, ended and waited for";
 
-/// A program that does each of [`TIMED`] as often as that says, and writes the time before each
-/// and after the last into the file `times` of the host's folder.
-fn timed_program() -> Vec<u8> {
+/// What [`timed_program`] says before it begins with one of [`TIMED`], by its place there, and with
+/// the last number once it is done.
+fn mark(which: usize) -> String {
+    format!("nfr1: now {which}\n")
+}
+
+/// A program that does each of [`TIMED`] as often as `counts` says, says a [`mark`] before each and
+/// after the last, and writes the time when each began and ended into the file `times` of the host's
+/// folder.
+fn timed_program(counts: [u32; TIMED.len()]) -> Vec<u8> {
     const HERE: u64 = -100i64 as u64;
     const PAGE: u64 = 4096;
     const AT: u64 = 0x1000_0000;
@@ -1423,6 +1448,12 @@ fn timed_program() -> Vec<u8> {
     let options = place(b"uid=0,gid=0\0");
     let file = place(b"/words/words.txt\0");
     let times = place(b"/words/times\0");
+    let marks: Vec<(u64, u64)> = (0..=TIMED.len())
+        .map(|which| {
+            let mark = mark(which);
+            (place(mark.as_bytes()), mark.len() as u64)
+        })
+        .collect();
 
     let mut steps = Steps::default();
     // To read and write, private, anonymous and at that address.
@@ -1441,38 +1472,51 @@ fn timed_program() -> Vec<u8> {
     let made = (libc::O_CREAT | libc::O_WRONLY | libc::O_TRUNC) as u64;
     steps.call(number::OPENAT, &[HERE, times, made, 0o644]);
     steps.expect(4, 24);
-    let fresh = u64::from(TIMED[2].1) * PAGE;
+    let fresh = u64::from(counts[2]) * PAGE;
     steps.call(number::MMAP, &[FRESH, fresh, 3, 0x32, u64::MAX, 0]);
     steps.expect(FRESH, 25);
 
     let look = |steps: &mut Steps, which: u64| {
         let clock = libc::CLOCK_MONOTONIC as u64;
         steps.call(libc::SYS_clock_gettime as u64, &[clock, taken + which * 16]);
-        steps.expect(0, 30 + which);
+        steps.expect(0, 50 + which);
     };
+    let begin = |steps: &mut Steps, which: usize| {
+        let (at, length) = marks[which];
+        steps.call(number::WRITE, &[1, at, length]);
+        steps.expect(length, 43);
+        if which < TIMED.len() {
+            look(steps, which as u64 * 2);
+        }
+    };
+    let end = |steps: &mut Steps, which: u64| look(steps, which * 2 + 1);
     let mut once = Steps::default();
     once.call(libc::SYS_getppid as u64, &[]);
-    look(&mut steps, 0);
-    steps.times(TIMED[0].1, &once);
+    begin(&mut steps, 0);
+    steps.times(counts[0], &once);
+    end(&mut steps, 0);
 
     let mut once = Steps::default();
     once.call(libc::SYS_pread64 as u64, &[3, other, 8, 0]);
     once.expect(8, 40);
-    look(&mut steps, 1);
-    steps.times(TIMED[1].1, &once);
+    begin(&mut steps, 1);
+    steps.times(counts[1], &once);
+    end(&mut steps, 1);
 
-    look(&mut steps, 2);
-    for page in 0..u64::from(TIMED[2].1) {
+    begin(&mut steps, 2);
+    for page in 0..u64::from(counts[2]) {
         steps.write(FRESH + page * PAGE, 1);
     }
+    end(&mut steps, 2);
 
     let mut once = Steps::default();
     once.call(number::MPROTECT, &[other, PAGE, 1]);
     once.call(number::MPROTECT, &[other, PAGE, 3]);
     once.expect(0, 41);
     once.write(other, 1);
-    look(&mut steps, 3);
-    steps.times(TIMED[3].1, &once);
+    begin(&mut steps, 3);
+    steps.times(counts[3], &once);
+    end(&mut steps, 3);
 
     let mut child = Steps::default();
     child.call(number::EXIT_GROUP, &[0]);
@@ -1481,8 +1525,9 @@ fn timed_program() -> Vec<u8> {
     once.call(number::CLONE, &[17, 0, 0, 0, 0]);
     once.branch(0, true, &child);
     once.call(number::WAIT4, &[u64::MAX, other, 0, 0]);
-    look(&mut steps, 4);
-    steps.times(TIMED[4].1, &once);
+    begin(&mut steps, 4);
+    steps.times(counts[4], &once);
+    end(&mut steps, 4);
 
     let mut thread = Steps::default();
     thread.write(here, 1);
@@ -1494,11 +1539,12 @@ fn timed_program() -> Vec<u8> {
     let mut runs = Steps::default();
     runs.read(here);
     once.until(1, &runs);
-    look(&mut steps, 5);
-    steps.times(TIMED[5].1, &once);
-    look(&mut steps, 6);
+    begin(&mut steps, 5);
+    steps.times(counts[5], &once);
+    end(&mut steps, 5);
+    begin(&mut steps, 6);
 
-    let length = (TIMED.len() as u64 + 1) * 16;
+    let length = TIMED.len() as u64 * 2 * 16;
     steps.call(number::WRITE, &[4, taken, length]);
     steps.expect(length, 42);
     steps.call(number::EXIT_GROUP, &[STATUS.into()]);
@@ -1574,6 +1620,102 @@ fn numbers_program(node: u64, card: u64) -> Vec<u8> {
     elf(&data, entry)
 }
 
+/// The processor time that all threads of the process `pid` had so far, also those that ended. `None`
+/// when it is gone.
+fn processor_time(pid: u32) -> Option<Duration> {
+    let (mut clock, mut time) = (0, [0u64; 2]);
+    // SAFETY: the first call writes `clock`, the second the two words, a `timespec`.
+    let read = unsafe {
+        libc::clock_getcpuclockid(pid as libc::pid_t, &mut clock) == 0
+            && libc::clock_gettime(clock, time.as_mut_ptr().cast()) == 0
+    };
+    read.then(|| Duration::new(time[0], time[1] as u32))
+}
+
+/// Threads that keep every processor of this computer busy, until this is dropped.
+struct Busy(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl Busy {
+    fn new() -> Self {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let over = std::sync::Arc::new(AtomicBool::new(false));
+        for _ in 0..std::thread::available_parallelism().unwrap().get() {
+            let over = over.clone();
+            std::thread::spawn(move || {
+                while !over.load(Ordering::Relaxed) {
+                    std::hint::spin_loop();
+                }
+            });
+        }
+        Self(over)
+    }
+}
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// Runs [`timed_program`] once and prints how long each of [`TIMED`] took, and how much processor time
+/// the kernel's process and the program's host process had for it in all their threads together. With
+/// `busy` every processor has something else to do from the first [`mark`] on.
+fn measure(shared: &Path, round: u32, busy: bool) {
+    let counts = TIMED.map(|(_, counts)| counts[usize::from(busy)]);
+    let (send, spent) = std::sync::mpsc::channel();
+    let (mut next, mut guest, mut others) = (0, None, None);
+    let said = run_heard(
+        "guest-times",
+        &timed_program(counts),
+        Some(shared),
+        "",
+        move |kernel, said| {
+            // More than one may have come at once.
+            while next <= TIMED.len() {
+                let mark = mark(next);
+                let mark = mark.trim_ascii_end().as_bytes();
+                if !said.windows(mark.len()).any(|it| it == mark) {
+                    return;
+                }
+                if next == 0 {
+                    guest = guests_of(kernel).first().copied();
+                    others = busy.then(Busy::new);
+                }
+                let of = |pid: Option<u32>| pid.and_then(processor_time);
+                let _ = send.send(of(Some(kernel)).zip(of(guest)));
+                next += 1;
+                if next > TIMED.len() {
+                    drop(others.take());
+                }
+            }
+        },
+    );
+    assert!(ended_well(&said), "its status says which step went wrong");
+    let times: Vec<u128> = (std::fs::read(shared.join("times")).unwrap())
+        .chunks_exact(16)
+        .map(|it| {
+            let part = |from: usize| u64::from_le_bytes(it[from..from + 8].try_into().unwrap());
+            u128::from(part(0)) * 1_000_000_000 + u128::from(part(8))
+        })
+        .collect();
+    assert_eq!(times.len(), TIMED.len() * 2);
+    let spent: Vec<Duration> = (spent.iter())
+        .map(|it| it.expect("a process was gone while it was measured"))
+        .map(|(kernel, guest)| kernel + guest)
+        .collect();
+    assert_eq!(spent.len(), TIMED.len() + 1);
+    let how = if busy { ", every processor busy" } else { "" };
+    for (which, (what, _)) in TIMED.iter().enumerate() {
+        let count = u128::from(counts[which]);
+        let each = (times[which * 2 + 1] - times[which * 2]) / count;
+        println!("measured, round {round}: {what}{how}: {each} ns");
+        if *what != PROCESSES {
+            let each = (spent[which + 1] - spent[which]).as_nanos() / count;
+            println!("measured, round {round}: {what}{how}, processor time: {each} ns");
+        }
+    }
+}
+
 /// Printed, and not held to a bound: it is compared with the same test of another build.
 #[test]
 #[ignore = "needs a kernel image and a static host process (DSX_TEST_KERNEL_IMAGE, DSX_TEST_PROCESS_KERNEL)"]
@@ -1582,21 +1724,59 @@ fn nfr1_what_calls_faults_processes_and_threads_take_is_measured() {
     std::fs::create_dir_all(&shared).unwrap();
     std::fs::write(shared.join("words.txt"), WORDS).unwrap();
     for round in 1..=3 {
-        let said = run_with("guest-times", &timed_program(), Some(&shared), "");
-        assert!(ended_well(&said), "its status says which step went wrong");
-        let times: Vec<u128> = (std::fs::read(shared.join("times")).unwrap())
-            .chunks_exact(16)
-            .map(|it| {
-                let part = |from: usize| u64::from_le_bytes(it[from..from + 8].try_into().unwrap());
-                u128::from(part(0)) * 1_000_000_000 + u128::from(part(8))
-            })
-            .collect();
-        assert_eq!(times.len(), TIMED.len() + 1);
-        for ((what, count), took) in TIMED.iter().zip(times.windows(2)) {
-            let each = (took[1] - took[0]) / u128::from(*count);
-            println!("measured, round {round}: {what}: {each} ns");
+        measure(&shared, round, false);
+        measure(&shared, round, true);
+    }
+}
+
+/// Printed: how long the host's kernel takes to give a new guest thread its filter. The one that is
+/// measured has the same instructions, but lets every call run, so that the thread that takes it can
+/// go on.
+#[test]
+#[ignore = "it only measures"]
+fn nfr1_what_a_guest_threads_filter_takes_is_measured() {
+    use dsx_syscall::pass::{bpf, filter, Instruction, List, Processor, VERDICT_ALLOW};
+    let own_from = dsx_syscall::trap::own_descriptors().unwrap();
+    let mut program = filter(&List::first(), Processor::this().unwrap(), own_from).unwrap();
+    for it in &mut program {
+        if it.code & 7 == bpf::RET {
+            *it = Instruction::statement(bpf::RET | bpf::K, VERDICT_ALLOW);
         }
     }
+    let mut took: Vec<u128> = (0..300)
+        .map(|_| {
+            let program = program.clone();
+            let thread = std::thread::spawn(move || {
+                let given = libc::sock_fprog {
+                    len: program.len() as u16,
+                    filter: program.as_ptr().cast_mut().cast(),
+                };
+                // SAFETY: plain values.
+                assert_eq!(
+                    unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) },
+                    0
+                );
+                let start = std::time::Instant::now();
+                // SAFETY: the host's kernel reads the program, which lives for the call.
+                let set = unsafe {
+                    let mode = libc::SECCOMP_SET_MODE_FILTER;
+                    libc::syscall(libc::SYS_seccomp, mode, 0, &given)
+                };
+                let took = start.elapsed();
+                assert_eq!(set, 0, "{}", std::io::Error::last_os_error());
+                took.as_nanos()
+            });
+            thread.join().unwrap()
+        })
+        .collect();
+    took.sort_unstable();
+    println!(
+        "measured, a guest thread's filter of {} instructions: median {} ns, {} to {} ns",
+        program.len(),
+        took[took.len() / 2],
+        took[0],
+        took[took.len() - 1]
+    );
 }
 
 /// Printed: the memory a guest process has while its program waits, its own and what it shares, and
@@ -1617,6 +1797,16 @@ fn nfr1_what_a_guest_process_that_waits_holds_is_measured() {
                 if wanted.iter().any(|it| line.starts_with(it)) {
                     println!("measured, a guest process that waits: {line}");
                 }
+            }
+        }
+        // Which mappings have pages in memory: each one's line, then what it has.
+        let mut mapping = String::new();
+        for line in read("smaps").lines() {
+            let of = line.split_whitespace().next().unwrap_or_default();
+            if !of.ends_with(':') {
+                mapping = line.split_whitespace().collect::<Vec<_>>().join(" ");
+            } else if of == "Rss:" && !line.ends_with(" 0 kB") {
+                println!("measured, a guest process that waits: {mapping}: {line}");
             }
         }
     });
