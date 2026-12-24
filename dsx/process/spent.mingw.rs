@@ -5,7 +5,7 @@
 
 use dsx_memory::{Access, Attach, Memory, Step};
 use dsx_syscall::{Channel, Compartment, Request, Thread};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::io::Write;
 use std::time::{Duration, Instant};
 
@@ -100,6 +100,7 @@ impl Applying {
             took,
             calls: one,
             slow: to.slow.into_inner(),
+            slow_views: to.slow_views.into_inner(),
             ..Passed::default()
         }
     }
@@ -115,6 +116,8 @@ pub struct Passed {
     took: Duration,
     calls: [Count; CALLS + STEPS],
     slow: Count,
+    /// The slow ones that made a view or let go of one, and their cycles on a processor.
+    slow_views: (Count, u64),
     named: u64,
     let_go: u64,
 }
@@ -168,6 +171,9 @@ impl Passed {
                 (Work::LetGo, self.let_go),
                 (Work::Slow, self.slow.0),
                 (Work::Slowly, ns(self.slow.1)),
+                (Work::SlowViews, self.slow_views.0 .0),
+                (Work::SlowViewing, ns(self.slow_views.0 .1)),
+                (Work::SlowViewCycles, self.slow_views.1),
             ] {
                 _channel.did(work, more);
             }
@@ -194,6 +200,36 @@ pub struct Timed<'a> {
     to: &'a Compartment,
     took: RefCell<[Count; CALLS + STEPS]>,
     slow: RefCell<Count>,
+    slow_views: RefCell<(Count, u64)>,
+    /// The call that took longest, and how long.
+    longest: Cell<(usize, Duration)>,
+}
+
+/// The calls and the kinds of [`Step`], as [`Timed`] counts them.
+const NAMES: [&str; CALLS + STEPS] = [
+    "attaching",
+    "detaching",
+    "settling",
+    "releasing",
+    "mapping a piece",
+    "unmapping a piece",
+    "letting go of pages",
+    "making pages",
+    "dropping pages",
+    "making a view",
+    "letting go of a view",
+];
+/// The first of the two that are of views.
+const VIEWS: usize = 9;
+
+/// How many cycles the calling thread was on a processor for until now.
+fn cycles() -> u64 {
+    use windows_sys::Win32::System::Threading::GetCurrentThread;
+    use windows_sys::Win32::System::WindowsProgramming::QueryThreadCycleTime;
+    let mut cycles = 0;
+    // SAFETY: the call fills the value, for the calling thread. It leaves 0 when it fails.
+    unsafe { QueryThreadCycleTime(GetCurrentThread(), &mut cycles) };
+    cycles
 }
 
 impl<'a> Timed<'a> {
@@ -202,16 +238,33 @@ impl<'a> Timed<'a> {
             to,
             took: RefCell::default(),
             slow: RefCell::default(),
+            slow_views: RefCell::default(),
+            longest: Cell::default(),
         }
     }
 
+    /// The call that took longest so far, in words, and how long it did.
+    pub fn longest(&self) -> (&'static str, Duration) {
+        let (which, took) = self.longest.get();
+        (NAMES[which], took)
+    }
+
     fn count<T>(&self, which: usize, call: impl FnOnce() -> T) -> T {
+        let on = (cfg!(feature = "settle-dump") && which >= VIEWS).then(cycles);
         let from = clock();
         let answer = call();
         let one = Count(1, since(from));
         self.took.borrow_mut()[which].join(one);
         if one.1 >= SLOW {
             self.slow.borrow_mut().join(one);
+            if let Some(on) = on {
+                let mut views = self.slow_views.borrow_mut();
+                views.0.join(one);
+                views.1 += cycles().saturating_sub(on);
+            }
+        }
+        if one.1 > self.longest.get().1 {
+            self.longest.set((which, one.1));
         }
         answer
     }

@@ -450,19 +450,22 @@ impl Process {
         }
         let locked = clock();
         let timed = Timed::new(&self.compartment);
-        let (mut count, mut let_go) = (0, 0);
+        let (mut count, mut let_go, mut last) = (0, 0, None);
         let applied = changes.apply(|taken| {
             let counted = taken.inspect(|change| {
                 count += 1;
                 let_go += u64::from(matches!(change, Change::Take { .. }));
+                last = Some(*change);
             });
             space.apply(&timed, counted)
         });
         self.note_refused(space);
         let named = space.tell_idle(changes);
         if let Some(began) = began.filter(|began| began.elapsed() >= Duration::from_secs(1)) {
+            let (what, took) = timed.longest();
             eprintln!(
-                "settle: process {} applied {count} changes after {:?}, with the lock after {:?}",
+                "settle: process {} applied {count} changes after {:?}, with the lock after {:?}; \
+                 the last was {last:?}, and {what} took {took:?} at once",
                 std::process::id(),
                 began.elapsed(),
                 locked.map(|at| at - began)
@@ -718,9 +721,6 @@ fn thread(
         let Some(thread) = running.as_mut() else {
             return Err("a thread lost its place".into());
         };
-        // Whatever comes next, the code must not run on an address space the kernel has
-        // already changed.
-        let applying = clock();
         // No code runs after these. The kernel closes the address space of a process that ends
         // before its threads, so there may be no queue of changes to read any more.
         match reply {
@@ -735,6 +735,9 @@ fn thread(
             }
             _ => {}
         }
+        // Whatever comes next, the code must not run on an address space the kernel has
+        // already changed.
+        let applying = clock();
         process.apply()?.tell(&channel);
         spent.applied(applying);
         place.over();
