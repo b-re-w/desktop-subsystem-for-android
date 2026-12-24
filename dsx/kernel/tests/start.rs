@@ -116,6 +116,7 @@ fn options() -> Options {
         command_line: "quiet loglevel=0".into(),
         processors: 1,
         folders: Vec::new(),
+        offered: None,
         first_files: Vec::new(),
         links: Vec::new(),
         served: Vec::new(),

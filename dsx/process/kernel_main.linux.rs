@@ -12,7 +12,6 @@
 //!
 //! Whoever measures the guest's memory sends this process `SIGUSR1`.
 
-use dsx_kernel::links::Program;
 use dsx_process::contain::Container;
 use dsx_process::devices::Names;
 use std::ffi::OsString;
@@ -199,13 +198,9 @@ pub fn while_inside(
     run()
 }
 
-/// The container needs no word of the host's programs its own connect to.
-pub fn let_connect(
-    _container: &Container,
-    _links: &[Program],
-    _app_audio: Option<&str>,
-) -> std::io::Result<()> {
-    Ok(())
+/// Lets the container's programs connect to the host's programs at `places`.
+pub fn let_connect(container: &Container, places: &[&str]) -> std::io::Result<()> {
+    (places.iter()).try_for_each(|place| container.admit_connecting(Path::new(place)))
 }
 
 /// The container has the host itself keep the guest from the host's own services.

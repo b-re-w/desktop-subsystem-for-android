@@ -178,10 +178,11 @@ struct hosted_host {
 	 * where the file ends. file_list writes names of an open folder, from number `from` on
 	 * and as many as fit (struct hosted_name), and returns how many bytes they take: 0 after
 	 * the last. The host reads the names when `from` is 0 and keeps them until then again.
-	 * folder_space says how large the folder's disk is and what is free of it, in bytes.
+	 * folder_space says how large the disk is that a path is on and what is free of it, in
+	 * bytes.
 	 */
 	long (*folder_find)(const char *name, unsigned long length);
-	long (*folder_space)(unsigned long folder, unsigned long *total, unsigned long *free);
+	long (*folder_space)(unsigned long folder, const char *path, unsigned long length, unsigned long *total, unsigned long *free);
 	long (*file_look)(unsigned long folder, const char *path, unsigned long length, struct hosted_about *about);
 	long (*file_open)(unsigned long folder, const char *path, unsigned long length, unsigned long how, struct hosted_about *about, unsigned long *open);
 	void (*file_close)(unsigned long open);

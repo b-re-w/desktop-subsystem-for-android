@@ -98,7 +98,8 @@ struct hosted_about {
 	unsigned int links;
 	/* 1 when the host lets nobody write it. */
 	unsigned int read_only;
-	unsigned int unused;
+	/* The host finds a file by other spellings of its name too. */
+	unsigned int folds;
 };
 
 #define HOSTED_FILE	1U

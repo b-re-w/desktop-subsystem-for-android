@@ -3,6 +3,7 @@
 //! connection is asked who it is, which the host answers.
 
 use super::Carries;
+use dsx_files::folder::Passing;
 use dsx_transport::stream::{
     accept_when_ready, shut_down_both_ways, FramedConnection, RawStreamConnection, Readiness,
     StreamSocket,
@@ -158,8 +159,9 @@ fn readiness(stop: i32, listening: i32, timeout: Option<Duration>) -> io::Result
     })
 }
 
-impl Listener for LinkListener {
-    fn accept(&mut self, timeout: Option<Duration>) -> Result<Box<dyn Connection>, TransportError> {
+impl LinkListener {
+    /// The next program that connects.
+    fn stream(&mut self, timeout: Option<Duration>) -> Result<UnixStream, TransportError> {
         let (stop, listening) = (self.stop.1.as_raw_fd(), self.listener.as_raw_fd());
         let stream = accept_when_ready(
             timeout,
@@ -168,6 +170,18 @@ impl Listener for LinkListener {
         )?;
         // macOS hands a connection the listener's own mode.
         stream.set_nonblocking(false)?;
+        Ok(stream)
+    }
+
+    /// Waits for a program to connect, and gives a connection that takes open files to it.
+    pub fn accept_passing(&mut self) -> Result<Passing, TransportError> {
+        self.stream(None).map(Passing::new)
+    }
+}
+
+impl Listener for LinkListener {
+    fn accept(&mut self, timeout: Option<Duration>) -> Result<Box<dyn Connection>, TransportError> {
+        let stream = self.stream(timeout)?;
         Ok(match self.carries {
             Carries::Frames => Box::new(FramedConnection::new(Socket(stream))),
             Carries::Bytes => Box::new(RawStreamConnection::new(Socket(stream))),
@@ -186,4 +200,9 @@ impl Listener for LinkListener {
 pub fn connect(place: &str) -> io::Result<Box<dyn Connection>> {
     let stream = of_this_user(UnixStream::connect(place)?)?;
     Ok(Box::new(FramedConnection::new(Socket(stream))))
+}
+
+/// [`connect`], for a connection that brings open files.
+pub fn connect_passing(place: &str) -> io::Result<Passing> {
+    of_this_user(UnixStream::connect(place)?).map(Passing::new)
 }

@@ -29,6 +29,8 @@ name = "dsx-process-guard"
 path = "guard_main.rs"
 
 [dependencies]
+# The folders whose files a program beside the container opens.
+dsx-files.workspace = true
 dsx-kernel.workspace = true
 dsx-memory.workspace = true
 dsx-names.workspace = true

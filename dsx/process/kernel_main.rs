@@ -1,13 +1,19 @@
 //! The kernel's process: enters the kernel in a file and runs the guest's processes.
 //!
 //! `dsx-process-kernel [--inside <container> [--as <user>]] [--folder <name>=<path>]...
-//! [--link <name>=<place>]... [--service-link <name>=<place>]... [--memory <MiB>] [--power-button]
-//! [--first-files <archive>] [<the devices' names>]... [--disk-key <disk>]...
-//! <kernel image> [command line]`. The process ends with the code the kernel halted with, or
+//! [--offered <place>] [--link <name>=<place>]... [--service-link <name>=<place>]...
+//! [--memory <MiB>] [--power-button] [--first-files <archive>] [<the devices' names>]...
+//! [--disk-key <disk>]... <kernel image> [command line]`. The process ends with the code the kernel halted with, or
 //! with 3 when its code faulted, after saying where.
 //!
 //! `--folder` gives the kernel a folder of the host, which it mounts by that name
-//! (`mount -t hosted <name> <where>`).
+//! (`mount -t hosted <name> <where>`). The path `*` is every drive the host has at the moment it
+//! is asked, each a folder there, for a kernel outside a container.
+//!
+//! `--offered` is where a program of the user's answers that offers more folders, which come and
+//! go while the kernel runs (`dsx_files::folder::Offered`): that program opens their files, so a
+//! container is let into none of them, and one that is taken away is closed at once. The guest
+//! mounts them by their names as the others.
 //!
 //! `--link` gives the guest a program of the host to connect to by that name: the one that
 //! answers at that place (a named pipe on Windows, a Unix socket on Linux). The place has to
@@ -75,7 +81,7 @@ mod host;
 ))]
 use dsx_process::devices;
 
-/// Files of the host the kernel's process reads besides its own.
+/// What of the host the kernel's process reaches besides its own files.
 #[cfg(any(
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
     all(
@@ -84,13 +90,15 @@ use dsx_process::devices;
     ),
     all(target_os = "macos", target_arch = "aarch64")
 ))]
-struct Reads<'a> {
+struct Reaches<'a> {
     /// The archive of the guest's first files.
     first_files: Option<&'a std::path::Path>,
     /// What the devices read of the host's ([`host::read_by_devices`]).
     devices: Option<&'a std::path::Path>,
     /// Where the host's program that says which app each output plays answers.
     app_audio: Option<&'a str>,
+    /// Where the host's program that offers folders answers.
+    offered: Option<&'a str>,
 }
 
 #[cfg(any(
@@ -106,16 +114,18 @@ fn inside(
     machine: &[String],
     shared: &[(String, std::path::PathBuf)],
     links: &[dsx_kernel::links::Program],
-    reads: Reads<'_>,
+    reaches: Reaches<'_>,
     image: &std::path::Path,
     rest: &[String],
 ) -> std::io::Result<u32> {
-    let Reads {
+    let Reaches {
         first_files,
         devices,
         app_audio,
-    } = reads;
+        offered,
+    } = reaches;
     use dsx_kernel::links::Keeper;
+    use dsx_kernel::start::EVERY_DRIVE;
     use dsx_process::contain::Container;
 
     let own = std::env::current_exe()?;
@@ -136,7 +146,18 @@ fn inside(
     read.dedup();
     let programs = read.into_iter();
     let shared_paths = shared.iter().map(|(_, path)| path.as_path());
+    // No host lets a container into every drive: they are offered.
+    if (shared_paths.clone()).any(|path| path.as_os_str() == EVERY_DRIVE) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "a container has the drives only from the program that offers them",
+        ));
+    }
     let folders: Vec<_> = programs.clone().chain(shared_paths.clone()).collect();
+    let places: Vec<&str> = (links.iter().map(|link| link.place.as_str()))
+        .chain(offered)
+        .chain(app_audio)
+        .collect();
     let container = match user {
         Some(user) => Container::open_for(name, user)?,
         None => Container::open(name)?,
@@ -152,6 +173,9 @@ fn inside(
             Keeper::Service => "--service-link".to_owned(),
         });
         arguments.push(format!("{}={}", program.name, program.place));
+    }
+    if let Some(place) = offered {
+        arguments.extend(["--offered".to_owned(), place.to_owned()]);
     }
     if let Some(files) = &first_files {
         arguments.push("--first-files".to_owned());
@@ -169,7 +193,7 @@ fn inside(
                 .clone()
                 .try_for_each(|folder| container.admit_writing(folder))
         })
-        .and_then(|()| host::let_connect(&container, links, app_audio))
+        .and_then(|()| host::let_connect(&container, &places))
         .and_then(|()| {
             host::while_inside(&container, || container.start(&own, &arguments)?.wait())
         });
@@ -212,9 +236,10 @@ fn main() {
 ))]
 fn ended() -> u32 {
     use dsx_kernel::links::{Keeper, Program};
-    use dsx_kernel::start::{run_image, Ended, Options};
+    use dsx_kernel::start::{run_image, Connect, Ended, Options, EVERY_DRIVE};
     use dsx_process::guests::Guests;
     use std::io::Write;
+    use std::path::PathBuf;
 
     let given: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     // The video decoders and the cameras may ask a child of this program what this computer has.
@@ -227,7 +252,7 @@ fn ended() -> u32 {
     let mut arguments = given.into_iter();
     let usage = format!(
         "usage: dsx-process-kernel [--inside <container> [--as <user>]] [--folder <name>=<path>]... \
-         [--link <name>=<place>]... [--service-link <name>=<place>]... \
+         [--offered <place>] [--link <name>=<place>]... [--service-link <name>=<place>]... \
          [--memory <MiB>] [--power-button] [--first-files <archive>] {} \
          [--disk-key <disk>]... <kernel image> [command line]",
         host::NAME_USAGE
@@ -236,6 +261,7 @@ fn ended() -> u32 {
     let mut user = None;
     let mut folders = Vec::new();
     let mut links = Vec::new();
+    let mut offered: Option<String> = None;
     let mut memory: usize = 64;
     let mut power_button = false;
     let mut first_files = None;
@@ -259,6 +285,10 @@ fn ended() -> u32 {
                 Some(())
             }
             Some("--first-files") => arguments.next().map(|file| first_files = Some(file)),
+            Some("--offered") => arguments
+                .next()
+                .and_then(|place| place.into_string().ok())
+                .map(|place| offered = Some(place)),
             Some("--disk-key") => arguments
                 .next()
                 .and_then(|name| name.into_string().ok())
@@ -287,7 +317,11 @@ fn ended() -> u32 {
                 .as_deref()
                 .and_then(|folder| folder.to_str()?.split_once('='))
                 .and_then(|(name, path)| {
-                    let path = std::path::absolute(path).ok()?;
+                    let path = if path == EVERY_DRIVE {
+                        PathBuf::from(path)
+                    } else {
+                        std::path::absolute(path).ok()?
+                    };
                     folders.push((name.to_owned(), path));
                     Some(())
                 }),
@@ -325,10 +359,11 @@ fn ended() -> u32 {
             &machine,
             &folders,
             &links,
-            Reads {
+            Reaches {
                 first_files: first_files.as_deref().map(std::path::Path::new),
                 devices: host::read_by_devices(&names),
                 app_audio: names.app_audio.as_deref(),
+                offered: offered.as_deref(),
             },
             image.as_ref(),
             &rest,
@@ -383,6 +418,8 @@ fn ended() -> u32 {
         // As many processors as the host has, in all its groups, each a thread of this process.
         processors: dsx_kernel::processors::count(),
         folders,
+        offered: offered
+            .map(|place| Connect::new(move || dsx_process::link_listener::connect_passing(&place))),
         links,
         served: devices.served(),
         own_addresses: host::own_addresses(),
