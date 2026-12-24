@@ -90,8 +90,9 @@ mod first;
 const NO_NETWORK: &str = "the guest has no network of the host's, as nothing would keep it from \
                           the host's own services";
 
-/// The longest control group folder the container's process is told of.
-const GROUP_ROOM: usize = 4096;
+/// The longest word to go the container's process is given: one byte, and the folder of its
+/// control group. A pipe takes that many at once and gives them at once, or none.
+const GO_ROOM: usize = libc::PIPE_BUF;
 
 /// What a container may do in a folder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -939,7 +940,7 @@ impl Plan {
         let group = folder
             .as_ref()
             .and_then(|folder| c_path(folder).ok())
-            .filter(|folder| folder.as_bytes_with_nul().len() <= GROUP_ROOM);
+            .filter(|folder| folder.as_bytes_with_nul().len() < GO_ROOM);
         let group = group
             .as_ref()
             .map_or(&[][..], |folder| folder.as_bytes_with_nul());
@@ -1277,23 +1278,21 @@ unsafe fn child(
         libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0);
         // Nothing runs until the process is in the container's control group, so everything it
         // starts is born there. The word to go says whether the container is on the host's
-        // network, then the folder of the group.
+        // network, then the folder of the group. It is one read, and the pipe's end is not
+        // waited for: a container that another thread of the starter starts now is a copy of the
+        // starter too and holds this pipe open until it runs its program, so two that waited
+        // for the ends of each other's pipes would never go on.
         libc::close(letting);
-        let mut word = [0u8; GROUP_ROOM + 1];
-        let mut got = 0;
-        while got < word.len() {
-            let read = libc::read(waiting, word[got..].as_mut_ptr().cast(), word.len() - got);
-            if read == 0 {
-                break;
+        let mut word = [0u8; GO_ROOM];
+        let got = loop {
+            let read = libc::read(waiting, word.as_mut_ptr().cast(), word.len());
+            if read >= 0 {
+                break read as usize;
             }
-            if read < 0 {
-                if *libc::__errno_location() == libc::EINTR {
-                    continue;
-                }
+            if *libc::__errno_location() != libc::EINTR {
                 fail(report, Step::Group);
             }
-            got += read as usize;
-        }
+        };
         libc::close(waiting);
         let network = split && got > 0 && word[0] == 1;
         // A whole path ends in its zero byte; anything else is no group.
