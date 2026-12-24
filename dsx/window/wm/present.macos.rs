@@ -841,6 +841,7 @@ impl FrameSink for Presenter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::wm::frame_slots::replaces;
     use dsx_protocol::window_host::decode;
     use std::sync::atomic::AtomicUsize;
 
@@ -1035,31 +1036,82 @@ mod tests {
         presenter.set_routes(&[route(7, Some(HOST))]);
         let (link, sent) = HostLink::recording(HOST, 1);
         connect(&presenter, 7, link);
+        // What the window host was told of each surface it keeps.
+        let mut kept = HashMap::new();
         let mut kinds = Vec::new();
         for (sequence, display) in [1 | NO_SECURE_LAYER, 1, 1 | NO_SECURE_LAYER]
             .into_iter()
             .enumerate()
         {
             presenter.pixels(display, 16, 16, &[0u8; 16 * 16 * 4]);
-            let mut texture = None;
-            for body in bodies(&sent) {
-                match body {
-                    Body::FrameTexture(told) => texture = Some(told.no_secure_layer),
-                    Body::Frame(frame) => kinds.push((texture, frame.sequence)),
-                    _ => {}
-                }
-            }
+            kinds.extend(frames_shown(&mut kept, &sent));
             presenter.presented(HOST, 7, sequence as u64 + 1, Instant::now());
         }
-        // Each change of kind came with a surface of its own that says so.
-        assert_eq!(kinds.len(), 3);
+        // Each frame is in a surface that says its kind. The third may go back to the first
+        // one's surface, which is of its kind.
         assert_eq!(
-            kinds
-                .iter()
-                .map(|(texture, _)| *texture)
-                .collect::<Vec<_>>(),
+            kinds.iter().map(|(_, kind)| *kind).collect::<Vec<_>>(),
             [Some(true), Some(false), Some(true)]
         );
+        assert_ne!(kinds[1].0, kinds[0].0);
+        assert_ne!(kinds[1].0, kinds[2].0);
+    }
+
+    /// What the window host does with the messages in `sent`: keeps each surface it is told of
+    /// in `kept`, with its kind, and lets go of the one it replaces. Returns the surface of
+    /// each frame and the kind it is kept with, `None` for a surface it no longer has.
+    fn frames_shown(
+        kept: &mut HashMap<u64, bool>,
+        sent: &Mutex<Vec<Vec<u8>>>,
+    ) -> Vec<(u64, Option<bool>)> {
+        let mut shown = Vec::new();
+        for body in bodies(sent) {
+            match body {
+                Body::FrameTexture(told) => {
+                    kept.retain(|id, _| !replaces(told.texture_id, *id));
+                    kept.insert(told.texture_id, told.no_secure_layer);
+                }
+                Body::Frame(frame) => {
+                    shown.push((frame.texture_id, kept.get(&frame.texture_id).copied()));
+                }
+                _ => {}
+            }
+        }
+        shown
+    }
+
+    #[test]
+    fn fr45_no_frame_is_lost_when_the_kind_changes_while_the_window_host_reads() {
+        use crate::compositor::frame_display::NO_SECURE_LAYER;
+        const OPEN: u32 = 1 | NO_SECURE_LAYER;
+        const SECURE: u32 = 1;
+        let (presenter, _) = presenter();
+        presenter.set_routes(&[route(7, Some(HOST))]);
+        let (link, sent) = HostLink::recording(HOST, 1);
+        connect(&presenter, 7, link);
+        let mut kept = HashMap::new();
+        let mut shown = Vec::new();
+        let draw = |display| presenter.pixels(display, 16, 16, &[0u8; 16 * 16 * 4]);
+        // One frame on the screen and one the window host reads, so the next ones wait in the
+        // third surface, which is made again with each change of kind.
+        draw(OPEN);
+        presenter.presented(HOST, 7, 1, Instant::now());
+        draw(OPEN);
+        for display in [SECURE, OPEN, SECURE] {
+            draw(display);
+        }
+        for sequence in 2..=3 {
+            presenter.presented(HOST, 7, sequence, Instant::now());
+        }
+        shown.extend(frames_shown(&mut kept, &sent));
+        // The next frame goes back to the oldest surface, which the window host still has.
+        draw(OPEN);
+        shown.extend(frames_shown(&mut kept, &sent));
+        assert_eq!(
+            shown.iter().map(|(_, kind)| *kind).collect::<Vec<_>>(),
+            [Some(true), Some(true), Some(false), Some(true)]
+        );
+        assert_eq!(shown[3].0, shown[0].0);
     }
 
     #[test]
