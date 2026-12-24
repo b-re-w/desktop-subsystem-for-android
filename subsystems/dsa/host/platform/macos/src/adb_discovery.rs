@@ -218,16 +218,16 @@ fn read_told(socket: &OwnedFd) -> std::io::Result<bool> {
     }
 }
 
-/// A connection to the kernel's network statistics that is told of each port that begins to
-/// listen on this computer.
-fn statistics() -> std::io::Result<OwnedFd> {
-    let checked = |answer: libc::c_int| {
-        if answer < 0 {
-            Err(std::io::Error::last_os_error())
-        } else {
-            Ok(answer)
-        }
-    };
+fn checked(answer: libc::c_int) -> std::io::Result<libc::c_int> {
+    if answer < 0 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(answer)
+    }
+}
+
+/// A connection to the kernel's network statistics that has not asked for anything.
+fn connect_statistics() -> std::io::Result<OwnedFd> {
     // SAFETY: plain arguments; the result is checked.
     let socket = checked(unsafe {
         libc::socket(libc::PF_SYSTEM, libc::SOCK_DGRAM, libc::SYSPROTO_CONTROL)
@@ -257,6 +257,13 @@ fn statistics() -> std::io::Result<OwnedFd> {
             std::mem::size_of::<libc::sockaddr_ctl>() as libc::socklen_t,
         )
     })?;
+    Ok(socket)
+}
+
+/// A connection to the kernel's network statistics that is told of each port that begins to
+/// listen on this computer.
+fn statistics() -> std::io::Result<OwnedFd> {
+    let socket = connect_statistics()?;
     // SAFETY: the option takes an int. The kernel's own room does when it is refused.
     unsafe {
         libc::setsockopt(
@@ -292,6 +299,11 @@ fn statistics() -> std::io::Result<OwnedFd> {
     if sent < 0 {
         return Err(std::io::Error::last_os_error());
     }
+    // The kernel tells only of events that some connection asks for, and it puts together what
+    // all of them ask for when one is made or ended, not when one asks (xnu's
+    // `merge_current_event_filters`). Without another connection after the request, nothing is
+    // told until some other program happens to make or end one.
+    drop(connect_statistics()?);
     Ok(socket)
 }
 
