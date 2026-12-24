@@ -1381,6 +1381,8 @@ jobs:
             'dsa-gfx.exe' = 'Graphics renderer for Android™'
             'dsa.exe' = 'Desktop Subsystem for Android™ command line'
             'dsa-app-window.exe' = 'DSA app window'
+            'dsa-kernel.exe' = 'Kernel for Android™'
+            'dsa-process.exe' = 'Process host for Android™'
           }
           foreach ($name in $expected.Keys) {
             $info = (Get-Item "$env:PROGRAM_DIR\$name").VersionInfo
