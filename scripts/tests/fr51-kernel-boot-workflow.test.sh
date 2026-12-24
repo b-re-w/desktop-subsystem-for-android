@@ -107,6 +107,22 @@ grep -Fq 'rm -f ~/.android/adbkey ~/.android/adbkey.pub' <<<"$linux"
 grep -Fq 'dsa settings set developer-mode on' "$linux_script"
 grep -Fq 'shell sm fstrim' "$linux_script"
 grep -Fq 'for disk in /metadata /mnt/vendor/dsa-data' "$linux_script"
+# On each host and processor a program as large as system_server crashes, and has to leave its whole
+# tombstone in the time crash_dump gives itself. The program says that it crashes on its own, so
+# that nobody's rights are needed for it.
+probe="$root/subsystems/dsa/guest/crash-probe"
+grep -Fq "name: guest-crash-probe\${{ matrix.arch == 'arm64' && '-arm64' || '' }}" <<<"$(job guest-programs)"
+grep -Fq "name: guest-crash-probe\${{ matrix.arch == 'arm64' && '-arm64' || '' }}" <<<"$linux"
+grep -Fq 'name: guest-crash-probe' <<<"$boot"
+grep -Fq -- '--crash-probe .scratch/kernel-boot/crash-probe' <<<"$linux"
+grep -Fq -- '-CrashProbe "$scratch\crash-probe"' <<<"$boot"
+for one in "$script" "$linux_script"; do
+  grep -Fq 'nfr5_the_crash_of_a_process_with_many_threads_leaves_a_whole_tombstone' "$one"
+  grep -Fq '/data/local/tmp/tombstone.sh' "$one"
+done
+grep -Eq '^    crash_with_many_threads$' "$linux_script"
+threads="$(sed -nE 's/^#define THREADS ([0-9]+).*/\1/p' "$probe/crash_probe.c")"
+grep -Fqx "threads=$((threads + 1))" <(tr -d '\r' < "$probe/tombstone.sh")
 # Nor may anything of an APEX be in memory twice there.
 grep -Fq 'on erofs, is in memory twice' "$linux_script"
 grep -Fq 'the kernel keeps a copy of what is read of .* of /[^ ]+/apex/[^ ]+:' "$linux_script"

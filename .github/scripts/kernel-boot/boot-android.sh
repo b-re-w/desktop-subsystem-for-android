@@ -5,6 +5,7 @@
 #
 #   boot-android.sh --kernel <vmlinux> --programs <folder of dsa, dsa-linux-hostd, dsa-kernel,
 #                   dsa-process, dsa-compositor, dsa-gfx and dsa-devices> --image <image folder>
+#                   --crash-probe <folder of dsa-crash-probe and tombstone.sh>
 #                   [--addon <ARM translation package>] --logs <folder> [--package <app>] [--start-timeout <seconds>]
 #
 # The programs, the unit and the AppArmor profile go where the package puts them, and the service is
@@ -21,17 +22,19 @@
 # Developer mode is on, and adb runs for the first time once Android already does: it gets in with the
 # key it makes then, which the service gives Android as adb connects. Through it Android trims its file
 # systems (`sm fstrim`, what it does by itself once a day), and both ext4s of the user's disk have to
-# have been trimmed. DSA_ADB names the adb to use; without it, it is the Android SDK's.
+# have been trimmed. A program as large as Android's largest process crashes then, and Android has to
+# write its whole tombstone. DSA_ADB names the adb to use; without it, it is the Android SDK's.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
 packaging="$here/../../../subsystems/dsa/host/platform/linux/packaging"
-kernel="" programs="" image="" addon="" logs="" package=com.android.settings start_timeout=1200
+kernel="" programs="" image="" crash_probe="" addon="" logs="" package=com.android.settings start_timeout=1200
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --kernel) kernel="$2" ;;
         --programs) programs="$2" ;;
         --image) image="$(cd "$2" && pwd)" ;;
+        --crash-probe) crash_probe="$(cd "$2" && pwd)" ;;
         --addon) addon="$(cd "$2" && pwd)" ;;
         --logs) mkdir -p "$2"; logs="$(cd "$2" && pwd)" ;;
         --package) package="$2" ;;
@@ -41,6 +44,7 @@ while [[ $# -gt 0 ]]; do
     shift 2
 done
 for file in "$kernel" "$image/system.vhdx" "$image/image.json" "$programs/dsa" \
+    "$crash_probe/dsa-crash-probe" "$crash_probe/tombstone.sh" \
     "$programs"/dsa-{linux-hostd,kernel,process,compositor,gfx,devices}; do
     [[ -f "$file" ]] || { echo "::error::$file is missing"; exit 1; }
 done
@@ -91,6 +95,8 @@ adb="${DSA_ADB:-${ANDROID_HOME:-/usr/local/lib/android/sdk}/platform-tools/adb}"
 # This user has no key of adb's until adb runs below. One that is there is theirs to remove.
 [[ ! -e ~/.android/adbkey ]] || { echo "::error::adb has run already: there is a ~/.android/adbkey"; exit 1; }
 problems=()
+# Where Android's adbd is reached.
+address=127.0.0.1:58526
 with_addon=0
 # Whether the Android that was started last got to running. When it did not, that is the one error:
 # what the checks below miss then only follows from it.
@@ -149,13 +155,23 @@ picture_of_the_window() {
 # nfr9_androids_own_trim_reaches_both_disks, and
 # fr36_a_key_adb_made_after_androids_start_is_in_place_before_adb_reaches_adbd on this host.
 trim_through_adb() {
-    local address=127.0.0.1:58526
     "$adb" start-server && "$adb" connect "$address" || { problems+=("adb did not connect"); return; }
     timeout 60 "$adb" -s "$address" wait-for-device \
         || { problems+=("adb did not get in with the key it made after Android's start"); return; }
     # It ends once vold has trimmed them all.
     timeout 120 "$adb" -s "$address" shell sm fstrim \
         || problems+=("Android did not end the trim it was asked for within two minutes")
+}
+
+# nfr5_the_crash_of_a_process_with_many_threads_leaves_a_whole_tombstone: crash_dump ends itself 30
+# seconds after its start, so a slower one loses the crash report of system_server. The shell user may
+# not make system_server crash, so a program as large does it by itself (dsa-crash-probe). What
+# crash_dump did meanwhile is in crash-dump.txt.
+crash_with_many_threads() {
+    timeout 60 "$adb" -s "$address" push "$crash_probe/dsa-crash-probe" "$crash_probe/tombstone.sh" \
+        /data/local/tmp/ || { problems+=("the program that crashes was not copied to Android"); return; }
+    timeout 180 "$adb" -s "$address" shell sh /data/local/tmp/tombstone.sh 2>&1 | tee "$logs/crash-dump.txt" \
+        || problems+=("Android wrote no whole tombstone of a process with 161 threads in crash_dump's 30 seconds")
 }
 
 boot() {
@@ -171,6 +187,7 @@ boot() {
     drew_a_window
     picture_of_the_window window
     trim_through_adb
+    crash_with_many_threads
     dsa logcat -d -b all > "$logs/logcat.txt" || problems+=("dsa logcat failed")
 }
 
@@ -193,7 +210,8 @@ boot_again() {
     picture_of_the_window window-again
 }
 if [[ ${#problems[@]} -eq 0 ]]; then boot; fi
-if [[ ${#problems[@]} -eq 0 ]]; then boot_again; fi
+# Whatever the first start lacked, the second is told about as well.
+if [[ $android_runs -eq 1 ]]; then boot_again; fi
 
 dsa stop --wait || [[ $android_runs -eq 0 ]] || problems+=("Android did not stop")
 "$adb" kill-server || true

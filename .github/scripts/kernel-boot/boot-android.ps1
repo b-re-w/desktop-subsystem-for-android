@@ -6,6 +6,7 @@
 #                    -Programs <folder of dsa-hostd.exe, dsa.exe, dsa-wm.exe, dsa-gfx.exe>
 #                    -Image <image folder> -Work <empty folder> [-Package <app>]
 #                    -Addon <folder of an ARM translation package>
+#                    -CrashProbe <folder of dsa-crash-probe and tombstone.sh>
 #                    [-StartTimeout <seconds>]
 #
 # The service (dsa-hostd, registered as DsaHost and run as SYSTEM, as the installer registers it)
@@ -18,6 +19,8 @@
 #
 # In developer mode, which adb needs, it has Android trim its file systems (`sm fstrim`, what
 # Android does by itself once a day) and checks that both ext4s of the user's disk were trimmed.
+# A program as large as Android's largest process crashes then, and Android has to write its whole
+# tombstone.
 #
 # It also installs an add-on (an ARM translation package) and starts Android again: the user's
 # add-on disk is then one of the kernel's disks, and Android mounts it and the image on it from
@@ -31,13 +34,15 @@ param(
     [Parameter(Mandatory = $true)][string]$Image,
     [Parameter(Mandatory = $true)][string]$Work,
     [Parameter(Mandatory = $true)][string]$Addon,
+    [Parameter(Mandatory = $true)][string]$CrashProbe,
     [string]$Package = 'com.android.settings',
     [int]$StartTimeout = 1200
 )
 $ErrorActionPreference = 'Stop'
 
 foreach ($file in $Kernel, $KernelProgram, (Join-Path $Image 'system.vhdx'), (Join-Path $Image 'image.json'),
-        (Join-Path $Addon 'arm-translation.json'), (Join-Path $Addon 'system.img')) {
+        (Join-Path $Addon 'arm-translation.json'), (Join-Path $Addon 'system.img'),
+        (Join-Path $CrashProbe 'dsa-crash-probe'), (Join-Path $CrashProbe 'tombstone.sh')) {
     if (-not (Test-Path -LiteralPath $file)) { throw "$file is missing" }
 }
 # The service starts dsa-process.exe beside the kernel program for each of Android's processes.
@@ -127,6 +132,21 @@ try {
         $problems.Add('Android did not end the trim it was asked for within two minutes')
     } elseif ($trim.ExitCode -ne 0) {
         $problems.Add("adb shell sm fstrim ended with $($trim.ExitCode)")
+    }
+    # nfr5_the_crash_of_a_process_with_many_threads_leaves_a_whole_tombstone, as in boot-android.sh.
+    & $adb -s $address push (Join-Path $CrashProbe 'dsa-crash-probe') (Join-Path $CrashProbe 'tombstone.sh') /data/local/tmp/
+    if ($LASTEXITCODE -ne 0) {
+        $problems.Add("the program that crashes was not copied to Android: adb push ended with $LASTEXITCODE")
+    } else {
+        $dump = Join-Path $logs 'crash-dump.txt'
+        $crash = Start-Process -FilePath $adb -ArgumentList '-s', $address, 'shell', 'sh', '/data/local/tmp/tombstone.sh' `
+            -PassThru -NoNewWindow -RedirectStandardOutput $dump
+        $ended = $crash.WaitForExit(180000)
+        if (-not $ended) { Stop-Process -Id $crash.Id -Force }
+        Get-Content -LiteralPath $dump | ForEach-Object { Write-Host $_ }
+        if (-not $ended -or $crash.ExitCode -ne 0) {
+            $problems.Add("Android wrote no whole tombstone of a process with 161 threads in crash_dump's 30 seconds")
+        }
     }
     & $dsa logcat -d -b all > (Join-Path $logs 'logcat.txt')
     if ($LASTEXITCODE -ne 0) { $problems.Add("dsa logcat ended with $LASTEXITCODE") }
