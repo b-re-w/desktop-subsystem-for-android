@@ -612,11 +612,13 @@ fn control_loop(starts: &Arc<Process>, control: &Channel) -> ! {
                 control.request(Request::Applied);
             }),
             Some(Reply::Names(asked)) => {
-                names::answer(asked);
+                // SAFETY: the kernel's process gave this process the handle, for this alone.
+                names::answer(unsafe { names::open(asked.pipe) }, asked.datagrams);
                 Ok(())
             }
             Some(Reply::Proxy(pipe)) => {
-                proxy::answer(pipe);
+                // SAFETY: as above.
+                proxy::answer(unsafe { names::open(pipe) });
                 Ok(())
             }
             Some(Reply::Files(pipe)) => {

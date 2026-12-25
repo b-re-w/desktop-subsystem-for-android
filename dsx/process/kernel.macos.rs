@@ -5,8 +5,8 @@
 //! - Descriptors (its first thread's channel, its control, its line of stops, and two sockets)
 //!   are at fixed numbers when it starts ([`start_line`]). Those that come later go over the
 //!   sockets: the files the kernel's changes name over the files' socket, which the process reads
-//!   when it applies them, and the rest (a new thread's channel, a pipe of names or of a proxy,
-//!   a socket the process made) over the handing socket, one at a time.
+//!   when it applies them, and the rest (a new thread's channel, the pipes of names or of a
+//!   proxy, a socket the process made) over the handing socket, one at a time.
 //! - Memory entries are Mach ports, which the process is answered with when it meets the kernel's
 //!   process ([`dsx_memory::Peer::meet`]): the pool's entries, and the one for its own pages.
 
@@ -15,15 +15,17 @@ mod theirs;
 
 use self::theirs::{Line, Theirs};
 use super::{ask_socket, Control};
+pub use crate::names::Ends;
 use crate::priority::Level;
 use crate::tie::Tie;
 use crate::Start;
+use dsx_kernel::links::PipeEnd;
 use dsx_memory::{Changes, Peer, Pool};
 use dsx_syscall::channel::{Names, Socket};
 use dsx_syscall::{Channel, Reply, Request, Stops};
 use std::collections::VecDeque;
 use std::io::{Error, Result, Write};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -200,7 +202,34 @@ fn wait_for_end(pid: libc::pid_t) {
 /// Two connected Unix sockets, kept from the programs this process starts, whose writes to an
 /// end whose other is gone fail rather than end the process.
 pub(crate) fn pair() -> Result<(OwnedFd, OwnedFd)> {
-    crate::names::pair()
+    let mut ends = [0; 2];
+    // SAFETY: `ends` has room for the two descriptors.
+    let made = unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM, 0, ends.as_mut_ptr()) };
+    if made != 0 {
+        return Err(Error::last_os_error());
+    }
+    // SAFETY: made just now, and this function's own.
+    let ends = unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) };
+    // The host makes no socket that a started program does not get: each end is kept from them.
+    for end in [&ends.0, &ends.1] {
+        // SAFETY: a descriptor of this function's own.
+        if unsafe { libc::fcntl(end.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) } != 0 {
+            return Err(Error::last_os_error());
+        }
+        // A write to an end whose other is gone fails, and does not end the process.
+        let on: libc::c_int = 1;
+        // SAFETY: an option of the size said.
+        unsafe {
+            libc::setsockopt(
+                end.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_NOSIGPIPE,
+                std::ptr::from_ref(&on).cast(),
+                size_of::<libc::c_int>() as libc::socklen_t,
+            )
+        };
+    }
+    Ok(ends)
 }
 
 /// Sends `bytes`, with `fd` if there is one, as one message over `socket`. When the other end has
@@ -445,12 +474,13 @@ impl Guest {
         self.stops.stop(place as usize);
     }
 
-    /// Hands `fd` over the handing socket, then has the control ask `reply`. `false` when the
-    /// process is gone.
-    fn hand_and_ask(&self, fd: RawFd, reply: Reply) -> bool {
+    /// Hands `fds` over the handing socket, one after the other, then has the control ask `reply`.
+    /// `false` when the process is gone.
+    fn hand_and_ask(&self, fds: &[RawFd], reply: Reply) -> bool {
         let socket = locked(&self.hand_socket);
-        if let Err(error) = send(socket.as_raw_fd(), &[0], Some(fd)) {
-            // The process took the one before when it answered for it.
+        let sent = (fds.iter()).try_for_each(|&fd| send(socket.as_raw_fd(), &[0], Some(fd)));
+        if let Err(error) = sent {
+            // The process took those before when it answered for them.
             if error.kind() == std::io::ErrorKind::WouldBlock {
                 super::end(self.watch.child());
             }
@@ -464,7 +494,7 @@ impl Guest {
         let channel = Arc::new(Channel::create(Channel::SPIN)?);
         self.watch.add(&channel);
         let fd = channel.handles()[0] as RawFd;
-        if !self.hand_and_ask(fd, Reply::Spawn([0; 3])) {
+        if !self.hand_and_ask(&[fd], Reply::Spawn([0; 3])) {
             return Err(Error::other("the guest process does not take new threads"));
         }
         Ok(channel)
@@ -557,10 +587,10 @@ impl Guest {
     }
 
     /// Has the process answer names, and returns the kernel's end of the pipe they go over.
-    pub fn names(&self, datagrams: bool) -> Result<OwnedFd> {
-        let (ours, theirs) = pair()?;
+    pub fn names(&self, datagrams: bool) -> Result<Ends> {
+        let (ours, theirs) = crate::names::pair()?;
         let asked = Reply::Names(Names { pipe: 0, datagrams });
-        if !self.hand_and_ask(theirs.as_raw_fd(), asked) {
+        if !self.hand_and_ask(&theirs.numbers(), asked) {
             return Err(std::io::ErrorKind::BrokenPipe.into());
         }
         Ok(ours)
@@ -568,9 +598,9 @@ impl Guest {
 
     /// Has the process find the way for the requests to a proxy, and returns the kernel's end of
     /// the pipe they go over.
-    pub fn proxy(&self) -> Result<OwnedFd> {
-        let (ours, theirs) = pair()?;
-        if !self.hand_and_ask(theirs.as_raw_fd(), Reply::Proxy(0)) {
+    pub fn proxy(&self) -> Result<Ends> {
+        let (ours, theirs) = crate::names::pair()?;
+        if !self.hand_and_ask(&theirs.numbers(), Reply::Proxy(0)) {
             return Err(std::io::ErrorKind::BrokenPipe.into());
         }
         Ok(ours)
@@ -579,6 +609,15 @@ impl Guest {
     /// Waits for the process to end and returns how it ended.
     pub fn wait(self) -> Result<ExitStatus> {
         self.watch.wait()
+    }
+}
+
+/// `ends`, for the guest's connections, which close them.
+fn end_of(ends: Ends) -> PipeEnd {
+    let (reads, writes) = ends.into_parts();
+    PipeEnd {
+        reads: reads.into_raw_fd() as usize,
+        writes: Some(writes.into_raw_fd() as usize),
     }
 }
 
@@ -646,12 +685,12 @@ impl crate::guests::Process for Guest {
         Guest::socket(self, channel, kind)
     }
 
-    fn names(&self, datagrams: bool) -> Result<usize> {
-        Ok(std::os::fd::IntoRawFd::into_raw_fd(Guest::names(self, datagrams)?) as usize)
+    fn names(&self, datagrams: bool) -> Result<PipeEnd> {
+        Guest::names(self, datagrams).map(end_of)
     }
 
-    fn proxy(&self) -> Result<usize> {
-        Ok(std::os::fd::IntoRawFd::into_raw_fd(Guest::proxy(self)?) as usize)
+    fn proxy(&self) -> Result<PipeEnd> {
+        Guest::proxy(self).map(end_of)
     }
 }
 

@@ -11,7 +11,6 @@
 #[cfg_attr(target_os = "macos", path = "proxy.macos.rs")]
 mod host;
 
-use crate::names::open;
 use std::io::{Read, Result, Write};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -41,9 +40,7 @@ impl Drop for Finding {
 
 /// Finds the way for the request that comes over `pipe`, on a thread of its own. The kernel's
 /// side sees the end of the pipe at once when there is no thread for it.
-pub(crate) fn answer(pipe: usize) {
-    // SAFETY: the kernel's process gave this process the handle, for this alone.
-    let mut pipe = unsafe { open(pipe) };
+pub(crate) fn answer(mut pipe: impl Read + Write + Send + 'static) {
     let Some(finding) = Finding::new() else {
         return;
     };

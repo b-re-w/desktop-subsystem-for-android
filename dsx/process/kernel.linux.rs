@@ -23,7 +23,7 @@ use crate::debug::{self, Ask, Words};
 use crate::layout::{Layout, NO_SEQUENCES, PAGE};
 use crate::priority::Level;
 use crate::Start;
-use dsx_kernel::links::{hear, Hearing};
+use dsx_kernel::links::{hear, Hearing, PipeEnd};
 use dsx_memory::{Peer, Pool, Room, FILE_NUMBERS};
 use dsx_syscall::channel::{Frame, Names, Socket, OWN_DESCRIPTOR};
 use dsx_syscall::pass::{Descriptors, DESCRIPTORS_LEN};
@@ -766,12 +766,12 @@ impl crate::guests::Process for Guest {
         (self.peer).fetch(ask_socket(channel, kind, &self.child)?)
     }
 
-    fn names(&self, datagrams: bool) -> Result<usize> {
-        Ok(Guest::names(self, datagrams)?.into_raw_fd() as usize)
+    fn names(&self, datagrams: bool) -> Result<PipeEnd> {
+        Ok((Guest::names(self, datagrams)?.into_raw_fd() as usize).into())
     }
 
-    fn proxy(&self) -> Result<usize> {
-        Ok(Guest::proxy(self)?.into_raw_fd() as usize)
+    fn proxy(&self) -> Result<PipeEnd> {
+        Ok((Guest::proxy(self)?.into_raw_fd() as usize).into())
     }
 
     fn fetch(&self, handle: usize) -> Result<usize> {

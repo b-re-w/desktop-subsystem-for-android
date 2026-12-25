@@ -88,7 +88,7 @@ mod host {
         link.refused();
     }
 
-    pub(super) fn over(_: usize) -> std::io::Result<Box<dyn super::Carrier>> {
+    pub(super) fn over(_: super::PipeEnd) -> std::io::Result<Box<dyn super::Carrier>> {
         Err(std::io::ErrorKind::Unsupported.into())
     }
 
@@ -284,6 +284,25 @@ impl Presence {
     fn tell(&self) {
         if let Some(links) = self.links.upgrade() {
             links.changed(self.index);
+        }
+    }
+}
+
+/// This process's end of a pipe to a program of the host, as the host's own handles of it. Whoever
+/// has it is to close them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PipeEnd {
+    /// What is read from, and written to as well when there is no other for that.
+    pub reads: usize,
+    /// What is written to, where each of the host's pipes goes one way.
+    pub writes: Option<usize>,
+}
+
+impl From<usize> for PipeEnd {
+    fn from(both_ways: usize) -> Self {
+        Self {
+            reads: both_ways,
+            writes: None,
         }
     }
 }
@@ -1268,8 +1287,8 @@ impl Links {
     /// A connection to whoever has the other end of the host's `pipe`, which is this function's to
     /// close. It is [`MADE`] already. What goes over it are messages behind their length in two
     /// bytes, and one of no length is the last.
-    pub fn over(&self, pipe: usize) -> io::Result<u64> {
-        let carrier = host::over(pipe)?;
+    pub fn over(&self, pipe: impl Into<PipeEnd>) -> io::Result<u64> {
+        let carrier = host::over(pipe.into())?;
         let link = self.begin();
         link.state().messages = true;
         link.answered(carrier);
@@ -1304,8 +1323,8 @@ impl Links {
     /// What goes over the pipe is the request's beginning behind its length in four bytes, and
     /// back the socket's handle in the program, in eight, the length of what is told, in four,
     /// and that. Numbers are written lowest byte first.
-    pub fn through(&self, pipe: usize, fetch: Fetch) -> io::Result<u64> {
-        let carrier = host::over(pipe)?;
+    pub fn through(&self, pipe: impl Into<PipeEnd>, fetch: Fetch) -> io::Result<u64> {
+        let carrier = host::over(pipe.into())?;
         let way = Way {
             asked: Mutex::new(None),
             fetch,

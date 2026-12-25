@@ -106,6 +106,12 @@ fn handed() -> Result<OwnedFd, Failure> {
     }
 }
 
+/// The process's end of a pipe that the kernel's process handed over just before its request: what
+/// is read from, then what is written to.
+fn handed_pipe() -> Result<names::Ends, Failure> {
+    Ok(names::Ends::new(handed()?, handed()?))
+}
+
 fn run(start: Start) -> Result<i32, Failure> {
     // SAFETY: the kernel's process made these handles for this process alone, and nothing
     // else here uses them.
@@ -164,13 +170,10 @@ fn run(start: Start) -> Result<i32, Failure> {
                 Some(Reply::Apply) => starts.apply().map(|()| {
                     control.request(Request::Applied);
                 }),
-                Some(Reply::Names(mut asked)) => handed().map(|pipe| {
-                    asked.pipe = pipe.into_raw_fd() as usize;
-                    names::answer(asked);
-                }),
-                Some(Reply::Proxy(_)) => handed().map(|pipe| {
-                    proxy::answer(pipe.into_raw_fd() as usize);
-                }),
+                Some(Reply::Names(asked)) => {
+                    handed_pipe().map(|pipe| names::answer(pipe, asked.datagrams))
+                }
+                Some(Reply::Proxy(_)) => handed_pipe().map(proxy::answer),
                 Some(other) => Err(format!("the kernel asked the control for {other:?}").into()),
                 // The kernel's process is gone: there is nothing this process can do alone.
                 None => std::process::exit(FAILED),

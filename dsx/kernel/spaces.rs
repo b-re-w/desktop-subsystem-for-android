@@ -162,7 +162,7 @@ pub trait Spaces: Sync {
     /// process's own and the caller's to close, which a DNS message goes over behind its length in
     /// two bytes, and each answer back so. With `datagrams`, an answer is one that the program takes
     /// in a datagram. `thread` may be any thread, also one that runs.
-    fn names(&self, _thread: u64, _datagrams: bool) -> std::io::Result<usize> {
+    fn names(&self, _thread: u64, _datagrams: bool) -> std::io::Result<crate::links::PipeEnd> {
         Err(std::io::ErrorKind::Unsupported.into())
     }
 
@@ -171,7 +171,7 @@ pub trait Spaces: Sync {
     /// Returns one end of a pipe, this process's own and the caller's to close, and what has a
     /// socket that the process gives over it be this process's ([`crate::links::Links::through`]).
     /// `thread` may be any thread, also one that runs.
-    fn proxy(&self, _thread: u64) -> std::io::Result<(usize, crate::links::Fetch)> {
+    fn proxy(&self, _thread: u64) -> std::io::Result<(crate::links::PipeEnd, crate::links::Fetch)> {
         Err(std::io::ErrorKind::Unsupported.into())
     }
 

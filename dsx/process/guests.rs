@@ -49,6 +49,7 @@ mod moves;
 use self::moves::{Claim, Moves};
 use crate::priority::{Level, Speed};
 use crate::registers::{self, from_frame, to_frame};
+use dsx_kernel::links::{Fetch, PipeEnd};
 use dsx_kernel::owners::{Owner, Owners};
 use dsx_kernel::spaces::{
     self, Left, Registers, Spaces, State, Told, DEBUG_WORDS, KEY_WORDS, NARROWED_WORDS,
@@ -388,13 +389,13 @@ pub trait Process: Send + Sync + 'static {
 
     /// Has the process answer names, and returns the kernel's end of the pipe they go over
     /// ([`Spaces::names`]).
-    fn names(&self, _datagrams: bool) -> std::io::Result<usize> {
+    fn names(&self, _datagrams: bool) -> std::io::Result<PipeEnd> {
         Err(std::io::ErrorKind::Unsupported.into())
     }
 
     /// Has the process find the way for the requests to a proxy, and returns the kernel's end of
     /// the pipe they go over ([`Spaces::proxy`]).
-    fn proxy(&self) -> std::io::Result<usize> {
+    fn proxy(&self) -> std::io::Result<PipeEnd> {
         Err(std::io::ErrorKind::Unsupported.into())
     }
 
@@ -2465,7 +2466,7 @@ impl<H: Host> Spaces for Guests<H> {
         known.guest.socket(&known.channel, kind)
     }
 
-    fn names(&self, thread: u64, datagrams: bool) -> std::io::Result<usize> {
+    fn names(&self, thread: u64, datagrams: bool) -> std::io::Result<PipeEnd> {
         let gone = std::io::ErrorKind::NotFound;
         let space = self.held().threads.get(&thread).map(|(space, _)| *space);
         let space = space.and_then(|space| self.space(space)).ok_or(gone)?;
@@ -2474,7 +2475,7 @@ impl<H: Host> Spaces for Guests<H> {
         guest.names(datagrams)
     }
 
-    fn proxy(&self, thread: u64) -> std::io::Result<(usize, dsx_kernel::links::Fetch)> {
+    fn proxy(&self, thread: u64) -> std::io::Result<(PipeEnd, Fetch)> {
         let gone = std::io::ErrorKind::NotFound;
         let space = self.held().threads.get(&thread).map(|(space, _)| *space);
         let space = space.and_then(|space| self.space(space)).ok_or(gone)?;

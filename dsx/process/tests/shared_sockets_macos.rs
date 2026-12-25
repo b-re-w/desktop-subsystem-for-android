@@ -1,16 +1,18 @@
 //! The sockets that a guest's host process makes for the kernel's process on macOS. The host keeps
 //! whether a socket's calls wait, and how long its close does, in the socket itself, so whoever
 //! else has it decides that for the kernel's process too, at any moment. So the kernel's process
-//! uses one only when nobody else has it, and lets go of the others without waiting.
+//! uses one only when nobody else has it, and lets go of the others without waiting. It takes no
+//! descriptor that it did not ask for either.
 //!
 //! The guest process here is this test's own program, started again, which hands sockets over as
 //! [`Manner`] says: no compartment is needed, so it runs on a Mac without a hypervisor too.
 #![cfg(all(target_os = "macos", target_arch = "aarch64"))]
 
+use dsx_kernel::links::{Links, PipeEnd, BROKEN, BYTES, ENDED, SPACE};
 use dsx_memory::{Pool, PAGE};
 use dsx_process::contain::Container;
 use dsx_process::guests::Process;
-use dsx_process::kernel::{Guest, CHANNEL, FILES_SOCKET, HAND_SOCKET};
+use dsx_process::kernel::{Guest, CHANNEL, CONTROL, FILES_SOCKET, HAND_SOCKET};
 use dsx_syscall::channel::Socket;
 use dsx_syscall::{Channel, Reply, Request};
 use std::fs::File;
@@ -18,7 +20,8 @@ use std::io::{Error, ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixStream;
-use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const TEST: &str = "nfr5_a_guest_process_cannot_have_the_kernel_wait_on_a_socket_on_macos";
@@ -58,20 +61,29 @@ enum Manner {
     Two,
     /// It leaves connected sockets, whose close waits, on both lines to the kernel's process.
     Leaves,
+    /// It sends descriptors with what it says over the pipes it answers names and a proxy's
+    /// requests over.
+    Litters,
 }
 
-const MANNERS: [Manner; 6] = [
+const MANNERS: [Manner; 7] = [
     Manner::Honest,
     Manner::Lingers,
     Manner::Keeps,
     Manner::Hides,
     Manner::Two,
     Manner::Leaves,
+    Manner::Litters,
 ];
 
 /// Sends one byte with `fds` over the Unix socket `socket`.
 fn send(socket: RawFd, fds: &[RawFd]) {
-    let byte = [0u8];
+    send_with(socket, 0, fds).unwrap();
+}
+
+/// As [`send`], with the byte `byte`, or the host's refusal.
+fn send_with(socket: RawFd, byte: u8, fds: &[RawFd]) -> std::io::Result<()> {
+    let byte = [byte];
     let mut part = libc::iovec {
         iov_base: byte.as_ptr().cast_mut().cast(),
         iov_len: 1,
@@ -95,8 +107,69 @@ fn send(socket: RawFd, fds: &[RawFd]) {
             let place = libc::CMSG_DATA(header).cast::<RawFd>().add(index);
             place.write_unaligned(fd);
         }
-        let sent = libc::sendmsg(socket, &message, 0);
-        assert_eq!(sent, 1, "{}", Error::last_os_error());
+        match libc::sendmsg(socket, &message, 0) {
+            1 => Ok(()),
+            _ => Err(Error::last_os_error()),
+        }
+    }
+}
+
+/// The descriptor that the next message over `socket` carries.
+fn receive(socket: RawFd) -> OwnedFd {
+    let mut byte = [0u8];
+    let mut part = libc::iovec {
+        iov_base: byte.as_mut_ptr().cast(),
+        iov_len: 1,
+    };
+    let mut control = [0u64; 8];
+    // SAFETY: as in `send_with`; the descriptor that came is nobody else's.
+    unsafe {
+        let mut message: libc::msghdr = std::mem::zeroed();
+        message.msg_iov = &mut part;
+        message.msg_iovlen = 1;
+        message.msg_control = control.as_mut_ptr().cast();
+        message.msg_controllen = size_of_val(&control) as libc::socklen_t;
+        let came = libc::recvmsg(socket, &mut message, 0);
+        assert_eq!(came, 1, "{}", Error::last_os_error());
+        let header = libc::CMSG_FIRSTHDR(&message);
+        assert!(!header.is_null(), "no descriptor came");
+        OwnedFd::from_raw_fd(libc::CMSG_DATA(header).cast::<RawFd>().read_unaligned())
+    }
+}
+
+/// What the guest process says over the pipe of names: a message, behind its length.
+const ANSWER: &[u8] = b"\0\x06answer";
+/// What it says over the pipe of a proxy's request: no socket, and what the program is told.
+const TOLD: &[u8] = b"no way";
+
+/// Says `bytes` over the pipe that the kernel's process just handed over, a byte at a time, each
+/// with descriptors where the host takes them, and waits until the kernel's process closed its side.
+fn litters(bytes: &[u8]) {
+    let mut reads = File::from(receive(HAND_SOCKET));
+    let mut writes = File::from(receive(HAND_SOCKET));
+    for &byte in bytes {
+        if send_with(writes.as_raw_fd(), byte, &[0, 1, 2]).is_err() {
+            writes.write_all(&[byte]).unwrap();
+        }
+    }
+    reads.read_to_end(&mut Vec::new()).unwrap();
+}
+
+/// The control's thread of a guest process that [`Manner::Litters`]. It says `closed` for each pipe
+/// that the kernel's process is done with.
+fn answers(closed: Sender<()>) {
+    // SAFETY: the descriptor the process was started with for this.
+    let control = unsafe { Channel::open([CONTROL as usize, 0, 0], Channel::SPIN) }.unwrap();
+    while let Some(reply) = control.request(Request::Spawned) {
+        match reply {
+            Reply::Names(_) => litters(ANSWER),
+            Reply::Proxy(_) => {
+                let length = (TOLD.len() as u32).to_le_bytes();
+                litters(&[&[0; 8], &length[..], TOLD].concat())
+            }
+            _ => return,
+        }
+        closed.send(()).unwrap();
     }
 }
 
@@ -162,6 +235,10 @@ fn acts(manner: Manner) -> ! {
             streams.push(stream);
         }
     }
+    let (closed, pipes) = mpsc::channel();
+    if manner == Manner::Litters {
+        std::thread::spawn(move || answers(closed));
+    }
     let mut request = Request::Start { place: 0 };
     while let Some(reply) = channel.request(request) {
         request = match reply {
@@ -192,6 +269,12 @@ fn acts(manner: Manner) -> ! {
                     own.clear();
                 }
                 Request::Applied
+            }
+            // Once the kernel's process is done with the two pipes it asked over.
+            Reply::Resume => {
+                pipes.recv().unwrap();
+                pipes.recv().unwrap();
+                Request::Start { place: 0 }
             }
             _ => break,
         };
@@ -238,6 +321,99 @@ fn hands_over() {
         );
         assert!(!guest.wait().unwrap().success(), "{manner:?}: it goes on");
     }
+}
+
+/// The guest's connections, with the host's word that there is something to look at.
+struct Program {
+    links: Links,
+    raised: Receiver<()>,
+}
+
+impl Program {
+    fn new() -> Self {
+        let (raise, raised) = mpsc::channel();
+        let raise = Mutex::new(raise);
+        let links = Links::new(&[], move || {
+            let _ = raise.lock().unwrap().send(());
+        });
+        Self { links, raised }
+    }
+
+    /// Sleeps until `link` is in one of `states`, and says which it is in.
+    fn wait(&self, link: u64, states: u64) -> u64 {
+        loop {
+            let mut news = [0; 4];
+            while self.links.news(&mut news) > 0 {}
+            let state = self.links.state(link);
+            if state & states != 0 {
+                return state;
+            }
+            self.raised.recv_timeout(SOON).expect("nobody was told");
+        }
+    }
+
+    fn send(&self, link: u64, bytes: &[u8]) {
+        assert_eq!(self.wait(link, SPACE | BROKEN) & BROKEN, 0);
+        let (to, room) = self.links.space(link);
+        assert!(bytes.len() <= room);
+        // SAFETY: the room is this side's until it says `sent`.
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), to, bytes.len()) };
+        self.links.sent(link, bytes.len());
+    }
+
+    fn receive(&self, link: u64, length: usize) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        while bytes.len() < length && self.wait(link, BYTES | ENDED) & BYTES != 0 {
+            let (from, count) = self.links.waiting(link);
+            // SAFETY: the bytes stay until this side says `taken`.
+            bytes.extend_from_slice(unsafe { std::slice::from_raw_parts(from, count) });
+            self.links.taken(link, count);
+        }
+        bytes
+    }
+}
+
+/// How many descriptors this process has.
+fn descriptors() -> usize {
+    // SAFETY: a plain query of numbers, which need not be descriptors.
+    let open = |&fd: &RawFd| unsafe { libc::fcntl(fd, libc::F_GETFD) } != -1;
+    (0..4096).filter(open).count()
+}
+
+/// Has `guest` answer a name and a proxy's request, and takes what it says as the guest's kernel
+/// does. Nothing of that is open any more when this returns.
+fn asks(guest: &Guest, program: &Program) {
+    let names: PipeEnd = Process::names(guest, false).unwrap();
+    let link = program.links.over(names).unwrap();
+    assert_eq!(program.receive(link, ANSWER.len()), ANSWER);
+    program.links.close(link);
+
+    let proxy: PipeEnd = Process::proxy(guest).unwrap();
+    let nothing = Box::new(|_| Err(ErrorKind::Unsupported.into()));
+    let link = program.links.through(proxy, nothing).unwrap();
+    program.send(link, b"GET http://nowhere/ HTTP/1.1\r\n\r\n");
+    assert_eq!(program.receive(link, TOLD.len()), TOLD);
+    program.links.close(link);
+
+    guest.channel.reply(Reply::Resume);
+    assert_eq!(guest.channel.next(), Some(Request::Start { place: 0 }));
+}
+
+/// Descriptors that nobody asked for, over the pipes that only bytes are to come over.
+fn takes_none() {
+    let guest = guest(Manner::Litters);
+    let program = Program::new();
+    // What the process keeps for its connections is there from the first on.
+    asks(&guest, &program);
+    let before = descriptors();
+    asks(&guest, &program);
+    assert_eq!(
+        descriptors(),
+        before,
+        "descriptors of the guest process's stayed open in the kernel's"
+    );
+    guest.channel.reply(Reply::End);
+    assert!(guest.wait().unwrap().success());
 }
 
 /// Closes that would wait.
@@ -327,6 +503,7 @@ fn nfr5_a_guest_process_cannot_have_the_kernel_wait_on_a_socket_on_macos() {
         acts(known.unwrap());
     }
     hands_over();
+    takes_none();
     if std::env::var_os(INSIDE).is_none() {
         lets_go();
         in_the_sandbox();
