@@ -500,6 +500,9 @@ dependencies = [
 [[package]]
 name = "dsa-exe-resources"
 version = "0.1.0"
+dependencies = [
+ "dsx-exe-resources",
+]
 
 [[package]]
 name = "dsa-ext4"
@@ -758,6 +761,10 @@ dependencies = [
  "windows-sys 0.61.2",
  "zbus",
 ]
+
+[[package]]
+name = "dsx-exe-resources"
+version = "0.1.0"
 
 [[package]]
 name = "dsx-files"

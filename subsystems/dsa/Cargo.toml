@@ -33,6 +33,7 @@ publish = false
 # The shared core, which is not part of this workspace: it has its own in `dsx/`.
 dsx-api = { path = "../../dsx/api" }
 dsx-base = { path = "../../dsx/base" }
+dsx-exe-resources = { path = "../../dsx/base/exe-resources" }
 dsx-files = { path = "../../dsx/files" }
 dsx-hal = { path = "../../dsx/hal" }
 dsx-kernel = { path = "../../dsx/kernel" }

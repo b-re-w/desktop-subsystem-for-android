@@ -440,7 +440,7 @@ mod tests {
     /// The numbers are those of a program and a language file that come with Windows.
     #[test]
     fn fr37_a_program_says_what_its_language_files_hold() {
-        let made = program_config("dsa-process", "1.3.0", &[3, 14, 16], &[3, 14, 16]);
+        let made = program_config("program", "1.3.0", &[3, 14, 16], &[3, 14, 16]);
         assert_eq!((made.kind, made.id), (Kind::Name("MUI"), 1));
         let data = made.data;
         assert_eq!(
@@ -462,12 +462,12 @@ mod tests {
         let marks = |program: &str, version: &str| {
             program_config(program, version, &[3], &[3]).data[MARKS].to_vec()
         };
-        let one = marks("dsa-process", "1.3.0");
-        assert_ne!(one, marks("dsa-process", "1.3.1"));
-        assert_ne!(one, marks("dsa-app-window", "1.3.0"));
-        assert_eq!(one, marks("dsa-process", "1.3.0"));
+        let one = marks("program", "1.3.0");
+        assert_ne!(one, marks("program", "1.3.1"));
+        assert_ne!(one, marks("another", "1.3.0"));
+        assert_eq!(one, marks("program", "1.3.0"));
 
-        let program = program_config("dsa-process", "1.3.0", &[3, 16], &[16]);
+        let program = program_config("program", "1.3.0", &[3, 16], &[16]);
         let made =
             language_file(&program.data, &[resource(RT_VERSION, 1, b"words")]).expect("a file");
         let own = config_of(&made).expect("its own resource");
@@ -483,7 +483,7 @@ mod tests {
 
     #[test]
     fn fr37_a_language_file_holds_every_resource_and_nothing_to_run() {
-        let program = program_config("dsa-app-window", "1.3.0", &[3, 10, 14, 16], &[3, 14, 16]);
+        let program = program_config("another", "1.3.0", &[3, 10, 14, 16], &[3, 14, 16]);
         let all = [
             resource(RT_RCDATA, 2, &[7; 4097]),
             resource(RT_ICON, 1, b"a picture"),
@@ -516,7 +516,7 @@ mod tests {
         assert!(config_of(b"").is_err());
         assert!(config_of(&[b'M'; 600]).is_err());
         assert!(language_file(b"short", &[]).is_err());
-        let program = program_config("dsa-process", "1.3.0", &[16], &[16]);
+        let program = program_config("program", "1.3.0", &[16], &[16]);
         let whole = language_file(&program.data, &[resource(RT_VERSION, 1, b"name")]).unwrap();
         for length in 0..whole.len() {
             // Cut anywhere, it is refused or read, and never a crash.
