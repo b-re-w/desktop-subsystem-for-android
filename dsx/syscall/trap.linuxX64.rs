@@ -276,39 +276,55 @@ pub(super) fn frame(machine: &[u64; MACHINE], pointer: u64, gs: u64) -> Frame {
     frame
 }
 
-/// The extended state of a thread that waits, in its signal's frame as the host's kernel laid it out
-/// there: where an XSAVE area in the standard form is, its length, and the parts it holds.
-fn extended_area(it: &Waiting) -> Option<(u64, usize, u64)> {
+/// The extended state of a thread that waits, as the host's kernel laid it out in its signal's frame:
+/// where an XSAVE area in the standard form is, what is in it, and the parts it holds.
+///
+/// Each read of another process's memory is a call to the host. The kernel lays the area right behind
+/// what a handler is given, at the end of the stack, and the two take less than a page with AVX-512's
+/// registers. So what is in one page's length of the frame is read at once, and the rest only when the
+/// area goes on after it. Not from the page behind the stack, which nothing used yet.
+fn extended_area(it: &Waiting) -> Option<(u64, Vec<u8>, u64)> {
     const POINTER_AT: usize = std::mem::offset_of!(libc::ucontext_t, uc_mcontext)
         + std::mem::offset_of!(libc::mcontext_t, fpregs);
-    let pointer = it.read(it.context().checked_add(POINTER_AT as u64)?, 8)?;
+    const WORDS: usize = 20;
+    let from = it.context();
+    let end = (from.checked_add(4096)? & !4095).min(it.pages.end);
+    let frame = it.read(from, (end.checked_sub(from)? as usize).max(POINTER_AT + 8))?;
+    let read = |at: u64, len: usize| -> Option<Vec<u8>> {
+        let here = (at.checked_sub(from)).and_then(|here| usize::try_from(here).ok());
+        let there = here.and_then(|here| frame.get(here..here.checked_add(len)?));
+        there.map_or_else(|| it.read(at, len), |bytes| Some(bytes.to_vec()))
+    };
+    let pointer = &frame[POINTER_AT..POINTER_AT + 8];
     let area = u64::from_le_bytes(pointer.try_into().ok()?);
     // The words the host's kernel leaves in the area's bytes for software: a magic word, the
     // whole length, the parts, and the XSAVE area's own length.
-    let words = it.read(area.checked_add(SW_BYTES as u64)?, 20)?;
+    let words = read(area.checked_add(SW_BYTES as u64)?, WORDS)?;
     let word = |at: usize| Some(u32::from_le_bytes(words.get(at..at + 4)?.try_into().ok()?));
     if word(0)? != FP_XSTATE_MAGIC1 {
         // FXSAVE alone: the x87 and SSE state.
-        return Some((area, FXSAVE_LEN, 0b11));
+        return Some((area, read(area, FXSAVE_LEN)?, 0b11));
     }
     let features = u64::from(word(12)?) << 32 | u64::from(word(8)?);
-    Some((area, word(16)? as usize, features))
+    Some((area, read(area, word(16)? as usize)?, features))
 }
 
 /// The extended state of a thread that waits, and the parts it has ([`Waiting::extended`]).
 pub(super) fn extended(it: &Waiting, _length: Option<u16>) -> Option<(Vec<u8>, u64)> {
-    let (area, len, features) = extended_area(it)?;
-    Some((it.read(area, len)?, features))
+    extended_area(it).map(|(_, state, features)| (state, features))
 }
 
 /// Gives a thread that waits the extended state `state` ([`Waiting::set_extended`]), but for the
 /// bytes that tell the host's kernel how to read it back.
 pub(super) fn set_extended(it: &Waiting, state: &[u8], _length: Option<u16>) -> bool {
-    extended_area(it).is_some_and(|(area, most, _)| {
-        (FXSAVE_LEN..=most).contains(&state.len())
-            && it.write(area, &state[..SW_BYTES])
-            && (state.len() == FXSAVE_LEN
-                || it.write(area + FXSAVE_LEN as u64, &state[FXSAVE_LEN..]))
+    extended_area(it).is_some_and(|(area, mut now, _)| {
+        if !(FXSAVE_LEN..=now.len()).contains(&state.len()) {
+            return false;
+        }
+        now.truncate(state.len());
+        now[..SW_BYTES].copy_from_slice(&state[..SW_BYTES]);
+        now[FXSAVE_LEN..].copy_from_slice(&state[FXSAVE_LEN..]);
+        it.write(area, &now)
     })
 }
 

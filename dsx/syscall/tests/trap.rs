@@ -316,6 +316,29 @@ fn looked_at_from_outside(kernel: &Channel, results_at: u64) {
         assert!(!it.set_extended(&bytes[..100]));
         assert!(it.set_extended(&state.0));
     });
+    // Each of them is a call to the host when the kernel's process makes it.
+    let (reads, writes) = (std::cell::Cell::new(0), std::cell::Cell::new(0));
+    guest_thread::waiting(kernel, |it| {
+        let counted = trap::Waiting {
+            stands: it.stands,
+            pages: it.pages.clone(),
+            read: &|at, into| {
+                reads.set(reads.get() + 1);
+                (it.read)(at, into)
+            },
+            write: &|at, bytes| {
+                writes.set(writes.get() + 1);
+                (it.write)(at, bytes)
+            },
+        };
+        // An ARM64 frame says where the rest is when its records do not fit in it.
+        let most = if cfg!(target_arch = "x86_64") { 1 } else { 2 };
+        assert_eq!(counted.extended().unwrap(), state);
+        assert!((1..=most).contains(&reads.take()) && writes.take() == 0);
+        assert!(counted.set_extended(&state.0));
+        assert!((1..=most).contains(&reads.take()) && writes.take() == 1);
+        assert_eq!(it.extended().unwrap(), state);
+    });
     for pages in [0..kernel.stands()[0], kernel.stands()[0] + 4096..1 << 47] {
         let none = trap::Waiting {
             stands: kernel.stands(),
