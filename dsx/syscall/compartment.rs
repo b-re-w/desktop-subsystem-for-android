@@ -929,7 +929,7 @@ impl Thread<'_> {
                         .inside
                         .as_ref()
                         .expect("it is the kernel's");
-                    let from = at - inside.at();
+                    let from = inside.byte_at(at);
                     return Ok(Exit::KernelMemory {
                         from: from - from % PIECE,
                     });

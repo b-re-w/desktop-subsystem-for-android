@@ -15,7 +15,9 @@
 //!
 //! What the kernel maps at other addresses (vmalloc) changes all the time, and is the same for all
 //! compartments. So there is one set of tables for it, which the kernel writes in its own memory
-//! ([`Maps`]): the tables of each compartment only lead there.
+//! ([`Maps`]): the tables of each compartment only lead there. Those addresses hold nothing of the
+//! kernel's memory, so they have no place in the compartment, and what lies behind them follows what
+//! lies before them. A processor may have fewer addresses there than a program has.
 
 use crate::door::{SLOT, SLOTS, SLOT_COUNT};
 use crate::x86_64::{PAGE, TABLES_END};
@@ -70,10 +72,10 @@ impl Maps {
         (self.start % GIB == 0 && self.count != 0 && end <= 1 << 47).then_some(end)
     }
 
-    /// Whether all their tables are in a memory of `len` bytes.
-    fn tables_in(&self, len: u64) -> bool {
-        let end = (self.count.checked_mul(PAGE)).and_then(|all| all.checked_add(self.tables));
-        self.tables % PAGE == 0 && end.is_some_and(|end| end <= len)
+    /// Where all their tables are, counted from the first byte of the kernel's memory.
+    fn tables(&self) -> Option<Range<u64>> {
+        let end = (self.count.checked_mul(PAGE)?).checked_add(self.tables)?;
+        (self.tables % PAGE == 0).then_some(self.tables..end)
     }
 }
 
@@ -95,6 +97,9 @@ pub(crate) struct Inside {
     kernel: Kernel,
     /// Where its first byte is in the compartment.
     at: u64,
+    /// The part of `kernel`, counted from its first byte, that is addresses of [`Maps`] alone and has
+    /// no place in the compartment. Where anything follows it, it is whole GiB long.
+    left_out: Range<u64>,
 }
 
 impl Inside {
@@ -107,9 +112,13 @@ impl Inside {
         let whole = |at: u64| at % PAGE == 0;
         let parts = [&kernel.code, &kernel.constants];
         let ends = kernel.base.checked_add(kernel.len)?;
+        let mut left_out = kernel.len..kernel.len;
         if let Some(maps) = &kernel.maps {
-            maps.end()?;
-            if maps.start < kernel.base || !maps.tables_in(kernel.len) {
+            let within = |at: u64| at.checked_sub(kernel.base).map(|at| at.min(kernel.len));
+            left_out = within(maps.start)?..within(maps.end()?)?;
+            let tables = maps.tables()?;
+            let there = tables.end <= left_out.start || tables.start >= left_out.end;
+            if tables.end > kernel.len || !there {
                 return None;
             }
         }
@@ -124,9 +133,32 @@ impl Inside {
             return None;
         }
         // As far into 1 GiB as its address is, so that an entry of 1 GiB leads to it.
-        let highest = end.checked_sub(kernel.len)?;
+        let held = kernel.len - (left_out.end - left_out.start);
+        let highest = end.checked_sub(held)?;
         let at = highest.checked_sub(highest.wrapping_sub(kernel.base) % GIB)?;
-        (at >= TABLES_END + kernel.len).then_some(Inside { kernel, at })
+        (at >= TABLES_END + held).then_some(Inside {
+            kernel,
+            at,
+            left_out,
+        })
+    }
+
+    /// How many addresses of the compartment the kernel's memory takes.
+    fn held(&self) -> u64 {
+        self.kernel.len - self.gap()
+    }
+
+    /// How many addresses of the kernel's have no place in the compartment.
+    fn gap(&self) -> u64 {
+        self.left_out.end - self.left_out.start
+    }
+
+    /// Where byte `from` of the kernel's memory is in the compartment, which has a place for it.
+    fn place_of(&self, from: u64) -> u64 {
+        match from < self.left_out.start {
+            true => self.at + from,
+            false => self.at + from - self.gap(),
+        }
     }
 
     /// Where the kernel's memory begins in the compartment.
@@ -136,15 +168,27 @@ impl Inside {
 
     /// Whether the kernel's memory is at `at` of the compartment.
     pub(crate) fn has(&self, at: u64) -> bool {
-        at >= self.at && at - self.at < self.kernel.len
+        at >= self.at && at - self.at < self.held()
+    }
+
+    /// Which byte of the kernel's memory is at `at` of the compartment, where some of it is
+    /// ([`Inside::has`]).
+    pub(crate) fn byte_at(&self, at: u64) -> u64 {
+        let from = at - self.at;
+        match from < self.left_out.start {
+            true => from,
+            false => from + self.gap(),
+        }
     }
 
     /// Where the `len` bytes from byte `from` of the kernel's memory are in the compartment. `None`
-    /// for what is not whole pieces of it.
+    /// for what is not whole pieces of it, and for addresses that only what the kernel maps has.
     pub(crate) fn place(&self, from: u64, len: u64) -> Option<u64> {
         let whole = from % PIECE == 0 && len % PIECE == 0 && len != 0;
-        let there = from.checked_add(len)? <= self.kernel.len;
-        (whole && there).then(|| self.at + from)
+        let end = from.checked_add(len)?;
+        let there =
+            end <= self.left_out.start || (from >= self.left_out.end && end <= self.kernel.len);
+        (whole && there).then(|| self.place_of(from))
     }
 
     /// Whether any of the `len` bytes from byte `from` is code or read-only data.
@@ -221,7 +265,7 @@ impl Inside {
                 level == 1 && (maps.start..maps.start + maps.count * GIB).contains(&start)
             });
             if let Some(maps) = shared {
-                let there = self.at + maps.tables + (start - maps.start) / GIB * PAGE;
+                let there = self.place_of(maps.tables) + (start - maps.start) / GIB * PAGE;
                 tables[table][index] = there | PRESENT | WRITABLE | ACCESSED;
                 continue;
             }
@@ -231,7 +275,7 @@ impl Inside {
             }
             tables[table][index] = match self.whole(start, covers) {
                 Some(rights) if level > 0 => {
-                    let place = self.at + (start - first);
+                    let place = self.place_of(start - first);
                     let large = if level == 3 { 0 } else { LARGE };
                     place | rights | large | PRESENT | ACCESSED | DIRTY
                 }
@@ -428,8 +472,55 @@ mod tests {
         let tables = inside.tables();
         for address in [8 * GIB - PAGE, 11 * GIB, kernel.base + kernel.len - PAGE] {
             let (place, _) = walk(&tables, address).unwrap();
-            assert_eq!(place, inside.at() + (address - kernel.base));
+            let from = address - kernel.base;
+            let gap = if address < maps.start { 0 } else { 3 * GIB };
+            assert_eq!(place, inside.at() + from - gap);
+            assert_eq!((inside.has(place), inside.byte_at(place)), (true, from));
+            let piece = from - from % PIECE;
+            assert_eq!(inside.place(piece, PIECE), Some(place - from % PIECE));
         }
+        // What the kernel maps has no place of its own there.
+        for address in [8 * GIB, 11 * GIB - PIECE] {
+            assert_eq!(inside.place(address - kernel.base, PIECE), None);
+        }
+        assert!(!inside.has(inside.at() + kernel.len - 3 * GIB));
+    }
+
+    /// Of a window of addresses only what holds memory counts: 512 GiB of them are all that a
+    /// processor with 39 bits of them has.
+    #[test]
+    fn x_fr33_a_window_wider_than_the_processors_addresses_has_a_place() {
+        let maps = Maps {
+            start: 13 * GIB,
+            count: 512,
+            tables: 64 * MIB,
+        };
+        let memory = kernel();
+        // The rest of a GiB before the window, and the host's own tables behind it.
+        let len = maps.start + maps.count * GIB + 16 * MIB - memory.base;
+        let kernel = Kernel {
+            len,
+            maps: Some(maps),
+            ..memory
+        };
+        let inside = Inside::new(kernel.clone(), 1 << 39).unwrap();
+        let held = len - 512 * GIB;
+        assert!(inside.at() + held <= 1 << 39);
+        assert!(inside.at() - TABLES_END >= held);
+        let tables = inside.tables();
+        let last = kernel.base + len - PAGE;
+        let (place, _) = walk(&tables, last).unwrap();
+        assert_eq!(place, inside.at() + held - PAGE);
+        assert_eq!(inside.byte_at(place), len - PAGE);
+        // The same addresses with memory behind each have none.
+        assert!(Inside::new(
+            Kernel {
+                maps: None,
+                ..kernel
+            },
+            1 << 39
+        )
+        .is_none());
     }
 
     #[test]
@@ -451,6 +542,8 @@ mod tests {
             (9 * GIB, 2, 8 * GIB - PAGE),
             // Before the kernel's memory.
             (0, 1, PAGE),
+            // Tables at addresses that only what the kernel maps has.
+            (9 * GIB, 2, 5 * GIB),
         ] {
             assert!(
                 !place(start, count, tables),
