@@ -581,7 +581,14 @@ mod tests {
 
     #[test]
     fn fr37_a_process_is_a_child_of_the_one_it_is_put_under_and_not_tied_to_it() {
-        let (mut parent, _parents_input) = alone(&reader(), None).unwrap();
+        // Without the limits of a guest process, as the one above an app's processes: Windows starts
+        // nothing under a process that may start no program.
+        let starts = (crate::crash::tests::STARTS.lock()).unwrap_or_else(|held| held.into_inner());
+        let mut parent = std::process::Command::new(reader())
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        drop(starts);
         let above = Above::open(parent.id()).unwrap();
         assert!(above.runs());
         let under = |tie: &Tie| start(&reader(), None, Some(&above), tie);
