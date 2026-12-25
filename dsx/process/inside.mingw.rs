@@ -45,6 +45,9 @@ pub(super) enum Next {
 pub(super) struct Inside {}
 
 impl Inside {
+    /// Before the thread runs. No code but its own hears of its touches.
+    pub(super) fn runs(&self, _process: &Process, _thread: &mut Thread) {}
+
     /// What comes of `exit`.
     pub(super) fn left(
         &mut self,
