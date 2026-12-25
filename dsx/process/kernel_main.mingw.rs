@@ -13,6 +13,10 @@
 //! the user's memory is counted. `--listening-ports` is the pipe of the host's service that is told
 //! where the guest's programs listen for connections. `--guest-programs` is the pipe of the host's
 //! service that says which program the processes that go by a name of their own run from.
+//!
+//! Those pipes have to be the host's own service's, which is LocalSystem's. A subsystem whose
+//! service is a program of the user's names that user with `--service-user <SID>`: the pipes then
+//! have to be made by a program of that user with the rights the user's programs have.
 
 use crate::contain::Container;
 use crate::devices::{self, Names};
@@ -28,13 +32,15 @@ pub const NAME_OPTIONS: &[&str] = &[
     "--listening-ports",
     "--kernel-memory",
     "--guest-programs",
+    "--service-user",
 ];
 
 /// How the usage line writes them.
 pub const NAME_USAGE: &str = "[--guest-name <name>] [--sound-name <name>] \
                               [--sound-identity <text>] [--app-audio <place>] \
                               [--listening-ports <place>] \
-                              [--kernel-memory <place>] [--guest-programs <place>]";
+                              [--kernel-memory <place>] [--guest-programs <place>] \
+                              [--service-user <SID>]";
 
 /// The video decoders and the cameras ask a child of this program what this computer has.
 pub fn child_answer(given: &[OsString]) -> Option<String> {
@@ -44,9 +50,9 @@ pub fn child_answer(given: &[OsString]) -> Option<String> {
 /// Nothing to set before the process's threads.
 pub fn prepare() {}
 
-/// A connection to the host's service at `place`, in the protocol's frames.
-pub fn connect_service(place: &str) -> std::io::Result<Box<dyn dsx_transport::Connection>> {
-    crate::service_pipe::connect(place)
+/// What connects to the service at a place, in the protocol's frames.
+pub fn service_connector(names: &Names) -> devices::ConnectService {
+    names.service_connector()
 }
 
 /// The names before any option.
@@ -59,6 +65,7 @@ pub fn names() -> Names {
         listening_ports: None,
         kernel_memory: None,
         guest_programs: None,
+        service_user: None,
     }
 }
 
@@ -72,6 +79,7 @@ pub fn name_option(names: &mut Names, option: &str, value: OsString) -> Option<(
         "--listening-ports" => names.listening_ports = Some(value),
         "--kernel-memory" => names.kernel_memory = Some(value),
         "--guest-programs" => names.guest_programs = Some(value),
+        "--service-user" => names.service_user = Some(value),
         _ => names.app_audio = Some(value),
     }
     Some(())
@@ -104,6 +112,9 @@ pub fn name_arguments(names: &Names) -> Vec<String> {
     if let Some(place) = &names.guest_programs {
         given.extend(["--guest-programs".to_owned(), place.clone()]);
     }
+    if let Some(user) = &names.service_user {
+        given.extend(["--service-user".to_owned(), user.clone()]);
+    }
     given
 }
 
@@ -120,12 +131,16 @@ pub fn read_by_devices(_names: &Names) -> Option<&Path> {
 }
 
 /// Runs `run` while a proxy that asks who the user is hears it from here, with the user's
-/// rights.
+/// rights, and with `localhost` while listeners for the guest's servers are made here.
 pub fn while_inside(
     container: &Container,
+    localhost: bool,
     run: impl FnOnce() -> std::io::Result<u32>,
 ) -> std::io::Result<u32> {
     let _signing = crate::sign::Signing::start(container)?;
+    let _listeners = localhost
+        .then(|| crate::localhost::Listeners::start(container))
+        .transpose()?;
     run()
 }
 
@@ -137,6 +152,11 @@ pub fn let_connect(_container: &Container, _places: &[&str]) -> std::io::Result<
 /// The container has the host itself keep the guest from the host's own services.
 pub fn own_addresses() -> Option<dsx_kernel::guard::Ask> {
     None
+}
+
+/// The process outside the container makes the listeners at localhost, or this one in none.
+pub fn opens() -> std::sync::Arc<dyn dsx_kernel::localhost::Opens> {
+    crate::localhost::opens()
 }
 
 /// Calls `tell` whenever the event `dsx-kernel-memory-<process id>` is set. The thread only waits

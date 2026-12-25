@@ -1121,6 +1121,20 @@ struct hosted_host {
 	 */
 	long (*socket_adopt)(unsigned long thread, unsigned long process, unsigned long link);
 	/*
+	 * Whether a rule of the host's says which of the guest's servers its programs reach at localhost: 1
+	 * or 0. With 1 the kernel calls socket_bind, socket_user and socket_listen also for a socket that
+	 * listens at 127.0.0.1 or ::1 alone, one after the other. When one of them returns an error for such
+	 * a socket, it listens for the guest alone.
+	 */
+	unsigned long localhost;
+	/*
+	 * The program that listens at `place` is called `program`, `length` bytes, by the kernel, and is in
+	 * the control group `group`, `group_length` bytes, right below the root: none of them for one in the
+	 * root itself. Where the guest is several systems that share the kernel, each has such a group, and
+	 * the user alone (socket_user) does not tell them apart. The kernel calls it before socket_listen.
+	 */
+	void (*socket_program)(unsigned long place, const char *group, unsigned long group_length, const char *program, unsigned long length);
+	/*
 	 * The process of `space`, which has no process on the host yet, goes by `name`, `length` bytes that
 	 * whoever made it gave. 0 when the host knows which program it runs such a process from, and
 	 * guest_open does so then. 1 while it asks for that: it sets HOSTED_IRQ_PROGRAM in the first

@@ -4,7 +4,7 @@
 //! [--folder <name>=<path>]...
 //! [--offered <place> | --service-offered <place>] [--link <name>=<place>]...
 //! [--service-link <name>=<place>]... [--link-memory <name>=<read|write>]... [--memory <MiB>]
-//! [--power-button] [--orders] [--crash-watch] [--first-files <archive>] [<the devices' names>]...
+//! [--power-button] [--orders] [--localhost] [--crash-watch] [--first-files <archive>] [<the devices' names>]...
 //! [--disk-key <disk>]... [--last-lines <file>] <kernel image> [command line]`. The process ends with the code the kernel
 //! halted with, or with another of [`code`]'s after saying why. Each subsystem ships this program under its
 //! own name ([`crate::programs::kernel`]).
@@ -58,6 +58,13 @@
 //! With `--power-button` the end of this program's input is the machine's power button: the
 //! kernel is asked to power off, which ends the guest's programs and writes what is not on its
 //! disks yet.
+//!
+//! With `--localhost` the host's programs reach the guest's servers at the host's localhost, also
+//! those that listen at 127.0.0.1 or ::1 alone (`dsx_kernel::localhost`). Nothing more is open to
+//! the network by it, and the guest's programs reach no server of the host's. Without it such a
+//! server is the guest's alone, and on Windows no server of the guest is reached there.
+//! With `--kernel-memory` the host's service says which servers those are ([`crate::localhost_ports`]):
+//! until it does, all are with `--localhost` and none is without it.
 //!
 //! With `--orders` the input is not the console's: each line of it is an order of whoever started
 //! this program ([`crate::orders`]), to have the guest's programs rest and go on, to have them
@@ -127,6 +134,8 @@ pub struct Command {
     pub power_button: bool,
     /// The input is orders ([`crate::orders`]), and not typed for the console.
     pub orders: bool,
+    /// The host's programs reach the guest's servers at the host's localhost.
+    pub localhost: bool,
     /// The program that started this one keeps a record when it ends wrongly: the word it is to
     /// say comes first on the input ([`crate::crash`]).
     pub crash_watch: bool,
@@ -163,6 +172,7 @@ impl Command {
             memory_in: None,
             power_button: false,
             orders: false,
+            localhost: false,
             crash_watch: false,
             last_lines: None,
             first_files: None,
@@ -198,6 +208,10 @@ impl Command {
                 }
                 Some("--orders") => {
                     command.orders = true;
+                    Some(())
+                }
+                Some("--localhost") => {
+                    command.localhost = true;
                     Some(())
                 }
                 Some(crate::crash::OPTION) => {
@@ -320,7 +334,7 @@ pub fn usage(name: &str) -> String {
          [--offered <place> | --service-offered <place>] \
          [--link <name>=<place>]... \
          [--service-link <name>=<place>]... [--link-memory <name>=<read|write>]... \
-         [--memory <MiB>] [--memory-in <folder>] [--power-button] [--orders] [--crash-watch] \
+         [--memory <MiB>] [--memory-in <folder>] [--power-button] [--orders] [--localhost] [--crash-watch] \
          [--first-files <archive>] {} [--disk-key <disk>]... [--last-lines <file>] <kernel image> [command line]",
         host::NAME_USAGE
     )
@@ -338,11 +352,14 @@ struct Reaches<'a> {
     system: &'a [(String, PathBuf)],
     /// Nodes of the host's drivers.
     nodes: &'a [PathBuf],
-    /// Where the host's service answers that says which app each output plays, and that is told
-    /// where the guest's programs listen.
+    /// Where the host's service answers that says which app each output plays, that is told where
+    /// the guest's programs listen, that says which of their ports are at localhost, and that says
+    /// which program the guest's processes of a name run from.
     services: [Option<&'a str>; 4],
     /// Where the host's program that offers folders answers, and who runs it.
     offered: Option<(&'a str, Keeper)>,
+    /// Whether the host's programs reach the guest's servers at localhost.
+    localhost: bool,
 }
 
 fn inside(
@@ -362,6 +379,7 @@ fn inside(
         nodes,
         services,
         offered,
+        localhost,
     } = reaches;
     use crate::contain::Container;
 
@@ -447,6 +465,9 @@ fn inside(
         };
         arguments.extend([option.to_owned(), place.to_owned()]);
     }
+    if localhost {
+        arguments.push("--localhost".to_owned());
+    }
     if let Some(files) = &first_files {
         arguments.push("--first-files".to_owned());
         arguments.push(files.to_string_lossy().into_owned());
@@ -470,7 +491,12 @@ fn inside(
         .and_then(|()| host::let_connect(&container, &places))
         .and_then(|()| container.guests_run(guest_program))
         .and_then(|()| {
-            host::while_inside(&container, || container.start(&own, &arguments)?.wait())
+            // Whether this process is asked for listeners: for every server, or for those that the
+            // service names.
+            let [.., rule] = services;
+            host::while_inside(&container, localhost || rule.is_some(), || {
+                container.start(&own, &arguments)?.wait()
+            })
         });
     // The folders and the host are left as they were, however the run went.
     let dismissed: std::io::Result<Vec<()>> = folders
@@ -541,19 +567,29 @@ fn kernel_memory(
 
 /// Answers the service at `place`, each time it asks, with what `memory` says then. The thread
 /// waits in a read until a question comes, and ends with the connection: nothing is counted or
-/// kept between questions.
+/// kept between questions. In between the service says which of the guest's ports are at the
+/// host's localhost, which `localhost` follows. The last word holds when the connection ends.
 fn answer_kernel_memory(
     place: String,
+    connect: devices::ConnectService,
     build: String,
     memory: impl Fn() -> dsx_protocol::host_api::types::KernelMemory + Send + 'static,
+    localhost: Option<dsx_kernel::localhost::Rules>,
 ) {
+    let ports = move |said| {
+        if let Some(rules) = &localhost {
+            rules.set(std::sync::Arc::new(crate::localhost_ports::Given::new(
+                said,
+            )));
+        }
+    };
     let log = |line: &str| eprintln!("{line}");
     let spawned = std::thread::Builder::new()
         .name("kernel memory".into())
         .stack_size(256 << 10)
-        .spawn(move || match host::connect_service(&place) {
+        .spawn(move || match connect(&place) {
             Ok(connection) => {
-                dsx_protocol::kernel_memory::answer(connection, &build, &memory, &|_| {}, &log)
+                dsx_protocol::kernel_memory::answer(connection, &build, &memory, &ports, &log)
             }
             Err(why) => log(&format!(
                 "kernel memory: the service cannot be reached, so it counts none of the memory \
@@ -570,7 +606,12 @@ fn answer_kernel_memory(
 /// Has the service at `place` say which program the guest's processes of a name run from
 /// ([`crate::named`]), and hear when the last of them ended. The thread sleeps until a process of a
 /// name starts that has no other, or ended.
-fn ask_guest_programs(place: String, build: String, named: &Arc<crate::named::Named>) {
+fn ask_guest_programs(
+    place: String,
+    connect: devices::ConnectService,
+    build: String,
+    named: &Arc<crate::named::Named>,
+) {
     use crate::named::{Program, Running};
     use dsx_protocol::guest_programs::{ask, Said, Sayings};
     let log = |line: &str| eprintln!("{line}");
@@ -585,7 +626,7 @@ fn ask_guest_programs(place: String, build: String, named: &Arc<crate::named::Na
         .name("kernel guest programs".into())
         .stack_size(256 << 10)
         .spawn(move || {
-            match host::connect_service(&place) {
+            match connect(&place) {
                 Ok(connection) => {
                     let mut answered = |answer: dsx_protocol::host_api::types::GuestProgram| {
                         if !answer.why.is_empty() {
@@ -638,8 +679,11 @@ fn ask_guest_programs(place: String, build: String, named: &Arc<crate::named::Na
 /// Tells the service at `place` where the guest's programs listen for connections: what the
 /// returned function is given, now and each time it changed. It runs on a thread of the kernel's,
 /// so it only leaves the news for a thread that sleeps until there is any.
-fn tell_listening_ports(place: String, build: String) -> Option<dsx_kernel::listens::Told> {
-    use dsx_protocol::host_api::types::ListeningPort;
+fn tell_listening_ports(
+    place: String,
+    connect: devices::ConnectService,
+    build: String,
+) -> Option<dsx_kernel::listens::Told> {
     use dsx_protocol::listening_ports::{tell, Latest};
     let latest = Latest::default();
     let news = latest.clone();
@@ -647,7 +691,7 @@ fn tell_listening_ports(place: String, build: String) -> Option<dsx_kernel::list
     let spawned = std::thread::Builder::new()
         .name("kernel listening ports".into())
         .stack_size(256 << 10)
-        .spawn(move || match host::connect_service(&place) {
+        .spawn(move || match connect(&place) {
             Ok(connection) => tell(connection, &build, &news, &log),
             Err(why) => log(&format!(
                 "listening ports: the service cannot be reached, so it does not show where the \
@@ -661,11 +705,7 @@ fn tell_listening_ports(place: String, build: String) -> Option<dsx_kernel::list
     Some(dsx_kernel::listens::Told::new(move |listening| {
         latest.set(
             (listening.into_iter())
-                .map(|one| ListeningPort {
-                    port: one.port.into(),
-                    uid: one.user,
-                    ..ListeningPort::default()
-                })
+                .map(crate::localhost_ports::told)
                 .collect(),
         )
     }))
@@ -737,6 +777,7 @@ pub fn run(program: &Kernel<'_>) -> u32 {
         memory_in,
         power_button,
         orders,
+        localhost,
         crash_watch,
         last_lines,
         first_files,
@@ -781,6 +822,7 @@ pub fn run(program: &Kernel<'_>) -> u32 {
                     host::guest_programs(&names),
                 ],
                 offered: (offered.as_ref()).map(|(place, keeper)| (place.as_str(), *keeper)),
+                localhost,
             },
             path.as_ref(),
             &rest,
@@ -838,8 +880,10 @@ pub fn run(program: &Kernel<'_>) -> u32 {
     folders.append(&mut system);
     let devices = devices::Devices::new();
     let build = format!("{} {}", program.name, program.version);
+    let connect = host::service_connector(&names);
     let listening = (names.listening_ports.clone())
-        .and_then(|place| tell_listening_ports(place, build.clone()));
+        .and_then(|place| tell_listening_ports(place, connect.clone(), build.clone()));
+    let rules = crate::localhost_ports::at_first(localhost, names.kernel_memory.is_some());
     let options = Options {
         memory: memory << 20,
         map_range: 1 << 30,
@@ -856,6 +900,8 @@ pub fn run(program: &Kernel<'_>) -> u32 {
         links,
         served: devices.served(),
         listening,
+        localhost: (rules.clone())
+            .map(|rules| dsx_kernel::localhost::Localhost::new(rules, host::opens())),
         own_addresses: host::own_addresses(),
         first_files,
         // Its other processors may wait for ever for the one that is gone.
@@ -902,10 +948,10 @@ pub fn run(program: &Kernel<'_>) -> u32 {
         })
         .ok();
     if let Some(place) = programs_place {
-        ask_guest_programs(place, build.clone(), guests.named());
+        ask_guest_programs(place, connect.clone(), build.clone(), guests.named());
     }
     if let Some(place) = memory_place {
-        answer_kernel_memory(place, build, move || kernel_memory(guests));
+        answer_kernel_memory(place, connect, build, move || kernel_memory(guests), rules);
     }
     host::tell_memory_when_asked(Box::new(move || {
         #[cfg(feature = "settle-dump")]
@@ -959,6 +1005,19 @@ fn fault_code(fault: &Fault) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A subsystem that does not ask for it, as Android's does not, has all as it was.
+    #[test]
+    fn x_fr7_no_server_of_the_guests_is_opened_at_localhost_unless_it_is_asked_for() {
+        let opened = |options: &[&str]| {
+            let given = options.iter().chain(&["image", "--localhost"]);
+            Command::parse(given.map(OsString::from)).unwrap().localhost
+        };
+        // What follows the image is the guest's.
+        assert!(!opened(&[]));
+        assert!(!opened(&["--memory", "1024", "--power-button", "--orders"]));
+        assert!(opened(&["--memory", "1024", "--localhost"]));
+    }
 
     #[test]
     fn fr14_nfr5_a_kernel_the_host_had_no_memory_for_does_not_end_as_its_own_failure() {

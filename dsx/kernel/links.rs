@@ -19,6 +19,7 @@ use crate::datagrams::{Datagrams, Wanted};
 use crate::echoes::{Asker, Came, Echoes, Request};
 use crate::guard::{Guard, Peers};
 use crate::listens::Listens;
+use crate::localhost::Localhost;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io;
@@ -30,12 +31,12 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 #[cfg(windows)]
 #[path = "links.mingw.rs"]
 pub(crate) mod host;
-/// Opens a pipe of the host for this process's own use, as the guest's connections are opened.
-#[cfg(windows)]
-pub use host::open_own;
 /// Says, for a program of the host, that it listens again ([`listens_name`]).
 #[cfg(windows)]
 pub use host::{listening_again, Inside};
+/// Opens a pipe of the host for this process's own use, as the guest's connections are opened.
+#[cfg(windows)]
+pub use host::{open_made_by, open_own};
 #[cfg(unix)]
 #[path = "links.posix.rs"]
 pub(crate) mod host;
@@ -1304,7 +1305,7 @@ pub struct Links {
     /// Keeps the guest from the host's own services, where this process does.
     guard: Option<Guard>,
     echoes: Echoes,
-    listens: Listens,
+    listens: Arc<Listens>,
     /// Whether each of `programs` is there, by the same place.
     presences: Vec<Arc<Presence>>,
     /// What hears each of `programs` say that it listens again, by the same place, for those the
@@ -1354,7 +1355,7 @@ impl Links {
             datagrams: Datagrams::default(),
             guard: None,
             echoes: Echoes::default(),
-            listens: Listens::default(),
+            listens: Arc::default(),
             presences,
             returns,
         }
@@ -1421,8 +1422,17 @@ impl Links {
     /// With `told` hearing where the guest's programs listen for connections, each time that
     /// changes: every place at once, on the thread that changed it, so `told` returns at once.
     /// Only places whose user the kernel said ([`Links::listens_for`]) are among them.
-    pub fn with_listening(mut self, told: crate::listens::Told) -> Self {
+    pub fn with_listening(self, told: crate::listens::Told) -> Self {
         self.listens.tell(told);
+        self
+    }
+
+    /// With the host's programs reaching what listens in the guest at localhost as `localhost` says
+    /// ([`crate::localhost`]). A place is to be asked for by [`Links::bind_ruled`] first then.
+    pub fn with_localhost(self, localhost: Option<Localhost>) -> Self {
+        if let Some(localhost) = localhost {
+            self.listens.at_localhost(localhost);
+        }
         self
     }
 
@@ -1591,6 +1601,23 @@ impl Links {
         Ok(place)
     }
 
+    /// As [`Links::bind_with`] where a rule says who reaches a listener at `at` at localhost: the
+    /// guest has the port at each address by itself. `None` where [`Links::bind_with`] is to be asked.
+    pub fn bind_ruled<'a>(
+        &self,
+        at: SocketAddr,
+        ipv6_alone: bool,
+        make: impl FnOnce() -> Option<Make<'a>>,
+    ) -> Option<Result<u64, i32>> {
+        if !self.listens.is_ruled(at, ipv6_alone) {
+            return None;
+        }
+        let bound = make().ok_or(apart::NO_SOCKET).and_then(|it| {
+            (self.listens).bind_apart(&self.shared, at, ipv6_alone, &*it.now, it.later)
+        });
+        Some(bound)
+    }
+
     /// Whether the place has a socket for each address. What `later` gives makes the next ones then,
     /// in place of what did before, and [`Links::listen`] and [`Links::accept`] take none.
     pub fn is_apart(&self, place: u64, later: impl FnOnce() -> Option<Later>) -> bool {
@@ -1659,6 +1686,11 @@ impl Links {
         self.listens.of_user(place, user);
     }
 
+    /// That program is called `program`, and is in the control group `group` right below the root.
+    pub fn listens_as(&self, place: u64, group: &str, program: &str) {
+        self.listens.of_program(place, group, program);
+    }
+
     /// Others can connect to `place` from now on, of whom the host keeps `backlog`. The first one
     /// gets the host's `socket`, which is this function's to close, or one the host makes when it
     /// takes none ([`Links::takes_sockets_for_listens`]).
@@ -1699,7 +1731,13 @@ impl Links {
         let _ = self.listens.provide(place, socket);
         let link = self.begin();
         came.and_then(|came| sockets::accepted(&link, came))
-            .map(|peer| (link.number, peer))
+            .map(|peer| {
+                // At localhost it may have come to another port than the guest's program has.
+                if let (Some(at), Some(here)) = (self.listens.here(place), &mut link.state().here) {
+                    here.set_port(at.port());
+                }
+                (link.number, peer)
+            })
             .inspect_err(|_| {
                 self.shared.open().1.remove(&link.number);
             })
