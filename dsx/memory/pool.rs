@@ -658,6 +658,14 @@ impl Pool {
         self.host.code_pages(at, len)
     }
 
+    /// Has this process hold none of the pages that [`Pool::show_code`] showed and nobody wrote,
+    /// until it touches one again: the host's cache of the file has them either way. The kernel
+    /// starts by reading much that it does not need again, the description of its types above all.
+    #[cfg(windows)]
+    pub fn rest_code(&self) -> Result<()> {
+        self.host.rest_code()
+    }
+
     fn check(&self, at: u64, len: u64) -> Result<()> {
         match at.checked_add(len) {
             Some(end) if end <= self.len => Ok(()),

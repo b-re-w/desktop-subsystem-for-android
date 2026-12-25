@@ -10,7 +10,9 @@
  *
  * - address spaces have ended that together had a real share of the memory of processes: an app was
  *   closed, whatever else is still open;
- * - Android lets go of a wake lock, which it does each time the screen goes off.
+ * - Android lets go of a wake lock, which it does each time the screen goes off;
+ * - the host says that nobody looks at the guest any more (HOSTED_IRQ_LET_GO), as it does when it
+ *   has the guest's processes let go of what they only keep.
  *
  * The pass is part of the round of reports that follows, which comes two seconds after memory was
  * freed, so what ends together makes one pass. A block that was told is marked as reporting marks
@@ -56,6 +58,7 @@ static bool wanted;
 /* What /proc/hosted_small says. */
 static atomic_long_t asked_by_ends = ATOMIC_LONG_INIT(0);
 static atomic_long_t asked_by_rest = ATOMIC_LONG_INIT(0);
+static atomic_long_t asked_by_host = ATOMIC_LONG_INIT(0);
 static struct {
 	unsigned long passes, blocks, pages, looked, last_us, longest_us, closed, close_us;
 } done;
@@ -86,6 +89,12 @@ void hosted_small_ended(struct mm_struct *mm)
 	/* What ended is not in `all` any more. */
 	if (had >= max((all + had) / REAL_SHARE, LEAST) && !READ_ONCE(wanted))
 		ask(&asked_by_ends);
+}
+
+/* The host says that nobody looks at the guest. With the wake lock of then it makes one pass. */
+void hosted_let_go_interrupt(void)
+{
+	ask(&asked_by_host);
 }
 
 #ifdef CONFIG_PM_WAKELOCKS
@@ -237,10 +246,11 @@ void hosted_small_test(void)
 static int small_show(struct seq_file *out, void *unused)
 {
 	/* The host is asked once for each block. */
-	seq_printf(out, "passes %lu\nasked_by_ends %lu\nasked_by_rest %lu\nblocks %lu\npages %lu\nlooked_at %lu\nlast_us %lu\nlongest_us %lu\nstack_pages %lu\nclosed %lu\nclose_us %lu\nmade_again %lu\n",
+	seq_printf(out, "passes %lu\nasked_by_ends %lu\nasked_by_rest %lu\nasked_by_host %lu\nblocks %lu\npages %lu\nlooked_at %lu\nlast_us %lu\nlongest_us %lu\nstack_pages %lu\nclosed %lu\nclose_us %lu\nmade_again %lu\n",
 		   done.passes, atomic_long_read(&asked_by_ends), atomic_long_read(&asked_by_rest),
-		   done.blocks, done.pages, done.looked, done.last_us, done.longest_us,
-		   hosted_stacks_given(), done.closed, done.close_us, hosted_pieces_again());
+		   atomic_long_read(&asked_by_host), done.blocks, done.pages, done.looked,
+		   done.last_us, done.longest_us, hosted_stacks_given(), done.closed, done.close_us,
+		   hosted_pieces_again());
 	return 0;
 }
 

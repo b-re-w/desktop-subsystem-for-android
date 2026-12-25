@@ -215,14 +215,52 @@ pub enum NetworkConnection {
     Cellular,
 }
 
+/// A port of an Android app, and whether programs of this computer reach it at localhost.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Port {
+    pub port: u64,
+    /// The app's package; empty when it is not known whose port it is.
+    pub owner: String,
+    pub name: String,
+    /// Whether the app listens there now.
+    pub listening: bool,
+    /// Whether the user opened it.
+    pub open: bool,
+    /// The port of this computer it is reached at.
+    pub host_port: u64,
+    /// Whether something else has that one.
+    pub taken: bool,
+    /// Whether the user can open and close it.
+    pub changeable: bool,
+    /// Whether several apps, all named, have it together.
+    pub shared: bool,
+}
+
+impl Port {
+    fn read(json: &Value) -> Port {
+        let text = |name: &str| json[name].as_str().unwrap_or_default().to_string();
+        Port {
+            port: number(json, "port"),
+            owner: text("owner"),
+            name: text("name"),
+            listening: flag(json, "listening", false),
+            open: flag(json, "open", false),
+            host_port: number(json, "host_port"),
+            taken: flag(json, "taken", false),
+            changeable: flag(json, "changeable", false),
+            shared: flag(json, "shared", false),
+        }
+    }
+}
+
 /// The network Android's apps are on, as the service reports it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Network {
     pub connection: NetworkConnection,
     /// The DNS servers this computer asks, which answer Android's apps too.
     pub dns_servers: Vec<String>,
-    /// The ports Android's apps listen on.
-    pub listening_ports: Vec<String>,
+    /// The ports of Android's apps.
+    pub ports: Vec<Port>,
 }
 
 impl Network {
@@ -237,9 +275,8 @@ impl Network {
                 _ => NetworkConnection::Unknown,
             },
             dns_servers: texts(json, "dns_servers"),
-            listening_ports: (json["listening_ports"].as_array().into_iter().flatten())
-                .filter_map(|port| port.as_u64())
-                .map(|port| port.to_string())
+            ports: (json["ports"].as_array().into_iter().flatten())
+                .map(Port::read)
                 .collect(),
         }
     }
@@ -2351,6 +2388,18 @@ impl Client {
         Ok(Settings::read(
             &self.json(&["settings", "set", name, value])?,
         ))
+    }
+
+    /// Opens or closes a port of an app at this computer's localhost, reached there at
+    /// `host_port`. It applies at once.
+    pub fn set_localhost_port(
+        &self,
+        port: &Port,
+        open: bool,
+        host_port: u64,
+    ) -> Result<Settings, Failure> {
+        let value = format!("{}:{}={}:{host_port}", port.owner, port.port, on_off(open));
+        self.set("localhost-port", &value)
     }
 
     /// Turns one of the user's own switches on or off.

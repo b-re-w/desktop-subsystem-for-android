@@ -222,6 +222,102 @@ fn on_the_hosts_network() -> dsa_host_core::host_api::NetworkStatus {
 }
 
 #[test]
+fn fr28_a_user_opens_a_port_of_their_app_and_it_is_kept_for_them_alone() {
+    use dsa_host_core::android_settings::AndroidSettings;
+    use dsa_host_core::host_api::{ClientError, HostApiService, NetworkStatus, ServiceFacts};
+    use dsa_host_core::settings::{MemorySettings, SettingsStore};
+    use dsa_protocol::host_api::types::{ErrorCode, GuestPort, SetGuestPort};
+    let (listener, connector) = local::pair();
+    let androids = Arc::new(FakeAndroids::default());
+    let store: Arc<dyn SettingsStore> = Arc::new(MemorySettings::default());
+    let row = |owner: &str, changeable| GuestPort {
+        port: 8080,
+        owner: owner.into(),
+        name: "Notes".into(),
+        listening: true,
+        host_port: 8080,
+        changeable,
+        ..Default::default()
+    };
+    for user in ["alice", "bob"] {
+        androids.guest(user).unwrap();
+        (androids.of(user).unwrap()).set_network(NetworkStatus {
+            ports: vec![row("com.example.notes", true), row("", false)],
+            ..on_the_hosts_network()
+        });
+    }
+    let service = HostApiService::new(Arc::clone(&androids) as _, "test service")
+        .with_android_part::<dsa_host_core::android_api::conformance::FakeAndroid>()
+        .with_settings(Arc::clone(&store), ServiceFacts::default());
+    let _service = RunningService::start_service(Box::new(listener), service);
+    let mut alice =
+        HostApiClient::connect(&mut AsAdmin(connector.clone(), "alice", false), "a", WAIT).unwrap();
+    let report = alice.settings(&dsa_host_core::android_api::SETTINGS_WIRE);
+    assert_eq!(report.unwrap().network.unwrap().ports.len(), 2);
+
+    let set = |owner: &str, port, open, host_port| SetGuestPort {
+        owner: owner.into(),
+        port,
+        open,
+        host_port,
+    };
+    alice
+        .set_guest_port(set("com.example.notes", 8080, true, 9090))
+        .unwrap();
+    let kept = store.localhost_ports("alice").unwrap();
+    let choice = kept.get("com.example.notes", 8080).unwrap();
+    assert!(choice.open);
+    assert_eq!(choice.host_port, Some(9090));
+    let told = |user: &str| (androids.of(user).unwrap().localhost_ports.lock().unwrap()).clone();
+    assert_eq!(told("alice"), kept);
+    // The other user of the computer has the same app, whose port stays closed.
+    assert!(store.localhost_ports("bob").unwrap().is_empty());
+    assert!(told("bob").is_empty());
+
+    // An app that has no such port, nobody's port, and numbers that are no port.
+    for wrong in [
+        set("com.example.maps", 8080, true, 0),
+        set("com.example.notes", 9999, true, 0),
+        set("", 8080, true, 0),
+        set("com.example.notes", 0, true, 0),
+        set("com.example.notes", 8080, true, 70_000),
+    ] {
+        let refused = alice.set_guest_port(wrong.clone()).unwrap_err();
+        assert!(
+            matches!(&refused, ClientError::Service { code, .. } if *code == ErrorCode::InvalidSetting),
+            "{wrong:?}: {refused:?}"
+        );
+    }
+    alice
+        .set_guest_port(set("com.example.notes", 8080, false, 0))
+        .unwrap();
+    assert!(store.localhost_ports("alice").unwrap().is_empty());
+    assert!(told("alice").is_empty());
+}
+
+#[test]
+fn fr28_what_was_chosen_is_followed_after_a_restart_and_forgotten_with_the_app() {
+    use dsa_host_core::android_api::conformance::FakeAndroid;
+    use dsa_host_core::android_settings::AndroidSettings;
+    use dsa_host_core::settings::{MemorySettings, SettingsStore};
+    use dsx_api::guest_ports::Choice;
+    let store: Arc<dyn SettingsStore> = Arc::new(MemorySettings::default());
+    let open = Choice::default_of(true);
+    for app in ["com.example.maps", "com.example.notes"] {
+        store.set_localhost_port("alice", app, 8080, open).unwrap();
+    }
+    let android = FakeAndroid::default();
+    dsa_host_core::localhost_ports::follow(&android, &store, "alice");
+    let told = android.localhost_ports.lock().unwrap().clone();
+    assert_eq!(told, store.localhost_ports("alice").unwrap());
+    assert_eq!(told.owners().count(), 2);
+    let forget = android.forget_localhost_ports.lock().unwrap().clone();
+    forget.unwrap()(&["com.example.notes".to_string()]);
+    let kept = store.localhost_ports("alice").unwrap();
+    assert_eq!(kept.owners().collect::<Vec<_>>(), ["com.example.maps"]);
+}
+
+#[test]
 fn fr28_the_settings_report_the_connection_dns_and_listening_ports_and_say_when_they_change() {
     use dsa_host_core::host_api::{HostApiService, NetworkStatus, ServiceFacts, StatusNews};
     use dsa_protocol::host_api::types::HostConnectionKind;
@@ -1246,6 +1342,8 @@ impl dsa_host_core::android_api::AndroidUser for RootRecorder {
             answers.remove(0)
         }
     }
+    fn set_localhost_ports(&self, _choices: dsx_api::guest_ports::Choices) {}
+    fn forget_localhost_ports_by(&self, _forget: dsa_host_core::localhost_ports::ForgetPorts) {}
 }
 
 #[test]

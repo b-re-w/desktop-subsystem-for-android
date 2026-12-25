@@ -34,6 +34,9 @@ pub enum Order {
     /// The guest's programs rest, each where it is, until [`Order::GoOn`].
     Rest,
     GoOn,
+    /// No process of the guest holds a page of a file that it only reads, until it touches it
+    /// again, and the kernel's process gives back what it does not use.
+    LetGo,
     /// The guest works this fast from now on.
     Work(Speed),
     /// The guest shuts itself down, as at the end of the input with `--power-button`, but with the
@@ -49,6 +52,7 @@ impl Order {
         match self {
             Order::Rest => "rest\n".to_owned(),
             Order::GoOn => "go on\n".to_owned(),
+            Order::LetGo => "let go\n".to_owned(),
             Order::Work(speed) => format!("work {}\n", speed.name()),
             Order::PowerOff => "power off\n".to_owned(),
             Order::End => "end\n".to_owned(),
@@ -60,6 +64,7 @@ impl Order {
         match line.trim_end_matches(['\r', '\n']) {
             "rest" => Some(Order::Rest),
             "go on" => Some(Order::GoOn),
+            "let go" => Some(Order::LetGo),
             "power off" => Some(Order::PowerOff),
             "end" => Some(Order::End),
             line => Speed::parse(line.strip_prefix("work ")?).map(Order::Work),
@@ -76,6 +81,7 @@ mod tests {
         for order in [
             Order::Rest,
             Order::GoOn,
+            Order::LetGo,
             Order::Work(Speed::Full),
             Order::Work(Speed::Usual),
             Order::Work(Speed::Frugal),

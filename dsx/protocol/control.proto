@@ -658,6 +658,19 @@ message InstalledApp {
   // sets the older android:isGame. The host lists games first where it offers settings for
   // games.
   bool game = 15;
+  // The Linux user ID the app runs as (ApplicationInfo.uid), the user's part included. The
+  // host tells by it which app a port of the guest is, as an app may name its processes as it
+  // likes. 0 when the agent cannot read it.
+  uint32 uid = 16;
+}
+
+// An installed app that no launcher lists.
+message UnlistedApp {
+  string package_name = 1;
+  // The app's own name; its package name when it has none.
+  string label = 2;
+  // As InstalledApp's.
+  uint32 uid = 3;
 }
 
 // The native libraries of one ABI: the file names under `lib/<abi>/` of an APK, or of an APK
@@ -795,6 +808,14 @@ message UninstallResult {
 // of its own, so no message has to carry every icon at once.
 message InstalledApps {
   repeated string package_names = 1;
+  // The installed apps that no launcher lists and that may use the network, by package name: a
+  // turned off app, a keyboard, a part of the system that runs as an app does. The host shows
+  // them only where it names whose a port of the guest is.
+  repeated UnlistedApp unlisted_apps = 2;
+  // Whether that is every app: false while the user's storage is locked, when only the apps
+  // that run that early can be read. An app that a complete list lacks is not installed any
+  // more, and the host forgets what the user chose for it.
+  bool complete = 3;
 }
 
 // One of an app's launcher shortcuts, as Android's ShortcutManager keeps them: a static one

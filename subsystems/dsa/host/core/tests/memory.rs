@@ -1640,8 +1640,15 @@ fn nfr1_the_service_asks_the_kernel_of_each_users_android() {
     let start = |in_use_kb: u64| {
         let (process, mut service) = connection_pair();
         let memory = of(in_use_kb);
-        let thread =
-            thread::spawn(move || answer(Box::new(process), BUILD, &|| memory.clone(), &|_| {}));
+        let thread = thread::spawn(move || {
+            answer(
+                Box::new(process),
+                BUILD,
+                &|| memory.clone(),
+                &|_| {},
+                &|_| {},
+            )
+        });
         accept(&mut service, BUILD).unwrap();
         kernels.set(USER, Box::new(service));
         thread

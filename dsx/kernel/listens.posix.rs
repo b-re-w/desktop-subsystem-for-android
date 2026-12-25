@@ -42,6 +42,15 @@ impl Socket {
         Ok((Self { busy }, here, nobody_has_all))
     }
 
+    /// One that has its address and listens already.
+    pub(super) fn listening(socket: usize) -> Result<(Self, SocketAddr), i32> {
+        // SAFETY: the caller gives the socket away.
+        let busy = unsafe { Busy::of(socket) }.map_err(number_of)?;
+        let here = busy.with(|socket| sockets::here(socket).ok_or_else(last));
+        let here = here.ok_or(super::GONE)??;
+        Ok((Self { busy }, here))
+    }
+
     pub(super) fn listen(&self, backlog: i32) -> Result<(), i32> {
         // SAFETY: the socket is open.
         let listened = self
