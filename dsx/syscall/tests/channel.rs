@@ -362,9 +362,13 @@ fn nfr5_a_thread_that_asks_as_it_is_let_go_is_heard() {
 fn nfr1_only_a_request_that_changes_memory_wakes_who_changes_it() {
     use std::sync::atomic::AtomicU32;
     static WORD: AtomicU32 = AtomicU32::new(0);
+    static DESCRIPTORS: AtomicU32 = AtomicU32::new(0);
     let channel = Arc::new(Channel::create(Channel::SPIN).unwrap());
     // SAFETY: a word of the test's own, for as long as it runs.
-    unsafe { channel.wakes(WORD.as_ptr() as u64) };
+    unsafe {
+        channel.wakes(WORD.as_ptr() as u64);
+        channel.wakes_for_descriptors(DESCRIPTORS.as_ptr() as u64);
+    }
     let kernel = {
         let channel = channel.clone();
         std::thread::spawn(move || {
@@ -373,13 +377,16 @@ fn nfr1_only_a_request_that_changes_memory_wakes_who_changes_it() {
             }
         })
     };
-    let waiter = std::thread::spawn(|| {
-        // SAFETY: the word is a static's. Only a wake ends the wait: nothing changes the word.
-        unsafe {
-            let none = std::ptr::null::<libc::timespec>();
-            libc::syscall(libc::SYS_futex, WORD.as_ptr(), libc::FUTEX_WAIT, 0, none)
-        }
-    });
+    let waits = |word: &'static AtomicU32| {
+        std::thread::spawn(move || {
+            // SAFETY: the word is a static's. Only a wake ends the wait: nothing changes the word.
+            unsafe {
+                let none = std::ptr::null::<libc::timespec>();
+                libc::syscall(libc::SYS_futex, word.as_ptr(), libc::FUTEX_WAIT, 0, none)
+            }
+        })
+    };
+    let (waiter, descriptors) = (waits(&WORD), waits(&DESCRIPTORS));
     // getppid(), which has nothing to do with memory.
     let other = if cfg!(target_arch = "x86_64") {
         110
@@ -405,6 +412,13 @@ fn nfr1_only_a_request_that_changes_memory_wakes_who_changes_it() {
         channel.request(touch());
     }
     assert_eq!(waiter.join().unwrap(), 0);
+    // Nor does any of them wake who has the descriptors.
+    assert!(!descriptors.is_finished(), "a change of memory woke it");
+    while !descriptors.is_finished() {
+        channel.descriptor_goes();
+        channel.request(Request::Syscall(call(other)));
+    }
+    assert_eq!(descriptors.join().unwrap(), 0);
     channel.close();
     kernel.join().unwrap();
 }

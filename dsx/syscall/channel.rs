@@ -731,6 +731,7 @@ impl Channel {
         }
         // Another thread of this process is to change its memory before the answer comes.
         let mapped = changes_memory && self.shared.wake_mapper();
+        self.shared.wake_leader();
         let (state, _slept) = self.wait(Side::Caller, mapped, late, |state| {
             state == ANSWERED || state == CLOSED
         });

@@ -694,6 +694,8 @@ static BELL: AtomicI32 = AtomicI32::new(-1);
 
 /// The word that the thread waits on which changes the process's memory map ([`errands::turn_at`]).
 static MAPPER_WAITS_AT: AtomicU64 = AtomicU64::new(0);
+/// The same of the one that has the descriptors.
+static LEADER_WAITS_AT: AtomicU64 = AtomicU64::new(0);
 
 /// The second step: the placed copy starts what the kernel's process has the process do, and is a part
 /// of it from then on.
@@ -769,6 +771,7 @@ fn run(start: Start) -> std::result::Result<Infallible, Failure> {
     }
     BELL.store(bell as i32, Ordering::Relaxed);
     MAPPER_WAITS_AT.store(errands::turn_at(mapper_at), Ordering::Relaxed);
+    LEADER_WAITS_AT.store(errands::turn_at(leader_at), Ordering::Relaxed);
     close(0, bell - 1)?;
     let rights_from_outside = {
         // SAFETY: put there just now, and closed once the mapper has its own.
@@ -819,11 +822,12 @@ fn run(start: Start) -> std::result::Result<Infallible, Failure> {
 unsafe extern "C" fn enter_thread(stack: u64) -> ! {
     let at = stack - THREAD_PAGES * PAGE;
     // SAFETY: the run is mapped and the thread's own until it has ended, the bell stays open, and the
-    // mapper's pages stay where they are.
+    // pages of the mapper and the leader stay where they are.
     unsafe {
         let channel = Channel::mapped(at + THREAD_CHANNEL, Channel::SPIN);
         channel.rings(BELL.load(Ordering::Relaxed) as usize);
         channel.wakes(MAPPER_WAITS_AT.load(Ordering::Relaxed));
+        channel.wakes_for_descriptors(LEADER_WAITS_AT.load(Ordering::Relaxed));
         trap::live(channel, at + THREAD_SIGNAL_STACK)
     }
 }

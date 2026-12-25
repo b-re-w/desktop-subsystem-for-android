@@ -237,6 +237,11 @@ pub(crate) struct Shared {
     /// Whether that thread is left asleep at the next request that would wake it
     /// ([`super::Channel::kernel_changes`]).
     left_asleep: AtomicBool,
+    /// The word of the host thread that has the process's descriptors
+    /// ([`super::Channel::wakes_for_descriptors`]); 0 for none.
+    leader: AtomicU64,
+    /// Whether the next request is one for that thread ([`super::Channel::descriptor_goes`]).
+    descriptor_goes: AtomicBool,
 }
 
 // SAFETY: the view is only reached through `Slot`'s atomics, and the descriptor is of a file
@@ -276,6 +281,8 @@ impl Shared {
             bell: AtomicI32::new(-1),
             mapper: AtomicU64::new(0),
             left_asleep: AtomicBool::new(false),
+            leader: AtomicU64::new(0),
+            descriptor_goes: AtomicBool::new(false),
         }
     }
 
@@ -346,6 +353,19 @@ impl Shared {
             unsafe { own(libc::SYS_futex, [word, libc::FUTEX_WAKE as u64, 1, 0, 0, 0]) };
         }
         word != 0
+    }
+
+    /// Wakes who has the process's descriptors, if this request is one for it.
+    pub(crate) fn wake_leader(&self) {
+        // Only this thread reads and writes it.
+        if self.descriptor_goes.load(Ordering::Relaxed) {
+            self.descriptor_goes.store(false, Ordering::Relaxed);
+            let word = self.leader.load(Ordering::Relaxed);
+            if word != 0 {
+                // SAFETY: the word is mapped while `self` is used; the call only wakes.
+                unsafe { own(libc::SYS_futex, [word, libc::FUTEX_WAKE as u64, 1, 0, 0, 0]) };
+            }
+        }
     }
 
     pub(crate) fn handles(&self) -> [usize; 3] {
@@ -462,6 +482,25 @@ impl super::Channel {
     /// [`Channel::wakes`]: super::Channel::wakes
     pub fn kernel_changes(&self) {
         self.shared.left_asleep.store(true, Ordering::Relaxed);
+    }
+
+    /// As [`Channel::wakes`], for the host thread that has the process's descriptors, which is woken by a
+    /// request that [`Channel::descriptor_goes`] was said of.
+    ///
+    /// # Safety
+    ///
+    /// As [`Channel::wakes`].
+    ///
+    /// [`Channel::wakes`]: super::Channel::wakes
+    /// [`Channel::descriptor_goes`]: super::Channel::descriptor_goes
+    pub unsafe fn wakes_for_descriptors(&self, word: u64) {
+        self.shared.leader.store(word, Ordering::Relaxed);
+    }
+
+    /// The next request ends in one of the process's own descriptors being closed, as far as this side
+    /// can tell. Where that is wrong a thread wakes and finds nothing to do.
+    pub fn descriptor_goes(&self) {
+        self.shared.descriptor_goes.store(true, Ordering::Relaxed);
     }
 
     /// Whether the thread that has the channel uses its pages no more, this one among them: the last

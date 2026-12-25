@@ -825,6 +825,9 @@ extern "C" fn on_sigsys(_signal: i32, info: *mut libc::siginfo_t, context: *mut 
             {
                 trapped.state.channel.kernel_changes();
             }
+            if matches!(&request, Request::Syscall(call) if closes(call, &process.descriptors())) {
+                trapped.state.channel.descriptor_goes();
+            }
             run(process, trapped, request)
         }
         None => back_to_guest(process, trapped.state),
@@ -927,6 +930,12 @@ fn changes_writing(call: &Call) -> bool {
     const MPROTECT: u64 = libc::SYS_mprotect as u64;
     let rights = call.arguments[2] as i32;
     call.number == MPROTECT && rights & (libc::PROT_READ | libc::PROT_EXEC) == libc::PROT_READ
+}
+
+/// Whether `call` closes a descriptor that the host process has too, by what was passed to it.
+fn closes(call: &Call, passed: &Descriptors) -> bool {
+    // The kernel takes the low half of the number.
+    call.number == libc::SYS_close as u64 && passed.rights(call.arguments[0] as u32 as u64) != 0
 }
 
 /// A fault of the host's own code, or of a thread that runs no guest code: the process says what
@@ -1071,6 +1080,27 @@ mod tests {
         assert!(!changes_writing(&call(mprotect, read | run)));
         assert!(!changes_writing(&call(mprotect, libc::PROT_NONE)));
         assert!(!changes_writing(&call(libc::SYS_munmap, read)));
+    }
+
+    /// The thread that has the process's descriptors is woken for one that is there alone.
+    #[test]
+    fn nfr1_only_a_descriptor_that_was_passed_has_its_thread_woken() {
+        let mut page = [0u64; crate::pass::DESCRIPTORS_LEN / 8];
+        // SAFETY: as long as the table, aligned to its words, and only this test's.
+        let passed = unsafe { Descriptors::at(page.as_mut_ptr().cast()) };
+        passed.set(7, crate::pass::READ_AT);
+        let call = |number: libc::c_long, descriptor: u64| Call {
+            number: number as u64,
+            arguments: [descriptor, 0, 0, 0, 0, 0],
+            next: 0,
+        };
+        assert!(closes(&call(libc::SYS_close, 7), &passed));
+        assert!(closes(&call(libc::SYS_close, 7 | 1 << 32), &passed));
+        assert!(!closes(&call(libc::SYS_close, 8), &passed));
+        assert!(!closes(&call(libc::SYS_close, u64::MAX), &passed));
+        assert!(!closes(&call(libc::SYS_read, 7), &passed));
+        passed.set(7, 0);
+        assert!(!closes(&call(libc::SYS_close, 7), &passed));
     }
 
     #[test]

@@ -191,6 +191,9 @@ impl Shared {
         false
     }
 
+    /// No thread of the process has descriptors of the guest's here.
+    pub(crate) fn wake_leader(&self) {}
+
     /// Sleeps until `side` is woken, or for `most` if that is shorter. Returns whether it was
     /// woken.
     pub(crate) fn sleep(&self, side: Side, most: Option<Duration>) -> bool {
