@@ -943,13 +943,26 @@ fn nfr1_a_partial_system_disk_copy_resumes_and_a_corrupt_one_is_made_again() {
 #[test]
 fn nfr1_a_copy_with_another_hash_than_the_images_is_never_used() {
     let dir = scratch("mismatch");
-    let (source, mut expected) = image(&dir);
-    expected.sha256 = "ab".repeat(32);
+    let (source, described) = image(&dir);
     let store = Store::new(dir.join("copies"));
-    let result = store.produce("1", &source, &expected, &keep(), &mut nothing, &|| false);
-    assert!(matches!(result, Err(Failure::Mismatch(_))), "{result:?}");
-    assert!(!store.path("1").exists());
-    assert!(!store.part_path("1").exists());
+    let other = "ab".repeat(32);
+    // The hash of its pieces is what a copy is checked with, and the whole one for an image from
+    // before that.
+    let by_pieces = SystemDisk {
+        pieces_sha256: Some(other.clone()),
+        ..described.clone()
+    };
+    let whole = SystemDisk {
+        sha256: other,
+        pieces_sha256: None,
+        ..described
+    };
+    for expected in [by_pieces, whole] {
+        let result = store.produce("1", &source, &expected, &keep(), &mut nothing, &|| false);
+        assert!(matches!(result, Err(Failure::Mismatch(_))), "{result:?}");
+        assert!(!store.path("1").exists());
+        assert!(!store.part_path("1").exists());
+    }
     // Another format is not made at all.
     let (_, mut other) = image(&dir);
     other.format = FORMAT + 1;
@@ -1443,20 +1456,31 @@ fn nfr4_an_image_has_one_system_disk_from_when_it_is_ready_until_it_goes() {
     // Another run of the service checks the disk that is there, and boots it.
     let (store, images) = one_disk_service(&root, &first);
     images.boot_disk_made(&second.version, &second_dir).unwrap();
+    // The one before an image that booted can still be gone back to.
+    store.confirm().unwrap();
+    assert!(image_is_usable(&first_dir) && first_disk.path.exists());
+
+    // It goes with its disk once another image has its place.
+    let (third, third_dir) = installed_image(&root, 3);
+    assert!(store.adopt_bundled(&third).unwrap());
+    wait_until(|| !third_dir.join("system.img").exists());
+    let (third_disk, _) = images.boot_disk_made(&third.version, &third_dir).unwrap();
+    assert!(first_disk.path.exists());
     store.confirm().unwrap();
     wait_until(|| !first_disk.path.exists());
     assert!(!first_dir.exists());
-    assert!(second_disk.path.exists() && image_is_usable(&second_dir));
+    for (dir, disk) in [(&second_dir, &second_disk), (&third_dir, &third_disk)] {
+        assert!(disk.path.exists() && image_is_usable(dir));
+    }
     // A repair brings the compressed disk back: it goes again, and the one there stays.
-    let version = &second.version;
-    image_folder(&root.join("images"), version);
+    image_folder(&root.join("images"), &third.version);
     images.kick();
-    wait_until(|| !second_dir.join("system.img").exists());
-    assert!(second_disk.path.exists());
+    wait_until(|| !third_dir.join("system.img").exists());
+    assert!(third_disk.path.exists());
     // An image whose disk is gone is not a whole one.
     images.stop();
-    fs::remove_file(&second_disk.path).unwrap();
-    assert!(!image_is_usable(&second_dir));
+    fs::remove_file(&third_disk.path).unwrap();
+    assert!(!image_is_usable(&third_dir));
     let _ = fs::remove_dir_all(&root);
 }
 

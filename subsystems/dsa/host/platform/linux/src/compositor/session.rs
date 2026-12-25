@@ -329,13 +329,17 @@ fn send_input(events: Receiver<InputEvent>) {
     });
 }
 
-fn serve_requests(requests: Receiver<Request>, drawn: DrawnFrames, to_main: ToMain) {
+fn serve_requests(
+    requests: dsa_host_core::queue::Receiver<Request>,
+    drawn: DrawnFrames,
+    to_main: ToMain,
+) {
     std::thread::spawn(move || {
         let mut client: Option<HostApiClient> = None;
         // The sizes of a drag go once a frame of the size before has been drawn, and only the
         // latest of the sizes in between.
-        let mut queue = ResizeQueue::new(drawn);
-        while let Some(incoming) = next_batch(&requests, queue.waiting()) {
+        let mut queue = ResizeQueue::new(drawn).woken_through(&requests);
+        while let Some(incoming) = next_batch(&requests, queue.patience_left(Instant::now())) {
             let mut tasks = Vec::new();
             for request in incoming {
                 match request {
@@ -689,7 +693,7 @@ fn ask_pins(folders: Folders) -> Sender<PinShortcutRequest> {
     sender
 }
 
-fn show_notifications(requests: Sender<Request>, icons: PathBuf) {
+fn show_notifications(requests: dsa_host_core::queue::Sender<Request>, icons: PathBuf) {
     let shown = Arc::new(Mutex::new(ShownNotifications::new()));
     {
         let shown = shown.clone();
@@ -1029,7 +1033,7 @@ type Wm = WaylandManager<AppInfo, PinShortcutRequest>;
 /// apps, the questions about shortcuts to pin, DSA Settings, the renderer and the notice of a
 /// stall, and the game controllers, which reach Android while one of its windows has the focus.
 struct DsaSide {
-    requests: Sender<Request>,
+    requests: dsa_host_core::queue::Sender<Request>,
     /// The apps the guest told of, for the launcher entries.
     apps: BTreeMap<String, AppInfo>,
     folders: Option<Folders>,
@@ -1124,7 +1128,7 @@ struct Main {
     /// The window manager, whose platform holds the desktop and its windows.
     wm: Wm,
     input: Sender<InputEvent>,
-    requests: Sender<Request>,
+    requests: dsa_host_core::queue::Sender<Request>,
     clipboard: DesktopCopies,
     frames: Arc<Mutex<LatestFrames>>,
     images: Option<gfxstream::GpuImages>,
@@ -1376,7 +1380,7 @@ pub fn run() -> Result<(), String> {
         sender: message_sender,
         waker: waker.clone(),
     };
-    let (requests, request_receiver) = mpsc::channel();
+    let (requests, request_receiver) = dsa_host_core::queue::channel();
     let (input, input_receiver) = mpsc::channel();
     let frames = Arc::new(Mutex::new(LatestFrames::new()));
     // The controllers are heard as they come, go and change; none reaches Android until a
