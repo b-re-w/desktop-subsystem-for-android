@@ -3658,7 +3658,7 @@ impl<H: Host> Spaces for Guests<H> {
         let spaces: Vec<(u64, Arc<Mutex<Space<H>>>)> = (self.held().spaces.iter())
             .map(|(&number, space)| (number, space.clone()))
             .collect();
-        let had: Vec<(u64, Arc<H::Process>, [Option<u32>; 2])> = (spaces.into_iter())
+        let had: Vec<_> = (spaces.into_iter())
             .filter_map(|(number, space)| {
                 let mut space = locked(&space);
                 let theirs = [false, true].map(|write| space.files.remove(&(file, write)));
