@@ -7,6 +7,7 @@ resolver = "2"
 members = [
     "api",
     "base",
+    "base/exe-resources",
     "files",
     "hal",
     "hal/graphics/renderer/sys",
@@ -32,6 +33,7 @@ publish = false
 
 [workspace.dependencies]
 dsx-base = { path = "base" }
+dsx-exe-resources = { path = "base/exe-resources" }
 dsx-files = { path = "files" }
 dsx-hal = { path = "hal" }
 dsx-kernel = { path = "kernel" }
