@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use dsa_host_core::android_api::conformance::{FakeAndroid, FakeAndroids, RunningService};
 use dsa_host_core::android_api::AndroidService;
 use dsa_host_core::compositor::window_sizing::{
-    density_for_dpi, min_client_size, rescale, scale_between, to_task_size, to_window_size,
+    density_for_dpi, min_client_size, rescale, scale_between, to_window_size,
 };
 use dsa_host_core::compositor::FakeRenderer;
 use dsa_host_core::host_api::{HostApiService, ServiceFacts, UserAndroids, UserGuest};
@@ -60,10 +60,11 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     CWPRETSTRUCT, GWL_EXSTYLE, GW_HWNDNEXT, GW_OWNER, HCBT_SYSCOMMAND, HHOOK, MSG, PM_REMOVE,
     SC_SIZE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_MAXIMIZE, SW_MINIMIZE,
     SW_RESTORE, WH_CALLWNDPROCRET, WH_CBT, WH_GETMESSAGE, WMSZ_BOTTOMRIGHT, WM_CHAR, WM_CLOSE,
-    WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEWHEEL, WM_NCDESTROY, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE,
-    WM_NCPOINTERDOWN, WM_NCPOINTERUP, WM_POINTERDOWN, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETICON,
-    WM_SETTEXT, WM_SIZE, WM_SIZING, WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_SYSKEYUP, WS_EX_TOPMOST,
+    WM_DPICHANGED, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEWHEEL, WM_NCDESTROY, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP,
+    WM_NCMOUSELEAVE, WM_NCPOINTERDOWN, WM_NCPOINTERUP, WM_POINTERDOWN, WM_RBUTTONDOWN,
+    WM_RBUTTONUP, WM_SETICON, WM_SETTEXT, WM_SIZE, WM_SIZING, WM_SYSCOMMAND, WM_SYSKEYDOWN,
+    WM_SYSKEYUP, WS_EX_TOPMOST,
 };
 
 const WAIT: Duration = Duration::from_secs(10);
@@ -1881,12 +1882,10 @@ fn fr4_the_wait_for_a_frame_ends_with_a_frame_the_windows_new_scale_makes_its_si
         return;
     };
     running.android.start();
-    // The task's density is not known yet, so its window shows it 1:1. Its frames may fill any
-    // monitor.
-    let mut notes = task(1, "Notes", 400, 300);
-    notes.max_width = 7680;
-    notes.max_height = 7680;
-    running.android.publish(TaskEvent::Updated(notes.clone()));
+    // An app at its monitor's density that has drawn its window's size.
+    let notes = task_at_monitor_density(1, 400, 300);
+    let density = notes.density_dpi;
+    running.android.publish(TaskEvent::Updated(notes));
     running.android.publish(TaskEvent::Frames {
         task_id: 1,
         display_id: 3,
@@ -1895,36 +1894,49 @@ fn fr4_the_wait_for_a_frame_ends_with_a_frame_the_windows_new_scale_makes_its_si
     running.wait_for("display 3 to reach task 1's window", || {
         sink.target(3, 1280, 720)
     });
-    let (width, height) = client_size(hwnd);
-    sink.frame(3, (width as u32, height as u32));
+    let client = client_size(hwnd);
+    let drawn = (client.0 as u32, client.1 as u32);
+    sink.frame(3, drawn);
     running.wait_for_opening(1, hwnd);
 
-    // Maximised, the window waits for a frame of its new size.
-    let before = running.android.requests.lock().unwrap().len();
-    unsafe { ShowWindow(hwnd as HWND, SW_MAXIMIZE) };
-    let (width, height) = client_size(hwnd);
-    let view = (width as u32, height as u32);
-    running.wait_for("the maximised size to reach the guest", || {
-        (resizes_since(&running, before, 1) == vec![(view, true)]).then_some(())
+    // The window moves to a monitor of twice the scale, as Windows tells it: it takes the size
+    // suggested for that monitor at once, and waits from then on for a frame of it. (A size
+    // the window holds, as a maximised one does, is not waited for this way.)
+    let dpi = 2 * unsafe { GetDpiForWindow(hwnd as HWND) }.max(96);
+    let view = to_window_size(drawn, scale_between(density_for_dpi(dpi), density));
+    assert_ne!(view, drawn);
+    let (window, _) = window_and_work_area(hwnd);
+    let suggested = RECT {
+        left: window.left,
+        top: window.top,
+        right: window.right - client.0 + view.0 as i32,
+        bottom: window.bottom - client.1 + view.1 as i32,
+    };
+    // SAFETY: a window of this process, which reads the rectangle before the call returns.
+    unsafe {
+        SendMessageW(
+            hwnd as HWND,
+            WM_DPICHANGED,
+            (dpi << 16 | dpi) as usize,
+            std::ptr::from_ref(&suggested) as isize,
+        )
+    };
+    assert_eq!(
+        client_size(hwnd),
+        (view.0 as i32, view.1 as i32),
+        "the window did not take the size suggested for the monitor"
+    );
+
+    // The frame on the screen fills the window once the window hears its new scale, and the
+    // app has no reason to draw another. The window manager says the scale when it hears of the
+    // monitor, which the window tells it before its size.
+    running.wait_for("the window manager to take the size on the monitor", || {
+        let sizes = running.sizes.lock().unwrap();
+        sizes
+            .iter()
+            .any(|(id, size, _)| (*id, *size) == (1, view))
+            .then_some(())
     });
-
-    // The app's frame that fills the window comes while its scale is not known: 1:1, it is
-    // smaller than the window, and the wait goes on.
-    let density = density_for_dpi(unsafe { GetDpiForWindow(hwnd as HWND) }.max(96));
-    let scale = scale_between(density, density / 2);
-    let drawn = to_task_size(view, scale);
-    assert_ne!(drawn, view);
-    assert_ne!(to_window_size(drawn, (1, 1)), view);
-    sink.target(3, drawn.0, drawn.1)
-        .expect("a texture for the maximised size");
-    sink.frame(3, drawn);
-
-    // The guest says at which density the task draws: the frame on the screen fills the
-    // window, and the app has no reason to draw another.
-    notes.density_dpi = density / 2;
-    notes.bounds.right = notes.bounds.left + drawn.0 as i32;
-    notes.bounds.bottom = notes.bounds.top + drawn.1 as i32;
-    running.android.publish(TaskEvent::Updated(notes));
 
     // The window takes its messages in order, so it had the scale before it closed. A closing
     // window says how many of its waits ended.
@@ -1934,7 +1946,7 @@ fn fr4_the_wait_for_a_frame_ends_with_a_frame_the_windows_new_scale_makes_its_si
     let _ = std::fs::remove_file(&path);
     assert!(
         log.contains("a task window closed after 1 resizes"),
-        "the wait for the maximised size did not end with the frame that fills the window:\n{log}"
+        "the wait for the monitor's size did not end with the frame that fills the window:\n{log}"
     );
 }
 
