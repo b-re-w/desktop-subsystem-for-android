@@ -212,6 +212,42 @@ fn nfr1_fresh_pages_come_without_the_process() {
     assert_eq!(g.read(second), Some([0; 8]));
 }
 
+/// A new process shares all that this one has: no page may be written then, those of the pool with the
+/// others, and the process is asked for the pool's alone.
+#[test]
+fn nfr1_a_process_that_is_shared_is_asked_only_for_what_is_the_pools() {
+    if host_lets() != Some(true) {
+        return;
+    }
+    let mut g = guest(true);
+    for index in 0..40 {
+        let access = if index % 2 == 0 { BOTH } else { Access::READ };
+        let to = own(g.page(index), 1, index * PAGE, access);
+        g.space.apply([to]).unwrap();
+    }
+    let shared = Change::Map {
+        guest: g.page(7),
+        pages: 1,
+        at: 45 * PAGE,
+        access: BOTH,
+    };
+    g.space.apply([shared]).unwrap();
+    assert!(g.write(g.page(7), [1; 8]) && g.write(g.page(38), [2; 8]));
+    let all = Change::ReadOnly {
+        guest: g.page(0),
+        pages: GUEST / PAGE,
+    };
+    assert_eq!(g.asks(&[all]), 1);
+    for index in 0..40 {
+        assert!(!g.write(g.page(index), [3; 8]), "page {index}");
+        assert!(g.read(g.page(index)).is_some());
+    }
+    // The first write to a page that is no longer shared.
+    assert_eq!(g.asks(&[own(g.page(38), 1, 38 * PAGE, BOTH)]), 0);
+    assert_eq!(g.read(g.page(38)), Some([2; 8]));
+    assert!(g.write(g.page(38), [4; 8]) && !g.write(g.page(36), [4; 8]));
+}
+
 /// A page that something else takes the place of, and one that goes for good, take one call to the host.
 #[test]
 fn nfr1_what_is_mapped_over_or_dropped_is_not_unmapped_first() {
@@ -338,7 +374,7 @@ fn fr49_a_guest_finds_the_same_however_its_memory_is_changed() {
             let page = random.below(POOL / PAGE);
             let to = random.below(pages);
             let access = accesses[random.below(accesses.len() as u64) as usize];
-            let what = random.below(10);
+            let what = random.below(11);
             // Several pages side by side, each as the first.
             let count = match random.below(4) {
                 0 => 1 + random.below(6),
@@ -388,6 +424,11 @@ fn fr49_a_guest_finds_the_same_however_its_memory_is_changed() {
                     at: page * PAGE,
                     own: page * PAGE,
                 }),
+                // As when a new process shares the memory: whatever is there.
+                10 => Some(Change::ReadOnly {
+                    guest,
+                    pages: (pages - to).min(count * 8),
+                }),
                 _ => None,
             };
             if change(0).is_none() {
@@ -409,6 +450,7 @@ fn fr49_a_guest_finds_the_same_however_its_memory_is_changed() {
                     }
                 }
                 5 | 6 => mapped_over(&mut known),
+                10 => {}
                 7 => known[run].iter_mut().for_each(|it| it.own = false),
                 8 => {
                     for (index, it) in known[run].iter_mut().enumerate() {

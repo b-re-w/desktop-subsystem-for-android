@@ -30,6 +30,11 @@ pub type Offered = Box<dyn FnOnce() -> Option<Outside> + Send>;
 /// The bytes whose entries are one page of the host's page tables.
 const TABLE: u64 = 512 * PAGE;
 
+/// Pages whose right to write changes are one request to the host with those up to so many bytes
+/// further on, if what is between has nothing to lose by it. To look at as many pages takes the host
+/// less than another request does.
+const NEAR: u64 = 64 * PAGE;
+
 static ZEROS: [u8; PAGE as usize] = [0; PAGE as usize];
 
 /// What the pages of a mapping are that is looked after.
@@ -57,8 +62,8 @@ impl Along for How {
 enum Due {
     /// Pages of zeros come, to be written or not.
     Zeros { write: bool },
-    /// The pages may be written.
-    Open,
+    /// The pages may be written, or not any more. Others in between are not there or are so already.
+    Rights { write: bool },
 }
 
 /// The calls of an address space, some of them made from here.
@@ -71,8 +76,6 @@ pub struct Looked {
     more: bool,
     pages: Ranges<How>,
     due: Vec<(u64, u64, Due)>,
-    /// The process was asked for calls that may not have been made yet.
-    asked: bool,
 }
 
 /// Whether two runs of bytes have one in common.
@@ -124,13 +127,11 @@ impl Looked {
             more: true,
             pages: Ranges::default(),
             due: Vec::new(),
-            asked: false,
         }
     }
 
     /// Has the process make every call it was asked for, then does what is due from here.
     fn settle(&mut self) -> Result<()> {
-        self.asked = false;
         self.inner.finish()?;
         let due = std::mem::take(&mut self.due);
         let Some(outside) = &self.outside else {
@@ -145,7 +146,7 @@ impl Looked {
                 }
                 Due::Zeros { write: false } => (0..len / PAGE)
                     .try_for_each(|page| outside.put(at + page * PAGE, &ZEROS, false)),
-                Due::Open => whole_or_by_page(at, len, |at, len| outside.writable(at, len, true)),
+                Due::Rights { write } => self.change_rights(outside, at, len, write),
             };
             done.map_err(|error| failed(error, &format!("{what:?}"), at, len))?;
         }
@@ -170,6 +171,52 @@ impl Looked {
         self.due.push((at, len, what));
     }
 
+    fn change_rights(&self, outside: &Outside, at: u64, len: u64, write: bool) -> Result<()> {
+        match outside.writable(at, len, write) {
+            // More than one of the host's mappings: the pages alone, and not what is between them.
+            Err(error) if error.raw_os_error() == Some(libc::ENOENT) => {}
+            done => return done,
+        }
+        let mut next = at;
+        while let Some((start, part, how)) = self.part(at, len, next) {
+            next = start + part;
+            if how.is_some_and(|how| how != How::Missing) {
+                whole_or_by_page(start, part, |at, len| outside.writable(at, len, write))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The pages from `at` may be written, or not any more, once the process made its calls.
+    fn due_rights(&mut self, at: u64, len: u64, write: bool) {
+        let what = Due::Rights { write };
+        if let Some(&(from, before, last)) = self.due.last() {
+            let end = from + before;
+            if last == what && end <= at && at - end <= NEAR && self.are_so(end, at, write) {
+                self.due.pop();
+                self.due.push((from, at + len - from, what));
+                return;
+            }
+        }
+        self.due.push((at, len, what));
+    }
+
+    /// Whether all that is between two addresses is looked after, and is not there or has the right to
+    /// write already as `write` says.
+    fn are_so(&self, from: u64, to: u64, write: bool) -> bool {
+        let so = if write { How::Open } else { How::Closed };
+        let mut next = from;
+        while next < to {
+            match self.part(from, to - from, next) {
+                Some((start, part, Some(how))) if how == so || how == How::Missing => {
+                    next = start + part;
+                }
+                _ => return false,
+            }
+        }
+        true
+    }
+
     /// The pages from `at` are `how` now, one run with those beside them that are too.
     fn mark(&mut self, at: u64, len: u64, how: How) {
         self.pages.cut(at, len / PAGE);
@@ -190,12 +237,6 @@ impl Looked {
         Some((start, pages * PAGE, how))
     }
 
-    /// The process has other calls to make for the pages next, so it makes this one too.
-    fn ask_protect(&mut self, at: u64, len: u64, access: Access) -> Result<()> {
-        self.asked = true;
-        self.inner.protect(at, len, access)
-    }
-
     /// Whether pages have `access` with the rights every looked after mapping has, and what can be
     /// changed from here.
     fn usual(&self, access: Access) -> bool {
@@ -206,19 +247,13 @@ impl Looked {
     /// Has no page be at the pages from `at`, which are `how`, and the mapping there be as it was first.
     fn vacate(&mut self, at: u64, len: u64, how: How) -> Result<()> {
         if how != How::Missing {
-            self.asked = true;
             self.inner.empty(at, len)?;
         }
         if matches!(how, How::Aside { .. }) {
-            self.ask_protect(at, len, Access::READ_WRITE)?;
+            self.inner.protect(at, len, Access::READ_WRITE)?;
         }
         self.mark(at, len, How::Missing);
         Ok(())
-    }
-
-    fn ask_map(&mut self, at: u64, len: u64, access: Access, shows: Shows) -> Result<()> {
-        self.asked = true;
-        self.inner.map(at, len, access, shows)
     }
 
     fn map_nothing(&mut self, at: u64, len: u64) -> Result<()> {
@@ -229,7 +264,7 @@ impl Looked {
                 next = start + part;
                 if how.is_some_and(|how| how != How::Missing) {
                     self.pages.cut(at, len / PAGE);
-                    return self.ask_map(at, len, NO_ACCESS, Shows::Nothing);
+                    return self.inner.map(at, len, NO_ACCESS, Shows::Nothing);
                 }
             }
         }
@@ -238,7 +273,7 @@ impl Looked {
             next = start + part;
             match how {
                 Some(how) => self.vacate(start, part, how)?,
-                None => self.ask_map(start, part, NO_ACCESS, Shows::Nothing)?,
+                None => self.inner.map(start, part, NO_ACCESS, Shows::Nothing)?,
             }
         }
         Ok(())
@@ -249,7 +284,7 @@ impl Looked {
         while let Some((start, part, how)) = self.part(at, len, next) {
             next = start + part;
             let Some(how) = how else {
-                self.ask_map(start, part, access, Shows::Fresh)?;
+                self.inner.map(start, part, access, Shows::Fresh)?;
                 continue;
             };
             self.vacate(start, part, how)?;
@@ -259,7 +294,7 @@ impl Looked {
                 self.mark(start, part, if write { How::Open } else { How::Closed });
             } else {
                 // Its rights first, so that no thread meets the pages with others.
-                self.ask_protect(start, part, access)?;
+                self.inner.protect(start, part, access)?;
                 self.due(start, part, Due::Zeros { write: true });
                 self.mark(start, part, How::Aside { closed: false });
             }
@@ -273,20 +308,15 @@ impl Looked {
         let usual = self.usual(access);
         match how {
             How::Open | How::Closed if usual && how == wanted => return Ok(()),
-            How::Open | How::Closed if usual && !self.asked => {
-                if let Some(outside) = &self.outside {
-                    whole_or_by_page(at, len, |at, len| outside.writable(at, len, access.write))
-                        .map_err(|error| failed(error, &format!("{wanted:?}"), at, len))?;
-                }
+            How::Open | How::Closed if usual => {
+                self.due_rights(at, len, access.write);
                 self.mark(at, len, wanted);
                 return Ok(());
             }
-            // The process is asked for something already. They may be written once that is done.
-            How::Closed if usual => {}
-            _ => self.ask_protect(at, len, access)?,
+            _ => self.inner.protect(at, len, access)?,
         }
         if closed && access.write {
-            self.due(at, len, Due::Open);
+            self.due_rights(at, len, true);
         }
         let closed = closed && !access.write;
         let usual = access == Access::READ_WRITE;
@@ -311,7 +341,7 @@ impl Calls for Looked {
             Shows::Fresh => self.map_fresh(address, len, access),
             Shows::Pool(_) | Shows::Empty | Shows::File { .. } => {
                 self.pages.cut(address, len / PAGE);
-                self.ask_map(address, len, access, shows)
+                self.inner.map(address, len, access, shows)
             }
         }
     }
@@ -323,7 +353,7 @@ impl Calls for Looked {
             next = start + part;
             match how {
                 Some(how) => self.protect_part(start, part, access, how)?,
-                None => self.ask_protect(start, part, access)?,
+                None => self.inner.protect(start, part, access)?,
             }
         }
         Ok(())
@@ -336,7 +366,7 @@ impl Calls for Looked {
             next = start + part;
             // Where pages are looked after, a thread faults once one has left.
             if how.is_none() {
-                self.ask_protect(start, part, NO_ACCESS)?;
+                self.inner.protect(start, part, NO_ACCESS)?;
             }
         }
         Ok(())
@@ -346,14 +376,13 @@ impl Calls for Looked {
         self.settle_for(from, len)?;
         self.settle_for(to, len)?;
         self.pages.cut(to, len / PAGE);
-        self.asked = true;
         self.inner.move_pages(from, len, to)?;
         // What the pages leave is looked after still. Where they come to is not.
         let mut next = from;
         while let Some((start, part, how)) = self.part(from, len, next) {
             next = start + part;
             if matches!(how, Some(How::Aside { .. })) {
-                self.ask_protect(start, part, Access::READ_WRITE)?;
+                self.inner.protect(start, part, Access::READ_WRITE)?;
             }
             if how.is_some() {
                 self.mark(start, part, How::Missing);
@@ -364,19 +393,16 @@ impl Calls for Looked {
 
     fn empty(&mut self, address: u64, len: u64) -> Result<()> {
         self.settle_for(address, len)?;
-        self.asked = true;
         self.inner.empty(address, len)
     }
 
     fn save(&mut self, from: u64, len: u64, at: u64) -> Result<()> {
         self.settle_for(from, len)?;
-        self.asked = true;
         self.inner.save(from, len, at)
     }
 
     fn load(&mut self, at: u64, len: u64, to: u64) -> Result<()> {
         self.settle_for(to, len)?;
-        self.asked = true;
         self.inner.load(at, len, to)
     }
 
@@ -452,8 +478,93 @@ impl Calls for Looked {
     fn leave_all(&mut self) -> Result<()> {
         self.settle()?;
         for (at, pages, _) in std::mem::take(&mut self.pages).all() {
-            self.ask_map(at, pages * PAGE, NO_ACCESS, Shows::Nothing)?;
+            self.inner
+                .map(at, pages * PAGE, NO_ACCESS, Shows::Nothing)?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A process that makes every call it is asked for.
+    struct Makes;
+
+    impl Calls for Makes {
+        fn map(&mut self, _: u64, _: u64, _: Access, _: Shows) -> Result<()> {
+            Ok(())
+        }
+        fn protect(&mut self, _: u64, _: u64, _: Access) -> Result<()> {
+            Ok(())
+        }
+        fn move_pages(&mut self, _: u64, _: u64, _: u64) -> Result<()> {
+            Ok(())
+        }
+        fn empty(&mut self, _: u64, _: u64) -> Result<()> {
+            Ok(())
+        }
+        fn save(&mut self, _: u64, _: u64, _: u64) -> Result<()> {
+            Ok(())
+        }
+        fn load(&mut self, _: u64, _: u64, _: u64) -> Result<()> {
+            Ok(())
+        }
+        fn zero(&mut self, _: u64, _: u64) -> Result<()> {
+            Ok(())
+        }
+        fn give_file(&mut self, _: u32, _: RawFd) -> Result<()> {
+            Ok(())
+        }
+        fn take_file(&mut self, _: u32) -> Result<()> {
+            Ok(())
+        }
+        fn finish(&mut self) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    /// A process that has every other page read only takes one request when all of it becomes so.
+    #[test]
+    fn nfr1_rights_that_change_near_each_other_are_one_request() {
+        let Some(outside) = offered().filter(Outside::protects) else {
+            return;
+        };
+        let page = |index: u64| 0x10_0000 + index * PAGE;
+        let mut looked = Looked::new(Box::new(Makes), 0..u64::MAX, Box::new(|| None));
+        looked.outside = Some(outside);
+        looked.mark(page(0), 300 * PAGE, How::Open);
+        for index in (1..40).step_by(2) {
+            looked.mark(page(index), PAGE, How::Closed);
+        }
+        let closes = Due::Rights { write: false };
+        for index in (0..40).step_by(2) {
+            looked.protect(page(index), PAGE, Access::READ).unwrap();
+        }
+        assert_eq!(looked.due, [(page(0), 39 * PAGE, closes)]);
+
+        // Nothing is there in between, and then one that may be written and stays so.
+        looked.mark(page(40), PAGE, How::Missing);
+        looked.protect(page(41), PAGE, Access::READ).unwrap();
+        looked.protect(page(43), PAGE, Access::READ).unwrap();
+        let first = (page(0), 42 * PAGE, closes);
+        assert_eq!(looked.due, [first, (page(43), PAGE, closes)]);
+
+        // Nor is it one where nobody looks after the pages in between, or far on.
+        looked.pages.cut(page(44), 1);
+        looked.protect(page(45), PAGE, Access::READ).unwrap();
+        looked.mark(page(46), 200 * PAGE, How::Closed);
+        looked.protect(page(246), PAGE, Access::READ).unwrap();
+        assert_eq!(looked.due.len(), 4);
+        // Another change comes after them.
+        let opens = Due::Rights { write: true };
+        looked.protect(page(248), PAGE, Access::READ).unwrap();
+        looked.protect(page(200), PAGE, Access::READ_WRITE).unwrap();
+        assert_eq!(looked.due.last(), Some(&(page(200), PAGE, opens)));
+    }
+
+    fn offered() -> Option<Outside> {
+        crate::outside::offer().ok()
     }
 }
