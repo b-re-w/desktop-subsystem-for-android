@@ -39,7 +39,7 @@ on post-fs
 # inodes, 29 GiB on a 933 GiB /data, as a disk from an older build has it), but ext4 writes only
 # the part that holds used inodes. The rest was written with zeros after mount by the kernel's lazy init thread, or by an
 # online resize for the groups it added, and those zeros took room in the host's disk file.
-# /data is mounted with noinit_itable (fstab.dsa), so nothing zeroes them any more. Before /data is
+# /data is mounted with noinit_itable (fstab.dsa_hosted), so nothing zeroes them any more. Before /data is
 # mounted, dsa-channeld --data-itable gives back what an older disk already zeroed: it discards
 # the blocks past each group's used inodes and takes the group's zeroed mark off, then logs what
 # it gave back. A disk with nothing zeroed costs it a read of the group descriptors. It runs as

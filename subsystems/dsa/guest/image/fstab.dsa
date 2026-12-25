@@ -1,4 +1,4 @@
-# The guest's mount table, which the one a boot uses is made from (fstab.dsa_hosted).
+# What the guest's mount table (fstab.dsa_hosted) is made from; the image does not carry this file.
 # Android and its verified boot data are on the shared read-only system disk; misc, metadata and userdata are on the user's data disk.
 # First stage init creates /dev/block/by-name links only for the partitions listed here
 # with first_stage_mount.

@@ -686,11 +686,11 @@ jobs:
         run: |
           image="$RUNNER_TEMP/image"
           mkdir -p "$image"
-          for file in initrd.img system.vhdx data.vhdx; do
+          for file in initrd.img system.vhdx; do
             head -c 4096 /dev/zero > "$image/$file"
           done
           head -c 4096 /dev/zero > "$RUNNER_TEMP/vmlinux"
-          echo '{"version": "0-ci", "arch": "arm64", "kernel_cmdline": "init=/init", "files": {"system.vhdx": {}, "data.vhdx": {}}}' > "$image/image.json"
+          echo '{"version": "0-ci", "arch": "arm64", "kernel_cmdline": "init=/init", "files": {"system.vhdx": {}}}' > "$image/image.json"
           config="$RUNNER_TEMP/dsa-hostd.json"
           echo "{\"image_dir\": \"$image\", \"kernel_process\": {\"program\": \"$PWD/target/release/dsa-kernel\", \"kernel\": \"$RUNNER_TEMP/vmlinux\"}}" > "$config"
           target/release/dsa-hostd check "$config" | tee "$RUNNER_TEMP/check"

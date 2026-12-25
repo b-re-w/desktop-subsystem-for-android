@@ -7,7 +7,7 @@
 //! - the system disk is the host's uncompressed copy of the image's
 //!   ([`crate::direct_mapped_disk`]), checked against the hash `image.json` gives. Its
 //!   read-only partitions mount with `dax=always` from the image's mount table for that copy
-//!   (`"direct_mapped"` in `image.json`), the one the direct-mapped mode of a VM uses;
+//!   (`"direct_mapped"` in `image.json`);
 //! - the user's add-on disk ([`crate::addon_disk`]), while it holds an add-on, is a read-only
 //!   disk of its own ([`with_addon_disk`]). It is a file with a partition table, which the
 //!   kernel reads, and each image is mounted from its partition with `dax=always`, as the
@@ -75,9 +75,9 @@ pub fn version_file(disk: &std::path::Path) -> std::path::PathBuf {
     disk.with_extension(VERSION_EXTENSION)
 }
 
-/// Words of an image's command line that are a VM's alone: its serial console. The kernel's
-/// own console is its process's output, which the host reads.
-const VM_ONLY_WORDS: [&str; 3] = ["console=", "8250.nr_uarts=", "earlycon"];
+/// Words of a serial console, which an image made while the VM still ran carries. The kernel's own
+/// console is its process's output, which the host reads.
+const SERIAL_CONSOLE_WORDS: [&str; 3] = ["console=", "8250.nr_uarts=", "earlycon"];
 
 /// The partitions of the user's disk of `bytes` bytes, as the command line's partition list
 /// gives them (`data:<size>@<offset>(<name>),...`).
@@ -97,8 +97,8 @@ pub fn data_partitions(bytes: u64) -> Result<String, String> {
 }
 
 /// The image's partition list for its system disk (`<disk>:<partitions>`), with the disk given
-/// the kernel's name for it and each partition its name alone: a VM names the disk by its GUID
-/// and a partition by its name and GUID, which the kernel here does not read.
+/// the kernel's name for it and each partition its name alone: the image's list names the disk by its
+/// GUID and a partition by its name and GUID, which the kernel does not read.
 fn system_partitions(list: &str, super_bytes: u64) -> Result<String, String> {
     let disk = list
         .split(';')
@@ -150,7 +150,10 @@ pub fn kernel_cmdline(
     let partitions = format!("{PARTITIONS_KEY}=");
     let (mut has_devices, mut has_suffix, mut has_partitions) = (false, false, false);
     for word in image_cmdline.split_whitespace() {
-        if VM_ONLY_WORDS.iter().any(|vm| word.starts_with(vm)) {
+        if SERIAL_CONSOLE_WORDS
+            .iter()
+            .any(|serial| word.starts_with(serial))
+        {
             continue;
         }
         if word.starts_with(&devices) {
@@ -158,7 +161,7 @@ pub fn kernel_cmdline(
             words.push(format!("{devices}{PLATFORM_DEVICE}"));
         } else if word.starts_with(&suffix) {
             has_suffix = true;
-            words.push(format!("{suffix}{}", support.hosted_fstab()));
+            words.push(format!("{suffix}{}", support.hosted_fstab_suffix));
         } else if let Some(list) = word.strip_prefix(&partitions) {
             if has_partitions {
                 continue;
@@ -180,7 +183,7 @@ pub fn kernel_cmdline(
         words.push(format!("{devices}{PLATFORM_DEVICE}"));
     }
     if !has_suffix {
-        words.push(format!("{suffix}{}", support.hosted_fstab()));
+        words.push(format!("{suffix}{}", support.hosted_fstab_suffix));
     }
     Ok(words.join(" "))
 }
@@ -278,7 +281,6 @@ mod tests {
 
     fn support() -> ImageSupport {
         ImageSupport {
-            fstab_suffix: "dsa_dax".into(),
             system_disk: SystemDisk {
                 format: 1,
                 bytes: 2304 << 20,
@@ -286,7 +288,7 @@ mod tests {
                 super_bytes: 2048 << 20,
             },
             verified_partitions: vec!["odm".into()],
-            hosted_fstab_suffix: Some("dsa_hosted".into()),
+            hosted_fstab_suffix: "dsa_hosted".into(),
         }
     }
 
@@ -322,27 +324,17 @@ mod tests {
 
     #[test]
     fn nfr1_a_hosted_boot_mounts_with_the_table_that_has_no_swap() {
-        // The guest's memory is the host's: the image's table for this boot has no zram, and an
-        // image from before that table boots with the direct-mapped mode's.
+        // The guest's memory is the host's: the image's table for this boot has no zram.
         let line = kernel_cmdline(IMAGE, &support(), "s.img", 8 << 30).unwrap();
         assert_eq!(line.matches("androidboot.fstab_suffix=").count(), 1);
         assert!(
             line.contains(" androidboot.fstab_suffix=dsa_hosted "),
             "{line}"
         );
-        let older = ImageSupport {
-            hosted_fstab_suffix: None,
-            ..support()
-        };
-        let line = kernel_cmdline(IMAGE, &older, "s.img", 8 << 30).unwrap();
-        assert!(
-            line.contains(" androidboot.fstab_suffix=dsa_dax "),
-            "{line}"
-        );
     }
 
     #[test]
-    fn fr51_a_hosted_boot_leaves_out_the_vms_serial_console() {
+    fn fr51_a_hosted_boot_leaves_out_a_serial_console() {
         let line = kernel_cmdline(IMAGE, &support(), "s.img", 8 << 30).unwrap();
         assert!(!line.contains("console="), "{line}");
         assert!(!line.contains("8250."), "{line}");

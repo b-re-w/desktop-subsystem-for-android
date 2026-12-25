@@ -101,10 +101,15 @@ class ImageLayoutTests(unittest.TestCase):
         self.assertIn("discard", metadata[3].split(","))
         # statfs counts every block in use on both, their own metadata too.
         self.assertIn("minixdf", metadata[3].split(","))
-        # The direct-mapped mode's table keeps the same options.
-        mapped = make_image.direct_mapped_fstab(fstab)
-        self.assertIn(" ".join(data), mapped)
-        self.assertIn(" ".join(metadata), mapped)
+        # The boot's table keeps the same options, /data's on the ext4 under the kernel's /data.
+        hosted = make_image.hosted_fstab(fstab)
+        self.assertIn(self._lower(data), hosted)
+        self.assertIn(" ".join(metadata), hosted)
+
+    @staticmethod
+    def _lower(data):
+        """The entry of userdata's ext4 in the boot's table, for /data's fields in fstab.dsa."""
+        return " ".join([data[0], make_image.HOSTED_DATA_LOWER, *data[2:]])
 
     # The fstab flag by which each release's fs_mgr sets /data's reserved blocks at each mount
     # (tune_reserved_size: tune2fs -r and -g reserved_disk, at most 2% of the file system), as
@@ -121,7 +126,7 @@ class ImageLayoutTests(unittest.TestCase):
                          "say how every supported Android release's fs_mgr spells the reserved size")
         fstab = Path(__file__).with_name("fstab.dsa").read_text()
         data = next(line.split() for line in fstab.splitlines() if " /data " in line and not line.startswith("#"))
-        self.assertIn(" ".join(data), make_image.direct_mapped_fstab(fstab))
+        self.assertIn(" ".join([data[0], make_image.HOSTED_DATA_LOWER, *data[2:]]), make_image.hosted_fstab(fstab))
         for android, flag in self.RESERVED_SIZE_BY_ANDROID.items():
             with self.subTest(android=android):
                 self.assertIn(f"{flag}128M", data[4].split(","), f"Android {android}'s fs_mgr reserves 1% of /data")
@@ -144,7 +149,7 @@ class ImageLayoutTests(unittest.TestCase):
         fstab = Path(__file__).with_name("fstab.dsa").read_text()
         data = next(line.split() for line in fstab.splitlines() if " /data " in line and not line.startswith("#"))
         self.assertIn("noinit_itable", data[3].split(","))
-        self.assertIn(" ".join(data), make_image.direct_mapped_fstab(fstab))
+        self.assertIn(" ".join([data[0], make_image.HOSTED_DATA_LOWER, *data[2:]]), make_image.hosted_fstab(fstab))
         rc = (here / "dsa-channeld.rc").read_text()
         helper = rc[rc.index("service dsa_data_itable"):]
         helper = helper[:helper.index("\n\n")]
@@ -330,7 +335,7 @@ class ImageLayoutTests(unittest.TestCase):
         fstab = Path(__file__).with_name("fstab.dsa").read_text()
         data = next(line.split() for line in fstab.splitlines() if " /data " in line and not line.startswith("#"))
         self.assertIn("minixdf", data[3].split(","))
-        self.assertIn(" ".join(data), make_image.direct_mapped_fstab(fstab))
+        self.assertIn(" ".join([data[0], make_image.HOSTED_DATA_LOWER, *data[2:]]), make_image.hosted_fstab(fstab))
 
     def test_fr32_a_root_helper_reads_the_android_id_google_play_services_keep(self):
         # Google Play services refuse their gservices provider to the agent and keep the ID in a
@@ -668,7 +673,9 @@ class ImageLayoutTests(unittest.TestCase):
 
     def test_fr1_selects_vendor_apexes_without_the_cuttlefish_launcher(self):
         cmdline = make_image.kernel_cmdline(f"blkdevparts={make_image.SYSTEM_DISK_GUID}:1@0(misc)")
-        self.assertIn("androidboot.boot_devices=vmbus", cmdline)
+        # Where the disks are, their table, the boot's verified state and the console are the
+        # host's to say at each boot.
+        self.assertEqual([w for w in cmdline.split() if w.startswith(make_image.HOST_GIVEN_WORDS)], [])
         self.assertNotIn("androidboot.boot_part_uuid", cmdline)
         self.assertIn(
             "androidboot.vendor.apex.com.android.hardware.gatekeeper=com.android.hardware.gatekeeper.nonsecure",
@@ -700,7 +707,7 @@ class ImageLayoutTests(unittest.TestCase):
             "super": (100 << 20, 1536 << 20),
         }
         self.assertEqual(
-            make_image.command_line_partitions(layout, {"misc": make_image.MISC_UUID}),
+            make_image.command_line_partitions(layout, {"misc": "811d3bbb-a7ff-437a-857f-f54af996b190"}),
             f"blkdevparts={make_image.SYSTEM_DISK_GUID}:1048576@1048576(misc:811d3bbb-a7ff-437a-857f-f54af996b190),"
             "1048576@69206016(vbmeta_a),1610612736@104857600(super)",
         )
@@ -713,7 +720,7 @@ class ImageLayoutTests(unittest.TestCase):
         self.assertEqual(make_image.kernel_disk_names(cmdline), [])
         self.assertRegex(make_image.SYSTEM_DISK_GUID,
                          r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
-        self.assertNotIn(make_image.SYSTEM_DISK_GUID, (make_image.SUPER_UUID, make_image.MISC_UUID))
+        self.assertNotEqual(make_image.SYSTEM_DISK_GUID, make_image.SUPER_UUID)
 
     def test_fr1_the_system_disk_gpt_carries_the_guid_the_command_line_names(self):
         calls = []
@@ -1208,23 +1215,19 @@ class ImageLayoutTests(unittest.TestCase):
             )
 
 
-    def test_fr1_two_disk_layout_separates_system_and_data_partitions(self):
+    def test_fr1_the_system_disk_holds_no_partition_android_writes(self):
+        # The system disk is read only. misc (into which the boot control HAL writes the boot state,
+        # and aborts when it cannot), metadata and userdata are on the user's disk, which the host
+        # makes: the image carries no template of one.
         system_partitions = [name for name, _ in make_image.SYSTEM_SMALL_PARTITIONS]
         self.assertIn("vbmeta_a", system_partitions)
         self.assertIn("boot_a", system_partitions)
-        self.assertNotIn("metadata", system_partitions)
-        self.assertNotIn("userdata", system_partitions)
-
-        data_partitions = [name for name, _ in make_image.DATA_PARTITIONS]
-        self.assertEqual(data_partitions, ["misc", "metadata", "userdata"])
-
-    def test_fr1_misc_is_on_the_writable_data_disk(self):
-        # The boot control HAL writes the boot state into misc and aborts when it cannot,
-        # and the system disk is attached read-only.
-        system_partitions = [name for name, _ in make_image.SYSTEM_SMALL_PARTITIONS]
-        self.assertNotIn("misc", system_partitions)
-        self.assertIn("misc", [name for name, _ in make_image.DATA_PARTITIONS])
-
+        for name in ("misc", "metadata", "userdata"):
+            self.assertNotIn(name, system_partitions)
+        boot = (Path(make_image.__file__).parents[2] / "host" / "core" / "src" / "hosted_boot.rs").read_text()
+        for name in ("(misc)", "(metadata)", "(userdata)"):
+            self.assertIn(name, boot)
+        self.assertIn('files = ["system.vhdx", "initrd.img"]', Path(make_image.__file__).read_text())
 
     def test_pr3_kernel_cmdline_selects_guest_graphics_stack(self):
         cmdline = make_image.kernel_cmdline(f"blkdevparts={make_image.SYSTEM_DISK_GUID}:1@0(misc)")
@@ -1644,10 +1647,9 @@ class ImageLayoutTests(unittest.TestCase):
             self.assertNotIn("ro.opengles.version=196608", props)
         self.assertIn("ro.opengles.version=196610\n",
                       make_image.edit_props("ro.debuggable=1\n", vendor=True, network=True))
-        for arch in sorted(make_image.ARCHES):
-            for hwcomposer in [False, True]:
-                cmdline = make_image.kernel_cmdline("", hwcomposer=hwcomposer, arch=arch)
-                self.assertIn("androidboot.opengles.version=196610", cmdline.split())
+        for hwcomposer in [False, True]:
+            cmdline = make_image.kernel_cmdline("", hwcomposer=hwcomposer)
+            self.assertIn("androidboot.opengles.version=196610", cmdline.split())
 
     def test_fr4_android_starts_at_the_main_monitors_density(self):
         # Image test run 42562909966: without ro.sf.lcd_density SurfaceFlinger fell back to
@@ -3434,6 +3436,8 @@ class ImageLayoutTests(unittest.TestCase):
                 text=True,
             )
             self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("the kernel command line says console=ttyS0, which is the host's to give", proc.stdout)
+            self.assertIn("system.vhdx is missing", proc.stdout)
             self.assertIn("vulkan.ranchu.so is missing", proc.stdout)
             self.assertIn("libOpenglSystemCommon.so is missing", proc.stdout)
             self.assertIn("androidboot.hardware.gltransport=hvsocket", proc.stdout)
@@ -3679,17 +3683,20 @@ class GuestMemoryTests(unittest.TestCase):
         # Wi-Fi itself stays: apps see the host's network as a Wi-Fi network.
         self.assertNotIn('<unavailable-feature name="android.hardware.wifi" />', xml)
 
-    def test_nfr1_the_direct_mapped_table_maps_the_logical_partitions_without_verity(self):
-        # The host's direct-mapped mode attaches the system disk as persistent memory; erofs maps
-        # the files with dax=always, which dm-verity cannot pass through, so those entries lose
-        # their verity flags and nothing else changes.
+    def test_nfr1_a_boot_maps_the_logical_partitions_without_verity_and_swaps_nothing(self):
+        # The kernel maps the system disk's files from the host's cache; erofs does so with
+        # dax=always, which dm-verity cannot pass through, so those entries lose their verity flags
+        # and nothing else changes. /data is the kernel's hosted_data over userdata's ext4
+        # (test_fr51_...hosted_data below).
         fstab = (Path(make_image.__file__).with_name("fstab.dsa")).read_text()
-        mapped = make_image.direct_mapped_fstab(fstab)
-        normal = [line.split() for line in fstab.splitlines() if line and not line.startswith("#")]
-        changed = [line.split() for line in mapped.splitlines() if line and not line.startswith("#")]
-        self.assertEqual(len(normal), len(changed))
+        hosted = make_image.hosted_fstab(fstab)
+        entries = [line.split() for line in hosted.splitlines() if line and not line.startswith("#")]
+        normal = [line.split() for line in fstab.splitlines()
+                  if line and not line.startswith("#") and line.split()[1] != "/data"]
+        others = [e for e in entries if make_image.HOSTED_DATA_LOWER not in e[:2]]
+        self.assertEqual(len(normal), len(others))
         logical = 0
-        for before, after in zip(normal, changed):
+        for before, after in zip(normal, others):
             self.assertEqual(before[:3], after[:3])
             if before[0] in make_image.DIRECT_MAPPED_VERIFIED:
                 # odm keeps dm-verity, so first stage init still checks the verified boot data.
@@ -3697,55 +3704,44 @@ class GuestMemoryTests(unittest.TestCase):
             elif "logical" in before[4].split(","):
                 logical += 1
                 self.assertEqual(after[3].split(","), before[3].split(",") + ["dax=always"], before[1])
-                self.assertFalse([f for f in after[4].split(",") if f.split("=")[0] in ("avb", "avb_keys")],
-                                 before[1])
                 self.assertEqual([f for f in before[4].split(",") if f.split("=")[0] not in ("avb", "avb_keys")],
                                  after[4].split(","), before[1])
             else:
-                # /data, /metadata, misc and the verified boot data of the boot partitions.
+                # /metadata, misc and the verified boot data of the boot partitions.
                 self.assertEqual(before, after)
         self.assertGreaterEqual(logical, 6)
-        # Every image carries it beside fstab.dsa, in the partition and the first stage ramdisk.
-        with tempfile.TemporaryDirectory() as tmp, self._modify(Path(tmp)) as archive:
-            names = set(archive.namelist())
-            for directory in make_image.FSTAB_DIRS:
-                self.assertEqual(archive.read(directory + "fstab.dsa_dax").decode(), mapped)
-            self.assertIn("vendor/etc/fstab.dsa_dax 0 0 644 capabilities=0x0",
-                          archive.read("META/vendor_filesystem_config.txt").decode())
-            self.assertEqual(make_image.direct_mapped_problems(names, archive.read,
-                                                               make_image.direct_mapped_entry(False)), [])
-        self.assertEqual(make_image.direct_mapped_entry(True),
-                         {"fstab_suffix": "dsa_dax", "uncompressed_erofs": True,
-                          "verified_partitions": ["odm"], "hosted_fstab_suffix": "dsa_hosted"})
-
-    def test_nfr1_a_boot_on_the_kernel_process_mounts_as_the_direct_mapped_mode_without_swap(self):
-        # The kernel that is a program of the host reads the same uncompressed copy of the system
-        # disk, so its table is the direct-mapped mode's: odm still verified. Its memory is the
-        # host's, so there is no zram swap to keep a second, compressed copy of it. /data is the
-        # kernel's hosted_data over userdata's ext4 (test_fr51_...hosted_data below).
-        fstab = (Path(make_image.__file__).with_name("fstab.dsa")).read_text()
-        mapped = make_image.direct_mapped_fstab(fstab)
-        hosted = make_image.hosted_fstab(fstab)
-        entries = [line.split() for line in hosted.splitlines() if line and not line.startswith("#")]
+        # The guest's memory is the host's, so there is no zram swap to keep a second, compressed
+        # copy of it.
         self.assertEqual([e for e in entries if e[2] == "swap"], [])
-        others = [e for e in entries if make_image.HOSTED_DATA_LOWER not in e[:2]]
-        self.assertEqual(others, [line.split() for line in mapped.splitlines()
-                                  if line and not line.startswith("#") and line.split()[2] != "swap"
-                                  and line.split()[1] != "/data"])
-        odm = [e for e in entries if e[0] == "odm"]
-        self.assertTrue(odm and all("avb" in e[4].split(",") for e in odm))
+        swapping = make_image.hosted_fstab(fstab + "/dev/block/zram0 none swap defaults zramsize=50%\n")
+        self.assertNotIn("zram0", swapping)
+        # Every image carries it in the partition and the first stage ramdisk, and no other table of
+        # DSA's: fstab.dsa and fstab.dsa_dax were a VM's.
         with tempfile.TemporaryDirectory() as tmp, self._modify(Path(tmp)) as archive:
             names = set(archive.namelist())
             for directory in make_image.FSTAB_DIRS:
                 self.assertEqual(archive.read(directory + "fstab.dsa_hosted").decode(), hosted)
-            self.assertIn("vendor/etc/fstab.dsa_hosted 0 0 644 capabilities=0x0",
-                          archive.read("META/vendor_filesystem_config.txt").decode())
+            self.assertEqual({n.rsplit("/", 1)[-1] for n in names if "/fstab.dsa" in n}, {"fstab.dsa_hosted"})
+            config = archive.read("META/vendor_filesystem_config.txt").decode()
+            self.assertEqual([line for line in config.splitlines() if "fstab.dsa" in line],
+                             ["vendor/etc/fstab.dsa_hosted 0 0 644 capabilities=0x0"])
             self.assertEqual(make_image.direct_mapped_problems(names, archive.read,
-                                                               make_image.direct_mapped_entry(False)), [])
+                                                               make_image.direct_mapped_entry()), [])
             # No table swaps: the guest has no zram.
             rc = archive.read("VENDOR/etc/init/dsa-memory.rc").decode()
         commands = [line.strip() for line in rc.splitlines() if line.strip() and not line.lstrip().startswith("#")]
         self.assertFalse([c for c in commands if "zram0" in c or c.startswith("swapon_all")], commands)
+        self.assertEqual(make_image.direct_mapped_entry(),
+                         {"verified_partitions": ["odm"], "hosted_fstab_suffix": "dsa_hosted"})
+
+    @staticmethod
+    def _tables(hosted):
+        """An image's files with `hosted` as its mount table, in both places a boot reads it."""
+        return {directory + "fstab.dsa_hosted": hosted.encode() for directory in make_image.FSTAB_DIRS}
+
+    def _table_problems(self, files, entry=None):
+        return make_image.direct_mapped_problems(set(files), files.__getitem__,
+                                                 entry or make_image.direct_mapped_entry())
 
     def test_fr51_the_kernels_data_is_told_when_androids_checkpoint_is_committed(self):
         # After an update Android can go back to the /data of before (checkpoint=block): the kernel
@@ -3823,103 +3819,51 @@ class GuestMemoryTests(unittest.TestCase):
         source = Path(make_image.__file__).read_text()
         self.assertIn('plat_patched += "\\n" + HOSTED_DATA_POLICY.read_text()', source)
         # check-image's guard: a table for the kernel whose /data is not hosted_data.
-        files = {"VENDOR/etc/fstab.dsa": fstab.encode(),
-                 "VENDOR/etc/fstab.dsa_dax": make_image.direct_mapped_fstab(fstab).encode(),
-                 "VENDOR/etc/fstab.dsa_hosted": make_image.hosted_fstab(fstab).encode()}
-        self.assertEqual(make_image.direct_mapped_problems(set(files), files.__getitem__,
-                                                           make_image.direct_mapped_entry(False)), [])
+        hosted = make_image.hosted_fstab(fstab)
+        self.assertEqual(self._table_problems(self._tables(hosted)), [])
+        problems = self._table_problems(self._tables(hosted.replace("/data hosted_data", "/data ext4")))
+        self.assertTrue(any("does not mount /data as hosted_data" in p for p in problems), problems)
 
-    def test_nfr1_check_image_refuses_a_kernel_process_table_that_swaps(self):
-        fstab = (Path(make_image.__file__).with_name("fstab.dsa")).read_text()
-        files = {"VENDOR/etc/fstab.dsa": fstab.encode(),
-                 "VENDOR/etc/fstab.dsa_dax": make_image.direct_mapped_fstab(fstab).encode(),
-                 "VENDOR/etc/fstab.dsa_hosted": make_image.direct_mapped_fstab(fstab).encode()}
-        problems = make_image.direct_mapped_problems(set(files), files.__getitem__,
-                                                     make_image.direct_mapped_entry(False))
-        self.assertTrue(any("fstab.dsa_hosted is not the kernel process's table" in p for p in problems), problems)
+    def test_nfr1_check_image_refuses_a_table_that_is_not_the_boots(self):
+        hosted = make_image.hosted_fstab((Path(make_image.__file__).with_name("fstab.dsa")).read_text())
+        for broken, says in [
+            (hosted + "/dev/block/zram0 none swap defaults zramsize=50%\n", "swaps"),
+            (hosted.replace("ro,dax=always", "ro", 1), "without dax=always"),
+            (hosted.replace("dax=always wait,logical", "dax=always wait,avb,logical", 1), "sets up dm-verity"),
+            # First stage init opens verified boot only for an entry it mounts with dm-verity; odm
+            # keeps its own, so the vbmeta images and the boot images' hashes are checked, and
+            # ro.boot.avb_version is set.
+            (hosted.replace("odm /odm erofs ro wait,logical,first_stage_mount,slotselect,avb,nofail",
+                            "odm /odm erofs ro wait,logical,first_stage_mount,slotselect,nofail"),
+             "does not verify /odm"),
+        ]:
+            with self.subTest(says=says):
+                self.assertNotEqual(broken, hosted)
+                problems = self._table_problems(self._tables(broken))
+                self.assertTrue(any("is not the table made from fstab.dsa" in p for p in problems), problems)
+                self.assertTrue(any(says in p for p in problems), problems)
+        files = self._tables(hosted)
         del files["VENDOR/etc/fstab.dsa_hosted"]
-        problems = make_image.direct_mapped_problems(set(files), files.__getitem__,
-                                                     make_image.direct_mapped_entry(False))
-        self.assertTrue(any("fstab.dsa_hosted is missing" in p for p in problems), problems)
+        self.assertEqual(self._table_problems(files),
+                         ["VENDOR/etc/fstab.dsa_hosted is missing, so a boot finds no mount table"])
 
-    def test_nfr1_the_direct_mapped_table_still_verifies_odm_so_vbmeta_is_checked(self):
-        # First stage init opens verified boot only for an entry it mounts with dm-verity; odm
-        # keeps its entry as it is, so the vbmeta images and the boot images' hashes are
-        # checked, and ro.boot.avb_version is set, as in a normal boot.
-        fstab = (Path(make_image.__file__).with_name("fstab.dsa")).read_text()
-        mapped = make_image.direct_mapped_fstab(fstab)
-        odm = [line.split() for line in mapped.splitlines() if line.startswith("odm ")]
-        self.assertEqual(len(odm), 2)
-        for fields in odm:
-            self.assertIn("avb", fields[4].split(","))
-            self.assertIn("first_stage_mount", fields[4].split(","))
-            self.assertNotIn("dax=always", fields[3].split(","))
-        broken = mapped.replace("odm /odm erofs ro wait,logical,first_stage_mount,slotselect,avb,nofail",
-                                "odm /odm erofs ro,dax=always wait,logical,first_stage_mount,slotselect,nofail")
-        files = {"VENDOR/etc/fstab.dsa": fstab.encode(), "VENDOR/etc/fstab.dsa_dax": broken.encode()}
-        problems = make_image.direct_mapped_problems(set(files), files.__getitem__,
-                                                     make_image.direct_mapped_entry(False))
-        self.assertTrue(any("does not verify /odm" in p for p in problems), problems)
+    def test_nfr1_check_image_refuses_the_mount_tables_of_a_vm(self):
+        # DSA 1.0 to 1.2 booted with fstab.dsa or fstab.dsa_dax and read their name in image.json.
+        hosted = make_image.hosted_fstab((Path(make_image.__file__).with_name("fstab.dsa")).read_text())
+        for name in ("fstab.dsa", "fstab.dsa_dax"):
+            files = {**self._tables(hosted), f"VENDOR/etc/{name}": b""}
+            self.assertEqual(self._table_problems(files), [f"VENDOR/etc/{name} is a mount table no boot uses"])
+        for entry in (None, {}, {**make_image.direct_mapped_entry(), "fstab_suffix": "dsa_dax"}):
+            files = self._tables(hosted)
+            self.assertEqual(len(make_image.direct_mapped_problems(set(files), files.__getitem__, entry)), 1)
 
     def test_nfr1_image_json_may_describe_the_hosts_copy_of_the_system_disk(self):
-        fstab = (Path(make_image.__file__).with_name("fstab.dsa")).read_text()
-        files = {"VENDOR/etc/fstab.dsa": fstab.encode(),
-                 "VENDOR/etc/fstab.dsa_dax": make_image.direct_mapped_fstab(fstab).encode(),
-                 "VENDOR/etc/fstab.dsa_hosted": make_image.hosted_fstab(fstab).encode()}
-        entry = make_image.direct_mapped_entry(False)
+        files = self._tables(make_image.hosted_fstab((Path(make_image.__file__).with_name("fstab.dsa")).read_text()))
+        entry = make_image.direct_mapped_entry()
         entry["system_disk"] = {"format": 1, "bytes": 2304 << 20, "sha256": "ab" * 32, "super_bytes": 2048 << 20}
-        self.assertEqual(make_image.direct_mapped_problems(set(files), files.__getitem__, entry), [])
+        self.assertEqual(self._table_problems(files, entry), [])
         entry["system_disk"]["bytes"] += 4096
-        self.assertEqual(len(make_image.direct_mapped_problems(set(files), files.__getitem__, entry)), 1)
-
-    def test_nfr1_check_image_refuses_a_direct_mapped_table_that_still_verifies(self):
-        fstab = (Path(make_image.__file__).with_name("fstab.dsa")).read_text().encode()
-        files = {"VENDOR/etc/fstab.dsa": fstab, "VENDOR/etc/fstab.dsa_dax": fstab,
-                 "VENDOR/etc/fstab.dsa_hosted": make_image.hosted_fstab(fstab.decode()).encode()}
-        problems = make_image.direct_mapped_problems(set(files), files.__getitem__,
-                                                     make_image.direct_mapped_entry(False))
-        self.assertTrue(any("is not the direct-mapped table" in p for p in problems), problems)
-        self.assertTrue(any("without dax=always" in p for p in problems), problems)
-        self.assertTrue(any("sets up dm-verity" in p for p in problems), problems)
-        del files["VENDOR/etc/fstab.dsa_dax"]
-        self.assertEqual(make_image.direct_mapped_problems(set(files), files.__getitem__,
-                                                           make_image.direct_mapped_entry(False)),
-                         ["VENDOR/etc/fstab.dsa_dax is missing, so a direct-mapped boot finds no mount table"])
-        self.assertEqual(len(make_image.direct_mapped_problems(set(files), files.__getitem__, None)), 1)
-
-    def test_nfr1_uncompressed_erofs_builds_every_read_only_partition_whole(self):
-        # erofs maps only files stored whole (FLAT_PLAIN or chunk-based); the published build
-        # compresses with lz4hc and keeps APEXes whole through its hints.
-        published = ("erofs_default_compress_hints=device/google/cuttlefish/shared/erofs_compress_hints.txt\n"
-                     "erofs_default_compressor=lz4hc,9\n"
-                     "erofs_sparse_flag=-s\n"
-                     "system_erofs_compressor=lz4\n"
-                     "vendor_erofs_pcluster_size=262144\n"
-                     "system_fs_type=erofs\n")
-        info = make_image.uncompressed_erofs_misc_info(published)
-        settings = dict(line.split("=", 1) for line in info.splitlines())
-        self.assertEqual(settings["erofs_default_compressor"], "none")
-        self.assertEqual(settings["erofs_share_dup_blocks"], "true")
-        self.assertEqual(settings["erofs_sparse_flag"], "-s")
-        self.assertEqual(settings["system_fs_type"], "erofs")
-        for key in ("erofs_default_compress_hints", "system_erofs_compressor", "vendor_erofs_pcluster_size"):
-            self.assertNotIn(key, settings)
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            source = root / "target-files.zip"
-            with zipfile.ZipFile(source, "w") as archive:
-                archive.writestr("SYSTEM/etc/selinux/plat_sepolicy.cil", "(type init)\n")
-                archive.writestr("META/vendor_filesystem_config.txt", "vendor/bin/sh 0 2000 755 capabilities=0x0\n")
-                archive.writestr("META/misc_info.txt", published)
-            for uncompressed in (False, True):
-                modified = root / f"modified-{uncompressed}.zip"
-                make_image.modify(source, modified, uncompressed_erofs=uncompressed)
-                with zipfile.ZipFile(modified) as archive:
-                    text = archive.read("META/misc_info.txt").decode()
-                    self.assertEqual(text, info if uncompressed else published)
-                    problems = make_image.direct_mapped_problems(
-                        set(archive.namelist()), archive.read, make_image.direct_mapped_entry(True))
-                    self.assertEqual(problems == [], uncompressed, problems)
+        self.assertEqual(len(self._table_problems(files, entry)), 1)
 
     def test_nfr1_the_system_disk_is_a_whole_number_of_persistent_memory_sections(self):
         self.assertEqual(make_image.SYSTEM_DISK_ALIGNMENT, 2 << 20)
@@ -5567,19 +5511,20 @@ class BootLogTests(unittest.TestCase):
         # syscall records, and overflow its queue for auditd before logd started.
         self.assertNotIn("audit=1", make_image.kernel_cmdline(f"blkdevparts={make_image.SYSTEM_DISK_GUID}:1@0(misc)").split())
 
-    def test_fr36_the_image_says_only_the_unlocked_state_a_host_from_before_needs(self):
-        # A verifying host removes every verified boot word and passes the state and the vbmeta
-        # digest in the bootconfig. A host from before passes the command line as it is, and
-        # Android without these two words takes the boot as locked and cannot mount.
-        self.assertEqual(make_image.OLD_HOST_BOOT_STATE,
-                         ("androidboot.verifiedbootstate=orange", "androidboot.vbmeta.device_state=unlocked"))
-        prefixes = ("androidboot.verifiedbootstate=", "androidboot.vbmeta.", "androidboot.veritymode=")
-        for arch in sorted(make_image.ARCHES):
-            for hwcomposer in (False, True):
-                cmdline = make_image.kernel_cmdline(f"blkdevparts={make_image.SYSTEM_DISK_GUID}:1@0(misc)",
-                                                    hwcomposer=hwcomposer, arch=arch)
-                words = [word for word in cmdline.split() if word.startswith(prefixes)]
-                self.assertEqual(sorted(words), sorted(make_image.OLD_HOST_BOOT_STATE))
+    def test_fr36_the_image_leaves_the_hosts_words_to_the_host(self):
+        # The host is the bootloader: it passes the verified state and the vbmeta digest in the
+        # bootconfig, and gives the disks, their table and the console on the command line. The
+        # same word in the image could only be the wrong one.
+        host = Path(make_image.__file__).parents[2] / "host" / "core" / "src"
+        verified = (host / "verified_boot" / "mod.rs").read_text()
+        for word in ("androidboot.verifiedbootstate=", "androidboot.vbmeta.", "androidboot.veritymode="):
+            self.assertIn(f'"{word}",', verified)
+            self.assertIn(word, make_image.HOST_GIVEN_WORDS)
+        for hwcomposer in (False, True):
+            cmdline = make_image.kernel_cmdline(f"blkdevparts={make_image.SYSTEM_DISK_GUID}:1@0(misc)",
+                                                hwcomposer=hwcomposer)
+            self.assertEqual([w for w in cmdline.split() if w.startswith(make_image.HOST_GIVEN_WORDS)], [])
+            self.assertIn("init=/init", cmdline.split())
 
     def test_fr36_image_json_is_signed_with_the_verified_boot_key_after_it_is_written(self):
         source = Path(make_image.__file__).read_text()
@@ -8371,17 +8316,6 @@ class Arm64GuestTests(unittest.TestCase):
         out = self.check(None, "aosp_cf_x86_64_only_phone-userdebug", None,
                          {"VENDOR/bin/dsa-channeld": fake_elf(183)})
         self.assertIn("VENDOR/bin/dsa-channeld is built for ELF machine 183, not x86_64", out)
-
-    def test_fr27_the_arm64_kernel_command_line_uses_the_pl011_console(self):
-        arm = make_image.kernel_cmdline("blkdevparts=sda:1@0(misc)", arch="arm64").split()
-        self.assertIn("console=ttyAMA0", arm)
-        self.assertNotIn("console=ttyS0", arm)
-        self.assertNotIn("8250.nr_uarts=1", arm)
-        x86 = make_image.kernel_cmdline("blkdevparts=sda:1@0(misc)").split()
-        self.assertIn("console=ttyS0", x86)
-        # Everything but the console is the same on both.
-        self.assertEqual([a for a in arm if "console=" not in a],
-                         [a for a in x86 if "console=" not in a and a != "8250.nr_uarts=1"])
 
     def test_fr27_every_dsa_guest_binary_builds_for_arm64(self):
         guest = Path(make_image.__file__).resolve().parents[1]

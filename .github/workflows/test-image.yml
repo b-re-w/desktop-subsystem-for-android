@@ -1128,7 +1128,6 @@ jobs:
           name: image-disk-android-${{ matrix.android }}-${{ matrix.arch }}
           path: |
             subsystems/dsa/target/image/*/system.vhdx
-            subsystems/dsa/target/image/*/data.vhdx
             subsystems/dsa/target/image/*/image.json
             subsystems/dsa/target/image/*/initrd.img
           if-no-files-found: error

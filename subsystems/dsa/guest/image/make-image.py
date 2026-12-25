@@ -26,16 +26,14 @@ It takes the pinned target_files, otatools and dexpreopt_tools (fetch.sh downloa
    edits so the WebView zygote starts with the first renderer (SERVICES_WEBVIEW_ZYGOTE_CODE);
 6. builds the images from those contents (the ones signing built before anything was compiled
    are dropped), checks that they hold the boot images, odex and boot class path jars it made
-   (built_image_problems), and lays them out on the template of a user's Android disk.
+   (built_image_problems), and lays them out on the system disk.
 
 The results go to subsystems/dsa/target/image/<version>/:
 
-- system.vhdx: the read-only system disk every user's VM shares (dynamic, so it holds only
+- system.vhdx: the read-only system disk every user's Android shares (dynamic, so it holds only
   what is written): the super partition with Android itself and its verified boot data
   (the vbmeta images, and the boot images verified boot checks: boot, init_boot,
   vendor_boot);
-- data.vhdx: the template of a user's data disk: empty misc, metadata and userdata
-  partitions, which Android writes and formats on first boot;
 - initrd.img: the vendor and generic ramdisks, which the host boots with the kernel
   the program carries (the image holds none);
 - image.json: the version, the kernel command line Android needs, and the files' SHA-256;
@@ -550,15 +548,15 @@ ADB_SWITCHED_ON_AT_BOOT = ["SYSTEM_EXT/etc/init/set_adb.rc", "SYSTEM_EXT/bin/set
 REMOVED_SYSTEM_FILES = ["SYSTEM/etc/init/update_engine.rc", "SYSTEM/bin/update_engine",
                         *ADB_SWITCHED_ON_AT_BOOT]
 
-# The user's disk. The super partition's UUID is how first-stage init finds the disk, so it
-# is fixed and passed on the kernel command line.
+# The super partition's UUID is how first-stage init finds the disk, so it is fixed and passed on
+# the kernel command line.
 SUPER_UUID = "6b1ad5ad-0d5a-4dd3-9a6b-5a0a1d5a5a17"
-MISC_UUID = "811d3bbb-a7ff-437a-857f-f54af996b190"
 # The system disk's own GPT GUID. The kernel command line names the system disk by it, not by
 # its kernel name (sda, sdb): a disk's kernel name follows the order the kernel finds
 # the disks in, which changes with another disk.
 SYSTEM_DISK_GUID = "d5a0d15c-5157-4e6d-8d5a-0000000005d5"
-DISK_SIZE = 64 << 30
+# misc, metadata and userdata are not here: Android writes them, and the host gives the kernel a
+# disk of the user's own with those three (dsa-host-core's hosted_boot.rs).
 SYSTEM_SMALL_PARTITIONS = [
     ("vbmeta_a", 1 << 20),
     ("vbmeta_system_a", 1 << 20),
@@ -574,15 +572,6 @@ SYSTEM_SMALL_PARTITIONS = [
     ("vendor_boot_a", 64 << 20),
 ]
 SMALL_PARTITIONS = SYSTEM_SMALL_PARTITIONS
-
-# The user's data disk, the one Android can write. misc is here and not on the read-only
-# system disk because the boot control HAL writes the boot state into it, and aborts when
-# it cannot.
-DATA_PARTITIONS = [
-    ("misc", 1 << 20),
-    ("metadata", 64 << 20),
-    ("userdata", 0),
-]
 
 # What is written to each partition, from the signed build's IMAGES/.
 PARTITION_IMAGES = {
@@ -877,16 +866,11 @@ LOG_PROPS = {
 # without a provisioned key and KeyMint signs with its batch key. The remotely provisioned
 # component stays declared, and the attestation still says what is true: a software root, and the
 # boot as the host reports it, a locked device and a verified boot when the host checked the image
-# with DSA's key (unlocked and unverified from a host built without it, or for an image from before
-# image.json was signed). init keeps the last value it reads for a property,
+# with DSA's key (unlocked and unverified from a host built without it). init keeps the last value it reads for a property,
 # read-only or not, and reads the product build.prop after every other partition's, so the
 # product one decides. The system, system_ext and vendor ramdisk files say 0 too. The vendor
 # and odm files carry no line for it (VENDOR_FORBIDDEN_PROPS): init reads them as vendor_init,
 # which the platform's policy does not let set it, so a line there is refused and logged.
-# The boot state an image says for a host that does not verify the boot (see kernel_cmdline).
-# A host that verifies it removes every verified boot word from the command line and gives its own.
-OLD_HOST_BOOT_STATE = ("androidboot.verifiedbootstate=orange", "androidboot.vbmeta.device_state=unlocked")
-
 KEY_ATTESTATION_PROPS = {
     "remote_provisioning.tee.rkp_only": "0",
 }
@@ -3795,50 +3779,26 @@ FSTAB_DIRS = {
     "VENDOR_BOOT/RAMDISK/first_stage_ramdisk/system/etc/": "META/vendor_boot_filesystem_config.txt",
 }
 
-# The host's direct-mapped mode (off by default): the host attaches the system disk and the
-# add-on disk as persistent memory, Hyper-V's virtual persistent memory or virtio-pmem, and the
-# guest mounts the read-only partitions with DAX, so each file is read straight from the host's
-# mapping of the image and the guest keeps no page cache of it. The host names this table
-# (androidboot.fstab_suffix) and the persistent memory's platform devices as boot devices on
-# such a boot only. It differs from fstab.dsa in the logical partitions alone: they mount with
-# dax=always, and without dm-verity, which cannot pass DAX through (device-mapper's linear
-# target can, and maps them as before). They are verified on the host instead: the disk is the
-# host's uncompressed copy of the published one, which it checks against the hash image.json
-# gives (direct_mapped.system_disk, which dsa-release direct-mapped records), attached read
-# only. The partitions in DIRECT_MAPPED_VERIFIED keep their entries as they are, dm-verity
+# The mount table of a boot, whose kernel is a program of the host. Made from fstab.dsa, which the
+# image does not carry; the host names it on the kernel command line (androidboot.fstab_suffix).
+#
+# The kernel reads the system disk as a file of the host and maps its files from there, so each
+# file is read straight from the host's file cache and the guest keeps no page cache of it. So the
+# logical partitions mount with dax=always, and without dm-verity, which cannot pass DAX through
+# (device-mapper's linear target can, and maps them as before). They are verified on the host
+# instead: the disk is the host's uncompressed copy of the published one, which it checks against
+# the hash image.json gives (direct_mapped.system_disk, which dsa-release direct-mapped records),
+# read only. The partitions in DIRECT_MAPPED_VERIFIED keep their entries as they are, dm-verity
 # included, and the host's copy keeps their bytes as they are: first stage init sets up
 # verified boot only for an entry it mounts with dm-verity, so with none it would check no
 # vbmeta and report no AVB version. With one, the verified boot data (vbmeta and its chained
-# images, and the boot images' hashes) is checked as in a normal boot.
-DIRECT_MAPPED_FSTAB_SUFFIX = "dsa_dax"
-# The logical partitions the direct-mapped table still verifies with dm-verity: odm, a few
-# hundred KiB in every image, whose hashtree is in the top-level vbmeta.
-DIRECT_MAPPED_VERIFIED = ("odm",)
-# The system disk's size is a whole number of these: Linux maps persistent memory in 2 MiB
-# sections, and a region of another size gets no page structs, so no DAX.
-SYSTEM_DISK_ALIGNMENT = 2 << 20
-DIRECT_MAPPED_FSTAB = f"fstab.{DIRECT_MAPPED_FSTAB_SUFFIX}"
-DIRECT_MAPPED_MOUNT_OPTION = "dax=always"
-# The fs_mgr flags that set up dm-verity for an entry.
-VERITY_FLAGS = ("avb", "avb_keys")
-DIRECT_MAPPED_FSTAB_HEADER = """\
-# The guest's mount table for a boot whose read-only disks the host maps as persistent memory
-# (the host's direct-mapped mode). Made from fstab.dsa by make-image.py: the logical partitions
-# mount with dax=always and without dm-verity, which cannot pass DAX through, all but odm, which
-# keeps dm-verity so first stage init still checks the verified boot data; everything else is
-# fstab.dsa's. erofs falls back to its page cache, with a line in the kernel log, wherever the
-# device or a file cannot be mapped (a compressed file, a disk on SCSI).
-"""
-
-
-# The mount table of a boot whose kernel is a program of the host. The kernel reads the same
-# uncompressed copy of the system disk as the direct-mapped mode, so its logical partitions mount
-# the same way: with dax=always and without dm-verity, odm with dm-verity. It differs in what the
-# guest's memory is. A program of the host has the host's memory, which the host compresses and
-# pages out itself: a zram in the guest would keep a second, compressed copy of what the host
-# already manages, and pin it. So this table has no swap entry.
+# images, and the boot images' hashes) is checked.
 #
-# /data differs too. The kernel's /data is its hosted_data file system: an ext4 on the user's disk
+# There is no swap entry. A program of the host has the host's memory, which the host compresses
+# and pages out itself: a zram in the guest would keep a second, compressed copy of what the host
+# already manages, and pin it.
+#
+# The kernel's /data is its hosted_data file system: an ext4 on the user's disk
 # keeps the names, owners, labels and lengths of the files, and what each regular file holds is
 # a file of its own in a folder of the host's, stored as ext4 stores it (encrypted by the file's
 # own key), so a file's bytes are on the host once and the disk holds none of them. So userdata's
@@ -3853,18 +3813,27 @@ HOSTED_DATA_LOWER = "/mnt/vendor/dsa-data"
 HOSTED_DATA_CONTENTS = "user/contents"
 HOSTED_FSTAB_SUFFIX = "dsa_hosted"
 HOSTED_FSTAB = f"fstab.{HOSTED_FSTAB_SUFFIX}"
+# The logical partitions the table still verifies with dm-verity: odm, a few
+# hundred KiB in every image, whose hashtree is in the top-level vbmeta.
+DIRECT_MAPPED_VERIFIED = ("odm",)
+# The system disk's size is a whole number of these: Linux maps persistent memory in 2 MiB
+# sections, and a region of another size gets no page structs, so no DAX.
+SYSTEM_DISK_ALIGNMENT = 2 << 20
+DIRECT_MAPPED_MOUNT_OPTION = "dax=always"
+# The fs_mgr flags that set up dm-verity for an entry.
+VERITY_FLAGS = ("avb", "avb_keys")
 HOSTED_FSTAB_HEADER = """\
 # The guest's mount table for a boot whose kernel is a program of the host. Made from fstab.dsa by
-# make-image.py: the logical partitions mount as in the direct-mapped mode's table (dax=always and
-# without dm-verity, but odm, which keeps dm-verity so first stage init checks the verified boot
-# data), and there is no swap: the guest's memory is the host's, which the host compresses itself.
+# make-image.py: the logical partitions mount with dax=always and without dm-verity, which cannot
+# pass DAX through, all but odm, which keeps dm-verity so first stage init checks the verified boot
+# data; and there is no swap: the guest's memory is the host's, which the host compresses itself.
 # /data is the kernel's hosted_data over userdata's ext4, which mounts at /mnt/vendor/dsa-data with
 # fstab.dsa's options for /data: what each file holds is in a folder of the host's, not on the disk.
 """
 
 
 def hosted_data_entries(fields):
-    """The two entries of a boot on the kernel process for fstab.dsa's /data entry `fields`: userdata's
+    """The two entries of a boot for fstab.dsa's /data entry `fields`: userdata's
     ext4 at HOSTED_DATA_LOWER, as fstab.dsa mounts it at /data, then hosted_data over it at /data."""
     device, _, kind, options, flags = fields
     if "inlinecrypt" in options.split(","):
@@ -3877,27 +3846,34 @@ def hosted_data_entries(fields):
             f"{','.join(data_flags)}\n"]
 
 
+def mapped_entry(fields):
+    """The entry of a boot for fstab.dsa's entry `fields` of a logical partition: mapped, and without
+    dm-verity."""
+    options = [o for o in fields[3].split(",") if o != DIRECT_MAPPED_MOUNT_OPTION]
+    flags = [f for f in fields[4].split(",") if f.split("=", 1)[0] not in VERITY_FLAGS]
+    return " ".join(fields[:3] + [",".join(options + [DIRECT_MAPPED_MOUNT_OPTION]), ",".join(flags)]) + "\n"
+
+
 def hosted_fstab(text):
-    """The mount table for a boot whose kernel is a program of the host, from `text`, fstab.dsa."""
+    """The mount table of a boot, from `text`, fstab.dsa."""
     lines = [HOSTED_FSTAB_HEADER]
-    mapped = direct_mapped_fstab(text)[len(DIRECT_MAPPED_FSTAB_HEADER):]
-    for line in mapped.splitlines(keepends=True):
+    for line in text.splitlines(keepends=True):
         fields = line.split()
-        if line.startswith("#") or len(fields) < 3:
+        if line.startswith("#") or len(fields) < 5:
             lines.append(line)
-        elif fields[1] == "/data" and len(fields) == 5:
+        elif fields[1] == "/data":
             lines.extend(hosted_data_entries(fields))
+        elif "logical" in fields[4].split(",") and fields[0] not in DIRECT_MAPPED_VERIFIED:
+            lines.append(mapped_entry(fields))
         elif fields[2] != "swap":
             lines.append(line)
     return "".join(lines)
 
 
-def direct_mapped_entry(uncompressed_erofs):
-    """image.json's "direct_mapped": the mount table the host names for that mode, the one a boot
-    on the kernel process names, and whether the read-only partitions were built uncompressed."""
-    return {"fstab_suffix": DIRECT_MAPPED_FSTAB_SUFFIX, "uncompressed_erofs": bool(uncompressed_erofs),
-            "verified_partitions": list(DIRECT_MAPPED_VERIFIED),
-            "hosted_fstab_suffix": HOSTED_FSTAB_SUFFIX}
+def direct_mapped_entry():
+    """image.json's "direct_mapped": the mount table the host names, and the logical partitions the
+    host's copy of the system disk keeps as they are."""
+    return {"verified_partitions": list(DIRECT_MAPPED_VERIFIED), "hosted_fstab_suffix": HOSTED_FSTAB_SUFFIX}
 
 
 # What dsa-release direct-mapped adds to image.json's "direct_mapped": the host's copy of the
@@ -3905,49 +3881,18 @@ def direct_mapped_entry(uncompressed_erofs):
 SYSTEM_DISK_KEYS = {"format": int, "bytes": int, "sha256": str, "super_bytes": int}
 
 
-def direct_mapped_fstab(text):
-    """The mount table for the direct-mapped mode, from `text`, fstab.dsa."""
-    lines = [DIRECT_MAPPED_FSTAB_HEADER]
-    for line in text.splitlines(keepends=True):
-        fields = line.split()
-        if (line.startswith("#") or len(fields) < 5 or "logical" not in fields[4].split(",")
-                or fields[0] in DIRECT_MAPPED_VERIFIED):
-            lines.append(line)
-            continue
-        options = [o for o in fields[3].split(",") if o != DIRECT_MAPPED_MOUNT_OPTION]
-        flags = [f for f in fields[4].split(",") if f.split("=", 1)[0] not in VERITY_FLAGS]
-        lines.append(" ".join(fields[:3] + [",".join(options + [DIRECT_MAPPED_MOUNT_OPTION]),
-                                            ",".join(flags)]) + "\n")
-    return "".join(lines)
-
-
-# What --uncompressed-erofs sets in the build's misc_info.txt, which add_img_to_target_files
-# builds the read-only partitions from. erofs maps a file directly (DAX) only when its data is
-# stored whole, a block per block: never a compressed file, and never one whose last block is
-# kept inline in its inode. The published build compresses every file but its APEXes with
-# lz4hc. So no compressor and no compression hints, and 4 KiB chunks (--chunksize 4096 in
-# build_image.py), the chunk-based layout erofs maps directly too, which also stores identical
-# blocks once.
-UNCOMPRESSED_EROFS_PROPS = {
-    "erofs_default_compressor": "none",
-    "erofs_share_dup_blocks": "true",
-}
-# Keys that would bring compression back for one partition or for some files.
-UNCOMPRESSED_EROFS_DROPPED = re.compile(r"^(?:\w+_)?erofs_(?:compressor|compress_hints|default_compress_hints"
-                                        r"|pcluster_size|use_legacy_compression)$")
 MISC_INFO = "META/misc_info.txt"
 
 
 def direct_mapped_problems(names, read, entry):
-    """The problems with an image's direct-mapped mode, given the names in its target files, a
-    function that reads one, and image.json's "direct_mapped": each fstab.dsa has the mapped
-    table and the kernel process's table beside it, made from it, and image.json says so; the
-    kernel process's table does not swap; an image that says its read-only
-    partitions are uncompressed was built from a misc_info.txt that compresses nothing."""
+    """The problems with what a boot mounts, given the names in an image's target files, a
+    function that reads one, and image.json's "direct_mapped": the table is in the partition and
+    the first stage ramdisk, made from fstab.dsa, and image.json says so; it maps the logical
+    partitions and swaps nothing."""
     described = {k: v for k, v in entry.items() if k != "system_disk"} if isinstance(entry, dict) else entry
-    if described != direct_mapped_entry(entry.get("uncompressed_erofs") if isinstance(entry, dict) else False):
-        return [f"image.json describes the direct-mapped mode as {entry!r}, not with the mount table "
-                f"{DIRECT_MAPPED_FSTAB}, so the host cannot boot the image with its disks mapped"]
+    if described != direct_mapped_entry():
+        return [f"image.json describes what a boot mounts as {entry!r}, not with the mount table "
+                f"{HOSTED_FSTAB}, so the host cannot boot the image"]
     problems = []
     disk = entry.get("system_disk")
     if disk is not None and (not isinstance(disk, dict) or set(disk) != set(SYSTEM_DISK_KEYS)
@@ -3955,79 +3900,48 @@ def direct_mapped_problems(names, read, entry):
                              or len(disk["sha256"]) != 64 or disk["bytes"] % SYSTEM_DISK_ALIGNMENT):
         problems.append(f"image.json describes the host's copy of the system disk as {disk!r}, which the "
                         "host cannot check its copy against")
+    source = hosted_fstab((HERE / "fstab.dsa").read_text())
     for directory in FSTAB_DIRS:
-        normal, mapped = directory + "fstab.dsa", directory + DIRECT_MAPPED_FSTAB
-        if normal not in names:
+        hosted = directory + HOSTED_FSTAB
+        if hosted not in names:
+            problems.append(f"{hosted} is missing, so a boot finds no mount table")
             continue
-        if mapped not in names:
-            problems.append(f"{mapped} is missing, so a direct-mapped boot finds no mount table")
-            continue
-        text = read(mapped).decode(errors="replace")
-        if text != direct_mapped_fstab(read(normal).decode(errors="replace")):
-            problems.append(f"{mapped} is not the direct-mapped table made from {normal}")
-        for line in text.splitlines():
-            fields = line.split()
-            if line.startswith("#") or len(fields) < 5 or "logical" not in fields[4].split(","):
+        text = read(hosted).decode(errors="replace")
+        if text != source:
+            problems.append(f"{hosted} is not the table made from fstab.dsa")
+        entries = [line.split() for line in text.splitlines()
+                   if len(line.split()) > 2 and not line.startswith("#")]
+        if any(e[2] == "swap" for e in entries):
+            problems.append(f"{hosted} swaps, which keeps a second copy of the host's memory")
+        if [e[2] for e in entries if e[1] == "/data"] != ["hosted_data"]:
+            problems.append(f"{hosted} does not mount /data as hosted_data, so every file's bytes "
+                            "would be kept in the user's disk")
+        for fields in entries:
+            if len(fields) < 5 or "logical" not in fields[4].split(","):
                 continue
+            verity = any(f.split("=", 1)[0] in VERITY_FLAGS for f in fields[4].split(","))
             if fields[0] in DIRECT_MAPPED_VERIFIED:
-                if DIRECT_MAPPED_MOUNT_OPTION in fields[3].split(",") or "avb" not in [
-                        f.split("=", 1)[0] for f in fields[4].split(",")]:
-                    problems.append(f"{mapped} does not verify {fields[1]} with dm-verity, so first stage "
+                if DIRECT_MAPPED_MOUNT_OPTION in fields[3].split(",") or not verity:
+                    problems.append(f"{hosted} does not verify {fields[1]} with dm-verity, so first stage "
                                     "init checks no verified boot data")
                 continue
             if DIRECT_MAPPED_MOUNT_OPTION not in fields[3].split(","):
-                problems.append(f"{mapped} mounts {fields[1]} without {DIRECT_MAPPED_MOUNT_OPTION}")
-            if any(f.split("=", 1)[0] in VERITY_FLAGS for f in fields[4].split(",")):
-                problems.append(f"{mapped} sets up dm-verity for {fields[1]}, which cannot be mapped")
-    for directory in FSTAB_DIRS:
-        normal, hosted = directory + "fstab.dsa", directory + HOSTED_FSTAB
-        if normal not in names:
-            continue
-        if hosted not in names:
-            problems.append(f"{hosted} is missing, so a boot on the kernel process finds no mount table")
-        elif read(hosted).decode(errors="replace") != hosted_fstab(read(normal).decode(errors="replace")):
-            problems.append(f"{hosted} is not the kernel process's table made from {normal}")
-        else:
-            entries = [line.split() for line in read(hosted).decode(errors="replace").splitlines()
-                       if len(line.split()) > 2 and not line.startswith("#")]
-            if any(e[2] == "swap" for e in entries):
-                problems.append(f"{hosted} swaps, which keeps a second copy of the host's memory")
-            if [e[2] for e in entries if e[1] == "/data"] != ["hosted_data"]:
-                problems.append(f"{hosted} does not mount /data as hosted_data, so every file's bytes "
-                                "would be kept in the user's disk")
+                problems.append(f"{hosted} mounts {fields[1]} without {DIRECT_MAPPED_MOUNT_OPTION}")
+            if verity:
+                problems.append(f"{hosted} sets up dm-verity for {fields[1]}, which cannot be mapped")
+    # The tables a VM of DSA 1.0 to 1.2 booted with, which nothing reads any more.
+    for name in sorted(names):
+        if name.rsplit("/", 1)[-1] in ("fstab.dsa", "fstab.dsa_dax"):
+            problems.append(f"{name} is a mount table no boot uses")
     if MISC_INFO in names:
         info = read(MISC_INFO).decode(errors="replace").splitlines()
         settings = dict(line.split("=", 1) for line in info if "=" in line)
         dynamic = settings.get("dynamic_partition_list")
         for name in DIRECT_MAPPED_VERIFIED:
             if dynamic is not None and name not in dynamic.split():
-                problems.append(f"the image has no {name} partition, which a direct-mapped boot verifies "
+                problems.append(f"the image has no {name} partition, which a boot verifies "
                                 "so first stage init checks the verified boot data")
-    if entry["uncompressed_erofs"] and MISC_INFO in names:
-        info = read(MISC_INFO).decode(errors="replace").splitlines()
-        settings = dict(line.split("=", 1) for line in info if "=" in line)
-        for key, value in UNCOMPRESSED_EROFS_PROPS.items():
-            if settings.get(key) != value:
-                problems.append(f"image.json says the read-only partitions are uncompressed, but "
-                                f"{MISC_INFO} sets {key}={settings.get(key)}")
-        left = sorted(key for key in settings if UNCOMPRESSED_EROFS_DROPPED.match(key))
-        if left:
-            problems.append(f"image.json says the read-only partitions are uncompressed, but "
-                            f"{MISC_INFO} still sets {', '.join(left)}")
     return problems
-
-
-def uncompressed_erofs_misc_info(text):
-    """`text`, a misc_info.txt, with the read-only erofs partitions built uncompressed and in
-    4 KiB chunks (UNCOMPRESSED_EROFS_PROPS)."""
-    kept = []
-    for line in text.splitlines():
-        key = line.split("=", 1)[0].strip()
-        if key in UNCOMPRESSED_EROFS_PROPS or UNCOMPRESSED_EROFS_DROPPED.match(key):
-            continue
-        kept.append(line)
-    kept += [f"{key}={value}" for key, value in UNCOMPRESSED_EROFS_PROPS.items()]
-    return "\n".join(kept) + "\n"
 
 # The transport library stays in vendor with the rest of the Cuttlefish graphics stack.
 # Supplying it at image-build time keeps the signed target_files archive as the single
@@ -7544,9 +7458,9 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
            agent=None, hwcomposer=None, framework_overlay=None, settings_overlay=None, power_hal=None,
            codec2=None, audio=None, gnss_hal=None, bluetooth_hal=None,
            sensors=None, camera=None, arm_translation=None, framework=None, overlays=None, su_client=None,
-           arch=None, uncompressed_erofs=False, default_apps_payloads=None):
+           arch=None, default_apps_payloads=None):
     """Copies target_files, removing the shell apps and the published kernel modules,
-    switching to a user build and adding DSA's mount tables, the control channel
+    switching to a user build and adding DSA's mount table, the control channel
     daemon when `channeld` names one, the agent when `agent` names its APK, DSA's
     composer in place of Cuttlefish's when `hwcomposer` names one, the framework overlay
     when `framework_overlay` names its APK, the Settings overlay when `settings_overlay`
@@ -7564,11 +7478,8 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
     and the other system screen overlays (DESIGN_OVERLAYS) that `overlays` maps from their file
     names to their APKs. An image for `arch` x86_64 (the default) gets the empty folders, the
     empty file and the links a translation package is reached through; every image gets the
-    folders the Google apps are laid over that the build lacks. Every image gets the mount table
-    of the host's direct-mapped mode beside fstab.dsa (DIRECT_MAPPED_FSTAB), and the one of a
-    boot on the kernel process (HOSTED_FSTAB); with
-    `uncompressed_erofs` the read-only partitions are built uncompressed, so that mode maps
-    every file (UNCOMPRESSED_EROFS_PROPS). With
+    folders the Google apps are laid over that the build lacks. Every image gets the mount
+    table of a boot (HOSTED_FSTAB). With
     `default_apps_payloads`, the default apps' APKs by their target_files names
     (load_default_apps), the image carries them with their configuration, in place of the AOSP
     apps they replace."""
@@ -7589,9 +7500,7 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
         unknown = sorted(set(default_apps_payloads) - {app["image"] for app in image_apps()})
         if unknown:
             raise ValueError(f"{', '.join(unknown)} is not where apps.json puts a default app")
-    fstab = (HERE / "fstab.dsa").read_bytes()
-    mapped_fstab = direct_mapped_fstab(fstab.decode()).encode()
-    kernel_fstab = hosted_fstab(fstab.decode()).encode()
+    fstab = hosted_fstab((HERE / "fstab.dsa").read_text()).encode()
     default_translator = (Path(arm_translation) / ARM_TRANSLATION_IMAGE).read_bytes() if arm_translation else None
     graphics_payload = Path(graphics_library).read_bytes() if graphics_library else None
     vulkan_payload = Path(vulkan_driver).read_bytes() if vulkan_driver else None
@@ -8021,8 +7930,6 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
                                 prefix = directory.split("RAMDISK/", 1)[1]
                             else:
                                 prefix = directory.lower()
-                            text += f"{prefix}fstab.dsa 0 0 644 capabilities=0x0\n"
-                            text += f"{prefix}{DIRECT_MAPPED_FSTAB} 0 0 644 capabilities=0x0\n"
                             text += f"{prefix}{HOSTED_FSTAB} 0 0 644 capabilities=0x0\n"
                     if name == "META/vendor_filesystem_config.txt":
                         text = update_vendor_filesystem_config(text, channeld_payload is not None, has_hwcomposer,
@@ -8037,8 +7944,6 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
                         if otatools is not None and channeld_payload is not None:
                             text = add_filesystem_config(text, [DATA_TEMPLATE_FS_CONFIG])
                     data = text.encode()
-                elif name == MISC_INFO and uncompressed_erofs:
-                    data = uncompressed_erofs_misc_info(data.decode()).encode()
                 elif name == PLAT_FILE_CONTEXTS:
                     text = data.decode()
                     if channeld_payload is not None:
@@ -8071,9 +7976,7 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
             zout.writestr(info, data)
         zout.writestr(PREBUILT_OAT_RECORD, json.dumps(prebuilt, indent=2, sort_keys=True) + "\n")
         for directory in FSTAB_DIRS:
-            zout.writestr(directory + "fstab.dsa", fstab)
-            zout.writestr(directory + DIRECT_MAPPED_FSTAB, mapped_fstab)
-            zout.writestr(directory + HOSTED_FSTAB, kernel_fstab)
+            zout.writestr(directory + HOSTED_FSTAB, fstab)
         zout.writestr(MEMORY_RC, (HERE / "dsa-memory.rc").read_bytes())
         if data_template is not None:
             zout.writestr(DATA_TEMPLATE, data_template)
@@ -10640,30 +10543,16 @@ def system_disk(images, otatools, work, out):
     return command_line_partitions(partitions)
 
 
-def data_disk(otatools, work, out):
-    """Emits an empty dynamic data disk template with the DATA_PARTITIONS."""
-    raw = work / "data.raw"
-    make_raw_disk(raw, DISK_SIZE)
-    sgdisk = shutil.which("sgdisk") or str(otatools / "bin/sgdisk")
-    cmd = [sgdisk, "--clear"]
-    for number, (name, size) in enumerate(DATA_PARTITIONS, start=1):
-        end = f"+{size // 1024}K" if size else "0"
-        cmd += [f"--new={number}:0:{end}", f"--change-name={number}:{name}"]
-        if name == "misc":
-            cmd += [f"--partition-guid={number}:{MISC_UUID}"]
-    run(*cmd, str(raw))
-    materialize_backup_gpt(raw)
-    out.unlink(missing_ok=True)
-    run(shutil.which("qemu-img") or "qemu-img", "convert", "-f", "raw", "-O", "vhdx", "-o", "subformat=dynamic", "-S", "4k", raw, out)
-    raw.unlink()
+# The words of the command line that are the host's to give, at each boot: where the disks are and
+# which table mounts them, how it verified the image (a verifying host removes such words from the
+# image), and the console, which is the kernel process's output and no serial port.
+HOST_GIVEN_WORDS = ("androidboot.boot_devices=", "androidboot.fstab_suffix=", "androidboot.verifiedbootstate=",
+                    "androidboot.vbmeta.", "androidboot.veritymode=", "console=", "earlycon", "8250.")
 
 
-# The serial console of a Hyper-V VM: a 16550 UART (ttyS0) on x86_64, a PL011 (ttyAMA0) on arm64.
-SERIAL_CONSOLE = {"x86_64": ["console=ttyS0", "8250.nr_uarts=1"], "arm64": ["console=ttyAMA0"]}
-
-
-def kernel_cmdline(partition_cmdline, hwcomposer=False, arch=DEFAULT_ARCH, camera=False, keymint=False):
-    """Returns the kernel command line shared by every DSA guest image of `arch`. With
+def kernel_cmdline(partition_cmdline, hwcomposer=False, camera=False, keymint=False):
+    """Returns the kernel command line shared by every DSA guest image, without the words the host
+    gives at each boot (HOST_GIVEN_WORDS). With
     `hwcomposer`, the image has DSA's composer in place of Cuttlefish's; with `camera`, DSA's
     camera HAL in place of Cuttlefish's emulated cameras, whose APEX is then not selected; with
     `keymint`, DSA's KeyMint in place of the KeyMint APEX, of which none is then selected."""
@@ -10689,17 +10578,9 @@ def kernel_cmdline(partition_cmdline, hwcomposer=False, arch=DEFAULT_ARCH, camer
         # No audit=1, as on Android devices: SELinux denials reach logd's auditd without it.
         # With it, the kernel also audited every iptables change and BPF program load with
         # their syscall records, and overflowed its queue for auditd before logd started.
-        SERIAL_CONSOLE[arch][0], "printk.devkmsg=on", "panic=-1", *SERIAL_CONSOLE[arch][1:],
+        "printk.devkmsg=on", "panic=-1",
         "firmware_class.path=/vendor/etc/", "loop.max_part=7", "init=/init", partition_cmdline,
-        "androidboot.boot_devices=vmbus", "androidboot.fstab_suffix=dsa",
         "androidboot.slot_suffix=_a", "androidboot.force_normal_boot=1",
-        # The host is the guest's bootloader: it checks the image at each boot, removes these
-        # words and passes the verified state and the vbmeta digest in the boot's bootconfig.
-        # They stay here for a host from before it verified the boot, which passes the command
-        # line as it is: without them Android takes the boot as locked, finds no vbmeta digest to
-        # compare and cannot mount its partitions, so an image that arrives before the program
-        # update would not start.
-        *OLD_HOST_BOOT_STATE,
         "androidboot.hardware=cutf_cvm",
         "androidboot.hardware.gltransport=hvsocket",
         "androidboot.hardware.egl=angle",
@@ -10801,11 +10682,6 @@ def main():
                         help="make the image with the published build's framework, on purpose: without any "
                              "of the changes of --framework, so among others the guest's mouse does not "
                              "follow the host's pointer (a release made with its framework input off)")
-    parser.add_argument("--uncompressed-erofs", action="store_true",
-                        help="build the read-only partitions uncompressed, in 4 KiB chunks, so that the "
-                             "host's direct-mapped mode maps every file of them from persistent memory "
-                             "instead of the guest caching it; the system disk grows by the compression "
-                             "it loses")
     args = parser.parse_args()
     if args.arm_translation:
         checked_arm_translation(args.arm_translation, args.arch, args.major)
@@ -10889,7 +10765,7 @@ def main():
            codec2=args.codec2, audio=args.audio, gnss_hal=args.gnss_hal, bluetooth_hal=args.bluetooth_hal,
            sensors=args.sensors, camera=args.camera, arm_translation=args.arm_translation,
            framework=framework_payloads, overlays=design_overlays, su_client=args.su_client,
-           arch=args.arch, uncompressed_erofs=args.uncompressed_erofs,
+           arch=args.arch,
            default_apps_payloads=default_apps_payloads)
 
     signed = work / "signed.zip"
@@ -10940,15 +10816,14 @@ def main():
 
     ramdisk(signed, otatools, work, out / "initrd.img")
     partition_cmdline = system_disk(images, otatools, work, out / "system.vhdx")
-    data_disk(otatools, work, out / "data.vhdx")
-    files = ["system.vhdx", "data.vhdx", "initrd.img"]
+    files = ["system.vhdx", "initrd.img"]
     if notice_name:
         files.append(notice_name)
     # One an earlier build of this version left in the folder.
-    for name in OLD_KERNEL_NAMES:
+    for name in (*OLD_KERNEL_NAMES, "data.vhdx"):
         (out / name).unlink(missing_ok=True)
 
-    cmdline = kernel_cmdline(partition_cmdline, hwcomposer=args.hwcomposer is not None, arch=args.arch,
+    cmdline = kernel_cmdline(partition_cmdline, hwcomposer=args.hwcomposer is not None,
                              camera=args.camera is not None,
                              keymint=framework_payloads is not None and framework_has_keymint(framework_payloads))
     manifest = {
@@ -10963,9 +10838,8 @@ def main():
         # What the host needs to compose a fingerprint from a device identity the user chose.
         "identity": image_identity(zipfile.ZipFile(signed).read("SYSTEM/build.prop").decode()),
         "files": {name: {"size": (out / name).stat().st_size, "sha256": sha256(out / name)} for name in files},
-        # What the host's direct-mapped mode boots with: the mount table it names, and whether
-        # the read-only partitions are uncompressed, so that every file of them is mapped.
-        "direct_mapped": direct_mapped_entry(args.uncompressed_erofs),
+        # What a boot mounts: the table the host names, and what its copy of the system disk keeps.
+        "direct_mapped": direct_mapped_entry(),
     }
     (out / ARM_TRANSLATION_ZIP).unlink(missing_ok=True)
     if args.arm_translation:

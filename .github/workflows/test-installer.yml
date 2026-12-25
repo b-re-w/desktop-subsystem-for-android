@@ -161,11 +161,11 @@ jobs:
       - name: Make a stand-in image
         run: |
           $dir = New-Item -ItemType Directory -Force .scratch\stand-in-image
-          Set-Content -Path "$dir\disk.vhdx" -Value "a disk" -NoNewline
+          Set-Content -Path "$dir\system.vhdx" -Value "a disk" -NoNewline
           Set-Content -Path "$dir\initrd.img" -Value "a ramdisk" -NoNewline
           Set-Content -Path "$dir\NOTICE.txt" -Value "AOSP stand-in notice" -NoNewline
           @{ version = "17.0.0-1"; android_major = 17; build = 1; kernel_cmdline = "init=/init";
-             files = @{ "disk.vhdx" = @{}; "initrd.img" = @{}; "NOTICE.txt" = @{} } } |
+             files = @{ "system.vhdx" = @{}; "initrd.img" = @{}; "NOTICE.txt" = @{} } } |
             ConvertTo-Json -Depth 4 | Set-Content -Path "$dir\image.json"
 
       # The lists the installed service reads are files in this folder, signed with a key
@@ -1594,7 +1594,7 @@ jobs:
       - name: Check the first image and the configuration that names it
         run: |
           $image = "$env:DATA_DIR\images\images\17.0.0-1"
-          foreach ($name in 'image.json', 'disk.vhdx', 'initrd.img', 'NOTICE.txt') {
+          foreach ($name in 'image.json', 'system.vhdx', 'initrd.img', 'NOTICE.txt') {
             if (-not (Test-Path "$image\$name")) { throw "the first image has no $name" }
           }
           $config = Get-Content -Raw "$env:DATA_DIR\dsa-hostd.json" | ConvertFrom-Json
@@ -1716,7 +1716,7 @@ jobs:
         run: |
           $newer = (New-Item -ItemType Directory -Force .scratch\stand-in-image-2).FullName
           Copy-Item .scratch\stand-in-image\* $newer
-          Set-Content -Path "$newer\disk.vhdx" -Value "vhdxfile, a newer stand-in disk" -NoNewline
+          Set-Content -Path "$newer\system.vhdx" -Value "vhdxfile, a newer stand-in disk" -NoNewline
           $manifest = Get-Content -Raw "$newer\image.json" | ConvertFrom-Json
           $manifest.version = "17.0.0-2"
           $manifest.build = 2

@@ -1021,8 +1021,7 @@ fn image_folder(root: &Path, version: &str) -> PathBuf {
         "version": version,
         "files": { "system.img": {} },
         "direct_mapped": {
-            "fstab_suffix": "dsa_dax",
-            "uncompressed_erofs": false,
+            "hosted_fstab_suffix": "dsa_hosted",
             "verified_partitions": ["odm"],
             "system_disk": expected,
         },

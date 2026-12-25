@@ -14,7 +14,7 @@ default is x86_64. The arm64 guest runs no 32-bit ARM code, because the target h
 | `pack-keys.sh`, `unpack-keys.sh` | Split the key set into repository secrets and put it back |
 | `make-image.py` | Changes, re-signs and lays out the image |
 | `check-image.py` | Checks a made image |
-| `fstab.dsa` | The mount table the others are made from: `make-image.py` makes `fstab.dsa_hosted`, the one a boot uses (the logical partitions with `dax=always` and without dm-verity, and no zram swap). `fstab.dsa_dax` is the same with the swap, and it and `fstab.dsa` itself are for versions of DSA that ran Android in a VM. `--uncompressed-erofs` builds the read-only partitions uncompressed, so every file is mapped |
+| `fstab.dsa` | What the mount table is made from: `make-image.py` makes `fstab.dsa_hosted` of it (the logical partitions with `dax=always` and without dm-verity, and `/data` as the kernel's `hosted_data`). The image does not carry this file |
 | `dsa-power-off.rc` | Has the kernel shut Android down, /data unmounted, when the host asks it to end |
 | `dsa-console.rc` | Quiets the kernel's console once boot completes, so it carries only the kernel's early boot and a panic |
 | `unavailable-features.xml` | Hardware features the guest lacks, withdrawn from the system |
@@ -485,7 +485,7 @@ aapt2 from the Android SDK's build-tools for the system screen overlays.
   domain reads; `check-image.py` refuses an image that lets any other domain write it.
 - The published kernel modules are dropped. They belong to Google's kernel; DSA boots its
   own kernel with the drivers built in.
-- `fstab.dsa` replaces the mount table. Every partition is found by its name
+- `fstab.dsa_hosted`, made from `fstab.dsa`, replaces the mount table. Every partition is found by its name
   (`/dev/block/by-name/...`), never by a kernel disk name such as `/dev/block/sda`. A
   disk's kernel name follows the order the kernel finds the disks in, which changes with
   another disk. The kernel command line names the system disk by the GUID written
@@ -595,11 +595,7 @@ it writes a line per stage and the agent reads the app's frame timings after eac
 In `subsystems/dsa/target/image/<version>/`:
 
 - `system.vhdx`: the read-only system disk (dynamic). It holds `super` with Android and
-  its verified boot data, and every user's VM attaches it as it is.
-- `data.vhdx`: the template of a user's data disk (dynamic). It holds empty `misc`,
-  `metadata` and `userdata`, which Android writes and formats on first boot. `misc` is
-  here because the boot control HAL writes the boot state into it. The service copies the
-  template for a new user and keeps each user's disk across updates.
+  its verified boot data, shared by every user.
 - `initrd.img`: the vendor ramdisk followed by the generic one.
 - No kernel: the program carries the one Android runs with (`dsx/kernel/linux/` with the
   options in `dsa/kernel/hosted.config`), so a kernel update ships with the program. The
@@ -609,9 +605,8 @@ In `subsystems/dsa/target/image/<version>/`:
   one build are published side by side. The host is the guest's bootloader: it verifies the
   image with DSA's AVB public key before every boot, removes the command line's verified boot
   words, and passes `androidboot.verifiedbootstate`, `androidboot.vbmeta.device_state` and the
-  vbmeta digest in the boot's bootconfig. The command line still says `orange` and `unlocked`
-  for a host from before it verified the boot, which passes the line as it is; without them
-  that host could not start the image.
+  vbmeta digest in the boot's bootconfig. It also says where the disks are, which mount table
+  the boot uses and what the console is, so the command line in `image.json` names none of these.
 - `image.json.sig`: image.json's signature by the verified boot key (PKCS #1 v1.5, SHA-256),
   made by `sign-image.sh`. The host checks it before every boot, so the kernel, initrd and
   system disk hashes image.json records are as trusted as the vbmeta images. Whatever changes

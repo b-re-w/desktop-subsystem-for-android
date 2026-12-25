@@ -32,8 +32,7 @@
   SettingsDir (the built settings app and APK Installer: their executables, .exe.config
   files and language folders), and,
   when an image is bundled, ImageDir and ImageVersion, plus ImageManifest when the image
-  is one make-image.py made (image.json, initrd.img, disk.vhdx). KernelName is the kernel's file name,
-  vmlinux.
+  is one make-image.py made (image.json, initrd.img, system.vhdx). KernelName is the kernel's file name, vmlinux.
 
   Arch is the package's platform, x64 or arm64, as passed to `wix build -arch`. An arm64
   package installs only on ARM64 Windows; the x64 one installs wherever it did before.
@@ -692,18 +691,9 @@
             <Component Id="FirstImageManifest" Guid="*">
                 <File Id="FirstImageManifest" Source="$(ImageDir)\image.json" KeyPath="yes" DiskId="2" />
             </Component>
-            <?ifdef ImageSplitDisks ?>
             <Component Id="FirstImageSystem" Guid="*">
                 <File Id="FirstImageSystem" Source="$(ImageDir)\system.vhdx" KeyPath="yes" DiskId="2" />
             </Component>
-            <Component Id="FirstImageData" Guid="*">
-                <File Id="FirstImageData" Source="$(ImageDir)\data.vhdx" KeyPath="yes" DiskId="2" />
-            </Component>
-            <?else?>
-            <Component Id="FirstImageDisk" Guid="*">
-                <File Id="FirstImageDisk" Source="$(ImageDir)\disk.vhdx" KeyPath="yes" DiskId="2" />
-            </Component>
-            <?endif?>
             <Component Id="FirstImageInitrd" Guid="*">
                 <File Id="FirstImageInitrd" Source="$(ImageDir)\initrd.img" KeyPath="yes" DiskId="2" />
             </Component>

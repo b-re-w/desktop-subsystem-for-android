@@ -248,7 +248,7 @@ if ($imageManifest) {
         if ($name -in @("bzImage", "Image")) {
             throw "the image in $ImageDir holds a kernel ($name) for a VM, so it is one for DSA 1.0 to 1.2, which this DSA cannot start"
         }
-        if ($name -notin @("disk.vhdx", "system.vhdx", "data.vhdx", "initrd.img", "NOTICE.html.gz", "NOTICE.xml.gz", "NOTICE.txt")) {
+        if ($name -notin @("system.vhdx", "initrd.img", "NOTICE.html.gz", "NOTICE.xml.gz", "NOTICE.txt")) {
             throw "image.json names $name, which this package does not know how to install"
         }
         if (-not (Test-Path (Join-Path $ImageDir $name))) { throw "$ImageDir has no $name" }
@@ -397,8 +397,6 @@ $defines += @("-d", "WinFspMsi=$winfspMsi")
 if ($ImageDir) { $defines += @("-d", "ImageDir=$ImageDir", "-d", "ImageVersion=$ImageVersion") }
 if ($imageManifest) {
     $defines += @("-d", "ImageManifest=1")
-    # An image of one disk (disk.vhdx), or of a system image and a data disk template.
-    if ($image.files.PSObject.Properties.Name -contains "system.vhdx") { $defines += @("-d", "ImageSplitDisks=1") }
     foreach ($noticeCandidate in @("NOTICE.html.gz", "NOTICE.xml.gz", "NOTICE.txt")) {
         if (Test-Path (Join-Path $ImageDir $noticeCandidate)) {
             $defines += @("-d", "ImageNotice=$noticeCandidate")

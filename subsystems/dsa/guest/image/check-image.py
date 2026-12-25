@@ -302,8 +302,6 @@ with zipfile.ZipFile(image / "signed-target_files.zip") as z:
     # from the Framework build among them), and every odex against those boot images, or ART
     # throws them away and the framework and the apps run interpreted.
     problems += make_image.boot_image_problems(z)
-    if "VENDOR/etc/fstab.dsa" not in names:
-        problems.append("the mount table fstab.dsa is missing")
     problems += make_image.direct_mapped_problems(names, z.read, manifest.get("direct_mapped"))
     if "SYSTEM/etc/selinux/plat_sepolicy.cil" not in names:
         problems.append("plat_sepolicy.cil is missing from the image")
@@ -840,11 +838,9 @@ identity = manifest.get("identity") or {}
 if not all(identity.get(k) for k in ("release", "id", "incremental", "tags")):
     problems.append(f"image.json does not name the build's release, ID, incremental version and tags: {identity}")
 
-disks_to_check = [d for d in ["system.vhdx", "data.vhdx"] if (image / d).exists()]
-if not disks_to_check and (image / "disk.vhdx").exists():
-    disks_to_check = ["disk.vhdx"]
+disks_to_check = [d for d in ["system.vhdx"] if (image / d).exists()]
 if not disks_to_check:
-    problems.append("no guest disk image found")
+    problems.append("system.vhdx is missing")
 for disk_file in disks_to_check:
     try:
         qemu_img = shutil.which("qemu-img") or "qemu-img"
@@ -854,12 +850,11 @@ for disk_file in disks_to_check:
         print(f"{disk_file}: {info['virtual-size'] >> 30} GiB virtual, {info.get('actual-size', 0) >> 20} MiB on disk")
     except Exception as e:
         problems.append(f"could not inspect {disk_file}: {e}")
-if "system.vhdx" in disks_to_check:
-    if "androidboot.boot_devices=" not in manifest["kernel_cmdline"]:
-        problems.append("the kernel command line does not name the boot devices")
-else:
-    if "androidboot.boot_part_uuid=" not in manifest["kernel_cmdline"]:
-        problems.append("the kernel command line does not name the disk")
+# The host is the guest's bootloader: at each boot it says where the disks are, which table mounts
+# them and how it verified the image, so the image says none of it.
+for word in manifest["kernel_cmdline"].split():
+    if word.startswith(make_image.HOST_GIVEN_WORDS):
+        problems.append(f"the kernel command line says {word}, which is the host's to give")
 if f"blkdevparts={make_image.SYSTEM_DISK_GUID}:" not in manifest["kernel_cmdline"]:
     problems.append("the kernel command line does not name the partitions of the "
                     f"system disk by its GUID {make_image.SYSTEM_DISK_GUID}")
@@ -868,15 +863,7 @@ for reference in make_image.kernel_disk_names(manifest["kernel_cmdline"]):
                     "which changes when the host attaches another disk")
 if "androidboot.selinux=permissive" in manifest["kernel_cmdline"]:
     problems.append("the kernel command line sets SELinux to permissive")
-# The host is the guest's bootloader: it verifies the image at each boot and says how it was
-# booted, so the image says only the unlocked state a host from before that needs, which a
-# verifying host removes, and signs image.json so the host can trust what it records.
-boot_words = [word for word in manifest["kernel_cmdline"].split()
-              if word.startswith(("androidboot.verifiedbootstate=", "androidboot.vbmeta.", "androidboot.veritymode="))]
-if sorted(boot_words) != sorted(make_image.OLD_HOST_BOOT_STATE):
-    problems.append(f"the kernel command line's verified boot words are {boot_words}, not "
-                    f"{list(make_image.OLD_HOST_BOOT_STATE)}: a host from before it verified the boot "
-                    "needs those to start the image, and anything more is the verifying host's to give")
+# The host trusts what image.json records by its signature.
 problems += make_image.manifest_signature_problems(image, keys)
 for boot_arg in [
     "androidboot.hardware.gltransport=hvsocket",
