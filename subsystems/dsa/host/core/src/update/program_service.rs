@@ -28,7 +28,7 @@
 //! Running setup is behind [`ProgramInstaller`]; the platform crates supply it.
 
 use std::fs;
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -454,18 +454,11 @@ impl ProgramUpdates {
     }
 
     fn write_state(&self, state: &ProgramState) -> Result<(), ProgramError> {
-        let dir = &self.settings.dir;
-        fs::create_dir_all(dir).map_err(|e| store_error("creating", dir, e))?;
         let path = self.state_path();
-        let temporary = dir.join("state.json.new");
         let text = serde_json::to_vec_pretty(state).expect("the state serialises");
-        let mut file =
-            fs::File::create(&temporary).map_err(|e| store_error("writing", &temporary, e))?;
-        file.write_all(&text)
-            .and_then(|()| file.sync_all())
-            .map_err(|e| store_error("writing", &temporary, e))?;
-        drop(file);
-        fs::rename(&temporary, &path).map_err(|e| store_error("replacing", &path, e))
+        // On the disk before the setup file it no longer names goes.
+        dsx_files::file_write::replace_on_disk(&path, &text, "json.new")
+            .map_err(|e| store_error("replacing", &path, e))
     }
 
     fn setup_record_path(&self) -> PathBuf {

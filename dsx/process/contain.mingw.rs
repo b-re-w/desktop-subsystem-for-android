@@ -423,6 +423,19 @@ impl Container {
         })
     }
 
+    /// The host looks at a folder's list each time a file is opened: a change holds at once.
+    pub(crate) fn comes_and_goes(&self, _above: &Path) -> Result<()> {
+        Ok(())
+    }
+
+    pub(crate) fn let_in_now(&self, folder: &Path) -> Result<()> {
+        self.admit(folder, Right::Write)
+    }
+
+    pub(crate) fn let_out_now(&self, _folder: &Path) -> Result<()> {
+        Ok(())
+    }
+
     /// Writes the access list of `folder` with `right` for the container.
     fn change(&self, folder: &Path, right: Right) -> Result<()> {
         let folder = wide(folder.as_os_str());

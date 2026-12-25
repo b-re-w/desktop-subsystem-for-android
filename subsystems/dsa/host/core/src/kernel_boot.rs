@@ -14,6 +14,7 @@ use std::sync::Arc;
 use crate::addon_disk::{AddonDisk, AttachedAddons};
 use crate::backup::FileAccess;
 use crate::direct_mapped_disk::worker::DirectMappedImages;
+use crate::file_write::sync_folder;
 use crate::hosted_boot::{
     self, data_disk_bytes, grown_data_bytes, prepare_contents, ADDONS_FOLDER, DATA_FILE,
     DATA_SPARE_FILE, IMAGE_FOLDER, USER_FOLDER,
@@ -296,6 +297,9 @@ pub fn prepare_data_disk(
     }
     fs::rename(&making, &disk)
         .map_err(|why| format!("moving {} to {}: {why}", making.display(), disk.display()))?;
+    // On the disk before Android writes to it: a start that finds no disk makes a new one, and the
+    // folder of what its files hold goes with the old.
+    sync_folder(folder).map_err(|why| format!("flushing {}: {why}", folder.display()))?;
     Ok(bytes)
 }
 

@@ -431,10 +431,10 @@ pub fn download_setup(
             list.version
         ));
     }
-    let part = dir.join(format!("{name}.part"));
-    std::fs::write(&part, &setup).map_err(|e| format!("writing {}: {e}", part.display()))?;
-    std::fs::rename(&part, dir.join(&name))
-        .map_err(|e| format!("writing {}: {e}", dir.join(&name).display()))?;
+    // On the disk before the folder's file names it, for the drive may be pulled out then.
+    let path = dir.join(&name);
+    dsx_files::file_write::replace_on_disk(&path, &setup, "part")
+        .map_err(|e| format!("writing {}: {e}", path.display()))?;
     Ok((name, list.version.clone()))
 }
 

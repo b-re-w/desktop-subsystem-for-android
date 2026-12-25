@@ -40,6 +40,11 @@ u64 hosted_ext4_lacks(struct inode *inode, loff_t pos, loff_t length);
 bool hosted_ext4_lacking(struct inode *inode, loff_t *at, loff_t end, loff_t *past);
 /* As hosted_ext4_lacking(), but the first part that it has blocks for. */
 bool hosted_ext4_having(struct inode *inode, loff_t *at, loff_t end, loff_t *past);
+/*
+ * The ext4's file `inode`, which has no blocks and whose lock is held, is `size` bytes long, more than before.
+ * Unlike a truncate() it leaves the file's times: whoever wrote the bytes set them then.
+ */
+int hosted_ext4_lengthen(struct inode *inode, loff_t size);
 /* What the ext4 `sb` was told so far is on its disk when this returns 0. */
 int hosted_ext4_commit(struct super_block *sb);
 /* The inode of the ext4 `sb` with the number `ino`, which iput() ends: -ESTALE when no file has it. */
@@ -71,6 +76,11 @@ static inline bool hosted_ext4_lacking(struct inode *inode, loff_t *at, loff_t e
 static inline bool hosted_ext4_having(struct inode *inode, loff_t *at, loff_t end, loff_t *past)
 {
 	return false;
+}
+
+static inline int hosted_ext4_lengthen(struct inode *inode, loff_t size)
+{
+	return -EOPNOTSUPP;
 }
 
 static inline int hosted_ext4_commit(struct super_block *sb)

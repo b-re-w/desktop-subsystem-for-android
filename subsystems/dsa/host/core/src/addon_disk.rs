@@ -52,6 +52,7 @@ use sha2::Digest;
 
 use crate::diagnostics::crc32;
 use crate::erofs::Stream;
+use crate::file_write::sync_folder;
 
 /// The partition's name in the partition table, which the guest finds it by
 /// (`/dev/block/by-name/dsa_addons`). Android makes a by-name link for the partitions of every
@@ -159,7 +160,9 @@ fn read_records(disk: &Path) -> io::Result<Option<BTreeMap<Addon, Sha256>>> {
     Ok(Some(records))
 }
 
-/// Records `records` as the digests of the disk file `disk`, whole or not at all.
+/// Records `records` as the digests of the disk file `disk`, whole or not at all. What puts a disk
+/// in place flushes the folder after both have their names: a flush in between would only make
+/// longer the time in which the digests stand beside another disk.
 fn write_records(disk: &Path, records: &BTreeMap<Addon, Sha256>) -> io::Result<()> {
     let text: String = records
         .iter()
@@ -621,7 +624,8 @@ impl AddonDisk {
                 "the new add-on disk cannot be put at {}: {e}",
                 target.display()
             )
-        })
+        })?;
+        sync_folder(target.parent().unwrap_or(Path::new(""))).map_err(io_text(target))
     }
 
     /// Takes over a disk an earlier DSA kept elsewhere, read from `source`, as this disk
