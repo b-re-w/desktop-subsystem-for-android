@@ -39,7 +39,8 @@ pub fn shown_name(package: &str, label: &str) -> String {
 
 /// The file name, without `.exe`, of the program of `package` whose name is `label`.
 pub fn program_name(package: &str, label: &str) -> String {
-    program_name_within(package, label, LONGEST_NAME)
+    // With the room for what is put after a device's name.
+    program_name_within(package, label, LONGEST_NAME + 1)
 }
 
 /// [`program_name`] for a folder whose path leaves room for `room` characters of it.
