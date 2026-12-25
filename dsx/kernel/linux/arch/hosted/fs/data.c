@@ -19,7 +19,8 @@
  * adds a few bytes at a time (a log, a database's journal) then has each page encrypted and written once,
  * and not once for each write. No more than 16 pages of a file and 16 MiB in all wait so. Past that, and
  * when the program asks for each write to be on the disk, the page is read, changed and written at each
- * write, through the host's cache. Both ways lead to the same bytes: a read past the cache has the host
+ * write, through the host's cache. So are pages that a rename or a close gives the host before the journal has
+ * them on the disk (data_order()): a write past the cache would wait for the disk. Both ways lead to the same bytes: a read past the cache has the host
  * write what is in it first.
  * What a program reads with read() goes from the host's file through a page the call takes for
  * the time it runs, where it is decrypted, into the program's memory: the kernel keeps none of
