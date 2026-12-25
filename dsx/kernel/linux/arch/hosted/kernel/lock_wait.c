@@ -33,10 +33,10 @@
 /* A processor's number, plus 1, is in the 14 bits of a lock's word. */
 static_assert(NR_CPUS < HOSTED_LOCK_OWNER);
 
-static void __lockfunc sleep_for(atomic_t *word, u32 value, u32 holder)
+static void __lockfunc sleep_for(atomic_t *word, u32 value, u32 holder, unsigned long place)
 {
 	hosted_host->lock_wait((const unsigned int *)&word->counter, value, holder,
-			       hosted_irqs_on);
+			       (hosted_irqs_on ? HOSTED_WAIT_INTERRUPTS : 0) | place);
 }
 
 static void __lockfunc wake(atomic_t *word, unsigned long who)
@@ -44,45 +44,71 @@ static void __lockfunc wake(atomic_t *word, unsigned long who)
 	hosted_host->lock_kick((const unsigned int *)&word->counter, who);
 }
 
-/* The lock is another processor's. */
+/* Gives back this processor's place, if it has one. The one that has waited longest, plus 1, or 0. */
+static u32 __lockfunc longest(arch_spinlock_t *lock)
+{
+	return hosted_host->lock_got((const unsigned int *)&lock->val.counter);
+}
+
+/*
+ * This processor has the lock, and the word says that somebody waits. Nobody but it makes a processor
+ * the next or takes that bit away, so neither exchange finds another word.
+ */
+static void __lockfunc settle(arch_spinlock_t *lock, bool given)
+{
+	u32 mine = hosted_lock_me | HOSTED_LOCK_SLEEPS, next = longest(lock);
+
+	if (next) {
+		/* After one that was given it, one that is faster may have it once. */
+		if (!given)
+			hosted_lock_exchange(lock, mine, mine | next << HOSTED_LOCK_NEXT);
+		return;
+	}
+	/*
+	 * One that got its place since may have set the bit before it was taken away here. One that gets
+	 * its place after this looks at the word again before it sleeps.
+	 */
+	hosted_lock_exchange(lock, mine, hosted_lock_me);
+	if (longest(lock))
+		hosted_lock_sleeps(lock);
+}
+
+/* The lock is another processor's, or others wait for it. */
 void __lockfunc hosted_spin_lock_slow(arch_spinlock_t *lock)
 {
 	u32 me = hosted_lock_me, looks = 0;
-	/* Whether this processor made itself the next, and whether it slept. */
-	bool next = false, slept = false;
+	bool place = false;
 
 	for (;;) {
-		u32 seen = hosted_lock_seen(lock), wants, had;
+		u32 seen = hosted_lock_seen(lock), sleeps, had;
 		u32 owner = seen & HOSTED_LOCK_OWNER;
 
-		/* It was given to this processor. */
-		if (next && owner == me) {
+		/* It was given to this processor. Without a place it had the lock before, and waits. */
+		if (place && owner == me) {
 			smp_mb();
+			settle(lock, true);
 			return;
 		}
 		if (!owner) {
-			/* Others may still sleep, and only one is woken at a time. */
-			had = hosted_lock_exchange(lock, seen, me | (slept ? HOSTED_LOCK_SLEEPS : 0));
-			if (had == seen || (had & HOSTED_LOCK_OWNER) == me)
-				return;
-			continue;
-		}
-		if (!(seen & HOSTED_LOCK_SLEEPS) && looks < LOOKS) {
-			looks++;
-			cpu_relax();
-			continue;
-		}
-		wants = seen | HOSTED_LOCK_SLEEPS;
-		if (slept && !(seen >> HOSTED_LOCK_NEXT))
-			wants |= me << HOSTED_LOCK_NEXT;
-		if (wants != seen) {
-			had = hosted_lock_exchange(lock, seen, wants);
-			if (had != seen && had != wants)
+			sleeps = place ? HOSTED_LOCK_SLEEPS : seen & HOSTED_LOCK_SLEEPS;
+			had = hosted_lock_exchange(lock, seen, me | sleeps);
+			if (had != seen && (had & HOSTED_LOCK_OWNER) != me)
 				continue;
-			next |= wants >> HOSTED_LOCK_NEXT == me;
+			if (sleeps)
+				settle(lock, false);
+			return;
 		}
-		sleep_for(&lock->val, wants, owner);
-		slept = true;
+		if (!(seen & HOSTED_LOCK_SLEEPS)) {
+			if (!place && looks < LOOKS) {
+				looks++;
+				cpu_relax();
+			} else {
+				hosted_lock_sleeps(lock);
+			}
+			continue;
+		}
+		sleep_for(&lock->val, seen, owner, owner == me ? 0 : HOSTED_WAIT_PLACE);
+		place = owner != me;
 	}
 }
 EXPORT_SYMBOL(hosted_spin_lock_slow);
@@ -94,7 +120,7 @@ void __lockfunc hosted_spin_unlock_slow(arch_spinlock_t *lock, u32 had)
 
 	while ((had & HOSTED_LOCK_OWNER) == me) {
 		u32 next = had >> HOSTED_LOCK_NEXT;
-		u32 seen = hosted_lock_exchange(lock, had, next ? next | HOSTED_LOCK_SLEEPS : 0);
+		u32 seen = hosted_lock_exchange(lock, had, next | (had & HOSTED_LOCK_SLEEPS));
 
 		if (seen == had) {
 			wake(&lock->val, next ?: HOSTED_KICK_LONGEST);
@@ -191,7 +217,7 @@ static u32 __lockfunc rw_wait(arch_rwlock_t *lock, u32 bits)
 		if (wants != seen && atomic_cmpxchg(&lock->cnts, seen, wants) != seen)
 			continue;
 		owner = (seen & HOSTED_LOCK_OWNER) ?: reader_of(lock);
-		sleep_for(&lock->cnts, wants, owner);
+		sleep_for(&lock->cnts, wants, owner, 0);
 	}
 }
 

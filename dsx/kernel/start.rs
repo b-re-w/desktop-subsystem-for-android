@@ -3760,14 +3760,21 @@ pub(crate) fn end_holder(process: u32) {
 }
 
 kernel_abi! {
-fn lock_wait(word: *const AtomicU32, value: u32, holder: u64, interrupts: u64) {
+fn lock_wait(word: *const AtomicU32, value: u32, holder: u64, how: u64) {
     let Some(time) = time() else {
         return;
     };
-    let pending = (interrupts != 0).then(|| time.waiting());
+    let pending = (how & 1 != 0).then(|| time.waiting());
     // SAFETY: the kernel passes the word of a lock of its own, which is there while it waits for it.
     let word = unsafe { &*word };
-    (time.locks()).wait(processor(), (word, value), holder, pending);
+    (time.locks()).wait(processor(), (word, value), holder, pending, how & 2 != 0);
+}
+}
+
+kernel_abi! {
+/// The word is only compared, as in [`lock_kick`].
+fn lock_got(word: *const AtomicU32) -> u64 {
+    locks().map_or(0, |locks| locks.got(processor(), word)).into()
 }
 }
 

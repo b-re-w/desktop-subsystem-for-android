@@ -148,8 +148,8 @@ static int __init lock_wait_test(void)
 		wrong = "two had a lock at once, or one took what it had";
 	else if (turns < wanted)
 		wrong = "a turn was lost";
-	else if (raw_spin_is_locked(&one.rlock) || atomic_read(&many.raw_lock.cnts))
-		wrong = "a lock that nobody has is not free";
+	else if (atomic_read(&one.rlock.raw_lock.val) || atomic_read(&many.raw_lock.cnts))
+		wrong = "a lock that nobody has or waits for is not free";
 	cost();
 	pr_info("hosted_locks: %s: %s; %lu turns, and a waiter was passed by %d times at most\n",
 		wrong ? "FAILED" : "PASSED", wrong ?: "each had its turns", turns,
