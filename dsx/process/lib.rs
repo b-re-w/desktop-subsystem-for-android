@@ -46,6 +46,7 @@
 //! - [`Start`]: what the kernel's process hands a guest process when it starts it.
 //! - [`tie`]: a guest process's life, tied to the kernel's process.
 
+pub mod above;
 #[cfg(all(
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64")
@@ -132,6 +133,15 @@ pub mod link_listener;
 pub mod localhost;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod localhost_ports;
+#[cfg(any(
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+pub mod named;
 #[cfg(any(
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
     all(

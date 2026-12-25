@@ -1781,6 +1781,13 @@ jobs:
             tail -n 24 "$RUNNER_TEMP/tests.txt"
             exit 1
           fi
+          # A process goes by the name its maker gave it, and no app can give itself another's.
+          if ! grep -a "hosted_program: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "the name of a process did not hold, or somebody gave one who may not" >&2
+            grep -a "hosted_program" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
           # Eight ways for each of the four threads.
           passed=$(grep -ac "Summary: .* passed: 1 failed: 0 xfailed: 0" "$RUNNER_TEMP/tests.txt" || true)
           if [ "$passed" != 32 ]; then

@@ -57,6 +57,48 @@ pub fn prepare_backup_folder(folder: &Path, sid: &str) -> Result<(), String> {
     protect_folder_as(folder, &backup_folder_sddl(sid))
 }
 
+/// Makes `folder` with the access list `sddl`, which everything made in it takes over. A folder
+/// that is there already keeps its own: giving it another would give that to the files in it as
+/// well, and a file with names in other folders has one access list for all of them. The folder
+/// it goes in must be there and guarded by the caller.
+pub fn make_folder_as(folder: &Path, sddl: &str) -> Result<(), String> {
+    use windows_sys::Win32::Foundation::ERROR_ALREADY_EXISTS;
+    use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
+    use windows_sys::Win32::Storage::FileSystem::CreateDirectoryW;
+    let sddl: Vec<u16> = sddl.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+    // SAFETY: a NUL-terminated SDDL string; the descriptor is freed below.
+    if unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl.as_ptr(),
+            SDDL_REVISION_1,
+            &mut descriptor,
+            std::ptr::null_mut(),
+        )
+    } == 0
+    {
+        return Err(format!(
+            "parsing the folder's access list: {}",
+            io::Error::last_os_error()
+        ));
+    }
+    let attributes = SECURITY_ATTRIBUTES {
+        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: descriptor,
+        bInheritHandle: 0,
+    };
+    let path = wide(folder);
+    // SAFETY: a NUL-terminated path, and attributes that outlive the call.
+    let made = unsafe { CreateDirectoryW(path.as_ptr(), &attributes) } != 0;
+    let error = io::Error::last_os_error();
+    // SAFETY: allocated by ConvertStringSecurityDescriptorToSecurityDescriptorW.
+    unsafe { LocalFree(descriptor as HLOCAL) };
+    match made || error.raw_os_error() == Some(ERROR_ALREADY_EXISTS as i32) {
+        true => Ok(()),
+        false => Err(format!("making {}: {error}", folder.display())),
+    }
+}
+
 /// Replaces the folder's access list with `sddl`, protected from what it would inherit.
 pub fn protect_folder_as(folder: &Path, sddl: &str) -> Result<(), String> {
     let sddl: Vec<u16> = sddl.encode_utf16().chain(std::iter::once(0)).collect();

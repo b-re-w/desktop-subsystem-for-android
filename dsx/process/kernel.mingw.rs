@@ -3,6 +3,7 @@
 //! the pool it maps, to its threads' channels and to its line of stops.
 
 use super::{locked, socket_in, Asked, Controls};
+use crate::above::Above;
 use crate::child::{self, Child};
 use crate::guests::Handing;
 use crate::held;
@@ -407,23 +408,34 @@ impl Guest {
         changes_pages: u64,
         asked: &Asked,
     ) -> Result<Self> {
+        Self::start_under(None, program, pool, changes_at, changes_pages, asked)
+    }
+
+    /// [`Guest::start`], where the process is a child of `above`, if there is one, and not of this
+    /// process. It ends with this one all the same.
+    pub fn start_under(
+        above: Option<&Above>,
+        program: &Path,
+        pool: &Arc<Pool>,
+        changes_at: u64,
+        changes_pages: u64,
+        asked: &Asked,
+    ) -> Result<Self> {
         let mut steps = Steps::new();
         let channel = Arc::new(Channel::create(Channel::SPIN)?);
         let control = Arc::new(Channel::create(Channel::SPIN)?);
         let stops = Stops::create()?;
         let bell = Bell::new(asked)?;
         steps.done("channels");
-        let (mut child, input) = child::start(program, crate::crash::for_guests())?;
+        // It is tied as it starts: at no moment could it go on alone.
+        let tie = Tie::new()?;
+        let above = above.map(|above| &above.0);
+        let (mut child, input) = child::start(program, crate::crash::for_guests(), above, &tie.0)?;
         steps.done("host process");
         let pid = child.id();
         let line = (&*channel, &*control, &stops, &bell);
-        // The tie comes before the process is told what it is: it runs nothing of a guest
-        // that it could go on with alone.
-        let handed = Tie::of(&child).and_then(|tie| {
-            steps.done("tie");
-            hand_over(&child, input, pool, line, changes_at, changes_pages).map(|peer| (peer, tie))
-        });
-        let ((peer, own_at, queue_piece), tie) = match handed {
+        let handed = hand_over(&child, input, pool, line, changes_at, changes_pages);
+        let (peer, own_at, queue_piece) = match handed {
             Ok(handed) => handed,
             Err(error) => {
                 // A process that was not told what it is has nothing to run.

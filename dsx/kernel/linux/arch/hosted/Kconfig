@@ -214,6 +214,15 @@ config HOSTED_PROCESS_STATES
 	  changes, and gives the process's host process the priority that goes with it. Leave it
 	  out for a guest that writes oom_score_adj for other reasons.
 
+config HOSTED_PROGRAM_NAMES
+	bool "Let the guest say by which names the host is to run processes"
+	depends on SECURITYFS
+	help
+	  A file of securityfs, dsx_program/child, in which root names the next process it makes. The
+	  host is told the name before it starts a process of its own for that one, and may have a
+	  program of that name, which its user then sees. For a guest that knows what its processes
+	  are to its user, as Android does of its apps.
+
 config HOSTED_LAST_LINES
 	bool "Keep the programs' last lines past the kernel's end, for the next boot"
 	depends on PSTORE=y && PSTORE_PMSG
@@ -265,6 +274,13 @@ config HOSTED_TEST_SU_GUARD
 	  Checks, once as the kernel starts, that a user who is not allowed finds no su in any way
 	  a program looks for a file, and that one who found it has it no more when the guard is
 	  turned off. For a kernel that is made to be tested.
+
+config HOSTED_TEST_PROGRAM_NAMES
+	bool "Test that a process goes by the name its maker gave"
+	depends on HOSTED_PROGRAM_NAMES
+	help
+	  Checks, once as the kernel starts, to whom a name goes on, and that nobody gives one but
+	  root and whom root let. For a kernel that is made to be tested.
 
 source "kernel/Kconfig.hz"
 

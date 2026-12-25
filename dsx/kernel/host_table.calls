@@ -909,3 +909,9 @@ value localhost u64
 /// root itself. Where the guest is several systems that share the kernel, each has such a group, and
 /// the user alone (socket_user) does not tell them apart. The kernel calls it before socket_listen.
 call socket_program(place: u64, group: text, group_length: u64, program: text, length: u64)
+/// The process of `space`, which has no process on the host yet, goes by `name`, `length` bytes that
+/// whoever made it gave. 0 when the host knows which program it runs such a process from, and
+/// guest_open does so then. 1 while it asks for that: it sets HOSTED_IRQ_PROGRAM in the first
+/// processor's word once it knows, and this is called again. A name the host has no program for is no
+/// error: the process runs from the program every other one runs from.
+call space_program(space: u64, name: text, length: u64) -> u64

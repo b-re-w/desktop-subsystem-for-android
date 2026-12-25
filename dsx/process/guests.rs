@@ -48,6 +48,7 @@ mod moves;
 
 use self::moves::{Claim, Moves};
 use crate::kernel::wait_of;
+use crate::named::{Named, Program};
 use crate::priority::{Level, Speed};
 use crate::registers::{self, from_frame, to_frame};
 use dsx_kernel::apart::{Done, Later};
@@ -130,12 +131,17 @@ pub trait Host: Send + Sync + 'static {
     /// The process's first thread says [`Request::Start`] on [`Process::channel`] once it can
     /// run, and waits for its registers. On a host whose threads have pages of the host's
     /// ([`Host::host_thread_pages`]) that is once it has them ([`Process::place_thread_host`]).
+    ///
+    /// `program` is the one it runs from, when it has one of its own. It runs from every other's
+    /// where that one does not start.
+    /// With a process above ([`Program::above`]) the start fails instead, and says why.
     fn start(
         &self,
         pool: &Arc<Pool>,
         queue_at: u64,
         queue_pages: u64,
         begins: Begins,
+        program: Option<&Program>,
     ) -> std::io::Result<Self::Process>;
 
     /// The file whose page the byte `at` of `pool` is, by the handle the kernel's process has
@@ -1266,6 +1272,8 @@ pub struct Guests<H: Host = ThisHost> {
     aways: Arc<Aways<H::Process>>,
     /// The queues that are the kernel's again.
     queues: Arc<Queues>,
+    /// Which program each process that goes by a name runs from.
+    named: Arc<Named>,
     /// Where every process keeps its own pages, on a host whose processes keep them side by side
     /// ([`Host::OWN_SLOTS`]).
     places: OnceLock<Arc<Mutex<Places>>>,
@@ -1292,12 +1300,18 @@ impl<H: Host> Guests<H> {
             own_pieces: Mutex::default(),
             aways: Arc::new(Aways::new()),
             queues: Arc::default(),
+            named: Arc::default(),
             places: OnceLock::new(),
             speed: Mutex::default(),
             asking: Mutex::default(),
             #[cfg(feature = "settle-dump")]
             spent: Mutex::default(),
         }
+    }
+
+    /// Which programs the processes run from.
+    pub fn named(&self) -> &Arc<Named> {
+        &self.named
     }
 
     /// Says where the time of every thread of the guest went since this was asked before, and
@@ -3294,6 +3308,7 @@ impl<H: Host> Spaces for Guests<H> {
             held.threads = left;
             (gone, held.spaces.remove(&space))
         };
+        self.named.forget(space);
         #[cfg(feature = "settle-dump")]
         for (_, known) in gone.0.values() {
             self.spent_by(known);
@@ -3630,14 +3645,33 @@ impl<H: Host> Spaces for Guests<H> {
             let mut fresh = match unstarted {
                 Some((queue_at, queue_pages, queue, begins)) => {
                     let starting = std::time::Instant::now();
-                    let guest = (self.host)
-                        .start(&memory, queue_at, queue_pages, begins)
-                        .ok()?;
+                    let program = self.named.of(space);
+                    let own = program.as_ref().map(|running| &running.program);
+                    let start = |own: Option<&Program>| {
+                        (self.host).start(&memory, queue_at, queue_pages, begins, own)
+                    };
+                    let guest = match (start(own), own) {
+                        (Ok(guest), _) => guest,
+                        (Err(why), Some(own)) if own.above.is_some() => {
+                            // What it was to be a child of may have ended just now. The kernel has
+                            // the name asked for again, and then this thread opened again.
+                            if self.named.again(space) {
+                                return None;
+                            }
+                            eprintln!(
+                                "a guest process of {} is shown apart from its others: {why}",
+                                own.file.display()
+                            );
+                            start(Some(&own.alone())).ok()?
+                        }
+                        (Err(_), _) => return None,
+                    };
                     starts = Some(starting);
                     // Also one that is let go of below has the queue until it ended.
                     let reads = Arc::new(Reads::default());
                     reads.add(&queue);
                     guest.keep(Box::new(reads.clone()));
+                    guest.keep(Box::new(program));
                     Some((Arc::new(guest), reads, begins))
                 }
                 None => None,
@@ -3959,6 +3993,16 @@ impl<H: Host> Spaces for Guests<H> {
 
     fn on_ended(&self, ended: Box<dyn Fn() + Send + Sync>) {
         self.host.on_ended(ended);
+    }
+
+    fn named(&self, space: u64, name: &str) -> bool {
+        // Another thread of a process that runs, whose program does not change.
+        let runs = |space: Arc<Mutex<Space<H>>>| locked(&space).guest.is_some();
+        self.space(space).is_none_or(runs) || self.named.knows(space, name)
+    }
+
+    fn on_named(&self, told: Box<dyn Fn() + Send + Sync>) {
+        self.named.on_answer(told);
     }
 
     fn registers(&self, thread: u64, registers: &mut Registers) -> Told {
@@ -4412,6 +4456,7 @@ mod tests {
             _queue_at: u64,
             _queue_pages: u64,
             _begins: Begins,
+            _program: Option<&Program>,
         ) -> std::io::Result<NoProcess> {
             Err(std::io::ErrorKind::Unsupported.into())
         }
@@ -4703,6 +4748,7 @@ mod tests {
             _queue_at: u64,
             _queue_pages: u64,
             _begins: Begins,
+            _program: Option<&Program>,
         ) -> std::io::Result<NoProcess> {
             let free = PROBED.get().unwrap().moves.none();
             *locked(&self.0) = Some(free);
@@ -4730,6 +4776,7 @@ mod tests {
             _queue_at: u64,
             _queue_pages: u64,
             _begins: Begins,
+            _program: Option<&Program>,
         ) -> std::io::Result<Holder> {
             Err(std::io::ErrorKind::Unsupported.into())
         }
@@ -4885,6 +4932,7 @@ mod tests {
             _queue_at: u64,
             _queue_pages: u64,
             _begins: Begins,
+            _program: Option<&Program>,
         ) -> std::io::Result<Mover> {
             Err(std::io::ErrorKind::Unsupported.into())
         }
@@ -5285,6 +5333,7 @@ mod tests {
             _queue_at: u64,
             _queue_pages: u64,
             begins: Begins,
+            _program: Option<&Program>,
         ) -> std::io::Result<NoProcess> {
             locked(&self.0).push(begins);
             Err(std::io::ErrorKind::Unsupported.into())

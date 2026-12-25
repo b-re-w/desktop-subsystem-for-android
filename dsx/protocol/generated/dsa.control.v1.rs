@@ -684,7 +684,8 @@ pub struct InstalledApp {
     #[prost(uint32, tag = "16")]
     pub uid: u32,
 }
-/// An installed app that no launcher lists.
+/// An installed app that no launcher lists. Its icon comes in a message of its own
+/// (UnlistedAppIcon), as those of the others do.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct UnlistedApp {
     #[prost(string, tag = "1")]
@@ -695,6 +696,21 @@ pub struct UnlistedApp {
     /// As InstalledApp's.
     #[prost(uint32, tag = "3")]
     pub uid: u32,
+}
+/// Guest to host, from the agent: the icon of an app that no launcher lists, whose processes the
+/// host shows by it. The agent sends it on each connection for every such app, and again when the
+/// app is updated, before the InstalledApps that names the app.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct UnlistedAppIcon {
+    #[prost(string, tag = "1")]
+    pub package_name: ::prost::alloc::string::String,
+    /// As InstalledApp's.
+    #[prost(bytes = "vec", tag = "2")]
+    pub icon_png: ::prost::alloc::vec::Vec<u8>,
+    /// When the app was last updated, in milliseconds since the Unix epoch: the host keeps what it
+    /// made for an app until this changes.
+    #[prost(uint64, tag = "3")]
+    pub last_update_time_ms: u64,
 }
 /// The native libraries of one ABI: the file names under `lib/<abi>/` of an APK, or of an APK
 /// and its splits together.
@@ -806,9 +822,9 @@ pub struct UninstallResult {
 pub struct InstalledApps {
     #[prost(string, repeated, tag = "1")]
     pub package_names: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
-    /// The installed apps that no launcher lists and that may use the network, by package name: a
-    /// turned off app, a keyboard, a part of the system that runs as an app does. The host shows
-    /// them only where it names whose a port of the guest is.
+    /// The installed apps that no launcher lists, by package name: a turned off app, a keyboard, a
+    /// part of the system that runs as an app does. The host shows them only where it names whose a
+    /// process or a port of the guest is.
     #[prost(message, repeated, tag = "2")]
     pub unlisted_apps: ::prost::alloc::vec::Vec<UnlistedApp>,
     /// Whether that is every app: false while the user's storage is locked, when only the apps
@@ -5092,7 +5108,7 @@ pub struct SpellingResult {
 pub struct Envelope {
     #[prost(
         oneof = "envelope::Body",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 377, 19, 408, 409, 410, 417, 418, 20, 21, 22, 23, 24, 25, 26, 27, 31, 28, 29, 40, 46, 41, 48, 407, 416, 419, 110, 140, 142, 143, 152, 153, 154, 402, 403, 404, 405, 406, 411, 412, 413, 450, 451, 452, 414, 415, 42, 47, 43, 44, 45, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 30, 50, 51, 52, 53, 54, 70, 71, 72, 73, 730, 731, 74, 75, 76, 77, 78, 79, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 80, 81, 82, 83, 84, 85, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 220, 221, 222, 223, 224, 225, 226, 141, 200, 201, 202, 240, 241, 242, 260, 261, 262, 263, 264, 265, 266, 267, 155, 156, 834, 835, 340, 383, 341, 342, 343, 344, 290, 350, 351, 352, 353, 354, 380, 381, 382, 620, 621, 622, 623, 624, 625, 626, 627, 628, 629, 630, 631, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 648, 649, 650, 651, 652, 653, 654, 655, 656, 657, 658, 680, 681, 682, 683, 684, 690, 691, 710, 715, 716, 717, 740, 741, 800, 801, 802, 803, 804, 805, 806, 807, 808, 809, 810, 811, 812, 813, 814, 815, 816, 817, 818, 819, 820, 821, 822, 823, 824, 825, 826, 827, 828, 829, 830, 831, 832, 833, 836, 900, 901, 902, 903, 904, 920, 921, 922, 923, 924, 925"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 377, 19, 408, 409, 410, 417, 418, 20, 21, 22, 23, 930, 24, 25, 26, 27, 31, 28, 29, 40, 46, 41, 48, 407, 416, 419, 110, 140, 142, 143, 152, 153, 154, 402, 403, 404, 405, 406, 411, 412, 413, 450, 451, 452, 414, 415, 42, 47, 43, 44, 45, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 30, 50, 51, 52, 53, 54, 70, 71, 72, 73, 730, 731, 74, 75, 76, 77, 78, 79, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 80, 81, 82, 83, 84, 85, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 220, 221, 222, 223, 224, 225, 226, 141, 200, 201, 202, 240, 241, 242, 260, 261, 262, 263, 264, 265, 266, 267, 155, 156, 834, 835, 340, 383, 341, 342, 343, 344, 290, 350, 351, 352, 353, 354, 380, 381, 382, 620, 621, 622, 623, 624, 625, 626, 627, 628, 629, 630, 631, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 648, 649, 650, 651, 652, 653, 654, 655, 656, 657, 658, 680, 681, 682, 683, 684, 690, 691, 710, 715, 716, 717, 740, 741, 800, 801, 802, 803, 804, 805, 806, 807, 808, 809, 810, 811, 812, 813, 814, 815, 816, 817, 818, 819, 820, 821, 822, 823, 824, 825, 826, 827, 828, 829, 830, 831, 832, 833, 836, 900, 901, 902, 903, 904, 920, 921, 922, 923, 924, 925"
     )]
     pub body: ::core::option::Option<envelope::Body>,
 }
@@ -5158,6 +5174,8 @@ pub mod envelope {
         InstalledApp(super::InstalledApp),
         #[prost(message, tag = "23")]
         InstalledApps(super::InstalledApps),
+        #[prost(message, tag = "930")]
+        UnlistedAppIcon(super::UnlistedAppIcon),
         #[prost(message, tag = "24")]
         AgentConnected(super::AgentConnected),
         #[prost(message, tag = "25")]

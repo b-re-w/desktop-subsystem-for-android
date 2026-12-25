@@ -44,8 +44,7 @@
 //! - [`app_window`]: the app window host, the program that owns an app's task windows
 //!   (Windows only), and its UI Automation tree of each task ([`ui_automation`] says what
 //!   each node is in it).
-//! - [`app_exe`]: each app's own copy of the window host, named and drawn as the app
-//!   (Windows only).
+//! - [`app_programs`]: each app's own programs, named and drawn as the app (Windows only).
 //! - [`background_process`]: starting DSA's own helper programs without the busy pointer
 //!   (the starting part on Windows only).
 //! - [`com_apartment`]: COM for as long as the process runs (Windows only).
@@ -66,7 +65,7 @@ pub use dsa_host_windows_base::account;
 pub mod adb_discovery;
 pub mod android_files;
 #[cfg(windows)]
-pub mod app_exe;
+pub mod app_programs;
 #[cfg(windows)]
 pub mod app_window;
 pub use dsa_host_windows_base::background_thread;

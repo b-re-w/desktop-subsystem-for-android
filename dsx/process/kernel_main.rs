@@ -106,6 +106,7 @@ use dsx_kernel::links::{Keeper, Program};
 use dsx_kernel::start::EVERY_DRIVE;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// What the kernel's program was started with.
 pub struct Command {
@@ -352,8 +353,9 @@ struct Reaches<'a> {
     /// Nodes of the host's drivers.
     nodes: &'a [PathBuf],
     /// Where the host's service answers that says which app each output plays, that is told where
-    /// the guest's programs listen, and that says which of their ports are at localhost.
-    services: [Option<&'a str>; 3],
+    /// the guest's programs listen, that says which of their ports are at localhost, and that says
+    /// which program the guest's processes of a name run from.
+    services: [Option<&'a str>; 4],
     /// Where the host's program that offers folders answers, and who runs it.
     offered: Option<(&'a str, Keeper)>,
     /// Whether the host's programs reach the guest's servers at localhost.
@@ -601,6 +603,79 @@ fn answer_kernel_memory(
     }
 }
 
+/// Has the service at `place` say which program the guest's processes of a name run from
+/// ([`crate::named`]), and hear when the last of them ended. The thread sleeps until a process of a
+/// name starts that has no other, or ended.
+fn ask_guest_programs(
+    place: String,
+    connect: devices::ConnectService,
+    build: String,
+    named: &Arc<crate::named::Named>,
+) {
+    use crate::named::{Program, Running};
+    use dsx_protocol::guest_programs::{ask, Said, Sayings};
+    let log = |line: &str| eprintln!("{line}");
+    let sayings = Sayings::default();
+    named.asks({
+        let sayings = sayings.clone();
+        move |name| sayings.say(Said::Wants(name.to_owned()))
+    });
+    let answers = named.clone();
+    let says = sayings.clone();
+    let spawned = std::thread::Builder::new()
+        .name("kernel guest programs".into())
+        .stack_size(256 << 10)
+        .spawn(move || {
+            match connect(&place) {
+                Ok(connection) => {
+                    let mut answered = |answer: dsx_protocol::host_api::types::GuestProgram| {
+                        if !answer.why.is_empty() {
+                            let how = match answer.program.is_empty() {
+                                true => "runs from the program of every other process",
+                                false => "is shown one process at a time",
+                            };
+                            log(&format!("{} {how}: {}", answer.name, answer.why));
+                        }
+                        let running = (!answer.program.is_empty()).then(|| {
+                            let above = (answer.parent != 0).then(|| {
+                                let id = u32::try_from(answer.parent).unwrap_or_default();
+                                crate::above::Above::open(id).inspect_err(|why| {
+                                    log(&format!(
+                                        "{}: its processes are shown one by one: {why}",
+                                        answer.name
+                                    ))
+                                })
+                            });
+                            let program = Program {
+                                file: answer.program.into(),
+                                above: above.and_then(Result::ok).map(Arc::new),
+                            };
+                            let says = says.clone();
+                            Running::new(program, move || {
+                                says.say(Said::Ended(answer.number));
+                            })
+                        });
+                        answers.answered(&answer.name, running);
+                    };
+                    ask(connection, &build, &says, &mut answered, &log);
+                }
+                Err(why) => {
+                    log(&format!(
+                        "guest programs: the service cannot be reached, so every process runs from \
+                         the one program: {why}"
+                    ));
+                    says.end();
+                }
+            }
+            answers.unanswered();
+        });
+    if let Err(why) = spawned {
+        log(&format!("guest programs: no thread to ask for them: {why}"));
+        sayings.end();
+        named.unanswered();
+    }
+}
+
 /// Tells the service at `place` where the guest's programs listen for connections: what the
 /// returned function is given, now and each time it changed. It runs on a thread of the kernel's,
 /// so it only leaves the news for a thread that sleeps until there is any.
@@ -744,6 +819,7 @@ pub fn run(program: &Kernel<'_>) -> u32 {
                     names.app_audio.as_deref(),
                     names.listening_ports.as_deref(),
                     names.kernel_memory.as_deref(),
+                    host::guest_programs(&names),
                 ],
                 offered: (offered.as_ref()).map(|(place, keeper)| (place.as_str(), *keeper)),
                 localhost,
@@ -852,6 +928,7 @@ pub fn run(program: &Kernel<'_>) -> u32 {
         let _ = out.flush();
     };
     let memory_place = names.kernel_memory.clone();
+    let programs_place = host::guest_programs(&names).map(str::to_owned);
     devices.serve(&build, names);
     // The guests live as long as the process, as does what tells of their memory.
     let guests: &'static Guests = Box::leak(Box::new(Guests::new(guest_program)));
@@ -870,6 +947,9 @@ pub fn run(program: &Kernel<'_>) -> u32 {
             }
         })
         .ok();
+    if let Some(place) = programs_place {
+        ask_guest_programs(place, connect.clone(), build.clone(), guests.named());
+    }
     if let Some(place) = memory_place {
         answer_kernel_memory(place, connect, build, move || kernel_memory(guests), rules);
     }

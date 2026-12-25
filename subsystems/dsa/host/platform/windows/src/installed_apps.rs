@@ -160,19 +160,15 @@ pub fn sync(entries: &[Entry], keys: &dyn InstalledAppKeys) -> Vec<String> {
     problems
 }
 
-/// The entries of `apps`, each with the window program the Start menu made for it in
-/// `apps_dir`, uninstalled with the settings app at `uninstaller`.
-pub fn entries(apps: &[AppInfo], apps_dir: &Path, uninstaller: &Path) -> Vec<Entry> {
+/// The entries of `apps`, each with its window program in `programs_dir`, or DSA's own where it has
+/// none, uninstalled with the settings app at `uninstaller`.
+pub fn entries(apps: &[AppInfo], programs_dir: &Path, uninstaller: &Path) -> Vec<Entry> {
     apps.iter()
         .filter(|app| is_valid_package(&app.package_name))
         .map(|app| {
-            let label = app.label.trim();
-            let label = if label.is_empty() {
-                app.package_name.as_str()
-            } else {
-                label
-            };
-            let program = crate::app_exe::program_path(apps_dir, &app.package_name, label);
+            let own = crate::app_programs::window_program(programs_dir, &app.package_name);
+            let program =
+                own.unwrap_or_else(|| crate::app_programs::window::window_host_of(programs_dir));
             entry(app, &program, uninstaller)
         })
         .collect()

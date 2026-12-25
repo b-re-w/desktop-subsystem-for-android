@@ -6,6 +6,7 @@
 
 use super::{Begins, Guests, Host};
 use crate::kernel::{Asked, Guest};
+use crate::named::Program;
 use dsx_memory::Pool;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -32,6 +33,8 @@ impl Host for ThisHost {
         // A compartment's process has no pages of the host's among the guest's, and the guest's
         // kernel makes its barriers.
         _begins: Begins,
+        // Every process of this host is a run of the one program.
+        _program: Option<&Program>,
     ) -> std::io::Result<Guest> {
         Guest::start(&self.program, pool, queue_at, queue_pages, &self.asked)
     }

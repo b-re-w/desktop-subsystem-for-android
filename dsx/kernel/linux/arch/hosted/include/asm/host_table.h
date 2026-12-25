@@ -1134,6 +1134,14 @@ struct hosted_host {
 	 * the user alone (socket_user) does not tell them apart. The kernel calls it before socket_listen.
 	 */
 	void (*socket_program)(unsigned long place, const char *group, unsigned long group_length, const char *program, unsigned long length);
+	/*
+	 * The process of `space`, which has no process on the host yet, goes by `name`, `length` bytes that
+	 * whoever made it gave. 0 when the host knows which program it runs such a process from, and
+	 * guest_open does so then. 1 while it asks for that: it sets HOSTED_IRQ_PROGRAM in the first
+	 * processor's word once it knows, and this is called again. A name the host has no program for is no
+	 * error: the process runs from the program every other one runs from.
+	 */
+	unsigned long (*space_program)(unsigned long space, const char *name, unsigned long length);
 };
 
 #endif

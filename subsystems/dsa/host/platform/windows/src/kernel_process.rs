@@ -100,6 +100,10 @@ pub const APP_AUDIO: &str = "app-audio";
 /// connections, each time that changes.
 pub const LISTENING_PORTS: &str = "listening-ports";
 
+/// The kernel's channel to the service on which it asks which program of an app the app's processes
+/// run from.
+pub const GUEST_PROGRAMS: &str = "guest-programs";
+
 /// Where the kernel's process asks the service for the files of the user's shared folders.
 const SHARES: &str = "shares";
 
@@ -366,6 +370,11 @@ fn arguments(
         (
             "--listening-ports",
             crate::pipe::pipe_path(&pipe_name(id, LISTENING_PORTS)),
+        ),
+        // Which program an app's processes run from, asked as the first of them starts.
+        (
+            "--guest-programs",
+            crate::pipe::pipe_path(&pipe_name(id, GUEST_PROGRAMS)),
         ),
         // What Android's memory is, asked when memory is counted.
         (

@@ -395,6 +395,18 @@ pub trait Spaces: Sync {
     /// given holds. Never called on a host that refuses no memory.
     fn on_ended(&self, _ended: Box<dyn Fn() + Send + Sync>) {}
 
+    /// The process of `space`, which has none on the host yet, goes by `name`, that whoever made it
+    /// gave. `false` while the host asks which program it runs such a process from: what
+    /// [`Spaces::on_named`] gave is called once it knows, and the kernel asks again. One without a
+    /// program of its own is known too.
+    fn named(&self, _space: u64, _name: &str) -> bool {
+        true
+    }
+
+    /// What the host calls when it knows more of its programs. Called once, before the kernel
+    /// starts.
+    fn on_named(&self, _told: Box<dyn Fn() + Send + Sync>) {}
+
     /// Writes all the thread's registers: every one but [`ORIG_AX`], [`CS`] and [`SS`], which
     /// are the kernel's to say. Of a thread that was let go ([`Left::Away`]), which nobody can
     /// ask, it writes what [`Told::Waits`] says.

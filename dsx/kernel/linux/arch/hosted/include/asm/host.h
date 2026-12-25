@@ -325,6 +325,8 @@ struct hosted_network {
 #define HOSTED_IRQ_ROOM		32768UL
 /* Queues of closed spaces are the kernel's again (queues_free). Only the first processor gets it. */
 #define HOSTED_IRQ_QUEUE	131072UL
+/* The host knows more of its programs (space_program). Only the first processor gets it. */
+#define HOSTED_IRQ_PROGRAM	524288UL
 
 /*
  * What a process is to the user (space_state): one they notice, one that works out of sight, and

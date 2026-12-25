@@ -196,6 +196,40 @@ function Write-Times([string]$When, [switch]$Android) {
     }
 }
 
+# fr37_each_app_runs_from_a_signed_program_of_its_own_name and
+# fr37_nothing_of_an_app_stays_after_its_last_process, on Android itself: the processes that run
+# from the app's own programs. Its window and its Android processes are children of one of them, or
+# that one is the window's own child where the user opened the app first.
+$appPrograms = Join-Path $Programs 'apps'
+function Get-AppProcesses([string]$Of) {
+    @(Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -like "$appPrograms\*\$Of\*" })
+}
+function Test-AppGroup([string]$When) {
+    $all = Get-AppProcesses $Package
+    foreach ($one in $all) {
+        Write-Host "$When`: $($one.ProcessId) below $($one.ParentProcessId), $([math]::Round($one.PrivatePageCount / 1KB)) KiB: $($one.ExecutablePath)"
+    }
+    $parents = @($all | Where-Object { $_.ExecutablePath -like '*\group\*' })
+    $guests = @($all | Where-Object { $_.ExecutablePath -like '*\process\*' })
+    $windows = @($all | Where-Object { $_.ExecutablePath -notlike '*\group\*' -and $_.ExecutablePath -notlike '*\process\*' })
+    if ($parents.Count -ne 1) { $problems.Add("$When`: $($parents.Count) processes group those of $Package, not one") ; return }
+    if ($guests.Count -eq 0) { $problems.Add("$When`: no process of $Package runs from the app's own program") }
+    if ($windows.Count -ne 1) { $problems.Add("$When`: $($windows.Count) processes show the windows of $Package, not one") }
+    foreach ($one in $guests + $windows) {
+        if ($one.ParentProcessId -ne $parents[0].ProcessId -and $parents[0].ParentProcessId -ne $one.ProcessId) {
+            $problems.Add("$When`: the process $($one.ProcessId) of $Package is shown apart from the app's others")
+        }
+    }
+}
+function Test-NoAppProcess([string]$When) {
+    foreach ($one in Get-AppProcesses '*') {
+        $process = Get-Process -Id $one.ProcessId -ErrorAction SilentlyContinue
+        if ($process -and -not $process.WaitForExit(30000)) {
+            $problems.Add("$When`: $($one.ExecutablePath) still runs, 30 s after Android stopped")
+        }
+    }
+}
+
 try {
     New-Service -Name DsaHost -BinaryPathName "`"$hostd`" service `"$configPath`"" -StartupType Manual | Out-Null
     # The service reports Running once its local API listens.
@@ -221,6 +255,7 @@ try {
     Invoke-Dsa install $App
     Write-Host "files of /data that ext4's journal waited for as an app was installed: $((Get-Ordered) - $booted)"
     Invoke-Dsa launch $Package --wait-first-frame
+    Test-AppGroup 'after the first launch'
     # nfr9_androids_own_trim_reaches_both_disks: `sm fstrim` ends once vold has trimmed them all.
     $trim = Start-Process -FilePath $adb -ArgumentList '-s', $address, 'wait-for-device', 'shell', 'sm', 'fstrim' -PassThru -NoNewWindow
     if (-not $trim.WaitForExit(120000)) {
@@ -254,11 +289,15 @@ try {
     # The add-on goes on the user's add-on disk, which the next start attaches.
     Invoke-Dsa arm-translation install $Addon
     Stop-Android
+    Test-NoAppProcess 'after the first stop'
     Start-Logcat 'logcat-stream-addon'
     Invoke-Dsa start --wait --timeout $StartTimeout
     Write-Host "files of /data that ext4's journal waited for in Android's second boot: $(Get-Ordered)"
     Invoke-Dsa arm-translation status
     Invoke-Dsa launch $Package --wait-first-frame
+    Test-AppGroup 'after the second launch'
+    Stop-Android
+    Test-NoAppProcess 'after the second stop'
 }
 catch {
     $problems.Add("$_")

@@ -30,6 +30,7 @@
 #include <asm/pass.h>
 #include <asm/pgtable.h>
 #include <asm/processor.h>
+#include <asm/program.h>
 #include <asm/refused.h>
 #include <asm/state.h>
 #include <asm/tlbflush.h>
@@ -48,9 +49,12 @@ int init_new_context(struct task_struct *task, struct mm_struct *mm)
 	mm->context.host_at = 0;
 	mm->context.vdso = 0;
 	mm->context.state = HOSTED_STATE_FRONT;
+	hosted_program_begin(task, mm);
 	mm->context.queue = __get_free_pages(GFP_KERNEL | __GFP_ZERO, HOSTED_QUEUE_ORDER);
-	if (!mm->context.queue)
+	if (!mm->context.queue) {
+		hosted_program_end(mm);
 		return -ENOMEM;
+	}
 	mm->context.space = hosted_host->space_open(__pa(mm->context.queue),
 						    1UL << HOSTED_QUEUE_ORDER);
 	if (mm->context.space) {
@@ -66,6 +70,7 @@ int init_new_context(struct task_struct *task, struct mm_struct *mm)
 	}
 	free_pages(mm->context.queue, HOSTED_QUEUE_ORDER);
 	mm->context.queue = 0;
+	hosted_program_end(mm);
 	return -ENOMEM;
 }
 
@@ -230,6 +235,7 @@ void __wrap_exit_mmap(struct mm_struct *mm)
 void destroy_context(struct mm_struct *mm)
 {
 	space_over(mm);
+	hosted_program_end(mm);
 }
 
 /*

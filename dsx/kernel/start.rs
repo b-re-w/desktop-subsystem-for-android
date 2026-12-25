@@ -2780,6 +2780,28 @@ fn space_close(space: u64, shared: u64) -> u64 {
 }
 }
 
+/// The interrupt that tells the kernel that the host knows more of its programs
+/// ([`space_program`]). Its first processor takes it.
+const IRQ_PROGRAM: u64 = 524288;
+
+/// The longest name a process goes by, in bytes.
+const NAME_ROOM: u64 = 255;
+
+kernel_abi! {
+fn space_program(space: u64, name: *const u8, length: u64) -> u64 {
+    let (Some(spaces), Some(space)) = (spaces(), space.checked_sub(1)) else {
+        return 0;
+    };
+    if length > NAME_ROOM {
+        return 0;
+    }
+    // SAFETY: the kernel passes that many bytes of its own, which stay during the call.
+    let name = unsafe { std::slice::from_raw_parts(name, length as usize) };
+    // No program has a name that is no text.
+    u64::from(!std::str::from_utf8(name).map_or(true, |name| spaces.named(space, name)))
+}
+}
+
 /// The interrupt that tells the kernel that queues of closed spaces are its own again
 /// ([`queues_free`]). Its first processor takes it.
 const IRQ_QUEUE: u64 = 131072;
@@ -4191,6 +4213,10 @@ fn run_from(
     spaces.on_free_queue(Box::new({
         let time = time.share();
         move || time.raise(0, IRQ_QUEUE)
+    }));
+    spaces.on_named(Box::new({
+        let time = time.share();
+        move || time.raise(0, IRQ_PROGRAM)
     }));
     spaces.on_ended(Box::new({
         let time = time.share();

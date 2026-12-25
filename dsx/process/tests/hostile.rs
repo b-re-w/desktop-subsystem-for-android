@@ -21,6 +21,7 @@ use dsx_process::guests::{Begins, Guests, Handing, Host, Process};
 #[cfg(not(target_os = "linux"))]
 use dsx_process::kernel::Watch;
 use dsx_process::kernel::{socket_in, Asked, Control, Controls};
+use dsx_process::named::Program;
 use dsx_process::priority::Level;
 use dsx_syscall::channel::{Call, Socket};
 use dsx_syscall::{Channel, Reply, Request};
@@ -390,6 +391,7 @@ impl Host for Fake {
         queue_at: u64,
         queue_pages: u64,
         _begins: Begins,
+        _program: Option<&Program>,
     ) -> std::io::Result<FakeProcess> {
         let number = self.0.made.fetch_add(1, Ordering::SeqCst) + 1;
         let slow = self.0.slow.load(Ordering::SeqCst) == number;

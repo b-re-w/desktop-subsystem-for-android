@@ -2,7 +2,7 @@
 //!
 //! Each app a launcher lists in Android gets a shortcut in the user's Start menu, so Windows
 //! search finds it by name and the Start menu lists it. The shortcut runs the app's own window
-//! program (see [`crate::app_exe`]), named and drawn as the app, with `--package <package>`,
+//! program (see [`crate::app_programs`]), named and drawn as the app, with `--package <package>`,
 //! and the program asks for the app to be started, starting Android first if it is not running.
 //!
 //! The shortcuts go straight into the user's `Programs` folder rather than a folder of their
@@ -38,7 +38,8 @@ use dsa_host_core::compositor::window_hosts::is_valid_package;
 use dsa_host_core::tasks::AppInfo;
 use serde::{Deserialize, Serialize};
 
-use crate::app_exe::program_name;
+use crate::app_programs::names::program_name;
+use crate::app_programs::window::WindowPrograms;
 use crate::app_window::PACKAGE_ARGUMENT;
 use crate::compositor::log::{note, CompositorLogger};
 
@@ -132,6 +133,13 @@ impl MenuEntry {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct Note {
     shortcuts: BTreeMap<String, String>,
+    /// The icon each app's program showed when Explorer was last told of it, by package.
+    #[serde(default)]
+    icons: BTreeMap<String, String>,
+    /// In a portable folder, the file of each app's icon in the app's folder of the user's DSA
+    /// folder: a computer that never ran the app has no program with it.
+    #[serde(default)]
+    pictures: BTreeMap<String, PathBuf>,
 }
 
 /// Writes and reads shortcut files.
@@ -239,22 +247,31 @@ impl StartMenu {
         Ok(())
     }
 
-    /// Brings the app's shortcut in step with `entry`, its program renamed with the app, when
-    /// one was made for it; the shortcuts of the other apps stay as they are. Returns what went
-    /// wrong, one sentence each.
-    pub fn follow(&self, entry: &MenuEntry, shortcuts: &dyn Shortcuts) -> Vec<String> {
+    /// Records the icons that `entries`' programs show, `icons`, and in a portable folder the file
+    /// `picture` keeps each in. Returns the programs that show another than when this was last done.
+    fn shown<'a>(
+        &self,
+        entries: &'a [MenuEntry],
+        icons: &[String],
+        picture: impl Fn(&MenuEntry) -> Option<PathBuf>,
+    ) -> Vec<&'a Path> {
         let mut note = self.load();
-        if !note.shortcuts.contains_key(&entry.package) {
-            return Vec::new();
+        let before = std::mem::take(&mut note.icons);
+        let mut anew = Vec::new();
+        note.pictures
+            .retain(|package, _| entries.iter().any(|entry| entry.package == *package));
+        for (entry, icon) in entries.iter().zip(icons) {
+            note.icons.insert(entry.package.clone(), icon.clone());
+            if before.get(&entry.package) != Some(icon) {
+                anew.push(&*entry.program);
+                if let Some(picture) = picture(entry) {
+                    note.pictures.insert(entry.package.clone(), picture);
+                }
+            }
         }
-        let mut problems = Vec::new();
-        if let Err(why) = self.put(&mut note, entry, shortcuts) {
-            problems.push(why);
-        }
-        if let Err(why) = self.save(&note) {
-            problems.push(why);
-        }
-        problems
+        // Told again the next time when it cannot be recorded.
+        let _ = self.save(&note);
+        anew
     }
 
     /// The file name `entry`'s shortcut gets: the app's name, else the name with the package
@@ -288,14 +305,17 @@ fn remove(path: &Path) -> io::Result<()> {
 
 /// Rewrites a portable folder's `apps` folder `dir` for one account, once, as `dsa-portable.exe`
 /// starts: every shortcut there goes, and one is written for each app in the account's note
-/// (`note`, the account's `start-menu.json`) whose window program is in its folder of
-/// `apps_dir`, pointing at that program where it is now (the drive letter may have changed).
+/// (`note`, the account's `start-menu.json`). It runs the app's window program in `programs`, or
+/// `window_host` where this computer has none for it yet, with the icon kept in the app's folder of
+/// `apps_dir`.
 /// So `apps` shows the apps of the account that last ran `dsa-portable.exe`. Returns what went
 /// wrong, one sentence each; the rest is done anyway.
 pub fn rewrite_for_account(
     dir: &Path,
     note: &Path,
     apps_dir: &Path,
+    programs: &Path,
+    window_host: &Path,
     shortcuts: &dyn Shortcuts,
 ) -> Vec<String> {
     let mut problems = Vec::new();
@@ -319,26 +339,35 @@ pub fn rewrite_for_account(
         dir: dir.to_path_buf(),
         note: note.to_path_buf(),
     };
-    let mut kept = Note::default();
-    for (package, file) in menu.load().shortcuts {
+    let before = menu.load();
+    let mut kept = Note {
+        shortcuts: BTreeMap::new(),
+        ..before.clone()
+    };
+    for (package, file) in before.shortcuts {
         if !is_valid_package(&package) {
             continue;
         }
-        let Some(program) = program_in(&apps_dir.join(&package), &file) else {
-            problems.push(format!("{package} has no window program, so no shortcut"));
-            continue;
-        };
-        let label = crate::app_exe::program_label(&program).unwrap_or_else(|| {
+        let own = crate::app_programs::window_program(programs, &package);
+        let known = own.as_deref().and_then(crate::app_programs::app_of);
+        let label = known.map(|(_, label)| label).unwrap_or_else(|| {
             file.trim_end_matches(".lnk")
                 .trim_end_matches(".LNK")
                 .to_string()
         });
+        let picture = (kept.pictures.get(&package))
+            .map(|picture| apps_dir.join(&package).join(picture))
+            .filter(|picture| own.is_none() && picture.is_file());
         let entry = MenuEntry {
             package: package.clone(),
             label,
-            program,
+            program: own.unwrap_or_else(|| window_host.to_path_buf()),
         };
-        match shortcuts.write(&dir.join(&file), &entry.shortcut()) {
+        let mut shortcut = entry.shortcut();
+        if let Some(picture) = picture {
+            shortcut.icon = (picture, 0);
+        }
+        match shortcuts.write(&dir.join(&file), &shortcut) {
             Ok(()) => {
                 kept.shortcuts.insert(package, file);
             }
@@ -349,26 +378,6 @@ pub fn rewrite_for_account(
         problems.push(why);
     }
     problems
-}
-
-/// The window program in an app's folder: the `.exe` named as its shortcut `link` is, or its
-/// only `.exe`.
-fn program_in(folder: &Path, link: &str) -> Option<PathBuf> {
-    let programs: Vec<PathBuf> = fs::read_dir(folder)
-        .ok()?
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| {
-            path.extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
-        })
-        .collect();
-    let stem = Path::new(link).file_stem().map(|s| s.to_ascii_lowercase());
-    programs
-        .iter()
-        .find(|path| path.file_stem().map(|s| s.to_ascii_lowercase()) == stem)
-        .cloned()
-        .or_else(|| (programs.len() == 1).then(|| programs[0].clone()))
 }
 
 /// Shortcut files through the shell's own `ShellLink` object.
@@ -538,90 +547,128 @@ mod shell {
     }
 }
 
-/// Where the window manager makes the apps' window programs and their shortcuts.
+/// Where the window manager keeps the apps' shortcuts.
 pub struct StartMenuSetup {
-    /// The installed app window host, which each app's program is a copy of.
-    pub template: PathBuf,
-    /// Where each app's program goes.
+    /// Who makes the apps' window programs.
+    pub programs: Arc<dyn WindowPrograms>,
+    /// Where they are, by app.
+    pub programs_dir: PathBuf,
+    /// The apps' folders in the user's DSA folder: their shortcuts' icons, what their windows
+    /// remember, and the programs of earlier releases.
     pub apps_dir: PathBuf,
     pub menu: StartMenu,
     /// The desktop the apps' desktop shortcuts are on; `None` when it cannot be told.
     pub desktop: Option<crate::desktop_shortcuts::Desktop>,
     /// The folders of Windows' taskbar pins ([`crate::paths::taskbar_pins`]).
     pub pins: Vec<PathBuf>,
+    /// Whether the shortcuts are in a portable folder, which other computers read too.
+    pub portable: bool,
 }
 
 impl StartMenuSetup {
-    /// The user's own folders, beside the installed window host. `None` when they cannot be
-    /// told.
-    pub fn default_for_user() -> Option<StartMenuSetup> {
+    /// The user's own folders, and the programs `programs` makes. `None` when they cannot be told.
+    pub fn default_for_user(programs: Arc<dyn WindowPrograms>) -> Option<StartMenuSetup> {
         Some(StartMenuSetup {
-            template: crate::app_exe::default_template()?,
-            apps_dir: crate::app_exe::default_apps_dir()?,
+            programs,
+            programs_dir: crate::app_programs::window::folder_of_this_user()?,
+            apps_dir: crate::paths::UserRoot::current()?.apps(),
             menu: StartMenu {
                 dir: default_programs_dir()?,
                 note: default_note()?,
             },
             desktop: crate::desktop_shortcuts::Desktop::default_for_user(),
             pins: crate::paths::taskbar_pins(),
+            portable: crate::paths::app_shortcuts_folder().is_some(),
         })
     }
 
-    /// Points every shortcut to `entry`'s app at its program, renamed with the app: its Start
-    /// menu shortcut, its desktop shortcuts and app shortcuts, and its taskbar pins. Returns
-    /// what went wrong, one sentence each; the rest is done anyway.
-    pub fn follow(&self, entry: &MenuEntry, shortcuts: &dyn Shortcuts) -> Vec<String> {
-        follow_program(
-            Some(&self.menu),
-            self.desktop.as_ref(),
-            &self.pins,
-            entry,
-            shortcuts,
-        )
-    }
-
-    /// Makes each app's window program and its shortcut, and removes the shortcuts of the apps
-    /// that are gone. Returns what went wrong, one sentence each; the rest is done anyway.
+    /// Makes each app's shortcut to its window program, points every other shortcut there is to
+    /// the app at it, and removes the shortcuts of the apps that are gone. Returns what went wrong,
+    /// one sentence each; the rest is done anyway.
     pub fn sync(&self, apps: &[AppInfo], shortcuts: &dyn Shortcuts) -> Vec<String> {
-        self.sync_waiting(apps, shortcuts).0
-    }
-
-    /// [`StartMenuSetup::sync`], and whether a program is still waiting to take its app's name
-    /// and icon because it runs, so the sync is worth trying again once its windows close.
-    pub fn sync_waiting(&self, apps: &[AppInfo], shortcuts: &dyn Shortcuts) -> (Vec<String>, bool) {
+        let apps: Vec<&AppInfo> = (apps.iter())
+            .filter(|app| is_valid_package(&app.package_name))
+            .collect();
+        let packages: Vec<&str> = apps.iter().map(|app| &*app.package_name).collect();
+        let programs = match self.programs.window_programs(&packages) {
+            Ok(programs) => programs,
+            // The shortcuts there are stay: the apps are not gone.
+            Err(why) => return vec![format!("the apps' programs are not known: {why}")],
+        };
         let mut problems = Vec::new();
         let mut entries = Vec::new();
-        let mut waiting = false;
-        for app in apps {
-            if !is_valid_package(&app.package_name) {
-                continue;
-            }
-            let follow = |entry: &MenuEntry| self.follow(entry, shortcuts);
-            match crate::app_exe::ensure_installed_following(
-                &self.template,
-                &self.apps_dir,
-                app,
-                &follow,
-            ) {
-                Ok((program, note)) => {
-                    waiting |= note.is_some();
-                    problems.extend(note);
-                    entries.push(MenuEntry {
-                        package: app.package_name.clone(),
-                        label: entry_label(app),
-                        program,
-                    });
+        let mut icons = Vec::new();
+        for (app, program) in apps.iter().zip(programs) {
+            let program = program.unwrap_or_else(|why| {
+                problems.push(format!(
+                    "{} opens in DSA's own program: {why}",
+                    app.package_name
+                ));
+                let own = crate::app_programs::window::window_host_of(&self.programs_dir);
+                dsa_host_core::app_programs::WindowProgram {
+                    program: own.to_string_lossy().into_owned(),
+                    icon: String::new(),
                 }
-                Err(why) => problems.push(why),
-            }
+            });
+            icons.push(program.icon);
+            entries.push(MenuEntry {
+                package: app.package_name.clone(),
+                label: entry_label(app),
+                program: program.program.into(),
+            });
         }
         problems.extend(self.menu.update(&entries, shortcuts));
-        (problems, waiting)
+        problems.extend(repair_pins(&self.pins, &entries, shortcuts));
+        if let Some(desktop) = &self.desktop {
+            problems.extend(desktop.keep_in_step(&entries, shortcuts));
+        }
+        let anew = self.menu.shown(&entries, &icons, |entry| {
+            let png = &apps
+                .iter()
+                .find(|app| app.package_name == entry.package)?
+                .icon_png;
+            let folder = self.apps_dir.join(&entry.package);
+            let file = crate::desktop_shortcuts::write_icon(&folder, png).filter(|_| self.portable);
+            file?.strip_prefix(&folder).ok().map(Path::to_path_buf)
+        });
+        crate::app_programs::window::tell_explorer_of_icons(&anew);
+        // What runs an earlier program now is no shortcut of DSA's making.
+        if problems.is_empty() {
+            for entry in &entries {
+                if crate::app_programs::has_older(&entry.program) {
+                    problems.extend(self.programs.shortcuts_followed(&entry.package).err());
+                }
+            }
+            self.leave_the_copies(shortcuts);
+        }
+        problems
     }
 
-    /// Removes the window program of each app in `gone`, an app that was installed and is no
-    /// longer. A program that still runs cannot be removed; it stays until it is made again.
-    pub fn remove_programs(&self, gone: &BTreeSet<String>) {
+    /// Removes the programs that an earlier release made in the apps' folders, once each app has
+    /// another: those of apps that no launcher lists as well, which only a pin can run.
+    fn leave_the_copies(&self, shortcuts: &dyn Shortcuts) {
+        use crate::app_programs::{earlier, window_program};
+        for package in earlier::packages_in(&self.apps_dir) {
+            let program = window_program(&self.programs_dir, &package);
+            if let Some(program) = program {
+                let entry = MenuEntry {
+                    label: package.clone(),
+                    package: package.clone(),
+                    program,
+                };
+                if !repair_pins(&self.pins, &[entry], shortcuts).is_empty() {
+                    continue;
+                }
+            } else if !crate::root_approval::is_program_key(&package) {
+                continue;
+            }
+            earlier::remove_copies(&self.apps_dir, &package);
+        }
+    }
+
+    /// Removes what the user's DSA folder has of each app in `gone`, an app that was installed and
+    /// is no longer.
+    pub fn remove_folders(&self, gone: &BTreeSet<String>) {
         for package in gone {
             if is_valid_package(package) {
                 let _ = fs::remove_dir_all(self.apps_dir.join(package));
@@ -640,18 +687,15 @@ fn entry_label(app: &AppInfo) -> String {
     }
 }
 
-/// The entry of each app in `apps` whose window program is in `apps_dir` already, as
-/// [`StartMenuSetup::sync`] made them.
-pub fn menu_entries(apps_dir: &Path, apps: &[AppInfo]) -> Vec<MenuEntry> {
+/// The entry of each app in `apps` whose window program is in `programs_dir` already.
+pub fn menu_entries(programs_dir: &Path, apps: &[AppInfo]) -> Vec<MenuEntry> {
     apps.iter()
         .filter(|app| is_valid_package(&app.package_name))
         .filter_map(|app| {
-            let label = entry_label(app);
-            let program = crate::app_exe::program_path(apps_dir, &app.package_name, &label);
-            program.is_file().then(|| MenuEntry {
+            Some(MenuEntry {
+                program: crate::app_programs::window_program(programs_dir, &app.package_name)?,
                 package: app.package_name.clone(),
-                label,
-                program,
+                label: entry_label(app),
             })
         })
         .collect()
@@ -670,19 +714,14 @@ pub fn retargeted(link: &Shortcut, entry: &MenuEntry) -> Option<Shortcut> {
     if same(&link.target, &entry.program) {
         return None;
     }
-    // Only a shortcut to a program in the app's own folder is the app's to point elsewhere.
-    if !link
-        .target
-        .parent()
-        .is_some_and(|parent| same(parent, folder))
-    {
+    // Only a shortcut to a program in the app's own folder is the app's to point elsewhere: the one
+    // it has now, or the one an earlier release made it, which is named after the package.
+    let target = link.target.parent()?;
+    let named = target.file_name()?.eq_ignore_ascii_case(&*entry.package);
+    if !same(target, folder) && !named {
         return None;
     }
-    let shows_a_program = link
-        .icon
-        .0
-        .parent()
-        .is_some_and(|parent| same(parent, folder))
+    let shows_a_program = (link.icon.0.parent()).is_some_and(|parent| same(parent, target))
         && link
             .icon
             .0
@@ -698,47 +737,6 @@ pub fn retargeted(link: &Shortcut, entry: &MenuEntry) -> Option<Shortcut> {
         working_dir: folder.to_path_buf(),
         ..link.clone()
     })
-}
-
-/// Points every shortcut to `entry`'s app at its program `entry.program`, which was just made
-/// under the app's new name: the app's Start menu shortcut in `menu`, its desktop shortcuts
-/// and app shortcuts on `desktop`, and its taskbar pins in `pins`. Only shortcuts DSA made, and
-/// pins carrying the app's AppUserModelID, are changed. Returns what went wrong, one sentence
-/// each; the rest is done anyway.
-pub fn follow_program(
-    menu: Option<&StartMenu>,
-    desktop: Option<&crate::desktop_shortcuts::Desktop>,
-    pins: &[PathBuf],
-    entry: &MenuEntry,
-    shortcuts: &dyn Shortcuts,
-) -> Vec<String> {
-    let mut problems = Vec::new();
-    if let Some(menu) = menu {
-        problems.extend(menu.follow(entry, shortcuts));
-    }
-    let entries = std::slice::from_ref(entry);
-    problems.extend(repair_pins(pins, entries, shortcuts));
-    if let Some(desktop) = desktop {
-        problems.extend(desktop.keep_in_step(entries, shortcuts));
-    }
-    problems
-}
-
-/// [`follow_program`] in the user's own Start menu, desktop and taskbar, which the window
-/// program follows an app's rename with when no [`StartMenuSetup`] is at hand.
-pub fn follow_for_user(entry: &MenuEntry) -> Vec<String> {
-    let _com = ComApartment::enter();
-    let menu = default_programs_dir()
-        .zip(default_note())
-        .map(|(dir, note)| StartMenu { dir, note });
-    let desktop = crate::desktop_shortcuts::Desktop::default_for_user();
-    follow_program(
-        menu.as_ref(),
-        desktop.as_ref(),
-        &crate::paths::taskbar_pins(),
-        entry,
-        &ShellLinks,
-    )
 }
 
 /// How deep below a pin folder pins are looked for: `ImplicitAppShortcuts` keeps each one in a
@@ -815,30 +813,19 @@ pub fn default_uninstaller() -> Option<PathBuf> {
     uninstaller_beside(&std::env::current_exe().ok()?)
 }
 
-/// How often the Start menu is brought in step again while an app's program could not take
-/// the app's name and icon because the app's windows were open.
-pub const RETRY_WHILE_IN_USE: std::time::Duration = std::time::Duration::from_secs(15);
-
 /// Keeps the Start menu, and Windows' list of installed apps, in step with each list of
 /// installed apps that arrives on `installed`, until it closes. When several lists are waiting,
-/// only the latest is acted on. A program that runs, and so could not take its app's new name
-/// or icon, is tried again every [`RETRY_WHILE_IN_USE`] until its windows have closed.
+/// only the latest is acted on.
 pub fn keep(
     installed: Receiver<Vec<AppInfo>>,
     setup: StartMenuSetup,
     logger: Option<Arc<CompositorLogger>>,
 ) {
-    use std::sync::mpsc::RecvTimeoutError;
     let _com = ComApartment::enter();
     let mut previous: Option<BTreeSet<String>> = None;
     // A portable installation lists nothing in Windows' installed apps, which belong to the PC.
-    let uninstaller =
-        default_uninstaller().filter(|_| crate::paths::app_shortcuts_folder().is_none());
+    let uninstaller = default_uninstaller().filter(|_| !setup.portable);
     let keys = crate::installed_apps::RegistryKeys::current_user();
-    let mut last: Option<Vec<AppInfo>> = None;
-    let mut waiting = false;
-    // What was logged at the last sync, so a retry says only what is new.
-    let mut told: BTreeSet<String> = BTreeSet::new();
     // Each app's jump list follows its shortcuts, and its desktop shortcuts go with it.
     // Kept in a note, so a restart neither commits an unchanged list again nor forgets the
     // list of an app uninstalled while the window manager was not running.
@@ -847,33 +834,16 @@ pub fn keep(
         None => crate::jump_list::Committed::new(),
     };
     let texts = crate::jump_list::Texts::for_user();
-    loop {
-        let received = if waiting {
-            installed.recv_timeout(RETRY_WHILE_IN_USE)
-        } else {
-            installed.recv().map_err(|_| RecvTimeoutError::Disconnected)
-        };
-        let fresh = received.is_ok();
-        let mut apps = match received {
-            Ok(apps) => apps,
-            Err(RecvTimeoutError::Timeout) => match last.clone() {
-                Some(apps) => apps,
-                None => {
-                    waiting = false;
-                    continue;
-                }
-            },
-            Err(RecvTimeoutError::Disconnected) => break,
-        };
+    while let Ok(mut apps) = installed.recv() {
         while let Ok(newer) = installed.try_recv() {
             apps = newer;
         }
-        let (mut problems, still_waiting) = setup.sync_waiting(&apps, &ShellLinks);
-        waiting = still_waiting;
+        let mut problems = setup.sync(&apps, &ShellLinks);
         // After the Start menu, whose programs the jump lists' tasks run.
         problems.extend(
             crate::jump_list::sync_apps(
                 &apps,
+                &setup.programs_dir,
                 &setup.apps_dir,
                 &texts,
                 &mut jump_lists,
@@ -882,44 +852,23 @@ pub fn keep(
             .into_iter()
             .map(|why| format!("jump list: {why}")),
         );
-        let now_told: BTreeSet<String> = problems.iter().cloned().collect();
-        for problem in &problems {
-            if !told.contains(problem) {
-                note(logger.as_deref(), &format!("Start menu: {problem}"));
-            }
-        }
-        told = now_told;
-        last = Some(apps.clone());
-        if !fresh {
-            // Only the programs were tried again; the rest is in step with this list already.
-            continue;
+        for problem in problems {
+            note(logger.as_deref(), &format!("Start menu: {problem}"));
         }
         if let Some(uninstaller) = &uninstaller {
-            let entries = crate::installed_apps::entries(&apps, &setup.apps_dir, uninstaller);
+            let entries = crate::installed_apps::entries(&apps, &setup.programs_dir, uninstaller);
             for problem in crate::installed_apps::sync(&entries, &keys) {
                 note(logger.as_deref(), &format!("Installed apps: {problem}"));
             }
         }
-        // A rename points every shortcut at the app's new program as it is made. Shortcuts an
-        // earlier release left pointing at a program that is gone, and any a rename could not
-        // reach, are pointed at it here: the desktop's, and the taskbar pins Windows copied
-        // from the Start menu's.
-        let entries = menu_entries(&setup.apps_dir, &apps);
-        for problem in repair_pins(&setup.pins, &entries, &ShellLinks) {
-            note(logger.as_deref(), &format!("Taskbar: {problem}"));
-        }
         let now: BTreeSet<String> = apps.iter().map(|app| app.package_name.clone()).collect();
         if let Some(desktop) = &setup.desktop {
-            for problem in desktop
-                .keep_in_step(&entries, &ShellLinks)
-                .into_iter()
-                .chain(desktop.keep_only(&now))
-            {
+            for problem in desktop.keep_only(&now) {
                 note(logger.as_deref(), &format!("Desktop: {problem}"));
             }
         }
         if let Some(previous) = &previous {
-            setup.remove_programs(&previous.difference(&now).cloned().collect());
+            setup.remove_folders(&previous.difference(&now).cloned().collect());
         }
         previous = Some(now);
     }

@@ -587,6 +587,29 @@ fn serve_android(
         eprintln!("{sid}: Android cannot show this computer's connection: {why}");
     }
     session.names_are_the_processes();
+    // Each app has its own programs in DSA's folder, which follow what Android says of the app.
+    let program_folder = std::env::current_exe().map_err(|why| why.to_string())?;
+    let program_folder = program_folder
+        .parent()
+        .unwrap_or(Path::new(""))
+        .to_path_buf();
+    let programs = Arc::new(crate::app_programs::Keeper::new(
+        &program_folder,
+        &config.kernel_process()?.guest_program(),
+        sid,
+        Arc::new(crate::firewall_rules::OfApps {
+            program_folder: program_folder.clone(),
+        }),
+        crate::paths::user_root_of(sid).ok().map(|root| root.apps()),
+        {
+            let sid = sid.to_owned();
+            Box::new(move || {
+                let container = crate::guest_address::kernel_container(&sid);
+                dsx_process::contain::Container::open_for(&container, &sid)
+            })
+        },
+    ));
+    session.set_app_programs(programs.clone());
     // The kernel's process plays each app's sound as that app in the volume mixer, and hears
     // from here which app each output plays and where its icon is. It may not read the apps'
     // programs itself: the mixer does, as the user.
@@ -594,21 +617,20 @@ fn serve_android(
         crate::kernel_process::APP_AUDIO,
         guest_address::Form::Messages,
     );
-    let owner = sid.to_owned();
+    let own = programs.clone();
     session.serve_app_audio_player_with_icons(
         Box::new(player),
         build,
-        Arc::new(move |package, label| {
-            let apps_dir = crate::paths::user_root_of(&owner).ok()?.apps();
-            // The programs are in the user's own folder, so they are looked for with the user's
-            // rights.
-            crate::safe_fs::as_user(&owner, || {
-                crate::app_exe::mixer_icon(&apps_dir, package, label)
-            })
-            .ok()
-            .flatten()
-        }),
+        Arc::new(move |package, _label| own.icon_of(package)),
     );
+    // Each app's processes run from the app's own program, which the kernel's process asks for as
+    // the first of them starts.
+    let asked = served_as(
+        crate::kernel_process::GUEST_PROGRAMS,
+        guest_address::Form::Messages,
+    );
+    let own = programs.clone();
+    session.serve_guest_programs(Box::new(asked), build, move |said| own.answer(said));
     // The network page shows where Android's apps listen, which the kernel's process says.
     let ports = served_as(
         crate::kernel_process::LISTENING_PORTS,
@@ -648,7 +670,7 @@ fn serve_android(
         dsa_host_core::root_approval::RootApproval::new(
             sid,
             Arc::clone(&root_store),
-            Arc::new(crate::root_approval::UacPrompt::new(sid)),
+            Arc::new(crate::root_approval::UacPrompt::new(sid, programs)),
             dsa_host_core::root_approval::service_log(),
         )
         .with_owner_keys(Arc::new(crate::root_approval::WindowsOwnerKeys), root_store)
