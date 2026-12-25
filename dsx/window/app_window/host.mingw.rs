@@ -134,7 +134,7 @@ pub fn run_host(host: HostRun) -> Result<(), String> {
     let to_frames = frames_tx.clone();
     surfaces.on_frame_thread(Some(Box::new(move |task_id| {
         // Refused only once the thread has ended, with the windows.
-        let _ = to_frames.send(Work::Caption(task_id));
+        let _ = to_frames.send(Work::Left(task_id));
     })));
     // Which window manager a frame came from: frames of one that is gone are neither shown nor
     // answered, since the new window manager numbers its frames from the start.
@@ -366,8 +366,9 @@ pub fn run_host(host: HostRun) -> Result<(), String> {
 enum Work {
     /// Show this frame, whose window may still be opening, of this window manager.
     Frame(Frame, bool, u64),
-    /// Send the title bar the window of this task left to it.
-    Caption(i32),
+    /// Do what the window of this task left to it: wait until its size is composed, and send
+    /// its title bar.
+    Left(i32),
 }
 
 /// Shows each frame `frames` brings in its window, and tells the window manager once it has
@@ -382,13 +383,13 @@ fn show_frames(
     for work in frames {
         let (frame, opening, from) = match work {
             Work::Frame(frame, opening, from) => (frame, opening, from),
-            Work::Caption(task_id) => {
+            Work::Left(task_id) => {
                 let presenter = presenters
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .get(&task_id)
                     .cloned();
-                if let Some(Err(why)) = presenter.map(|presenter| presenter.send_owed_caption()) {
+                if let Some(Err(why)) = presenter.map(|presenter| presenter.carry_out_left()) {
                     note(log.as_deref(), &why);
                 }
                 continue;
