@@ -19,7 +19,7 @@
  *
  * A disk the guest may write is named with hosted_disk_writable= in the same way. It has no DAX:
  * what is written goes to the host's file, and has reached the host's disk when a flush returns.
- * What hosted_disk_grows=<name> names of these grows while it is used, with its last part, when the
+ * What hosted_disk_grows=<name> names of these, once for each, grows while it is used, with its last part, when the
  * host's volume is larger than it is (hosted_disk_grow()).
  * Its file has holes, and the host's volume may have no room for them when they are written, so the
  * file systems on such a disk are kept whole on a volume that is full (room.c).
@@ -670,15 +670,29 @@ static int __init writable_ask(char *text)
 }
 __setup("hosted_disk_writable=", writable_ask);
 
-/* The writable disk that grows with the host's volume, and whose room there is looked after. */
-static char *grows __initdata;
+/* The writable disks that grow with the host's volume, and whose room there is looked after. */
+static char *growing[MOST_DISKS] __initdata;
+static unsigned int growing_count __initdata;
 
 static int __init grows_ask(char *text)
 {
-	grows = text;
+	if (growing_count == MOST_DISKS)
+		pr_err("%s: there are %u disks that grow already\n", text, MOST_DISKS);
+	else
+		growing[growing_count++] = text;
 	return 1;
 }
 __setup("hosted_disk_grows=", grows_ask);
+
+static bool __init disk_grows(const char *name)
+{
+	unsigned int number;
+
+	for (number = 0; number < growing_count; number++)
+		if (!strcmp(name, growing[number]))
+			return true;
+	return false;
+}
 
 static int __init disks_init(void)
 {
@@ -698,7 +712,7 @@ static int __init disks_init(void)
 
 		if (path && *name && strlen(name) < DISK_NAME_LEN && !strchr(name, '/'))
 			error = disk_add(&parent->dev, name, path, asked[number].writable,
-					 asked[number].writable && grows && !strcmp(name, grows));
+					 asked[number].writable && disk_grows(name));
 		if (error)
 			pr_err("%s: no disk of %s: %d\n", name, path ?: "nothing", error);
 	}
