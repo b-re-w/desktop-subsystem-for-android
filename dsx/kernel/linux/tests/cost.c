@@ -17,6 +17,7 @@
  *     -fuse-ld=lld -o cost cost.c
  *   cost          the whole table, in well under a minute
  *   cost check    a tenth of the rounds, and status 7 when nothing took far too long
+ *   cost write <folder>   what a file of that folder takes to write and read 4 KiB at a time
  *
  * It also checks that limits on the time on a processor hold for a program that makes no calls, and
  * that whoever reads how long it ran finds what it ran until then.
@@ -58,6 +59,12 @@ typedef unsigned int half;
 #define AT_CWD (-100)
 #define ENOENT 2
 #define EBUSY 16
+/* O_TMPFILE | O_RDWR, whose O_DIRECTORY has another number on ARM64 */
+#ifdef __aarch64__
+#define UNNAMED 0x404002
+#else
+#define UNNAMED 0x410002
+#endif
 #define DEVICE 0x2180		/* S_IFCHR, for its owner to read and write */
 
 #if defined(__x86_64__)
@@ -69,7 +76,7 @@ enum { READ = 0, WRITE = 1, MMAP = 9, MPROTECT = 10, MUNMAP = 11, GETPPID = 110,
        PRLIMIT = 302, SETITIMER = 38, NANOSLEEP = 35, MOUNT = 165, UMOUNT = 166, CLOSE = 3,
        GETITIMER = 36, TIMES = 100, TIMER_CREATE = 222, TIMER_SETTIME = 223, TIMER_GETTIME = 224,
        SOCKET = 41, SENDTO = 44, RECVFROM = 45, GETUID = 102, PPOLL = 271,
-       PREAD = 17, MEMFD = 319, MADVISE = 28 };
+       PREAD = 17, PWRITE = 18, MEMFD = 319, MADVISE = 28 };
 
 static long call(long number, long a, long b, long c, long d, long e, long f)
 {
@@ -166,7 +173,7 @@ enum { READ = 63, WRITE = 64, MMAP = 222, MPROTECT = 226, MUNMAP = 215, GETPPID 
        PRLIMIT = 261, SETITIMER = 103, NANOSLEEP = 101, MOUNT = 40, UMOUNT = 39, CLOSE = 57,
        GETITIMER = 102, TIMES = 153, TIMER_CREATE = 107, TIMER_SETTIME = 110, TIMER_GETTIME = 108,
        SOCKET = 198, SENDTO = 206, RECVFROM = 207, GETUID = 174, PPOLL = 73,
-       PREAD = 67, MEMFD = 279, MADVISE = 233 };
+       PREAD = 67, PWRITE = 68, MEMFD = 279, MADVISE = 233 };
 
 static long call(long number, long a, long b, long c, long d, long e, long f)
 {
@@ -973,6 +980,53 @@ static void time_copies(char *own, word rounds)
 		took[at] = counter() - from;
 	}
 	tell("a file closed", rounds, 20000);
+}
+
+/* One pass over the first `count` pages of `file`, a page at a time, each call timed. */
+static void time_pass(const char *what, long number, long file, char *page, word count)
+{
+	word at, from;
+
+	count_calls();
+	for (at = 0; at < count; at++) {
+		if (number == PWRITE)
+			*(volatile word *)page = at + 1;
+		from = counter();
+		if (must(call(number, file, (long)page, PAGE, (long)(at * PAGE), 0, 0), what) != PAGE)
+			must(-1, "a file took or gave less than a page");
+		took[at] = counter() - from;
+		if (number == PREAD && *(volatile word *)page != at + 1)
+			must(-1, "a page of a file came with other bytes");
+	}
+	tell(what, count, 20000);
+	say_calls(count);
+}
+
+/*
+ * A file written and read 4 KiB at a time, as most programs do: to pages it does not have yet, to those it
+ * has, and out of them. One in memory costs the call, the copy and the page. What a file of a folder costs
+ * more is its file system's.
+ */
+static void time_file(const char *folder, word count)
+{
+	static const char *const what[2][3] = {
+		{ "4 KiB written to a file in memory, a new page", "... to a page that it has",
+		  "... read from it" },
+		{ "4 KiB written to a file of the folder, a new page", "... to a page that it has",
+		  "... read from it" },
+	};
+	char *page = map(1, READ_WRITE);
+	long file;
+
+	*(volatile char *)page = 1;
+	/* A file without a name (O_TMPFILE), so that nothing is left of it. */
+	file = folder ? must(call(OPENAT, AT_CWD, (long)folder, UNNAMED, 0600, 0, 0), folder) :
+			must(call(MEMFD, (long)"cost", 0, 0, 0, 0, 0), "memfd_create");
+	time_pass(what[!!folder][0], PWRITE, file, page, count);
+	time_pass(what[!!folder][1], PWRITE, file, page, count);
+	time_pass(what[!!folder][2], PREAD, file, page, count);
+	call(CLOSE, file, 0, 0, 0, 0, 0);
+	must(call(MUNMAP, (long)page, PAGE, 0, 0, 0, 0), "munmap");
 }
 
 /*
@@ -2322,12 +2376,18 @@ void begin(word *start)
 	put("cost: nanoseconds                                 ");
 	put("  10th/100     median   90th/100       mean  >20us");
 	say();
+	if (count > 2 && same(arguments[1], "write")) {
+		time_file(0, ROUNDS);
+		time_file(arguments[2], ROUNDS);
+		leave(far_too_long ? 2 : ANSWER);
+	}
 	time_work(ROUNDS / part, part == 1 ? 65536 : 512);
 	time_calls(ROUNDS / part);
 	time_signals(ROUNDS / part);
 	time_wakes(ROUNDS / 2 / part);
 	time_pages(2000 / part);
 	time_copies(arguments[0], 200 / part);
+	time_file(0, ROUNDS / part);
 	time_after_fork(512 / part);
 	check_shared();
 	check_neighbours();
