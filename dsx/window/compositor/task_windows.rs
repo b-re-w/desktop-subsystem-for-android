@@ -1889,6 +1889,14 @@ impl<A: HostedApp, P> TaskWindows<A, P> {
         routes
     }
 
+    /// The user asked to close the window of a task whose app decides: the request that tells
+    /// the app. The window stays as it is, whatever the app answers. `None` when the task has
+    /// no window, or is an overlay, which its app alone closes.
+    pub fn close_asked(&self, task_id: i32) -> Option<TaskRequest> {
+        let closes = self.has_window(task_id) && !self.is_overlay(task_id);
+        closes.then_some(TaskRequest::Close { task_id })
+    }
+
     /// The user closed the task's window. Returns the request that asks the guest to end
     /// the task, and from now on the task has no window, even if the guest describes it
     /// again before it ends. `None` when the task has no window.

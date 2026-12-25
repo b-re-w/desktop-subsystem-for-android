@@ -61,6 +61,10 @@ pub struct GuestModel {
     /// itself. Otherwise a key that types comes as its character, any other as a key event, and
     /// F11 is the window's.
     pub types_itself: bool,
+    /// Whether an app may refuse to close: the user's close is a question then, as a desktop app
+    /// that asks whether to save takes it, and the window stays until the app closes it.
+    /// Otherwise the window closes at once and the guest ends the task.
+    pub apps_decide_to_close: bool,
     /// What its windows' menu offers beside the desktop's own items.
     pub menu: GuestMenu,
 }
@@ -91,6 +95,7 @@ pub(crate) const TEST_GUEST: GuestModel = GuestModel {
     },
     follows_windows: false,
     types_itself: false,
+    apps_decide_to_close: false,
     menu: GuestMenu::WHOLE,
 };
 

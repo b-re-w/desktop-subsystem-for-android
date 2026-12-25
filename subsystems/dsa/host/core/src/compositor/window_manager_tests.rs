@@ -799,6 +799,13 @@ fn fr16_androids_windows_send_characters_and_key_events_not_places() {
     assert!(!std::hint::black_box(BY_PLACE));
 }
 
+/// The user's close closes an Android window at once, as in 1.0.0.
+#[test]
+fn fr3_androids_apps_are_not_asked_whether_their_window_may_close() {
+    const ASKED: bool = crate::GUEST_MODEL.apps_decide_to_close;
+    assert!(!std::hint::black_box(ASKED));
+}
+
 /// Every item of 1.0.0 is in Android's window menu, and the key map's.
 #[test]
 fn fr22_androids_windows_offer_the_whole_window_menu() {

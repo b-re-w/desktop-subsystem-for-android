@@ -1487,6 +1487,21 @@ mod tests {
         assert_eq!(words, vec![&word(&own)]);
     }
 
+    #[test]
+    fn l_fr4_an_app_that_decides_keeps_its_window_until_it_closes_it() {
+        let mut windows = TaskWindows::new();
+        assert_eq!(windows.close_asked(1), None);
+        windows.apply(&updated(1, "Editor"));
+        // Asked twice while the app shows its question: its window is there each time.
+        for _ in 0..2 {
+            let close = TaskRequest::Close { task_id: 1 };
+            assert_eq!(windows.close_asked(1), Some(close));
+            assert!(windows.has_window(1));
+        }
+        let closed = windows.apply(&TaskEvent::Removed { task_id: 1 });
+        assert!(closed.contains(&WindowChange::Close { task_id: 1 }));
+    }
+
     fn asks_for_density(requests: &[TaskRequest]) -> bool {
         requests
             .iter()

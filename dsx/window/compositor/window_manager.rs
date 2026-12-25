@@ -760,6 +760,11 @@ impl<P: Platform> Manager<P> {
             Report::Dropped => return,
         };
         match report {
+            // A guest whose apps decide is asked, and its window closes when its task ends.
+            FromHost::Closed { task_id } if P::App::guest().apps_decide_to_close => {
+                let asked = self.windows.close_asked(task_id);
+                self.request(asked.into_iter().collect());
+            }
             FromHost::Closed { task_id } => self.user_closed(task_id, now),
             // The task takes its window's client size, and draws at its monitor's density.
             // The requests go to the platform, which may send only the latest size of a task
