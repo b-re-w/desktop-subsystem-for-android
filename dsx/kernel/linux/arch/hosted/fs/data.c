@@ -685,6 +685,7 @@ static void data_host_idle(struct inode *inode)
 }
 
 static int data_flush(struct address_space *mapping, loff_t start, loff_t end);
+static int data_writepages_how(struct address_space *mapping, struct writeback_control *wbc, bool cached);
 static int data_read_pages(struct inode *inode, unsigned long host, pgoff_t index,
 			   struct page *page, unsigned int count, bool data);
 static int data_put_pages(struct inode *inode, unsigned long host, loff_t pos,
@@ -944,9 +945,15 @@ static int data_ordered(void *of, unsigned long ino)
  */
 static int data_order(struct inode *inode)
 {
+	struct writeback_control wbc = {
+		.sync_mode	= WB_SYNC_ALL,
+		.nr_to_write	= LONG_MAX,
+		.range_end	= LLONG_MAX,
+	};
 	struct data_inode *di = DI(inode);
 	struct data_seen seen = data_look(di);
-	int err = filemap_fdatawrite(inode->i_mapping);
+	/* A write past the host's cache would wait for the disk. The journal has this one on it later. */
+	int err = inode->i_mapping->nrpages ? data_writepages_how(inode->i_mapping, &wbc, true) : 0;
 
 	filemap_fdatawait_keep_errors(inode->i_mapping);
 	if (err)
@@ -2400,7 +2407,8 @@ static int data_keep_dirty(struct address_space *mapping, struct writeback_contr
 }
 
 /* Says CHECKPOINT_FIRST when that is so: what was not written is still to be. */
-static int data_writepages_once(struct address_space *mapping, struct writeback_control *wbc)
+static int data_writepages_once(struct address_space *mapping, struct writeback_control *wbc,
+				bool cached)
 {
 	struct inode *inode = mapping->host;
 	struct data_inode *di = DI(inode);
@@ -2409,6 +2417,7 @@ static int data_writepages_once(struct address_space *mapping, struct writeback_
 	loff_t from, to = min(data_after(wbc->range_end),
 			      data_tagged(mapping, 0, PAGECACHE_TAG_WRITEBACK));
 	struct page *bytes;
+	unsigned long into;
 	int error = 0;
 	long host;
 
@@ -2427,6 +2436,7 @@ static int data_writepages_once(struct address_space *mapping, struct writeback_
 		__free_page(bytes);
 		return error;
 	}
+	into = cached ? data_through(inode, host) : host;
 	from = wbc->range_cyclic ? (loff_t)mapping->writeback_index << PAGE_SHIFT :
 				   round_down(wbc->range_start, PAGE_SIZE);
 	while ((folio = writeback_iter(mapping, wbc, folio, &error))) {
@@ -2447,7 +2457,7 @@ static int data_writepages_once(struct address_space *mapping, struct writeback_
 		/* One that was written to since is kept now, in the room it took then. */
 		error = checkpoint_gather(FS(inode->i_sb)->checkpoint, inode->i_ino, host, pos,
 					  PAGE_SIZE, true) ?:
-			data_write_pages(inode, host, pos, bytes, 1);
+			data_write_pages(inode, into, pos, bytes, 1);
 		/*
 		 * A volume of the host that is full now may have room later, as others write to it too. The page
 		 * stays to be written then, and a sync says until then that it is not.
@@ -2475,18 +2485,23 @@ static int data_writepages_once(struct address_space *mapping, struct writeback_
 }
 
 /* Nobody who asks for this holds a lock that who reads the file takes. Those who do use data_flush(). */
-static int data_writepages(struct address_space *mapping, struct writeback_control *wbc)
+static int data_writepages_how(struct address_space *mapping, struct writeback_control *wbc, bool cached)
 {
 	int error, lasts;
 
 	for (;;) {
-		error = data_writepages_once(mapping, wbc);
+		error = data_writepages_once(mapping, wbc, cached);
 		if (error != CHECKPOINT_FIRST)
 			return error;
 		lasts = checkpoint_lasts(FS(mapping->host->i_sb)->checkpoint);
 		if (lasts < 0)
 			return lasts;
 	}
+}
+
+static int data_writepages(struct address_space *mapping, struct writeback_control *wbc)
+{
+	return data_writepages_how(mapping, wbc, false);
 }
 
 /*
@@ -2501,7 +2516,7 @@ static int data_flush(struct address_space *mapping, loff_t start, loff_t end)
 		.range_start	= start,
 		.range_end	= end,
 	};
-	int error = mapping->nrpages ? data_writepages_once(mapping, &wbc) : 0;
+	int error = mapping->nrpages ? data_writepages_once(mapping, &wbc, false) : 0;
 	int waited = filemap_fdatawait_range(mapping, start, end);
 
 	return error ?: waited;

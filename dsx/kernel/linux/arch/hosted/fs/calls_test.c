@@ -13,7 +13,8 @@
  *
  *   0: commits 12 of 60 blocks 9000 us, disk: write 70 of 300 KiB 4000 us (300), files: open 3 60 us (30)
  *
- * The longest call of a kind is in brackets. The disk is ext4's, and the files are the host's that hold
+ * The longest call of a kind is in brackets. A write is "cached" when the file goes through the host's cache,
+ * so that it waits for no disk. The disk is ext4's, and the files are the host's that hold
  * what is in the files of /data. The disks are opened before any program runs, and the host counts what
  * it opens, so a number says which of the two a file is.
  */
@@ -29,16 +30,17 @@
 #include <linux/scatterlist.h>
 #include <linux/seq_file.h>
 #include <linux/uaccess.h>
+#include <linux/xarray.h>
 #include <trace/events/jbd2.h>
 
 #include <asm/host.h>
 
 #include "calls_test.h"
 
-enum { OPEN, MAKE, CLOSE, ABOUT, READ_IT, WRITE_IT, RESIZE, CLEAR, SKIP, HOLE, SYNC_IT, KINDS };
+enum { OPEN, MAKE, CLOSE, ABOUT, READ_IT, WRITE_IT, RESIZE, CLEAR, SKIP, HOLE, SYNC_IT, CACHED, KINDS };
 
 static const char *const kinds[KINDS] = {
-	"open", "make", "close", "about", "read", "write", "resize", "clear", "skip", "hole", "sync",
+	"open", "make", "close", "about", "read", "write", "resize", "clear", "skip", "hole", "sync", "cached",
 };
 
 struct counted {
@@ -70,6 +72,8 @@ static const struct hosted_host *real;
 static struct hosted_host counter;
 /* The first number that the host gave a file since programs run. */
 static unsigned long first_file = ULONG_MAX;
+/* The host's files that are open through its cache. */
+static DEFINE_XARRAY(cached_files);
 /* When the commit that is under way began. One thread makes them, one after the other. */
 static u64 commit_began;
 
@@ -119,6 +123,8 @@ static long count_open(unsigned long folder, const char *path, unsigned long len
 
 	if (!answer && READ_ONCE(first_file) == ULONG_MAX)
 		cmpxchg(&first_file, ULONG_MAX, *open);
+	if (!answer && !(how & HOSTED_DIRECT))
+		xa_store(&cached_files, *open, xa_mk_value(1), GFP_NOFS | __GFP_NOFAIL);
 	return answer;
 }
 
@@ -133,6 +139,8 @@ static void count_close(unsigned long open)
 	int part = READ_ONCE(counting);
 	u64 began = part < 0 ? 0 : ktime_get_ns();
 
+	/* The number may be another file's as soon as it is closed. */
+	xa_erase(&cached_files, open);
 	real->file_close(open);
 	count_call(part, CLOSE, open, began, 0);
 }
@@ -151,7 +159,8 @@ static long count_write(unsigned long open, unsigned long at, const char *bytes,
 {
 	if (READ_ONCE(full) && open >= READ_ONCE(first_file))
 		return -ENOSPC;
-	return COUNTED(WRITE_IT, open, length, file_write(open, at, bytes, length));
+	return COUNTED(xa_load(&cached_files, open) ? CACHED : WRITE_IT, open, length,
+		       file_write(open, at, bytes, length));
 }
 
 static long count_resize(unsigned long open, unsigned long size)

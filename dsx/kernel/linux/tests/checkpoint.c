@@ -1600,6 +1600,36 @@ static word said_of_data(const char *after)
 	return 0;
 }
 
+/*
+ * The number that the counted calls have after the words `after`, one after the other in a line of them. The
+ * first line is that of the part 0. 0 when there is none.
+ */
+static word counted(long calls, const char *const *after)
+{
+	long length = MUST(call(PREAD, calls, (long)bytes, sizeof(bytes) - 1, 0, 0, 0));
+	const char *const *next = after;
+	const char *at;
+
+	bytes[length] = 0;
+	for (at = bytes; *at; at++) {
+		word i, number = 0;
+
+		if (*at == '\n')
+			next = after;
+		for (i = 0; (*next)[i] && at[i] == (*next)[i]; i++)
+			;
+		if ((*next)[i])
+			continue;
+		at += i - 1;
+		if (*++next)
+			continue;
+		for (at++; *at >= '0' && *at <= '9'; at++)
+			number = number * 10 + (word)(*at - '0');
+		return number;
+	}
+	return 0;
+}
+
 /* The line of the counted calls that begins with `part`. */
 static void say_counted(long calls, const char *part)
 {
@@ -1642,7 +1672,9 @@ static void run_renames(void)
 	static const char *const steps[STEPS] = {
 		", microseconds to make it: ", ", to write it: ", ", to close it: ", ", for the rename: ",
 	};
-	word took[STEPS], longest[STEPS], at[STEPS + 1], over, times, waited, step;
+	static const char *const written[] = { "4: ", "files:", " write ", 0 };
+	static const char *const cached[] = { "4: ", "files:", " cached ", 0 };
+	word took[STEPS], longest[STEPS], at[STEPS + 1], over, times, waited, step, writes, ends;
 	long calls = open_calls(), file;
 
 	/* Over a file, and over nothing, where no order is asked for. */
@@ -1664,9 +1696,14 @@ static void run_renames(void)
 			write_changed(file, 0, NEW_SIZE);
 			at[CLOSES] = microseconds();
 			close_file(file);
+			writes = counted(calls, written);
+			ends = counted(calls, cached);
 			at[TAKES] = microseconds();
 			MUST(call(RENAMEAT, AT_CWD, (long)RENAMING, AT_CWD, (long)RENAMED, 0, 0));
 			at[STEPS] = microseconds();
+			/* The part of the last page is written here, and waits for no disk. */
+			if (over)
+				CHECK(counted(calls, written) == writes && counted(calls, cached) == ends + 1);
 			for (step = 0; step < STEPS; step++) {
 				word one = at[step + 1] - at[step];
 
@@ -1811,36 +1848,6 @@ static word cached(long file)
 
 	MUST(call(CACHESTAT, file, (long)range, (long)pages, 0, 0, 0));
 	return pages[0];
-}
-
-/*
- * The number that the counted calls have after the words `after`, one after the other in a line of them. The
- * first line is that of the part 0. 0 when there is none.
- */
-static word counted(long calls, const char *const *after)
-{
-	long length = MUST(call(PREAD, calls, (long)bytes, sizeof(bytes) - 1, 0, 0, 0));
-	const char *const *next = after;
-	const char *at;
-
-	bytes[length] = 0;
-	for (at = bytes; *at; at++) {
-		word i, number = 0;
-
-		if (*at == '\n')
-			next = after;
-		for (i = 0; (*next)[i] && at[i] == (*next)[i]; i++)
-			;
-		if ((*next)[i])
-			continue;
-		at += i - 1;
-		if (*++next)
-			continue;
-		for (at++; *at >= '0' && *at <= '9'; at++)
-			number = number * 10 + (word)(*at - '0');
-		return number;
-	}
-	return 0;
 }
 
 /* How many times the host was asked for `kind` of the files of /data, in the part that is counted first. */
