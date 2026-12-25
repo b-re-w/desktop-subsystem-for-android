@@ -43,7 +43,7 @@ void hosted_space_around(struct vm_area_struct *vma, unsigned long address, bool
 void hosted_space_alone(struct vm_area_struct *vma, unsigned long address);
 
 /*
- * The task entered pages of a file in the tables of `mm` that the host was not told of yet
+ * The task entered pages in the tables of `mm` that the host was not told of yet
  * (thread.mapped): it is told now, in one call for pages that lie together. The caller holds the lock
  * of the address space.
  */

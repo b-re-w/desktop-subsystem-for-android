@@ -898,6 +898,7 @@ bool hosted_space_given(struct vm_area_struct *vma, unsigned long address)
 
 static void check_file_pages(struct vm_area_struct *vma, unsigned long address, pte_t *ptep,
 			     unsigned int count);
+static void entering(struct mm_struct *mm, unsigned long start, unsigned long end);
 
 #ifdef CONFIG_TRANSPARENT_HUGEPAGE
 void update_mmu_cache_pmd(struct vm_area_struct *vma, unsigned long address, pmd_t *pmdp)
@@ -906,7 +907,7 @@ void update_mmu_cache_pmd(struct vm_area_struct *vma, unsigned long address, pmd
 
 	check_file_pages(vma, address & PMD_MASK, &first, 1);
 	hosted_code_mapped_pmd(vma, pmdp);
-	hosted_space_sync(vma->vm_mm, address & PMD_MASK, (address & PMD_MASK) + PMD_SIZE);
+	entering(vma->vm_mm, address & PMD_MASK, (address & PMD_MASK) + PMD_SIZE);
 }
 #endif
 
@@ -955,27 +956,37 @@ static void entered(struct mm_struct *mm, unsigned long start, unsigned long end
 		thread->touched_told = true;
 }
 
-void update_mmu_cache_range(struct vm_fault *fault, struct vm_area_struct *vma,
-			    unsigned long address, pte_t *ptep, unsigned int count)
+/* As entered(), for one who holds the lock of the table: a fault tells once it is free. */
+static void entering(struct mm_struct *mm, unsigned long start, unsigned long end)
 {
 	struct hosted_mapped *mapped = current->thread.mapped;
-	unsigned long end = address + ((unsigned long)count << PAGE_SHIFT);
 
-	check_file_pages(vma, address, ptep, count);
-	hosted_code_mapped(vma, ptep, count);
 	if (mapped) {
-		mapped->start = min(mapped->start, address);
+		mapped->start = min(mapped->start, start);
 		mapped->end = max(mapped->end, end);
 		return;
 	}
-	entered(vma->vm_mm, address, end);
+	entered(mm, start, end);
+}
+
+void update_mmu_cache_range(struct vm_fault *fault, struct vm_area_struct *vma,
+			    unsigned long address, pte_t *ptep, unsigned int count)
+{
+	check_file_pages(vma, address, ptep, count);
+	hosted_code_mapped(vma, ptep, count);
+	entering(vma->vm_mm, address, address + ((unsigned long)count << PAGE_SHIFT));
 }
 
 /*
- * The kernel maps the pages around a fault one by one, as each is a folio of its own, and would tell
- * the host of each. The host is told once they are all in the tables. By then the lock of the table is
- * gone, so somebody may have taken one away again: who does tells of that after changing the entry, and
- * the entries are read here under the lock that both hold as they tell (hosted_space_sync()).
+ * The kernel enters a page in the tables with their lock held, which every thread that touches a page
+ * of the same 2 MiB needs, and it maps the pages around a fault one by one, as each is a folio of its
+ * own. The host is told once they are all there and the lock is free.
+ *
+ * By then somebody may have taken one away again, or put another in its place. Who does tells of that
+ * after changing the entry, and lets go of the page only after that. The entries are read here under the
+ * lock that both hold as they tell (hosted_space_sync()). So if this tells first, the other one's word
+ * comes after it, and if the other one does, this reads what the entry says since. Nobody else frees a
+ * table meanwhile, as the lock of the address space is held.
  */
 void hosted_space_mapped(struct mm_struct *mm, const struct hosted_mapped *mapped)
 {

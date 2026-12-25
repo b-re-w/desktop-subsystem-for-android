@@ -7,7 +7,7 @@ endif
 obj-$(CONFIG_HOSTED_ARM64) += maccess_arm64.o code_arm64.o
 obj-$(CONFIG_HOSTED_TEST_MEMORY) += folio_test.o lists_test.o records_test.o report_test.o refused_test.o
 obj-$(CONFIG_HOSTED_TEST_MEMORY) += small_test.o stacks_test.o shortage_test.o table_test.o end_test.o move_test.o
-obj-$(CONFIG_HOSTED_TEST_MEMORY) += own_test.o iter_test.o
+obj-$(CONFIG_HOSTED_TEST_MEMORY) += own_test.o iter_test.o entered_test.o
 ifdef CONFIG_HOSTED_X86_64
 obj-$(CONFIG_HOSTED_TEST_MEMORY) += direct_test_x86_64.o
 endif
