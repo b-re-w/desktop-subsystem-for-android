@@ -70,6 +70,19 @@ const UNALIGNED: Error = Error {
     code: 0,
 };
 
+/// What a compartment takes of its process's memory, in bytes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Takes {
+    /// The page tables below the top one.
+    pub tables: usize,
+    /// What was in them, while they are folded.
+    pub folded: usize,
+    /// How many threads have no processor and keep their registers.
+    pub waiting: usize,
+    /// Those registers.
+    pub registers: usize,
+}
+
 /// What a hypervisor does for a compartment: one partition, and its processors by index.
 ///
 /// # Safety
@@ -142,6 +155,11 @@ pub(crate) unsafe trait Hypervisor: Sized + Send + Sync {
 
     /// Puts a thread's registers on processor `index`.
     fn put(&self, index: u32, saved: &Self::Saved) -> Result<(), Error>;
+
+    /// How many bytes of this process's memory `saved` takes beside the value itself.
+    fn kept(_saved: &Self::Saved) -> usize {
+        0
+    }
 
     /// Runs processor `index` once, until the hypervisor returns.
     fn run(&self, index: u32) -> Result<Ran<Self::Left>, Error>;
@@ -477,6 +495,22 @@ impl<H: Hypervisor> Compartment<H> {
 
     pub fn awake(&self) -> Result<Awake<'_, H>, Error> {
         Ok(Awake(self.standing()?))
+    }
+
+    /// What the compartment takes of this process's memory: for its page tables, for those that are
+    /// folded, and for the registers of threads that have no processor, with how many those are.
+    pub fn takes(&self) -> Takes {
+        // As they are: whoever goes by [`Compartment::ways`] would have folded ones made again.
+        let ways = self.ways.lock().unwrap_or_else(|held| held.into_inner());
+        let (tables, folded) = ways.tables.bytes();
+        drop(ways);
+        let (waiting, registers) = self.seats.kept::<H>();
+        Takes {
+            tables,
+            folded,
+            waiting,
+            registers,
+        }
     }
 
     pub fn rests(&self) -> bool {

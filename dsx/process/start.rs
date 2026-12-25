@@ -10,6 +10,7 @@
 /// and the files'), `stops` the table of passed descriptors and the bell, and `own_at` where the
 /// host's pages of the process are.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(test, derive(Default))]
 pub struct Start {
     /// The process's handle of the piece of the pool that holds its queue of changes. It is
     /// given every other piece it reaches through that queue.

@@ -62,27 +62,32 @@ fn live_ahead<T>(
     ready: impl FnOnce(Vec<u64>) -> Result<T, Failure>,
     run: impl FnOnce(Start, Option<T>) -> Result<i32, Failure>,
 ) -> i32 {
-    let mut line = String::new();
     let mut made = None;
-    // A line that is not read whole is no line of the kernel's process.
-    let mut read = |line: &mut String| {
-        line.clear();
-        input.read_line(line).unwrap_or(0) != 0
-    };
-    read(&mut line);
-    if let Some(platform) = crate::start::from_ahead_line(&line) {
-        match ready(platform) {
-            Ok(ready) => made = Some(ready),
-            Err(error) => {
-                eprintln!("a guest process cannot be made ready: {error}");
-                crate::crash::leave(FAILED)
+    let start = {
+        let mut line = String::new();
+        // A line that is not read whole is no line of the kernel's process.
+        let mut read = |line: &mut String| {
+            line.clear();
+            input.read_line(line).unwrap_or(0) != 0
+        };
+        read(&mut line);
+        if let Some(platform) = crate::start::from_ahead_line(&line) {
+            match ready(platform) {
+                Ok(ready) => made = Some(ready),
+                Err(error) => {
+                    eprintln!("a guest process cannot be made ready: {error}");
+                    crate::crash::leave(FAILED)
+                }
+            }
+            if !read(&mut line) {
+                return 0;
             }
         }
-        if !read(&mut line) {
-            return 0;
-        }
-    }
-    let Some(start) = Start::from_line(&line) else {
+        Start::from_line(&line)
+    };
+    // Nothing more comes, and the process may run for days.
+    drop(input);
+    let Some(start) = start else {
         eprintln!("this program is started by a guest's kernel, not by hand");
         return FAILED;
     };
@@ -141,6 +146,39 @@ mod tests {
     use dsx_kernel::spaces::{
         WORD_ADD, WORD_ANDN, WORD_CMPXCHG, WORD_LOAD, WORD_OR, WORD_SET, WORD_XOR,
     };
+
+    /// Input that says when it is let go.
+    struct Watched<'a>(&'a [u8], &'a std::cell::Cell<bool>);
+
+    impl std::io::Read for Watched<'_> {
+        fn read(&mut self, to: &mut [u8]) -> std::io::Result<usize> {
+            self.0.read(to)
+        }
+    }
+
+    impl Drop for Watched<'_> {
+        fn drop(&mut self) {
+            self.1.set(true);
+        }
+    }
+
+    #[test]
+    fn nfr1_a_process_keeps_nothing_of_its_start_line_while_it_runs() {
+        let start = Start {
+            pool_len: 1 << 40,
+            changes_pages: 3,
+            ..Default::default()
+        };
+        let gone = std::cell::Cell::new(false);
+        let line = start.to_line();
+        let input = std::io::BufReader::with_capacity(8, Watched(line.as_bytes(), &gone));
+        let status = live(input, |told| {
+            assert_eq!(told, start);
+            assert!(gone.get(), "the input is still there");
+            Ok(7)
+        });
+        assert_eq!(status, 7);
+    }
 
     #[test]
     fn x_fr23_a_process_made_ahead_is_ready_before_it_is_told_what_to_run() {
