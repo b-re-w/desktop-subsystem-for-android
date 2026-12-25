@@ -5785,6 +5785,8 @@ mod tests {
         /// What it says when a piece is taken out of it.
         shut: Mutex<Option<bool>>,
         asked: Mutex<u32>,
+        /// Whether it applied its changes when it was asked to.
+        applies: Mutex<bool>,
     }
 
     /// The file of a [`PieceHost`], and what a [`Holder`] calls it.
@@ -5828,7 +5830,7 @@ mod tests {
 
         fn settle(&self) -> bool {
             *locked(&self.asked) += 1;
-            false
+            *locked(&self.applies)
         }
 
         fn piece_shut(&self, _piece: u64) -> Option<bool> {
@@ -5970,6 +5972,7 @@ mod tests {
             space.files = [((FILE, false), TO_READ), ((FILE, true), TO_WRITE)].into();
             space.guest = Some(guest.clone());
         }
+        *locked(&guest.applies) = true;
         guests.forget_file(FILE);
         assert_eq!(*locked(&guest.taken), [TO_READ, TO_WRITE]);
     }
