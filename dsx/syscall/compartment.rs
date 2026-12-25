@@ -752,17 +752,20 @@ impl Thread<'_> {
                     if at == way.last {
                         // What `sysretq` would have done.
                         let frame = self.get(&[Reg::Rcx, Reg::R11])?;
-                        self.set(&[
+                        let place = [
                             (Reg::Rip, Value::Word(frame[0])),
                             (Reg::Rflags, Value::Word(frame[1])),
-                        ])?;
-                        self.to_user_segments()?;
+                        ];
+                        let registers: Vec<_> =
+                            place.into_iter().chain(self.user_segments()).collect();
+                        self.set(&registers)?;
                         return Ok(Exit::Stopped);
                     }
                     if at == way.last_whole {
                         // What `iretq` would have done.
-                        self.go_on_as(slot)?;
-                        self.to_user_segments()?;
+                        let place = Self::own_place(slot).into_iter();
+                        let registers: Vec<_> = place.chain(self.user_segments()).collect();
+                        self.set(&registers)?;
                         return Ok(Exit::Stopped);
                     }
                     if at < x86_64::RING0_BASE {
@@ -861,35 +864,37 @@ impl Thread<'_> {
     /// Takes the thread back to its own code as the way out of the kernel's left it in its slot.
     fn finish_leaving(&mut self, slot: *mut Slot) -> Result<(), Error> {
         let own = self.get(&[Reg::KernelGsBase])?[0];
-        self.go_on_as(slot)?;
-        self.set(&[
+        // One call of the hypervisor's for them all: each has a cost of its own, and a program's
+        // first touch of every new page ends here.
+        let mut registers = vec![
             (Reg::Cr3, Value::Word(x86_64::TOP_TABLE)),
             (Reg::GsBase, Value::Word(own)),
             (Reg::KernelGsBase, Value::Word(self.slot_address())),
-        ])?;
-        self.to_user_segments()
+        ];
+        registers.extend(Self::own_place(slot));
+        registers.extend(self.user_segments());
+        self.set(&registers)
     }
 
-    /// Has the thread where its slot says, with the flags and the stack that are there.
-    fn go_on_as(&self, slot: *mut Slot) -> Result<(), Error> {
+    /// Where the thread's slot says that its own code goes on, with the flags and the stack that are
+    /// there.
+    fn own_place(slot: *mut Slot) -> [(Reg, Value); 3] {
         // SAFETY: the slot is there as long as the compartment, and the code does not run.
         let slot = unsafe { slot.read_volatile() };
         // The code in the compartment may have written it since.
         let flags = slot.flags & door::USER_FLAGS | door::FLAGS_FIXED;
-        self.set(&[
+        [
             (Reg::Rip, Value::Word(slot.ip)),
             (Reg::Rflags, Value::Word(flags)),
             (Reg::Rsp, Value::Word(slot.sp)),
-        ])
+        ]
     }
 
-    /// Has the thread in ring 3.
-    fn to_user_segments(&self) -> Result<(), Error> {
-        let segments: Vec<_> = x86_64::user_start(0, 0, self.trap.enters(), self.features)
+    /// What has the thread in ring 3.
+    fn user_segments(&self) -> impl Iterator<Item = (Reg, Value)> {
+        x86_64::user_start(0, 0, self.trap.enters(), self.features)
             .into_iter()
             .filter(|(register, _)| matches!(register, Reg::Cs | Reg::Ss))
-            .collect();
-        self.set(&segments)
     }
 
     /// The code asked its kernel for the time. A program does that while the processor says nothing
