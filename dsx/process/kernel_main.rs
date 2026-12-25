@@ -412,8 +412,10 @@ struct Reaches<'a> {
     services: [Option<&'a str>; 4],
     /// Where the host's program that offers folders answers, and who runs it.
     offered: Option<(&'a str, Keeper)>,
-    /// Whether the host's programs reach the guest's servers at localhost.
+    /// Whether the host's programs reach the guest's servers at localhost, every one of them.
     localhost: bool,
+    /// Whether they reach any, so that this process is asked for listeners.
+    listeners: bool,
     /// The folders the container stays let into, what those that come and go are in, and where the
     /// program answers that says which do.
     own_folders: &'a [PathBuf],
@@ -439,6 +441,7 @@ fn inside(
         services,
         offered,
         localhost,
+        listeners,
         own_folders,
         own_folders_in,
         admissions,
@@ -575,10 +578,7 @@ fn inside(
         .and_then(|()| host::let_connect(&container, &places))
         .and_then(|()| container.guests_run(guest_program))
         .and_then(|()| {
-            // Whether this process is asked for listeners: for every server, or for those that the
-            // service names.
-            let [.., rule] = services;
-            host::while_inside(&container, localhost || rule.is_some(), || {
+            host::while_inside(&container, listeners, || {
                 let run = container.start(&own, &arguments)?;
                 if let Some(told) = told {
                     let container = std::sync::Arc::clone(&container);
@@ -807,6 +807,13 @@ fn tell_listening_ports(
     }))
 }
 
+/// Which of the guest's servers are at the host's localhost until the service says it, or `None` where
+/// none ever is. The program outside a container and the one inside both go by this: that one makes
+/// the listeners which this one asks for.
+fn rules_at_first(every: bool, names: &Names) -> Option<dsx_kernel::localhost::Rules> {
+    crate::localhost_ports::at_first(every, names.kernel_memory.is_some())
+}
+
 /// Gives the kernel's console what comes on the input, until the input ends.
 fn type_input() {
     use std::io::Read;
@@ -931,6 +938,8 @@ pub fn run(program: &Kernel<'_>, test_words: &str) -> u32 {
                 ],
                 offered: (offered.as_ref()).map(|(place, keeper)| (place.as_str(), *keeper)),
                 localhost,
+                // The kernel's process inside has its rule by the same words.
+                listeners: rules_at_first(localhost, &names).is_some(),
                 own_folders: &own_folders,
                 own_folders_in: own_folders_in.as_deref(),
                 admissions: admissions.as_deref(),
@@ -998,7 +1007,7 @@ pub fn run(program: &Kernel<'_>, test_words: &str) -> u32 {
     let connect = host::service_connector(&names);
     let listening = (names.listening_ports.clone())
         .and_then(|place| tell_listening_ports(place, connect.clone(), build.clone()));
-    let rules = crate::localhost_ports::at_first(localhost, names.kernel_memory.is_some());
+    let rules = rules_at_first(localhost, &names);
     let options = Options {
         memory: memory << 20,
         map_range: 1 << 30,
@@ -1157,6 +1166,19 @@ mod tests {
         assert!(!opened(&[]));
         assert!(!opened(&["--memory", "1024", "--power-button", "--orders"]));
         assert!(opened(&["--memory", "1024", "--localhost"]));
+    }
+
+    /// Also when a service says which ports there are, whatever else the kernel's process is told of.
+    #[test]
+    fn l_fr20_a_container_has_listeners_at_localhost_when_a_service_names_the_ports() {
+        let has = |options: &[&str]| {
+            let given = options.iter().chain(&["image"]).map(OsString::from);
+            let command = Command::parse(given).unwrap();
+            rules_at_first(command.localhost, &command.names).is_some()
+        };
+        assert!(has(&["--inside", "a", "--kernel-memory", "place"]));
+        assert!(has(&["--inside", "a", "--localhost"]));
+        assert!(!has(&["--inside", "a", "--listening-ports", "place"]));
     }
 
     #[test]
