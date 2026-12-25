@@ -1149,6 +1149,7 @@ struct hosted_host {
 	 * for later. The program of the space `maker` makes it, and it goes by `name`, `length` bytes, none
 	 * for one without a name. The host may start that process from now on, while the kernel does the
 	 * rest. 1 when it also has one for the next that `maker` makes: the kernel calls space_waits then.
+	 * `maker` is 0 for a new program of a process that is there already and cannot go on in the host's.
 	 */
 	unsigned long (*space_begins)(unsigned long space, unsigned long maker, const char *name, unsigned long length);
 	/*
@@ -1166,6 +1167,14 @@ struct hosted_host {
 	 * is not ready. The second word of each that went is 0 then. How many went.
 	 */
 	unsigned long (*pieces_away)(unsigned long *pieces, unsigned long count);
+	/*
+	 * What is in the kernel's `length` bytes from byte `at` is lost, whole pages of its own that no
+	 * address space has: the host uses their memory for something else until the kernel touches them
+	 * again, and they are zeroes then. The kernel goes on using the pages, so a part of 64 KiB stays
+	 * ready (memory_ready), and no guest process is told. It waits for no process and for no lock of
+	 * one, so that the kernel can call it while it holds a spinlock. 0 when the host kept them.
+	 */
+	unsigned long (*memory_empty)(unsigned long at, unsigned long length);
 };
 
 #endif

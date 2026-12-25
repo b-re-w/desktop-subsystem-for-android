@@ -41,6 +41,9 @@ void hosted_free_count(struct hosted_free *free);
  */
 void hosted_stacks_give_back(void);
 unsigned long hosted_stacks_given(void);
+/* How long the last walk over the threads took, and the longest call to the host for one of them. */
+unsigned long hosted_stacks_us(void);
+unsigned long hosted_stacks_longest_ns(void);
 
 /*
  * Closes the pieces of the kernel's memory in which each page is free or in a process's own memory

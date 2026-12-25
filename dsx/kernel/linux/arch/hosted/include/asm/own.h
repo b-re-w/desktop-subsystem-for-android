@@ -123,4 +123,10 @@ void hosted_look_home_end(void);
  */
 int hosted_space_held(void);
 
+/*
+ * For the test of mm/away.c, in a kernel with CONFIG_HOSTED_TEST_MEMORY: the page, which the caller
+ * has, is a new one of a process's.
+ */
+void hosted_own_test_new(void *page);
+
 #endif

@@ -1,0 +1,20 @@
+Subject: libcamera2ndk: wait for cameraserver when it does not run
+
+cameraserver runs while the screen is on or somebody uses it (frameworks/native 0041). An app that
+uses the camera through the NDK asked for it without waiting, and took an answer that it is not
+there as a device without cameras. It waits for its start, as android.hardware.Camera does.
+
+Applies to frameworks/av at 475269ec44acec82792be6b01fb8e16357d4d2c8 (Android 17).
+---
+--- a/camera/ndk/impl/ACameraManager.cpp
++++ b/camera/ndk/impl/ACameraManager.cpp
+@@ -174,7 +174,8 @@ sp<hardware::ICameraService> CameraManagerGlobal::getCameraServiceLocked() {
+ 
+     sp<IServiceManager> sm = defaultServiceManager();
+     sp<IBinder> binder;
+-    binder = sm->checkService(String16(kCameraServiceName));
++    // DSA: cameraserver runs only while it is used, so this may have to start it.
++    binder = sm->waitForService(String16(kCameraServiceName));
+     if (binder == nullptr) {
+         ALOGE("%s: Could not get CameraService instance.", __FUNCTION__);
+         return nullptr;

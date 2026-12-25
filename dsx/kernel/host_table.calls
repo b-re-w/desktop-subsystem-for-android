@@ -921,6 +921,7 @@ call space_program(space: u64, name: text, length: u64) -> u64
 /// for later. The program of the space `maker` makes it, and it goes by `name`, `length` bytes, none
 /// for one without a name. The host may start that process from now on, while the kernel does the
 /// rest. 1 when it also has one for the next that `maker` makes: the kernel calls space_waits then.
+/// `maker` is 0 for a new program of a process that is there already and cannot go on in the host's.
 call space_begins(space: u64, maker: u64, name: text, length: u64) -> u64
 /// The program of the space `maker` waits for something and has no child: the host lets go of what it
 /// has for the next one, if it still has it. Called with interrupts off, from the scheduler. It waits
@@ -933,3 +934,9 @@ call space_waits(maker: u64)
 /// stay whose they are. What page_bring brings into one needs memory_commit first, as in any part that
 /// is not ready. The second word of each that went is 0 then. How many went.
 call pieces_away(pieces: words_out, count: u64) -> u64
+/// What is in the kernel's `length` bytes from byte `at` is lost, whole pages of its own that no
+/// address space has: the host uses their memory for something else until the kernel touches them
+/// again, and they are zeroes then. The kernel goes on using the pages, so a part of 64 KiB stays
+/// ready (memory_ready), and no guest process is told. It waits for no process and for no lock of
+/// one, so that the kernel can call it while it holds a spinlock. 0 when the host kept them.
+call memory_empty(at: u64, length: u64) -> u64

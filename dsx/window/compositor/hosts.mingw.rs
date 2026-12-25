@@ -911,7 +911,7 @@ impl FrameTarget for RemoteWindow {
                 // No window host yet: the frame stays in the texture until one connects, and
                 // is shown then, so the window need not ask the guest for one.
                 self.drawn
-                    .frame_arrived(self.drawing.load(Ordering::Relaxed));
+                    .frame_arrived(self.drawing.load(Ordering::Relaxed), (width, height));
                 return;
             }
             let Some(link) = state.link.clone() else {
@@ -1405,7 +1405,9 @@ pub fn manage<A: HostedApp + Send + 'static>(setup: ManagerSetup<A>) {
     };
     let mut manager = Manager::new(desktop);
     // A window that opens with no frame asks the guest for its task's frame until one arrives.
-    manager.watch_frames(drawn);
+    // The frame a task given a size outside a drag waits for wakes the manager.
+    let frame_wake = look.clone();
+    manager.watch_frames(drawn, move || frame_wake.ring());
     // The title bar band at each monitor's density, now and whenever Windows says the monitors
     // changed: a change before the wake was in place was heard by no one.
     if let Ok(mut wake) = MONITORS_WAKE.lock() {

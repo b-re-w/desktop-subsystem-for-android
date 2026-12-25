@@ -5,8 +5,9 @@
 //!
 //! Three things have one made, and nothing else does:
 //!
-//! - The kernel begins a process ([`Ahead::begins`]), by a fork or for the program of a child that
-//!   shares its maker's memory. That one is certain. Its host process is made while the kernel copies
+//! - The kernel begins a process ([`Ahead::begins`]): by a fork, for the program of a child that
+//!   shares its maker's memory, or for a new program that cannot run in the host process its own has.
+//!   That one is certain. Its host process is made while the kernel copies
 //!   its maker, and the first thread finds it there or waits for the rest.
 //! - A program starts children one after another. Each of them that has its maker's own name counts.
 //!   Once one of them has ended and another begins, the host process of the one after it is made. Each
@@ -37,6 +38,9 @@ const STARTS: u32 = 2;
 
 /// As [`STARTS`], for one whose guesses nobody took.
 const MOST_STARTS: u32 = 16;
+
+/// The maker of a process that takes a new program: no space has this number.
+const NOBODY: u64 = 0;
 
 /// The variable of the kernel's process that turns this off, for whoever measures what it brings.
 pub const VARIABLE: &str = "DSX_PROCESS_AHEAD";
@@ -257,7 +261,8 @@ impl<W: Send + 'static> Ahead<W> {
 
     /// The kernel begins a process with the new `space`, which the program of the space `maker` makes
     /// and which goes by `name`. Whether a process is there for the next one it makes, so that the
-    /// kernel says when it waits ([`Ahead::waits`]).
+    /// kernel says when it waits ([`Ahead::waits`]). With [`NOBODY`] as its maker it is no child, and
+    /// says nothing of what comes next.
     pub fn begins(self: &Arc<Self>, space: u64, maker: u64, name: Option<&str>) -> bool {
         if self.mode == Mode::Off {
             return false;
@@ -303,6 +308,13 @@ impl<W: Send + 'static> Ahead<W> {
                 let number = state.add(one(For::Space(space)));
                 begun.extend(answered.then_some(number));
             }
+        }
+        if maker == NOBODY {
+            self.note(state);
+            for number in begun {
+                self.makes(number, program.clone());
+            }
+            return false;
         }
         let next = For::Next(maker);
         if !own {
@@ -651,6 +663,23 @@ mod tests {
         test.ahead.closes(MAKER);
         test.settled(0);
         assert_eq!(test.ahead.counts().wrong, 1);
+    }
+
+    #[test]
+    fn x_fr23_a_new_program_that_needs_another_process_is_no_child() {
+        let test = Test::new(Mode::All);
+        for space in 10..20 {
+            assert!(!test.child(space, NOBODY, None));
+        }
+        let counts = test.ahead.counts();
+        assert_eq!((counts.begun, counts.made), (10, 0));
+        // What it is called holds for the children of its new program.
+        test.ahead.begins(20, NOBODY, Some("app"));
+        assert!(test.ahead.take(20, None).is_some());
+        for space in 21..24 {
+            test.child(space, 20, Some("app"));
+        }
+        assert_eq!(test.made(), 2);
     }
 
     #[test]

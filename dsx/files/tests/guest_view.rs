@@ -271,6 +271,80 @@ fn x_fr22_a_server_that_runs_on_demand_ends_when_nothing_is_open() {
 }
 
 #[test]
+fn nfr1_a_server_nothing_uses_ends_at_rest_and_the_next_request_has_it_start_again() {
+    let tree = Tree::new("rest");
+    let (ended, ends) = std::sync::mpsc::channel();
+    let start = {
+        let places = tree.places();
+        move |guests: &Arc<Guests>| {
+            let (host, guest) = UnixStream::pair().unwrap();
+            let (places, ended) = (places.clone(), ended.clone());
+            std::thread::spawn(move || {
+                let _ = serve(guest, places);
+                let _ = ended.send(());
+            });
+            guests.offer("S-1-5-21-4", Box::new(host)).unwrap();
+        }
+    };
+    let asked = Arc::new(Mutex::new(0));
+    let slot = Arc::new(std::sync::OnceLock::<std::sync::Weak<Guests>>::new());
+    let guests = {
+        let (asked, slot, start) = (Arc::clone(&asked), Arc::clone(&slot), start.clone());
+        Guests::until_rest(
+            Box::new(|_| true),
+            Box::new(move |_| {
+                *asked.lock().unwrap() += 1;
+                start(&slot.get().unwrap().upgrade().unwrap());
+            }),
+            Duration::from_secs(30),
+        )
+    };
+    slot.set(Arc::downgrade(&guests)).unwrap();
+
+    // It starts with the guest, unasked, and stays when a file is closed.
+    start(&guests);
+    let open = guests.of("S-1-5-21-4").unwrap();
+    guests.unused("S-1-5-21-4");
+    // Something of the guest's is open, so a rest leaves it.
+    guests.at_rest("S-1-5-21-4");
+    assert!(guests.latest().is_some());
+    assert_eq!(*asked.lock().unwrap(), 0);
+
+    drop(open);
+    guests.at_rest("S-1-5-21-4");
+    ends.recv().unwrap();
+    assert!(guests.latest().is_none());
+
+    let next = guests.of("S-1-5-21-4").unwrap();
+    assert!(next.lock().unwrap().statfs(ROOT).unwrap().block > 0);
+    guests.of("S-1-5-21-4").unwrap();
+    assert_eq!(*asked.lock().unwrap(), 1, "once for each rest");
+}
+
+#[test]
+fn nfr1_a_server_that_does_not_come_after_a_rest_is_asked_for_again() {
+    let tree = Tree::new("asked");
+    let asked = Arc::new(Mutex::new(0));
+    let guests = {
+        let asked = Arc::clone(&asked);
+        Guests::until_rest(
+            Box::new(|_| true),
+            Box::new(move |_| *asked.lock().unwrap() += 1),
+            Duration::from_millis(20),
+        )
+    };
+    let (host, guest) = UnixStream::pair().unwrap();
+    let places = tree.places();
+    std::thread::spawn(move || serve(guest, places));
+    guests.offer("S-1-5-21-5", Box::new(host)).unwrap();
+    guests.at_rest("S-1-5-21-5");
+    for times in 1..=2 {
+        assert_eq!(guests.of("S-1-5-21-5").err(), Some(errno::ENOTCONN));
+        assert_eq!(*asked.lock().unwrap(), times);
+    }
+}
+
+#[test]
 fn fr29_reaching_a_stopped_guests_files_does_not_start_it() {
     let asked = Arc::new(Mutex::new(Vec::<String>::new()));
     let seen = Arc::clone(&asked);

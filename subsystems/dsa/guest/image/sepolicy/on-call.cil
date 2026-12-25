@@ -1,0 +1,7 @@
+; Desktop Subsystem for Android (DSA)
+; The patched servicemanager (make-image.py --framework) has init end the services that run only
+; while they are used when the device rests, and start them again when somebody asks for one. It
+; already reaches the property service, where it starts AOSP's lazy services
+; (ctl.interface_start); it may now also set ctl.start and ctl.stop, by a service's name.
+(allow servicemanager ctl_start_prop (property_service (set)))
+(allow servicemanager ctl_stop_prop (property_service (set)))
