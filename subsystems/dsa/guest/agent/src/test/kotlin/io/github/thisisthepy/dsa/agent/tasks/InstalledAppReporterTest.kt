@@ -210,7 +210,7 @@ class InstalledAppReporterTest {
         // The storage is unlocked: the list goes again though no listed app changed.
         sent.clear()
         reporter.update(AppList(clock, listOf(keyboard, listed, UnlistedApp(AGENT, "Agent", 10_202)), complete = true))
-        val unlocked = sent.single().installedApps
+        val unlocked = sent.last().installedApps
         assertEquals(true, unlocked.complete)
         val only = unlocked.unlistedAppsList.single()
         assertEquals("org.example.keyboard", only.packageName)
@@ -222,5 +222,43 @@ class InstalledAppReporterTest {
         assertTrue(sent.isEmpty())
         reporter.update(AppList(clock, emptyList(), complete = true))
         assertEquals(0, sent.single().installedApps.unlistedAppsCount)
+    }
+
+    @Test
+    fun fr37_the_icon_of_an_app_no_launcher_lists_goes_once_before_the_list() {
+        val drawn = mutableListOf<String>()
+        fun update(vararg apps: UnlistedApp) = reporter.update(
+            AppList(emptyList(), apps.toList(), complete = true) {
+                drawn += it
+                byteArrayOf(7)
+            },
+        )
+        val keyboard = UnlistedApp("org.example.keyboard", "Keyboard", 10_200, lastUpdateTimeMs = 5)
+        update(keyboard, UnlistedApp(AGENT, "Agent", 10_202))
+        assertEquals(listOf(Envelope.BodyCase.UNLISTED_APP_ICON, Envelope.BodyCase.INSTALLED_APPS), sent.map { it.bodyCase })
+        val icon = sent.first().unlistedAppIcon
+        assertEquals("org.example.keyboard", icon.packageName)
+        assertArrayEquals(byteArrayOf(7), icon.iconPng.toByteArray())
+        assertEquals(5L, icon.lastUpdateTimeMs)
+
+        // Neither drawn nor sent again until the app is updated, or the host is another.
+        sent.clear()
+        update(keyboard)
+        assertTrue(sent.isEmpty())
+        update(keyboard.copy(lastUpdateTimeMs = 6))
+        assertEquals(listOf(Envelope.BodyCase.UNLISTED_APP_ICON, Envelope.BodyCase.INSTALLED_APPS), sent.map { it.bodyCase })
+        reporter.resend()
+        update(keyboard.copy(lastUpdateTimeMs = 6))
+        assertEquals(List(3) { "org.example.keyboard" }, drawn)
+    }
+
+    @Test
+    fun fr37_an_icon_that_could_not_be_sent_holds_the_list_back() {
+        channelUp = false
+        val list = AppList(emptyList(), listOf(UnlistedApp("org.example.keyboard", "Keyboard", 10_200)), complete = true)
+        reporter.update(list)
+        channelUp = true
+        reporter.update(list)
+        assertEquals(listOf(Envelope.BodyCase.UNLISTED_APP_ICON, Envelope.BodyCase.INSTALLED_APPS), sent.map { it.bodyCase })
     }
 }

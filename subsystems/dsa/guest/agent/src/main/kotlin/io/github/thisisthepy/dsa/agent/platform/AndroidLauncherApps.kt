@@ -1,6 +1,5 @@
 package io.github.thisisthepy.dsa.agent.platform
 
-import android.Manifest
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -21,6 +20,8 @@ import io.github.thisisthepy.dsa.agent.tasks.UnlistedApp
  * The installed apps a launcher lists: those with an activity in the launcher category, from
  * the package manager. An app with several such activities is listed once, by the first, which
  * is the one the agent starts when the host launches the app.
+ *
+ * Every other installed app is named too, without an activity to open.
  *
  * The package manager's broadcasts say when a package is added, replaced, changed (an
  * activity turned on or off) or removed; a change of language renames apps, so it counts too.
@@ -50,25 +51,45 @@ class AndroidLauncherApps(
             }
             apps[packageName] = details(pm, packageName, label, icon)
         }
-        return AppList(apps.values.toList(), unlisted(pm, apps.keys), complete)
+        return AppList(apps.values.toList(), unlisted(pm, apps.keys), complete) { icon(pm, it) }
     }
 
     /**
-     * The installed apps that may use the network and are not among [listed], those the user
-     * turned off too: they are still installed, so what the user chose for them stays. A program
-     * that runs as one of Android's own users is no app.
+     * The installed apps that are not among [listed], those the user turned off too: they are
+     * still installed, so what the user chose for them stays. A program that runs as one of
+     * Android's own users is no app, and neither is a package that only changes how others look:
+     * it has nothing that could run.
      */
-    private fun unlisted(pm: PackageManager, listed: Set<String>): List<UnlistedApp> {
-        val flags = PackageManager.PackageInfoFlags.of(
-            (PackageManager.MATCH_DISABLED_COMPONENTS or PackageManager.MATCH_DIRECT_BOOT_AWARE or
-                PackageManager.MATCH_DIRECT_BOOT_UNAWARE).toLong(),
-        )
-        return pm.getPackagesHoldingPermissions(arrayOf(Manifest.permission.INTERNET), flags).mapNotNull { info ->
+    private fun unlisted(pm: PackageManager, listed: Set<String>): List<UnlistedApp> =
+        pm.getInstalledPackages(PackageManager.PackageInfoFlags.of(ALL)).mapNotNull { info ->
             val application = info.applicationInfo ?: return@mapNotNull null
-            if (info.packageName in listed || !Process.isApplicationUid(application.uid)) return@mapNotNull null
-            UnlistedApp(info.packageName, application.loadLabel(pm).toString().ifEmpty { info.packageName }, application.uid)
+            val app = info.packageName !in listed && Process.isApplicationUid(application.uid) && runs(pm, application)
+            if (!app) return@mapNotNull null
+            val label = application.loadLabel(pm).toString().ifEmpty { info.packageName }
+            UnlistedApp(info.packageName, label, application.uid, info.lastUpdateTime)
+        }
+
+    /** Whether [application] has code of its own, or an activity that runs the platform's. */
+    private fun runs(pm: PackageManager, application: ApplicationInfo): Boolean {
+        if (application.flags and ApplicationInfo.FLAG_HAS_CODE != 0) return true
+        val flags = PackageManager.PackageInfoFlags.of(ALL or PackageManager.GET_ACTIVITIES.toLong())
+        return try {
+            !pm.getPackageInfo(application.packageName, flags).activities.isNullOrEmpty()
+        } catch (e: PackageManager.NameNotFoundException) {
+            false
         }
     }
+
+    /** The icon of an app no launcher lists; empty when it names none, or it cannot be drawn. */
+    private fun icon(pm: PackageManager, packageName: String): ByteArray =
+        try {
+            val application = pm.getApplicationInfo(packageName, PackageManager.ApplicationInfoFlags.of(ALL))
+            if (application.icon == 0) ByteArray(0)
+            else sharpIconPng(pm, application, application.icon) { application.loadIcon(pm) }
+        } catch (e: Exception) {
+            log.warn("could not draw the icon of $packageName", e)
+            ByteArray(0)
+        }
 
     /**
      * The app with its version, dates and sizes. What cannot be read stays empty, so the app is
@@ -157,5 +178,11 @@ class AndroidLauncherApps(
         // Only the system sends these, so no other app can make the agent read the list.
         context.registerReceiver(receiver, packages, Context.RECEIVER_NOT_EXPORTED)
         context.registerReceiver(receiver, system, Context.RECEIVER_NOT_EXPORTED)
+    }
+
+    private companion object {
+        /** Apps the user turned off, and those whose storage is still locked, count too. */
+        const val ALL: Long = (PackageManager.MATCH_DISABLED_COMPONENTS or PackageManager.MATCH_DIRECT_BOOT_AWARE or
+            PackageManager.MATCH_DIRECT_BOOT_UNAWARE).toLong()
     }
 }

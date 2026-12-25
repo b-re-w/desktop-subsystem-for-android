@@ -12,6 +12,7 @@ import io.github.thisisthepy.dsa.control.v1.InstalledApps
 import io.github.thisisthepy.dsa.control.v1.Rect
 import io.github.thisisthepy.dsa.control.v1.TaskRemoved
 import io.github.thisisthepy.dsa.control.v1.TaskUpdated
+import io.github.thisisthepy.dsa.control.v1.UnlistedAppIcon
 
 /** The control frames the agent sends, each one encoded Envelope. */
 object Messages {
@@ -119,6 +120,15 @@ object Messages {
         }
         return Envelope.newBuilder().setInstalledApps(list).build().toByteArray()
     }
+
+    /** The icon of an app that no launcher lists; [iconPng] is empty when it has none. */
+    fun unlistedAppIcon(packageName: String, iconPng: ByteArray, lastUpdateTimeMs: Long): ByteArray =
+        Envelope.newBuilder().setUnlistedAppIcon(
+            UnlistedAppIcon.newBuilder()
+                .setPackageName(packageName)
+                .setIconPng(ByteString.copyFrom(iconPng))
+                .setLastUpdateTimeMs(maxOf(0L, lastUpdateTimeMs)),
+        ).build().toByteArray()
 
     /** [shortcut] as the host reads it. */
     fun shortcut(shortcut: LauncherShortcut): AppShortcut =
