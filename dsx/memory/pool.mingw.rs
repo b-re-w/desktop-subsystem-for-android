@@ -1204,7 +1204,7 @@ fn make_section(len: u64, protect: u32) -> Result<Piece> {
 
 /// Gives the `len` bytes of committed pages at `at`, inside one view, another access, and returns
 /// the first one's access before. They keep their contents.
-fn protect(at: *mut u8, len: u64, access: u32) -> Result<u32> {
+pub(crate) fn protect(at: *mut u8, len: u64, access: u32) -> Result<u32> {
     let mut before = 0;
     // SAFETY: the callers answer for the range being theirs.
     let done = unsafe { VirtualProtect(at.cast(), len as usize, access, &mut before) };

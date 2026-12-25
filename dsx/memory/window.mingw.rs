@@ -2,11 +2,15 @@
 //! replaced by a view of that page of its piece of the pool. A view is one page, so that any
 //! page of the pool can follow any other; hiding a page puts its placeholder back.
 //!
+//! Windows changes what a view may be used for in place, up to what it was mapped for and no
+//! further. So a view that is not to be run is mapped for writing, and one that is only to be read
+//! is narrowed before anybody hears of it: whatever is asked of it later leaves the page there.
+//!
 //! The window's own memory is private to this process, which is what costs least. In a window that
 //! lies behind its pool it is in pieces like the pool's instead, each a section: only a section can
 //! be shown in another process, or in a compartment of one.
 
-use crate::pool::{Behind, Section};
+use crate::pool::{protect, Behind, Section};
 use crate::{Access, PAGE};
 use std::collections::BTreeMap;
 use std::io::{Error, Result};
@@ -131,6 +135,12 @@ impl Range {
                 if block.of[page] == what {
                     continue;
                 }
+                // So must one that shows the same page in another way. Windows refuses what the view
+                // was not mapped for, which is only a page that is to be run or was.
+                if of[index] >> 2 == what >> 2 && protect(address, PAGE, protection).is_ok() {
+                    of[index] = what;
+                    continue;
+                }
                 self.unmap(address)?;
                 block.set_view(page, false);
             } else {
@@ -149,23 +159,16 @@ impl Range {
                     return Err(Error::last_os_error());
                 }
             }
-            // SAFETY: the page is a placeholder of exactly one page, and `section` is a piece of
-            // a pool that holds the page, as `Window` found.
-            let view = unsafe {
-                MapViewOfFile3(
-                    section as HANDLE,
-                    GetCurrentProcess(),
-                    address.cast(),
-                    from,
-                    PAGE as usize,
-                    MEM_REPLACE_PLACEHOLDER,
-                    protection,
-                    std::ptr::null_mut(),
-                    0,
-                )
-            };
-            if view.Value.is_null() {
-                return Err(Error::last_os_error());
+            if access.write || access.execute {
+                map(section, from, address, protection)?;
+            } else if map(section, from, address, PAGE_READWRITE).is_err() {
+                // A piece that nobody may write to.
+                map(section, from, address, protection)?;
+            } else if protect(address, PAGE, protection).is_err() {
+                // A page of a piece that is only reserved, and that nobody touched yet. The view is
+                // never left open for more than was asked.
+                self.unmap(address)?;
+                map(section, from, address, protection)?;
             }
             block.set_view(page, true);
             block.of[page] = what;
@@ -307,6 +310,30 @@ impl Range {
             return Err(Error::last_os_error());
         }
         Ok(())
+    }
+}
+
+/// Puts a view of the page from byte `from` of the piece `section` at `address`, which is a
+/// placeholder of exactly one page.
+fn map(section: usize, from: u64, address: *mut u8, protection: u32) -> Result<()> {
+    // SAFETY: the callers answer for the placeholder being theirs, and for `section` being a piece of
+    // a pool that holds the page.
+    let view = unsafe {
+        MapViewOfFile3(
+            section as HANDLE,
+            GetCurrentProcess(),
+            address.cast(),
+            from,
+            PAGE as usize,
+            MEM_REPLACE_PLACEHOLDER,
+            protection,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    match view.Value.is_null() {
+        true => Err(Error::last_os_error()),
+        false => Ok(()),
     }
 }
 
