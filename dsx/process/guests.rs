@@ -748,6 +748,8 @@ struct Space<H: Host> {
     /// How many changes the queue had when the last one that gives back pages of the process's
     /// own went into it ([`Space::own_reachable`]).
     last_drop: Option<u64>,
+    /// The same for the last one that copies a page of the process's own ([`Space::copies_own`]).
+    last_copy: Option<u64>,
     /// While the space has no process yet: the pages of its own that the kernel put in its
     /// memory for it, each where the space has it and where the kernel does. They go into the
     /// process's memory when it starts ([`Guests::adopt`]).
@@ -2318,7 +2320,7 @@ impl<H: Host> Guests<H> {
         mut act: impl FnMut(&H::Process) -> bool,
     ) -> bool {
         if !H::OWN_MOVES {
-            return act(guest);
+            return self.copied(space, at, 1) && act(guest);
         }
         // What it has applied by the count here: its own count is in memory it can write, and
         // would keep this waiting for as long as it likes.
@@ -2347,6 +2349,23 @@ impl<H: Host> Guests<H> {
                 return false;
             }
             known = queued;
+        }
+    }
+
+    /// Has the process of `space` make the copies that wait and that its own pages from `at` are the
+    /// copy or the original in ([`Change::Copy`]): the one has no bytes before, and the other's may
+    /// not change. `false` when the process is gone. The caller has claimed the pages, so none is
+    /// copied anew meanwhile.
+    fn copied(&self, space: u64, at: u64, pages: u64) -> bool {
+        if !H::OWN_UNPLACED {
+            return true;
+        }
+        let waits = self
+            .space(space)
+            .map(|its| locked(&its).copies_own(at, pages));
+        match waits {
+            Some(true) => self.applied(space),
+            waits => waits.is_some(),
         }
     }
 
@@ -2393,6 +2412,22 @@ impl<H: Host> Guests<H> {
         let Some(guest) = self.reachable(space) else {
             return false;
         };
+        // The same where a page has its place whether it is mapped or not. The process could not go
+        // on without memory for the copy, so the host is asked for that first. Whoever reads or
+        // writes either page before the process made the copy waits for it ([`Guests::copied`]).
+        if H::OWN_UNPLACED
+            && matches!(owners.of(from), Owner::Space { space: whose, .. } if whose == space)
+        {
+            if guest.own_have(to).is_err() {
+                return false;
+            }
+            locked(&its).change(Change::Copy { at: to, from });
+            owners.set(to, Owner::Space { space, guest: 0 });
+            owners.unwritten(to);
+            self.leave(to, 1);
+            self.shut(to, 1, true);
+            return true;
+        }
 
         let mut page = vec![0u8; PAGE as usize];
         let read = match owners.of(from) {
@@ -2711,6 +2746,7 @@ impl<H: Host> Space<H> {
             reads: None,
             late: VecDeque::new(),
             last_drop: None,
+            last_copy: None,
             early: Vec::new(),
             copied: BTreeSet::new(),
             guest: None,
@@ -2892,8 +2928,10 @@ impl<H: Host> Space<H> {
         if !queue.push(change) {
             return false;
         }
-        if matches!(change, Change::Drop { .. }) {
-            self.last_drop = Some(queue.written());
+        match change {
+            Change::Drop { .. } => self.last_drop = Some(queue.written()),
+            Change::Copy { .. } => self.last_copy = Some(queue.written()),
+            _ => {}
         }
         true
     }
@@ -2912,6 +2950,24 @@ impl<H: Host> Space<H> {
             // Counters that wrap: what is applied is at or past the last drop.
             (Some(last), Some(queue)) => queue.applied().wrapping_sub(last) < 1 << 63,
             (Some(_), None) => false,
+        }
+    }
+
+    /// Whether the process has yet to make a copy that one of its own `pages` pages from `at` is a
+    /// part of ([`Change::Copy`]).
+    fn copies_own(&self, at: u64, pages: u64) -> bool {
+        let has = |one: u64| one.wrapping_sub(at) < pages * PAGE;
+        let copies =
+            |change: Change| matches!(change, Change::Copy { at, from } if has(at) || has(from));
+        if (self.late.iter()).any(|&change| copies(change)) {
+            return true;
+        }
+        match (self.last_copy, &self.queue) {
+            // Counters that wrap, as in [`Space::own_reachable`].
+            (Some(last), Some(queue)) if queue.applied().wrapping_sub(last) >= 1 << 63 => {
+                queue.waiting(None).any(copies)
+            }
+            _ => false,
         }
     }
 
@@ -3413,6 +3469,9 @@ impl<H: Host> Spaces for Guests<H> {
             together += PAGE;
         }
         let together = together.min(len);
+        if !self.copied(space, page, (at + together - page).div_ceil(PAGE)) {
+            return 0;
+        }
         let done = if write {
             // SAFETY: the caller's contract.
             let bytes = unsafe { std::slice::from_raw_parts(bytes, together as usize) };
@@ -6486,6 +6545,23 @@ mod tests {
     /// A host where a process's own pages are found by the guest's addresses, as on Linux.
     struct ShiftHost;
 
+    /// One where each has its place whatever the guest maps, as on Windows.
+    struct StayHost;
+
+    impl Host for StayHost {
+        type Process = Shifter;
+
+        fn start(
+            &self,
+            _pool: &Arc<Pool>,
+            _queue_at: u64,
+            _queue_pages: u64,
+            _begins: Begins,
+        ) -> std::io::Result<Shifter> {
+            Err(std::io::ErrorKind::Unsupported.into())
+        }
+    }
+
     /// A process with one page of its own, which is at `there` once it has applied what is queued.
     struct Shifter {
         queue: Changes,
@@ -6671,6 +6747,56 @@ mod tests {
         // SAFETY: the byte is there for the call.
         unsafe { guests.own_bytes(VIEW, &mut byte, 1, true) };
         assert_eq!(*locked(&guest.settled), 1, "the page is written after");
+    }
+
+    /// The same where each page of a process's own has its place whether it is mapped or not, as on
+    /// Windows: the kernel's process neither reads the page nor writes the copy.
+    #[test]
+    fn nfr4_a_page_with_a_place_is_copied_by_the_process_without_waiting_for_it() {
+        const AT: u64 = 0x7000_0000;
+        let pool = Arc::new(Pool::create(4 * VIEW).unwrap());
+        pool.commit(0, VIEW).unwrap();
+        let guests = Guests::with_host(StayHost);
+        guests.begin(&pool);
+        let guest = Arc::new(Shifter {
+            queue: Changes::new(pool.clone(), 0, 1),
+            there: Mutex::new(AT),
+            settled: Mutex::default(),
+        });
+        let mut space = Space::new(pool.clone(), 0, 1, None, Arc::default());
+        space.queue = Some(Changes::new(pool, 0, 1));
+        space.guest = Some(guest.clone());
+        (guests.held().spaces).insert(1, Arc::new(Mutex::new(space)));
+        let owners = guests.owners.get().unwrap();
+        assert!(owners.ready(VIEW));
+        for page in 0..2 {
+            let (at, guest) = (VIEW + page * PAGE, AT + page * PAGE);
+            owners.set(at, Owner::Space { space: 1, guest });
+        }
+        let copy = VIEW + 2 * PAGE;
+        assert!(guests.own_copy_for(copy, VIEW, 1));
+        assert_eq!(owners.of(copy), Owner::Space { space: 1, guest: 0 });
+        assert_eq!(*locked(&guest.settled), 0, "nobody waited");
+        let queued: Vec<Change> = guest.queue.waiting(None).collect();
+        let from = VIEW;
+        assert_eq!(queued, [Change::Copy { at: copy, from }]);
+
+        // Another page of the process has no part in it.
+        let mut bytes = [0; 2];
+        // SAFETY: the bytes are there for each call.
+        unsafe { guests.own_bytes(VIEW + PAGE, bytes.as_mut_ptr(), 1, false) };
+        assert_eq!(*locked(&guest.settled), 0, "nobody waited for another page");
+        // SAFETY: as above.
+        unsafe { guests.own_bytes(VIEW, bytes.as_mut_ptr(), 1, true) };
+        assert_eq!(*locked(&guest.settled), 1, "the page is written after");
+        assert!(guests.own_copy_for(copy + PAGE, VIEW, 1));
+        // SAFETY: as above, for the end of one page and the beginning of the copy after it.
+        unsafe { guests.own_run(copy + PAGE - 1, bytes.as_mut_ptr(), 2, false) };
+        assert_eq!(
+            *locked(&guest.settled),
+            2,
+            "the copy is read once it is one"
+        );
     }
 
     #[test]

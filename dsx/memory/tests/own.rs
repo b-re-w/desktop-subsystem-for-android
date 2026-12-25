@@ -299,6 +299,75 @@ fn fr48_a_page_is_there_again_only_once_no_thread_knows_the_one_before() {
     assert_eq!(code.2.get() - before, 1);
 }
 
+/// The process copies a page of its own among the changes: the copy has what the page held then,
+/// whatever becomes of the page after, and no thread that could still write to either is left to.
+#[test]
+fn nfr4_a_page_of_its_own_is_copied_with_what_it_held_then() {
+    let (_pool, mut space, code) = space();
+    space
+        .apply(&code, [own(AT, 2, 5, Access::READ_WRITE)])
+        .unwrap();
+    code.write(AT + 3, 7);
+    let copy = |at: u64, from: u64| Change::Copy {
+        at: at * PAGE,
+        from: from * PAGE,
+    };
+    // A collector of garbage: copies and their maps in one go, with nobody told in between.
+    let before = code.2.get();
+    let moved = (0..4).flat_map(|page| {
+        [
+            copy(20 + page, 5),
+            own(AT + (8 + page) * PAGE, 1, 20 + page, Access::READ_WRITE),
+        ]
+    });
+    space.apply(&code, moved).unwrap();
+    assert_eq!(code.2.get() - before, 1, "the end of the pass alone");
+    code.write(AT + 3, 8);
+    for page in 0..4 {
+        assert_eq!(code.read(AT + (8 + page) * PAGE + 3), 7);
+    }
+    // The page may be written no more, or is gone, and a thread that ran on does not know that yet.
+    let before = code.2.get();
+    space
+        .apply(
+            &code,
+            [
+                Change::ReadOnly {
+                    guest: AT,
+                    pages: 1,
+                },
+                copy(30, 5),
+                own(AT, 1, 30, Access::READ_WRITE),
+            ],
+        )
+        .unwrap();
+    assert!(
+        code.2.get() - before >= 2,
+        "a thread could still write to it"
+    );
+    code.write(AT + 3, 9);
+    let drop = Change::Drop {
+        pages: 1,
+        at: 5 * PAGE,
+        own: 5 * PAGE,
+    };
+    space
+        .apply(&code, [copy(31, 5), drop, copy(5, 31)])
+        .unwrap();
+    space
+        .apply(&code, [own(AT + 40 * PAGE, 1, 5, Access::READ)])
+        .unwrap();
+    assert_eq!(code.read(AT + 40 * PAGE + 3), 8);
+    // One that the process never touched is zeros.
+    space
+        .apply(
+            &code,
+            [copy(32, 50), own(AT + 41 * PAGE, 1, 32, Access::READ)],
+        )
+        .unwrap();
+    assert_eq!(code.read(AT + 41 * PAGE + 3), 0);
+}
+
 /// A page of the pool that the process alone uses goes into its own memory once the kernel is
 /// done with it, with what is in it, and is attached from there where it was.
 #[test]

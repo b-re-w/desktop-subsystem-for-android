@@ -82,6 +82,8 @@ pub struct AddressSpace {
     views: BTreeMap<ViewKey, (View, u64)>,
     // Pages of the process's own went and no thread was told yet to forget where they were.
     dropped: bool,
+    // What was attached went, or may be written no more, and no thread was told yet either.
+    left: bool,
     // The host had no memory for a page of the process's own, which was left out.
     refused: bool,
     // How many pages of each piece of the pool are attached. A piece none of whose pages are
@@ -132,6 +134,7 @@ impl AddressSpace {
             runs: Runs::default(),
             views: BTreeMap::new(),
             dropped: false,
+            left: false,
             refused: false,
             in_pieces: BTreeMap::new(),
         }
@@ -493,8 +496,15 @@ impl AddressSpace {
                     #[cfg(windows)]
                     to.host(Step::Take, || self.pool.take(at))?;
                 }
-                Change::Copy { .. } => {
-                    panic!("the kernel's process copies pages into this host's processes itself")
+                Change::Copy { at, from } => {
+                    #[cfg(windows)]
+                    self.copy(to, at, from)?;
+                    // Where the pages are in slots, the change does not say in which.
+                    #[cfg(not(windows))]
+                    panic!(
+                        "the kernel's process copies the page at {from:#x} to the one at {at:#x} \
+                         on this host itself"
+                    );
                 }
                 Change::Unmap { guest, pages } => self.take(to, guest, pages)?,
                 Change::ReadOnly { guest, pages } => self.read_only(to, guest, pages)?,
@@ -531,7 +541,37 @@ impl AddressSpace {
     /// Has every thread of the process forget what was taken away.
     fn settle<T: Attach>(&mut self, to: &T) -> Result<(), T::Error> {
         self.dropped = false;
+        self.left = false;
         to.settle()
+    }
+
+    /// Copies the process's own page at `from` to the one at `at`, which the kernel let nobody have
+    /// yet.
+    #[cfg(windows)]
+    fn copy<T: Attach>(&mut self, to: &T, at: u64, from: u64) -> Result<(), T::Error> {
+        // A thread that still knew the way to a page that was at this place before would write into
+        // the copy, and one that could still write to the page that is copied would tear it.
+        if self.dropped || self.left {
+            self.settle(to)?;
+        }
+        let own = self.own_pages()?;
+        // The kernel had the host give memory for the copy before it asked for it.
+        to.host(Step::Make, || own.have(at, PAGE))?;
+        // A page the process was told of and never touched is zeros, and may have no memory.
+        let zeros = match to.host(Step::Make, || own.have(from, PAGE)) {
+            Err(why) if is_refusal(&why) => true,
+            done => done.map(|()| false)?,
+        };
+        let copy = own.address(at);
+        // SAFETY: each is a whole page of the process's own that is there, and they are two. The
+        // copy is attached nowhere. A page of zeros is not read.
+        unsafe {
+            match zeros {
+                true => copy.write_bytes(0, PAGE as usize),
+                false => std::ptr::copy_nonoverlapping(own.address(from), copy, PAGE as usize),
+            }
+        }
+        Ok(())
     }
 
     /// Moves the process's own pages at `place` of its own memory into the pool at `at`. Those
@@ -702,6 +742,7 @@ impl AddressSpace {
             }
             self.attach(to, start, run)?;
             let mut gone = self.forget(start, run.pages);
+            self.left |= !gone.is_empty();
             self.runs.add(start, run);
             self.count(run, true);
             // A page of the pool that is there with another access is not gone.
@@ -729,6 +770,7 @@ impl AddressSpace {
                 continue;
             }
             self.attach(to, start, run)?;
+            self.left = true;
             self.runs.forget(start, run.pages);
             self.runs.add(start, run);
         }
@@ -738,6 +780,7 @@ impl AddressSpace {
     /// Detaches what is attached in `pages` pages from `guest`.
     fn take<T: Attach>(&mut self, to: &T, guest: u64, pages: u64) -> Result<(), T::Error> {
         let gone = self.forget(guest, pages);
+        self.left |= !gone.is_empty();
         for (start, run) in &gone {
             to.detach(*start, run.pages * PAGE)?;
         }
