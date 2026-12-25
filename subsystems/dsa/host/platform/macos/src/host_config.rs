@@ -31,7 +31,7 @@ use dsa_host_core::host_config::{
     default_connect_timeout_secs, default_control_port, default_data_disk_size_gb,
     default_doze_delay_secs, default_log_port, default_processors, default_ready_timeout_secs,
     default_stop_timeout_secs, default_true, updates_config, HostConfigError, HostConfigFile,
-    UpdateSettings,
+    UpdateSettings, NO_KERNEL_PROCESS,
 };
 use dsa_host_core::image_files::{GuestArch, ImageRulesOwned};
 use dsa_host_core::update::policy::InstalledImage;
@@ -39,10 +39,6 @@ use dsa_host_core::update::service::UpdatesConfig;
 
 /// The name of the configuration file.
 pub const FILE_NAME: &str = "dsa-hostd.json";
-
-/// Why Android cannot start under a configuration without a kernel process.
-pub const NO_KERNEL_PROCESS: &str = "the configuration names no kernel process \
-     (kernel_process), so Android cannot start: install DSA again, which writes it";
 
 /// The machine's DSA folder on macOS.
 pub const MACHINE_ROOT: &str = "/Library/Application Support/DSA";

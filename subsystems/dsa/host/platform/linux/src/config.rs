@@ -20,7 +20,8 @@ use std::path::{Path, PathBuf};
 use dsa_host_core::host_config::{
     default_connect_timeout_secs, default_control_port, default_data_disk_size_gb,
     default_doze_delay_secs, default_log_port, default_processors, default_ready_timeout_secs,
-    default_stop_timeout_secs, default_true, HostConfigFile, InstalledPackage, UpdateSettings,
+    default_stop_timeout_secs, default_true, leave_out_vm_keys, HostConfigFile, InstalledPackage,
+    UpdateSettings,
 };
 use dsa_host_core::root_approval::FolderApprover;
 use dsa_host_core::update::policy::InstalledImage;
@@ -39,6 +40,18 @@ pub const INSTALLED_PACKAGE: &str = "/usr/lib/dsa/installed-package.json";
 pub const DEFAULT_SOCKET: &str = "/run/dsa/host.sock";
 /// The machine's DSA folder.
 pub const DEFAULT_MACHINE_DIR: &str = "/var/lib/dsa";
+
+/// The keys only this host had for Android in a VM, beside
+/// [`VM_KEYS`](dsa_host_core::host_config::VM_KEYS): the VM's name, its kernel, the program it ran
+/// in and that program's sandbox, whether it grew, and its network adapter.
+pub const OWN_VM_KEYS: [&str; 6] = [
+    "vm_name",
+    "kernel",
+    "crosvm",
+    "sandbox",
+    "grow_memory",
+    "network",
+];
 
 fn default_socket() -> PathBuf {
     DEFAULT_SOCKET.into()
@@ -181,6 +194,10 @@ pub struct HostConfig {
     /// it, LiteGapps' own project.
     #[serde(default)]
     pub gapps_project: Option<String>,
+    /// What was changed or found in the file as it was read, for the service's log. Not a key of
+    /// the file.
+    #[serde(skip)]
+    pub notes: Vec<String>,
 }
 
 /// What a boot check hands the guest for `/data` (`test_data_space`), as the Windows host hands
@@ -262,9 +279,41 @@ impl std::fmt::Display for ConfigError {
 }
 
 impl HostConfig {
+    /// Parses the file's contents. One that names the kernel process may have the keys of Android
+    /// in a VM ([`leave_out_vm_keys`]): each is left out, with a line in `notes`.
     pub fn parse(json: &str) -> Result<HostConfig, ConfigError> {
-        let mut config: HostConfig =
+        HostConfig::parse_with(json, None)
+    }
+
+    /// As [`HostConfig::parse`], with what the installed `package` carries: a file kept from a
+    /// package that ran Android in a VM runs it on the kernel process `package` installed. The
+    /// image needs nothing: the store finds the package's among its complete ones.
+    pub fn parse_with(
+        json: &str,
+        package: Option<&InstalledPackage>,
+    ) -> Result<HostConfig, ConfigError> {
+        let mut contents: serde_json::Value =
             serde_json::from_str(json).map_err(|e| ConfigError(e.to_string()))?;
+        let read = |contents: &serde_json::Value, key: &str| contents.get(key).cloned();
+        let mut kernel_process = read(&contents, "kernel_process")
+            .map(serde_json::from_value::<Option<KernelProcess>>)
+            .transpose()
+            .map_err(|e| ConfigError(format!("kernel_process: {e}")))?
+            .flatten();
+        let mut notes = Vec::new();
+        if let Some(installed) = package.and_then(|p| p.kernel_process.as_ref()) {
+            let vm_kernel = read(&contents, "kernel")
+                .and_then(|kernel| kernel.as_str().map(PathBuf::from))
+                .filter(|kernel| !kernel.as_os_str().is_empty());
+            notes.extend(installed.replace_vm(&mut kernel_process, vm_kernel.as_deref()));
+        }
+        if kernel_process.is_some() {
+            notes.extend(leave_out_vm_keys(&mut contents, &OWN_VM_KEYS));
+        }
+        let mut config: HostConfig =
+            serde_json::from_value(contents).map_err(|e| ConfigError(e.to_string()))?;
+        config.kernel_process = kernel_process;
+        config.notes = notes;
         if config.image_dir.is_none() {
             config.image_dir = config
                 .system_image
@@ -324,30 +373,19 @@ impl HostConfig {
     fn load_with(path: &Path, package: Option<&Path>) -> Result<HostConfig, ConfigError> {
         let text = std::fs::read_to_string(path)
             .map_err(|e| ConfigError(format!("reading {}: {e}", path.display())))?;
-        let mut config = HostConfig::parse(&text)
-            .map_err(|e| ConfigError(format!("{}: {e}", path.display())))?;
-        if let Some(package) = package {
-            let read = std::fs::read_to_string(package)
+        let package = package.and_then(|package| {
+            std::fs::read_to_string(package)
                 .map_err(|e| e.to_string())
-                .and_then(|text| InstalledPackage::parse(&text).map_err(|e| e.to_string()));
-            match read {
-                Ok(package) => {
-                    if let Some(note) = config.apply_package(&package) {
-                        eprintln!("{}: {note}", path.display());
-                    }
-                }
-                Err(why) => eprintln!("reading {}: {why}", package.display()),
-            }
+                .and_then(|text| InstalledPackage::parse(&text).map_err(|e| e.to_string()))
+                .map_err(|why| eprintln!("reading {}: {why}", package.display()))
+                .ok()
+        });
+        let config = HostConfig::parse_with(&text, package.as_ref())
+            .map_err(|e| ConfigError(format!("{}: {e}", path.display())))?;
+        for note in &config.notes {
+            eprintln!("{}: {note}", path.display());
         }
         Ok(config)
-    }
-
-    /// Has a configuration kept from a package that ran Android in a VM run it on the kernel
-    /// process `package` installed. Returns what it changed or found. The image needs nothing: the
-    /// store finds the package's among its complete ones.
-    pub fn apply_package(&mut self, package: &InstalledPackage) -> Option<String> {
-        let installed = package.kernel_process.as_ref()?;
-        installed.replace_vm(&mut self.kernel_process, self.kernel.as_deref())
     }
 
     pub fn settings_dir(&self) -> PathBuf {
@@ -516,9 +554,8 @@ mod tests {
         InstalledPackage::parse(&text).unwrap()
     }
 
-    fn package_config(version: &str, major: &str, build: &str) -> HostConfig {
+    fn package_text(version: &str, major: &str, build: &str) -> String {
         let text = PACKAGE_CONFIG
-            .replace("@KERNEL_NAME@", "bzImage")
             .replace("@IMAGE_VERSION@", version)
             .replace("@ANDROID_MAJOR@", major)
             .replace("@BUILD@", build)
@@ -533,7 +570,11 @@ mod tests {
             )
             .replace("@CHANNEL@", "prerelease");
         assert!(!text.contains('@'), "a placeholder is left: {text}");
-        HostConfig::parse(&text).unwrap()
+        text
+    }
+
+    fn package_config(version: &str, major: &str, build: &str) -> HostConfig {
+        HostConfig::parse(&package_text(version, major, build)).unwrap()
     }
 
     #[test]
@@ -554,12 +595,9 @@ mod tests {
         assert_eq!(store.images_dir, Some(Path::new("/var/lib/dsa")));
         // A later package's newer image is taken up over what the store boots.
         assert_eq!(store.bundled_image.map(|i| i.build), Some(1637361515));
-        assert_eq!(
-            config.kernel,
-            Some(PathBuf::from("/usr/lib/dsa/vm/bzImage"))
-        );
-        assert_eq!(config.vm_name, "dsa-android");
         assert!(config.gapps_project.is_none());
+        // Every key of it is one Android on the kernel process uses.
+        assert!(config.notes.is_empty(), "{:?}", config.notes);
     }
 
     #[test]
@@ -573,7 +611,8 @@ mod tests {
         // Its record names the same, and changes nothing in its own configuration.
         let record = package_record();
         assert_eq!(record.kernel_process.as_ref(), Some(&installed));
-        assert_eq!(config.clone().apply_package(&record), None);
+        let text = package_text("17.0.0-16373615-15", "17", "1637361515");
+        assert_eq!(HostConfig::parse_with(&text, Some(&record)), Ok(config));
     }
 
     #[test]
@@ -585,26 +624,57 @@ mod tests {
             "first_image": { "version": "16.0.0-1", "android_major": 16, "build": 1 },
             "doze_delay_secs": 90
         }"#;
-        let mut config = HostConfig::parse(old).unwrap();
-        assert_eq!(config.kernel_process, None);
+        assert_eq!(HostConfig::parse(old).unwrap().kernel_process, None);
         let record = package_record();
-        let note = config.apply_package(&record).unwrap();
-        assert!(note.contains("bzImage"), "{note}");
+        let config = HostConfig::parse_with(old, Some(&record)).unwrap();
+        assert!(config.notes[0].contains("bzImage"), "{:?}", config.notes);
         assert_eq!(config.kernel_process, record.kernel_process);
         assert_eq!(config.doze_delay_secs, 90);
-        // Read again, nothing more changes.
-        assert_eq!(config.apply_package(&record), None);
 
         // One the user named stays.
         let own = old.replace(
             r#""doze_delay_secs": 90"#,
             r#""kernel_process": { "program": "/opt/k/dsa-kernel", "kernel": "/opt/k/vmlinux" }"#,
         );
-        let mut config = HostConfig::parse(&own).unwrap();
-        let note = config.apply_package(&record).unwrap();
-        assert!(note.contains("keeping"), "{note}");
+        let config = HostConfig::parse_with(&own, Some(&record)).unwrap();
+        assert!(config.notes[0].contains("keeping"), "{:?}", config.notes);
         let kept = config.kernel_process.unwrap();
         assert_eq!(kept.program, Path::new("/opt/k/dsa-kernel"));
+    }
+
+    #[test]
+    fn fr15_a_file_with_every_key_of_the_vm_starts_the_service_and_each_is_said_to_be_unused() {
+        // A kept file may have any key the service ever read for its VM.
+        let old = r#"{
+            "image_dir": "/a", "doze_delay_secs": 90,
+            "vm_name": "dsa-android", "kernel": "/usr/lib/dsa/vm/bzImage", "crosvm": "/c",
+            "sandbox": false, "memory_mb": 4096, "grow_memory": false, "processors": 2,
+            "print_shared_memory_mb": 0, "page_reporting_order": 9, "network": false,
+            "control_port": 1, "log_port": 2, "direct_mapped_images": true
+        }"#;
+        let keys = dsa_host_core::host_config::VM_KEYS
+            .iter()
+            .chain(&OWN_VM_KEYS);
+        assert_eq!(keys.clone().count(), 13);
+        let says = |config: &HostConfig, key: &str| {
+            let of_key = format!("'s {key} is for Android in a VM");
+            config.notes.iter().any(|note| note.contains(&of_key))
+        };
+        let record = package_record();
+        let config = HostConfig::parse_with(old, Some(&record)).unwrap();
+        assert_eq!(config.kernel_process, record.kernel_process);
+        assert_eq!(config.doze_delay_secs, 90);
+        for key in keys.clone() {
+            assert!(says(&config, key), "{key}: {:?}", config.notes);
+        }
+        // None of them is read: the rest is what the file says without them.
+        let plain = r#"{ "image_dir": "/a", "doze_delay_secs": 90 }"#;
+        let mut without = HostConfig::parse_with(plain, Some(&record)).unwrap();
+        without.notes = config.notes.clone();
+        assert_eq!(config, without);
+        // A key no version had is still refused, so a misspelt one is found.
+        let misspelt = old.replace("doze_delay_secs", "doze_delay_sec");
+        assert!(HostConfig::parse_with(&misspelt, Some(&record)).is_err());
     }
 
     #[test]
