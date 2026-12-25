@@ -12,6 +12,8 @@
 //!   stands, the requests that start and stop the guest, and the watch that follows it.
 //! - [`follow_status`]: a follower's watch of the status, kept up as long as the follower
 //!   runs.
+//! - [`guest_ports`]: the guest's TCP ports the host's programs reach at the host's localhost,
+//!   as the user chose.
 //! - [`org_policy`]: the policy an organization sets on the computers it manages, which wins
 //!   over what a user chooses: what each value decides, once for every host.
 //! - [`service`]: what the service end shares whatever its guest: the streams it carries with
@@ -31,6 +33,7 @@ pub mod client;
 pub mod client_requests;
 pub mod dispatch;
 pub mod follow_status;
+pub mod guest_ports;
 pub mod org_policy;
 pub mod service;
 pub mod settings;
