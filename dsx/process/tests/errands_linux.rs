@@ -10,6 +10,7 @@ use dsx_syscall::pass::Instruction;
 use std::io::ErrorKind;
 use std::os::fd::AsRawFd;
 use std::sync::atomic::{AtomicI32, AtomicI64, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 const PAGE: u64 = 4096;
 
@@ -30,8 +31,17 @@ fn room(len: u64, protection: i32) -> u64 {
     at as u64
 }
 
+/// Held while this process has the end of a pipe that a thread of a test is to write. A thread that begins,
+/// and a process, has a copy of every descriptor that is there then: the pipe of another test would end
+/// with that one too, and [`end`] would wait for it.
+fn starting() -> MutexGuard<'static, ()> {
+    static ONE: Mutex<()> = Mutex::new(());
+    ONE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// A thread that carries out orders, and where its pages are.
 fn started(begins: errands::Begins) -> (Errands, u64) {
+    let _starting = starting();
     let (errands, theirs) = Errands::new().unwrap();
     let place = room(PAGES_LEN as u64, libc::PROT_NONE);
     // SAFETY: the room is this thread's alone, and stays; the descriptor is copied into the
@@ -500,6 +510,7 @@ fn nfr5_a_process_that_was_killed_leaves_its_memory() {
         tv_sec: 600,
         tv_nsec: 0,
     };
+    let starting = starting();
     let (errands, theirs) = Errands::new().unwrap();
     let place = room(PAGES_LEN as u64, libc::PROT_NONE);
     let own = room(PAGE, libc::PROT_READ | libc::PROT_WRITE);
@@ -533,6 +544,7 @@ fn nfr5_a_process_that_was_killed_leaves_its_memory() {
     }
     assert!(first > 0);
     drop(theirs);
+    drop(starting);
     let memory = std::fs::File::open(format!("/proc/{first}/mem")).unwrap();
     let byte = || {
         let mut byte = [0];
