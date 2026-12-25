@@ -258,6 +258,9 @@ pub const KERNEL_PROGRAM: &str = "dsa-kernel.exe";
 /// The program of each of Android's processes as installed, beside the kernel's.
 pub const GUEST_PROGRAM: &str = "dsa-process.exe";
 
+/// The program that an app's windows and processes are children of, beside them.
+pub const GROUP_PROGRAM: &str = "dsa-app.exe";
+
 impl KernelProcess {
     /// The program the kernel starts for each of Android's processes: `dsa-process.exe` beside
     /// the kernel's program.

@@ -13,7 +13,7 @@ use dsa_host_core::app_programs::WindowProgram;
 use dsa_host_core::compositor::FakeRenderer;
 use dsa_host_core::tasks::{AppInfo, TaskEvent};
 use dsa_host_windows::app_programs::maker::Maker;
-use dsa_host_windows::app_programs::window::WindowPrograms;
+use dsa_host_windows::app_programs::window::{StartWindow, WindowPrograms};
 use dsa_host_windows::app_programs::{user_folder, Rules, Said};
 use dsa_host_windows::app_window::launch::{ensure_window_manager, prepare_app};
 use dsa_host_windows::app_window::{
@@ -106,6 +106,14 @@ impl WindowPrograms for Service {
         Ok(packages.iter().map(of).collect())
     }
 
+    fn window_opens(&self, _: &str, _: &mut StartWindow<'_>) -> Result<(), String> {
+        unreachable!("no window opens here")
+    }
+
+    fn window_runs(&self, _: &str) -> Result<bool, String> {
+        unreachable!("no window opens here")
+    }
+
     fn shortcuts_followed(&self, package: &str) -> Result<(), String> {
         self.maker().shortcuts_followed(package)
     }
@@ -115,7 +123,7 @@ fn setup(name: &str) -> (StartMenuSetup, Arc<Service>) {
     let dir = fresh_dir(name);
     let dsa = dir.join("DSA");
     std::fs::create_dir_all(&dsa).unwrap();
-    for program in ["dsa-app-window.exe", "dsa-process.exe"] {
+    for program in ["dsa-app-window.exe", "dsa-process.exe", "dsa-app.exe"] {
         std::fs::copy(WINDOW_HOST, dsa.join(program)).unwrap();
     }
     let service = Arc::new(Service {

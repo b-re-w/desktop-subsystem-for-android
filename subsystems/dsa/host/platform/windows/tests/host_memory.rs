@@ -12,6 +12,8 @@ const TEMPLATE: &str = r"C:\Program Files\DSA\dsa-app-window.exe";
 const CLOCK: &str = r"D:\Desktop\apps\S-1-5-21-1000-2000-3000-1001\com.example.clock\Clock.exe";
 const CLOCK_PROCESS: &str =
     r"D:\Desktop\apps\S-1-5-21-1000-2000-3000-1001\com.example.clock\process\Clock.exe";
+const CLOCK_GROUP: &str =
+    r"D:\Desktop\apps\S-1-5-21-1000-2000-3000-1001\com.example.clock\group\Clock.exe";
 const SETTINGS: &str =
     r"D:\Desktop\apps\S-1-5-21-1000-2000-3000-1001\com.example.settings\Settings.exe";
 const EXPLORER: &str = r"C:\Windows\explorer.exe";
@@ -53,6 +55,7 @@ fn fr37_an_apps_window_and_its_processes_are_told_apart_under_their_one_name() {
     let role = |image| role_of(&process(12, image, USER, 53), USER);
     assert_eq!(role(CLOCK), Some(HostRole::AppWindow));
     assert_eq!(role(CLOCK_PROCESS), Some(HostRole::GuestProcess));
+    assert_eq!(role(CLOCK_GROUP), Some(HostRole::AppGroup));
     // An app whose own package is named as the folder of its processes is.
     let odd = r"C:\DSA\apps\S-1-5-21-1000-2000-3000-1001\process\Process.exe";
     assert_eq!(role(odd), None);

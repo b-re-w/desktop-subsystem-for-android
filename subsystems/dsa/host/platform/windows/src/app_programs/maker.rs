@@ -25,8 +25,9 @@ use sha2::{Digest, Sha256};
 
 use super::names::{folder_name, program_name, shown_name};
 use super::window::TEMPLATE_NAME;
-use super::{Note, NOTE_NAME, PROCESS_FOLDER};
-use crate::host_config::GUEST_PROGRAM;
+use super::{Note, NOTE_NAME};
+use crate::host_config::{GROUP_PROGRAM, GUEST_PROGRAM};
+use crate::installer_actions::{GROUP_FOLDER, PROCESS_FOLDER};
 
 /// The largest file of an app's that is read back.
 const LARGEST: u64 = 32 << 20;
@@ -70,8 +71,64 @@ pub struct Said {
 pub struct Programs {
     pub window: PathBuf,
     pub process: PathBuf,
+    /// What the other two are children of ([`super::groups`]).
+    pub group: PathBuf,
     /// Names the icon they show.
     pub icon: String,
+}
+
+/// One of an app's programs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Part {
+    Window,
+    Process,
+    Group,
+}
+
+impl Part {
+    const ALL: [Part; 3] = [Part::Window, Part::Process, Part::Group];
+
+    /// The installed program it is a further name of.
+    fn template(self) -> &'static str {
+        match self {
+            Part::Window => TEMPLATE_NAME,
+            Part::Process => GUEST_PROGRAM,
+            Part::Group => GROUP_PROGRAM,
+        }
+    }
+
+    /// Its folder in the app's folder `folder`.
+    fn folder(self, folder: &Path) -> PathBuf {
+        match self {
+            Part::Window => folder.to_path_buf(),
+            Part::Process => folder.join(PROCESS_FOLDER),
+            Part::Group => folder.join(GROUP_FOLDER),
+        }
+    }
+
+    /// Whether an app that `note` tells of has it.
+    fn is_of(self, note: &Note) -> bool {
+        self == Part::Window || !note.window_only
+    }
+
+    /// The mark in `note` of the installed program it was made from.
+    fn stamp(self, note: &Note) -> &str {
+        match self {
+            Part::Window => &note.window,
+            Part::Process => &note.process,
+            Part::Group => &note.group,
+        }
+    }
+}
+
+impl Programs {
+    fn of(&self, part: Part) -> &Path {
+        match part {
+            Part::Window => &self.window,
+            Part::Process => &self.process,
+            Part::Group => &self.group,
+        }
+    }
 }
 
 /// The pictures in an app's files. An empty one is none.
@@ -108,14 +165,14 @@ pub fn access_of(sid: &str) -> String {
 
 /// Makes the files of one user's apps. One at a time does.
 pub struct Maker<'a> {
-    /// DSA's own folder, with the two programs.
+    /// DSA's own folder, with the programs.
     programs: PathBuf,
     /// The user's folder in it.
     root: PathBuf,
     access: String,
     rules: &'a dyn Rules,
     /// What each installed program says of its language files, once it was read.
-    configs: [OnceCell<Vec<u8>>; 2],
+    configs: [OnceCell<Vec<u8>>; Part::ALL.len()],
 }
 
 impl<'a> Maker<'a> {
@@ -147,10 +204,9 @@ impl<'a> Maker<'a> {
         let languages = |folder: PathBuf| folder.join(mui::LANGUAGE_FOLDER);
         let folder = self.folder(package);
         held.extend(make_below(&self.root, &languages(folder.clone()))?);
-        held.extend(make_below(
-            &folder,
-            &languages(folder.join(PROCESS_FOLDER)),
-        )?);
+        for part in [Part::Process, Part::Group] {
+            held.extend(make_below(&folder, &languages(part.folder(&folder)))?);
+        }
         Ok(held)
     }
 
@@ -162,20 +218,19 @@ impl<'a> Maker<'a> {
         self.programs.join(name)
     }
 
-    /// The marks of the two installed programs.
-    fn stamps(&self) -> Result<(String, String), String> {
-        let stamp = |name: &str| {
-            let file = self.template(name);
-            stamp(&file).map_err(|why| format!("{}: {why}", file.display()))
-        };
-        Ok((stamp(TEMPLATE_NAME)?, stamp(GUEST_PROGRAM)?))
+    /// The mark of the installed program that `part` is a name of.
+    fn stamp_of(&self, part: Part) -> Result<String, String> {
+        let file = self.template(part.template());
+        stamp(&file).map_err(|why| format!("{}: {why}", file.display()))
     }
 
     fn made(&self, note: &Note) -> Programs {
         let folder = self.folder(&note.package);
+        let of = |part: Part| part.folder(&folder).join(format!("{}.exe", note.name));
         Programs {
-            window: folder.join(format!("{}.exe", note.name)),
-            process: (folder.join(PROCESS_FOLDER)).join(format!("{}.exe", note.name)),
+            window: of(Part::Window),
+            process: of(Part::Process),
+            group: of(Part::Group),
             icon: note.icon.clone(),
         }
     }
@@ -183,16 +238,16 @@ impl<'a> Maker<'a> {
     /// Whether the files `note` tells of are all there, and of the installed programs.
     fn is_whole(&self, note: &Note) -> Result<bool, String> {
         let programs = self.made(note);
-        let (window, process) = self.stamps()?;
-        let current = window == note.window && (note.window_only || process == note.process);
-        let all = [
-            Some(&programs.window),
-            (!note.window_only).then_some(&programs.process),
-        ];
-        Ok(current
-            && (all.into_iter().flatten())
-                .flat_map(|program| [program.clone(), language_file(program)])
-                .all(|file| fs::symlink_metadata(file).is_ok()))
+        for part in Part::ALL.into_iter().filter(|part| part.is_of(note)) {
+            let program = programs.of(part);
+            let there = [program.to_path_buf(), language_file(program)]
+                .iter()
+                .all(|file| fs::symlink_metadata(file).is_ok());
+            if !there || self.stamp_of(part)? != part.stamp(note) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// Makes the files show what `said` says, where they do not yet. `Ok` holds what could not be
@@ -251,13 +306,14 @@ impl<'a> Maker<'a> {
         self.make(before.as_ref(), note, &pictures)
     }
 
-    /// What the installed program `template` says of its language files.
-    fn config(&self, template: &Path, of_window: bool) -> Result<&[u8], String> {
-        let known = &self.configs[usize::from(of_window)];
+    /// What the installed program of `part` says of its language files.
+    fn config(&self, part: Part) -> Result<&[u8], String> {
+        let known = &self.configs[part as usize];
         if let Some(config) = known.get() {
             return Ok(config);
         }
-        let config = (fs::read(template).map_err(|why| why.to_string()))
+        let template = self.template(part.template());
+        let config = (fs::read(&template).map_err(|why| why.to_string()))
             .and_then(|program| mui::config_of(&program))
             .map_err(|why| format!("{}: {why}", template.display()))?;
         Ok(known.get_or_init(|| config))
@@ -272,47 +328,35 @@ impl<'a> Maker<'a> {
         pictures: &Pictures,
     ) -> Result<Vec<String>, String> {
         let folder = self.folder(&note.package);
-        let (window, process) = self.stamps()?;
         let programs = self.made(&note);
-        for (template, program, of_window) in [
-            (TEMPLATE_NAME, &programs.window, true),
-            (GUEST_PROGRAM, &programs.process, false),
-        ] {
-            if note.window_only && !of_window {
-                continue;
-            }
-            let template = self.template(template);
+        let same_name = before.is_some_and(|before| before.name == note.name);
+        for part in Part::ALL.into_iter().filter(|part| part.is_of(&note)) {
+            let program = programs.of(part);
             // The name and the icon first: at no moment does the program show another's.
-            let shows = language_file_of(
-                self.config(&template, of_window)?,
-                &note,
-                pictures,
-                of_window,
-            )?;
+            let shows = language_file_of(self.config(part)?, &note, pictures, part)?;
             put(&language_file(program), &shows)?;
-            let (now, then) = match of_window {
-                true => (&window, before.map(|note| &note.window)),
-                false => (&process, before.map(|note| &note.process)),
-            };
-            let same_name = before.is_some_and(|before| {
-                before.name.eq_ignore_ascii_case(&note.name) && before.name == note.name
-            });
-            if !(same_name && then == Some(now) && fs::symlink_metadata(program).is_ok()) {
-                link(&template, program)?;
+            let then = before.map(|before| part.stamp(before));
+            let now = self.stamp_of(part)?;
+            if !(same_name && then == Some(&*now) && fs::symlink_metadata(program).is_ok()) {
+                link(&self.template(part.template()), program)?;
             }
         }
-        (note.window, note.process) = (window, process);
+        note.window = self.stamp_of(Part::Window)?;
+        note.process = self.stamp_of(Part::Process)?;
+        note.group = self.stamp_of(Part::Group)?;
         let same = |a: &str, b: &str| a.to_lowercase() == b.to_lowercase();
         let mut problems = Vec::new();
         if let Some(before) = before.filter(|before| !same(&before.name, &note.name)) {
-            let earlier = self.made(before).process;
+            let earlier = self.made(before);
             if note.rules {
-                if let Err(why) = (self.rules).follow(&earlier, &programs.process, &note.name) {
+                let to = &programs.process;
+                if let Err(why) = (self.rules).follow(&earlier.process, to, &note.name) {
                     problems.push(why);
                 }
             }
             // Only the user's shortcuts still name the window's.
-            for file in [language_file(&earlier), earlier] {
+            let gone = [earlier.process, earlier.group];
+            for file in (gone.into_iter()).flat_map(|program| [language_file(&program), program]) {
                 problems.extend(put_aside(&file).err());
             }
             note.older.push(before.name.clone());
@@ -474,7 +518,7 @@ fn language_file_of(
     config: &[u8],
     note: &Note,
     pictures: &Pictures,
-    of_window: bool,
+    part: Part,
 ) -> Result<Vec<u8>, String> {
     let of = |kind, id, data| Resource {
         kind,
@@ -499,7 +543,7 @@ fn language_file_of(
         resources.push(of(RT_ICON, 1, icon.data.clone()));
         resources.push(of(RT_GROUP_ICON, ICON_GROUP_ID, icon_group(&[icon], 1)));
     }
-    if of_window {
+    if part == Part::Window {
         // What the window shows as it opens. The app's icon does until its window was drawn once.
         let splash = match pictures.splash.is_empty() {
             true if png_icon(&pictures.icon).is_some() => &pictures.icon,
@@ -560,9 +604,9 @@ fn put_aside(path: &Path) -> Result<(), String> {
 
 /// Removes what was put aside in an app's folder and nobody uses any more.
 fn clear_aside(folder: &Path) {
-    let process = folder.join(PROCESS_FOLDER);
-    let languages = |folder: &Path| folder.join(mui::LANGUAGE_FOLDER);
-    for folder in [&languages(folder), &languages(&process), &process, folder] {
+    let folders = Part::ALL.map(|part| part.folder(folder));
+    let languages = folders.each_ref().map(|it| it.join(mui::LANGUAGE_FOLDER));
+    for folder in languages.iter().chain(&folders) {
         for file in fs::read_dir(folder).into_iter().flatten().flatten() {
             if file.file_name().to_string_lossy().ends_with(ASIDE) {
                 let _ = fs::remove_file(file.path());

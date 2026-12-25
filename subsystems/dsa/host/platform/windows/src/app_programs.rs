@@ -1,14 +1,16 @@
 //! Each app's own programs: its window's and its processes', named after the app and signed by DSA.
 //!
 //! Windows' task manager, its firewall and other programs that tell programs apart go by the file
-//! a process runs from. So every app has two files in a folder of its own, one for each program,
-//! and each is a further name (a hard link) of the program DSA installed:
+//! a process runs from. So every app has files in a folder of its own, one for each program, and
+//! each is a further name (a hard link) of the program DSA installed:
 //!
 //! ```text
 //! <DSA>\apps\<user>\<package>\<App>.exe                 dsa-app-window.exe
 //! <DSA>\apps\<user>\<package>\en-US\<App>.exe.mui       its name and icon
 //! <DSA>\apps\<user>\<package>\process\<App>.exe         dsa-process.exe
 //! <DSA>\apps\<user>\<package>\process\en-US\<App>.exe.mui
+//! <DSA>\apps\<user>\<package>\group\<App>.exe           dsa-app.exe, what the others are below
+//! <DSA>\apps\<user>\<package>\group\en-US\<App>.exe.mui
 //! <DSA>\apps\<user>\<package>\made.json                 what they were made from
 //! ```
 //!
@@ -29,20 +31,23 @@
 //!   it does, and is removed later. So nothing waits for a window to close.
 //! - An app that is renamed has a program of its new name at once. The window's of the earlier name
 //!   stays until every shortcut the user has to the app runs the new one.
+//! - While an app runs its processes are below one of their own, so they are one row in the task
+//!   manager ([`groups`]).
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use dsa_host_core::app_programs::{AppPrograms, Unlisted, WindowProgram};
+use dsa_host_core::app_programs::{AppPrograms, Opening, Unlisted, WindowProgram};
 use dsa_host_core::tasks::AppInfo;
 use dsa_protocol::guest_programs;
 use dsa_protocol::host_api::types::GuestProgram;
 use serde::{Deserialize, Serialize};
 
-use crate::installer_actions::PROCESS_FOLDER;
+use groups::Groups;
 
 pub mod earlier;
+pub mod groups;
 pub mod maker;
 pub mod names;
 pub mod window;
@@ -69,6 +74,7 @@ pub struct Note {
     /// The marks of the installed programs the files are names of.
     window: String,
     process: String,
+    group: String,
     /// The earlier names of the window's program that a shortcut may still run.
     older: Vec<String>,
     /// Whether nothing of Android runs under this name: only a question is asked under it.
@@ -147,7 +153,7 @@ struct Waiting {
 
 /// Keeps the programs of one user's apps as Android says of them. What Android says is done on a
 /// thread that is there while there is something to do, so nobody who hears it waits for a disk.
-pub struct Keeper(Arc<Kept>);
+pub struct Keeper(Arc<Kept>, Groups);
 
 struct Kept {
     programs: PathBuf,
@@ -165,7 +171,14 @@ fn held<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Keeper {
     /// Of the user `sid`, with DSA's programs in `programs`. Files of another release are made again
     /// from here on, with what the copies that an earlier one made in `copies` show.
-    pub fn new(programs: &Path, sid: &str, rules: Arc<dyn Rules>, copies: Option<PathBuf>) -> Self {
+    /// `container` opens the one that the user's Android runs in.
+    pub fn new(
+        programs: &Path,
+        sid: &str,
+        rules: Arc<dyn Rules>,
+        copies: Option<PathBuf>,
+        container: Box<groups::OpenContainer>,
+    ) -> Self {
         let kept = Arc::new(Kept {
             programs: programs.to_path_buf(),
             sid: sid.to_owned(),
@@ -177,7 +190,7 @@ impl Keeper {
         if let Some(copies) = copies {
             kept.wants(Work::Carry(copies));
         }
-        Self(kept)
+        Self(kept, Groups::new(container))
     }
 
     /// The programs of `package`, as Android last described the app. `None` when it is no app of the
@@ -202,6 +215,10 @@ impl Keeper {
         }
         maker.programs(package)
     }
+
+    fn described(&self, package: &str) -> Result<Programs, String> {
+        (self.programs(package)?).ok_or_else(|| format!("Android has not described {package}"))
+    }
 }
 
 impl Keeper {
@@ -216,19 +233,36 @@ impl Keeper {
     /// Answers the kernel's process, which knows an app's process by the app's package. `None` says
     /// that it is gone.
     pub fn answer(&self, said: Option<guest_programs::Said>) -> GuestProgram {
-        let Some(guest_programs::Said::Wants(name)) = said else {
-            return GuestProgram::default();
+        let name = match said {
+            Some(guest_programs::Said::Wants(name)) => name,
+            Some(guest_programs::Said::Ended(number)) => {
+                self.1.guest_ended(number);
+                return GuestProgram::default();
+            }
+            None => {
+                self.1.guests_gone();
+                return GuestProgram::default();
+            }
         };
-        let (program, why) = match self.programs(&name) {
-            Ok(Some(programs)) => (programs.process.to_string_lossy().into(), String::new()),
-            Ok(None) => (String::new(), format!("{name} is no installed app")),
-            Err(why) => (String::new(), why),
+        let programs = match self.programs(&name) {
+            Ok(Some(programs)) => programs,
+            none => {
+                let why = (none.err()).unwrap_or_else(|| format!("{name} is no installed app"));
+                return GuestProgram {
+                    name,
+                    why,
+                    ..Default::default()
+                };
+            }
         };
+        let (number, under) = self.1.guest(&name, &programs.group);
+        let (parent, why) = parent_of(under);
         GuestProgram {
             name,
-            program,
+            program: programs.process.to_string_lossy().into(),
+            parent: parent.into(),
+            number,
             why,
-            ..Default::default()
         }
     }
 
@@ -253,6 +287,21 @@ impl Keeper {
         })?;
         let programs = maker.programs(package)?;
         Ok(programs.ok_or("the program is not there")?.window)
+    }
+}
+
+/// The number of a parent, with nothing to say, or 0, with why.
+fn parent_of(under: groups::Under) -> (u32, String) {
+    match under {
+        Ok(parent) => (parent, String::new()),
+        Err(why) => (0, why),
+    }
+}
+
+fn shown(programs: Programs) -> WindowProgram {
+    WindowProgram {
+        program: programs.window.to_string_lossy().into_owned(),
+        icon: programs.icon,
     }
 }
 
@@ -351,12 +400,24 @@ impl Kept {
 
 impl AppPrograms for Keeper {
     fn window_program(&self, package: &str) -> Result<WindowProgram, String> {
-        let programs = (self.programs(package)?)
-            .ok_or_else(|| format!("Android has not described {package}"))?;
-        Ok(WindowProgram {
-            program: programs.window.to_string_lossy().into_owned(),
-            icon: programs.icon,
+        self.described(package).map(shown)
+    }
+
+    fn window_opens(&self, package: &str) -> Result<Opening, String> {
+        let programs = self.described(package)?;
+        let (kept, under) = self.1.window_opens(package, &programs.group);
+        let (parent, why) = parent_of(under);
+        Ok(Opening {
+            program: shown(programs),
+            parent,
+            why,
+            kept: Box::new(kept),
         })
+    }
+
+    fn window_runs(&self, package: &str, process: u32) -> Result<bool, String> {
+        self.described(package)?;
+        self.1.window_runs(package, process, &self.0.sid)
     }
 
     fn shortcuts_followed(&self, package: &str) -> Result<(), String> {

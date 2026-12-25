@@ -596,6 +596,13 @@ fn serve_android(
             program_folder: program_folder.clone(),
         }),
         crate::paths::user_root_of(sid).ok().map(|root| root.apps()),
+        {
+            let sid = sid.to_owned();
+            Box::new(move || {
+                let container = crate::guest_address::kernel_container(&sid);
+                dsx_process::contain::Container::open_for(&container, &sid)
+            })
+        },
     ));
     session.set_app_programs(programs.clone());
     // The kernel's process plays each app's sound as that app in the volume mixer, and hears

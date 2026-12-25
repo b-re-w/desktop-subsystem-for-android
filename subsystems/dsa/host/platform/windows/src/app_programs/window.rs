@@ -14,6 +14,8 @@ use dsa_host_core::compositor::window_hosts::{is_valid_package, PACKAGE_ARGUMENT
 use dsa_host_core::host_api::HostApiClient;
 use dsa_host_core::tasks::AppInfo;
 use dsa_transport::Connector;
+use dsx_process::above::Above;
+use dsx_process::child::Child;
 
 use crate::compositor::hosts::{HostLauncher, ProgramIcon};
 use crate::compositor::log::{note, CompositorLogger};
@@ -29,12 +31,18 @@ pub const HAND_OVER_ARGUMENT: &str = "--refresh-app-program";
 /// The argument a program is run with once it was handed over to, so it never hands over again.
 pub const HANDED_OVER_ARGUMENT: &str = "--refreshed";
 
+/// The argument of a window program that another started in its place, among the app's processes.
+pub const AMONG_OTHERS_ARGUMENT: &str = "--among-others";
+
 /// The longest the service is waited for. It answers as soon as the files are there, and a
 /// connection that ends is an answer too.
 const ANSWER: Duration = Duration::from_secs(10);
 
 /// How the user's programs name themselves to the service here.
 const BUILD: &str = "dsa app programs";
+
+/// Starts the process of an app's windows ([`WindowPrograms::window_opens`]).
+pub type StartWindow<'a> = dyn FnMut(&WindowProgram, Result<u32, &str>) -> Option<Child> + 'a;
 
 /// Who has the window programs of apps.
 pub trait WindowPrograms: Send + Sync {
@@ -44,6 +52,15 @@ pub trait WindowPrograms: Send + Sync {
         &self,
         packages: &[&str],
     ) -> Result<Vec<Result<WindowProgram, String>>, String>;
+    /// The windows of `package` get a process now: `start` starts it from the app's program, made
+    /// first when it is not there, as a child of the process of the number it is given, or else
+    /// says why there is none. It returns the new process, if there is one. `Err` without a call of
+    /// `start` when the app has no program, and after it when the app's processes are not known to
+    /// be shown with the window.
+    fn window_opens(&self, package: &str, start: &mut StartWindow<'_>) -> Result<(), String>;
+    /// This process is the one of the windows of `package`. Returns whether the app's other
+    /// processes are shown with it.
+    fn window_runs(&self, package: &str) -> Result<bool, String>;
     /// Every shortcut the user has to `package` runs the program of its present name.
     fn shortcuts_followed(&self, package: &str) -> Result<(), String>;
 }
@@ -95,6 +112,37 @@ impl WindowPrograms for ServicePrograms {
                 Err(why) => Err(why.to_string()),
             })
             .collect()
+    }
+
+    fn window_opens(&self, package: &str, start: &mut StartWindow<'_>) -> Result<(), String> {
+        let mut service = self.service()?;
+        let opened = (service.open_app_window(package)).map_err(|why| why.to_string())?;
+        if opened.program.is_empty() {
+            return Err(opened.why);
+        }
+        let program = WindowProgram {
+            program: opened.program,
+            icon: opened.icon,
+        };
+        let parent = match u32::try_from(opened.parent) {
+            Ok(0) => Err(&*opened.why),
+            Ok(parent) => Ok(parent),
+            Err(_) => Err("the service named no process of Windows"),
+        };
+        // The process is kept until the service opened it, so its number is no other's.
+        let Some(process) = start(&program, parent) else {
+            return Ok(());
+        };
+        match service.join_app(package, process.id()) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err("its other processes run elsewhere".into()),
+            Err(why) => Err(why.to_string()),
+        }
+    }
+
+    fn window_runs(&self, package: &str) -> Result<bool, String> {
+        let mut service = self.service()?;
+        (service.join_app(package, std::process::id())).map_err(|why| why.to_string())
     }
 
     fn shortcuts_followed(&self, package: &str) -> Result<(), String> {
@@ -158,15 +206,39 @@ impl HostLauncher<AppInfo> for ProgramLauncher {
         if !is_valid_package(package) {
             return Err(format!("{package:?} is not an Android package name"));
         }
-        let program = match window_program_of(&*self.programs, package) {
-            Ok(program) => PathBuf::from(program.program),
-            Err(why) => {
-                let line = format!("{package} opens in DSA's own window program: {why}");
-                note(self.logger.as_deref(), &line);
+        let say = |line: String| note(self.logger.as_deref(), &line);
+        let arguments = [
+            crate::app_window::STARTED_BY_WINDOW_MANAGER,
+            PACKAGE_ARGUMENT,
+            package,
+        ];
+        let mut started = None;
+        let opened = (self.programs).window_opens(package, &mut |program, parent| {
+            let program = PathBuf::from(&program.program);
+            let process = start_window(&program, &arguments, parent, &say);
+            let (made, result) = match process {
+                Ok(process) => (Some(process), Ok(program)),
+                Err(why) => (None, Err(why)),
+            };
+            started = Some(result);
+            made
+        });
+        let program = match started {
+            Some(program) => {
+                if let Err(why) = opened {
+                    say(format!("{package}: its window is shown by itself: {why}"));
+                }
+                program?
+            }
+            None => {
+                let why = opened.err().unwrap_or_default();
+                say(format!(
+                    "{package} opens in DSA's own window program: {why}"
+                ));
+                spawn(&self.window_host, &arguments)?;
                 self.window_host.clone()
             }
         };
-        spawn(&program, package)?;
         // Without one to compare with there is none to send it either.
         let given = app.map_or(&[][..], |app| &app.icon_png);
         Ok(match super::draws(&program, given) {
@@ -181,47 +253,82 @@ impl HostLauncher<AppInfo> for ProgramLauncher {
     fn exited(&mut self, _package: &str) {}
 }
 
-/// Runs `program` as the window host of `package` the window manager started.
-fn spawn(program: &Path, package: &str) -> Result<(), String> {
-    use windows_sys::Win32::System::Threading::{CreateProcessW, PROCESS_INFORMATION};
-    let wide = |text: &str| -> Vec<u16> { text.encode_utf16().chain([0]).collect() };
-    let application = wide(&program.to_string_lossy());
-    let mut command_line = wide(&format!(
-        "\"{}\" {} {PACKAGE_ARGUMENT} {package}",
-        program.display(),
-        crate::app_window::STARTED_BY_WINDOW_MANAGER,
-    ));
-    // Started by the window manager, not by the user, so the pointer does not turn busy while
-    // it starts: the task's window shows once it is ready.
-    let startup = crate::background_process::startup_info();
-    // SAFETY: a plain structure, zero is its documented initial state.
-    let mut process: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
-    // SAFETY: NUL-terminated strings; the command line buffer is writable, as the call needs.
-    let created = unsafe {
-        CreateProcessW(
-            application.as_ptr(),
-            command_line.as_mut_ptr(),
-            std::ptr::null(),
-            std::ptr::null(),
-            0,
-            0,
-            std::ptr::null(),
-            std::ptr::null(),
-            &startup,
-            &mut process,
-        )
-    };
-    if created == 0 {
-        return Err(format!(
-            "could not run {}: {}",
-            program.display(),
-            std::io::Error::last_os_error()
+/// Starts `program` with `arguments` as a child of the process `parent`. Without one, or where it
+/// ended meanwhile, the window is shown by itself, which `note` is told.
+fn start_window(
+    program: &Path,
+    arguments: &[&str],
+    parent: Result<u32, &str>,
+    note: &dyn Fn(String),
+) -> Result<Child, String> {
+    let below = parent.map_err(str::to_owned).and_then(|parent| {
+        let above = Above::open(parent).map_err(|why| why.to_string())?;
+        (above.start(program, arguments)).map_err(|why| why.to_string())
+    });
+    below.or_else(|why| {
+        note(format!(
+            "{} is no child of its app's process: {why}",
+            program.display()
         ));
+        spawn(program, arguments)
+    })
+}
+
+/// Runs `program` with `arguments`, none of which has a space or a quote.
+fn spawn(program: &Path, arguments: &[&str]) -> Result<Child, String> {
+    // Started by a program, not by the user, so the pointer does not turn busy while it starts:
+    // the task's window shows once it is ready.
+    Child::in_background(program, arguments)
+        .map_err(|why| format!("could not run {}: {why}", program.display()))
+}
+
+/// In an app's program that the user started with `args`: whether another process shows the app in
+/// its place, so this one ends before it shows anything. The app's processes that run already have
+/// a parent, and a process never gets another one, so the program is started again as a child of
+/// that. Where none run they start with this one, and where that cannot be known it goes on.
+pub fn gives_way(
+    programs: &dyn WindowPrograms,
+    package: &str,
+    args: &[String],
+    note: &dyn Fn(String),
+) -> bool {
+    if args.iter().any(|arg| arg == AMONG_OTHERS_ARGUMENT) {
+        return false;
     }
-    // The window host connects by itself; nothing waits on the process.
-    drop(crate::pipe::OwnedHandle(process.hProcess));
-    drop(crate::pipe::OwnedHandle(process.hThread));
-    Ok(())
+    match programs.window_runs(package) {
+        Ok(true) => return false,
+        Ok(false) => {}
+        Err(why) => {
+            note(format!("{package}: its window is shown by itself: {why}"));
+            return false;
+        }
+    }
+    let mut arguments: Vec<&str> = args.iter().map(String::as_str).collect();
+    arguments.push(AMONG_OTHERS_ARGUMENT);
+    let mut gives = false;
+    let opened = programs.window_opens(package, &mut |program, parent| {
+        let started = parent.map_err(str::to_owned).and_then(|parent| {
+            let above = Above::open(parent).map_err(|why| why.to_string())?;
+            let program = Path::new(&program.program);
+            (above.start(program, &arguments)).map_err(|why| why.to_string())
+        });
+        match started {
+            Ok(process) => {
+                // The user's click gave this process the right to take the foreground.
+                crate::foreground::pass_to(process.id());
+                gives = true;
+                Some(process)
+            }
+            Err(why) => {
+                note(format!("{package}: its window is shown by itself: {why}"));
+                None
+            }
+        }
+    });
+    if let Err(why) = opened {
+        note(format!("{package}: its window is shown by itself: {why}"));
+    }
+    gives
 }
 
 /// In an app's program the user started (from a shortcut, a pin or Windows search) with `args`: when

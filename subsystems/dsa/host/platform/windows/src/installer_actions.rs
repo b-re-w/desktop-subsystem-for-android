@@ -20,6 +20,9 @@ pub const APP_PROGRAMS_FOLDER: &str = "apps";
 /// The folder of the program of an app's processes, in the app's.
 pub const PROCESS_FOLDER: &str = "process";
 
+/// The folder of the program that groups an app's processes, in the app's.
+pub const GROUP_FOLDER: &str = "group";
+
 /// The programs in the program folder that run in a user's session and are ended. The
 /// service is stopped by Windows Installer itself, and `dsa.exe` is left alone: it may be
 /// the very command (`dsa update`) that is waiting for this installation to finish.

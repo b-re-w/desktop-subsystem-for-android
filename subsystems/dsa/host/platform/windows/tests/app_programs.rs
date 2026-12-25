@@ -16,6 +16,7 @@ use dsa_host_windows::app_programs::{
 };
 
 const WINDOW_HOST: &str = env!("CARGO_BIN_EXE_dsa-app-window");
+const PROGRAMS: [&str; 3] = ["dsa-app-window.exe", "dsa-process.exe", "dsa-app.exe"];
 const CLOCK: &str = "com.example.clock";
 const SID: &str = "S-1-5-21-1-2-3-1001";
 /// Whoever runs the test may write there; the user it is made for need not exist.
@@ -59,22 +60,22 @@ impl Rules for FakeRules {
     }
 }
 
-/// A program folder with the two programs, for one test.
+/// A program folder with the programs, for one test.
 fn installed(name: &str) -> PathBuf {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
         .join("app-programs")
         .join(format!("{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    for program in ["dsa-app-window.exe", "dsa-process.exe"] {
+    for program in PROGRAMS {
         std::fs::copy(WINDOW_HOST, dir.join(program)).unwrap();
     }
     dir
 }
 
-/// Another release of the two programs, put in their place as setup does.
+/// Another release of the programs, put in their place as setup does.
 fn update(dsa: &Path) {
-    for name in ["dsa-app-window.exe", "dsa-process.exe"] {
+    for name in PROGRAMS {
         let mut bytes = std::fs::read(dsa.join(name)).unwrap();
         bytes.extend_from_slice(b"another release");
         std::fs::remove_file(dsa.join(name)).unwrap();
@@ -153,10 +154,12 @@ fn fr37_each_app_runs_from_a_signed_program_of_its_own_name() {
     let folder = user_folder(&dsa, SID).join(CLOCK);
     assert_eq!(programs.window, folder.join("Clock.exe"));
     assert_eq!(programs.process, folder.join("process").join("Clock.exe"));
+    assert_eq!(programs.group, folder.join("group").join("Clock.exe"));
     // Not a byte differs, so the signature of the program holds: it is the same file.
     for (own, of) in [
         (&programs.window, "dsa-app-window.exe"),
         (&programs.process, "dsa-process.exe"),
+        (&programs.group, "dsa-app.exe"),
     ] {
         let of = dsa.join(of);
         assert_eq!(stamp(own).unwrap(), stamp(&of).unwrap());
@@ -210,8 +213,9 @@ fn fr37_an_apps_program_goes_with_the_app() {
     // DSA's own programs are other names of the same files, and stay.
     assert!(dsa.join("dsa-app-window.exe").is_file());
     // As DSA is uninstalled, nothing of any user's stays.
-    std::fs::remove_file(dsa.join("dsa-app-window.exe")).unwrap();
-    std::fs::remove_file(dsa.join("dsa-process.exe")).unwrap();
+    for program in PROGRAMS {
+        std::fs::remove_file(dsa.join(program)).unwrap();
+    }
     assert_eq!(clear(&dsa, &rules), [""; 0]);
     assert!(!dsa.exists());
     assert!(rules.all().is_empty());
@@ -229,14 +233,14 @@ fn fr7_a_renamed_app_has_a_program_of_its_new_name_at_once() {
     assert_eq!(picture(&after.window, 1), Some(png(256, 1)));
     // Shortcuts run the earlier window program until they are pointed at the new one.
     assert!(before.window.exists() && has_older(&after.window));
-    assert!(!before.process.exists());
+    assert!(!before.process.exists() && !before.group.exists());
     assert_eq!(rules.all(), [(after.process.clone(), "World Clock".into())]);
     drop(runs);
     maker.shortcuts_followed(CLOCK).unwrap();
     assert!(!before.window.exists() && !has_older(&after.window));
     assert_eq!(
         files(after.window.parent().unwrap()),
-        ["World Clock.exe", "en-US", "made.json", "process"]
+        ["World Clock.exe", "en-US", "group", "made.json", "process"]
     );
     // The name a window comes with never renames what a list named.
     let still = follow(&maker, &opened("com.example.clock.Main", 2, 3));
@@ -294,6 +298,7 @@ fn fr7_every_program_is_of_the_new_release_without_android() {
         &dsa.join("dsa-app-window.exe")
     ));
     assert!(is_current(&programs.process, &dsa.join("dsa-process.exe")));
+    assert!(is_current(&programs.group, &dsa.join("dsa-app.exe")));
     assert_eq!(picture(&programs.window, 1), Some(png(256, 1)));
     assert_eq!(picture(&programs.window, SPLASH_ICON_ID), Some(png(768, 2)));
     assert_eq!(rules.all().len(), 1, "the user's rules stay");
@@ -306,9 +311,11 @@ fn fr37_a_file_that_is_lost_is_made_again_when_it_is_asked_for() {
     let rules = FakeRules::default();
     let maker = Maker::with_access(&dsa, SID, &rules, OPEN.into());
     let programs = follow(&maker, &listed("Clock", 1));
-    std::fs::remove_file(&programs.process).unwrap();
-    assert_eq!(maker.programs(CLOCK), Ok(Some(programs.clone())));
-    assert!(programs.process.is_file());
+    for lost in [&programs.process, &programs.group] {
+        std::fs::remove_file(lost).unwrap();
+        assert_eq!(maker.programs(CLOCK), Ok(Some(programs.clone())));
+        assert!(lost.is_file());
+    }
 }
 
 #[test]
@@ -419,6 +426,7 @@ fn fr35_a_program_made_only_to_ask_under_has_no_process_and_no_rules() {
     shell.window_only = true;
     let programs = follow(&maker, &shell);
     assert!(programs.window.is_file() && !programs.process.exists());
+    assert!(!programs.group.exists());
     assert!(rules.all().is_empty());
     // It is no app that could be uninstalled.
     maker.keep(&BTreeSet::from([CLOCK]));

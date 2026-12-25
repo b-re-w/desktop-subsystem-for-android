@@ -112,6 +112,14 @@ pub trait AndroidClient {
     /// why.
     fn open_app_program(&mut self, package: &str) -> Result<types::OpenedAppProgram, ClientError>;
 
+    /// [`Self::open_app_program`] for a window that opens now, with the process it is to be a child
+    /// of. That one stays until [`Self::join_app`] on this same connection, or its end.
+    fn open_app_window(&mut self, package: &str) -> Result<types::OpenedAppProgram, ClientError>;
+
+    /// Says that the process `process` of this user's is the one of `package`'s windows. Returns
+    /// whether the app's other processes are shown with it.
+    fn join_app(&mut self, package: &str, process: u32) -> Result<bool, ClientError>;
+
     /// Says that every shortcut of the user's to `package` runs the program of its present name.
     fn app_shortcuts_followed(&mut self, package: &str) -> Result<(), ClientError>;
 
@@ -398,13 +406,23 @@ impl AndroidClient for HostApiClient {
     }
 
     fn open_app_program(&mut self, package: &str) -> Result<types::OpenedAppProgram, ClientError> {
-        let open = types::OpenAppProgram {
+        open_app_program(self, package, false)
+    }
+
+    fn open_app_window(&mut self, package: &str) -> Result<types::OpenedAppProgram, ClientError> {
+        open_app_program(self, package, true)
+    }
+
+    fn join_app(&mut self, package: &str, process: u32) -> Result<bool, ClientError> {
+        let join = types::JoinApp {
             package_name: package.to_owned(),
-            ..Default::default()
+            process_id: process,
         };
-        match self.exchange(request::Body::OpenAppProgram(open), self.timeout())? {
-            response::Body::OpenedAppProgram(opened) => Ok(opened),
-            _ => Err(ClientError::Malformed("expected the app's program".into())),
+        match self.exchange(request::Body::JoinApp(join), self.timeout())? {
+            response::Body::JoinedApp(joined) => Ok(joined.together),
+            _ => Err(ClientError::Malformed(
+                "expected whether the app's processes are shown with it".into(),
+            )),
         }
     }
 
@@ -508,6 +526,22 @@ impl AndroidClient for HostApiClient {
                 "expected what Android has of the package".into(),
             )),
         }
+    }
+}
+
+fn open_app_program(
+    client: &mut HostApiClient,
+    package: &str,
+    for_window: bool,
+) -> Result<types::OpenedAppProgram, ClientError> {
+    let open = types::OpenAppProgram {
+        package_name: package.to_owned(),
+        for_window,
+    };
+    let timeout = client.timeout();
+    match client.exchange(request::Body::OpenAppProgram(open), timeout)? {
+        response::Body::OpenedAppProgram(opened) => Ok(opened),
+        _ => Err(ClientError::Malformed("expected the app's program".into())),
     }
 }
 

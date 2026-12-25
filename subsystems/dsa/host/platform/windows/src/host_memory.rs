@@ -8,7 +8,9 @@
 //!   holds the guest's GPU resources) and the app window hosts (`dsa-app-window.exe`, an app's
 //!   under the app's own name) run in the user's session, under the user's own account, and so
 //!   does the settings app (`DsaSettings.exe`) while it is open.
-//! - Both programs of an app are in its folder of DSA's ([`crate::app_programs`]), and that place
+//! - What an app's windows and processes are children of (`dsa-app.exe`, under the app's own name)
+//!   runs while the app has either ([`crate::app_programs::groups`]).
+//! - The programs of an app are in its folder of DSA's ([`crate::app_programs`]), and that place
 //!   tells them apart, as their names are the app's.
 //! - The service (`dsa-hostd.exe`) runs once for the machine, as SYSTEM, and is listed for
 //!   every user.
@@ -27,7 +29,8 @@ use dsa_host_core::memory::{HostProcessMemory, HostRole};
 #[cfg(windows)]
 use dsa_protocol::host_api::types::GuestProcess;
 
-use crate::host_config::{GUEST_PROGRAM, KERNEL_PROGRAM};
+use crate::host_config::{GROUP_PROGRAM, GUEST_PROGRAM, KERNEL_PROGRAM};
+use crate::installer_actions::{GROUP_FOLDER, PROCESS_FOLDER};
 
 /// The window manager's program file.
 pub const WINDOW_MANAGER_EXE: &str = "dsa-wm.exe";
@@ -76,6 +79,9 @@ pub fn role_of(process: &ProcessInfo, user_sid: &str) -> Option<HostRole> {
     if name.eq_ignore_ascii_case(GUEST_PROGRAM) {
         return Some(HostRole::GuestProcess);
     }
+    if name.eq_ignore_ascii_case(GROUP_PROGRAM) {
+        return Some(HostRole::AppGroup);
+    }
     if name.eq_ignore_ascii_case(WINDOW_MANAGER_EXE) {
         return Some(HostRole::WindowManager);
     }
@@ -88,22 +94,23 @@ pub fn role_of(process: &ProcessInfo, user_sid: &str) -> Option<HostRole> {
     if name.eq_ignore_ascii_case(APP_WINDOW_EXE) {
         return Some(HostRole::AppWindow);
     }
-    // `apps\<user>\<package>\<App>.exe`, or `...\process\<App>.exe`.
+    // `apps\<user>\<package>\<App>.exe`, or `...\process\<App>.exe` or `...\group\<App>.exe`.
     let mut above = process.image.rsplit(['\\', '/']).skip(1).peekable();
     let is = |part: Option<&str>, name: &str| part.is_some_and(|it| it.eq_ignore_ascii_case(name));
-    let process =
-        above.next_if(|part| part.eq_ignore_ascii_case(crate::installer_actions::PROCESS_FOLDER));
-    let role = match process {
-        Some(_) => HostRole::GuestProcess,
-        None => HostRole::AppWindow,
-    };
+    let role = [
+        (PROCESS_FOLDER, HostRole::GuestProcess),
+        (GROUP_FOLDER, HostRole::AppGroup),
+    ]
+    .into_iter()
+    .find(|(folder, _)| (above.next_if(|part| part.eq_ignore_ascii_case(folder))).is_some())
+    .map_or(HostRole::AppWindow, |(_, role)| role);
     let apps = crate::installer_actions::APP_PROGRAMS_FOLDER;
     (is(above.nth(1), user_sid) && is(above.next(), apps)).then_some(role)
 }
 
 /// The processes of the user's Android among `processes`: the guest's first (its kernel and its
-/// processes), then the window manager, the graphics renderer, the app windows, the settings
-/// app and the service.
+/// processes), then the window manager, the graphics renderer, the app windows and what
+/// groups them, the settings app and the service.
 pub fn select(processes: &[ProcessInfo], user_sid: &str) -> Vec<HostProcessMemory> {
     let mut found: Vec<HostProcessMemory> = processes
         .iter()

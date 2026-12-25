@@ -1,8 +1,8 @@
 //! The app window host of Desktop Subsystem for Android.
 //!
-//! Each Android app runs its own copy of this program,
-//! `%LOCALAPPDATA%\DSA\apps\<package>\<Label>.exe`, which carries the app's name and icon, so
-//! Task Manager and the taskbar show the app as itself. It connects to the DSA Window Manager
+//! Each Android app runs this program under a name of its own, `apps\<user>\<package>\<App>.exe`
+//! in DSA's folder, with the app's name and icon beside it, so Task Manager and the taskbar show the
+//! app as itself. It connects to the DSA Window Manager
 //! in the same session, opens the app's task
 //! windows and shows their frames, and ends when the app's last window closes. Started by the
 //! user rather than the window manager (from the app's Start menu shortcut, say), it starts
@@ -372,6 +372,18 @@ fn main() -> std::process::ExitCode {
                 &format!("{package}: runs from an earlier window host: {why}"),
             ),
             None => {}
+        }
+        // Windows shows the app's processes in one row when they are children of one: where some run
+        // already, the window opens in a process among them.
+        if dsa_host_windows::app_programs::app_of(&program).is_some()
+            && dsa_host_windows::app_programs::window::gives_way(
+                &programs,
+                &package,
+                &args,
+                &|line| note(logger.as_deref(), &line),
+            )
+        {
+            return std::process::ExitCode::SUCCESS;
         }
     }
     let window_manager_pipe =

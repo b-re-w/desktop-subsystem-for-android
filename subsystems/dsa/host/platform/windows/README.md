@@ -492,11 +492,13 @@ after two minutes. `"keep_window_manager": false` turns this off.
 ### Each app's own programs
 
 Task Manager, the taskbar and the firewall go by the file a program runs from. So each Android
-app runs from files of its own name, one for its windows and one for its processes:
+app runs from files of its own name, one for its windows, one for its processes, and one that both
+are children of:
 
 ```text
 <DSA>\apps\<user>\<package>\<App>.exe            dsa-app-window.exe
 <DSA>\apps\<user>\<package>\process\<App>.exe    dsa-process.exe
+<DSA>\apps\<user>\<package>\group\<App>.exe      dsa-app.exe
 <DSA>\apps\<user>\<package>\en-US\<App>.exe.mui  the app's name and icon
 ```
 
@@ -510,6 +512,13 @@ app runs from files of its own name, one for its windows and one for its process
 - Each app's processes have firewall rules of their own: connections from private networks are
   let in, those from public and domain networks are not. They are made once and are the user's to
   change from then on.
+- Task Manager shows a process with its parent when both have one name, so an app's window and
+  processes are children of `dsa-app.exe` under the app's name, and are one row. The service
+  starts it with the app's first process or window and ends it with the last one; an app that does
+  not run has none. It only waits, and takes about 0.3 MiB of its own. "End task" on the row ends
+  the app as Android expects: its window closes, and its processes end.
+- When the user ends only that parent (from the Details page, say), the app goes on. Its next
+  process gets a new parent, so the app may have two rows until its earlier processes end.
 - A process of Android's own runs from `dsa-process.exe` itself, and so does an app's when its
   files cannot be made; the service's log says why.
 - The window manager starts it when the app's first task appears. It connects to the
@@ -897,11 +906,11 @@ on`) freezes it after 30 minutes in Doze, or after `freeze_after_minutes` from
 `dsa memory` shows how much memory the user's Android takes. On the host: Android's kernel
 (`dsa-kernel.exe`) and each of its processes (`dsa-process.exe`), which hold the guest's
 memory as their own and are listed as `vm`, then `dsa-wm`, the graphics renderer, each app
-window, the settings app while it is open, and the service, each as resident memory (what Task
-Manager shows), private working set and committed memory. Inside Android, from the report the
-agent sends: memory in use, page cache, app memory, swap, and the processes with the largest
-proportional set size. The service asks Android for a fresh report first, so the command takes
-a moment.
+window and what groups each app's processes (`app group`), the settings app while it is open, and
+the service, each as resident memory (what Task Manager shows), private working set and committed
+memory. Inside Android, from the report the agent sends: memory in use, page cache, app memory,
+swap, and the processes with the largest proportional set size. The service asks Android for a
+fresh report first, so the command takes a moment.
 
 ```text
 Host: 820 MiB in all
