@@ -133,6 +133,14 @@ owner and mode, and its label, say who may. The program opens it and asks for a 
 `ioctl` in `asm/hosted_link.h`, and has the file of a connected stream socket. Its bytes are copied
 once between the program and the host process, and no packet is made of them.
 
+A port that a program of the guest has at every address is the host's port too, so the guest is
+refused one that a program of the host has there, as Linux refuses it. One case differs on Windows and
+macOS. When the guest shares a UDP port at every address (`SO_REUSEADDR`, `SO_REUSEPORT`) and a program
+of the host has that port at one address of a network without sharing it, Linux refuses the guest and
+these hosts give it the port. What is sent to that one address reaches the host's program, and the guest
+hears the rest. It is left so because programs that look for others on the network (mDNS) share a port
+in this way, and a refusal would keep them from finding any.
+
 With `CONFIG_HOSTED_FENCE` the guest has the device `/dev/dsa_sync` (`kernel/fence.c`), for the
 driver of a GPU whose work a program of the host does. The driver gives out a fence as a sync file
 as soon as the work is sent, and signals it with the `ioctl`s in `asm/hosted_fence.h` when the host
