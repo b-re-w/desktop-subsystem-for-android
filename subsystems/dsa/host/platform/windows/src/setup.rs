@@ -12,29 +12,7 @@
 
 use std::path::Path;
 
-use dsa_host_core::update::program_service::SetupOutcome;
-
-/// Windows Installer's "the installation worked; restart to finish it" (setup ends with it
-/// when a file was in use and is replaced at the next start).
-pub const ERROR_SUCCESS_REBOOT_REQUIRED: u32 = 3010;
-/// "The installation worked, and setup has started the restart" (not with `/norestart`, but
-/// it means installed all the same).
-pub const ERROR_SUCCESS_REBOOT_INITIATED: u32 = 1641;
-/// "The installation worked; restart to use it", the bundle's own form of 3010.
-pub const ERROR_SUCCESS_RESTART_REQUIRED: u32 = 3011;
-
-/// What setup's exit code says. Windows Installer and its setup programs end with 0, or with
-/// one of the codes that say the installation worked and a restart would tidy up after it;
-/// every other code is a failure.
-pub fn setup_outcome(code: u32) -> SetupOutcome {
-    match code {
-        0 => SetupOutcome::Installed,
-        ERROR_SUCCESS_REBOOT_REQUIRED
-        | ERROR_SUCCESS_REBOOT_INITIATED
-        | ERROR_SUCCESS_RESTART_REQUIRED => SetupOutcome::InstalledRestartPending,
-        _ => SetupOutcome::Failed,
-    }
-}
+pub use dsx_api::update::setup::host::setup_outcome;
 
 /// Names a running process so it can be found again after this one ends: its id, which
 /// Windows hands out again once it ends, and the moment it was created, which tells two

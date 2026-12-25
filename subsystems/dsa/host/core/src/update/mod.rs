@@ -35,8 +35,9 @@
 //! Downloading is behind [`store::Fetch`]; the platform crates supply HTTPS.
 //!
 //! What every subsystem's updates share is in the shared core ([`dsx_api::update`]): the
-//! signature check of a list, [`UpdateError`], and the program list's format, versions and
-//! channels.
+//! signature check of a list, [`UpdateError`], the program list's format, versions and channels,
+//! reading the lists and choosing one, the download of a file a list names, and what setup's
+//! exit code says.
 
 pub mod alerts;
 pub mod current;
