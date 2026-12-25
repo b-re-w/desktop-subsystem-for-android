@@ -744,6 +744,12 @@ impl crate::guests::Process for Guest {
         super::end(&self.child, why)
     }
 
+    fn over(&self) {
+        // The kernel ends it: nothing is said of it as of one that ended by itself.
+        self.let_go.store(true, Ordering::Release);
+        super::over(&self.child)
+    }
+
     fn files_sent(&self) -> u64 {
         locked(&self.file_numbers).sent
     }

@@ -8,10 +8,17 @@
 use dsx_syscall::channel::counts::{Counts, Sum, Work, KINDS};
 use std::collections::BTreeMap;
 use std::fmt::Write;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::Instant;
 
 /// A thread of which less is to be said than this is only counted.
 const LITTLE: u64 = 1_000_000;
+
+/// So is one, or a process, that has less than this part of what the whole guest spent. No more
+/// than this many of each are said then, however many there are: whoever runs the kernel keeps the
+/// beginning of what it says up to a length, and one answer about hundreds of threads had filled
+/// that, and what the kernel said after it was lost.
+const PART: u64 = 200;
 
 /// A thread: its process and itself as the host numbers them, and when it began, since the host
 /// gives a number again.
@@ -93,13 +100,32 @@ impl SpentSince {
         };
         let whole = (processes.iter()).fold(Counts::default(), |all, one| all.and(&one.2));
         let _ = writeln!(said, "spent: all of the guest: {}", Told(&whole));
-        for (host, mut process, all) in processes {
-            if all.busy() < LITTLE {
+        // Each of those said its own numbers as it ended.
+        let (there, gone): (Vec<_>, Vec<_>) =
+            (processes.into_iter()).partition(|(_, process, _)| process.space.is_some());
+        if !gone.is_empty() {
+            let threads: u64 = gone.iter().map(|(_, process, _)| process.ended.0).sum();
+            let all = (gone.iter()).fold(Counts::default(), |all, one| all.and(&one.2));
+            let _ = writeln!(
+                said,
+                "spent: {} processes that ended, {threads} threads: {}",
+                gone.len(),
+                Told(&all)
+            );
+        }
+        let little = LITTLE.max(whole.busy() / PART);
+        let small = (there.iter())
+            .filter(|(.., all)| all.busy() < little)
+            .fold((0, 0), |(count, busy), (.., all)| {
+                (count + 1, busy + all.busy())
+            });
+        for (host, mut process, all) in there {
+            if all.busy() < little {
                 continue;
             }
             let name = match process.space.and_then(|space| names.get(&space)) {
                 Some((pid, name)) => format!("{pid} {name}"),
-                None => "that ended".to_string(),
+                None => "of no name".to_string(),
             };
             let _ = writeln!(
                 said,
@@ -114,7 +140,7 @@ impl SpentSince {
             for thread in process
                 .threads
                 .iter()
-                .take_while(|one| one.busy() >= LITTLE)
+                .take_while(|one| one.busy() >= little)
             {
                 let number = match thread.guest_thread {
                     0 => "that never asked its number".to_string(),
@@ -128,7 +154,79 @@ impl SpentSince {
                 );
             }
         }
+        if small.0 != 0 {
+            let _ = writeln!(
+                said,
+                "spent: {} more processes, each busy less than {} us, {} us together",
+                small.0,
+                little / 1000,
+                small.1 / 1000
+            );
+        }
         said
+    }
+}
+
+/// What the kernel did with bytes that are in a process's own memory, which the host copies for
+/// it: each time is a call of the host's or more, whoever asked for it.
+#[derive(Default)]
+pub struct Reached([(AtomicU64, AtomicU64); REACHES.len()]);
+
+/// The kinds of [`Reached`]. A page that is copied onto itself is the kernel's own, which goes
+/// into the process's memory.
+const REACHES: [&str; 6] = [
+    "read less than a page",
+    "wrote less than a page",
+    "read a page",
+    "wrote a page",
+    "copied a page",
+    "moved a page in",
+];
+
+/// Counts the time until it is dropped.
+pub struct Reaching<'a>(&'a (AtomicU64, AtomicU64), Instant);
+
+impl Reached {
+    /// `len` bytes of one page are read, or written, from now on.
+    pub fn bytes(&self, len: u64, write: bool) -> Reaching<'_> {
+        let whole = len == dsx_memory::PAGE;
+        self.kind(2 * usize::from(whole) + usize::from(write))
+    }
+
+    /// A page is copied into a process from now on, or `moved` there out of the kernel's memory.
+    pub fn copy(&self, moved: bool) -> Reaching<'_> {
+        self.kind(4 + usize::from(moved))
+    }
+
+    fn kind(&self, kind: usize) -> Reaching<'_> {
+        Reaching(&self.0[kind], Instant::now())
+    }
+
+    /// A line with what there was since this was asked before, and nothing when there was nothing.
+    pub fn say(&self) -> String {
+        let mut said = String::new();
+        for (what, (times, took)) in REACHES.iter().zip(&self.0) {
+            let (times, took) = (times.swap(0, Relaxed), took.swap(0, Relaxed));
+            if times != 0 {
+                let before = match said.is_empty() {
+                    true => "spent: the kernel, in processes' own memory:",
+                    false => ",",
+                };
+                let _ = write!(said, "{before} {what} {times} times in {} us", took / 1000);
+            }
+        }
+        if !said.is_empty() {
+            said.push('\n');
+        }
+        said
+    }
+}
+
+impl Drop for Reaching<'_> {
+    fn drop(&mut self) {
+        let (times, took) = self.0;
+        times.fetch_add(1, Relaxed);
+        took.fetch_add(self.1.elapsed().as_nanos() as u64, Relaxed);
     }
 }
 
@@ -166,10 +264,7 @@ impl std::fmt::Display for Told<'_> {
         write!(
             to,
             " its code {} runs {} us, {} exits answered here; {} changes in {} passes {} us and \
-             {} us for the lock (attached {} in {} us, detached {} in {} us, settled {} in {} \
-             us, released {} in {} us; named {} pieces idle and let go of {}; pieces mapped {} in \
-             {} us, unmapped {} in {} us, rested {} in {} us, own made {} in {} us, dropped {} in \
-             {} us, views made {} in {} us, gone {} in {} us; {} of all these slow, {} us);",
+             {} us for the lock",
             count(Work::Runs),
             us(Work::Ran),
             count(Work::LeftForHost),
@@ -177,33 +272,40 @@ impl std::fmt::Display for Told<'_> {
             count(Work::Passes),
             us(Work::Applied),
             us(Work::Locked),
-            count(Work::Attached),
-            us(Work::Attaching),
-            count(Work::Detached),
-            us(Work::Detaching),
-            count(Work::Settled),
-            us(Work::Settling),
-            count(Work::Released),
-            us(Work::Releasing),
-            count(Work::NamedIdle),
-            count(Work::LetGo),
-            count(Work::Given),
-            us(Work::Giving),
-            count(Work::Took),
-            us(Work::Taking),
-            count(Work::Rested),
-            us(Work::Resting),
-            count(Work::Made),
-            us(Work::Making),
-            count(Work::Dropped),
-            us(Work::Dropping),
-            count(Work::Viewed),
-            us(Work::Viewing),
-            count(Work::Unviewed),
-            us(Work::Unviewing),
-            count(Work::Slow),
-            us(Work::Slowly),
         )?;
+        // Only what there was: most threads did few of these.
+        for (name, times, took) in [
+            ("attached", Work::Attached, Work::Attaching),
+            ("detached", Work::Detached, Work::Detaching),
+            ("settled", Work::Settled, Work::Settling),
+            ("released", Work::Released, Work::Releasing),
+            ("pieces mapped", Work::Given, Work::Giving),
+            ("pieces unmapped", Work::Took, Work::Taking),
+            ("rested", Work::Rested, Work::Resting),
+            ("own made", Work::Made, Work::Making),
+            ("dropped", Work::Dropped, Work::Dropping),
+            ("views made", Work::Viewed, Work::Viewing),
+            ("views gone", Work::Unviewed, Work::Unviewing),
+            ("slow among these", Work::Slow, Work::Slowly),
+        ] {
+            if count(times) != 0 {
+                write!(to, ", {name} {} in {} us", count(times), us(took))?;
+            }
+        }
+        if count(Work::SlowViews) != 0 {
+            write!(
+                to,
+                ", slow views {} in {} us with {} thousand cycles on a processor",
+                count(Work::SlowViews),
+                us(Work::SlowViewing),
+                count(Work::SlowViewCycles) / 1000
+            )?;
+        }
+        if count(Work::NamedIdle) + count(Work::LetGo) != 0 {
+            let (named, let_go) = (count(Work::NamedIdle), count(Work::LetGo));
+            write!(to, ", named {named} pieces idle and let go of {let_go}")?;
+        }
+        write!(to, ";")?;
         let mut numbers: Vec<_> = counts.numbers.iter().filter(|one| one.1 .0 != 0).collect();
         numbers.sort_by_key(|(_, (_, took))| std::cmp::Reverse(*took));
         write!(to, " by number")?;
@@ -250,6 +352,25 @@ mod tests {
         channel
     }
 
+    #[test]
+    fn nfr4_what_the_kernel_reached_in_processes_is_said_once_and_by_its_kind() {
+        let reached = Reached::default();
+        assert_eq!(reached.say(), "");
+        drop(reached.bytes(8, false));
+        drop(reached.bytes(8, false));
+        drop(reached.bytes(dsx_memory::PAGE, true));
+        drop(reached.copy(true));
+        let said = reached.say();
+        assert!(
+            said.contains(": read less than a page 2 times in "),
+            "{said}"
+        );
+        assert!(said.contains(", wrote a page 1 times in "), "{said}");
+        assert!(said.contains(", moved a page in 1 times in "), "{said}");
+        assert!(!said.contains("copied"), "{said}");
+        assert_eq!(reached.say(), "");
+    }
+
     fn names() -> BTreeMap<u64, (u32, String)> {
         BTreeMap::from([(5, (42, "settings".to_string()))])
     }
@@ -277,7 +398,8 @@ mod tests {
         assert!(second.contains("calls 4 "), "{second}");
         assert!(second.contains("its code 0 runs 3000 us"), "{second}");
         assert!(second.contains(" 39x3="), "{second}");
-        assert!(second.contains(", dropped 2 in 7 us,"), "{second}");
+        assert!(second.contains(", dropped 2 in 7 us;"), "{second}");
+        assert!(!second.contains("views made"), "{second}");
         assert!(second.contains(", 1 waited "), "{second}");
         channel.close();
     }
@@ -293,10 +415,32 @@ mod tests {
         since.ended(1234, &channel.counts());
         let said = since.say(Vec::new(), names);
         assert!(
-            said.contains("process that ended (host 1234), 0 threads and 1 that ended"),
+            said.contains("spent: 1 processes that ended, 1 threads: "),
             "{said}"
         );
         assert!(said.contains("calls 1 "), "{said}");
         channel.close();
+    }
+
+    /// Its answer goes where the kernel's own words go, which are kept up to a length.
+    #[test]
+    fn nfr4_what_is_said_of_very_many_threads_stays_short() {
+        let busy = |ns| {
+            let channel = Channel::create(Channel::SPIN).unwrap();
+            channel.did(Work::Ran, ns);
+            channel.counts()
+        };
+        let small = busy(2 * LITTLE);
+        let mut threads: Vec<_> = (0..3000).map(|n| (n, n as u32, small.clone())).collect();
+        threads.push((5000, 5000, busy(3000 * LITTLE)));
+        let mut since = SpentSince::default();
+        for host in 6000..6500 {
+            since.ended(host, &small);
+        }
+        let said = since.say(threads, names);
+        assert!(said.contains("spent: 500 processes that ended, 500 threads: "));
+        assert!(said.contains("(host 5000)"), "{said}");
+        assert!(said.contains("spent: 3000 more processes, each busy less than "));
+        assert!(said.lines().count() < 8, "{said}");
     }
 }

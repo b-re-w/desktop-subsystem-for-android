@@ -221,6 +221,12 @@ impl KernelOrders {
         self.give(Order::GoOn)
     }
 
+    /// Has no process of Android's hold a page of a file it only reads, until it touches it again,
+    /// and the kernel's process give back what it does not use.
+    pub fn let_go(&self) -> Result<(), String> {
+        self.give(Order::LetGo)
+    }
+
     /// Has Android work as `performance` says, by the priority the host gives its processes.
     pub fn perform(&self, performance: Performance) -> Result<(), String> {
         self.give(Order::Work(match performance {
@@ -433,12 +439,13 @@ mod tests {
     }
 
     #[test]
-    fn fr10_freezing_and_thawing_are_orders_the_kernel_reads() {
+    fn fr10_nfr1_freezing_thawing_and_letting_go_are_orders_the_kernel_reads() {
         let (orders, input) = (KernelOrders::default(), Input::default());
         assert!(orders.freeze().is_err(), "no kernel runs");
         orders.begin(input.clone());
         orders.freeze().unwrap();
         orders.clone().thaw().unwrap();
+        orders.let_go().unwrap();
         orders.perform(Performance::Efficient).unwrap();
         let written = String::from_utf8(input.0.lock().unwrap().clone()).unwrap();
         let read: Vec<_> = written.lines().map(Order::parse).collect();
@@ -447,6 +454,7 @@ mod tests {
             [
                 Some(Order::Rest),
                 Some(Order::GoOn),
+                Some(Order::LetGo),
                 Some(Order::Work(Speed::Frugal))
             ]
         );
