@@ -344,6 +344,15 @@ fn fr48_two_guest_processes_share_a_page_until_each_writes_to_it() {
 
 /// The names of the libraries in the host process of `guest`, in lower case.
 fn libraries_of(guest: &Guest) -> Vec<String> {
+    modules_of(guest)
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect()
+}
+
+/// The program of `guest`'s host process, which is the first, and its libraries: their names in
+/// lower case and where they are.
+fn modules_of(guest: &Guest) -> Vec<(String, usize)> {
     use windows_sys::Win32::Foundation::{CloseHandle, ERROR_BAD_LENGTH, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, Module32FirstW, Module32NextW, MODULEENTRY32W, TH32CS_SNAPMODULE,
@@ -365,12 +374,51 @@ fn libraries_of(guest: &Guest) -> Vec<String> {
         let mut more = Module32FirstW(list, &mut entry);
         while more != 0 {
             let name = entry.szModule.split(|&unit| unit == 0).next().unwrap();
-            libraries.push(String::from_utf16_lossy(name).to_lowercase());
+            let name = String::from_utf16_lossy(name).to_lowercase();
+            libraries.push((name, entry.modBaseAddr as usize));
             more = Module32NextW(list, &mut entry);
         }
         CloseHandle(list);
     }
     libraries
+}
+
+/// Whether the code of the program of `guest` itself has asked for `library`, which it loads when it
+/// first does. The library may be there without that: another one of the host's may have loaded it.
+fn asked_itself(guest: &Guest, library: &str) -> bool {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_VM_READ};
+    let base = modules_of(guest)[0].1;
+    // SAFETY: a plain call. The handle it makes is closed below.
+    let process = unsafe { OpenProcess(PROCESS_VM_READ, 0, guest.host_id()) };
+    assert!(!process.is_null());
+    let read = |at: usize, len: usize| {
+        let mut bytes = vec![0u8; len];
+        // SAFETY: the bytes are as many as the length says, and the call only reads the other's.
+        let told = unsafe {
+            let to = bytes.as_mut_ptr().cast();
+            ReadProcessMemory(process, (base + at) as _, to, len, std::ptr::null_mut())
+        };
+        assert_ne!(told, 0, "{}", std::io::Error::last_os_error());
+        bytes
+    };
+    let word = |at: usize| u32::from_le_bytes(read(at, 4).try_into().unwrap()) as usize;
+    // The fourteenth of the tables that the program's header names is of the libraries that are
+    // loaded later. The second word of a record there says where the name is, the third where the
+    // library's address goes once it is loaded.
+    let table = word(word(0x3C) + 24 + 112 + 13 * 8);
+    let asked = (table..)
+        .step_by(32)
+        .take_while(|&record| word(record + 4) != 0)
+        .find(|&record| {
+            let name = read(word(record + 4), library.len() + 1);
+            name.eq_ignore_ascii_case(format!("{library}\0").as_bytes())
+        })
+        .map(|record| read(word(record + 8), 8) != [0; 8]);
+    // SAFETY: as above.
+    unsafe { CloseHandle(process) };
+    asked.expect("the program loads it later")
 }
 
 /// The processes this process started.
@@ -430,7 +478,10 @@ fn nfr1_a_guest_process_loads_what_reaches_the_network_when_it_first_does() {
     let has = |library: &str| libraries_of(&guest).iter().any(|name| name == library);
     assert!(has("winhvplatform.dll"), "the process runs its code");
     assert!(!has("ws2_32.dll"), "it has asked for no socket");
-    assert!(!has("bcryptprimitives.dll"), "nothing in it is random");
+    // Windows itself takes a random number for each compartment, in some of its versions.
+    let asked = |library: &str| asked_itself(&guest, library);
+    assert!(!asked("bcryptprimitives.dll"), "nothing in it is random");
+    assert!(!asked("ws2_32.dll"));
     let kind = dsx_syscall::channel::Socket {
         ipv6: false,
         datagrams: false,
@@ -438,7 +489,7 @@ fn nfr1_a_guest_process_loads_what_reaches_the_network_when_it_first_does() {
     };
     let socket = socket_of(&guest, &second, kind).unwrap();
     assert_ne!(socket, 0);
-    assert!(has("ws2_32.dll"));
+    assert!(has("ws2_32.dll") && asked("ws2_32.dll"));
     assert!(!has("dnsapi.dll"), "it has asked for no name");
 }
 

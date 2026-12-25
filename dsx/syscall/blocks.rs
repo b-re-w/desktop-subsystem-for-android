@@ -25,8 +25,8 @@ fn length_of(len: u64) -> usize {
 /// The blocks of one compartment.
 pub struct Blocks {
     /// Where each is and its length, by the memory it is of and its number in that. An
-    /// ordered map: one that hashes would have every guest process load the host's library of
-    /// random numbers.
+    /// ordered map: one that hashes would have every guest process ask the host for a random
+    /// number, from a library that not every version of Windows loads for a compartment.
     places: BTreeMap<(usize, u64), (u64, u64)>,
     /// The places with no block that no processor remembers, by their length.
     free: [Vec<u64>; LENGTHS],
