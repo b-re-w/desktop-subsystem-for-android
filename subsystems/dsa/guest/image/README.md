@@ -25,7 +25,7 @@ default is x86_64. The arm64 guest runs no 32-bit ARM code, because the target h
 | `dsa-memory.rc` | Tunes the kernel's memory settings, keeps the base device's zram off, and hands the kernel's drivers the memory the host shares |
 | `dsa-display.rc` | Starts SurfaceFlinger, and so every app, at the density the boot names (the user's main monitor's) |
 | `dsa-channel-manifest.xml` | The vendor manifest entry declaring the daemon's binder service |
-| `dsa-trace.rc` | Turns on main thread timing in every app when the input trace is on |
+| `dsa-trace.rc` | Turns on main thread timing in every app when the input trace is on, and marks the steps of a start for a kernel program made to be tested |
 | `dsa-arm-translation.rc`, `arm-translation-on.prop`, `arm-translation-off.prop` | Use an ARM translation package (the one the user installed, or the image's default one), only on a boot the host marks (`../arm-translation/README.md`) |
 | `dsa-gapps.rc`, `gapps-on.prop`, `gapps-off.prop` | Lay the Google apps the user installed (`dsa gapps install`) over the app and configuration folders of `/product` and `/system_ext`, only on a boot the host marks |
 | `dsa-app-memory.rc`, `app-compile.sh` | Take, as the shell, an app an earlier version compiled with `speed` back to `speed-profile`, once, when the agent asks (`sepolicy/app-memory.cil`) |

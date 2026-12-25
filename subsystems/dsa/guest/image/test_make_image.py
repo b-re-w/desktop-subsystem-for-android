@@ -5749,6 +5749,30 @@ class TouchLatencyTests(unittest.TestCase):
             self.assertIn("system/etc/init/dsa-trace.rc 0 0 644 capabilities=0x0",
                           archive.read("META/filesystem_config.txt").decode())
 
+    def test_nfr4_each_step_of_a_start_is_marked_only_for_a_kernel_made_to_be_tested(self):
+        rc = (Path(make_image.__file__).with_name("dsa-trace.rc")).read_text()
+        sections = make_image.rc_sections(rc)
+        service = next(line for line in rc.splitlines() if line.startswith("service dsa_boot_trace "))
+        # init knows no escape inside double quotes, and takes "$$" for "$".
+        self.assertEqual(service.count('"'), 2)
+        self.assertNotRegex(service.replace("$$", ""), r"[$\\]")
+        self.assertIn("disabled", dict(sections)[service])
+        for step in ("start", "preload_end", "system_run", "pms_start", "pms_ready", "ams_ready", "enable_screen"):
+            self.assertIn(f" boot_progress_{step} ", service)
+        flag = "property:ro.boot.hardware.dsa_boot_trace=1"
+        using = [head for head, lines in sections if head.startswith("on ")
+                 and any("dsa_boot_trace" in line or "spent at" in line for line in lines)]
+        self.assertTrue(using)
+        for head in using:
+            self.assertIn(flag, head)
+        # The kernel program names the same word, and finds the same mark.
+        root = Path(make_image.__file__).resolve().parents[4]
+        program = (root / "subsystems/dsa/host/kernel/src/bin/dsa-kernel.rs").read_text(encoding="utf-8")
+        self.assertIn('"androidboot.hardware.dsa_boot_trace=1"', program)
+        marks = (root / "dsx/process/spent_since.rs").read_text(encoding="utf-8")
+        self.assertIn('const MARK: &str = "spent at ";', marks)
+        self.assertIn("spent at", service)
+
     def test_fr5_check_image_rejects_an_image_without_them(self):
         check_script = Path(__file__).with_name("check-image.py")
         with tempfile.TemporaryDirectory() as tmp:

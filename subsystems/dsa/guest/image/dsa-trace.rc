@@ -10,3 +10,22 @@
 # may not set log properties. Each app reads the property when its main thread starts.
 on property:ro.boot.hardware.dsa_input_trace=1
     setprop log.looper.any.main.slow 16
+
+# With androidboot.hardware.dsa_boot_trace=1 on the kernel command line, which only a kernel
+# program made to be tested adds, each step of Android's start is a line "spent at <step>" in the
+# kernel's messages as it is reached, and that program then says where the time of each of
+# Android's threads went since the step before. Android writes the steps in its event log, where
+# logcat waits for them. "<0>" shows the line on the console at every console level.
+service dsa_boot_trace /system/bin/sh -c "logcat -b events -v tag -s boot_progress_start boot_progress_preload_end boot_progress_system_run boot_progress_pms_start boot_progress_pms_ready boot_progress_ams_ready boot_progress_enable_screen | while read -r step; do echo '<0>spent at' $$step > /dev/kmsg; done"
+    user system
+    group system log
+    seclabel u:r:dsa_boot_trace:s0
+    disabled
+    oneshot
+
+on post-fs-data && property:ro.boot.hardware.dsa_boot_trace=1
+    start dsa_boot_trace
+
+on property:sys.boot_completed=1 && property:ro.boot.hardware.dsa_boot_trace=1
+    write /dev/kmsg "<0>spent at boot_completed"
+    stop dsa_boot_trace

@@ -7692,6 +7692,7 @@ GAPPS_POLICY = HERE / "sepolicy/gapps.cil"
 APP_MEMORY_POLICY = HERE / APP_MEMORY_POLICY_FILE
 ADDONS_POLICY = HERE / "sepolicy/addons.cil"
 NETWORK_PROGRAMS_POLICY = HERE / "sepolicy/network-programs.cil"
+BOOT_TRACE_POLICY = HERE / "sepolicy/boot-trace.cil"
 WIDEVINE_POLICY = HERE / "sepolicy/widevine.cil"
 WIDEVINE_HAL_POLICY = HERE / "sepolicy/widevine-hal.cil"
 GPU_RESET_POLICY = HERE / "sepolicy/gpu-reset.cil"
@@ -8452,6 +8453,8 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
             plat_patched += "\n" + ADDONS_POLICY.read_text()
             # system_server waiting for the network's BPF programs.
             plat_patched += "\n" + NETWORK_PROGRAMS_POLICY.read_text()
+            # The steps of Android's start, for a kernel program made to be tested (dsa-trace.rc).
+            plat_patched += "\n" + BOOT_TRACE_POLICY.read_text()
             # init laying a user's Widevine module over /vendor/apex, and its service's types
             # where the vendor policy has none.
             plat_patched += "\n" + WIDEVINE_POLICY.read_text()
