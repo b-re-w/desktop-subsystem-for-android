@@ -3,18 +3,18 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 
-namespace Dsa.Settings.Core;
+namespace Dsx.Setup;
 
 /// <summary>
-/// The languages DSA's windows are written in, and which of them a system language gets. The
+/// The languages a subsystem's windows are written in, and which of them a system language gets. The
 /// display language picks it: the culture is tried, then each of its parents, so a regional
 /// culture such as fr-CA finds French. Traditional Chinese (zh-Hant, zh-TW, zh-HK, zh-MO) gets
 /// zh-TW and Simplified Chinese (zh-Hans, zh-CN, zh-SG, plain zh) gets zh-CN; Portuguese in
 /// every region gets Brazilian Portuguese; Indonesian answers to its old code <c>in</c> too.
 /// Anything else gets English.
 ///
-/// The settings app, the APK Installer and the setup window share this file (setup compiles it
-/// in, being a .NET Framework program), so all three pick the same language on one machine.
+/// The setup window and the subsystem's settings apps compile this one file in, so all of them
+/// pick the same language on one machine.
 /// </summary>
 public sealed class UiLanguage
 {

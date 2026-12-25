@@ -233,8 +233,9 @@ mod windows_host {
                 Ok(())
             }
             [mode, folder] if mode == "set-firewall-rules" => {
-                use dsa_host_windows::firewall_rules::{make, Made};
+                use dsa_host_windows::firewall_rules::make;
                 use dsa_host_windows::uninstall::installer_folder;
+                use dsx_setup::firewall::Made;
                 let made = make(&installer_folder(folder))?;
                 eprintln!(
                     "{}",

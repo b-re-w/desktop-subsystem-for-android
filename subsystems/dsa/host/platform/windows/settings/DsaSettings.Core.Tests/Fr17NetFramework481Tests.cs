@@ -1,8 +1,9 @@
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using Dsa.Setup;
+using Dsx.Setup.Tests;
 using Xunit;
-using SetupText = Dsa.Setup.Text;
+using SetupText = Dsx.Setup.Text;
 
 namespace Dsa.Settings.Core.Tests;
 
@@ -141,30 +142,41 @@ public class Fr17NetFramework481Tests
     [Fact]
     public void Fr17_setup_stops_before_it_detects_plans_or_changes_anything()
     {
-        var code = File.ReadAllText(Find("setup-ui", "SetupApplication.cs"));
-        var run = code.IndexOf("protected override void Run()", StringComparison.Ordinal);
+        var setup = SetupSource.Read("SetupApplication.cs");
+        var code = File.ReadAllText(Find("setup-ui", "DsaSubsystem.cs"));
+        var run = setup.IndexOf("protected override void Run()", StringComparison.Ordinal);
         Assert.True(run >= 0);
-        var check = code.IndexOf("this.NetFrameworkMissing()", run, StringComparison.Ordinal);
-        var detect = code.IndexOf("this.engine.Detect(", run, StringComparison.Ordinal);
+        var check = setup.IndexOf("this.Subsystem.Refuses()", run, StringComparison.Ordinal);
+        var detect = setup.IndexOf("this.engine.Detect(", run, StringComparison.Ordinal);
         Assert.True(check > run && check < detect, "setup must decide before it detects");
+        Assert.Contains("Refuses() => this.NetFrameworkMissing()", code);
         // The machine from the engine (setup is an emulated x64 program on ARM64), the package
         // from the bundle, the value from the native 64-bit view.
         Assert.Contains("GetVariableNumeric(\"NativeMachine\")", code);
-        Assert.Contains("ReadVariable(\"PackageArchitecture\")", code);
+        Assert.Contains("ReadVariable(\"PackageArchitecture\")", setup);
+        Assert.Contains("this.Setup.PackageArchitecture", code);
         Assert.Contains("RegistryView.Registry64", code);
         // A stop ends with exit code 1603 (ERROR_INSTALL_FAILURE) and a log line.
-        Assert.Contains("HresultInstallFailure = unchecked((int)0x80070643)", code);
+        Assert.Contains("HresultInstallFailure = unchecked((int)0x80070643)", setup);
         Assert.Contains("stopped before changing anything", code);
 
         // The page: the result screen with only Close, the link to the download page, and the
         // words told to a screen reader.
-        var window = File.ReadAllText(Find("setup-ui", "MainWindow.xaml.cs"));
-        var page = window[window.IndexOf("internal void ShowNetFrameworkNeeded()", StringComparison.Ordinal)..];
+        var window = SetupSource.Read("MainWindow.xaml.cs");
+        var page = window[window.IndexOf("internal void ShowRefusal(Refusal refusal)", StringComparison.Ordinal)..];
         page = page[..page.IndexOf("internal void ShowHelp()", StringComparison.Ordinal)];
         Assert.Contains("this.Show(Screen.Result, close: true);", page);
-        Assert.Contains("SetupApplication.Open(NetFrameworkCheck.DownloadUrl)", page);
-        Assert.Contains("Text.NetFrameworkBefore + Text.NetFrameworkLink + Text.NetFrameworkAfter", page);
+        Assert.Contains("SetupApplication.Open(refusal.Url)", page);
+        Assert.Contains("refusal.Before + refusal.Link + refusal.After", page);
         Assert.Contains("this.Announce(", page);
+        foreach (var given in new[]
+        {
+            "Header = Text.NetFrameworkHeader", "Before = Text.NetFrameworkBefore", "Link = Text.NetFrameworkLink",
+            "After = Text.NetFrameworkAfter", "Url = NetFrameworkCheck.DownloadUrl",
+        })
+        {
+            Assert.Contains(given, code);
+        }
 
         // setup.exe knows which package it carries.
         var bundle = XDocument.Load(Find("bundle.wxs"));

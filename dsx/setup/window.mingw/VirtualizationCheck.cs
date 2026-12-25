@@ -1,4 +1,4 @@
-namespace Dsa.Setup
+namespace Dsx.Setup
 {
     using System;
     using System.Collections.Generic;

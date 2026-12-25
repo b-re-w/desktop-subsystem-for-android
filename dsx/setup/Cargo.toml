@@ -1,0 +1,37 @@
+[package]
+name = "dsx-setup"
+version = "0.1.0"
+description = "What a subsystem's setup sets on the computer, and the window it shows meanwhile"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+# The languages of the words shown to the user.
+dsx-base.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    # The privileges of the thread that reads or changes the boot configuration.
+    "Win32_Security",
+    "Win32_System_Environment",
+    # The DISM API, loaded when it is used.
+    "Win32_System_LibraryLoader",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+] }
+# The firewall's rules and WMI are COM objects, which windows-sys does not describe.
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_NetworkManagement_WindowsFirewall",
+    "Win32_System_Com",
+    "Win32_System_Ole",
+    "Win32_System_Variant",
+    # The optional features and the boot configuration.
+    "Win32_System_Wmi",
+] }

@@ -102,6 +102,9 @@ pub struct FrameFollow {
     /// the frame it had, and what it fills around it ([`FrameFollow::grew`],
     /// [`FrameFollow::shrank`]).
     grown: Option<InPlaceFrame>,
+    /// Whether the desktop has yet to compose the frame the window took its size with, in a
+    /// drag of the window's edge ([`FrameFollow::composes`]).
+    composing: bool,
 }
 
 /// A client size a window that holds its size asked the guest for before taking it.
@@ -143,6 +146,27 @@ impl FrameFollow {
     /// The size of a frame kept out of sight for the window to take.
     pub fn kept(&self) -> Option<(u32, u32)> {
         self.kept
+    }
+
+    /// The size of a kept frame the window may take now: none while the desktop has yet to
+    /// compose the one before.
+    pub fn ready(&self) -> Option<(u32, u32)> {
+        self.kept.filter(|_| !self.composing)
+    }
+
+    /// The window took a frame with its size in a drag of its edge, and does not wait until the
+    /// desktop has composed the two: another thread does. A frame kept meanwhile is neither
+    /// announced nor taken until [`composed`](Self::composed), so no newer size is queued
+    /// before this one is on the screen.
+    pub fn composes(&mut self) {
+        self.composing = true;
+    }
+
+    /// The desktop composed the frame the window took last, or the drag ended and the window
+    /// waits for its sizes itself again. Returns whether a frame kept meanwhile is to be
+    /// announced now.
+    pub fn composed(&mut self) -> bool {
+        std::mem::take(&mut self.composing) && self.kept.is_some()
     }
 
     /// Whether a frame that arrives now must wait.
@@ -446,6 +470,9 @@ impl FrameFollow {
             return None;
         }
         if let Some(kept) = self.kept {
+            if self.composing {
+                return Some(self.view);
+            }
             self.claimed = true;
             return Some(kept);
         }
@@ -633,6 +660,55 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn fr4_a_frame_is_neither_announced_nor_taken_before_the_last_one_is_composed() {
+        let mut follow = FrameFollow::new((800, 600));
+        assert_eq!(follow.frame_arrived((800, 600)), Arrival::Show);
+        follow.size_for((840, 600));
+        assert_eq!(follow.frame_arrived((820, 600)), Arrival::Keep);
+        assert_eq!(follow.ready(), Some((820, 600)));
+        assert!(follow.view_taken((820, 600)));
+        follow.composes();
+        // The app's next frame comes while the desktop has yet to compose this one.
+        assert_eq!(follow.frame_arrived((840, 600)), Arrival::Keep);
+        assert_eq!(follow.ready(), None);
+        // The pointer moves on: the window keeps the size on its way to the screen.
+        assert_eq!(follow.size_for((860, 600)), Some((820, 600)));
+        assert!(!follow.claimed(), "a newer frame may still come in");
+        assert!(follow.composed(), "the frame kept meanwhile is announced");
+        assert_eq!(follow.ready(), Some((840, 600)));
+        assert_eq!(follow.size_for((860, 600)), Some((840, 600)));
+        assert!(follow.view_taken((840, 600)));
+    }
+
+    #[test]
+    fn fr4_a_composed_frame_with_none_after_it_announces_nothing() {
+        let mut follow = FrameFollow::new((800, 600));
+        assert!(!follow.composed());
+        assert_eq!(follow.frame_arrived((820, 600)), Arrival::Keep);
+        assert!(!follow.composed(), "announced as it came");
+        assert!(follow.view_taken((820, 600)));
+        follow.composes();
+        assert!(!follow.composed());
+        // The next frame is announced as it comes again.
+        assert_eq!(follow.frame_arrived((840, 600)), Arrival::Keep);
+        assert_eq!(follow.ready(), Some((840, 600)));
+    }
+
+    #[test]
+    fn fr4_the_end_of_a_drag_lets_the_window_take_the_size_at_the_drop() {
+        let mut follow = FrameFollow::new((800, 600));
+        follow.size_for((840, 600));
+        assert_eq!(follow.frame_arrived((820, 600)), Arrival::Keep);
+        assert!(follow.view_taken((820, 600)));
+        follow.composes();
+        follow.size_for((840, 600));
+        assert_eq!(follow.frame_arrived((840, 600)), Arrival::Keep);
+        assert!(follow.composed());
+        assert!(follow.view_taken((840, 600)));
+        assert_eq!(follow.view(), (840, 600));
     }
 
     #[test]

@@ -1,4 +1,4 @@
-namespace Dsa.Settings.Core
+namespace Dsx.Setup
 {
     /// <summary>Keeps Korean words whole when a text wraps. Korean puts spaces between words, as
     /// English does, and a Korean reader expects a line to end only at one: the web does this with

@@ -1,8 +1,9 @@
 using System.Reflection;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
+using Dsx.Setup.Tests;
 using Xunit;
-using SetupText = Dsa.Setup.Text;
+using SetupText = Dsx.Setup.Text;
 
 namespace Dsa.Settings.Core.Tests;
 
@@ -170,16 +171,22 @@ public class Fr17SetupLanguageTests
     [Fact]
     public void Fr17_setup_follows_the_display_language_as_the_settings_app_does()
     {
-        var text = File.ReadAllText(Find("Text.cs"));
+        var text = SetupSource.Read("Text.cs");
         Assert.Contains("UiLanguage.Resolve(CultureInfo.CurrentUICulture)", text);
         Assert.DoesNotContain("TwoLetterISOLanguageName", text);
-        // Setup compiles the settings app's resolver in, so both pick the same language.
-        var project = XDocument.Load(Find("DsaSetup.csproj"));
-        Assert.Contains(project.Descendants("Compile"), c =>
-            ((string?)c.Attribute("Include") ?? "").Replace('/', '\\').EndsWith(@"settings\DsaSettings.Core\UiLanguage.cs", StringComparison.Ordinal));
+        // Setup and the settings apps compile the one resolver in, so all pick the same language.
+        Assert.True(File.Exists(SetupSource.Find("UiLanguage.cs")));
+        Assert.Contains(Projects("Import", "Project", Find("DsaSetup.csproj")), p => p.EndsWith(@"dsx\setup\window.mingw\Setup.props", StringComparison.Ordinal));
+        Assert.Contains(Projects("Compile", "Include", SetupSource.Find("Setup.props")), p => p == "$(MSBuildThisFileDirectory)*.cs");
+        Assert.Contains(Projects("Compile", "Include", Find(Path.Combine("..", "..", "settings", "DsaSettings.Core", "DsaSettings.Core.csproj"))),
+            p => p.EndsWith(@"dsx\setup\window.mingw\UiLanguage.cs", StringComparison.Ordinal));
         // The window's language picks the fallback font for Japanese, Chinese and Korean.
-        Assert.Contains("this.Language = System.Windows.Markup.XmlLanguage.GetLanguage(Text.Language.Tag)", File.ReadAllText(Find("MainWindow.xaml.cs")));
+        Assert.Contains("this.Language = System.Windows.Markup.XmlLanguage.GetLanguage(Text.Language.Tag)", SetupSource.Read("MainWindow.xaml.cs"));
     }
+
+    /// <summary>What a project file names in one attribute of one kind of element.</summary>
+    private static List<string> Projects(string element, string attribute, string file) =>
+        XDocument.Load(file).Descendants(element).Select(e => ((string?)e.Attribute(attribute) ?? "").Replace('/', '\\')).ToList();
 
     [Theory]
     [InlineData("pt-PT", "pt-BR")]
@@ -195,11 +202,4 @@ public class Fr17SetupLanguageTests
         var cancel = In(language)["CancelButton"];
         Assert.Equal(In(UiLanguage.FromTag(tag)!)["CancelButton"], cancel);
     }
-}
-
-/// <summary>The setup tests change the language setup's texts are read in, so they run one at a
-/// time.</summary>
-[CollectionDefinition(nameof(SetupLanguage), DisableParallelization = true)]
-public sealed class SetupLanguage
-{
 }

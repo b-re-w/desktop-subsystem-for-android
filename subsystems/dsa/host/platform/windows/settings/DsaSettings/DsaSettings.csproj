@@ -48,15 +48,22 @@
     <ProjectReference Include="..\DsaSettings.Core\DsaSettings.Core.csproj" />
   </ItemGroup>
 
-  <!-- The APK install window looks like setup: it takes setup's styles and colours from
-       installer\setup-ui rather than keeping a copy of them. -->
+  <!-- The APK install window looks like setup: it takes setup's styles and colours
+       (dsx\setup\window.mingw, and DSA's accent from installer\setup-ui) rather than keeping a copy of them. -->
   <ItemGroup>
-    <Compile Include="..\..\installer\setup-ui\Palette.cs" Link="SetupStyle\Palette.cs" />
-    <Page Include="..\..\installer\setup-ui\Styles.xaml" Link="SetupStyle\Styles.xaml" />
+    <Compile Include="..\..\..\..\..\..\..\dsx\setup\window.mingw\Palette.cs" Link="SetupStyle\Palette.cs" />
+    <Compile Include="..\..\installer\setup-ui\Accent.cs" Link="SetupStyle\Accent.cs" />
+    <Page Include="..\..\..\..\..\..\..\dsx\setup\window.mingw\Styles.xaml" Link="SetupStyle\Styles.xaml" />
   </ItemGroup>
 
   <ItemGroup>
     <Resource Include="Assets\logo.png" />
     <Resource Include="Assets\logo.ico" />
+  </ItemGroup>
+
+  <!-- The interface languages, shared with setup, by their short names. -->
+  <ItemGroup>
+    <Using Include="Dsx.Setup.UiLanguage" Alias="UiLanguage" />
+    <Using Include="Dsx.Setup.KoreanWords" Alias="KoreanWords" />
   </ItemGroup>
 </Project>

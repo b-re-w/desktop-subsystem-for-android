@@ -1,10 +1,10 @@
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
-using Dsa.Setup;
+using Dsx.Setup;
 using Xunit;
-using SetupText = Dsa.Setup.Text;
+using SetupText = Dsx.Setup.Text;
 
-namespace Dsa.Settings.Core.Tests;
+namespace Dsx.Setup.Tests;
 
 /// <summary>Cancelling setup after Install: a cancel at any time stops the run (while planning
 /// the engine never applies), "Stop setup?" holds the engine until it is answered, a stop that
@@ -31,7 +31,7 @@ public class Fr1SetupCancelTests
     [Fact]
     public void Fr1_a_cancel_while_planning_stops_the_run_before_it_applies()
     {
-        // The owner's report: Install, a frozen window, Cancel, and DSA installed anyway. The
+        // The owner's report: Install, a frozen window, Cancel, and an installation anyway. The
         // cancel came while the engine planned and was dropped, and planning went on to apply.
         var run = Planning();
         Assert.Equal(CancelStep.Stopping, run.Cancel());
@@ -128,7 +128,7 @@ public class Fr1SetupCancelTests
     }
 
     [Theory]
-    [MemberData(nameof(Fr17SetupLanguageTests.Languages), MemberType = typeof(Fr17SetupLanguageTests))]
+    [MemberData(nameof(SetupSource.Languages), MemberType = typeof(SetupSource))]
     public void Fr1_the_virtualization_question_names_three_choices_in_every_language(string tag)
     {
         var before = SetupText.Language;
@@ -170,28 +170,12 @@ public class Fr1SetupCancelTests
         }
     }
 
-    private static string Find(string relative)
-    {
-        string[] candidates = { Path.Combine("..", relative), Path.Combine("host", "platform", "windows", relative) };
-        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
-        {
-            var found = candidates.Select(r => Path.Combine(dir.FullName, r)).FirstOrDefault(File.Exists);
-            if (found is not null)
-            {
-                return found;
-            }
-        }
-        throw new FileNotFoundException(relative + " was not found above " + AppContext.BaseDirectory);
-    }
-
-    private static string Setup(string file) => File.ReadAllText(Find(Path.Combine("installer", "setup-ui", file)));
-
     [Fact]
     public void Fr1_install_reads_virtualization_off_the_window_thread()
     {
         // 1.0.1 read it with WMI on the window's thread after Install, and the window froze for
         // seconds while the cancels the user pressed piled up.
-        var source = Setup("SetupApplication.cs");
+        var source = SetupSource.Read("SetupApplication.cs");
         var reads = Regex.Matches(source, @"VirtualizationCheck\.Read\(").Cast<Match>().ToList();
         Assert.Single(reads);
         var worker = source.LastIndexOf("Task.Run(", reads[0].Index, StringComparison.Ordinal);
@@ -202,14 +186,14 @@ public class Fr1SetupCancelTests
     [Fact]
     public void Fr1_every_button_press_is_logged_with_its_screen()
     {
-        var xaml = XDocument.Parse(Setup("MainWindow.xaml"));
+        var xaml = XDocument.Parse(SetupSource.Read("MainWindow.xaml"));
         var handlers = xaml.Descendants()
             .Select(e => (string?)e.Attribute("Click"))
             .Where(h => h is not null)
             .Distinct()
             .ToList();
         Assert.True(handlers.Count >= 10, "the window has only " + handlers.Count + " button handlers");
-        var code = Setup("MainWindow.xaml.cs");
+        var code = SetupSource.Read("MainWindow.xaml.cs");
         foreach (var handler in handlers)
         {
             var body = Regex.Match(code, @"private void " + handler + @"\(object sender, RoutedEventArgs e\)\s*\{\s*(?<first>[^\r\n]*)");

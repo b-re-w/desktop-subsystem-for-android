@@ -1,8 +1,7 @@
-namespace Dsa.Setup
+namespace Dsx.Setup
 {
     using System;
     using System.ComponentModel;
-    using System.IO;
     using System.Linq;
     using System.Windows;
     using System.Windows.Automation;
@@ -12,7 +11,6 @@ namespace Dsa.Setup
     using System.Windows.Interop;
     using System.Windows.Media;
     using System.Windows.Media.Imaging;
-    using Dsa.Settings.Core;
     using Shape = System.Windows.Shapes.Shape;
     using WixToolset.BootstrapperApplicationApi;
 
@@ -23,17 +21,17 @@ namespace Dsa.Setup
     public partial class MainWindow : Window
     {
         private const int WmSettingChange = 0x001A;
-        private const string InstallFolder = "InstallFolder";
-        private const string DataFolder = "DataFolder";
-        private const string UserDataFolderVariable = "UserDataFolder";
 
         private readonly SetupApplication app;
+        private readonly Subsystem subsystem;
+        private readonly IOptionsPage options;
         private bool dark;
         private Screen screen;
 
         internal MainWindow(SetupApplication app)
         {
             this.app = app;
+            this.subsystem = app.Subsystem;
             this.InitializeComponent();
             // The window's language picks the font WPF falls back to for the characters Segoe UI
             // lacks: Yu Gothic for Japanese, Microsoft YaHei or JhengHei for Chinese, Malgun
@@ -50,6 +48,19 @@ namespace Dsa.Setup
 
             this.Icon = BitmapFrame.Create(new Uri("pack://application:,,,/assets/logo.ico"));
             this.CaptionIcon.Source = IconFrame(16);
+            var chip = this.subsystem.OwnChip(this);
+            if (chip != null)
+            {
+                // Between the version and the architecture.
+                this.Chips.Children.Insert(1, chip);
+            }
+
+            this.options = this.subsystem.OptionsPage(this);
+            if (this.options != null)
+            {
+                this.OptionsPanel.Children.Add(this.options.Element);
+            }
+
             this.Fill();
             this.Show(Screen.Detecting);
         }
@@ -77,7 +88,7 @@ namespace Dsa.Setup
 
         internal void ShowMaintenance()
         {
-            this.MaintenanceLocation.Text = string.Format(Text.InstalledLocation, this.app.GetFolder(InstallFolder));
+            this.MaintenanceLocation.Text = string.Format(Text.InstalledLocation, this.subsystem.ProgramFolder);
             this.Show(Screen.Maintenance);
         }
 
@@ -89,24 +100,22 @@ namespace Dsa.Setup
         }
 
         /// <summary>
-        /// The ARM64 package on an ARM64 PC without .NET Framework 4.8.1: setup has changed
-        /// nothing and stops here. It says what is needed and how to get it (Windows Update, or
-        /// Microsoft's download page as a link), and offers only Close.
+        /// This computer lacks something the subsystem needs: setup has changed nothing and stops
+        /// here. It says what is needed and how to get it, with a link, and offers only Close.
         /// </summary>
-        internal void ShowNetFrameworkNeeded()
+        internal void ShowRefusal(Refusal refusal)
         {
-            this.SetResult(Badge.Error, Text.NetFrameworkHeader, null, false);
+            this.SetResult(Badge.Error, refusal.Header, null, false);
             var text = this.ResultText.Inlines;
-            text.Add(new Run(Text.NetFrameworkBefore));
-            var link = this.Link(Text.NetFrameworkLink, () => SetupApplication.Open(NetFrameworkCheck.DownloadUrl));
+            text.Add(new Run(refusal.Before));
+            var link = this.Link(refusal.Link, () => SetupApplication.Open(refusal.Url));
             // The address, for a mouse pointer and a screen reader, beside the words the link shows.
-            link.ToolTip = NetFrameworkCheck.DownloadUrl;
-            AutomationProperties.SetHelpText(link, NetFrameworkCheck.DownloadUrl);
+            link.ToolTip = refusal.Url;
+            AutomationProperties.SetHelpText(link, refusal.Url);
             text.Add(link);
-            text.Add(new Run(Text.NetFrameworkAfter));
+            text.Add(new Run(refusal.After));
             this.Show(Screen.Result, close: true);
-            this.Announce(ScreenReader.Announcement(Text.NetFrameworkHeader,
-                Text.NetFrameworkBefore + Text.NetFrameworkLink + Text.NetFrameworkAfter));
+            this.Announce(ScreenReader.Announcement(refusal.Header, refusal.Before + refusal.Link + refusal.After));
         }
 
         internal void ShowHelp()
@@ -158,11 +167,11 @@ namespace Dsa.Setup
             {
                 case LaunchAction.Uninstall:
                     title = Text.SuccessUninstall;
-                    text = Text.SuccessUninstallText;
+                    text = this.subsystem.SuccessText(action);
                     break;
                 case LaunchAction.Repair:
                     title = Text.SuccessRepair;
-                    text = Text.SuccessInstallTextBundledImage;
+                    text = this.subsystem.SuccessText(action);
                     break;
                 case LaunchAction.Layout:
                     title = Text.SuccessLayout;
@@ -170,7 +179,7 @@ namespace Dsa.Setup
                     break;
                 default:
                     title = Text.SuccessInstall;
-                    text = this.app.BundledImage ? Text.SuccessInstallTextBundledImage : Text.SuccessInstallText;
+                    text = this.subsystem.SuccessText(action);
                     break;
             }
 
@@ -182,7 +191,7 @@ namespace Dsa.Setup
         /// <summary>
         /// The user asked to stop, but the engine had already finished: what was done stays
         /// done. The screen says so rather than closing or showing "Installed" as if nothing had
-        /// been asked, and it does not start the window manager as a finished installation does.
+        /// been asked, and it does not go on as a finished installation does (Subsystem.Installed).
         /// </summary>
         internal void ShowCancelTooLate(LaunchAction action, bool restart)
         {
@@ -265,7 +274,7 @@ namespace Dsa.Setup
             {
                 var kind = Enum.Parse(parameters[0].ParameterType, "ActionCompleted");
                 var processing = Enum.Parse(parameters[1].ParameterType, "ImportantMostRecent");
-                method.Invoke(peer, new object[] { kind, processing, words, "DsaSetupResult" });
+                method.Invoke(peer, new object[] { kind, processing, words, Names.Setup + "Result" });
                 return true;
             }
             catch (Exception e) when (e is ArgumentException || e is System.Reflection.TargetInvocationException)
@@ -280,7 +289,7 @@ namespace Dsa.Setup
         /// </summary>
         private void FocusFirstControl(Screen screen)
         {
-            var fields = screen == Screen.Options ? new UIElement[] { this.ProgramFolderBox } : new UIElement[0];
+            var fields = screen == Screen.Options ? new UIElement[] { this.options.FirstField } : new UIElement[0];
             var first = ScreenReader.FirstControl<UIElement>(
                 fields,
                 this.Footer.Children.OfType<Button>(),
@@ -306,7 +315,7 @@ namespace Dsa.Setup
 
             bool passive = this.app.Display != Display.Full;
             this.CancelButton.Visibility = Visible(screen == Screen.Detecting || screen == Screen.Install || screen == Screen.Options || screen == Screen.Progress);
-            // The folders page is a step before installation, so its way out goes back.
+            // The subsystem's own page is a step before installation, so its way out goes back.
             this.CancelButton.Content = screen == Screen.Options ? Text.BackButton : Text.CancelButton;
             this.CloseButton.Visibility = Visible(screen == Screen.Maintenance || close);
             this.UninstallButton.Visibility = Visible(screen == Screen.Maintenance);
@@ -376,7 +385,7 @@ namespace Dsa.Setup
         /// <summary>Draws <paramref name="text"/> in <paramref name="block"/> with Korean words
         /// kept whole, and names the block with the plain text, so a screen reader and UI
         /// Automation get no word joiners.</summary>
-        private static void Show(TextBlock block, string text)
+        internal static void Show(TextBlock block, string text)
         {
             block.Text = Words(text);
             AutomationProperties.SetName(block, text);
@@ -392,39 +401,19 @@ namespace Dsa.Setup
             this.HeroPublisher.Text = Text.Publisher;
             this.VersionChip.Text = string.Format(Text.VersionChip, this.app.Version);
             this.ArchitectureChip.Text = Text.Architecture(this.app.PackageArchitecture);
-            if (string.IsNullOrEmpty(this.app.AndroidMajor))
-            {
-                this.AndroidChipFrame.Visibility = Visibility.Collapsed;
-            }
-            else
-            {
-                this.AndroidChip.Text = string.Format(
-                    this.app.AndroidPinned ? Text.AndroidChipPinned : Text.AndroidChip, this.app.AndroidMajor);
-            }
-
             this.FillLocation();
-            Show(this.InstallText, this.app.BundledImage ? Text.InstallTextBundledImage : Text.InstallText);
+            Show(this.InstallText, this.subsystem.InstallText);
             this.LegalText.Inlines.Add(new Run(Words(Text.LegalBefore)));
             this.LegalText.Inlines.Add(this.Link(Text.LegalLink, () => SetupApplication.Open(Text.LicenseUrl)));
             this.LegalText.Inlines.Add(new Run(Words(Text.LegalAfter)));
             AutomationProperties.SetName(this.LegalText, Text.LegalBefore + Text.LegalLink + Text.LegalAfter);
-            Show(this.OptionsNote, Text.OptionsDataNote);
             Show(this.MaintenanceText, Text.ModifyText);
             this.HelpText.Text = Text.HelpText;
             Show(this.ResultRestart, Text.RestartText);
             this.LocationHeader.Text = Text.LocationHeader;
-            this.OptionsHeader.Text = Text.OptionsHeader;
-            this.OptionsProgramLabel.Text = Text.OptionsProgramLabel;
-            this.OptionsDataLabel.Text = Text.OptionsDataLabel;
-            this.OptionsUserLabel.Text = Text.OptionsUserLabel;
-            AutomationProperties.SetName(this.UserFolderBox, Text.OptionsUserLabel);
-            AutomationProperties.SetName(this.ProgramFolderBox, Text.OptionsProgramLabel);
-            AutomationProperties.SetName(this.DataFolderBox, Text.OptionsDataLabel);
             this.HelpHeader.Text = Text.HelpHeader;
             this.ChangeButton.Content = Text.ChangeButton;
-            this.BrowseProgram.Content = Text.BrowseButton;
-            this.BrowseData.Content = Text.BrowseButton;
-            this.BrowseUser.Content = Text.BrowseButton;
+            this.ChangeButton.Visibility = Visible(this.options != null);
             this.CancelButton.Content = Text.CancelButton;
             this.CloseButton.Content = Text.CloseButton;
             this.UninstallButton.Content = Text.UninstallButton;
@@ -438,20 +427,18 @@ namespace Dsa.Setup
             // The logo is an image to a screen reader; it says whose it is.
             AutomationProperties.SetName(this.CaptionIcon, Text.Logo);
             AutomationProperties.SetName(this.HeroLogo, Text.Logo);
-            // The two Browse buttons and Change keep the words they show, which voice control
-            // users say; their help says which folder each one picks.
+            // Change keeps the word it shows, which voice control users say; its help says what it
+            // changes.
             AutomationProperties.SetHelpText(this.ChangeButton, Text.LocationHeader);
-            AutomationProperties.SetHelpText(this.BrowseProgram, Text.BrowseProgramTitle);
-            AutomationProperties.SetHelpText(this.BrowseData, Text.BrowseDataTitle);
-            AutomationProperties.SetHelpText(this.BrowseUser, Text.BrowseUserTitle);
             // The progress bar's name until a task names it for what it measures.
             AutomationProperties.SetName(this.Progress, Text.ProgressInstall);
         }
 
         private void FillLocation()
         {
-            this.LocationProgram.Text = this.app.GetFolder(InstallFolder);
-            this.LocationData.Text = string.Format(Text.LocationData, this.app.GetFolder(DataFolder));
+            this.LocationProgram.Text = this.subsystem.ProgramFolder;
+            this.LocationData.Text = this.subsystem.DataLocation ?? string.Empty;
+            this.LocationData.Visibility = Visible(this.subsystem.DataLocation != null);
         }
 
         private Hyperlink Link(string text, Action open)
@@ -461,20 +448,21 @@ namespace Dsa.Setup
             return link;
         }
 
-        /// <summary>Adds the text, showing "dsa status" as code in a chip.</summary>
+        /// <summary>Adds the text, showing a command in it (Text.Commands) as code in a chip.</summary>
         private void AddWithCode(InlineCollection inlines, string text)
         {
-            int at = text.IndexOf(Text.CodeInText, StringComparison.Ordinal);
-            if (at < 0)
+            var command = Text.Commands.FirstOrDefault(c => text.IndexOf(c, StringComparison.Ordinal) >= 0);
+            if (command == null)
             {
                 inlines.Add(new Run(text));
                 return;
             }
 
+            int at = text.IndexOf(command, StringComparison.Ordinal);
             inlines.Add(new Run(text.Substring(0, at)));
             var code = new TextBlock
             {
-                Text = Text.CodeInText,
+                Text = command,
                 FontFamily = (FontFamily)this.FindResource("CodeFont"),
                 FontSize = 12,
                 LineHeight = 16,
@@ -484,7 +472,7 @@ namespace Dsa.Setup
             var chip = new Border { CornerRadius = new CornerRadius(4), Padding = new Thickness(4, 1, 4, 1), Child = code };
             chip.SetResourceReference(Border.BackgroundProperty, "ChipFill");
             inlines.Add(new InlineUIContainer(chip) { BaselineAlignment = BaselineAlignment.Center });
-            inlines.Add(new Run(text.Substring(at + Text.CodeInText.Length)));
+            inlines.Add(new Run(text.Substring(at + command.Length)));
         }
 
         private ImageSource IconFrame(int size)
@@ -585,7 +573,7 @@ namespace Dsa.Setup
 
         /// <summary>One line in the setup log for each button pressed, with the screen it was on,
         /// so a log tells which button started or stopped a run.</summary>
-        private void Pressed(object sender)
+        internal void Pressed(object sender)
         {
             var element = sender as FrameworkElement;
             var name = element == null ? "a button" : AutomationProperties.GetAutomationId(element);
@@ -671,104 +659,18 @@ namespace Dsa.Setup
         private void OnChange(object sender, RoutedEventArgs e)
         {
             this.Pressed(sender);
-            this.ProgramFolderBox.Text = this.app.GetFolder(InstallFolder);
-            this.DataFolderBox.Text = this.app.GetFolder(DataFolder);
-            this.UserFolderBox.Text = this.ShownUserFolder();
+            this.options.Open();
             // Showing the screen puts the focus in its first field.
             this.Show(Screen.Options);
-            this.ProgramFolderBox.SelectAll();
-        }
-
-        private void OnBrowseProgram(object sender, RoutedEventArgs e)
-        {
-            this.Pressed(sender);
-            this.Browse(this.ProgramFolderBox, Text.BrowseProgramTitle);
-        }
-
-        private void OnBrowseData(object sender, RoutedEventArgs e)
-        {
-            this.Pressed(sender);
-            this.Browse(this.DataFolderBox, Text.BrowseDataTitle);
-        }
-
-        private void OnBrowseUser(object sender, RoutedEventArgs e)
-        {
-            this.Pressed(sender);
-            this.Browse(this.UserFolderBox, Text.BrowseUserTitle);
-        }
-
-        /// <summary>The folder for each user's data as chosen now, as an earlier installation
-        /// recorded it, or the default.</summary>
-        private string ShownUserFolder()
-        {
-            var chosen = this.app.GetFolder(UserDataFolderVariable);
-            if (!string.IsNullOrWhiteSpace(chosen))
-            {
-                return chosen;
-            }
-
-            return UserDataFolder.Installed() ?? UserDataFolder.Default;
-        }
-
-        private void Browse(TextBox box, string title)
-        {
-            try
-            {
-                var folder = FolderPicker.Pick(this.Handle, title, box.Text);
-                if (folder != null)
-                {
-                    box.Text = folder;
-                }
-            }
-            catch (Exception ex)
-            {
-                MessageBox.Show(this, ex.Message, Text.Caption, MessageBoxButton.OK, MessageBoxImage.Error);
-            }
+            this.options.FirstField.SelectAll();
         }
 
         private void OnOptionsOk(object sender, RoutedEventArgs e)
         {
             this.Pressed(sender);
-            var program = Clean(this.ProgramFolderBox.Text);
-            var data = Clean(this.DataFolderBox.Text);
-            var user = UserDataFolder.Normalize(this.UserFolderBox.Text);
-            if (user == null)
+            if (this.options.Accept())
             {
-                MessageBox.Show(this, Text.OptionsInvalid, Text.Caption, MessageBoxButton.OK, MessageBoxImage.Warning);
-                this.UserFolderBox.Focus();
-                return;
-            }
-
-            if (program == null || data == null)
-            {
-                MessageBox.Show(this, Text.OptionsInvalid, Text.Caption, MessageBoxButton.OK, MessageBoxImage.Warning);
-                (program == null ? this.ProgramFolderBox : this.DataFolderBox).Focus();
-                return;
-            }
-
-            this.app.SetFolder(InstallFolder, program);
-            this.app.SetFolder(DataFolder, data);
-            this.app.SetFolder(UserDataFolderVariable, user);
-            this.ShowInstall();
-        }
-
-        /// <summary>A full local path without a trailing separator, or null.</summary>
-        private static string Clean(string path)
-        {
-            try
-            {
-                path = (path ?? string.Empty).Trim().Trim('"');
-                if (path.Length < 3 || !Path.IsPathRooted(path) || path.StartsWith(@"\\", StringComparison.Ordinal))
-                {
-                    return null;
-                }
-
-                path = Path.GetFullPath(path);
-                return path.Length > 3 ? path.TrimEnd('\\') : path;
-            }
-            catch (Exception)
-            {
-                return null;
+                this.ShowInstall();
             }
         }
     }
