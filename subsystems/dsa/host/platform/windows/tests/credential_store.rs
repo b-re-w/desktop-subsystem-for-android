@@ -73,3 +73,33 @@ fn fr36_keymint_root_key_is_sealed_by_the_host() {
     assert!(keys.load(KeyPurpose::KeyMintRoot).is_err());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn nfr5_a_link_is_refused_where_keys_are_kept_or_looked_for() {
+    let sid = current_user_sid().unwrap();
+    let dir = scratch("link");
+    let other = dir.join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    let link = dir.join("keys");
+    let keys = for_user(&sid, &link);
+    assert_eq!(keys.load(KeyPurpose::KeyMintRoot).unwrap(), None);
+    keys.remove(KeyPurpose::KeyMintRoot).unwrap();
+
+    let sealed = keys.path(KeyPurpose::KeyMintRoot);
+    let in_other = other.join(sealed.file_name().unwrap());
+    std::fs::write(&in_other, b"another's").unwrap();
+    let made = std::process::Command::new("cmd")
+        .args(["/D", "/C", "mklink", "/J"])
+        .arg(&link)
+        .arg(&other)
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "{made:?}");
+    assert!(keys.load(KeyPurpose::KeyMintRoot).is_err());
+    assert!(keys.remove(KeyPurpose::KeyMintRoot).is_err());
+    assert!(load_or_create(&keys, KeyPurpose::Backup).is_err());
+    assert_eq!(std::fs::read(&in_other).unwrap(), b"another's");
+    assert_eq!(std::fs::read_dir(&other).unwrap().count(), 1);
+    std::fs::remove_dir(&link).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}

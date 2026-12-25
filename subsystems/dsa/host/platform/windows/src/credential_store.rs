@@ -713,7 +713,7 @@ mod sealers {
 
 /// A user's [`SealedKeys`] in their own folder `dir`: every folder down to `dir` is held and
 /// the sealed files are checked as plain files while the service reads or writes them (see
-/// `crate::safe_fs`).
+/// `crate::safe_fs`). Without the folder there is no key, and nothing is looked for in it.
 #[cfg(windows)]
 pub struct UserKeys {
     inner: SealedKeys,
@@ -734,7 +734,7 @@ impl UserKeys {
         &self,
         purpose: KeyPurpose,
         create_dir: bool,
-    ) -> Result<Vec<crate::safe_fs::GuardedDir>, KeyError> {
+    ) -> Result<Option<Vec<crate::safe_fs::GuardedDir>>, KeyError> {
         let dir = self.inner.dir();
         if !create_dir && std::fs::symlink_metadata(dir).is_err() {
             if let Some(root) = dir
@@ -743,18 +743,13 @@ impl UserKeys {
             {
                 crate::safe_fs::guard_below(root, root).map_err(KeyError::Failed)?;
             }
-            return Ok(Vec::new());
+            return Ok(None);
         }
+        let mut guards = Vec::new();
         if create_dir {
-            if let Some(root) = dir
-                .parent()
-                .filter(|root| std::fs::symlink_metadata(root).is_ok())
-            {
-                crate::safe_fs::guard_below(root, root).map_err(KeyError::Failed)?;
-            }
-            std::fs::create_dir_all(dir).map_err(|e| {
+            guards = crate::safe_fs::make_folder(dir).map_err(|why| {
                 KeyError::Failed(format!(
-                    "the {} cannot be kept in {}: {e}",
+                    "the {} cannot be kept in {}: {why}",
                     purpose.description(),
                     dir.display()
                 ))
@@ -768,7 +763,10 @@ impl UserKeys {
         let mut temp_name = path.file_name().unwrap_or_default().to_os_string();
         temp_name.push(".new");
         let temporary = path.with_file_name(temp_name);
-        crate::safe_fs::guard_files(root, &[&path, &temporary]).map_err(KeyError::Failed)
+        guards.extend(
+            crate::safe_fs::guard_files(root, &[&path, &temporary]).map_err(KeyError::Failed)?,
+        );
+        Ok(Some(guards))
     }
 }
 
@@ -778,8 +776,10 @@ impl dsa_host_core::host_keys::HostKeyStore for UserKeys {
         &self,
         purpose: KeyPurpose,
     ) -> Result<Option<dsa_host_core::host_keys::Secret>, KeyError> {
-        let _guard = self.guard(purpose, false)?;
-        self.inner.load(purpose)
+        match self.guard(purpose, false)? {
+            Some(_guard) => self.inner.load(purpose),
+            None => Ok(None),
+        }
     }
 
     fn store(
@@ -792,16 +792,20 @@ impl dsa_host_core::host_keys::HostKeyStore for UserKeys {
     }
 
     fn remove(&self, purpose: KeyPurpose) -> Result<(), KeyError> {
-        let _guard = self.guard(purpose, false)?;
-        self.inner.remove(purpose)
+        match self.guard(purpose, false)? {
+            Some(_guard) => self.inner.remove(purpose),
+            None => Ok(()),
+        }
     }
 
     fn protection(
         &self,
         purpose: KeyPurpose,
     ) -> Result<Option<dsa_host_core::host_keys::KeyProtection>, KeyError> {
-        let _guard = self.guard(purpose, false)?;
-        self.inner.protection(purpose)
+        match self.guard(purpose, false)? {
+            Some(_guard) => self.inner.protection(purpose),
+            None => Ok(None),
+        }
     }
 }
 
