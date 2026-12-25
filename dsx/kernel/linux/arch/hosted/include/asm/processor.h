@@ -70,8 +70,8 @@ struct thread_struct {
 	 */
 	bool leaves_large;
 	/*
-	 * The task maps several pages of a file in one go, and the host is told of all of them
-	 * after the last (hosted_map_pages(), mm/space.c). NULL while it does not.
+	 * The task handles a fault that may map several pages of a file, and the host is told of all
+	 * of them after the last (hosted_space_mapped()). NULL while it does not.
 	 */
 	struct hosted_mapped *mapped;
 	/*

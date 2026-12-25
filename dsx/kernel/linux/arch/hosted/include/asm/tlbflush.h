@@ -10,6 +10,7 @@
 
 #include <linux/types.h>
 
+struct hosted_mapped;
 struct mm_struct;
 struct page;
 struct vm_area_struct;
@@ -37,10 +38,11 @@ bool hosted_page_attached(struct mm_struct *mm, unsigned long address, unsigned 
 void hosted_space_around(struct vm_area_struct *vma, unsigned long address, bool told);
 
 /*
- * filemap_map_pages(), after which the host is told of what it mapped in one call for pages that lie
- * together, and not in one for each page.
+ * The task entered pages of a file in the tables of `mm` that the host was not told of yet
+ * (thread.mapped): it is told now, in one call for pages that lie together. The caller holds the lock
+ * of the address space.
  */
-vm_fault_t hosted_map_pages(struct vm_fault *fault, unsigned long first, unsigned long last);
+void hosted_space_mapped(struct mm_struct *mm, const struct hosted_mapped *mapped);
 
 /*
  * The same for a fault in memory a driver gave the program whole when it was mapped: with the

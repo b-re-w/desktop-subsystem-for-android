@@ -2294,7 +2294,7 @@ static unsigned int data_window(struct vm_fault *vmf, pgoff_t pages, pgoff_t *st
  * of the fault could not be had, else 0.
  *
  * Pages of the file that follow each other are pages of memory that do, where there is a block of
- * them, so that the host shows them to the program together (hosted_map_pages()). Each is a page of
+ * them, so that the host shows them to the program together (hosted_space_mapped()). Each is a page of
  * its own for all else, and those of a block that no page of the file needs are free again at the end.
  */
 static int data_read_window(struct vm_fault *vmf, pgoff_t start, unsigned int count)
@@ -2612,7 +2612,7 @@ static vm_fault_t data_map_pages(struct vm_fault *vmf, pgoff_t start, pgoff_t en
 			}
 		}
 	}
-	answer = hosted_map_pages(vmf, start, end);
+	answer = filemap_map_pages(vmf, start, end);
 	data_test_way(answer ? WAY_AROUND : WAY_ABSENT);
 	return answer;
 }
