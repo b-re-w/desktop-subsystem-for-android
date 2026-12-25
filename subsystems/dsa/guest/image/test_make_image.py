@@ -1815,6 +1815,70 @@ class ImageLayoutTests(unittest.TestCase):
             self.assertNotIn("sys.wifitracing.started=0", rc)
             self.assertIn("on post-fs-data\n", rc)
 
+    # The first two actions of Cuttlefish's init script, the same in Android 16 and 17.
+    CUTTLEFISH_RC = (
+        "on early-init\n"
+        "    setprop ro.hw_timeout_multiplier ${ro.boot.hw_timeout_multiplier}\n"
+        "\n"
+        "    start metrics_helper\n"
+        "    # start module load in the background\n"
+        "    start vendor.dlkm_loader\n"
+        "    # specially load zram as it is a \"leaf\" GKI module\n"
+        "    exec u:r:modprobe:s0 -- /system/bin/modprobe -a -d /system/lib/modules zram.ko\n"
+        "    # only load vkms after virtio_gpu has been loaded\n"
+        "    wait /dev/dri/card0\n"
+        "    exec u:r:vendor_modprobe:s0 -- /vendor/bin/modprobe -d /vendor/lib/modules vkms.ko "
+        "create_default_dev=0\n"
+        "\n"
+        "on init\n"
+        "    # ZRAM setup\n"
+        "    write /sys/block/zram0/comp_algorithm lz4\n"
+        "\n"
+        "service vendor.dlkm_loader /vendor/bin/dlkm_loader\n"
+        "    class main\n"
+        "    disabled\n"
+        "    oneshot\n"
+    )
+
+    def test_nfr4_init_waits_for_no_kernel_module_the_guests_kernel_takes_none_of(self):
+        self.assertEqual(len(make_image.module_loads(self.CUTTLEFISH_RC)), 4)
+        rc = make_image.edit_cuttlefish_rc(self.CUTTLEFISH_RC)
+        self.assertEqual(make_image.module_loads(rc), [])
+        self.assertNotIn("modprobe", rc)
+        self.assertNotIn("wait /dev/dri/card0", rc)
+        # Everything else of the script stays.
+        for line in ["    setprop ro.hw_timeout_multiplier ${ro.boot.hw_timeout_multiplier}\n",
+                     "    start metrics_helper\n",
+                     "on init\n    # ZRAM setup\n    write /sys/block/zram0/comp_algorithm lz4\n",
+                     "service vendor.dlkm_loader /vendor/bin/dlkm_loader\n"]:
+            self.assertIn(line, rc)
+        # A build that loads them another way is looked at before an image is made of it.
+        with self.assertRaisesRegex(ValueError, "zram"):
+            make_image.edit_cuttlefish_rc("on early-init\n    start vendor.dlkm_loader\n")
+        # The modules the kernel's command line names are loaded by a script of their own.
+        self.assertTrue(make_image.removed("SYSTEM/etc/init/kcmdlinemodprobe.rc"))
+        # The kernel takes none: it is made from tinyconfig, which has no loadable modules, and
+        # neither list of options turns them on.
+        repository = Path(make_image.__file__).resolve().parents[4]
+        core = repository / "dsx" / "kernel" / "linux"
+        self.assertIn(" tinyconfig hosted.config", (core / "build.sh").read_text())
+        for options in [core / "arch" / "hosted" / "configs" / "hosted.config",
+                        repository / "dsa" / "kernel" / "hosted.config"]:
+            self.assertNotIn("CONFIG_MODULES=y", options.read_text())
+
+    def test_nfr4_modify_takes_the_module_loads_out_of_the_vendor_image(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "target-files.zip"
+            with zipfile.ZipFile(source, "w") as archive:
+                archive.writestr(make_image.CUTTLEFISH_RC, self.CUTTLEFISH_RC)
+                archive.writestr("SYSTEM/etc/init/kcmdlinemodprobe.rc", "on early-init\n")
+            modified = Path(tmp) / "modified.zip"
+            make_image.modify(source, modified)
+            with zipfile.ZipFile(modified) as archive:
+                self.assertEqual(archive.read(make_image.CUTTLEFISH_RC).decode(),
+                                 make_image.edit_cuttlefish_rc(self.CUTTLEFISH_RC))
+                self.assertNotIn("SYSTEM/etc/init/kcmdlinemodprobe.rc", archive.namelist())
+
     def test_pr3_graphics_clients_can_open_the_drm_card_minigbm_uses(self):
         # Every process that maps a graphics buffer runs minigbm's mapper, which opens the
         # vkms card. Labelled graphics_device, as Cuttlefish labels its composer's cards,
@@ -5685,6 +5749,30 @@ class TouchLatencyTests(unittest.TestCase):
             self.assertIn("system/etc/init/dsa-trace.rc 0 0 644 capabilities=0x0",
                           archive.read("META/filesystem_config.txt").decode())
 
+    def test_nfr4_each_step_of_a_start_is_marked_only_for_a_kernel_made_to_be_tested(self):
+        rc = (Path(make_image.__file__).with_name("dsa-trace.rc")).read_text()
+        sections = make_image.rc_sections(rc)
+        service = next(line for line in rc.splitlines() if line.startswith("service dsa_boot_trace "))
+        # init knows no escape inside double quotes, and takes "$$" for "$".
+        self.assertEqual(service.count('"'), 2)
+        self.assertNotRegex(service.replace("$$", ""), r"[$\\]")
+        self.assertIn("disabled", dict(sections)[service])
+        for step in ("start", "preload_end", "system_run", "pms_start", "pms_ready", "ams_ready", "enable_screen"):
+            self.assertIn(f" boot_progress_{step} ", service)
+        flag = "property:ro.boot.hardware.dsa_boot_trace=1"
+        using = [head for head, lines in sections if head.startswith("on ")
+                 and any("dsa_boot_trace" in line or "spent at" in line for line in lines)]
+        self.assertTrue(using)
+        for head in using:
+            self.assertIn(flag, head)
+        # The kernel program names the same word, and finds the same mark.
+        root = Path(make_image.__file__).resolve().parents[4]
+        program = (root / "subsystems/dsa/host/kernel/src/bin/dsa-kernel.rs").read_text(encoding="utf-8")
+        self.assertIn('"androidboot.hardware.dsa_boot_trace=1"', program)
+        marks = (root / "dsx/process/spent_since.rs").read_text(encoding="utf-8")
+        self.assertIn('const MARK: &str = "spent at ";', marks)
+        self.assertIn("spent at", service)
+
     def test_fr5_check_image_rejects_an_image_without_them(self):
         check_script = Path(__file__).with_name("check-image.py")
         with tempfile.TemporaryDirectory() as tmp:
@@ -9449,7 +9537,192 @@ on init
 
 on post-fs-data
     exec_start apexd
+
+on late-init
+    trigger late-fs
+
+    # Now we can mount /data.
+    trigger post-fs-data
+
+    # Should be before netd, but after apex, properties and logging is available.
+    trigger load-bpf-programs
+
+    # Now we can start zygote.
+    trigger zygote-start
+
+    trigger early-boot
+    trigger boot
 """
+
+    # The lines of Android 17's init.rc around the programs it waits for, and the ones Android 16
+    # has in their place.
+    WAITED_17 = """\
+service boringssl_self_test64 /system/bin/boringssl_self_test64
+    reboot_on_failure reboot,boringssl-self-check-failed
+    user nobody
+
+on post-fs
+    exec - system system -- /system/bin/vdc checkpoint markBootAttempt
+    mount rootfs rootfs / remount bind ro nodev
+
+on late-fs
+    class_start early_hal
+
+on late-fs
+    setprop bootreceiver.enable ${bootreceiver.enable:-1}
+
+on post-fs-data
+    exec - system system -- /system/bin/vdc checkpoint prepareCheckpoint
+    exec - system system -- /system/bin/vdc keymaster earlyBootEnded
+    load_persist_props
+    restart apexd
+    exec - virtualizationservice system -- /bin/rm -rf /data/misc/virtualizationservice
+    mkdir /data/misc/virtualizationservice 0771 system system
+    start casefolding_remover
+    wait_for_prop ro.casefolding.adjusted 1
+    mount tmpfs tmpfs /data_mirror nodev noexec nosuid mode=0700,uid=0,gid=1000
+    wait_for_prop apexd.status activated
+    wait_for_prop keystore.module_hash.sent true
+    perform_apex_config
+    start system_aconfigd_socket_service
+    exec_start mainline_aconfigd_init
+    start mainline_aconfigd_socket_service
+    mkdir /data/misc/bootanim 0755 system system
+    exec_start derive_sdk
+    init_user0
+    restorecon --recursive --skip-ce /data
+    exec_start derive_classpath
+    load_exports /data/system/environ/classpath
+    exec_start art_boot
+    start odsign
+    wait_for_prop odsign.key.done 1
+    setprop keystore.boot_level 1000000000
+    exec_start apexd-snapshotde
+    setprop persist.sys.fuse true
+"""
+    WAITED_16 = WAITED_17.replace(
+        "    start casefolding_remover\n    wait_for_prop ro.casefolding.adjusted 1\n",
+        "    exec - media_rw media_rw -- /system/bin/chattr +F /data/media\n").replace(
+        "    start system_aconfigd_socket_service\n",
+        "    exec_start system_aconfigd_mainline_init\n    start system_aconfigd_socket_service\n")
+
+    def test_nfr4_init_waits_for_a_program_only_where_its_work_is_needed(self):
+        for android, rc in {"17": self.WAITED_17, "16": self.WAITED_16}.items():
+            with self.subTest(android=android):
+                sections = make_image.rc_sections(make_image.with_work_beside(rc))
+                self.assertEqual(sections[1], ("on post-fs", [
+                    "setprop init.svc.dsa_mark_boot_attempt stopped", "start dsa_mark_boot_attempt",
+                    "mount rootfs rootfs / remount bind ro nodev"]))
+                # /data mounts in a vendor script's late-fs, which runs after init.rc's own.
+                self.assertEqual(sections[2], ("on late-fs", [
+                    "wait_for_prop init.svc.dsa_mark_boot_attempt stopped", "class_start early_hal"]))
+                early = ["setprop init.svc.dsa_early_boot_ended stopped", "start dsa_early_boot_ended",
+                         "load_persist_props", "restart apexd",
+                         "exec_background - virtualizationservice system -- /bin/rm -rf "
+                         "/data/misc/virtualizationservice",
+                         "mkdir /data/misc/virtualizationservice 0771 system system"]
+                fold = {"17": ["start casefolding_remover"],
+                        "16": ["exec - media_rw media_rw -- /system/bin/chattr +F /data/media"]}
+                flags = {"17": [], "16": ["exec_start system_aconfigd_mainline_init"]}
+                folded = {"17": ["wait_for_prop ro.casefolding.adjusted 1"], "16": []}
+                self.assertEqual(sections[4][1], [
+                    "exec - system system -- /system/bin/vdc checkpoint prepareCheckpoint", *early, *fold[android],
+                    "mount tmpfs tmpfs /data_mirror nodev noexec nosuid mode=0700,uid=0,gid=1000",
+                    # No code of an updatable APEX runs before the keystore knows.
+                    "wait_for_prop init.svc.dsa_early_boot_ended stopped",
+                    "wait_for_prop apexd.status activated", "wait_for_prop keystore.module_hash.sent true",
+                    "perform_apex_config", *flags[android], "start system_aconfigd_socket_service",
+                    "setprop init.svc.mainline_aconfigd_init stopped", "start mainline_aconfigd_init",
+                    "mkdir /data/misc/bootanim 0755 system system",
+                    "setprop init.svc.derive_sdk stopped", "start derive_sdk",
+                    *folded[android], "init_user0", "restorecon --recursive --skip-ce /data",
+                    "wait_for_prop init.svc.mainline_aconfigd_init stopped", "start mainline_aconfigd_socket_service",
+                    "wait_for_prop init.svc.derive_sdk stopped",
+                    "setprop init.svc.art_boot stopped", "start art_boot",
+                    "exec_start derive_classpath", "load_exports /data/system/environ/classpath",
+                    "wait_for_prop init.svc.art_boot stopped",
+                    "setprop init.svc.apexd-snapshotde stopped", "start apexd-snapshotde",
+                    "start odsign", "wait_for_prop odsign.key.done 1",
+                    "setprop keystore.boot_level 1000000000",
+                    "wait_for_prop init.svc.apexd-snapshotde stopped", "setprop persist.sys.fuse true"])
+                self.assertEqual(sections[5:], [
+                    ("service dsa_mark_boot_attempt /system/bin/vdc checkpoint markBootAttempt",
+                     ["user system", "group system", "oneshot", "disabled"]),
+                    ("service dsa_early_boot_ended /system/bin/vdc keymaster earlyBootEnded",
+                     ["user system", "group system", "oneshot", "disabled"])])
+                made = make_image.with_self_tests_beside(make_image.with_work_beside(rc)).encode()
+                self.assertEqual(make_image.work_beside_problems([make_image.INIT_RC], lambda _: made), [])
+                self.assertEqual(len(make_image.work_beside_problems([make_image.INIT_RC], lambda _: rc.encode())),
+                                 len(make_image.WORK_BESIDE) + 1)
+        with self.assertRaises(ValueError):
+            make_image.with_work_beside(self.WAITED_17.replace("    start odsign\n", ""))
+
+    def test_nfr4_boringssls_self_tests_hold_nothing_up_and_still_restart_a_failing_device(self):
+        vendor = ("on early-init && property:ro.product.cpu.abilist64=*\n"
+                  "    exec_start boringssl_self_test64_vendor\n"
+                  "service boringssl_self_test64_vendor /vendor/bin/boringssl_self_test64\n"
+                  "    reboot_on_failure reboot,boringssl-self-check-failed\n")
+        self.assertEqual(make_image.rc_sections(make_image.with_self_tests_beside(vendor)), [
+            ("on early-init && property:ro.product.cpu.abilist64=*", ["start boringssl_self_test64_vendor"]),
+            # Without oneshot init would start it again for ever: exec_start used to add it.
+            ("service boringssl_self_test64_vendor /vendor/bin/boringssl_self_test64",
+             ["oneshot", "reboot_on_failure reboot,boringssl-self-check-failed"])])
+        for name in ["SYSTEM/etc/init/hw/init.boringssl.zygote64.rc",
+                     "VENDOR/etc/boringssl_self_test.zygote64.rc", "VENDOR/etc/init/boringssl_self_test.rc"]:
+            self.assertTrue(make_image.SELF_TEST_RC.match(name), name)
+
+    def test_nfr4_the_zygote_starts_beside_the_networks_programs(self):
+        android_16 = self.ANDROID_17_INIT_RC.replace(
+            "    trigger load-bpf-programs\n", "    trigger load-bpf-programs\n    trigger bpf-progs-loaded\n")
+        loads = {"17": ["trigger load-bpf-programs"],
+                 "16": ["trigger load-bpf-programs", "trigger bpf-progs-loaded"]}
+        for android, init_rc in {"17": self.ANDROID_17_INIT_RC, "16": android_16}.items():
+            with self.subTest(android=android):
+                before = make_image.rc_sections(init_rc)
+                sections = make_image.rc_sections(make_image.with_zygote_first(init_rc, True))
+                late = next(commands for trigger, commands in sections if trigger == "on late-init")
+                self.assertEqual(late, ["trigger late-fs", "trigger post-fs-data", "trigger dsa-before-zygote",
+                                        "trigger zygote-start", *loads[android], "trigger dsa-network-programs",
+                                        "trigger early-boot", "trigger boot"])
+                # Everything else is as it was, and the two sections that say how far it is follow.
+                same = [s for s in sections[:len(before)] if s[0] != "on late-init"]
+                self.assertEqual(same, [s for s in before if s[0] != "on late-init"])
+                self.assertEqual(sections[len(before):], [
+                    ("on early-init", ["setprop vendor.dsa.network_programs loading"]),
+                    ("on dsa-network-programs", ["setprop vendor.dsa.network_programs loaded"])])
+                # A libandroid_runtime without the wait: the programs come first, as Android has it.
+                late = dict(make_image.rc_sections(make_image.with_zygote_first(init_rc, False)))["on late-init"]
+                self.assertEqual(late, ["trigger late-fs", "trigger post-fs-data", *loads[android],
+                                        "trigger dsa-before-zygote", "trigger zygote-start",
+                                        "trigger early-boot", "trigger boot"])
+                once = make_image.with_zygote_first(init_rc, True)
+                self.assertEqual(make_image.with_zygote_first(once, True), once)
+        self.assertTrue(make_image.waits_for_network_programs(b"\0vendor.dsa.network_programs\0loading\0"))
+        self.assertFalse(make_image.waits_for_network_programs(b"\0loading\0"))
+        self.assertFalse(make_image.waits_for_network_programs(None))
+        with self.assertRaises(ValueError):
+            make_image.with_zygote_first("on late-init\n    trigger boot\n", True)
+
+    def test_nfr5_no_zygote_starts_before_the_networks_programs_without_the_wait(self):
+        policy = make_image.NETWORK_PROGRAMS_POLICY.read_bytes()
+        files = {
+            make_image.INIT_RC: make_image.with_zygote_first(self.ANDROID_17_INIT_RC, True).encode(),
+            "SYSTEM/lib64/libandroid_runtime.so": b"\0vendor.dsa.network_programs\0",
+            "SYSTEM/etc/selinux/plat_sepolicy.cil": policy,
+            make_image.VENDOR_PROPERTY_CONTEXTS: make_image.update_vendor_property_contexts("").encode(),
+        }
+        problems = lambda changed: make_image.zygote_first_problems(list(changed), changed.__getitem__)  # noqa: E731
+        self.assertEqual(problems(files), [])
+        for name, data in [("SYSTEM/lib64/libandroid_runtime.so", b"published"),
+                           ("SYSTEM/etc/selinux/plat_sepolicy.cil", b"(type a)"),
+                           (make_image.VENDOR_PROPERTY_CONTEXTS, b"\n"),
+                           (make_image.INIT_RC, files[make_image.INIT_RC].replace(
+                               b"    trigger dsa-network-programs\n", b"")),
+                           (make_image.INIT_RC, files[make_image.INIT_RC].replace(
+                               b"    setprop vendor.dsa.network_programs loaded\n", b""))]:
+            self.assertEqual(len(problems(dict(files, **{name: data}))), 1, (name, problems(dict(files, **{name: data}))))
+        # The published build's order needs none of it.
+        self.assertEqual(problems({make_image.INIT_RC: self.ANDROID_17_INIT_RC.encode()}), [])
 
     def test_fr37_widevine_is_laid_over_vendor_apex_only_when_the_host_says_it_is_installed(self):
         rc = make_image.WIDEVINE_EARLY_RC.read_text()
@@ -9492,7 +9765,16 @@ on post-fs-data
         # /vendor/apex. A boot after removal removes the certificates.
         late = self._sections((Path(make_image.__file__).with_name("dsa-widevine.rc")).read_text())
         self.assertFalse([c for _, commands in late for c in commands if c.startswith("mount ")])
-        self.assertIn(make_image.WIDEVINE_RESET, dict(late)[make_image.WIDEVINE_OFF_TRIGGER])
+        # The host says "off" at every boot without the module, so the removal runs beside the
+        # rest of the start; the folder is there again, labelled, before class hal.
+        script = make_image.rc_sections((Path(make_image.__file__).with_name("dsa-widevine.rc")).read_text())
+        self.assertEqual(dict(script)[make_image.WIDEVINE_OFF_TRIGGER], make_image.WIDEVINE_RESET_START)
+        self.assertEqual(dict(script)[make_image.WIDEVINE_RESET], make_image.WIDEVINE_RESET_OPTIONS)
+        self.assertEqual(dict(script)["on early-boot && property:ro.boot.dsa.widevine=off"],
+                         ["wait_for_prop init.svc.dsa_widevine_reset stopped",
+                          "mkdir /data/vendor/mediadrm 0770 media mediadrm",
+                          "restorecon_recursive /data/vendor/mediadrm"])
+        self.assertFalse([c for _, commands in script for c in commands if c.startswith("exec")])
 
     def test_fr37_vold_leaves_widevines_mounts_alone_when_it_starts(self):
         # Image test run 47263986256 (develop 1ffe2179d, Android 17, x86_64): with the module at
@@ -9588,7 +9870,8 @@ on post-fs-data
     def test_fr37_the_image_splices_widevine_into_init_rc(self):
         with tempfile.TemporaryDirectory() as tmp, self._modify(Path(tmp)) as archive:
             init_rc = archive.read(make_image.INIT_RC).decode()
-        self.assertEqual(init_rc, make_image.with_widevine_early(self.ANDROID_17_INIT_RC))
+        self.assertEqual(init_rc, make_image.with_zygote_first(make_image.with_work_beside(
+            make_image.with_self_tests_beside(make_image.with_widevine_early(self.ANDROID_17_INIT_RC))), False))
         self.assertIn(make_image.WIDEVINE_OVERLAY, init_rc)
 
     def test_fr37_the_image_carries_widevines_policy_ahead_of_any_install(self):
@@ -11888,10 +12171,15 @@ class HostCertificatesImageTests(KeyMintKeyImageTests):
         for option in ["user system", "group system", "oneshot", "disabled"]:
             self.assertIn(option, service)
         script = (self.HERE / "dsa-cacerts.rc").read_text()
-        block = self._block(script, "on post-fs-data\n")
-        self.assertEqual(block, [line.strip() for line in make_image.CACERTS_SCRIPT])
-        # The copy is made before either bind, so the binds find whole folders.
-        self.assertLess(script.index("exec_start dsa_cacerts_setup"), script.index("    mount none"))
+        # init goes on while the certificates are copied, and waits for the copy, which ends in
+        # "stopped" whatever came of it, before either bind, so the binds find whole folders.
+        early = self._block(script, "on post-fs-data\n")
+        late = self._block(script, "on dsa-before-zygote\n")
+        self.assertEqual(early + late, [line.strip() for line in make_image.CACERTS_SCRIPT])
+        self.assertEqual(early[-1], "start dsa_cacerts_setup")
+        self.assertNotIn("exec_start", script)
+        self.assertEqual(late[1], "wait_for_prop init.svc.dsa_cacerts_setup stopped")
+        self.assertTrue(all(line.startswith("mount none ") for line in late[2:]), late)
         with tempfile.TemporaryDirectory() as tmp, self._modify(Path(tmp)) as archive:
             names = archive.namelist()
             self.assertEqual(make_image.cacerts_problems(names, archive.read), [])
@@ -11900,6 +12188,44 @@ class HostCertificatesImageTests(KeyMintKeyImageTests):
                           archive.read(make_image.SYSTEM_FS_CONFIG).decode().splitlines())
             self.assertIn(make_image.CACERTS_CONTEXT,
                           archive.read("VENDOR/etc/selinux/vendor_file_contexts").decode().splitlines())
+
+    # What late-init does from /data on, in Android 16 and in Android 17.
+    LATE_INIT_BY_ANDROID = {
+        "16": "on late-init\n    trigger late-fs\n    trigger post-fs-data\n    trigger load-bpf-programs\n"
+              "    trigger bpf-progs-loaded\n    trigger zygote-start\n    trigger boot\n",
+        "17": "on late-init\n    trigger late-fs\n    trigger post-fs-data\n    trigger load-bpf-programs\n"
+              "    trigger zygote-start\n    trigger boot\n",
+    }
+
+    def test_fr28_the_binds_come_before_the_zygote_in_every_android_release(self):
+        supported = json.loads((Path(make_image.__file__).parents[2] / "android-versions.json").read_text())
+        self.assertEqual(sorted(self.LATE_INIT_BY_ANDROID), sorted(str(m) for m in supported["supported_majors"]))
+        with tempfile.TemporaryDirectory() as tmp, self._modify(Path(tmp)) as archive:
+            files = {name: archive.read(name) for name in archive.namelist()}
+        for android, late_init in self.LATE_INIT_BY_ANDROID.items():
+            with self.subTest(android=android):
+                files[make_image.INIT_RC] = make_image.with_zygote_first(late_init, True).encode()
+                self.assertEqual(make_image.cacerts_problems(list(files), files.__getitem__), [])
+                files[make_image.INIT_RC] = late_init.encode()
+                self.assertTrue(any("in that order" in p for p in
+                                    make_image.cacerts_problems(list(files), files.__getitem__)))
+
+    def test_nfr5_a_service_init_cannot_start_holds_no_boot(self):
+        # init says "running" and "stopped" of a service it started and nothing of one it could
+        # not, so each wait for a service of ours follows a "stopped" the script said itself.
+        folder = Path(make_image.__file__).parent
+        waits = 0
+        for script in sorted(folder.glob("*.rc")):
+            sections = make_image.rc_sections(script.read_text())
+            waits += sum(c.startswith("wait_for_prop init.svc.dsa_") for _, commands in sections for c in commands)
+            self.assertEqual(make_image.endless_waits(script.name, sections), [])
+        self.assertEqual(waits, 2)
+        for text in ["on a\n    start dsa_x\non b\n    wait_for_prop init.svc.dsa_x stopped\n",
+                     "on a\n    start dsa_x\n    setprop init.svc.dsa_x stopped\n"
+                     "on b\n    wait_for_prop init.svc.dsa_x stopped\n"]:
+            problems = make_image.endless_waits("x.rc", make_image.rc_sections(text))
+            self.assertEqual(len(problems), 1, problems)
+            self.assertIn("for ever", problems[0])
 
     def test_fr28_apps_read_the_certificate_folder_android_chooses(self):
         # The bind under /apex reaches the zygote's mount namespace, so apps read the copy there
@@ -12456,6 +12782,12 @@ class SlimSystemServerTests(unittest.TestCase):
         # The agent stays the home app; only its pages are no longer locked.
         agent = (Path(__file__).parent.parent / "agent/src/main/AndroidManifest.xml").read_text()
         self.assertIn("android.intent.category.HOME", agent)
+
+    def test_nfr4_no_boot_animation_is_drawn_on_a_screen_no_window_shows(self):
+        for vendor in (False, True):
+            props = make_image.edit_props("debug.sf.nobootanimation=0\n", vendor=vendor).splitlines()
+            self.assertEqual([p for p in props if p.startswith("debug.sf.nobootanimation=")],
+                             ["debug.sf.nobootanimation=1"])
 
     def test_nfr1_foreground_heaps_keep_less_free_space_without_lowering_their_limits(self):
         # ART multiplies a foreground heap's free space by this plus one: 3 by default, 2 here.

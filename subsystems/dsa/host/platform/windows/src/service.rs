@@ -785,9 +785,9 @@ fn serve_android(
     })
 }
 
-/// Starts the maker of the system disks the kernel boots from: it keeps the uncompressed copy of
-/// the current image's system disk in the machine's `kernel-disks` folder, made in the
-/// background after the image was installed or downloaded and checked.
+/// Starts the maker of the system disks the kernel boots from: it keeps the uncompressed system
+/// disk of each image in the machine's `kernel-disks` folder, made in the background after the image
+/// was installed or downloaded, and checked.
 fn start_kernel_disks(
     config: &HostConfig,
     updates: Option<&Updates>,
@@ -1127,7 +1127,7 @@ fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result
     // The system disk of a new image is made as soon as the image is there, in the background,
     // before the next start of Android needs it.
     if let Some(updates) = &updates {
-        kernel_disks.follow(&updates.store);
+        kernel_disks.keep_only_copies(&updates.store);
     }
     if let (Some(updates), Some(settings)) = (&updates, config.update.clone()) {
         let check = UpdateCheck {

@@ -25,7 +25,7 @@ default is x86_64. The arm64 guest runs no 32-bit ARM code, because the target h
 | `dsa-memory.rc` | Tunes the kernel's memory settings, keeps the base device's zram off, and hands the kernel's drivers the memory the host shares |
 | `dsa-display.rc` | Starts SurfaceFlinger, and so every app, at the density the boot names (the user's main monitor's) |
 | `dsa-channel-manifest.xml` | The vendor manifest entry declaring the daemon's binder service |
-| `dsa-trace.rc` | Turns on main thread timing in every app when the input trace is on |
+| `dsa-trace.rc` | Turns on main thread timing in every app when the input trace is on, and marks the steps of a start for a kernel program made to be tested |
 | `dsa-arm-translation.rc`, `arm-translation-on.prop`, `arm-translation-off.prop` | Use an ARM translation package (the one the user installed, or the image's default one), only on a boot the host marks (`../arm-translation/README.md`) |
 | `dsa-gapps.rc`, `gapps-on.prop`, `gapps-off.prop` | Lay the Google apps the user installed (`dsa gapps install`) over the app and configuration folders of `/product` and `/system_ext`, only on a boot the host marks |
 | `dsa-app-memory.rc`, `app-compile.sh` | Take, as the shell, an app an earlier version compiled with `speed` back to `speed-profile`, once, when the agent asks (`sepolicy/app-memory.cil`) |
@@ -406,6 +406,9 @@ aapt2 from the Android SDK's build-tools for the system screen overlays.
   the policy before anything is installed. `check-image.py` checks both.
 - Cuttlefish's `seriallogging.rc` is removed. Its logger writes to a virtio console Hyper-V
   does not have, and init would restart it every five seconds for as long as the guest runs.
+- Nothing loads kernel modules: `kcmdlinemodprobe.rc` is removed, and Cuttlefish's
+  `init.cutf_cvm.rc` keeps everything but its module loads. The guest's kernel has everything built
+  in and takes none, and init waited for each of them at every start.
 - `sepolicy/memory.cil` lets the audio HAL and the software codecs share memory through
   memfds. Refused, each falls back to an ashmem device the kernel does not have, and audio
   policy never starts. It also lets the media services' memfds reach apps and each other: an audio
@@ -486,8 +489,9 @@ aapt2 from the Android SDK's build-tools for the system screen overlays.
   company proxy's) become system certificates, beside Android's own. Android reads its system
   certificates from `/apex/com.android.conscrypt/cacerts` and `/system/etc/security/cacerts`,
   which are read only. `dsa-cacerts.rc` makes the tmpfs folder `/dev/dsa_cacerts` at
-  post-fs-data, has `dsa-channeld --cacerts-setup` copy both folders into it, and binds each
-  copy over the original before the zygote starts, so every app's mount namespace has them.
+  post-fs-data and has `dsa-channeld --cacerts-setup` copy both folders into it while init goes
+  on. At dsa-before-zygote, right before the zygote starts, it waits for the copy to be done and binds
+  each over the original, so every app's mount namespace has them.
   The daemon then writes each root the host sends there, named as Android names its own
   (`<subject hash>.<n>`), and takes away those the host no longer names, or all of them when
   the user turns the setting off. It lists what it added in `/dev/dsa_cacerts/host-added`, so

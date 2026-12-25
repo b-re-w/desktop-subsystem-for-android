@@ -4,6 +4,9 @@
 //! Every thread counts in its channel ([`dsx_syscall::channel::counts`]), and here is what each
 //! had counted when it was asked before. So whoever wants to know what one tap costs asks once,
 //! taps, and asks again: what is said then is the tap's, and what ran beside it.
+//!
+//! The guest asks as well, with a line in its kernel's messages ([`Marks`]): how far its start is
+//! only the guest knows.
 
 use dsx_syscall::channel::counts::{Counts, Sum, Work, KINDS};
 use std::collections::BTreeMap;
@@ -370,6 +373,35 @@ impl Burst {
     }
 }
 
+/// What a line of the kernel's messages holds before the name of a mark.
+const MARK: &str = "spent at ";
+
+/// Finds the marks in what the kernel writes: the lines with [`MARK`] in them, whose rest is the
+/// mark's name.
+#[derive(Default)]
+pub struct Marks {
+    /// The line the kernel has not ended yet.
+    line: Vec<u8>,
+}
+
+impl Marks {
+    /// The marks of the lines that `text`, the kernel's next bytes, ends.
+    pub fn of(&mut self, text: &[u8]) -> Vec<String> {
+        let mut marks = Vec::new();
+        for piece in text.split_inclusive(|&byte| byte == b'\n') {
+            self.line.extend_from_slice(piece);
+            if piece.ends_with(b"\n") {
+                let line = String::from_utf8_lossy(&self.line);
+                if let Some((_, name)) = line.split_once(MARK) {
+                    marks.push(name.trim_end().to_string());
+                }
+                self.line.clear();
+            }
+        }
+        marks
+    }
+}
+
 /// Sums as a line of text. Times are in microseconds.
 struct Told<'a>(&'a Counts);
 
@@ -584,6 +616,17 @@ mod tests {
         assert!(!second.contains("views made"), "{second}");
         assert!(second.contains(", 1 waited "), "{second}");
         channel.close();
+    }
+
+    #[test]
+    fn nfr4_the_guest_marks_how_far_its_start_is_in_the_kernels_messages() {
+        let mut marks = Marks::default();
+        assert_eq!(marks.of(b"[ 1.5] init: started\n[ 2.0] spent"), [""; 0]);
+        assert_eq!(marks.of(b" at zygote: 13160"), [""; 0]);
+        assert_eq!(
+            marks.of(b"\r\n[ 3.0] other\n[ 4.0] spent at ready\n[ 5"),
+            ["zygote: 13160", "ready"]
+        );
     }
 
     #[test]

@@ -107,6 +107,7 @@ mod windows_host {
                          dsa-hostd undo-firewall-rules <folder> | \
                          dsa-hostd remove-firewall-rules <folder> | \
                          dsa-hostd install-image <folder> [<config.json>] | \
+                         dsa-hostd ready-image <config.json> | \
                          dsa-hostd check-setup <folder> [<config.json>]";
 
     fn build() -> String {
@@ -265,6 +266,9 @@ mod windows_host {
             }
             [mode, folder] if mode == "check-setup" => check_setup(folder, None),
             [mode, folder, config] if mode == "check-setup" => check_setup(folder, Some(config)),
+            // The installer runs it once its files are in place: the image it brought is ready to
+            // start, and its compressed system disk is gone.
+            [mode, config] if mode == "ready-image" => ready_image(config),
             [mode, folder] if mode == "install-image" => install_image(folder, None),
             [mode, folder, config] if mode == "install-image" => {
                 install_image(folder, Some(config))
@@ -314,6 +318,23 @@ mod windows_host {
         .map_err(|e| e.to_string())?;
         println!("{} {}", list.version, path.display());
         Ok(())
+    }
+
+    /// Makes the system disk of the image the installed package brought
+    /// (`dsa_host_core::direct_mapped_disk::worker::ready_installed_image`).
+    fn ready_image(config: &str) -> Result<(), String> {
+        let config = read_config(config)?;
+        let image = config
+            .bundled_image
+            .as_ref()
+            .or(config.first_image.as_ref());
+        let (Some(root), Some(image)) = (&config.images_dir, image) else {
+            return Ok(());
+        };
+        let say = |line: &str| eprintln!("{line}");
+        let disks =
+            dsa_host_windows::hosted_disks::open(&config.machine_root().kernel_disks(), &say);
+        dsa_host_core::direct_mapped_disk::worker::ready_installed_image(&disks, root, image, &say)
     }
 
     /// Installs the Android image in `folder` into the image store the service boots from,

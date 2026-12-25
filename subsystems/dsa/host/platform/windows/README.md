@@ -147,7 +147,7 @@ that builds their paths. The settings app and the installer follow the same layo
 | `settings\` | the settings users change in DSA Settings, and widget placements |
 | `logs\` | `dsa-hostd.log`, each user's Android console, `android-<SID>.log` (what the kernel prints, at most 2 MiB a boot), and `virtualization-fix.log` (what `dsa virtualization fix` changed) |
 | `tmp\` | a folder of its own for each start of a kernel, with the boot's first files, which hold the boot's secret; it goes once the kernel has read them. SYSTEM and Administrators only, and each start's kernel is let into its own folder alone |
-| `kernel-disks\` | the uncompressed copy of the current image's system disk, `<version>.img`, which the kernel boots from (see "The system disk" below); SYSTEM writes, users read |
+| `kernel-disks\` | the system disk of each image, `<version>.img`, uncompressed, which the kernel boots from (see "The system disk" below); SYSTEM writes, users read |
 | `users\<SID>\` | what the service writes for each user: `addons\addons.vhd`, in a folder of its own that the kernel is let into, the add-ons the user installed (the Google apps, an ARM translation package), with a change waiting in `addons.vhd.next` for the next start of Android, `verified-boot.json`, the hashes of the image files it checked, and `crash\`, what is kept of the boots of their Android that ended (below). SYSTEM and Administrators write, the user reads |
 
 | Each user (`%LOCALAPPDATA%\DSA`) | |
@@ -178,7 +178,7 @@ and each app's AppUserModelID, and each app's entry in the user's list of instal
   `users\<SID>\zram-backing.vhd`, and the same two disks beside a disk kept under `data_dir`.
   What is not there is not looked for again until the next start.
 - Uninstalling removes the image store, the downloaded setup files, the settings, the logs,
-  the `tmp` folder and the `kernel-disks\` copies of the system disk (`dsa-hostd
+  the `tmp` folder and the system disks in `kernel-disks\` (`dsa-hostd
   remove-images`, `remove-updates` and `remove-machine-data`). For every user, signed in or
   not, it removes everything in their DSA folder except their Android data: `kernel-disk\`,
   `android.vhdx` with the records kept with it (`android.image-version`,
@@ -952,20 +952,26 @@ What keeps the number small:
 ### The system disk
 
 The published images compress their read-only partitions, which keeps each download under
-GitHub's 2 GiB a file, and a compressed file cannot be mapped. So after an image is installed
-or downloaded and checked, the service makes the disk the kernel boots from itself, on the PC:
-a copy of the image's `system.vhdx` with every erofs partition uncompressed, as a raw disk, in
-the machine's `kernel-disks\<version>.img`. It runs in the background at Windows' lowest
-priority, resumes where a stopped run left off, and logs its progress. Copies of images that
-are not the current one are removed.
+GitHub's 2 GiB a file, and a compressed file cannot be mapped. So the disk the kernel boots
+from is made on the PC, once: the image's `system.vhdx` with every erofs partition
+uncompressed, as a raw disk, in the machine's `kernel-disks\<version>.img`. The compressed disk
+is removed then, and `system.place.json` in the image's folder says where its disk is, so each
+image has one system disk on the PC. The disk goes when its image does; the image before the
+current one keeps its own for as long as Android may go back to it.
 
-- The copy is checked, not trusted: the image build makes the same copy and records its
-  SHA-256 in `image.json`, which the signed release list covers, and the service compares the
-  copy with it before a boot uses it. A copy that does not match is made again.
+- The installer makes it for the image it brings, before the service starts (`dsa-hostd
+  ready-image`). For a downloaded image the service does, in the background at Windows' lowest
+  priority, before the image becomes the current one. So no start of Android waits for it. A run
+  that was stopped is resumed, and one that a start does wait for uses several threads.
+- The disk is checked, not trusted: the image build makes the same one and records its SHA-256
+  in `image.json`, which the signed release list covers, and the service compares the disk with
+  it before the first start of Android in each of its runs. A disk that does not match is not
+  booted: the service says why, removes the image and downloads it again, also where updates
+  are turned off, since there is no image to start. Apps and their data stay. Repairing DSA in
+  Windows' settings brings the installer's image back without a download.
 - The host is the guest's bootloader: before each start it checks the image's first files and
-  the copy it is about to boot, and tells the guest how it was booted. The kernel reads nothing
-  but the copy, so a start waits for the copy to be made, and a copy that does not pass stops
-  the start.
+  the disk it is about to boot, and tells the guest how it was booted. The kernel reads nothing
+  but that disk.
 - Only SYSTEM writes the folder. Users read it, since each user's kernel opens the copy as that
   user, read only, and administrators may read and delete it.
 

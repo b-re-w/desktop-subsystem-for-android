@@ -743,6 +743,16 @@
                       Execute="deferred"
                       Impersonate="no"
                       Return="ignore" />
+        <!-- An image comes with its system disk compressed, and Android runs from the uncompressed
+             one: it is made here, before the service starts, so no start of Android waits for it, and
+             the compressed one goes. After a repair, which brings the compressed one back, the disk
+             is checked, and made again when it is damaged. What fails here the service does. -->
+        <CustomAction Id="ReadyImage"
+                      FileRef="HostdExe"
+                      ExeCommand="ready-image &quot;[DATAFOLDER]dsa-hostd.json&quot;"
+                      Execute="deferred"
+                      Impersonate="no"
+                      Return="ignore" />
         <CustomAction Id="RemoveUpdates"
                       FileRef="HostdExe"
                       ExeCommand="remove-updates &quot;[DATAFOLDER]updates&quot;"
@@ -819,6 +829,13 @@
              already removed. Not on an upgrade or repair, whose data belongs to the version that
              stays. -->
         <CustomAction Id="RollbackMachineData"
+                      BinaryRef="StopProgramsHost"
+                      ExeCommand="remove-machine-data &quot;[DATAFOLDER]&quot;"
+                      Execute="rollback"
+                      Impersonate="no"
+                      Return="ignore" />
+        <!-- The same for the system disk ReadyImage makes, before RollbackMachineData is due. -->
+        <CustomAction Id="RollbackReadyImage"
                       BinaryRef="StopProgramsHost"
                       ExeCommand="remove-machine-data &quot;[DATAFOLDER]&quot;"
                       Execute="rollback"
@@ -1031,6 +1048,10 @@
                  installation ends with 3010 and setup.exe asks. -->
             <Custom Action="EnableVirtualization" After="WriteRegistryValues" Condition="DSA_ENABLE_VIRTUALIZATION AND DSA_ENABLE_VIRTUALIZATION &lt;&gt; &quot;0&quot; AND NOT UPGRADINGPRODUCTCODE AND $DsaExe=3 AND NOT RollbackDisabled" />
             <Custom Action="EnableVirtualizationNow" After="EnableVirtualization" Condition="DSA_ENABLE_VIRTUALIZATION AND DSA_ENABLE_VIRTUALIZATION &lt;&gt; &quot;0&quot; AND NOT UPGRADINGPRODUCTCODE AND $DsaExe=3 AND RollbackDisabled" />
+            <?ifdef ImageVersion ?>
+            <Custom Action="ReadyImage" Before="RollbackMachineData" Condition="$HostdExe=3" />
+            <Custom Action="RollbackReadyImage" Before="ReadyImage" Condition="NOT Installed AND NOT WIX_UPGRADE_DETECTED AND $HostdExe=3" />
+            <?endif?>
             <!-- A first installation that rolls back removes what the service it started wrote.
                  Scheduled just before StartServices, so in the rollback they run after the
                  service has been stopped and before it is removed. -->

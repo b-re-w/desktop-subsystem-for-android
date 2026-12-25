@@ -324,6 +324,7 @@ mod tests {
                 bytes: 2304 << 20,
                 sha256: "ab".repeat(32),
                 super_bytes: 2048 << 20,
+                pieces_sha256: None,
             },
             verified_partitions: vec!["odm".into()],
             hosted_fstab_suffix: Some("dsa_hosted".into()),

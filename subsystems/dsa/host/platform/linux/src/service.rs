@@ -268,20 +268,10 @@ fn start_direct_mapped(
     if !config.direct_mapped_images && config.kernel_process.is_none() {
         return None;
     }
-    let folder = config.machine_dir.join("direct-mapped");
-    if let Err(why) = std::fs::create_dir_all(&folder) {
-        eprintln!(
-            "{build}: direct-mapped: creating {}: {why}",
-            folder.display()
-        );
-    }
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755));
-    }
+    let store = open_system_disks(config, build);
     let (config, updates, log_build) = (config.clone(), updates.cloned(), build.to_string());
     Some(DirectMappedImages::start(
-        Store::raw(folder),
+        store,
         Box::new(move || {
             let CurrentImage { dir, version, .. } = current_image(
                 updates.as_ref().map(|u| u.store.as_ref()),
@@ -295,6 +285,40 @@ fn start_direct_mapped(
         Box::new(lower_this_thread),
         Arc::new(move |line: &str| eprintln!("{log_build}: {line}")),
     ))
+}
+
+/// The uncompressed system disks, in the machine's folder.
+fn open_system_disks(config: &HostConfig, build: &str) -> Store {
+    let folder = config.machine_dir.join("direct-mapped");
+    if let Err(why) = std::fs::create_dir_all(&folder) {
+        eprintln!(
+            "{build}: direct-mapped: creating {}: {why}",
+            folder.display()
+        );
+    }
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755));
+    }
+    Store::raw(folder)
+}
+
+/// Makes the system disk of the image the installed package brought, before the service is started
+/// with it (`dsa_host_core::direct_mapped_disk::worker::ready_installed_image`).
+pub fn ready_image(config: &HostConfig, build: &str) -> Result<(), String> {
+    let (Some(root), Some(image), Some(_)) = (
+        &config.images_dir,
+        &config.first_image,
+        &config.kernel_process,
+    ) else {
+        return Ok(());
+    };
+    dsa_host_core::direct_mapped_disk::worker::ready_installed_image(
+        &open_system_disks(config, build),
+        root,
+        image,
+        &|line: &str| eprintln!("{build}: {line}"),
+    )
 }
 
 /// Checks the raw copy of the current image's system disk byte by byte, in the background at
@@ -868,7 +892,11 @@ pub fn serve(config: HostConfig, build: &str, stop_signal: Stop) -> Result<(), S
     // The direct-mapped system disk of a new image is made as soon as the image is there, in
     // the background, before the next start of Android needs it.
     if let (Some(images), Some(updates)) = (&direct_mapped, &updates) {
-        images.follow(&updates.store);
+        if config.kernel_process.is_some() {
+            images.keep_only_copies(&updates.store);
+        } else {
+            images.follow(&updates.store);
+        }
     }
     if config.kernel_process.is_none() {
         check_raw_system_disk(&config, updates.as_ref(), build);

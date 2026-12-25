@@ -274,7 +274,7 @@ fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, S
         )
     };
     if let Some(updates) = &shared.updates {
-        images.follow(&updates.store);
+        images.keep_only_copies(&updates.store);
     }
     let next_boot = dsa_host_core::kernel_boot::HostedBoot {
         id: name.to_string(),

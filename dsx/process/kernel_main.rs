@@ -750,7 +750,7 @@ fn take_orders(guests: &'static crate::guests::Guests) {
 }
 
 /// The whole life of the kernel's process that `program` names: the code it is to end with.
-pub fn run(program: &Kernel<'_>) -> u32 {
+pub fn run(program: &Kernel<'_>, test_words: &str) -> u32 {
     use crate::guests::Guests;
     use dsx_kernel::start::{host_refused, run_image, Connect, Ended, Options, StartError};
     use std::io::Write;
@@ -854,6 +854,10 @@ pub fn run(program: &Kernel<'_>) -> u32 {
         .first()
         .map(|line| line.to_string_lossy().into_owned())
         .unwrap_or_default();
+    let command_line = match cfg!(feature = "settle-dump") {
+        true => format!("{command_line} {test_words}"),
+        false => command_line,
+    };
     let read = |path: &std::ffi::OsStr| {
         std::fs::read(path).map_err(|why| format!("{}: {why}", path.to_string_lossy()))
     };
@@ -929,9 +933,18 @@ pub fn run(program: &Kernel<'_>) -> u32 {
         }),
         last_lines,
     };
+    #[cfg(feature = "settle-dump")]
+    let mut marks = crate::spent_since::Marks::default();
+    #[cfg(feature = "settle-dump")]
+    let (marked, spent_at) = std::sync::mpsc::channel::<String>();
     // Each piece is written through at once, so what the kernel said last is not lost if it
     // takes the process down.
     let mut show = |text: &[u8]| {
+        // The kernel writes this and has to go on, so another thread looks.
+        #[cfg(feature = "settle-dump")]
+        for mark in marks.of(text) {
+            let _ = marked.send(mark);
+        }
         let mut out = std::io::stdout().lock();
         let _ = out.write_all(text);
         let _ = out.flush();
@@ -963,14 +976,28 @@ pub fn run(program: &Kernel<'_>) -> u32 {
     if let Some(place) = memory_place {
         answer_kernel_memory(place, connect, build, move || kernel_memory(guests), rules);
     }
-    host::tell_memory_when_asked(Box::new(move || {
-        #[cfg(feature = "settle-dump")]
+    #[cfg(feature = "settle-dump")]
+    let say_spent = move || {
         guests.say_spent(|| {
             let told = dsx_kernel::start::census(CENSUS_WAIT).unwrap_or_default();
             (told.processes.into_iter())
                 .map(|process| (process.space, (process.pid, process.name)))
                 .collect()
-        });
+        })
+    };
+    #[cfg(feature = "settle-dump")]
+    std::thread::Builder::new()
+        .name("kernel spent marks".into())
+        .spawn(move || {
+            for mark in spent_at {
+                eprintln!("spent: until {mark}");
+                say_spent();
+            }
+        })
+        .ok();
+    host::tell_memory_when_asked(Box::new(move || {
+        #[cfg(feature = "settle-dump")]
+        say_spent();
         let held = guests.memory();
         eprintln!(
             "memory: the kernel's own {} KiB, shared with guest processes {} KiB, \
