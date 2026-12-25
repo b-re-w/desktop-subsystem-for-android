@@ -65,6 +65,22 @@ class ProcessAppPatchTests(unittest.TestCase):
                 self.assertNotIn("mNiceName", added(text, CONNECTION))
                 self.assertIn('"--package-name="', added(text, LOOP))
 
+    def test_nfr5_a_framework_without_the_method_still_starts(self):
+        # The image may carry the published framework.jar beside the patched library. A method of
+        # the table that the class does not declare aborts the zygote.
+        for android in VERSIONS:
+            with self.subTest(android):
+                text = patch(android)
+                native = added(text, NATIVE)
+                declared = re.search(r"static native void (\w+)\(String \w+, boolean \w+\);",
+                                     added(text, "core/java/com/android/internal/os/Zygote.java"))
+                self.assertIsNotNone(declared)
+                self.assertEqual(1, native.count(f'"{declared.group(1)}"'))
+                self.assertRegex(native, r'kDsaMethod = \{\s+"' + declared.group(1)
+                                 + r'", "\(Ljava/lang/String;Z\)V",')
+                self.assertRegex(native, r"if \(env->RegisterNatives\(gZygoteClass, &kDsaMethod, 1\) "
+                                 r"!= JNI_OK\) \{\s+env->ExceptionClear\(\);")
+
     def test_fr37_an_apps_zygote_is_the_apps(self):
         self.assertIn("mAppInfo.packageName", added(patch("android16"), "core/java/android/os/AppZygote.java"))
         self.assertIn("unused.packageName", added(patch("android17"), PROCESS))
