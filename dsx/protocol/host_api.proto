@@ -665,10 +665,13 @@ message EndDrag {
 // the host's latest text and gives it to the Android when it is next ready.
 message WatchClipboard {}
 
-// Asks for the program an app's window runs from, and the process it is to be a child of. The
-// window manager asks before it opens a window of an app that has none (OpenedAppProgram).
+// Asks for the program an app's window runs from (OpenedAppProgram). The window manager asks for
+// each installed app, for its shortcuts, and before it opens a window of an app that has none.
 message OpenAppProgram {
   string package_name = 1;
+  // A window opens now: the process it is to be a child of is wanted too, and stays while the
+  // connection does.
+  bool for_window = 2;
 }
 
 // The answer to OpenAppProgram.
@@ -681,6 +684,9 @@ message OpenedAppProgram {
   uint64 parent = 2;
   // Why there is no program or no parent, for the log.
   string why = 3;
+  // Names the icon the program shows. The host's shell, which keeps icons by the program's file, is
+  // told when it is another than before.
+  string icon = 4;
 }
 
 // A window program that the user started says which app it is of, before it shows anything
