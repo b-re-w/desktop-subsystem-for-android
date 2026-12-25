@@ -171,6 +171,13 @@ static void clear_for_one(void *page)
 		clear_page(page);
 }
 
+#ifdef CONFIG_HOSTED_TEST_MEMORY
+void hosted_own_test_new(void *page)
+{
+	clear_for_one(page);
+}
+#endif
+
 unsigned long hosted_owners_there(void)
 {
 	unsigned long at, there = 0;
