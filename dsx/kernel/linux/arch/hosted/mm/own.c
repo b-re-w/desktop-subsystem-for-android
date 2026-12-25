@@ -256,6 +256,13 @@ void hosted_clear_page(void *page)
 }
 EXPORT_SYMBOL(hosted_clear_page);
 
+static atomic_long_t again = ATOMIC_LONG_INIT(0);
+
+unsigned long hosted_pieces_again(void)
+{
+	return atomic_long_read(&again);
+}
+
 /* Has the bytes of the page at `page` be in the kernel's memory, for good. */
 bool hosted_page_bring(const void *page)
 {
@@ -263,10 +270,14 @@ bool hosted_page_bring(const void *page)
 
 	if (!space_of(at))
 		return true;
-	if (!part_ready(at) && !hosted_commit(at, PAGE_SIZE))
-		return false;
+	if (!part_ready(at)) {
+		if (!hosted_commit(at, PAGE_SIZE))
+			return false;
+		atomic_long_inc(&again);
+	}
 	hosted_host->page_bring(at, current->thread.guest);
-	return true;
+	/* The piece may have been closed just before (away.c), and the host had no memory for it. */
+	return !hosted_page_elsewhere(page) || hosted_page_lost(page);
 }
 
 /* The same, and it waits for the host to have memory for them. */
