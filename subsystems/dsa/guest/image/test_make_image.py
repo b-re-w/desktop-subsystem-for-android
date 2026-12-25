@@ -6423,7 +6423,11 @@ class DeveloperModeTests(unittest.TestCase):
 
     def test_fr29_the_host_folders_are_mounted_through_a_property_only_the_daemon_sets(self):
         rc = (Path(__file__).with_name("dsa-channeld.rc")).read_text()
-        self.assertIn("on property:vendor.dsa.shares=* && property:sys.boot_completed=1\n    start dsa_sharemount", rc)
+        # A folder is made inside user 0's storage, which a screen lock keeps encrypted after the
+        # boot: the mounts are made when it opens, and never tried before.
+        triggers = [block.splitlines()[0] for block in rc.split("\n\n") if "\n    start dsa_sharemount" in block]
+        self.assertEqual(triggers, ["on property:vendor.dsa.shares=* && property:sys.boot_completed=1"
+                                    " && property:sys.user.0.ce_available=true"])
         self.assertIn("service dsa_sharemount /vendor/bin/dsa-channeld --share-mount", rc)
         self.assertIn("seclabel u:r:dsa_sharemount:s0", rc)
         contexts = make_image.update_vendor_property_contexts("")

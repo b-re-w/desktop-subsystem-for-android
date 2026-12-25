@@ -55,6 +55,26 @@ class SharedFoldersTest {
     }
 
     @Test
+    fun fr29_a_folder_is_looked_for_only_once_the_users_storage_opens() {
+        val opened = mutableListOf<() -> Unit>()
+        val locked = SharedFolders(
+            storage, { scanned += it }, scheduler, RecordingLog(), retryMillis = 1_000, tries = 3,
+            background = { it() }, whenStorageOpen = { opened += it },
+        )
+        locked.handle(sharing(true, "Documents"))
+        locked.handle(sharing(true, "Music"))
+        // Far past every look: the media provider does not run yet, so asking it would be lost.
+        scheduler.advance(60_000)
+        assertEquals(emptyList<File>(), scanned)
+
+        mount("Documents")
+        mount("Music")
+        opened.forEach { it() }
+        scheduler.advance(10_000)
+        assertEquals("what the host shares now, once", listOf("Music"), scanned.map { it.name })
+    }
+
+    @Test
     fun fr29_nothing_is_scanned_when_sharing_is_off_or_a_name_leaves_the_storage() {
         folders.handle(sharing(false, "Pictures"))
         folders.handle(sharing(true, "..", "a/b"))
