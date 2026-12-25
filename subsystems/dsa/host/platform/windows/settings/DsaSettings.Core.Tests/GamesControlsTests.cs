@@ -7,7 +7,19 @@ namespace Dsa.Settings.Core.Tests;
 internal sealed class ListedStream : ILogStream
 {
     private readonly string[] _lines;
-    public List<string> Asked { get; } = new();
+    private readonly List<string> _asked = new();
+
+    /// <summary>What was asked for so far. Two watches of a page may ask at the same moment.</summary>
+    public string[] Asked
+    {
+        get
+        {
+            lock (_asked)
+            {
+                return _asked.ToArray();
+            }
+        }
+    }
 
     public ListedStream(params string[] lines)
     {
@@ -18,7 +30,10 @@ internal sealed class ListedStream : ILogStream
         IReadOnlyList<string> args,
         [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancel)
     {
-        Asked.Add(string.Join(" ", args));
+        lock (_asked)
+        {
+            _asked.Add(string.Join(" ", args));
+        }
         foreach (var line in _lines)
         {
             await Task.Yield();
@@ -123,7 +138,7 @@ public class GamesControlsTests
         var controllers = vm.WatchControllersAsync(turns, stop.Token);
         var apps = vm.WatchAppsAsync(turns, stop.Token);
         static int Count(ListedStream stream, string args) => stream.Asked.Count(a => a == args);
-        for (var i = 0; i < 1000 && stream.Asked.Count < 2; i++)
+        for (var i = 0; i < 1000 && stream.Asked.Length < 2; i++)
         {
             await Task.Delay(10);
         }
