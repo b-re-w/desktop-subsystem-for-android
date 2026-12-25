@@ -45,6 +45,9 @@ pub struct Guest {
     pid: u32,
     /// Where the process's own pages are: the page at byte `at` of the pool is at `own_at + at`.
     own_at: u64,
+    /// Where the process's view of the pool is ([`Start::pool_at`]), or 0 when this process does not
+    /// know.
+    pool_at: u64,
     /// The pieces of the pool the process was given ([`Guest::give_piece`]), by where each is.
     pieces: Mutex<Pieces>,
     /// Counts the process among those the kernel let go of from when this goes until it ended.
@@ -434,7 +437,7 @@ impl Guest {
             )
             .map(|peer| (peer, tie))
         });
-        let ((peer, own_at, queue_piece), tie) = match handed {
+        let ((peer, [own_at, pool_at], queue_piece), tie) = match handed {
             Ok(handed) => handed,
             Err(error) => {
                 // A process that was not told what it is has nothing to run.
@@ -457,6 +460,7 @@ impl Guest {
             peer: Arc::new(peer),
             pid,
             own_at,
+            pool_at,
             pieces: Mutex::new(pieces),
             _left: None,
             _tie: tie,
@@ -790,6 +794,10 @@ impl crate::guests::Process for Guest {
         self.pieces().gone(piece, made)
     }
 
+    fn piece_shut(&self, piece: u64) -> Option<bool> {
+        (self.pool_at != 0).then(|| self.peer.take_piece(self.pool_at + piece))
+    }
+
     fn let_go(&self) -> bool {
         self.stops.apply();
         true
@@ -841,10 +849,15 @@ fn hand_over(
     (channel, control, stops, bell): (&Channel, &Channel, &Stops, &Bell),
     (changes_at, changes_pages): (u64, u64),
     kernel: [u64; 6],
-) -> Result<(Peer, u64, (u64, u64))> {
+) -> Result<(Peer, [u64; 2], (u64, u64))> {
     let peer = Peer::of(child)?;
     // The addresses take no memory: the process commits a page there when it is its own.
     let own_at = peer.reserve(pool.len())?;
+    let pool_at = match kernel[1] {
+        0 => 0,
+        // As much as it opens (`inside::pool`).
+        len => peer.reserve_pool(len.max(pool.len()))?,
+    };
     let piece = changes_at - changes_at % VIEW;
     if changes_at % VIEW + changes_pages * PAGE > VIEW {
         return Err(std::io::Error::other(
@@ -868,9 +881,10 @@ fn hand_over(
         changes_pages,
         own_at,
         barriers: 0,
+        pool_at,
         kernel,
         platform: Compartment::platform().map_err(std::io::Error::other)?,
     };
     input.write_all(start.to_line().as_bytes())?;
-    Ok((peer, own_at, (piece, made)))
+    Ok((peer, [own_at, pool_at], (piece, made)))
 }

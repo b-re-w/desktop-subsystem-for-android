@@ -245,16 +245,38 @@ impl Pool {
         Self::open_with_window(len, len)
     }
 
-    /// As [`Pool::open`], with addresses for all that its maker has there, `reach` bytes of them
-    /// ([`Pool::inside_len`]): the process can be given the pieces of the window's own memory too.
+    /// As [`Pool::open_with_window`], at the addresses from `at` that the maker reserved in this
+    /// process ([`crate::Peer::reserve_pool`]). The maker may take a piece away there by itself
+    /// ([`crate::Peer::take_piece`]) before this process does.
+    ///
+    /// # Safety
+    ///
+    /// `at` is where such `reach` bytes begin, which nothing else in this process uses.
     #[cfg(windows)]
-    pub fn open_with_window(len: u64, reach: u64) -> Result<Self> {
+    pub unsafe fn open_at(at: u64, len: u64, reach: u64) -> Result<Self> {
+        Self::check_reach(len, reach)?;
+        Ok(Self {
+            reach,
+            ..Self::over(host::Section::open_at(at as *mut u8, reach), len, 0)
+        })
+    }
+
+    #[cfg(windows)]
+    fn check_reach(len: u64, reach: u64) -> Result<()> {
         if reach < len || (reach > len && (len % VIEW != 0 || reach % VIEW != 0)) {
             return Err(Error::new(
                 ErrorKind::InvalidInput,
                 "what follows a pool begins and ends with a piece",
             ));
         }
+        Ok(())
+    }
+
+    /// As [`Pool::open`], with addresses for all that its maker has there, `reach` bytes of them
+    /// ([`Pool::inside_len`]): the process can be given the pieces of the window's own memory too.
+    #[cfg(windows)]
+    pub fn open_with_window(len: u64, reach: u64) -> Result<Self> {
+        Self::check_reach(len, reach)?;
         Ok(Self {
             reach,
             ..Self::over(host::Section::open(reach)?, len, 0)

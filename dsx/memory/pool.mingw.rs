@@ -144,6 +144,16 @@ unsafe impl Send for Section {}
 // SAFETY: as above.
 unsafe impl Sync for Section {}
 
+/// Whether the addresses at `at` are taken with nothing mapped there.
+fn is_reserved(at: *const u8) -> bool {
+    // SAFETY: the structure is plain data, and zero is a valid value of it.
+    let mut there: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of_val(&there);
+    // SAFETY: the call only looks, and writes `there`, whose size it is told.
+    let done = unsafe { VirtualQuery(at.cast(), &mut there, size) };
+    done != 0 && there.State == MEM_RESERVE
+}
+
 /// A placeholder of `len` bytes at a multiple of `block` that the system chooses. `block` is a
 /// power of two and at least [`VIEW`], which is what the system aligns to by itself.
 fn reserve(len: usize, block: u64) -> Result<*mut u8> {
@@ -258,15 +268,20 @@ impl Section {
 
     /// Addresses for a pool of `len` bytes that another process made, with no piece yet.
     pub(crate) fn open(len: u64) -> Result<Self> {
-        Ok(Self {
-            base: reserve(len as usize, VIEW)?,
+        Ok(Self::open_at(reserve(len as usize, VIEW)?, len))
+    }
+
+    /// As [`Section::open`], in the placeholder of `len` bytes at `base`.
+    pub(crate) fn open_at(base: *mut u8, len: u64) -> Self {
+        Self {
+            base,
             code: false,
             len,
             ready: None,
             pieces: Mutex::default(),
             pinned: Mutex::default(),
             room: None,
-        })
+        }
     }
 
     pub(crate) fn show_file(
@@ -327,7 +342,11 @@ impl Section {
         // SAFETY: a view of this section begins there, and nobody reaches it by the callers'
         // contracts.
         if unsafe { UnmapViewOfFile2(GetCurrentProcess(), view, MEM_PRESERVE_PLACEHOLDER) } == 0 {
-            return Err(Error::last_os_error());
+            let why = Error::last_os_error();
+            // The maker may have taken the view away already ([`crate::Peer::take_piece`]).
+            if self.ready.is_some() || !is_reserved(self.at(part)) {
+                return Err(why);
+            }
         }
         let before = pieces.range(..part).next_back();
         let from = before.map_or(0, |(&other, _)| other + 1);

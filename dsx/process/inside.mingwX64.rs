@@ -36,9 +36,18 @@ pub(super) fn compartment(kernel: &[u64; 6]) -> Result<Compartment, Failure> {
     Ok(Compartment::resting(SyscallTrap::Target)?)
 }
 
-/// The process's part of the kernel's memory.
-pub(super) fn pool(len: u64, kernel: &[u64; 6]) -> std::io::Result<Pool> {
-    Pool::open_with_window(len, kernel[1].max(len))
+/// The process's part of the kernel's memory, at `at` where that is not 0.
+///
+/// # Safety
+///
+/// `at` is [`crate::Start::pool_at`], which nothing else uses.
+pub(super) unsafe fn pool(at: u64, len: u64, kernel: &[u64; 6]) -> std::io::Result<Pool> {
+    let reach = kernel[1].max(len);
+    match at {
+        0 => Pool::open_with_window(len, reach),
+        // SAFETY: the kernel's process reserved that much there for this pool.
+        at => unsafe { Pool::open_at(at, len, reach) },
+    }
 }
 
 /// Why a thread that left its compartment asks the kernel for something, or does not.

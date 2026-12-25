@@ -415,6 +415,14 @@ pub trait Process: Send + Sync + 'static {
         false
     }
 
+    /// Takes the piece at `piece` out of the process from outside, whatever its threads do, and says
+    /// whether it was there. Once this returned `true` nothing of the process reaches it, the kernel's
+    /// code in its compartment neither. The process still has to be told ([`Change::Take`]), and need
+    /// not be soon. `None` where only the process itself can let go of a piece.
+    fn piece_shut(&self, _piece: u64) -> Option<bool> {
+        None
+    }
+
     /// Has the process apply what is queued for it as soon as it can, also when all its threads
     /// wait, and returns at once. `false` on a host where a process does so only as a thread of it
     /// goes on or the kernel waits for it ([`Process::settle`]).
@@ -3484,13 +3492,20 @@ impl<H: Host> Spaces for Guests<H> {
             let Some(guest) = space.guest.clone() else {
                 continue;
             };
-            let mut had = false;
+            let (mut had, mut waits) = (false, false);
             for &(at, made) in gone {
                 // The process lets go of it once it has detached what it had of it: the host
                 // has the memory back then.
                 if guest.piece_gone(at, made) {
                     space.change(Change::Take { at });
-                    had = true;
+                    // The kernel's code may run in the process now, and is not to find there what the
+                    // memory was before. A process that sleeps goes on sleeping.
+                    match guest.piece_shut(at) {
+                        Some(true) => {}
+                        // It was not there: the process has yet to take it up, or lets go of it now.
+                        Some(false) => waits = true,
+                        None => had = true,
+                    }
                 }
             }
             // Pages of its own that were freed for it, not by it, stay with it the same way.
@@ -3498,8 +3513,9 @@ impl<H: Host> Spaces for Guests<H> {
             // A process whose threads all wait would keep the memory for as long as they do.
             let queued = !owes || space.queue_late();
             drop(space);
-            if owes && guest.let_go() && !queued {
-                // The queue is full. The process applies what is in it, and there is room.
+            let full = owes && guest.let_go() && !queued;
+            if full || waits {
+                // The process applies what is in its queue. There is room in it then.
                 self.applied(number);
             }
         }
@@ -5180,6 +5196,9 @@ mod tests {
         full: Mutex<bool>,
         told: Mutex<u32>,
         over: Mutex<u32>,
+        /// What it says when a piece is taken out of it.
+        shut: Mutex<Option<bool>>,
+        asked: Mutex<u32>,
     }
 
     impl Host for PieceHost {
@@ -5211,7 +5230,12 @@ mod tests {
         }
 
         fn settle(&self) -> bool {
+            *locked(&self.asked) += 1;
             false
+        }
+
+        fn piece_shut(&self, _piece: u64) -> Option<bool> {
+            *locked(&self.shut)
         }
 
         fn keep(&self, _held: Box<dyn Send + Sync>) {}
@@ -5715,6 +5739,29 @@ mod tests {
         let one = guests.space(1).unwrap();
         let written = locked(&one).queue.as_ref().unwrap().written();
         assert_eq!(written, 3, "the piece, the page, and that the piece goes");
+    }
+
+    #[test]
+    fn x_nfr2_a_process_a_piece_is_taken_out_of_sleeps_on_and_is_waited_for_only_if_it_lacked_it() {
+        let guests = Guests::with_host(PieceHost);
+        let (mut one, has) = space_with_pieces();
+        for piece in [VIEW, 2 * VIEW] {
+            one.change(pools(piece));
+        }
+        (guests.held().spaces).insert(1, Arc::new(Mutex::new(one)));
+        let written = || {
+            let one = guests.space(1).unwrap();
+            let one = locked(&one);
+            one.queue.as_ref().unwrap().written()
+        };
+        let before = written();
+        *locked(&has.shut) = Some(true);
+        guests.pieces_gone(&[(VIEW, 7)]);
+        assert_eq!((*locked(&has.told), *locked(&has.asked)), (0, 0));
+        assert_eq!(written(), before + 1, "it hears of it when it runs again");
+        *locked(&has.shut) = Some(false);
+        guests.pieces_gone(&[(2 * VIEW, 7)]);
+        assert_eq!((*locked(&has.told), *locked(&has.asked)), (0, 1));
     }
 
     /// The kernel uses the queue's pages for something else once a space is closed. Somebody may

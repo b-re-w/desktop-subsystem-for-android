@@ -7,7 +7,10 @@ use std::os::windows::io::{AsRawHandle, BorrowedHandle};
 use windows_sys::Win32::Foundation::{
     CloseHandle, DuplicateHandle, DUPLICATE_CLOSE_SOURCE, DUPLICATE_SAME_ACCESS, HANDLE,
 };
-use windows_sys::Win32::System::Memory::{VirtualAllocEx, MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE};
+use windows_sys::Win32::System::Memory::{
+    UnmapViewOfFile2, VirtualAlloc2, VirtualAllocEx, MEMORY_MAPPED_VIEW_ADDRESS, MEM_COMMIT,
+    MEM_PRESERVE_PLACEHOLDER, MEM_RESERVE, MEM_RESERVE_PLACEHOLDER, PAGE_NOACCESS, PAGE_READWRITE,
+};
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
 // The system calls that read and write another process's memory. ReadProcessMemory and
@@ -151,6 +154,36 @@ impl Peer {
             return Err(Error::last_os_error());
         }
         Ok(base as u64)
+    }
+
+    pub(crate) fn reserve_for_views(&self, len: usize) -> Result<u64> {
+        // SAFETY: as in `reserve`. The call has no parameters beside its own.
+        let base = unsafe {
+            VirtualAlloc2(
+                self.process,
+                std::ptr::null(),
+                len,
+                MEM_RESERVE | MEM_RESERVE_PLACEHOLDER,
+                PAGE_NOACCESS,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if base.is_null() {
+            return Err(Error::last_os_error());
+        }
+        Ok(base as u64)
+    }
+
+    /// The only place that takes a view from another process. The addresses stay taken: without
+    /// that a compartment of the peer's went on reaching the memory.
+    pub(crate) fn take_view(&self, address: u64) -> bool {
+        let view = MEMORY_MAPPED_VIEW_ADDRESS {
+            Value: address as *mut c_void,
+        };
+        // SAFETY: the call changes the peer alone, whose code finds a page that is not there. Where
+        // no view begins it changes nothing.
+        unsafe { UnmapViewOfFile2(self.process, view, MEM_PRESERVE_PLACEHOLDER) != 0 }
     }
 
     pub(crate) fn commit(&self, address: u64, len: usize) -> Result<()> {

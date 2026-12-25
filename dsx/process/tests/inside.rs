@@ -333,3 +333,86 @@ fn x_nfr7_the_kernels_code_asks_again_for_a_piece_that_did_not_come() {
     channel.reply(Reply::Exit(3));
     assert_eq!(guest.wait().unwrap().code(), Some(3));
 }
+
+/// The kernel frees a piece while its code runs in a compartment that has it, and makes a new one
+/// there. The code never finds what the old one had again, though nothing takes the thread out.
+#[test]
+fn x_fr33_the_kernels_code_does_not_find_a_piece_that_the_kernel_freed() {
+    if !Compartment::available() {
+        eprintln!("skipped: this computer's hypervisor is off");
+        return;
+    }
+    const OLD: u64 = 0x0101;
+    const NEW: u64 = 0x0202;
+    let (code, data, piece) = (VIEW, 2 * VIEW, 3 * VIEW);
+    let (seen, rounds) = (data + 0x4000, data + 0x4008);
+    let pool = Arc::new(Pool::create(4 * VIEW).unwrap());
+    pool.commit(0, 4 * VIEW).unwrap();
+    pool.write(2 * PAGE, &[0x0F, 0x05]).unwrap();
+    pool.write(piece, &OLD.to_le_bytes()).unwrap();
+    let base = pool.address(0) as u64;
+    // mov rcx, piece; mov rdx, seen
+    let mut kernel_code = vec![0x48, 0xB9];
+    kernel_code.extend((base + piece).to_le_bytes());
+    kernel_code.extend([0x48, 0xBA]);
+    kernel_code.extend((base + seen).to_le_bytes());
+    // again: inc qword [rdx + 8]; mov rax, [rcx]; mov [rdx], rax; jmp again
+    kernel_code.extend([
+        0x48, 0xFF, 0x42, 0x08, 0x48, 0x8B, 0x01, 0x48, 0x89, 0x02, 0xEB, 0xF4,
+    ]);
+    pool.write(code, &kernel_code).unwrap();
+
+    let guests = Guests::new(HOST.into());
+    guests.begin(&pool);
+    assert!(guests.kernel_inside(&KernelPlace {
+        base,
+        len: pool.inside_len(),
+        code: code..code + PAGE,
+        constants: 0..0,
+    }));
+    let space = guests.open(0, 2).unwrap();
+    guests.map(space, CODE_AT, 1, 2 * PAGE, Access::READ_EXECUTE);
+    let thread = guests.thread_open(space).unwrap();
+    let entrance = Entrance {
+        stack: base + data + 0x2008,
+        door: base + data + 0x3000,
+        enter: base + code,
+    };
+    if !guests.enters(thread, entrance) {
+        eprintln!("skipped: this processor has too few addresses");
+        guests.close(space, false);
+        return;
+    }
+    let word = |at: u64| {
+        let mut bytes = [0; 8];
+        pool.read(at, &mut bytes).unwrap();
+        u64::from_le_bytes(bytes)
+    };
+    // Waits until the code went round twice from here, so that what it read is from after this.
+    let goes_round = || {
+        let (from, began) = (word(rounds), std::time::Instant::now());
+        while word(rounds) < from + 2 && began.elapsed() < Duration::from_secs(5) {
+            std::hint::spin_loop();
+        }
+        word(rounds) >= from + 2
+    };
+    std::thread::scope(|scope| {
+        let guests = &guests;
+        let runs = scope.spawn(move || {
+            let mut registers: Registers = [0; REGISTERS];
+            (registers[IP], registers[FLAGS]) = (CODE_AT, 0x202);
+            let nothing = AtomicU64::new(0);
+            guests.run(1, thread, &mut registers, true, &nothing)
+        });
+        let first = goes_round().then(|| word(seen));
+        let gone = pool.give_back(piece, VIEW).unwrap();
+        pool.commit(piece, VIEW).unwrap();
+        pool.write(piece, &NEW.to_le_bytes()).unwrap();
+        guests.pieces_gone(&gone);
+        let then = goes_round().then(|| word(seen));
+        guests.interrupt(1);
+        assert_eq!(runs.join().unwrap(), Left::Inside);
+        assert_eq!((gone.len(), first, then), (1, Some(OLD), Some(NEW)));
+    });
+    guests.close(space, false);
+}
