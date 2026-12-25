@@ -443,6 +443,22 @@ mod daemon {
     #[cfg(not(target_os = "android"))]
     fn start_device_port_count() {}
 
+    /// Has init start the server of Android's files again. Until Android has booted there is
+    /// nothing to do: init starts it then.
+    #[cfg(target_os = "android")]
+    fn start_file_server() {
+        use dsa_guest_channeld::{device_ports::next_count, guest_files::PROPERTY};
+        if read_property("vendor.dsa.boot_completed") != "1" {
+            return;
+        }
+        if let Err(why) = set_property(PROPERTY, &next_count(&read_property(PROPERTY))) {
+            say!("could not have the server of Android's files start: {why}");
+        }
+    }
+
+    #[cfg(not(target_os = "android"))]
+    fn start_file_server() {}
+
     /// A Linux system other than Android has no such property.
     #[cfg(not(target_os = "android"))]
     fn watch_boot(_router: Arc<Router>) {}
@@ -1137,6 +1153,7 @@ mod daemon {
                     put_adb_key,
                 )))
                 .on_device_port(count_device_port)
+                .on_file_view(start_file_server)
                 .on_power_off(power_off)
                 .on_file_sharing(switch_shares)
                 .on_host_certificates(install_host_certificates)

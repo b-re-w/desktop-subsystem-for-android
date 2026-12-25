@@ -4405,6 +4405,7 @@ class GuestMemoryTests(unittest.TestCase):
             + make_image.BOOT_PROPERTY_CONTEXT + "\n"
             + make_image.ADB_PROPERTY_CONTEXT + "\n"
             + make_image.SHARES_PROPERTY_CONTEXT + "\n"
+            + make_image.FILE_SERVER_PROPERTY_CONTEXT + "\n"
             + make_image.ROOT_ELEVATION_PROPERTY_CONTEXT + "\n"
             + make_image.DNS_PROPERTY_CONTEXT + "\n"
             + make_image.DEVICE_PORTS_PROPERTY_CONTEXT + "\n"
@@ -6126,6 +6127,18 @@ class DeveloperModeTests(unittest.TestCase):
                                  & set(permissions.split()), (label, kind, permissions))
         memory = (Path(__file__).parent / "sepolicy/memory.cil").read_text()
         self.assertIn("(typeattributeset dev_type (dsa_host_files_device))", memory)
+
+    def test_nfr1_the_server_of_androids_files_starts_again_when_the_host_waits_for_it(self):
+        rc = (Path(__file__).with_name("dsa-channeld.rc")).read_text()
+        # restart, not start: one that is still ending would count as running, and end.
+        self.assertIn("on property:vendor.dsa.file_server=*\n    restart dsa_files\n", rc)
+        contexts = make_image.update_vendor_property_contexts("")
+        self.assertIn("vendor.dsa.file_server u:object_r:dsa_file_server_prop:s0 exact uint", contexts)
+        files = (Path(__file__).parent / "sepolicy/files.cil").read_text()
+        self.assertEqual(re.findall(r"\(allow (\S+) dsa_file_server_prop \(property_service \(set\)\)\)", files),
+                         ["dsa_channeld"])
+        source = (Path(__file__).parent.parent / "channeld/src/guest_files.rs").read_text(encoding="utf-8")
+        self.assertIn(f'PROPERTY: &str = "{make_image.FILE_SERVER_PROPERTY}"', source)
 
     def test_fr20_adbd_may_listen_on_vsock(self):
         with tempfile.TemporaryDirectory() as tmp:

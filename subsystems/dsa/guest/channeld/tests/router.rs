@@ -897,6 +897,27 @@ fn fr26_each_device_port_the_host_listens_on_reaches_the_count_and_no_client() {
     assert!(agent.frames().is_empty(), "the agent is not told");
 }
 
+#[test]
+fn nfr1_the_host_waiting_for_androids_files_starts_their_server_and_wakes_no_hal() {
+    let (router, _host) = router();
+    let counted = Arc::new(Mutex::new(Vec::new()));
+    let started = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (seen, starts) = (Arc::clone(&counted), Arc::clone(&started));
+    let router = router
+        .on_device_port(move |port| seen.lock().unwrap().push(port))
+        .on_file_view(move || {
+            starts.fetch_add(1, Ordering::SeqCst);
+        });
+    router.host_connected();
+    router.from_host(&frame(Body::DevicePortListening(
+        dsa_protocol::control::DevicePortListening {
+            port: dsx_files::guest_view::SERVER_PORT,
+        },
+    )));
+    assert_eq!(started.load(Ordering::SeqCst), 1);
+    assert!(counted.lock().unwrap().is_empty());
+}
+
 /// A router whose power-off switch counts how often it was thrown.
 fn router_that_powers_off() -> (
     Router,
