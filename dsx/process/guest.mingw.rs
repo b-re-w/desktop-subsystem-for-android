@@ -6,6 +6,9 @@
 //! a thread out of its compartment, and one on the process's control channel, to start the
 //! threads the kernel asks for, and those that answer names.
 
+#[cfg_attr(target_arch = "x86_64", path = "inside.mingwX64.rs")]
+#[cfg_attr(not(target_arch = "x86_64"), path = "inside.mingw.rs")]
+mod inside;
 #[path = "spent.mingw.rs"]
 mod spent;
 
@@ -19,7 +22,8 @@ use crate::{heap, held, names, proxy};
 use dsx_kernel::spaces::WORD_LOAD;
 use dsx_memory::file::Held;
 use dsx_memory::{AddressSpace, Change, Changes, Pool, VIEW};
-use dsx_syscall::{Channel, Compartment, Reply, Request, Stops, SyscallTrap};
+use dsx_syscall::{Channel, Compartment, Reply, Request, Stops};
+use inside::{Inside, Next};
 use spent::{clock, Applying, Asked, Passed, Spent, Timed};
 use std::collections::BTreeMap;
 use std::io::BufRead;
@@ -270,6 +274,9 @@ struct Process {
     seated: Mutex<BTreeMap<usize, Seated>>,
     /// The kernel's memory, which holds the queue of a next program.
     pool: Arc<Pool>,
+    /// Where it is in the kernel's process ([`Start::kernel`]).
+    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+    kernel: [u64; 6],
     /// What each thread rings when it asks that the kernel's process let go.
     bell: usize,
     /// The host had no memory for a page of the process's own, and no thread told the kernel yet.
@@ -491,7 +498,7 @@ fn run(start: Start, (entered, loaded): (Instant, Option<Loaded>)) -> Result<i32
     // the rest here: another thread makes it from the start, and is the control's after that, for
     // the threads the kernel starts after the first. It says it waits, and the kernel's answer is
     // the next thread to start.
-    let compartment = Arc::new(Compartment::resting(SyscallTrap::Target)?);
+    let compartment = Arc::new(inside::compartment(&start.kernel)?);
     let made = compartment.clone();
     let (controls, controlled) = std::sync::mpsc::sync_channel::<(Arc<Process>, Arc<Channel>)>(1);
     std::thread::Builder::new()
@@ -521,7 +528,7 @@ fn run(start: Start, (entered, loaded): (Instant, Option<Loaded>)) -> Result<i32
     // SAFETY: the kernel's process made these handles for this process alone, and nothing
     // else here uses them.
     let pool = unsafe {
-        let pool = Pool::open(start.pool_len)?;
+        let pool = inside::pool(start.pool_len, &start.kernel)?;
         // The piece that holds the queue is the first one the process has; the queue gives it
         // the others.
         pool.give(start.changes_at - start.changes_at % VIEW, start.pool)?;
@@ -550,6 +557,7 @@ fn run(start: Start, (entered, loaded): (Instant, Option<Loaded>)) -> Result<i32
         )),
         seated: Mutex::default(),
         pool,
+        kernel: start.kernel,
         bell: start.bell,
         refused: AtomicBool::new(false),
         applying: Mutex::default(),
@@ -739,6 +747,7 @@ fn thread(
     // The socket the kernel takes a handle of before it answers.
     let mut spent = Spent::new();
     let mut _made = None;
+    let mut inside = Inside::default();
     loop {
         // The kernel's process is gone: there is nothing this process can do alone.
         let kind = Asked::of(&request);
@@ -779,9 +788,27 @@ fn thread(
         process.apply()?.tell(&channel);
         spent.applied(applying);
         place.over();
+        let mut next = Next::RunsOn;
         match reply {
             Reply::Return(result) => registers::set_result(thread, result)?,
-            Reply::Resume => {}
+            Reply::Resume => next = inside.answered(process, thread, true)?,
+            Reply::GoOutside => next = inside.answered(process, thread, false)?,
+            #[cfg(target_arch = "x86_64")]
+            Reply::Enter { stack, door, enter } => {
+                let door = dsx_syscall::door::Door {
+                    stack,
+                    state: door,
+                    enter,
+                };
+                let entered = inside.enter(thread, &process.kernel, door, compartment)?;
+                request = Request::Done(entered);
+                continue;
+            }
+            #[cfg(not(target_arch = "x86_64"))]
+            Reply::Enter { .. } => {
+                request = Request::Done(1);
+                continue;
+            }
             Reply::Apply => {
                 request = Request::Applied;
                 continue;
@@ -902,10 +929,19 @@ fn thread(
             Reply::End | Reply::Exit(_) => unreachable!("a thread that ends does so above"),
         }
         let running = clock();
-        let exit = thread.run()?;
+        let asked = loop {
+            next = match next {
+                Next::RunsOn => {
+                    let exit = thread.run()?;
+                    inside.left(process, thread, exit)?
+                }
+                Next::Left(exit) => break process.told(registers::request(thread, exit)?),
+                Next::Asks(asks) => break asks,
+            };
+        };
         spent.ran(running);
         spent::ran(&channel, thread, running);
-        request = process.told(registers::request(thread, exit)?);
+        request = asked;
         registers::look_at_clock(thread, &request);
         if registers::wanted_whole(&request) {
             channel.leave_frame(&registers::frame(thread)?);

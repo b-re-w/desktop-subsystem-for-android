@@ -28,6 +28,7 @@
 #include <linux/uaccess.h>
 
 #include <asm/archrandom.h>
+#include <asm/door.h>
 #include <asm/host.h>
 #include <asm/pgtable.h>
 #include <asm/records.h>
@@ -268,6 +269,7 @@ asmlinkage __visible void __init hosted_begin(const struct hosted_host *host)
 		"hosted: the kernel's memory does not begin at a multiple of its largest block\n";
 
 	hosted_host = host;
+	hosted_inside_begins(host);
 	hosted_clock_begins();
 	hosted_memory_base = host->memory_base;
 	hosted_vmemmap_start = host->vmalloc_start;

@@ -328,7 +328,7 @@ impl Pool {
 
     /// Whether this process was given the piece that holds `at`, and has it. Never in the maker.
     #[cfg(windows)]
-    pub(crate) fn has_given(&self, at: u64) -> bool {
+    pub fn has_given(&self, at: u64) -> bool {
         self.host.has_given(at)
     }
 

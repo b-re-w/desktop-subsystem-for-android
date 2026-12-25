@@ -1135,6 +1135,19 @@ struct hosted_host {
 	 * the user alone (socket_user) does not tell them apart. The kernel calls it before socket_listen.
 	 */
 	void (*socket_program)(unsigned long place, const char *group, unsigned long group_length, const char *program, unsigned long length);
+	/*
+	 * 1 when the kernel's code may run in a program's compartment (guest_inside), with the kernel's
+	 * memory at the addresses it has here, and 0 otherwise.
+	 */
+	unsigned long inside;
+	/*
+	 * From here on the system calls of the guest thread `thread`, which waits for the calling task, enter
+	 * the kernel's code at `enter` in the thread's compartment, with its registers (struct pt_regs) right
+	 * below `stack`. `door` is its struct hosted_door. guest_run returns with HOSTED_LEFT_INSIDE when that
+	 * code leaves the compartment before it is through. 1, or 0 when the thread's calls go on leaving the
+	 * compartment.
+	 */
+	unsigned long (*guest_inside)(unsigned long thread, unsigned long stack, unsigned long door, unsigned long enter);
 };
 
 #endif

@@ -44,12 +44,45 @@ pub enum Told {
     Held,
 }
 
+/// Where the kernel's memory is in its process.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KernelPlace {
+    /// The address of its first byte, and how long all of it is that the kernel has there.
+    pub base: u64,
+    pub len: u64,
+    /// The kernel's code and its read-only data, counted from the first byte, in whole pages.
+    pub code: std::ops::Range<u64>,
+    pub constants: std::ops::Range<u64>,
+}
+
+/// Where a thread's system calls enter the kernel's code in its compartment, by the kernel's
+/// addresses: the end of its registers on its kernel stack, its `struct hosted_door`, and the
+/// function.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Entrance {
+    pub stack: u64,
+    pub door: u64,
+    pub enter: u64,
+}
+
 /// What the kernel's host does for the address spaces of the guest's processes. The kernel
 /// calls it from its own thread, with a space named by the number [`Spaces::open`] gave.
 pub trait Spaces: Sync {
     /// The kernel is about to start, with `memory` as its physical memory. What the kernel
     /// later calls a place in its memory is a byte of this pool.
     fn begin(&self, memory: &Arc<Pool>);
+
+    /// The kernel's memory is at `place` in this process, and its code is to run in the compartments
+    /// of the guest's processes too ([`Spaces::enters`]). `false` on a host where it cannot.
+    fn kernel_inside(&self, _place: &KernelPlace) -> bool {
+        false
+    }
+
+    /// From here on the system calls of `thread`, which waits for the kernel, enter the kernel's code
+    /// in its compartment as `door` says. `false` when they go on leaving the compartment.
+    fn enters(&self, _thread: u64, _door: Entrance) -> bool {
+        false
+    }
 
     /// The addresses a guest process has on this host, from the first to the one after the
     /// last: what its compartments give. The kernel hands out nothing outside them.
@@ -849,6 +882,9 @@ pub enum Left {
         result: u64,
         until: u64,
     },
+    /// The kernel's code that ran for the thread in its compartment left it in the middle of a call,
+    /// with its registers where [`Spaces::enters`] said. The kernel goes on from there.
+    Inside,
     /// The host cannot run the thread any more.
     Gone,
 }

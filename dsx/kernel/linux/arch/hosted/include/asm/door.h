@@ -1,0 +1,68 @@
+/* SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0 */
+#ifndef _ASM_HOSTED_DOOR_H
+#define _ASM_HOSTED_DOOR_H
+
+/*
+ * The way of a program's thread into the kernel's code in its own compartment (kernel/inside.c). It
+ * is made of memory of the kernel's alone, so the kernel's process goes on from there with whatever
+ * the thread did not finish.
+ */
+
+#include <linux/types.h>
+
+/* What `state` says: the thread runs its program, runs the kernel's code, or left that in the middle. */
+#define HOSTED_DOOR_USER	0
+#define HOSTED_DOOR_INSIDE	1
+#define HOSTED_DOOR_OUTSIDE	2
+
+/* What the words are: the registers in the order the host has them, and the rest behind them. */
+#define HOSTED_DOOR_SP		4
+#define HOSTED_DOOR_IP		16
+#define HOSTED_DOOR_FLAGS	17
+#define HOSTED_DOOR_FSBASE	20
+#define HOSTED_DOOR_GSBASE	21
+#define HOSTED_DOOR_WORDS	22
+
+/* The end of the thread's registers on its kernel stack, below that stack's own end. */
+#define HOSTED_DOOR_STACK	(2048 + 8)
+
+struct hosted_door {
+	/* The host writes this one and the words, and has them side by side. */
+	u32 state;
+	/* The kernel's process went on with the call: its end is there and not in the compartment. */
+	u32 taken;
+	/* The kernel's registers when its code left the compartment. */
+	unsigned long words[HOSTED_DOOR_WORDS];
+	/* Where the stack of whoever took the call over stands. */
+	unsigned long back;
+};
+
+struct hosted_host;
+struct pt_regs;
+
+/* A call of the current task's thread (kernel/guest.c), with `regs` as the thread's. */
+void hosted_guest_syscall(struct pt_regs *regs);
+
+#ifdef CONFIG_HOSTED_X86_64
+/* As the kernel begins: it reads a copy of the host's table where a compartment has none. */
+void hosted_inside_begins(const struct hosted_host *host);
+/* The program's calls of the current task enter the kernel's code in the compartment from here on. */
+void hosted_door_open(void);
+/*
+ * The current task's thread left the kernel's code in the middle of a call, which goes on here to its
+ * end. Its interrupts were on with `irqs_on`; they are off when this is called and when it returns.
+ * False when what the thread left is nothing the kernel can go on with.
+ */
+bool hosted_went_outside(unsigned long irqs_on);
+/* In a compartment: goes on in the kernel's process, from here to the end of the call. */
+void hosted_go_outside(void);
+/* The kernel's side of kernel/inside_x86_64.S. */
+struct hosted_door *hosted_inside_work(struct pt_regs *at);
+#else
+static inline void hosted_inside_begins(const struct hosted_host *host) { }
+static inline void hosted_door_open(void) { }
+static inline bool hosted_went_outside(unsigned long irqs_on) { return false; }
+static inline void hosted_go_outside(void) { }
+#endif
+
+#endif

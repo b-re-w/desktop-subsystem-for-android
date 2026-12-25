@@ -54,6 +54,12 @@ struct hosted_left {
  * guest_run, or lets it go with that, before it asks anything of the thread.
  */
 #define HOSTED_LEFT_RUNS_ON	8UL
+/*
+ * The kernel's code that ran for the thread in its compartment left it in the middle of a call, with
+ * its registers in the thread's struct hosted_door. `detail` is not 0 when its interrupts were on: the
+ * host turned them off.
+ */
+#define HOSTED_LEFT_INSIDE	9UL
 
 /*
  * How guest_run runs the thread: with the registers given, and with the processor near it until it

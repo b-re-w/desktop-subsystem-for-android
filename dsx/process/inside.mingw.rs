@@ -1,0 +1,57 @@
+//! The kernel's own code in a guest process's compartment, on a processor for which that is not
+//! written: no thread ever enters it.
+//!
+//! On ARM64 the code would run at EL1. Its entry is the table of VBAR_EL1, the program's memory is
+//! led to by TTBR0_EL1 and the kernel's by TTBR1_EL1, and PAN, PXN and SSBS are what SMAP, SMEP and
+//! the like are here.
+
+use super::{Failure, Process};
+use dsx_memory::Pool;
+use dsx_syscall::{Compartment, Exit, Request, SyscallTrap, Thread};
+
+/// The process's compartment.
+pub(super) fn compartment(_kernel: &[u64; 6]) -> Result<Compartment, Failure> {
+    Ok(Compartment::resting(SyscallTrap::Target)?)
+}
+
+/// The process's part of the kernel's memory.
+pub(super) fn pool(len: u64, _kernel: &[u64; 6]) -> std::io::Result<Pool> {
+    Pool::open(len)
+}
+
+/// Why a thread that left its compartment asks the kernel for something, or does not.
+#[allow(dead_code)]
+pub(super) enum Next {
+    /// It left its own code.
+    Left(Exit),
+    /// It says this.
+    Asks(Request),
+    /// It goes on where it is.
+    RunsOn,
+}
+
+/// One thread's way into the kernel's code, which there is none of.
+#[derive(Default)]
+pub(super) struct Inside;
+
+impl Inside {
+    /// What comes of `exit`.
+    pub(super) fn left(
+        &mut self,
+        _process: &Process,
+        _thread: &Thread,
+        exit: Exit,
+    ) -> Result<Next, Failure> {
+        Ok(Next::Left(exit))
+    }
+
+    /// The kernel answered what no thread asks here.
+    pub(super) fn answered(
+        &mut self,
+        _process: &Process,
+        _thread: &Thread,
+        _go_on: bool,
+    ) -> Result<Next, Failure> {
+        Ok(Next::RunsOn)
+    }
+}

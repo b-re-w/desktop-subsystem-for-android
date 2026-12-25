@@ -398,6 +398,8 @@ impl Guest {
     /// outputs. It maps no other piece of the pool until it is given one through its queue. Its
     /// first thread then sends [`dsx_syscall::Request::Start`] and waits for its registers.
     ///
+    /// `kernel` is [`Start::kernel`].
+    ///
     /// `asked` is called whenever a thread asks that was let go ([`Channel::let_go`]), and when
     /// the process ended.
     pub fn start(
@@ -405,6 +407,7 @@ impl Guest {
         pool: &Arc<Pool>,
         changes_at: u64,
         changes_pages: u64,
+        kernel: [u64; 6],
         asked: &Asked,
     ) -> Result<Self> {
         let mut steps = Steps::new();
@@ -421,7 +424,15 @@ impl Guest {
         // that it could go on with alone.
         let handed = Tie::of(&child).and_then(|tie| {
             steps.done("tie");
-            hand_over(&child, input, pool, line, changes_at, changes_pages).map(|peer| (peer, tie))
+            hand_over(
+                &child,
+                input,
+                pool,
+                line,
+                (changes_at, changes_pages),
+                kernel,
+            )
+            .map(|peer| (peer, tie))
         });
         let ((peer, own_at, queue_piece), tie) = match handed {
             Ok(handed) => handed,
@@ -828,8 +839,8 @@ fn hand_over(
     mut input: File,
     pool: &Pool,
     (channel, control, stops, bell): (&Channel, &Channel, &Stops, &Bell),
-    changes_at: u64,
-    changes_pages: u64,
+    (changes_at, changes_pages): (u64, u64),
+    kernel: [u64; 6],
 ) -> Result<(Peer, u64, (u64, u64))> {
     let peer = Peer::of(child)?;
     // The addresses take no memory: the process commits a page there when it is its own.
@@ -857,6 +868,7 @@ fn hand_over(
         changes_pages,
         own_at,
         barriers: 0,
+        kernel,
         platform: Compartment::platform().map_err(std::io::Error::other)?,
     };
     input.write_all(start.to_line().as_bytes())?;

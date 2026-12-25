@@ -910,3 +910,12 @@ value localhost u64
 /// root itself. Where the guest is several systems that share the kernel, each has such a group, and
 /// the user alone (socket_user) does not tell them apart. The kernel calls it before socket_listen.
 call socket_program(place: u64, group: text, group_length: u64, program: text, length: u64)
+/// 1 when the kernel's code may run in a program's compartment (guest_inside), with the kernel's
+/// memory at the addresses it has here, and 0 otherwise.
+value inside u64
+/// From here on the system calls of the guest thread `thread`, which waits for the calling task, enter
+/// the kernel's code at `enter` in the thread's compartment, with its registers (struct pt_regs) right
+/// below `stack`. `door` is its struct hosted_door. guest_run returns with HOSTED_LEFT_INSIDE when that
+/// code leaves the compartment before it is through. 1, or 0 when the thread's calls go on leaving the
+/// compartment.
+call guest_inside(thread: u64, stack: u64, door: u64, enter: u64) -> u64

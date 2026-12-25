@@ -26,6 +26,7 @@
 #include <linux/uaccess.h>
 #include <trace/events/sched.h>
 
+#include <asm/door.h>
 #include <asm/host.h>
 #include <asm/host_pages.h>
 #include <asm/hw_breakpoint.h>
@@ -57,6 +58,11 @@ void hosted_regs_whole(struct task_struct *task)
 	unsigned long told;
 
 	if (thread->whole || !thread->guest)
+		return;
+	/* In the compartment the processor itself has the rest, and hands it over as the call leaves. */
+	if (task == current)
+		hosted_go_outside();
+	if (thread->whole)
 		return;
 	/*
 	 * No processor runs the thread: the task is the current one, or stopped for whoever traces
@@ -143,7 +149,7 @@ static long carry_out(long number, const unsigned long *arguments)
 				       arguments[4], arguments[5]);
 }
 
-static void guest_syscall(struct pt_regs *regs)
+void hosted_guest_syscall(struct pt_regs *regs)
 {
 	bool traced = test_thread_flag(TIF_SYSCALL_TRACE);
 	bool step = test_thread_flag(TIF_SINGLESTEP);
@@ -453,6 +459,7 @@ static bool open_thread(struct thread_struct *thread)
 		if (thread->guest) {
 			thread->guest_mm = current->mm;
 			hosted_space_need(thread->guest_mm);
+			hosted_door_open();
 			return hosted_host_thread_pages() && take_extended(thread);
 		}
 		while (hosted_room(length) != HOSTED_ROOM_THERE) {
@@ -636,8 +643,25 @@ run:
 			pr_err_ratelimited("hosted: %s[%d] is given registers that are not whole\n",
 					   current->comm, task_pid_nr(current));
 		thread->in_syscall = false;
+		/* The kernel's code in the compartment may begin a call before this returns. */
+		if (hosted_host->inside) {
+			thread->whole = false;
+			thread->changed = false;
+		}
 		hosted_host->guest_run(thread->guest, (unsigned long *)regs, how, &left);
 		not_near();
+		if (left.reason == HOSTED_LEFT_INSIDE) {
+			/* The call goes on to its end here, and what it leaves to do is the loop's. */
+			bool over = hosted_went_outside(left.detail);
+
+			local_irq_enable();
+			if (!over)
+				do_group_exit(SIGKILL);
+			hosted_touched_visit();
+			if (unlikely(READ_ONCE(thread->home_left)))
+				hosted_look_home();
+			continue;
+		}
 		thread->whole = false;
 		thread->changed = false;
 		/* What waits is handled as interrupts come on again: it finds the process's code. */
@@ -665,7 +689,7 @@ run:
 			hosted_no_syscall(regs);
 		switch (left.reason) {
 		case HOSTED_LEFT_SYSCALL:
-			guest_syscall(regs);
+			hosted_guest_syscall(regs);
 			break;
 		case HOSTED_LEFT_MEMORY:
 			guest_memory(regs, &left);

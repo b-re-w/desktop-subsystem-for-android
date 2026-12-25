@@ -97,7 +97,11 @@ pub(crate) fn request(thread: &Thread, exit: Exit) -> Result<Request, Box<dyn st
         },
         Exit::Fault { vector } => Request::Fault { vector },
         Exit::Stopped => Request::Stopped,
-        exit @ (Exit::Outside | Exit::KernelMemory { .. } | Exit::KernelFault { .. }) => {
+        // What the kernel's code left for is told before this.
+        exit @ (Exit::Outside
+        | Exit::KernelMemory { .. }
+        | Exit::KernelFault { .. }
+        | Exit::KernelStopped) => {
             return Err(format!("no kernel's code runs in this compartment: {exit:?}").into())
         }
         Exit::Broken { reason } => {

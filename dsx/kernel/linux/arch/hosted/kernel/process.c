@@ -21,6 +21,7 @@
 #include <asm/host.h>
 #include <asm/host_pages.h>
 #include <asm/current.h>
+#include <asm/door.h>
 #include <asm/exec.h>
 #include <asm/mmu_context.h>
 #include <asm/own.h>
@@ -96,6 +97,8 @@ int copy_thread(struct task_struct *task, const struct kernel_clone_args *args)
 		thread->whole = true;
 		thread->changed = true;
 		thread->in_syscall = false;
+		/* The maker may be in the kernel's code of a compartment: the new thread is not. */
+		memset(&thread->door, 0, sizeof(thread->door));
 		/* A new host thread has no breakpoint. */
 		memset(thread->debug_given, 0, sizeof(thread->debug_given));
 		/*
@@ -123,6 +126,8 @@ __sched struct task_struct *__switch_to(struct task_struct *from, struct task_st
 {
 	unsigned long *end = (unsigned long *)(task_stack_page(to) + THREAD_SIZE);
 
+	/* A program's compartment runs its own thread alone. */
+	hosted_go_outside();
 	/* The scheduler put the task on this processor, which says so on the task's stack. */
 	end[-HOSTED_STACK_CPU] = task_thread_info(to)->cpu;
 	return hosted_switch_stack(&from->thread.sp, to->thread.sp, from);

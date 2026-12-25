@@ -5,10 +5,11 @@
 use super::{Begins, Guests, Host};
 use crate::heap;
 use crate::kernel::{Asked, Ends, Guest};
+use dsx_kernel::spaces::KernelPlace;
 use dsx_memory::file::Held;
 use dsx_memory::Pool;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 /// The Windows host: guest processes that are each a run of `program`.
 pub struct ThisHost {
@@ -17,6 +18,9 @@ pub struct ThisHost {
     /// How many of them the kernel let go of are still there.
     ends: Arc<Ends>,
     asked: Asked,
+    /// Where the kernel's memory is, when its code runs in the processes' compartments too: what each
+    /// is told as it starts ([`crate::Start::kernel`]).
+    kernel: OnceLock<[u64; 6]>,
 }
 
 impl Host for ThisHost {
@@ -31,8 +35,25 @@ impl Host for ThisHost {
         // kernel makes its barriers.
         _begins: Begins,
     ) -> std::io::Result<Guest> {
-        let guest = Guest::start(&self.program, pool, queue_at, queue_pages, &self.asked)?;
+        let kernel = self.kernel.get().copied().unwrap_or_default();
+        let guest = Guest::start(
+            &self.program,
+            pool,
+            queue_at,
+            queue_pages,
+            kernel,
+            &self.asked,
+        )?;
         Ok(guest.counted(&self.ends))
+    }
+
+    /// The way into the kernel is written for x86-64 alone.
+    fn kernel_inside(&self, place: &KernelPlace) -> bool {
+        let (code, constants) = (&place.code, &place.constants);
+        let ends = [code.start, code.end, constants.start, constants.end];
+        let [a, b, c, d] = ends;
+        cfg!(target_arch = "x86_64")
+            && (self.kernel.set([place.base, place.len, a, b, c, d])).is_ok()
     }
 
     fn leaving(&self) -> bool {
@@ -88,6 +109,7 @@ impl Guests<ThisHost> {
             program,
             ends: Arc::default(),
             asked: Asked::default(),
+            kernel: OnceLock::new(),
         })
     }
 }

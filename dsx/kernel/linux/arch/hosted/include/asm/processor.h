@@ -41,6 +41,7 @@ extern unsigned long hosted_user_end;
 
 #ifndef __ASSEMBLY__
 
+#include <asm/door.h>
 #include <asm/touched.h>
 
 struct page;
@@ -111,6 +112,8 @@ struct thread_struct {
 	bool touched_told;
 	/* What the task handles a fault in, its own process's or another's, NULL when it handles none. */
 	struct vm_area_struct *faulted;
+	/* The thread's way into the kernel's code in its compartment (kernel/inside.c). */
+	struct hosted_door door;
 	/* The thread left for a system call and has not run on since. */
 	bool in_syscall;
 	/* The task mounts an ext4 from a device that nobody can write (fs/queue.c). */

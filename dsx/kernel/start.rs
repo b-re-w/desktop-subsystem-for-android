@@ -59,6 +59,7 @@ const LEFT_GONE: u64 = 5;
 const LEFT_BROKEN: u64 = 6;
 const LEFT_AWAY: u64 = 7;
 const LEFT_RUNS_ON: u64 = 8;
+const LEFT_INSIDE: u64 = 9;
 /// The bits of the kernel's `guest_run`: the thread runs on with the registers given, and the
 /// processor stays near it ([`Spaces::run_near`]).
 const RUN_SET: u64 = 1;
@@ -3041,6 +3042,15 @@ fn guest_open(space: u64) -> u64 {
 }
 
 kernel_abi! {
+fn guest_inside(thread: u64, stack: u64, door: u64, enter: u64) -> u64 {
+    let entrance = crate::spaces::Entrance { stack, door, enter };
+    (spaces().zip(thread.checked_sub(1)))
+        .is_some_and(|(spaces, thread)| spaces.enters(thread, entrance))
+        .into()
+}
+}
+
+kernel_abi! {
 fn guest_close(thread: u64) -> u64 {
     let gone = (spaces().zip(thread.checked_sub(1)))
         .is_none_or(|(spaces, thread)| spaces.thread_close(thread));
@@ -3143,6 +3153,13 @@ unsafe fn guest_run(
             reason: LEFT_RUNS_ON,
             address: 0,
             detail: 0,
+            until: 0,
+        },
+        // The words the kernel gave are on the stack that the code left behind.
+        Left::Inside => LeftWords {
+            reason: LEFT_INSIDE,
+            address: 0,
+            detail: crate::interrupt::turn_off(left as u64).into(),
             until: 0,
         },
     };
@@ -3977,6 +3994,29 @@ fn addresses_left(addresses: u64, host_pages: u64) -> Result<(), StartError> {
     Ok(())
 }
 
+/// Where the kernel's `memory` is, which begins at `address` with `image`.
+fn place(image: &Image<'_>, address: u64, memory: &Pool) -> crate::spaces::KernelPlace {
+    let whole = |execute: bool| {
+        let parts = (image.segments().iter())
+            .filter(|it| it.size > 0 && !it.access.write && it.access.execute == execute);
+        let page = dsx_memory::PAGE;
+        parts.fold(0..0, |all: Range<u64>, it| {
+            let (from, to) = (it.address / page * page, it.address + it.size);
+            match all.is_empty() {
+                true => from..to.next_multiple_of(page),
+                false => all.start.min(from)..all.end.max(to.next_multiple_of(page)),
+            }
+        })
+    };
+    let len = memory.inside_len();
+    crate::spaces::KernelPlace {
+        base: address,
+        len: len - len % dsx_memory::VIEW,
+        code: whole(true),
+        constants: whole(false),
+    }
+}
+
 fn run_from(
     source: Source<'_>,
     mut options: Options,
@@ -3985,7 +4025,8 @@ fn run_from(
 ) -> Result<Ended, StartError> {
     let (bytes, image_file) = match &source {
         Source::Bytes(bytes) => (bytes.as_slice(), None),
-        Source::File(code) => (code.bytes(), Some(*code)),
+        // A compartment is given the kernel's code in pieces, as the rest of its memory.
+        Source::File(code) => (code.bytes(), (!options.inside).then_some(*code)),
     };
     let image = Image::parse(bytes)?;
     if Some(image.machine()) != crate::image::Machine::HOST {
@@ -4064,6 +4105,7 @@ fn run_from(
         None => Vec::new(),
     };
     let address = memory.address(0) as u64;
+    let inside = options.inside && spaces.kernel_inside(&place(&image, address, &memory));
     let shown = |at: u64| {
         from_file
             .get((at / view) as usize)
@@ -4181,6 +4223,7 @@ fn run_from(
         counter_slack: counted.as_ref().map_or(0, |kept| kept.counter().slack),
         host_clock: spaces.host_clock(),
         last_lines: options.last_lines,
+        inside: inside.into(),
     };
     let pages_of_files = Shown::new(memory.clone());
     SHOWN.store(

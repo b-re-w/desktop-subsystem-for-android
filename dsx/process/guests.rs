@@ -106,6 +106,11 @@ pub trait Host: Send + Sync + 'static {
         None
     }
 
+    /// As [`Spaces::kernel_inside`]. The processes started from here on are told where it is.
+    fn kernel_inside(&self, _place: &spaces::KernelPlace) -> bool {
+        false
+    }
+
     /// Whether a process keeps its own pages side by side in its own memory, each where the
     /// kernel's process chose ([`dsx_memory::slots::Places`]), rather than at the place their
     /// page of the pool names. A host whose page holds several of the guest's (a Mac's 16 KiB)
@@ -634,6 +639,8 @@ fn left(request: Option<&Request>, registers: &mut Registers, owed: &mut Owed) -
         // An interrupt took it out, or one did a while ago and the thread had already
         // left for something else: the kernel looks at what waits and runs it again.
         Some(Request::Stopped) => Left::Interrupt,
+        // The registers of the program's code are the kernel's already.
+        Some(Request::Outside) => Left::Inside,
         // The processor's own exception, as its kind of processor tells it.
         Some(request) => registers::exception(request).unwrap_or(Left::Gone),
         None => Left::Gone,
@@ -805,11 +812,28 @@ impl<P: Process> Thread<P> {
 
     /// Has the thread run on with `reply`, and says why it left its code, as [`left`] tells it, from its
     /// next request. A request that no code makes ends the process.
-    fn runs(&mut self, reply: Reply, registers: &mut Registers) -> Left {
-        let waits = noted(self.guest.host_id(), Wait::Code);
-        let request = (self.channel.reply_and_next(reply)).map(|request| self.met(request));
-        drop(waits);
-        self.left_with(request, registers)
+    ///
+    /// When the kernel's code runs for it in its compartment and reaches for a piece of the kernel's
+    /// memory, `piece` has the process be given it, or says that it is not to go on there.
+    fn runs(
+        &mut self,
+        mut reply: Reply,
+        registers: &mut Registers,
+        piece: impl Fn(&Self, u64) -> bool,
+    ) -> Left {
+        loop {
+            let waits = noted(self.guest.host_id(), Wait::Code);
+            let request = self.channel.reply_and_next(reply);
+            drop(waits);
+            reply = match request {
+                Some(Request::Piece { from }) if piece(self, from) => Reply::Resume,
+                Some(Request::Piece { .. }) => Reply::GoOutside,
+                request => {
+                    let request = request.map(|request| self.met(request));
+                    return self.left_with(request, registers);
+                }
+            };
+        }
     }
 
     /// As [`Thread::runs`], of a thread that was let go and asked: nothing is waited for.
@@ -1789,9 +1813,25 @@ impl<H: Host> Guests<H> {
             self.running().remove(&processor);
             return Left::Away;
         }
-        let why = known.runs(reply, registers);
+        let why = known.runs(reply, registers, |known, from| {
+            self.gives_piece(space, known, from)
+        });
         self.running().remove(&processor);
         why
+    }
+
+    /// Has the process of `space` be given the 64 KiB of the kernel's memory from byte `from`, for the
+    /// kernel's code in its compartment, and keep them. `known` is the thread that waits for them.
+    /// `false` when there is no such piece, or its process cannot have it.
+    fn gives_piece(&self, space: u64, known: &Thread<H::Process>, from: u64) -> bool {
+        let there = (self.memory.get()).is_some_and(|it| {
+            from % VIEW == 0 && from < it.inside_len() && it.piece(from).is_some()
+        });
+        let Some(space) = self.space(space).filter(|_| there) else {
+            return false;
+        };
+        locked(&space).wants(from);
+        follow(&space, false, |_| true, |_| known.apply())
     }
 
     /// Stays near `thread`, which runs on after its answer and is `whose`, until it asks. It is kept
@@ -3012,6 +3052,18 @@ impl<H: Host> Spaces for Guests<H> {
         if H::OWN_SLOTS {
             let _ = (self.places).set(Arc::new(Mutex::new(Places::new(memory.len()))));
         }
+    }
+
+    fn kernel_inside(&self, place: &spaces::KernelPlace) -> bool {
+        self.host.kernel_inside(place)
+    }
+
+    fn enters(&self, thread: u64, door: spaces::Entrance) -> bool {
+        let spaces::Entrance { stack, door, enter } = door;
+        self.thread(thread).is_some_and(|(_, known)| {
+            let known = locked(&known);
+            known.ask(Reply::Enter { stack, door, enter }, done) == Some(0)
+        })
     }
 
     fn addresses(&self) -> (u64, u64) {

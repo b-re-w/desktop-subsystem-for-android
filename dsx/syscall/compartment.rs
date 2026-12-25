@@ -251,6 +251,12 @@ impl Compartment {
         Ok(())
     }
 
+    /// Whether the compartment has a place for the kernel's memory
+    /// ([`Compartment::resting_with`]).
+    pub fn has_place_for_kernel(&self) -> bool {
+        self.inside.is_some()
+    }
+
     /// Whether the piece of the kernel's memory from byte `from` on is attached.
     pub fn has_kernel(&self, from: u64) -> bool {
         self.pieces().contains_key(&from)
