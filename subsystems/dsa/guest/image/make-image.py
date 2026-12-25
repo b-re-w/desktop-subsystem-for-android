@@ -7383,6 +7383,7 @@ GRAPHICS_MEMORY_POLICY = HERE / "sepolicy/graphics-memory.cil"
 AUDIO_POLICY = HERE / "sepolicy/audio.cil"
 ADB_POLICY = HERE / "sepolicy/adb.cil"
 KERNEL_POLICY = HERE / "sepolicy/kernel.cil"
+APP_PROGRAMS_POLICY = HERE / "sepolicy/app-programs.cil"
 HOSTED_DATA_POLICY = HERE / "sepolicy/hosted-data.cil"
 POWER_OFF_POLICY = HERE / "sepolicy/power-off.cil"
 ARM_TRANSLATION_POLICY = HERE / "sepolicy/arm-translation.cil"
@@ -7431,6 +7432,30 @@ ROOT_ELEVATION_RULES = {
     "(typetransition dsa_su shell_exec process dsa_su_root)":
         "an approved command does not run in the root domain",
 }
+
+
+# What the zygotes need to say which app each process is of, with what goes wrong without it.
+APP_PROGRAM_RULES = {
+    '(genfscon securityfs "/dsx_program" (u object_r dsa_app_program_file ((s0) (s0))))':
+        "the kernel's file for the app of the next process is not labelled, so nothing may write it",
+    "(allow zygote dsa_app_program_file (file (write open)))":
+        "the host does not know which app a process is of, so it shows none under its app's name",
+    "(allow webview_zygote dsa_app_program_file (file (write open)))":
+        "the host does not know which app a WebView renderer is of",
+}
+
+
+def app_program_policy_problems(plat_sepolicy_text):
+    """Returns what is wrong with the policy of the kernel's file for the app of the next process: a
+    rule of APP_PROGRAM_RULES it lacks, or another domain than the zygotes that may write it, which
+    could show a process as another app's."""
+    problems = [f"the SELinux policy lacks {rule}: {why}"
+                for rule, why in APP_PROGRAM_RULES.items() if rule not in plat_sepolicy_text]
+    writers = re.findall(r"\(allow\s+(\S+)\s+dsa_app_program_file\s+\(\s*file\s+\([^)]*\b(?:write|append)\b",
+                         plat_sepolicy_text)
+    for subject in sorted(set(writers) - {"zygote", "webview_zygote"}):
+        problems.append(f"{subject} may say which app a process is of, which only the zygotes may")
+    return problems
 
 
 def root_elevation_policy_problems(plat_sepolicy_text):
@@ -8111,6 +8136,8 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
             plat_patched += "\n" + ADB_POLICY.read_text()
             # The kernel thread whose devtmpfs nodes nothing uses.
             plat_patched += "\n" + KERNEL_POLICY.read_text()
+            # The zygote telling the kernel which app the next process is of.
+            plat_patched += "\n" + APP_PROGRAMS_POLICY.read_text()
             # /data on the kernel process: hosted_data labeled as ext4, over the ext4's folder.
             plat_patched += "\n" + HOSTED_DATA_POLICY.read_text()
             plat_patched += "\n" + POWER_OFF_POLICY.read_text()
