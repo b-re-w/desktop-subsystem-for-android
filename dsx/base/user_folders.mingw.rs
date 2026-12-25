@@ -68,6 +68,9 @@ impl UserFolder {
 
 /// `folder` of the user this process runs as.
 pub fn own_folder(folder: UserFolder) -> Result<PathBuf, String> {
+    if let Some(at) = test_folder(folder) {
+        return Ok(at);
+    }
     let mut token: HANDLE = std::ptr::null_mut();
     let rights = TOKEN_QUERY | TOKEN_IMPERSONATE | TOKEN_DUPLICATE;
     // SAFETY: this process's own token, closed when it is dropped.
@@ -76,6 +79,27 @@ pub fn own_folder(folder: UserFolder) -> Result<PathBuf, String> {
         return Err(format!("opening this user's token: {why}"));
     }
     folder_by(&OwnedHandle(token), folder)
+}
+
+/// Only in the builds made for boots on a PC, never merged: where `test-user-folder.txt` beside
+/// the program names a folder, the user's application data and desktop are in it, so that a test
+/// does not change what the DSA installed on the PC keeps there.
+fn test_folder(folder: UserFolder) -> Option<PathBuf> {
+    let program = std::env::current_exe().ok()?;
+    let note = program
+        .ancestors()
+        .skip(1)
+        .map(|at| at.join("test-user-folder.txt"))
+        .find(|at| at.is_file())?;
+    let place = match folder {
+        UserFolder::LocalAppData => "Local",
+        UserFolder::RoamingAppData => "Roaming",
+        UserFolder::Desktop => "Desktop",
+        _ => return None,
+    };
+    // A note that cannot be read must not send the test to the user's own folders.
+    let root = std::fs::read_to_string(&note).expect("test-user-folder.txt cannot be read");
+    Some(Path::new(root.trim()).join(place))
 }
 
 /// `folder` of the user whose token this is, which may be asked, impersonated and duplicated.
