@@ -65,6 +65,8 @@ dsx-base.workspace = true
 # The guest's devices that the kernel's process uses itself: sound, video, cameras, sensors.
 dsx-hal.workspace = true
 windows-sys = { version = "0.61", features = [
+    # The parent of a process.
+    "Wdk_System_Threading",
     "Win32_Foundation",
     # The rule that lets programs of the host reach sockets inside the container.
     "Win32_NetworkManagement_WindowsFilteringPlatform",

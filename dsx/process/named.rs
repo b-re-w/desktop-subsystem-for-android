@@ -6,14 +6,32 @@
 //! Nothing waits here. The kernel is told that the answer is not there yet, has its processor do
 //! something else, and hears an interrupt when it is.
 
-use std::collections::BTreeMap;
+use crate::above::Above;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 
 /// The program of a name.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct Program {
     pub file: PathBuf,
+    /// The process that those that run from it are children of, if there is one.
+    pub above: Option<Arc<Above>>,
+}
+
+impl Program {
+    /// Whether processes can still be started as this says.
+    fn stands(&self) -> bool {
+        self.above.as_ref().is_none_or(|above| above.runs())
+    }
+
+    /// The same without a process above.
+    pub fn alone(&self) -> Self {
+        Self {
+            file: self.file.clone(),
+            above: None,
+        }
+    }
 }
 
 /// A program with processes that run from it. The last of them lets go of it, however it ended.
@@ -51,6 +69,8 @@ struct State {
     asked: BTreeMap<String, Vec<u64>>,
     /// The spaces that have their answer, until they are closed.
     known: BTreeMap<u64, Option<Arc<Running>>>,
+    /// The spaces that asked a second time ([`Named::again`]), until they are closed.
+    again: BTreeSet<u64>,
 }
 
 /// The programs of the guest's processes. Nothing else is locked under it.
@@ -86,7 +106,10 @@ impl Named {
         if state.known.contains_key(&space) {
             return true;
         }
-        if let Some(running) = state.running.get(name).and_then(Weak::upgrade) {
+        // One whose process above ended, which the user may do, has those that run and no more.
+        let running = (state.running.get(name).and_then(Weak::upgrade))
+            .filter(|running| running.program.stands());
+        if let Some(running) = running {
             state.known.insert(space, Some(running));
             return true;
         }
@@ -101,6 +124,20 @@ impl Named {
         }
         state.asked.insert(name.to_owned(), vec![space]);
         false
+    }
+
+    /// The process of `space` could not be started as the answer says: its name is asked for anew,
+    /// as what the answer named may have ended since. `false` when that was done once already.
+    pub fn again(&self, space: u64) -> bool {
+        let (first, gone) = {
+            let mut state = self.state();
+            match state.again.insert(space) {
+                true => (true, state.known.remove(&space)),
+                false => (false, None),
+            }
+        };
+        drop(gone);
+        first
     }
 
     /// The program of `name` is `running`, or none.
@@ -150,6 +187,7 @@ impl Named {
             for waiting in state.asked.values_mut() {
                 waiting.retain(|one| *one != space);
             }
+            state.again.remove(&space);
             state.known.remove(&space)
         };
         // It may be the last hold, whose end is told without the lock.
@@ -191,7 +229,10 @@ mod tests {
 
         fn running(&self, file: &str) -> Option<Running> {
             let ended = self.ended.clone();
-            let program = Program { file: file.into() };
+            let program = Program {
+                file: file.into(),
+                above: None,
+            };
             Some(Running::new(program, move || {
                 ended.fetch_add(1, Ordering::SeqCst);
             }))
@@ -267,5 +308,54 @@ mod tests {
         asked.named.forget(1);
         asked.named.answered("one", asked.running("One.exe"));
         assert_eq!(asked.counts().2, 1);
+    }
+
+    #[test]
+    fn fr37_a_process_that_could_not_be_started_so_asks_once_more_and_no_more() {
+        let asked = Asked::new();
+        assert!(!asked.named.knows(1, "one"));
+        asked.named.answered("one", asked.running("One.exe"));
+        assert!(asked.named.again(1));
+        assert_eq!(asked.counts().2, 1, "nothing runs as that answer says");
+        assert!(!asked.named.knows(1, "one"));
+        asked.named.answered("one", asked.running("Other.exe"));
+        assert_eq!(asked.file(1), Some("Other.exe".into()));
+        assert!(!asked.named.again(1));
+        assert_eq!(asked.file(1), Some("Other.exe".into()));
+        // Another process has its own second time.
+        asked.named.forget(1);
+        assert!(asked.named.again(1));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn fr37_a_new_process_asks_anew_once_the_one_above_the_others_has_ended() {
+        let sort = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
+        let mut parent = std::process::Command::new(sort.join(r"System32\sort.exe"))
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let asked = Asked::new();
+        assert!(!asked.named.knows(1, "one"));
+        let mut running = asked.running("One.exe").unwrap();
+        running.program.above = Some(Arc::new(Above::open(parent.id()).unwrap()));
+        asked.named.answered("one", Some(running));
+        assert!(asked.named.knows(2, "one"));
+        parent.kill().unwrap();
+        parent.wait().unwrap();
+        // Nothing changes for those that run.
+        assert!(asked.named.knows(1, "one") && asked.named.knows(2, "one"));
+        assert_eq!(asked.counts(), (1, 1, 0));
+        assert!(!asked.named.knows(3, "one"));
+        asked.named.answered("one", asked.running("One.exe"));
+        assert!(asked.named.knows(4, "one"));
+        assert_eq!(asked.counts(), (2, 2, 0));
+        // Each answer ends with its own processes.
+        asked.named.forget(1);
+        asked.named.forget(2);
+        assert_eq!(asked.counts().2, 1);
+        asked.named.forget(3);
+        asked.named.forget(4);
+        assert_eq!(asked.counts().2, 2);
     }
 }

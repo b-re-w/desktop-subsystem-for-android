@@ -120,6 +120,18 @@ impl Container {
         self.0.start(program, arguments, None).map(Contained)
     }
 
+    /// Starts `program` as a child of `above`, if there is one, for others to be children of
+    /// ([`Above`](crate::above::Above)). Its input is what is returned with it. It is tied to
+    /// nothing else: whoever has that ends it by letting go, and so does their own end.
+    #[cfg(windows)]
+    pub fn start_above(
+        &self,
+        program: &Path,
+        above: Option<&crate::above::Above>,
+    ) -> Result<(crate::child::Child, File)> {
+        (self.0).start_loose(program, above.map(|above| &above.0))
+    }
+
     /// [`Container::start`] for a program that reads `input` and whose two outputs go to
     /// `output`.
     pub fn start_into(

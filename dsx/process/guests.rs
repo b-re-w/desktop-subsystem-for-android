@@ -134,6 +134,7 @@ pub trait Host: Send + Sync + 'static {
     ///
     /// `program` is the one it runs from, when it has one of its own. It runs from every other's
     /// where that one does not start.
+    /// With a process above ([`Program::above`]) the start fails instead, and says why.
     fn start(
         &self,
         pool: &Arc<Pool>,
@@ -3646,9 +3647,25 @@ impl<H: Host> Spaces for Guests<H> {
                     let starting = std::time::Instant::now();
                     let program = self.named.of(space);
                     let own = program.as_ref().map(|running| &running.program);
-                    let guest = (self.host)
-                        .start(&memory, queue_at, queue_pages, begins, own)
-                        .ok()?;
+                    let start = |own: Option<&Program>| {
+                        (self.host).start(&memory, queue_at, queue_pages, begins, own)
+                    };
+                    let guest = match (start(own), own) {
+                        (Ok(guest), _) => guest,
+                        (Err(why), Some(own)) if own.above.is_some() => {
+                            // What it was to be a child of may have ended just now. The kernel has
+                            // the name asked for again, and then this thread opened again.
+                            if self.named.again(space) {
+                                return None;
+                            }
+                            eprintln!(
+                                "a guest process of {} is shown apart from its others: {why}",
+                                own.file.display()
+                            );
+                            start(Some(&own.alone())).ok()?
+                        }
+                        (Err(_), _) => return None,
+                    };
                     starts = Some(starting);
                     // Also one that is let go of below has the queue until it ended.
                     let reads = Arc::new(Reads::default());

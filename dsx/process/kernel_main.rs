@@ -589,14 +589,25 @@ fn ask_guest_programs(place: String, build: String, named: &Arc<crate::named::Na
                 Ok(connection) => {
                     let mut answered = |answer: dsx_protocol::host_api::types::GuestProgram| {
                         if !answer.why.is_empty() {
-                            log(&format!(
-                                "{} runs from the program of every other process: {}",
-                                answer.name, answer.why
-                            ));
+                            let how = match answer.program.is_empty() {
+                                true => "runs from the program of every other process",
+                                false => "is shown one process at a time",
+                            };
+                            log(&format!("{} {how}: {}", answer.name, answer.why));
                         }
                         let running = (!answer.program.is_empty()).then(|| {
+                            let above = (answer.parent != 0).then(|| {
+                                let id = u32::try_from(answer.parent).unwrap_or_default();
+                                crate::above::Above::open(id).inspect_err(|why| {
+                                    log(&format!(
+                                        "{}: its processes are shown one by one: {why}",
+                                        answer.name
+                                    ))
+                                })
+                            });
                             let program = Program {
                                 file: answer.program.into(),
+                                above: above.and_then(Result::ok).map(Arc::new),
                             };
                             let says = says.clone();
                             Running::new(program, move || {
