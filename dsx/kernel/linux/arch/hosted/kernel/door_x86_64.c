@@ -25,6 +25,7 @@
 #include <linux/mman.h>
 #include <linux/overflow.h>
 #include <linux/printk.h>
+#include <linux/resume_user_mode.h>
 #include <linux/sched.h>
 #include <linux/string.h>
 #include <linux/thread_info.h>
@@ -264,9 +265,12 @@ static bool begins_outside(const struct pt_regs *regs)
 	return false;
 }
 
-/* What the way back to the program does in the kernel's process alone (hosted_guest). */
+/*
+ * What the way back to the program does in the kernel's process alone (hosted_guest). A restartable
+ * sequence is broken off with all of the thread's registers, which only that process has.
+ */
 #define WORK	(_TIF_NEED_RESCHED | _TIF_UPROBE | _TIF_SIGPENDING | _TIF_NOTIFY_SIGNAL | \
-		 _TIF_NOTIFY_RESUME)
+		 (IS_ENABLED(CONFIG_RSEQ) ? _TIF_NOTIFY_RESUME : 0))
 /* A thread that somebody watches: more of its registers are asked for. */
 #define WATCHED	(_TIF_SYSCALL_TRACE | _TIF_SINGLESTEP)
 
@@ -280,6 +284,16 @@ static struct hosted_door *ends(struct pt_regs *at)
 	struct thread_struct *thread = &current->thread;
 
 	local_irq_disable();
+	/*
+	 * What a call put off to its end, as the last hold of a file that it closed (task_work_add()). With
+	 * anything that leaves the compartment all of it is done there.
+	 */
+	while (!(WORK & _TIF_NOTIFY_RESUME) &&
+	       (read_thread_flags() & (WORK | _TIF_NOTIFY_RESUME)) == _TIF_NOTIFY_RESUME) {
+		local_irq_enable();
+		resume_user_mode_work(&thread->regs);
+		local_irq_disable();
+	}
 	if ((read_thread_flags() & WORK) || thread->changed || READ_ONCE(thread->home_left) ||
 	    hosted_debug_owed(current))
 		hosted_go_outside();

@@ -57,6 +57,7 @@ typedef unsigned int half;
 #define FUTEX_WAIT_OWN 128
 #define FUTEX_WAKE_OWN 129
 #define AT_CWD (-100)
+#define DO_NOT_WAIT 0x800	/* O_NONBLOCK */
 #define ENOENT 2
 #define EFAULT 14
 #define EBUSY 16
@@ -80,7 +81,7 @@ enum { READ = 0, WRITE = 1, MREMAP = 25, MMAP = 9, MPROTECT = 10, MUNMAP = 11, G
        PIPE = 293, GETRUSAGE = 98, MKNODAT = 259, UNLINKAT = 263, MKDIRAT = 258,
        PRLIMIT = 302, SETITIMER = 38, NANOSLEEP = 35, MOUNT = 165, UMOUNT = 166, CLOSE = 3,
        GETITIMER = 36, TIMES = 100, TIMER_CREATE = 222, TIMER_SETTIME = 223, TIMER_GETTIME = 224,
-       SOCKET = 41, SENDTO = 44, RECVFROM = 45, GETUID = 102, PPOLL = 271,
+       SOCKET = 41, SENDTO = 44, RECVFROM = 45, SENDMSG = 46, GETUID = 102, PPOLL = 271,
        PREAD = 17, PWRITE = 18, MEMFD = 319, MADVISE = 28 };
 
 static long call(long number, long a, long b, long c, long d, long e, long f)
@@ -177,7 +178,7 @@ enum { READ = 63, WRITE = 64, MREMAP = 216, MMAP = 222, MPROTECT = 226, MUNMAP =
        PIPE = 59, GETRUSAGE = 165, MKNODAT = 33, UNLINKAT = 35, MKDIRAT = 34,
        PRLIMIT = 261, SETITIMER = 103, NANOSLEEP = 101, MOUNT = 40, UMOUNT = 39, CLOSE = 57,
        GETITIMER = 102, TIMES = 153, TIMER_CREATE = 107, TIMER_SETTIME = 110, TIMER_GETTIME = 108,
-       SOCKET = 198, SENDTO = 206, RECVFROM = 207, GETUID = 174, PPOLL = 73,
+       SOCKET = 198, SENDTO = 206, RECVFROM = 207, SENDMSG = 211, GETUID = 174, PPOLL = 73,
        PREAD = 67, PWRITE = 68, MEMFD = 279, MADVISE = 233 };
 
 static long call(long number, long a, long b, long c, long d, long e, long f)
@@ -1042,6 +1043,43 @@ static void time_after_fork(word count)
 	must(call(MUNMAP, (long)pages, (long)(count * PAGE), 0, 0, 0, 0), "munmap");
 }
 
+/*
+ * The write end of a pipe that only a message still holds, which goes with the socket it waits at. The
+ * kernel puts the close off to the end of the call, and has done it before the program goes on: a read
+ * that does not wait then finds the pipe's end.
+ */
+static void time_close_put_off(word rounds)
+{
+	struct { word length; half level, type; int file; } right = { 20, 1, 1, 0 };
+	char byte = 1;
+	struct { char *at; word length; } bytes = { &byte, 1 };
+	struct {
+		void *name; word name_length;
+		void *bytes; word bytes_count;
+		void *control; word control_length;
+		word flags;
+	} message = { 0, 0, &bytes, 1, &right, sizeof(right), 0 };
+	word at, from;
+
+	for (at = 0; at < rounds; at++) {
+		int pair[2], pipe[2];
+
+		must(call(PIPE, (long)pipe, DO_NOT_WAIT, 0, 0, 0, 0), "pipe2");
+		must(call(SOCKETPAIR, 1, 2, 0, (long)pair, 0, 0), "socketpair");
+		right.file = pipe[1];
+		must(call(SENDMSG, pair[0], (long)&message, 0, 0, 0, 0), "a file sent");
+		call(CLOSE, pipe[1], 0, 0, 0, 0, 0);
+		from = counter();
+		call(CLOSE, pair[1], 0, 0, 0, 0, 0);
+		took[at] = counter() - from;
+		if (must(call(READ, pipe[0], (long)&byte, 1, 0, 0, 0), "a pipe closed with a socket"))
+			must(-1, "a pipe that nobody writes to gave a byte");
+		call(CLOSE, pair[0], 0, 0, 0, 0, 0);
+		call(CLOSE, pipe[0], 0, 0, 0, 0, 0);
+	}
+	tell("a socket closed, and a file sent to it", rounds, 50000);
+}
+
 /* Much at once, which the kernel brings to a program or takes from it page by page. */
 #define MUCH 256UL
 #define PIPED 16UL
@@ -1124,6 +1162,7 @@ static void time_copies(char *own, word rounds)
 		took[at] = counter() - from;
 	}
 	tell("a file closed", rounds, 20000);
+	time_close_put_off(rounds);
 }
 
 /* One pass over the first `count` pages of `file`, a page at a time, each call timed. */
