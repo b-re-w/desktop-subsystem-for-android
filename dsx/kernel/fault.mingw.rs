@@ -23,7 +23,7 @@ use windows_sys::Win32::System::Diagnostics::Debug::{
 use windows_sys::Win32::System::LibraryLoader::GetModuleFileNameW;
 use windows_sys::Win32::System::Threading::GetCurrentThreadStackLimits;
 
-use super::{going_on, hosts_flags, kernel_code, leaves, note, FaultKind, Last};
+use super::{going_on, hosts_flags, kernel_code, leaves, note, FaultKind, Goes, Last};
 
 const CONTINUE_EXECUTION: i32 = -1;
 const CONTINUE_SEARCH: i32 = 0;
@@ -105,6 +105,7 @@ unsafe extern "system" fn taken(exception: *mut EXCEPTION_POINTERS) -> i32 {
                 touched(),
                 flags(context),
                 whole,
+                |_, _| None,
             ),
             record,
             context,
@@ -140,6 +141,7 @@ unsafe extern "system" fn taken(exception: *mut EXCEPTION_POINTERS) -> i32 {
             address,
             flags(context),
             whole,
+            |entry, address| ask(record, context, entry, address),
         ),
         record,
         context,
@@ -304,12 +306,34 @@ pub(super) fn name(last: &mut Last, at: u64) -> bool {
     true
 }
 
+/// Has the thread go on at the kernel's `entry` for its touch of `address`, as `note` asks. What the host
+/// could not read from a file is no memory that is missing: the kernel would have the instruction run
+/// again and again.
+fn ask(record: &EXCEPTION_RECORD, context: &mut CONTEXT, entry: u64, address: u64) -> Option<bool> {
+    if record.ExceptionCode != EXCEPTION_ACCESS_VIOLATION {
+        return None;
+    }
+    // As in `taken`: a read, a write, or code.
+    let written = match record.ExceptionInformation[0] {
+        0 => false,
+        1 => true,
+        _ => return None,
+    };
+    let mut state = crate::interrupt::frame(context);
+    let goes = crate::interrupt::enter(&mut state, entry, address, written);
+    if goes {
+        restore(context, &state);
+    }
+    Some(goes)
+}
+
 /// Has the thread go on at `to`, if the fault was the kernel's. Otherwise who had it before gets
 /// it. For a thread that is in the kernel nobody does: the host cannot go through the kernel's
 /// functions to the one that would, nor asks [`unhandled`], and ends the process.
-fn leave(to: Option<u64>, record: &EXCEPTION_RECORD, context: &mut CONTEXT) -> i32 {
+fn leave(to: Option<Goes>, record: &EXCEPTION_RECORD, context: &mut CONTEXT) -> i32 {
     match to {
-        Some(to) => {
+        Some(Goes::Asked) => CONTINUE_EXECUTION,
+        Some(Goes::To(to)) => {
             // The way out of the kernel returns to where this thread entered it: its second
             // argument. Code that goes on in the kernel has nothing in that register.
             set_second(context, crate::start::entered_from());
@@ -377,41 +401,41 @@ fn set_flags(context: &mut CONTEXT, flags: u64) {
     context.Cpsr = flags as u32;
 }
 
-/// Gives the thread the registers of a record of the kernel's entry for interrupts.
+/// Gives the thread the registers of `state`.
 #[cfg(target_arch = "x86_64")]
-fn restore(context: &mut CONTEXT, frame: &crate::interrupt::Frame) {
+fn restore(context: &mut CONTEXT, state: &crate::interrupt::Frame) {
     use crate::interrupt::*;
-    context.R15 = frame[R15];
-    context.R14 = frame[R14];
-    context.R13 = frame[R13];
-    context.R12 = frame[R12];
-    context.Rbp = frame[BP];
-    context.Rbx = frame[BX];
-    context.R11 = frame[R11];
-    context.R10 = frame[R10];
-    context.R9 = frame[R9];
-    context.R8 = frame[R8];
-    context.Rax = frame[AX];
-    context.Rcx = frame[CX];
-    context.Rdx = frame[DX];
-    context.Rsi = frame[SI];
-    context.Rdi = frame[DI];
-    context.Rip = frame[IP];
-    context.EFlags = frame[FLAGS] as u32;
-    context.Rsp = frame[SP];
+    context.R15 = state[R15];
+    context.R14 = state[R14];
+    context.R13 = state[R13];
+    context.R12 = state[R12];
+    context.Rbp = state[BP];
+    context.Rbx = state[BX];
+    context.R11 = state[R11];
+    context.R10 = state[R10];
+    context.R9 = state[R9];
+    context.R8 = state[R8];
+    context.Rax = state[AX];
+    context.Rcx = state[CX];
+    context.Rdx = state[DX];
+    context.Rsi = state[SI];
+    context.Rdi = state[DI];
+    context.Rip = state[IP];
+    context.EFlags = state[FLAGS] as u32;
+    context.Rsp = state[SP];
 }
 
-/// Gives the thread the registers of a record of the kernel's entry for interrupts: x0 to x30,
+/// Gives the thread the registers of `state`: x0 to x30,
 /// the stack pointer, the address and the condition flags.
 #[cfg(target_arch = "aarch64")]
-fn restore(context: &mut CONTEXT, frame: &crate::interrupt::Frame) {
+fn restore(context: &mut CONTEXT, state: &crate::interrupt::Frame) {
     use crate::interrupt::{PC, PSTATE, SP};
     const NZCV: u64 = 0xf000_0000;
     // SAFETY: both views of the union are the general registers, as words.
-    unsafe { context.Anonymous.X.copy_from_slice(&frame[..31]) };
-    context.Sp = frame[SP];
-    context.Pc = frame[PC];
-    context.Cpsr = (context.Cpsr & !(NZCV as u32)) | (frame[PSTATE] & NZCV) as u32;
+    unsafe { context.Anonymous.X.copy_from_slice(&state[..31]) };
+    context.Sp = state[SP];
+    context.Pc = state[PC];
+    context.Cpsr = (context.Cpsr & !(NZCV as u32)) | (state[PSTATE] & NZCV) as u32;
 }
 
 /// The register of a call's second argument: rsi, or x1.
