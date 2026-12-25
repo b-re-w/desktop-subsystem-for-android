@@ -469,6 +469,15 @@ impl Container {
     }
 
     pub(crate) fn admit(&self, folder: &Path, right: Right) -> Result<()> {
+        // Windows changes the access list of a link, and not of the folder it leads to.
+        let led_to;
+        let folder = match folder.symlink_metadata()?.is_symlink() {
+            true => {
+                led_to = folder.canonicalize()?;
+                &led_to
+            }
+            false => folder,
+        };
         // Programs installed for every user are where only an administrator changes who may read,
         // and the host lets containers read there from the start: such a folder is left alone. A
         // question that finds no answer is no reason to stop, since the entry below then decides.

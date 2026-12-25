@@ -301,3 +301,44 @@ fn fr29_a_folder_that_lets_the_container_in_already_is_not_written_again() {
     // The folder's times do show a write of its list.
     assert_ne!(dismissed, again);
 }
+
+/// Whether the access list of `folder` itself names `sid`.
+fn names(folder: &Path, sid: &str) -> bool {
+    let said = std::process::Command::new("icacls")
+        .arg(folder)
+        .output()
+        .unwrap();
+    assert!(said.status.success(), "{said:?}");
+    String::from_utf8_lossy(&said.stdout).contains(sid)
+}
+
+#[test]
+fn x_fr2_a_container_is_let_into_the_folder_a_link_leads_to_and_out_of_it() {
+    let name = format!("dsx.test.contain.link.{}", std::process::id());
+    let container = Container::open(&name).unwrap();
+    let sid = Container::kernel_of(&Container::identity(&name).unwrap()).unwrap();
+    let place = std::env::temp_dir().join(&name);
+    let (folder, link) = (place.join("folder"), place.join("link"));
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("file"), "a file").unwrap();
+    let linked = std::process::Command::new("cmd")
+        .args(["/c", "mklink", "/J"])
+        .args([&link, &folder])
+        .output()
+        .unwrap();
+    assert!(linked.status.success(), "{linked:?}");
+    let named = || [&folder, &folder.join("file")].map(|path| names(path, &sid));
+    assert_eq!(named(), [false; 2]);
+    container.admit_writing(&link).unwrap();
+    assert_eq!(named(), [true; 2]);
+    container.dismiss(&link).unwrap();
+    assert_eq!(named(), [false; 2]);
+    // Let in by its own name, the folder is closed by the link's too.
+    container.admit_writing(&folder).unwrap();
+    assert_eq!(named(), [true; 2]);
+    container.dismiss(&link).unwrap();
+    assert_eq!(named(), [false; 2]);
+    std::fs::remove_dir(&link).unwrap();
+    std::fs::remove_dir_all(&place).unwrap();
+    Container::remove(&name).unwrap();
+}
