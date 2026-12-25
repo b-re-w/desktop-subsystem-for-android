@@ -1,7 +1,7 @@
 // Copyright 2026 The DSA Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// One input stream's connection to the host's audio port (vsock 5568). Opening it asks the
+// One input stream's connection to the host's audio port. Opening it asks the
 // host to open its default capture device, and fails with the host's reason when the host
 // lets no program record (its privacy setting) or has no microphone, so the framework's open
 // of the stream fails and the app is told. While the stream is open, a thread of the link's

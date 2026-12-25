@@ -258,7 +258,7 @@ mod tests {
     #[test]
     fn fr2_an_unreachable_renderer_is_named_as_the_cause_of_an_unfinished_boot() {
         let mut signs = BootSigns::default();
-        signs.read_line("HWC W cannot reach the host renderer on vsock port 5567: No such device");
+        signs.read_line("HWC W cannot reach the host renderer (graphics-process): No such device");
         let said = explain_unfinished_boot(&signs, Path::new("android.log"), &WORDS);
         assert!(said.contains("1 times"), "{said}");
         assert!(

@@ -134,7 +134,7 @@ with zipfile.ZipFile(image / "signed-target_files.zip") as z:
         problems.append("the system is still a debuggable build")
     # adb: present but stopped until the user turns developer mode on, authenticating each client
     # against the key the host gives the boot (there is no SystemUI to ask), and listening on
-    # vsock only, never on TCP.
+    # a socket inside Android only, never on TCP.
     lines = props.splitlines()
     if "ro.debuggable=0" not in lines:
         problems.append("SYSTEM/build.prop does not say ro.debuggable=0")
@@ -145,8 +145,8 @@ with zipfile.ZipFile(image / "signed-target_files.zip") as z:
     if make_image.LANGUAGE_RC not in names:
         problems.append(f"the image has no {make_image.LANGUAGE_RC}, so a new Android's first boot starts in "
                         "English whatever the host's language is")
-    if f"service.adb.listen_addrs=vsock:{make_image.ADB_VSOCK_PORT}" not in lines:
-        problems.append(f"adbd does not listen on vsock port {make_image.ADB_VSOCK_PORT} alone")
+    if f"service.adb.listen_addrs={make_image.ADB_LISTENS}" not in lines:
+        problems.append(f"adbd does not listen on {make_image.ADB_LISTENS} alone")
     if "persist.sys.usb.config=none" not in lines:
         problems.append("the USB configuration would start adbd without developer mode")
     for prop_file in make_image.PROP_FILES:
@@ -309,17 +309,16 @@ with zipfile.ZipFile(image / "signed-target_files.zip") as z:
         problems.append("plat_sepolicy.cil is missing from the image")
     else:
         plat_sepolicy = z.read("SYSTEM/etc/selinux/plat_sepolicy.cil").decode()
-        if not re.search(r"\(allow\s+appdomain\s+self\s+\(\s*vsock_socket\s*\(.*connect", plat_sepolicy):
-            problems.append("the SELinux policy does not allow appdomain to connect vsock_socket")
         # system_server renders its own overlays and dialogs through the same ANGLE and Vulkan
-        # driver. Without the socket its RenderThread aborts and takes the framework down.
-        if not re.search(r"\(allow\s+system_server\s+self\s+\(\s*vsock_socket\s*\(.*connect", plat_sepolicy):
-            problems.append("the SELinux policy does not allow system_server to connect vsock_socket, "
+        # driver as apps. Without the renderer's device its RenderThread aborts and takes the
+        # framework down.
+        if not re.search(r"\(allow\s+system_server\s+gpu_device\s+\(\s*chr_file\s*\(.*ioctl", plat_sepolicy):
+            problems.append("the SELinux policy does not allow system_server to use the renderer's device, "
                             "so any window system_server draws aborts it")
-        # gpuservice loads the same driver for `cmd gpu vkjson`; without the socket the driver
-        # finds no device and the memory types an app sees cannot be read.
-        if not re.search(r"\(allow\s+gpuservice\s+self\s+\(\s*vsock_socket\s*\(.*connect", plat_sepolicy):
-            problems.append("the SELinux policy does not allow gpuservice to connect vsock_socket, "
+        # gpuservice loads the same driver for `cmd gpu vkjson`; without the device the driver
+        # finds no GPU and the memory types an app sees cannot be read.
+        if not re.search(r"\(allow\s+gpuservice\s+gpu_device\s+\(\s*chr_file\s*\(.*ioctl", plat_sepolicy):
+            problems.append("the SELinux policy does not allow gpuservice to use the renderer's device, "
                             "so `cmd gpu vkjson` finds no Vulkan device")
         # The guest kernel puts every wakeup source under /sys/devices/virtual/wakeup. The
         # suspend service may read them only there and through /sys/class/wakeup, as

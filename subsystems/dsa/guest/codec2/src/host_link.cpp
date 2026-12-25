@@ -57,7 +57,7 @@ uint64_t newPictureId() {
 // Connects to the video port and does the handshake; the host's capabilities come next.
 // Returns the socket, or -1 with the reason in `error`.
 int connectAndGreet(std::string* error, Capabilities* caps) {
-    const int fd = device_ports::connectToHost("video", kVideoPort);
+    const int fd = device_ports::connectToHost("video");
     if (fd < 0) {
         *error = "the host's video port is not open (is the DSA window manager running?)";
         return -1;

@@ -1,7 +1,7 @@
 // Copyright 2026 The DSA Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// The HAL's connection to the host's sensor port (vsock 5580), which the host's window
+// The HAL's connection to the host's sensor port, which the host's window
 // manager serves. A thread of the link's own connects, reads the host's sensor list, and then
 // hands each batch of readings on. When the host goes (its window manager restarts), the link
 // connects again and says so, so the sensors the framework has on are asked for again.
@@ -22,9 +22,6 @@
 #include "sensor_messages.h"
 
 namespace dsa::sensors {
-
-// The vsock port of the host's sensors.
-constexpr uint32_t kSensorPort = 5580;
 
 class HostLink {
    public:
@@ -66,7 +63,7 @@ class HostLink {
     std::thread mThread;
 };
 
-// Connects to the host's sensor port over vsock: the socket, or -1.
+// Connects to the host's sensor port: the socket, or -1.
 int connectSensorPort();
 
 }  // namespace dsa::sensors

@@ -1,7 +1,7 @@
 // Copyright 2026 The DSA Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// One decoder's connection to the host's video port (vsock 5569). The host decodes the
+// One decoder's connection to the host's video port. The host decodes the
 // stream on its own GPU. Packets are queued by the component's thread and written by a
 // thread of the link's own (send_queue.h says why), and another reads the pictures back and
 // hands each to the component (message_reader.h).
@@ -24,9 +24,6 @@
 #include "video_messages.h"
 
 namespace dsa::codec2 {
-
-// The vsock port of the host's video decoders.
-constexpr uint32_t kVideoPort = 5569;
 
 // The formats the host decodes on its GPU, asked on a connection of its own. Nothing when
 // the host is not there (its window manager is not running) or refuses.

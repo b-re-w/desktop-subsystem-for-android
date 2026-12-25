@@ -26,9 +26,6 @@ namespace dsa::hwc {
 
 namespace {
 
-// The gfxstream ports DSA's host listens on: the command stream and the process pipe.
-constexpr uint32_t kStreamPort = 5566;
-constexpr uint32_t kProcessPipePort = 5567;
 constexpr size_t kStreamBufferSize = 1 << 20;
 // The process pipe's handshake: the guest writes this, the host answers with the process's ID.
 constexpr int32_t kProcessPipeConfirm = 100;
@@ -70,7 +67,7 @@ HostRenderer::~HostRenderer() = default;
 HostRenderer::ConnectionPtr HostRenderer::open() {
     ConnectionPtr connection(new Connection());
 
-    connection->processPipe = std::make_unique<HostStream>(4096, "graphics-process", kProcessPipePort);
+    connection->processPipe = std::make_unique<HostStream>(4096, "graphics-process");
     if (!connection->processPipe->open()) {
         return nullptr;
     }
@@ -85,7 +82,7 @@ HostRenderer::ConnectionPtr HostRenderer::open() {
     // to it, and the first open of the device has it do so.
     connection->mapsMemory = dsx::GraphicsMemoryDevice::get(&connection->mapsNoMemory) != nullptr;
 
-    connection->stream = std::make_unique<HostStream>(kStreamBufferSize, "graphics", kStreamPort);
+    connection->stream = std::make_unique<HostStream>(kStreamBufferSize, "graphics");
     if (!connection->stream->open()) {
         return nullptr;
     }

@@ -214,8 +214,7 @@ pub(crate) fn create(
                 })?
                 + &data_space
                     .map(|space| space.bootconfig())
-                    .unwrap_or_default()
-                + dsa_host_core::adb_links::BOOTCONFIG;
+                    .unwrap_or_default();
             Ok(KernelBoot {
                 kernel: image.kernel,
                 initrd,

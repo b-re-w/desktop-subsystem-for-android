@@ -1,7 +1,7 @@
 ; Desktop Subsystem for Android (DSA)
 ; The guest's control channel daemon (/vendor/bin/dsa-channeld): init starts it in its own
-; domain, it reads the boot's secret from /proc/bootconfig and connects to the host over
-; vsock. It serves the agent and the hwcomposer over binder, so those domains may call it
+; domain, it reads the boot's secret from /proc/bootconfig and connects to the host by
+; its device (memory.cil). It serves the agent and the hwcomposer over binder, so those domains may call it
 ; and it may call them back; nothing else is granted to any other domain. Apps in particular
 ; still cannot read /proc/bootconfig, which is what keeps the secret the daemon's alone.
 
@@ -31,9 +31,7 @@
 ; The boot's secret.
 (allow dsa_channeld proc_bootconfig (file (read open getattr)))
 
-; The control channel.
-(allow dsa_channeld self (vsock_socket (create connect read write getattr setopt getopt shutdown)))
-; The same where the kernel has a device for it (memory.cil).
+; The control channel, Android's log and developer mode's adb.
 (allow dsa_channeld dsa_host_control_device (chr_file (open read write ioctl getattr)))
 
 ; The binder service the agent and the hwcomposer reach the daemon through,
@@ -211,8 +209,8 @@
 (allow dsa_channeld dsa_adb_prop (property_service (set)))
 (allow dsa_channeld dsa_adb_prop (file (read open getattr map)))
 ; Android's log, read only while the host asks for it, through logd's reader socket
-; (/dev/socket/logdr, a sequenced-packet socket); the records go to the host on the log port,
-; which the vsock rules above already cover. The daemon runs as the system user, which logd
+; (/dev/socket/logdr, a sequenced-packet socket); the records go to the host by the log's
+; device, which the rule for the control channel above covers. The daemon runs as the system user, which logd
 ; lets read every app's log. It writes no log of its own anywhere.
 (allow dsa_channeld self (unix_stream_socket (create connect read write getattr setopt shutdown)))
 (allow dsa_channeld logdr_socket (sock_file (write)))
@@ -314,7 +312,7 @@
 
 ; KeyMint's root key. init runs dsa-channeld --keymint-key once each boot in a domain of its
 ; own (dsa-channeld.rc, dsa-keymint-key.rc): it reads the boot's secret, asks the host for the
-; key over vsock, and writes it to /dev/dsa_keymint/root_key, a tmpfs folder init makes, which
+; key, and writes it to /dev/dsa_keymint/root_key, a tmpfs folder init makes, which
 ; vendor_file_contexts labels dsa_keymint_key_file. A file made there takes the folder's type.
 ; Only KeyMint's domain (hal_keymint_server) may read it; the control daemon itself cannot,
 ; and no app can. Nothing else in this domain touches the disk.
@@ -328,8 +326,6 @@
 (allow dsa_keymint_key kmsg_device (chr_file (write append getattr)))
 (allow dsa_keymint_key kmsg_debug_device (chr_file (write append getattr)))
 (allow dsa_keymint_key proc_bootconfig (file (read open getattr)))
-(allow dsa_keymint_key self (vsock_socket (create connect read write getattr setopt getopt shutdown)))
-; The same where the kernel has a device for it (memory.cil).
 (allow dsa_keymint_key dsa_host_keymint_device (chr_file (open read write ioctl getattr)))
 
 (type dsa_keymint_key_file)

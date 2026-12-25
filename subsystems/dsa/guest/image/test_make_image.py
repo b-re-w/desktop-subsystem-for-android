@@ -1086,7 +1086,7 @@ class ImageLayoutTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "does not contain"):
                 make_image.modify(source, root / "modified.zip", graphics_library=replacement)
 
-    def test_pr3_graphics_vsock_sepolicy_fragment_is_applied(self):
+    def test_pr3_the_graphics_policy_is_applied_and_the_platforms_neverallows_stay_whole(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             source = root / "target-files.zip"
@@ -1095,7 +1095,8 @@ class ImageLayoutTests(unittest.TestCase):
                 "(type surfaceflinger)\n"
                 "(typeattribute hal_graphics_allocator_server)\n"
                 "(typeattribute hal_graphics_composer_server)\n"
-                "(type bootanim)\n"
+                "(type system_server)\n"
+                "(type gpu_device)\n"
                 "(neverallow appdomain self (vsock_socket (create connect bind listen accept)))\n"
             )
             mapping_cil = "(typeattributeset appdomain (untrusted_app))\n"
@@ -1111,17 +1112,14 @@ class ImageLayoutTests(unittest.TestCase):
             make_image.modify(source, modified)
             with zipfile.ZipFile(modified) as archive:
                 new_cil = archive.read("SYSTEM/etc/selinux/plat_sepolicy.cil").decode()
-                self.assertIn(
-                    "(allow appdomain self (vsock_socket (create connect read write getattr setopt getopt shutdown)))",
-                    new_cil,
-                )
-                self.assertIn(
-                    "(allow surfaceflinger self (vsock_socket (create connect read write getattr setopt getopt shutdown)))",
-                    new_cil,
-                )
-                # Verify neverallow was narrowed
-                neverallow_rule = next(l for l in new_cil.splitlines() if l.startswith("(neverallow"))
-                self.assertEqual(neverallow_rule, "(neverallow appdomain self (vsock_socket (bind listen accept)))")
+                self.assertIn("(allow system_server gpu_device (chr_file (open read write ioctl getattr map)))",
+                              new_cil)
+                # A domain this release does not declare gets no rule: its policy could not compile.
+                self.assertNotIn("(allow gpuservice", new_cil)
+                # Every connection to the host is a device's, so the platform's rules against
+                # vsock stay as they are, and none of DSA's asks for it.
+                self.assertEqual([line for line in new_cil.splitlines() if "vsock_socket" in line],
+                                 ["(neverallow appdomain self (vsock_socket (create connect bind listen accept)))"])
 
                 # Verify SHA-256 hash was updated
                 expected_hash = make_image.compute_plat_sepolicy_sha256(
@@ -1161,19 +1159,15 @@ class ImageLayoutTests(unittest.TestCase):
 
     def test_pr3_system_server_can_reach_the_host_renderer(self):
         # system_server draws the pointer location overlay and its dialogs with HWUI, through
-        # ANGLE and the Vulkan driver. Without vsock its RenderThread aborts with
+        # ANGLE and the Vulkan driver. Without the renderer's device its RenderThread aborts with
         # EGL_NOT_INITIALIZED and the framework restarts in a loop.
         plat_cil = "(type system_server)\n(type gpu_device)\n"
         patched = make_image.patch_plat_sepolicy(plat_cil, make_image.SEPOLICY_FRAGMENT.read_text())
-        rule = next((l for l in patched.splitlines()
-                     if l.startswith("(allow system_server self (vsock_socket")), None)
-        self.assertIsNotNone(rule, "system_server has no vsock rule")
-        self.assertIn("connect", rule)
         self.assertIn("(allow system_server gpu_device (chr_file (open read write ioctl getattr map)))", patched)
 
     def test_pr3_gpuservice_can_reach_the_host_renderer_on_each_android_release(self):
         # `cmd gpu vkjson` loads the Vulkan driver in gpuservice to list the device's memory
-        # types and heaps. Refused vsock, the driver found no device and vkjson printed {}.
+        # types and heaps. Refused the renderer's device, the driver found no device and vkjson printed {}.
         # Android 16 and 17 both declare gpuservice in the platform policy.
         for release, plat_cil in (
             ("16", "(type gpuservice)\n(type gpu_device)\n(type system_server)\n"),
@@ -1182,8 +1176,6 @@ class ImageLayoutTests(unittest.TestCase):
         ):
             with self.subTest(android=release):
                 patched = make_image.patch_plat_sepolicy(plat_cil, make_image.SEPOLICY_FRAGMENT.read_text())
-                self.assertIn("(allow gpuservice self (vsock_socket (create connect read write getattr "
-                              "setopt getopt shutdown)))", patched)
                 self.assertIn("(allow gpuservice gpu_device (chr_file (open read write ioctl getattr map)))",
                               patched)
                 self.assertIn("(allow gpuservice gpu_device (dir (search)))", patched)
@@ -1191,7 +1183,7 @@ class ImageLayoutTests(unittest.TestCase):
         patched = make_image.patch_plat_sepolicy("(type system_server)\n", make_image.SEPOLICY_FRAGMENT.read_text())
         self.assertNotIn("(allow gpuservice", patched)
 
-    def test_pr3_check_image_rejects_a_gpuservice_without_vsock(self):
+    def test_pr3_check_image_rejects_a_gpuservice_without_the_renderers_device(self):
         check_script = Path(__file__).with_name("check-image.py")
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -1207,8 +1199,7 @@ class ImageLayoutTests(unittest.TestCase):
                 archive.writestr("META/apkcerts.txt", "")
                 archive.writestr(
                     "SYSTEM/etc/selinux/plat_sepolicy.cil",
-                    "(allow appdomain self (vsock_socket (create connect read write)))\n"
-                    "(allow system_server self (vsock_socket (create connect read write)))\n",
+                    "(allow system_server gpu_device (chr_file (open read write ioctl)))\n",
                 )
             proc = subprocess.run(
                 [sys.executable, str(check_script), str(img_dir), str(keys_dir)],
@@ -1216,8 +1207,8 @@ class ImageLayoutTests(unittest.TestCase):
                 text=True,
             )
             self.assertNotEqual(proc.returncode, 0)
-            self.assertIn("does not allow gpuservice to connect vsock_socket", proc.stdout)
-            self.assertNotIn("does not allow system_server to connect", proc.stdout)
+            self.assertIn("does not allow gpuservice to use the renderer's device", proc.stdout)
+            self.assertNotIn("does not allow system_server to use", proc.stdout)
 
     def test_nfr2_pr3_the_driver_may_scan_its_own_pagemap_and_nothing_else(self):
         # The Vulkan driver lists the pages an app wrote with PAGEMAP_SCAN on /proc/self/pagemap;
@@ -1268,7 +1259,7 @@ class ImageLayoutTests(unittest.TestCase):
             self.assertIn("(allow untrusted_app untrusted_app_userfaultfd (anon_inode (getattr)))",
                           new_cil)
 
-    def test_pr3_check_image_rejects_a_system_server_without_vsock(self):
+    def test_pr3_check_image_rejects_a_system_server_without_the_renderers_device(self):
         check_script = Path(__file__).with_name("check-image.py")
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -1284,7 +1275,7 @@ class ImageLayoutTests(unittest.TestCase):
                 archive.writestr("META/apkcerts.txt", "")
                 archive.writestr(
                     "SYSTEM/etc/selinux/plat_sepolicy.cil",
-                    "(allow appdomain self (vsock_socket (create connect read write)))\n",
+                    "(allow gpuservice gpu_device (chr_file (open read write ioctl)))\n",
                 )
             proc = subprocess.run(
                 [sys.executable, str(check_script), str(img_dir), str(keys_dir)],
@@ -1292,8 +1283,8 @@ class ImageLayoutTests(unittest.TestCase):
                 text=True,
             )
             self.assertNotEqual(proc.returncode, 0)
-            self.assertIn("does not allow system_server to connect vsock_socket", proc.stdout)
-            self.assertNotIn("does not allow appdomain to connect", proc.stdout)
+            self.assertIn("does not allow system_server to use the renderer's device", proc.stdout)
+            self.assertNotIn("does not allow gpuservice to use", proc.stdout)
 
     def test_pr3_vendor_init_may_check_the_drm_cards(self):
         # The cards are relabelled gpu_device; Cuttlefish's init script waits for card0 as
@@ -1301,42 +1292,6 @@ class ImageLayoutTests(unittest.TestCase):
         patched = make_image.patch_plat_sepolicy("(type vendor_init)\n(type gpu_device)\n",
                                                  make_image.SEPOLICY_FRAGMENT.read_text())
         self.assertIn("(allow vendor_init gpu_device (chr_file (getattr)))", patched)
-
-    def test_pr3_neverallow_is_narrowed_only_for_vsock_socket(self):
-        cil = (
-            "(neverallow all_untrusted_apps base_typeattr_1 (vsock_socket (ioctl read write create getattr "
-            "setattr lock relabelfrom relabelto append map bind connect listen accept getopt setopt shutdown "
-            "recvfrom sendto name_bind)))\n"
-        )
-        narrowed = make_image.narrow_vsock_neverallows(cil)
-        # Sockets cannot be bound or listened on, so those remain forbidden
-        self.assertIn("bind", narrowed)
-        self.assertIn("listen", narrowed)
-        self.assertIn("accept", narrowed)
-        self.assertIn("ioctl", narrowed)
-        # Client operations are no longer forbidden
-        for perm in ["create", "connect", "setopt", "shutdown", "read", "write", "getattr", "getopt"]:
-            self.assertNotIn(f" {perm} ", narrowed)
-            self.assertFalse(narrowed.endswith(f" {perm})))\n"))
-        self.assertTrue(narrowed.startswith("(neverallow all_untrusted_apps base_typeattr_1 (vsock_socket ("))
-
-    def test_pr3_policy_outside_vsock_socket_is_unchanged(self):
-        cil = (
-            "(typeattribute appdomain)\n"
-            "(typeattribute all_untrusted_apps)\n"
-            "(allow appdomain app_data_file (file (read write)))\n"
-            "(neverallow all_untrusted_apps file_type (file (mounton)))\n"
-            "(neverallow domain file_type (blk_file (read write)))\n"
-            "(neverallow all_untrusted_apps base_typeattr_1 (vsock_socket (create connect bind)))\n"
-        )
-        narrowed = make_image.narrow_vsock_neverallows(cil)
-        self.assertIn("(typeattribute appdomain)\n", narrowed)
-        self.assertIn("(typeattribute all_untrusted_apps)\n", narrowed)
-        self.assertIn("(allow appdomain app_data_file (file (read write)))\n", narrowed)
-        self.assertIn("(neverallow all_untrusted_apps file_type (file (mounton)))\n", narrowed)
-        self.assertIn("(neverallow domain file_type (blk_file (read write)))\n", narrowed)
-        self.assertIn("(neverallow all_untrusted_apps base_typeattr_1 (vsock_socket (bind)))\n", narrowed)
-
 
     def test_pr3_precompiled_sepolicy_is_recompiled_when_secilc_is_present(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -2010,7 +1965,7 @@ class ImageLayoutTests(unittest.TestCase):
                 self.assertIn("(allow dsa_channeld proc_bootconfig (file (read open getattr)))", policy)
                 # stdio_to_kmsg hands it /dev/kmsg_debug; denied, its messages are lost.
                 self.assertIn("(allow dsa_channeld kmsg_debug_device (chr_file (write append getattr)))", policy)
-                self.assertIn("(allow dsa_channeld self (vsock_socket (create connect", policy)
+                self.assertIn("(allow dsa_channeld dsa_host_control_device (chr_file", policy)
                 self.assertNotRegex(policy, r"\(allow (appdomain|untrusted_app)\S* proc_bootconfig")
 
     def test_fr3_the_channel_service_is_declared_labelled_and_allowed(self):
@@ -3138,13 +3093,13 @@ class ImageLayoutTests(unittest.TestCase):
                               archive.read("VENDOR/etc/selinux/vendor_file_contexts").decode())
                 self.assertIn("android.hardware.media.c2.IComponentStore/default u:object_r:hal_codec2_service:s0",
                               archive.read("VENDOR/etc/selinux/vendor_service_contexts").decode())
-                self.assertIn("(allow mediacodec self (vsock_socket",
+                self.assertIn("(allow mediacodec dsa_host_video_device (chr_file",
                               archive.read("SYSTEM/etc/selinux/plat_sepolicy.cil").decode())
                 self.assertIn("debug.stagefright.c2-poolmask=262144", archive.read("VENDOR/build.prop").decode())
 
     def test_fr26_the_sensors_hal_replaces_cuttlefishs_with_its_policy(self):
         # The guest reads the host's sensors: the image carries DSA's sensors HAL, labelled
-        # in the sensors domain with leave to reach the host over vsock, and no other.
+        # in the sensors domain with leave to reach the host, and no other.
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             source = root / "target-files.zip"
@@ -3190,7 +3145,7 @@ class ImageLayoutTests(unittest.TestCase):
                 self.assertIn("vendor/etc/init/dsa-sensors.rc 0 0 644 capabilities=0x0", fs_config)
                 self.assertIn("/vendor/bin/hw/dsa-sensors u:object_r:hal_sensors_default_exec:s0",
                               archive.read("VENDOR/etc/selinux/vendor_file_contexts").decode())
-                self.assertIn("(allow hal_sensors_server self (vsock_socket",
+                self.assertIn("(allow hal_sensors_server dsa_host_sensors_device (chr_file",
                               archive.read("SYSTEM/etc/selinux/plat_sepolicy.cil").decode())
 
     def test_fr26_the_sensors_hal_removes_a_plain_file_multihal(self):
@@ -3318,7 +3273,7 @@ class ImageLayoutTests(unittest.TestCase):
                         archive.read(contexts).decode(),
                     )
                 plat = archive.read("SYSTEM/etc/selinux/plat_sepolicy.cil").decode()
-                self.assertIn("(allow hal_audio_server self (vsock_socket", plat)
+                self.assertIn("(allow hal_audio_server dsa_host_audio_device (chr_file", plat)
 
     def test_pr4_without_dsa_audio_the_image_keeps_its_primary_module(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -3331,7 +3286,7 @@ class ImageLayoutTests(unittest.TestCase):
                 policy = archive.read("VENDOR/etc/audio_policy_configuration.xml").decode()
                 self.assertIn("primary_audio_policy_configuration.xml", policy)
                 plat = archive.read("SYSTEM/etc/selinux/plat_sepolicy.cil").decode()
-                self.assertNotIn("(allow hal_audio_server self (vsock_socket", plat)
+                self.assertNotIn("(allow hal_audio_server dsa_host_audio_device (chr_file", plat)
 
     def test_fr26_the_camera_hal_replaces_the_emulated_cameras(self):
         # The host's cameras are Android's: the image carries the camera provider HAL, its
@@ -3382,7 +3337,7 @@ class ImageLayoutTests(unittest.TestCase):
                 self.assertIn(
                     "android.hardware.camera.provider.ICameraProvider/internal/0 u:object_r:hal_camera_service:s0",
                     archive.read("VENDOR/etc/selinux/vendor_service_contexts").decode())
-                self.assertIn("(allow hal_camera_server self (vsock_socket",
+                self.assertIn("(allow hal_camera_server dsa_host_camera_device (chr_file",
                               archive.read("SYSTEM/etc/selinux/plat_sepolicy.cil").decode())
 
     def test_fr26_without_the_camera_hal_the_emulated_cameras_stay(self):
@@ -6031,12 +5986,12 @@ class DeveloperModeTests(unittest.TestCase):
         source = Path(make_image.__file__).read_text()
         self.assertIn('zout.writestr(LANGUAGE_RC, (HERE / "dsa-language.rc").read_bytes())', source)
 
-    def test_fr20_adbd_listens_on_vsock_only_and_the_usb_configuration_does_not_start_it(self):
+    def test_fr20_adbd_listens_inside_android_only_and_the_usb_configuration_does_not_start_it(self):
         props = make_image.edit_props(
             "persist.adb.tcp.port=5555\nservice.adb.tcp.port=5555\npersist.sys.usb.config=adb\n"
             "traced.relay_producer_port=vsock://-1:2010\n"
         ).splitlines()
-        self.assertIn("service.adb.listen_addrs=vsock:5555", props)
+        self.assertIn("service.adb.listen_addrs=localabstract:dsa-adb", props)
         self.assertNotIn("traced.relay_producer_port=vsock://-1:2010", props)
         self.assertIn("persist.sys.usb.config=none", props)
         self.assertFalse([p for p in props if p.startswith(("persist.adb.tcp.port=", "service.adb.tcp.port="))])
@@ -6072,10 +6027,8 @@ class DeveloperModeTests(unittest.TestCase):
         for name in Path(__file__).parent.glob("*.rc"):
             self.assertNotIn("adb_enabled", name.read_text(), name)
 
-    def test_fr20_without_vsock_adbd_listens_inside_the_guest_and_only_the_daemon_is_let_in(self):
-        rc = (Path(__file__).with_name("dsa-adb.rc")).read_text()
-        self.assertIn("on early-init && property:ro.boot.dsa.adb=device\n"
-                      "    setprop service.adb.listen_addrs localabstract:dsa-adb\n", rc)
+    def test_fr20_adbd_listens_where_the_daemon_looks_and_only_the_daemon_is_let_in(self):
+        self.assertEqual(make_image.ADB_LISTENS, "localabstract:dsa-adb")
         link = (Path(__file__).parent.parent / "channeld/src/adb_link.rs").read_text(encoding="utf-8")
         self.assertIn('ADBD_SOCKET: &[u8] = b"dsa-adb"', link)
         policy = "".join(path.read_text() for path in Path(__file__).parent.glob("sepolicy/*.cil"))
@@ -6095,8 +6048,6 @@ class DeveloperModeTests(unittest.TestCase):
         self.assertEqual(sorted(set(setters)), ["dsa_channeld"])
         # The host's folders carry the shared storage's label, so the media provider serves them.
         self.assertIn('(genfscon hosted "/" (u object_r media_rw_data_file ((s0) (s0))))', files)
-        # The kernel has them itself: no connection of the mounting domain's carries the files.
-        self.assertNotIn("vsock_socket", files)
 
     def test_fr29_guest_files_are_served_by_the_storages_owner_with_no_way_into_app_data(self):
         # Android's whole tree goes to the host through the kernel's device for the host's
@@ -6126,7 +6077,7 @@ class DeveloperModeTests(unittest.TestCase):
         memory = (Path(__file__).parent / "sepolicy/memory.cil").read_text()
         self.assertIn("(typeattributeset dev_type (dsa_host_files_device))", memory)
 
-    def test_fr20_adbd_may_listen_on_vsock(self):
+    def test_fr20_the_image_has_adbd_listen_inside_android_and_the_property_that_starts_it(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             source = root / "target-files.zip"
@@ -6137,11 +6088,10 @@ class DeveloperModeTests(unittest.TestCase):
             make_image.modify(source, modified)
             with zipfile.ZipFile(modified) as archive:
                 policy = archive.read("SYSTEM/etc/selinux/plat_sepolicy.cil").decode()
-                self.assertIn("(allow adbd self (vsock_socket (create bind listen accept", policy)
                 self.assertIn("(type dsa_adb_prop)", policy)
                 props = archive.read("SYSTEM/build.prop").decode()
                 self.assertNotIn("persist.adb.tcp.port", props)
-                self.assertIn("service.adb.listen_addrs=vsock:5555", props)
+                self.assertIn("service.adb.listen_addrs=localabstract:dsa-adb", props)
 
 
 class DeviceIdentityTests(unittest.TestCase):
@@ -11332,10 +11282,10 @@ class RootElevationImageTests(unittest.TestCase):
 
     def test_fr35_the_helper_holds_no_part_of_the_control_channel(self):
         # The host's decision reaches the helper only through the daemon: the helper may not
-        # read the boot's secret or open a socket to the host itself.
+        # read the boot's secret or open the host's device itself.
         for kind, source, target, cls, perms in self._rules(self.POLICY):
             if kind == "allow" and source == "dsa_su":
-                self.assertNotEqual(cls, "vsock_socket")
+                self.assertNotEqual(target, "dsa_host_control_device")
                 self.assertNotEqual(target, "proc_bootconfig")
                 self.assertNotIn("dsa_channel_service", target)
 

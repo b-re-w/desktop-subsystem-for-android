@@ -8,7 +8,7 @@ and AV1, each offered only when the host's GPU decodes it.
 
 1. An app creates a decoder (`MediaCodec`). The framework picks `c2.dsa.<format>.decoder`
    ahead of the guest's software decoder (rank 128 against 512), when the store lists it.
-2. The component opens a connection to the host's video port (vsock 5569). The host's
+2. The component opens a connection to the host's video port (`/dev/host-video`). The host's
    window manager answers: it decodes with Media Foundation on a Direct3D 11 device, so
    the GPU's video engine does the work (`subsystems/dsa/host/platform/windows/src/video_decoder.rs`).
 3. Each access unit the app queues is copied out of the framework's input buffer, sent as a

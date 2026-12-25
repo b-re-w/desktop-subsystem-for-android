@@ -172,7 +172,7 @@ REMOVED_APEXES = [
     "com.google.cf.nfc",
     "com.google.cf.rild",
     # The lights (com.google.cf.light): a phone's notification light, which Cuttlefish shows on its
-    # host over vsock. The HAL aborts where there is no vsock.
+    # host over vsock. The HAL aborts without it.
     "com.google.cf.light",
 ] + [
     # Cuttlefish's example HALs for devices a desktop VM does not have. Each ran as a process
@@ -608,12 +608,12 @@ USER_PROPS = {
     "ro.force.debuggable": "0",
 }
 
-# adb: adbd listens on vsock only, on the port the host bridges to its loopback address, and
-# never on TCP. The USB configuration does not start it: init starts and stops it as
+# adb: adbd listens on a socket inside Android only, which dsa-channeld ties to the host's adb
+# (channeld/src/adb_link.rs), and never on TCP. The USB configuration does not start it: init starts and stops it as
 # dsa-channeld sets ADB_PROPERTY, which follows the user's developer mode setting.
-ADB_VSOCK_PORT = 5555
+ADB_LISTENS = "localabstract:dsa-adb"
 ADB_PROPS = {
-    "service.adb.listen_addrs": f"vsock:{ADB_VSOCK_PORT}",
+    "service.adb.listen_addrs": ADB_LISTENS,
     "persist.sys.usb.config": "none",
 }
 # Cuttlefish's product properties make adbd listen on TCP port 5555 as well; that goes. So does the
@@ -849,7 +849,7 @@ BOOT_SET_PROPS = {"ro.sf.lcd_density"}
 
 # ro.vulkan.apex makes the Vulkan loader take Cuttlefish's driver from its APEX, which
 # reaches the host only through virtio-gpu or the goldfish pipe; empty, the loader takes
-# the vendor driver, which uses the Hyper-V socket. The APEX's init script sets it "on
+# the vendor driver, which reaches the host's renderer. The APEX's init script sets it "on
 # init", so build.prop, which init reads first, claims the read-only property empty.
 LOADER_PROPS = {
     "ro.vulkan.apex": "",
@@ -4043,7 +4043,7 @@ HWCOMPOSER_BINARY = "VENDOR/bin/hw/dsa-hwcomposer"
 HWCOMPOSER_RC = "VENDOR/etc/init/dsa-hwcomposer.rc"
 HWCOMPOSER_MANIFEST = "VENDOR/etc/vintf/manifest/dsa-hwcomposer.xml"
 # The vendor policy's composer domain: init starts the binary in it, and it may serve the
-# composer HAL, reach the host renderer over vsock and call dsa-channeld.
+# composer HAL, reach the host renderer and call dsa-channeld.
 HWCOMPOSER_CONTEXT = "/vendor/bin/hw/dsa-hwcomposer u:object_r:hal_graphics_composer_default_exec:s0"
 CUTTLEFISH_COMPOSER_APEXES = [
     "com.android.hardware.graphics.composer.ranchu",
@@ -4188,7 +4188,7 @@ CODEC2_PROPS = {"debug.stagefright.c2-poolmask": str(1 << 18)}
 # DSA's sensors HAL (subsystems/dsa/guest/sensors), which shows the host's accelerometer, gyroscope,
 # orientation, light, magnetic field, pressure, proximity and hinge angle sensors to Android,
 # and the Cuttlefish APEXes whose sensors HAL it replaces. It runs in the vendor sensors
-# domain; sensors.cil lets it reach the host's sensor port over vsock.
+# domain; sensors.cil lets it reach the host's sensor port.
 SENSORS_DIR = REPO / "subsystems/dsa/guest/sensors"
 SENSORS_FILES = {
     "VENDOR/bin/hw/dsa-sensors": None,
@@ -5798,10 +5798,9 @@ GRAPHICS_MEMORY_DEVICE_CONTEXT = "/dev/dsa_graphics_memory u:object_r:gpu_device
 # exports its Vulkan fences as sync files it makes there. A type of its own would need rules for
 # each of those domains, and the platform's neverallows keep untrusted apps to the devices it
 # names, gpu_device among them, on Android 16 and 17 alike.
-# Where the kernel is a program of the host, it has a device for each of the host's programs the
-# guest connects to (/dev/host-<name>; device_ports/host_socket.h, dsx/protocol/transport/host_link.linux.rs). Each has
-# the label of those who may reach that program, and ueventd's rule with the same owner; a VM's
-# kernel has none of them. Every process that draws reaches the renderer, as it opens the GPU. The
+# The kernel has a device for each of the host's programs the guest connects to (/dev/host-<name>;
+# device_ports/host_socket.h, dsx/protocol/transport/host_link.linux.rs). Each has the label of
+# those who may reach that program, and ueventd's rule with the same owner. Every process that draws reaches the renderer, as it opens the GPU. The
 # others' types are in memory.cil, which every image carries, so the labels are too.
 HOST_PROGRAM_DEVICES = {
     "graphics": ("gpu_device", "0666 system graphics"),
@@ -5818,8 +5817,7 @@ HOST_PROGRAM_DEVICES = {
     "files": ("dsa_host_files_device", "0600 media_rw media_rw"),
     # The memory of each PDF an app prints, which the agent makes on connections of its own and
     # the window manager takes. The agent runs as an app's user of its own, so every user may open
-    # the node, and the policy keeps it to the agent's domain (memory.cil), as with the memory a VM
-    # shares for print documents.
+    # the node, and the policy keeps it to the agent's domain (memory.cil).
     "print": ("dsa_host_print_device", "0666 system system"),
 }
 HOST_PROGRAM_CONTEXTS = [f"/dev/host-{name} u:object_r:{label}:s0"
@@ -7310,11 +7308,7 @@ def update_vendor_filesystem_config(fs_config_text, channeld=False, hwcomposer=F
     return "\n".join(lines) + ("\n" if lines else "")
 
 
-# Minimal socket permissions needed by guest gfxstream client connections.
-GFXSTREAM_ALLOWED_PERMS = {
-    "create", "connect", "read", "write", "getattr", "setopt", "getopt", "shutdown"
-}
-SEPOLICY_FRAGMENT = HERE / "sepolicy/graphics-vsock.cil"
+SEPOLICY_FRAGMENT = HERE / "sepolicy/graphics.cil"
 CHANNELD_POLICY = HERE / "sepolicy/channeld.cil"
 DATA_FILL_POLICY = HERE / "sepolicy/data-fill.cil"
 FILES_POLICY = HERE / "sepolicy/files.cil"
@@ -7660,36 +7654,6 @@ def memfd_sharing_problems(plat_sepolicy_text, sharing=None, to_apps=None):
     return problems
 
 
-def narrow_vsock_neverallows(text):
-    """Narrows neverallow rules on vsock_socket so apps can connect to host graphics."""
-    pattern = re.compile(
-        r"\(neverallow\s+([^\s()]+)\s+([^\s()]+)\s+\(\s*vsock_socket\s*\(([^)]*)\)\)\)"
-    )
-
-    def replace(m):
-        src, tgt, perms_str = m.group(1), m.group(2), m.group(3)
-        perms = [p for p in perms_str.split() if p not in GFXSTREAM_ALLOWED_PERMS]
-        if not perms:
-            return ""
-        return f"(neverallow {src} {tgt} (vsock_socket ({' '.join(perms)})))"
-
-    narrowed = pattern.sub(replace, text)
-
-    cps_pattern = re.compile(
-        r"\(classpermissionset\s+([^\s()]+)\s+\(\s*vsock_socket\s*\(([^)]*)\)\)\)"
-    )
-
-    def replace_cps(m):
-        name, perms_str = m.group(1), m.group(2)
-        perms = [p for p in perms_str.split() if p not in GFXSTREAM_ALLOWED_PERMS]
-        if not perms:
-            return ""
-        return f"(classpermissionset {name} (vsock_socket ({' '.join(perms)})))"
-
-    narrowed = cps_pattern.sub(replace_cps, narrowed)
-    return re.sub(r"\n{3,}", "\n\n", narrowed)
-
-
 def userfaultfd_getattr_rules(plat_sepolicy_text):
     """Lets each domain the platform gives a userfaultfd of its own (every app domain,
     system_server, zygote) stat it, as it may already create, read and ask it ioctls. The
@@ -7725,8 +7689,7 @@ def with_versioned_app_domains(rules_text, plat_sepolicy_text):
 
 
 def patch_plat_sepolicy(plat_sepolicy_text, fragment_text):
-    """Narrows neverallows on vsock_socket and appends the graphics vsock policy rules."""
-    narrowed = narrow_vsock_neverallows(plat_sepolicy_text)
+    """Appends the graphics policy rules whose domain this Android release declares."""
     rules = []
     for line in fragment_text.splitlines():
         line = line.strip()
@@ -7739,7 +7702,7 @@ def patch_plat_sepolicy(plat_sepolicy_text, fragment_text):
                 rules.append(line)
         else:
             rules.append(line)
-    return narrowed.rstrip() + "\n\n" + "\n".join(rules) + "\n"
+    return plat_sepolicy_text.rstrip() + "\n\n" + "\n".join(rules) + "\n"
 
 
 def compute_plat_sepolicy_sha256(plat_sepolicy_bytes, mapping_bytes):
@@ -8054,7 +8017,7 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
             # The Vulkan driver asking the kernel which pages of its copies an app wrote.
             plat_patched += "\n" + GRAPHICS_MEMORY_POLICY.read_text()
             plat_patched += userfaultfd_getattr_rules(plat_orig)
-            # adbd listening on vsock, and the property that starts it.
+            # The property that starts adbd.
             plat_patched += "\n" + ADB_POLICY.read_text()
             # The kernel thread whose devtmpfs nodes nothing uses.
             plat_patched += "\n" + KERNEL_POLICY.read_text()
@@ -8116,7 +8079,7 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
                 # What the agent needs to put the guest into Doze.
                 plat_patched += "\n" + AGENT_POLICY.read_text()
             # DSA's rules for platform_app hold for Android 17's per-SDK app domains too.
-            base = len(narrow_vsock_neverallows(plat_orig).rstrip())
+            base = len(plat_orig.rstrip())
             plat_patched = plat_patched[:base] + with_versioned_app_domains(plat_patched[base:], plat_orig)
             twice = conflicting_genfscon(plat_patched)
             if twice:

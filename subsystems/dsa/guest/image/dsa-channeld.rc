@@ -137,9 +137,9 @@ on property:sys.boot_completed=1
     setprop vendor.dsa.boot_completed 1
 
 # Developer mode. dsa-channeld sets vendor.dsa.adb as the host says: 1 while the user's
-# developer mode is on, 0 when it is off. adbd then listens on vsock only
-# (service.adb.listen_addrs), which the host bridges to its loopback address. The framework
-# starts and stops adbd too, as its adb setting says; the agent sets that to the same word of the
+# developer mode is on, 0 when it is off. adbd then listens on a
+# socket inside Android only (service.adb.listen_addrs), which dsa-channeld ties to the host's
+# adb. The framework starts and stops adbd too, as its adb setting says; the agent sets that to the same word of the
 # host, after this, so the framework's start finds adbd running and its stop finds it stopped. The USB
 # configuration is "none", and init.usb.rc stops adbd each time that is set, so adbd is
 # started again after that while developer mode is on.
@@ -188,7 +188,7 @@ on shutdown
 # (/dev/host-files) and answers it until Android ends. It runs as media_rw, the storage's owner,
 # in a domain of its own (files.cil), so the guest's kernel refuses the host what that user may
 # not do, and what the host saves in the storage belongs where Android's own files do. A kernel
-# without the device (a VM's) ends it at once.
+# without the device ends it at once.
 service dsa_files /vendor/bin/dsa-channeld --guest-files
     user media_rw
     group media_rw

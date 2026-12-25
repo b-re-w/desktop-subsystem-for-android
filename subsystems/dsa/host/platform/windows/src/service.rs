@@ -411,7 +411,6 @@ pub fn create_user_android(
                 Some(u64::from(guest.memory_mb)),
                 &crate::compositor::system_settings::SignedInUser(key_owner.clone()),
             ) + &dsa_host_core::adb_keys::bootconfig(&crate::profile::adb_key_files(&key_owner))
-                + dsa_host_core::adb_links::BOOTCONFIG
         }),
     )
     .with_records(Records::new(crashes, None))

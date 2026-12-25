@@ -29,7 +29,7 @@ default is x86_64. The arm64 guest runs no 32-bit ARM code, because the target h
 | `dsa-arm-translation.rc`, `arm-translation-on.prop`, `arm-translation-off.prop` | Use an ARM translation package (the one the user installed, or the image's default one), only on a boot the host marks (`../arm-translation/README.md`) |
 | `dsa-gapps.rc`, `gapps-on.prop`, `gapps-off.prop` | Lay the Google apps the user installed (`dsa gapps install`) over the app and configuration folders of `/product` and `/system_ext`, only on a boot the host marks |
 | `dsa-app-memory.rc`, `app-compile.sh` | Take, as the shell, an app an earlier version compiled with `speed` back to `speed-profile`, once, when the agent asks (`sepolicy/app-memory.cil`) |
-| `sepolicy/` | Policy added to the image: vsock for graphics, the control daemon's domain and binder service, the memory controls (`memory.cil`), the audio module's socket to the host (`audio.cil`), and what the agent needs to force Doze (`agent.cil`) |
+| `sepolicy/` | Policy added to the image: the host's GPU for system_server and gpuservice, the control daemon's domain and binder service, the memory controls (`memory.cil`), the audio module's socket to the host (`audio.cil`), and what the agent needs to force Doze (`agent.cil`) |
 
 ```
 subsystems/dsa/guest/image/fetch.sh 17
@@ -425,8 +425,8 @@ aapt2 from the Android SDK's build-tools for the system screen overlays.
   settings app). dsa-channeld then sets `vendor.dsa.adb`, and `dsa-channeld.rc` starts or stops
   adbd to match. The agent sets Android's own adb setting (`adb_enabled`) to the same, so the
   framework agrees. The published build's `set_adb`, which turned that setting on at every boot
-  and so had the framework start adbd with developer mode off, is taken out. adbd listens on vsock port 5555 alone, never on TCP, and authenticates every
-  client (`ro.adb.secure=1`): a user build's adbd ignores 0 on a verified, locked boot. The
+  and so had the framework start adbd with developer mode off, is taken out. adbd listens on a socket
+  inside Android alone (`localabstract:dsa-adb`), never on TCP, and authenticates every client (`ro.adb.secure=1`): a user build's adbd ignores 0 on a verified, locked boot. The
   guest has no SystemUI to show the approval prompt, so the host passes the user's adb public key
   (`adbkey.pub` in their `.android` folder) in each boot's bootconfig, and `dsa-adb.rc` has init
   write it into `/data/misc/adb/dsa_adb_keys` at each boot, before anything can start adbd.
@@ -435,8 +435,8 @@ aapt2 from the Android SDK's build-tools for the system screen overlays.
   through to adbd: dsa-channeld leaves it in `/dev/dsa_adb` and init copies it into that file. The framework's own list
   (`/data/misc/adb/adb_keys`) is left to the framework, which drops keys that were not used for a
   week.
-  The host bridges that port to `127.0.0.1:58526` (the `adb-port` setting), so
-  `adb connect 127.0.0.1:58526` reaches it. `sepolicy/adb.cil` lets adbd listen on vsock.
+  dsa-channeld ties that socket to the host's `127.0.0.1:58526` (the `adb-port` setting), so
+  `adb connect 127.0.0.1:58526` reaches it. `sepolicy/channeld.cil` lets it alone connect there.
 - The control channel daemon (`/vendor/bin/dsa-channeld`) is added and runs in its own
   SELinux domain, the only one that may read `/proc/bootconfig`, where the host puts the
   boot's secret. It connects to the host, and tells the host when Android has finished booting
@@ -464,7 +464,7 @@ aapt2 from the Android SDK's build-tools for the system screen overlays.
   guest's sound to the host, which plays it on the user's default output device. The primary
   module leaves `audio_policy_configuration.xml`, so the image's own audio service no longer
   makes one that plays nowhere, and keeps the remote submix and Bluetooth modules.
-  `sepolicy/audio.cil` lets the audio HAL reach the host over vsock.
+  `sepolicy/audio.cil` lets the audio HAL reach the host's audio port.
 - The agent (`subsystems/dsa/guest/agent/`) is added as a privileged app in
   `/system_ext/priv-app/DsaAgent/`, with its privileged permission list, and is signed with
   the platform key. It tells the host about each app task, so each gets its own window.
@@ -476,7 +476,7 @@ aapt2 from the Android SDK's build-tools for the system screen overlays.
   copy of the guest's disk opens none of Android's keys. `dsa-keymint-key.rc` makes the
   tmpfs folder `/dev/dsa_keymint` (mode 0700, owned by `nobody`, KeyMint's user) on init and
   starts `dsa-channeld --keymint-key` (`dsa-channeld.rc`), a oneshot that runs as `nobody` in
-  its own domain. It asks the host on vsock port 5604, past the control channel's handshake,
+  its own domain. It asks the host by `/dev/host-keymint`, past the control channel's handshake,
   and writes `root_key` there: `key <hex>`, or `none <reason>` when the host has none or cannot
   be reached within 25 seconds. The key never reaches the user's disk. `channeld.cil` labels the
   folder `dsa_keymint_key_file`, which only that domain writes and only KeyMint
@@ -507,7 +507,7 @@ aapt2 from the Android SDK's build-tools for the system screen overlays.
   whose command line, mount tables or init scripts name a disk as `sda`.
 - Android's log (`logcat`) stays in logd's memory and is never written to a file or to the
   serial console. The control daemon reads it only while the host asks (`dsa logcat`, the
-  settings app's log view, `dsa logs collect`) and sends it on a vsock port of its own.
+  settings app's log view, `dsa logs collect`) and sends it by a device of its own, `/dev/host-log`.
   Cuttlefish's logger, which writes to a virtio console Hyper-V does not have, is removed.
   logd also keeps the kernel's log (`ro.logd.kernel`), and once boot completes the serial
   console prints only emergencies (`dsa-console.rc`), because each byte written to the

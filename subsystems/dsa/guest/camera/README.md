@@ -12,7 +12,7 @@ the host: a camera the user has blocked there is not offered to Android at all.
 
 ## How a picture travels
 
-1. The provider keeps one connection to the host's camera port (vsock 5572) that opens no
+1. The provider keeps one connection to the host's camera port (`/dev/host-camera`) that opens no
    camera. The host's window manager sends each camera's name, where its enclosure places
    it, how it is turned, and the sizes and frame rates it delivers
    (`subsystems/dsa/host/platform/windows/src/camera_capture.rs`) when the connection opens, and again
