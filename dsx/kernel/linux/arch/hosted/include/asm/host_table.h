@@ -64,7 +64,9 @@ struct hosted_host {
 	void (*space_unmap)(unsigned long space, unsigned long guest, unsigned long pages);
 	/*
 	 * A thread of a guest process, as the host runs it. guest_open gives a new one in
-	 * `space`, or 0 when the host cannot run one; guest_close ends one.
+	 * `space`, or 0 when the host cannot run one; guest_close ends one. It returns 0 when the host's
+	 * thread may use its pages of the host's still (host_thread_pages): it was let go and has said
+	 * nothing since. They stay its own then, for as long as the space is there. 1 otherwise.
 	 *
 	 * guest_run runs the thread's code until it needs the kernel, and says why in `left`.
 	 * `registers` are the thread's, as struct pt_regs and the FS and GS bases after it
@@ -93,7 +95,7 @@ struct hosted_host {
 	 * nothing else: it never writes orig_x0 or syscallno, which are the kernel's to keep.
 	 */
 	unsigned long (*guest_open)(unsigned long space);
-	void (*guest_close)(unsigned long thread);
+	unsigned long (*guest_close)(unsigned long thread);
 	void (*guest_run)(unsigned long thread, unsigned long *registers, unsigned long set, struct hosted_left *left);
 	unsigned long (*guest_registers)(unsigned long thread, unsigned long *registers);
 	/*
@@ -336,8 +338,12 @@ struct hosted_host {
 	 * link_error says why a connection ended that did not end well, as a positive error number,
 	 * and 0 from then on. link_counts says how many bytes came and were not taken, and how many
 	 * were sent and have not gone. link_finish has the other side see the end after what was
-	 * sent, and bytes still come. link_set sets one of HOSTED_SOCKET_*. None of these waits,
-	 * but for the host to make the socket.
+	 * sent, and bytes still come. link_set sets one of HOSTED_SOCKET_*. None of these waits.
+	 *
+	 * The process makes the socket before (socket_get). While the thread has none of the kind that
+	 * the call takes, the call does nothing and returns -(HOSTED_SOCKET_WANTED + the kind), which
+	 * is no error number. So do datagram_open, socket_bind, socket_listen, socket_accept, echo_open
+	 * and echo_send, which take one as well.
 	 */
 	long (*socket_connect)(unsigned long thread, const struct hosted_address *from, const struct hosted_address *to);
 	long (*socket_here)(unsigned long link, struct hosted_address *here);
@@ -345,6 +351,15 @@ struct hosted_host {
 	void (*link_counts)(unsigned long link, unsigned long *came, unsigned long *waits);
 	void (*link_finish)(unsigned long link);
 	void (*link_set)(unsigned long link, unsigned long which, unsigned long value);
+	/*
+	 * Has the process of the guest thread `thread`, which waits for the calling task, make a socket of
+	 * this kind (HOSTED_SOCKET_IPV6 and those after it) for the thread's next call that takes one. 0
+	 * once it is there. 1 when the thread is let go to make it: the kernel's task waits for it with
+	 * guest_wait, and calls this again then, as often as it says 1. The process is the program's own,
+	 * and may never answer. A negative error number when there is none. One that no call took is closed
+	 * when the thread goes on.
+	 */
+	long (*socket_get)(unsigned long thread, unsigned long kind);
 	/*
 	 * Datagrams that leave the computer. datagram_open gets a socket as socket_connect does,
 	 * at the address `at`, and returns a number as for a connection, or a negative error
@@ -677,6 +692,12 @@ struct hosted_host {
 	 * keeps `task` from now on, 2 when it kept it already.
 	 */
 	unsigned long (*guest_wait)(unsigned long thread, unsigned long task);
+	/*
+	 * The kernel's task `task` waits for guest thread `thread` no more, though it asked for nothing: the
+	 * task is killed. 1 when the host kept the task until now, which guests_woken does not give then,
+	 * and 0 when it did not, or gives it.
+	 */
+	unsigned long (*guest_unwait)(unsigned long thread, unsigned long task);
 	/*
 	 * The kernel wants guest thread `thread`, which was let go, back before it asks by itself: the
 	 * host takes it out of its code, or out of a call the host's kernel makes for it, and it asks.
