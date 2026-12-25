@@ -5,7 +5,7 @@
 //! the socket pair at descriptor 3, so the test runs the same renderer code the installed
 //! `dsa-gfx` does. The test plays the compositor (the renderer client, its supervisor and the
 //! frames the windows draw from) and the guest (a process pipe and a command stream on the
-//! Unix sockets a virtual machine monitor proxies vsock to), kills the renderer, and checks
+//! Unix sockets the guest's kernel, a program of this host, connects to), kills the renderer, and checks
 //! that the compositor goes on, the window keeps its last frame, the renderer comes back, the
 //! guest registers its process again and makes its gralloc buffer's ColorBuffer again under
 //! the same handle and size, and its next frame reaches the window.
@@ -31,12 +31,13 @@ use dsa_host_core::queue::Bell;
 use dsa_host_core::renderer::{
     spawn_supervisor, DeviceWatch, RendererHandler, RendererLink, ADDRESS_VARIABLE,
 };
+use dsa_host_core::vsock_ports::device;
 use dsa_host_linux::compositor::frames::{LatestFrames, Shown};
-use dsa_host_linux::compositor::gfxstream::{
-    serve_port, FrameSink, GpuImages, Listen, Renderer, COMMAND_PORT, PROCESS_PIPE_PORT,
-};
+use dsa_host_linux::compositor::gfxstream::{FrameSink, GpuImages, Renderer};
 use dsa_host_linux::compositor::wayland::Wake;
 use dsa_host_linux::renderer::client::RendererClient;
+use dsa_host_linux::renderer::process::{run_in, serve_streams};
+use dsa_host_unix::kernel_link::place;
 use dsa_host_unix::renderer_launch::{CurrentFds, UnixLauncher};
 use dsa_protocol::renderer::types::envelope::Body;
 
@@ -46,13 +47,19 @@ const DISPLAY: u32 = 7;
 /// What tells the renderer this program is started as whether to start gfxstream.
 const WITH_RENDERER: &str = "DSA_TEST_WITH_RENDERER";
 
+/// What tells it the folder it serves the guest's kernel in, which is not the user's own: Android
+/// may run on the computer that runs this test.
+const LINKS: &str = "DSA_TEST_LINKS";
+
 /// When this program is started as the renderer (by the tests below), it is the renderer;
 /// otherwise this does nothing.
 #[test]
 fn nfr5_renderer_child_process() {
     if std::env::var_os(ADDRESS_VARIABLE).is_some() {
         let with_renderer = std::env::var_os(WITH_RENDERER).is_some_and(|value| value == "1");
-        dsa_host_linux::renderer::process::run(&[], linked().filter(|_| with_renderer));
+        let links = std::env::var_os(LINKS).expect("the test names the links' folder");
+        let renderer = linked().filter(|_| with_renderer);
+        run_in(&[], renderer, Ok(PathBuf::from(links)));
     }
 }
 
@@ -151,6 +158,10 @@ impl Compositor {
             WITH_RENDERER.into(),
             if with_renderer { "1" } else { "0" }.into(),
         ));
+        launcher
+            .env
+            .push((LINKS.into(), sockets.display().to_string()));
+        // Keeps the renderer off the vsock ports of a VM on the computer that runs this test.
         launcher.env.push((
             "DSA_GRAPHICS_SOCKET_DIR".into(),
             sockets.display().to_string(),
@@ -236,8 +247,8 @@ fn nfr5_the_compositor_starts_a_killed_renderer_again_and_says_why() {
     assert!(log.contains("is running again"), "{log}");
 }
 
-/// One guest process on the renderer's Unix sockets: its process pipe and a command stream,
-/// as in the Windows test.
+/// One guest process as its kernel connects it to the renderer: its process pipe and a command
+/// stream, as in the Windows test.
 struct Guest {
     _pipe: UnixStream,
     stream: UnixStream,
@@ -281,11 +292,11 @@ impl Guest {
     }
 
     fn connect(sockets: &Path) -> Guest {
-        let mut pipe = Guest::open(&sockets.join("gfx-5567.sock"));
+        let mut pipe = Guest::open(&place(sockets, device::GRAPHICS_PROCESS));
         pipe.write_all(&100i32.to_le_bytes()).unwrap();
         let mut puid = [0u8; 8];
         pipe.read_exact(&mut puid).expect("the process gets its ID");
-        let mut stream = Guest::open(&sockets.join("gfx-5566.sock"));
+        let mut stream = Guest::open(&place(sockets, device::GRAPHICS));
         stream.write_all(&0u32.to_le_bytes()).unwrap();
         let mut guest = Guest {
             _pipe: pipe,
@@ -440,7 +451,7 @@ impl Drop for Here {
     }
 }
 
-/// The renderer in this process, on Unix sockets in `sockets`, its frames into `frames` and
+/// The renderer in this process, serving the guest's kernel in `sockets`, its frames into `frames` and
 /// `images` as the compositor takes them.
 fn renderer_here(
     entry: &'static EntryPoints,
@@ -455,16 +466,8 @@ fn renderer_here(
         images: Some(Arc::clone(images)),
     });
     let renderer = Arc::new(Renderer::start(entry, None, sink).expect("the renderer starts"));
-    let listen = Listen::UnixDir(sockets.to_path_buf());
     let log: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(|line: &str| eprintln!("{line}"));
-    for port in [COMMAND_PORT, PROCESS_PIPE_PORT] {
-        serve_port(
-            Arc::clone(&renderer),
-            listen.clone(),
-            port,
-            Arc::clone(&log),
-        );
-    }
+    serve_streams(&renderer, sockets, &log);
     Here(renderer)
 }
 

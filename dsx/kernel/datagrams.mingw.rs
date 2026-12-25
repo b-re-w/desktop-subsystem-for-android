@@ -1,6 +1,6 @@
 //! A socket of Windows for datagrams, which a guest process made.
 
-use super::{anyone, reaching, take_address, Place, Setting, Wanted, ROOM};
+use super::{anyone, reaching, take_address, Network, Place, Setting, Wanted, ROOM};
 use crate::links::host::Busy;
 use crate::links::sockets::{self, error_number, last, last_error, number_of, Address};
 use crate::links::Group;
@@ -12,10 +12,20 @@ use windows_sys::Win32::Networking::WinSock::{
     IN6_ADDR, IN6_ADDR_0, IN_ADDR, IN_ADDR_0, IPPROTO_IP, IPPROTO_IPV6, IPV6_ADD_MEMBERSHIP,
     IPV6_DONTFRAG, IPV6_DROP_MEMBERSHIP, IPV6_MREQ, IPV6_MULTICAST_HOPS, IPV6_MULTICAST_IF,
     IPV6_MULTICAST_LOOP, IPV6_V6ONLY, IP_ADD_MEMBERSHIP, IP_DONTFRAGMENT, IP_DROP_MEMBERSHIP,
-    IP_MREQ, IP_MULTICAST_IF, IP_MULTICAST_LOOP, IP_MULTICAST_TTL, MSG_PEEK, SIO_UDP_CONNRESET,
-    SOCKADDR_STORAGE, SOCKET, SOCKET_ERROR, SOL_SOCKET, SO_BROADCAST, SO_RCVBUF, SO_REUSEADDR,
+    IP_MREQ, IP_MULTICAST_IF, IP_MULTICAST_LOOP, IP_MULTICAST_TTL, IP_RECEIVE_BROADCAST, MSG_PEEK,
+    SIO_UDP_CONNRESET, SOCKADDR_STORAGE, SOCKET, SOCKET_ERROR, SOL_SOCKET, SO_BROADCAST, SO_RCVBUF,
     WSABUF,
 };
+
+/// Windows lets no socket have the address of a group: the one at an address of the network is the
+/// member.
+pub(super) const GROUPS_APART: bool = false;
+
+/// The addresses at which what is sent to many at once is heard, beside those of the networks.
+/// Those hear it here.
+pub(super) fn hears(_: &[Network], _: u16) -> Vec<SocketAddr> {
+    Vec::new()
+}
 
 pub(super) struct Socket {
     busy: Busy,
@@ -52,7 +62,7 @@ impl Socket {
         socket: usize,
         at: SocketAddr,
         wanted: Wanted,
-    ) -> Result<(Self, SocketAddr), i32> {
+    ) -> Result<(Self, SocketAddr, bool), i32> {
         let ipv6 = at.is_ipv6();
         sockets::ready();
         // SAFETY: the caller gives the socket away.
@@ -63,10 +73,8 @@ impl Socket {
             sockets::set(socket, IPPROTO_IPV6, IPV6_V6ONLY, &alone);
         }
         sockets::set(socket, SOL_SOCKET, SO_RCVBUF, &ROOM);
-        if wanted.shared {
-            sockets::set(socket, SOL_SOCKET, SO_REUSEADDR, &1u32);
-        }
-        take_address(at, wanted, |at| sockets::have(socket, at))?;
+        let how = wanted.how();
+        let nobody_has_all = take_address(at, wanted, |at| sockets::own(socket, at, how))?;
         let mut at_once = 1;
         // SAFETY: a word of this function's.
         if unsafe { ioctlsocket(socket, FIONBIO, &mut at_once) } != 0 {
@@ -75,7 +83,17 @@ impl Socket {
         let this = Self { busy, ipv6 };
         Self::hears_refusals(socket, false);
         let here = sockets::here(socket).ok_or_else(last)?;
-        Ok((this, here))
+        Ok((this, here, nobody_has_all))
+    }
+
+    /// Whether this one hears what is sent to a whole network of IPv4. Every socket at an address
+    /// on that network does otherwise.
+    pub(super) fn hears_all(&self, hears: bool) {
+        // A socket that is closed hears nothing.
+        let _ = self.with(|socket| {
+            sockets::set(socket, IPPROTO_IP, IP_RECEIVE_BROADCAST, &u32::from(hears));
+            Ok(())
+        });
     }
 
     /// Calls `what` with the socket, while it is open.

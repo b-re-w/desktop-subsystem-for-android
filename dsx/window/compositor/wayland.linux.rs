@@ -157,13 +157,23 @@ impl Events {
 }
 
 /// Records what the subsystem learns from the desktop's outputs, for its service: the outputs'
-/// refresh rates, which set the guest display's, and each output's scale, which the guest
-/// starts at the density of.
+/// refresh rates, which set the guest display's, and each output's scale and size, which the
+/// guest starts at the density of and which its display is large enough for.
 pub trait OutputRecords {
     /// The refresh rates of the outputs now, in millihertz.
     fn refresh(&mut self, rates_mhz: Vec<i32>) -> Result<(), String>;
-    /// Each output's name and scale now.
-    fn density(&mut self, outputs: Vec<(u32, i32)>) -> Result<(), String>;
+    /// The outputs now.
+    fn outputs(&mut self, outputs: Vec<Output>) -> Result<(), String>;
+}
+
+/// An output of the desktop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Output {
+    /// Its global name, which grows with each one announced.
+    pub name: u32,
+    pub scale: i32,
+    /// Its size in physical pixels, 0 by 0 until it says it.
+    pub size: (i32, i32),
 }
 
 /// What a subsystem names its desktop's surfaces and windows by, and what it opens for them.
@@ -258,8 +268,10 @@ pub struct State {
     pub(crate) outputs: HashMap<u32, (i32, (i32, i32))>,
     /// Each output's current refresh rate, in millihertz.
     pub(crate) output_refresh: HashMap<u32, i32>,
-    /// Records the outputs' rates and scales for the subsystem's service.
+    /// Records the outputs' rates, scales and sizes for the subsystem's service.
     pub(crate) output_records: Box<dyn OutputRecords>,
+    /// Whether the desktop's theme is dark, as last said.
+    pub(crate) dark: bool,
     pub(crate) windows: BTreeMap<i32, Window>,
     pub(crate) seat_state: seat::SeatState,
     pub(crate) data_state: data::DataState,
@@ -386,6 +398,7 @@ impl Desktop {
             outputs: HashMap::new(),
             output_refresh: HashMap::new(),
             output_records: setup.outputs,
+            dark: false,
             windows: BTreeMap::new(),
             seat_state: seat::SeatState::default(),
             data_state: data::DataState::default(),
@@ -548,7 +561,7 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {
             }
             wl_registry::Event::GlobalRemove { name } => {
                 if state.outputs.remove(&name).is_some() {
-                    state.record_density();
+                    state.record_outputs();
                 }
                 if state.output_refresh.remove(&name).is_some() {
                     state.record_refresh();
@@ -572,7 +585,7 @@ impl Dispatch<wl_output::WlOutput, u32> for State {
         match event {
             wl_output::Event::Scale { factor } => {
                 entry.0 = factor;
-                state.record_density();
+                state.record_outputs();
             }
             wl_output::Event::Mode {
                 flags: wayland_client::WEnum::Value(flags),
@@ -582,7 +595,7 @@ impl Dispatch<wl_output::WlOutput, u32> for State {
             } if flags.contains(wl_output::Mode::Current) => {
                 entry.1 = (width, height);
                 // An output that sends no scale has a scale of 1, known once it has a mode.
-                state.record_density();
+                state.record_outputs();
                 if state.output_refresh.insert(*name, refresh) != Some(refresh) {
                     state.record_refresh();
                 }
@@ -601,21 +614,21 @@ impl State {
         }
     }
 
-    /// Records the main output's DPI for the service, and tells the session the scale of each
-    /// output, for the title bar band at each.
-    fn record_density(&mut self) {
+    /// Records the outputs' scales and sizes for the service, and tells the session the scale
+    /// of each, for the title bar band at each.
+    fn record_outputs(&mut self) {
         let scales: Vec<u32> = self
             .outputs
             .values()
             .map(|(scale, _)| (*scale).max(1) as u32)
             .collect();
         self.events.send(Event::Outputs(scales));
-        let outputs: Vec<(u32, i32)> = self
+        let outputs: Vec<Output> = self
             .outputs
             .iter()
-            .map(|(name, (scale, _))| (*name, *scale))
+            .map(|(&name, &(scale, size))| Output { name, scale, size })
             .collect();
-        if let Err(why) = self.output_records.density(outputs) {
+        if let Err(why) = self.output_records.outputs(outputs) {
             names().log(&why);
         }
     }

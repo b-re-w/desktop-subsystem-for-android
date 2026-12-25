@@ -7,7 +7,7 @@
 
 use dsx_memory::{Access, Change, Pool, PAGE};
 use dsx_process::contain::Container;
-use dsx_process::kernel::Guest;
+use dsx_process::kernel::{Asked, Guest};
 use dsx_syscall::x86_64::{FRAME_RFLAGS, FRAME_RIP};
 use dsx_syscall::{Compartment, Frame, Reply, Request};
 use std::io::ErrorKind;
@@ -124,7 +124,7 @@ fn inside() {
     let pool = Arc::new(Pool::create(16 * PAGE).unwrap());
     pool.commit(0, 3 * PAGE).unwrap();
     pool.write(text, &code).unwrap();
-    let guest = Guest::start(Path::new(HOST), &pool, 0, 2).unwrap();
+    let guest = Guest::start(Path::new(HOST), &pool, 0, 2, &Asked::default()).unwrap();
     let channel = guest.channel.clone();
     assert!(matches!(channel.next(), Some(Request::Start { .. })));
     assert!(guest.changes.push(Change::Map {

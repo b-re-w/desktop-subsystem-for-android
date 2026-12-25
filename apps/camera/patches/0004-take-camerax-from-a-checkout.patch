@@ -1,0 +1,17 @@
+Take LineageOS' build of CameraX from the checkout apps.py makes of its repository in
+.dsa/camerax-aperture, at the commit upstream names. Upstream has Gradle fetch the same files from
+raw.githubusercontent.com, which refuses when it has too many connections.
+
+diff --git a/settings.gradle.kts b/settings.gradle.kts
+index b64538a..153fd0a 100644
+--- a/settings.gradle.kts
++++ b/settings.gradle.kts
+@@ -21,7 +21,7 @@ pluginManagement {
+ dependencyResolutionManagement {
+     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+     repositories {
+-        maven("https://raw.githubusercontent.com/lineage-next/camerax-aperture/55b687c1232294e908ef6f46e004a58e57a0e63d/.m2")
++        maven("./.dsa/camerax-aperture/.m2")
+         google()
+         mavenCentral()
+     }

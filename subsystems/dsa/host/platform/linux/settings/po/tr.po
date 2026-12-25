@@ -534,8 +534,8 @@ msgstr "{0} Android'e ulaşmadı. {1}"
 msgid "State"
 msgstr "Durum"
 
-msgid "Desktop Subsystem for Android™ runs Android in its own lightweight virtual machine and shows each app in its own window."
-msgstr "Desktop Subsystem for Android™, Android'i kendine ait hafif bir sanal makinede çalıştırır ve her uygulamayı kendi penceresinde gösterir."
+msgid "Desktop Subsystem for Android™ runs Android's kernel as a program of this computer and shows each app in its own window."
+msgstr "Desktop Subsystem for Android™, Android çekirdeğini bu bilgisayarın bir programı olarak çalıştırır ve her uygulamayı kendi penceresinde gösterir."
 
 msgid "Android"
 msgstr "Android"

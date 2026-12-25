@@ -109,7 +109,6 @@ int hosted_user_fault(unsigned long address, unsigned int access, bool own)
 		again = unused || attached ? hosted_user_page_again(address) : 0;
 		if (again > 0)
 			hosted_space_sync(mm, address & PAGE_MASK, (address & PAGE_MASK) + PAGE_SIZE);
-		hosted_space_check_back(vma, address);
 		mmap_read_unlock(mm);
 		if (again < 0)
 			return again == -ENOMEM ? again : -EIO;

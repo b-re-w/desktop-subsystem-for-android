@@ -15,6 +15,7 @@ use std::collections::HashMap;
 
 use dsa_host_core::memory::breakdown::Shared;
 use dsa_host_core::memory::{HostMemory, HostProcessMemory, HostRole};
+use dsa_protocol::host_api::types::GuestProcess;
 
 /// The program Android's kernel runs as.
 pub const KERNEL_PROGRAM: &str = "dsa-kernel";
@@ -336,6 +337,10 @@ impl HostMemory for MacHostMemory {
             .collect();
         (processes, Some(shared))
     }
+
+    /// The kernel's process numbers Android's processes as macOS does: it starts each itself, and
+    /// macOS has one numbering for all.
+    fn number_as_host(&self, _: &[HostProcessMemory], _: &mut Vec<GuestProcess>) {}
 }
 
 #[cfg(test)]

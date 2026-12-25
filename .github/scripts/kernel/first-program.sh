@@ -32,6 +32,18 @@ let_go() {
   find "$1/contents" -type f -size 53248c | wc -l
 }
 
+# Whatever else a run did: no thread of a guest went on with registers of an earlier time.
+if [ "$run" = first ] || [ "$run" = again ] || [ "$run" = inside ]; then
+  if grep "is given registers that are not whole" "$said"; then
+    echo "the kernel gave a thread registers it had not taken from the host" >&2
+    exit 1
+  fi
+fi
+
+case $run in
+first | again | left | inside) bash "$(dirname "$0")/stands-still.sh" "$said" ;;
+esac
+
 case $run in
 cut)
   shared=$3
@@ -105,6 +117,14 @@ first)
   fi
   if ! grep -q "init: a process with a program from a disk run in it took" "$said"; then
     echo "the program did not use the disk it was given" >&2
+    exit 1
+  fi
+  if ! grep -q "traced: threads that others stopped and let go kept their registers and memory" "$said"; then
+    echo "threads that another process stopped and let go of were not seen to go on as before" >&2
+    exit 1
+  fi
+  if ! grep -q "places: a new program has its memory where the processor's Linux puts it" "$said"; then
+    echo "a program did not find its memory where it asked for it" >&2
     exit 1
   fi
   if ! grep -q "init: the host's first files are here" "$said"; then
@@ -234,7 +254,7 @@ first)
     exit 1
   fi
   # The guest's data: what it wrote, synced, read back and removed.
-  for line in "init: a file of /data was written and synced" "init: /data read 8 MiB and the kernel kept none of it" "init: a mapped file of /data was read from the host many pages at a time" "init: /data's host files hold only cipher text" "init: a file of /data that was removed left its host file for the next" "init: a page far past the end of a file of /data was written, with nothing before it" "init: what a removed file had on the disk of /data is the host's again" "init: file systems in files of /data have the host's pages" "init: a file system behind dm-verity in a file of /data has the host's pages, and a changed page is an error" "init: what /data was before a checkpoint is there after it went back" "init: what a committed checkpoint changed in /data stays" "init: what found no room on the host's volume was written once there was some" "init: files of /data were locked as their key was removed" "init: what files of /data let go of was the host's after a sync, and after they were unmounted" "init: parts of pages of /data were read, bounded and written as they should be"; do
+  for line in "init: a file of /data was written and synced" "init: /data read 8 MiB and the kernel kept none of it" "init: a mapped file of /data was read from the host many pages at a time" "init: /data's host files hold only cipher text" "init: a file of /data that was removed left its host file for the next" "init: a page far past the end of a file of /data was written, with nothing before it" "init: what a removed file had on the disk of /data is the host's again" "init: file systems in files of /data have the host's pages" "init: a file system behind dm-verity in a file of /data has the host's pages, and a changed page is an error" "init: a file of /data can be passed on by FUSE, as those of the shared storage are" "init: what /data was before a checkpoint is there after it went back" "init: what a committed checkpoint changed in /data stays" "init: what found no room on the host's volume was written once there was some" "init: files of /data were locked as their key was removed" "init: what files of /data let go of was the host's after a sync, and after they were unmounted" "init: parts of pages of /data were read, bounded and written as they should be"; do
     if ! grep -q "$line" "$said"; then
       echo "the guest's data did not do what it should: $line" >&2
       exit 1

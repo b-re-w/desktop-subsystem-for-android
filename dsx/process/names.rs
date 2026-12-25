@@ -13,12 +13,15 @@
 #[cfg_attr(target_os = "macos", path = "names.macos.rs")]
 mod host;
 
+pub(crate) use host::pair;
+#[cfg(target_os = "macos")]
+pub use host::Ends;
+#[cfg(target_os = "macos")]
+pub(crate) use host::{handed, one_way};
 #[cfg(not(target_os = "macos"))]
-pub(crate) use host::value;
-pub(crate) use host::{open, pair};
+pub(crate) use host::{open, value};
 
 use dsx_names::{response_of, HostResolver};
-use dsx_syscall::channel::Names;
 use host::Resolver;
 use std::io::{Read, Result, Write};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -48,11 +51,9 @@ impl Drop for Asking {
     }
 }
 
-/// Answers what comes over `names`, on a thread of its own until the kernel's side is done with
-/// it. That side sees the end at once when this cannot.
-pub(crate) fn answer(names: Names) {
-    // SAFETY: the kernel's process gave this process the handle, for this alone.
-    let mut pipe = unsafe { open(names.pipe) };
+/// Answers what comes over `pipe`, of a program that asks in `datagrams` or not, on a thread of its
+/// own until the kernel's side is done with it. That side sees the end at once when this cannot.
+pub(crate) fn answer(mut pipe: impl Read + Write + Send + 'static, datagrams: bool) {
     let Some(asking) = Asking::new() else {
         return;
     };
@@ -62,7 +63,7 @@ pub(crate) fn answer(names: Names) {
         .spawn(move || {
             let _asking = asking;
             // It ends with the pipe, which the kernel's side closes.
-            while answer_one(&mut pipe, names.datagrams).is_ok() {}
+            while answer_one(&mut pipe, datagrams).is_ok() {}
         });
 }
 

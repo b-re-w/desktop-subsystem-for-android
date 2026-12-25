@@ -172,6 +172,116 @@ pub fn check_image_sources(
     Ok(())
 }
 
+/// The file in which every installation records what its package carries. The configuration
+/// itself is kept across upgrades, since a user may have edited it, so it goes on naming the first
+/// installation's image, update lists and programs; this file is replaced by every installation.
+pub const INSTALLED_PACKAGE_FILE: &str = "installed-package.json";
+
+/// What [`INSTALLED_PACKAGE_FILE`] says about the package installed last.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InstalledPackage {
+    /// The image the package put in the image store (`"none"` when it bundled none).
+    pub first_image: InstalledImage,
+    /// Whether the package was built only to test the installer.
+    #[serde(default)]
+    pub test_package: bool,
+    /// The release lists the package was built to use.
+    #[serde(default)]
+    pub update: Option<UpdateSettings>,
+    /// The kernel process the package installed: a configuration an older installation wrote
+    /// runs Android on it from now on ([`InstalledKernel::replace_vm`]).
+    #[serde(default)]
+    pub kernel_process: Option<InstalledKernel>,
+}
+
+impl InstalledPackage {
+    pub fn parse(json: &str) -> Result<InstalledPackage, HostConfigError> {
+        serde_json::from_str(json).map_err(|e| HostConfigError(e.to_string()))
+    }
+}
+
+/// The kernel process a package installs: Android's kernel as a program of the host.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InstalledKernel {
+    /// The kernel's program, `dsa-kernel`, with the program of Android's processes,
+    /// `dsa-process`, beside it.
+    pub program: PathBuf,
+    /// The kernel it runs, which is this host's own build, never the image's.
+    pub kernel: PathBuf,
+}
+
+impl InstalledKernel {
+    /// Puts this, the installed package's, in place of the VM of a configuration an older
+    /// installation wrote: `ours` is the kernel process that configuration names, if any, and
+    /// `vm_kernel` the kernel of its VM, for the line to log. A kernel process the user named stays.
+    /// Returns what it changed or found.
+    pub fn replace_vm(
+        &self,
+        ours: &mut Option<InstalledKernel>,
+        vm_kernel: Option<&Path>,
+    ) -> Option<String> {
+        match ours {
+            None => {
+                let with = vm_kernel
+                    .map(|kernel| format!(" with the kernel {kernel:?}"))
+                    .unwrap_or_default();
+                *ours = Some(self.clone());
+                Some(format!(
+                    "the configuration runs Android in a VM{with}; running it on the installed \
+                     kernel process {:?} with the kernel {:?} instead",
+                    self.program, self.kernel
+                ))
+            }
+            Some(ours) if ours != self => Some(format!(
+                "the configuration names the kernel process {:?} with the kernel {:?}, not the \
+                 installed {:?} with {:?}; keeping the configuration's",
+                ours.program, ours.kernel, self.program, self.kernel
+            )),
+            Some(_) => None,
+        }
+    }
+}
+
+/// Why Android cannot start under a configuration without a kernel process.
+pub const NO_KERNEL_PROCESS: &str = "the configuration names no kernel process \
+     (kernel_process), so Android cannot start: install DSA again, which writes it";
+
+/// The keys of a configuration for Android in a VM that every host had, and that Android on the
+/// kernel process does not use: the VM's memory and processors (the kernel takes the computer's as
+/// Android uses them), its ports, how it had the read-only disks, and the memory it shared for the
+/// documents apps print. A host has keys of its own beside them.
+pub const VM_KEYS: [&str; 7] = [
+    "memory_mb",
+    "processors",
+    "page_reporting_order",
+    "control_port",
+    "log_port",
+    "direct_mapped_images",
+    "print_shared_memory_mb",
+];
+
+/// Takes the keys of Android in a VM, [`VM_KEYS`] and the host's own `more`, out of a configuration
+/// file's contents, so that a file an earlier release or its user wrote still starts the service,
+/// which refuses keys it does not know. Returns a line for the service's log for each one there was.
+pub fn leave_out_vm_keys(contents: &mut serde_json::Value, more: &[&str]) -> Vec<String> {
+    let Some(contents) = contents.as_object_mut() else {
+        return Vec::new();
+    };
+    VM_KEYS
+        .iter()
+        .chain(more)
+        .filter(|key| contents.remove(**key).is_some())
+        .map(|key| {
+            format!(
+                "the configuration's {key} is for Android in a VM; Android runs on the kernel \
+                 process, which does not use it"
+            )
+        })
+        .collect()
+}
+
 /// Replaces `{data}` and `{program}` in the configuration file's text with the folders the
 /// installer put the data and the program in. The user chooses both while installing, so
 /// the file cannot name them when it is built.
@@ -373,4 +483,54 @@ pub fn service_settings_store(
         previous_render_gpu,
         build,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn kernel(at: &str) -> InstalledKernel {
+        InstalledKernel {
+            program: Path::new(at).join("dsa-kernel"),
+            kernel: Path::new(at).join("vmlinux"),
+        }
+    }
+
+    #[test]
+    fn fr15_a_configuration_from_the_vm_runs_on_the_installed_kernel_process() {
+        let installed = kernel("installed");
+        let mut ours = None;
+        let note = installed.replace_vm(&mut ours, Some(Path::new("vm/bzImage")));
+        assert!(note.unwrap().contains("bzImage"));
+        assert_eq!(ours.as_ref(), Some(&installed));
+        // Read again, the configuration is as installed and there is nothing to say.
+        assert_eq!(installed.replace_vm(&mut ours, None), None);
+        assert_eq!(ours, Some(installed));
+    }
+
+    #[test]
+    fn fr15_the_keys_of_android_in_a_vm_are_left_out_with_a_line_for_each() {
+        let mut contents = serde_json::json!({
+            "image_dir": "/a", "memory_mb": 4096, "crosvm": "/c", "colour": 1
+        });
+        let notes = leave_out_vm_keys(&mut contents, &["crosvm", "sandbox"]);
+        // What no host ever had stays, for the reader to refuse.
+        assert_eq!(
+            contents,
+            serde_json::json!({ "image_dir": "/a", "colour": 1 })
+        );
+        assert_eq!(notes.len(), 2, "{notes:?}");
+        for (note, key) in notes.iter().zip(["memory_mb", "crosvm"]) {
+            assert!(note.contains(&format!("'s {key} is for")), "{note}");
+        }
+        assert!(leave_out_vm_keys(&mut contents, &["crosvm"]).is_empty());
+    }
+
+    #[test]
+    fn fr15_a_kernel_process_the_user_named_stays() {
+        let mut ours = Some(kernel("own"));
+        let note = kernel("installed").replace_vm(&mut ours, None).unwrap();
+        assert!(note.contains("keeping"), "{note}");
+        assert_eq!(ours, Some(kernel("own")));
+    }
 }

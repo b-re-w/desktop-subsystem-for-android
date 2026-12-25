@@ -2177,17 +2177,6 @@ again:
 		err = data_write_range(inode, pages, pos, got,
 				       iocb->ki_flags & IOCB_DIRECT || iocb_is_dsync(iocb) ?
 					       DATA_OWN : DATA_OWN | DATA_WAITS);
-#ifdef CONFIG_HOSTED_TEST_MAPPED_APK
-		/* A test: how apexd writes the decompressed permission APEX. */
-		if (!strncmp(file->f_path.dentry->d_name.name, "com.android.permission@", 23)) {
-			static atomic_t said = ATOMIC_INIT(0);
-
-			if (atomic_inc_return(&said) <= 400)
-				pr_err("hosted data: %pD: write of %zu bytes at byte %lld (asked %zu, %zu left), size %lld, %d\n",
-				       file, got, pos, length, iov_iter_count(from),
-				       i_size_read(inode), (int)err);
-		}
-#endif
 		if (err)
 			break;
 		iocb->ki_pos = pos + got;
@@ -5071,9 +5060,14 @@ static int data_fill_super(struct super_block *sb, struct fs_context *fc)
 	struct inode *inode;
 	int err;
 
-	sb->s_stack_depth = lower_sb->s_stack_depth + 1;
-	if (sb->s_stack_depth > FILESYSTEM_MAX_STACK_DEPTH)
-		return invalf(fc, "hosted_data: too many file systems on one another");
+	/*
+	 * To what is laid over it this is the file system of a disk, and not one more layer: the ext4
+	 * is a part of it, which holds names and room and never what a file holds. Android sets how many
+	 * file systems may lie on one another by a /data that is a disk's. So the media provider lets
+	 * FUSE pass on only files of a file system that lies on no other, and answers a call that makes
+	 * or opens a file under /sdcard with EFAULT when the kernel refuses that.
+	 */
+	sb->s_stack_depth = lower_sb->s_stack_depth;
 	sb->s_magic = EXT4_SUPER_MAGIC;
 	sb->s_maxbytes = lower_sb->s_maxbytes;
 	sb->s_blocksize = lower_sb->s_blocksize;

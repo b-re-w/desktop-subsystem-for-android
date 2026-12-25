@@ -8,14 +8,19 @@
 
 use std::io::Write;
 use std::os::fd::{AsFd, FromRawFd, OwnedFd, RawFd};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use dsa_host_core::memory::HostRole;
 use dsa_host_core::renderer::{
     address_from, follow_device_state, open_renderer, RendererProcessMemory, WindowManagerLink,
 };
+use dsa_host_core::vsock_ports::device;
 use dsa_host_unix::fd_frames::{stream_at, FdConnection, FdSender};
+use dsa_host_unix::kernel_link::place;
+use dsa_host_unix::kernel_process::GRAPHICS_DEVICES;
 use dsa_host_unix::process::end_now;
+use dsa_host_unix::user_link::UserLink;
 use dsa_protocol::renderer::encode_body;
 use dsa_protocol::renderer::types::{
     envelope::Body, FramePath as WireFramePath, GpuFrame as WireGpuFrame, GpuImage as WireGpuImage,
@@ -111,10 +116,65 @@ fn memory(renderer: Option<&Renderer>) -> RendererProcessMemory {
     )
 }
 
+/// Serves the graphics streams of the guest whose kernel is a program of this host, at their
+/// places in `folder`, for as long as the process runs. `log` hears what was not served.
+pub fn serve_streams(
+    renderer: &Arc<Renderer>,
+    folder: &Path,
+    log: &Arc<dyn Fn(&str) + Send + Sync>,
+) {
+    for (name, port) in GRAPHICS_DEVICES {
+        let (renderer, failed) = (Arc::clone(renderer), Arc::clone(log));
+        let served = UserLink::bind(&place(folder, name)).and_then(|link| {
+            link.serve(
+                "dsa-gfx-stream",
+                move |stream| {
+                    renderer.serve(port, OwnedFd::from(stream));
+                    Ok(())
+                },
+                move |why| failed(&format!("graphics: {why}")),
+            )
+            .map_err(|why| why.to_string())
+        });
+        if let Err(why) = served {
+            log(&format!(
+                "graphics: the guest's {name} is not served: {why}"
+            ));
+        }
+    }
+}
+
+/// Serves that guest in `folder`: its graphics streams, and the graphics memory it lends the
+/// renderer whose way to take it is `set`.
+fn serve_kernel(
+    renderer: &Arc<Renderer>,
+    folder: &Path,
+    set: dsx_hal::lent_graphics::SetSharedMemory,
+    log: &Arc<dyn Fn(&str) + Send + Sync>,
+) {
+    serve_streams(renderer, folder, log);
+    let memory = place(folder, device::GRAPHICS_MEMORY);
+    if let Err(why) = dsa_host_unix::graphics_memory_link::serve(&memory, set, 0, Arc::clone(log)) {
+        log(&format!(
+            "graphics memory: host-visible memory goes through the stream: {why}"
+        ));
+    }
+}
+
 /// Runs the renderer for the compositor `args` names, with `renderer` the gfxstream renderer
 /// linked into this program (`dsx_gfx_sys::linked!`); a program built without it passes `None`,
 /// and its task windows show no frames. Never returns: the process ends with its compositor.
 pub fn run(args: &[String], renderer: Option<&'static EntryPoints>) -> ! {
+    run_in(args, renderer, crate::kernel_android::own_links())
+}
+
+/// [`run`], serving the guest in the folder `links`, or no guest's kernel for the reason there is
+/// no such folder.
+pub fn run_in(
+    args: &[String],
+    renderer: Option<&'static EntryPoints>,
+    links: Result<PathBuf, String>,
+) -> ! {
     let Some(fd) = address_from(args).and_then(|address| address.parse::<RawFd>().ok()) else {
         eprintln!(
             "dsa-gfx is the graphics renderer of Desktop Subsystem for Android; the compositor \
@@ -160,6 +220,7 @@ pub fn run(args: &[String], renderer: Option<&'static EntryPoints>) -> ! {
         process_id: std::process::id(),
         ..Started::default()
     };
+    let set_shared_memory = renderer.map(|entry| entry.set_shared_graphics_memory);
     let started_renderer = match renderer {
         Some(entry) => Renderer::start(entry, gpu.as_ref(), frames),
         None => Err("this dsa-gfx was built without the gfxstream renderer".to_string()),
@@ -206,6 +267,12 @@ pub fn run(args: &[String], renderer: Option<&'static EntryPoints>) -> ! {
         let log: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(move |line: &str| note.note(line));
         for port in [start.command_port, start.process_pipe_port] {
             gfxstream::serve_port(Arc::clone(renderer), listen.clone(), port, log.clone());
+        }
+        if let Some(set) = set_shared_memory {
+            match &links {
+                Ok(folder) => serve_kernel(renderer, folder, set, &log),
+                Err(why) => log(&format!("graphics: no guest's kernel is served: {why}")),
+            }
         }
     }
 

@@ -214,6 +214,10 @@ pub trait AndroidUser: Send + Sync {
     fn gapps(&self) -> Option<GuestGapps> {
         None
     }
+    /// The boot of this Android that runs, if one does: a number that no other boot has while the
+    /// service runs. An Android has it on every host, also where no VM with an ID runs it, so
+    /// this has no default.
+    fn running_boot(&self) -> Option<u64>;
     /// What this Android has installed of `package`, if anything: its version and signing
     /// certificates.
     fn package_state(&self, package: &str) -> Result<Option<InstalledPackage>, TaskRequestError> {
@@ -227,7 +231,11 @@ pub trait AndroidUser: Send + Sync {
 /// An Android part that does nothing: what a guest without one answers through.
 struct NoAndroid;
 
-impl AndroidUser for NoAndroid {}
+impl AndroidUser for NoAndroid {
+    fn running_boot(&self) -> Option<u64> {
+        None
+    }
+}
 
 static NO_ANDROID: NoAndroid = NoAndroid;
 
@@ -481,5 +489,8 @@ impl AndroidUser for Session {
     }
     fn gapps(&self) -> Option<GuestGapps> {
         Session::gapps(self).ok()
+    }
+    fn running_boot(&self) -> Option<u64> {
+        Session::running_boot(self)
     }
 }

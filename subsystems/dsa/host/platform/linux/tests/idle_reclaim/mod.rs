@@ -2,7 +2,9 @@
 //! open: how often it runs, the kernel time each run takes, the guest's whole processor time
 //! while idle, and what fills the page cache again between runs.
 //!
-//! dsa-channeld asks init for two kinds of reclaim. The idle reclaim moves cold anonymous
+//! Where the guest's memory is a VM's, dsa-channeld asks init for two kinds of reclaim, and
+//! where its kernel is a program of the host, for none: the memory is the host's own, so a run
+//! seen there is one too many. The idle reclaim moves cold anonymous
 //! pages to zram in four steps, drops the clean caches (`drop_caches`) and compacts memory;
 //! the working set trim reclaims cold page cache (`memory.reclaim` with `swappiness=0`), and a
 //! little cold anonymous memory too while no window is shown (`swappiness=30`), and compacts. init's subcontext runs the vendor script's writes, and the kernel does each
@@ -483,7 +485,7 @@ fn run_kind(record: &Record, run: Run, logged: &[&(f64, LogEvent)]) -> String {
 }
 
 /// The report of the measurement in `record`, with what the guest log `events` said, the
-/// Google apps build `gapps` it ran with, and the guest's `memory_mb` and `processors`.
+/// Google apps build `gapps` it ran with, and the `memory_mb` and `processors`.
 pub fn report(
     record: &Record,
     events: &[(f64, LogEvent)],
@@ -498,7 +500,7 @@ pub fn report(
     );
     let _ = writeln!(
         md,
-        "Google apps: {gapps}. The guest had {memory_mb} MiB and {processors} processors."
+        "Google apps: {gapps}. The guest sees {memory_mb} MiB and {processors} processors."
     );
     let looks = &record.looks;
     if looks.len() < 2 {

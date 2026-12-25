@@ -289,17 +289,19 @@ jobs:
       # The container's guard against the host's own services is attached by the program that
       # starts it with the host's administrator's rights, as DSA's service is on users'
       # computers, so the test of the container's network runs under sudo, for the runner's
-      # user. The other tests above leave it. The runner's sudo keeps no environment (`-E` is
-      # refused), and the test needs none: sudo itself says whose container it is (SUDO_USER).
-      # The test ends itself, saying what it waited for, well before the step's own bound.
-      - name: Test the container's network as the service starts it
+      # user, and so do those of the program's number and of the user's session, which differ for
+      # a container the service starts. The other tests above leave them. The runner's sudo keeps
+      # no environment (`-E` is refused), and the tests need none: sudo itself says whose
+      # container it is (SUDO_USER). Each ends itself, saying what it waited for, well before the
+      # step's own bound.
+      - name: Test the container as the service starts it
         if: ${{ !cancelled() && runner.os == 'Linux' }}
         timeout-minutes: 10
         working-directory: dsx
         env:
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sudo
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER: sudo
-        run: cargo test -p dsx-process --test contain_linux -- fr28_ --nocapture
+        run: cargo test -p dsx-process --test contain_linux -- fr28_ fr49_ --nocapture
 
       # A second computer on a network with this one takes the administrator's rights to make.
       - name: Test finding and serving another device of the network
@@ -640,6 +642,17 @@ jobs:
         working-directory: dsx
         run: cargo test --no-fail-fast -p dsx-api -p dsx-base -p dsx-files -p dsx-hal -p dsx-kernel -p dsx-memory -p dsx-process -p dsx-proxy -p dsx-syscall -p dsx-window
 
+      # macOS keeps programs from the local network until their user allows them, except those of
+      # the administrator, and a runner has no user to ask. The one test that sends to everybody
+      # there is left out above and runs with sudo here.
+      - name: Test hearing what is sent to everybody on the network
+        if: ${{ !cancelled() && needs.changes.outputs.macos == 'true' }}
+        timeout-minutes: 10
+        working-directory: dsx
+        env:
+          CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER: sudo
+        run: cargo test -p dsx-kernel --test apart -- --ignored --nocapture
+
       # "Test the Rust code" fails on formatting already; here it must not hide what the
       # build and the tests say.
       - name: Check formatting
@@ -761,9 +774,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .scratch/vm-programs
-          key: linux-vm-programs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('subsystems/dsa/host/platform/linux/crosvm/**', 'dsx/hal/graphics/renderer/**', 'patches/**', '.github/scripts/linux-vm/**') }}
+          key: linux-vm-programs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('subsystems/dsa/host/platform/linux/crosvm/**', '.github/scripts/linux-vm/**') }}
 
-      - name: Build crosvm, passt and gfxstream's renderer
+      - name: Build crosvm and passt
         working-directory: .
         run: bash .github/scripts/linux-vm/build-vm-programs.sh .scratch/vm-programs
 

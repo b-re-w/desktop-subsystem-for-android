@@ -73,6 +73,8 @@ struct Guest {
     thaws: usize,
     /// Set to make freezing fail, as on a host that cannot pause the guest.
     cannot_freeze: Option<String>,
+    /// Whether the host gives the guest no runtime ID, as one whose kernel is a program of it.
+    no_id: bool,
     /// What the guest cannot run without and is missing now.
     missing: Option<String>,
     /// How many times the session looked for what is missing.
@@ -106,6 +108,10 @@ struct Guest {
     powers_off_when_asked: bool,
     /// How many times the session had the hypervisor ask it.
     asked_to_power_off: usize,
+    /// Set for a guest whose kernel ends when it alone is asked to.
+    kernel_ends_when_asked: bool,
+    /// How many times the session had the launcher ask the kernel alone.
+    asked_the_kernel: usize,
     /// What the session asked to be told of the guest's end.
     exit: Option<GuestExit>,
     /// The launcher's [`TestGuest::exited`] when the session had it end the guest, per
@@ -215,6 +221,18 @@ impl TestGuest for FakeLauncher {
         Ok(())
     }
 
+    fn ask_kernel_to_end(&mut self) -> Result<(), String> {
+        let ends = {
+            let mut guest = self.0.lock().unwrap();
+            guest.asked_the_kernel += 1;
+            guest.kernel_ends_when_asked
+        };
+        if ends {
+            self.power_off();
+        }
+        Ok(())
+    }
+
     fn notify_exit(&mut self, exit: GuestExit) -> bool {
         let mut guest = self.0.lock().unwrap();
         guest.exit = Some(exit);
@@ -297,7 +315,8 @@ impl TestGuest for FakeLauncher {
     }
 
     fn vm_id(&self) -> Option<String> {
-        (self.0.lock().unwrap().processes > 0).then(|| "fake-vm".into())
+        let guest = self.0.lock().unwrap();
+        (guest.processes > 0 && !guest.no_id).then(|| "fake-vm".into())
     }
 
     fn prerequisite(&mut self) -> Option<String> {
@@ -1168,7 +1187,37 @@ fn fr2_an_android_that_does_not_shut_down_is_left_to_init_and_then_ended_by_forc
     assert!(began.elapsed() >= Duration::from_millis(600));
     let guest = launcher.0.lock().unwrap();
     assert_eq!(guest.asked_to_power_off, 1);
+    assert_eq!(guest.asked_the_kernel, 1, "the last thing before force");
     assert_eq!(guest.ended, [None], "it was ended by force");
+}
+
+/// Android and init both hang: the kernel alone still writes what they left, and its end is what
+/// the stop waits for.
+#[test]
+fn fr2_an_android_whose_init_hangs_too_has_its_kernel_write_and_end() {
+    let launcher = FakeLauncher::vm();
+    launcher.0.lock().unwrap().kernel_ends_when_asked = true;
+    let timeout = Duration::from_millis(900);
+    let (session, mut connector) = vm_session(&launcher, timeout);
+    session.start();
+    let mut agent = connect_agent(&mut connector, &launcher);
+    assert!(session.wait_for(SessionState::Active, WAIT));
+
+    let began = std::time::Instant::now();
+    session.stop();
+    assert!(!told_to_power_off(&mut agent));
+    assert!(told_to_power_off(&mut agent), "then init, at once");
+    assert_eq!(
+        launcher.0.lock().unwrap().asked_the_kernel,
+        0,
+        "init has its time yet"
+    );
+    assert!(session.wait_for(SessionState::Stopped, WAIT));
+    assert!(began.elapsed() >= timeout * 8 / 9);
+    let guest = launcher.0.lock().unwrap();
+    assert_eq!(guest.asked_to_power_off, 1);
+    assert_eq!(guest.asked_the_kernel, 1);
+    assert!(guest.ended[0].is_some(), "nothing was ended by force");
 }
 
 /// Whether the guest of a [`StallingListener`] takes what it is sent.
@@ -2084,7 +2133,10 @@ fn clock(task_id: i32, label: &str) -> Task {
 }
 
 fn active_session() -> (Session, Box<dyn Connection>, FakeLauncher) {
-    let launcher = FakeLauncher::default();
+    active_session_of(FakeLauncher::default())
+}
+
+fn active_session_of(launcher: FakeLauncher) -> (Session, Box<dyn Connection>, FakeLauncher) {
     let (session, mut connector) = session_with(launcher.clone(), WAIT);
     session.start();
     let agent = connect_agent(&mut connector, &launcher);
@@ -7927,8 +7979,11 @@ fn developer_mode(on: bool) -> Body {
     Body::DeveloperMode(dsa_protocol::control::DeveloperMode { on })
 }
 
+/// The runtime ID adbd was reached through, each time it was.
+type Reached = Arc<Mutex<Vec<Option<String>>>>;
+
 /// A guest adbd that echoes what it is sent, and the VM IDs it was reached through.
-fn fake_adbd() -> (dsa_host_core::session::AdbConnect, Arc<Mutex<Vec<String>>>) {
+fn fake_adbd() -> (dsa_host_core::session::AdbConnect, Reached) {
     use std::io::{Read, Write};
     let adbd = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let address = adbd.local_addr().unwrap();
@@ -7946,8 +8001,8 @@ fn fake_adbd() -> (dsa_host_core::session::AdbConnect, Arc<Mutex<Vec<String>>>) 
     });
     let reached = Arc::new(Mutex::new(Vec::new()));
     let seen = Arc::clone(&reached);
-    let connect: dsa_host_core::session::AdbConnect = Arc::new(move |vm_id: &str| {
-        seen.lock().unwrap().push(vm_id.to_string());
+    let connect: dsa_host_core::session::AdbConnect = Arc::new(move |vm_id: Option<&str>| {
+        seen.lock().unwrap().push(vm_id.map(str::to_string));
         Ok(Box::new(std::net::TcpStream::connect(address)?)
             as Box<dyn dsa_host_core::adb_bridge::BridgeStream>)
     });
@@ -7978,7 +8033,7 @@ fn fr20_developer_mode_starts_adbd_and_opens_a_loopback_port_that_reaches_it() {
     let mut answer = [0u8; 4];
     adb.read_exact(&mut answer).unwrap();
     assert_eq!(&answer, b"CNXN");
-    assert_eq!(*reached.lock().unwrap(), vec!["fake-vm".to_string()]);
+    assert_eq!(*reached.lock().unwrap(), vec![Some("fake-vm".to_string())]);
 
     // An agent that connects again is told, since a guest boots with adbd stopped.
     report_agent(&session, &mut agent, false);
@@ -7997,6 +8052,54 @@ fn fr20_developer_mode_starts_adbd_and_opens_a_loopback_port_that_reaches_it() {
         std::net::TcpStream::connect(address).is_err(),
         "the port is closed"
     );
+}
+
+/// What adb gets back for four bytes through developer mode's port at `address`, or `None` when it
+/// is turned away.
+fn adb_echo(address: std::net::SocketAddr) -> Option<[u8; 4]> {
+    use std::io::{Read, Write};
+    let mut adb = std::net::TcpStream::connect(address).unwrap();
+    adb.set_read_timeout(Some(WAIT)).unwrap();
+    let mut answer = [0u8; 4];
+    adb.write_all(b"CNXN").ok()?;
+    match adb.read_exact(&mut answer) {
+        Ok(()) => Some(answer),
+        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => panic!("no answer came"),
+        Err(error) if error.kind() == std::io::ErrorKind::TimedOut => panic!("no answer came"),
+        Err(_) => None,
+    }
+}
+
+/// An Android whose kernel is a program of the host has no runtime ID. adb reaches it all the
+/// same while it runs, and is turned away while it does not without the platform being asked,
+/// which would wait for the guest to have a connection open.
+#[test]
+fn fr20_adb_reaches_an_android_without_a_runtime_id_only_while_it_runs() {
+    let launcher = FakeLauncher::default();
+    launcher.0.lock().unwrap().no_id = true;
+    let (session, mut agent, _launcher) = active_session_of(launcher);
+    assert_eq!(session.vm_id(), None);
+    let first = session.running_boot().expect("a boot runs");
+    let (connect, reached) = fake_adbd();
+    session.set_adb_connect(connect);
+    session.developer_mode(true, 0).unwrap();
+    assert_eq!(next_body(&mut agent), developer_mode(true));
+    let address = session.adb_address().unwrap();
+    assert_eq!(adb_echo(address), Some(*b"CNXN"));
+    assert_eq!(*reached.lock().unwrap(), vec![None]);
+
+    session.stop();
+    assert!(session.wait_for(SessionState::Stopped, WAIT));
+    assert_eq!(session.running_boot(), None);
+    assert_eq!(adb_echo(address), None);
+    assert_eq!(reached.lock().unwrap().len(), 1, "the platform was asked");
+
+    // The next boot is another one.
+    session.start();
+    wait_until("the guest to run again", || {
+        session.running_boot().is_some()
+    });
+    assert_ne!(session.running_boot(), Some(first));
 }
 
 #[test]

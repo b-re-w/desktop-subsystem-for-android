@@ -186,16 +186,34 @@ fn kioslaverc() -> Option<Settings> {
 }
 
 /// The session bus, for the engines that run a script, made the first time one is asked.
-fn bus() -> Option<&'static Connection> {
-    static BUS: OnceLock<Option<Connection>> = OnceLock::new();
-    BUS.get_or_init(|| {
-        zbus::blocking::connection::Builder::session()
+static BUS: Mutex<Option<Connection>> = Mutex::new(None);
+
+fn bus() -> Option<Connection> {
+    let mut bus = locked(&BUS);
+    if bus.is_none() {
+        *bus = zbus::blocking::connection::Builder::session()
             .ok()?
             .method_timeout(PATIENCE)
             .build()
-            .ok()
-    })
-    .as_ref()
+            .ok();
+    }
+    bus.clone()
+}
+
+/// Whether the bus at the other end of `bus` is gone, as it is once its user signed out: the
+/// next one asked is the bus of the session they began since.
+fn gone(bus: &Connection) -> bool {
+    let answered = bus.call_method(
+        Some("org.freedesktop.DBus"),
+        "/org/freedesktop/DBus",
+        Some("org.freedesktop.DBus.Peer"),
+        "Ping",
+        &(),
+    );
+    if answered.is_err() {
+        *locked(&BUS) = None;
+    }
+    answered.is_err()
 }
 
 /// The ways an engine said, `None` when it did not answer or said nothing this can use.
@@ -208,7 +226,16 @@ fn said(reply: zbus::Result<zbus::Message>) -> Option<Vec<Way>> {
 /// What the script at `script` says of `url`, the one the network names when it is empty, as
 /// the desktop's engine runs it.
 fn run(script: &str, url: &str, desktop: Desktop) -> Option<Vec<Way>> {
-    let bus = bus()?;
+    let asked = bus()?;
+    run_over(&asked, script, url, desktop).or_else(|| {
+        gone(&asked)
+            .then(bus)
+            .flatten()
+            .and_then(|again| run_over(&again, script, url, desktop))
+    })
+}
+
+fn run_over(bus: &Connection, script: &str, url: &str, desktop: Desktop) -> Option<Vec<Way>> {
     // KDE 5's own engine, which runs the script its settings name.
     let kde = || {
         said(bus.call_method(
@@ -242,7 +269,10 @@ fn run(script: &str, url: &str, desktop: Desktop) -> Option<Vec<Way>> {
     };
     match desktop {
         Desktop::Kde => kde().or_else(glib),
-        _ => glib(),
+        Desktop::Gnome => glib(),
+        // The environment names no desktop, as that of a program the host's service started for
+        // the user. An engine that the session does not have says so at once.
+        Desktop::Other => glib().or_else(kde),
     }
     .or_else(portal)
 }
@@ -515,6 +545,8 @@ fn names(buffer: &[u8]) -> impl Iterator<Item = &[u8]> + '_ {
 /// cannot read them where the desktop keeps them.
 pub struct Published {
     folder: PathBuf,
+    /// Whether the folder stays when this goes, as a container that runs on is shown it.
+    stays: bool,
     follow: Option<Follow>,
 }
 
@@ -531,6 +563,32 @@ impl Published {
             MADE.fetch_add(1, Ordering::Relaxed)
         ));
         std::fs::DirBuilder::new().mode(0o700).create(&folder)?;
+        Ok(Self::keep_in(folder, false))
+    }
+
+    /// Keeps the settings for the container `name`, which another program starts: the host's
+    /// service, for the user whose session this program is in. They are in the folder that
+    /// [`Published::folder_for`] says, which stays under `under` once this is dropped, as the
+    /// container may be shown it already. The file in it goes.
+    pub fn start_for(under: &Path, name: &str) -> Result<Self> {
+        let folder = Self::folder_for(under, name);
+        match std::fs::DirBuilder::new().mode(0o700).create(&folder) {
+            Err(why) if why.kind() != std::io::ErrorKind::AlreadyExists => Err(why),
+            _ => Ok(Self::keep_in(folder, true)),
+        }
+    }
+
+    /// The folder under `under` that the settings for the container `name` are kept in.
+    pub fn folder_for(under: &Path, name: &str) -> PathBuf {
+        under.join(format!("dsx-proxy-{name}"))
+    }
+
+    /// The file of `folder` that the settings are in.
+    pub fn file_in(folder: &Path) -> PathBuf {
+        folder.join(FILE)
+    }
+
+    fn keep_in(folder: PathBuf, stays: bool) -> Self {
         let follow = Follow::new({
             let folder = folder.clone();
             move |settings| {
@@ -539,10 +597,11 @@ impl Published {
                 }
             }
         });
-        Ok(Self {
+        Self {
             folder,
+            stays,
             follow: Some(follow),
-        })
+        }
     }
 
     /// The folder the container is shown.
@@ -552,7 +611,7 @@ impl Published {
 
     /// The file the settings are in, which [`PUBLISHED`] names.
     pub fn file(&self) -> PathBuf {
-        self.folder.join(FILE)
+        Self::file_in(&self.folder)
     }
 }
 
@@ -568,7 +627,11 @@ impl Drop for Published {
     fn drop(&mut self) {
         // Nothing is written after this.
         drop(self.follow.take());
-        let _ = std::fs::remove_dir_all(&self.folder);
+        let _ = if self.stays {
+            std::fs::remove_file(self.file())
+        } else {
+            std::fs::remove_dir_all(&self.folder)
+        };
     }
 }
 
@@ -658,6 +721,23 @@ mod tests {
             names(&buffer).collect::<Vec<_>>(),
             [&b"kioslaverc"[..], &b""[..], &b"kdeglobals"[..]]
         );
+    }
+
+    #[test]
+    fn fr28_what_is_kept_for_a_services_container_leaves_its_folder() {
+        let under = std::env::temp_dir().join(format!("dsx-proxy-for-{}", std::process::id()));
+        std::fs::create_dir_all(&under).unwrap();
+        let folder = Published::folder_for(&under, "test");
+        // Twice, as the user's program may start again while the container runs on.
+        for _ in 0..2 {
+            let kept = Published::start_for(&under, "test").unwrap();
+            assert_eq!(kept.folder(), folder);
+            assert!(Published::file_in(&folder).is_file());
+            drop(kept);
+            assert!(folder.is_dir());
+            assert!(!Published::file_in(&folder).exists());
+        }
+        std::fs::remove_dir_all(&under).unwrap();
     }
 
     #[test]

@@ -68,6 +68,10 @@ LDFLAGS_vmlinux += --wrap=__netlink_dump_start --wrap=netlink_rcv_skb
 # Reading and writing another process's memory reaches a page that is that process's own where it
 # is, in mm/uaccess.c, rather than bringing it into the kernel's memory for good.
 LDFLAGS_vmlinux += --wrap=access_remote_vm --wrap=access_process_vm
+# So do the two calls that programs have for it, in mm/process_vm.c.
+ifdef CONFIG_CROSS_MEMORY_ATTACH
+LDFLAGS_vmlinux += --wrap=sys_process_vm_readv --wrap=sys_process_vm_writev
+endif
 
 # A page of a process whose bytes went with another process is refused to who takes hold of it to
 # read it, in mm/own.c, and to who has it brought for a futex, in mm/uaccess.c.
@@ -169,6 +173,8 @@ endif
 ifeq ($(CONFIG_BLK_DEV_LOOP)$(CONFIG_EROFS_FS)$(CONFIG_EXT4_FS),yyy)
 LDFLAGS_vmlinux += --wrap=get_tree_bdev --wrap=get_tree_bdev_flags --wrap=get_tree_nodev \
 		   --wrap=fs_dax_get_by_bdev --wrap=fs_put_dax
+# And one that nobody can write has no thread of its own for its writes, in fs/queue.c.
+LDFLAGS_vmlinux += --wrap=alloc_workqueue_noprof --wrap=destroy_workqueue
 endif
 endif
 
