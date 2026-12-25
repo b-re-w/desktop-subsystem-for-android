@@ -1181,14 +1181,40 @@ static bool data_room_back(struct data_fs *fs, unsigned long seen)
 	return READ_ONCE(fs->let_go) != seen;
 }
 
-/* What `ask` returns, which needs room: it is done once more when some came back meanwhile. */
+/*
+ * Whether what ended with `answer` is to be done again. When a checkpoint has to begin before anything
+ * changes, it began here, or `answer` says why it cannot. That waits for ext4's journal: the caller holds
+ * no lock that who reads the file takes. For room it is done again once, which `waited` says.
+ */
+static bool data_again(struct data_fs *fs, long *answer, unsigned long seen, bool *waited)
+{
+	if (*answer == CHECKPOINT_FIRST) {
+		int lasts = checkpoint_lasts(fs->checkpoint);
+
+		if (lasts < 0)
+			*answer = lasts;
+		return lasts >= 0;
+	}
+	if (*answer != -ENOSPC || *waited)
+		return false;
+	*waited = true;
+	return data_room_back(fs, seen);
+}
+
+/*
+ * What `ask` returns, which needs room, or changes what a checkpoint keeps: it is done again when some room
+ * came back meanwhile, or the checkpoint had to begin first.
+ */
 #define DATA_ASK(sb, ask) ({						\
 	struct data_fs *asked = FS(sb);					\
-	unsigned long seen = READ_ONCE(asked->let_go);			\
-	long answer = (ask);						\
+	bool waited = false;						\
+	unsigned long seen;						\
+	long answer;							\
 									\
-	if (answer == -ENOSPC && data_room_back(asked, seen))		\
+	do {								\
+		seen = READ_ONCE(asked->let_go);			\
 		answer = (ask);						\
+	} while (data_again(asked, &answer, seen, &waited));		\
 	answer;								\
 })
 
@@ -1502,7 +1528,7 @@ static loff_t data_keep_ahead(struct inode *inode, loff_t pos, size_t length)
 	long host;
 
 	length = min_t(size_t, length, SZ_1M);
-	if (checkpoint && checkpoint_lasts(checkpoint) > 0) {
+	if (checkpoint_look(checkpoint) > 0) {
 		mutex_lock(&di->host_lock);
 		host = data_host(inode, false);
 		mutex_unlock(&di->host_lock);
@@ -1592,6 +1618,18 @@ again:
 	/* ext4 may have kept room for some of it. */
 	if (err)
 		data_unwritten(inode);
+	/*
+	 * A checkpoint has to begin first. Who reads the file does not wait for that. Who else changes it does,
+	 * for the same reason.
+	 */
+	if (err == CHECKPOINT_FIRST) {
+		iov_iter_revert(from, got);
+		got = 0;
+		kept = 0;
+		err = checkpoint_lasts(FS(inode->i_sb)->checkpoint);
+		if (err >= 0)
+			goto again;
+	}
 	/* The file has no room for it, or a checkpoint none for what was there. */
 	if (err == -ENOSPC && !waited && data_room_back(FS(inode->i_sb), seen)) {
 		iov_iter_revert(from, got);
@@ -1942,10 +1980,11 @@ static int data_mmap(struct file *file, struct vm_area_struct *vma)
 
 /*
  * What the pages that data_writepages() is about to write were is kept, those that follow each other in
- * one, and all of it is on the host's disk at once as the first is written.
+ * one, and all of it is on the host's disk at once as the first is written. What fails here is seen as
+ * each is written, but for CHECKPOINT_FIRST: then none is.
  */
-static void data_keep_dirty(struct address_space *mapping, struct writeback_control *wbc,
-			    unsigned long host)
+static int data_keep_dirty(struct address_space *mapping, struct writeback_control *wbc,
+			   unsigned long host)
 {
 	struct inode *inode = mapping->host;
 	struct checkpoint *checkpoint = FS(inode->i_sb)->checkpoint;
@@ -1953,10 +1992,11 @@ static void data_keep_dirty(struct address_space *mapping, struct writeback_cont
 	pgoff_t last = wbc->range_cyclic ? -1 : wbc->range_end >> PAGE_SHIFT;
 	pgoff_t first = 0, end = 0;
 	struct folio_batch batch;
+	int lasts = checkpoint_look(checkpoint);
 	unsigned int i;
 
-	if (!checkpoint || checkpoint_lasts(checkpoint) <= 0)
-		return;
+	if (lasts <= 0)
+		return lasts == CHECKPOINT_FIRST ? lasts : 0;
 	folio_batch_init(&batch);
 	while (filemap_get_folios_tag(mapping, &at, last, PAGECACHE_TAG_DIRTY, &batch)) {
 		for (i = 0; i < folio_batch_count(&batch); i++) {
@@ -1975,9 +2015,11 @@ static void data_keep_dirty(struct address_space *mapping, struct writeback_cont
 	}
 	checkpoint_gather(checkpoint, inode->i_ino, host, (loff_t)first << PAGE_SHIFT,
 			  (loff_t)(end - first) << PAGE_SHIFT, true);
+	return 0;
 }
 
-static int data_writepages(struct address_space *mapping, struct writeback_control *wbc)
+/* Says CHECKPOINT_FIRST when that is so: what was not written is still to be. */
+static int data_writepages_once(struct address_space *mapping, struct writeback_control *wbc)
 {
 	struct inode *inode = mapping->host;
 	struct data_inode *di = DI(inode);
@@ -1996,7 +2038,11 @@ static int data_writepages(struct address_space *mapping, struct writeback_contr
 		__free_page(bytes);
 		return host;
 	}
-	data_keep_dirty(mapping, wbc, host);
+	error = data_keep_dirty(mapping, wbc, host);
+	if (error) {
+		__free_page(bytes);
+		return error;
+	}
 	while ((folio = writeback_iter(mapping, wbc, folio, &error))) {
 		loff_t pos = folio_pos(folio), size = i_size_read(inode);
 
@@ -2013,12 +2059,47 @@ static int data_writepages(struct address_space *mapping, struct writeback_contr
 		error = checkpoint_gather(FS(inode->i_sb)->checkpoint, inode->i_ino, host, pos,
 					  PAGE_SIZE, true) ?:
 			data_write_pages(inode, host, pos, bytes, 1);
-		if (error)
+		if (error == CHECKPOINT_FIRST)
+			folio_redirty_for_writepage(wbc, folio);
+		else if (error)
 			mapping_set_error(mapping, error);
 		folio_end_writeback(folio);
 	}
 	__free_page(bytes);
 	return error;
+}
+
+/* Nobody who asks for this holds a lock that who reads the file takes. Those who do use data_flush(). */
+static int data_writepages(struct address_space *mapping, struct writeback_control *wbc)
+{
+	int error, lasts;
+
+	for (;;) {
+		error = data_writepages_once(mapping, wbc);
+		if (error != CHECKPOINT_FIRST)
+			return error;
+		lasts = checkpoint_lasts(FS(mapping->host->i_sb)->checkpoint);
+		if (lasts < 0)
+			return lasts;
+	}
+}
+
+/*
+ * As filemap_write_and_wait_range(), with the mapping's invalidate lock held: when a checkpoint has to
+ * begin before the pages are written, it says so, and the caller lets go of the lock for that.
+ */
+static int data_flush(struct address_space *mapping, loff_t start, loff_t end)
+{
+	struct writeback_control wbc = {
+		.sync_mode	= WB_SYNC_ALL,
+		.nr_to_write	= LONG_MAX,
+		.range_start	= start,
+		.range_end	= end,
+	};
+	int error = mapping->nrpages ? data_writepages_once(mapping, &wbc) : 0;
+	int waited = filemap_fdatawait_range(mapping, start, end);
+
+	return error ?: waited;
 }
 
 /* A page the kernel reads for itself: fs-verity's tree, or the file for another kernel user. */
@@ -2371,7 +2452,7 @@ again:
 	inode_lock(inode);
 	if (mode & (FALLOC_FL_PUNCH_HOLE | FALLOC_FL_ZERO_RANGE)) {
 		filemap_invalidate_lock(mapping);
-		err = filemap_write_and_wait_range(mapping, offset, end - 1);
+		err = data_flush(mapping, offset, end - 1);
 		if (!err) {
 			loff_t size = i_size_read(inode);
 			loff_t inner = round_up(offset, PAGE_SIZE);
@@ -3039,7 +3120,7 @@ static int data_setattr_once(struct mnt_idmap *idmap, struct dentry *dentry, str
 		filemap_invalidate_lock(mapping);
 		if (new < old) {
 			/* What the cut leaves of the last page holds nothing after the end. */
-			err = filemap_write_and_wait_range(mapping, new, LLONG_MAX);
+			err = data_flush(mapping, new, LLONG_MAX);
 			if (!err) {
 				truncate_pagecache(inode, new);
 				err = data_zero_range(inode, new, round_up(new, PAGE_SIZE) - new);
@@ -3808,6 +3889,8 @@ static bool data_hold(struct data_fs *fs, struct data_release *one)
 {
 	struct data_release *held;
 
+	/* One that has to begin does here, where no file is locked. When it cannot, nothing is cut. */
+	checkpoint_lasts(fs->checkpoint);
 	if (checkpoint_may_cut(fs->checkpoint, (one->inode ?: one->gone)->i_ino))
 		return false;
 	held = one->inode ? DI(one->inode)->held : NULL;
