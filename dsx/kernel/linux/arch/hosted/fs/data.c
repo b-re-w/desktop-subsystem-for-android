@@ -14,11 +14,13 @@
  * The host's file holds what the file holds as ext4 would put it on its disk: encrypted with
  * the file's own key when the file is encrypted, as Android encrypts its files. It is read and
  * written past the host's cache, in whole pages, so the host keeps no copy of it in memory.
- * A write of a part of a page is the exception: it goes through the host's cache, with the read of
- * the rest of the page. A program that adds a few bytes at a time (a log, a database's journal)
- * then has the page on the host's disk once, when the file is synced or the host writes it, and not
- * once for each write. Both ways lead to the same bytes: a read past the cache has the host write
- * what is in it first.
+ * A write of a part of a page is the exception: the page stays in the kernel's cache until the rest of it
+ * is written too, the file is synced or the kernel writes out what is old (data_part_waits()). A program that
+ * adds a few bytes at a time (a log, a database's journal) then has each page encrypted and written once,
+ * and not once for each write. No more than 16 pages of a file and 16 MiB in all wait so. Past that, and
+ * when the program asks for each write to be on the disk, the page is read, changed and written at each
+ * write, through the host's cache. Both ways lead to the same bytes: a read past the cache has the host
+ * write what is in it first.
  * What a program reads with read() goes from the host's file through a page the call takes for
  * the time it runs, where it is decrypted, into the program's memory: the kernel keeps none of
  * it. A page of a file that a program maps is in that program's memory, where the host puts it
@@ -29,8 +31,8 @@
  * page, or on from where the last read ended, as many pages as the file's readahead allows, and
  * only the page when faults seldom find the pages read ahead), and each page it reads goes into
  * the faulting program's memory as the page itself does. Writes go the same ways back.
- * /proc/self/mountstats says how many times the host's files were read, and how many of them ext4's
- * journal waited for (order.c).
+ * /proc/self/mountstats says how many times the host's files were read, how many of them ext4's
+ * journal waited for (order.c), and how many pages wait for the rest of what is written there.
  *
  * ext4 keeps the length of a file, and points at the host's file with it. What a write adds is
  * on the host's disk before ext4's length says it is there: the length grows when the file is
@@ -130,6 +132,9 @@
 /* The most pages one call reads or writes on the host at a time. */
 #define DATA_ORDER	4
 #define DATA_PAGES	(1U << DATA_ORDER)
+/* The most pages that wait in memory for the rest of what is written there: of a file, and of all. */
+#define DATA_PARTS	16
+#define DATA_PARTS_ALL	(SZ_16M >> PAGE_SHIFT)
 /* Where fs-verity's tree begins after the end of the file, as ext4 has it. */
 #define VERITY_ALIGN	65536
 /* The longest path of the folder of contents (and room for a file's in it). */
@@ -178,6 +183,8 @@ struct data_fs {
 	atomic_long_t ordered;
 	/* What is let go of as a key goes. */
 	struct locked locked;
+	/* How many pages wait for the rest of what is written there (data_part_waits()). */
+	atomic_long_t parts;
 	/* How large the host's disk was as the ext4 last grew to it, and what grows it. */
 	unsigned long volume;
 	struct work_struct grow_work;
@@ -236,6 +243,8 @@ struct data_inode {
 	unsigned long cuts;
 	/* Files open with it. */
 	atomic_t opens;
+	/* Its pages that wait for the rest of what is written there. */
+	atomic_t parts;
 	/*
 	 * Whoever last opened it to write, whose open ext4 allowed: ext4 is given the file's length
 	 * as them when no caller is at hand (writeback). The mounter is init, which the policy does
@@ -1121,15 +1130,18 @@ static int data_write_pages(struct inode *inode, unsigned long host, loff_t pos,
 	return data_put_pages(inode, host, pos, page, count, false);
 }
 
-/* Pages that lie together for one call, for its time: 64 KiB when there is so much at once. */
-static struct page *data_bounce(unsigned int *order)
+/*
+ * Pages that lie together for one call that is about `length` bytes, for its time: 64 KiB at most, and one
+ * page for a line of text.
+ */
+static struct page *data_bounce(unsigned int *order, size_t length)
 {
-	struct page *pages = alloc_pages(GFP_KERNEL | __GFP_NORETRY | __GFP_NOWARN, DATA_ORDER);
+	struct page *pages;
 
-	if (pages) {
-		*order = DATA_ORDER;
+	*order = min(get_order(length), DATA_ORDER);
+	pages = *order ? alloc_pages(GFP_KERNEL | __GFP_NORETRY | __GFP_NOWARN, *order) : NULL;
+	if (pages)
 		return pages;
-	}
 	*order = 0;
 	return alloc_page(GFP_KERNEL);
 }
@@ -1144,7 +1156,9 @@ static void data_folio_bytes(struct folio *folio, void *to)
 		return;
 	hosted_page_here(at);
 	memcpy(to, at, PAGE_SIZE);
-	hosted_page_rest(at);
+	/* One that waits for more is the kernel's alone, which is not done with it. */
+	if (!folio_test_private(folio))
+		hosted_page_rest(at);
 }
 
 /* Writes bytes to a page of the file's cache, wherever it is, without moving it. */
@@ -1157,7 +1171,111 @@ static void data_folio_put(struct folio *folio, size_t offset, const void *from,
 		return;
 	hosted_page_here(at);
 	memcpy(at + offset, from, length);
-	hosted_page_rest(at);
+	if (!folio_test_private(folio))
+		hosted_page_rest(at);
+}
+
+/* -------- pages that wait for the rest of what is written there -------- */
+
+/*
+ * A write of a part of a page goes to that page in the kernel's cache, which goes to the host's file as a page
+ * that a program wrote in memory does: when the file is synced, when the kernel writes out what is old, or
+ * when the kernel lacks memory. A program that writes a line at a time has each page read at most once, and
+ * encrypted and written once, and the host is asked nothing for each line. As on any ext4, what was not
+ * synced is not on the disk yet when the kernel ends.
+ *
+ * Such a page is marked as private, for which the kernel tells this file system whenever one leaves the cache.
+ * It is there for that alone: once it is written it leaves, unless a program maps the file by then, and it is
+ * a page as any other mapped one. One that is filled at the end of the file goes to the host at once. There
+ * are few at a time: past that, a part of a page is read, changed and written as it comes.
+ */
+
+/* `folio`, which is locked, waits for more, if there are not too many. */
+static bool data_part_waits(struct inode *inode, struct folio *folio)
+{
+	struct data_fs *fs = FS(inode->i_sb);
+	long most = DATA_PARTS_ALL;
+
+	if (IS_ENABLED(CONFIG_HOSTED_TEST_DATA_CALLS))
+		most = data_test_parts(most);
+	if (atomic_inc_return(&DI(inode)->parts) > DATA_PARTS)
+		goto full;
+	if (atomic_long_inc_return(&fs->parts) > most) {
+		atomic_long_dec(&fs->parts);
+		goto full;
+	}
+	folio_attach_private(folio, inode);
+	return true;
+full:
+	atomic_dec(&DI(inode)->parts);
+	return false;
+}
+
+/* It waits no longer: it is written, leaves the cache or is a page that a program maps. It is locked. */
+static void data_part_ends(struct folio *folio)
+{
+	struct inode *inode = folio_detach_private(folio);
+
+	if (!inode)
+		return;
+	atomic_dec(&DI(inode)->parts);
+	atomic_long_dec(&FS(inode->i_sb)->parts);
+}
+
+/* The page at `index`, which the cache does not have: locked and in it, with what is in `bytes`, or NULL. */
+static struct folio *data_part_new(struct inode *inode, pgoff_t index, struct page *bytes)
+{
+	struct address_space *mapping = inode->i_mapping;
+	gfp_t gfp = mapping_gfp_mask(mapping);
+	struct folio *folio = filemap_alloc_folio(gfp, 0);
+
+	if (!folio)
+		return NULL;
+	if (filemap_add_folio(mapping, folio, index, gfp)) {
+		folio_put(folio);
+		return NULL;
+	}
+	if (!data_part_waits(inode, folio)) {
+		filemap_remove_folio(folio);
+		folio_unlock(folio);
+		folio_put(folio);
+		return NULL;
+	}
+	copy_highpage(folio_page(folio, 0), bytes);
+	folio_mark_uptodate(folio);
+	/* The processor's list of new pages would keep it when it is written and done with. */
+	lru_add_drain();
+	return folio;
+}
+
+/* `folio` was written, and `mapping` had it wait for that: it leaves the cache. */
+static void data_part_written(struct address_space *mapping, struct folio *folio)
+{
+	if (!folio_test_private(folio))
+		return;
+	folio_lock(folio);
+	/* One that was written to since is still to be written. */
+	if (folio->mapping == mapping && folio_test_private(folio) && !folio_test_dirty(folio) &&
+	    !folio_test_writeback(folio)) {
+		data_part_ends(folio);
+		if (folio_mapped(folio))
+			hosted_page_rest(folio_address(folio));
+		else
+			filemap_remove_folio(folio);
+	}
+	folio_unlock(folio);
+}
+
+static void data_invalidate_folio(struct folio *folio, size_t offset, size_t length)
+{
+	if (!offset && length == folio_size(folio))
+		data_part_ends(folio);
+}
+
+static bool data_release_folio(struct folio *folio, gfp_t gfp)
+{
+	data_part_ends(folio);
+	return true;
 }
 
 /* -------- read() and write() -------- */
@@ -1179,7 +1297,7 @@ static ssize_t data_read_iter(struct kiocb *iocb, struct iov_iter *to)
 		return 0;
 	if (pos < 0)
 		return -EINVAL;
-	pages = data_bounce(&order);
+	pages = data_bounce(&order, (pos & ~PAGE_MASK) + iov_iter_count(to));
 	if (!pages)
 		return -ENOMEM;
 	mutex_lock(&di->host_lock);
@@ -1572,32 +1690,64 @@ static int data_flush_tail(struct inode *inode, loff_t size)
 	return data_flush(inode->i_mapping, size - 1, size - 1);
 }
 
+/* Those of a file's pages that wait go to the host when it has as many as it may, and `more` are to come. */
+static int data_flush_parts(struct inode *inode, unsigned int more)
+{
+	int err;
+
+	if (!more || atomic_read(&DI(inode)->parts) + more <= DATA_PARTS)
+		return 0;
+	err = data_flush(inode->i_mapping, 0, LLONG_MAX);
+	/* With no room for them now, this write goes its own way, and says what it finds. */
+	return err == CHECKPOINT_FIRST ? err : 0;
+}
+
+/* How data_write_range() writes. */
+enum {
+	/* The bytes are the file's own, which may make it longer. Without, they are fs-verity's, past the end. */
+	DATA_OWN = 1,
+	/* A part of a page may wait for the rest: nobody asked for the bytes to be on a disk, or past the cache. */
+	DATA_WAITS = 2,
+};
+
 /*
  * Writes the `length` bytes at `from` of the pages from `pages`, which are to go to file
- * position `pos`, where `from` is that position within its page. A page a program maps has
- * them written into it; the others go to the host's file, with what the file held around them.
- * With `data` the bytes are the file's own, which may make it longer; without, fs-verity's,
- * past the end. The caller holds the inode's lock, or nobody else may write to the file. A cut of the host's
+ * position `pos`, where `from` is that position within its page. A page that the cache has, as a program maps
+ * it or it waits for more, has them written into it. A part of another goes to such a page, with what the file
+ * held around it. Whole pages, and those that are filled at the end of the file, go to the host's file. The
+ * caller holds the inode's lock, or nobody else may write to the file. A cut of the host's
  * file (data_trim()) is kept off by the invalidate lock, until the file has the length of what is written.
  */
 static int data_write_range(struct inode *inode, struct page *pages, loff_t pos, size_t length,
-			    bool data)
+			    unsigned int how)
 {
+	/* What becomes of each page: written now, or through the host's cache, or into the kernel's. */
+	enum { NOW, THROUGH, HERE } way[DATA_PAGES] = {};
 	struct address_space *mapping = inode->i_mapping;
 	struct data_inode *di = DI(inode);
-	bool cached[DATA_PAGES] = {}, part[DATA_PAGES] = {};
+	/* What the cache has, locked, so that nobody writes it meanwhile. */
+	struct folio *folios[DATA_PAGES] = {};
 	size_t from = pos & ~PAGE_MASK;
 	pgoff_t first = pos >> PAGE_SHIFT;
-	unsigned int count = DIV_ROUND_UP(from + length, PAGE_SIZE), i, run;
+	unsigned int count = DIV_ROUND_UP(from + length, PAGE_SIZE), more = 0, i, run;
 	loff_t size = i_size_read(inode), end = pos + length;
 	struct page *old = NULL;
 	unsigned long through = 0;
+	bool data = how & DATA_OWN;
 	long host;
 	int err = 0;
 
 	filemap_invalidate_lock(mapping);
 	if (data && end > size)
 		err = data_flush_tail(inode, size);
+	if (!err && how & DATA_WAITS) {
+		if (from && !xa_load(&mapping->i_pages, first))
+			more++;
+		if (end & ~PAGE_MASK && (count > 1 || !from) &&
+		    !xa_load(&mapping->i_pages, first + count - 1))
+			more++;
+		err = data_flush_parts(inode, more);
+	}
 	if (err)
 		goto unlock;
 	mutex_lock(&di->host_lock);
@@ -1608,28 +1758,39 @@ static int data_write_range(struct inode *inode, struct page *pages, loff_t pos,
 	mutex_unlock(&di->host_lock);
 	if (err)
 		goto unlock;
+	/* Nothing is changed in this loop. */
 	for (i = 0; i < count; i++) {
 		loff_t at = (loff_t)(first + i) << PAGE_SHIFT;
 		size_t start = i ? 0 : from;
 		size_t stop = min_t(size_t, PAGE_SIZE, from + length - ((size_t)i << PAGE_SHIFT));
+		bool whole = start == 0 && stop == PAGE_SIZE;
+		bool filled = whole || (stop == PAGE_SIZE && data && at + PAGE_SIZE >= size);
+		struct folio *folio = NULL;
 
 		if (data && mapping->nrpages) {
-			struct folio *folio = filemap_lock_folio(mapping, first + i);
-
-			if (!IS_ERR(folio)) {
-				if (folio_test_uptodate(folio)) {
-					data_folio_put(folio, start, page_address(pages + i) + start,
-						       stop - start);
-					folio_mark_dirty(folio);
-					cached[i] = true;
-				}
+			folio = filemap_lock_folio(mapping, first + i);
+			if (IS_ERR(folio)) {
+				folio = NULL;
+			} else if (!folio_test_uptodate(folio)) {
 				folio_unlock(folio);
 				folio_put(folio);
-				if (cached[i])
-					continue;
+				folio = NULL;
 			}
+			folios[i] = folio;
 		}
-		if (start == 0 && stop == PAGE_SIZE)
+		/* One that a program maps, or that waits for more still. */
+		if (folio && (!folio_test_private(folio) || folio_mapped(folio) ||
+			      (!filled && how & DATA_WAITS)))
+			way[i] = HERE;
+		else if (!folio && !filled)
+			way[i] = data && how & DATA_WAITS ? HERE : THROUGH;
+		if (way[i] == HERE && !(folio && folio_test_dirty(folio))) {
+			/* It goes to the host's file later, when nobody can be told that there is no room. */
+			err = checkpoint_take(FS(inode->i_sb)->checkpoint, inode->i_ino, at);
+			if (err)
+				break;
+		}
+		if (whole || (folio && way[i] == HERE))
 			continue;
 		/* A part of a page: the rest of it is what the file holds there. */
 		if (!old) {
@@ -1639,33 +1800,88 @@ static int data_write_range(struct inode *inode, struct page *pages, loff_t pos,
 				break;
 			}
 		}
-		if (!through)
+		if (way[i] == THROUGH && !through)
 			through = data_through(inode, host);
-		part[i] = true;
-		if (!data || at < size) {
-			err = data_read_pages(inode, through, first + i, old, 1, data);
-			if (err)
-				break;
-		} else {
+		if (folio)
+			data_folio_bytes(folio, page_address(old));
+		else if (!data || (at < size && (start || at + stop < size)))
+			err = data_read_pages(inode, way[i] == THROUGH ? through : host, first + i, old, 1,
+					      data);
+		else
 			clear_page(page_address(old));
-		}
+		if (err)
+			break;
 		memcpy(page_address(pages + i), page_address(old), start);
 		memcpy(page_address(pages + i) + stop, page_address(old) + stop, PAGE_SIZE - stop);
 	}
+	/* What is new here comes into the cache. A page that may not wait is written as it is. */
+	for (i = 0; !err && i < count; i++) {
+		if (way[i] != HERE || folios[i])
+			continue;
+		folios[i] = data_part_new(inode, first + i, pages + i);
+		if (!folios[i]) {
+			if (!through)
+				through = data_through(inode, host);
+			way[i] = THROUGH;
+		}
+	}
 	for (i = 0; !err && i < count; i = run) {
 		/* Whole pages in one call, and a page of which a part was written in its own way. */
-		for (run = i; run < count && !cached[run] && part[run] == part[i]; run++)
-			;
-		if (run > i)
-			err = data_write_pages(inode, part[i] ? through : host,
+		for (run = i; run < count && way[run] != HERE && way[run] == way[i]; run++) {
+			/* The room to keep what it was in was taken as it was first written. */
+			if (!err && folios[run] && folio_test_dirty(folios[run]))
+				err = checkpoint_gather(FS(inode->i_sb)->checkpoint, inode->i_ino, host,
+							folio_pos(folios[run]), PAGE_SIZE, true);
+			/* It may be under way to the host, as it was. */
+			if (folios[run])
+				folio_wait_writeback(folios[run]);
+		}
+		if (!err && run > i)
+			err = data_write_pages(inode, way[i] == THROUGH ? through : host,
 					       (loff_t)(first + i) << PAGE_SHIFT, pages + i,
 					       run - i);
-		while (run < count && cached[run])
+		if (run == i)
 			run++;
+	}
+	for (i = 0; i < count; i++) {
+		struct folio *folio = folios[i];
+		size_t start = i ? 0 : from;
+		size_t stop = min_t(size_t, PAGE_SIZE, from + length - ((size_t)i << PAGE_SHIFT));
+
+		if (!folio)
+			continue;
+		if (way[i] != HERE) {
+			/* The host has it now, with what waited there. */
+			if (!err) {
+				folio_cancel_dirty(folio);
+				data_part_ends(folio);
+				filemap_remove_folio(folio);
+			}
+		} else if (!err) {
+			/* One that was mapped once and has stayed is let go of as any other is. */
+			if (folio_mapped(folio))
+				data_part_ends(folio);
+			else if (!folio_test_private(folio))
+				data_part_waits(inode, folio);
+			data_folio_put(folio, start, page_address(pages + i) + start, stop - start);
+			/* Before the file has the length: ext4 is given none that ends after this page. */
+			folio_mark_dirty(folio);
+		} else if (folio_test_private(folio) && !folio_test_dirty(folio) &&
+			   !folio_test_writeback(folio)) {
+			/* It came here for what was not written after all. */
+			data_part_ends(folio);
+			filemap_remove_folio(folio);
+		}
 	}
 	if (!err && data && end > size) {
 		i_size_write(inode, end);
 		mark_inode_dirty(inode);
+	}
+	for (i = 0; i < count; i++) {
+		if (!folios[i])
+			continue;
+		folio_unlock(folios[i]);
+		folio_put(folios[i]);
 	}
 unlock:
 	filemap_invalidate_unlock(mapping);
@@ -1729,7 +1945,7 @@ static ssize_t data_write_iter(struct kiocb *iocb, struct iov_iter *from)
 	err = data_modified(inode, lower);
 	if (err)
 		goto unlock;
-	pages = data_bounce(&order);
+	pages = data_bounce(&order, (iocb->ki_pos & ~PAGE_MASK) + iov_iter_count(from));
 	if (!pages) {
 		err = -ENOMEM;
 		goto unlock;
@@ -1755,7 +1971,9 @@ again:
 		}
 		if (pos >= kept)
 			kept = data_keep_ahead(inode, pos, got + iov_iter_count(from));
-		err = data_write_range(inode, pages, pos, got, true);
+		err = data_write_range(inode, pages, pos, got,
+				       iocb->ki_flags & IOCB_DIRECT || iocb_is_dsync(iocb) ?
+					       DATA_OWN : DATA_OWN | DATA_WAITS);
 #ifdef CONFIG_HOSTED_TEST_MAPPED_APK
 		/* A test: how apexd writes the decompressed permission APEX. */
 		if (!strncmp(file->f_path.dentry->d_name.name, "com.android.permission@", 23)) {
@@ -1867,7 +2085,7 @@ static int data_read_window(struct vm_fault *vmf, pgoff_t start, unsigned int co
 	long host;
 
 	/* The bytes are decrypted in pages of the fault's own, and go where the folios' are. */
-	bytes = data_bounce(&order);
+	bytes = data_bounce(&order, (size_t)count << PAGE_SHIFT);
 	if (!bytes)
 		return -ENOMEM;
 	mutex_lock(&di->host_lock);
@@ -1967,6 +2185,11 @@ again:
 			hosted_page_rest(folio_address(folio));
 			folio_put(folio);
 			goto again;
+		}
+		/* It goes to the host as any page that a program maps from here on, and is the program's. */
+		if (folio_test_private(folio)) {
+			data_part_ends(folio);
+			hosted_page_rest(folio_address(folio));
 		}
 		/* A page read ahead was used. */
 		if (!read && READ_ONCE(ra->mmap_miss))
@@ -2234,6 +2457,8 @@ static int data_writepages_once(struct address_space *mapping, struct writeback_
 		if (error && error != CHECKPOINT_FIRST)
 			mapping_set_error(mapping, error);
 		folio_end_writeback(folio);
+		if (!error)
+			data_part_written(mapping, folio);
 	}
 	__free_page(bytes);
 	/*
@@ -2318,6 +2543,8 @@ static const struct address_space_operations data_aops = {
 	.read_folio	= data_read_folio,
 	.writepages	= data_writepages,
 	.dirty_folio	= filemap_dirty_folio,
+	.invalidate_folio = data_invalidate_folio,
+	.release_folio	= data_release_folio,
 	.migrate_folio	= filemap_migrate_folio,
 };
 
@@ -2554,7 +2781,7 @@ static bool data_rest(struct inode *inode, unsigned long host, loff_t start, lof
 	if (one > PAGE_SIZE * DATA_PAGES || start >= end || (from <= start && to >= end) ||
 	    di->tree || di->verity_busy)
 		return false;
-	pages = data_bounce(&order);
+	pages = data_bounce(&order, PAGE_SIZE * DATA_PAGES);
 	if (!pages)
 		return false;
 	/* Mostly the rest is in use, which the page beside what was cleared says. */
@@ -3703,7 +3930,7 @@ static int data_write_kernel(struct inode *inode, loff_t pos, const void *bytes,
 	unsigned int order;
 	int err = 0;
 
-	pages = data_bounce(&order);
+	pages = data_bounce(&order, (pos & ~PAGE_MASK) + length);
 	if (!pages)
 		return -ENOMEM;
 	while (!err && length) {
@@ -3712,7 +3939,7 @@ static int data_write_kernel(struct inode *inode, loff_t pos, const void *bytes,
 
 		/* The write encrypts the pages in place. */
 		err = DATA_ASK(inode->i_sb, (memcpy(page_address(pages) + offset, bytes, one),
-					     data_write_range(inode, pages, pos, one, false)));
+					     data_write_range(inode, pages, pos, one, 0)));
 		pos += one;
 		bytes += one;
 		length -= one;
@@ -3735,7 +3962,7 @@ static int data_read_kernel(struct inode *inode, loff_t pos, void *bytes, size_t
 	mutex_unlock(&di->host_lock);
 	if (host < 0)
 		return host;
-	pages = data_bounce(&order);
+	pages = data_bounce(&order, (pos & ~PAGE_MASK) + length);
 	if (!pages)
 		return -ENOMEM;
 	while (!err && length) {
@@ -3973,6 +4200,7 @@ static struct inode *data_alloc_inode(struct super_block *sb)
 	di->cuts = 0;
 	di->tree = false;
 	atomic_set(&di->opens, 0);
+	atomic_set(&di->parts, 0);
 	di->writer = NULL;
 	di->appends = false;
 	di->held = NULL;
@@ -4269,15 +4497,16 @@ static int data_show_options(struct seq_file *m, struct dentry *root)
 }
 
 /*
- * How many times the host's files were read, and how many of them ext4's journal had on the host's disk
- * before its own (data_order()), for /proc/self/mountstats.
+ * How many times the host's files were read, how many of them ext4's journal had on the host's disk
+ * before its own (data_order()), and how many pages wait for the rest of what is written there
+ * (data_part_waits()), for /proc/self/mountstats.
  */
 static int data_show_stats(struct seq_file *m, struct dentry *root)
 {
 	struct data_fs *fs = FS(root->d_sb);
 
-	seq_printf(m, "reads %ld ordered %ld", atomic_long_read(&fs->reads),
-		   atomic_long_read(&fs->ordered));
+	seq_printf(m, "reads %ld ordered %ld waiting %ld", atomic_long_read(&fs->reads),
+		   atomic_long_read(&fs->ordered), atomic_long_read(&fs->parts));
 	return 0;
 }
 
