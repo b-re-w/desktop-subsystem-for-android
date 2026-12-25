@@ -27,7 +27,7 @@
  * was let go of. A lock that this processor had already is seen taken, and is never taken twice.
  *
  * Order: both are full barriers. x86-64's locked instruction is one, and on ARM64 the kernel puts
- * one on each side of arch_cmpxchg(). So nothing is needed for smp_mb__after_spinlock().
+ * one on each side of raw_cmpxchg(). So nothing is needed for smp_mb__after_spinlock().
  */
 
 #include <linux/atomic.h>
@@ -56,7 +56,7 @@ void hosted_spin_unlock_slow(arch_spinlock_t *lock, u32 had);
 static __always_inline u32 hosted_lock_exchange(arch_spinlock_t *lock, u32 old, u32 new)
 {
 #ifdef CONFIG_HOSTED_ARM64
-	return arch_cmpxchg(&lock->val.counter, old, new);
+	return raw_cmpxchg(&lock->val.counter, old, new);
 #else
 	asm volatile("lock cmpxchgl %2, %1 # kept: twice"
 		     : "+a" (old), "+m" (lock->val.counter)
