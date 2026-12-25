@@ -7,6 +7,7 @@
 #include <linux/types.h>
 
 struct hosted_touched;
+struct hosted_program_name;
 struct task_struct;
 struct xarray;
 
@@ -77,6 +78,21 @@ typedef struct {
 #ifdef CONFIG_HOSTED_TOUCHED
 	/* The kernel's memory that was touched for the process (mm/touched.c), or NULL. */
 	struct hosted_touched *touched;
+#endif
+	/*
+	 * Whether the host has a process ready for the next child of the program's, and is to hear
+	 * when the program waits without one (mm/space.c).
+	 */
+	bool ahead;
+#ifdef CONFIG_HOSTED_PROGRAM_NAMES
+	/* The name the process goes by for the host (kernel/program.c), or NULL. */
+	struct hosted_program_name *name;
+	/* What it said of the next process it makes by fork: whether anything, and what. */
+	struct hosted_program_name *child_name;
+	bool child_said;
+	bool child_names;
+	/* Whether it may say so without being root. */
+	bool names;
 #endif
 } mm_context_t;
 

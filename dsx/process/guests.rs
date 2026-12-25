@@ -47,7 +47,9 @@ pub use host::*;
 mod moves;
 
 use self::moves::{Claim, Moves};
+use crate::ahead::{Ahead, Counts, Mode};
 use crate::kernel::wait_of;
+use crate::named::{Named, Program};
 use crate::priority::{Level, Speed};
 use crate::registers::{self, from_frame, to_frame};
 use dsx_kernel::apart::{Done, Later};
@@ -129,6 +131,12 @@ pub trait Host: Send + Sync + 'static {
     /// writes a page only while no change waits that moves it ([`Guests::at_rest`]).
     const OWN_MOVES: bool = false;
 
+    /// Whether a process copies one of its own pages to another itself, in its turn among the
+    /// changes ([`Change::Copy`]). Where the kernel's process does not reach a page that no guest
+    /// address has ([`Host::OWN_UNPLACED`]), the copy would otherwise go through the kernel's memory,
+    /// and the kernel would wait for the process to take it from there.
+    const OWN_COPIES: bool = false;
+
     /// Whether a thread writes its extended state into the pool itself, and reads it there: on a
     /// host whose processes map the whole pool. Elsewhere it goes through the thread's channel. A
     /// process would have to be given the piece of the pool for each signal, and to let go of it
@@ -141,13 +149,33 @@ pub trait Host: Send + Sync + 'static {
     /// The process's first thread says [`Request::Start`] on [`Process::channel`] once it can
     /// run, and waits for its registers. On a host whose threads have pages of the host's
     /// ([`Host::host_thread_pages`]) that is once it has them ([`Process::place_thread_host`]).
+    ///
+    /// `program` is the one it runs from, when it has one of its own. It runs from every other's
+    /// where that one does not start.
+    /// With a process above ([`Program::above`]) the start fails instead, and says why.
     fn start(
         &self,
         pool: &Arc<Pool>,
         queue_at: u64,
         queue_pages: u64,
         begins: Begins,
+        program: Option<&Program>,
     ) -> std::io::Result<Self::Process>;
+
+    /// Whether a process is made before the guest asks for it ([`crate::ahead`]). It is where making
+    /// one takes the host much longer than starting the thread that makes it.
+    const MAKES_AHEAD: bool = false;
+
+    /// Starts a process like [`Host::start`], with the same rights and in the same container, that
+    /// waits to be told what of `pool` is its own. There is nothing of a guest's in it. What this
+    /// gives ends it when dropped.
+    fn ahead(
+        &self,
+        _pool: &Arc<Pool>,
+        _program: Option<Arc<crate::named::Running>>,
+    ) -> std::io::Result<Ready<Self::Process>> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
 
     /// The file whose page the byte `at` of `pool` is, by the handle the kernel's process has
     /// of it, and where in the file. `None` when that byte is no file's.
@@ -244,6 +272,10 @@ pub trait Host: Send + Sync + 'static {
     fn on_ended(&self, _ended: Box<dyn Fn() + Send + Sync>) {}
 }
 
+/// A host process that waits ([`Host::ahead`]): given what [`Host::start`] is besides the pool and the
+/// program, it is what that gives. An error when it is not there any more.
+pub type Ready<P> = Box<dyn FnOnce(u64, u64, Begins) -> std::io::Result<P> + Send>;
+
 /// How far a thread is that was asked for a socket of its process's ([`Process::socket_said`]).
 pub enum Handing {
     /// The socket is this handle of the kernel's process.
@@ -277,6 +309,13 @@ pub trait Process: Send + Sync + 'static {
     /// Has the process apply every change queued for it, also while its threads' code runs.
     /// `false` when the process is gone.
     fn settle(&self) -> bool;
+
+    /// How often the process went through its queue of changes, how many there were, and how long
+    /// it took in nanoseconds, where it counts that ([`Bursts`](crate::spent_since::Bursts)).
+    #[cfg(feature = "settle-dump")]
+    fn passes(&self) -> [u64; 3] {
+        [0; 3]
+    }
 
     /// [`Process::settle`] that calls `note` with where the process's control thread is, each
     /// time a step of it waits longer than `long`.
@@ -734,6 +773,8 @@ struct Space<H: Host> {
     /// How many changes the queue had when the last one that gives back pages of the process's
     /// own went into it ([`Space::own_reachable`]).
     last_drop: Option<u64>,
+    /// The same for the last one that copies a page of the process's own ([`Space::copies_own`]).
+    last_copy: Option<u64>,
     /// While the space has no process yet: the pages of its own that the kernel put in its
     /// memory for it, each where the space has it and where the kernel does. They go into the
     /// process's memory when it starts ([`Guests::adopt`]).
@@ -768,6 +809,9 @@ struct Space<H: Host> {
     /// Where every process keeps its own pages, on a host whose processes keep them side by side
     /// ([`Host::OWN_SLOTS`]).
     places: Option<Arc<Mutex<Places>>>,
+    /// The kernel's code runs in the process's compartment too, and queues changes itself
+    /// ([`Space::in_turn`]).
+    inside: bool,
 }
 
 struct Thread<P> {
@@ -792,6 +836,8 @@ struct Thread<P> {
     /// The host's number of the thread, as it says it, once its calls enter the kernel's code in its
     /// compartment ([`Spaces::enters`]).
     inside: Option<u32>,
+    /// Where the kernel's `struct hosted_door` of the thread is, from then on.
+    door: u64,
 }
 
 /// A socket, for the kernel to take. One that it does not take is closed.
@@ -819,6 +865,15 @@ impl<P: Process> Thread<P> {
             (Some(words), Some(place)) => self.guest.met(place, words, request),
             _ => request,
         }
+    }
+
+    /// Whether the thread, whose code in its compartment the kernel's is, waits for the lock of its
+    /// queue or has it ([`Space::in_turn`]). Nothing that needs its space is done for it then.
+    fn has_turn(&self) -> bool {
+        let word = (self.door + spaces::Entrance::TURN) as *const std::sync::atomic::AtomicU32;
+        // SAFETY: the kernel gave the address of memory of its own, which is there as long as the
+        // thread is, for the thread whose calls enter its code.
+        self.inside.is_some() && unsafe { (*word).load(Ordering::Acquire) } != 0
     }
 
     /// What the thread, which was let go, asked. `None` when it is gone. A process that takes back
@@ -1231,14 +1286,20 @@ struct Held<H: Host> {
     /// Each with the space it is of.
     threads: BTreeMap<u64, Known<H::Process>>,
     made: u64,
-    /// The processes whose space is closed and that somebody waited for then.
-    closed: Vec<Weak<H::Process>>,
+    /// The processes that somebody has, also those whose space is closed.
+    processes: Vec<Weak<H::Process>>,
     /// The processes whose space is closed and that may not have ended, with the files they were
     /// given, by the handles here ([`Host::HOLDS_FILES_TO_ITS_END`]).
     ending: Vec<(Arc<End>, BTreeSet<u32>)>,
 }
 
 impl<H: Host> Held<H> {
+    /// Keeps the process for whoever is to end it ([`Spaces::end_silent`]).
+    fn knows(&mut self, guest: &Arc<H::Process>) {
+        self.processes.retain(|it| it.strong_count() != 0);
+        self.processes.push(Arc::downgrade(guest));
+    }
+
     /// Takes up a thread of `space`, and says its number.
     fn add(&mut self, space: u64, thread: Arc<Mutex<Thread<H::Process>>>) -> u64 {
         self.made += 1;
@@ -1253,7 +1314,7 @@ impl<H: Host> Default for Held<H> {
             spaces: BTreeMap::new(),
             threads: BTreeMap::new(),
             made: 0,
-            closed: Vec::new(),
+            processes: Vec::new(),
             ending: Vec::new(),
         }
     }
@@ -1392,9 +1453,9 @@ pub struct InMemory {
 /// since callers for other processes look at every space, and so is everything else here.
 pub struct Guests<H: Host = ThisHost> {
     /// The kernel's memory.
-    memory: OnceLock<Arc<Pool>>,
+    memory: Arc<OnceLock<Arc<Pool>>>,
     /// What starts the guest processes.
-    host: H,
+    host: Arc<H>,
     held: Mutex<Held<H>>,
     /// The thread whose code runs on each of the kernel's processors now, for an interrupt
     /// of that processor to take out of it.
@@ -1410,6 +1471,10 @@ pub struct Guests<H: Host = ThisHost> {
     aways: Arc<Aways<H::Process>>,
     /// The queues that are the kernel's again.
     queues: Arc<Queues>,
+    /// Which program each process that goes by a name runs from.
+    named: Arc<Named>,
+    /// The processes that are made before the kernel asks for them.
+    ahead: Arc<Ahead<Ready<H::Process>>>,
     /// Where every process keeps its own pages, on a host whose processes keep them side by side
     /// ([`Host::OWN_SLOTS`]).
     places: OnceLock<Arc<Mutex<Places>>>,
@@ -1423,6 +1488,8 @@ pub struct Guests<H: Host = ThisHost> {
     not_through: Mutex<BTreeSet<u64>>,
     /// [`Guests::pieces_not_found`].
     not_found: AtomicU64,
+    /// The kernel's code runs in the compartments of the processes too ([`Spaces::kernel_inside`]).
+    inside: AtomicBool,
     /// Where the time of the guest's threads went since it was said before. Nothing else is
     /// locked under it.
     #[cfg(feature = "settle-dump")]
@@ -1431,13 +1498,34 @@ pub struct Guests<H: Host = ThisHost> {
     /// memory since that was said before.
     #[cfg(feature = "settle-dump")]
     reached: crate::spent_since::Reached,
+    /// The pages that each process copies in its memory at the moment, as in a collection of
+    /// garbage.
+    #[cfg(feature = "settle-dump")]
+    bursts: crate::spent_since::Bursts,
+}
+
+/// The processes that `host` makes ahead over `memory`.
+fn makes_ahead<H: Host>(
+    mode: Mode,
+    host: &Arc<H>,
+    memory: &Arc<OnceLock<Arc<Pool>>>,
+    named: &Arc<Named>,
+) -> Arc<Ahead<Ready<H::Process>>> {
+    let mode = if H::MAKES_AHEAD { mode } else { Mode::Off };
+    let (host, memory) = (host.clone(), memory.clone());
+    Ahead::new(mode, named.clone(), move |program| {
+        // One that cannot be made is made when it is asked for, which says why it cannot.
+        host.ahead(memory.get()?, program).ok()
+    })
 }
 
 impl<H: Host> Guests<H> {
     /// Guest processes that `host` starts.
     pub fn with_host(host: H) -> Self {
+        let (host, memory, named) = (Arc::new(host), Arc::default(), Arc::default());
         Self {
-            memory: OnceLock::new(),
+            ahead: makes_ahead(Mode::All, &host, &memory, &named),
+            memory,
             host,
             held: Mutex::default(),
             running: Mutex::default(),
@@ -1446,17 +1534,48 @@ impl<H: Host> Guests<H> {
             own_pieces: Mutex::default(),
             aways: Arc::new(Aways::new()),
             queues: Arc::default(),
+            named,
             places: OnceLock::new(),
             speed: Mutex::default(),
             asking: Mutex::default(),
             letting_go: Mutex::default(),
             not_through: Mutex::default(),
             not_found: AtomicU64::new(0),
+            inside: AtomicBool::new(false),
             #[cfg(feature = "settle-dump")]
             spent: Mutex::default(),
             #[cfg(feature = "settle-dump")]
             reached: Default::default(),
+            #[cfg(feature = "settle-dump")]
+            bursts: Default::default(),
         }
+    }
+
+    /// The same with only what `mode` says made ahead, before the kernel starts.
+    pub fn with_ahead(mut self, mode: Mode) -> Self {
+        self.ahead = makes_ahead(mode, &self.host, &self.memory, &self.named);
+        self
+    }
+
+    /// The user opened the app whose processes go by `name`, or without one a program that runs from
+    /// every other's: if none of its processes runs, one is made while the guest hears of it.
+    pub fn opens(&self, name: Option<&str>) {
+        let number = {
+            let mut held = self.held();
+            held.made += 1;
+            held.made
+        };
+        self.ahead.opens(name, number);
+    }
+
+    /// How many processes were made ahead.
+    pub fn made_ahead(&self) -> Counts {
+        self.ahead.counts()
+    }
+
+    /// Which programs the processes run from.
+    pub fn named(&self) -> &Arc<Named> {
+        &self.named
     }
 
     /// Says where the time of every thread of the guest went since this was asked before, and
@@ -1476,8 +1595,28 @@ impl<H: Host> Guests<H> {
             }
         }
         let said = locked(&self.spent).say(threads, names);
+        let counts = self.ahead.counts();
         // In one write: guest processes write to the same console.
-        eprint!("{said}{}", self.reached.say());
+        let table = self.owners.get().map(|owners| {
+            let [parts, blocks, kept] = owners.taken();
+            format!(
+                "spent: the table of who has the kernel's pages: {parts} parts there, in {blocks} \
+                 blocks of 16 MiB, {} KiB committed, {} KiB of them for parts that went\n",
+                (parts * dsx_memory::table::Table::part() as u64 + kept) >> 10,
+                kept >> 10
+            )
+        });
+        let table = table.unwrap_or_default();
+        eprintln!(
+            "{said}{table}{}{}processes ahead: {} guessed, {} used, {} wrong; {} made as the kernel began \
+             them",
+            self.reached.say(),
+            self.bursts.say(),
+            counts.made,
+            counts.used,
+            counts.wrong,
+            counts.begun
+        );
     }
 
     /// Keeps what the thread of `known`, which ends, spent since it was last said.
@@ -1803,6 +1942,8 @@ impl<H: Host> Guests<H> {
         (set, near): (bool, bool),
         waiting: &AtomicU64,
     ) -> Left {
+        #[cfg(feature = "settle-dump")]
+        let _asked = crate::spent_running::answers(thread);
         let Some((space, whose)) = self.thread(thread) else {
             return Left::Gone;
         };
@@ -1889,7 +2030,7 @@ impl<H: Host> Guests<H> {
         }
         let mut given = BTreeMap::new();
         let why = known.runs(processor, reply, registers, |known, from| {
-            self.gives_piece(space, from, &mut given, || known.apply())
+            !known.has_turn() && self.gives_piece(space, from, &mut given, || known.apply())
         });
         self.running().remove(&processor);
         why
@@ -2035,22 +2176,27 @@ impl<H: Host> Guests<H> {
             let it = locked(&it);
             (it.guest.is_some(), it.held)
         });
+        // The new ones are the process's from here on.
+        let mut its_new = vec![false; pages as usize];
+        if has_process {
+            for (page, its) in (0..pages).zip(&mut its_new) {
+                let guest = guest + page * PAGE;
+                *its = owners.from_new(at + page * PAGE, Owner::Space { space, guest });
+            }
+        }
         let here: Vec<u64> = (0..pages)
             .map(|page| at + page * PAGE)
             .filter(|&at| match owners.of(at) {
                 Owner::Kernel => false,
-                Owner::New => !has_process,
+                Owner::New => true,
                 Owner::Lost => false,
                 Owner::Space { space: whose, .. } => whose != space,
             })
             .collect();
-        let fresh: Vec<u64> = (here.iter().copied())
-            .filter(|&at| owners.of(at) == Owner::New)
-            .collect();
-        self.bring_pages(owners, &here, None);
+        let fresh = self.bring_pages(owners, &here, None);
         let mut new: Option<(u64, u64)> = None;
-        for at in (0..pages).map(|page| at + page * PAGE) {
-            match (owners.of(at) == Owner::New, &mut new) {
+        for (at, its) in (0..pages).map(|page| at + page * PAGE).zip(&its_new) {
+            match (*its, &mut new) {
                 (true, Some((_, pages))) => *pages += 1,
                 (true, None) => new = Some((at, 1)),
                 (false, _) => {
@@ -2070,7 +2216,7 @@ impl<H: Host> Guests<H> {
             if owner == Owner::Lost {
                 continue;
             }
-            if owner == Owner::New {
+            if its_new[page as usize] {
                 self.shut(at, 1, true);
             }
             let own = owner != Owner::Kernel;
@@ -2239,21 +2385,30 @@ impl<H: Host> Guests<H> {
     /// Has the bytes of the pages at `pages` be in the kernel's memory. Those that went with their
     /// process are [`Owner::Lost`] after it. The caller has claimed the pages. `thread` waits in the
     /// kernel, if any, and is asked first.
-    fn bring_pages(&self, owners: &Owners, pages: &[u64], thread: Option<u64>) {
+    ///
+    /// Returns those that were new and are zeros in the kernel's memory now.
+    fn bring_pages(&self, owners: &Owners, pages: &[u64], thread: Option<u64>) -> Vec<u64> {
         let mut coming: Vec<(u64, u64)> = Vec::new();
+        let mut fresh = Vec::new();
         // Pages that lie together for both sides, with the space that has them: they come in one
         // change, which costs little more than one page does.
         let mut runs: Vec<(u64, u64, u64, u64)> = Vec::new();
         for &at in pages {
-            match owners.of(at) {
-                Owner::Kernel | Owner::Lost => {}
-                Owner::New => {
-                    self.zero(at);
-                    owners.set(at, Owner::Kernel);
+            let mut owner = owners.of(at);
+            if owner == Owner::New {
+                self.zero(at);
+                if owners.from_new(at, Owner::Kernel) {
+                    fresh.push(at);
+                    continue;
                 }
+                owner = owners.of(at);
+            }
+            match owner {
+                Owner::Kernel | Owner::Lost | Owner::New => {}
                 Owner::Space { space, guest } => {
                     self.ready(at, PAGE);
                     self.shut(at, 1, false);
+                    owners.written(at);
                     match runs.last_mut() {
                         Some((whose, from, pages, first))
                             if *whose == space
@@ -2283,6 +2438,12 @@ impl<H: Host> Guests<H> {
                 });
             }
         }
+        #[cfg(feature = "settle-dump")]
+        let _reached = (!coming.is_empty()).then(|| self.reached.brought());
+        #[cfg(feature = "settle-dump")]
+        for (_, space) in &coming {
+            self.bursts.brought(*space);
+        }
         let asked: BTreeSet<u64> = coming.iter().map(|&(_, space)| space).collect();
         let gone: BTreeSet<u64> = (asked.into_iter())
             .filter(|&space| {
@@ -2298,6 +2459,7 @@ impl<H: Host> Guests<H> {
             }
             owners.set(at, if lost { Owner::Lost } else { Owner::Kernel });
         }
+        fresh
     }
 
     /// Returns once `guest` does not hold the file it calls `theirs`, whose pages the kernel took
@@ -2387,7 +2549,7 @@ impl<H: Host> Guests<H> {
         mut act: impl FnMut(&H::Process) -> bool,
     ) -> bool {
         if !H::OWN_MOVES {
-            return act(guest);
+            return self.copied(space, at, 1) && act(guest);
         }
         // What it has applied by the count here: its own count is in memory it can write, and
         // would keep this waiting for as long as it likes.
@@ -2419,6 +2581,23 @@ impl<H: Host> Guests<H> {
         }
     }
 
+    /// Has the process of `space` make the copies that wait and that its own pages from `at` are the
+    /// copy or the original in ([`Change::Copy`]): the one has no bytes before, and the other's may
+    /// not change. `false` when the process is gone. The caller has claimed the pages, so none is
+    /// copied anew meanwhile.
+    fn copied(&self, space: u64, at: u64, pages: u64) -> bool {
+        if !H::OWN_UNPLACED {
+            return true;
+        }
+        let waits = self
+            .space(space)
+            .map(|its| locked(&its).copies_own(at, pages));
+        match waits {
+            Some(true) => self.applied(space),
+            waits => waits.is_some(),
+        }
+    }
+
     /// Puts a copy of the page at `from` into the page at `to` of the kernel's memory, in the
     /// memory of the process of `space`, where `to` is that process's own from then on. A space
     /// with no process yet keeps `to` in mind as its own, and the kernel makes the copy in its
@@ -2446,9 +2625,38 @@ impl<H: Host> Guests<H> {
                 return false;
             }
         }
+        // Whatever either page is used for next is queued behind the copy, or waits for it
+        // ([`Space::moves_own`]).
+        if H::OWN_COPIES
+            && matches!(owners.of(from), Owner::Space { space: whose, .. } if whose == space)
+        {
+            locked(&its).change(Change::Copy { at: to, from });
+            owners.set(to, Owner::Space { space, guest: 0 });
+            // The kernel took it for this copy.
+            owners.unwritten(to);
+            self.leave(to, 1);
+            self.shut(to, 1, true);
+            return true;
+        }
         let Some(guest) = self.reachable(space) else {
             return false;
         };
+        // The same where a page has its place whether it is mapped or not. The process could not go
+        // on without memory for the copy, so the host is asked for that first. Whoever reads or
+        // writes either page before the process made the copy waits for it ([`Guests::copied`]).
+        if H::OWN_UNPLACED
+            && matches!(owners.of(from), Owner::Space { space: whose, .. } if whose == space)
+        {
+            if guest.own_have(to).is_err() {
+                return false;
+            }
+            locked(&its).change(Change::Copy { at: to, from });
+            owners.set(to, Owner::Space { space, guest: 0 });
+            owners.unwritten(to);
+            self.leave(to, 1);
+            self.shut(to, 1, true);
+            return true;
+        }
 
         let mut page = vec![0u8; PAGE as usize];
         let read = match owners.of(from) {
@@ -2507,25 +2715,88 @@ impl<H: Host> Guests<H> {
         }
         // Where the process has it is said when the kernel maps it ([`Guests::placed`]).
         owners.set(to, Owner::Space { space, guest: 0 });
+        // The kernel took it for this copy, unless it is the page itself that moves.
+        if to != from {
+            owners.unwritten(to);
+        }
         self.leave(to, 1);
         self.shut(to, 1, true);
         true
     }
 
+    /// Copies a page for the thread `_known` of `space` ([`Spaces::own_copy`]).
+    #[cfg(not(feature = "settle-dump"))]
+    fn copy_for_thread(
+        &self,
+        to: u64,
+        from: u64,
+        space: u64,
+        _known: &Mutex<Thread<H::Process>>,
+    ) -> bool {
+        self.own_copy_for(to, from, space)
+    }
+
+    /// Copies a page for the thread `known` of `space` ([`Spaces::own_copy`]), and counts it.
+    #[cfg(feature = "settle-dump")]
+    fn copy_for_thread(
+        &self,
+        to: u64,
+        from: u64,
+        space: u64,
+        known: &Mutex<Thread<H::Process>>,
+    ) -> bool {
+        use crate::spent_since::Copied;
+        let whose = self.owners.get().map(|owners| owners.of(from));
+        let began = std::time::Instant::now();
+        let done = self.own_copy_for(to, from, space);
+        let took = began.elapsed();
+        let how = match whose {
+            _ if !done => Copied::Not,
+            Some(Owner::Space { space: whose, .. }) if whose == space => Copied::Own,
+            _ if from == to => Copied::MovedIn,
+            _ => Copied::Other,
+        };
+        let (guest, channel) = {
+            let known = locked(known);
+            (known.guest.clone(), known.channel.clone())
+        };
+        let said = (self.bursts).copied(space, how, took, guest.passes(), || {
+            (guest.host_id(), channel.counts().guest_thread)
+        });
+        if !said.is_empty() {
+            eprint!("{said}");
+        }
+        done
+    }
+
     /// Gives the host back what the `pages` pages from `at` hold in the kernel's memory, as their
     /// bytes are in a process's from now on. The kernel may have used them for something else before,
     /// and a page it frees goes to the host only with a large free block around it: what it wrote there
-    /// would be held beside the process's page for as long as the process has it.
+    /// would be held beside the process's page for as long as the process has it. The host is asked
+    /// for those that were written there since it was last.
     fn leave(&self, at: u64, pages: u64) {
-        if let Some(memory) = self.memory.get() {
-            // A host that does not take them back holds them until they are the kernel's again.
-            let _ = memory.empty(at, pages * PAGE);
+        if let (Some(memory), Some(owners)) = (self.memory.get(), self.owners.get()) {
+            owners.empty(at, pages, |at, pages| {
+                #[cfg(feature = "settle-dump")]
+                {
+                    let mut held = vec![0; pages as usize];
+                    memory.pages_held(at, &mut held);
+                    crate::spent_since::emptied(&held);
+                }
+                #[cfg(feature = "settle-dump")]
+                let _emptied = self.reached.emptied();
+                // A host that does not take them back holds them until they are the kernel's again.
+                memory.empty(at, pages * PAGE).is_ok()
+            });
         }
     }
 
     /// Writes zeros to the page at `at` in the kernel's memory.
     fn zero(&self, at: u64) {
         self.ready(at, PAGE);
+        if let Some(owners) = self.owners.get() {
+            owners.written(at);
+        }
         if let Some(memory) = self.memory.get() {
             // SAFETY: the page is one of the kernel's, was just committed, and nobody has its
             // bytes yet.
@@ -2704,6 +2975,7 @@ impl<H: Host> Space<H> {
             reads: None,
             late: VecDeque::new(),
             last_drop: None,
+            last_copy: None,
             early: Vec::new(),
             copied: BTreeSet::new(),
             guest: None,
@@ -2721,7 +2993,40 @@ impl<H: Host> Space<H> {
             devices: BTreeMap::new(),
             held: false,
             places,
+            inside: false,
         }
+    }
+
+    /// The queue of the space's changes, for a process that has none of it applied yet.
+    fn new_queue(&self) -> Changes {
+        let queue = Changes::new(self.memory.clone(), self.queue_at, self.queue_pages);
+        match self.inside {
+            true => queue.shared(),
+            false => queue,
+        }
+    }
+
+    /// Has `act` queue changes while the kernel's code in the process's compartment queues none, and
+    /// says to it whether it may from then on: only behind every change that is here, and only in the
+    /// queue that the process reads.
+    ///
+    /// That code takes the lock of the queue with nothing left to wait for that is the space's: a
+    /// thread that has it leaves the compartment rather than ask for a piece of the kernel's memory
+    /// ([`Spaces::enters`]). So whoever has the space may wait for it here.
+    fn in_turn<T>(&mut self, act: impl FnOnce(&mut Self) -> T) -> T {
+        if !self.inside {
+            return act(self);
+        }
+        let base = self.memory.address(self.queue_at);
+        // SAFETY: the queue's pages are the kernel's for as long as the space is, and this thread has
+        // the lock of no queue: only `act` queues, which does it for this one.
+        let turn = unsafe { lock_wait::Turn::take(Changes::turn(base)) };
+        let done = act(self);
+        let reads = self.queue.is_some() && self.guest.is_some() && !self.passing;
+        // SAFETY: as above.
+        unsafe { Changes::open(base, reads && self.late.is_empty() && self.places.is_none()) };
+        drop(turn);
+        done
     }
 
     /// The runs of `runs` that hold an address from `from` to `to`, each by where it begins and
@@ -2769,8 +3074,8 @@ impl<H: Host> Space<H> {
         !self.late.is_empty() || self.queue.as_ref().is_some_and(queued)
     }
 
-    /// Whether a change that the process may not have applied yet moves its own page at `at` of
-    /// the pool, or something to or from `placed`, where the kernel last mapped that page (0 for
+    /// Whether a change that the process may not have applied yet moves or copies its own page at
+    /// `at` of the pool, or something to or from `placed`, where the kernel last mapped that page (0 for
     /// nowhere). It has applied the first `known` changes of the queue, whatever it says itself.
     fn moves_own(&self, at: u64, placed: u64, known: Option<u64>) -> bool {
         // The process can write into the records, so no value of one is taken to be sound.
@@ -2802,6 +3107,8 @@ impl<H: Host> Space<H> {
             Change::Drop {
                 pages, at: first, ..
             } => has(first, pages, at),
+            // The page that is copied is not written before, either.
+            Change::Copy { at: to, from } => to == at || from == at,
             Change::ReadOnly { .. } | Change::Give { .. } | Change::Take { .. } => false,
         };
         (self.late.iter()).any(|&change| moves(change))
@@ -2810,6 +3117,11 @@ impl<H: Host> Space<H> {
 
     /// Queues a change behind every change before it.
     fn change(&mut self, change: Change) {
+        self.in_turn(|its| its.change_now(change));
+    }
+
+    /// As [`Space::change`], in the space's turn.
+    fn change_now(&mut self, change: Change) {
         // A page of its own that is replaced or taken away before the process starts may be
         // freed and be another's.
         if self.guest.is_none() && !self.early.is_empty() {
@@ -2883,8 +3195,10 @@ impl<H: Host> Space<H> {
         if !queue.push(change) {
             return false;
         }
-        if matches!(change, Change::Drop { .. }) {
-            self.last_drop = Some(queue.written());
+        match change {
+            Change::Drop { .. } => self.last_drop = Some(queue.written()),
+            Change::Copy { .. } => self.last_copy = Some(queue.written()),
+            _ => {}
         }
         true
     }
@@ -2903,6 +3217,24 @@ impl<H: Host> Space<H> {
             // Counters that wrap: what is applied is at or past the last drop.
             (Some(last), Some(queue)) => queue.applied().wrapping_sub(last) < 1 << 63,
             (Some(_), None) => false,
+        }
+    }
+
+    /// Whether the process has yet to make a copy that one of its own `pages` pages from `at` is a
+    /// part of ([`Change::Copy`]).
+    fn copies_own(&self, at: u64, pages: u64) -> bool {
+        let has = |one: u64| one.wrapping_sub(at) < pages * PAGE;
+        let copies =
+            |change: Change| matches!(change, Change::Copy { at, from } if has(at) || has(from));
+        if (self.late.iter()).any(|&change| copies(change)) {
+            return true;
+        }
+        match (self.last_copy, &self.queue) {
+            // Counters that wrap, as in [`Space::own_reachable`].
+            (Some(last), Some(queue)) if queue.applied().wrapping_sub(last) >= 1 << 63 => {
+                queue.waiting(None).any(copies)
+            }
+            _ => false,
         }
     }
 
@@ -3070,11 +3402,7 @@ impl<H: Host> Space<H> {
             next.late.push_front(change);
         }
         self.queue = None;
-        next.queue = Some(Changes::new(
-            next.memory.clone(),
-            next.queue_at,
-            next.queue_pages,
-        ));
+        next.queue = Some(next.new_queue());
         next.guest = self.guest.take();
         next.reads = self.reads.take();
         if let Some(reads) = &next.reads {
@@ -3085,6 +3413,11 @@ impl<H: Host> Space<H> {
     /// Moves late changes into the queue while it has room. `true` when none is left. The process
     /// is about to apply them, so the pieces it is done with go in first.
     fn queue_late(&mut self) -> bool {
+        self.in_turn(Self::queue_late_now)
+    }
+
+    /// As [`Space::queue_late`], in the space's turn.
+    fn queue_late_now(&mut self) -> bool {
         self.take_idle();
         self.files_full = false;
         while let Some(&change) = self.late.front() {
@@ -3184,7 +3517,7 @@ fn follow<H: Host>(
 impl<H: Host> Spaces for Guests<H> {
     fn begin(&self, memory: &Arc<Pool>) {
         let _ = self.memory.set(memory.clone());
-        let _ = self.owners.set(Owners::new(memory.len()));
+        let _ = self.owners.set(Owners::beside(memory));
         // A page that is to go into a slot is put there by its process: the kernel's process has
         // nowhere to write it beforehand.
         assert!(
@@ -3197,7 +3530,9 @@ impl<H: Host> Spaces for Guests<H> {
     }
 
     fn kernel_inside(&self, place: &spaces::KernelPlace) -> bool {
-        self.host.kernel_inside(place)
+        let inside = self.host.kernel_inside(place);
+        self.inside.store(inside, Ordering::Relaxed);
+        inside
     }
 
     fn kernel_maps(&self, maps: &spaces::KernelMaps) -> Option<u64> {
@@ -3212,6 +3547,7 @@ impl<H: Host> Spaces for Guests<H> {
             known.inside = said
                 .and_then(|it| u32::try_from(it).ok())
                 .filter(|&it| it != 0);
+            known.door = door;
             known.inside.is_some()
         })
     }
@@ -3229,7 +3565,8 @@ impl<H: Host> Spaces for Guests<H> {
         let space = held.made;
         // The process starts with the space's first thread: a space the kernel makes and
         // never runs costs no host process.
-        let made = Space::new(memory, queue_at, queue_pages, places, self.queues.clone());
+        let mut made = Space::new(memory, queue_at, queue_pages, places, self.queues.clone());
+        made.inside = self.inside.load(Ordering::Relaxed);
         held.spaces.insert(space, Arc::new(Mutex::new(made)));
         Some(space)
     }
@@ -3241,8 +3578,14 @@ impl<H: Host> Spaces for Guests<H> {
     fn free_owners(&self, at: u64, len: u64) {
         if let Some(owners) = self.owners.get() {
             // Whoever else of this process looks at an entry has claimed its page.
-            let _claim = self.moves.claim(at, len);
-            owners.let_go(at, len);
+            let claim = self.moves.claim(at, len);
+            let gone = owners.let_go(at, len);
+            drop(claim);
+            // A process that has one of the table's pieces lets go of it, as of any of the kernel's.
+            if !gone.is_empty() {
+                self.pieces_gone(&gone);
+                owners.free_pieces(&gone);
+            }
         }
     }
 
@@ -3428,6 +3771,9 @@ impl<H: Host> Spaces for Guests<H> {
             together += PAGE;
         }
         let together = together.min(len);
+        if !self.copied(space, page, (at + together - page).div_ceil(PAGE)) {
+            return 0;
+        }
         let done = if write {
             // SAFETY: the caller's contract.
             let bytes = unsafe { std::slice::from_raw_parts(bytes, together as usize) };
@@ -3441,10 +3787,10 @@ impl<H: Host> Spaces for Guests<H> {
     }
 
     fn own_copy(&self, to: u64, from: u64, thread: u64) -> bool {
-        let Some((space, _)) = self.thread(thread) else {
+        let Some((space, known)) = self.thread(thread) else {
             return false;
         };
-        self.own_copy_for(to, from, space)
+        self.copy_for_thread(to, from, space, &known)
     }
 
     fn own_copy_for(&self, to: u64, from: u64, space: u64) -> bool {
@@ -3552,6 +3898,13 @@ impl<H: Host> Spaces for Guests<H> {
             known.guest.set_debug(place, words);
         }
         held?
+    }
+
+    fn input(&self, thread: u64, address: u64, bytes: &mut [u8]) -> Option<bool> {
+        let (_, known) = self.thread(thread)?;
+        // Who has it now has a word for the thread, and what it left goes with that.
+        let known = known.try_lock().ok()?;
+        known.channel.input(address, bytes)
     }
 
     fn pieces_gone(&self, gone: &[(u64, u64)]) {
@@ -3702,6 +4055,8 @@ impl<H: Host> Spaces for Guests<H> {
                 .filter(|_| H::HOLDS_FILES_TO_ITS_END && !its.files.is_empty())?;
             Some((End::of(&**guest), its.files.keys().copied().collect()))
         });
+        #[cfg(feature = "settle-dump")]
+        eprint!("{}", self.bursts.over(space));
         // The process ends when the last hold on it goes: its threads' and this one. That is
         // after the others can go on.
         let gone = {
@@ -3714,6 +4069,8 @@ impl<H: Host> Spaces for Guests<H> {
             held.threads = left;
             (gone, held.spaces.remove(&space))
         };
+        self.ahead.closes(space);
+        self.named.forget(space);
         #[cfg(feature = "settle-dump")]
         for (_, known) in gone.0.values() {
             self.spent_by(&locked(known));
@@ -3740,13 +4097,7 @@ impl<H: Host> Spaces for Guests<H> {
             guest.over();
         }
         // Until the host has ended it, it may go through its queue, also when nobody holds it.
-        let process = guest.as_ref().map(Arc::downgrade);
         drop((threads, renewed, guest, reads));
-        if let Some(waited) = process.filter(|it| it.strong_count() != 0) {
-            let mut held = self.held();
-            held.closed.retain(|it| it.strong_count() != 0);
-            held.closed.push(waited);
-        }
         // The space's own hold is one that others may keep for a moment longer.
         drop(its);
         queue.close()
@@ -4065,6 +4416,7 @@ impl<H: Host> Spaces for Guests<H> {
             known.renewed = true;
         }
         drop((known, old, next, gate));
+        self.ahead.passes(from, to);
         self.let_go_homed(to, homed);
     }
 
@@ -4095,14 +4447,36 @@ impl<H: Host> Spaces for Guests<H> {
             let mut fresh = match unstarted {
                 Some((queue_at, queue_pages, queue, begins)) => {
                     let starting = std::time::Instant::now();
-                    let guest = (self.host)
-                        .start(&memory, queue_at, queue_pages, begins)
-                        .ok()?;
+                    let program = self.named.of(space);
+                    let own = program.as_ref().map(|running| &running.program);
+                    let start = |own: Option<&Program>| {
+                        (self.host).start(&memory, queue_at, queue_pages, begins, own)
+                    };
+                    // One that is gone meanwhile leaves this as if there had been none.
+                    let ready = (self.ahead.take(space, program.as_ref()))
+                        .and_then(|ready| ready(queue_at, queue_pages, begins).ok());
+                    let guest = match (ready.map_or_else(|| start(own), Ok), own) {
+                        (Ok(guest), _) => guest,
+                        (Err(why), Some(own)) if own.above.is_some() => {
+                            // What it was to be a child of may have ended just now. The kernel has
+                            // the name asked for again, and then this thread opened again.
+                            if self.named.again(space) {
+                                return None;
+                            }
+                            eprintln!(
+                                "a guest process of {} is shown apart from its others: {why}",
+                                own.file.display()
+                            );
+                            start(Some(&own.alone())).ok()?
+                        }
+                        (Err(_), _) => return None,
+                    };
                     starts = Some(starting);
                     // Also one that is let go of below has the queue until it ended.
                     let reads = Arc::new(Reads::default());
                     reads.add(&queue);
                     guest.keep(Box::new(reads.clone()));
+                    guest.keep(Box::new(program));
                     Some((Arc::new(guest), reads, begins))
                 }
                 None => None,
@@ -4119,11 +4493,7 @@ impl<H: Host> Spaces for Guests<H> {
                 (None, Some((guest, reads, begins))) => {
                     // Its queue does not move while it has no process; where the host's pages
                     // are may have.
-                    known.queue = Some(Changes::new(
-                        memory.clone(),
-                        known.queue_at,
-                        known.queue_pages,
-                    ));
+                    known.queue = Some(known.new_queue());
                     known.guest = Some(guest.clone());
                     known.reads = Some(reads);
                     // What it begins with is whatever this process has, or was started with.
@@ -4145,6 +4515,9 @@ impl<H: Host> Spaces for Guests<H> {
         };
         self.let_go_homed(space, homed);
         drop(claim);
+        if first.is_some() {
+            self.held().knows(&guest);
+        }
         let channel = match first {
             Some(channel) => channel,
             // Also when every thread of it has ended: the kernel starts a thread here when
@@ -4165,6 +4538,7 @@ impl<H: Host> Spaces for Guests<H> {
             made: Vec::new(),
             renewed: false,
             inside: None,
+            door: 0,
         };
         if self.host.host_thread_pages() == 0 {
             let asked = std::time::Instant::now();
@@ -4306,16 +4680,12 @@ impl<H: Host> Spaces for Guests<H> {
     }
 
     fn end_silent(&self, process: u32) -> bool {
-        let (spaces, closed): (Vec<_>, Vec<_>) = {
-            let held = self.held();
-            let closed = held.closed.iter().filter_map(Weak::upgrade).collect();
-            (held.spaces.values().cloned().collect(), closed)
-        };
-        // No space is locked while anybody waits for its process.
-        let found = (spaces.into_iter())
-            .filter_map(|space| locked(&space).guest.clone())
-            .chain(closed)
-            .find(|guest| guest.host_id() == process);
+        // Not through the spaces: whoever waits for a thread of the process that has the lock of its
+        // queue holds the space meanwhile ([`Space::in_turn`]).
+        let known: Vec<_> = (self.held().processes.iter())
+            .filter_map(Weak::upgrade)
+            .collect();
+        let found = known.into_iter().find(|it| it.host_id() == process);
         if let Some(guest) = &found {
             guest.end("a processor of the kernel waited for it too long");
         }
@@ -4442,6 +4812,44 @@ impl<H: Host> Spaces for Guests<H> {
 
     fn on_ended(&self, ended: Box<dyn Fn() + Send + Sync>) {
         self.host.on_ended(ended);
+    }
+
+    fn named(&self, space: u64, name: &str) -> bool {
+        // Another thread of a process that runs, whose program does not change.
+        let runs = |space: Arc<Mutex<Space<H>>>| locked(&space).guest.is_some();
+        self.space(space).is_none_or(runs) || self.named.knows(space, name)
+    }
+
+    fn on_named(&self, told: Box<dyn Fn() + Send + Sync>) {
+        let ahead = self.ahead.clone();
+        self.named.on_answer(Box::new(move || {
+            // The kernel asks for the process then: it is being made by that time.
+            ahead.answered();
+            told()
+        }));
+    }
+
+    fn begins(&self, space: u64, maker: u64, name: Option<&str>) -> bool {
+        self.ahead.begins(space, maker, name)
+    }
+
+    fn waits(&self, maker: u64) {
+        self.ahead.waits(maker);
+    }
+
+    fn rests(&self) {
+        if !self.ahead.guesses() {
+            return;
+        }
+        // The code of threads that were let go runs with no processor of the kernel's.
+        let runs = (locked(&self.aways.held).threads.values()).any(|it| it.runs && !it.asked);
+        if !runs {
+            self.ahead.rests();
+        }
+    }
+
+    fn memory_low(&self, low: bool) {
+        self.ahead.low(low);
     }
 
     fn registers(&self, thread: u64, registers: &mut Registers) -> Told {
@@ -4904,6 +5312,7 @@ mod tests {
             _queue_at: u64,
             _queue_pages: u64,
             _begins: Begins,
+            _program: Option<&Program>,
         ) -> std::io::Result<NoProcess> {
             Err(std::io::ErrorKind::Unsupported.into())
         }
@@ -5090,6 +5499,7 @@ mod tests {
             made: Vec::new(),
             renewed: false,
             inside: None,
+            door: 0,
         }));
         guests.held().threads.insert(5, (9, known.clone()));
         assert_eq!(guests.doing(1), "it runs no guest thread");
@@ -5315,6 +5725,7 @@ mod tests {
             _queue_at: u64,
             _queue_pages: u64,
             _begins: Begins,
+            _program: Option<&Program>,
         ) -> std::io::Result<NoProcess> {
             let free = PROBED.get().unwrap().moves.none();
             *locked(&self.0) = Some(free);
@@ -5346,6 +5757,7 @@ mod tests {
             _queue_at: u64,
             _queue_pages: u64,
             _begins: Begins,
+            _program: Option<&Program>,
         ) -> std::io::Result<Holder> {
             Err(std::io::ErrorKind::Unsupported.into())
         }
@@ -5510,6 +5922,7 @@ mod tests {
             _queue_at: u64,
             _queue_pages: u64,
             _begins: Begins,
+            _program: Option<&Program>,
         ) -> std::io::Result<Mover> {
             Err(std::io::ErrorKind::Unsupported.into())
         }
@@ -5726,6 +6139,33 @@ mod tests {
         mapped(&guests, 6, guest_of(8));
         assert_eq!(read_own(&guests, 6), 6);
         assert_eq!(guest.asked.load(Ordering::Relaxed), 1);
+    }
+
+    /// The kernel's code in the compartment queues a change by itself only where it would be behind
+    /// every other, and in the queue that the process reads.
+    #[test]
+    fn x_fr33_the_kernels_code_queues_changes_only_behind_all_that_came_before() {
+        let (mut space, guest) = space_with_pieces();
+        space.inside = true;
+        space.queue = Some(space.new_queue());
+        let word = space.memory.address(2 * 8).cast::<AtomicU64>();
+        // SAFETY: the third word of the queue, which is in the pool's first page.
+        let word = unsafe { &*word };
+        let said = || word.load(Ordering::Acquire);
+        assert_eq!(said(), 0, "nobody said yet that the process reads it");
+        space.change(Change::Unmap { guest: 0, pages: 1 });
+        assert_eq!(said(), 1 << 32, "open, and nobody has the lock");
+        // One that waits for something keeps the others behind it.
+        *locked(&guest.full) = true;
+        space.change(pools(VIEW));
+        assert_eq!((space.late.len(), said()), (1, 0));
+        *locked(&guest.full) = false;
+        assert!(space.queue_late());
+        assert_eq!(said(), 1 << 32);
+        // The process reads the queue of its next program.
+        space.passing = true;
+        space.change(Change::Unmap { guest: 0, pages: 1 });
+        assert_eq!(said(), 0);
     }
 
     /// The kernel's page at `at`, mapped somewhere.
@@ -5961,6 +6401,54 @@ mod tests {
         }
     }
 
+    /// A page goes from one process to the next, and the kernel writes there in between or does
+    /// not. What the host is asked to let go of shows in what is written behind the kernel's back.
+    #[test]
+    fn nfr4_a_page_that_holds_nothing_is_let_go_of_once() {
+        let pool = Arc::new(Pool::create(4 * VIEW).unwrap());
+        pool.commit(0, 3 * VIEW).unwrap();
+        let guests = Guests::with_host(PieceHost);
+        guests.begin(&pool);
+        let (space, _) = space_with_pieces();
+        (guests.held().spaces).insert(1, Arc::new(Mutex::new(space)));
+        let owners = guests.owners.get().unwrap();
+        let at = VIEW;
+        let write = || pool.write(at, &[0xEE; PAGE as usize]).unwrap();
+        let holds = || {
+            let mut byte = [0];
+            pool.read(at, &mut byte).unwrap();
+            byte == [0xEE]
+        };
+        // The kernel hands the page out as zeros, a process has it, and it is free again.
+        let has = || {
+            owners.set(at, Owner::New);
+            guests.placed(1, 0x10_0000, 1, at);
+            pool.shut(at, PAGE, false).unwrap();
+            let held = holds();
+            guests.drop_pages(at, 1);
+            held
+        };
+        assert!(owners.ready(at));
+        write();
+        assert!(!has(), "nobody knew what it held");
+        write();
+        assert!(has(), "the host was asked for a page that held nothing");
+        owners.written(at);
+        assert!(
+            !has(),
+            "what the kernel wrote is held beside the process's page"
+        );
+
+        // The kernel fills one with the zeros itself, and it is the kernel's then.
+        write();
+        owners.set(at, Owner::New);
+        guests.bring_pages(owners, &[at], None);
+        assert_eq!(owners.of(at), Owner::Kernel);
+        assert!(!holds(), "a page of zeros holds other bytes");
+        write();
+        assert!(!has(), "what was written after the zeros is held");
+    }
+
     #[test]
     fn nfr1_a_process_that_waits_is_told_of_its_own_pages_freed_meanwhile() {
         let guests = Guests::with_host(PieceHost);
@@ -6013,6 +6501,7 @@ mod tests {
             _queue_at: u64,
             _queue_pages: u64,
             begins: Begins,
+            _program: Option<&Program>,
         ) -> std::io::Result<NoProcess> {
             locked(&self.0).push(begins);
             Err(std::io::ErrorKind::Unsupported.into())
@@ -6032,6 +6521,99 @@ mod tests {
         }
         let begins = locked(&guests.host.0);
         assert_eq!((begins[0].barriers, begins[1].barriers), (0, 1 << 4));
+    }
+
+    /// A host that says what it was asked for and starts nothing that lives.
+    #[derive(Default)]
+    struct MadeAhead {
+        /// Those it made ahead that are there now.
+        there: Arc<AtomicU64>,
+        /// Where the queue of each is that was given to a process.
+        begun: Arc<Mutex<Vec<u64>>>,
+        started: Mutex<Vec<u64>>,
+    }
+
+    impl Host for MadeAhead {
+        type Process = NoProcess;
+
+        fn start(
+            &self,
+            _pool: &Arc<Pool>,
+            queue_at: u64,
+            _queue_pages: u64,
+            _begins: Begins,
+            _program: Option<&Program>,
+        ) -> std::io::Result<NoProcess> {
+            locked(&self.started).push(queue_at);
+            Err(std::io::ErrorKind::Unsupported.into())
+        }
+
+        const MAKES_AHEAD: bool = true;
+
+        fn ahead(
+            &self,
+            _pool: &Arc<Pool>,
+            _program: Option<Arc<crate::named::Running>>,
+        ) -> std::io::Result<Ready<NoProcess>> {
+            struct There(Arc<AtomicU64>);
+            impl Drop for There {
+                fn drop(&mut self) {
+                    self.0.fetch_sub(1, Ordering::SeqCst);
+                }
+            }
+            self.there.fetch_add(1, Ordering::SeqCst);
+            let (it, begun) = (There(self.there.clone()), self.begun.clone());
+            Ok(Box::new(move |queue_at, _, _| {
+                locked(&begun).push(queue_at);
+                drop(it);
+                // It ended while it waited.
+                Err(std::io::ErrorKind::BrokenPipe.into())
+            }))
+        }
+    }
+
+    #[test]
+    fn x_fr23_a_process_made_ahead_that_ended_is_replaced_by_one_made_on_request() {
+        let guests = Guests::with_host(MadeAhead::default());
+        let pool = Arc::new(Pool::create(4 * VIEW).unwrap());
+        assert!(guests.memory.set(pool).is_ok());
+        let maker = guests.open(0, 1).unwrap();
+        for child in 1..=4u64 {
+            let space = guests.open(child * PAGE, 1).unwrap();
+            guests.begins(space, maker, None);
+            assert_eq!(guests.thread_open(space), None);
+            // Each was made for it, was given its own queue, and failed: it is asked for as ever.
+            let queues: Vec<_> = (1..=child).map(|child| child * PAGE).collect();
+            assert_eq!(*locked(&guests.host.begun), queues);
+            assert_eq!(*locked(&guests.host.started), queues);
+            guests.close(space, false);
+        }
+        let counts = guests.made_ahead();
+        assert_eq!((counts.made, counts.used, counts.begun), (3, 2, 2));
+        // At rest none is left.
+        guests.rests();
+        while guests.host.there.load(Ordering::SeqCst) != 0 {
+            std::thread::yield_now();
+        }
+        assert_eq!(guests.made_ahead().wrong, 1);
+        // One that nobody announced is made as it is asked for, and so with this turned off.
+        let space = guests.open(8 * PAGE, 1).unwrap();
+        assert_eq!(guests.thread_open(space), None);
+        assert_eq!(locked(&guests.host.begun).len(), 4);
+        let guests = Guests::with_host(MadeAhead::default()).with_ahead(Mode::Off);
+        assert!(!guests.begins(2, 1, None));
+        guests.opens(Some("app"));
+        assert_eq!(guests.made_ahead(), Counts::default());
+    }
+
+    #[test]
+    fn x_fr23_a_host_that_starts_processes_fast_makes_none_ahead() {
+        let guests = Guests::with_host(AskedToStart::default());
+        for space in 2..8 {
+            assert!(!guests.begins(space, 1, None));
+        }
+        guests.opens(None);
+        assert_eq!(guests.made_ahead(), Counts::default());
     }
 
     /// What a driver of the host's may hold is by page: whoever had the page last, its memory
@@ -6133,7 +6715,7 @@ mod tests {
         // They are free, and their parts go with what was said of them.
         for at in [had, given] {
             assert_eq!(owners.leave(at, part), 1);
-            owners.let_go(at, part);
+            owners.free_pieces(&owners.let_go(at, part));
         }
         assert_eq!(owners.held_bytes(), one);
         for at in [had, given] {
@@ -6427,6 +7009,24 @@ mod tests {
     /// A host where a process's own pages are found by the guest's addresses, as on Linux.
     struct ShiftHost;
 
+    /// One where each has its place whatever the guest maps, as on Windows.
+    struct StayHost;
+
+    impl Host for StayHost {
+        type Process = Shifter;
+
+        fn start(
+            &self,
+            _pool: &Arc<Pool>,
+            _queue_at: u64,
+            _queue_pages: u64,
+            _begins: Begins,
+            _program: Option<&Program>,
+        ) -> std::io::Result<Shifter> {
+            Err(std::io::ErrorKind::Unsupported.into())
+        }
+    }
+
     /// A process with one page of its own, which is at `there` once it has applied what is queued.
     struct Shifter {
         queue: Changes,
@@ -6441,12 +7041,15 @@ mod tests {
 
         const OWN_MOVES: bool = true;
 
+        const OWN_COPIES: bool = true;
+
         fn start(
             &self,
             _pool: &Arc<Pool>,
             _queue_at: u64,
             _queue_pages: u64,
             _begins: Begins,
+            _program: Option<&Program>,
         ) -> std::io::Result<Shifter> {
             Err(std::io::ErrorKind::Unsupported.into())
         }
@@ -6549,6 +7152,116 @@ mod tests {
         assert_eq!(read(), Some([0x5A; 4]), "the page is on its way");
         assert_eq!(read(), Some([0x5A; 4]));
         assert_eq!(*locked(&guest.settled), 1, "it is there since");
+    }
+
+    /// A collector of garbage copies page after page of a process: nobody waits for the process, and
+    /// what is written into either page after is not in the copy too early.
+    #[test]
+    fn nfr4_a_page_of_a_process_is_copied_by_the_process_without_waiting_for_it() {
+        const AT: u64 = 0x7000_0000;
+        let pool = Arc::new(Pool::create(4 * VIEW).unwrap());
+        pool.commit(0, VIEW).unwrap();
+        let guests = Guests::with_host(ShiftHost);
+        guests.begin(&pool);
+        let guest = Arc::new(Shifter {
+            queue: Changes::new(pool.clone(), 0, 1),
+            there: Mutex::new(AT),
+            settled: Mutex::default(),
+        });
+        let mut space = Space::new(pool.clone(), 0, 1, None, Arc::default());
+        space.queue = Some(Changes::new(pool, 0, 1));
+        space.guest = Some(guest.clone());
+        (guests.held().spaces).insert(1, Arc::new(Mutex::new(space)));
+        let owners = guests.owners.get().unwrap();
+        assert!(owners.ready(VIEW));
+        owners.set(
+            VIEW,
+            Owner::Space {
+                space: 1,
+                guest: AT,
+            },
+        );
+        let copy = VIEW + PAGE;
+        assert!(guests.own_copy_for(copy, VIEW, 1));
+        assert_eq!(owners.of(copy), Owner::Space { space: 1, guest: 0 });
+        guests.map(1, AT + PAGE, 1, copy, Access::READ_WRITE);
+        assert_eq!(*locked(&guest.settled), 0, "nobody waited");
+        // The side that queues says what waits: the process's own value counts nothing queued.
+        let queued: Vec<Change> = {
+            let space = guests.space(1).unwrap();
+            let space = locked(&space);
+            space.queue.as_ref().unwrap().waiting(None).collect()
+        };
+        assert_eq!(
+            queued,
+            [
+                Change::Copy {
+                    at: copy,
+                    from: VIEW
+                },
+                Change::MapOwn {
+                    guest: AT + PAGE,
+                    pages: 1,
+                    at: copy,
+                    own: copy,
+                    access: Access::READ_WRITE,
+                }
+            ]
+        );
+        let mut byte = 0;
+        // SAFETY: the byte is there for the call.
+        unsafe { guests.own_bytes(VIEW, &mut byte, 1, true) };
+        assert_eq!(*locked(&guest.settled), 1, "the page is written after");
+    }
+
+    /// The same where each page of a process's own has its place whether it is mapped or not, as on
+    /// Windows: the kernel's process neither reads the page nor writes the copy.
+    #[test]
+    fn nfr4_a_page_with_a_place_is_copied_by_the_process_without_waiting_for_it() {
+        const AT: u64 = 0x7000_0000;
+        let pool = Arc::new(Pool::create(4 * VIEW).unwrap());
+        pool.commit(0, VIEW).unwrap();
+        let guests = Guests::with_host(StayHost);
+        guests.begin(&pool);
+        let guest = Arc::new(Shifter {
+            queue: Changes::new(pool.clone(), 0, 1),
+            there: Mutex::new(AT),
+            settled: Mutex::default(),
+        });
+        let mut space = Space::new(pool.clone(), 0, 1, None, Arc::default());
+        space.queue = Some(Changes::new(pool, 0, 1));
+        space.guest = Some(guest.clone());
+        (guests.held().spaces).insert(1, Arc::new(Mutex::new(space)));
+        let owners = guests.owners.get().unwrap();
+        assert!(owners.ready(VIEW));
+        for page in 0..2 {
+            let (at, guest) = (VIEW + page * PAGE, AT + page * PAGE);
+            owners.set(at, Owner::Space { space: 1, guest });
+        }
+        let copy = VIEW + 2 * PAGE;
+        assert!(guests.own_copy_for(copy, VIEW, 1));
+        assert_eq!(owners.of(copy), Owner::Space { space: 1, guest: 0 });
+        assert_eq!(*locked(&guest.settled), 0, "nobody waited");
+        let queued: Vec<Change> = guest.queue.waiting(None).collect();
+        let from = VIEW;
+        assert_eq!(queued, [Change::Copy { at: copy, from }]);
+
+        // Another page of the process has no part in it.
+        let mut bytes = [0; 2];
+        // SAFETY: the bytes are there for each call.
+        unsafe { guests.own_bytes(VIEW + PAGE, bytes.as_mut_ptr(), 1, false) };
+        assert_eq!(*locked(&guest.settled), 0, "nobody waited for another page");
+        // SAFETY: as above.
+        unsafe { guests.own_bytes(VIEW, bytes.as_mut_ptr(), 1, true) };
+        assert_eq!(*locked(&guest.settled), 1, "the page is written after");
+        assert!(guests.own_copy_for(copy + PAGE, VIEW, 1));
+        // SAFETY: as above, for the end of one page and the beginning of the copy after it.
+        unsafe { guests.own_run(copy + PAGE - 1, bytes.as_mut_ptr(), 2, false) };
+        assert_eq!(
+            *locked(&guest.settled),
+            2,
+            "the copy is read once it is one"
+        );
     }
 
     #[test]

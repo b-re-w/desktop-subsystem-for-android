@@ -41,6 +41,9 @@ pub struct Names {
     /// The pipe of the host's service that asks what the guest's memory is, when the user's
     /// memory is counted.
     pub kernel_memory: Option<String>,
+    /// The pipe of the host's service that says which program the guest's processes of a name run
+    /// from. Without it they all run from the one program.
+    pub guest_programs: Option<String>,
     /// The user whose program the service at those pipes is; `None` for the host's own service.
     pub service_user: Option<String>,
 }

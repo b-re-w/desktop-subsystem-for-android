@@ -40,13 +40,27 @@ struct hosted_door {
 	 * goes with the host's. The host clears it, and has the processor say it once this came often.
 	 */
 	unsigned long clock;
+	/*
+	 * The thread waits for the lock of its queue of changes or has it (mm/queue_x86_64.c). Who has
+	 * that lock is waited for by the host's part of the kernel's process, with things held that
+	 * bringing a piece of the kernel's memory to the program's process needs. So none is brought
+	 * meanwhile: the thread leaves, and is done with the lock in the kernel's process.
+	 */
+	unsigned int turn;
 };
+
+/* The host reads it there. */
+#define HOSTED_DOOR_TURN	(8 + 8 * HOSTED_DOOR_WORDS + 16)
+_Static_assert(__builtin_offsetof(struct hosted_door, turn) == HOSTED_DOOR_TURN,
+	       "the host looks elsewhere for whether a thread has the lock of its queue");
 
 struct hosted_host;
 struct pt_regs;
 
 /* A call of the current task's thread (kernel/guest.c), with `regs` as the thread's. */
 void hosted_guest_syscall(struct pt_regs *regs);
+/* Its touch of `address`, which `detail` says as HOSTED_LEFT_MEMORY does (kernel/guest.c). */
+void hosted_guest_memory(struct pt_regs *regs, unsigned long address, unsigned long detail);
 
 #ifdef CONFIG_HOSTED_X86_64
 /* As the kernel begins: it reads a copy of the host's table where a compartment has none. */
@@ -63,6 +77,7 @@ bool hosted_went_outside(unsigned long irqs_on);
 void hosted_go_outside(void);
 /* The kernel's side of kernel/inside_x86_64.S. */
 struct hosted_door *hosted_inside_work(struct pt_regs *at);
+struct hosted_door *hosted_inside_touch(struct pt_regs *at, unsigned long code, unsigned long address);
 #else
 static inline void hosted_inside_begins(const struct hosted_host *host) { }
 static inline void hosted_door_open(void) { }

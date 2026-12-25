@@ -8,9 +8,12 @@
 //!
 //! A trigger is a pressure file the waiter holds open with what it waits for written into it;
 //! Linux wakes a `poll` on it (POLLPRI) when that much stall came within the window. One thread
-//! waits on every trigger at once, and only once a program watches.
+//! waits on every trigger at once.
+//!
+//! One trigger is the kernel's own ([`super::SHORT`]), on the pressure of all of the host: a guest
+//! that rests does not stall itself while the host's other programs want for the memory it keeps.
 
-use super::{Figures, Stall};
+use super::{Figures, Shortage, Stall, SHORT};
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
@@ -19,6 +22,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread::JoinHandle;
+use std::time::Instant;
 
 /// Where the host's control groups are.
 const CGROUPS: &str = "/sys/fs/cgroup";
@@ -283,14 +287,23 @@ fn asked(
     Ok((errno, given))
 }
 
-/// Opens a pressure file with `stall` written into it: the group's own first, then the host's.
+/// When the host's memory is short enough for the kernel to be told: as Android's low memory killer
+/// has it for its first step, over a window that Linux lets every program have.
+const SHORT_OF_MEMORY: Stall = Stall {
+    full: false,
+    stall: 140_000,
+    window: 2_000_000,
+};
+
+/// Opens a pressure file with `stall` written into it: the first of `which` ([`super::OPEN_GROUP`],
+/// [`super::OPEN_HOST`]) that there is.
 /// The program that started the container opens them, where it gave a socket for it, so the
 /// window is the one asked for. Where it gave none, this program opens them, and a window
 /// Linux refuses to a program without privilege is made one it allows.
-fn trigger(stall: Stall) -> io::Result<File> {
+fn trigger(stall: Stall, which: [u8; 2]) -> io::Result<File> {
     let mut last = io::Error::from(io::ErrorKind::NotFound);
     if let Some(socket) = opener() {
-        for which in [super::OPEN_GROUP, super::OPEN_HOST] {
+        for which in which {
             match opened(socket, which) {
                 Ok(mut file) => match file.write_all(stall.text().as_bytes()) {
                     Ok(()) => return Ok(file),
@@ -306,10 +319,10 @@ fn trigger(stall: Stall) -> io::Result<File> {
             _ => Err(last),
         };
     }
-    let files = group()
-        .map(|group| group.join("memory.pressure"))
-        .into_iter()
-        .chain([PathBuf::from(HOST_PRESSURE)]);
+    let files = which.into_iter().filter_map(|which| match which {
+        super::OPEN_HOST => Some(PathBuf::from(HOST_PRESSURE)),
+        _ => group().map(|group| group.join("memory.pressure")),
+    });
     for path in files {
         for asked in [stall, stall.unprivileged()] {
             let opened = OpenOptions::new()
@@ -475,17 +488,36 @@ pub(super) struct Watches {
 
 impl Watches {
     pub(super) fn new(fired: Box<dyn Fn(u64) + Send + Sync>) -> Self {
-        Self {
-            fired: Arc::from(fired),
+        let shortage = Mutex::new(Shortage::default());
+        let watches = Self {
+            fired: Arc::new(move |watch| {
+                let mut shortage = shortage.lock().unwrap_or_else(PoisonError::into_inner);
+                if watch != SHORT || shortage.told(Instant::now()) {
+                    fired(watch);
+                }
+            }),
             state: Mutex::new((None, HashMap::new())),
+        };
+        let which = [super::OPEN_HOST, super::OPEN_GROUP];
+        let own = trigger(SHORT_OF_MEMORY, which).and_then(|file| watches.watch(SHORT, file));
+        if let Err(error) = own {
+            eprintln!("the kernel is not told when the host's memory runs short: {error}");
         }
+        watches
     }
 
     pub(super) fn add(&self, watch: u64, stall: Stall) -> io::Result<()> {
         if watch >> 32 != 0 {
             return Err(io::ErrorKind::OutOfMemory.into());
         }
-        let file = trigger(stall)?;
+        self.watch(
+            watch,
+            trigger(stall, [super::OPEN_GROUP, super::OPEN_HOST])?,
+        )
+    }
+
+    /// Has the waiter wait on `file`, whose trigger is written, for `watch`.
+    fn watch(&self, watch: u64, file: File) -> io::Result<()> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let (waiter, files) = &mut *state;
         if waiter.is_none() {
@@ -560,6 +592,13 @@ mod tests {
         assert_eq!(limit_of("max\n"), None);
         assert_eq!(limit_of("1073741824\n"), Some(1 << 30));
         assert_eq!(untag(tag(7, 12)), (7, 12));
+    }
+
+    #[test]
+    fn nfr2_the_kernels_own_trigger_is_one_linux_takes_from_every_program() {
+        assert_eq!(SHORT_OF_MEMORY.unprivileged(), SHORT_OF_MEMORY);
+        assert_eq!(untag(tag(SHORT, 12)), (SHORT, 12));
+        assert_ne!(tag(SHORT, 12), STOP);
     }
 
     /// Both ends of a connected pair of Unix sockets of `kind`.

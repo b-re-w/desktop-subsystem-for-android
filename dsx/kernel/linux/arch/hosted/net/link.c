@@ -932,18 +932,6 @@ int hosted_link_connect(const char *name, struct socket **made)
 	return link_connect(name, 1, made);
 }
 
-bool hosted_link_present(const char *name)
-{
-	char found[LINK_NAME_MOST];
-	unsigned long index, length;
-
-	for (index = 0; (length = hosted_host->link_name(index, found, sizeof(found))); index++) {
-		if (length == strlen(name) && !memcmp(found, name, length))
-			return hosted_host->link_presence(index) & 1;
-	}
-	return false;
-}
-
 /*
  * A program of the host, as the device that leads to it.
  *

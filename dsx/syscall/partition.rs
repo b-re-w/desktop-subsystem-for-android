@@ -70,6 +70,19 @@ const UNALIGNED: Error = Error {
     code: 0,
 };
 
+/// What a compartment takes of its process's memory, in bytes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Takes {
+    /// The page tables below the top one.
+    pub tables: usize,
+    /// What was in them, while they are folded.
+    pub folded: usize,
+    /// How many threads have no processor and keep their registers.
+    pub waiting: usize,
+    /// Those registers.
+    pub registers: usize,
+}
+
 /// What a hypervisor does for a compartment: one partition, and its processors by index.
 ///
 /// # Safety
@@ -142,6 +155,11 @@ pub(crate) unsafe trait Hypervisor: Sized + Send + Sync {
 
     /// Puts a thread's registers on processor `index`.
     fn put(&self, index: u32, saved: &Self::Saved) -> Result<(), Error>;
+
+    /// How many bytes of this process's memory `saved` takes beside the value itself.
+    fn kept(_saved: &Self::Saved) -> usize {
+        0
+    }
 
     /// Runs processor `index` once, until the hypervisor returns.
     fn run(&self, index: u32) -> Result<Ran<Self::Left>, Error>;
@@ -272,6 +290,22 @@ pub struct Compartment<H: Hypervisor> {
     forgets: AtomicU64,
     /// Where the one who tells waits for the threads that were inside.
     followed: (Mutex<()>, Condvar),
+    #[cfg(feature = "counts")]
+    settling: [AtomicU64; 5],
+}
+
+/// What a compartment's settling was made of since it was asked before. Times are in nanoseconds.
+#[cfg(feature = "counts")]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Settling {
+    /// The pages the hypervisor was asked to take up, by how often, and the time.
+    pub filled: u64,
+    pub filling: u64,
+    /// How often processors were told to forget, the time until none remembered, and how many
+    /// were taken out of their code for it.
+    pub forgot: u64,
+    pub forgetting: u64,
+    pub canceled: u64,
 }
 
 /// Keeps the compartment from resting.
@@ -378,7 +412,30 @@ impl<H: Hypervisor> Compartment<H> {
             seats: Seats::default(),
             forgets: AtomicU64::new(0),
             followed: (Mutex::new(()), Condvar::new()),
+            #[cfg(feature = "counts")]
+            settling: Default::default(),
         }
+    }
+
+    /// What settling was made of since this was asked before.
+    #[cfg(feature = "counts")]
+    pub fn settling(&self) -> Settling {
+        let [filled, filling, forgot, forgetting, canceled] =
+            (self.settling.each_ref()).map(|sum| sum.swap(0, Ordering::Relaxed));
+        Settling {
+            filled,
+            filling,
+            forgot,
+            forgetting,
+            canceled,
+        }
+    }
+
+    /// Counts one more of the sum at `which`, begun at `from`, in the two there.
+    #[cfg(feature = "counts")]
+    fn took(&self, which: usize, from: std::time::Instant) {
+        self.settling[which].fetch_add(1, Ordering::Relaxed);
+        self.settling[which + 1].fetch_add(from.elapsed().as_nanos() as u64, Ordering::Relaxed);
     }
 
     /// The partition, or `None` while the compartment rests.
@@ -486,6 +543,22 @@ impl<H: Hypervisor> Compartment<H> {
         Ok(Awake(self.standing()?))
     }
 
+    /// What the compartment takes of this process's memory: for its page tables, for those that are
+    /// folded, and for the registers of threads that have no processor, with how many those are.
+    pub fn takes(&self) -> Takes {
+        // As they are: whoever goes by [`Compartment::ways`] would have folded ones made again.
+        let ways = self.ways.lock().unwrap_or_else(|held| held.into_inner());
+        let (tables, folded) = ways.tables.bytes();
+        drop(ways);
+        let (waiting, registers) = self.seats.kept::<H>();
+        Takes {
+            tables,
+            folded,
+            waiting,
+            registers,
+        }
+    }
+
     pub fn rests(&self) -> bool {
         self.partition().is_none()
     }
@@ -540,6 +613,8 @@ impl<H: Hypervisor> Compartment<H> {
         }
         let partition = self.partition();
         if let Some(partition) = &*partition {
+            #[cfg(feature = "counts")]
+            let from = std::time::Instant::now();
             for write in [false, true] {
                 let ranges: Vec<(u64, u64)> = (given.iter())
                     .filter(|one| one.write == write)
@@ -549,6 +624,8 @@ impl<H: Hypervisor> Compartment<H> {
                     partition.hypervisor.populate(&ranges, write);
                 }
             }
+            #[cfg(feature = "counts")]
+            self.took(0, from);
         }
         given.clear();
     }
@@ -663,12 +740,21 @@ impl<H: Hypervisor> Compartment<H> {
     /// Returns once no thread reaches what was detached or replaced before. One that runs its
     /// code is taken out for it, and goes on. What was attached before is taken up by now.
     pub fn settle(&self) -> Result<(), Error> {
+        self.settle_after(&|| ())
+    }
+
+    /// As [`Compartment::settle`], and calls `asked` once no thread that begins to run its code from
+    /// then on reaches what was detached or replaced: its processor forgets the old ways first
+    /// ([`Thread::follow`]). What went is not used again before this returns.
+    pub fn settle_after(&self, asked: &dyn Fn()) -> Result<(), Error> {
         let mut ways = self.ways();
         self.take_up(&mut ways.given);
         if std::mem::take(&mut ways.stale) {
-            self.forget_ways()?;
+            self.forget_ways_after(asked)?;
             ways.tables.forgotten();
             ways.blocks.forgotten();
+        } else {
+            asked();
         }
         Ok(())
     }
@@ -718,17 +804,28 @@ impl<H: Hypervisor> Compartment<H> {
     /// Returns once no processor of the compartment remembers where its page tables led
     /// before this call. A thread that runs its code leaves for it and goes on by itself.
     pub fn forget_ways(&self) -> Result<(), Error> {
+        self.forget_ways_after(&|| ())
+    }
+
+    /// As [`Compartment::forget_ways`], and calls `asked` once each processor is told. One that a
+    /// thread's code begins to run on after that has forgotten.
+    fn forget_ways_after(&self, asked: &dyn Fn()) -> Result<(), Error> {
         let told = self.forgets.fetch_add(1, Ordering::SeqCst) + 1;
+        asked();
         let partition = self.partition();
         // The processors that a resting compartment gets next have nothing to forget.
         let Some(partition) = &*partition else {
             return Ok(());
         };
+        #[cfg(feature = "counts")]
+        let from = std::time::Instant::now();
         let processors = &partition.processors;
         // A thread says it is inside before it looks for a telling, so one that is not seen
         // inside here follows this one before its code runs again.
         for (index, one) in (0..).zip(processors.all()) {
             if one.behind(told) {
+                #[cfg(feature = "counts")]
+                self.settling[4].fetch_add(1, Ordering::Relaxed);
                 partition.hypervisor.cancel(index)?;
             }
         }
@@ -737,6 +834,8 @@ impl<H: Hypervisor> Compartment<H> {
         while processors.all().any(|one| one.behind(told)) {
             held = left.wait(held).unwrap_or_else(|held| held.into_inner());
         }
+        #[cfg(feature = "counts")]
+        self.took(2, from);
         Ok(())
     }
 
@@ -1088,6 +1187,56 @@ mod tests {
         made.release(memory).unwrap();
         made.settle().unwrap();
         assert!(TAKEN_UP.take().is_empty(), "nothing new, and nothing gone");
+    }
+
+    /// A thread that begins to run need not wait for one that runs already. Whoever took something
+    /// away does.
+    #[test]
+    fn nfr1_only_who_took_something_away_waits_for_the_threads_that_ran_before() {
+        let (compartment, _page) = with_a_page::<false>();
+        let mut thread = compartment.thread().unwrap();
+        thread.run().unwrap();
+        let ran = |told| {
+            let partition = compartment.partition();
+            let processors = &partition.as_ref().unwrap().processors;
+            let one = processors.all().next().unwrap();
+            one.forgot.load(Ordering::SeqCst) == told
+        };
+        // The thread is in its code, as its processor says, and has not heard of anything.
+        let inside = |is: bool| {
+            let partition = compartment.partition();
+            let one = partition.as_ref().unwrap().processors.all().next();
+            one.unwrap().inside.store(is, Ordering::SeqCst);
+        };
+        let told = compartment.forgets.load(Ordering::SeqCst);
+        inside(true);
+        compartment.detach_part(1 << 30, PAGE);
+        let (asked, is_asked) = std::sync::mpsc::channel();
+        let settled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let settles = std::thread::spawn({
+            let (compartment, settled) = (compartment.clone(), settled.clone());
+            move || {
+                let sent = compartment.settle_after(&|| asked.send(()).unwrap());
+                settled.store(true, Ordering::SeqCst);
+                sent
+            }
+        });
+        is_asked.recv_timeout(Duration::from_secs(20)).unwrap();
+        assert_eq!(compartment.forgets.load(Ordering::SeqCst), told + 1);
+        assert!(!ran(told + 1));
+        assert!(!settled.load(Ordering::SeqCst), "a thread is in its code");
+        // One that begins to run forgets first, and that is what the other waits for.
+        inside(false);
+        thread.run().unwrap();
+        settles.join().unwrap().unwrap();
+        assert!(ran(told + 1));
+        // With nothing gone there is nobody to wait for.
+        inside(true);
+        let calls = std::cell::Cell::new(0);
+        (compartment.settle_after(&|| calls.set(calls.get() + 1))).unwrap();
+        inside(false);
+        assert_eq!(calls.get(), 1);
+        assert_eq!(compartment.forgets.load(Ordering::SeqCst), told + 1);
     }
 
     /// Has the tables be there if they are folded. Returns whether they were.

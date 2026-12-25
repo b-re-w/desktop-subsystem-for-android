@@ -274,7 +274,7 @@ fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, S
         )
     };
     if let Some(updates) = &shared.updates {
-        images.follow(&updates.store);
+        images.keep_only_copies(&updates.store);
     }
     let next_boot = dsa_host_core::kernel_boot::HostedBoot {
         id: name.to_string(),
@@ -458,7 +458,9 @@ fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, S
     if let Err(error) = std::thread::Builder::new()
         .name("dsa-guest-power".into())
         .spawn(move || {
-            dsa_host_core::power_hints::follow(hints, &user_name, |wanted| orders.perform(wanted))
+            dsa_host_core::power_hints::follow(hints, &user_name, |wanted| {
+                orders.work(wanted.into())
+            })
         })
     {
         eprintln!("{name}: power: cannot follow Android's power hints: {error}");
@@ -741,11 +743,7 @@ pub fn serve(
             let logs = dsa_host_core::console_log::diagnostic_files(&console_log);
             (logs.into_iter())
                 .chain([("host/dsa-hostd.log", logs_user.agent_log())])
-                .map(|(name, path)| HostFile {
-                    name: name.into(),
-                    path,
-                    only_user: None,
-                })
+                .map(|(name, path)| HostFile::open(name, &path, None))
                 // What is kept of the boots that ended, and macOS' own reports of the programs
                 // that ended wrongly.
                 .chain(dsa_host_unix::kernel_process::records(&console_log, None).files())

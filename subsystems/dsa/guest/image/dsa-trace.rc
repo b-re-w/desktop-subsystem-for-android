@@ -10,3 +10,20 @@
 # may not set log properties. Each app reads the property when its main thread starts.
 on property:ro.boot.hardware.dsa_input_trace=1
     setprop log.looper.any.main.slow 16
+
+# With androidboot.hardware.dsa_boot_trace=1 on the kernel command line, a record says where the
+# time of each stage of Android's start went, by process (boot-record.sh), and the framework says
+# the same of each step of the zygote's and system_server's start. A kernel program made to be
+# tested adds the word itself. The record ends with the first app that is opened.
+service dsa_boot_trace /system/bin/sh /system/etc/dsa/boot-record.sh
+    user system
+    group system log readproc
+    seclabel u:r:dsa_boot_trace:s0
+    disabled
+    oneshot
+
+on post-fs-data && property:ro.boot.hardware.dsa_boot_trace=1
+    start dsa_boot_trace
+
+on property:sys.boot_completed=1 && property:ro.boot.hardware.dsa_boot_trace=1
+    write /dev/kmsg "<0>spent at boot_completed"

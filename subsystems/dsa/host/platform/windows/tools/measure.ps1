@@ -243,11 +243,13 @@ function Wait-State([string]$State, [double]$TimeoutSeconds) {
     $false
 }
 
-# Every window of the user's Android apps: the processes run from %LOCALAPPDATA%\DSA\apps.
+# Every window of the user's Android apps: the processes run from the apps' window programs, in
+# apps\<user>\<package> of DSA's program folder.
 function Get-AppWindowProcesses([string]$PackageName = '*') {
-    $root = Join-Path $env:LOCALAPPDATA 'DSA\apps'
+    $user = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $apps = "*\apps\$user\$PackageName\*.exe"
     Get-Process | Where-Object {
-        try { $_.Path -and $_.Path -like (Join-Path $root "$PackageName\*") } catch { $false }
+        try { $_.Path -like $apps -and $_.Path -notlike '*\process\*.exe' } catch { $false }
     }
 }
 

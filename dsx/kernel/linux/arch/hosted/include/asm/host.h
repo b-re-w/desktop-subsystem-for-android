@@ -158,6 +158,16 @@ struct hosted_owner {
 #define HOSTED_PAGE_LOST	(~1UL)
 /* A bit of `guest`: a driver of the host's may hold the kernel's page (device_holds). */
 #define HOSTED_PAGE_HELD	1UL
+/* Another: the process may have the page, its own, in the kernel's memory. The host marks it. */
+#define HOSTED_PAGE_DOUBLE	2UL
+/*
+ * Two more of them. The kernel's page holds nothing: the host has no memory behind it, and it reads as
+ * zeros. And it held nothing when the kernel took it for something: whoever has the page and knows that
+ * nobody wrote there since may take it for one that holds nothing. A page with neither may hold
+ * something.
+ */
+#define HOSTED_PAGE_EMPTY	4UL
+#define HOSTED_PAGE_UNWRITTEN	8UL
 /* What page_owners_there says of a part that is not there, of whose pages each may be held so. */
 #define HOSTED_OWNERS_HELD	3
 
@@ -318,6 +328,8 @@ struct hosted_network {
 #define HOSTED_IRQ_NETWORK	256UL
 /* A watch of the host's memory pressure fired (pressure_news). Only the first processor gets it. */
 #define HOSTED_IRQ_PRESSURE	512UL
+/* The one of them that no program made: the host's memory began to be short (mm/shortage.c). */
+#define HOSTED_PRESSURE_SHORT	0UL
 /* An object of the host's GPU is ready (device_news). Only the first processor gets it. */
 #define HOSTED_IRQ_DEVICE	1024UL
 /* A thread that was let go asked for something (guests_woken). Only the first processor gets it. */
@@ -334,6 +346,8 @@ struct hosted_network {
 #define HOSTED_IRQ_LET_GO	65536UL
 /* Queues of closed spaces are the kernel's again (queues_free). Only the first processor gets it. */
 #define HOSTED_IRQ_QUEUE	131072UL
+/* The host knows more of its programs (space_program). Only the first processor gets it. */
+#define HOSTED_IRQ_PROGRAM	524288UL
 
 /*
  * What a process is to the user (space_state): one they notice, one that works out of sight, and
@@ -419,6 +433,15 @@ static inline void hosted_network_interrupt(void)
 void hosted_pressure_interrupt(void);
 #else
 static inline void hosted_pressure_interrupt(void)
+{
+}
+#endif
+
+/* The host's memory began to be short, which it says once each time (mm/shortage.c). */
+#ifdef CONFIG_PAGE_REPORTING
+void hosted_shortage(void);
+#else
+static inline void hosted_shortage(void)
 {
 }
 #endif

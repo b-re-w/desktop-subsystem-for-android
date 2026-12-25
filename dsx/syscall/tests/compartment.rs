@@ -863,6 +863,12 @@ fn nfr1_a_compartment_that_rests_goes_on_where_it_was() {
     assert!(compartment.rest(Duration::ZERO).unwrap());
     assert!(compartment.rests());
     assert_eq!(compartment.processors(), 0);
+    // Each thread has its registers now, of which most are zeros, and what was in the tables is
+    // folded: neither takes what the hypervisor gave and was given for them.
+    let takes = compartment.takes();
+    assert_eq!((takes.waiting, takes.tables), (5, 0));
+    assert!((1..5 * 1536).contains(&takes.registers), "{takes:?}");
+    assert!((1..256).contains(&takes.folded), "{takes:?}");
     assert!(
         !compartment.rest(Duration::ZERO).unwrap(),
         "it rests already"

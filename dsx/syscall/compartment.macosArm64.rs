@@ -11,6 +11,7 @@
 //! translation (where nothing is attached yet), and what it takes itself.
 
 use crate::aarch64::{self, Arm64, Left, Reg};
+use crate::packed::{bytes_of, bytes_of_mut, Packed};
 use crate::partition::{self, Error, Ran};
 use crate::SyscallTrap;
 use std::ffi::{c_char, c_void, CStr};
@@ -411,13 +412,25 @@ fn place(register: Reg) -> Place {
 #[derive(Clone, Copy, Default)]
 struct Vector([u8; 16]);
 
-/// A thread's registers while another thread has its processor.
-pub struct Registers {
-    /// X0 to X30, PC, CPSR, FPCR and FPSR.
-    general: [u64; 35],
-    vectors: [Vector; 32],
-    /// The registers of [`Shape::own`], in its order.
-    own: Vec<u64>,
+/// A thread's registers while another thread has its processor: X0 to X30, PC, CPSR, FPCR and FPSR,
+/// the vector registers, and those of [`Shape::own`], in its order.
+pub struct Registers(Packed);
+
+impl Registers {
+    fn parts(&self) -> ([u64; 35], [Vector; 32], Vec<u64>) {
+        let (mut general, mut vectors) = ([0u64; 35], [Vector::default(); 32]);
+        let first = size_of_val(&general) + size_of_val(&vectors);
+        let mut own = vec![0u64; (self.0.len() - first) / size_of::<u64>()];
+        // SAFETY: words, and vectors of 16 bytes each, for which any bytes are a value.
+        self.0.put_into(unsafe {
+            &mut [
+                bytes_of_mut(&mut general),
+                bytes_of_mut(&mut vectors),
+                bytes_of_mut(&mut own),
+            ]
+        });
+        (general, vectors, own)
+    }
 }
 
 /// The general registers a thread keeps, by the framework's numbers.
@@ -742,26 +755,30 @@ unsafe impl partition::Hypervisor for Vm {
         }
         let own = (shape.own.iter())
             .map(|&register| self.get_system(index, register))
-            .collect::<Result<_, _>>()?;
-        Ok(Registers {
-            general,
-            vectors,
-            own,
-        })
+            .collect::<Result<Vec<u64>, _>>()?;
+        // SAFETY: words, and vectors of 16 bytes each.
+        Ok(Registers(Packed::of(unsafe {
+            &[bytes_of(&general), bytes_of(&vectors), bytes_of(&own)]
+        })))
     }
 
     fn put(&self, index: u32, saved: &Registers) -> Result<(), Error> {
         let shape = shape()?;
-        for (&value, register) in saved.general.iter().zip(KEPT) {
+        let (general, vectors, own) = saved.parts();
+        for (value, register) in general.into_iter().zip(KEPT) {
             self.set_general(index, register, value)?;
         }
-        for (number, &vector) in (0..).zip(&saved.vectors) {
+        for (number, vector) in (0..).zip(vectors) {
             self.set_vector(index, number, vector)?;
         }
-        for (&value, &register) in saved.own.iter().zip(&shape.own) {
+        for (value, &register) in own.into_iter().zip(&shape.own) {
             self.set_system(index, register, value)?;
         }
         Ok(())
+    }
+
+    fn kept(saved: &Registers) -> usize {
+        saved.0.bytes()
     }
 
     fn run(&self, index: u32) -> Result<Ran<Left>, Error> {
@@ -982,7 +999,7 @@ mod tests {
             partition::Hypervisor::save(vm, held.index)
         });
         let saved = saved.expect("sat").expect("saved");
-        assert_eq!(saved.general[19], 0x1234_5678);
+        assert_eq!(saved.parts().0[19], 0x1234_5678);
         assert_eq!(thread.run().expect("ran"), Exit::Syscall);
     }
 }

@@ -488,6 +488,8 @@ pub(crate) struct Slot {
     state_of: [AtomicU64; STATE / 8],
     // The thread's registers beside its request, and whether they are there ([`Channel::leave_frame`]).
     frame_there: AtomicU32,
+    // How many pieces of the thread's memory are in `state_of` ([`Channel::leave_inputs`]).
+    inputs_there: AtomicU32,
     frame_of: [AtomicU64; FRAME],
     // The call the thread has the host's kernel make, and how often it began or ended one: odd
     // while it is in one ([`Channel::waits_in`]).
@@ -764,6 +766,8 @@ impl Channel {
         if area.len() > STATE {
             return false;
         }
+        // It takes their place.
+        self.slot().inputs_there.store(0, Ordering::Relaxed);
         for (to, from) in self.slot().state_of.iter().zip(area.chunks(8)) {
             let mut word = [0; 8];
             word[..from.len()].copy_from_slice(from);
@@ -782,6 +786,62 @@ impl Channel {
             .collect();
         area.truncate(len);
         Some(area)
+    }
+
+    /// Leaves words of the thread's memory beside the call it makes next, each piece with its address:
+    /// what the kernel reads for that call in any case, which then does not have to be read out of this
+    /// process. They lie where the thread's extended state goes, which nobody needs until the kernel
+    /// asks for it, and are gone with the first answer. `false`, with nothing left there, when they are
+    /// more than there is room for.
+    pub fn leave_inputs(&self, pieces: &[(u64, &[u32])]) -> bool {
+        let slot = self.slot();
+        let taken = pieces.iter().map(|(_, words)| 2 + words.len().div_ceil(2));
+        if taken.sum::<usize>() > slot.state_of.len() {
+            return false;
+        }
+        let words = pieces.iter().flat_map(|(address, words)| {
+            let pairs = (words.chunks(2))
+                .map(|pair| u64::from(pair[0]) | u64::from(*pair.get(1).unwrap_or(&0)) << 32);
+            [*address, 4 * words.len() as u64].into_iter().chain(pairs)
+        });
+        for (to, word) in slot.state_of.iter().zip(words) {
+            to.store(word, Ordering::Relaxed);
+        }
+        // Seen with the request, which is stored after it.
+        slot.inputs_there
+            .store(pieces.len() as u32, Ordering::Relaxed);
+        true
+    }
+
+    /// Reads the bytes from `address` of the thread's memory into `bytes`, if the thread left all of
+    /// them beside its call ([`Channel::leave_inputs`]). `None` when it left nothing. Everything here is
+    /// the other process's word, and may change at any time, as its memory may.
+    pub fn input(&self, address: u64, bytes: &mut [u8]) -> Option<bool> {
+        let slot = self.slot();
+        let pieces = slot.inputs_there.load(Ordering::Relaxed);
+        if pieces == 0 {
+            return None;
+        }
+        let mut rest = &slot.state_of[..];
+        for _ in 0..pieces {
+            let [from, len, after @ ..] = rest else { break };
+            let from = from.load(Ordering::Relaxed);
+            let len = usize::try_from(len.load(Ordering::Relaxed)).unwrap_or(usize::MAX);
+            let Some((words, next)) = after.split_at_checked(len.div_ceil(8)) else {
+                break;
+            };
+            rest = next;
+            let first = address.checked_sub(from).map(usize::try_from);
+            let Some(Ok(first)) = first else { continue };
+            if first > len || len - first < bytes.len() {
+                continue;
+            }
+            for (at, byte) in (first..).zip(bytes) {
+                *byte = words[at / 8].load(Ordering::Relaxed).to_le_bytes()[at % 8];
+            }
+            return Some(true);
+        }
+        Some(false)
     }
 
     /// Leaves the thread's registers beside the request it makes next, for one that the kernel reads
@@ -1093,6 +1153,7 @@ impl Channel {
             NAMES => "Names",
             PROXY => "Proxy",
             FILES => "Files",
+            LET_GO => "LetGo",
             WORD => "Word",
             SET_DEBUG => "SetDebug",
             SET_DEBUG_PAIRS => "SetDebugPairs",
@@ -1246,6 +1307,7 @@ impl Channel {
         let asked = asked_of(self.slot().kind.load(Ordering::Relaxed), self.word(0));
         // What it left was for this request alone.
         self.slot().frame_there.store(0, Ordering::Relaxed);
+        self.slot().inputs_there.store(0, Ordering::Relaxed);
         match &reply {
             Reply::Return(result) => self.put(RETURN, &[*result]),
             Reply::Resume => self.put(RESUME, &[]),
@@ -1575,6 +1637,12 @@ impl Channel {
         self.slot().counts.did(work, more);
     }
 
+    /// How much of `work` the thread did until now, from either end.
+    #[cfg(feature = "counts")]
+    pub fn work(&self, work: counts::Work) -> u64 {
+        self.slot().counts.work(work)
+    }
+
     /// Where the thread's time went until now, from either end.
     #[cfg(feature = "counts")]
     pub fn counts(&self) -> counts::Counts {
@@ -1654,7 +1722,7 @@ impl Channel {
 #[cfg(test)]
 mod tests {
     use super::{answer_of, asked_of, Call, Channel, Pace, Reply, Request, Side, Stayed};
-    use super::{ARGUMENTS, AWAY, CALLED, IDLE, NEAR, RESUME, RETURN, SYSCALL, WANT_FRAME};
+    use super::{ARGUMENTS, AWAY, CALLED, IDLE, NEAR, RESUME, RETURN, STATE, SYSCALL, WANT_FRAME};
     use std::cell::RefCell;
     use std::sync::atomic::Ordering;
     use std::sync::{mpsc, Arc};
@@ -1729,6 +1797,62 @@ mod tests {
         kernel.join().unwrap();
         assert_eq!(caller.join().unwrap(), None);
         assert_eq!(answer, Ok(Some(Request::Applied)));
+    }
+
+    /// What a thread left beside a call is there for that call alone, and only the bytes it left.
+    #[test]
+    fn nfr1_words_of_the_threads_memory_beside_its_call_are_there_until_the_answer() {
+        let channel = Channel::create(Duration::ZERO).unwrap();
+        let mut bytes = [0; 4];
+        assert_eq!(channel.input(0x1000, &mut bytes), None);
+        let left: [(u64, &[u32]); 2] = [(0x1000, &[0x04030201, 0x08070605, 9]), (0x2000, &[7])];
+        assert!(channel.leave_inputs(&left));
+        assert_eq!(channel.input(0x1003, &mut bytes), Some(true));
+        assert_eq!(bytes, [4, 5, 6, 7]);
+        assert_eq!(channel.input(0x1008, &mut bytes), Some(true));
+        assert_eq!(bytes, [9, 0, 0, 0]);
+        assert_eq!(channel.input(0x2000, &mut bytes), Some(true));
+        assert_eq!(bytes, [7, 0, 0, 0]);
+        // One byte is another's.
+        for beside in [0xFFF, 0x1009, 0x1FFF, 0x2001, 0, u64::MAX] {
+            assert_eq!(
+                channel.input(beside, &mut bytes),
+                Some(false),
+                "{beside:#x}"
+            );
+        }
+        // The state takes their place, and an answer ends them.
+        assert!(channel.leave_state(&[1; 64]));
+        assert_eq!(channel.input(0x1000, &mut bytes), None);
+        assert!(channel.leave_inputs(&left));
+        channel.say(Reply::Resume);
+        assert_eq!(channel.input(0x1000, &mut bytes), None);
+        let many = [0; STATE / 4];
+        assert!(!channel.leave_inputs(&[(0x1000, &many)]));
+        assert_eq!(channel.input(0x1000, &mut bytes), None);
+    }
+
+    /// The process writes what it likes where its words are said to be: the kernel's side reads nothing
+    /// outside of them.
+    #[test]
+    fn nfr5_lengths_a_process_made_up_do_not_lead_the_kernels_side_out_of_the_channel() {
+        let channel = Channel::create(Duration::ZERO).unwrap();
+        let slot = channel.slot();
+        let mut bytes = [0; 4];
+        for len in [STATE as u64 - 15, STATE as u64, u64::MAX - 6, u64::MAX] {
+            for pieces in [1, 2, u32::MAX] {
+                assert!(channel.leave_inputs(&[(0x1000, &[1, 2])]));
+                slot.state_of[1].store(len, Ordering::Relaxed);
+                slot.inputs_there.store(pieces, Ordering::Relaxed);
+                assert_eq!(channel.input(0x1000, &mut bytes), Some(false), "{len:#x}");
+                assert_eq!(channel.input(u64::MAX, &mut bytes), Some(false), "{len:#x}");
+            }
+        }
+        // As many empty ones as it says, up to where the room ends.
+        for word in &slot.state_of {
+            word.store(0, Ordering::Relaxed);
+        }
+        assert_eq!(channel.input(0, &mut bytes), Some(false));
     }
 
     fn number(number: u64) -> Request {

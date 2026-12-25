@@ -304,7 +304,10 @@ asmlinkage __visible void __init hosted_begin(const struct hosted_host *host)
 	/* A host that does not read the note must not get as far as a disk. */
 	if (!IS_ALIGNED(host->memory_base, HOSTED_BLOCK)) {
 		host->print(astray, sizeof(astray) - 1);
-		host->halt(1);
+		/* The kernel that tests its memory shows what goes wrong there (mm/folio_test.c). */
+		if (!IS_ENABLED(CONFIG_HOSTED_TEST_MEMORY) ||
+		    !strstr(host->command_line, "hosted_folio.astray"))
+			host->halt(1);
 	}
 
 	host->fault_continue((unsigned long)hosted_try_begin, (unsigned long)hosted_try_end,

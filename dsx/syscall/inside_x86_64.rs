@@ -412,6 +412,26 @@ mod tests {
         }
     }
 
+    /// The host's own tables for the kernel lie behind the kernel's mappings, in its memory.
+    #[test]
+    fn x_fr33_what_is_behind_the_kernels_mappings_is_found_where_it_is() {
+        let maps = Maps {
+            start: 8 * GIB,
+            count: 3,
+            tables: 64 * MIB,
+        };
+        let kernel = Kernel {
+            maps: Some(maps),
+            ..kernel()
+        };
+        let inside = Inside::new(kernel.clone(), END).unwrap();
+        let tables = inside.tables();
+        for address in [8 * GIB - PAGE, 11 * GIB, kernel.base + kernel.len - PAGE] {
+            let (place, _) = walk(&tables, address).unwrap();
+            assert_eq!(place, inside.at() + (address - kernel.base));
+        }
+    }
+
     #[test]
     fn x_fr2_mappings_that_no_table_can_lead_to_have_no_place() {
         let place = |start, count, tables| {

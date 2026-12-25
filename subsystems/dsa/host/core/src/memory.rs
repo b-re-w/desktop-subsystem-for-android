@@ -204,6 +204,9 @@ pub enum HostRole {
     /// The graphics renderer process (`dsa-gfx`), which holds the guest's GPU resources.
     Renderer,
     AppWindow,
+    /// The process that an app's windows and processes are children of on Windows, so that its Task
+    /// Manager shows them as one.
+    AppGroup,
     /// The settings app (`DsaSettings.exe` on Windows), while it is open.
     Settings,
     /// The service that runs Android (`dsa-hostd`), shared by every user of the machine.
@@ -218,18 +221,20 @@ impl HostRole {
             HostRole::WindowManager => "window manager",
             HostRole::Renderer => "graphics renderer",
             HostRole::AppWindow => "app window",
+            HostRole::AppGroup => "app group",
             HostRole::Settings => "settings app",
             HostRole::Service => "service",
         }
     }
 
     /// Every role, in the order [`rank`](Self::rank) gives.
-    pub const ALL: [HostRole; 7] = [
+    pub const ALL: [HostRole; 8] = [
         HostRole::Kernel,
         HostRole::GuestProcess,
         HostRole::WindowManager,
         HostRole::Renderer,
         HostRole::AppWindow,
+        HostRole::AppGroup,
         HostRole::Settings,
         HostRole::Service,
     ];
@@ -252,13 +257,15 @@ impl HostRole {
             | HostRole::WindowManager
             | HostRole::Renderer
             | HostRole::AppWindow
+            | HostRole::AppGroup
             | HostRole::Service => true,
             HostRole::Settings => false,
         }
     }
 
     /// Where the role's processes go in a list: the kernel, Android's processes, the window
-    /// manager, the renderer, the app windows, the settings app, then the service.
+    /// manager, the renderer, the app windows and what groups them, the settings app, then the
+    /// service.
     pub fn rank(self) -> u8 {
         match self {
             HostRole::Kernel => 0,
@@ -266,8 +273,9 @@ impl HostRole {
             HostRole::WindowManager => 2,
             HostRole::Renderer => 3,
             HostRole::AppWindow => 4,
-            HostRole::Settings => 5,
-            HostRole::Service => 6,
+            HostRole::AppGroup => 5,
+            HostRole::Settings => 6,
+            HostRole::Service => 7,
         }
     }
 }

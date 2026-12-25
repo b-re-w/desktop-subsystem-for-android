@@ -193,7 +193,7 @@ fn x_fr33_the_kernels_code_finds_all_that_the_kernel_has_and_leaves_at_once_for_
     let (code, constants, data, page) = (VIEW, 2 * VIEW, 3 * VIEW, 5 * VIEW);
     let (len, room) = (6 * VIEW, 2 * VIEW);
     let window_at = len + room;
-    let (pool, window) = Pool::for_kernel_with_window(len, room, 32 * VIEW, 1 << 20).unwrap();
+    let (pool, window) = Pool::for_kernel_with_window(len, room, 32 * VIEW, 0, 1 << 20).unwrap();
     let pool = Arc::new(pool);
     pool.commit(0, len).unwrap();
     // The window's own memory is one range, with a piece at each end of it here. The page that is only
@@ -362,6 +362,86 @@ fn x_nfr7_the_kernels_code_asks_again_for_a_piece_that_did_not_come() {
     assert_eq!(channel.next(), Some(Request::Piece { from: VIEW }));
     channel.reply(Reply::GoOutside);
     assert_eq!(channel.next(), Some(Request::Outside));
+    channel.reply(Reply::Exit(3));
+    assert_eq!(guest.wait().unwrap().code(), Some(3));
+}
+
+/// The program writes to a page it does not have. The kernel's code hears of it in the compartment, the
+/// change is queued, and the thread takes the page: the kernel's process is asked for nothing.
+#[test]
+fn x_fr33_a_page_that_was_queued_for_a_touch_comes_without_the_kernels_process() {
+    if !Compartment::available() {
+        eprintln!("skipped: this computer's hypervisor is off");
+        return;
+    }
+    const TOUCHED_AT: u64 = 0x70_0000;
+    let (page, times) = (3 * PAGE, 3 * VIEW + 0x4000);
+    let pool = Arc::new(Pool::create(4 * VIEW).unwrap());
+    for at in [0, VIEW, 3 * VIEW] {
+        pool.commit(at, VIEW).unwrap();
+    }
+    let base = pool.address(0) as u64;
+    // mov dword [TOUCHED_AT], 7; syscall
+    let mut program = vec![0xC7, 0x04, 0x25];
+    program.extend((TOUCHED_AT as u32).to_le_bytes());
+    program.extend([7, 0, 0, 0, 0x0F, 0x05]);
+    pool.write(2 * PAGE, &program).unwrap();
+    // mov rax, times; test rsi, rsi; jz call; mov [rax + 8], rdx; inc qword [rax]; ret; call: ud2
+    let mut kernel_code = vec![0x48, 0xB8];
+    kernel_code.extend((base + times).to_le_bytes());
+    kernel_code.extend([
+        0x48, 0x85, 0xF6, 0x74, 0x08, 0x48, 0x89, 0x50, 0x08, 0x48, 0xFF, 0x00, 0xC3, 0x0F, 0x0B,
+    ]);
+    pool.write(VIEW, &kernel_code).unwrap();
+    let kernel = [base, pool.len(), VIEW, VIEW + PAGE, 0, 0];
+    let guest = Guest::start(Path::new(HOST), &pool, 0, 2, kernel, &Asked::default()).unwrap();
+    let channel = guest.channel.clone();
+    assert!(matches!(channel.next(), Some(Request::Start { .. })));
+    assert!(guest.changes.push(Change::Map {
+        guest: CODE_AT,
+        pages: 1,
+        at: 2 * PAGE,
+        access: Access::READ_EXECUTE,
+    }));
+    channel.reply(Reply::Enter {
+        stack: base + 3 * VIEW + 0x2008,
+        door: base + 3 * VIEW + 0x3000,
+        enter: base + VIEW,
+    });
+    if !matches!(channel.next(), Some(Request::Done(1..))) {
+        eprintln!("skipped: this processor has too few addresses");
+        channel.reply(Reply::Exit(0));
+        return;
+    }
+    let mut frame: Frame = [0; dsx_syscall::channel::FRAME];
+    (frame[FRAME_RIP], frame[FRAME_RFLAGS]) = (CODE_AT, 2);
+    channel.reply(Reply::SetFrame(frame));
+    for from in [3 * VIEW, VIEW] {
+        assert_eq!(channel.next(), Some(Request::Piece { from }));
+        give(&guest, &pool, from);
+        channel.reply(Reply::Resume);
+    }
+    let word = |at: u64| {
+        let mut bytes = [0; 8];
+        pool.read(at, &mut bytes).unwrap();
+        u64::from_le_bytes(bytes)
+    };
+    // The kernel's code comes back with nothing queued at first, and is asked again.
+    let began = std::time::Instant::now();
+    while word(times) < 2 && began.elapsed() < Duration::from_secs(5) {
+        std::hint::spin_loop();
+    }
+    assert!(word(times) >= 2);
+    assert_eq!(word(times + 8), TOUCHED_AT);
+    assert!(guest.changes.push(Change::Map {
+        guest: TOUCHED_AT,
+        pages: 1,
+        at: page,
+        access: Access::READ_WRITE,
+    }));
+    // The call behind the touch is the next that the kernel's process hears of.
+    assert_eq!(channel.next(), Some(Request::Outside));
+    assert_eq!(word(page), 7);
     channel.reply(Reply::Exit(3));
     assert_eq!(guest.wait().unwrap().code(), Some(3));
 }

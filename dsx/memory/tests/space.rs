@@ -777,3 +777,46 @@ fn nfr4_a_range_is_read_only_at_once_however_its_pages_lie() {
     space.apply(&compartment, [change]).unwrap();
     assert!(compartment.calls.borrow().is_empty());
 }
+
+/// The kernel tells of a page at a time as the process touches them. Pages that lie together, both
+/// at the guest's addresses and where they come from, are one record of this process's whatever
+/// the order they came in, and each still goes alone.
+#[test]
+fn nfr1_pages_touched_one_at_a_time_are_one_record_where_they_lie_together() {
+    let (mut space, compartment) = space();
+    let order = [3, 1, 2, 7, 0, 6, 4, 5];
+    for page in order {
+        let change = map(AT + page * PAGE, 1, 8 + page, Access::READ_WRITE);
+        space.apply(&compartment, [change]).unwrap();
+    }
+    assert_eq!((space.ranges(), space.pages()), (1, 8));
+    for page in 0..8 {
+        let there = Some(((8 + page) * PAGE, Access::READ_WRITE));
+        assert_eq!(space.lookup(AT + page * PAGE), there);
+    }
+    // Beside them at the guest's addresses, but from elsewhere, or with another access.
+    let beside = [
+        map(AT + 8 * PAGE, 1, 30, Access::READ_WRITE),
+        map(AT - PAGE, 1, 7, Access::READ),
+    ];
+    space.apply(&compartment, beside).unwrap();
+    assert_eq!((space.ranges(), space.pages()), (3, 10));
+    // One in the middle goes, and the rest stays as it was.
+    let gone = Change::Unmap {
+        guest: AT + 3 * PAGE,
+        pages: 1,
+    };
+    compartment.calls.borrow_mut().clear();
+    space.apply(&compartment, [gone]).unwrap();
+    assert_eq!(*compartment.calls.borrow(), ["detach 0x403000+1"]);
+    assert_eq!((space.ranges(), space.pages()), (4, 9));
+    assert_eq!(space.lookup(AT + 3 * PAGE), None);
+    let there = Some((12 * PAGE, Access::READ_WRITE));
+    assert_eq!(space.lookup(AT + 4 * PAGE), there);
+    // The records take what a few of them need.
+    assert!((1..=1024).contains(&space.range_bytes()));
+    // It comes back, and they are one again.
+    let back = map(AT + 3 * PAGE, 1, 11, Access::READ_WRITE);
+    space.apply(&compartment, [back]).unwrap();
+    assert_eq!((space.ranges(), space.pages()), (3, 10));
+}

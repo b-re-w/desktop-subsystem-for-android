@@ -20,7 +20,7 @@ mod host;
 #[cfg(target_os = "linux")]
 pub use host::PoolFile;
 #[cfg(windows)]
-pub(crate) use host::{Behind, Section};
+pub(crate) use host::{Behind, Section, Tables};
 
 /// One process's view of a pool.
 pub struct Pool {
@@ -87,25 +87,44 @@ impl Pool {
     /// own and its room's, so that one range of addresses holds all that the kernel has at its
     /// addresses. The window's own memory ([`crate::Window::own`]) is in pieces as the pool's is, each
     /// of which another process can be given: [`Pool::piece`] answers for them, by their place
-    /// counted from the pool's first page ([`Pool::inside_len`]). All three are whole pieces.
+    /// counted from the pool's first page ([`Pool::inside_len`]).
+    ///
+    /// Behind the window are `tables` bytes of addresses for a table of the kernel's process
+    /// ([`crate::table::Table::beside`]), whose pieces another process can be given as well, and behind
+    /// those which parts of the pool are there ([`Pool::parts`]). All four are whole pieces, and
+    /// `tables` may be 0: nothing follows the window then.
     #[cfg(windows)]
     pub fn for_kernel_with_window(
         len: u64,
         room: u64,
         window: u64,
+        tables: u64,
         block: u64,
     ) -> Result<(Self, crate::Window)> {
         let block = Self::kernels(len, room, block)?;
-        if window == 0 || window % VIEW != 0 {
+        if window == 0 || window % VIEW != 0 || tables % VIEW != 0 {
             return Err(Error::new(
                 ErrorKind::InvalidInput,
                 "a window behind a pool is whole pieces",
             ));
         }
-        let (host, base) = host::Section::create_with_behind(len, room, window, block)?;
-        let behind = std::sync::Arc::new(Behind::new(window));
+        // Which memory is there is told behind the table, to whoever has the table.
+        let whole = match tables {
+            0 => 0,
+            tables => tables + Tables::ready_len(len),
+        };
+        let (mut host, base) = host::Section::create_with_behind(len, room, window + whole, block)?;
+        let tables = match tables {
+            0 => None,
+            // SAFETY: the placeholder that was made for all of them, which nothing else uses.
+            tables => Some(unsafe { Tables::behind(base, window, tables, whole) }?),
+        };
+        let behind = std::sync::Arc::new(Behind::new(window, tables));
         // SAFETY: the placeholder that was made for the window, which nothing else uses.
         let window = unsafe { crate::Window::behind(base, behind.clone()) };
+        if behind.tables().is_some() {
+            host.ready_behind(&behind)?;
+        }
         let pool = Self {
             behind: Some(behind),
             ..Self::over(host, len, room)
@@ -284,15 +303,28 @@ impl Pool {
     }
 
     /// How many bytes of addresses there are from the pool's first page to the end of all that the
-    /// kernel has there: the pool, its room for files, and the window where that lies behind them.
+    /// kernel has there: the pool, its room for files, and the window and the table where those lie
+    /// behind them.
     pub fn inside_len(&self) -> u64 {
         let len = self.len + self.room;
         #[cfg(windows)]
         let len = match &self.behind {
-            Some(behind) => len + behind.len(),
+            Some(behind) => len + behind.whole(),
             None => len.max(self.reach),
         };
         len
+    }
+
+    /// Where the window that lies behind the pool begins, counted from the pool's first page.
+    #[cfg(windows)]
+    pub(crate) fn window_at(&self) -> u64 {
+        self.len + self.room
+    }
+
+    /// What lies behind the pool in this process, which made it so.
+    #[cfg(windows)]
+    pub(crate) fn behind(&self) -> Option<&std::sync::Arc<Behind>> {
+        self.behind.as_ref()
     }
 
     /// How many bytes the piece that begins at `at` has: fewer than others only at the end of a
@@ -672,6 +704,12 @@ impl Pool {
         if let Some((start, own)) = self.behind.as_ref().and_then(|behind| behind.own()) {
             let from = self.len + self.room + start;
             shown.extend((own.shown().iter()).map(|&(at, lent)| (from + at, lent)));
+        }
+        // So is the table behind the window, which is lent to nobody.
+        if let Some(behind) = &self.behind {
+            let from = self.window_at() + behind.len();
+            let tables = behind.tables().map(Tables::shown).unwrap_or_default();
+            shown.extend(tables.into_iter().map(|at| (from + at, false)));
         }
         let mut held = Vec::new();
         for few in shown.chunks(crate::held::FEW) {

@@ -2,6 +2,7 @@
 //! and another process is given the window's own memory in pieces, as it is the pool's.
 #![cfg(windows)]
 
+use dsx_memory::table::Table;
 use dsx_memory::{Access, AddressSpace, Attach, Change, Memory, Peer, Pool, Window, PAGE, VIEW};
 use std::sync::Arc;
 use windows_sys::Win32::Foundation::{DuplicateHandle, DUPLICATE_SAME_ACCESS, HANDLE};
@@ -14,7 +15,7 @@ const BEHIND: u64 = LEN + ROOM;
 const MIB: u64 = 1 << 20;
 
 fn both(window: u64) -> (Pool, Window) {
-    Pool::for_kernel_with_window(LEN, ROOM, window, 1 << 20).unwrap()
+    Pool::for_kernel_with_window(LEN, ROOM, window, 0, 1 << 20).unwrap()
 }
 
 fn duplicate(handle: usize) -> usize {
@@ -126,6 +127,102 @@ fn x_fr33_another_process_is_given_the_windows_own_memory_in_pieces() {
     // A process that was opened without the window has no place for it.
     let without = Pool::open(pool.len()).unwrap();
     assert!(without.take(at).is_err());
+}
+
+#[test]
+fn x_fr33_a_table_behind_the_window_takes_what_is_in_use_of_it() {
+    let len = 3 * VIEW;
+    let (pool, window) = Pool::for_kernel_with_window(LEN, ROOM, 16 * VIEW, len, 1 << 20).unwrap();
+    let from = BEHIND + 16 * VIEW;
+    // Behind the table is one piece more, which says what is there of the pool.
+    assert_eq!(pool.inside_len(), from + len + VIEW);
+    assert!(Table::beside(&pool, len as usize + 1).is_err());
+    let table = Table::beside(&pool, len as usize).unwrap();
+    assert_eq!(table.address(), pool.address(from));
+    let page = PAGE as usize;
+    let at = |number: usize| table.address().wrapping_add(number * page).cast::<u64>();
+    assert!(pool.piece(from).is_none(), "nothing is there yet");
+
+    // Two pages of the second piece: the host sets no more aside.
+    let first = (VIEW / PAGE) as usize;
+    table.have(first * page, page).unwrap();
+    table.have((first + 5) * page, page).unwrap();
+    assert_eq!(table.promised(0), 2 * PAGE);
+    let place = from + VIEW;
+    assert!(pool.piece(from).is_none() && pool.piece(place + VIEW).is_none());
+    // SAFETY: the pages are there, and this test alone has the table.
+    unsafe {
+        assert_eq!(at(first).read_volatile(), 0);
+        at(first).write_volatile(7);
+        at(first + 5).write_volatile(8);
+    }
+    let there = Pool::open_with_window(pool.len(), pool.inside_len()).unwrap();
+    give(&pool, &there, place);
+    // SAFETY: the piece was just given, and the page is there.
+    let read = |place| unsafe { there.address(place).cast::<u64>().read_volatile() };
+    assert_eq!(read(place), 7);
+
+    // One goes, and is empty when it comes back. The other stays, also for who has the piece.
+    let (_, had) = pool.piece(place).unwrap();
+    // SAFETY: nobody touches the page before it is there again.
+    let gone = unsafe { table.let_go(first * page, page) }.unwrap();
+    assert_eq!(gone, [(place, had)]);
+    there.take(place).unwrap();
+    table.release(&gone).unwrap();
+    give(&pool, &there, place);
+    assert_eq!(read(place + 5 * PAGE), 8);
+    table.have(first * page, page).unwrap();
+    assert_eq!(read(place), 0);
+    // A page that came keeps its promise until its piece goes.
+    table.have((first + 6) * page, page).unwrap();
+    // SAFETY: as above.
+    let gone = unsafe { table.let_go((first + 6) * page, page) }.unwrap();
+    table.release(&gone).unwrap();
+    assert_eq!(table.promised(2 * PAGE), PAGE);
+
+    // The piece stays until every other process let go of it, and is the same if a page comes first.
+    // SAFETY: as above.
+    let gone = unsafe { table.let_go(first * page, 6 * page) }.unwrap();
+    assert!(pool.piece(place).is_some());
+    table.have(first * page, page).unwrap();
+    // SAFETY: the page is there.
+    unsafe { at(first).write_volatile(9) };
+    assert_eq!(read(place), 9);
+    table.release(&gone).unwrap();
+    assert!(pool.piece(place).is_some());
+    // SAFETY: as above.
+    let gone = unsafe { table.let_go(first * page, page) }.unwrap();
+    there.take(place).unwrap();
+    table.release(&gone).unwrap();
+    assert!(pool.piece(place).is_none());
+    assert_eq!(table.promised(0), 0);
+
+    // The window has its own memory beside it, and any of the three may go first.
+    window.own(0, VIEW).unwrap();
+    window.commit(0, VIEW).unwrap();
+    assert!(pool.piece(BEHIND).is_some());
+    drop(pool);
+    table.have(0, page).unwrap();
+    drop(window);
+    // SAFETY: the page is there.
+    unsafe { at(0).write_volatile(1) };
+}
+
+/// The kernel's code in another process asks which parts of the memory are there, as the kernel does.
+#[test]
+fn x_fr33_which_memory_is_there_is_told_behind_the_table() {
+    let (pool, _window) = Pool::for_kernel_with_window(LEN, ROOM, VIEW, VIEW, 1 << 20).unwrap();
+    let place = BEHIND + 2 * VIEW;
+    assert_eq!(pool.parts() as u64, pool.address(place) as u64);
+    let there = Pool::open_with_window(pool.len(), pool.inside_len()).unwrap();
+    give(&pool, &there, place);
+    // SAFETY: the piece was just given, and its first page is there.
+    let says = || unsafe { there.address(place).cast::<u64>().read_volatile() };
+    assert_eq!(says(), 0);
+    pool.commit(VIEW, PAGE).unwrap();
+    assert_eq!(says(), 2);
+    pool.discard(VIEW, VIEW).unwrap();
+    assert_eq!(says(), 0);
 }
 
 /// The maker takes a piece out of a process that has it, and the process goes on with its own books:

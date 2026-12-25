@@ -75,6 +75,12 @@ pub struct Entrance {
     pub enter: u64,
 }
 
+impl Entrance {
+    /// Where the 32-bit word of `struct hosted_door` is that is not 0 while the thread waits for the
+    /// lock of its queue of changes, or has it (`HOSTED_DOOR_TURN`).
+    pub const TURN: u64 = 200;
+}
+
 /// What the kernel's host does for the address spaces of the guest's processes. The kernel
 /// calls it from its own thread, with a space named by the number [`Spaces::open`] gave.
 pub trait Spaces: Sync {
@@ -202,6 +208,13 @@ pub trait Spaces: Sync {
         _operand: u32,
         _expected: u32,
     ) -> Option<u32> {
+        None
+    }
+
+    /// Reads the bytes from `address` of the memory of `thread`'s process into `bytes`, if the thread
+    /// left all of them with the call it is in, as it saw them when it made it. `None` when it has
+    /// nothing with that call, or not any more. The kernel knows that the page may be read.
+    fn input(&self, _thread: u64, _address: u64, _bytes: &mut [u8]) -> Option<bool> {
         None
     }
 
@@ -463,6 +476,39 @@ pub trait Spaces: Sync {
     /// What the host calls each time a guest process is gone, and its memory with it. The last one
     /// given holds. Never called on a host that refuses no memory.
     fn on_ended(&self, _ended: Box<dyn Fn() + Send + Sync>) {}
+
+    /// The process of `space`, which has none on the host yet, goes by `name`, that whoever made it
+    /// gave. `false` while the host asks which program it runs such a process from: what
+    /// [`Spaces::on_named`] gave is called once it knows, and the kernel asks again. One without a
+    /// program of its own is known too.
+    fn named(&self, _space: u64, _name: &str) -> bool {
+        true
+    }
+
+    /// What the host calls when it knows more of its programs. Called once, before the kernel
+    /// starts.
+    fn on_named(&self, _told: Box<dyn Fn() + Send + Sync>) {}
+
+    /// The process of the new `space` is to have a process of its own on the host, which
+    /// [`Spaces::thread_open`] asks for once its first thread is there. The program of the space
+    /// `maker` makes it, and it goes by `name`. The host may start one while the kernel copies the
+    /// maker. Whether one waits for the next that `maker` makes too: the kernel says then when that
+    /// one waits ([`Spaces::waits`]).
+    fn begins(&self, _space: u64, _maker: u64, _name: Option<&str>) -> bool {
+        false
+    }
+
+    /// The program of the space `maker` waits for something, and has no child that could end. Called
+    /// from inside the kernel's scheduler.
+    fn waits(&self, _maker: u64) {}
+
+    /// None of the kernel's processors has anything to do. Called from the last of them that ran out
+    /// of it.
+    fn rests(&self) {}
+
+    /// The host's memory runs `low`, or does no more. Called when that changes, on a host that says
+    /// so by itself.
+    fn memory_low(&self, _low: bool) {}
 
     /// Writes all the thread's registers: every one but [`ORIG_AX`], [`CS`] and [`SS`], which
     /// are the kernel's to say. Of a thread that was let go ([`Left::Away`]), which nobody can
@@ -1074,7 +1120,7 @@ const PAGE: u64 = dsx_memory::PAGE;
 impl Spaces for Recorded {
     fn begin(&self, memory: &Arc<Pool>) {
         if self.keeps_owners {
-            let _ = (self.owners).set((memory.clone(), Owners::new(memory.len())));
+            let _ = (self.owners).set((memory.clone(), Owners::beside(memory)));
         }
     }
 
@@ -1086,7 +1132,8 @@ impl Spaces for Recorded {
         // As in the calls below, nobody else of this process looks at an entry meanwhile.
         let _record = self.record();
         if let Some((_, owners)) = self.owners.get() {
-            owners.let_go(at, len);
+            // No process was given any of the table.
+            owners.free_pieces(&owners.let_go(at, len));
         }
     }
 

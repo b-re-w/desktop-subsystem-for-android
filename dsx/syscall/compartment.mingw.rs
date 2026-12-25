@@ -6,6 +6,7 @@
 #![allow(non_upper_case_globals)]
 
 use crate::counter::{host as counter, Counter, Unsure};
+use crate::packed::{bytes_of, bytes_of_mut, Packed};
 use crate::partition::{self, Ran};
 use crate::steps::Steps;
 use crate::x86_64::{Left, Reg, Value, TOP_TABLE, X64};
@@ -351,14 +352,9 @@ struct Saved([WHV_REGISTER_VALUE; REGISTERS.len()]);
 #[repr(C, align(16))]
 struct Aligned(WHV_REGISTER_VALUE);
 
-/// A thread's registers, as the hypervisor gives them.
-pub struct Registers {
-    values: Saved,
-    area: Vec<u8>,
-}
-
-// SAFETY: plain values, which any thread may read and write.
-unsafe impl Send for Registers {}
+/// A thread's registers while another thread has its processor: the values of [`REGISTERS`], and
+/// its extended state as the hypervisor gives it.
+pub struct Registers(Packed);
 
 // SAFETY: the partition runs code only in the memory it is given.
 unsafe impl partition::Hypervisor for Partition {
@@ -557,13 +553,25 @@ unsafe impl partition::Hypervisor for Partition {
     fn save(&self, index: u32) -> Result<Registers, Error> {
         let values = self.values(index)?;
         let area = self.area(index)?;
-        Ok(Registers { values, area })
+        // SAFETY: each value began as zeros and has 16 bytes that the hypervisor wrote.
+        Ok(Registers(Packed::of(&[
+            unsafe { bytes_of(&values.0) },
+            &area,
+        ])))
     }
 
     fn put(&self, index: u32, saved: &Registers) -> Result<(), Error> {
+        let mut values = Saved([WHV_REGISTER_VALUE::default(); REGISTERS.len()]);
+        let mut area = vec![0; saved.0.len() - size_of::<Saved>()];
+        // SAFETY: any 16 bytes are a value.
+        (saved.0).put_into(&mut [unsafe { bytes_of_mut(&mut values.0) }, &mut area]);
         // Before the area: they say which parts of it there are.
-        self.set_values(index, &saved.values)?;
-        self.set_area(index, &saved.area)
+        self.set_values(index, &values)?;
+        self.set_area(index, &area)
+    }
+
+    fn kept(saved: &Registers) -> usize {
+        saved.0.bytes()
     }
 
     fn run(&self, index: u32) -> Result<Ran<Left>, Error> {
@@ -610,7 +618,7 @@ unsafe impl partition::Hypervisor for Partition {
                         vector: exception.ExceptionType,
                         at,
                         ring0: context.VpContext.Cs.Selector & 3 == 0,
-                        instruction: [exception.InstructionBytes[0], exception.InstructionBytes[1]],
+                        instruction: std::array::from_fn(|at| exception.InstructionBytes[at]),
                         code: exception.ErrorCode,
                         address: exception.ExceptionParameter,
                     })
@@ -983,12 +991,16 @@ mod tests {
         };
         // The first may find how long an area is.
         for _ in 0..2 {
+            let area = hypervisor.area(held.index).unwrap();
+            assert!(area.len() >= 576);
+            assert_eq!(area.capacity(), area.len());
             let saved = hypervisor.save(held.index).unwrap();
-            assert!(saved.area.len() >= 576);
-            assert_eq!(saved.area.capacity(), saved.area.len());
+            // A thread that did nothing yet has few registers that are not zeros.
+            assert_eq!(saved.0.len(), size_of::<Saved>() + area.len());
+            let kept = <Partition as partition::Hypervisor>::kept(&saved);
+            assert!((1..1024).contains(&kept), "{kept} bytes");
             hypervisor.put(held.index, &saved).unwrap();
-            let again = hypervisor.area(held.index).unwrap();
-            assert_eq!(told(&again), told(&saved.area));
+            assert_eq!(told(&hypervisor.area(held.index).unwrap()), told(&area));
         }
     }
 
@@ -1096,17 +1108,11 @@ mod tests {
     /// Has the thread stand at the start of the kernel's code, in ring 0 and with the kernel's page
     /// tables, with `rbx` for the code to use.
     fn enter_kernel(thread: &crate::Thread, kernel: &Kernel, rbx: u64) {
-        let segment = |selector, attributes| {
-            Value::Segment(crate::x86_64::Segment {
-                selector,
-                attributes,
-            })
-        };
         thread
             .set(&[
                 (Reg::Cr3, Value::Word(crate::inside::TOP)),
-                (Reg::Cs, segment(0x08, 0xA09B)),
-                (Reg::Ss, segment(0x10, 0xC093)),
+                (Reg::Cs, Value::Segment(crate::x86_64::RING0_CODE)),
+                (Reg::Ss, Value::Segment(crate::x86_64::RING0_DATA)),
                 (Reg::Rip, Value::Word(kernel.base)),
                 (Reg::Rbx, Value::Word(rbx)),
             ])
@@ -1356,6 +1362,205 @@ mod tests {
             assert_eq!(word(data, STACK as usize - 8), 0x1B);
             assert_eq!(word(data, STACK as usize - 16), 0x60_0000);
             assert_eq!(word(data, STATE as usize) as u32, crate::door::USER);
+        });
+    }
+
+    /// Notes the second argument and the third, and returns.
+    fn notes_the_touch() -> Vec<u8> {
+        // mov rax, there; mov [rax], rsi; mov [rax + 8], rdx; ret
+        let mut code = vec![0x48, 0xB8];
+        code.extend((0x12_3456_0000u64 + DATA + LEFT).to_le_bytes());
+        code.extend([0x48, 0x89, 0x30, 0x48, 0x89, 0x50, 0x08, 0xC3]);
+        code
+    }
+
+    /// mov [rax], rbx; ud2
+    const TOUCHES: &[u8] = &[0x48, 0x89, 0x18, 0x0F, 0x0B];
+    const TOUCHED_AT: u64 = 0x50_0000;
+    const TOUCH: Exit = Exit::Memory {
+        address: TOUCHED_AT + 8,
+        write: true,
+        execute: false,
+    };
+
+    fn touching(thread: &mut crate::Thread) -> [u64; crate::x86_64::FRAME.len()] {
+        let mut frame = thread.frame().unwrap();
+        for (index, word) in frame.iter_mut().enumerate() {
+            if ![4, 16, 17, 18, 19].contains(&index) {
+                *word = 0x1000 + index as u64;
+            }
+        }
+        (frame[0], frame[17], frame[18], frame[19]) = (TOUCHED_AT + 8, 0x4D7, 0x7000, 0x8000);
+        thread.set_frame(&frame).unwrap();
+        assert_eq!(thread.run().unwrap(), TOUCH);
+        thread.frame().unwrap()
+    }
+
+    #[test]
+    fn x_fr33_a_touch_is_heard_by_the_kernels_code_and_the_thread_goes_on_with_the_page() {
+        with_door(
+            &notes_the_touch(),
+            TOUCHES,
+            |compartment, thread, _, data| {
+                let before = touching(thread);
+                assert!(thread.touches(TOUCHED_AT + 8, true, false).unwrap());
+                assert_eq!(thread.run().unwrap(), Exit::Touched);
+                // A write by a program's code to a page that is not there.
+                assert_eq!(word(data, LEFT as usize), 0b110);
+                assert_eq!(word(data, LEFT as usize + 8), TOUCHED_AT + 8);
+                assert_eq!(word(data, STATE as usize) as u32, crate::door::USER);
+                // It is no call.
+                assert_eq!(word(data, STACK as usize - 6 * 8), u64::MAX);
+                assert_eq!(word(data, STACK as usize - 5 * 8), before[16]);
+                let resumed = crate::x86_64::RESUME_FLAG;
+                let mut after = thread.frame().unwrap();
+                let mut expected = before;
+                after[17] &= !resumed;
+                expected[17] &= !resumed;
+                assert_eq!(after, expected);
+
+                let mut page = Pages::new(PAGE as usize);
+                let memory = page.bytes_mut().as_mut_ptr();
+                // SAFETY: the page is taken away again before it goes.
+                unsafe {
+                    compartment.attach(TOUCHED_AT, memory, PAGE as usize, Access::READ_WRITE)
+                }
+                .unwrap();
+                assert_eq!(thread.run().unwrap(), RETURNED);
+                compartment.detach(TOUCHED_AT, PAGE as usize).unwrap();
+                assert_eq!(word(&page, 8), before[3]);
+            },
+        );
+    }
+
+    #[test]
+    fn x_fr33_a_thread_stopped_as_it_tells_of_a_touch_is_told_as_stopped_at_its_own_code() {
+        with_door(
+            &notes_the_touch(),
+            TOUCHES,
+            |compartment, thread, _, data| {
+                let before = touching(thread);
+                assert!(thread.touches(TOUCHED_AT + 8, true, false).unwrap());
+                compartment.stop(thread.place()).unwrap();
+                assert_eq!(thread.run().unwrap(), Exit::Stopped);
+                assert_eq!(word(data, LEFT as usize + 8), TOUCHED_AT + 8);
+                let after = thread.frame().unwrap();
+                assert_eq!((after[16], after[4]), (before[16], before[4]));
+                // The touch is over: it comes again as a new one.
+                assert_eq!(thread.run().unwrap(), TOUCH);
+            },
+        );
+    }
+
+    /// Stops come at any instruction of the way in, of the kernel's code and of the way back. Each is
+    /// told once, and none costs the thread its touch or its registers.
+    #[test]
+    fn x_fr33_a_stop_anywhere_on_the_way_of_a_touch_leaves_the_thread_whole() {
+        with_door(
+            &notes_the_touch(),
+            TOUCHES,
+            |compartment, thread, _, data| {
+                let mut before = touching(thread);
+                before[17] &= !crate::x86_64::RESUME_FLAG;
+                let place = thread.place();
+                let (sender, receiver) = std::sync::mpsc::channel();
+                std::thread::scope(|threads| {
+                    threads.spawn(move || {
+                        while receiver.recv().is_ok() {
+                            compartment.stop(place).unwrap();
+                        }
+                    });
+                    let (mut heard, mut stopped) = (0, 0);
+                    while heard < 500 {
+                        sender.send(()).unwrap();
+                        assert!(thread.touches(TOUCHED_AT + 8, true, false).unwrap());
+                        let exit = loop {
+                            match thread.run().unwrap() {
+                                // It goes on where it was.
+                                Exit::KernelStopped => {}
+                                exit => break exit,
+                            }
+                        };
+                        match exit {
+                            Exit::Touched => heard += 1,
+                            Exit::Stopped => (heard, stopped) = (heard + 1, stopped + 1),
+                            exit => panic!("{exit:?}"),
+                        }
+                        let mut after = thread.frame().unwrap();
+                        after[17] &= !crate::x86_64::RESUME_FLAG;
+                        assert_eq!(after, before);
+                        assert_eq!(word(data, STATE as usize) as u32, crate::door::USER);
+                        assert_eq!(word(data, LEFT as usize + 8), TOUCHED_AT + 8);
+                        // The next touch is the instruction's own, whatever stops are still to come.
+                        while match thread.run().unwrap() {
+                            Exit::Stopped => true,
+                            exit => {
+                                assert_eq!(exit, TOUCH);
+                                false
+                            }
+                        } {}
+                    }
+                    assert!(stopped > 0);
+                    drop(sender);
+                });
+            },
+        );
+    }
+
+    /// The kernel's code is stopped and then needs the kernel's process, which goes on with it. The
+    /// thread hears of the stop on its next way back, also when that is one of a touch.
+    #[test]
+    fn x_fr33_a_stop_that_is_owed_is_told_after_the_next_touch() {
+        // mov rax, there; inc qword [rax]; cmp dword [rax], 1; jne over; ud2; over: ret
+        let mut fails_once = vec![0x48, 0xB8];
+        fails_once.extend((0x12_3456_0000u64 + DATA + LEFT).to_le_bytes());
+        fails_once.extend([
+            0x48, 0xFF, 0x00, 0x83, 0x38, 0x01, 0x75, 0x02, 0x0F, 0x0B, 0xC3,
+        ]);
+        with_door(&fails_once, TOUCHES, |compartment, thread, _, data| {
+            let frame = touching(thread);
+            assert!(thread.touches(TOUCHED_AT + 8, true, false).unwrap());
+            compartment.stop(thread.place()).unwrap();
+            let exit = loop {
+                match thread.run().unwrap() {
+                    Exit::KernelStopped => {}
+                    exit => break exit,
+                }
+            };
+            assert!(
+                matches!(exit, Exit::KernelFault { vector: 6, .. }),
+                "{exit:?}"
+            );
+            assert!(thread.left_words(0, 0).unwrap().is_some());
+            thread.set_frame(&frame).unwrap();
+            assert_eq!(thread.run().unwrap(), TOUCH);
+            assert!(thread.touches(TOUCHED_AT + 8, true, false).unwrap());
+            assert_eq!(thread.run().unwrap(), Exit::Stopped);
+            assert_eq!(word(data, LEFT as usize), 2);
+        });
+    }
+
+    /// What is left of a touch when the kernel's process goes on with it is nothing of the thread's
+    /// next call.
+    #[test]
+    fn x_nfr7_a_touch_that_the_kernels_process_took_over_is_none_of_the_compartments() {
+        // test rsi, rsi; jz over; ud2; over: ret
+        const FAILS: &[u8] = &[0x48, 0x85, 0xF6, 0x74, 0x02, 0x0F, 0x0B, 0xC3];
+        with_door(FAILS, TOUCHES, |_, thread, kernel, _| {
+            let mut frame = touching(thread);
+            assert!(thread.touches(TOUCHED_AT + 8, true, false).unwrap());
+            let exit = thread.run().unwrap();
+            assert!(
+                matches!(exit, Exit::KernelFault { vector: 6, .. }),
+                "{exit:?}"
+            );
+            let words = thread.left_words(0, 0).unwrap().unwrap();
+            assert_eq!(words[16], kernel.base + 5);
+            assert_eq!(words[20..], [0x7000, 0x8000]);
+            // Behind the touch, at the program's end.
+            frame[16] += 3;
+            thread.set_frame(&frame).unwrap();
+            assert_eq!(thread.run().unwrap(), RETURNED);
         });
     }
 

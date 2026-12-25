@@ -34,6 +34,11 @@
 //!   copied, the page is read-only: a thread that writes it meanwhile waits for the kernel, as
 //!   one that touches a page in the middle of a change does on every host.
 //!
+//! - A copy of one of the process's own pages is made in the scratch area too, and goes over the
+//!   guest address with one `mremap` when the next change maps it, which is nearly always so: a
+//!   collector of garbage moves what it keeps that way, page after page. One that is not mapped
+//!   next goes onto the shelf.
+//!
 //! The host's own page tables are the truth for every thread of the process, so no thread has
 //! anything to forget, and applying changes needs nothing more once the calls return.
 //!
@@ -311,6 +316,13 @@ pub struct AddressSpace {
     files: *mut u32,
     // The numbers below this one are all a file was ever given as.
     files_given: u32,
+    // Whether the scratch area is private memory that may be written and holds no page but
+    // `copied`, and the page of it that the next copy is made in.
+    scratch_open: bool,
+    scratch_next: u64,
+    // A copy that is still where it was made: its place in the pool, and that address. Only
+    // between two changes of one pass.
+    copied: Option<(u64, u64)>,
 }
 
 // SAFETY: the room's memory is the value's own, reached only through `&self` and `&mut self`.
@@ -379,6 +391,9 @@ impl AddressSpace {
             parked: Ranges(unsafe { Book::new(part(parts.parked), owns) }),
             files: part(parts.files).cast(),
             files_given: 0,
+            scratch_open: false,
+            scratch_next: 0,
+            copied: None,
         })
     }
 
@@ -471,6 +486,11 @@ impl AddressSpace {
             if !change.valid(self.pool.len()) {
                 return Err(ErrorKind::InvalidData.into());
             }
+            let mapped = matches!(change, Change::MapOwn { pages: 1, at, .. }
+                if self.copied.is_some_and(|(copied, _)| copied == at));
+            if !mapped {
+                self.shelve_copied()?;
+            }
             match change {
                 Change::Map {
                     guest,
@@ -501,11 +521,13 @@ impl AddressSpace {
                     guest, pages, at, ..
                 } => self.home(guest, pages, at)?,
                 Change::Drop { pages, at, .. } => self.drop_own(at, pages)?,
+                Change::Copy { at, from } => self.copy_own(at, from)?,
                 // Every page of the pool is reached through the pool's file: there are no pieces.
                 Change::Give { .. } | Change::Take { .. } => {}
             }
         }
-        Ok(())
+        // The kernel's process looks for it on the shelf from here on.
+        self.shelve_copied()
     }
 
     /// Lets go of everything: nothing of the guest is mapped any more, and the process's own
@@ -687,6 +709,26 @@ impl AddressSpace {
     /// Has the process's own pages of `run` be at `start`, where nothing else of its own is.
     fn place_own(&mut self, start: u64, run: Run) -> Result<()> {
         let prot = protection(run.access);
+        if let Some((_, from)) = (self.copied).take_if(|(at, _)| *at == run.at && run.pages == 1) {
+            let open = libc::PROT_READ | libc::PROT_WRITE;
+            // SAFETY: the copy is in the scratch area, which is the address space's and keeps an
+            // empty mapping. The page takes its access along, so no thread writes one at `start`
+            // that it may only read.
+            unsafe {
+                if prot != open {
+                    protect(from, PAGE, prot)?;
+                }
+                move_pages(from, PAGE, start, true)?;
+                if prot != open {
+                    protect(from, PAGE, open)?;
+                }
+            }
+            let place = Place::Guest {
+                guest: start,
+                parked: false,
+            };
+            return self.owned.put(run.at, 1, place);
+        }
         let mut next = run.at;
         while let Some((at, pages, place)) = self.owned.part_from(run.at, run.pages, next) {
             next = at + pages * PAGE;
@@ -917,6 +959,74 @@ impl AddressSpace {
         self.owned.cut(at, pages)
     }
 
+    /// Copies the process's own page at `from` in the pool to the one at `at`, which is new, in the
+    /// scratch area: the change that maps it takes it from there.
+    fn copy_own(&mut self, at: u64, from: u64) -> Result<()> {
+        // A page the process has of its own there already has the other's bytes after.
+        self.drop_own(at, 1)?;
+        if !self.scratch_open {
+            // SAFETY: the scratch area is the address space's; fresh private memory replaces it.
+            unsafe {
+                map_fixed(
+                    self.room.scratch(),
+                    SCRATCH,
+                    libc::PROT_READ | libc::PROT_WRITE,
+                    libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+                    -1,
+                    0,
+                )?
+            };
+            self.scratch_open = true;
+        }
+        // One after the other: copies that go side by side to the guest's addresses are then one
+        // mapping of the host's, and not one for each page.
+        let to = self.room.scratch() + self.scratch_next * PAGE;
+        self.scratch_next = (self.scratch_next + 1) % SCRATCH_PAGES;
+        let copy = |from: *const u8| {
+            // SAFETY: a page of the process's own that may be read here, and one of the scratch
+            // area, which nothing else uses.
+            unsafe { std::ptr::copy_nonoverlapping(from, to as *mut u8, PAGE as usize) }
+        };
+        let place = (self.owned.within_from(from, 1, from)).map(|(.., place)| place);
+        match place {
+            // The process was told of it and never had it: it is zeros, as an empty page is.
+            None => {}
+            Some(Place::Guest { guest, parked }) => {
+                let access = (self.runs.holding(guest)).map(|(_, run)| run.access);
+                let now = match access {
+                    Some(access) if !parked => protection(access),
+                    _ => libc::PROT_NONE,
+                };
+                let readable = now & libc::PROT_READ != 0;
+                // SAFETY: the guest's addresses, where the process's own page is.
+                unsafe {
+                    if !readable {
+                        protect(guest, PAGE, libc::PROT_READ)?;
+                    }
+                    copy(guest as *const u8);
+                    if !readable {
+                        protect(guest, PAGE, now)?;
+                    }
+                }
+            }
+            Some(Place::Shelf) => copy(self.shelf.address(from)),
+            // SAFETY: a page of the scratch area, which nothing else uses.
+            Some(Place::Pool) => unsafe { self.pool.read_to(from, to as *mut u8, PAGE)? },
+        }
+        self.copied = Some((at, to));
+        Ok(())
+    }
+
+    /// Moves a copy that no change mapped onto its place on the shelf.
+    fn shelve_copied(&mut self) -> Result<()> {
+        let Some((at, from)) = self.copied.take() else {
+            return Ok(());
+        };
+        // SAFETY: the copy is in the scratch area, which is the address space's.
+        unsafe { self.shelf.put(from, at, PAGE)? };
+        self.owned.put(at, 1, Place::Shelf)
+    }
+
     /// Moves the pool's pages from `at` into the process's own memory, with what is in them.
     /// Those that are mapped from the pool at `guest` are the process's own there after; the
     /// others go onto their places on the shelf.
@@ -941,6 +1051,8 @@ impl AddressSpace {
                 .map(|(_, run)| (to, run.access))
         };
         let scratch = self.room.scratch();
+        // Its pages take the access of where they go, and are fresh memory again for the next.
+        self.scratch_open = false;
         let mut chunk = at;
         while chunk < at + pages * PAGE {
             let len = SCRATCH.min(at + pages * PAGE - chunk);

@@ -7,7 +7,7 @@
 
 use super::{Failure, Process};
 use dsx_memory::Pool;
-use dsx_syscall::{Compartment, Exit, SyscallTrap, Thread};
+use dsx_syscall::{Channel, Compartment, Exit, SyscallTrap, Thread};
 
 /// The process's compartment.
 pub(super) fn compartment(_kernel: &[u64; crate::start::KERNEL]) -> Result<Compartment, Failure> {
@@ -49,7 +49,8 @@ impl Inside {
     pub(super) fn left(
         &mut self,
         _process: &Process,
-        _thread: &Thread,
+        _channel: &Channel,
+        _thread: &mut Thread,
         exit: Exit,
     ) -> Result<Next, Failure> {
         Ok(Next::Left(exit))

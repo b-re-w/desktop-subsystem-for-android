@@ -147,7 +147,7 @@ that builds their paths. The settings app and the installer follow the same layo
 | `settings\` | the settings users change in DSA Settings, and widget placements |
 | `logs\` | `dsa-hostd.log`, each user's Android console, `android-<SID>.log` (what the kernel prints, at most 2 MiB a boot), and `virtualization-fix.log` (what `dsa virtualization fix` changed) |
 | `tmp\` | a folder of its own for each start of a kernel, with the boot's first files, which hold the boot's secret; it goes once the kernel has read them. SYSTEM and Administrators only, and each start's kernel is let into its own folder alone |
-| `kernel-disks\` | the uncompressed copy of the current image's system disk, `<version>.img`, which the kernel boots from (see "The system disk" below); SYSTEM writes, users read |
+| `kernel-disks\` | the system disk of each image, `<version>.img`, uncompressed, which the kernel boots from (see "The system disk" below); SYSTEM writes, users read |
 | `users\<SID>\` | what the service writes for each user: `addons\addons.vhd`, in a folder of its own that the kernel is let into, the add-ons the user installed (the Google apps, an ARM translation package), with a change waiting in `addons.vhd.next` for the next start of Android, `verified-boot.json`, the hashes of the image files it checked, and `crash\`, what is kept of the boots of their Android that ended (below). SYSTEM and Administrators write, the user reads |
 
 | Each user (`%LOCALAPPDATA%\DSA`) | |
@@ -178,7 +178,7 @@ and each app's AppUserModelID, and each app's entry in the user's list of instal
   `users\<SID>\zram-backing.vhd`, and the same two disks beside a disk kept under `data_dir`.
   What is not there is not looked for again until the next start.
 - Uninstalling removes the image store, the downloaded setup files, the settings, the logs,
-  the `tmp` folder and the `kernel-disks\` copies of the system disk (`dsa-hostd
+  the `tmp` folder and the system disks in `kernel-disks\` (`dsa-hostd
   remove-images`, `remove-updates` and `remove-machine-data`). For every user, signed in or
   not, it removes everything in their DSA folder except their Android data: `kernel-disk\`,
   `android.vhdx` with the records kept with it (`android.image-version`,
@@ -489,18 +489,38 @@ after two minutes. `"keep_window_manager": false` turns this off.
 - Without a GPU device, the windows still open and close with their tasks but stay
   empty, and the log says why.
 
-### Each app's window program
+### Each app's own programs
 
-Task Manager and the taskbar group windows by program, and take the program's name and
-icon from its file. So each Android app gets its own copy of `dsa-app-window.exe`, which is
-installed beside the window manager:
+Task Manager, the taskbar and the firewall go by the file a program runs from. So each Android
+app runs from files of its own name, one for its windows, one for its processes, and one that both
+are children of:
 
-- The copy is `%LOCALAPPDATA%\DSA\apps\<package>.exe`, for example
-  `com.android.settings.exe`. Its version information names the app and its icon is the
-  app's launcher icon, both as Android gives them, so Settings shows as Settings, with its
-  own icon and its own taskbar button. `<package>.json` beside it records what it was made
-  from; a copy is made again when DSA is updated or the app's name or icon changes, once
-  its windows are closed.
+```text
+<DSA>\apps\<user>\<package>\<App>.exe            dsa-app-window.exe
+<DSA>\apps\<user>\<package>\process\<App>.exe    dsa-process.exe
+<DSA>\apps\<user>\<package>\group\<App>.exe      dsa-app.exe
+<DSA>\apps\<user>\<package>\en-US\<App>.exe.mui  the app's name and icon
+```
+
+- Each is a further name (a hard link) of the program DSA installed, not a copy: it takes no
+  room, its signature holds, and Windows loads one file for all apps. The app's name and icon are
+  in the resource file beside it, which Windows reads in place of the program's own.
+- The service makes them, as only administrators may write in DSA's folder. It does so when
+  Android says an app is installed, apps that no launcher lists included, and again when the app's
+  name or icon changes or DSA is updated. They go with the app. `made.json` beside them records
+  what they were made from.
+- Each app's processes have firewall rules of their own: connections from private networks are
+  let in, those from public and domain networks are not. They are made once and are the user's to
+  change from then on.
+- Task Manager shows a process with its parent when both have one name, so an app's window and
+  processes are children of `dsa-app.exe` under the app's name, and are one row. The service
+  starts it with the app's first process or window and ends it with the last one; an app that does
+  not run has none. It only waits, and takes about 0.3 MiB of its own. "End task" on the row ends
+  the app as Android expects: its window closes, and its processes end.
+- When the user ends only that parent (from the Details page, say), the app goes on. Its next
+  process gets a new parent, so the app may have two rows until its earlier processes end.
+- A process of Android's own runs from `dsa-process.exe` itself, and so does an app's when its
+  files cannot be made; the service's log says why.
 - The window manager starts it when the app's first task appears. It connects to the
   window manager over the pipe `\\.\pipe\dsa-wm-<session>`, which only the signed-in user
   may open, and checks the window manager runs as the same user before it says anything.
@@ -519,11 +539,11 @@ installed beside the window manager:
   has a window host already, that one gets the app and this program ends, so an app never
   has two. If Android does not start, a message box says why. It writes its messages to
   `%LOCALAPPDATA%\DSA\logs\dsa-app-window.log`.
-- Every copy takes the app's own AppUserModelID, `Thisisthepy.DSA.<package>`, the one its Start menu
+- Every app's window program takes the app's own AppUserModelID, `Thisisthepy.DSA.<package>`, the one its Start menu
   shortcut carries, so the taskbar groups each app's windows on a button of its own with
   the app's icon, and pinning that button pins the shortcut.
-- Uninstalling DSA removes the copies with the rest of the user's DSA folder, and the Start
-  menu shortcuts that open them (see below), in every profile.
+- Uninstalling DSA removes the programs of every user's apps with their firewall rules, and
+  the Start menu shortcuts that open them (see below), in every profile.
 - The renderer runs on the GPU that drives the primary monitor, so frames never cross
   from one GPU to another and a laptop's discrete GPU stays asleep. The renderer uses one
   GPU, so a window on a monitor that another GPU drives is still rendered there, and
@@ -537,7 +557,7 @@ menu, so Windows search finds it by name and opens it, even while Android is sto
 
 - The agent tells the host which apps it has when its channel connects and whenever one is
   installed, updated or removed. The service keeps the list per user, also while Android is
-  stopped, and the window manager makes each app's window program and its shortcut from it.
+  stopped, makes each app's programs from it, and the window manager makes the shortcuts.
 - The shortcut is `%APPDATA%\Microsoft\Windows\Start Menu\Programs\<Label>.lnk`, named and
   drawn as the app. It runs the app's window program with `--package <package>` and carries
   the app's AppUserModelID.
@@ -548,8 +568,7 @@ menu, so Windows search finds it by name and opens it, even while Android is sto
   (`Clock (com.example.clock).lnk`). The window manager records the shortcuts it made in
   `%LOCALAPPDATA%\DSA\start-menu.json` and only ever changes or removes those, so a shortcut
   it did not make is never touched.
-- When an app is removed from Android, its shortcut goes, and so does its window program
-  once it no longer runs.
+- When an app is removed from Android, its shortcut goes, and so do its programs.
 - Uninstalling DSA removes the shortcuts the note names in each profile's default Start
   menu folder (`dsa-hostd remove-user-data`). A Start menu moved elsewhere by folder
   redirection keeps its shortcuts, because the uninstaller cannot read another user's
@@ -887,11 +906,11 @@ on`) freezes it after 30 minutes in Doze, or after `freeze_after_minutes` from
 `dsa memory` shows how much memory the user's Android takes. On the host: Android's kernel
 (`dsa-kernel.exe`) and each of its processes (`dsa-process.exe`), which hold the guest's
 memory as their own and are listed as `vm`, then `dsa-wm`, the graphics renderer, each app
-window, the settings app while it is open, and the service, each as resident memory (what Task
-Manager shows), private working set and committed memory. Inside Android, from the report the
-agent sends: memory in use, page cache, app memory, swap, and the processes with the largest
-proportional set size. The service asks Android for a fresh report first, so the command takes
-a moment.
+window and what groups each app's processes (`app group`), the settings app while it is open, and
+the service, each as resident memory (what Task Manager shows), private working set and committed
+memory. Inside Android, from the report the agent sends: memory in use, page cache, app memory,
+swap, and the processes with the largest proportional set size. The service asks Android for a
+fresh report first, so the command takes a moment.
 
 ```text
 Host: 820 MiB in all
@@ -933,20 +952,26 @@ What keeps the number small:
 ### The system disk
 
 The published images compress their read-only partitions, which keeps each download under
-GitHub's 2 GiB a file, and a compressed file cannot be mapped. So after an image is installed
-or downloaded and checked, the service makes the disk the kernel boots from itself, on the PC:
-a copy of the image's `system.vhdx` with every erofs partition uncompressed, as a raw disk, in
-the machine's `kernel-disks\<version>.img`. It runs in the background at Windows' lowest
-priority, resumes where a stopped run left off, and logs its progress. Copies of images that
-are not the current one are removed.
+GitHub's 2 GiB a file, and a compressed file cannot be mapped. So the disk the kernel boots
+from is made on the PC, once: the image's `system.vhdx` with every erofs partition
+uncompressed, as a raw disk, in the machine's `kernel-disks\<version>.img`. The compressed disk
+is removed then, and `system.place.json` in the image's folder says where its disk is, so each
+image has one system disk on the PC. The disk goes when its image does; the image before the
+current one keeps its own for as long as Android may go back to it.
 
-- The copy is checked, not trusted: the image build makes the same copy and records its
-  SHA-256 in `image.json`, which the signed release list covers, and the service compares the
-  copy with it before a boot uses it. A copy that does not match is made again.
+- The installer makes it for the image it brings, before the service starts (`dsa-hostd
+  ready-image`). For a downloaded image the service does, in the background at Windows' lowest
+  priority, before the image becomes the current one. So no start of Android waits for it. A run
+  that was stopped is resumed, and one that a start does wait for uses several threads.
+- The disk is checked, not trusted: the image build makes the same one and records its SHA-256
+  in `image.json`, which the signed release list covers, and the service compares the disk with
+  it before the first start of Android in each of its runs. A disk that does not match is not
+  booted: the service says why, removes the image and downloads it again, also where updates
+  are turned off, since there is no image to start. Apps and their data stay. Repairing DSA in
+  Windows' settings brings the installer's image back without a download.
 - The host is the guest's bootloader: before each start it checks the image's first files and
-  the copy it is about to boot, and tells the guest how it was booted. The kernel reads nothing
-  but the copy, so a start waits for the copy to be made, and a copy that does not pass stops
-  the start.
+  the disk it is about to boot, and tells the guest how it was booted. The kernel reads nothing
+  but that disk.
 - Only SYSTEM writes the folder. Users read it, since each user's kernel opens the copy as that
   user, read only, and administrators may read and delete it.
 

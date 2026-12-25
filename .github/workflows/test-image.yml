@@ -1430,6 +1430,11 @@ jobs:
           cargo rustc --release -p dsa-host-kernel --bin dsa-process --features dsx-process/settle-dump -- -C target-feature=+crt-static
           mkdir -p ../../.scratch/kernel-boot/kernel-programs
           cp target/release/{dsa-kernel,dsa-process}.exe ../../.scratch/kernel-boot/kernel-programs/
+          # What an app's processes are children of is beside the service, and built as the installer
+          # builds it. The program of the processes themselves is the one beside the kernel's.
+          cargo rustc --release -p dsa-host-group --bin dsa-app -- -C panic=abort -C opt-level=s \
+            -C link-arg=-ENTRY:start -C link-arg=-NODEFAULTLIB -C link-arg=-SUBSYSTEM:WINDOWS
+          cp target/release/dsa-app.exe ../../.scratch/kernel-boot/programs/
 
       # Dozen (Mesa's Vulkan on Direct3D 12) over WARP, not Lavapipe: SurfaceFlinger makes an EGL
       # image of every buffer, which needs ANGLE's EGL_ANDROID_image_native_buffer, which needs the

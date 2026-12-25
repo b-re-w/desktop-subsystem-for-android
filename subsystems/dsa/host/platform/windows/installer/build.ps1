@@ -183,12 +183,16 @@ try {
     # of the host's: there is one such process for every process of Android's.
     cargo rustc --release --target $rustTarget -p dsa-host-kernel --bin dsa-process -- -C target-feature=+crt-static
     if ($LASTEXITCODE -ne 0) { throw "cargo rustc of dsa-process for $rustTarget failed" }
+    # What an app's processes are children of does nothing but wait, and there is one for each app
+    # that runs. It has no runtime at all, and begins at its own function.
+    cargo rustc --release --target $rustTarget -p dsa-host-group --bin dsa-app -- -C panic=abort -C opt-level=s -C link-arg=/ENTRY:start -C link-arg=/NODEFAULTLIB -C link-arg=/SUBSYSTEM:WINDOWS
+    if ($LASTEXITCODE -ne 0) { throw "cargo rustc of dsa-app for $rustTarget failed" }
 } finally {
     Remove-Item Env:DSX_GFX_BACKEND_DIR -ErrorAction SilentlyContinue
     Pop-Location
 }
 $built = Join-Path $dsa "target\$rustTarget\release"
-foreach ($program in @("dsa-hostd.exe", "dsa-wm.exe", "dsa-tray.exe", "dsa-gfx.exe", "dsa-app-window.exe", "dsa.exe", "dsa-kernel.exe", "dsa-process.exe")) {
+foreach ($program in @("dsa-hostd.exe", "dsa-wm.exe", "dsa-tray.exe", "dsa-gfx.exe", "dsa-app-window.exe", "dsa.exe", "dsa-kernel.exe", "dsa-process.exe", "dsa-app.exe")) {
     Copy-Item (Join-Path $built $program) $stage
 }
 # dsa-portable.exe is not in the package: the release packs it with setup.exe into the

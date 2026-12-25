@@ -31,6 +31,7 @@ use std::time::{Duration, Instant};
 
 use dsa_host_core::android_api::AndroidService;
 use dsa_host_core::android_settings::AndroidOptionsOf;
+use dsa_host_core::backup::FileAccess;
 use dsa_host_core::device_identity::{BootIdentity, FileDeviceIdentities, ImageBuild};
 use dsa_host_core::diagnostics::HostFile;
 use dsa_host_core::direct_mapped_disk::DirectMappedImages;
@@ -57,11 +58,12 @@ use dsa_host_core::vsock_ports::device;
 use dsa_host_core::window_manager::WindowManagerKeeper;
 use dsa_transport::Stop;
 use dsx_files::guest_view::Guests as GuestFiles;
+use dsx_files::user_rights::Rights;
 
 use crate::compositor::log::PerformanceCounterClock;
 use crate::guest_address;
 use crate::guest_listener::GuestBoundListener;
-use crate::host_config::{local_app_data, HostConfig};
+use crate::host_config::{local_app_data, HostConfig, UserGuest};
 use crate::host_memory::WindowsHostMemory;
 use crate::https::{UrlFetch, WinHttpFetch};
 use crate::kernel_process::KernelGuest;
@@ -153,53 +155,28 @@ pub fn host_logs_of(config: &HostConfig, sid: &str) -> Vec<HostFile> {
     };
     if let Some(log) = &config.log_file {
         for (name, path) in with_old_copy("host/dsa-hostd.log", log.clone()) {
-            files.push(HostFile {
-                name,
-                path,
-                only_user: Some(sid.to_string()),
-            });
+            files.push(HostFile::open(name, &path, Some(sid.to_string())));
         }
     }
     let user_root = crate::paths::user_root_of(sid).ok();
-    // A log in the user's own folder is checked as the user (and never through a link or a
-    // hard link), so the service does not open what the user pointed a link at.
-    let plain_in_user_root = |path: &Path| -> bool {
-        let Some(root) = user_root
-            .as_ref()
-            .filter(|root| crate::safe_fs::is_below(path, root.dir()))
-        else {
-            return true;
-        };
-        if std::fs::symlink_metadata(root.dir()).is_err() {
-            return true;
-        }
-        let check = || -> bool {
-            if crate::safe_fs::guard_below(root.dir(), root.dir()).is_err() {
-                return false;
-            }
-            if let Some(folder) = path.parent() {
-                if std::fs::symlink_metadata(folder).is_err() {
-                    return true;
-                }
-            }
-            crate::safe_fs::guard_files(root.dir(), &[path]).is_ok()
-        };
-        crate::safe_fs::as_user(sid, check).unwrap_or_else(|_| check())
+    let theirs = |path: &Path| {
+        (user_root.as_ref()).is_some_and(|root| crate::safe_fs::is_below(path, root.dir()))
+    };
+    let open = |name: String, path: &Path| match theirs(path) {
+        true => HostFile {
+            name,
+            file: open_as(sid, path),
+            only_user: None,
+        },
+        false => HostFile::open(name, path, None),
     };
     if let Ok(user) = config.user_guest(sid) {
         for (name, path) in dsa_host_core::console_log::diagnostic_files(&user.console.path) {
-            if plain_in_user_root(&path) {
-                files.push(HostFile {
-                    name: name.into(),
-                    path,
-                    only_user: None,
-                });
-            }
+            files.push(open(name.into(), &path));
         }
     }
     if let Ok(folder) = crash_folder(config, sid) {
-        let records = Records::new(folder, None).files();
-        files.extend((records.into_iter()).filter(|file| plain_in_user_root(&file.path)));
+        files.extend(Records::new(folder, None).files_opened_by(open));
     }
     if let Some(root) = &user_root {
         let logs = with_old_copy("host/dsa-wm.log", root.window_manager_log())
@@ -213,16 +190,32 @@ pub fn host_logs_of(config: &HostConfig, sid: &str) -> Vec<HostFile> {
                 root.renderer_color_buffers(),
             )]);
         for (name, path) in logs {
-            if plain_in_user_root(&path) {
-                files.push(HostFile {
-                    name,
-                    path,
-                    only_user: None,
-                });
-            }
+            files.push(open(name, &path));
         }
     }
     files
+}
+
+/// Opens the file at `path`, in the folder of the user `sid`, to read it for them: with their own
+/// rights, or one they may read when they are not signed in. A link or a file with another name is
+/// refused.
+fn open_as(sid: &str, path: &Path) -> std::io::Result<std::fs::File> {
+    use windows_sys::Win32::Storage::FileSystem::FILE_READ_DATA;
+    let open = || crate::safe_fs::open_to_read(path);
+    let opened = crate::safe_fs::as_user(sid, open).unwrap_or_else(|_| {
+        let Some(file) = open()? else {
+            return Ok(None);
+        };
+        match Rights::of(sid)?.allow(&file, FILE_READ_DATA)? {
+            true => Ok(Some(file)),
+            false => Err(format!("{sid} may not read {}", path.display())),
+        }
+    });
+    match opened {
+        Ok(Some(file)) => Ok(file),
+        Ok(None) => Err(std::io::ErrorKind::NotFound.into()),
+        Err(why) => Err(std::io::Error::other(why)),
+    }
 }
 
 /// The system services the host gives the user's Android: the backup of its apps' data in
@@ -282,17 +275,12 @@ fn serve_host_services(
             let prepare = Arc::new(move |folder: &Path| {
                 crate::folder_access::prepare_backup_folder(folder, &owner)
             });
-            let access_owner = sid.to_string();
-            let access: dsa_host_core::backup::FileAccess =
-                Arc::new(move |work: &mut dyn FnMut()| {
-                    crate::safe_fs::as_user(&access_owner, work)
-                });
             let made_on = crate::computer_identity::computer_name();
             session.serve_backup(Arc::new(
                 BackupService::new(folder, keys, &made_on)
                     .with_switch(switch)
                     .with_prepare(prepare)
-                    .with_file_access(access),
+                    .with_file_access(rights_of(sid)),
             ));
         }
         Err(why) => eprintln!("{sid}: backup: the user's backups cannot be kept: {why}"),
@@ -304,6 +292,18 @@ fn serve_host_services(
     session.serve_passkeys(Arc::new(PasskeyService::new(Arc::new(
         crate::https::WinHttpsGet::default(),
     ))));
+}
+
+/// Work on files with the rights of the user `sid`, who must be signed in.
+fn rights_of(sid: &str) -> FileAccess {
+    let sid = sid.to_owned();
+    Arc::new(move |work: &mut dyn FnMut()| crate::safe_fs::as_user(&sid, work))
+}
+
+/// The rights a start readies the disk of `user`, the Android of `sid`, with: the user's own
+/// where the disk is in their folder. A folder the configuration names is the service's.
+fn disk_rights(user: &UserGuest, sid: &str) -> Option<FileAccess> {
+    user.disk_in_profile.then(|| rights_of(sid))
 }
 
 /// The user's Android and its session, created on their first request. With `power`, the
@@ -335,6 +335,7 @@ pub fn create_user_android(
         guest_files,
     };
     let user = config.user_guest(sid).map_err(|e| e.to_string())?;
+    let rights = disk_rights(&user, sid);
     let owner = sid.to_string();
     // Set each time a start's command line is made, which says whether the guest traces input.
     let trace_on = Arc::new(AtomicBool::new(false));
@@ -365,6 +366,7 @@ pub fn create_user_android(
         boot,
         settings: Arc::clone(&store),
         user: key_owner.clone(),
+        rights,
     };
     let keys_owner = sid.to_string();
     let data_disk_key = Box::new(move || user_data_disk_key(&keys_owner));
@@ -463,11 +465,13 @@ struct HostedBoot {
     /// Where the user's limit of the memory is, and who the user is there.
     settings: Arc<dyn SettingsStore>,
     user: String,
+    /// What the user's disk is made ready with, where it is not the service's own rights.
+    rights: Option<FileAccess>,
 }
 
 impl HostedBoot {
     fn boot(&self) -> Result<crate::kernel_process::KernelBoot, String> {
-        let image = self.boot.boot()?;
+        let image = self.boot.boot_as(self.rights.as_ref())?;
         // The guest sees this computer's memory and processors as its own. The kernel's memory
         // is an address range it gives pages to only as they are used, so all of it is offered
         // unless the user set a limit.
@@ -583,6 +587,29 @@ fn serve_android(
         eprintln!("{sid}: Android cannot show this computer's connection: {why}");
     }
     session.names_are_the_processes();
+    // Each app has its own programs in DSA's folder, which follow what Android says of the app.
+    let program_folder = std::env::current_exe().map_err(|why| why.to_string())?;
+    let program_folder = program_folder
+        .parent()
+        .unwrap_or(Path::new(""))
+        .to_path_buf();
+    let programs = Arc::new(crate::app_programs::Keeper::new(
+        &program_folder,
+        &config.kernel_process()?.guest_program(),
+        sid,
+        Arc::new(crate::firewall_rules::OfApps {
+            program_folder: program_folder.clone(),
+        }),
+        crate::paths::user_root_of(sid).ok().map(|root| root.apps()),
+        {
+            let sid = sid.to_owned();
+            Box::new(move || {
+                let container = crate::guest_address::kernel_container(&sid);
+                dsx_process::contain::Container::open_for(&container, &sid)
+            })
+        },
+    ));
+    session.set_app_programs(programs.clone());
     // The kernel's process plays each app's sound as that app in the volume mixer, and hears
     // from here which app each output plays and where its icon is. It may not read the apps'
     // programs itself: the mixer does, as the user.
@@ -590,21 +617,20 @@ fn serve_android(
         crate::kernel_process::APP_AUDIO,
         guest_address::Form::Messages,
     );
-    let owner = sid.to_owned();
+    let own = programs.clone();
     session.serve_app_audio_player_with_icons(
         Box::new(player),
         build,
-        Arc::new(move |package, label| {
-            let apps_dir = crate::paths::user_root_of(&owner).ok()?.apps();
-            // The programs are in the user's own folder, so they are looked for with the user's
-            // rights.
-            crate::safe_fs::as_user(&owner, || {
-                crate::app_exe::mixer_icon(&apps_dir, package, label)
-            })
-            .ok()
-            .flatten()
-        }),
+        Arc::new(move |package, _label| own.icon_of(package)),
     );
+    // Each app's processes run from the app's own program, which the kernel's process asks for as
+    // the first of them starts.
+    let asked = served_as(
+        crate::kernel_process::GUEST_PROGRAMS,
+        guest_address::Form::Messages,
+    );
+    let own = programs.clone();
+    session.serve_guest_programs(Box::new(asked), build, move |said| own.answer(said));
     // The network page shows where Android's apps listen, which the kernel's process says.
     let ports = served_as(
         crate::kernel_process::LISTENING_PORTS,
@@ -644,7 +670,7 @@ fn serve_android(
         dsa_host_core::root_approval::RootApproval::new(
             sid,
             Arc::clone(&root_store),
-            Arc::new(crate::root_approval::UacPrompt::new(sid)),
+            Arc::new(crate::root_approval::UacPrompt::new(sid, programs)),
             dsa_host_core::root_approval::service_log(),
         )
         .with_owner_keys(Arc::new(crate::root_approval::WindowsOwnerKeys), root_store)
@@ -725,7 +751,9 @@ fn serve_android(
     if let Err(error) = std::thread::Builder::new()
         .name("dsa-guest-power".into())
         .spawn(move || {
-            dsa_host_core::power_hints::follow(hints, &user_name, |wanted| orders.perform(wanted))
+            dsa_host_core::power_hints::follow(hints, &user_name, |wanted| {
+                orders.work(wanted.into())
+            })
         })
     {
         eprintln!("{sid}: power: cannot follow Android's power hints: {error}");
@@ -759,9 +787,9 @@ fn serve_android(
     })
 }
 
-/// Starts the maker of the system disks the kernel boots from: it keeps the uncompressed copy of
-/// the current image's system disk in the machine's `kernel-disks` folder, made in the
-/// background after the image was installed or downloaded and checked.
+/// Starts the maker of the system disks the kernel boots from: it keeps the uncompressed system
+/// disk of each image in the machine's `kernel-disks` folder, made in the background after the image
+/// was installed or downloaded, and checked.
 fn start_kernel_disks(
     config: &HostConfig,
     updates: Option<&Updates>,
@@ -1101,7 +1129,7 @@ fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result
     // The system disk of a new image is made as soon as the image is there, in the background,
     // before the next start of Android needs it.
     if let Some(updates) = &updates {
-        kernel_disks.follow(&updates.store);
+        kernel_disks.keep_only_copies(&updates.store);
     }
     if let (Some(updates), Some(settings)) = (&updates, config.update.clone()) {
         let check = UpdateCheck {
@@ -1477,4 +1505,53 @@ fn installer_preset_dir() -> Option<std::path::PathBuf> {
     std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(std::path::Path::to_path_buf))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nfr5_a_start_readies_a_disk_in_the_users_folder_with_the_users_rights() {
+        let me = crate::pipe::current_user_sid().unwrap();
+        let folder = std::env::temp_dir().join("dsa-service-disk-rights");
+        let json = serde_json::json!({
+            "kernel": "C:\\Program Files\\DSA\\kernel\\vmlinux",
+            "system_image": "C:\\Program Files\\DSA\\images\\16.0.2\\system.vhdx",
+            "data_dir": folder,
+        });
+        let config = HostConfig::parse(&json.to_string()).unwrap();
+        let mut guest = config.user_guest(&me).unwrap();
+        assert!(
+            disk_rights(&guest, &me).is_none(),
+            "the configuration's folder is the service's own"
+        );
+        guest.disk_in_profile = true;
+        let run = |sid: &str| {
+            let mut ran = false;
+            let done = disk_rights(&guest, sid).unwrap()(&mut || ran = true);
+            (done, ran)
+        };
+        assert_eq!(run(&me), (Ok(()), true));
+        let (why, ran) = run("S-1-5-21-1-2-3-999999");
+        assert!(why.unwrap_err().contains("is not signed in"));
+        assert!(!ran, "the work waits for the user's rights");
+    }
+
+    #[test]
+    fn nfr5_a_log_of_a_user_is_only_opened_when_it_is_a_plain_file_they_may_read() {
+        let me = crate::pipe::current_user_sid().unwrap();
+        let dir = std::env::temp_dir().join(format!("dsa-service-logs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (log, linked) = (dir.join("dsa-wm.log"), dir.join("linked.log"));
+        std::fs::write(&log, "wm: started").unwrap();
+        let text = std::io::read_to_string(open_as(&me, &log).unwrap()).unwrap();
+        assert_eq!(text, "wm: started");
+        let missing = open_as(&me, &dir.join("missing.log")).unwrap_err();
+        assert_eq!(missing.kind(), std::io::ErrorKind::NotFound);
+        std::fs::hard_link(&log, &linked).unwrap();
+        assert!(open_as(&me, &linked).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

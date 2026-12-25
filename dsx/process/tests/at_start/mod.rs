@@ -2,12 +2,11 @@
 //! of a guest process, this package's own and the one each subsystem ships.
 
 /// What a guest process cannot start without, in lower case: the system's base, the hypervisor's
-/// library, the random numbers of Rust's maps, and the C runtime where it is not in the program.
-const NEEDED: [&str; 6] = [
+/// library, and the C runtime where it is not in the program.
+const NEEDED: [&str; 5] = [
     "ntdll.dll",
     "kernel32.dll",
     "winhvplatform.dll",
-    "bcryptprimitives.dll",
     "vcruntime140.dll",
     "vcruntime140_1.dll",
 ];

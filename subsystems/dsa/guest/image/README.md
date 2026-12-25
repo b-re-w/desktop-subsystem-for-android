@@ -25,7 +25,7 @@ default is x86_64. The arm64 guest runs no 32-bit ARM code, because the target h
 | `dsa-memory.rc` | Tunes the kernel's memory settings, keeps the base device's zram off, and hands the kernel's drivers the memory the host shares |
 | `dsa-display.rc` | Starts SurfaceFlinger, and so every app, at the density the boot names (the user's main monitor's) |
 | `dsa-channel-manifest.xml` | The vendor manifest entry declaring the daemon's binder service |
-| `dsa-trace.rc` | Turns on main thread timing in every app when the input trace is on |
+| `dsa-trace.rc` | Turns on main thread timing in every app when the input trace is on, and marks the steps of a start for a kernel program made to be tested |
 | `dsa-arm-translation.rc`, `arm-translation-on.prop`, `arm-translation-off.prop` | Use an ARM translation package (the one the user installed, or the image's default one), only on a boot the host marks (`../arm-translation/README.md`) |
 | `dsa-gapps.rc`, `gapps-on.prop`, `gapps-off.prop` | Lay the Google apps the user installed (`dsa gapps install`) over the app and configuration folders of `/product` and `/system_ext`, only on a boot the host marks |
 | `dsa-app-memory.rc`, `app-compile.sh` | Take, as the shell, an app an earlier version compiled with `speed` back to `speed-profile`, once, when the agent asks (`sepolicy/app-memory.cil`) |
@@ -277,6 +277,9 @@ aapt2 from the Android SDK's build-tools for the system screen overlays.
 - With the input trace on (`androidboot.hardware.dsa_input_trace=1`), `dsa-trace.rc` makes every
   app's main thread log each message it takes 16 ms or more to handle, or starts 16 ms or more
   late.
+- With the record of the start on (`androidboot.hardware.dsa_boot_trace=1`), `dsa-trace.rc` runs
+  `boot-record.sh` until the first app is on the screen; see
+  [Where the time of a start goes](#where-the-time-of-a-start-goes).
 - ARM app translation stays off unless the host turns it on. The product `build.prop` ends
   with an import of
   `/system/etc/dsa/arm-translation-${ro.boot.dsa.arm_translation:-off}.prop`: the "off" file
@@ -311,7 +314,9 @@ aapt2 from the Android SDK's build-tools for the system screen overlays.
   drop their GPU context, build a new one once the GPU answers, and draw every window again,
   instead of aborting and restarting the framework. The files must come from the image's own
   build number and architecture; `image.json` lists their SHA-256 under `framework`, and
-  `check-image.py` finds them in the image. `sepolicy/gpu-reset.cil` lets SurfaceFlinger tell
+  `check-image.py` finds them in the image. `libinputflinger` comes from the same build: it puts
+  the mouse pointer at the place `dsa-channeld`'s mouse says, so `check-image.py` refuses an image
+  with only one of the two. `sepolicy/gpu-reset.cil` lets SurfaceFlinger tell
   the apps of a reset through `debug.dsa.gpu.resets`.
 - The same Framework build makes DSA's KeyMint, `dsa-keymint`. The KeyMint APEX the published
   build selects wraps every key under a fixed all-zero root key, so a copy of the guest's disk
@@ -406,6 +411,19 @@ aapt2 from the Android SDK's build-tools for the system screen overlays.
   the policy before anything is installed. `check-image.py` checks both.
 - Cuttlefish's `seriallogging.rc` is removed. Its logger writes to a virtio console Hyper-V
   does not have, and init would restart it every five seconds for as long as the guest runs.
+- Nothing loads kernel modules: `kcmdlinemodprobe.rc` is removed, and Cuttlefish's
+  `init.cutf_cvm.rc` keeps everything but its module loads. The guest's kernel has everything built
+  in and takes none, and init waited for each of them at every start.
+- Nine more programs of the published build are left out, because each ran from boot to the
+  end and nothing in the guest or on the host uses it: `pmgd` and the motion context HAL (Android
+  17 only), the authgraph and secretkeeper HAL APEXes, `rpmb_dev.test.system`,
+  `tombstone_transmit`, `socket_vsock_proxy`, `suspend_blocker` and the audio parameter parser
+  example. `EXAMPLE_FILES` in
+  `make-image.py` says why for each and which release has it, and a build that lacks one it
+  should have stops the image. `suspend_blocker` kept the guest from suspending;
+  `dsa-stay-awake.rc` now holds a kernel wake lock for that, which needs no program. audioserver
+  waited for the audio parser, which gave it nothing DSA's sound uses, so the property that makes
+  it wait (`ro.audio.ihaladaptervendorextension_enabled`) is dropped with it.
 - `sepolicy/memory.cil` lets the audio HAL and the software codecs share memory through
   memfds. Refused, each falls back to an ashmem device the kernel does not have, and audio
   policy never starts. It also lets the media services' memfds reach apps and each other: an audio
@@ -486,8 +504,9 @@ aapt2 from the Android SDK's build-tools for the system screen overlays.
   company proxy's) become system certificates, beside Android's own. Android reads its system
   certificates from `/apex/com.android.conscrypt/cacerts` and `/system/etc/security/cacerts`,
   which are read only. `dsa-cacerts.rc` makes the tmpfs folder `/dev/dsa_cacerts` at
-  post-fs-data, has `dsa-channeld --cacerts-setup` copy both folders into it, and binds each
-  copy over the original before the zygote starts, so every app's mount namespace has them.
+  post-fs-data and has `dsa-channeld --cacerts-setup` copy both folders into it while init goes
+  on. At dsa-before-zygote, right before the zygote starts, it waits for the copy to be done and binds
+  each over the original, so every app's mount namespace has them.
   The daemon then writes each root the host sends there, named as Android names its own
   (`<subject hash>.<n>`), and takes away those the host no longer names, or all of them when
   the user turns the setting off. It lists what it added in `/dev/dsa_cacerts/host-added`, so
@@ -615,6 +634,27 @@ launch request.
 Turn the trace off again with `dsa settings set input-trace off` and by removing the kernel
 command line setting. While on,
 it writes a line per stage and the agent reads the app's frame timings after each release.
+
+## Where the time of a start goes
+
+Android can write a record of its own start: for each stage from the kernel to the first app, what
+every process ran, and for each step of the zygote and of system_server, how long it ran its own
+code, how long the kernel, and how long it waited. It is off, and no build is needed to turn it
+on, because the framework and the image carry it already.
+
+1. Add `androidboot.hardware.dsa_boot_trace=1` to `kernel_cmdline` in the service's configuration.
+2. Restart DSA and open an app. The record ends when the app is on the screen.
+3. Lay it out, soon after, because Android keeps its log in memory:
+
+   ```
+   uv run scripts/boot-record.py
+   ```
+
+   `dsa logcat -d -b all > start.txt` saves the log, and `boot-record.py start.txt` reads it later.
+
+Processes are counted in steps of 10 ms, and so is the kernel's part of a step. The record itself
+costs a little of one processor at the end of each stage, when it reads what every process has
+run. A framework without DSA's patches writes no steps, only the stages.
 
 ## What comes out
 

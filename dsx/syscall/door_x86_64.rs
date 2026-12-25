@@ -6,6 +6,11 @@
 //! put the thread's registers on its kernel stack as the kernel's `struct pt_regs` before the first
 //! function of the kernel runs. The way back takes them from there.
 //!
+//! A touch of memory that the process does not have comes in beside them ([`Doorway::touch`]). The
+//! host writes into the slot what the processor would push for an exception, and has the thread begin
+//! there in ring 0. The kernel's function is the same for both and hears of a touch by its error code,
+//! as a table of interrupts would bring it too.
+//!
 //! What they hold while they run:
 //!
 //! - No lock, and nothing that another thread has, changes. The thread's [`Slot`] and its own kernel
@@ -47,6 +52,8 @@ pub struct Door {
     pub state: u64,
     /// The function the thread enters, with the address of its registers as the argument. The
     /// thread goes back to its own code when the function returns, with what the registers say then.
+    /// The second argument is 0 for a call. For a touch of memory it is the processor's error code,
+    /// which is never 0 for a thread's own code, and the third is the address.
     pub enter: u64,
 }
 
@@ -73,8 +80,17 @@ pub(crate) struct Slot {
     pub asked: u64,
     /// Always 0: the selector that `verw` is given.
     pub none: u64,
-    pub rest: [u64; 3],
+    /// The address of the thread's own that it touched, and the processor's error code of that, for a
+    /// way in that begins with a touch.
+    pub address: u64,
+    pub code: u64,
+    pub rest: u64,
 }
+
+/// What [`Slot::asked`] says: somebody has the thread stop, or a touch is done with ([`Slot::code`])
+/// and the host has something to do in the thread's process before its code goes on.
+pub(crate) const ASKED_STOP: u64 = 1;
+pub(crate) const ASKED_TOUCH: u64 = 2;
 
 /// The length of a slot, and where the slots are: in the compartment, and for ring 0.
 pub(crate) const SLOT: u64 = size_of::<Slot>() as u64;
@@ -111,6 +127,7 @@ core::arch::global_asm!(
     ".globl dsx_door_left",
     ".globl dsx_door_out",
     ".globl dsx_door_gone",
+    ".globl dsx_door_touch",
     ".globl dsx_door_end",
     ".balign 16",
     "dsx_door_begin:",
@@ -151,6 +168,7 @@ core::arch::global_asm!(
     // Nothing the thread chose is left in a register for the kernel's code to go wrong with.
     "xor eax, eax",
     "xor ecx, ecx",
+    // The second argument: it is a call, and no touch.
     "xor esi, esi",
     "xor r8d, r8d",
     "xor r9d, r9d",
@@ -290,6 +308,63 @@ core::arch::global_asm!(
     "hlt",
     "dsx_door_gone:",
     "ud2",
+    // The registers are those of the thread's own code but for the instruction, the flags and the
+    // segments, and for the stack, which is not used before it is the kernel's.
+    ".balign 16",
+    "dsx_door_touch:",
+    "swapgs",
+    "mov rsp, gs:[{kernel_tables}]",
+    "mov cr3, rsp",
+    "mov rsp, gs:[{stack}]",
+    "push {ss}",
+    "push qword ptr gs:[{sp}]",
+    "push qword ptr gs:[{flags}]",
+    "push {cs}",
+    "push qword ptr gs:[{ip}]",
+    // It is no call.
+    "push -1",
+    "push rdi",
+    "push rsi",
+    "push rdx",
+    "push rcx",
+    "push rax",
+    "push r8",
+    "push r9",
+    "push r10",
+    "push r11",
+    "push rbx",
+    "push rbp",
+    "push r12",
+    "push r13",
+    "push r14",
+    "push r15",
+    "mov rdi, rsp",
+    "mov rsi, gs:[{code}]",
+    "mov rdx, gs:[{address}]",
+    "mov rax, gs:[{state}]",
+    "mov dword ptr [rax], {inside}",
+    "lea rax, [rip + dsx_door_leave]",
+    "push rax",
+    "mov rax, gs:[{enter}]",
+    "xor ecx, ecx",
+    "xor r8d, r8d",
+    "xor r9d, r9d",
+    "xor r10d, r10d",
+    "xor r11d, r11d",
+    "xor ebx, ebx",
+    "xor ebp, ebp",
+    "xor r12d, r12d",
+    "xor r13d, r13d",
+    "xor r14d, r14d",
+    "xor r15d, r15d",
+    "call 7f",
+    "6:",
+    "pause",
+    "lfence",
+    "jmp 6b",
+    "7:",
+    "mov [rsp], rax",
+    "ret",
     "dsx_door_end:",
     ".text",
     sp = const std::mem::offset_of!(Slot, sp),
@@ -302,6 +377,8 @@ core::arch::global_asm!(
     ip = const std::mem::offset_of!(Slot, ip),
     flags = const std::mem::offset_of!(Slot, flags),
     none = const std::mem::offset_of!(Slot, none),
+    address = const std::mem::offset_of!(Slot, address),
+    code = const std::mem::offset_of!(Slot, code),
     here = const std::mem::offset_of!(Slot, here),
     user_flags = const USER_FLAGS,
     flags_fixed = const FLAGS_FIXED,
@@ -320,6 +397,7 @@ extern "C" {
     static dsx_door_left: u8;
     static dsx_door_out: u8;
     static dsx_door_gone: u8;
+    static dsx_door_touch: u8;
     static dsx_door_end: u8;
 }
 
@@ -342,6 +420,9 @@ pub struct Doorway {
     pub out: u64,
     /// Behind its `hlt`.
     pub(crate) gone: u64,
+    /// Where a thread begins in ring 0 that touched memory it does not have, with its slot saying
+    /// where it was and what it touched.
+    pub(crate) touch: u64,
 }
 
 impl Doorway {
@@ -359,6 +440,7 @@ impl Doorway {
                 left: at(&raw const dsx_door_left),
                 out: at(&raw const dsx_door_out),
                 gone: at(&raw const dsx_door_gone),
+                touch: at(&raw const dsx_door_touch),
             }
         })
     }
@@ -436,11 +518,14 @@ mod tests {
             way.left,
             way.out,
             way.gone,
+            way.touch,
         ];
         assert!(order.is_sorted(), "{order:x?}");
         let byte = |at: u64| bytes[(at - way.begin) as usize];
         // swapgs, sysretq, iretq, and the two hlt.
-        assert_eq!([0, 1, 2].map(|n| byte(way.begin + n)), [0x0F, 0x01, 0xF8]);
+        for begins in [way.begin, way.touch] {
+            assert_eq!([0, 1, 2].map(|n| byte(begins + n)), [0x0F, 0x01, 0xF8]);
+        }
         assert_eq!([0, 1, 2].map(|n| byte(way.last + n)), [0x48, 0x0F, 0x07]);
         assert_eq!([0, 1].map(|n| byte(way.last_whole + n)), [0x48, 0xCF]);
         assert_eq!([way.left, way.gone].map(|at| byte(at - 1)), [0xF4; 2]);
@@ -466,7 +551,14 @@ mod tests {
         let way = Doorway::get();
         assert!(way.is_leaving(way.leave) && way.is_leaving(way.last - 1));
         assert!(way.is_leaving(way.last_whole - 1) && way.is_leaving(way.left - 1));
-        for at in [way.begin, way.last, way.last_whole, way.left, way.out] {
+        for at in [
+            way.begin,
+            way.last,
+            way.last_whole,
+            way.left,
+            way.out,
+            way.touch,
+        ] {
             assert!(!way.is_leaving(at), "{at:#x}");
         }
     }

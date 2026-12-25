@@ -160,6 +160,14 @@ crash_with_many_threads() {
         || problems+=("Android wrote no whole tombstone of a process with 161 threads in tombstoned's 10 seconds, or the look at it broke off (adb shell ended with ${PIPESTATUS[0]})")
 }
 
+# nfr4_services_started_beside_the_main_thread_are_all_there: `$1` says after which start.
+services_are_there() {
+    timeout 60 "$adb" -s "$address" wait-for-device push "$here/services.sh" /data/local/tmp/services.sh \
+        || { problems+=("the look at Android's services was not copied to Android after $1"); return; }
+    timeout 600 "$adb" -s "$address" shell sh /data/local/tmp/services.sh 2>&1 | tee "$logs/services.txt" \
+        || problems+=("after $1 adb shell ended with ${PIPESTATUS[0]}: $(grep -E 'is not there|does not answer' "$logs/services.txt" | paste -sd ,)")
+}
+
 boot() {
     local from=$SECONDS
     dsa settings set developer-mode on || { problems+=("developer mode was not turned on"); return; }
@@ -174,6 +182,7 @@ boot() {
     drew_a_window
     picture_of_the_window window
     trim_through_adb
+    services_are_there "the first start"
     say_times "before the crash" too
     crash_with_many_threads
     say_times "after the crash" too
@@ -197,6 +206,8 @@ boot_again() {
     dsa launch "$package" || problems+=("$package did not open the second time")
     drew_a_window
     picture_of_the_window window-again
+    timeout 60 "$adb" connect "$address" || true
+    services_are_there "the second start"
 }
 if [[ ${#problems[@]} -eq 0 ]]; then boot; fi
 # Whatever the first start lacked, the second is told about as well.

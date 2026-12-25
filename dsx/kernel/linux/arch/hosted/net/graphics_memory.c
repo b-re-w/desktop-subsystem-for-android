@@ -25,12 +25,18 @@
  * process says its confirm word, then DSA_GFX_NOTE_RELEASED.
  *
  * Without a renderer the device refuses to open, which tells the guest's Vulkan driver to keep its
- * copies as before. When the renderer goes, the grants it made stay with the processes that
- * bound them until they let go; the next open after that connects again.
+ * copies as before.
+ *
+ * A renderer comes and goes while the guest runs: it rests while nothing is drawn. Each open is of
+ * the renderer that is there then, and a file stays with the one it was opened on. When that one
+ * goes, its memory goes at once but for the pieces some file still holds a grant of, each until
+ * the last of its grants is let go; the next open connects to the next renderer, whoever still
+ * holds what of the last one.
  */
 
 #include <linux/err.h>
 #include <linux/fs.h>
+#include <linux/idr.h>
 #include <linux/kthread.h>
 #include <linux/miscdevice.h>
 #include <linux/mm.h>
@@ -66,6 +72,13 @@
 #define DSA_GRANT_SEQ_AT		24
 #define DSA_SLOT_BOUND			1
 #define DSA_SLOT_RELEASED		2
+
+/*
+ * The device's mappings lie apart by table, in spans of this many bytes: the windows of two
+ * renderers have the same offsets, and taking one's mappings away must leave the other's.
+ */
+#define DSA_TABLE_SPAN			(1ULL << 44)
+#define DSA_TABLES_MOST			(1U << 18)
 
 /* What a record is (dsx_hal::graphics_link). */
 #define DSA_LINK_TABLE		1	/* kernel: this connection's memory is the table's first unit */
@@ -111,6 +124,7 @@ struct gfx_part {
 	u64 at;			/* the part's offset in the window, or the unit's number */
 	u64 length;
 	u64 piece;		/* the offset of the piece the part is of */
+	unsigned long bound;	/* a piece's first part: how many of its grants files hold */
 };
 
 /* One grant a file holds. Stored at each of its granules in the file's xarray. */
@@ -119,15 +133,18 @@ struct gfx_binding {
 	u64 count;
 	u64 slot;
 	u64 seq;
+	u64 piece;		/* the offset of the piece it lies in */
 };
 
 struct gfx_file {
 	struct xarray grants;
+	struct gfx_table *table;	/* of the renderer that was there when it was opened */
+	struct address_space *mapping;
 };
 
 /*
- * What the renderer and the kernel share now. Its parts stay until every binding of its grants is
- * let go, after the renderer went too.
+ * What one renderer and the kernel share. Once the renderer went, only the pieces whose grants
+ * some file holds are left of it, and the struct itself until the last file of it closes.
  */
 struct gfx_table {
 	struct socket *sock;		/* the renderer's requests and the kernel's answers */
@@ -136,18 +153,19 @@ struct gfx_table {
 	struct xarray window;		/* the window's pieces, at each of their granules */
 	u64 window_length;
 	u64 units_most;
-	unsigned long bound;		/* how many grants files hold */
+	struct xarray bound_slots;	/* the entries some file holds: one file holds a grant */
+	unsigned long files;		/* how many files were opened on it */
+	int number;			/* its span of the device's mappings */
 	bool gone;			/* the renderer ended the connection */
 };
 
-/* Guards the table, every file's bindings and the bound entries. */
+/* Guards the tables, every file's bindings and the bound entries. */
 static DEFINE_MUTEX(gfx_lock);
 /* Held while an open connects to the renderer, so one connection is made at a time. */
 static DEFINE_MUTEX(gfx_connecting);
+/* The table of the renderer that is there now, or NULL. */
 static struct gfx_table *gfx;
-/* The entries some file holds, by entry: one file holds a grant at a time. */
-static DEFINE_XARRAY(gfx_bound);
-static struct address_space *gfx_mapping;
+static DEFINE_IDA(gfx_numbers);
 
 static int gfx_send(struct socket *sock, u64 what, u64 a, u64 b, u64 c)
 {
@@ -284,38 +302,10 @@ static u64 gfx_load(const u8 *at)
 	return READ_ONCE(*(const u64 *)at);
 }
 
-/* Every part of `table`, and the table: nothing binds its grants any more. */
-static void gfx_table_free(struct gfx_table *table)
+/* The byte of the device's mappings that byte `offset` of the table's window is mapped at. */
+static u64 gfx_mapped_at(struct gfx_table *table, u64 offset)
 {
-	struct gfx_part *part;
-	unsigned long index;
-
-	xa_for_each(&table->window, index, part) {
-		if (part->at / DSA_GRAPHICS_GRANULE == index)
-			gfx_part_free(part);
-	}
-	xa_destroy(&table->window);
-	xa_for_each(&table->units, index, part)
-		gfx_part_free(part);
-	xa_destroy(&table->units);
-	gfx_part_free(table->first);
-	if (table->sock)
-		sock_release(table->sock);
-	kfree(table);
-}
-
-/*
- * The renderer is gone and no grant of its table is bound: it goes. Its reader ended already: it
- * says the renderer is gone as the last thing it does with the table. Under gfx_lock.
- */
-static void gfx_table_done(void)
-{
-	struct gfx_table *table = gfx;
-
-	if (!table || !table->gone || table->bound)
-		return;
-	gfx = NULL;
-	gfx_table_free(table);
+	return table->number * DSA_TABLE_SPAN + offset;
 }
 
 /* Takes the part away from the window's granules. Under gfx_lock. */
@@ -325,6 +315,29 @@ static void gfx_window_erase(struct gfx_table *table, struct gfx_part *part)
 
 	for (granule = 0; granule < part->length / DSA_GRAPHICS_GRANULE; granule++)
 		xa_erase(&table->window, part->at / DSA_GRAPHICS_GRANULE + granule);
+}
+
+/* Every part of `table`, and the table: no file is open on it. */
+static void gfx_table_free(struct gfx_table *table)
+{
+	struct gfx_part *part;
+	unsigned long index;
+
+	xa_for_each(&table->window, index, part) {
+		gfx_window_erase(table, part);
+		gfx_part_free(part);
+	}
+	xa_destroy(&table->window);
+	xa_for_each(&table->units, index, part)
+		gfx_part_free(part);
+	xa_destroy(&table->units);
+	xa_destroy(&table->bound_slots);
+	gfx_part_free(table->first);
+	if (table->sock)
+		sock_release(table->sock);
+	if (table->number >= 0)
+		ida_free(&gfx_numbers, table->number);
+	kfree(table);
 }
 
 /* Puts the part at each of its granules of the window. Under gfx_lock. */
@@ -346,6 +359,18 @@ static int gfx_window_insert(struct gfx_table *table, struct gfx_part *part)
 	return error;
 }
 
+/* The part at `at` of the piece at `offset`, taken out of the window, or NULL. Under gfx_lock. */
+static struct gfx_part *gfx_take_part(struct gfx_table *table, u64 offset, u64 at)
+{
+	struct gfx_part *part = at < table->window_length ?
+		xa_load(&table->window, at / DSA_GRAPHICS_GRANULE) : NULL;
+
+	if (!part || part->piece != offset || part->at != at)
+		return NULL;
+	gfx_window_erase(table, part);
+	return part;
+}
+
 /*
  * Drops the piece at `offset`: each of its parts, which the renderer no longer maps and no file
  * binds.
@@ -357,18 +382,55 @@ static void gfx_drop_piece(struct gfx_table *table, u64 offset)
 
 	for (;;) {
 		mutex_lock(&gfx_lock);
-		part = at < table->window_length ?
-			xa_load(&table->window, at / DSA_GRAPHICS_GRANULE) : NULL;
-		if (part && part->piece == offset && part->at == at)
-			gfx_window_erase(table, part);
-		else
-			part = NULL;
+		part = gfx_take_part(table, offset, at);
 		mutex_unlock(&gfx_lock);
 		if (!part)
 			return;
 		at += part->length;
 		gfx_part_free(part);
 	}
+}
+
+/* Drops the piece at `offset` of a renderer that is gone. Under gfx_lock. */
+static void gfx_free_piece(struct gfx_table *table, u64 offset)
+{
+	struct gfx_part *part;
+	u64 at = offset;
+
+	while ((part = gfx_take_part(table, offset, at))) {
+		at += part->length;
+		gfx_part_free(part);
+	}
+}
+
+/*
+ * The renderer of `table` is gone: the table itself goes, and every piece no file holds a grant of.
+ * The last its reader does with it: with no file open on it, all of it goes. Under gfx_lock.
+ */
+static void gfx_table_gone(struct gfx_table *table)
+{
+	struct gfx_part *part;
+	unsigned long index;
+
+	table->gone = true;
+	if (gfx == table)
+		gfx = NULL;
+	if (!table->files) {
+		gfx_table_free(table);
+		return;
+	}
+	xa_for_each(&table->units, index, part) {
+		xa_erase(&table->units, index);
+		gfx_part_free(part);
+	}
+	gfx_part_free(table->first);
+	table->first = NULL;
+	xa_for_each(&table->window, index, part) {
+		if (part->at == part->piece && !part->bound)
+			gfx_free_piece(table, part->piece);
+	}
+	sock_release(table->sock);
+	table->sock = NULL;
 }
 
 /*
@@ -464,10 +526,9 @@ static int gfx_read(void *data)
 			break;
 		}
 	}
-	/* The last this thread does with the table: whoever lets go of its last grant frees it. */
+	/* The last this thread does with the table: whoever closes its last file frees it. */
 	mutex_lock(&gfx_lock);
-	table->gone = true;
-	gfx_table_done();
+	gfx_table_gone(table);
 	mutex_unlock(&gfx_lock);
 	return 0;
 }
@@ -490,6 +551,12 @@ static int gfx_connect(void)
 		goto out;
 	xa_init(&table->units);
 	xa_init(&table->window);
+	xa_init(&table->bound_slots);
+	table->number = ida_alloc_max(&gfx_numbers, DSA_TABLES_MOST - 1, GFP_KERNEL);
+	if (table->number < 0) {
+		error = table->number;
+		goto fail;
+	}
 	error = hosted_link_connect(HOSTED_GRAPHICS_MEMORY_LINK, &table->sock);
 	if (error) {
 		table->sock = NULL;
@@ -519,7 +586,8 @@ static int gfx_connect(void)
 		goto fail;
 	}
 	header = gfx_part_at(table->first, 0);
-	if (!header || memcmp(header, DSA_GRANTS_MAGIC, 8) || !a || a % DSA_GRAPHICS_GRANULE || !b ||
+	if (!header || memcmp(header, DSA_GRANTS_MAGIC, 8) || !a || a > DSA_TABLE_SPAN ||
+	    a % DSA_GRAPHICS_GRANULE || !b ||
 	    gfx_load(header + DSA_GRANTS_DATA_LENGTH_AT) != a ||
 	    gfx_load(header + DSA_GRANTS_GRANULE_AT) != DSA_GRAPHICS_GRANULE) {
 		error = -EPROTO;
@@ -542,14 +610,7 @@ static int gfx_connect(void)
 	pr_info("dsa_graphics_memory: a window of %llu MiB shared with the renderer\n", a >> 20);
 	return 0;
 fail:
-	if (table) {
-		xa_destroy(&table->units);
-		xa_destroy(&table->window);
-		gfx_part_free(table->first);
-		if (table->sock)
-			sock_release(table->sock);
-		kfree(table);
-	}
+	gfx_table_free(table);
 out:
 	return error;
 }
@@ -593,23 +654,33 @@ static bool gfx_holds(struct gfx_file *file, u64 offset, u64 size)
 
 /*
  * Lets `binding` go: every mapping of its pages goes, then the release slot tells the renderer.
- * Under gfx_lock.
+ * Of a renderer that is gone, the piece goes with its last grant. Under gfx_lock.
  */
 static void gfx_let_go(struct gfx_file *file, struct gfx_binding *binding)
 {
-	struct gfx_table *table = gfx;
+	struct gfx_table *table = file->table;
+	struct gfx_part *piece;
 	const u8 *entry;
 	u64 *slot;
 	u64 i;
 
 	for (i = 0; i < binding->count; i++)
 		xa_erase(&file->grants, binding->start + i);
-	if (gfx_mapping)
-		unmap_mapping_range(gfx_mapping, binding->start * DSA_GRAPHICS_GRANULE,
-				    binding->count * DSA_GRAPHICS_GRANULE, 1);
-	xa_erase(&gfx_bound, binding->slot);
+	unmap_mapping_range(file->mapping,
+			    gfx_mapped_at(table, binding->start * DSA_GRAPHICS_GRANULE),
+			    binding->count * DSA_GRAPHICS_GRANULE, 1);
+	xa_erase(&table->bound_slots, binding->slot);
+	piece = xa_load(&table->window, binding->piece / DSA_GRAPHICS_GRANULE);
+	if (piece && piece->bound)
+		piece->bound--;
+	if (table->gone) {
+		if (piece && !piece->bound)
+			gfx_free_piece(table, binding->piece);
+		kfree(binding);
+		return;
+	}
 	smp_mb();
-	/* A renderer keeps the entry's unit while the entry is bound; one that went keeps nothing. */
+	/* A renderer keeps the entry's unit while the entry is bound. */
 	slot = gfx_slot(table, binding->slot);
 	entry = gfx_entry(table, binding->slot);
 	if (slot && entry) {
@@ -619,12 +690,10 @@ static void gfx_let_go(struct gfx_file *file, struct gfx_binding *binding)
 		 * slot. Either it sees "released", or this sees the key gone and tells it.
 		 */
 		smp_mb();
-		if (!table->gone && !gfx_load(entry + DSA_GRANT_KEY_AT))
+		if (!gfx_load(entry + DSA_GRANT_KEY_AT))
 			schedule_work(&gfx_note_work);
 	}
-	table->bound--;
 	kfree(binding);
-	gfx_table_done();
 }
 
 /*
@@ -667,7 +736,7 @@ static u64 gfx_find(struct gfx_table *table, u64 key)
 static long gfx_bind(struct gfx_file *file, void __user *arg)
 {
 	struct dsa_graphics_memory_grant grant;
-	struct gfx_table *table;
+	struct gfx_table *table = file->table;
 	struct gfx_binding *binding;
 	struct gfx_part *part, *last;
 	u64 index, count, slot, seq, i;
@@ -687,16 +756,23 @@ static long gfx_bind(struct gfx_file *file, void __user *arg)
 		return -ENOMEM;
 
 	mutex_lock(&gfx_lock);
-	table = gfx;
-	if (!table || table->gone || grant.offset >= table->window_length ||
-	    grant.length > table->window_length - grant.offset) {
-		err = table && !table->gone ? -EINVAL : -ENODEV;
+	if (table->gone) {
+		err = -ENODEV;
 		goto out;
 	}
-	/* The grant lies in one piece the renderer backed. */
+	if (grant.offset >= table->window_length ||
+	    grant.length > table->window_length - grant.offset) {
+		err = -EINVAL;
+		goto out;
+	}
+	/* The grant lies in one piece the renderer backed, whose first part counts its grants. */
 	part = xa_load(&table->window, index);
 	last = xa_load(&table->window, index + count - 1);
-	if (!part || !last || part->piece != last->piece) {
+	if (part && last && part->piece == last->piece)
+		part = xa_load(&table->window, part->piece / DSA_GRAPHICS_GRANULE);
+	else
+		part = NULL;
+	if (!part) {
 		err = -EACCES;
 		goto out;
 	}
@@ -718,11 +794,11 @@ static long gfx_bind(struct gfx_file *file, void __user *arg)
 		err = -EACCES;
 		goto out;
 	}
-	if (xa_load(&gfx_bound, slot) || xa_load(&file->grants, index)) {
+	if (xa_load(&table->bound_slots, slot) || xa_load(&file->grants, index)) {
 		err = -EBUSY;
 		goto out;
 	}
-	err = xa_err(xa_store(&gfx_bound, slot, xa_mk_value(1), GFP_KERNEL));
+	err = xa_err(xa_store(&table->bound_slots, slot, xa_mk_value(1), GFP_KERNEL));
 	if (err)
 		goto out;
 	WRITE_ONCE(*release, (seq << 2) | DSA_SLOT_BOUND);
@@ -730,7 +806,7 @@ static long gfx_bind(struct gfx_file *file, void __user *arg)
 	smp_mb();
 	if (gfx_load(entry + DSA_GRANT_KEY_AT) != grant.key) {
 		WRITE_ONCE(*release, (seq << 2) | DSA_SLOT_RELEASED);
-		xa_erase(&gfx_bound, slot);
+		xa_erase(&table->bound_slots, slot);
 		err = -EACCES;
 		goto out;
 	}
@@ -738,6 +814,7 @@ static long gfx_bind(struct gfx_file *file, void __user *arg)
 	binding->count = count;
 	binding->slot = slot;
 	binding->seq = seq;
+	binding->piece = part->piece;
 	for (i = 0; i < count; i++) {
 		err = xa_err(xa_store(&file->grants, index + i, binding, GFP_KERNEL));
 		if (err)
@@ -747,10 +824,10 @@ static long gfx_bind(struct gfx_file *file, void __user *arg)
 		while (i--)
 			xa_erase(&file->grants, index + i);
 		WRITE_ONCE(*release, (seq << 2) | DSA_SLOT_RELEASED);
-		xa_erase(&gfx_bound, slot);
+		xa_erase(&table->bound_slots, slot);
 		goto out;
 	}
-	table->bound++;
+	part->bound++;
 	binding = NULL;
 out:
 	mutex_unlock(&gfx_lock);
@@ -786,11 +863,12 @@ static long gfx_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 	switch (cmd) {
 	case DSA_GRAPHICS_MEMORY_INFO:
 		mutex_lock(&gfx_lock);
-		if (gfx && !gfx->gone) {
+		/* A length of 0: the renderer the file was opened on is gone. */
+		if (!file->table->gone) {
 			/* The header's piece was committed before the renderer wrote it. */
-			const u8 *id = gfx_part_at(gfx->first, DSA_GRANTS_REGION_ID_AT);
+			const u8 *id = gfx_part_at(file->table->first, DSA_GRANTS_REGION_ID_AT);
 
-			info.length = gfx->window_length;
+			info.length = file->table->window_length;
 			info.region_id = id ? gfx_load(id) : 0;
 		}
 		mutex_unlock(&gfx_lock);
@@ -821,6 +899,7 @@ static const struct vm_operations_struct gfx_vm_ops = {
 static int gfx_mmap(struct file *filp, struct vm_area_struct *vma)
 {
 	struct gfx_file *file = filp->private_data;
+	struct gfx_table *table = file->table;
 	u64 offset = (u64)vma->vm_pgoff << PAGE_SHIFT;
 	unsigned long length = vma->vm_end - vma->vm_start;
 	unsigned long page, pages = length >> PAGE_SHIFT;
@@ -834,12 +913,12 @@ static int gfx_mmap(struct file *filp, struct vm_area_struct *vma)
 	if (!each)
 		return -ENOMEM;
 	mutex_lock(&gfx_lock);
-	if (gfx && gfx_holds(file, offset, length)) {
+	if (offset < table->window_length && gfx_holds(file, offset, length)) {
 		/* A grant the file holds lies in parts the renderer backed, which stay while it holds it. */
 		for (page = 0; page < pages; page++) {
 			u64 at = offset + ((u64)page << PAGE_SHIFT);
 
-			part = xa_load(&gfx->window, at / DSA_GRAPHICS_GRANULE);
+			part = xa_load(&table->window, at / DSA_GRAPHICS_GRANULE);
 			if (!part)
 				break;
 			at -= part->at;
@@ -850,6 +929,7 @@ static int gfx_mmap(struct file *filp, struct vm_area_struct *vma)
 		if (page == pages) {
 			vm_flags_set(vma, VM_DONTEXPAND | VM_DONTDUMP | VM_DONTCOPY);
 			vma->vm_ops = &gfx_vm_ops;
+			vma->vm_pgoff = gfx_mapped_at(table, offset) >> PAGE_SHIFT;
 			err = vm_insert_pages(vma, vma->vm_start, each, &pages);
 		}
 	}
@@ -860,32 +940,38 @@ static int gfx_mmap(struct file *filp, struct vm_area_struct *vma)
 
 static int gfx_open(struct inode *inode, struct file *filp)
 {
-	struct gfx_file *file;
+	struct gfx_file *file = kzalloc(sizeof(*file), GFP_KERNEL);
 	int err = 0;
 
-	mutex_lock(&gfx_connecting);
-	mutex_lock(&gfx_lock);
-	if (gfx && gfx->gone)
-		err = -ENODEV;
-	else if (!gfx && !hosted_link_present(HOSTED_GRAPHICS_MEMORY_LINK))
-		/* No renderer to wait for: the guest copies through the stream meanwhile. */
-		err = -ENODEV;
-	else if (!gfx) {
-		/* Off the lock: connecting waits for the renderer to answer. */
-		mutex_unlock(&gfx_lock);
-		err = gfx_connect();
-		mutex_lock(&gfx_lock);
-	}
-	if (!err)
-		gfx_mapping = filp->f_mapping;
-	mutex_unlock(&gfx_lock);
-	mutex_unlock(&gfx_connecting);
-	if (err)
-		return err == -ENOMEM ? err : -ENODEV;
-	file = kzalloc(sizeof(*file), GFP_KERNEL);
 	if (!file)
 		return -ENOMEM;
 	xa_init(&file->grants);
+	mutex_lock(&gfx_connecting);
+	mutex_lock(&gfx_lock);
+	if (!gfx) {
+		/*
+		 * Off the lock: connecting waits for the renderer to answer. Nobody is asked first
+		 * whether it is there: a renderer that is not refuses the connection at once, and the
+		 * host may hear that one came later than a process that is already served by it.
+		 */
+		mutex_unlock(&gfx_lock);
+		err = gfx_connect();
+		mutex_lock(&gfx_lock);
+		/* It may have gone again since. */
+		if (!err && !gfx)
+			err = -ENODEV;
+	}
+	if (!err) {
+		file->table = gfx;
+		file->table->files++;
+		file->mapping = filp->f_mapping;
+	}
+	mutex_unlock(&gfx_lock);
+	mutex_unlock(&gfx_connecting);
+	if (err) {
+		kfree(file);
+		return err == -ENOMEM ? err : -ENODEV;
+	}
 	filp->private_data = file;
 	return 0;
 }
@@ -893,6 +979,7 @@ static int gfx_open(struct inode *inode, struct file *filp)
 static int gfx_release(struct inode *inode, struct file *filp)
 {
 	struct gfx_file *file = filp->private_data;
+	struct gfx_table *table = file->table;
 	struct gfx_binding *binding;
 	unsigned long index;
 
@@ -901,6 +988,9 @@ static int gfx_release(struct inode *inode, struct file *filp)
 		if (binding->start == index)
 			gfx_let_go(file, binding);
 	}
+	table->files--;
+	if (table->gone && !table->files)
+		gfx_table_free(table);
 	mutex_unlock(&gfx_lock);
 	xa_destroy(&file->grants);
 	kfree(file);

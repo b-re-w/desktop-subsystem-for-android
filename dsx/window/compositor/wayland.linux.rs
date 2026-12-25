@@ -51,6 +51,7 @@ use std::time::{Duration, Instant};
 
 use crate::compositor::display_model::DisplayModel;
 use crate::compositor::window_hosts::FromHost;
+use crate::guest_model::GuestModel;
 use crate::input::InputEvent;
 use crate::key_map::KeyMapModel;
 use dsx_base::ui_language::UiLanguage;
@@ -186,6 +187,9 @@ pub struct DesktopNames {
     pub app_id: fn(&str) -> String,
     /// The `app_id` of a widget's window.
     pub widget_app_id: &'static str,
+    /// The `app_id` of a dialog of the system about no app, whose entry has the product's name
+    /// and icon.
+    pub dialog_app_id: &'static str,
     /// The name of the subsystem's settings, where a widget is removed when its menu cannot be
     /// drawn.
     pub settings: &'static str,
@@ -195,6 +199,8 @@ pub struct DesktopNames {
     pub key_maps: &'static KeyMapModel,
     /// The guest's name, for what is read of a dragged file.
     pub guest: &'static str,
+    /// The guest, which says which dialogs of the system go by the product.
+    pub guest_model: &'static GuestModel,
     /// Opens the widget picker to stack a widget on the widget `stack_with`.
     pub open_widget_picker: fn(i32) -> Result<(), String>,
 }

@@ -238,7 +238,7 @@ impl<P> PresenterMap<P> {
 static LOOKS: std::sync::OnceLock<&'static AppWindowLooks> = std::sync::OnceLock::new();
 
 /// The looks of this program's windows. The windows exist only after [`start`], which sets them.
-fn looks() -> &'static AppWindowLooks {
+pub(super) fn looks() -> &'static AppWindowLooks {
     LOOKS
         .get()
         .expect("the window thread starts with the looks of its windows")
@@ -368,7 +368,7 @@ const TASK_STYLE: WINDOW_STYLE = WS_OVERLAPPEDWINDOW;
 const TASK_EX_STYLE: WINDOW_EX_STYLE = WS_EX_NOREDIRECTIONBITMAP | WS_EX_APPWINDOW;
 
 /// The resource ID of the program's icon, which the windows show.
-const ICON_ID: usize = 1;
+pub(super) const ICON_ID: usize = 1;
 
 /// The title bar band a task window shows on a monitor of `dpi` (96 is 100%), in its pixels,
 /// with its height over an app that draws its own title bar: the band a window there reports
@@ -822,11 +822,12 @@ fn run(mut setup: UiSetup, commands: Receiver<ToHost>, ready: Sender<Result<isiz
 
         let ui = UI.with(|ui| ui.borrow_mut().take());
         if let Some(mut ui) = ui {
+            // First, so no dialog loses its owner and comes to the taskbar on the way out.
+            super::overlay::close_all(&ui.setup);
             let open: Vec<i32> = ui.open.keys().copied().collect();
             for task_id in open {
                 ui.close(task_id);
             }
-            super::overlay::close_all(&ui.setup);
             ui.publish();
         }
         tsf::end_thread();
@@ -3431,6 +3432,7 @@ impl Ui {
                                     take_live_icon(*hwnd, data, true);
                                 }
                             }
+                            super::overlay::icon_changed();
                         } else {
                             self.log("the app's new icon is not an image; its windows keep theirs");
                         }
@@ -3530,6 +3532,9 @@ impl Ui {
         let hwnd = self.open.remove(&task_id);
         if let Some(hwnd) = hwnd {
             super::key_mapping::window_closed(hwnd as isize);
+            // A dialog of the system about the task outlives its window.
+            // SAFETY: on the windows' thread, before the window goes.
+            unsafe { super::overlay::follow_tasks(&self.open) };
         }
         close_whole(&mut ClosingTask { presenter, hwnd });
     }
@@ -3766,6 +3771,8 @@ impl Ui {
             SetForegroundWindow(hwnd);
         }
         self.open.insert(task_id, hwnd);
+        // A dialog of the system about the task that was there first is this window's now.
+        super::overlay::follow_tasks(&self.open);
     }
 }
 

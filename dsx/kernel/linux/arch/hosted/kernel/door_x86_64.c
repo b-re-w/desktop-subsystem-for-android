@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
 /*
- * A program's system calls in its own compartment: the kernel's code runs for them there, on the
- * task's own kernel stack, while the processor that runs the task waits in the host.
+ * A program's system calls in its own compartment, and its writes to pages it does not have: the
+ * kernel's code runs for them there, on the task's own kernel stack, while the processor that runs the
+ * task waits in the host.
  *
  * What a call needs that is not in the compartment, the host's calls, a page that is not there or
  * another task, it goes on for in the kernel's process: at the same instruction, on the same stack
@@ -42,7 +43,7 @@ static struct hosted_host table __ro_after_init;
 static const unsigned long *outside __ro_after_init;
 
 /* inside_x86_64.S */
-asmlinkage void hosted_inside(struct pt_regs *regs);
+asmlinkage void hosted_inside(struct pt_regs *regs, unsigned long code, unsigned long address);
 extern const char hosted_inside_tail[], hosted_inside_tail_end[];
 asmlinkage void hosted_take_over(struct pt_regs *record, struct hosted_door *door,
 				 unsigned long irqs_on);
@@ -177,28 +178,59 @@ static bool begins_outside(long number)
 #define WATCHED	(_TIF_SYSCALL_TRACE | _TIF_SINGLESTEP)
 
 /*
- * One call, whose registers are `at`, on the thread's stack. The thread goes on in its program with
- * what is there when this returns, unless the kernel's process took the call over: `taken` is set in
- * what this returns then, and hosted_guest() has the thread go on.
+ * The end of what the thread came for, whose registers go to `at`, on the thread's stack. It goes on in
+ * its program with what is there, unless the kernel's process took the work over: `taken` is set in what
+ * this returns then, and hosted_guest() has the thread go on.
  */
-asmlinkage __visible struct hosted_door *hosted_inside_work(struct pt_regs *at)
+static struct hosted_door *ends(struct pt_regs *at)
 {
 	struct thread_struct *thread = &current->thread;
-	struct pt_regs *regs = &thread->regs;
 
-	*regs = *at;
-	local_irq_enable();
-	if (begins_outside(regs->orig_ax) || (read_thread_flags() & WATCHED))
-		hosted_go_outside();
-	hosted_guest_syscall(regs);
 	local_irq_disable();
 	if ((read_thread_flags() & WORK) || thread->changed || READ_ONCE(thread->home_left) ||
 	    hosted_debug_owed(current))
 		hosted_go_outside();
 	else
 		thread->in_syscall = false;
-	*at = *regs;
+	*at = thread->regs;
 	return &thread->door;
+}
+
+/* One call. */
+asmlinkage __visible struct hosted_door *hosted_inside_work(struct pt_regs *at)
+{
+	struct pt_regs *regs = &current->thread.regs;
+
+	*regs = *at;
+	local_irq_enable();
+	if (begins_outside(regs->orig_ax) || (read_thread_flags() & WATCHED))
+		hosted_go_outside();
+	hosted_guest_syscall(regs);
+	return ends(at);
+}
+
+/* The bits of the processor's error code of a page fault. */
+#define FAULT_WRITE	(1UL << 1)
+#define FAULT_FETCH	(1UL << 4)
+
+/*
+ * One touch of memory that the program does not have, as `code` says it. A new page is queued for the
+ * program's process (mm/queue_x86_64.c), and the host's thread there takes it from the host before the
+ * program goes on. All else goes on in the kernel's process, as a call does.
+ */
+asmlinkage __visible struct hosted_door *hosted_inside_touch(struct pt_regs *at, unsigned long code,
+							     unsigned long address)
+{
+	struct pt_regs *regs = &current->thread.regs;
+
+	*regs = *at;
+	local_irq_enable();
+	if (read_thread_flags() & WATCHED)
+		hosted_go_outside();
+	hosted_guest_memory(regs, address, code & FAULT_WRITE ? HOSTED_ACCESS_WRITE :
+					   code & FAULT_FETCH ? HOSTED_ACCESS_EXECUTE :
+								HOSTED_ACCESS_READ);
+	return ends(at);
 }
 
 /* Whether `ip` is one of the host's calls: a call into the host is left at its first instruction. */

@@ -35,6 +35,11 @@ class AndroidKernelConfigTests(unittest.TestCase):
                        "VIRT_WIFI", "VIRTIO_NET", "HYPERV_NET"]:
             self.assertNotIn(f"CONFIG_{device}=y", options)
 
+    def test_nfr4_the_kernel_that_is_a_host_process_says_when_each_message_was_made(self):
+        # A logcat of a start has init's first steps only from the kernel's messages, which the
+        # log daemon reads after them: without their own time all of them carry one.
+        self.assertIn("CONFIG_PRINTK_TIME=y", fragment_lines(HOSTED_CONFIG))
+
     def test_nfr1_the_kernel_that_is_a_host_process_keeps_no_second_copy_of_memory_in_zram(self):
         # Its memory is the host's, which the host compresses and pages out; the image's mount
         # table for this kernel has no swap either (fstab.dsa_hosted).

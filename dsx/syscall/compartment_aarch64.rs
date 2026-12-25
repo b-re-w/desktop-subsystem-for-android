@@ -14,7 +14,10 @@
 //! back to the code, where its kernel's answer is.
 
 use crate::aarch64::{self, Left, Reg};
-pub use crate::partition::Error;
+pub use crate::pages::Pages;
+#[cfg(feature = "counts")]
+pub use crate::partition::Settling;
+pub use crate::partition::{Error, Takes};
 use crate::partition::{Hypervisor, Ways};
 pub use dsx_memory::{Access, Memory};
 
@@ -187,9 +190,20 @@ impl Compartment {
         self.host.awake().map(Awake)
     }
 
+    /// What the compartment takes of this process's memory.
+    pub fn takes(&self) -> Takes {
+        self.host.takes()
+    }
+
     /// Whether the compartment rests ([`Compartment::rest`]).
     pub fn rests(&self) -> bool {
         self.host.rests()
+    }
+
+    /// What settling was made of since this was asked before.
+    #[cfg(feature = "counts")]
+    pub fn settling(&self) -> Settling {
+        self.host.settling()
     }
 
     /// How many of the host's virtual processors the compartment has. Each holds memory of the
@@ -609,58 +623,6 @@ fn is_vector_entry(at: u64) -> bool {
     is_vector(at) && (at - aarch64::VECTORS) % aarch64::ENTRY == 0
 }
 
-/// Host memory, zeroed, for attaching to a compartment: it starts and ends on a page of the
-/// host's, which is all the hypervisor attaches.
-pub struct Pages {
-    start: *mut u8,
-    layout: std::alloc::Layout,
-}
-
-impl Pages {
-    /// `len` bytes, rounded up to whole pages of the host's.
-    pub fn new(len: usize) -> Self {
-        let page = <host::Vm as Hypervisor>::GRAIN as usize;
-        let len = len.div_ceil(page).max(1) * page;
-        let layout = std::alloc::Layout::from_size_align(len, page).expect("a page aligned layout");
-        // SAFETY: the layout has a size above zero.
-        let start = unsafe { std::alloc::alloc_zeroed(layout) };
-        if start.is_null() {
-            std::alloc::handle_alloc_error(layout);
-        }
-        Pages { start, layout }
-    }
-
-    pub fn len(&self) -> usize {
-        self.layout.size()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        false
-    }
-
-    pub fn bytes(&self) -> &[u8] {
-        // SAFETY: the allocation is `len` bytes and initialised (zeroed).
-        unsafe { std::slice::from_raw_parts(self.start, self.layout.size()) }
-    }
-
-    pub fn bytes_mut(&mut self) -> &mut [u8] {
-        // SAFETY: as above, and `self` is borrowed for writing.
-        unsafe { std::slice::from_raw_parts_mut(self.start, self.layout.size()) }
-    }
-}
-
-impl Drop for Pages {
-    fn drop(&mut self) {
-        // SAFETY: `start` came from `alloc_zeroed` with this layout.
-        unsafe { std::alloc::dealloc(self.start, self.layout) }
-    }
-}
-
-// SAFETY: the memory is owned and has no thread affinity.
-unsafe impl Send for Pages {}
-// SAFETY: a shared reference only reads the memory, as a shared slice does.
-unsafe impl Sync for Pages {}
-
 impl dsx_memory::Attach for Compartment {
     type Error = Error;
 
@@ -683,6 +645,10 @@ impl dsx_memory::Attach for Compartment {
 
     fn settle(&self) -> Result<(), Error> {
         self.host.settle()
+    }
+
+    fn settle_after(&self, asked: &dyn Fn()) -> Result<(), Error> {
+        self.host.settle_after(asked)
     }
 
     fn release(&self, memory: Memory) -> Result<(), Error> {
