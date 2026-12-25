@@ -15,13 +15,14 @@
 use crate::errands::{Errands, Theirs, CONTROL_LEN, LARGE, ORDERS_MOST};
 use crate::handover::{pair, receive, send};
 use crate::layout::{
-    PAGE, SIGNAL_STACK, STACK, THREAD_CHANNEL, THREAD_PAGES, THREAD_SIGNAL_STACK, THREAD_STACK,
+    CHANNEL, PAGE, SIGNAL_STACK, STACK, THREAD_CHANNEL, THREAD_PAGES, THREAD_SIGNAL_STACK,
+    THREAD_STACK,
 };
 use dsx_memory::calls::{move_whole_or_by_page, protection, within_file, NO_ACCESS};
 use dsx_memory::outside::Outside;
 use dsx_memory::{Access, Calls, Looked, Peer, Pool, Shows};
 use dsx_syscall::channel::Socket;
-use dsx_syscall::pass::{Filters, CHANNEL_LEN, LENT};
+use dsx_syscall::pass::{Filters, LENT};
 use dsx_syscall::trap::CODE_AT;
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -675,11 +676,11 @@ impl Leader {
             let file = Some((self.own_from + CHANNELS, channel + from));
             show(at, len, protection, libc::MAP_SHARED, file)
         };
-        map(part(at + THREAD_CHANNEL, CHANNEL_LEN, BOTH, 0))?;
+        map(part(at + THREAD_CHANNEL, CHANNEL, BOTH, 0))?;
         if let Some(code) = CODE_AT {
             // The same page of the file twice: to run, and to write.
-            map(part(stacks + code, PAGE, RUN, CHANNEL_LEN))?;
-            map(part(stacks + code + PAGE, PAGE, BOTH, CHANNEL_LEN))?;
+            map(part(stacks + code, PAGE, RUN, CHANNEL))?;
+            map(part(stacks + code + PAGE, PAGE, BOTH, CHANNEL))?;
         }
         let flags = libc::CLONE_VM
             | libc::CLONE_FS

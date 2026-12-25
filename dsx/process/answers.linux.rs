@@ -314,7 +314,7 @@ pub(crate) fn run() -> i32 {
 
 fn answer(kind: u8, pipe: &mut File) {
     if kind == Question::Proxy as u8 {
-        let _ = crate::proxy::find(pipe);
+        let _ = crate::proxy::find(pipe, crate::proxy::Hand);
     } else {
         names::serve(pipe, kind == Question::NamesInDatagrams as u8);
     }

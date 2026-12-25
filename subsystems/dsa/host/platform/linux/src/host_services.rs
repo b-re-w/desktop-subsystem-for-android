@@ -155,7 +155,7 @@ pub fn serve(
     }
 
     // The asset links are read with the user's rights, not root's.
-    let curl = crate::network::find_program("curl")
+    let curl = dsa_host_unix::programs::find_program("curl")
         .unwrap_or_else(|| std::path::PathBuf::from("/usr/bin/curl"));
     let reader = account.clone();
     let fetch = CurlHttpsGet::new(curl).with_prepare(Box::new(move |command| {

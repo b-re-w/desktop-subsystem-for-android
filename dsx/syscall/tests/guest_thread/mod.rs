@@ -8,8 +8,8 @@ use std::os::unix::thread::JoinHandleExt;
 
 /// Where the thread's channel and its signal stack are.
 pub const CHANNEL_AT: u64 = 0x38ff_f000;
-pub const SIGNAL_STACK_AT: u64 = CHANNEL_AT + CHANNEL_LEN;
-const LEN: usize = CHANNEL_LEN as usize;
+pub const SIGNAL_STACK_AT: u64 = CHANNEL_AT + CHANNEL_LEN as u64;
+const LEN: usize = CHANNEL_LEN;
 
 pub struct GuestThread {
     /// Its id, which a kick is sent to.

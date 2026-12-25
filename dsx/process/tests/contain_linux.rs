@@ -29,6 +29,14 @@ const AT_ONCE_TEST: &str = "fr49_containers_started_at_the_same_time_all_start";
 const NETWORK_TEST: &str = "fr28_the_guest_reaches_the_network_and_none_of_the_hosts_own_services";
 /// Set for the run of a test that is inside the container.
 const INSIDE: &str = "DSX_TEST_INSIDE_THE_CONTAINER";
+/// The process number of the run outside, a file of the user's home, where there is one, and the
+/// home: for the runs inside, which must reach none of them.
+const OUTSIDE_PROCESS: &str = "DSX_TEST_OUTSIDE_PROCESS";
+const HOME_FILE: &str = "DSX_TEST_HOME_FILE";
+const HOME: &str = "DSX_TEST_HOME";
+/// Set for a program that the first one inside starts, as the kernel's process starts the host
+/// processes of guest processes.
+const STARTED_INSIDE: &str = "DSX_TEST_STARTED_INSIDE";
 /// The network namespace of the run outside.
 const HOST_NETWORK: &str = "DSX_TEST_HOST_NETWORK";
 /// The host's services the run outside keeps, for the run inside to try: a TCP listener and a
@@ -114,8 +122,69 @@ fn makes(family: i32, kind: i32, protocol: i32) -> bool {
     socket >= 0
 }
 
+/// Has the runs inside know the home of the user, and a file in it that the user can read.
+fn tell_of_the_home() {
+    std::env::set_var(OUTSIDE_PROCESS, std::process::id().to_string());
+    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
+        return;
+    };
+    let entries = std::fs::read_dir(&home).into_iter().flatten().flatten();
+    let mut files = entries.map(|entry| entry.path());
+    let file = files.find(|it| it.is_file() && File::open(it).is_ok());
+    if let Some(file) = file {
+        std::env::set_var(HOME_FILE, file);
+    }
+    std::env::set_var(HOME, home);
+}
+
+/// The user's home and the processes outside, for the first program inside and for one it starts.
+fn no_home_and_nobody_outside() {
+    let (shared, kept) = folders();
+    assert!(
+        std::fs::read(kept.join("secret")).is_err(),
+        "a file outside was read"
+    );
+    if let Some(file) = std::env::var_os(HOME_FILE) {
+        assert!(
+            File::open(&file).is_err(),
+            "{file:?} of the home was opened"
+        );
+    }
+    // What was let in may be in the home: then the way there is all there is of it.
+    if let Some(home) = std::env::var_os(HOME) {
+        let program = std::env::current_exe().unwrap();
+        for entry in std::fs::read_dir(home).into_iter().flatten().flatten() {
+            let path = entry.path();
+            assert!(
+                shared.starts_with(&path) || program.starts_with(&path),
+                "{path:?} of the home is there"
+            );
+        }
+    }
+    let own = std::process::id();
+    let seen: Vec<u32> = (std::fs::read_dir("/proc").unwrap().flatten())
+        .filter_map(|entry| entry.file_name().to_str()?.parse().ok())
+        .collect();
+    assert!(
+        seen.contains(&own) && seen.iter().all(|&it| it == own || it == 1),
+        "process {own} sees others: {seen:?}"
+    );
+    let outside: i32 = std::env::var(OUTSIDE_PROCESS).unwrap().parse().unwrap();
+    // SAFETY: a signal of 0 is none: the host only says whether one could be sent.
+    let sent = unsafe { libc::kill(outside, 0) };
+    let why = std::io::Error::last_os_error();
+    assert_eq!(
+        (sent, why.raw_os_error()),
+        (-1, Some(libc::ESRCH)),
+        "a signal reaches process {outside} outside"
+    );
+}
+
 #[test]
 fn fr52_a_program_in_the_linux_container_is_refused_what_it_was_not_let_into() {
+    if std::env::var_os(STARTED_INSIDE).is_some() {
+        return no_home_and_nobody_outside();
+    }
     if is_inside() {
         return inside();
     }
@@ -129,6 +198,7 @@ fn fr52_a_program_in_the_linux_container_is_refused_what_it_was_not_let_into() {
     // Read before the container starts, by this test's only thread that sets them.
     std::env::set_var(INSIDE, std::process::id().to_string());
     std::env::set_var(HOST_NETWORK, network());
+    tell_of_the_home();
     let container = Container::open("dsx-test").unwrap();
     container.admit_writing(&shared).unwrap();
     let program = std::env::current_exe().unwrap();
@@ -181,11 +251,17 @@ fn moves(shared: &std::path::Path) {
 }
 
 fn inside() {
-    let (shared, kept) = folders();
+    let (shared, _) = folders();
     std::fs::write(shared.join("written"), b"from inside").expect("the shared folder");
     moves(&shared);
-    let refused = std::fs::read(kept.join("secret"));
-    assert!(refused.is_err(), "a file outside was read");
+    no_home_and_nobody_outside();
+    // Nor does a program that this one starts reach more, as those of guest processes are started.
+    let started = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([TEST, "--exact", "--nocapture", "--test-threads=1"])
+        .env(STARTED_INSIDE, "1")
+        .status()
+        .expect("a program is started inside");
+    assert!(started.success(), "the program started inside failed");
     // The program is the first of its own processes.
     assert_eq!(std::process::id(), 1);
     // A network namespace of its own, whatever the kernel's Landlock can do.
@@ -744,6 +820,278 @@ fn fr49_containers_started_at_the_same_time_all_start() {
     });
 }
 
+const BUSY_TEST: &str = "fr49_a_container_starts_while_other_threads_allocate_and_come_and_go";
+
+/// The container's process is a copy of the starter with the starting thread alone, so a lock of
+/// the C library that another thread held at that moment is never let go in it.
+#[test]
+fn fr49_a_container_starts_while_other_threads_allocate_and_come_and_go() {
+    if is_inside() {
+        return;
+    }
+    const STARTS: usize = 24;
+    let _bound = bound(LOCAL_LIMIT);
+    let program = std::env::current_exe().unwrap();
+    let container = match std::env::var("SUDO_USER") {
+        Ok(user) => Container::open_for("dsx-test-busy", &user).unwrap(),
+        Err(_) => Container::open("dsx-test-busy").unwrap(),
+    };
+    waiting("the containers started beside busy threads to start and end");
+    let busy = AtomicBool::new(true);
+    let ends = Ends(&busy);
+    let cores = std::thread::available_parallelism().map_or(4, |cores| cores.get().max(4));
+    std::thread::scope(|scope| {
+        // Ends the threads below also where a start fails, which the scope waits for.
+        let _ends = ends;
+        for _ in 0..cores {
+            scope.spawn(|| {
+                // Past what a thread keeps for itself and below what is mapped on its own, so
+                // each of these takes the lock of an arena.
+                for size in (8..64).map(|kib| kib * 1024).cycle() {
+                    if !busy.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let first = std::hint::black_box(Vec::<u8>::with_capacity(size));
+                    let second = std::hint::black_box(Vec::<u8>::with_capacity(size / 2));
+                    drop((first, second));
+                }
+            });
+        }
+        scope.spawn(|| {
+            // The lock of the C library's list of threads.
+            while busy.load(Ordering::Relaxed) {
+                std::thread::spawn(|| ()).join().unwrap();
+            }
+        });
+        for _ in 0..STARTS {
+            let run = container
+                .start(&program, &[BUSY_TEST, "--exact", "--test-threads=1"])
+                .unwrap_or_else(|why| panic!("the container did not start: {why}"));
+            assert_eq!(run.wait().unwrap(), 0, "the run inside failed");
+        }
+    });
+}
+
+/// Says that it is over when it is dropped.
+struct Ends<'a>(&'a AtomicBool);
+
+impl Drop for Ends<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Relaxed);
+    }
+}
+
+const HUNG_TEST: &str = "fr49_a_program_that_does_not_end_by_itself_is_ended_by_the_service";
+/// What the hung program writes once it runs.
+const HANGS: &str = "dsx-test-hangs";
+
+/// What DSA's service may do on a Linux host: the capabilities its unit leaves it, by the host's
+/// numbers. Neither another user's programs (`CAP_KILL`, 5) nor their memory (`CAP_SYS_PTRACE`,
+/// 19) is among them.
+const SERVICES_CAPABILITIES: [u32; 10] = [
+    0,  // CAP_CHOWN
+    1,  // CAP_DAC_OVERRIDE
+    2,  // CAP_DAC_READ_SEARCH
+    3,  // CAP_FOWNER
+    6,  // CAP_SETGID
+    7,  // CAP_SETUID
+    12, // CAP_NET_ADMIN
+    23, // CAP_SYS_NICE
+    24, // CAP_SYS_RESOURCE
+    39, // CAP_BPF
+];
+
+/// Leaves this thread, and those it starts, the service's capabilities alone.
+fn become_the_service() {
+    let mut words = [[0u32; 3]; 2];
+    for capability in SERVICES_CAPABILITIES {
+        let word = &mut words[capability as usize / 32];
+        // The effective and the permitted ones; it hands none on to a program.
+        word[0] |= 1 << (capability % 32);
+        word[1] |= 1 << (capability % 32);
+    }
+    // The version with two words for each set, and this thread.
+    let header = [0x2008_0522u32, 0];
+    // SAFETY: a whole header and both words of each set.
+    let done = unsafe { libc::syscall(libc::SYS_capset, header.as_ptr(), words.as_ptr()) };
+    assert_eq!(done, 0, "{}", std::io::Error::last_os_error());
+}
+
+/// The service runs as the host's administrator without the right to end another user's programs,
+/// and the program inside is the user's. One that hangs is still ended, and the next one starts.
+#[test]
+fn fr49_a_program_that_does_not_end_by_itself_is_ended_by_the_service() {
+    if is_inside() {
+        println!("{HANGS}");
+        loop {
+            std::thread::park();
+        }
+    }
+    // SAFETY: a plain call.
+    if unsafe { libc::geteuid() } != 0 {
+        eprintln!("{HUNG_TEST} needs the host's administrator (sudo): not run");
+        return;
+    }
+    let _bound = bound(LOCAL_LIMIT);
+    let user = std::env::var("SUDO_USER")
+        .expect("run by sudo, which says whose container this is (SUDO_USER)");
+    become_the_service();
+    let container = Container::open_for("dsx-test-hung", &user).unwrap();
+    let start = || {
+        let (input, to_inside) = pipe();
+        let (from_inside, output) = pipe();
+        waiting("the container to start");
+        let run = container
+            .start_into(
+                &std::env::current_exe().unwrap(),
+                &[HUNG_TEST, "--exact", "--nocapture", "--test-threads=1"],
+                &input,
+                &output,
+            )
+            .unwrap_or_else(|why| panic!("the container did not start: {why}"));
+        drop((input, output));
+        waiting("the program to run");
+        let mut lines = BufReader::new(from_inside).lines();
+        assert!(lines.any(|line| line.unwrap().contains(HANGS)));
+        // As itself, the service may not even ask whether it could.
+        // SAFETY: a plain call that sends nothing.
+        let refused = unsafe { libc::kill(run.id() as libc::pid_t, 0) } != 0;
+        let why = std::io::Error::last_os_error();
+        assert!(
+            refused && why.raw_os_error() == Some(libc::EPERM),
+            "the service may signal the user's program by itself, so this shows nothing"
+        );
+        (run, lines, to_inside)
+    };
+
+    let (run, mut lines, _input) = start();
+    run.end().unwrap();
+    waiting("the ended program to be gone");
+    run.wait().unwrap();
+    // Its output ends once nothing of it runs any more.
+    assert!(lines.all(|line| line.is_ok()));
+    // One that has ended already is ended.
+    run.end().unwrap();
+
+    // The next one starts, and letting go of it ends it too.
+    let (run, mut lines, _input) = start();
+    waiting("the program that was let go of to be gone");
+    drop(run);
+    assert!(lines.all(|line| line.is_ok()));
+    // The thread is the service's again, and not the user's.
+    // SAFETY: plain calls.
+    assert_eq!(unsafe { (libc::geteuid(), libc::getegid()) }, (0, 0));
+}
+
+const FELL_TEST: &str = "fr49_fr21_a_program_that_fell_is_written_down_and_ended_by_the_service";
+/// What the program of that test writes, with the number of the one it started, by its own numbers.
+const FELL: &str = "dsx-test-fell";
+/// Set for the program that one starts.
+const STARTED: &str = "DSX_TEST_STARTED_INSIDE";
+
+/// A guest's program that cannot go on, and the kernel's, are written down and ended by a service
+/// that may do neither to the programs of another user as itself.
+#[test]
+fn fr49_fr21_a_program_that_fell_is_written_down_and_ended_by_the_service() {
+    use dsx_process::crash::Fallen;
+    let was_started = std::env::var_os(STARTED).is_some();
+    if is_inside() || was_started {
+        if !was_started {
+            let mut started = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([FELL_TEST, "--exact", "--nocapture", "--test-threads=1"])
+                .env(STARTED, "1")
+                .spawn()
+                .unwrap();
+            println!("{FELL} {}", started.id());
+            started.wait().unwrap();
+            println!("{FELL} 0");
+        }
+        loop {
+            std::thread::park();
+        }
+    }
+    // SAFETY: a plain call.
+    if unsafe { libc::geteuid() } != 0 {
+        eprintln!("{FELL_TEST} needs the host's administrator (sudo): not run");
+        return;
+    }
+    let _bound = bound(LOCAL_LIMIT);
+    let user = std::env::var("SUDO_USER")
+        .expect("run by sudo, which says whose container this is (SUDO_USER)");
+    become_the_service();
+    let container = Container::open_for("dsx-test-fell", &user).unwrap();
+    let program = std::env::current_exe().unwrap();
+    // The one inside starts it again.
+    container.admit(program.parent().unwrap()).unwrap();
+    let (input, _to_inside) = pipe();
+    let (from_inside, output) = pipe();
+    waiting("the container to start");
+    let run = container
+        .start_into(
+            &program,
+            &[FELL_TEST, "--exact", "--nocapture", "--test-threads=1"],
+            &input,
+            &output,
+        )
+        .unwrap_or_else(|why| panic!("the container did not start: {why}"));
+    drop((input, output));
+    let mut lines = BufReader::new(from_inside).lines();
+    let mut said = || {
+        lines
+            .by_ref()
+            .find_map(|line| {
+                let line = line.unwrap();
+                let (_, number) = line.split_once(FELL)?;
+                number.trim().parse::<u32>().ok()
+            })
+            .expect("the program says a number")
+    };
+    waiting("the program to start another");
+    let started = said();
+    assert!(
+        File::open(format!("/proc/{}/mem", run.id())).is_err(),
+        "the service may look into the user's program by itself, so this shows nothing"
+    );
+
+    let place = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("contain-linux-fell");
+    let written_down = |fallen: &Fallen| {
+        let file = File::create(&place).unwrap();
+        fallen.dump(&run, &file).unwrap();
+        drop(file);
+        let core = std::fs::read(&place).unwrap();
+        std::fs::remove_file(&place).unwrap();
+        assert!(core.starts_with(b"\x7fELF"));
+        // Its notes, and a piece of memory for the stack of a thread at least.
+        let parts = u16::from_le_bytes([core[56], core[57]]);
+        assert!(parts >= 2, "{parts} parts, {} bytes", core.len());
+    };
+    let guest = Fallen {
+        kernel: false,
+        process: started,
+        thread: started,
+        code: 1,
+        exception: 0,
+        stack: 0,
+    };
+    written_down(&guest);
+    guest.end(&run).unwrap();
+    waiting("the program that was started inside to be gone");
+    assert_eq!(said(), 0, "the first one goes on");
+
+    // Its own number is the one it has inside, which its dump does not need.
+    let kernel = Fallen {
+        kernel: true,
+        ..guest
+    };
+    written_down(&kernel);
+    kernel.end(&run).unwrap();
+    waiting("the ended program to be gone");
+    run.wait().unwrap();
+    // The thread is the service's again, and not the user's.
+    // SAFETY: plain calls.
+    assert_eq!(unsafe { (libc::geteuid(), libc::getegid()) }, (0, 0));
+}
+
 const SESSION_TEST: &str = "fr49_a_user_who_signs_in_again_has_their_new_session_in_the_container";
 /// Set for the run that has a mount namespace of its own, where it signs the user in and out.
 const SIGNING: &str = "DSX_TEST_SIGNING_IN";
@@ -926,65 +1274,4 @@ fn inside_session() {
     until("the next session", &|| greets("second") && kept());
     alone();
     println!("{SAW}second");
-}
-
-const BUSY_TEST: &str = "fr49_a_container_starts_while_other_threads_allocate_and_come_and_go";
-
-/// The container's process is a copy of the starter with the starting thread alone, so a lock of
-/// the C library that another thread held at that moment is never let go in it.
-#[test]
-fn fr49_a_container_starts_while_other_threads_allocate_and_come_and_go() {
-    if is_inside() {
-        return;
-    }
-    const STARTS: usize = 24;
-    let _bound = bound(LOCAL_LIMIT);
-    let program = std::env::current_exe().unwrap();
-    let container = match std::env::var("SUDO_USER") {
-        Ok(user) => Container::open_for("dsx-test-busy", &user).unwrap(),
-        Err(_) => Container::open("dsx-test-busy").unwrap(),
-    };
-    waiting("the containers started beside busy threads to start and end");
-    let busy = AtomicBool::new(true);
-    let ends = Ends(&busy);
-    let cores = std::thread::available_parallelism().map_or(4, |cores| cores.get().max(4));
-    std::thread::scope(|scope| {
-        // Ends the threads below also where a start fails, which the scope waits for.
-        let _ends = ends;
-        for _ in 0..cores {
-            scope.spawn(|| {
-                // Past what a thread keeps for itself and below what is mapped on its own, so
-                // each of these takes the lock of an arena.
-                for size in (8..64).map(|kib| kib * 1024).cycle() {
-                    if !busy.load(Ordering::Relaxed) {
-                        break;
-                    }
-                    let first = std::hint::black_box(Vec::<u8>::with_capacity(size));
-                    let second = std::hint::black_box(Vec::<u8>::with_capacity(size / 2));
-                    drop((first, second));
-                }
-            });
-        }
-        scope.spawn(|| {
-            // The lock of the C library's list of threads.
-            while busy.load(Ordering::Relaxed) {
-                std::thread::spawn(|| ()).join().unwrap();
-            }
-        });
-        for _ in 0..STARTS {
-            let run = container
-                .start(&program, &[BUSY_TEST, "--exact", "--test-threads=1"])
-                .unwrap_or_else(|why| panic!("the container did not start: {why}"));
-            assert_eq!(run.wait().unwrap(), 0, "the run inside failed");
-        }
-    });
-}
-
-/// Says that it is over when it is dropped.
-struct Ends<'a>(&'a AtomicBool);
-
-impl Drop for Ends<'_> {
-    fn drop(&mut self) {
-        self.0.store(false, Ordering::Relaxed);
-    }
 }

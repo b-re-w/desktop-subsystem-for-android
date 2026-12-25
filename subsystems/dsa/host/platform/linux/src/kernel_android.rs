@@ -99,12 +99,12 @@ fn make_service_links(folder: &Path, account: &Account) -> Result<(), String> {
 }
 
 /// Work on the files of `folders`' user, with that user's rights.
-fn rights_of(folders: &Arc<UserFolders>) -> FileAccess {
+pub(crate) fn rights_of(folders: &Arc<UserFolders>) -> FileAccess {
     let folders = Arc::clone(folders);
     Arc::new(move |work: &mut dyn FnMut()| folders.as_user(work))
 }
 
-fn folders_of(uid: u32) -> Result<Arc<UserFolders>, String> {
+pub(crate) fn folders_of(uid: u32) -> Result<Arc<UserFolders>, String> {
     UserFolders::for_uid(uid)
         .map(Arc::new)
         .map_err(|why| format!("the folders of user {uid}: {why}"))
@@ -127,6 +127,14 @@ pub(crate) fn create(
     let store = settings_store(config);
     let folders = folders_of(uid)?;
     let access = rights_of(&folders);
+    let removed = with_rights(Some(&access), || {
+        let leftovers = crate::vm_leftovers::of_user(&files);
+        Ok(dsa_host_core::vm_leftovers::remove(leftovers))
+    });
+    match removed {
+        Ok(notes) => notes.iter().for_each(|note| eprintln!("{user}: {note}")),
+        Err(why) => eprintln!("{user}: what only Android's VM used stays: {why}"),
+    }
     // The kernel runs as the user: only a service that runs as another account names it, and
     // only such a one is known to the kernel as the host's service.
     let by_service = is_root() && uid != 0;
@@ -201,9 +209,10 @@ pub(crate) fn create(
                     Some(u64::from(memory_mb)),
                     &in_session,
                 )
-                + &dsa_host_core::adb_keys::bootconfig(&dsa_host_core::adb_keys::key_files(
-                    &home, None,
-                ))
+                + &with_rights(Some(&access), || {
+                    let files = dsa_host_core::adb_keys::key_files(&home, None);
+                    Ok(dsa_host_core::adb_keys::bootconfig(&files))
+                })?
                 + &data_space
                     .map(|space| space.bootconfig())
                     .unwrap_or_default()
@@ -319,9 +328,18 @@ pub(crate) fn create(
     let adb = AdbLinks::start(take(device::ADB))
         .map_err(|why| format!("adb's connections cannot be taken: {why}"))?;
     session.set_adb_connect(Arc::new(move |_| adb.take(Duration::from_secs(5))));
+    // The user's adb key as it is when adb connects: adb may have made it since Android started.
+    session.set_adb_key(crate::adb_discovery::adb_key_of(
+        &account.home,
+        Arc::clone(&access),
+    ));
     // Developer mode's port is attached to the user's own adb server, and advertised over mDNS on
     // the loopback address, so adb finds it without `adb connect`.
     session.set_adb_server(crate::adb_discovery::adb_server_of(uid));
+    session.set_adb_server_starts(crate::adb_discovery::adb_server_starts_of(
+        account.home.clone(),
+        Arc::clone(&access),
+    ));
     session.set_adb_advertise(crate::adb_discovery::advertiser());
     // The user's folders are the kernel's own, used with the user's rights while they share them:
     // no file server is in between.

@@ -17,9 +17,12 @@ use std::sync::atomic::AtomicBool;
 use super::{About, Errno, FILE, FOLDER};
 use crate::file_share::ninep::errno;
 
+#[path = "folder_holes.posix.rs"]
+mod holes;
 /// The names in a folder.
 #[path = "folder_names.posix.rs"]
 mod names;
+pub(super) use holes::hole;
 pub(super) use names::{names, Found};
 
 /// What a file is opened for.
@@ -173,30 +176,8 @@ pub(super) fn reserve(file: &File, at: u64, length: u64) -> Result<()> {
 pub(super) fn fill(file: &File, at: u64, length: u64) -> Result<()> {
     let end = at
         .checked_add(length)
-        .and_then(|end| libc::off_t::try_from(end).ok())
         .ok_or_else(|| Error::from_raw_os_error(libc::EFBIG))?;
-    let find = |from: libc::off_t, what| {
-        // SAFETY: an open file, which is read and written at places given with each call.
-        let found = unsafe { libc::lseek(file.as_raw_fd(), from, what) };
-        if found >= 0 {
-            return Ok(found.min(end));
-        }
-        match Error::last_os_error() {
-            // Nothing of the kind from there on.
-            why if why.raw_os_error() == Some(libc::ENXIO) => Ok(end),
-            why => Err(why),
-        }
-    };
-    let mut from = at as libc::off_t;
-    while from < end {
-        let hole = find(from, libc::SEEK_HOLE)?;
-        let data = find(hole, libc::SEEK_DATA)?;
-        super::write_zeros(hole as u64..data as u64, |at, zeros| {
-            file.write_all_at(zeros, at)
-        })?;
-        from = data;
-    }
-    Ok(())
+    super::fill_holes(file, at..end, |at, zeros| file.write_all_at(zeros, at))
 }
 
 /// Each block's room comes back on its own.
@@ -284,6 +265,9 @@ pub(super) fn skip(file: &File, _: &AtomicBool, from: u64, at: u64, length: u64)
     file.set_len(end)?;
     keep_holes(file, from)
 }
+
+/// The disk has the room of what was cut off already.
+pub(super) fn cut(_file: &File, _size: u64) {}
 
 pub(super) fn emptied(_file: &File, _holes: &AtomicBool, _before: &Metadata) {}
 

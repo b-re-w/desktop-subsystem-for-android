@@ -61,6 +61,14 @@ grep -Fq 'cargo test -p dsa-host-windows --features gfxstream --test renderer_pr
 grep -Fq 'cargo test -p dsa-host-linux --features gfxstream --test renderer_process' "$workflow"
 grep -Fq 'cargo test -p dsa-host-macos --features gfxstream --test renderer_process' "$workflow"
 test "$(grep -c 'uv run subsystems/dsa/graphics/check_packaged_renderer.py' "$workflow")" -ge 3
+# Where the Linux host is only linked with it, for a boot or for the packages, one script builds the
+# renderer by itself, and its cache follows the patches.
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+for user in "$root/.github/workflows/test-image.yml" "$root/.github/actions/linux-packages/action.yml"; do
+  grep -Fq 'bash .github/scripts/graphics/build-linux-renderer.sh .scratch/renderer' "$user"
+  grep -Fq 'DSX_GFX_BACKEND_DIR="$GITHUB_WORKSPACE/.scratch/renderer"' "$user"
+  grep -Eq "key: linux-renderer-.*'dsx/hal/graphics/renderer/\*\*', 'patches/\*\*'" "$user"
+done
 if grep -Eq 'dist/bin/(lib)?gfxstream_backend|symbols/gfxstream_backend.pdb' "$workflow"; then
   echo "the graphics workflow still ships or keeps gfxstream as a library" >&2
   exit 1

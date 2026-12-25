@@ -757,12 +757,11 @@ impl GuestLauncher for KernelLauncher {
 
     /// The kernel has the image shut Android down, as a VM's shutdown driver does.
     fn ask_power_off(&mut self, _within: Duration) -> Result<(), String> {
-        match self.orders.end() {
-            true => Ok(()),
-            // It was asked already.
-            false if self.running.is_some() => Ok(()),
-            false => Err("no kernel runs".into()),
-        }
+        self.orders.power_off()
+    }
+
+    fn ask_kernel_to_end(&mut self) -> Result<(), String> {
+        self.orders.write_and_end()
     }
 
     /// The guest's kernel freezes each group of Android's programs, as it does for Android's own
@@ -927,16 +926,15 @@ mod tests {
     }
 
     /// A launcher whose program is `bin/dsa-kernel` in `folder`, with the program of Android's
-    /// processes beside it. Neither can run.
+    /// processes beside it as in every installation, where nothing is a program yet.
     fn launcher(folder: &Path) -> KernelLauncher {
         let _ = std::fs::remove_dir_all(folder);
         for made in ["bin", "image", "disks", "boots"] {
             std::fs::create_dir_all(folder.join(made)).unwrap();
         }
         let program = folder.join("bin/dsa-kernel");
-        for it in [&program, &program.with_file_name(GUEST_PROGRAM)] {
-            std::fs::write(it, "not a program").unwrap();
-        }
+        std::fs::write(&program, "not a program").unwrap();
+        std::fs::write(program.with_file_name(GUEST_PROGRAM), "not a program").unwrap();
         let (kernel, initrd) = (folder.join("image/vmlinux"), folder.join("image/initrd"));
         std::fs::write(&kernel, "kernel").unwrap();
         std::fs::write(&initrd, "first files").unwrap();
@@ -996,6 +994,23 @@ mod tests {
         let secret = BootSecret::generate().unwrap();
         let why = launcher.start(&secret).unwrap_err();
         assert!(why.starts_with("nothing could read"), "{why}");
+        assert!(!launcher.can_power_off(), "no guest runs");
+        assert_eq!(launcher.diagnostics(), None, "no kernel ran");
+        assert_eq!(std::fs::read_dir(folder.join("boots")).unwrap().count(), 0);
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// On Linux the starter has to know the program of Android's processes, whose threads alone
+    /// the kernel may have traced, so an installation without it starts nothing and says so.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn fr2_a_start_without_the_program_of_androids_processes_names_it_and_leaves_nothing() {
+        let folder = folder("alone");
+        let mut launcher = launcher(&folder);
+        std::fs::remove_file(folder.join("bin").join(GUEST_PROGRAM)).unwrap();
+        let secret = BootSecret::generate().unwrap();
+        let why = launcher.start(&secret).unwrap_err();
+        assert!(why.contains("dsa-process is not there to run"), "{why}");
         assert!(!launcher.can_power_off(), "no guest runs");
         assert_eq!(launcher.diagnostics(), None, "no kernel ran");
         assert_eq!(std::fs::read_dir(folder.join("boots")).unwrap().count(), 0);

@@ -4,11 +4,10 @@
 use super::{Side, Slot};
 use crate::shared::{self, Mapping};
 use std::io::Result;
-use std::sync::atomic::AtomicU32;
+use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
-/// A page, and one more for the counts of a build that has them.
-const LEN: usize = if cfg!(feature = "counts") { 8192 } else { 4096 };
+const LEN: usize = crate::pass::CHANNEL_LEN;
 /// Where the two sides' wake-ups are, behind the slot.
 const KERNEL: usize = LEN - 8;
 const CALLER: usize = LEN - 4;
@@ -44,10 +43,12 @@ pub(crate) fn processor() -> usize {
     processor
 }
 
-/// The nanoseconds the calling thread has run until now, which [`super::Channel::let_go`] has counted. No
-/// thread of a guest is let go on this host: a processor of the kernel's stays with each while its code
-/// runs, and the kernel counts that processor's time itself. The kernel's side that lets threads go is
-/// the same on every host, though, and its tests have such threads here too.
+/// Whether the kernel lets a thread go while its code runs ([`super::Channel::let_go`]).
+pub(crate) const LETS_GO: bool = false;
+
+/// The nanoseconds the calling thread has run until now, which [`super::Channel::let_go`] has
+/// counted. On this host a processor of the kernel's stays with a thread while the thread's code
+/// runs, and only one whose process is to make something for the kernel is let go.
 pub(crate) fn used() -> u64 {
     let mut now = libc::timespec {
         tv_sec: 0,
@@ -63,8 +64,8 @@ pub(crate) fn parts() -> [u64; 2] {
     // SAFETY: zeros are a valid record, which the call fills.
     let mut about: libc::thread_basic_info = unsafe { std::mem::zeroed() };
     let mut count = libc::THREAD_BASIC_INFO_COUNT;
-    // SAFETY: the record has room for `count` words. The thread's port is the C library's own, which
-    // this only borrows.
+    // SAFETY: the record has room for `count` words. The thread's port is the C library's own,
+    // which this only borrows.
     unsafe {
         libc::thread_info(
             libc::pthread_mach_thread_np(libc::pthread_self()),
@@ -79,12 +80,16 @@ pub(crate) fn parts() -> [u64; 2] {
 
 pub(crate) struct Shared {
     memory: Mapping,
+    /// The process's bell, which this side rings when it asks while the kernel let its thread go:
+    /// the end of a pipe, which carries no descriptors. -1 for none.
+    bell: AtomicI32,
 }
 
 impl Shared {
     pub(crate) fn create() -> Result<Self> {
         Ok(Self {
             memory: Mapping::create(LEN)?,
+            bell: AtomicI32::new(-1),
         })
     }
 
@@ -96,6 +101,7 @@ impl Shared {
         Ok(Self {
             // SAFETY: by the caller's contract.
             memory: unsafe { Mapping::open(handles[0] as i32, LEN)? },
+            bell: AtomicI32::new(-1),
         })
     }
 
@@ -126,11 +132,19 @@ impl Shared {
         shared::wake(self.word(side));
     }
 
-    /// A thread whose code runs in a compartment is never let go: the kernel's side always
-    /// waits on its word, so there is no bell.
-    pub(crate) fn ring(&self) {}
+    pub(crate) fn ring(&self) {
+        let bell = self.bell.load(Ordering::Relaxed);
+        if bell < 0 {
+            return;
+        }
+        // One byte. A pipe that is full already wakes whoever hears it as well.
+        // SAFETY: the byte lives for the call; the descriptor is open while `self` is used.
+        unsafe { libc::write(bell, [0u8].as_ptr().cast(), 1) };
+    }
 
-    pub(crate) fn rings(&self, _bell: usize) {}
+    pub(crate) fn rings(&self, bell: usize) {
+        self.bell.store(bell as i32, Ordering::Relaxed);
+    }
 
     /// The thread that asked changes its process's memory itself here.
     pub(crate) fn wake_mapper(&self) -> bool {

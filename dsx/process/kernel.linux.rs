@@ -16,6 +16,7 @@
 //! rings when it asks, and its end are heard by the loop that carries the guest's connections
 //! ([`dsx_kernel::links::hear`]).
 
+use super::Asked;
 use crate::alarms::{self, Alarm};
 use crate::answers::{Answers, Question};
 use crate::debug::{self, Ask, Words};
@@ -24,7 +25,9 @@ use crate::hands::{Given, Leader, LeaderToBe, Mapper, RUNS_MOST};
 use crate::layout::{Layout, NO_SEQUENCES, PAGE, THREAD_PAGES};
 use crate::priority::Level;
 use crate::Start;
-use dsx_kernel::links::{hear, Hearing};
+use dsx_kernel::apart::Done;
+use dsx_kernel::links::{hear, Fetch, Fetched, Hearing, PipeEnd};
+use dsx_kernel::waits::{noted, Noted, Wait};
 use dsx_memory::calls::empty_file;
 use dsx_memory::{Access, AddressSpace, Changes, Peer, Pool, Room};
 use dsx_syscall::channel::{Channels, Frame, Socket};
@@ -41,7 +44,7 @@ use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{fence, AtomicBool, AtomicU8, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, TryLockError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError, Weak};
 
 /// The descriptors the host process starts with, past its input, output and error.
 ///
@@ -73,6 +76,7 @@ pub fn start_line(pool_len: u64, host_at: u64, barriers: u64) -> Start {
         channel: [0; 3],
         control: [0; 3],
         stops: [0; 2],
+        bell: 0,
         changes_at: 0,
         changes_pages: 0,
         own_at: host_at,
@@ -91,9 +95,6 @@ fn checked(value: libc::c_long) -> Result<libc::c_long> {
     }
     Ok(value)
 }
-
-/// What is called whenever a guest process rings its bell or ends ([`crate::guests::Host::on_asked`]).
-pub type Asked = Arc<OnceLock<Box<dyn Fn() + Send + Sync>>>;
 
 /// The table of passed descriptors of one process, mapped in the kernel's process.
 struct Table {
@@ -178,6 +179,16 @@ pub struct Guest {
     alarms: Mutex<BTreeMap<u64, Alarm>>,
     _bell: Hearing,
     _end: Hearing,
+    /// What is let go of once the process ended ([`Guest::keep`]). `None` from then on.
+    kept: Kept,
+}
+
+type Kept = Arc<Mutex<Option<Vec<Box<dyn Send + Sync>>>>>;
+
+/// Lets go of what was kept until the process ended, which it did.
+fn let_go_of(kept: &Kept) {
+    let gone = locked(kept).take();
+    drop(gone);
 }
 
 /// The process runs.
@@ -318,6 +329,8 @@ struct Held {
     /// Nothing is asked of the process any more ([`STOPS`]): no change of its memory is taken from the
     /// queue, so none is done in part.
     over: bool,
+    /// The process has ended: the queue may be another's.
+    ended: bool,
 }
 
 /// A guest thread that was told to end, with its channel and where its pages of the host's are.
@@ -361,6 +374,8 @@ impl Held {
 struct Holding<'a> {
     memory: &'a Memory,
     held: ManuallyDrop<MutexGuard<'a, Held>>,
+    /// What whoever holds it waits for, all the while.
+    _waits: Noted,
 }
 
 impl Deref for Holding<'_> {
@@ -393,10 +408,15 @@ impl Drop for Holding<'_> {
 }
 
 impl Memory {
-    fn hold(&self) -> Holding<'_> {
+    /// Waits until the process's memory is nobody else's, and has the process do what `wait` says after
+    /// that, if anything.
+    fn hold(&self, wait: Wait) -> Holding<'_> {
+        // Who holds it may wait for the process, and be no processor.
+        let waits = noted(self.pid as u32, wait);
         Holding {
             memory: self,
             held: ManuallyDrop::new(locked(&self.held)),
+            _waits: waits,
         }
     }
 
@@ -646,6 +666,7 @@ impl Guest {
                 taking: Vec::new(),
                 free: Vec::new(),
                 over: false,
+                ended: false,
             }),
             leaving: Mutex::default(),
             gone: AtomicBool::new(false),
@@ -679,6 +700,8 @@ impl Guest {
         let let_go = Arc::new(AtomicBool::new(false));
         let (ended, watched, expected) = (child.clone(), channels.clone(), let_go.clone());
         let (parted, its_memory) = (parting.clone(), memory.clone());
+        let kept: Kept = Arc::new(Mutex::new(Some(Vec::new())));
+        let left = kept.clone();
         let end = hear(process, move |_| {
             // A process that ends by itself takes the guest's with it, and the guest's kernel can
             // only say that it was killed: how the host's ended is said here, and what it said last.
@@ -692,6 +715,10 @@ impl Guest {
             }
             its_memory.gone.store(true, Ordering::Release);
             parted.look();
+            // The queue is the kernel's again, and may be another process's: nobody reads it here from
+            // now on.
+            locked(&its_memory.held).ended = true;
+            let_go_of(&left);
             // Whatever the process held is gone, and nobody waits for what its threads say any more.
             for channel in locked(&watched).iter() {
                 if let Some(channel) = channel.upgrade() {
@@ -727,6 +754,7 @@ impl Guest {
             alarms: Mutex::default(),
             _bell: bell,
             _end: end,
+            kept,
         })
     }
 
@@ -742,14 +770,13 @@ impl Guest {
 
     /// Reads the bytes of the process's own memory that stand for those from byte `at` of the
     /// pool into `into`: from the page's place on the shelf, which cannot be read when the page
-    /// is not there, or else from where the guest has it. A page that is on its way between the
-    /// two is where the changes that are queued leave it.
+    /// is not there, or else from where the guest has it. The caller sees to it that no change of the
+    /// process's memory waits that moves the page or what is at `guest`, and that none is queued
+    /// meanwhile (`Host::OWN_MOVES`): between two of the calls that make one either address may show
+    /// zeros, and `guest` another page.
     pub fn own_read(&self, at: u64, guest: u64, into: &mut [u8]) -> Result<()> {
-        let read = |into: &mut [u8]| {
-            (self.own_places(at, guest).into_iter().flatten())
-                .any(|place| self.peer.read(place, into).is_ok())
-        };
-        if read(into) || (self.settle() && read(into)) {
+        let mut places = self.own_places(at, guest).into_iter().flatten();
+        if places.any(|place| self.peer.read(place, into).is_ok()) {
             return Ok(());
         }
         Err(Error::other("the process has no such page of its own"))
@@ -757,11 +784,8 @@ impl Guest {
 
     /// As [`Guest::own_read`], writing `bytes` there.
     pub fn own_write(&self, at: u64, guest: u64, bytes: &[u8]) -> Result<()> {
-        let write = || {
-            (self.own_places(at, guest).into_iter().flatten())
-                .any(|place| self.peer.write(place, bytes).is_ok())
-        };
-        if write() || (self.settle() && write()) {
+        let mut places = self.own_places(at, guest).into_iter().flatten();
+        if places.any(|place| self.peer.write(place, bytes).is_ok()) {
             return Ok(());
         }
         Err(Error::other(
@@ -805,7 +829,7 @@ impl Guest {
 
     fn start_thread(&self, thread: &Arc<Channel>, address: u64) -> Result<()> {
         {
-            let mut held = self.memory.hold();
+            let mut held = self.memory.hold(Wait::Changes);
             let space = &mut held.space;
             // The guest may have had pages of its own there before, which the kernel still keeps.
             space.make_way(address, THREAD_PAGES)?;
@@ -843,6 +867,7 @@ impl Guest {
     fn id_of(&self, thread: &Channel) -> Option<u32> {
         let known = || locked(&self.started).ids.get(&key(thread)).copied();
         known()?.or_else(|| {
+            let _waits = noted(self.pid as u32, Wait::Thread);
             self.leader.made();
             known().flatten()
         })
@@ -861,11 +886,11 @@ impl Guest {
     /// then hold for all its threads, also for those whose code runs, which go on running. `false` when
     /// the process is gone, and with it whatever its threads had.
     pub fn settle(&self) -> bool {
-        self.apply(&mut self.memory.hold())
+        self.apply(&mut self.memory.hold(Wait::Changes))
     }
 
     fn apply(&self, held: &mut Held) -> bool {
-        if held.over {
+        if held.over || held.ended {
             return false;
         }
         let Held { space, changes, .. } = held;
@@ -882,7 +907,7 @@ impl Guest {
     /// ([`dsx_memory::Change::MapFile`]), by the number this returns: one no other file of the
     /// process has now.
     pub fn give_file(&self, file: u32) -> Result<u32> {
-        let mut held = self.memory.hold();
+        let mut held = self.memory.hold(Wait::Changes);
         let mut numbers = locked(&self.file_numbers);
         let number = numbers.free.pop().unwrap_or(numbers.next);
         if let Err(error) = held.space.give_file(number, file as RawFd) {
@@ -897,7 +922,7 @@ impl Guest {
 
     /// Takes back what [`Guest::give_file`] gave as `number`.
     pub fn take_file(&self, number: u32) {
-        let mut held = self.memory.hold();
+        let mut held = self.memory.hold(Wait::Changes);
         match held.space.take_file(number) {
             Ok(()) => locked(&self.file_numbers).free.push(number),
             Err(error) => self.cannot("let go of a file", &error),
@@ -929,7 +954,7 @@ impl Guest {
     /// The process is killed, since nothing less ends a thread that waits in a call of the host's for what
     /// a kill alone breaks off. Another one keeps the memory ([`Parting`]).
     fn halt(&self) {
-        let mut held = self.memory.hold();
+        let mut held = self.memory.hold(Wait::Changes);
         if held.over {
             return;
         }
@@ -971,6 +996,16 @@ impl Guest {
         Ok(())
     }
 
+    /// Keeps `held` until the process has ended, and lets go of it at once when it has: the host
+    /// says so ([`hear`]), whoever has this value still.
+    pub fn keep(&self, held: Box<dyn Send + Sync>) {
+        let mut held = Some(held);
+        if let Some(kept) = &mut *locked(&self.kept) {
+            kept.extend(held.take());
+        }
+        drop(held);
+    }
+
     /// Waits for the process to end and returns how it ended.
     pub fn wait(&self) -> Result<std::process::ExitStatus> {
         locked(&self.child).wait()
@@ -988,6 +1023,8 @@ impl Drop for Guest {
             let _ = child.wait();
         }
         self.parting.over();
+        // The host's word of the end goes unheard once this value is gone.
+        let_go_of(&self.kept);
     }
 }
 
@@ -1033,7 +1070,10 @@ impl crate::guests::Process for Guest {
     }
 
     fn renew(&self, queue_at: u64, queue_pages: u64) -> Option<bool> {
-        let mut held = self.memory.hold();
+        let mut held = self.memory.hold(Wait::Program);
+        if held.over || held.ended {
+            return Some(false);
+        }
         // Whatever the guest's old program was given goes with it.
         self.table.descriptors().clear();
         let gone = held.space.clear().and_then(|()| {
@@ -1067,12 +1107,16 @@ impl crate::guests::Process for Guest {
         self.waiting(thread, pages, |it| it.set_extended(state))
     }
 
+    fn keep(&self, held: Box<dyn Send + Sync>) {
+        Guest::keep(self, held)
+    }
+
     fn host_id(&self) -> u32 {
         self.pid as u32
     }
 
-    fn end(&self) {
-        super::end(&self.child)
+    fn end(&self, why: &str) {
+        super::end(&self.child, why)
     }
 
     fn halt(&self) {
@@ -1123,7 +1167,7 @@ impl crate::guests::Process for Guest {
 
     fn kernel_has(&self, level: Level) -> Result<()> {
         let mapper = {
-            let held = self.memory.hold();
+            let held = self.memory.hold(Wait::Call);
             match held.memory.mapper.id() {
                 Ok(id) => id,
                 Err(error) => {
@@ -1167,26 +1211,37 @@ impl crate::guests::Process for Guest {
         Guest::take_file(self, file)
     }
 
-    fn socket(&self, _channel: &Channel, kind: Socket) -> Result<usize> {
-        let _held = self.memory.hold();
+    fn makes_socket(&self, kind: Socket) -> Result<usize> {
+        let held = self.memory.hold(Wait::Socket);
+        if held.over || held.ended {
+            return Err(ErrorKind::BrokenPipe.into());
+        }
         Ok(self.memory.mapper.socket(kind)?.into_raw_fd() as usize)
     }
 
-    fn names(&self, datagrams: bool) -> Result<usize> {
+    fn make_socket(&self, kind: Socket, done: Done) {
+        // Done with nothing of the process's held.
+        let made = self.makes_socket(kind);
+        done(made);
+    }
+
+    fn is_there(&self) -> bool {
+        !self.halted() && !self.memory.gone.load(Ordering::Acquire)
+    }
+
+    fn names(&self, datagrams: bool) -> Result<PipeEnd> {
         let question = if datagrams {
             Question::NamesInDatagrams
         } else {
             Question::NamesInStream
         };
-        Ok(self.answers.ask(question)?.into_raw_fd() as usize)
+        Ok((self.answers.ask(question)?.into_raw_fd() as usize).into())
     }
 
-    fn proxy(&self) -> Result<usize> {
-        Ok(self.answers.ask(Question::Proxy)?.into_raw_fd() as usize)
-    }
-
-    fn fetch(&self, handle: usize) -> Result<usize> {
-        self.answers.fetch(handle)
+    fn proxy(self: Arc<Self>) -> Result<(PipeEnd, Fetch)> {
+        let pipe = self.answers.ask(Question::Proxy)?.into_raw_fd() as usize;
+        let fetch = Box::new(move |socket| self.answers.fetch(socket).map(Fetched::Own));
+        Ok((pipe.into(), fetch))
     }
 
     fn place_host(&self, address: u64) {
@@ -1205,6 +1260,7 @@ impl crate::guests::Process for Guest {
     }
 
     fn pass_file(&self, _thread: &Channel, fd: u64, file: &File, rights: u8) -> i64 {
+        let _waits = noted(self.pid as u32, Wait::Call);
         // Its calls go on coming to the guest's kernel when it does not pass.
         let passed = Self::check_given(file).and_then(|()| match opened_within(file, rights)? {
             true => self.leader.pass(fd, file, rights),
@@ -1231,7 +1287,7 @@ impl crate::guests::Process for Guest {
             write: access & 2 != 0,
             execute: access & 4 != 0,
         };
-        let mut held = self.memory.hold();
+        let mut held = self.memory.hold(Wait::Call);
         let space = &mut held.space;
         let mapped = Self::check_given(file)
             .and_then(|()| space.make_way(address, length.div_ceil(PAGE)))
@@ -1240,21 +1296,25 @@ impl crate::guests::Process for Guest {
     }
 
     fn hold_file(&self, _thread: &Channel, file: &File) -> i64 {
+        let _waits = noted(self.pid as u32, Wait::Call);
         let lent = Self::check_given(file).and_then(|()| self.leader.lend(file));
         self.returned(lent.map(|number| number as i64))
     }
 
     fn drop_own(&self, _thread: &Channel, own: u64) {
+        let _waits = noted(self.pid as u32, Wait::Call);
         if let Err(error) = self.leader.take_lent(own) {
             self.cannot("close a file it was lent", &self.leader.named(error));
         }
     }
 
     fn fetch_file(&self, fd: u64) -> Result<File> {
+        let _waits = noted(self.pid as u32, Wait::Call);
         self.leader.fetch_guests(fd)
     }
 
     fn pass_rights(&self, fd: u64, rights: u8) {
+        let _waits = noted(self.pid as u32, Wait::Call);
         let table = self.table.descriptors();
         // Those that go are gone first: the process's threads see them there.
         table.set(fd, 0);
@@ -1266,6 +1326,7 @@ impl crate::guests::Process for Guest {
     }
 
     fn pass_close(&self, _thread: &Channel, fd: u64) {
+        let _waits = noted(self.pid as u32, Wait::Call);
         if let Err(error) = self.leader.close(fd) {
             self.cannot("close a file of the guest's", &self.leader.named(error));
         }
@@ -1285,7 +1346,7 @@ impl crate::guests::Process for Guest {
     }
 
     fn free_run(&self) -> Option<u64> {
-        let mut held = self.memory.hold();
+        let mut held = self.memory.hold(Wait::Pages);
         if held.free.is_empty() && !held.taking.is_empty() && self.memory.mapper.idle() {
             held.taken();
         }
@@ -1294,5 +1355,61 @@ impl crate::guests::Process for Guest {
 
     fn renewed(&self) {
         self.table.descriptors().clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dsx_syscall::pass::{filters, List, Processor};
+    use std::sync::mpsc::{channel, Sender};
+    use std::time::Duration;
+
+    /// Says when it is let go of.
+    struct Told(Sender<()>);
+
+    impl Drop for Told {
+        fn drop(&mut self) {
+            let _ = self.0.send(());
+        }
+    }
+
+    /// A process that ends by itself once it has read what it is started with. It is no host
+    /// process of a guest, and its end is all that is asked of it.
+    fn process() -> Guest {
+        let pool = Arc::new(Pool::create(4 * dsx_memory::VIEW).unwrap());
+        let own_from = own_descriptors().unwrap();
+        let begin = Begin {
+            pool: &pool,
+            queue: (0, 1),
+            start: start_line(pool.len(), 0x7000_0000_0000, 0),
+            layout: Layout::new(PAGE, Room::len_for(pool.len())),
+            filters: &filters(&List::first(), Processor::this().unwrap(), own_from).unwrap(),
+        };
+        Guest::start(Path::new("/bin/cat"), begin, Asked::default()).unwrap()
+    }
+
+    /// The queue of a process that ended by itself is the kernel's again by its end, whoever still
+    /// has the process, such as a thread that waits for it.
+    #[test]
+    fn nfr5_what_a_process_keeps_goes_with_its_end_and_not_with_its_last_user() {
+        let guest = process();
+        let (tell, told) = channel();
+        guest.keep(Box::new(Told(tell.clone())));
+        told.recv_timeout(Duration::from_secs(20))
+            .expect("kept past the end of the process");
+        guest.keep(Box::new(Told(tell)));
+        told.try_recv().expect("kept for a process that had ended");
+        drop(guest);
+    }
+
+    #[test]
+    fn nfr5_what_a_process_keeps_is_gone_once_the_kernel_let_go_of_it() {
+        let guest = process();
+        let (tell, told) = channel();
+        guest.keep(Box::new(Told(tell)));
+        drop(guest);
+        told.recv_timeout(Duration::from_secs(20))
+            .expect("kept past the end of the process");
     }
 }

@@ -329,6 +329,19 @@ impl Calls for Looked {
         Ok(())
     }
 
+    fn close(&mut self, address: u64, len: u64) -> Result<()> {
+        self.settle_for(address, len)?;
+        let mut next = address;
+        while let Some((start, part, how)) = self.part(address, len, next) {
+            next = start + part;
+            // Where pages are looked after, a thread faults once one has left.
+            if how.is_none() {
+                self.ask_protect(start, part, NO_ACCESS)?;
+            }
+        }
+        Ok(())
+    }
+
     fn move_pages(&mut self, from: u64, len: u64, to: u64) -> Result<()> {
         self.settle_for(from, len)?;
         self.settle_for(to, len)?;

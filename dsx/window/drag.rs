@@ -342,6 +342,34 @@ where
     }
 }
 
+/// A drag out of a task window on its connection to the subsystem's service, which reads its
+/// files and ends it.
+pub trait DragConnection: Send {
+    /// Reads part of a dragged file.
+    fn read_drag(&mut self, read: DragRead) -> Result<DragChunk, String>;
+    /// Ends the drag in the guest, dropped or cancelled.
+    fn end_drag(&mut self, drag_id: u32, dropped: bool) -> Result<(), String>;
+}
+
+/// Why a window's question about a drag out found no drag.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DragOutError {
+    /// The service could not be reached; the words say so, for the log.
+    Unreached(String),
+    /// The service was reached and the drag did not start.
+    Failed(String),
+}
+
+/// A drag the guest offers, with the connection that reads its files and ends it.
+pub type OfferedDrag = (DragOffer, Box<dyn DragConnection>);
+
+/// The subsystem's service, as a task window asks it about drags out of the window.
+pub trait DragOutService: Send + Sync {
+    /// Asks, on a connection of its own, whether an app drags out at `out`: its offer, with the
+    /// connection that reads its files and ends it, or `None` when nothing is dragged.
+    fn drag_out(&self, out: DragOut) -> Result<Option<OfferedDrag>, DragOutError>;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -452,32 +480,4 @@ mod tests {
         assert_eq!(offer.text().as_deref(), Some("hello"));
         assert_eq!(offer.files().count(), 0);
     }
-}
-
-/// A drag out of a task window on its connection to the subsystem's service, which reads its
-/// files and ends it.
-pub trait DragConnection: Send {
-    /// Reads part of a dragged file.
-    fn read_drag(&mut self, read: DragRead) -> Result<DragChunk, String>;
-    /// Ends the drag in the guest, dropped or cancelled.
-    fn end_drag(&mut self, drag_id: u32, dropped: bool) -> Result<(), String>;
-}
-
-/// Why a window's question about a drag out found no drag.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DragOutError {
-    /// The service could not be reached; the words say so, for the log.
-    Unreached(String),
-    /// The service was reached and the drag did not start.
-    Failed(String),
-}
-
-/// A drag the guest offers, with the connection that reads its files and ends it.
-pub type OfferedDrag = (DragOffer, Box<dyn DragConnection>);
-
-/// The subsystem's service, as a task window asks it about drags out of the window.
-pub trait DragOutService: Send + Sync {
-    /// Asks, on a connection of its own, whether an app drags out at `out`: its offer, with the
-    /// connection that reads its files and ends it, or `None` when nothing is dragged.
-    fn drag_out(&self, out: DragOut) -> Result<Option<OfferedDrag>, DragOutError>;
 }

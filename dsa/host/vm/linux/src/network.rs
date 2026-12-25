@@ -19,7 +19,6 @@
 //! its address by DHCP, as on Windows.
 
 use std::net::Ipv4Addr;
-use std::path::{Path, PathBuf};
 
 use dsa_host_core::host_api::NetworkStatus;
 
@@ -66,58 +65,6 @@ pub fn interface_addresses(ip_output: &str) -> Vec<String> {
 /// A macvtap link's name for user `uid`: at most 15 characters, as the kernel allows.
 pub fn macvtap_name(uid: u32) -> String {
     format!("dsatap{uid:x}")
-}
-
-/// Where DSA's package puts the VM programs (crosvm and passt) and its own host programs.
-pub const PACKAGE_PROGRAMS: &str = "/usr/lib/dsa/bin";
-
-/// Finds `program` beside this program, in DSA's package folder, on the `PATH`, or in the
-/// system's program folders.
-pub fn find_program(program: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    let beside = std::env::current_exe()
-        .ok()
-        .and_then(|exe| exe.parent().map(Path::to_path_buf));
-    program_folders(beside, std::env::split_paths(&path).collect())
-        .into_iter()
-        .map(|dir| dir.join(program))
-        .find(|candidate| is_executable(candidate))
-}
-
-/// The folders `find_program` looks in, in order. DSA's package folder comes before the `PATH`
-/// and the system's folders: the passt of a distribution's own packages has no vhost-user on
-/// older releases, and a service that does not run from the package folder would otherwise
-/// start that passt instead of DSA's own.
-pub fn program_folders(beside: Option<PathBuf>, path: Vec<PathBuf>) -> Vec<PathBuf> {
-    beside
-        .into_iter()
-        .chain(std::iter::once(PathBuf::from(PACKAGE_PROGRAMS)))
-        .chain(path)
-        .chain(
-            [
-                "/usr/bin",
-                "/usr/sbin",
-                "/usr/local/bin",
-                "/usr/libexec",
-                "/bin",
-                "/sbin",
-            ]
-            .into_iter()
-            .map(PathBuf::from),
-        )
-        .collect()
-}
-
-fn is_executable(path: &Path) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-    }
-    #[cfg(not(unix))]
-    {
-        path.is_file()
-    }
 }
 
 /// The network status of a VM in `mode` (`NetworkStatus::NAT` or `ADVANCED`), as the host
@@ -167,6 +114,7 @@ mod running {
     use super::*;
     use std::fs::File;
     use std::os::fd::AsRawFd;
+    use std::path::{Path, PathBuf};
     use std::process::{Child, Command, Stdio};
     use std::time::{Duration, Instant};
 
@@ -215,7 +163,7 @@ mod running {
                     }
                 }
             }
-            let backend = match find_program("passt") {
+            let backend = match dsa_host_unix::programs::find_program("passt") {
                 Some(passt) => {
                     let socket = dir.join("passt.sock");
                     let _ = std::fs::remove_file(&socket);
@@ -387,25 +335,6 @@ mod tests {
         let args = passt_args();
         assert_eq!(args[0], "--vhost-user");
         assert_eq!(args.last(), Some(&"--socket"));
-    }
-
-    #[test]
-    fn fr28_dsas_own_passt_comes_before_a_distributions() {
-        let folders = program_folders(
-            Some(PathBuf::from("/work/target/debug")),
-            vec![PathBuf::from("/usr/local/bin"), PathBuf::from("/usr/bin")],
-        );
-        assert_eq!(folders[0], PathBuf::from("/work/target/debug"));
-        assert_eq!(folders[1], PathBuf::from(PACKAGE_PROGRAMS));
-        let package = folders
-            .iter()
-            .position(|d| d == Path::new(PACKAGE_PROGRAMS));
-        let system = folders.iter().position(|d| d == Path::new("/usr/bin"));
-        assert!(package < system, "{folders:?}");
-        assert_eq!(
-            program_folders(None, Vec::new())[0],
-            PathBuf::from(PACKAGE_PROGRAMS)
-        );
     }
 
     #[test]

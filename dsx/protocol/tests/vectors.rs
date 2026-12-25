@@ -700,6 +700,11 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
                 }],
                 mtu: 1500,
                 proxied: true,
+                bssid: "02:1a:2b:3c:4d:5e".into(),
+                rssi_dbm: -57,
+                frequency_mhz: 5180,
+                tx_mbps: 866,
+                rx_mbps: 780,
             })),
         ),
         (

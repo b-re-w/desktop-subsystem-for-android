@@ -68,6 +68,18 @@ LDFLAGS_vmlinux += --wrap=__netlink_dump_start --wrap=netlink_rcv_skb
 # Reading and writing another process's memory reaches a page that is that process's own where it
 # is, in mm/uaccess.c, rather than bringing it into the kernel's memory for good.
 LDFLAGS_vmlinux += --wrap=access_remote_vm --wrap=access_process_vm
+# So do the two calls that programs have for it, in mm/process_vm.c.
+ifdef CONFIG_CROSS_MEMORY_ATTACH
+LDFLAGS_vmlinux += --wrap=sys_process_vm_readv --wrap=sys_process_vm_writev
+endif
+
+# A page of a process whose bytes went with another process is refused to who takes hold of it to
+# read it, in mm/own.c, and to who has it brought for a futex, in mm/uaccess.c.
+LDFLAGS_vmlinux += --wrap=get_user_pages --wrap=get_user_pages_remote \
+		   --wrap=get_user_pages_unlocked --wrap=get_user_pages_fast \
+		   --wrap=pin_user_pages --wrap=pin_user_pages_remote \
+		   --wrap=pin_user_pages_unlocked --wrap=pin_user_pages_fast \
+		   --wrap=fixup_user_fault
 
 # A page that the kernel pinned goes back to the process that maps it when the pin ends, in
 # mm/own.c, and vmsplice puts copies of a program's pages into a pipe, not the pages.
@@ -115,6 +127,13 @@ LDFLAGS_vmlinux += --wrap=iov_iter_get_pages2 --wrap=iov_iter_get_pages_alloc2
 # memory: its copy of a page of a file, or one userfaultfd brings it. In mm/own.c.
 LDFLAGS_vmlinux += --wrap=folio_add_new_anon_rmap
 
+# The host's process ends as nobody uses its address space any more, not as the last hold on what the
+# kernel keeps of it goes, in mm/space.c.
+LDFLAGS_vmlinux += --wrap=exit_mmap
+
+# Who a fault is for, for the copy of a page that it makes, in mm/own.c.
+LDFLAGS_vmlinux += --wrap=handle_mm_fault
+
 # A hash table of BPF's with a value for each processor takes memory for the elements it has, and who
 # asks for its flags is told those it was made with, in net/bpf_maps.c.
 ifdef CONFIG_BPF_SYSCALL
@@ -154,6 +173,8 @@ endif
 ifeq ($(CONFIG_BLK_DEV_LOOP)$(CONFIG_EROFS_FS)$(CONFIG_EXT4_FS),yyy)
 LDFLAGS_vmlinux += --wrap=get_tree_bdev --wrap=get_tree_bdev_flags --wrap=get_tree_nodev \
 		   --wrap=fs_dax_get_by_bdev --wrap=fs_put_dax
+# And one that nobody can write has no thread of its own for its writes, in fs/queue.c.
+LDFLAGS_vmlinux += --wrap=alloc_workqueue_noprof --wrap=destroy_workqueue
 endif
 endif
 

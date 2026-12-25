@@ -8,8 +8,8 @@ package io.github.thisisthepy.dsa.control.v1;
  * Host to guest: whether the user turned developer mode on. While it is on, the guest's adbd
  * listens on vsock port 5555, which the host bridges to a port on its loopback address;
  * while it is off, adbd is stopped. A guest boots with it off; the host says so when it is on,
- * each time the agent connects, and on every change after that. The control daemon handles it,
- * not the agent.
+ * or was, each time the agent connects, and on every change after that. The control daemon has
+ * init start or stop adbd; the agent then sets Android's own adb setting to the same.
  * </pre>
  *
  * Protobuf type {@code dsa.control.v1.DeveloperMode}
@@ -133,8 +133,8 @@ public  final class DeveloperMode extends
    * Host to guest: whether the user turned developer mode on. While it is on, the guest's adbd
    * listens on vsock port 5555, which the host bridges to a port on its loopback address;
    * while it is off, adbd is stopped. A guest boots with it off; the host says so when it is on,
-   * each time the agent connects, and on every change after that. The control daemon handles it,
-   * not the agent.
+   * or was, each time the agent connects, and on every change after that. The control daemon has
+   * init start or stop adbd; the agent then sets Android's own adb setting to the same.
    * </pre>
    *
    * Protobuf type {@code dsa.control.v1.DeveloperMode}

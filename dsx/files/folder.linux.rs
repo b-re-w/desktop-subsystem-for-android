@@ -11,9 +11,12 @@ use std::sync::atomic::AtomicBool;
 
 use super::{About, Errno, FILE, FOLDER};
 
+#[path = "folder_holes.posix.rs"]
+mod holes;
 /// The names in a folder.
 #[path = "folder_names.posix.rs"]
 mod names;
+pub(super) use holes::hole;
 pub(super) use names::{names, Found};
 
 /// What a file is opened for.
@@ -148,6 +151,9 @@ pub(super) fn keep_holes(_file: &File, _from: u64) -> Result<()> {
 pub(super) fn skip(_: &File, _: &AtomicBool, _from: u64, _at: u64, _length: u64) -> Result<()> {
     Ok(())
 }
+
+/// The disk has the room of what was cut off already.
+pub(super) fn cut(_file: &File, _size: u64) {}
 
 pub(super) fn emptied(_file: &File, _holes: &AtomicBool, _before: &Metadata) {}
 

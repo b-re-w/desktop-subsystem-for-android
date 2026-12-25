@@ -21,11 +21,13 @@ use std::time::{Duration, Instant};
 use dsa_host_core::addon_disk::{AddonDisk, Format};
 use dsa_host_core::android_api::AndroidService;
 use dsa_host_core::android_settings::AndroidOptionsOf;
+use dsa_host_core::backup::FileAccess;
 use dsa_host_core::boot_signs::{watch_boot_signs, BootSigns};
 use dsa_host_core::clock_trace::{ClockTrace, HostClock};
 use dsa_host_core::data_reset::TemplateDataDisk;
 use dsa_host_core::device_identity::{BootIdentity, FileDeviceIdentities, ImageBuild};
 use dsa_host_core::diagnostics::HostFile;
+use dsa_host_core::direct_mapped_disk::{DirectMappedImages, Store};
 use dsa_host_core::file_share::ShareHost;
 use dsa_host_core::handshake::ControlHandshake;
 use dsa_host_core::host_api::{NetworkStatus, PerUser, ServiceFacts, UserAndroid, UserGuests};
@@ -46,7 +48,6 @@ use dsa_host_core::window_manager::WindowManagerKeeper;
 use dsa_host_unix::paths::{Layout, UnixHostPaths};
 use dsa_host_unix::socket::UnixLocalListener;
 use dsa_host_vm::boot::{BootPlanner, MemoryInputs};
-use dsa_host_vm::direct_mapped_disk::{DirectMappedImages, Store};
 use dsa_host_vm::vm_memory::GrowthCeiling;
 use dsa_transport::Stop;
 
@@ -287,8 +288,8 @@ fn start_direct_mapped(
                 config.image_dir.as_deref(),
             )
             .ok()?;
-            let version =
-                version.or_else(|| dsa_host_vm::direct_mapped_disk::worker::image_version(&dir))?;
+            let version = version
+                .or_else(|| dsa_host_core::direct_mapped_disk::worker::image_version(&dir))?;
             Some((version, dir))
         }),
         Box::new(lower_this_thread),
@@ -379,7 +380,7 @@ pub fn create_user_android(
     let addons = addon_disk(config, user)?;
     let crosvm = match &config.crosvm {
         Some(crosvm) => crosvm.clone(),
-        None => crate::network::find_program("crosvm")
+        None => dsa_host_unix::programs::find_program("crosvm")
             .unwrap_or_else(|| PathBuf::from("/usr/lib/dsa/bin/crosvm")),
     };
     let store = settings_store(config);
@@ -483,7 +484,7 @@ pub fn create_user_android(
             // The memory the VM may grow to, which apps see as the device's memory; set by
             // this start's plan. The user's adb public key, so developer mode's adb connects
             // without a prompt the guest cannot show.
-            dsa_host_vm::bootconfig::for_boot(
+            dsa_host_core::bootconfig::for_boot(
                 &*store,
                 &user,
                 dir,
@@ -501,7 +502,7 @@ pub fn create_user_android(
     .with_verified_boot({
         // The hashes of the image's files, kept in the machine's folder, which only the
         // service writes, so each is made once per file.
-        let verifier = dsa_host_vm::verified_boot::Verifier::built_in(Some(
+        let verifier = dsa_host_core::verified_boot::Verifier::built_in(Some(
             config
                 .machine_dir
                 .join("verified-boot")
@@ -544,17 +545,26 @@ pub fn create_user_android(
     // The computer's name becomes the guest's device name.
     session.set_device_name_source(Arc::new(move || boot_identity.device_name()));
     // Developer mode's bridge reaches the guest's adbd on its vsock port.
-    session.set_adb_connect(Arc::new(|vm_id: &str| {
+    session.set_adb_connect(Arc::new(|vm_id: Option<&str>| {
         connect_stream(
-            vm_cid(vm_id)?,
+            vm_cid(vm_id.ok_or_else(|| std::io::Error::other("the VM has no vsock address"))?)?,
             dsa_host_core::adb_bridge::GUEST_ADB_PORT,
             Duration::from_secs(5),
         )
     }));
+    // The user's adb key as it is when adb connects: adb may have made it since Android started.
+    let theirs = crate::kernel_android::rights_of(&crate::kernel_android::folders_of(uid)?);
+    session.set_adb_key(crate::adb_discovery::adb_key_of(
+        &account.home,
+        Arc::clone(&theirs),
+    ));
     // Developer mode's port is attached to the user's own adb server, and advertised over
     // mDNS on the loopback address, so adb finds it without `adb connect`.
     session.set_adb_server(crate::adb_discovery::adb_server_of(uid));
-    session.set_adb_server_starts(crate::adb_discovery::adb_server_starts_of(uid));
+    session.set_adb_server_starts(crate::adb_discovery::adb_server_starts_of(
+        account.home.clone(),
+        theirs,
+    ));
     session.set_adb_advertise(crate::adb_discovery::advertiser());
     session.serve_log_port(Box::new(log_listener), build);
     // The user's folders, served with the user's own rights.
@@ -724,12 +734,15 @@ pub(crate) fn as_user_android(
     }
 }
 
-/// The host's logs that go in a user's diagnostics: the console of their Android, where it runs in
-/// a VM (`vm`) crosvm's own log, and what is kept of the boots that ended.
+/// The host's logs that go in a user's diagnostics: the console of their Android, crosvm's own
+/// log where it runs in a VM (`vm`), and what is kept of the boots that ended.
 pub fn host_logs_of(user: &str, vm: bool) -> Vec<HostFile> {
     let Ok(files) = UserFiles::of(&host_paths(), user) else {
         return Vec::new();
     };
+    let rights = uid_of(user)
+        .and_then(crate::kernel_android::folders_of)
+        .map(|folders| crate::kernel_android::rights_of(&folders));
     let crosvm_logs = vm.then(|| {
         let log = crate::launcher::crosvm_log_of(&files.console_log);
         let old = dsa_host_core::console_log::old_copy_path(&log);
@@ -743,8 +756,20 @@ pub fn host_logs_of(user: &str, vm: bool) -> Vec<HostFile> {
             path,
             only_user: None,
         })
-        .chain(dsa_host_unix::kernel_process::records(&files.console_log, None).files())
+        .chain(boot_records(&files.console_log, rights))
         .collect()
+}
+
+/// What is kept of the boots whose console is in `console_log`. The folder is the user's, so it is
+/// looked into with their `rights` and never with the service's own.
+fn boot_records(console_log: &Path, rights: Result<FileAccess, String>) -> Vec<HostFile> {
+    match rights {
+        Ok(as_user) => dsa_host_unix::kernel_process::records(console_log, Some(as_user)).files(),
+        Err(why) => {
+            eprintln!("what is kept of the boots that ended is left out: {why}");
+            Vec::new()
+        }
+    }
 }
 
 /// The network status of each user's running VM.
@@ -834,6 +859,11 @@ pub fn serve(config: HostConfig, build: &str, stop_signal: Stop) -> Result<(), S
     }
     if config.kernel_process.is_none() {
         check_raw_system_disk(&config, updates.as_ref(), build);
+    } else if let Some(store) = &config.images_dir {
+        let leftovers = crate::vm_leftovers::of_machine(store);
+        for note in dsa_host_core::vm_leftovers::remove(leftovers) {
+            eprintln!("{build}: {note}");
+        }
     }
     if let (Some(updates), Some(settings)) = (&updates, config.update.clone()) {
         let check = UpdateCheck {
@@ -1215,6 +1245,31 @@ mod tests {
         assert_eq!(take(), Ok(true));
         assert!(!from.exists());
         assert_eq!(std::fs::read(disk.path()).unwrap(), b"the service's");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn fr21_the_records_of_ended_boots_are_looked_for_with_the_users_rights() {
+        let root = std::env::temp_dir().join(format!("dsa-boot-records-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let console = root.join("android-console.log");
+        std::fs::create_dir_all(root.join("crash")).unwrap();
+        std::fs::write(root.join("crash/last-end.txt"), "restarted\n").unwrap();
+        let asked = Arc::new(Mutex::new(0));
+        let counted = Arc::clone(&asked);
+        let theirs: FileAccess = Arc::new(move |work: &mut dyn FnMut()| {
+            *counted.lock().unwrap() += 1;
+            work();
+            Ok(())
+        });
+        let found = boot_records(&console, Ok(theirs));
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].name, "host/crash/last-end.txt");
+        assert_eq!(*asked.lock().unwrap(), 1);
+        // Without the user's rights nothing is looked for, with whatever rights the service has.
+        assert!(boot_records(&console, Err("no such user".into())).is_empty());
+        let refused: FileAccess = Arc::new(|_: &mut dyn FnMut()| Err("signed out".into()));
+        assert!(boot_records(&console, Ok(refused)).is_empty());
         std::fs::remove_dir_all(&root).unwrap();
     }
 

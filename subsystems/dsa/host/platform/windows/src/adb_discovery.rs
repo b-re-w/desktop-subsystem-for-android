@@ -31,7 +31,7 @@ use windows_sys::Win32::System::Threading::{
 
 use dsa_host_core::adb_discovery::{
     adb_server_port, mdns_instance_name, server_start_probe_ports, AdbAdvertise, AdbServerLink,
-    AdbServerStarts, ADB_EMU_VARIABLE, ADB_SCAN_END_VARIABLE, ADB_SERVER_PORT_VARIABLE,
+    AdbServerStarts, NotHeard, ADB_EMU_VARIABLE, ADB_SCAN_END_VARIABLE, ADB_SERVER_PORT_VARIABLE,
     MDNS_SERVICE_TYPE,
 };
 use dsa_host_core::queue::Bell;
@@ -135,12 +135,14 @@ pub fn adb_server_starts_of(sid: &str) -> AdbServerStarts {
         let scan_end = user_variable(&sid, ADB_SCAN_END_VARIABLE);
         let ports = server_start_probe_ports(adb_emu.as_deref(), scan_end.as_deref());
         if ports.is_empty() {
-            return Err(format!(
+            return Err(NotHeard::Meanwhile(format!(
                 "{ADB_EMU_VARIABLE} or {ADB_SCAN_END_VARIABLE} keeps a starting adb server from \
                  connecting to any port"
-            ));
+            )));
         }
-        first_free_probe(&ports, &bell).map(|(_, probe)| Box::new(probe) as Box<dyn Send>)
+        first_free_probe(&ports, &bell)
+            .map(|(_, probe)| Box::new(probe) as Box<dyn Send>)
+            .map_err(NotHeard::Meanwhile)
     })
 }
 

@@ -719,6 +719,48 @@ mod tests {
     }
 
     #[test]
+    fn fr49_no_thread_is_traced_in_a_container_whose_guest_program_nobody_named() {
+        let (kernel, starter) = pair(libc::SOCK_SEQPACKET);
+        // This process stands for the container's first one. It would be found, so what refuses is
+        // that nobody said which program the guest processes run.
+        // SAFETY: a plain call about this process; the result is checked.
+        let pidfd = unsafe { libc::syscall(libc::SYS_pidfd_open, libc::getpid(), 0) } as RawFd;
+        assert!(pidfd >= 0);
+        // SAFETY: made just now, and this test's own.
+        let process = unsafe { OwnedFd::from_raw_fd(pidfd) };
+        let _serving = serve_pressure(starter, process, User::this(), None, None).unwrap();
+        // SAFETY: a plain call.
+        let thread = unsafe { libc::gettid() } as u32;
+        let question = |asked: u8, thread: u32, registers: usize| {
+            let mut bytes = vec![dsx_kernel::pressure::DEBUG, asked];
+            bytes.extend_from_slice(&thread.to_le_bytes());
+            bytes.resize(bytes.len() + registers, 0);
+            bytes
+        };
+        // How many there are, which one was met, and new ones: nothing is answered.
+        for question in [
+            question(0, 0, 0),
+            question(1, thread, 0),
+            question(2, thread, QUESTION_MOST - 6),
+        ] {
+            assert!(Ask::of(&question).is_some(), "{question:?} is no question");
+            let mut answer = [0u8; 12];
+            // SAFETY: the bytes are this frame's own, with room for an answer.
+            let got = unsafe {
+                let fd = kernel.as_raw_fd();
+                assert_eq!(
+                    libc::send(fd, question.as_ptr().cast(), question.len(), 0),
+                    question.len() as isize
+                );
+                libc::recv(fd, answer.as_mut_ptr().cast(), answer.len(), 0)
+            };
+            // The host's error alone, with no number after it.
+            assert_eq!(got, 4);
+            assert_eq!(answer[..4], libc::EPERM.to_ne_bytes());
+        }
+    }
+
+    #[test]
     fn fr52_a_question_leaves_no_descriptor_open_in_the_starter() {
         let (kernel, starter) = pair(libc::SOCK_SEQPACKET);
         // Each descriptor sent is of this file, which nothing else in the tests has open.

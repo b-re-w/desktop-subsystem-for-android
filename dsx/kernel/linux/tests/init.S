@@ -97,8 +97,10 @@
  * long file there, reads the file, writes to its own mapping of it without changing it, has the
  * copies that makes in its own memory and none in the kernel's, runs a program from it, and says
  * what a page and such a program cost. A second program there (tests/cost.c) times the kernel's
- * answers one by one and ends well when none takes far too long. tests/disk.sh makes the disk.
- * A kernel that was given none passes over the check.
+ * answers one by one and ends well when none takes far too long, a third (tests/places.c) says
+ * whether its memory is where it asked for it, and a fourth (tests/traced.c) has its threads stopped,
+ * read and let go of by another process, and keeps their registers and memory. tests/disk.sh makes the
+ * disk. A kernel that was given none passes over the check.
  *
  * Then it checks the Internet's protocols: 27. it turns the guest's own network device on, and
  * reads from a connection what it wrote to the other end, once at 127.0.0.1 and once at ::1.
@@ -188,6 +190,10 @@
  * file is removed, as the host has its room again. tests/disk.sh makes the disk; a kernel that was
  * given none passes over the check. That disk is as a crash leaves it while its ext4 grew: the ext4
  * has the room of all of its groups, also of those that only its journal had.
+ * Last, a program of the disk (tests/checkpoint.c) lays dm-bow under that ext4, as Android does for the
+ * first starts after an update, and changes what files hold in each way there is. Once the ext4 went
+ * back, each file holds what it did before, also when the kernel ended in the middle; and once the
+ * checkpoint is committed each holds what was written.
  *
  * Given the word "full" by the kernel's command line, it is on a host's volume that is full, and
  * ends with the thirty-ninth check, with status 8: it makes folders until it is told that there is
@@ -196,7 +202,13 @@
  * there too, with status 9. What files let go of in parts smaller than 64 KiB is the host's again
  * before that, once nothing of the 64 KiB is left. It writes a file until it is told that there is no
  * room, and is told so at once of room it asks for beyond that, while what the file has already is
- * written again.
+ * written again. Before that, a checkpoint takes all the room there is: a change that has to keep what
+ * was there is refused, nothing waits, and /data goes back to what it was.
+ * With the word "ended" or "left" the host ends the kernel once it said that a file was synced. It does
+ * nothing more then, however late that is: what it had done by then would be on the disk of the next
+ * kernel, such as a file with fs-verity, which cannot be emptied. With "left" it removes files first, and
+ * tests/checkpoint.c leaves others with pages that the host was not given yet, which it looks for as it runs
+ * in the next kernel.
  *
  * Then it checks that the kernel's own code takes interrupts: 40. two threads on two processors
  * each have the kernel make the other pass a barrier, again and again, at the same time, so that
@@ -272,9 +284,9 @@
  * A third file has a page of zeros, which the disk leaves out: it reads as zeros, mapped and by a
  * read, a program that writes to its own copy of it changes nobody else's, and the file cannot be
  * opened to be written. The numbers read whole are, byte for byte, what a mapping of them shows,
- * in this program and in another process that opens and maps the file itself.
- * The same ext4 in a file with holes from the start does all of it too, and
- * so does an EROFS there. That EROFS is also mounted from its file itself, without a loop device,
+ * in this program and in another process that opens and maps the file itself. The same ext4 in a
+ * file with holes from the start does all of it too, and so does an EROFS there. That EROFS is also
+ * mounted from its file itself, without a loop device,
  * told where in it it begins, as Android mounts one in an APEX: it has the host's pages too.
  * Copies of the ext4 and the EROFS in files of /data are mounted with the host's pages too, and a
  * copy in a folder of /data that is encrypted without them. One behind dm-verity, as an updated
@@ -710,7 +722,7 @@
 #define HOLES_WRITTEN	500
 /*
  * Files of TEXT_SIZE whose first half is a hole and whose second is cut off then, and the pages the
- * host's volume has more after that: half of them all is not enough.
+ * host's volume has more after both: half of them all is not enough.
  */
 #define CUT_FILES	64
 #define CUT_BACK	768
@@ -857,12 +869,17 @@ _start:
 	call	whole
 	jne	failed
 
-	/* 2. The timer fires while the program sleeps: the sleep ends early, with EINTR. */
+	/*
+	 * 2. The timer fires while the program sleeps: the sleep ends early, with EINTR. The timer
+	 * goes on until then: the host may keep the program from its sleep for longer than any one
+	 * wait of the timer, and a signal that came before the sleep would not end it.
+	 */
 	movl	$0, seen(%rip)
 	movabsq	$VALUE, %rax
 	movq	%rax, %xmm0
 	movq	%rax, %r12
-	call	timer
+	leaq	often(%rip), %rsi
+	call	timer_as
 	movl	$32, %ebx
 	testq	%rax, %rax
 	jnz	failed
@@ -879,6 +896,11 @@ _start:
 	movl	$35, %ebx
 	call	whole
 	jne	failed
+	leaq	not_any_more(%rip), %rsi
+	call	timer_as
+	movl	$32, %ebx
+	testq	%rax, %rax
+	jnz	failed
 
 	/* 3. The timer fires while the code runs: only the handler ends this loop. */
 	movl	$0, seen(%rip)
@@ -2699,10 +2721,22 @@ broken_wait:
 	movl	$(ran_cost_end - ran_cost), %edx
 	leaq	ran_digits_end(%rip), %rdi
 	call	say_cost
+	/* It says itself what is not in its place. */
+	leaq	places_from_disk(%rip), %rbx
+	call	forked
+	movl	$55, %ebx
+	cmpl	$0x700, %eax
+	jne	failed
 	/* It says itself what took too long. */
 	leaq	cost_from_disk(%rip), %rbx
 	call	forked
 	movl	$55, %ebx
+	cmpl	$0x700, %eax
+	jne	failed
+	/* So does this one say what a thread that was stopped did not keep. */
+	leaq	traced_from_disk(%rip), %rbx
+	call	forked
+	movl	$119, %ebx
 	cmpl	$0x700, %eax
 	jne	failed
 5:
@@ -3164,6 +3198,16 @@ probed_fault_after:
 	movl	$175, %ebx
 	cmpq	$2, %rax
 	jne	failed
+	/*
+	 * The probe goes with its file. A process that inherits one has the kernel read the name of the
+	 * probed file again as it forks, at the address where this program has it: a later program of
+	 * another file has something else there, and its fork fails with what that leads to.
+	 */
+	movl	$3, %eax		/* close */
+	movl	return_file(%rip), %edi
+	syscall
+	testq	%rax, %rax
+	jnz	failed
 2:
 	/*
 	 * 34. The kernel's clock may see which code ran only when it ticks, so the program's own code
@@ -3616,6 +3660,14 @@ probed_fault_after:
 	 */
 2:	cmpb	$'l', given_word(%rip)
 	jne	5f
+	/* And files with pages that the host was not given yet, by a program that leaves a process with them. */
+	leaq	unwritten_from_disk(%rip), %rbx
+	DATA_STEP
+	call	forked
+	movl	$173, %ebx
+	DATA_STEP
+	cmpl	$0x700, %eax
+	jne	data_failed
 	movl	$LEFT_FILES, %r13d
 4:	leaq	left_path(%rip), %rdi
 	DATA_STEP
@@ -3673,7 +3725,15 @@ probed_fault_after:
 	movl	$1, %edi
 	DATA_STEP
 	syscall
-	movl	$3, %eax		/* close */
+	/* The host ends the kernel here: nothing is done that the next one would find half done. */
+	cmpb	$'e', given_word(%rip)
+	je	7f
+	cmpb	$'l', given_word(%rip)
+	jne	8f
+7:	movl	$34, %eax		/* pause */
+	syscall
+	jmp	7b
+8:	movl	$3, %eax		/* close */
 	movq	%r12, %rdi
 	DATA_STEP
 	syscall
@@ -4313,6 +4373,35 @@ probed_fault_after:
 	syscall
 	cmpq	$-DATA_EUCLEAN, %rax
 	jne	data_failed
+	/* A checkpoint, by a program that mounts /data anew: nothing of it is open here. */
+	movl	$3, %eax		/* close */
+	movq	data_fd(%rip), %rdi
+	DATA_STEP
+	syscall
+	leaq	checkpoint_from_disk(%rip), %rbx
+	DATA_STEP
+	call	forked
+	movl	$9, %ebx
+	DATA_STEP
+	cmpl	$0x700, %eax
+	jne	data_failed
+	movl	$2, %eax		/* open */
+	leaq	data_root(%rip), %rdi
+	movl	$O_DIRECTORY, %esi
+	DATA_STEP
+	syscall
+	testq	%rax, %rax
+	js	data_failed
+	movq	%rax, data_fd(%rip)
+	/* The ext4 forgot the key as it was unmounted. */
+	movl	$16, %eax		/* ioctl */
+	movq	data_fd(%rip), %rdi
+	movl	$ADD_KEY, %esi
+	leaq	add_key(%rip), %rdx
+	DATA_STEP
+	syscall
+	testq	%rax, %rax
+	jnz	data_failed
 	jmp	data_done
 
 	/* The number in r12d of a folder, as four letters in its path. */
@@ -4625,7 +4714,11 @@ pieces_again:
 	movq	%r12, %rdi
 	DATA_STEP
 	syscall
-	/* The first half of each of these files is a hole, and then the second is cut off. */
+	/*
+	 * The first half of each of these files is a hole, and then the second is cut off. The host's volume
+	 * has the room of them all then. It is asked before the holes: a host has their room back at once
+	 * or, where it keeps 64 KiB together, with the cuts.
+	 */
 	xorl	%r13d, %r13d
 1:	leal	48(%r13), %eax	/* '0' and on */
 	movb	%al, parts_number(%rip)
@@ -4643,15 +4736,6 @@ pieces_again:
 	jne	data_failed
 	movl	$74, %eax		/* fsync */
 	movq	%r12, %rdi
-	DATA_STEP
-	syscall
-	testq	%rax, %rax
-	jnz	data_failed
-	movl	$285, %eax		/* fallocate */
-	movq	%r12, %rdi
-	movl	$3, %esi		/* PUNCH_HOLE | KEEP_SIZE */
-	xorl	%edx, %edx
-	movl	$(TEXT_SIZE / 2), %r10d
 	DATA_STEP
 	syscall
 	testq	%rax, %rax
@@ -4674,6 +4758,35 @@ pieces_again:
 	jnz	data_failed
 	movq	text + 24(%rip), %r15	/* f_bfree */
 	addq	$CUT_BACK, %r15
+	xorl	%r13d, %r13d
+1:	leal	48(%r13), %eax	/* '0' and on */
+	movb	%al, parts_number(%rip)
+	movl	$2, %eax		/* open */
+	leaq	parts_path(%rip), %rdi
+	movl	$O_RDWR, %esi
+	DATA_STEP
+	syscall
+	testq	%rax, %rax
+	js	data_failed
+	movq	%rax, %r12
+	movl	$285, %eax		/* fallocate */
+	movq	%r12, %rdi
+	movl	$3, %esi		/* PUNCH_HOLE | KEEP_SIZE */
+	xorl	%edx, %edx
+	movl	$(TEXT_SIZE / 2), %r10d
+	DATA_STEP
+	syscall
+	testq	%rax, %rax
+	jnz	data_failed
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	DATA_STEP
+	syscall
+	incl	%r13d
+	cmpl	$CUT_FILES, %r13d
+	jb	1b
+	movl	$162, %eax		/* sync */
+	syscall
 2:	decl	%r13d
 	leal	48(%r13), %eax	/* '0' and on */
 	movb	%al, parts_number(%rip)
@@ -4710,6 +4823,26 @@ pieces_again:
 	leaq	halves_line(%rip), %rsi
 	movl	$(halves_line_end - halves_line), %edx
 	syscall
+	/* A checkpoint that finds no room, by a program that mounts /data anew. */
+	movl	$3, %eax		/* close */
+	movq	data_fd(%rip), %rdi
+	DATA_STEP
+	syscall
+	leaq	full_checkpoint_from_disk(%rip), %rbx
+	DATA_STEP
+	call	forked
+	movl	$9, %ebx
+	DATA_STEP
+	cmpl	$0x700, %eax
+	jne	data_failed
+	movl	$2, %eax		/* open */
+	leaq	data_root(%rip), %rdi
+	movl	$O_DIRECTORY, %esi
+	DATA_STEP
+	syscall
+	testq	%rax, %rax
+	js	data_failed
+	movq	%rax, data_fd(%rip)
 	leaq	near_path(%rip), %rdi
 	DATA_STEP
 	call	open_new
@@ -6923,7 +7056,7 @@ read_right:
 	movl	$3, %eax		/* close */
 	movq	%r12, %rdi
 	syscall
-	movl	$137, %ebx
+	movl	$163, %ebx
 	movq	%r15, %rsi
 	movq	%r13, %rdi
 	movl	$(NUMBERS / 8), %ecx
@@ -7792,6 +7925,16 @@ from_disk:
 	movl	$56, %ebx
 	jmp	failed
 
+/* Another runs the program that asks for memory in certain places. */
+places_from_disk:
+	movl	$59, %eax		/* execve */
+	leaq	places_path(%rip), %rdi
+	leaq	places_arguments(%rip), %rsi
+	xorl	%edx, %edx
+	syscall
+	movl	$56, %ebx
+	jmp	failed
+
 /* Its last child runs the program that times the kernel's answers, for a tenth of the rounds. */
 cost_from_disk:
 	movl	$59, %eax		/* execve */
@@ -7800,6 +7943,32 @@ cost_from_disk:
 	xorl	%edx, %edx
 	syscall
 	movl	$56, %ebx
+	jmp	failed
+
+/* And one the program whose threads another process stops. */
+traced_from_disk:
+	movl	$59, %eax		/* execve */
+	leaq	traced_path(%rip), %rdi
+	leaq	traced_arguments(%rip), %rsi
+	xorl	%edx, %edx
+	syscall
+	movl	$56, %ebx
+	jmp	failed
+
+/* The thirty-ninth check's child has /data go back to what it was before a checkpoint. */
+checkpoint_from_disk:
+	leaq	checkpoint_arguments(%rip), %rsi
+	jmp	1f
+full_checkpoint_from_disk:
+	leaq	full_checkpoint_arguments(%rip), %rsi
+	jmp	1f
+unwritten_from_disk:
+	leaq	unwritten_arguments(%rip), %rsi
+1:	movl	$59, %eax		/* execve */
+	leaq	checkpoint_path(%rip), %rdi
+	xorl	%edx, %edx
+	syscall
+	movl	$9, %ebx
 	jmp	failed
 
 /* A child runs what is at rbx. How it ended goes to eax. */
@@ -12215,8 +12384,18 @@ numbers_path:
 	.asciz	"/image/numbers.txt"
 image_program:
 	.asciz	"/image/init"
+places_path:
+	.asciz	"/image/places"
 cost_path:
 	.asciz	"/image/cost"
+traced_path:
+	.asciz	"/image/traced"
+checkpoint_path:
+	.asciz	"/image/checkpoint"
+full_word:
+	.asciz	"full"
+kept_word:
+	.asciz	"kept"
 cost_check:
 	.asciz	"check"
 /* What the host process is given for the eighteenth check. */
@@ -13160,8 +13339,18 @@ link_wait:
 	.balign	8
 own_arguments:
 	.quad	0, 0, 0
+places_arguments:
+	.quad	places_path, 0
 cost_arguments:
 	.quad	cost_path, cost_check, 0
+traced_arguments:
+	.quad	traced_path, 0
+checkpoint_arguments:
+	.quad	checkpoint_path, 0
+full_checkpoint_arguments:
+	.quad	checkpoint_path, full_word, 0
+unwritten_arguments:
+	.quad	checkpoint_path, kept_word, 0
 
 	.balign	8
 /*

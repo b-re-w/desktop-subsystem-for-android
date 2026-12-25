@@ -5,6 +5,7 @@ import android.os.HandlerThread
 import android.os.Process
 import io.github.thisisthepy.dsa.agent.Agent
 import io.github.thisisthepy.dsa.agent.R
+import io.github.thisisthepy.dsa.agent.tasks.TaskTokens
 import io.github.thisisthepy.dsa.agent.trace.FrameStatsTrace
 import io.github.thisisthepy.dsa.agent.trace.InputTrace
 import io.github.thisisthepy.dsa.agent.trace.SurfaceFlingerTrace
@@ -58,10 +59,11 @@ class AgentApplication : Application() {
         val dragCatcher = AndroidDragCatcher(this, log)
         val installer = AndroidPackageInstaller(this, log)
         val uninstaller = AndroidPackageUninstaller(this, log)
+        val taskTokens = TaskTokens()
         val agent = Agent(
             ownPackage = packageName,
-            tasks = AndroidTaskSource(this, log),
-            actions = AndroidTaskActions(this, log),
+            tasks = AndroidTaskSource(this, log, taskTokens),
+            actions = AndroidTaskActions(this, log, taskTokens),
             locator = BinderChannelLocator(log),
             windowing = AndroidWindowing(this),
             injector = AndroidInputInjector(this),
@@ -93,6 +95,7 @@ class AgentApplication : Application() {
             touchSounds = AndroidTouchSounds(this),
             systemSettings = AndroidSystemSettings(this),
             deviceName = AndroidDeviceName(this),
+            adbSetting = AndroidAdbSetting(this),
             browserRole = AndroidBrowserRole(this, log),
             guestBrowser = AndroidGuestBrowser(this, log),
             fileStore = io.github.thisisthepy.dsa.agent.files.TransferStore(hostFilesDir(this)),
@@ -132,7 +135,6 @@ class AgentApplication : Application() {
                 HandlerThread("dsa-accessibility-focus", Process.THREAD_PRIORITY_DISPLAY).apply { start() }.looper,
             ),
             diagnostics = AndroidDiagnostics(this),
-            wifi = AndroidWifi(this),
             deviceNetwork = AndroidDeviceNetwork(this, mainLooper),
             privateDns = AndroidPrivateDns(this),
             dragCatcher = dragCatcher,

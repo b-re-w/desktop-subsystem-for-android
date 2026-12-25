@@ -575,7 +575,10 @@ impl AddressSpace {
             if place != mapped || stays(start, run, guest, at) {
                 continue;
             }
-            // What goes there next takes the place of the empty mapping left.
+            // What goes there next takes the place of the empty mapping left. Another thread of the
+            // guest may be using the address: until the next page is there it faults, where it would
+            // read zeros from the empty mapping and write into it.
+            self.calls.close(guest, pages * PAGE)?;
             self.shelve(guest, at, pages * PAGE)?;
             self.owned.put(at, pages, Place::Shelf);
         }
@@ -640,11 +643,13 @@ impl AddressSpace {
                     continue;
                 }
                 Some(Place::Shelf) => {
-                    // The places keep an empty private mapping, which the file of no bytes then
-                    // takes the place of.
-                    self.calls.move_pages(self.room.shelf(at), len, to)?;
+                    // The pages take their access along, so no thread writes one at `to` that it may
+                    // only read. The places keep an empty private mapping, which the file of no bytes
+                    // then takes the place of.
+                    let from = self.room.shelf(at);
+                    self.calls.protect(from, len, run.access)?;
+                    self.calls.move_pages(from, len, to)?;
                     self.clear_shelf(at, len)?;
-                    self.calls.protect(to, len, run.access)?;
                 }
                 Some(Place::Pool) => {
                     self.show_pool(to, len, run.access, at)?;

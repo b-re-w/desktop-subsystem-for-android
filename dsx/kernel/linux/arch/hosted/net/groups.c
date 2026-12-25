@@ -19,6 +19,7 @@
 #include <asm/host.h>
 
 #include "groups.h"
+#include "link.h"
 #include "network.h"
 
 struct hosted_group {
@@ -107,12 +108,15 @@ static int read_either(struct named *it, int level, sockptr_t value, unsigned in
 	return good ? 0 : -EINVAL;
 }
 
+/* Socket locked, but not all the time (hosted_socket_get): another thread may join meanwhile. */
 static int join(struct sock *sk, struct hosted_groups *groups, unsigned long link,
 		const struct hosted_address *at)
 {
 	struct hosted_group *it, **end;
-	int count = 0, error;
+	int count, error;
 
+again:
+	count = 0;
 	for (end = &groups->first; *end; end = &(*end)->next, count++)
 		if (!memcmp(&(*end)->at, at, sizeof(*at)))
 			return -EADDRINUSE;
@@ -123,12 +127,18 @@ static int join(struct sock *sk, struct hosted_groups *groups, unsigned long lin
 		return -ENOMEM;
 	it->next = NULL;
 	it->at = *at;
-	error = link ? hosted_host->datagram_group(link, at, 1) : 0;
-	if (error)
-		sock_kfree_s(sk, it, sizeof(*it));
-	else
+	error = link ? hosted_host->datagram_group(current->thread.guest, link, at, 1) : 0;
+	if (!error) {
 		*end = it;
-	return error;
+		return 0;
+	}
+	sock_kfree_s(sk, it, sizeof(*it));
+	if (!hosted_socket_wanted(error))
+		return error;
+	error = hosted_socket_get(sk, error);
+	if (error)
+		return error;
+	goto again;
 }
 
 static int leave(struct sock *sk, struct hosted_groups *groups, unsigned long link,
@@ -143,7 +153,7 @@ static int leave(struct sock *sk, struct hosted_groups *groups, unsigned long li
 		*from = it->next;
 		/* A network that went took its members with it. */
 		if (link)
-			hosted_host->datagram_group(link, at, 0);
+			hosted_host->datagram_group(current->thread.guest, link, at, 0);
 		sock_kfree_s(sk, it, sizeof(*it));
 		return 0;
 	}
@@ -229,13 +239,23 @@ int hosted_groups_set(struct sock *sk, struct hosted_groups *groups, unsigned lo
 	return it.join ? join(sk, groups, link, &it.group) : leave(sk, groups, link, &it.group);
 }
 
-void hosted_groups_join(struct hosted_groups *groups, unsigned long link)
+void hosted_groups_join(struct sock *sk, struct hosted_groups *groups, unsigned long link)
 {
+	unsigned long thread = current->thread.guest;
 	struct hosted_group *it;
+	int error;
 
+again:
 	/* One whose network went since is like one on a device that went. */
-	for (it = groups->first; it; it = it->next)
-		hosted_host->datagram_group(link, &it->at, 1);
+	for (it = groups->first; it; it = it->next) {
+		error = hosted_host->datagram_group(thread, link, &it->at, 1);
+		if (!hosted_socket_wanted(error))
+			continue;
+		if (hosted_socket_try(sk, error, &thread))
+			return;
+		/* The groups may be others by now. It is a member of those before already. */
+		goto again;
+	}
 }
 
 /* How datagrams to groups go, in the host's words. */

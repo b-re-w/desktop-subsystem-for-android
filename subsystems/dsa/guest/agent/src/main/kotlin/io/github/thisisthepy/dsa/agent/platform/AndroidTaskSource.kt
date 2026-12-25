@@ -6,13 +6,16 @@ import android.app.TaskStackListener
 import android.content.ComponentName
 import android.content.Context
 import android.content.pm.ActivityInfo
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.graphics.Rect
 import io.github.thisisthepy.dsa.agent.Log
+import io.github.thisisthepy.dsa.agent.tasks.ActivityName
 import io.github.thisisthepy.dsa.agent.tasks.DEFAULT_DISPLAY
 import io.github.thisisthepy.dsa.agent.tasks.RequestedOrientations
 import io.github.thisisthepy.dsa.agent.tasks.ScreenDp
 import io.github.thisisthepy.dsa.agent.tasks.SystemBarAppearances
+import io.github.thisisthepy.dsa.agent.tasks.TaskActivities
 import io.github.thisisthepy.dsa.agent.tasks.TaskBars
 import io.github.thisisthepy.dsa.agent.tasks.TaskBounds
 import io.github.thisisthepy.dsa.agent.tasks.TaskKind
@@ -21,6 +24,7 @@ import io.github.thisisthepy.dsa.agent.tasks.fullScreenRequest
 import io.github.thisisthepy.dsa.agent.tasks.TaskSnapshot
 import io.github.thisisthepy.dsa.agent.tasks.TaskSource
 import io.github.thisisthepy.dsa.agent.tasks.TaskStack
+import io.github.thisisthepy.dsa.agent.tasks.TaskTokens
 import io.github.thisisthepy.dsa.agent.tasks.WidgetSetupTasks
 import io.github.thisisthepy.dsa.agent.tasks.handlesDensityChange
 import io.github.thisisthepy.dsa.agent.tasks.handlesFontScaleChange
@@ -47,6 +51,7 @@ import io.github.thisisthepy.dsa.agent.tasks.handlesFontScaleChange
 class AndroidTaskSource(
     private val context: Context,
     private val log: Log,
+    private val tokens: TaskTokens,
 ) : TaskSource {
     private val activityManager = context.getSystemService(ActivityManager::class.java)
     private val fields = TaskFields(log)
@@ -58,6 +63,8 @@ class AndroidTaskSource(
     private val setups = WidgetSetupTasks(context.packageName, WidgetConfigureActivity::class.java.name)
 
     private val orientations = RequestedOrientations()
+
+    private val activities = TaskActivities<ActivityInfo>(::manifestEntry) { packageName -> appInfo(packageName)?.sourceDir }
 
     private val appearances = SystemBarAppearances()
 
@@ -73,7 +80,9 @@ class AndroidTaskSource(
     override fun snapshot(): List<TaskSnapshot> = synchronized(setups) {
         @Suppress("DEPRECATION")
         val infos = activityManager.getRunningTasks(MAX_TASKS)
+        tokens.read(infos.mapNotNull { info -> fields.token(info)?.let { info.taskId to it } }.toMap())
         val tasks = infos.map(::read)
+        activities.retain(infos.mapNotNull { rootOf(it)?.named() }.toSet())
         setups.retain(tasks.map { it.taskId })
         orientations.retain(tasks.map { it.taskId })
         val bars = infos.associate { info ->
@@ -109,12 +118,11 @@ class AndroidTaskSource(
     }
 
     private fun read(info: ActivityManager.RunningTaskInfo): TaskSnapshot {
-        // The intent that started the task names the app that owns it, and keeps naming it:
-        // baseActivity is the lowest activity not finishing, which becomes a permission
-        // dialog's once the app's own activities below it finish.
-        val root = info.baseIntent?.component ?: info.baseActivity ?: info.topActivity
+        val root = rootOf(info)
         val smallest = fields.minSize(info, context.resources.configuration.densityDpi)
-        val top = activityInfo(info.topActivity ?: root)
+        val sent = fields.topActivity(info)
+        val top = activities.top((info.topActivity ?: root)?.named(), sent)
+        val rootEntry = activities.root(root?.named(), sent?.let { ActivityName(it.packageName, it.name) }, sent)
         // A widget's setup runs above the agent's own activity, in a task that is the app's.
         val owner = setups.owner(info.taskId, root?.packageName, root?.className, info.topActivity?.packageName, info.numActivities)
         val setup = setups.isSetup(info.taskId)
@@ -127,7 +135,7 @@ class AndroidTaskSource(
             taskId = info.taskId,
             kind = if (fields.activityType(info) == ACTIVITY_TYPE_STANDARD) TaskKind.APP else TaskKind.OTHER,
             packageName = owner,
-            label = label(info, if (setup) info.topActivity ?: root else root),
+            label = if (setup) label(info, info.topActivity ?: root, top) else label(info, root, rootEntry),
             bounds = fields.bounds(info)?.let { TaskBounds(it.left, it.top, it.right, it.bottom) } ?: TaskBounds.EMPTY,
             focused = fields.focused(info),
             densityDpi = fields.densityDpi(info) ?: 0,
@@ -182,51 +190,64 @@ class AndroidTaskSource(
                 owner,
             ).filter { it.isNotEmpty() }.toSet(),
             handlesFontScaleChange = top != null && handlesFontScaleChange(top.configChanges) &&
-                rootHandlesFontScale(info, root),
-            uid = uid(owner),
+                (rootEntry == null || handlesFontScaleChange(rootEntry.configChanges)),
+            uid = uid(info, owner),
         )
     }
 
-    /** The user ID the app [packageName] runs as; 0 when the package manager does not know it. */
-    private fun uid(packageName: String?): Int = try {
-        if (packageName.isNullOrEmpty()) 0 else context.packageManager.getPackageUid(packageName, 0)
-    } catch (e: PackageManager.NameNotFoundException) {
-        0
-    }
+    /**
+     * The root activity: the intent that started the task names the app that owns it, and keeps
+     * naming it. baseActivity is the lowest activity not finishing, which becomes a permission
+     * dialog's once the app's own activities below it finish.
+     */
+    private fun rootOf(info: ActivityManager.RunningTaskInfo): ComponentName? =
+        info.baseIntent?.component ?: info.baseActivity ?: info.topActivity
 
-    /** Whether the task's root activity, when it is not its top one, handles a change of font scale. */
-    private fun rootHandlesFontScale(info: ActivityManager.RunningTaskInfo, root: ComponentName?): Boolean {
-        if (root == null || info.topActivity == null || root == info.topActivity) return true
-        return activityInfo(root)?.let { handlesFontScaleChange(it.configChanges) } ?: true
+    private fun ComponentName.named() = ActivityName(packageName, className)
+
+    /**
+     * The user ID the app [packageName] runs as; 0 when the package manager does not know it.
+     * The framework sends the one of the app whose intent started the task with the task; a
+     * widget's setup belongs to another app.
+     */
+    private fun uid(info: ActivityManager.RunningTaskInfo, packageName: String?): Int {
+        if (packageName.isNullOrEmpty()) return 0
+        if (packageName == info.baseIntent?.component?.packageName) {
+            fields.effectiveUid(info)?.takeIf { it > 0 }?.let { return it }
+        }
+        return appInfo(packageName)?.uid ?: 0
     }
 
     /**
-     * The manifest entry of [activity], read each time, so an app updated under a running task
-     * is read as it is now. Null when the package manager does not know the activity.
+     * The installed app [packageName]; null when the package manager does not know it. The
+     * framework keeps the answer in this process until a package changes, so asking again is no
+     * call to the system server (PackageManager.getApplicationInfoAsUserCached).
      */
-    private fun activityInfo(activity: ComponentName?): ActivityInfo? {
-        if (activity == null) return null
-        return try {
-            context.packageManager.getActivityInfo(activity, 0)
-        } catch (e: PackageManager.NameNotFoundException) {
-            null
-        }
+    private fun appInfo(packageName: String): ApplicationInfo? = try {
+        context.packageManager.getApplicationInfo(packageName, 0)
+    } catch (e: PackageManager.NameNotFoundException) {
+        null
     }
 
-    /** The task's own title, else its root activity's label, else its app's, else the package. */
-    private fun label(info: ActivityManager.RunningTaskInfo, root: ComponentName?): String {
+    /**
+     * The manifest entry of [activity], asked of the package manager; null when it does not know
+     * the activity.
+     */
+    private fun manifestEntry(activity: ActivityName): ActivityInfo? = try {
+        context.packageManager.getActivityInfo(ComponentName(activity.packageName, activity.className), 0)
+    } catch (e: PackageManager.NameNotFoundException) {
+        null
+    }
+
+    /**
+     * The task's own title, else the label of its [activity], whose manifest entry is [entry],
+     * else its app's, else the package.
+     */
+    private fun label(info: ActivityManager.RunningTaskInfo, activity: ComponentName?, entry: ActivityInfo?): String {
         info.taskDescription?.label?.takeIf { it.isNotEmpty() }?.let { return it }
-        if (root == null) return ""
+        if (activity == null) return ""
         val pm = context.packageManager
-        return try {
-            pm.getActivityInfo(root, 0).loadLabel(pm).toString()
-        } catch (e: PackageManager.NameNotFoundException) {
-            try {
-                pm.getApplicationInfo(root.packageName, 0).loadLabel(pm).toString()
-            } catch (e: PackageManager.NameNotFoundException) {
-                root.packageName
-            }
-        }
+        return (entry?.loadLabel(pm) ?: appInfo(activity.packageName)?.loadLabel(pm))?.toString() ?: activity.packageName
     }
 
     private companion object {
@@ -256,6 +277,8 @@ private class TaskFields(private val log: Log) {
     private val getActivityType = field { Class.forName("android.app.WindowConfiguration").getMethod("getActivityType") }
     private val getWindowingMode = field { Class.forName("android.app.WindowConfiguration").getMethod("getWindowingMode") }
     private val topActivityInfo = optional { taskInfo.getField("topActivityInfo") }
+    private val effectiveUid = optional { taskInfo.getField("effectiveUid") }
+    private val token = optional { taskInfo.getField("token") }
     // The insets types the task's top window asks to be visible (TaskInfo, Android 14 and
     // later; not in the SDK).
     private val requestedVisibleTypes = optional { taskInfo.getField("requestedVisibleTypes") }
@@ -363,10 +386,27 @@ private class TaskFields(private val log: Log) {
         return read("visible insets") { field.getInt(info) }
     }
 
+    /**
+     * The manifest entry of the task's top activity, as the activity runs with it: Android
+     * decides by this one whether a change restarts the activity. Of an activity started through
+     * an alias it is the alias's, which takes these answers from the activity it names. Null when
+     * the framework does not say.
+     */
+    fun topActivity(info: ActivityManager.RunningTaskInfo): ActivityInfo? =
+        read("top activity") { topActivityInfo?.get(info) as ActivityInfo? }
+
+    /** The user ID of the app whose intent started the task; null when the framework does not say. */
+    fun effectiveUid(info: ActivityManager.RunningTaskInfo): Int? {
+        val field = effectiveUid ?: return null
+        return read("user ID") { field.getInt(info) }
+    }
+
+    /** The task's window container token; null when the framework does not say. */
+    fun token(info: ActivityManager.RunningTaskInfo): Any? = read("token") { token?.get(info) }
+
     /** The orientation the task's top activity locks, from its screenOrientation. */
     fun orientation(info: ActivityManager.RunningTaskInfo): TaskOrientation {
-        val activity = read("top activity") { topActivityInfo?.get(info) as android.content.pm.ActivityInfo? }
-            ?: return TaskOrientation.UNSPECIFIED
+        val activity = topActivity(info) ?: return TaskOrientation.UNSPECIFIED
         return TaskOrientation.of(activity.screenOrientation)
     }
 
@@ -381,8 +421,7 @@ private class TaskFields(private val log: Log) {
      * when the framework does not say.
      */
     fun nonResizeable(info: ActivityManager.RunningTaskInfo): Boolean {
-        val activity = read("top activity") { topActivityInfo?.get(info) as android.content.pm.ActivityInfo? }
-            ?: return false
+        val activity = topActivity(info) ?: return false
         val mode = resizeMode?.let { field -> read("resize mode") { field.getInt(activity) } }
         if (mode == RESIZE_MODE_UNRESIZEABLE) return true
         return listOfNotNull(minAspectRatio, maxAspectRatio).any { method ->

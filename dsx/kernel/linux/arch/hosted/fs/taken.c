@@ -8,6 +8,13 @@
  * filled the volume since, also through a file it keeps open, which the host says nothing of until it
  * is closed. So files take no more than a step of what is the host's, and one call of the host is made
  * for each step that is written.
+ *
+ * A disk keeps some of its room for the system: programs are refused it, and are told of so much less. So
+ * the system goes on when programs have filled the rest.
+ *
+ * What files let go of is the host's again only a while later (data.c). Who asks how much is free is told of it
+ * at once, as a disk's file system tells: Android removes files until enough is free, and would remove more
+ * than it has to. It is not given to anybody before the host has it.
  */
 
 #include <linux/errno.h>
@@ -15,35 +22,54 @@
 
 #include "taken.h"
 
-/* Asks the host. Returns how far files may go by the answer, in bytes taken, in `limit`. */
-static long taken_limit(struct taken *taken, taken_ask_t ask, void *of, unsigned long *total,
-			unsigned long *free, u64 *before, u64 *limit)
+/* How far files may go by an answer of the host, in bytes taken. */
+struct limit {
+	u64 before;
+	/* For any program, and for one that may have all there is. */
+	u64 most, all;
+};
+
+static long taken_limit(struct taken *taken, taken_ask_t ask, void *of, struct taken_answer *answer,
+			struct limit *limit)
 {
-	u64 waiting = 0;
-	long answer;
+	u64 others, all;
+	long error;
 
 	/*
 	 * Read before the host is asked: what is taken meanwhile may be gone from what it says is
 	 * free too, and then counts twice, never not at all.
 	 */
-	*before = atomic64_read_acquire(&taken->bytes);
-	answer = ask(of, &waiting, total, free);
-	if (answer)
-		return answer;
-	*free = *free > HOST_KEEPS + waiting ? *free - HOST_KEEPS - waiting : 0;
-	*limit = *before + *free;
+	limit->before = atomic64_read_acquire(&taken->bytes);
+	error = ask(of, answer);
+	if (error)
+		return error;
+	others = HOST_KEEPS + answer->waiting;
+	all = answer->free + answer->coming;
+	answer->free = answer->free > others ? answer->free - others : 0;
+	/* What of it is not needed for the others. */
+	answer->coming = all > others ? all - others - answer->free : 0;
+	limit->all = limit->before + answer->free;
+	limit->most = limit->before + (answer->free > answer->kept ? answer->free - answer->kept : 0);
 	return 0;
 }
 
-long taken_look(struct taken *taken, taken_ask_t ask, void *of, unsigned long *total,
-		unsigned long *free)
+/* Until the host is asked again files go to `upto`, where the limit is not before that. */
+static void taken_go(struct taken *taken, const struct limit *limit, u64 upto)
 {
-	u64 before, limit;
-	long answer = taken_limit(taken, ask, of, total, free, &before, &limit);
+	WRITE_ONCE(taken->most, min(limit->most, upto));
+	WRITE_ONCE(taken->all, min(limit->all, upto));
+}
 
-	if (!answer)
-		WRITE_ONCE(taken->most, min(limit, before + TAKEN_STEP));
-	return answer;
+long taken_look(struct taken *taken, taken_ask_t ask, void *of, struct taken_answer *answer)
+{
+	struct limit limit;
+	long error = taken_limit(taken, ask, of, answer, &limit);
+
+	if (error)
+		return error;
+	taken_go(taken, &limit, limit.before + TAKEN_STEP);
+	answer->free += answer->coming;
+	return 0;
 }
 
 /* Takes `length` when all that is taken comes to no more than `most` then, and says what it comes to. */
@@ -59,21 +85,25 @@ static bool taken_add(struct taken *taken, u64 length, u64 most, u64 *now)
 	return true;
 }
 
-long taken_take(struct taken *taken, u64 length, taken_ask_t ask, void *of)
+long taken_take(struct taken *taken, u64 length, taken_ask_t ask, taken_may_t may, void *of)
 {
-	unsigned long total, free;
-	u64 before, limit, now;
-	long answer;
+	struct taken_answer answer = {};
+	u64 most = READ_ONCE(taken->most), all = READ_ONCE(taken->all), now;
+	struct limit limit;
+	long error;
 
-	if (!length || taken_add(taken, length, READ_ONCE(taken->most), &now))
+	if (!length || taken_add(taken, length, most, &now))
 		return 0;
-	answer = taken_limit(taken, ask, of, &total, &free, &before, &limit);
-	if (answer)
-		return answer;
-	if (!taken_add(taken, length, limit, &now))
+	if (now <= all && may(of) && taken_add(taken, length, all, &now))
+		return 0;
+	error = taken_limit(taken, ask, of, &answer, &limit);
+	if (error)
+		return error;
+	if (!taken_add(taken, length, limit.most, &now) &&
+	    (now > limit.all || !may(of) || !taken_add(taken, length, limit.all, &now)))
 		return -ENOSPC;
 	/* One that takes more than a step has what the host said just now. */
-	WRITE_ONCE(taken->most, min(limit, max(before + TAKEN_STEP, now)));
+	taken_go(taken, &limit, max(limit.before + TAKEN_STEP, now));
 	return 0;
 }
 

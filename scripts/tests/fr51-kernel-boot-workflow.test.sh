@@ -10,7 +10,8 @@ workflow="$root/.github/workflows/test-image.yml"
 script="$root/.github/scripts/kernel-boot/boot-android.ps1"
 lines="$root/.github/scripts/kernel-boot/kernel-lines.tsv"
 linux_script="$root/.github/scripts/kernel-boot/boot-android.sh"
-job() { sed -n "/^  $1:\$/,/^  [a-z-]*:\$/p" "$workflow"; }
+linux_session="$root/.github/scripts/kernel-boot/linux-session.sh"
+job() { sed -n "/^  $1:\$/,/^  [a-z0-9-]*:\$/p" "$workflow"; }
 kernel="$(job hosted-kernel)"
 boot="$(job kernel-boot)"
 image="$(job image)"
@@ -26,13 +27,19 @@ if grep -Eq 'CONFIG_[A-Z_]*TEST' <<<"$kernel"; then echo "the kernel that boots 
 for option in CONFIG_DM_VERITY CONFIG_DM_BOW CONFIG_CPUSETS_V1 CONFIG_EFI_PARTITION CONFIG_HOSTED_SU_GUARD CONFIG_LSM CONFIG_SWAP CONFIG_ZRAM; do
   grep -Fq "$option" <<<"$kernel" || { echo "the kernel job does not check $option"; exit 1; }
 done
-grep -Fq 'name: hosted-kernel' <<<"$kernel"
+grep -Fq 'KERNEL_ARTIFACT: hosted-kernel' <<<"$kernel"
+# An ARM64 host's kernel is built with the same steps, on an ARM64 runner.
+arm_kernel="$(job hosted-kernel-arm64)"
+grep -Fq 'runs-on: ubuntu-24.04-arm' <<<"$arm_kernel"
+grep -Fq 'DSX_KERNEL_ARCH: arm64' <<<"$arm_kernel"
+grep -Fq 'KERNEL_ARTIFACT: hosted-kernel-arm64' <<<"$arm_kernel"
+grep -Fq 'steps: *hosted-kernel-steps' <<<"$arm_kernel"
 
-# Every release dispatched, as the image job makes them; each x86_64 image is kept for it, with
+# Every release dispatched, as the image job makes them; each image is kept for it, with
 # the public half of the key it was signed with.
 grep -Fq "android: \${{ fromJSON(github.event_name == 'workflow_dispatch' && (inputs.android == 'all' && '[\"17\", \"16\"]' || format('[\"{0}\"]', inputs.android)) || '[\"17\", \"16\"]') }}" <<<"$boot"
-grep -Fq "BOOT_IMAGE: \${{ matrix.arch == 'x86_64' && 'true' || 'false' }}" <<<"$image"
-grep -Fq 'BOOT_IMAGE_ARTIFACT: boot-image-android-${{ matrix.android }}' <<<"$image"
+grep -Fq 'BOOT_IMAGE: "true"' <<<"$image"
+grep -Fq "BOOT_IMAGE_ARTIFACT: boot-image-android-\${{ matrix.android }}\${{ matrix.arch == 'arm64' && '-arm64' || '' }}" <<<"$image"
 grep -Fq 'subsystems/dsa/target/image/avb-modulus.txt' "$workflow"
 grep -Fq "format('boot-image-android-{0}', matrix.android)" <<<"$boot"
 grep -Fq 'DSA_AVB_PUBLIC_KEY=$modulus' <<<"$boot"
@@ -77,25 +84,61 @@ grep -Fq 'if: failure()' <<<"$boot"
 # the capabilities of an installed one, and the kernel process, not a VM.
 linux="$(job kernel-boot-linux)"
 test -n "$linux" || { echo "there is no kernel-boot-linux job"; exit 1; }
-grep -Eq 'needs: \[image, boot-image, hosted-kernel\]' <<<"$linux"
-grep -Fq 'runs-on: ubuntu-latest' <<<"$linux"
+# On both processors: no hypervisor is needed there, so the ARM64 runner boots the arm64 image.
+grep -Fq 'needs: [image, boot-image, hosted-kernel, hosted-kernel-arm64, graphics-test-apps]' <<<"$linux"
+grep -Fq 'arch: [x86_64, arm64]' <<<"$linux"
+grep -Fq "runs-on: \${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}" <<<"$linux"
+grep -Fq "format('boot-image-android-{0}-arm64', matrix.android)" <<<"$linux"
 grep -Fq 'DSA_AVB_PUBLIC_KEY=' <<<"$linux"
+# The ARM64 runner has no Android SDK, so adb is the distribution's there and only there.
+adb_step="$(sed -n "/name: Install the distribution's adb/,/^\$/p" <<<"$linux")"
+grep -Fq "if: matrix.arch == 'arm64'" <<<"$adb_step"
+grep -Fq 'apt-get install -y --no-install-recommends adb' <<<"$adb_step"
+grep -Fq 'DSA_ADB=/usr/bin/adb' <<<"$adb_step"
+grep -Fq 'adb="${DSA_ADB:-' "$linux_script"
 grep -Fq 'boot-android.sh' <<<"$linux"
-grep -Fq 'kernel_process: {' "$linux_script"
-grep -Fq 'systemd/dsa-hostd.service' "$linux_script"
-grep -Fq 'apparmor/dsa-container' "$linux_script"
+grep -Fq 'source "$here/linux-session.sh"' "$linux_script"
+grep -Fq 'kernel_process: {' "$linux_session"
+grep -Fq 'systemd/dsa-hostd.service' "$linux_session"
+grep -Fq 'apparmor/dsa-container' "$linux_session"
 grep -Fq 'dsa start --wait --timeout "$start_timeout"' "$linux_script"
 grep -Fq 'dsa arm-translation install "$addon"' "$linux_script"
 grep -Fq 'scripts/translator/download-package.sh' <<<"$linux"
+# adb makes its key once Android runs, gets in with it, and has Android trim both of its disks.
+grep -Fq 'rm -f ~/.android/adbkey ~/.android/adbkey.pub' <<<"$linux"
+grep -Fq 'dsa settings set developer-mode on' "$linux_script"
+grep -Fq 'shell sm fstrim' "$linux_script"
+grep -Fq 'for disk in /metadata /mnt/vendor/dsa-data' "$linux_script"
+# On each host and processor a program as large as system_server crashes, and has to leave its whole
+# tombstone in the time tombstoned waits for it. The program says that it crashes on its own, so
+# that nobody's rights are needed for it.
+probe="$root/subsystems/dsa/guest/crash-probe"
+grep -Fq "name: guest-crash-probe\${{ matrix.arch == 'arm64' && '-arm64' || '' }}" <<<"$(job guest-programs)"
+grep -Fq "name: guest-crash-probe\${{ matrix.arch == 'arm64' && '-arm64' || '' }}" <<<"$linux"
+grep -Fq 'name: guest-crash-probe' <<<"$boot"
+grep -Fq -- '--crash-probe .scratch/kernel-boot/crash-probe' <<<"$linux"
+grep -Fq -- '-CrashProbe "$scratch\crash-probe"' <<<"$boot"
+for one in "$script" "$linux_script"; do
+  grep -Fq 'nfr5_the_crash_of_a_process_with_many_threads_leaves_a_whole_tombstone' "$one"
+  grep -Fq '/data/local/tmp/tombstone.sh' "$one"
+done
+grep -Eq '^    crash_with_many_threads$' "$linux_script"
+threads="$(sed -nE 's/^#define THREADS ([0-9]+).*/\1/p' "$probe/crash_probe.c")"
+grep -Fqx "threads=$((threads + 1))" <(tr -d '\r' < "$probe/tombstone.sh")
+# Nor may anything of an APEX be in memory twice there.
+grep -Fq 'on erofs, is in memory twice' "$linux_script"
+grep -Fq 'the kernel keeps a copy of what is read of .* of /[^ ]+/apex/[^ ]+:' "$linux_script"
+# An Android that did not start is the one error: what its logs lack then only follows from it.
+grep -Fq 'if [[ $android_runs -eq 0 ]]; then' "$linux_script"
 # The desktop is drawn, and each start passes only with a picture of the window with a page in it.
-grep -Fq -- '--renderer=pixman' "$linux_script"
-for picture in window window-with-addon; do
+grep -Fq -- '--renderer=pixman' "$linux_session"
+for picture in window window-again; do
   grep -Eq "^    picture_of_the_window $picture\$" "$linux_script"
 done
 grep -Fq 'setup-uv' <<<"$linux"
 # A picture is taken when the desktop says a frame of the window was shown, not again and again.
-grep -Fq 'WAYLAND_DEBUG=client /usr/lib/dsa/bin/dsa-compositor' "$linux_script"
+grep -Fq 'WAYLAND_DEBUG=client /usr/lib/dsa/bin/dsa-compositor' "$linux_session"
 grep -Fq 'wp_presentation_feedback@[0-9]+\.presented' "$linux_script"
-if grep -Eiq '^[^#]*(sleep [1-9]|SECONDS \+)' "$linux_script"; then echo "the Linux boot script looks again and again"; exit 1; fi
-if grep -Fq 'crosvm' "$linux_script"; then echo "the Linux boot uses crosvm"; exit 1; fi
+if grep -Ehiq '^[^#]*(sleep [1-9]|SECONDS \+)' "$linux_script" "$linux_session"; then echo "the Linux boot script looks again and again"; exit 1; fi
+if grep -hFq 'crosvm' "$linux_script" "$linux_session"; then echo "the Linux boot uses crosvm"; exit 1; fi
 echo "kernel process boot workflow: ok"

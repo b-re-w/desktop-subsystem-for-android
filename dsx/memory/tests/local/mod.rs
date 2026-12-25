@@ -14,7 +14,12 @@ pub struct Local {
     pool: Arc<PoolFile>,
     empty: OwnedFd,
     files: BTreeMap<u32, OwnedFd>,
+    moved: Option<Moved>,
 }
+
+/// Called with where pages were and where they are now, before anything else is done to either
+/// address: what another thread of the process finds there.
+type Moved = Box<dyn FnMut(u64, u64) + Send>;
 
 impl Local {
     /// # Safety
@@ -25,7 +30,15 @@ impl Local {
             pool,
             empty: empty_file()?,
             files: BTreeMap::new(),
+            moved: None,
         })
+    }
+
+    /// Has `moved` called each time pages were moved.
+    #[allow(dead_code)] // Not every test looks at it.
+    pub fn on_move(mut self, moved: Moved) -> Self {
+        self.moved = Some(moved);
+        self
     }
 }
 
@@ -89,7 +102,9 @@ impl Calls for Local {
                 return Err(Error::last_os_error());
             }
             Ok(())
-        })
+        })?;
+        self.moved.iter_mut().for_each(|moved| moved(from, to));
+        Ok(())
     }
 
     fn empty(&mut self, address: u64, len: u64) -> Result<()> {

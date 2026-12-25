@@ -20,7 +20,6 @@ dsa-host-core.workspace = true
 dsa-transport.workspace = true
 # The layout of the guest's ext4, for the user's disk file after Android stops.
 dsa-ext4.workspace = true
-ed25519-dalek = "2"
 getrandom = "0.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

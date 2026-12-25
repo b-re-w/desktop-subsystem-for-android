@@ -14,7 +14,7 @@ impl Fetch for CurlFetch {
         if !dsa_host_unix::fetch::is_web_url(url) {
             return FileFetch.fetch(url, out);
         }
-        let curl = crate::network::find_program("curl")
+        let curl = dsa_host_unix::programs::find_program("curl")
             .ok_or("curl is not installed, so DSA cannot download Android images")?;
         dsa_host_unix::fetch::fetch_with_curl(&curl, url, out)
     }

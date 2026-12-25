@@ -14,11 +14,17 @@
 #[cfg_attr(target_os = "macos", path = "names.macos.rs")]
 mod host;
 
+#[cfg(not(target_os = "linux"))]
+pub(crate) use here::answer;
+#[cfg(windows)]
+pub(crate) use host::open;
 pub(crate) use host::pair;
 #[cfg(windows)]
 pub(crate) use host::value;
-#[cfg(not(target_os = "linux"))]
-pub(crate) use {here::answer, host::open};
+#[cfg(target_os = "macos")]
+pub use host::Ends;
+#[cfg(target_os = "macos")]
+pub(crate) use host::{handed, one_way};
 
 use dsx_names::{response_of, HostResolver};
 use host::Resolver;
@@ -38,9 +44,8 @@ pub(crate) fn serve(pipe: &mut (impl Read + Write), datagrams: bool) {
 /// compartment.
 #[cfg(not(target_os = "linux"))]
 mod here {
-    use super::{open, serve, NO_ANSWER};
-    use dsx_syscall::channel::Names;
-    use std::io::Write;
+    use super::{serve, NO_ANSWER};
+    use std::io::{Read, Write};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// The questions a process has the host look at together. The program asks again what had no
@@ -68,13 +73,12 @@ mod here {
         }
     }
 
-    /// Answers what comes over `names`, on a thread of its own until the kernel's side is done
-    /// with it. That side sees the end at once when this cannot.
-    pub(crate) fn answer(names: Names) {
-        // SAFETY: the kernel's process gave this process the handle, for this alone.
-        let mut pipe = unsafe { open(names.pipe) };
+    /// Answers what comes over `pipe`, of a program that asks in `datagrams` or not, on a thread of
+    /// its own until the kernel's side is done with it. That side sees the end at once when this
+    /// cannot.
+    pub(crate) fn answer(mut pipe: impl Read + Write + Send + 'static, datagrams: bool) {
         let Some(asking) = Asking::new() else {
-            if names.datagrams {
+            if datagrams {
                 let _ = pipe.write_all(&NO_ANSWER);
             }
             return;
@@ -84,7 +88,7 @@ mod here {
             .stack_size(STACK)
             .spawn(move || {
                 let _asking = asking;
-                serve(&mut pipe, names.datagrams);
+                serve(&mut pipe, datagrams);
             });
     }
 }

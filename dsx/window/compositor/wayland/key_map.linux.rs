@@ -192,7 +192,7 @@ impl KeyMaps {
 delegate_noop!(State: ignore WlRegion);
 
 /// Where task `task_id`'s frame is in its window: the task's size, and the window's pixels it
-/// fills (the task is shown from the window's top left corner).
+/// fills (the whole window, unless it keeps a size the frame does not have).
 fn frame_of(
     windows: &std::collections::BTreeMap<i32, super::window::Window>,
     task_id: i32,
@@ -201,7 +201,15 @@ fn frame_of(
     let (width, height) = window.model.shown;
     Some(TaskFrame {
         task_size: window.model.task,
-        in_client: (0.0, 0.0, width as f32, height as f32),
+        in_client: match window.model.placed() {
+            Some(layout) => (
+                layout.placement.origin.0 as f32,
+                layout.placement.origin.1 as f32,
+                layout.placement.size.0 as f32,
+                layout.placement.size.1 as f32,
+            ),
+            None => (0.0, 0.0, width as f32, height as f32),
+        },
         title_bar: window.model.caption_height() as f32,
     })
 }

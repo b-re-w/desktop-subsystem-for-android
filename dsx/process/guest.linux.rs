@@ -715,6 +715,7 @@ fn run(start: Start) -> std::result::Result<Infallible, Failure> {
     put(GIVEN_BELL, bell)?;
     crate::crash::host::rings(bell as i32);
     crate::crash::follow_kernel();
+    crate::crash::end_with_panics();
 
     // SAFETY: the program's headers are in its first page, where it placed itself.
     let headers = unsafe { std::slice::from_raw_parts(host_at as *const u8, PAGE as usize) };

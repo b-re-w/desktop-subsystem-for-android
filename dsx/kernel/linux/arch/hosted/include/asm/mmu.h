@@ -2,6 +2,7 @@
 #ifndef _ASM_HOSTED_MMU_H
 #define _ASM_HOSTED_MMU_H
 
+#include <linux/atomic.h>
 #include <linux/spinlock_types.h>
 #include <linux/types.h>
 
@@ -23,6 +24,11 @@ typedef struct {
 	unsigned long space;
 	/* The pages the kernel gave the host with the space, to free when the space ends. */
 	unsigned long queue;
+	/*
+	 * What the space is still there for: one for the address space's users together, and one for
+	 * each host thread of a task's in it. The space ends as it comes to 0 (mm/space.c).
+	 */
+	atomic_t needed;
 	/* Whether a process was made by fork from this one, and may share pages with it. */
 	bool forked;
 	/*

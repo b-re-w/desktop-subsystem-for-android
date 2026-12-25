@@ -1,0 +1,31 @@
+Take the generatebp plugin, version 1.31, from the checkout apps.py makes of it in
+.dsa/gradle-generatebp. Upstream asks for version "+", so Gradle asks every plugin repository
+for a list, and takes the only version there is from raw.githubusercontent.com. When one of
+them keeps answering with an error, Gradle says the plugin does not exist and the build ends.
+
+diff --git a/gradle/libs.versions.toml b/gradle/libs.versions.toml
+index daab80a..014ddb4 100644
+--- a/gradle/libs.versions.toml
++++ b/gradle/libs.versions.toml
+@@ -24,7 +24,7 @@ preference = "1.2.1"
+ recyclerview = "1.4.0"
+ room = "2.8.0"
+ viewpager2 = "1.1.0"
+-generateBp = "+"
++generateBp = "1.31"
+ 
+ [libraries]
+ androidx-activity = { group = "androidx.activity", name = "activity", version.ref = "activity" }
+diff --git a/settings.gradle.kts b/settings.gradle.kts
+index 3ac2e5a..624d3de 100644
+--- a/settings.gradle.kts
++++ b/settings.gradle.kts
+@@ -14,7 +14,7 @@ pluginManagement {
+         }
+         mavenCentral()
+         gradlePluginPortal()
+-        maven("https://raw.githubusercontent.com/lineage-next/gradle-generatebp/v1.31/.m2")
++        maven("./.dsa/gradle-generatebp/.m2")
+     }
+ }
+ 

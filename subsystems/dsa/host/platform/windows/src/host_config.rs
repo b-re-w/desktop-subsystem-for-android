@@ -35,7 +35,7 @@
 //! update off; they cannot turn on what this file leaves out.
 //!
 //! A configuration an earlier release wrote by hand may still carry keys of Android in a VM
-//! ([`VM_KEYS`]): they are read and left unused, and the service's log says so.
+//! ([`leave_out_vm_keys`]): they are read and left unused, and the service's log says so.
 //!
 //! The defaults, the update settings and the rules every host shares are in
 //! `dsa_host_core::host_config`; this module adds the keys only Windows has and resolves
@@ -52,9 +52,12 @@ use serde::Deserialize;
 use dsa_host_core::host_config::{
     check_image_sources, default_connect_timeout_secs, default_data_disk_size_gb,
     default_doze_delay_secs, default_ready_timeout_secs, default_stop_timeout_secs, default_true,
-    default_vm_name, HostConfigFile,
+    default_vm_name, leave_out_vm_keys, HostConfigFile,
 };
-pub use dsa_host_core::host_config::{expand_locations, HostConfigError, UpdateSettings};
+pub use dsa_host_core::host_config::{
+    expand_locations, HostConfigError, InstalledKernel, InstalledPackage, UpdateSettings,
+    INSTALLED_PACKAGE_FILE, NO_KERNEL_PROCESS,
+};
 use dsa_host_core::update::policy::InstalledImage;
 use dsa_host_core::update::program_service::ProgramSettings;
 
@@ -122,21 +125,13 @@ pub fn profile_disk(local_app_data: &std::path::Path) -> PathBuf {
     crate::paths::UserRoot::in_local_app_data(local_app_data).android_disk()
 }
 
-/// The keys of a configuration for Android in a VM, which Android on the kernel process does
-/// not use: its memory and processors (the kernel takes the computer's as Android uses them),
-/// its ports and sockets, the memory it shared for decoded video and print documents, its
+/// The keys only this host had for Android in a VM, beside
+/// [`VM_KEYS`](dsa_host_core::host_config::VM_KEYS): the memory it shared for decoded video, its
 /// GPU, and running one VM by hand. A file that has them still starts the service.
-pub const VM_KEYS: [&str; 12] = [
-    "memory_mb",
-    "processors",
-    "page_reporting_order",
-    "control_port",
-    "log_port",
+pub const OWN_VM_KEYS: [&str; 5] = [
     "user_sid",
     "data_disk",
-    "direct_mapped_images",
     "video_shared_memory_mb",
-    "print_shared_memory_mb",
     "gpu_paravirtualization",
     "initrd",
 ];
@@ -248,16 +243,6 @@ pub struct HostConfig {
     pub package_notes: Vec<String>,
 }
 
-/// Why Android cannot start under a configuration without a kernel process.
-pub const NO_KERNEL_PROCESS: &str = "the configuration names no kernel process \
-     (kernel_process), so Android cannot start: install DSA again, which writes it";
-
-/// The file, beside the configuration, in which every installation records what its package
-/// carries. The configuration itself is kept across upgrades, since a user may have edited
-/// it, so it goes on naming the first installation's image and update lists; this file is
-/// replaced by every installation.
-pub const INSTALLED_PACKAGE_FILE: &str = "installed-package.json";
-
 /// The programs of an Android whose kernel is a program of this host.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -281,40 +266,6 @@ impl KernelProcess {
     }
 }
 
-/// What [`INSTALLED_PACKAGE_FILE`] says about the package installed last.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct InstalledPackage {
-    /// The image the package put in the image store (`"none"` when it bundled none).
-    pub first_image: InstalledImage,
-    /// Whether the package was built only to test the installer.
-    #[serde(default)]
-    pub test_package: bool,
-    /// The release lists the package was built to use.
-    #[serde(default)]
-    pub update: Option<UpdateSettings>,
-    /// The kernel process the package installed: a configuration an older installation wrote
-    /// runs Android on it from now on ([`HostConfig::apply_package`]).
-    #[serde(default)]
-    pub kernel_process: Option<InstalledKernel>,
-}
-
-/// The kernel process a package installs.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct InstalledKernel {
-    /// `dsa-kernel.exe`, with `dsa-process.exe` beside it.
-    pub program: PathBuf,
-    /// The kernel it runs.
-    pub kernel: PathBuf,
-}
-
-impl InstalledPackage {
-    pub fn parse(json: &str) -> Result<InstalledPackage, HostConfigError> {
-        serde_json::from_str(json).map_err(|e| HostConfigError(e.to_string()))
-    }
-}
-
 /// Whether `location` is a web address rather than a file or a folder on some computer,
 /// such as the `D:\a\...` mirror a test package is built with.
 fn is_web_address(location: &str) -> bool {
@@ -323,22 +274,12 @@ fn is_web_address(location: &str) -> bool {
 }
 
 impl HostConfig {
-    /// Parses the configuration file's contents. The keys of Android in a VM ([`VM_KEYS`]) are
+    /// Parses the configuration file's contents. The keys of Android in a VM ([`leave_out_vm_keys`]) are
     /// left out, each with a line in `package_notes`.
     pub fn parse(json: &str) -> Result<HostConfig, HostConfigError> {
         let mut value: serde_json::Value =
             serde_json::from_str(json).map_err(|e| HostConfigError(e.to_string()))?;
-        let mut notes = Vec::new();
-        if let Some(keys) = value.as_object_mut() {
-            for key in VM_KEYS {
-                if keys.remove(key).is_some() {
-                    notes.push(format!(
-                        "the configuration's {key} is for Android in a VM; Android runs on the \
-                         kernel process, which does not use it"
-                    ));
-                }
-            }
-        }
+        let notes = leave_out_vm_keys(&mut value, &OWN_VM_KEYS);
         let mut config: HostConfig =
             serde_json::from_value(value).map_err(|e| HostConfigError(e.to_string()))?;
         config.package_notes = notes;
@@ -439,30 +380,15 @@ impl HostConfig {
             _ => {}
         }
         if let Some(installed) = &package.kernel_process {
-            match &self.kernel_process {
-                // A configuration from before the kernel process ran Android in a VM, whose
-                // kernel this package no longer has.
-                None => {
-                    notes.push(format!(
-                        "the configuration runs Android in a VM with the kernel {:?}; running it \
-                         on the installed kernel process {:?} with the kernel {:?} instead",
-                        self.kernel, installed.program, installed.kernel
-                    ));
-                    self.kernel_process = Some(KernelProcess {
-                        program: installed.program.clone(),
-                    });
-                    self.kernel = installed.kernel.clone();
-                }
-                Some(ours)
-                    if ours.program != installed.program || self.kernel != installed.kernel =>
-                {
-                    notes.push(format!(
-                        "the configuration names the kernel process {:?} with the kernel {:?}, not \
-                         the installed {:?} with {:?}; keeping the configuration's",
-                        ours.program, self.kernel, installed.program, installed.kernel
-                    ));
-                }
-                Some(_) => {}
+            let mut ours = self.kernel_process.as_ref().map(|process| InstalledKernel {
+                program: process.program.clone(),
+                kernel: self.kernel.clone(),
+            });
+            // The VM's kernel is one this package no longer has.
+            notes.extend(installed.replace_vm(&mut ours, Some(&self.kernel)));
+            if let Some(InstalledKernel { program, kernel }) = ours {
+                self.kernel_process = Some(KernelProcess { program });
+                self.kernel = kernel;
             }
         }
         self.package_notes.extend(notes.iter().cloned());

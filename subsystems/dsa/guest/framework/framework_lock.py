@@ -30,6 +30,12 @@ a project fetched in part) and fetched by .github/scripts/translator/fetch-sourc
     framework_lock.py java-outputs                 services.jar's and framework.jar's
                                                    target_files names and where the services
                                                    build installs them, one pair per line
+    framework_lock.py apex-java-outputs            the jars the services build makes that live in
+                                                   an APEX, and the APEX, one pair per line
+    framework_lock.py apex-target <apex>           reads `ninja -t targets all` and prints what
+                                                   the build packs the APEX as
+    framework_lock.py apex-source <jar name>       reads `ninja -t query <apex-target>` and prints
+                                                   the jar the APEX is packed with
     framework_lock.py services-lock <android> <manifest.xml> <out.json>
                                                    writes the lock of the services build's tree:
                                                    every project the manifest syncs by default
@@ -45,7 +51,9 @@ services.jar, with DSA's window manager, package manager, WebView service, displ
 manager (which gives Google Play the computer's installed memory as advertisedMem), is built in a
 tree of its own (SERVICES_JAR): the Java framework needs most of the platform. framework.jar, whose
 views a task set to forced system scaling rebuilds at a new density, is built beside it
-(FRAMEWORK_JAR).
+(FRAMEWORK_JAR), and so is service-wifi.jar, which tells apps of the host's Wi-Fi (WIFI_JAR). The
+projects only that tree needs, and the patches change, are pinned as a version's
+services_projects: the native build does not fetch them.
 """
 
 import hashlib
@@ -127,6 +135,15 @@ JAVA_OUTPUTS = {
     SERVICES_JAR: "system/framework/services.jar",
     FRAMEWORK_JAR: "system/framework/framework.jar",
 }
+# The Wi-Fi service, with DSA's change that follows the host's Wi-Fi on a device without a radio
+# (the patches to packages/modules/Wifi). It runs in the system server from the Wi-Fi APEX, so
+# target_files has no member of its own for it: the name is where the unpacked APEX has it, and
+# make-image.py puts it into the APEX the image ships. Its resources, native library and boot jar
+# stay the published build's. Like the other jars it is built once and serves both architectures.
+WIFI_JAR = "SYSTEM/apex/com.android.wifi/javalib/service-wifi.jar"
+APEX_JAVA_OUTPUTS = {WIFI_JAR: "com.android.wifi"}
+# Every jar the services build makes: the image takes all of them or none.
+JAVA_FILES = list(JAVA_OUTPUTS) + list(APEX_JAVA_OUTPUTS)
 # The folders of frameworks/base that each file the image takes from the build is built from. A
 # patch changes frameworks/base only there, as the image keeps the published build's copy of
 # everything else. libandroid_runtime and framework.jar come from one Framework build, but from
@@ -267,8 +284,20 @@ def check(lock, images=None, patches=PATCHES):
             for folder in folders if cone is not None else []:
                 if not any(folder == c or folder.startswith(c + "/") for c in cone):
                     raise LockError(f"{android} does not fetch {path}/{folder}, which the build needs")
-        for project, _ in patch_files(android, patches):
-            if project not in paths:
+        services = {}
+        for project in version.get("services_projects", []):
+            digitalis_lock.check_project(android, project)
+            if not project["url"].startswith(GOOGLESOURCE):
+                raise LockError(f"{android} {project['path']}: not fetched from AOSP, so not the "
+                                "published build's source")
+            if project["path"] in paths or project["path"] in services:
+                raise LockError(f"{android} has {project['path']} twice")
+            services[project["path"]] = project
+        for project, patch in patch_files(android, patches):
+            if project in services and not java_only(patch):
+                raise LockError(f"{android} changes more than Java in {project}, which only the "
+                                f"services build fetches ({patch.name})")
+            if project not in paths and project not in services:
                 raise LockError(f"{android} has patches for {project}, which it does not fetch")
         if images is not None:
             for image in images:
@@ -352,6 +381,7 @@ def services_lock(version, text):
     if hashlib.sha256(data).hexdigest() != version["manifest"]["sha256"]:
         raise LockError(f"the manifest is not the one {version['android']} pins (SHA-256 differs)")
     native = {p["path"]: p for p in version["projects"]}
+    pinned = {p["path"]: p["commit"] for p in version.get("services_projects", [])}
     projects = []
     for project in manifest_projects(data):
         if services_skipped(project["path"]):
@@ -361,8 +391,13 @@ def services_lock(version, text):
             if "cone" not in native[like]:
                 raise LockError(f"{version['android']} does not say which part of {like} to take")
             project["cone"] = list(native[like]["cone"])
+        if pinned.pop(project["path"], project["commit"]) != project["commit"]:
+            raise LockError(f"{version['android']} pins {project['path']} to another commit than the manifest")
         projects.append(project)
-    tree = {key: value for key, value in version.items() if key != "projects"}
+    if pinned:
+        raise LockError(f"the manifest does not sync {', '.join(sorted(pinned))}")
+    # The tree has the services_projects among its own.
+    tree = {key: value for key, value in version.items() if key not in ("projects", "services_projects")}
     tree["projects"] = sorted(projects, key=lambda p: p["path"])
     return {
         "comment": f"Every project build {version['build_id']}'s manifest syncs by default but the "
@@ -400,7 +435,7 @@ def manifest_problems(version, text):
         return [f"the manifest is not the one {version['android']} pins (SHA-256 differs)"]
     commits = manifest_commits(text)
     problems = []
-    for project in version["projects"]:
+    for project in version["projects"] + version.get("services_projects", []):
         found = commits.get(project["path"])
         if found is None:
             problems.append(f"{project['path']} is not in build {version['build_id']}'s manifest")
@@ -441,6 +476,34 @@ def install_source(query, suffix=".jar"):
     return inputs[0]
 
 
+def apex_target(targets, apex):
+    """What the build packs `apex` as, before it signs it, from what `ninja -t targets all` prints.
+    A jar inside an APEX has no install path of its own, and its module may be built in several
+    variants; the APEX's own rule names the one it is packed with (apex_source)."""
+    pattern = re.compile(rf"/{re.escape(apex)}/[^/]+/{re.escape(apex)}\.apex\.unsigned$")
+    found = sorted({path for line in targets
+                    for path in [line.rsplit(": ", 1)[0].strip()] if pattern.search(path)})
+    if len(found) != 1:
+        raise LockError(f"expected one unsigned {apex} in the build, found {', '.join(found) or 'none'}")
+    return found[0]
+
+
+def apex_source(query, name):
+    """The file an APEX is packed with as `name`, from what `ninja -t query <apex_target>`
+    prints: the one input of its rule of that name."""
+    found, section = set(), None
+    for line in query.splitlines():
+        if line.startswith("  ") and not line.startswith("    "):
+            section = line.strip().partition(":")[0]
+        elif section == "input" and line.startswith("    "):
+            path = line.strip().lstrip("|").strip()
+            if path.rsplit("/", 1)[-1] == name:
+                found.add(path)
+    if len(found) != 1:
+        raise LockError(f"the APEX is packed with {', '.join(sorted(found)) or 'no'} {name}, not with one")
+    return found.pop()
+
+
 def soong_memory_limit(text):
     """soong_ui's ui/build/soong.go (`text`), changed to hand GOMEMLIMIT on to soong_build.
 
@@ -470,6 +533,13 @@ def main(argv):
         except LockError as error:
             raise SystemExit(str(error))
         return
+    if len(argv) == 3 and argv[1] in ("apex-target", "apex-source"):
+        try:
+            print(apex_target(sys.stdin, argv[2]) if argv[1] == "apex-target"
+                  else apex_source(sys.stdin.read(), argv[2]))
+        except LockError as error:
+            raise SystemExit(str(error))
+        return
     if len(argv) == 3 and argv[1] == "soong-memory-limit":
         path = Path(argv[2])
         try:
@@ -487,6 +557,8 @@ def main(argv):
         print("\n".join(list(OUTPUTS.values()) + list(KEYMINT_OUTPUTS.values())))
     elif argv[1:] == ["java-outputs"]:
         print("\n".join(f"{name} {installed}" for name, installed in JAVA_OUTPUTS.items()))
+    elif argv[1:] == ["apex-java-outputs"]:
+        print("\n".join(f"{name} {apex}" for name, apex in APEX_JAVA_OUTPUTS.items()))
     elif len(argv) == 5 and argv[1] == "services-lock":
         tree = services_lock(version_entry(lock, argv[2]), Path(argv[3]).read_bytes())
         check(tree)
@@ -501,6 +573,7 @@ def main(argv):
         print(f"{argv[2]}: every pinned commit is the published build's")
     else:
         raise SystemExit("usage: framework_lock.py versions | version <android> | outputs | java-outputs | "
+                         "apex-java-outputs | apex-target <apex> | apex-source <jar name> | "
                          "check-manifest <android> <manifest.xml> | "
                          "services-lock <android> <manifest.xml> <out.json> | install-source | "
                          "soong-memory-limit <soong.go>")

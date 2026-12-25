@@ -1,11 +1,11 @@
-//! adb against the booted guest, through the service's developer mode port, and the screen
+//! adb to Android, through the service's developer mode port, and the screen
 //! read through it: `screencap`, and a `screenrecord` frame when the capture comes back
 //! empty. The boot checks that read what Android drew share it.
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use dsa_host_core::apk_info::inflate::inflate;
 
@@ -165,15 +165,30 @@ pub struct Adb {
 }
 
 impl Adb {
+    /// adb to the Android whose port on this computer is `port`. `DSA_ADB` names the adb to
+    /// use, which is the one on the path without it.
+    pub fn at(port: u16) -> Adb {
+        Adb {
+            program: std::env::var_os("DSA_ADB").map_or_else(|| "adb".into(), PathBuf::from),
+            serial: format!("127.0.0.1:{port}"),
+            blank_screencaps: RefCell::default(),
+        }
+    }
+
     /// Runs adb with `args` against the guest, for [ADB_LIMIT] at most: a command that
     /// hangs fails the check with what it was, instead of holding it until the job's timeout.
     pub fn run(&self, args: &[&str]) -> Result<Vec<u8>, String> {
+        self.run_for(args, ADB_LIMIT)
+    }
+
+    /// Runs adb with `args` against the guest, for `limit` at most.
+    pub fn run_for(&self, args: &[&str], limit: Duration) -> Result<Vec<u8>, String> {
         let out = run_bounded(
             Command::new(&self.program)
                 .arg("-s")
                 .arg(&self.serial)
                 .args(args),
-            ADB_LIMIT,
+            limit,
             usize::MAX,
         )?;
         match out.status {
@@ -187,7 +202,7 @@ impl Adb {
             None => Err(format!(
                 "adb {} did not finish within {} s and was stopped",
                 args.join(" "),
-                ADB_LIMIT.as_secs()
+                limit.as_secs()
             )),
         }
     }
@@ -197,29 +212,42 @@ impl Adb {
             .map(|out| String::from_utf8_lossy(&out).into_owned())
     }
 
-    /// Connects, and waits until the guest's shell answers.
-    pub fn connect(&self, wait: Duration) -> Result<(), String> {
-        let deadline = Instant::now() + wait;
-        let _ = run_bounded(
-            Command::new(&self.program).arg("start-server"),
+    pub fn shell_for(&self, command: &str, limit: Duration) -> Result<String, String> {
+        self.run_for(&["shell", command], limit)
+            .map(|out| String::from_utf8_lossy(&out).into_owned())
+    }
+
+    /// Connects, and returns once the guest's shell answers, within `limit`. The port is
+    /// the service's, which takes the connection at once; adb says when Android has let it in.
+    pub fn connect(&self, limit: Duration) -> Result<(), String> {
+        let connected = run_bounded(
+            Command::new(&self.program).arg("connect").arg(&self.serial),
+            limit,
+            usize::MAX,
+        )?;
+        let said = String::from_utf8_lossy(&connected.stdout).into_owned();
+        // adb ends well also when it did not connect.
+        if !said.contains("connected to") {
+            return Err(format!("adb did not connect: {}", said.trim()));
+        }
+        self.run_for(&["wait-for-device"], limit)
+            .map_err(|why| format!("Android did not let adb in: {why}"))?;
+        match self.shell("echo ready")?.trim() {
+            "ready" => Ok(()),
+            other => Err(format!("the guest's shell answered {other:?}")),
+        }
+    }
+
+    /// Ends adb's connection to the guest.
+    pub fn disconnect(&self) -> Result<(), String> {
+        run_bounded(
+            Command::new(&self.program)
+                .arg("disconnect")
+                .arg(&self.serial),
             ADB_LIMIT,
             usize::MAX,
-        );
-        loop {
-            let _ = run_bounded(
-                Command::new(&self.program).arg("connect").arg(&self.serial),
-                ADB_LIMIT,
-                usize::MAX,
-            );
-            match self.shell("echo ready") {
-                Ok(out) if out.trim() == "ready" => return Ok(()),
-                Ok(out) if Instant::now() >= deadline => {
-                    return Err(format!("the guest's shell answered {out:?}"))
-                }
-                Err(why) if Instant::now() >= deadline => return Err(why),
-                _ => std::thread::sleep(Duration::from_secs(2)),
-            }
-        }
+        )
+        .map(drop)
     }
 
     /// The screen, kept in `dir` as `name.png`, as `(width, RGBA pixels)`.

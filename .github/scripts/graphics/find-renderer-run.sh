@@ -19,8 +19,11 @@
 # allocation was copied through the stream instead of shared. So a run from other sources is
 # never taken, however new: with none, this fails and says what to run.
 #
-# RENDERER_RUNS_LIMIT (default 40) is how many runs of each workflow are looked at.
+# The artifact is looked up by its name in every run that still holds it. Going through the newest
+# runs instead missed a renderer that was there: most runs of checks.yml build none, and a day of
+# them pushed the last that did out of the newest 40.
 set -euo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/../ci/gh-again.sh"
 
 if [[ $# -ne 3 ]]; then
     echo "usage: find-renderer-run.sh <owner/repo> <artifact> <job>" >&2
@@ -29,7 +32,6 @@ fi
 repo="$1"
 artifact="$2"
 job="$3"
-limit="${RENDERER_RUNS_LIMIT:-40}"
 parts="dsx/hal/graphics/renderer dsx/hal/graphics/include patches/gfxstream patches/aemu"
 
 # What this checkout's renderer is made from, as "<folder>=<tree>" for each folder above.
@@ -62,18 +64,19 @@ trees_at() {
     printf '%s' "$have"
 }
 
-# Runs of both workflows, newest first. Each commit's trees are asked for once.
+# The runs of this repository's own code that hold the artifact, newest first, each with the
+# artifact's ID. Each commit's trees are asked for once.
 runs="$(
-    for workflow in test-graphics.yml checks.yml; do
-        gh run list --repo "$repo" --workflow "$workflow" --limit "$limit" \
-            --json databaseId,headSha --jq '.[] | "\(.databaseId) \(.headSha)"'
-    done | tr -d '\r' | sort -rn -k1,1
+    gh api --paginate "repos/$repo/actions/artifacts?name=$artifact&per_page=100" \
+        --jq '.artifacts[] | select(.expired | not) | . as $it | .workflow_run
+              | select(.head_repository_id == .repository_id) | "\(.id) \(.head_sha) \($it.id)"' \
+        | tr -d '\r' | sort -rn -k1,1
 )"
 known="$(mktemp -d)"
 trap 'rm -rf "$known"' EXIT
 newest=""
-while read -r run sha; do
-    [[ -n "$run" && -n "$sha" ]] || continue
+while read -r run sha id; do
+    [[ -n "$run" && -n "$sha" && -n "$id" ]] || continue
     if [[ -z "$newest" ]]; then
         newest="run $run (commit ${sha:0:9})"
     fi
@@ -81,14 +84,15 @@ while read -r run sha; do
         trees_at "$sha" > "$known/$sha"
     fi
     [[ "$(cat "$known/$sha")" == "$want" ]] || continue
+    workflow="$(gh api "repos/$repo/actions/runs/$run" --jq .path | tr -d '\r')"
+    case "${workflow%%@*}" in
+        .github/workflows/test-graphics.yml | .github/workflows/checks.yml) ;;
+        *) continue ;;
+    esac
     conclusion="$(gh api --paginate "repos/$repo/actions/runs/$run/jobs?per_page=100" \
         --jq ".jobs[] | select(.name == \"$job\" or (.name | endswith(\" / $job\"))) | .conclusion" \
         | tr -d '\r' | head -n 1)"
     [[ "$conclusion" == success ]] || continue
-    id="$(gh api "repos/$repo/actions/runs/$run/artifacts?per_page=100" \
-        --jq ".artifacts[] | select(.name == \"$artifact\" and (.expired | not)) | .id" \
-        | tr -d '\r' | head -n 1)"
-    [[ -n "$id" ]] || continue
     echo "$run $id"
     exit 0
 done <<< "$runs"
@@ -96,7 +100,7 @@ done <<< "$runs"
 {
     echo "find-renderer-run: no Graphics test run built $artifact from this commit's renderer sources ($want) with a passing \"$job\"."
     if [[ -n "$newest" ]]; then
-        echo "The newest run, $newest, was made from other sources; linking it would ship an allocator that disagrees with this commit's service, renderer process and guest kernel."
+        echo "The newest run that has one, $newest, was made from other sources; linking it would ship an allocator that disagrees with this commit's service, renderer process and guest kernel."
     fi
     echo "Run the Graphics test on this commit first (gh workflow run test-graphics.yml --repo $repo --ref <branch>), then build again."
 } >&2

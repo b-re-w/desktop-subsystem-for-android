@@ -542,7 +542,13 @@ REMOVED_INIT_SCRIPTS = ["VENDOR/etc/init/seriallogging.rc"]
 # (its image store downloads, checks and trial-boots each one), and the system disk is read
 # only, so the daemon never has an update to apply. It started at every boot and stayed, about
 # 3.5 MiB for the guest's whole life. Its init script goes with it, so init never starts it.
-REMOVED_SYSTEM_FILES = ["SYSTEM/etc/init/update_engine.rc", "SYSTEM/bin/update_engine"]
+#
+# set_adb, which the published build runs once Android has booted: it turns Android's adb setting
+# on (settings put global adb_enabled 1), and the framework then starts adbd, whatever the user's
+# developer mode is. The agent makes that setting follow developer mode, and nothing else sets it.
+ADB_SWITCHED_ON_AT_BOOT = ["SYSTEM_EXT/etc/init/set_adb.rc", "SYSTEM_EXT/bin/set_adb.sh"]
+REMOVED_SYSTEM_FILES = ["SYSTEM/etc/init/update_engine.rc", "SYSTEM/bin/update_engine",
+                        *ADB_SWITCHED_ON_AT_BOOT]
 
 # The user's disk. The super partition's UUID is how first-stage init finds the disk, so it
 # is fixed and passed on the kernel command line.
@@ -592,7 +598,7 @@ PARTITION_IMAGES = {
 # ro.adb.secure is 1: adbd authenticates every adb client. A user build's adbd follows 0 only on
 # an unlocked boot, and the host boots a verified image locked. The guest has no SystemUI to show
 # the prompt that authorises an unknown key, so the host gives the guest the user's adb public key
-# at each boot, which init writes into adbd's list (dsa-adb.rc). adbd itself stays stopped, and
+# at each boot, which init writes where adbd reads it (dsa-adb.rc). adbd itself stays stopped, and
 # reachable only through the host's loopback bridge, until the user turns developer mode on.
 USER_PROPS = {
     "ro.debuggable": "0",
@@ -4332,9 +4338,50 @@ SU_GUARD_RC = "SYSTEM/etc/init/dsa-su-guard.rc"
 # Has the kernel shut Android down when it is asked to power the VM off. A system script, because
 # only init itself may write what the kernel runs.
 POWER_OFF_RC = "SYSTEM/etc/init/dsa-power-off.rc"
-# Writes the user's adb public key, which the host passes at each boot, into adbd's list of keys
-# while developer mode is on. A system script, because only init itself may write /data/misc/adb.
+# Writes the user's adb public key, which the host passes at each boot, into a file of its own
+# before adbd can start. A system script, because only init itself may write /data/misc/adb.
 ADB_RC = "SYSTEM/etc/init/dsa-adb.rc"
+# The link that leads adbd to that file. adbd reads /adb_keys, which belongs to the device, before
+# the framework's own list, and follows a link there (not in the framework's list). A build with
+# keys of its own (PRODUCT_ADB_KEYS) has such a link too, to its product partition: ours takes its
+# place, so no key of the build's gets in.
+ADB_KEYS_LINK = "ROOT/adb_keys"
+ADB_KEYS_FILE = "/data/misc/adb/dsa_adb_keys"
+ROOT_FS_CONFIG = "META/root_filesystem_config.txt"
+ADB_KEYS_FS_CONFIG = ["adb_keys 0 0 644 capabilities=0x0"]
+
+
+def adb_key_problems(names, read, info):
+    """What keeps adbd from having the user's key whenever it runs: init's script, the link to the
+    file it writes, or the link's line in the file system's configuration."""
+    problems = []
+    if ADB_RC not in names:
+        problems.append(f"the image has no {ADB_RC}, so adbd never learns the user's adb key "
+                        "and asks for an authorisation no screen can give")
+    elif f"write {ADB_KEYS_FILE} ${{ro.boot.dsa.adb_key}}" not in read(ADB_RC).decode():
+        problems.append(f"{ADB_RC} does not write the user's adb key to {ADB_KEYS_FILE}")
+    elif f"copy {ADB_KEY_DIR}/key {ADB_KEYS_FILE}" not in read(ADB_RC).decode():
+        problems.append(f"{ADB_RC} does not take a key adb made after Android started")
+    if ADB_KEYS_LINK not in names:
+        problems.append(f"the image has no {ADB_KEYS_LINK}, so adbd never reads the user's adb key")
+    elif (not stat.S_ISLNK(info(ADB_KEYS_LINK).external_attr >> 16)
+          or read(ADB_KEYS_LINK).decode(errors="replace") != ADB_KEYS_FILE):
+        problems.append(f"{ADB_KEYS_LINK} is not a link to {ADB_KEYS_FILE}, where init writes the user's key")
+    if (ROOT_FS_CONFIG not in names
+            or "adb_keys" not in [line.split(" ", 1)[0] for line in read(ROOT_FS_CONFIG).decode().splitlines()]):
+        problems.append(f"{ROOT_FS_CONFIG} has no line for adb_keys, so the system image cannot be made")
+    return problems
+
+
+def adb_switch_problems(names, read):
+    """What in the image turns Android's adb setting on by itself, which has the framework start
+    adbd while the user's developer mode is off: an init script, or a script one runs."""
+    return [f"{name} turns Android's adb setting on, so adbd runs with developer mode off"
+            for name in sorted(names)
+            if name.endswith(".sh") or (name.endswith(".rc") and "/etc/init/" in name)
+            if b"adb_enabled" in read(name) or b"set_adb" in read(name)]
+
+
 # Starts Android's first process in the first language the host passes at each boot. A system
 # script, because a vendor script may not set the language.
 LANGUAGE_RC = "SYSTEM/etc/init/dsa-language.rc"
@@ -4742,7 +4789,13 @@ FRAMEWORK_FILES = list(framework_lock.OUTPUTS)
 # published build's jar. The image takes it in place of the published build's, which it then does
 # not edit, and compiles it as it compiles an edited jar. A framework build whose services build
 # failed, or from before it, has no services.jar, and the image edits the published build's.
-FRAMEWORK_JAVA_FILES = list(framework_lock.JAVA_OUTPUTS)
+FRAMEWORK_JAVA_FILES = list(framework_lock.JAVA_FILES)
+# service-wifi.jar from the same build, whose Wi-Fi follows the host's (WifiManager says what
+# ConnectivityManager does). It lives in the Wi-Fi APEX, which the image packs again with it
+# (edit_apex_jars): target_files has no member of its own for it. Its odex is in the system
+# partition and is compiled again with the boot images (boot_image_jar_jobs).
+WIFI_JAR = framework_lock.WIFI_JAR
+FRAMEWORK_APEX_JARS = framework_lock.APEX_JAVA_OUTPUTS
 # framework.jar from the same build, with the change that rebuilds the views of a task set to
 # forced system scaling at its new density: it comes with services.jar, whose window manager calls
 # it, or not at all. It is on the boot class path, so the image compiles the boot images and
@@ -5145,7 +5198,7 @@ def jar_has_hidden_api_flags(data):
 def framework_names(files):
     """The files a framework build must have, given the names its framework.json lists: the
     framework's (FRAMEWORK_FILES), the KeyMint's when it has any of them (a build from before the KeyMint
-    has none), and services.jar when it has it (FRAMEWORK_JAVA_FILES)."""
+    has none), and services.jar and the jars built with it when it has one (FRAMEWORK_JAVA_FILES)."""
     names = list(FRAMEWORK_FILES)
     if any(name in KEYMINT_FILES for name in files):
         names += KEYMINT_FILES
@@ -5172,6 +5225,20 @@ def checked_framework(folder, build_id, android_major, arch):
         if name in payloads:
             payloads[name] = image_services_jar(payloads[name])
     return payloads, description
+
+
+def apex_of_member(name):
+    """The APEX the target_files member `name` is, by its name, or None."""
+    match = re.fullmatch(rf"(?:{'|'.join(PARTITION_DIRS)})/apex/([^/]+?)\.c?apex", name)
+    return match.group(1) if match else None
+
+
+def framework_apex_jars(name, framework):
+    """What of the framework build's files `framework` belongs in the APEX the target_files
+    member `name` is: {path in the APEX's payload: (the file's name, the jar)}."""
+    apex = apex_of_member(name)
+    return {jar.split(f"/{apex}/", 1)[1]: (jar, framework[jar])
+            for jar, holder in FRAMEWORK_APEX_JARS.items() if holder == apex and jar in (framework or {})}
 
 
 def framework_entry(description, payloads=None):
@@ -5227,6 +5294,11 @@ def check_framework(manifest, names, read):
             problems.append(f"{name} is built for ELF machine {elf_machine(data[:64])}, not {arch}")
     for name in FRAMEWORK_JAVA_FILES:
         if name not in files:
+            continue
+        if name in FRAMEWORK_APEX_JARS:
+            # make-image.py looked inside the APEX it signed (framework_apex_jar_problems).
+            if not any(apex_of_member(n) == FRAMEWORK_APEX_JARS[name] for n in names):
+                problems.append(f"no {FRAMEWORK_APEX_JARS[name]} APEX is in the image, which holds {name}")
             continue
         if name not in names:
             problems.append(f"{name} is missing from the image")
@@ -5625,6 +5697,11 @@ APP_MEMORY_FS_CONFIG = [
     "system/etc/dsa/app-compile.sh 0 0 644 capabilities=0x0",
 ]
 APP_MEMORY_POLICY_FILE = "sepolicy/app-memory.cil"
+# What tells the kernel process's /data that the checkpoint Android keeps after an update is over
+# (dsa-data.rc). It is the system's, as init lets no vendor script act on vold's property. What it
+# does is init's already: init may remount any file system, on every Android release.
+DATA_RC = "SYSTEM/etc/init/dsa-data.rc"
+DATA_FS_CONFIG = ["system/etc/init/dsa-data.rc 0 0 644 capabilities=0x0"]
 GAPPS_FS_CONFIG = [
     "system/etc/init/dsa-gapps.rc 0 0 644 capabilities=0x0",
     "system/etc/dsa/gapps-on.prop 0 0 644 capabilities=0x0",
@@ -5683,6 +5760,15 @@ BOOT_PROPERTY_CONTEXT = f"{BOOT_PROPERTY} u:object_r:dsa_boot_prop:s0 exact bool
 # dsa-channeld.rc starts and stops adbd to match.
 ADB_PROPERTY = "vendor.dsa.adb"
 ADB_PROPERTY_CONTEXT = f"{ADB_PROPERTY} u:object_r:dsa_adb_prop:s0 exact bool"
+# The user's adb key while Android runs: dsa-channeld leaves it in ADB_KEY_DIR and sets the first to a
+# new value, and init answers with the same value in the second once the key is where adbd reads it
+# (dsa-adb.rc, adb.cil).
+ADB_KEY_DIR = "/dev/dsa_adb"
+ADB_KEY_CONTEXT = f"{ADB_KEY_DIR}(/.*)? u:object_r:dsa_adb_key_file:s0"
+ADB_KEY_PROPERTY_CONTEXTS = {
+    name: f"{name} u:object_r:dsa_adb_key_prop:s0 exact string"
+    for name in ["vendor.dsa.adb_key", "vendor.dsa.adb_key_in_place"]
+}
 # dsa-channeld sets this as the host says: which host folders are mounted in the shared
 # storage. dsa-channeld.rc runs the mounts when it changes (files.cil).
 SHARES_PROPERTY = "vendor.dsa.shares"
@@ -7050,6 +7136,7 @@ def update_vendor_file_contexts(fc_text, channeld=False, hwcomposer=False, power
         entries.append((f"{KEYMINT_KEY_DIR}(", KEYMINT_KEY_CONTEXT))
         # The host's root certificates, which the daemon writes and every domain reads.
         entries.append((f"{CACERTS_DIR}(", CACERTS_CONTEXT))
+        entries.append((f"{ADB_KEY_DIR}(", ADB_KEY_CONTEXT))
     if hwcomposer:
         entries.append((r"/vendor/bin/hw/dsa-hwcomposer", HWCOMPOSER_CONTEXT))
     if power:
@@ -7134,7 +7221,8 @@ def update_vendor_property_contexts(text):
         lines.append(GRAPHICS_MEMORY_PROPERTY_CONTEXT)
     if not any(line.split()[:1] == [PRINT_DOCUMENTS_PROPERTY] for line in lines):
         lines.append(PRINT_DOCUMENTS_PROPERTY_CONTEXT)
-    for name, context in {**GAPPS_COMPILE_PROPERTY_CONTEXTS, **APP_MEMORY_PROPERTY_CONTEXTS}.items():
+    for name, context in {**GAPPS_COMPILE_PROPERTY_CONTEXTS, **APP_MEMORY_PROPERTY_CONTEXTS,
+                          **ADB_KEY_PROPERTY_CONTEXTS}.items():
         if not any(line.split()[:1] == [name] for line in lines):
             lines.append(context)
     return "\n".join(lines) + "\n"
@@ -8172,6 +8260,9 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
                 continue
             if kept_modules.match(name):
                 continue
+            if name == ADB_KEYS_LINK:
+                # Written below, to the file init writes the user's key into.
+                continue
             if name.startswith(PARTITION_IMAGES_FOLDER):
                 # Rebuilt after signing from the modified contents.
                 continue
@@ -8242,6 +8333,11 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
                 elif name in PERMISSION_APEXES:
                     data = edit_permission_apex(data, name, otatools, Path(dest).parent,
                                                 replacement=permission_controller_payload)
+                elif framework_apex_jars(name, framework):
+                    jars = framework_apex_jars(name, framework)
+                    data = edit_apex_jars(data, name, {path: jar for path, (_, jar) in jars.items()},
+                                          otatools, Path(dest).parent)
+                    replaced_framework.update(member for member, _ in jars.values())
                 elif apex_app_for(name, apex_app_payloads) is not None:
                     app, apk = apex_app_for(name, apex_app_payloads)
                     data = edit_apex_app(data, name, app, otatools, Path(dest).parent, apk)
@@ -8287,7 +8383,7 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
                                                  + (ARM_TRANSLATION_DEFAULT_FS_CONFIG
                                                     if default_translator is not None else [])
                                                  + GAPPS_FS_CONFIG + ADDONS_FS_CONFIG + WIDEVINE_FS_CONFIG
-                                                 + APP_MEMORY_FS_CONFIG
+                                                 + APP_MEMORY_FS_CONFIG + DATA_FS_CONFIG
                                                  + (DXG_FS_CONFIG if dxg_payloads is not None else [])
                                                  + (["system/etc/init/dsa-su-guard.rc 0 0 644 capabilities=0x0",
                                                      "system/etc/init/dsa-keymint-key.rc 0 0 644 capabilities=0x0",
@@ -8301,6 +8397,8 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
                     data = add_filesystem_config(data.decode(),
                                                  (AGENT_FS_CONFIG if agent_payload is not None else [])
                                                  + added_fs_config.get(name, [])).encode()
+                elif name == ROOT_FS_CONFIG:
+                    data = add_filesystem_config(data.decode(), ADB_KEYS_FS_CONFIG).encode()
                 elif name in added_fs_config:
                     data = add_filesystem_config(data.decode(), added_fs_config[name]).encode()
                 elif name in FSTAB_DIRS.values():
@@ -8377,6 +8475,7 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
         zout.writestr(CONSOLE_RC, (HERE / "dsa-console.rc").read_bytes())
         zout.writestr(POWER_OFF_RC, (HERE / "dsa-power-off.rc").read_bytes())
         zout.writestr(ADB_RC, (HERE / "dsa-adb.rc").read_bytes())
+        zout.writestr(link_entry(ADB_KEYS_LINK), ADB_KEYS_FILE)
         zout.writestr(LANGUAGE_RC, (HERE / "dsa-language.rc").read_bytes())
         zout.writestr(ARM_TRANSLATION_RC, (HERE / "dsa-arm-translation.rc").read_bytes())
         for target, source_file in ARM_TRANSLATION_PROPS.items():
@@ -8400,6 +8499,7 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
         zout.writestr(GAPPS_COMPILE_SCRIPT, (HERE / "gapps-compile.sh").read_bytes())
         zout.writestr(APP_MEMORY_RC, (HERE / "dsa-app-memory.rc").read_bytes())
         zout.writestr(APP_COMPILE_SCRIPT, (HERE / "app-compile.sh").read_bytes())
+        zout.writestr(DATA_RC, (HERE / "dsa-data.rc").read_bytes())
         for folder in added_gapps_folders:
             zout.writestr(directory_entry(folder + "/"), b"")
         if VENDOR_PROPERTY_CONTEXTS not in names:
@@ -10178,23 +10278,56 @@ def erofs_payload_problems(signed):
 
 def edit_apex_apks(data, name, edit, otatools, work, ext4=False):
     """An APEX (or a compressed APEX), `data`, with each APK in its payload replaced by
-    edit(apk, its name), packed again as sign_target_files_apks packs one: the payload image
-    by apexer with the APEX's own manifest and build information, put back in the APEX, and
-    compressed again when it was. Signing then signs the apps in it, the payload and the
+    edit(apk, its name), packed again by repack_apex. Returns `data` when no APK changed and `ext4`
+    is not asked for."""
+    def change(payload):
+        changed = False
+        for apk in sorted(payload.rglob("*.apk")):
+            before = apk.read_bytes()
+            after = edit(before, f"{name}:{apk.relative_to(payload).as_posix()}")
+            if after != before:
+                apk.write_bytes(after)
+                changed = True
+        return changed
+
+    return repack_apex(data, name, change, otatools, work, ext4)
+
+
+def edit_apex_jars(data, name, jars, otatools, work):
+    """The APEX `data` (`name` in target_files) with `jars`, {path in its payload: jar}, in
+    place of the published ones, packed again by repack_apex. An APEX that lacks one is refused:
+    nothing on the guest would load the jar. A profile beside a jar was made for the published dex
+    and goes with it. Without otatools nothing can pack it again, and it is left as it is."""
+    if otatools is None:
+        print(f"not replacing {', '.join(sorted(jars))} in {name}: there is no otatools to pack it again",
+              flush=True)
+        return data
+
+    def change(payload):
+        for path, jar in sorted(jars.items()):
+            target = payload / path
+            if not target.is_file():
+                raise ValueError(f"{name} has no {path} to replace")
+            print(f"replacing {name}:{path} with the framework build's", flush=True)
+            target.write_bytes(jar)
+            Path(f"{target}.prof").unlink(missing_ok=True)
+        return True
+
+    return repack_apex(data, name, change, otatools, work)
+
+
+def repack_apex(data, name, change, otatools, work, ext4=False):
+    """An APEX (or a compressed APEX), `data`, with its payload changed by change(its folder),
+    which says whether it changed anything, packed again as sign_target_files_apks packs one: the
+    payload image by apexer with the APEX's own manifest and build information, put back in the
+    APEX, and compressed again when it was. Signing then signs the apps in it, the payload and the
     container with the image's keys, as for every APEX. With `ext4` the payload becomes an ext4.
-    Returns `data` when no APK changed and `ext4` is not asked for."""
+    Returns `data` when nothing changed and `ext4` is not asked for."""
     otatools = Path(otatools).resolve()
     env = dict(os.environ, PATH=apex_tool_path(otatools))
     folder = Path(work).resolve() / f"apex-{Path(name).stem}"
     apex, payload = apex_payload(data, name, otatools, folder, env)
-    changed = False
-    for apk in sorted(payload.rglob("*.apk")):
-        before = apk.read_bytes()
-        after = edit(before, f"{name}:{apk.relative_to(payload).as_posix()}")
-        if after != before:
-            apk.write_bytes(after)
-            changed = True
-    if not changed and not ext4:
+    if not change(payload) and not ext4:
         shutil.rmtree(folder, ignore_errors=True)
         return data
     meta = folder / "meta"
@@ -10455,6 +10588,37 @@ def permission_controller_problems(signed, otatools, work, env):
             problems.append(f"{found[0]}:{apk.relative_to(payload).as_posix()} still has {'; '.join(left)}, "
                             "so its lists end on the window's bottom edge")
     shutil.rmtree(folder, ignore_errors=True)
+    return problems
+
+
+def framework_apex_jar_problems(signed, entry, otatools, work, env):
+    """What is wrong with the framework build's jars inside the APEXes of a signed and compiled
+    target_files, given image.json's framework (`entry`): an APEX that carries another jar than
+    `entry` names, or an odex compiled from another one, which ART throws away."""
+    problems = []
+    with zipfile.ZipFile(signed) as z:
+        names = set(z.namelist())
+        for jar, holder in FRAMEWORK_APEX_JARS.items():
+            if jar not in entry["files"]:
+                continue
+            members = [n for n in sorted(names) if apex_of_member(n) == holder]
+            if not members:
+                problems.append(f"no {holder} APEX is in the image, which holds {jar}")
+            path = jar.split(f"/{holder}/", 1)[1]
+            for member in members:
+                folder = Path(work).resolve() / "apex-check"
+                _, payload = apex_payload(z.read(member), member, otatools, folder, env)
+                found = (payload / path).read_bytes() if (payload / path).is_file() else b""
+                shutil.rmtree(folder, ignore_errors=True)
+                if hashlib.sha256(found).hexdigest() != entry["files"][jar]:
+                    problems.append(f"{member}:{path} is not the framework build's file, so WifiManager "
+                                    "does not know the host's Wi-Fi")
+                    continue
+                vdex = (f"SYSTEM/framework/oat/{COMPILED_ISA}/apex@{holder}@{path.replace('/', '@')}"
+                        "@classes.vdex")
+                if vdex in names and vdex_checksums(z.read(vdex)) != apk_dex_checksums(found):
+                    problems.append(f"{vdex} was made for another {path} than {member} carries, so ART "
+                                    "throws its odex away")
     return problems
 
 
@@ -11231,6 +11395,11 @@ def main():
         raise ValueError("; ".join(problems))
     compile_apps(signed, inputs / spec["files"]["dexpreopt_tools"]["name"], otatools, work, env,
                  profiles=services_profiles(spec, inputs), published=target_files)
+    if framework_description is not None:
+        problems = framework_apex_jar_problems(
+            signed, framework_entry(framework_description, framework_payloads), otatools, work, env)
+        if problems:
+            raise ValueError("; ".join(problems))
     run(otatools / "bin/add_img_to_target_files", "-p", otatools, "-a", signed, env=env)
     problems = built_image_problems(signed, otatools, work, env)
     if problems:

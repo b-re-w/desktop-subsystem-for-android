@@ -8,7 +8,7 @@ mod local;
 use dsx_memory::{Access, AddressSpace, Change, Changes, Pool, PoolFile, Room, PAGE};
 use std::fs::File;
 use std::os::unix::fs::FileExt;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 const POOL: u64 = 64 * PAGE;
 const GUEST: u64 = 64 * PAGE;
@@ -41,6 +41,11 @@ struct Guest {
 }
 
 fn guest() -> Guest {
+    guest_telling(|_| Box::new(|_, _| ()))
+}
+
+/// [`guest`], whose moves of pages are told to what `moved` makes for the guest's addresses.
+fn guest_telling(moved: impl FnOnce(u64) -> Box<dyn FnMut(u64, u64) + Send>) -> Guest {
     let pool = Arc::new(Pool::create(POOL).unwrap());
     // SAFETY: a plain call; the copy is the guest's own descriptor of the pool's file.
     let copy = unsafe { libc::dup(pool.handle() as libc::c_int) };
@@ -52,6 +57,7 @@ fn guest() -> Guest {
     let at = reserve(GUEST);
     // SAFETY: the room and the guest's addresses were set aside above for this alone.
     let calls = unsafe { local::Local::new(file.clone()) }.unwrap();
+    let calls = calls.on_move(moved(at));
     let space = AddressSpace::new(Box::new(calls), room).unwrap();
     Guest {
         pool,
@@ -685,4 +691,51 @@ fn fr49_the_kernels_memory_is_read_and_written_through_the_pools_file() {
     g.file.read(2 * PAGE, &mut back).unwrap();
     assert_eq!(&back, b"state");
     assert!(g.file.read(POOL - 2, &mut back).is_err());
+}
+
+/// A page a forked child shares is mapped for reading alone. One thread of the parent writes it and
+/// gets a copy in its place; what the others can do at the address meanwhile is looked at each time
+/// the host has moved a page and before anything else happens.
+#[test]
+fn fr49_no_thread_finds_an_empty_page_where_a_copy_takes_the_place_of_a_shared_one() {
+    let seen: Arc<Mutex<Vec<(&str, String)>>> = Arc::default();
+    let told = seen.clone();
+    let mut g = guest_telling(|at| {
+        Box::new(move |from, to| {
+            assert!(from == at || to == at);
+            let moved = if to == at { "came" } else { "left" };
+            told.lock().unwrap().push((moved, access_at(at).unwrap()));
+        })
+    });
+    let at = g.at;
+    let own = |page: u64, access| Change::MapOwn {
+        guest: at,
+        pages: 1,
+        at: page,
+        own: page,
+        access,
+    };
+    let (shared, copied) = (5 * PAGE, 6 * PAGE);
+    for (page, byte) in [(copied, 6), (shared, 5)] {
+        g.space.apply([own(page, Access::READ_WRITE)]).unwrap();
+        fill(at, byte);
+    }
+    let shares = Change::ReadOnly {
+        guest: at,
+        pages: 1,
+    };
+    g.space.apply([shares]).unwrap();
+    seen.lock().unwrap().clear();
+    // The copy, first for reading alone, then what was there for writing.
+    g.space.apply([own(copied, Access::READ)]).unwrap();
+    g.space.apply([own(shared, Access::READ_WRITE)]).unwrap();
+    let right = [
+        ("left", "---p"),
+        ("came", "r--p"),
+        ("left", "---p"),
+        ("came", "rw-p"),
+    ];
+    let seen = std::mem::take(&mut *seen.lock().unwrap());
+    assert_eq!(seen, right.map(|(what, how)| (what, how.to_string())));
+    assert_eq!(read(at), page(5));
 }

@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-const LEN: usize = crate::pass::CHANNEL_LEN as usize;
+const LEN: usize = crate::pass::CHANNEL_LEN;
 const PAGE: usize = 4096;
 /// Whether a mapping of a channel's file may hold code, which only a guest process on an ARM64 host
 /// has there ([`crate::trap::CODE_AT`]).
@@ -192,6 +192,9 @@ pub(crate) fn processor() -> usize {
     unsafe { crate::own_call::own(libc::SYS_getcpu, [at, 0, 0, 0, 0, 0]) };
     processor as usize
 }
+
+/// Whether the kernel lets a thread go while its code runs ([`super::Channel::let_go`]).
+pub(crate) const LETS_GO: bool = true;
 
 /// The nanoseconds the calling thread has run until now, to the moment. It is asked with a call that
 /// needs nothing of the C library's.

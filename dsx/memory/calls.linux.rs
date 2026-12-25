@@ -60,6 +60,12 @@ pub trait Calls: Send {
     /// Changes what the guest's code may do with the pages. What is in them stays.
     fn protect(&mut self, address: u64, len: u64, access: Access) -> Result<()>;
 
+    /// The private pages at `address` are moved away next, and something else is mapped there after: no
+    /// thread finds an empty page at the addresses in between. It faults there instead.
+    fn close(&mut self, address: u64, len: u64) -> Result<()> {
+        self.protect(address, len, NO_ACCESS)
+    }
+
     /// Moves the private pages at `from` to `to` in place of what is there, without copying them.
     /// `from` keeps an empty mapping of the same kind: were it free for a moment, another mapping
     /// could land there.

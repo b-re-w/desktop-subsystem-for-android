@@ -58,6 +58,9 @@ impl Host for ThisHost {
 
     const OUTSIDE: bool = true;
 
+    // A page is at the guest's address, or on the shelf when something else is there.
+    const OWN_MOVES: bool = true;
+
     fn start(
         &self,
         pool: &Arc<Pool>,
