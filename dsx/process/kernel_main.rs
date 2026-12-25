@@ -552,7 +552,7 @@ fn answer_kernel_memory(
         .stack_size(256 << 10)
         .spawn(move || match host::connect_service(&place) {
             Ok(connection) => {
-                dsx_protocol::kernel_memory::answer(connection, &build, &memory, &log)
+                dsx_protocol::kernel_memory::answer(connection, &build, &memory, &|_| {}, &log)
             }
             Err(why) => log(&format!(
                 "kernel memory: the service cannot be reached, so it counts none of the memory \
@@ -595,6 +595,7 @@ fn tell_listening_ports(place: String, build: String) -> Option<dsx_kernel::list
                 .map(|one| ListeningPort {
                     port: one.port.into(),
                     uid: one.user,
+                    ..ListeningPort::default()
                 })
                 .collect(),
         )

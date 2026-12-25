@@ -698,6 +698,12 @@ pub fn serve(
             factory.settings.as_ref(),
             name,
         );
+        // The ports of their apps they opened at this computer's localhost.
+        dsa_host_core::localhost_ports::follow(
+            dsa_host_core::android_api::session_part(android.as_ref()),
+            &factory.settings,
+            name,
+        );
         // The install policy the guest's verifier is answered by.
         dsa_host_core::install_policy::apply(
             dsa_host_core::android_api::session_part(android.as_ref()),
