@@ -6,6 +6,9 @@ use std::path::{Path, PathBuf};
 
 use dsa_host_windows::app_programs::maker::Maker;
 use dsa_host_windows::app_programs::{Rules, Said};
+use dsx_process::above::Above;
+use dsx_process::child::Child;
+use dsx_process::contain::Container;
 
 const WINDOW_HOST: &str = env!("CARGO_BIN_EXE_dsa-app-window");
 
@@ -132,9 +135,36 @@ impl Drop for WindowEvents {
     }
 }
 
+/// A process in a container, which ends with this.
+struct Grouping {
+    parent: Child,
+    container: String,
+}
+
+impl Grouping {
+    fn new() -> Self {
+        let container = format!("dsa.test.window.{}", std::process::id());
+        let windows = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
+        let started = Container::open(&container)
+            .and_then(|it| it.start_above(&windows.join(r"System32\sort.exe"), None));
+        let (parent, input) = started.unwrap();
+        // It is ended, not told to end.
+        std::mem::forget(input);
+        Self { parent, container }
+    }
+}
+
+impl Drop for Grouping {
+    fn drop(&mut self) {
+        self.parent.kill().unwrap();
+        self.parent.wait().unwrap();
+        let _ = Container::remove(&self.container);
+    }
+}
+
 /// Waits at most `limit` for `child` to end, on its process handle, and returns how it ended.
 fn wait_for_exit(
-    child: &mut std::process::Child,
+    child: &mut Child,
     limit: std::time::Duration,
 ) -> Option<std::process::ExitStatus> {
     use std::os::windows::io::AsRawHandle;
@@ -205,7 +235,7 @@ fn fr3_an_apps_window_program_shows_a_frame_made_in_another_process() {
     let _ = std::fs::remove_dir_all(&dir);
     let rules = NoRules;
     std::fs::create_dir_all(&dir).unwrap();
-    for name in ["dsa-app-window.exe", "dsa-process.exe"] {
+    for name in ["dsa-app-window.exe", "dsa-process.exe", "dsa-app.exe"] {
         std::fs::copy(WINDOW_HOST, dir.join(name)).unwrap();
     }
     let maker = Maker::with_access(&dir, "test", &rules, "D:P(A;OICI;FA;;;WD)".into());
@@ -219,9 +249,11 @@ fn fr3_an_apps_window_program_shows_a_frame_made_in_another_process() {
     let program = maker.programs(&clock.package).unwrap().unwrap().window;
     let pipe = format!("dsa-test-wm-{}", std::process::id());
     let mut listener = NamedPipeListener::bind(&pipe, &current_user_only_sddl().unwrap()).unwrap();
-    let mut child = std::process::Command::new(&program)
-        .args(["--started-by-window-manager", "--pipe", &pipe])
-        .spawn()
+    // Below the process that groups the app's, in a container as Android's: here a program of
+    // Windows' that waits for the end of its input as `dsa-app.exe` does.
+    let above = Grouping::new();
+    let mut child = (Above::open(above.parent.id()).unwrap())
+        .start(&program, &["--started-by-window-manager", "--pipe", &pipe])
         .unwrap();
 
     let (mut connection, _) = listener
@@ -254,6 +286,8 @@ fn fr3_an_apps_window_program_shows_a_frame_made_in_another_process() {
         opened.wait_until(&mut seen, Some(deadline));
     }
     drop(window_events);
+    // Whatever ends that process alone, the window stays and shows what comes.
+    drop(above);
 
     match Gpu::new(None) {
         Err(why) => eprintln!("skipping the frame: no Direct3D 11 device here ({why})"),

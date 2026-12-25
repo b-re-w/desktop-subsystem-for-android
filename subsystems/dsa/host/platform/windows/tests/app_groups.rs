@@ -19,7 +19,8 @@ use dsx_process::child::Child;
 use dsx_process::contain::Container;
 use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
 use windows_sys::Win32::System::Threading::{
-    OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE,
+    CreateEventW, OpenProcess, SetEvent, WaitForMultipleObjects, WaitForSingleObject,
+    PROCESS_SYNCHRONIZE,
 };
 
 const CLOCK: &str = "com.example.clock";
@@ -50,7 +51,7 @@ impl Here {
     fn window(&self, package: &str) -> Window {
         let (opening, parent) = self.groups().window_opens(package, &reader());
         let above = Above::open(parent.unwrap()).unwrap();
-        let window = Window(above.start(&this(), &WAITS).unwrap());
+        let window = Window::up(above.start(&this(), &WAITS).unwrap());
         assert!(above.is_above(window.0.id()).unwrap());
         assert_eq!(self.runs(package, &window), Ok(true));
         drop(opening);
@@ -76,7 +77,23 @@ struct Window(Child);
 impl Window {
     /// As the user opens it: a child of nobody's.
     fn alone() -> Self {
-        Self(Child::in_background(&this(), &WAITS).unwrap())
+        Self::up(Child::in_background(&this(), &WAITS).unwrap())
+    }
+
+    /// Once it runs its own code. One that Windows starts and that ends before that says how.
+    fn up(mut process: Child) -> Self {
+        let up = Up::of(process.id());
+        let either = [up.0.as_raw_handle().cast(), process.as_raw_handle().cast()];
+        // SAFETY: both handles are open over the call.
+        let first =
+            unsafe { WaitForMultipleObjects(2, either.as_ptr(), 0, LONG.as_millis() as u32) };
+        assert_eq!(first, WAIT_OBJECT_0, "it ended: {:?}", process.try_wait());
+        Self(process)
+    }
+
+    /// Fails, with how the process ended, where it has.
+    fn runs_still(&mut self) {
+        assert_eq!(self.0.try_wait().unwrap(), None);
     }
 
     fn end(&mut self) {
@@ -95,12 +112,31 @@ fn this() -> PathBuf {
     std::env::current_exe().unwrap()
 }
 
+/// What the process of a window says once it runs. Whoever comes first of the two makes it.
+struct Up(OwnedHandle);
+
+impl Up {
+    fn of(id: u32) -> Self {
+        let name = format!("Local\\dsa-test-window-{id}");
+        let name: Vec<u16> = name.encode_utf16().chain([0]).collect();
+        // SAFETY: the name ends with a zero, and the handle is this value's.
+        Self(unsafe {
+            let event = CreateEventW(std::ptr::null(), 1, 0, name.as_ptr());
+            assert!(!event.is_null(), "{}", std::io::Error::last_os_error());
+            OwnedHandle::from_raw_handle(event.cast())
+        })
+    }
+}
+
 /// The arguments with which this program only waits.
 const WAITS: [&str; 3] = ["--ignored", "--exact", "only_waits"];
 
 #[test]
 #[ignore = "the process of a window in the other tests"]
 fn only_waits() {
+    let up = Up::of(std::process::id());
+    // SAFETY: the event is this value's own.
+    unsafe { SetEvent(up.0.as_raw_handle().cast()) };
     std::thread::sleep(LONG);
 }
 
@@ -185,7 +221,7 @@ fn fr37_a_parent_that_was_ended_alone_has_a_successor_and_nothing_else_ends() {
     let mut window = here.window(CLOCK);
     let parent = parent.unwrap();
     end(parent);
-    assert!(window.0.try_wait().unwrap().is_none());
+    window.runs_still();
     // The window is of the app still.
     assert_eq!(here.runs(CLOCK, &window), Ok(true));
     let (second, next) = here.groups().guest(CLOCK, &reader());
@@ -254,6 +290,7 @@ fn nfr5_the_end_of_androids_kernel_leaves_a_parent_as_long_as_a_window() {
     let mut window = here.window(CLOCK);
     here.groups().guests_gone();
     assert!(others.has_within(LONG));
+    window.runs_still();
     assert!(!ends.has_within(Duration::ZERO));
     window.end();
     assert!(ends.has_within(LONG));
@@ -267,7 +304,7 @@ fn nfr5_no_parent_outlives_the_service() {
     let mut window = here.window(CLOCK);
     here.groups = None;
     assert!(ends.has_within(LONG));
-    assert!(window.0.try_wait().unwrap().is_none());
+    window.runs_still();
     window.end();
 }
 
