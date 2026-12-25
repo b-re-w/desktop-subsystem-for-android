@@ -128,9 +128,12 @@ static u64 faulted_since;
 static bool runs;
 static u64 runs_since;
 
-/* The space whose process the host ended for a test, or 0, and what the host said of its queue then. */
-static unsigned long ended;
-static unsigned long ended_free;
+/*
+ * The spaces whose processes the host ended for a test, by their numbers, which no other space gets, each with
+ * what the host said of its queue then. The kernel lets go of an address space some time after its program's end
+ * is known: a processor that has run nothing else since holds it, and a kernel thread asks the host after that.
+ */
+static DEFINE_XARRAY_FLAGS(ended, XA_FLAGS_LOCK_IRQ);
 
 bool data_test_keeps(void)
 {
@@ -295,9 +298,13 @@ static void count_settled(unsigned long space)
 /* The kernel lets go of one that the host has ended already as well. The host said then what becomes of its queue. */
 static unsigned long count_ends(unsigned long space, unsigned long shared)
 {
-	unsigned long was = READ_ONCE(ended_free), free = real->space_close(space, shared);
+	unsigned long free = real->space_close(space, shared), flags;
+	void *was;
 
-	return space && cmpxchg(&ended, space, 0) == space ? was : free;
+	xa_lock_irqsave(&ended, flags);
+	was = __xa_erase(&ended, space);
+	xa_unlock_irqrestore(&ended, flags);
+	return was ? xa_to_value(was) : free;
 }
 
 /*
@@ -316,12 +323,11 @@ static int end_process(pid_t number)
 	if (!mm)
 		return error;
 	space = mm->context.space;
-	error = -EBUSY;
-	/* One at a time. The kernel cannot let go of it itself for as long as this has its memory. */
-	if (space && !cmpxchg(&ended, 0, space)) {
-		WRITE_ONCE(ended_free, real->space_close(space, 0));
-		error = 0;
-	}
+	/* The kernel cannot let go of it itself for as long as this has its memory. Each is ended once. */
+	if (space)
+		error = xa_insert_irq(&ended, space, xa_mk_value(0), GFP_KERNEL);
+	if (space && !error)
+		xa_store_irq(&ended, space, xa_mk_value(real->space_close(space, 0)), GFP_KERNEL);
 	mmput(mm);
 	return error;
 }
