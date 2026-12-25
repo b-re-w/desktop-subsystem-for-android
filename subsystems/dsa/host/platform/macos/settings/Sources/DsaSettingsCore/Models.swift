@@ -135,18 +135,53 @@ public enum NetworkConnection: Equatable, Sendable {
     case cellular
 }
 
+/// A port of an Android app, and whether programs of this Mac reach it at localhost.
+public struct PortInfo: Equatable, Sendable, Identifiable {
+    public var port: Int
+    /// The app's package; empty when it is not known whose port it is.
+    public var owner: String
+    public var name: String
+    /// Whether the app listens there now.
+    public var listening: Bool
+    /// Whether the user opened it.
+    public var open: Bool
+    /// The port of this Mac it is reached at.
+    public var hostPort: Int
+    /// Whether something else has that one.
+    public var taken: Bool
+    /// Whether the user can open and close it.
+    public var changeable: Bool
+    /// Whether several apps, all named, have it together.
+    public var shared: Bool
+
+    public var id: String { "\(owner):\(port)" }
+
+    public init(port: Int, owner: String, name: String, listening: Bool, open: Bool, hostPort: Int, taken: Bool,
+                changeable: Bool, shared: Bool) {
+        self.port = port
+        self.owner = owner
+        self.name = name
+        self.listening = listening
+        self.open = open
+        self.hostPort = hostPort
+        self.taken = taken
+        self.changeable = changeable
+        self.shared = shared
+    }
+}
+
 /// The network Android's apps are on, as the service reports it.
 public struct NetworkInfo: Equatable, Sendable {
     public var connection: NetworkConnection
     /// The DNS servers this Mac asks, which answer Android's apps too.
     public var dnsServers: [String]
-    /// The ports Android's apps listen on.
-    public var listeningPorts: [Int]
+    /// The ports of Android's apps.
+    public var ports: [PortInfo]
 
-    public init(connection: NetworkConnection, dnsServers: [String] = [], listeningPorts: [Int] = []) {
+    public init(connection: NetworkConnection, dnsServers: [String] = [], ports: [PortInfo] = []) {
         self.connection = connection
         self.dnsServers = dnsServers
-        self.listeningPorts = listeningPorts
+        self.ports = ports
     }
 }
 

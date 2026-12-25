@@ -2028,6 +2028,42 @@ DSA 不會隨附或轉發此轉譯器。</value>
   <data name="NetworkPortsCard.Header" xml:space="preserve">
     <value>應用程式正在接聽的連接埠</value>
   </data>
+  <data name="NetworkPortsNote.Text" xml:space="preserve">
+    <value>Android 以外的程式可以透過 localhost 連到已開啟的連接埠。每個連接埠在您開啟之前都是關閉的，您的選擇會保留到解除安裝該應用程式為止。關閉連接埠後會拒絕新連線，已建立的連線會繼續。</value>
+  </data>
+  <data name="NetworkPortsEmpty.Text" xml:space="preserve">
+    <value>目前沒有應用程式在接聽連接埠。</value>
+  </data>
+  <data name="Network_PortTitle" xml:space="preserve">
+    <value>{0}，連接埠 {1}</value>
+  </data>
+  <data name="Network_PortUnknownApp" xml:space="preserve">
+    <value>未知的 Android 程式</value>
+  </data>
+  <data name="Network_PortOpen" xml:space="preserve">
+    <value>已在 {0} 開啟</value>
+  </data>
+  <data name="Network_PortClosed" xml:space="preserve">
+    <value>已關閉</value>
+  </data>
+  <data name="Network_PortTaken" xml:space="preserve">
+    <value>未開啟：{0} 已被使用。請選擇其他連接埠。</value>
+  </data>
+  <data name="Network_PortWaiting" xml:space="preserve">
+    <value>應用程式再次接聽時會在 {0} 開啟</value>
+  </data>
+  <data name="Network_PortElsewhere" xml:space="preserve">
+    <value>此應用程式沒有在 localhost 上接聽，因此無法開啟此連接埠。</value>
+  </data>
+  <data name="Network_PortNoApp" xml:space="preserve">
+    <value>無法得知這是哪個應用程式，因此無法開啟其連接埠。</value>
+  </data>
+  <data name="Network_PortShared" xml:space="preserve">
+    <value>這些應用程式共用一個 Android 使用者，因此開關會套用到所有這些應用程式。</value>
+  </data>
+  <data name="NetworkPortField.Text" xml:space="preserve">
+    <value>localhost 上的連接埠</value>
+  </data>
   <data name="Network_None" xml:space="preserve">
     <value>無</value>
   </data>

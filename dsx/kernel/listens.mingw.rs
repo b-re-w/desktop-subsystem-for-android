@@ -47,15 +47,28 @@ impl Socket {
             sockets::set(socket, IPPROTO_IPV6, IPV6_V6ONLY, &u32::from(ipv6_alone));
         }
         let nobody_has_all = sockets::own(socket, at, how)?;
-        let here = sockets::here(socket).ok_or_else(last)?;
+        let (this, here) = Self::of(busy, socket, ipv6_alone)?;
+        Ok((this, here, nobody_has_all))
+    }
+
+    /// One that has its address, at which it stands for no other, and listens already.
+    pub(super) fn listening(socket: usize) -> Result<(Self, SocketAddr), i32> {
+        sockets::ready();
+        // SAFETY: the caller gives the socket away.
+        let busy = unsafe { Busy::new(socket as HANDLE, sockets::close_socket) };
+        Self::of(busy.map_err(number_of)?, socket, true)
+    }
+
+    fn of(busy: Busy, number: SOCKET, ipv6_alone: bool) -> Result<(Self, SocketAddr), i32> {
+        let here = sockets::here(number).ok_or_else(last)?;
         let this = Self {
             busy,
-            number: socket,
-            ipv6: at.is_ipv6(),
+            number,
+            ipv6: here.is_ipv6(),
             ipv6_alone,
             told: Told(UnsafeCell::new([0; 2 * ADDRESS])),
         };
-        Ok((this, here, nobody_has_all))
+        Ok((this, here))
     }
 
     pub(super) fn listen(&self, backlog: i32) -> Result<(), i32> {

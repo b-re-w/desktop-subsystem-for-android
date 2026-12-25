@@ -339,6 +339,7 @@ fn list(agent: &mut Box<dyn Connection>, packages: &[&str]) {
         agent,
         Body::InstalledApps(control::InstalledApps {
             package_names: packages.iter().map(|p| p.to_string()).collect(),
+            ..Default::default()
         }),
     );
 }

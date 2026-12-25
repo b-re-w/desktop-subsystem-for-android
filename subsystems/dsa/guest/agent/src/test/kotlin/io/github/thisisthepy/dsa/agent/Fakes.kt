@@ -207,9 +207,11 @@ class FakeTasks : TaskSource {
 
 class FakeLauncherApps : io.github.thisisthepy.dsa.agent.tasks.LauncherApps {
     var installed = listOf<io.github.thisisthepy.dsa.agent.tasks.LauncherApp>()
+    var unlisted = listOf<io.github.thisisthepy.dsa.agent.tasks.UnlistedApp>()
+    var complete = true
     private var onChange: (() -> Unit)? = null
 
-    override fun list() = installed
+    override fun list() = io.github.thisisthepy.dsa.agent.tasks.AppList(installed, unlisted, complete)
 
     override fun listen(onChange: () -> Unit) {
         this.onChange = onChange

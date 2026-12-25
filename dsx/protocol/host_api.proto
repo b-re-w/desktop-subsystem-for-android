@@ -2870,6 +2870,59 @@ message NetworkStatus {
   // The TCP ports Android's apps listen on, with mode "host": the same ports of the host, each
   // once and in order.
   repeated uint32 listening_ports = 8;
+  // The TCP ports of the guest that the user can open at the host's localhost, by owner and
+  // port, each with what the user chose.
+  repeated GuestPort ports = 9;
+}
+
+// A TCP port of the guest, and whether the host's programs reach it at the host's localhost.
+// It is one server's however many addresses that listens at.
+message GuestPort {
+  uint32 port = 1;
+  // Whose port it is, as the subsystem names those the user chooses for: an Android app's
+  // package name, a distribution's identifier. Together with `port` it says which one is
+  // meant: two owners may have the same port. Empty when it cannot be told.
+  string owner = 2;
+  // The name to show: the app's, or that of the program that listens. Empty when it is not
+  // known, or the program does not run.
+  string name = 3;
+  // Whether something listens there now. A port whose server is off is listed while the user
+  // has changed it, so that it can be changed back.
+  bool listening = 4;
+  // Whether it is to be open, by the user's choice or by the subsystem's default.
+  bool open = 5;
+  // The host's port at localhost it is reached at while it is open: `port`, or the one the user
+  // chose instead.
+  uint32 host_port = 6;
+  // Whether it is to be open and is not, because a program of the host, or another port of the
+  // guest that was opened before, has `host_port`.
+  bool taken = 7;
+  // Whether the user can open and close it: not when it has no owner to remember that for, or
+  // listens at an address that localhost is not among.
+  bool changeable = 8;
+  // Whether several owners have it together, as Android apps that share one user do: `name`
+  // names them all, and what is chosen for `owner` holds for each.
+  bool shared = 9;
+}
+
+// Opens or closes a port of the guest at the host's localhost, at once and from then on. The
+// choice is kept for `owner` and `port`. The answer is Done, or ERROR_CODE_INVALID_SETTING for
+// an owner that is not there or a port that is none.
+message SetGuestPort {
+  string owner = 1;
+  uint32 port = 2;
+  bool open = 3;
+  // The host's port to reach it at; 0 for the same one. What equals the subsystem's default,
+  // with the same port, is forgotten.
+  uint32 host_port = 4;
+}
+
+// Watches the ports of the caller's guest. The service answers Done, then the connection
+// carries GuestPorts frames alone: all ports at once, and again each time any of them changed.
+message WatchGuestPorts {}
+
+message GuestPorts {
+  repeated GuestPort ports = 1;
 }
 
 // A TCP port of the host that a program of the guest listens on.
@@ -2877,6 +2930,42 @@ message ListeningPort {
   uint32 port = 1;
   // The guest's number for the user the program is one of.
   uint32 uid = 2;
+  // The control group right below the root that the program is in, by its name, where the guest
+  // is several systems that share a kernel; `uid` alone does not tell those apart. Empty where
+  // it is one system.
+  string group = 3;
+  // The name the kernel has for the program, read when it began to listen. The program chooses
+  // it, so it is for showing alone. Empty where nobody needs it.
+  string program = 4;
+  // Whether localhost is among the addresses it listens at.
+  bool at_localhost = 5;
+  // The host's port at which the host's programs reach it at localhost; 0 when they do not.
+  uint32 localhost_port = 6;
+  // Whether they were to, and a program of the host or an earlier one of the guest has the
+  // port.
+  bool localhost_taken = 7;
+}
+
+// Which of the guest's ports the host's programs reach at the host's localhost: the whole rule,
+// which replaces the one before. The service sends it to the kernel's process when that
+// connects, and each time the rule changed. Until the first has come nothing is open; the last
+// one stays in force when the connection ends.
+message LocalhostPorts {
+  // Whether a port that `ports` does not name is open, at the host's port of the same number.
+  bool open_by_default = 1;
+  repeated LocalhostPort ports = 2;
+}
+
+// What the rule says of one port.
+message LocalhostPort {
+  // Whose: the control group where that is not empty, whatever the user, and otherwise the
+  // user. As in ListeningPort.
+  uint32 uid = 1;
+  string group = 2;
+  uint32 port = 3;
+  bool open = 4;
+  // The host's port to reach it at; never 0 while it is open.
+  uint32 host_port = 5;
 }
 
 // Where the guest's programs listen for connections from outside the guest: all of them. The
@@ -4344,6 +4433,8 @@ message Request {
     GrowGraphicsTable grow_graphics_table = 843;
     ShrinkGraphicsTable shrink_graphics_table = 844;
     OpenShell open_shell = 870;
+    SetGuestPort set_guest_port = 880;
+    WatchGuestPorts watch_guest_ports = 881;
   }
 }
 
@@ -4456,6 +4547,8 @@ message Envelope {
     KernelMemoryQuery kernel_memory_query = 850;
     KernelMemory kernel_memory = 851;
     ListeningPorts listening_ports = 852;
+    LocalhostPorts localhost_ports = 853;
+    GuestPorts guest_ports = 854;
     ShellInput shell_input = 870;
     ShellResize shell_resize = 871;
     ShellInputEnd shell_input_end = 872;

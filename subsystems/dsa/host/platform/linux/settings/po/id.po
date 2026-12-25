@@ -1065,6 +1065,42 @@ msgstr "DNS"
 msgid "Ports apps are listening on"
 msgstr "Port yang didengarkan aplikasi"
 
+msgid "Programs outside Android reach an open port at localhost. Each port is closed until you open it, and your choice is kept until the app is uninstalled. Closing a port refuses new connections; connections that are already open go on."
+msgstr "Program di luar Android menjangkau port yang terbuka di localhost. Setiap port tertutup sampai Anda membukanya, dan pilihan Anda disimpan sampai aplikasi dihapus instalannya. Menutup port akan menolak koneksi baru; koneksi yang sudah terbuka tetap berjalan."
+
+msgid "No app listens on a port now."
+msgstr "Tidak ada aplikasi yang mendengarkan di port saat ini."
+
+msgid "{0}, port {1}"
+msgstr "{0}, port {1}"
+
+msgid "Unknown Android program"
+msgstr "Program Android tidak dikenal"
+
+msgid "Open at {0}"
+msgstr "Terbuka di {0}"
+
+msgid "Closed"
+msgstr "Tertutup"
+
+msgid "Not open: something else uses {0}. Choose another port."
+msgstr "Tidak terbuka: {0} sudah digunakan. Pilih port lain."
+
+msgid "Opens at {0} when the app listens again"
+msgstr "Terbuka di {0} saat aplikasi mendengarkan lagi"
+
+msgid "The app does not listen at localhost, so this port cannot be opened."
+msgstr "Aplikasi tidak mendengarkan di localhost, jadi port ini tidak dapat dibuka."
+
+msgid "It is not known which app this is, so its port cannot be opened."
+msgstr "Tidak diketahui aplikasi apa ini, jadi portnya tidak dapat dibuka."
+
+msgid "The switch is for all of these apps, as they share one Android user."
+msgstr "Sakelar ini berlaku untuk semua aplikasi ini karena berbagi satu pengguna Android."
+
+msgid "Port at localhost"
+msgstr "Port di localhost"
+
 msgid "Restart Android to apply"
 msgstr "Mulai ulang Android untuk menerapkan"
 

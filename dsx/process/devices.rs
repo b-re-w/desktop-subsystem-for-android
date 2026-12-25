@@ -98,9 +98,9 @@ pub fn app_name(name: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'.')
 }
 
-/// How the sound reaches the host's service that says which app each output plays: the
-/// connection to the place it was given, made the host's way.
-pub type ConnectService = fn(&str) -> std::io::Result<Box<dyn Connection>>;
+/// How this process reaches the subsystem's service: the connection to a place it was given, made
+/// the host's way.
+pub type ConnectService = Arc<dyn Fn(&str) -> std::io::Result<Box<dyn Connection>> + Send + Sync>;
 
 /// What hears of the outputs whose volume the guest changed, on a host with one volume for every
 /// program.
@@ -160,7 +160,7 @@ impl FollowingApps {
             Arc::clone(&self.volumes),
             self.build.clone(),
             Arc::clone(&self.log),
-            self.connect,
+            Arc::clone(&self.connect),
         );
         let changed = self.changed.clone();
         let spawned = std::thread::Builder::new()

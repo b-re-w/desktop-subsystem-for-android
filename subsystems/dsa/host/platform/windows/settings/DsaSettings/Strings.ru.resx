@@ -2028,6 +2028,42 @@ DSA не поставляет и не передаёт транслятор.</va
   <data name="NetworkPortsCard.Header" xml:space="preserve">
     <value>Порты, которые слушают приложения</value>
   </data>
+  <data name="NetworkPortsNote.Text" xml:space="preserve">
+    <value>Программы вне Android обращаются к открытому порту через localhost. Каждый порт закрыт, пока вы его не откроете, а ваш выбор сохраняется до удаления приложения. После закрытия порта новые подключения отклоняются, а уже открытые продолжают работать.</value>
+  </data>
+  <data name="NetworkPortsEmpty.Text" xml:space="preserve">
+    <value>Сейчас ни одно приложение не прослушивает порт.</value>
+  </data>
+  <data name="Network_PortTitle" xml:space="preserve">
+    <value>{0}, порт {1}</value>
+  </data>
+  <data name="Network_PortUnknownApp" xml:space="preserve">
+    <value>Неизвестная программа Android</value>
+  </data>
+  <data name="Network_PortOpen" xml:space="preserve">
+    <value>Открыт на {0}</value>
+  </data>
+  <data name="Network_PortClosed" xml:space="preserve">
+    <value>Закрыт</value>
+  </data>
+  <data name="Network_PortTaken" xml:space="preserve">
+    <value>Не открыт: {0} уже используется. Выберите другой порт.</value>
+  </data>
+  <data name="Network_PortWaiting" xml:space="preserve">
+    <value>Откроется на {0}, когда приложение снова начнёт прослушивание</value>
+  </data>
+  <data name="Network_PortElsewhere" xml:space="preserve">
+    <value>Приложение не прослушивает localhost, поэтому этот порт нельзя открыть.</value>
+  </data>
+  <data name="Network_PortNoApp" xml:space="preserve">
+    <value>Неизвестно, какое это приложение, поэтому его порт нельзя открыть.</value>
+  </data>
+  <data name="Network_PortShared" xml:space="preserve">
+    <value>Переключатель действует для всех этих приложений, так как у них общий пользователь Android.</value>
+  </data>
+  <data name="NetworkPortField.Text" xml:space="preserve">
+    <value>Порт на localhost</value>
+  </data>
   <data name="Network_None" xml:space="preserve">
     <value>Нет</value>
   </data>

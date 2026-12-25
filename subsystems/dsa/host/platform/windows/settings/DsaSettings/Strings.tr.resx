@@ -2028,6 +2028,42 @@ Bunu işlediğini belirtmeyen bir uygulamada Android ekranı durumu koruyarak ye
   <data name="NetworkPortsCard.Header" xml:space="preserve">
     <value>Uygulamaların dinlediği bağlantı noktaları</value>
   </data>
+  <data name="NetworkPortsNote.Text" xml:space="preserve">
+    <value>Android dışındaki programlar açık bir bağlantı noktasına localhost üzerinden ulaşır. Her bağlantı noktası siz açana kadar kapalıdır ve seçiminiz uygulama kaldırılana kadar saklanır. Bir bağlantı noktasını kapatmak yeni bağlantıları reddeder; zaten açık olan bağlantılar sürer.</value>
+  </data>
+  <data name="NetworkPortsEmpty.Text" xml:space="preserve">
+    <value>Şu anda bağlantı noktası dinleyen uygulama yok.</value>
+  </data>
+  <data name="Network_PortTitle" xml:space="preserve">
+    <value>{0}, bağlantı noktası {1}</value>
+  </data>
+  <data name="Network_PortUnknownApp" xml:space="preserve">
+    <value>Bilinmeyen Android programı</value>
+  </data>
+  <data name="Network_PortOpen" xml:space="preserve">
+    <value>{0} adresinde açık</value>
+  </data>
+  <data name="Network_PortClosed" xml:space="preserve">
+    <value>Kapalı</value>
+  </data>
+  <data name="Network_PortTaken" xml:space="preserve">
+    <value>Açık değil: {0} zaten kullanılıyor. Başka bir bağlantı noktası seçin.</value>
+  </data>
+  <data name="Network_PortWaiting" xml:space="preserve">
+    <value>Uygulama yeniden dinlediğinde {0} adresinde açılır</value>
+  </data>
+  <data name="Network_PortElsewhere" xml:space="preserve">
+    <value>Uygulama localhost üzerinde dinlemiyor, bu yüzden bu bağlantı noktası açılamaz.</value>
+  </data>
+  <data name="Network_PortNoApp" xml:space="preserve">
+    <value>Hangi uygulama olduğu bilinmiyor, bu yüzden bağlantı noktası açılamaz.</value>
+  </data>
+  <data name="Network_PortShared" xml:space="preserve">
+    <value>Bu uygulamalar tek bir Android kullanıcısını paylaştığından anahtar hepsi için geçerlidir.</value>
+  </data>
+  <data name="NetworkPortField.Text" xml:space="preserve">
+    <value>localhost bağlantı noktası</value>
+  </data>
   <data name="Network_None" xml:space="preserve">
     <value>Yok</value>
   </data>

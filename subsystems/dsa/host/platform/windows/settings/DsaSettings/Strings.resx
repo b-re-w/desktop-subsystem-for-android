@@ -2028,6 +2028,42 @@ For an app that does not say it handles this, Android recreates its screen and k
   <data name="NetworkPortsCard.Header" xml:space="preserve">
     <value>Ports apps are listening on</value>
   </data>
+  <data name="NetworkPortsNote.Text" xml:space="preserve">
+    <value>Programs outside Android reach an open port at localhost. Each port is closed until you open it, and your choice is kept until the app is uninstalled. Closing a port refuses new connections; connections that are already open go on.</value>
+  </data>
+  <data name="NetworkPortsEmpty.Text" xml:space="preserve">
+    <value>No app listens on a port now.</value>
+  </data>
+  <data name="Network_PortTitle" xml:space="preserve">
+    <value>{0}, port {1}</value>
+  </data>
+  <data name="Network_PortUnknownApp" xml:space="preserve">
+    <value>Unknown Android program</value>
+  </data>
+  <data name="Network_PortOpen" xml:space="preserve">
+    <value>Open at {0}</value>
+  </data>
+  <data name="Network_PortClosed" xml:space="preserve">
+    <value>Closed</value>
+  </data>
+  <data name="Network_PortTaken" xml:space="preserve">
+    <value>Not open: something else uses {0}. Choose another port.</value>
+  </data>
+  <data name="Network_PortWaiting" xml:space="preserve">
+    <value>Opens at {0} when the app listens again</value>
+  </data>
+  <data name="Network_PortElsewhere" xml:space="preserve">
+    <value>The app does not listen at localhost, so this port cannot be opened.</value>
+  </data>
+  <data name="Network_PortNoApp" xml:space="preserve">
+    <value>It is not known which app this is, so its port cannot be opened.</value>
+  </data>
+  <data name="Network_PortShared" xml:space="preserve">
+    <value>The switch is for all of these apps, as they share one Android user.</value>
+  </data>
+  <data name="NetworkPortField.Text" xml:space="preserve">
+    <value>Port at localhost</value>
+  </data>
   <data name="Network_None" xml:space="preserve">
     <value>None</value>
   </data>
