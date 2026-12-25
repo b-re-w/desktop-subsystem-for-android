@@ -19,6 +19,9 @@
 //! - That word says [`INSIDE`] from when the registers and the stack are in the kernel's memory until
 //!   the kernel's last function has returned. Outside of that the thread has nothing of the kernel's
 //!   to finish.
+//! - Before it says that, the word on the kernel stack where the kernel's code notes how far it is
+//!   ([`NOTE`]) is made empty. Whoever finishes the work of a thread that ended goes by it, and would
+//!   take what work that is over has left there for this one's.
 //! - The kernel's code leaves the compartment from the middle of its work by one function
 //!   ([`Doorway::out`]), which writes every register into the kernel's memory before the word says
 //!   [`OUTSIDE`]: whoever has that memory can go on from there.
@@ -42,6 +45,69 @@ pub const OUTSIDE_WORDS: usize = 20;
 
 /// The length of the kernel's `struct pt_regs`.
 pub const REGISTERS_LEN: u64 = 21 * 8;
+
+/// Where the kernel's code notes how far it is with its work, from [`Door::stack`]: a word near the end
+/// of the kernel stack. The kernel says where both are.
+pub(crate) const NOTE: u64 = {
+    let door = include_str!("../kernel/linux/arch/hosted/include/asm/door.h");
+    let stack = include_str!("../kernel/linux/arch/hosted/include/asm/stack.h");
+    let from_end = said(stack, "HOSTED_STACK_NOTE");
+    assert!(
+        from_end <= said(stack, "HOSTED_STACK_WORDS"),
+        "the kernel's functions use the word for the note as stack"
+    );
+    let below_end = said(door, "HOSTED_DOOR_STACK");
+    assert!(
+        from_end * 8 <= below_end,
+        "the note lies where the thread's registers go"
+    );
+    below_end - from_end * 8
+};
+
+/// The number that `header` defines `name` as: one alone, or a sum of some.
+const fn said(header: &str, name: &str) -> u64 {
+    const DEFINES: &[u8] = b"#define ";
+    let (header, name) = (header.as_bytes(), name.as_bytes());
+    let mut line = 0;
+    while line + DEFINES.len() + name.len() < header.len() {
+        let mut same = 0;
+        while same < DEFINES.len() && header[line + same] == DEFINES[same] {
+            same += 1;
+        }
+        while same >= DEFINES.len()
+            && same < DEFINES.len() + name.len()
+            && header[line + same] == name[same - DEFINES.len()]
+        {
+            same += 1;
+        }
+        let mut at = line + same;
+        if same == DEFINES.len() + name.len() && matches!(header[at], b' ' | b'\t') {
+            let (mut sum, mut number, mut digits) = (0, 0, 0);
+            while at < header.len() && !matches!(header[at], b'\r' | b'\n') {
+                match header[at] {
+                    digit @ b'0'..=b'9' => {
+                        number = number * 10 + (digit - b'0') as u64;
+                        digits += 1;
+                    }
+                    b'+' => {
+                        sum += number;
+                        number = 0;
+                    }
+                    b' ' | b'\t' | b'(' | b')' => {}
+                    _ => panic!("the kernel's header has more than a sum of numbers there"),
+                }
+                at += 1;
+            }
+            assert!(digits > 0, "the kernel's header has no number there");
+            return sum + number;
+        }
+        while line < header.len() && header[line] != b'\n' {
+            line += 1;
+        }
+        line += 1;
+    }
+    panic!("the kernel's header does not define it")
+}
 
 /// Where a thread's kernel work begins. The addresses are the kernel's own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -143,6 +209,7 @@ core::arch::global_asm!(
     "mov rsp, gs:[{kernel_tables}]",
     "mov cr3, rsp",
     "mov rsp, gs:[{stack}]",
+    "mov qword ptr [rsp + {note}], 0",
     // `struct pt_regs`, from its end.
     "push {ss}",
     "push qword ptr gs:[{sp}]",
@@ -322,6 +389,7 @@ core::arch::global_asm!(
     "mov rsp, gs:[{kernel_tables}]",
     "mov cr3, rsp",
     "mov rsp, gs:[{stack}]",
+    "mov qword ptr [rsp + {note}], 0",
     "push {ss}",
     "push qword ptr gs:[{sp}]",
     "push qword ptr gs:[{flags}]",
@@ -377,6 +445,7 @@ core::arch::global_asm!(
     kernel_tables = const std::mem::offset_of!(Slot, kernel_tables),
     user_tables = const std::mem::offset_of!(Slot, user_tables),
     stack = const std::mem::offset_of!(Slot, stack),
+    note = const NOTE,
     state = const std::mem::offset_of!(Slot, state),
     enter = const std::mem::offset_of!(Slot, enter),
     asked = const std::mem::offset_of!(Slot, asked),
