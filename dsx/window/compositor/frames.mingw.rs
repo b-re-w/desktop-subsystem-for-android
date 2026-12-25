@@ -24,6 +24,7 @@ use windows_sys::Win32::System::Threading::{
 
 use crate::compositor::frame_buffers::image_bytes;
 
+use super::frame_ring::next_set;
 use super::frame_section::FrameSection;
 
 /// The frames' clock and when the last came, shared by the frame path and the alarm's
@@ -133,6 +134,11 @@ pub trait FrameTarget: Send + Sync {
     /// The shared handle the renderer opens `texture` by.
     fn handle(texture: &Self::Texture) -> isize;
 
+    /// The set of the window's textures `texture` belongs to
+    /// ([`next_set`](super::frame_ring::next_set)): the same for all the window has at one
+    /// time, and another once they are replaced.
+    fn set(texture: &Self::Texture) -> u32;
+
     /// A texture at least `width` x `height` pixels for the next frame read back to memory,
     /// or `None` when the window cannot show one. The texture is kept while such frames fit.
     fn pixel_texture(&self, width: u32, height: u32) -> Option<Arc<Self::Texture>>;
@@ -182,7 +188,8 @@ pub struct FrameRouter<T: FrameTarget> {
     given: Mutex<HashMap<u32, Given<T>>>,
     /// The section each display's read-back frames come in, for a renderer whose driver
     /// refused the textures; reused while a frame fits, and dropped with the display's route.
-    sections: Mutex<HashMap<u32, FrameSection>>,
+    /// Each is a set of its own ([`FrameTarget::set`]): the one before it is not used again.
+    sections: Mutex<HashMap<u32, (u32, FrameSection)>>,
     /// Makes a section of the given size: `FrameSection::new`, or a failing one in a test.
     make_section: fn(usize) -> Result<FrameSection, String>,
     /// The displays whose section could not be made, said once until one is made again.
@@ -383,6 +390,11 @@ pub trait DisplaySink: Send + Sync {
     /// for the same display returns something else.
     fn target(&self, display_id: u32, width: u32, height: u32) -> Option<isize>;
 
+    /// The set the handle last given for the display belongs to ([`FrameTarget::set`]). A
+    /// renderer keeps every handle of the set, since frames take turns between them, and lets
+    /// go of those of the set before. 0 while none is given.
+    fn set(&self, display_id: u32) -> u32;
+
     /// The frame is in the texture, filling its top-left `content` pixels, and the GPU has
     /// finished copying it. The texture is not written again for this display until this
     /// returns.
@@ -430,6 +442,23 @@ impl<T: FrameTarget + 'static> DisplaySink for FrameRouter<T> {
         handle
     }
 
+    fn set(&self, display_id: u32) -> u32 {
+        // While frames are read back the handle given is the section's, not the texture's.
+        if let Some((set, _)) = self
+            .sections
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&display_id)
+        {
+            return *set;
+        }
+        self.given
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&display_id)
+            .map_or(0, |(_, texture)| T::set(texture))
+    }
+
     fn frame(&self, display_id: u32, content: (u32, u32)) {
         // Only the first frame after the alarm rang arms its timer; the others note their time.
         if self.clock.still.frame(self.clock.now_ms()) {
@@ -460,7 +489,7 @@ impl<T: FrameTarget + 'static> DisplaySink for FrameRouter<T> {
             // window's texture first.
             {
                 let sections = self.sections.lock().unwrap_or_else(|e| e.into_inner());
-                if let Some(section) = sections.get(&display_id) {
+                if let Some((_, section)) = sections.get(&display_id) {
                     let len = image_bytes(content) as usize;
                     let Some(rgba) = section.read(len) else {
                         return;
@@ -496,13 +525,13 @@ impl<T: FrameTarget + 'static> DisplaySink for FrameRouter<T> {
         let bytes = image_bytes((width, height)) as usize;
         if sections
             .get(&display_id)
-            .is_none_or(|section| section.bytes() < bytes)
+            .is_none_or(|(_, section)| section.bytes() < bytes)
         {
             // Made at the frame's size; a larger frame makes a larger one. The renderer keeps
             // its view of the old one until it is handed the new one.
             match (self.make_section)(bytes) {
                 Ok(section) => {
-                    sections.insert(display_id, section);
+                    sections.insert(display_id, (next_set(), section));
                     self.section_refused
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
@@ -527,7 +556,9 @@ impl<T: FrameTarget + 'static> DisplaySink for FrameRouter<T> {
                 }
             }
         }
-        sections.get(&display_id).map(FrameSection::handle)
+        sections
+            .get(&display_id)
+            .map(|(_, section)| section.handle())
     }
 }
 
@@ -614,6 +645,9 @@ mod tests {
         fn handle(texture: &Texture) -> isize {
             texture.handle
         }
+        fn set(texture: &Texture) -> u32 {
+            texture.size.0
+        }
         fn present(&self, texture: &Texture, content: (u32, u32)) {
             self.shown
                 .lock()
@@ -641,6 +675,26 @@ mod tests {
             *maps.shown.lock().unwrap(),
             vec![(2030, (30, 40), (30, 40))]
         );
+    }
+
+    #[test]
+    fn fr58_the_router_says_which_set_the_handle_it_gave_belongs_to() {
+        let router = FrameRouter::new(QUIET);
+        let clock = Window::new(1000);
+        router.set_routes([(3, Arc::clone(&clock))]);
+        assert_eq!(router.set(3), 0, "nothing was given yet");
+        router.target(3, 10, 20);
+        assert_eq!(router.set(3), 10);
+        router.target(3, 30, 20);
+        assert_eq!(router.set(3), 30, "another size is another set");
+        // Frames read back come in a section, which is a set of its own while it is reused.
+        assert!(router.pixel_target(3, 8, 8).is_some());
+        let section = router.set(3);
+        assert_ne!(section, 30);
+        assert!(router.pixel_target(3, 8, 8).is_some());
+        assert_eq!(router.set(3), section);
+        assert!(router.pixel_target(3, 64, 64).is_some());
+        assert_ne!(router.set(3), section, "a larger frame made another");
     }
 
     #[test]

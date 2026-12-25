@@ -76,6 +76,16 @@ class ComponentRule(unittest.TestCase):
         self.assertIn("unmodified", gl.component_problems(component(license="MS-RL"), POLICY)[0])
         self.assertEqual(gl.component_problems(component(license="MS-RL", modified=False), POLICY), [])
 
+    def test_nfr7_a_library_under_the_lgpl_needs_its_source_and_a_way_to_change_it(self):
+        policy = dict(POLICY, relinkable=["LGPL-2.1-or-later"])
+        library = component(license="LGPL-2.1-or-later", modified=False, shipped_source="source.tar",
+                            relink="cargo rustc")
+        self.assertEqual(gl.component_problems(library, policy), [])
+        for missing in ("modified", "shipped_source", "relink"):
+            without = {key: value for key, value in library.items() if key != missing}
+            self.assertIn("changed one", gl.component_problems(without, policy)[0], missing)
+        self.assertIn("not on the allow list", gl.component_problems(library, POLICY)[0])
+
     def test_fr36_map_data_licences_are_only_for_data_with_its_attribution(self):
         policy = dict(POLICY, data=["CC-BY-4.0"])
         data = component(license="CC-BY-4.0", part="data", distribution="data", notice="Data by someone")

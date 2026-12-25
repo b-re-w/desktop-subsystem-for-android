@@ -41,6 +41,23 @@ pub struct Names {
     /// The pipe of the host's service that asks what the guest's memory is, when the user's
     /// memory is counted.
     pub kernel_memory: Option<String>,
+    /// The pipe of the host's service that says which program the guest's processes of a name run
+    /// from. Without it they all run from the one program.
+    pub guest_programs: Option<String>,
+    /// The user whose program the service at those pipes is; `None` for the host's own service.
+    pub service_user: Option<String>,
+}
+
+impl Names {
+    /// What connects to the service at one of those pipes.
+    pub fn service_connector(&self) -> super::ConnectService {
+        match self.service_user.clone() {
+            None => Arc::new(crate::service_pipe::connect),
+            Some(user) => {
+                Arc::new(move |place| crate::service_pipe::connect_to_users(place, &user))
+            }
+        }
+    }
 }
 
 /// Serves the device the guest calls `name` on this thread, as long as the process lasts.
@@ -70,7 +87,7 @@ pub(super) fn serve(
                 volumes,
                 build.clone(),
                 Arc::clone(&log),
-                crate::service_pipe::connect,
+                names.service_connector(),
             );
             let listener: &mut dyn Listener = &mut listener;
             dsx_hal::audio::serve_port(listener, device, &build, &stop, log);

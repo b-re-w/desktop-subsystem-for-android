@@ -53,6 +53,7 @@ use dsx_protocol::control::{
     DevicePortListening, GuestDiskRoom, GuestDiskSpace, GuestDiskSpaceQuery,
 };
 use dsx_protocol::control::{GuestSharedMemory, PowerOff, VideoSlotReturned};
+use dsx_protocol::control::{InstalledApp, InstalledApps, UnlistedApp};
 use dsx_protocol::control::{NotificationButton, NotificationButtonClicked};
 use dsx_protocol::control::{
     PrintDocument, PrintDuplex, PrintJob, PrintJobCancel, PrintJobChunk, PrintJobResult,
@@ -282,6 +283,7 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
                     touchable: true,
                     density_dpi: 0,
                     owner_task_id: 0,
+                    system_dialog: false,
                 }),
                 ..TaskUpdated::default()
             })),
@@ -1123,6 +1125,27 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
                 package_name: "com.example.notes".into(),
                 status: UninstallStatus::SystemApp as i32,
                 message: "system".into(),
+            })),
+        ),
+        (
+            "installed_app",
+            wrap(Body::InstalledApp(InstalledApp {
+                package_name: "com.example.notes".into(),
+                label: "Notes".into(),
+                uid: 10_123,
+                ..InstalledApp::default()
+            })),
+        ),
+        (
+            "installed_apps",
+            wrap(Body::InstalledApps(InstalledApps {
+                package_names: vec!["com.example.notes".into()],
+                unlisted_apps: vec![UnlistedApp {
+                    package_name: "com.example.server".into(),
+                    label: "Server".into(),
+                    uid: 10_124,
+                }],
+                complete: true,
             })),
         ),
         (

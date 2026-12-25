@@ -2,12 +2,14 @@
 //! ([`crate::kernel::Guest`]), and maps the pieces of the kernel's memory it is given one at a
 //! time.
 
-use super::{Begins, Guests, Host};
+use super::{Begins, Guests, Host, Ready};
+use crate::above::Above;
 use crate::heap;
-use crate::kernel::{Asked, Ends, Guest};
+use crate::kernel::{Asked, Ends, Guest, Waiting};
+use crate::named::{Program, Running};
 use dsx_memory::file::Held;
 use dsx_memory::Pool;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// The Windows host: guest processes that are each a run of `program`.
@@ -30,9 +32,55 @@ impl Host for ThisHost {
         // A compartment's process has no pages of the host's among the guest's, and the guest's
         // kernel makes its barriers.
         _begins: Begins,
+        program: Option<&Program>,
     ) -> std::io::Result<Guest> {
-        let guest = Guest::start(&self.program, pool, queue_at, queue_pages, &self.asked)?;
+        let start = |file: &Path, above: Option<&Above>| {
+            Guest::start_under(above, file, pool, queue_at, queue_pages, &self.asked)
+        };
+        // Without the process it is to be a child of it would be shown apart from the others. It
+        // is for the caller to say whether there may be another.
+        if let Some((program, above)) = program.and_then(|it| Some((it, it.above.as_ref()?))) {
+            return Ok(start(&program.file, Some(above))?.counted(&self.ends));
+        }
+        let own = program.and_then(|program| {
+            // It may have been taken away since it was named, or be kept from starting by the
+            // host's own rules. The process is as good without it.
+            start(&program.file, None)
+                .inspect_err(|why| {
+                    eprintln!(
+                        "a guest process runs from the program of every other, as {} did not \
+                         start: {why}",
+                        program.file.display()
+                    )
+                })
+                .ok()
+        });
+        let guest = match own {
+            Some(guest) => guest,
+            None => start(&self.program, None)?,
+        };
         Ok(guest.counted(&self.ends))
+    }
+
+    /// A process takes this host 17 ms from its creation to its first processor, measured on a desktop
+    /// PC with Windows 11, and a thread less than 0.1 ms.
+    const MAKES_AHEAD: bool = true;
+
+    fn ahead(
+        &self,
+        pool: &Arc<Pool>,
+        running: Option<Arc<Running>>,
+    ) -> std::io::Result<Ready<Guest>> {
+        let program = running.as_ref().map(|running| &running.program);
+        let file = program.map_or(self.program.as_path(), |it| &it.file);
+        let above = program.and_then(|it| it.above.as_deref());
+        let waiting = Waiting::start(above, file, pool, &self.asked, true)?;
+        // Also one that nobody takes runs from the program until it ended.
+        waiting.keep(Box::new(running));
+        let ends = self.ends.clone();
+        Ok(Box::new(move |queue_at, queue_pages, _begins| {
+            Ok(waiting.begin(queue_at, queue_pages)?.counted(&ends))
+        }))
     }
 
     fn leaving(&self) -> bool {

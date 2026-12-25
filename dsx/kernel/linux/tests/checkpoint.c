@@ -98,6 +98,7 @@ typedef unsigned int half;
 #define WAIT_FOR 128		/* FUTEX_WAIT, of this process alone */
 #define WAKE_OP 133		/* FUTEX_WAKE_OP, the same */
 #define SET_TO_1 0x1000		/* FUTEX_OP_SET of 1, and FUTEX_OP_CMP_EQ with 0 */
+#define ONCE_TOUCHED 1		/* MLOCK_ONFAULT */
 #define SIGBUS 7
 #define SIGKILL 9
 #define SIGCHLD 17
@@ -110,7 +111,7 @@ enum { READ = 0, WRITE = 1, CLOSE = 3, LSEEK = 8, MMAP = 9, MUNMAP = 11, IOCTL =
        RENAMEAT = 316, STATFS = 137, CLONE = 56, WAIT = 61, KILL = 62, SETRESUID = 117, CLOCK_GETTIME = 228,
        YIELD = 24, NANOSLEEP = 35, PIPE = 293, GETDENTS = 217, SENDFILE = 40, CACHESTAT = 451, MEMFD = 319,
        GETRUSAGE = 98, GETPID = 39, READ_OTHER = 310 /* process_vm_readv */,
-       FUTEX = 202, MADVISE = 28 };
+       FUTEX = 202, MADVISE = 28, MLOCK2 = 325 };
 #define PAST_CACHE 040000	/* O_DIRECT */
 
 static long call(long number, long a, long b, long c, long d, long e, long f)
@@ -143,7 +144,7 @@ enum { MKNODAT = 33, MKDIRAT = 34, UNLINKAT = 35, IOCTL = 29, UMOUNT = 39, MOUNT
        RENAMEAT = 276, STATFS = 43, CLONE = 220, WAIT = 260, KILL = 129,
        SETRESUID = 147, CLOCK_GETTIME = 113, YIELD = 124, NANOSLEEP = 101, PIPE = 59, GETDENTS = 61, SENDFILE = 71, CACHESTAT = 451, MEMFD = 279,
        GETRUSAGE = 165, GETPID = 172, READ_OTHER = 270 /* process_vm_readv */,
-       FUTEX = 98, MADVISE = 233 };
+       FUTEX = 98, MADVISE = 233, MLOCK2 = 284 };
 #define PAST_CACHE 0200000	/* O_DIRECT */
 
 static long call(long number, long a, long b, long c, long d, long e, long f)
@@ -3048,13 +3049,19 @@ static void inherit(long file, char *pages, int go, int ready, int by_call)
 	leave(0);
 }
 
-/* Maps `file` and touches all of it, so that it is in this program's memory, and never comes back. */
+/*
+ * Maps `file` and touches all of it, so that it is in this program's memory, and never comes back. The pages are
+ * locked there: the kernel may let go of a page of a file that nobody wrote when it is short of memory, and whoever
+ * comes to that one reads it as any page that is not in the cache. It went with no program.
+ */
 static void have_all(long file, int go, int ready, int how)
 {
 	char *pages = (char *)MUST(call(MMAP, 0, BOTH_PAGES * PAGE, 3, 2, file, 0));
 	int never[2];
 	char done = 0;
 
+	/* Each as it is touched: to have them all now would write to them, and each would be a copy. */
+	MUST(call(MLOCK2, (long)pages, BOTH_PAGES * PAGE, ONCE_TOUCHED, 0, 0, 0));
 	CHECK(is_both(pages, 0, 0));
 	if (how >= INHERITED) {
 		/* With a page of its own there, a child has what is in the tables. */
@@ -3108,6 +3115,8 @@ static void run_ended(void)
 			CHECK(call(READ, ready[0], (long)&done, 1, 0, 0, 0) == 1);
 		tell_calls(calls, "0");
 		count = counted(calls, again);
+		/* None has left the cache, but for the one that the program has a copy of its own of. */
+		CHECK(cached(file) >= BOTH_PAGES - (how >= INHERITED));
 		end_on_host(calls, first);
 		switch (how) {
 		case BY_READ:

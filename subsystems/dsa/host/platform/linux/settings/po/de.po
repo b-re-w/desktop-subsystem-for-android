@@ -1065,6 +1065,42 @@ msgstr "DNS"
 msgid "Ports apps are listening on"
 msgstr "Ports, an denen Apps lauschen"
 
+msgid "Programs outside Android reach an open port at localhost. Each port is closed until you open it, and your choice is kept until the app is uninstalled. Closing a port refuses new connections; connections that are already open go on."
+msgstr "Programme außerhalb von Android erreichen einen offenen Port unter localhost. Jeder Port ist geschlossen, bis Sie ihn öffnen, und Ihre Wahl bleibt bis zur Deinstallation der App erhalten. Beim Schließen eines Ports werden neue Verbindungen abgelehnt; bereits offene Verbindungen laufen weiter."
+
+msgid "No app listens on a port now."
+msgstr "Derzeit lauscht keine App an einem Port."
+
+msgid "{0}, port {1}"
+msgstr "{0}, Port {1}"
+
+msgid "Unknown Android program"
+msgstr "Unbekanntes Android-Programm"
+
+msgid "Open at {0}"
+msgstr "Offen unter {0}"
+
+msgid "Closed"
+msgstr "Geschlossen"
+
+msgid "Not open: something else uses {0}. Choose another port."
+msgstr "Nicht offen: {0} wird bereits verwendet. Wählen Sie einen anderen Port."
+
+msgid "Opens at {0} when the app listens again"
+msgstr "Öffnet sich unter {0}, sobald die App wieder lauscht"
+
+msgid "The app does not listen at localhost, so this port cannot be opened."
+msgstr "Die App lauscht nicht an localhost, daher kann dieser Port nicht geöffnet werden."
+
+msgid "It is not known which app this is, so its port cannot be opened."
+msgstr "Es ist nicht bekannt, welche App das ist, daher kann ihr Port nicht geöffnet werden."
+
+msgid "The switch is for all of these apps, as they share one Android user."
+msgstr "Der Schalter gilt für alle diese Apps, da sie sich einen Android-Benutzer teilen."
+
+msgid "Port at localhost"
+msgstr "Port unter localhost"
+
 msgid "Restart Android to apply"
 msgstr "Zum Anwenden Android neu starten"
 

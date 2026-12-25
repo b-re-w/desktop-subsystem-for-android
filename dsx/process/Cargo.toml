@@ -48,6 +48,11 @@ path = "guard_main.rs"
 name = "echo"
 test = true
 
+# Its own `main`: the devices' HALs run the program they are in again, with an argument of theirs.
+[[test]]
+name = "contain_devices"
+harness = false
+
 [dependencies]
 # The folders whose files a program beside the container opens.
 dsx-files.workspace = true
@@ -65,6 +70,8 @@ dsx-base.workspace = true
 # The guest's devices that the kernel's process uses itself: sound, video, cameras, sensors.
 dsx-hal.workspace = true
 windows-sys = { version = "0.61", features = [
+    # The parent of a process.
+    "Wdk_System_Threading",
     "Win32_Foundation",
     # The rule that lets programs of the host reach sockets inside the container.
     "Win32_NetworkManagement_WindowsFilteringPlatform",

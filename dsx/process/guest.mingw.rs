@@ -9,13 +9,13 @@
 #[path = "spent.mingw.rs"]
 mod spent;
 
-use super::{end_with, live, word_op, Failure, FAILED};
+use super::{end_with, live_ahead, word_op, Failure, FAILED};
 use crate::aside::Aside;
 use crate::priority::Ahead;
 use crate::registers;
 use crate::socket::HostSocket;
 use crate::Start;
-use crate::{heap, held, names, proxy};
+use crate::{heap, held, names, proxy, stack};
 use dsx_kernel::spaces::WORD_LOAD;
 use dsx_memory::file::Held;
 use dsx_memory::{AddressSpace, Change, Changes, Pool, VIEW};
@@ -58,7 +58,15 @@ pub fn main(input: impl BufRead) -> i32 {
         #[cfg(feature = "settle-dump")]
         made_of: MADE_OF.get().copied(),
     });
-    live(input, |start| run(start, (now, loaded)))
+    let ready = |platform: Vec<u64>| begin(&platform);
+    live_ahead(input, ready, |start, begun| match begun {
+        // What it took to begin was over before anybody waited.
+        Some(begun) => run(start, begun, (Instant::now(), None)),
+        None => {
+            let begun = begin(&start.platform)?;
+            run(start, begun, (now, loaded))
+        }
+    })
 }
 
 /// When the C runtime ran its first initializer: the system's loader has mapped the program
@@ -414,6 +422,29 @@ impl Process {
         }
     }
 
+    /// Says what the process has of its own for the guest's: what its heap is made of, for a kernel
+    /// made to be tested. What its threads' stacks have the host tells whoever asks for them.
+    #[cfg(feature = "settle-dump")]
+    fn say_own(&self) {
+        let (ranges, bytes) = {
+            let memory = self.memory.last();
+            (memory.0.ranges(), memory.0.range_bytes())
+        };
+        let takes = self.compartment.takes();
+        let (blocks, heap) = heap::takes();
+        eprintln!(
+            "resident: guest process {}: {ranges} ranges in {bytes} bytes, page tables {} KiB and \
+             folded {} bytes, registers of {} threads {} bytes; the heap's blocks {} KiB of {} KiB",
+            std::process::id(),
+            takes.tables >> 10,
+            takes.folded,
+            takes.waiting,
+            takes.registers,
+            blocks >> 10,
+            heap >> 10,
+        );
+    }
+
     /// Has the process hold no pages of the files it only reads, for as long as `goes_on` says so.
     /// Its code may run meanwhile, and has a page back as it touches it.
     fn rest_files(&self, goes_on: impl Fn() -> bool) {
@@ -454,10 +485,14 @@ impl Process {
         let locked = clock();
         let timed = Timed::new(&self.compartment);
         let (mut count, mut let_go, mut last) = (0, 0, None);
+        let mut own = spent::Given::default();
         let applied = changes.apply(|taken| {
             let counted = taken.inspect(|change| {
                 count += 1;
                 let_go += u64::from(matches!(change, Change::Take { .. }));
+                if let Change::MapOwn { guest, pages, .. } = change {
+                    spent::given(*guest, *pages, &mut own);
+                }
                 last = Some(*change);
             });
             space.apply(&timed, counted)
@@ -476,14 +511,21 @@ impl Process {
         }
         let passed = self.applying().applied(began, locked, count, timed);
         applied?;
-        Ok(passed.with_pieces(named, let_go))
+        Ok(passed.with_pieces(named, let_go).with_own(own))
     }
 }
 
-fn run(start: Start, (entered, loaded): (Instant, Option<Loaded>)) -> Result<i32, Failure> {
-    let line = entered.elapsed();
+/// A process with a compartment and nothing of a guest's in it: all that is the same for each.
+struct Begun {
+    compartment: Arc<Compartment>,
+    /// The thread that makes the compartment, and is the control's after that.
+    controls: std::sync::mpsc::SyncSender<(Arc<Process>, Arc<Channel>)>,
+    took: Duration,
+}
+
+fn begin(platform: &[u64]) -> Result<Begun, Failure> {
     let step = Instant::now();
-    if !Compartment::know(&start.platform) {
+    if !Compartment::know(platform) {
         return Err("the kernel's process says of this computer what no compartment has".into());
     }
     // The kernel waits for the first thread's word before it goes on with the guest process that
@@ -511,12 +553,31 @@ fn run(start: Start, (entered, loaded): (Instant, Option<Loaded>)) -> Result<i32
                     making.elapsed().as_micros()
                 );
             }
+            // To make the partition took more of the stack than all that comes.
+            stack::give_back();
             // Nothing comes when the process cannot start: its first thread says why and ends it.
             if let Ok((process, control)) = controlled.recv() {
                 control_loop(&process, &control)
             }
         })?;
-    let compartment_took = step.elapsed();
+    Ok(Begun {
+        compartment,
+        controls,
+        took: step.elapsed(),
+    })
+}
+
+fn run(
+    start: Start,
+    begun: Begun,
+    (entered, loaded): (Instant, Option<Loaded>),
+) -> Result<i32, Failure> {
+    let Begun {
+        compartment,
+        controls,
+        took: compartment_took,
+    } = begun;
+    let line = entered.elapsed().saturating_sub(compartment_took);
     let step = Instant::now();
     // SAFETY: the kernel's process made these handles for this process alone, and nothing
     // else here uses them.
@@ -666,7 +727,14 @@ fn tell_held(process: &Arc<Process>, pipe: usize) {
     let _ = std::thread::Builder::new()
         .name("files".into())
         .stack_size(HOST_STACK)
-        .spawn(move || held::tell(&process.held(), &mut pipe));
+        .spawn(move || {
+            let told = held::tell(&process.held(), &mut pipe);
+            // Whoever asked has the answer by the end of the pipe, and does not wait for this.
+            drop(pipe);
+            #[cfg(feature = "settle-dump")]
+            process.say_own();
+            told
+        });
 }
 
 /// Has the process hold no page of the files it only reads, on a thread that ends with it: the
@@ -729,6 +797,8 @@ fn thread(
             // It is as it was: the process only keeps more than it has to.
             Err(error) => eprintln!("the guest process cannot rest: {error}"),
         }
+        // Each thread that waits this long comes here once, also when others of the process work.
+        stack::give_back();
     };
     let mut request = Request::Start {
         place: seat.place() as u32,

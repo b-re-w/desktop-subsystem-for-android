@@ -194,7 +194,8 @@
  * it removes leaves its host's file, empty, for the next file of the number. It writes a page far
  * past the end of a new file, and what is before it takes no room of the host's disk, as whoever
  * started the kernel sees in the host's folder. The ext4 is mounted
- * with `discard`, as Android's is: a block of the disk that held a file reads as zeros once the
+ * as Android's is, so that the mount starts no thread that reads the bitmaps of all its groups, which
+ * would stay in memory. With `discard`: a block of the disk that held a file reads as zeros once the
  * file is removed, as the host has its room again. tests/disk.sh makes the disk; a kernel that was
  * given none passes over the check. That disk is as a crash leaves it while its ext4 grew: the ext4
  * has the room of all of its groups, also of those that only its journal had.
@@ -4706,7 +4707,7 @@ checks_37:
 outsider:
 	addr	x0, peer_path
 	bl	read_whole
-	b.mi	far_away			/* the host gave no such address */
+	b.mi	echo_elsewhere			/* the host gave no such address */
 	cmp	x25, #48
 	mov	w21, #'a'
 	b.ne	not_outside
@@ -5350,79 +5351,36 @@ outsider:
 	e_close	x22
 	e_say	datagrams_ended_line
 
-	/*
-	 * An echo request of ICMP to the host's program, as ping sends one without privileges, and
-	 * its answer. The guest lets everybody send them, as Android does.
-	 */
-	mov	w21, #0x28			/* '(' */
-	mov	x0, #AT_FDCWD
-	addr	x1, ping_groups_path
-	mov	x2, #1				/* O_WRONLY */
-	mov	x3, #0
-	call_kernel openat
-	cmp	x0, #0
-	b.mi	not_outside
-	mov	x22, x0
-	addr	x1, ping_groups
-	ldr	x2, =(ping_groups_end - ping_groups)
-	call_kernel write
-	ldr	x9, =(ping_groups_end - ping_groups)
-	cmp	x0, x9
-	b.ne	not_outside
-	e_close	x22
-	mov	w21, #0x29			/* ')' */
-	e_socket AF_INET, SOCK_DGRAM, 1		/* IPPROTO_ICMP */
-	cmp	x0, #0
-	b.mi	not_outside
-	mov	x22, x0
+	/* An echo request of ICMP to the host's program, as ping sends one, and its answer. */
+	bl	let_all_ping
 	ldr_at	w0, peer+4
 	str_at	w0, ping_to+4
-	mov	w21, #0x3d			/* '=' */
-	mov	x0, x22
-	addr	x1, echo_request
-	mov	x2, #16
-	mov	x3, #0
-	addr	x4, ping_to
-	mov	x5, #16
-	call_kernel sendto
-	cmp	x0, #16
-	b.ne	not_outside
-	mov	w21, #0x7c			/* '|' */
-	mov	w0, #1				/* POLLIN */
-	addr	x2, e_ten_seconds
-	bl	e_poll
-	cmp	x0, #1
-	b.ne	not_outside
-	mov	w21, #0x2f			/* '/' */
-	e_length 32
-	mov	x0, x22
-	addr	x1, text
-	mov	x2, #64
-	mov	x3, #0
-	addr	x4, address
-	addr	x5, address_length
-	call_kernel recvfrom
-	cmp	x0, #16
-	b.ne	not_outside
-	/* An echo reply with the request's number and bytes, from where the request went. */
-	mov	w21, #0x2c			/* ',' */
-	addr	x9, text
-	ldrh	w10, [x9]
-	cbnz	w10, not_outside
-	ldrh	w10, [x9, #6]
-	cmp	w10, #0x100
-	b.ne	not_outside
-	ldr	x10, [x9, #8]
-	addr	x11, echo_request
-	ldr	x11, [x11, #8]
-	cmp	x10, x11
-	b.ne	not_outside
-	ldr_at	w10, peer+4
-	ldr_at	w11, address+4
-	cmp	w10, w11
-	b.ne	not_outside
-	e_close	x22
+	addr	x23, ping_to
+	bl	ping
 	e_say	echoed_line
+	b	far_away
+
+	/* Without that program, to the two addresses that the host says answer: IPv4, then IPv6. */
+echo_elsewhere:
+	addr	x0, echo_path
+	bl	read_whole
+	b.mi	far_away
+	cmp	x25, #44
+	mov	w21, #0x7b			/* '{' */
+	b.ne	not_outside
+	ldr_at	w0, text+4
+	str_at	w0, ping_to+4
+	ldr_at	x0, text+24
+	str_at	x0, ping_to6+8
+	ldr_at	x0, text+32
+	str_at	x0, ping_to6+16
+	bl	let_all_ping
+	addr	x23, ping_to
+	bl	ping
+	e_say	echoed_line
+	addr	x23, ping_to6
+	bl	ping
+	e_say	echoed6_line
 
 	/* Another computer, for a host whose container keeps its programs from each other. */
 far_away:
@@ -5485,6 +5443,105 @@ e_poll:
 	mov	x3, #0
 	mov	x4, #8
 	call_kernel ppoll
+	ret
+
+/* The guest lets everybody send echo requests without privileges, as Android does. */
+let_all_ping:
+	mov	w21, #0x28			/* '(' */
+	mov	x0, #AT_FDCWD
+	addr	x1, ping_groups_path
+	mov	x2, #1				/* O_WRONLY */
+	mov	x3, #0
+	call_kernel openat
+	cmp	x0, #0
+	b.mi	not_outside
+	mov	x22, x0
+	addr	x1, ping_groups
+	ldr	x2, =(ping_groups_end - ping_groups)
+	call_kernel write
+	ldr	x9, =(ping_groups_end - ping_groups)
+	cmp	x0, x9
+	b.ne	not_outside
+	e_close	x22
+	ret
+
+/*
+ * Sends an echo request of ICMP to the address at x23, of IPv4 or of IPv6, as ping does without
+ * privileges, and has its answer.
+ */
+ping:
+	stp	x29, x30, [sp, #-16]!
+	mov	w21, #0x29			/* ')' */
+	ldrh	w0, [x23]
+	addr	x24, echo_request
+	mov	x26, #16
+	mov	x2, #1				/* IPPROTO_ICMP */
+	cmp	w0, #AF_INET
+	b.eq	1f
+	addr	x24, echo6_request
+	mov	x26, #28
+	mov	x2, #58				/* IPPROTO_ICMPV6 */
+1:	mov	x1, #SOCK_DGRAM
+	call_kernel socket
+	cmp	x0, #0
+	b.mi	not_outside
+	mov	x22, x0
+	mov	w21, #0x3d			/* '=' */
+	mov	x1, x24
+	mov	x2, #16
+	mov	x3, #0
+	mov	x4, x23
+	mov	x5, x26
+	call_kernel sendto
+	cmp	x0, #16
+	b.ne	not_outside
+	mov	w21, #0x7c			/* '|' */
+	mov	w0, #1				/* POLLIN */
+	addr	x2, e_ten_seconds
+	bl	e_poll
+	cmp	x0, #1
+	b.ne	not_outside
+	mov	w21, #0x2f			/* '/' */
+	e_length 32
+	mov	x0, x22
+	addr	x1, text
+	mov	x2, #64
+	mov	x3, #0
+	addr	x4, address
+	addr	x5, address_length
+	call_kernel recvfrom
+	cmp	x0, #16
+	b.ne	not_outside
+	/* An echo reply with the request's number and bytes, from where the request went. */
+	mov	w21, #0x2c			/* ',' */
+	addr	x9, text
+	addr	x11, address
+	ldrh	w10, [x9, #6]
+	cmp	w10, #0x100
+	b.ne	not_outside
+	ldr	x10, [x9, #8]
+	ldr	x12, [x24, #8]
+	cmp	x10, x12
+	b.ne	not_outside
+	ldrh	w10, [x9]
+	ldrh	w12, [x23]
+	cmp	w12, #AF_INET
+	b.ne	2f
+	cbnz	w10, not_outside
+	ldr	w10, [x23, #4]
+	ldr	w12, [x11, #4]
+	cmp	w10, w12
+	b.ne	not_outside
+	b	3f
+2:	cmp	w10, #129
+	b.ne	not_outside
+	ldp	x10, x12, [x23, #8]
+	ldp	x13, x14, [x11, #8]
+	cmp	x10, x13
+	ccmp	x12, x14, #0, eq
+	b.ne	not_outside
+3:	e_close	x22
+	ldp	x29, x30, [sp], #16
 	ret
 
 /*
@@ -6914,6 +6971,9 @@ checks_38:
 	DATA_STEP
 	call_kernel mount
 	cbnz	x0, data_failed
+	DATA_STEP
+	bl	lazy_threads
+	cbnz	x0, data_failed
 	/* It has more free than the one group had that it began with. */
 	addr	x0, meta_root
 	addr	x1, text
@@ -7548,6 +7608,24 @@ checks_38:
 	addr	x1, freed_line
 	ldr	x2, =(freed_line_end - freed_line)
 	DATA_STEP
+	call_kernel write
+	/* How much the kernel has of groups of the disk that nobody used. */
+	DATA_STEP
+	bl	disk_rest_pages
+	cmp	x0, #0
+	b.lt	data_failed
+	mov	x23, x0
+	addr	x7, failure_room
+	addr	x1, rest_line
+	ldr	x2, =(rest_line_end - rest_line)
+	bl	copy
+	mov	x0, x23
+	bl	hex
+	mov	w9, #'\n'
+	strb	w9, [x7], #1
+	addr	x1, failure_room
+	sub	x2, x7, x1
+	mov	x0, #1
 	call_kernel write
 	/*
 	 * A file is cut, and has fs-verity keep a tree of it at once: the tree goes where the part was
@@ -8274,9 +8352,16 @@ cached_pages:
 	ldr_at	x0, in_cache
 1:	ret
 
-/* How many pages of the first DISK_FIRST bytes of the data's disk are there, the same way. */
+/* How many pages of the data's disk after its first DISK_FIRST bytes are there, the same way. */
+disk_rest_pages:
+	mov	x4, #DISK_FIRST
+	mov	x5, #0
+	b	1f
+/* And of those first bytes. */
 disk_pages:
-	stp	x29, x30, [sp, #-16]!
+	mov	x4, #0
+	mov	x5, #DISK_FIRST
+1:	stp	x29, x30, [sp, #-16]!
 	mov	x0, #AT_FDCWD
 	addr	x1, meta_path
 	mov	x2, #0
@@ -8284,18 +8369,93 @@ disk_pages:
 	call_kernel openat
 	tbnz	x0, #63, 1f
 	str	x0, [sp, #-16]!
-	mov	x9, #DISK_FIRST
 	addr	x10, whole_file
-	str	x9, [x10, #8]
+	stp	x4, x5, [x10]
 	bl	cached_pages
 	addr	x10, whole_file
-	str	xzr, [x10, #8]
+	stp	xzr, xzr, [x10]
 	ldr	x9, [sp]
 	str	x0, [sp]
 	mov	x0, x9
 	call_kernel close
 	ldr	x0, [sp], #16
 1:	ldp	x29, x30, [sp], #16
+	ret
+
+/* Whether a thread of the kernel's has the name in lazy_name: 1 or 0 in x0, or an error. */
+lazy_threads:
+	stp	x29, x30, [sp, #-48]!
+	stp	x20, x21, [sp, #16]
+	stp	x22, x23, [sp, #32]
+	mov	x0, #AT_FDCWD
+	addr	x1, proc_folder
+	mov	x2, #O_DIRECTORY
+	mov	x3, #0
+	call_kernel openat
+	tbnz	x0, #63, 7f
+	mov	x20, x0
+1:	mov	x0, x20
+	addr	x1, text
+	mov	x2, #TEXT_SIZE
+	call_kernel getdents64
+	cmp	x0, #0
+	b.le	6f
+	addr	x21, text
+	add	x22, x21, x0
+2:	cmp	x21, x22
+	b.hs	1b
+	mov	x23, x21
+	ldrh	w9, [x21, #16]		/* d_reclen */
+	add	x21, x21, x9
+	ldrb	w9, [x23, #19]		/* d_name */
+	sub	w9, w9, #'0'
+	cmp	w9, #9
+	b.hi	2b
+	addr	x7, host_path
+	addr	x1, proc_folder
+	mov	x2, #6
+	bl	copy
+	add	x1, x23, #19
+3:	ldrb	w9, [x1], #1
+	cbz	w9, 4f
+	strb	w9, [x7], #1
+	b	3b
+4:	addr	x1, comm_file
+	mov	x2, #6
+	bl	copy
+	mov	x0, #AT_FDCWD
+	addr	x1, host_path
+	mov	x2, #0
+	mov	x3, #0
+	call_kernel openat
+	tbnz	x0, #63, 2b		/* it ended meanwhile */
+	mov	x23, x0
+	addr	x1, hex_room
+	mov	x2, #12
+	call_kernel read
+	mov	x5, x0
+	mov	x0, x23
+	call_kernel close
+	cmp	x5, #12
+	b.ne	2b
+	addr	x1, hex_room
+	addr	x2, lazy_name
+	ldr	x9, [x1]
+	ldr	x10, [x2]
+	cmp	x9, x10
+	b.ne	2b
+	ldr	w9, [x1, #8]
+	ldr	w10, [x2, #8]
+	cmp	w9, w10
+	b.ne	2b
+	mov	x0, #1
+6:	mov	x21, x0
+	mov	x0, x20
+	call_kernel close
+	mov	x0, x21
+7:	ldp	x20, x21, [sp, #16]
+	ldp	x22, x23, [sp, #32]
+	ldp	x29, x30, [sp], #48
 	ret
 
 /*
@@ -12765,6 +12925,8 @@ peer_path:
 	.asciz	"/host/peer.addr"
 far_path:
 	.asciz	"/host/far.addr"
+echo_path:
+	.asciz	"/host/echo.addr"
 ping_groups_path:
 	.asciz	"/proc/sys/net/ipv4/ping_group_range"
 ping_groups:
@@ -12774,6 +12936,11 @@ echo_request:
 	.byte	8, 0			/* an echo request */
 	.short	0, 0			/* its sum and its identifier, which the kernel makes */
 	.byte	0, 1			/* its number */
+	.ascii	"dsx ping"
+echo6_request:
+	.byte	128, 0			/* the same of ICMPv6 */
+	.short	0, 0
+	.byte	0, 1
 	.ascii	"dsx ping"
 called:
 	.ascii	"calling\n"
@@ -12793,7 +12960,7 @@ meta_path:
 meta_root:
 	.asciz	"/meta_root"
 meta_options:
-	.asciz	"discard"
+	.asciz	"discard,noinit_itable,no_prefetch_block_bitmaps"
 freed_path:
 	.asciz	"/meta_root/freed"
 ext4_name:
@@ -12926,6 +13093,16 @@ fault_called_end:
 data_failure:
 	.ascii	"init: /data failed at line 0x"
 data_failure_end:
+/* The thread by which ext4 reads the bitmaps of all groups after a mount, and clears their inodes. */
+lazy_name:
+	.ascii	"ext4lazyinit"
+proc_folder:
+	.asciz	"/proc/"
+comm_file:
+	.asciz	"/comm"
+rest_line:
+	.ascii	"init: the cache has of the disk past its first groups pages: 0x"
+rest_line_end:
 vmstat_path:
 	.asciz	"/proc/vmstat"
 file_pages_word:
@@ -13252,6 +13429,9 @@ datagrams_ended_line_end:
 echoed_line:
 	.ascii	"init: the host answered an echo request of ICMP\n"
 echoed_line_end:
+echoed6_line:
+	.ascii	"init: the host answered an echo request of ICMPv6\n"
+echoed6_line_end:
 rules_line:
 	.ascii	"init: a rule of the guest's own forbids a way, and its last rule leaves the host's\n"
 rules_line_end:
@@ -13424,6 +13604,12 @@ ping_to:
 	.short	AF_INET, 0
 	.long	0
 	.quad	0
+ping_to6:
+	.short	AF_INET6, 0
+	.long	0
+	.quad	0, 0
+	.long	0
+	.balign	8
 /* Addresses kept for documents, which no route of the guest's own leads to: port 9 of each. */
 elsewhere:
 	.short	AF_INET, 0x0900

@@ -268,20 +268,10 @@ fn start_direct_mapped(
     if !config.direct_mapped_images && config.kernel_process.is_none() {
         return None;
     }
-    let folder = config.machine_dir.join("direct-mapped");
-    if let Err(why) = std::fs::create_dir_all(&folder) {
-        eprintln!(
-            "{build}: direct-mapped: creating {}: {why}",
-            folder.display()
-        );
-    }
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755));
-    }
+    let store = open_system_disks(config, build);
     let (config, updates, log_build) = (config.clone(), updates.cloned(), build.to_string());
     Some(DirectMappedImages::start(
-        Store::raw(folder),
+        store,
         Box::new(move || {
             let CurrentImage { dir, version, .. } = current_image(
                 updates.as_ref().map(|u| u.store.as_ref()),
@@ -295,6 +285,40 @@ fn start_direct_mapped(
         Box::new(lower_this_thread),
         Arc::new(move |line: &str| eprintln!("{log_build}: {line}")),
     ))
+}
+
+/// The uncompressed system disks, in the machine's folder.
+fn open_system_disks(config: &HostConfig, build: &str) -> Store {
+    let folder = config.machine_dir.join("direct-mapped");
+    if let Err(why) = std::fs::create_dir_all(&folder) {
+        eprintln!(
+            "{build}: direct-mapped: creating {}: {why}",
+            folder.display()
+        );
+    }
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755));
+    }
+    Store::raw(folder)
+}
+
+/// Makes the system disk of the image the installed package brought, before the service is started
+/// with it (`dsa_host_core::direct_mapped_disk::worker::ready_installed_image`).
+pub fn ready_image(config: &HostConfig, build: &str) -> Result<(), String> {
+    let (Some(root), Some(image), Some(_)) = (
+        &config.images_dir,
+        &config.first_image,
+        &config.kernel_process,
+    ) else {
+        return Ok(());
+    };
+    dsa_host_core::direct_mapped_disk::worker::ready_installed_image(
+        &open_system_disks(config, build),
+        root,
+        image,
+        &|line: &str| eprintln!("{build}: {line}"),
+    )
 }
 
 /// Checks the raw copy of the current image's system disk byte by byte, in the background at
@@ -748,16 +772,29 @@ pub fn host_logs_of(user: &str, vm: bool) -> Vec<HostFile> {
         let old = dsa_host_core::console_log::old_copy_path(&log);
         [("host/crosvm.1.log", old), ("host/crosvm.log", log)]
     });
-    dsa_host_core::console_log::diagnostic_files(&files.console_log)
+    let logs = dsa_host_core::console_log::diagnostic_files(&files.console_log)
         .into_iter()
-        .chain(crosvm_logs.into_iter().flatten())
-        .map(|(name, path)| HostFile {
-            name: name.into(),
-            path,
-            only_user: None,
+        .chain(crosvm_logs.into_iter().flatten());
+    let mut opened = open_logs(&logs.collect::<Vec<_>>(), &rights);
+    opened.extend(boot_records(&files.console_log, rights));
+    opened
+}
+
+/// Opens `logs`, each its name in the archive and where it is. They
+/// are opened with the user's `rights`.
+fn open_logs(logs: &[(&str, PathBuf)], rights: &Result<FileAccess, String>) -> Vec<HostFile> {
+    let mut opened = Vec::new();
+    let done = rights.clone().and_then(|as_user| {
+        as_user(&mut || {
+            opened = (logs.iter())
+                .map(|(name, path)| HostFile::open(*name, path, None))
+                .collect();
         })
-        .chain(boot_records(&files.console_log, rights))
-        .collect()
+    });
+    if let Err(why) = done {
+        eprintln!("the logs of the user's Android are left out: {why}");
+    }
+    opened
 }
 
 /// What is kept of the boots whose console is in `console_log`. The folder is the user's, so it is
@@ -855,7 +892,11 @@ pub fn serve(config: HostConfig, build: &str, stop_signal: Stop) -> Result<(), S
     // The direct-mapped system disk of a new image is made as soon as the image is there, in
     // the background, before the next start of Android needs it.
     if let (Some(images), Some(updates)) = (&direct_mapped, &updates) {
-        images.follow(&updates.store);
+        if config.kernel_process.is_some() {
+            images.keep_only_copies(&updates.store);
+        } else {
+            images.follow(&updates.store);
+        }
     }
     if config.kernel_process.is_none() {
         check_raw_system_disk(&config, updates.as_ref(), build);
@@ -989,6 +1030,12 @@ pub fn serve(config: HostConfig, build: &str, stop_signal: Stop) -> Result<(), S
                 dsa_host_core::root_elevation::apply(
                     dsa_host_core::android_api::session_part(android.as_ref()),
                     factory_store.as_ref(),
+                    user,
+                );
+                // The ports of their apps they opened at this computer's localhost.
+                dsa_host_core::localhost_ports::follow(
+                    dsa_host_core::android_api::session_part(android.as_ref()),
+                    &factory_store,
                     user,
                 );
                 // The install policy the guest's verifier is answered by.
@@ -1270,6 +1317,33 @@ mod tests {
         assert!(boot_records(&console, Err("no such user".into())).is_empty());
         let refused: FileAccess = Arc::new(|_: &mut dyn FnMut()| Err("signed out".into()));
         assert!(boot_records(&console, Ok(refused)).is_empty());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn nfr5_a_users_logs_are_opened_with_the_users_rights_and_read_from_what_was_opened() {
+        let root = std::env::temp_dir().join(format!("dsa-user-logs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let log = root.join("android-console.log");
+        std::fs::write(&log, "the user's").unwrap();
+        let logs = [("host/android-console.log", log.clone())];
+        let theirs = Arc::new(Mutex::new(false));
+        let now = Arc::clone(&theirs);
+        let access: FileAccess = Arc::new(move |work: &mut dyn FnMut()| {
+            *now.lock().unwrap() = true;
+            work();
+            Ok(())
+        });
+        let opened = open_logs(&logs, &Ok(access));
+        assert!(*theirs.lock().unwrap());
+        std::fs::remove_file(&log).unwrap();
+        std::fs::write(&log, "another's").unwrap();
+        let text = std::io::read_to_string(opened[0].file.as_ref().unwrap()).unwrap();
+        assert_eq!(text, "the user's");
+        let refused: FileAccess = Arc::new(|_: &mut dyn FnMut()| Err("signed out".into()));
+        assert!(open_logs(&logs, &Ok(refused)).is_empty());
+        assert!(open_logs(&logs, &Err("no such user".into())).is_empty());
         std::fs::remove_dir_all(&root).unwrap();
     }
 

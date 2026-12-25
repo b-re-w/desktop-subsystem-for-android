@@ -2028,6 +2028,42 @@ Untuk aplikasi yang tidak menyatakan menangani ini, Android membuat ulang layarn
   <data name="NetworkPortsCard.Header" xml:space="preserve">
     <value>Port yang didengarkan aplikasi</value>
   </data>
+  <data name="NetworkPortsNote.Text" xml:space="preserve">
+    <value>Program di luar Android menjangkau port yang terbuka di localhost. Setiap port tertutup sampai Anda membukanya, dan pilihan Anda disimpan sampai aplikasi dihapus instalannya. Menutup port akan menolak koneksi baru; koneksi yang sudah terbuka tetap berjalan.</value>
+  </data>
+  <data name="NetworkPortsEmpty.Text" xml:space="preserve">
+    <value>Tidak ada aplikasi yang mendengarkan di port saat ini.</value>
+  </data>
+  <data name="Network_PortTitle" xml:space="preserve">
+    <value>{0}, port {1}</value>
+  </data>
+  <data name="Network_PortUnknownApp" xml:space="preserve">
+    <value>Program Android tidak dikenal</value>
+  </data>
+  <data name="Network_PortOpen" xml:space="preserve">
+    <value>Terbuka di {0}</value>
+  </data>
+  <data name="Network_PortClosed" xml:space="preserve">
+    <value>Tertutup</value>
+  </data>
+  <data name="Network_PortTaken" xml:space="preserve">
+    <value>Tidak terbuka: {0} sudah digunakan. Pilih port lain.</value>
+  </data>
+  <data name="Network_PortWaiting" xml:space="preserve">
+    <value>Terbuka di {0} saat aplikasi mendengarkan lagi</value>
+  </data>
+  <data name="Network_PortElsewhere" xml:space="preserve">
+    <value>Aplikasi tidak mendengarkan di localhost, jadi port ini tidak dapat dibuka.</value>
+  </data>
+  <data name="Network_PortNoApp" xml:space="preserve">
+    <value>Tidak diketahui aplikasi apa ini, jadi portnya tidak dapat dibuka.</value>
+  </data>
+  <data name="Network_PortShared" xml:space="preserve">
+    <value>Sakelar ini berlaku untuk semua aplikasi ini karena berbagi satu pengguna Android.</value>
+  </data>
+  <data name="NetworkPortField.Text" xml:space="preserve">
+    <value>Port di localhost</value>
+  </data>
   <data name="Network_None" xml:space="preserve">
     <value>Tidak ada</value>
   </data>

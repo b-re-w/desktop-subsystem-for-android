@@ -1430,6 +1430,11 @@ jobs:
           cargo rustc --release -p dsa-host-kernel --bin dsa-process --features dsx-process/settle-dump -- -C target-feature=+crt-static
           mkdir -p ../../.scratch/kernel-boot/kernel-programs
           cp target/release/{dsa-kernel,dsa-process}.exe ../../.scratch/kernel-boot/kernel-programs/
+          # What an app's processes are children of is beside the service, and built as the installer
+          # builds it. The program of the processes themselves is the one beside the kernel's.
+          cargo rustc --release -p dsa-host-group --bin dsa-app -- -C panic=abort -C opt-level=s \
+            -C link-arg=-ENTRY:start -C link-arg=-NODEFAULTLIB -C link-arg=-SUBSYSTEM:WINDOWS
+          cp target/release/dsa-app.exe ../../.scratch/kernel-boot/programs/
 
       # Dozen (Mesa's Vulkan on Direct3D 12) over WARP, not Lavapipe: SurfaceFlinger makes an EGL
       # image of every buffer, which needs ANGLE's EGL_ANDROID_image_native_buffer, which needs the
@@ -1775,5 +1780,17 @@ jobs:
           name: kernel-boot-linux-logs-android-${{ matrix.android }}-${{ matrix.arch }}
           path: |
             .scratch/kernel-boot/logs/
+          include-hidden-files: true
+          if-no-files-found: ignore
+
+      # A processor that stood still is told of with addresses in these two (dsx/process/standing.linux.rs).
+      - name: Keep the programs a failed boot's log has addresses of
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kernel-boot-linux-programs-android-${{ matrix.android }}-${{ matrix.arch }}
+          path: |
+            .scratch/kernel-boot/programs/dsa-kernel
+            .scratch/kernel-boot/programs/dsa-process
           include-hidden-files: true
           if-no-files-found: ignore

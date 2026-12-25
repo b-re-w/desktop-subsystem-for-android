@@ -25,6 +25,7 @@
 //! - [`host_virtualization`]: what keeps the computer's hypervisor from running, as the host
 //!   read it, and the words that name only those causes.
 //! - [`tasks`]: the guest's app tasks, which the session keeps and hands on.
+//! - [`localhost_ports`]: the ports of Android's apps the user opened at the host's localhost.
 //! - [`input`]: pointer input in a task's window, as the guest task receives it.
 //! - [`keys`]: key input in a task's window.
 //! - [`power`]: the host computer's power, which each guest's battery state follows.
@@ -214,6 +215,9 @@ pub const APP_MODEL: dsx_window::guest_model::AppModel = dsx_window::guest_model
 /// and what it says of its apps.
 pub const GUEST_MODEL: dsx_window::guest_model::GuestModel = dsx_window::guest_model::GuestModel {
     name: IDENTITY.guest,
+    // As a window's title shows it, with the trademark sign.
+    product: "Desktop Subsystem for Android\u{2122}",
+    system_app: compositor::window_hosts::SYSTEM_PACKAGE,
     display: DISPLAY_MODEL,
     apps: APP_MODEL,
 };
@@ -242,6 +246,7 @@ pub mod apk;
 pub mod apk_bundle;
 pub mod apk_info;
 pub mod app_audio;
+pub mod app_programs;
 pub mod app_windows;
 pub mod apps;
 pub mod arm_translation;
@@ -312,6 +317,7 @@ pub mod links;
 pub mod location;
 pub mod lz4;
 pub use dsx_base::log_file;
+pub mod localhost_ports;
 pub mod memory;
 pub mod native_abi;
 pub mod notifications;

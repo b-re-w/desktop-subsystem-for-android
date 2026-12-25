@@ -131,6 +131,22 @@ pub struct DiskPlan {
     pub partitions: Vec<Partition>,
 }
 
+/// How much of an uncompressed file system is written in one go, at the least: whole files, so a
+/// large one is written alone. Each can be written beside the others, and a run that stopped
+/// goes on after the last of them.
+const STRETCH: u64 = 16 << 20;
+
+/// What a unit of the copy holds.
+enum Holds {
+    DiskHead,
+    SuperHead,
+    /// A partition as the image has it, by its index.
+    AsItIs(usize),
+    /// A stretch of the uncompressed file system of a partition, by its index.
+    Uncompressed(usize, erofs_write::Stretch),
+    DiskEnd,
+}
+
 /// A stretch of the copy written in one go, and where it starts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unit {
@@ -614,38 +630,63 @@ impl DiskPlan {
     }
 
     /// The stretches the copy is written in, in order: the head (the GPT and the image's
-    /// bytes up to super), the super partition's head, each partition, and the end.
+    /// bytes up to super), the super partition's head, each partition (an uncompressed one in
+    /// several), and the end.
     pub fn units(&self) -> Vec<Unit> {
-        let mut units = vec![
-            Unit {
-                name: "disk head".into(),
-                offset: 0,
-                len: self.super_offset,
-            },
-            Unit {
-                name: "super metadata".into(),
-                offset: self.super_offset,
-                len: self.super_head.len() as u64,
-            },
+        self.parts().into_iter().map(|(unit, _)| unit).collect()
+    }
+
+    fn parts(&self) -> Vec<(Unit, Holds)> {
+        let mut parts = vec![
+            (
+                Unit {
+                    name: "disk head".into(),
+                    offset: 0,
+                    len: self.super_offset,
+                },
+                Holds::DiskHead,
+            ),
+            (
+                Unit {
+                    name: "super metadata".into(),
+                    offset: self.super_offset,
+                    len: self.super_head.len() as u64,
+                },
+                Holds::SuperHead,
+            ),
         ];
         for (i, p) in self.partitions.iter().enumerate() {
             let end = self
                 .partitions
                 .get(i + 1)
                 .map_or(self.super_bytes, |next| next.offset);
-            units.push(Unit {
+            let unit = |from: u64, to: u64| Unit {
                 name: p.name.clone(),
-                offset: self.super_offset + p.offset,
-                len: end - p.offset,
-            });
+                offset: self.super_offset + from,
+                len: to - from,
+            };
+            let Some(plan) = &p.copy else {
+                parts.push((unit(p.offset, end), Holds::AsItIs(i)));
+                continue;
+            };
+            let stretches = plan.stretches(STRETCH);
+            let starts: Vec<u64> = stretches.iter().map(|s| p.offset + s.offset).collect();
+            for (n, stretch) in stretches.into_iter().enumerate() {
+                // The last one goes up to the next partition, with zeros.
+                let to = starts.get(n + 1).copied().unwrap_or(end);
+                parts.push((unit(starts[n], to), Holds::Uncompressed(i, stretch)));
+            }
         }
         let tail = self.super_offset + self.super_bytes;
-        units.push(Unit {
-            name: "disk end".into(),
-            offset: tail,
-            len: self.disk_bytes - tail,
-        });
-        units
+        parts.push((
+            Unit {
+                name: "disk end".into(),
+                offset: tail,
+                len: self.disk_bytes - tail,
+            },
+            Holds::DiskEnd,
+        ));
+        parts
     }
 
     /// Writes unit `index` of [`units`](Self::units) to `out`, reading from the image's disk
@@ -657,40 +698,40 @@ impl DiskPlan {
         out: &mut dyn Write,
         stop: &dyn Fn() -> bool,
     ) -> Result<(), String> {
-        let units = self.units();
-        let unit = &units[index];
+        let parts = self.parts();
+        let (unit, holds) = parts
+            .get(index)
+            .ok_or("the copy has no such stretch to write")?;
         let mut counted = Counted {
             inner: out,
             written: 0,
         };
         let io = |e: std::io::Error| format!("writing the copy: {e}");
-        match index {
-            0 => {
+        match holds {
+            Holds::DiskHead => {
                 counted.write_all(&self.gpt_head).map_err(io)?;
                 let from = self.gpt_head.len() as u64;
                 copy(dev, from, unit.len - from, &mut counted, stop)?;
             }
-            1 => counted.write_all(&self.super_head).map_err(io)?,
-            i if i == units.len() - 1 => {
+            Holds::SuperHead => counted.write_all(&self.super_head).map_err(io)?,
+            Holds::DiskEnd => {
                 let zeros = unit.len - self.gpt_tail.len() as u64;
                 write_zeros(&mut counted, zeros)?;
                 counted.write_all(&self.gpt_tail).map_err(io)?;
             }
-            i => {
-                let p = &self.partitions[i - 2];
-                match &p.copy {
-                    Some(plan) => {
-                        let mut view = Extents::new(dev, p.source.clone());
-                        let mut reader =
-                            Reader::new(&mut view).map_err(|e| format!("{}: {e}", p.name))?;
-                        erofs_write::write(&mut reader, plan, &mut counted, stop)
-                            .map_err(|e| format!("{}: {e}", p.name))?;
-                    }
-                    None => {
-                        for &(start, len) in &p.source {
-                            copy(dev, start, len, &mut counted, stop)?;
-                        }
-                    }
+            &Holds::Uncompressed(i, ref stretch) => {
+                let p = &self.partitions[i];
+                let plan = p.copy.as_ref().ok_or("the partition is not copied")?;
+                let mut view = Extents::new(dev, p.source.clone());
+                let mut reader = Reader::new(&mut view).map_err(|e| format!("{}: {e}", p.name))?;
+                erofs_write::write_stretch(&mut reader, plan, stretch, &mut counted, stop)
+                    .map_err(|e| format!("{}: {e}", p.name))?;
+                let pad = unit.len.saturating_sub(counted.written);
+                write_zeros(&mut counted, pad)?;
+            }
+            &Holds::AsItIs(i) => {
+                for &(start, len) in &self.partitions[i].source {
+                    copy(dev, start, len, &mut counted, stop)?;
                 }
                 let pad = unit.len - counted.written;
                 write_zeros(&mut counted, pad)?;

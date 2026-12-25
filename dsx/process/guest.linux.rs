@@ -689,21 +689,22 @@ impl Process {
 
     /// Takes the files the kernel's process sent for the queued changes: each message names the
     /// number the kernel gave a file, with its descriptor to keep or with none to let go of.
-    /// Whether every file it gave has a place.
-    fn take_files(&self, space: &mut AddressSpace) -> bool {
+    /// An error, which is told, when a file it gave has no place.
+    fn take_files(&self, space: &mut AddressSpace) -> std::result::Result<(), ()> {
         // SAFETY: the socket is this process's own, and nothing else reads it.
         while let Some((number, file)) = unsafe { receive(self.files, self.own_from, true) } {
             let number = u32::from_ne_bytes(number);
             match file {
                 Some(file) => {
                     if space.give_file(number, file).is_err() {
-                        return false;
+                        tell(format_args!("a file the kernel gave it has no place"));
+                        return Err(());
                     }
                 }
                 None => space.take_file(number),
             }
         }
-        true
+        Ok(())
     }
 
     /// As [`Process::apply_queued`], and counts it in a kernel made to be tested.
@@ -728,27 +729,26 @@ impl Process {
     }
 
     fn apply_queued(&self, held: &mut Held) -> bool {
-        if !self.take_files(&mut held.space) {
-            tell(format_args!("a file the kernel gave it has no place"));
-            return false;
-        }
         let Held { space, changes } = held;
         let Some(changes) = changes else {
-            return true;
+            return self.take_files(space).is_ok();
         };
-        changes.apply(|mut taken| {
-            taken.all(|change| match space.apply([change]) {
-                Ok(()) => true,
-                Err(error) => {
-                    tell(format_args!(
-                        "the host refused {change:?}: {:?}, error {}",
-                        error.kind(),
-                        error.raw_os_error().unwrap_or(0)
-                    ));
-                    false
-                }
-            })
-        })
+        let applied = changes.apply_with_files(
+            space,
+            |space| self.take_files(space),
+            |space, mut taken| {
+                taken.try_for_each(|change| {
+                    space.apply([change]).map_err(|error| {
+                        tell(format_args!(
+                            "the host refused {change:?}: {:?}, error {}",
+                            error.kind(),
+                            error.raw_os_error().unwrap_or(0)
+                        ));
+                    })
+                })
+            },
+        );
+        applied.is_ok()
     }
 }
 

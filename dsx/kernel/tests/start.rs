@@ -159,6 +159,7 @@ fn options() -> Options {
         first_files: Vec::new(),
         links: Vec::new(),
         served: Vec::new(),
+        localhost: None,
         own_addresses: None,
         listening: None,
         on_fault: None,

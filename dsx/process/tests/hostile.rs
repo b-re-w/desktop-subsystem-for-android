@@ -21,6 +21,7 @@ use dsx_process::guests::{Begins, Guests, Handing, Host, Process};
 #[cfg(not(target_os = "linux"))]
 use dsx_process::kernel::Watch;
 use dsx_process::kernel::{socket_in, Asked, Control, Controls};
+use dsx_process::named::Program;
 use dsx_process::priority::Level;
 use dsx_syscall::channel::{Call, Socket};
 use dsx_syscall::{Channel, Reply, Request};
@@ -394,6 +395,7 @@ impl Host for Fake {
         queue_at: u64,
         queue_pages: u64,
         _begins: Begins,
+        _program: Option<&Program>,
     ) -> std::io::Result<FakeProcess> {
         let number = self.0.made.fetch_add(1, Ordering::SeqCst) + 1;
         let slow = self.0.slow.load(Ordering::SeqCst) == number;
@@ -816,6 +818,27 @@ fn nfr5_a_processor_that_waits_for_another_threads_answer_notes_the_process() {
         assert!(!second.join().unwrap());
     });
     assert_eq!(told(word.load(Ordering::Relaxed)), None);
+    assert!(watch.wait().is_ok());
+}
+
+/// A report of a process that does not answer says what it is with, while somebody waits for it.
+#[test]
+fn nfr5_what_a_process_is_with_is_told_without_waiting_for_it() {
+    let channel = Arc::new(Channel::create(Channel::SPIN).unwrap());
+    let mut child = other_process();
+    let input = child.stdin.take();
+    let watch = Watch::start(child, &[&channel], &Asked::default()).unwrap();
+    let controls = Controls::new(channel.clone(), watch.child().clone());
+    let says = controls.doing();
+    assert!(says.contains("is with nothing, nobody has it"), "{says}");
+    std::thread::scope(|scope| {
+        let settles = scope.spawn(|| controls.settle());
+        assert_eq!(channel.request(Request::Spawned), Some(Reply::Apply));
+        let says = controls.doing();
+        assert!(says.contains("is with Apply, somebody has it"), "{says}");
+        drop(input);
+        assert!(!settles.join().unwrap());
+    });
     assert!(watch.wait().is_ok());
 }
 

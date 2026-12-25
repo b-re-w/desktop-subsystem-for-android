@@ -297,6 +297,16 @@ fn apply_list(
             state.older_allowed,
         ),
     };
+    // The current image whose files were given up is downloaded again, unless a newer one takes
+    // its place.
+    let decision = match decision {
+        Decision::Apply(image) => Decision::Apply(image),
+        other => manifest
+            .images
+            .iter()
+            .find(|image| store.is_current_without_files(&state, image))
+            .map_or(other, |image| Decision::Apply(image.clone())),
+    };
     match decision {
         Decision::UpToDate => Ok(moved_up),
         Decision::Unsupported(why) => Ok(Some(why)),
@@ -1184,7 +1194,7 @@ impl UserGuest for UpdatingAndroid {
             {
                 return Some(own);
             }
-            return Some(NO_IMAGE_YET.into());
+            return Some(self.store.lost_because().unwrap_or(NO_IMAGE_YET.into()));
         }
         if let Some(StopReason::GuestFromOtherRelease(why)) = self.session.last_reason() {
             // The boot that still ran the image from before an update cannot talk to the

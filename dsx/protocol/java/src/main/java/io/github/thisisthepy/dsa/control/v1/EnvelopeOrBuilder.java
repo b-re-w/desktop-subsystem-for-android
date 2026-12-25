@@ -327,6 +327,17 @@ public interface EnvelopeOrBuilder extends
   io.github.thisisthepy.dsa.control.v1.InstalledApps getInstalledApps();
 
   /**
+   * <code>.dsa.control.v1.UnlistedAppIcon unlisted_app_icon = 930;</code>
+   * @return Whether the unlistedAppIcon field is set.
+   */
+  boolean hasUnlistedAppIcon();
+  /**
+   * <code>.dsa.control.v1.UnlistedAppIcon unlisted_app_icon = 930;</code>
+   * @return The unlistedAppIcon.
+   */
+  io.github.thisisthepy.dsa.control.v1.UnlistedAppIcon getUnlistedAppIcon();
+
+  /**
    * <code>.dsa.control.v1.AgentConnected agent_connected = 24;</code>
    * @return Whether the agentConnected field is set.
    */

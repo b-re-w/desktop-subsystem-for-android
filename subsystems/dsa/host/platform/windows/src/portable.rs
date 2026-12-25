@@ -320,10 +320,15 @@ pub fn computer_name() -> String {
 /// Rewrites `apps` for the account with SID `sid`, at the paths the folder has now.
 pub fn rewrite_apps(layout: &PortableLayout, sid: &str) -> Vec<String> {
     let root = crate::paths::UserRoot::from_dir(&layout.account_dir(sid));
+    let Some(dsa) = install_folder() else {
+        return vec!["DSA is not installed".into()];
+    };
     crate::start_menu::rewrite_for_account(
         &layout.apps,
         &root.start_menu_note(),
         &root.apps(),
+        &crate::app_programs::user_folder(&dsa, sid),
+        &dsa.join(crate::app_programs::window::TEMPLATE_NAME),
         &crate::start_menu::ShellLinks,
     )
 }

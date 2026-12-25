@@ -4,6 +4,9 @@
 //! Every thread counts in its channel ([`dsx_syscall::channel::counts`]), and here is what each
 //! had counted when it was asked before. So whoever wants to know what one tap costs asks once,
 //! taps, and asks again: what is said then is the tap's, and what ran beside it.
+//!
+//! The guest asks as well, with a line in its kernel's messages ([`Marks`]): how far its start is
+//! only the guest knows.
 
 use dsx_syscall::channel::counts::{Counts, Sum, Work, KINDS, LENGTHS};
 use std::collections::BTreeMap;
@@ -208,7 +211,7 @@ pub struct Reached([(AtomicU64, AtomicU64); REACHES.len()]);
 
 /// The kinds of [`Reached`]. A page that is copied onto itself is the kernel's own, which goes
 /// into the process's memory.
-const REACHES: [&str; 7] = [
+const REACHES: [&str; 8] = [
     "read less than a page",
     "wrote less than a page",
     "read a page",
@@ -216,6 +219,7 @@ const REACHES: [&str; 7] = [
     "copied a page",
     "moved a page in",
     "had pages brought out",
+    "emptied the kernel's copy of new pages",
 ];
 
 /// Counts the time until it is dropped.
@@ -236,6 +240,11 @@ impl Reached {
     /// A process is asked for pages of its own from now on: the kernel is to have them.
     pub fn brought(&self) -> Reaching<'_> {
         self.kind(6)
+    }
+
+    /// The kernel's memory is emptied from now on where new pages of a process would be in it.
+    pub fn emptied(&self) -> Reaching<'_> {
+        self.kind(7)
     }
 
     fn kind(&self, kind: usize) -> Reaching<'_> {
@@ -406,6 +415,35 @@ impl Burst {
 /// How many call numbers are said of a process or a thread, those that took longest.
 const NUMBERS: usize = 8;
 
+/// What a line of the kernel's messages holds before the name of a mark.
+const MARK: &str = "spent at ";
+
+/// Finds the marks in what the kernel writes: the lines with [`MARK`] in them, whose rest is the
+/// mark's name.
+#[derive(Default)]
+pub struct Marks {
+    /// The line the kernel has not ended yet.
+    line: Vec<u8>,
+}
+
+impl Marks {
+    /// The marks of the lines that `text`, the kernel's next bytes, ends.
+    pub fn of(&mut self, text: &[u8]) -> Vec<String> {
+        let mut marks = Vec::new();
+        for piece in text.split_inclusive(|&byte| byte == b'\n') {
+            self.line.extend_from_slice(piece);
+            if piece.ends_with(b"\n") {
+                let line = String::from_utf8_lossy(&self.line);
+                if let Some((_, name)) = line.split_once(MARK) {
+                    marks.push(name.trim_end().to_string());
+                }
+                self.line.clear();
+            }
+        }
+        marks
+    }
+}
+
 /// Sums as a line of text, with so many of the call numbers. Times are in microseconds.
 struct Told<'a>(&'a Counts, usize);
 
@@ -442,7 +480,7 @@ impl std::fmt::Display for Told<'_> {
         write!(
             to,
             " its code {} runs {} us, {} exits answered here; {} changes in {} passes {} us and \
-             {} us for the lock ({} changes said nothing new, {} long waits for it {} us)",
+             {} us for the lock ({} changes said nothing new)",
             count(Work::Runs),
             us(Work::Ran),
             count(Work::LeftForHost),
@@ -451,8 +489,6 @@ impl std::fmt::Display for Told<'_> {
             us(Work::Applied),
             us(Work::Locked),
             count(Work::Same),
-            count(Work::LockWaits),
-            us(Work::LockWaited),
         )?;
         // Only what there was: most threads did few of these.
         for (name, times, took) in [
@@ -488,6 +524,19 @@ impl std::fmt::Display for Told<'_> {
                 count(Work::SlowViewCycles) / 1000,
                 us(Work::SlowViewingUnmade),
                 us(Work::SlowViewingLow)
+            )?;
+        }
+        if count(Work::LockedLong) != 0 {
+            let (times, took) = (count(Work::LockedLong), us(Work::LockedLongly));
+            write!(to, ", long for the lock {times} in {took} us")?;
+        }
+        if count(Work::Owned) != 0 {
+            write!(
+                to,
+                ", own pages given {} times, {} beside ones given lately and {} near them",
+                count(Work::Owned),
+                count(Work::OwnedNext),
+                count(Work::OwnedNear)
             )?;
         }
         if count(Work::NamedIdle) + count(Work::LetGo) != 0 {
@@ -549,6 +598,7 @@ mod tests {
         drop(reached.bytes(dsx_memory::PAGE, true));
         drop(reached.copy(true));
         drop(reached.brought());
+        drop(reached.emptied());
         let said = reached.say();
         assert!(
             said.contains(": read less than a page 2 times in "),
@@ -560,6 +610,7 @@ mod tests {
             said.contains(", had pages brought out 1 times in "),
             "{said}"
         );
+        assert!(said.contains(" copy of new pages 1 times in "), "{said}");
         assert!(!said.contains("copied"), "{said}");
         assert_eq!(reached.say(), "");
     }
@@ -619,18 +670,35 @@ mod tests {
         channel.did(Work::Dropping, 7_000);
         channel.did(Work::SlowViews, 1);
         channel.did(Work::SlowViewingLow, 3_000);
+        channel.did(Work::Owned, 5);
+        channel.did(Work::OwnedNext, 3);
         let second = since.say(vec![(5, 1234, channel.counts())], names);
         assert!(second.contains("calls 4 "), "{second}");
         assert!(second.contains("its code 0 runs 3000 us"), "{second}");
         assert!(second.contains(" 39x3="), "{second}");
         assert!(second.contains(", dropped 2 in 7 us,"), "{second}");
         assert!(second.contains(" and 3 us in a low process;"), "{second}");
+        assert!(
+            second.contains(", own pages given 5 times, 3 beside ones given lately and 0 near"),
+            "{second}"
+        );
         assert!(!second.contains("views made"), "{second}");
         assert!(second.contains(", 1 waited "), "{second}");
         // The one that took 20 ms, by the length of the kernel's work.
         assert!(second.contains("worked for calls"), "{second}");
         assert!(second.contains(" longer x1\n"), "{second}");
         channel.close();
+    }
+
+    #[test]
+    fn nfr4_the_guest_marks_how_far_its_start_is_in_the_kernels_messages() {
+        let mut marks = Marks::default();
+        assert_eq!(marks.of(b"[ 1.5] init: started\n[ 2.0] spent"), [""; 0]);
+        assert_eq!(marks.of(b" at zygote: 13160"), [""; 0]);
+        assert_eq!(
+            marks.of(b"\r\n[ 3.0] other\n[ 4.0] spent at ready\n[ 5"),
+            ["zygote: 13160", "ready"]
+        );
     }
 
     #[test]

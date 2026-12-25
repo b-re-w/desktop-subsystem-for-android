@@ -27,14 +27,20 @@ pub fn give_back() {
 
 /// How many bytes this process's heap has of the host, those that no block is in among them.
 pub fn committed() -> u64 {
+    takes().1 as u64
+}
+
+/// How many bytes the blocks of this process's heap have, and how many the heap has of the host.
+/// Zeros when the host does not say.
+pub fn takes() -> (usize, usize) {
     // SAFETY: zeros are a value of the structure, which the call fills, and the heap is there for
     // as long as the process.
     unsafe {
         let mut told: HEAP_SUMMARY = std::mem::zeroed();
         told.cb = size_of::<HEAP_SUMMARY>() as u32;
         match HeapSummary(GetProcessHeap(), 0, &mut told) {
-            0 => 0,
-            _ => told.cbCommitted as u64,
+            0 => (0, 0),
+            _ => (told.cbAllocated, told.cbCommitted),
         }
     }
 }

@@ -12,6 +12,8 @@ obj-$(CONFIG_CGROUPS) += freeze.o
 obj-$(CONFIG_HW_RANDOM) += hwrng.o
 obj-$(CONFIG_HOSTED_MEMFD_ASHMEM) += memfd_ashmem.o
 obj-$(CONFIG_HOSTED_LAST_LINES) += last_lines.o
+obj-$(CONFIG_HOSTED_PROGRAM_NAMES) += program.o
+obj-$(CONFIG_HOSTED_TEST_PROGRAM_NAMES) += program_test.o
 obj-$(CONFIG_PERF_EVENTS) += callchain.o
 obj-$(CONFIG_HOSTED_FENCE) += fence.o
 ifeq ($(CONFIG_DRM)$(CONFIG_TRACING),yy)

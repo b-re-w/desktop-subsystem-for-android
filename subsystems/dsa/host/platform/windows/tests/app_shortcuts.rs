@@ -127,19 +127,27 @@ fn chat(shortcuts: Vec<AppShortcut>) -> AppInfo {
     }
 }
 
-/// The app's window program, as the Start menu makes it.
-fn make_program(apps_dir: &Path) -> PathBuf {
-    let program = dsa_host_windows::app_exe::program_path(apps_dir, CHAT, "Chat");
-    std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+/// The app's window program in `programs_dir`, as the service makes it, under the name `label`.
+fn make_program_named(programs_dir: &Path, label: &str) -> PathBuf {
+    let folder = programs_dir.join(CHAT);
+    std::fs::create_dir_all(&folder).unwrap();
+    let program = folder.join(format!("{label}.exe"));
     std::fs::write(&program, b"").unwrap();
+    let note = serde_json::json!({ "package": CHAT, "label": label, "name": label });
+    std::fs::write(folder.join("made.json"), note.to_string()).unwrap();
     program
+}
+
+fn make_program(programs_dir: &Path) -> PathBuf {
+    make_program_named(programs_dir, "Chat")
 }
 
 #[test]
 fn fr7_app_shortcuts_are_jump_list_tasks_and_desktop_shortcuts() {
     let dir = fresh_dir("criterion");
     let apps_dir = dir.join("apps");
-    let program = make_program(&apps_dir);
+    let programs_dir = dir.join("programs");
+    let program = make_program(&programs_dir);
     let desktop = Desktop {
         dir: dir.join("Desktop"),
         note: dir.join("desktop-shortcuts.json"),
@@ -156,7 +164,15 @@ fn fr7_app_shortcuts_are_jump_list_tasks_and_desktop_shortcuts() {
         shortcut("new-chat", "New chat", 0),
     ])];
     let texts = Texts::english();
-    assert!(sync_apps(&apps, &apps_dir, &texts, &mut committed, &lists).is_empty());
+    assert!(sync_apps(
+        &apps,
+        &programs_dir,
+        &apps_dir,
+        &texts,
+        &mut committed,
+        &lists
+    )
+    .is_empty());
     let list = lists.committed.lock().unwrap()[0].clone();
     assert_eq!(list.app_user_model_id, app_user_model_id(CHAT));
     assert_eq!(list.program, program);
@@ -181,17 +197,31 @@ fn fr7_app_shortcuts_are_jump_list_tasks_and_desktop_shortcuts() {
     );
 
     // The same list is not committed again; a change is.
-    sync_apps(&apps, &apps_dir, &texts, &mut committed, &lists);
+    sync_apps(
+        &apps,
+        &programs_dir,
+        &apps_dir,
+        &texts,
+        &mut committed,
+        &lists,
+    );
     assert_eq!(lists.committed.lock().unwrap().len(), 1);
     let fewer = vec![chat(vec![shortcut("new-chat", "New chat", 0)])];
-    sync_apps(&fewer, &apps_dir, &texts, &mut committed, &lists);
+    sync_apps(
+        &fewer,
+        &programs_dir,
+        &apps_dir,
+        &texts,
+        &mut committed,
+        &lists,
+    );
     assert_eq!(lists.committed.lock().unwrap()[1].tasks.len(), 2);
 
     // Create desktop shortcut: the app's own shortcut, as its Start menu entry is. A file of
     // the user's under the app's name stays; the shortcut takes the next name.
     std::fs::create_dir_all(&desktop.dir).unwrap();
     std::fs::write(desktop.dir.join("Chat.lnk"), b"the user's").unwrap();
-    let entry = entry_in(&apps_dir, CHAT, "Chat").unwrap();
+    let entry = entry_in(&programs_dir, CHAT, "Chat").unwrap();
     let app_link = desktop.place_app(&entry, &links).unwrap();
     assert_eq!(app_link, desktop.dir.join(format!("Chat ({CHAT}).lnk")));
     assert_eq!(links.read(&app_link).unwrap(), entry.shortcut());
@@ -218,6 +248,7 @@ fn fr7_app_shortcuts_are_jump_list_tasks_and_desktop_shortcuts() {
             dir: desktop.dir.clone(),
             note: desktop.note.clone(),
         },
+        programs_dir: programs_dir.clone(),
         apps_dir: apps_dir.clone(),
     };
     let ask = FakeAsk::answering(true);
@@ -270,7 +301,14 @@ fn fr7_app_shortcuts_are_jump_list_tasks_and_desktop_shortcuts() {
     assert!(late.asked.lock().unwrap().is_empty());
 
     // Uninstalled: the jump list is deleted and the desktop shortcuts go; the user's file stays.
-    sync_apps(&[], &apps_dir, &texts, &mut committed, &lists);
+    sync_apps(
+        &[],
+        &programs_dir,
+        &apps_dir,
+        &texts,
+        &mut committed,
+        &lists,
+    );
     assert_eq!(
         *lists.deleted.lock().unwrap(),
         vec![app_user_model_id(CHAT)]
@@ -339,17 +377,31 @@ fn fr17_the_pin_question_and_the_jump_list_speak_every_language() {
 fn fr7_an_app_whose_program_is_not_made_has_no_jump_list_or_desktop_shortcut_yet() {
     let dir = fresh_dir("no-program");
     let apps_dir = dir.join("apps");
+    let programs_dir = dir.join("programs");
     let lists = FakeJumpLists::default();
     let mut committed = Committed::new();
     let apps = vec![chat(vec![shortcut("new-chat", "New chat", 0)])];
-    assert!(sync_apps(&apps, &apps_dir, &Texts::english(), &mut committed, &lists).is_empty());
+    assert!(sync_apps(
+        &apps,
+        &programs_dir,
+        &apps_dir,
+        &Texts::english(),
+        &mut committed,
+        &lists
+    )
+    .is_empty());
     assert!(lists.committed.lock().unwrap().is_empty());
-    assert!(entry_in(&apps_dir, CHAT, "Chat").is_err());
+    assert!(entry_in(&programs_dir, CHAT, "Chat").is_err());
     // Once it is made, under an older name, the app has both.
-    let old = apps_dir.join(CHAT).join("Old chat.exe");
-    std::fs::create_dir_all(old.parent().unwrap()).unwrap();
-    std::fs::write(&old, b"").unwrap();
-    sync_apps(&apps, &apps_dir, &Texts::english(), &mut committed, &lists);
+    let old = make_program_named(&programs_dir, "Old chat");
+    sync_apps(
+        &apps,
+        &programs_dir,
+        &apps_dir,
+        &Texts::english(),
+        &mut committed,
+        &lists,
+    );
     assert_eq!(lists.committed.lock().unwrap()[0].program, old);
 }
 
@@ -357,12 +409,20 @@ fn fr7_an_app_whose_program_is_not_made_has_no_jump_list_or_desktop_shortcut_yet
 fn fr7_jump_lists_are_remembered_across_restarts_of_the_window_manager() {
     let dir = fresh_dir("restart");
     let apps_dir = dir.join("apps");
-    make_program(&apps_dir);
+    let programs_dir = dir.join("programs");
+    make_program(&programs_dir);
     let note = dir.join("jump-lists.json");
     let lists = FakeJumpLists::default();
     let apps = vec![chat(vec![shortcut("new-chat", "New chat", 0)])];
     let mut first = Committed::in_note(note.clone());
-    sync_apps(&apps, &apps_dir, &Texts::english(), &mut first, &lists);
+    sync_apps(
+        &apps,
+        &programs_dir,
+        &apps_dir,
+        &Texts::english(),
+        &mut first,
+        &lists,
+    );
     assert_eq!(lists.committed.lock().unwrap().len(), 1);
     assert!(note.exists());
 
@@ -372,15 +432,36 @@ fn fr7_jump_lists_are_remembered_across_restarts_of_the_window_manager() {
         second.get(CHAT).map(|list| list.app_user_model_id.clone()),
         Some(app_user_model_id(CHAT))
     );
-    sync_apps(&apps, &apps_dir, &Texts::english(), &mut second, &lists);
+    sync_apps(
+        &apps,
+        &programs_dir,
+        &apps_dir,
+        &Texts::english(),
+        &mut second,
+        &lists,
+    );
     assert_eq!(lists.committed.lock().unwrap().len(), 1);
     let changed = vec![chat(vec![shortcut("ana", "Ana", 0)])];
-    sync_apps(&changed, &apps_dir, &Texts::english(), &mut second, &lists);
+    sync_apps(
+        &changed,
+        &programs_dir,
+        &apps_dir,
+        &Texts::english(),
+        &mut second,
+        &lists,
+    );
     assert_eq!(lists.committed.lock().unwrap().len(), 2);
 
     // The app went while the window manager was off: the next start deletes its list.
     let mut third = Committed::in_note(note.clone());
-    sync_apps(&[], &apps_dir, &Texts::english(), &mut third, &lists);
+    sync_apps(
+        &[],
+        &programs_dir,
+        &apps_dir,
+        &Texts::english(),
+        &mut third,
+        &lists,
+    );
     assert_eq!(
         *lists.deleted.lock().unwrap(),
         vec![app_user_model_id(CHAT)]
@@ -390,7 +471,14 @@ fn fr7_jump_lists_are_remembered_across_restarts_of_the_window_manager() {
     // A note that does not read records nothing, and the lists are made again.
     std::fs::write(&note, b"not json").unwrap();
     let mut damaged = Committed::in_note(note.clone());
-    sync_apps(&apps, &apps_dir, &Texts::english(), &mut damaged, &lists);
+    sync_apps(
+        &apps,
+        &programs_dir,
+        &apps_dir,
+        &Texts::english(),
+        &mut damaged,
+        &lists,
+    );
     assert_eq!(lists.committed.lock().unwrap().len(), 3);
 
     // Uninstalling DSA removes the note with the user's other files.
@@ -408,9 +496,9 @@ fn fr7_uninstalling_dsa_removes_the_desktop_shortcuts_it_made() {
         note: dir.join("desktop-shortcuts.json"),
     };
     let links = FakeLinks::default();
-    let apps_dir = dir.join("apps");
-    make_program(&apps_dir);
-    let entry = entry_in(&apps_dir, CHAT, "Chat").unwrap();
+    let programs_dir = dir.join("programs");
+    make_program(&programs_dir);
+    let entry = entry_in(&programs_dir, CHAT, "Chat").unwrap();
     let made = desktop.place_app(&entry, &links).unwrap();
     std::fs::write(desktop.dir.join("mine.txt"), b"").unwrap();
     assert_eq!(
@@ -503,28 +591,37 @@ fn fr46_portable_apps_rewrite_keeps_only_the_current_accounts_apps_at_current_pa
     std::fs::write(apps.join("Other.lnk"), b"").unwrap();
     std::fs::write(apps.join("Chat.lnk"), b"").unwrap();
     let account = root.join("datas").join("S-1-5-21-1-2-3-1001");
-    let program = account.join("apps").join(CHAT).join("Chat.exe");
-    std::fs::create_dir_all(program.parent().unwrap()).unwrap();
-    std::fs::write(&program, b"").unwrap();
+    let programs = root.join("computer").join("programs");
+    let program = make_program(&programs);
+    // An app this computer never ran: DSA's own program opens it, with the icon the portable
+    // folder has.
+    let fresh = "com.example.fresh";
+    let icon = account.join("apps").join(fresh).join("icons").join("a.ico");
+    std::fs::create_dir_all(icon.parent().unwrap()).unwrap();
+    std::fs::write(&icon, b"").unwrap();
     let note = account.join("start-menu.json");
-    std::fs::write(
-        &note,
-        format!(r#"{{"shortcuts":{{"{CHAT}":"Chat.lnk","com.example.gone":"Gone.lnk"}}}}"#),
-    )
-    .unwrap();
+    let noted = serde_json::json!({
+        "shortcuts": { CHAT: "Chat.lnk", fresh: "Fresh.lnk", "..\\evil": "Evil.lnk" },
+        "pictures": { fresh: "icons/a.ico" },
+    });
+    std::fs::write(&note, noted.to_string()).unwrap();
     let links = FakeLinks::default();
-    let problems = rewrite_for_account(&apps, &note, &account.join("apps"), &links);
+    let host = root.join("computer").join("dsa-app-window.exe");
+    let own = account.join("apps");
+    let problems = rewrite_for_account(&apps, &note, &own, &programs, &host, &links);
+    assert!(problems.is_empty(), "{problems:?}");
     assert!(!apps.join("Other.lnk").exists());
     let chat = links.read(&apps.join("Chat.lnk")).unwrap();
     assert_eq!(chat.target, program);
+    assert_eq!(chat.icon, (program, 0));
     assert_eq!(chat.app_user_model_id, app_user_model_id(CHAT));
-    assert!(links.read(&apps.join("Gone.lnk")).is_err());
-    assert!(
-        problems.iter().any(|p| p.contains("com.example.gone")),
-        "{problems:?}"
-    );
+    let opened = links.read(&apps.join("Fresh.lnk")).unwrap();
+    assert_eq!(opened.target, host);
+    assert_eq!(opened.arguments, format!("--package {fresh}"));
+    assert_eq!(opened.icon, (icon, 0));
+    assert!(links.read(&apps.join("Evil.lnk")).is_err());
     let kept = std::fs::read_to_string(&note).unwrap();
-    assert!(kept.contains(CHAT) && !kept.contains("com.example.gone"));
+    assert!(kept.contains(CHAT) && kept.contains(fresh) && !kept.contains("evil"));
 }
 
 #[test]

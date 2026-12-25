@@ -126,7 +126,7 @@ static int __init iter_test(void)
 		folio_put(back);
 	if (folio)
 		folio_put(folio);
-	pr_info("hosted_folio: %s: %s\n", wrong ? "FAILED" : "PASSED",
+	pr_info("hosted_runs: %s: %s\n", wrong ? "FAILED" : "PASSED",
 		wrong ?: "the pages of a folio went to a program and back");
 	return 0;
 }

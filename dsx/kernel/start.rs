@@ -29,6 +29,7 @@ use crate::gpu::Gpu;
 use crate::image::{Image, ImageError};
 use crate::links::served::Served;
 use crate::links::{Group, KeepAlive, Links, Program, Setting, BYTES};
+use crate::localhost::Localhost;
 use crate::networks::{Network, Networks};
 use crate::pressure::{Pressure, Stall};
 use crate::shown::Shown;
@@ -111,6 +112,9 @@ pub struct Options {
     /// Told where the guest's programs listen for connections, each time that changes
     /// ([`Links::with_listening`]). `None` when nobody asks.
     pub listening: Option<crate::listens::Told>,
+    /// Says which of the guest's servers the host's programs reach at localhost. `None` leaves them as
+    /// the host has them by itself: one that listens for the guest alone is the guest's.
+    pub localhost: Option<Localhost>,
     /// The guest's first files, as the archive the kernel unpacks (cpio, or several one after
     /// another, each compressed or not). They are put at the end of its memory, which it has
     /// back once they are unpacked. Empty when the kernel carries what it needs inside itself.
@@ -1687,11 +1691,14 @@ fn socket_bind(thread: u64, at: *const Address, ipv6_alone: u64) -> i64 {
         return NO_SOCKET;
     };
     let takes = Takes::new(thread, false);
-    let socket = match takes.first(at.is_ipv6()) {
-        Ok(socket) => socket,
-        Err(said) => return said,
+    let bound = match links.bind_ruled(at, ipv6_alone != 0, || takes.make()) {
+        Some(bound) => bound,
+        None => match takes.first(at.is_ipv6()) {
+            Ok(socket) => links.bind_with(socket, at, ipv6_alone != 0, || takes.make()),
+            Err(said) => return said,
+        },
     };
-    match links.bind_with(socket, at, ipv6_alone != 0, || takes.make()) {
+    match bound {
         Ok(place) => place as i64,
         Err(error) => takes.says(error),
     }
@@ -1735,6 +1742,27 @@ kernel_abi! {
 fn socket_user(place: u64, user: u64) {
     if let (Some(links), Ok(user)) = (links(), user.try_into()) {
         links.listens_for(place, user);
+    }
+}
+}
+
+kernel_abi! {
+fn socket_program(
+    place: u64,
+    group: *const u8,
+    group_length: u64,
+    program: *const u8,
+    length: u64,
+) {
+    // SAFETY: the kernel passes two names of these lengths that it keeps until this returns.
+    let [group, program] = [(group, group_length), (program, length)]
+        .map(|(text, length)| unsafe { std::slice::from_raw_parts(text, length as usize) });
+    if let Some(links) = links() {
+        links.listens_as(
+            place,
+            &String::from_utf8_lossy(group),
+            &String::from_utf8_lossy(program),
+        );
     }
 }
 }
@@ -2035,7 +2063,11 @@ fn idle() {
     #[cfg(feature = "counts")]
     IDLED.set(IDLED.get() + 1);
     if let Some(time) = time() {
-        time.idle();
+        time.idle(|| {
+            if let Some(spaces) = spaces() {
+                spaces.rests();
+            }
+        });
     }
 }
 }
@@ -2781,6 +2813,68 @@ fn space_close(space: u64, shared: u64) -> u64 {
 }
 }
 
+/// The interrupt that tells the kernel that the host knows more of its programs
+/// ([`space_program`]). Its first processor takes it.
+const IRQ_PROGRAM: u64 = 524288;
+
+/// The longest name a process goes by, in bytes.
+const NAME_ROOM: u64 = 255;
+
+kernel_abi! {
+fn space_program(space: u64, name: *const u8, length: u64) -> u64 {
+    let (Some(spaces), Some(space)) = (spaces(), space.checked_sub(1)) else {
+        return 0;
+    };
+    if length > NAME_ROOM {
+        return 0;
+    }
+    // SAFETY: the kernel passes that many bytes of its own, which stay during the call.
+    let name = unsafe { std::slice::from_raw_parts(name, length as usize) };
+    // No program has a name that is no text.
+    u64::from(!std::str::from_utf8(name).map_or(true, |name| spaces.named(space, name)))
+}
+}
+
+kernel_abi! {
+fn space_begins(space: u64, maker: u64, name: *const u8, length: u64) -> u64 {
+    let (Some(spaces), Some(space), Some(maker)) =
+        (spaces(), space.checked_sub(1), maker.checked_sub(1))
+    else {
+        return 0;
+    };
+    let name = match length {
+        0 => None,
+        1..=NAME_ROOM => {
+            // SAFETY: the kernel passes that many bytes of its own, which stay during the call.
+            let name = unsafe { std::slice::from_raw_parts(name, length as usize) };
+            std::str::from_utf8(name).ok()
+        }
+        _ => None,
+    };
+    // One that goes by what no program has is not known here: it is no process without a name.
+    if name.is_none() && length != 0 {
+        return 0;
+    }
+    u64::from(spaces.begins(space, maker, name))
+}
+}
+
+kernel_abi! {
+fn space_waits(maker: u64) {
+    if let (Some(spaces), Some(maker)) = (spaces(), maker.checked_sub(1)) {
+        spaces.waits(maker);
+    }
+}
+}
+
+/// The host's memory runs `low`, or does no more ([`Spaces::memory_low`]).
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+pub(crate) fn memory_low(low: bool) {
+    if let Some(spaces) = spaces() {
+        spaces.memory_low(low);
+    }
+}
+
 /// The interrupt that tells the kernel that queues of closed spaces are its own again
 /// ([`queues_free`]). Its first processor takes it.
 const IRQ_QUEUE: u64 = 131072;
@@ -3516,6 +3610,11 @@ pub(crate) fn stands_still(processor: usize, word: u64, interrupts: u64, time: D
             time.as_secs(),
             wait.says()
         );
+        // After the line, which is there whatever comes of this.
+        let known = spaces().map_or_else(String::new, |spaces| spaces.silent(process));
+        if !known.is_empty() {
+            eprintln!("hosted: of the host process {process}: {known}");
+        }
     }
 }
 
@@ -3614,6 +3713,9 @@ fn processor_start(processor: u64, entry: u64) -> u64 {
     if table == 0 || processor == 0 || processor >= count as u64 {
         return 0;
     }
+    if let Some(time) = time() {
+        time.works(true);
+    }
     let spawned = std::thread::Builder::new()
         .name(format!("kernel processor {processor}"))
         .spawn(move || {
@@ -3635,7 +3737,12 @@ fn processor_start(processor: u64, entry: u64) -> u64 {
             processor_threads().push(thread);
             1
         }
-        Err(_) => 0,
+        Err(_) => {
+            if let Some(time) = time() {
+                time.works(false);
+            }
+            0
+        }
     }
 }
 }
@@ -4113,6 +4220,7 @@ fn run_from(
         Ordering::Release,
     );
     let table = host_table! {
+        localhost: options.localhost.is_some().into(),
         memory_base: address,
         memory_size: memory.len(),
         vmalloc_start: mapped.window.address() as u64,
@@ -4163,7 +4271,8 @@ fn run_from(
     let links = match options.listening {
         Some(told) => links.with_listening(told),
         None => links,
-    };
+    }
+    .with_localhost(options.localhost);
     LINKS.store(std::ptr::from_ref(&links).cast_mut(), Ordering::Release);
     let networks = Networks::with_own(
         {
@@ -4190,6 +4299,10 @@ fn run_from(
     spaces.on_free_queue(Box::new({
         let time = time.share();
         move || time.raise(0, IRQ_QUEUE)
+    }));
+    spaces.on_named(Box::new({
+        let time = time.share();
+        move || time.raise(0, IRQ_PROGRAM)
     }));
     spaces.on_ended(Box::new({
         let time = time.share();

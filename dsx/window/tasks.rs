@@ -130,6 +130,10 @@ pub struct OverlayWindow {
     /// keeps stopping): that task. Its window owns the overlay's window, which is modal to it.
     /// 0 for an app's overlay and a system dialog about no task, which opens on its own.
     pub owner_task_id: i32,
+    /// Whether the window is a dialog of the system rather than an app's overlay. Its window is
+    /// an ordinary one that others may cover, not one that stays above them
+    /// ([`crate::compositor::overlay_windows::stays_on_top`]).
+    pub system_dialog: bool,
 }
 
 /// The first ID the guest gives an app overlay window. The guest's task IDs stay far below it.

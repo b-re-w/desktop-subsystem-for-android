@@ -304,6 +304,16 @@ impl AddressSpace {
         self.runs.pages()
     }
 
+    /// How many ranges the attached pages lie in: each is a record this process keeps.
+    pub fn ranges(&self) -> usize {
+        self.runs.count()
+    }
+
+    /// How many bytes of this process's memory the records of them take.
+    pub fn range_bytes(&self) -> usize {
+        self.runs.bytes()
+    }
+
     /// How many views of files this process has.
     pub fn file_views(&self) -> usize {
         self.views.len()
@@ -798,16 +808,18 @@ impl AddressSpace {
     /// goes on reading and writing the pages of the next program there.
     pub fn clear<T: Attach>(&mut self, to: &T) -> Result<(), T::Error> {
         let attached = self.runs.take_all();
-        for (&start, run) in &attached {
+        for (start, run) in attached.all() {
             to.detach(start, run.pages * PAGE)?;
         }
         self.settle(to)?;
-        for run in attached.values().filter(|run| run.from == Source::Pool) {
+        let of_pool: Vec<(u64, Run)> = (attached.all())
+            .filter(|(_, run)| run.from == Source::Pool)
+            .collect();
+        for (_, run) in &of_pool {
             self.pool.let_go(run.at, run.pages * PAGE);
         }
         self.in_pieces.clear();
-        let attached: Vec<(u64, Run)> = attached.into_iter().collect();
-        self.idle(to, &attached)?;
+        self.idle(to, &of_pool)?;
         // Also those that were named already: the queue they were named in is read no more.
         #[cfg(windows)]
         self.changed.extend(self.pool.given());

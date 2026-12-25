@@ -48,21 +48,21 @@ INTENT D1의 구조(커널 프로세스와 앱별 격리 칸)를 이 순서로 �
 |---|---|---|---|---|
 | 0 | 기준선 재기 | 세 값은 Windows `arch/`를 만들기 전에 지금 DSA에서 먼저 잴 수 있다. 쉬는 Android가 건드리는 메모리, 초당 시스템 콜 수, CTS 기준 통과율이다. 여기에 WHP exit 왕복 시간을 더한다. 지금 VM 구조의 값(앱 없음 292~422 MiB, FLO 하나 1,220 MiB, 쉬는 동안 초당 시스템 콜 113번, binder 트랜잭션 초당 약 61번)은 RESEARCH R81, R100에 있다 | 네 값이 측정 환경과 함께 RESEARCH에 있다. FLO를 쓸 때의 초당 시스템 콜 수와 WHP exit 왕복 시간으로 시스템 콜 비용을 계산해 RESEARCH에 적는다 | INTENT D1, D8, SPEC NFR-1, FR-48 |
 | 1 | 정책을 core로 모으기 | 끝났다(2026-12-14 확인). ARCHITECTURE §4의 20단계 가운데 19개가 끝났고, 남은 단계 4는 VM 구조만의 일이라 `preview`의 몫이다 | 끝남 | INTENT D13, ARCHITECTURE §4 |
-| 2 | 코드를 `dsx/`와 `subsystems/dsa/`로 옮기기 | 아래 "작업 계획"의 트랙 A | `dsx/`가 DSA 없이 빌드되고, `dsa/`에 VM 구조의 코드만 남는다 | INTENT D34, SPEC NFR-12, ARCHITECTURE §1 |
-| 3 | 커널 `arch/` | 커널 소스에서 `arch/` 하나만 새로 만들고 나머지(VFS, binder, SELinux, 네트워크, 스케줄러, 메모리 관리)는 진짜를 그대로 쓴다. UML 방식을 따르고, 페이지 표 대신 WHP 격리 칸에 메모리를 붙이는 호출로 바꾼다. 커널은 SMP로 모든 CPU에서 동시에 돈다. | `dsa-kernel.exe`가 커널을 시작하고, 커널 프로세스가 둘 이상의 CPU에서 동시에 시스템 콜을 처리한다 | INTENT D1, D2, SPEC FR-48 |
-| 4 | 격리 칸과 시스템 콜 전달 | `dsx/syscall/`을 처음부터 여기에 만든다. Android 프로세스마다 호스트 프로세스 하나와 WHP 격리 칸 하나. `syscall` 명령이 그대로 걸려 커널 프로세스로 간다. vDSO의 시간은 격리 칸 안에서 끝낸다 | 고치지 않은 x86_64 바이너리의 `syscall`이 빠짐없이 커널 프로세스에 닿고, 격리 칸 밖 메모리와 Windows API에 닿지 못한다. WHP exit 왕복 시간을 이 구현으로 다시 잰다 | INTENT D1, D12, SPEC FR-48, FR-52 |
-| 5 | fork (위험 1) | 진짜 커널이 COW를 결정하고, `arch/`는 공유 메모리 구역을 두 격리 칸에 읽기 전용으로 붙였다가 쓰기가 일어난 페이지만 나눈다. zygote는 fork를 자주 하므로, 격리 칸에 메모리를 붙이고 떼는 비용이 충분히 빠른지가 핵심 질문이다 | COW 정확성 시험이 통과하고, fork 한 번의 시간과 나뉘는 페이지 수, 앱 시작 시간을 기록한다 | INTENT D1, SPEC FR-48 |
+| 2 | 코드를 `dsx/`와 `subsystems/dsa/`로 옮기기 | 아래 "작업 계획"의 트랙 A | `dsx/`가 DSA 없이 빌드되고, `dsa/`에 VM 구조의 코드만 남는다 | INTENT D34, SPEC X-FR-19, ARCHITECTURE §1 |
+| 3 | 커널 `arch/` | 커널 소스에서 `arch/` 하나만 새로 만들고 나머지(VFS, binder, SELinux, 네트워크, 스케줄러, 메모리 관리)는 진짜를 그대로 쓴다. UML 방식을 따르고, 페이지 표 대신 WHP 격리 칸에 메모리를 붙이는 호출로 바꾼다. 커널은 SMP로 모든 CPU에서 동시에 돈다. | `dsa-kernel.exe`가 커널을 시작하고, 커널 프로세스가 둘 이상의 CPU에서 동시에 시스템 콜을 처리한다 | INTENT D1, D2, SPEC X-FR-1, X-FR-15, FR-48 |
+| 4 | 격리 칸과 시스템 콜 전달 | `dsx/syscall/`을 처음부터 여기에 만든다. Android 프로세스마다 호스트 프로세스 하나와 WHP 격리 칸 하나. `syscall` 명령이 그대로 걸려 커널 프로세스로 간다. vDSO의 시간은 격리 칸 안에서 끝낸다 | 고치지 않은 x86_64 바이너리의 `syscall`이 빠짐없이 커널 프로세스에 닿고, 격리 칸 밖 메모리와 Windows API에 닿지 못한다. WHP exit 왕복 시간을 이 구현으로 다시 잰다 | INTENT D1, D12, SPEC X-FR-2, FR-48, FR-52 |
+| 5 | fork (위험 1) | 진짜 커널이 COW를 결정하고, `arch/`는 공유 메모리 구역을 두 격리 칸에 읽기 전용으로 붙였다가 쓰기가 일어난 페이지만 나눈다. zygote는 fork를 자주 하므로, 격리 칸에 메모리를 붙이고 떼는 비용이 충분히 빠른지가 핵심 질문이다 | COW 정확성 시험이 통과하고, fork 한 번의 시간과 나뉘는 페이지 수, 앱 시작 시간을 기록한다 | INTENT D1, SPEC X-FR-3, FR-48 |
 | 6 | binder와 커널 정확성 (위험 2, 3) | binder의 메모리 매핑, 시그널, `futex`, `ptrace` | binder 왕복 지연과 `mmap` 비용을 기록하고, 시그널, `futex`, `ptrace`의 동작 시험이 통과한다 | INTENT D1 |
-| 7 | 파일 (위험 4) | 커널의 파일 시스템이 호스트 파일 위에서 호스트의 캐시를 쓴다. 캐시는 하나. 시스템 이미지와 `/data`의 모양은 INTENT D11에 있다 | `/data`의 쓰기 순서, `fsync`, 갑작스러운 종료 뒤 상태의 시험이 통과하고, 큰 파일을 읽어도 익명 메모리가 늘지 않는다 | INTENT D11, SPEC FR-51, NFR-9 |
-| 8 | 서비스 | Android의 `init`이 서비스를 켜고 끈다. Windows 서비스는 `dsa-hostd` 하나이고 Android 프로세스는 그 잡 오브젝트 안에 있다. 프로세스 상태를 Windows 우선순위로 잇고, lazy HAL과 lazy binder 서비스를 늘린다 | 작업 관리자에 서비스와 앱마다 프로세스가 보이고, `dsa-hostd`를 끝내면 남는 프로세스가 없으며, 우선순위가 상태 바뀜 이벤트로 바뀐다 | INTENT D9, D10, SPEC FR-2, FR-44 |
+| 7 | 파일 (위험 4) | 커널의 파일 시스템이 호스트 파일 위에서 호스트의 캐시를 쓴다. 캐시는 하나. 시스템 이미지와 `/data`의 모양은 INTENT D11에 있다 | `/data`의 쓰기 순서, `fsync`, 갑작스러운 종료 뒤 상태의 시험이 통과하고, 큰 파일을 읽어도 익명 메모리가 늘지 않는다 | INTENT D11, SPEC X-FR-6, X-NFR-9, FR-51, NFR-9 |
+| 8 | 서비스 | Android의 `init`이 서비스를 켜고 끈다. Windows 서비스는 `dsa-hostd` 하나이고 Android 프로세스는 그 잡 오브젝트 안에 있다. 프로세스 상태를 Windows 우선순위로 잇고, lazy HAL과 lazy binder 서비스를 늘린다 | 작업 관리자에 서비스와 앱마다 프로세스가 보이고, `dsa-hostd`를 끝내면 남는 프로세스가 없으며, 우선순위가 상태 바뀜 이벤트로 바뀐다 | INTENT D9, D10, SPEC X-FR-17, FR-2, FR-44 |
 | 9 | HAL과 장치 | 장치 일은 커널 프로세스가 호스트 API로 직접 한다. 가상 장치와 VM 소켓이 없다. 네트워크, 파일 공유, USB, 소리, 카메라, 위치, 동영상 코덱을 지금 구현에서 바꾼다(SPEC 각 항목의 "지금 구현과의 차이") | SPEC FR-26, FR-28, FR-29, PR-4의 수용 기준이 새 구조에서 통과하고, 장치는 앱이 열 때 열고 닫을 때 놓는다 | INTENT D5, SPEC FR-26, FR-28, FR-29, PR-4, PR-7 |
 | 10 | 창과 그래픽 | 앱마다 호스트 창 하나. 합성기와 렌더러가 제어와 그래픽 스트림을 커널 프로세스와 직접 잇는다. Vulkan 원격의 전송을 커널 프로세스 안의 연결에 맞춘다 | SPEC FR-3, FR-4, PR-1, PR-3의 수용 기준이 통과하고, 창 동작을 1.0.0과 비교한 캡처가 있다 | INTENT D3, D4, D23, SPEC FR-3, PR-1, PR-3 |
-| 11 | 메모리 확인 (위험 5) | 앱이 없을 때와 FLO를 띄웠을 때의 실제 RAM을 잰다. 남은 측정: 커널 프로세스의 실제 크기, 호스트가 건드리지 않은 페이지를 내보내는 속도, 앱이 떠 있을 때의 값 | 앱이 없을 때 100 MiB 미만(NFR-1). 아니면 깨어남과 건드리는 범위를 줄이는 일(INTENT D8의 방법)을 이 단계에서 한다 | INTENT D8, SPEC NFR-1, NFR-2 |
-| 12 | 다른 호스트 | macOS(Hypervisor.framework 격리 칸), Linux(통과), 그리고 WebAssembly(wasm 커널), Android(통과), iOS(네이티브 앱 안의 WebAssembly 호스트) 순서(INTENT D40. 순서는 일정이고 core의 설계를 바꾸지 않는다). Windows의 구현에서 OS 중립 부분을 core로 옮긴 뒤 부른다 | SPEC FR-49, FR-50의 수용 기준 | INTENT D1, D13, SPEC FR-49, FR-50 |
+| 11 | 메모리 확인 (위험 5) | 앱이 없을 때와 FLO를 띄웠을 때의 실제 RAM을 잰다. 남은 측정: 커널 프로세스의 실제 크기, 호스트가 건드리지 않은 페이지를 내보내는 속도, 앱이 떠 있을 때의 값 | 앱이 없을 때 100 MiB 미만(X-NFR-5). 아니면 깨어남과 건드리는 범위를 줄이는 일(INTENT D8의 방법)을 이 단계에서 한다 | INTENT D8, SPEC X-NFR-5, X-FR-5, NFR-1, NFR-2 |
+| 12 | 다른 호스트 | macOS(Hypervisor.framework 격리 칸), Linux(통과), 그리고 WebAssembly(wasm 커널), Android(통과), iOS(네이티브 앱 안의 WebAssembly 호스트) 순서(INTENT D40. 순서는 일정이고 core의 설계를 바꾸지 않는다). Windows의 구현에서 OS 중립 부분을 core로 옮긴 뒤 부른다 | SPEC X-FR-4, FR-49, FR-50의 수용 기준 | INTENT D1, D13, SPEC X-FR-4, FR-49, FR-50 |
 
 단계를 막는 질문: 단계 12는 Q25다. 질문은 아래 "정해 주셔야 할 것"에 있다.
 
-같은 단계 안에서도 시험 순서는 위험 1부터 5까지의 순서를 지킨다. AI 에이전트(FR-45)는 아래 트랙 B의 B11이다. 터미널(FR-46)은 아래 트랙 B의 B12다. 서명할 수 있는 배포물(NFR-11)은 단계 8 이후 어느 때든 할 수 있고, NFR-11의 규칙은 단계 3부터 모든 코드가 지킨다.
+같은 단계 안에서도 시험 순서는 위험 1부터 5까지의 순서를 지킨다. AI 에이전트(FR-45)는 아래 트랙 B의 B11이다. 터미널(FR-46)은 아래 트랙 B의 B12다. 서명할 수 있는 배포물(X-NFR-4, NFR-11)은 단계 8 이후 어느 때든 할 수 있고, X-NFR-4의 규칙은 단계 3부터 모든 코드가 지킨다.
 
 ### 작업 계획: `dsx/` 코어로 나누기와 새 구조 쓰기 (2026-12-14 시작)
 
@@ -80,15 +80,19 @@ INTENT D1의 구조(커널 프로세스와 앱별 격리 칸)를 이 순서로 �
 | B1, B2 | 코드가 들어갔다(PR 1784, 1796, 1816). 실제 RAM은 B9에서 잰다 |
 | B3, B7 | 코드가 들어갔다(PR 1812). 파일의 작은 쓰기를 쪽마다 한 번만 쓰고, 끝난 앱의 메모리가 사라진 자리를 0으로 읽지 않게 고쳤다(PR 2075, 2026-12-25). 앱 시작 시간과 메모리는 PC에서 재지 않았다. 커널 경로의 부팅이 이 모양을 쓰게 하는 일은 B8에 있다. VM 사용자의 `/data` 옮기기는 `develop`에 두지 않고 v1의 마지막 판으로 간다(아래 V1) |
 | B4, B5, B6 | 코드가 들어갔다(B4: PR 1772~1799, 1869, 1871, 1951. B5: PR 1815, 1821. B6: PR 1811, 1875). VPN 시험(FR-28)은 처음에 시험이 돌지 않는 커널에서 결과를 찾았고 PR 1955에서 고쳤다. 고친 시험은 CI에서 통과했다(2026-12-23, 실행 51253260251). 실제 VPN 앱과 탐색기의 `\\dsx`는 PC에서 확인하지 않았다. 와이파이의 이름, 신호, 요금제는 호스트의 연결을 그대로 보인다(PR 2065, 2026-12-25). CI의 기기는 모두 유선이라 와이파이에 연결된 PC에서는 확인하지 않았다 |
-| B8 | 병합했다(2026-12-25, PR 2061과 PR 2063). Windows와 macOS에서 Android의 커널은 호스트의 프로그램 하나로만 돌고 VM이 없다. 소유자의 PC에서 설정 앱 창의 최대화, 복원, 가장자리 끌기, 모니터 사이 이동, 스냅을 배율 200%와 125%인 모니터에서 찍었다. 창 안에 빈 곳이나 늘어난 그림이 없고 놓은 크기가 그대로 남는다. 새 크기의 프레임을 기다린 시간은 중앙값 154 ms, 95% 852 ms(96번)다. 1.x의 기록은 날짜마다 중앙값 139~1,020 ms다. FR-4의 95% 200 ms는 둘 다 넘으며, 에이전트 쪽의 수정(`feat/agent-resize-reads`)은 아직 병합하지 않았다. 남은 것: Windows ARM64 PC, 실제 Mac |
-| B9 | 진행 중. 소유자의 PC에서 앱 없이 쉴 때 `dsa memory`가 부팅 13분 뒤 632 MiB, 한 시간 뒤 510 MiB(전용 204, 공유 305)다(2026-12-25, `feat/pc-next3`). NFR-1의 100 MiB에는 아직 멀다. 소유자 결정(2026-12-24): 앱이 없을 때도 떠 있는 예제와 가상 기기용 프로그램 9개(`pmgd`, 오디오 매개변수 예제, `rpmb_dev.test.system`, `tombstone_transmit`, motioncontext, authgraph, secretkeeper, `socket_vsock_proxy`, `suspend_blocker`, 합쳐 약 17.7 MiB)를 이미지에서 뺀다. `feat/example-services`의 이미지 시험은 통과했고(실행 51568940393), PC에서 소리, adb, 절전을 확인한 뒤 병합한다 |
-| B11, B12 | 코드 검토가 끝났고 CI 시험 중이다(2026-12-25). B11은 PR 1953이고, 소유자 결정(2026-12-23, INTENT D36)대로 앱을 MCP 연결에서 지정한다. FR-45의 수용 기준은 아직 실제 앱으로 확인하지 않았다. B12는 PR 1960이고, DSL 쪽의 DSX PR 358과 함께 들어가야 한다. 둘 다 B8 뒤에 병합한다 |
-| B13, B14 | 코드가 들어갔다(B13: PR 1919, B14: PR 1923). 바뀐 영역 전달(FR-59)도 들어갔다(PR 1920, 1922, 1924). 모두 PC에서 재지 않았고 창은 1.0.0 캡처와 비교하지 않았다 |
+| B8 | 병합했다(2026-12-25, PR 2061과 PR 2063). Windows와 macOS에서 Android의 커널은 호스트의 프로그램 하나로만 돌고 VM이 없다. 소유자의 PC에서 설정 앱 창의 최대화, 복원, 가장자리 끌기, 모니터 사이 이동, 스냅을 배율 200%와 125%인 모니터에서 찍었다. 창 안에 빈 곳이나 늘어난 그림이 없고 놓은 크기가 그대로 남는다. 새 크기의 프레임을 기다린 시간은 가장자리 끌기만 보면 중앙값 153 ms, 95% 199.6 ms(62번)로 FR-4의 95% 200 ms에 거의 닿아 있다. 모니터 사이 이동은 중앙값 239 ms, 95% 1,254 ms(31번)다. 이 가운데 놓은 뒤 300 ms 넘게 걸린 이동 다섯 번은 원인을 모른다. 이 기다림을 줄이는 수정은 `feat/drag-latency`와 `feat/drag-one-wait`에서 만들고 있다. 1.0.0은 같은 방법으로 재지 않았으므로 다음 PC 측정에서 함께 잰다. 남은 것: Windows ARM64 PC, 실제 Mac |
+| B9 | 진행 중. 소유자의 PC에서 앱 없이 쉴 때 `dsa memory`가 부팅 13분 뒤 632 MiB, 한 시간 뒤 510 MiB(전용 204, 공유 305)다(2026-12-25, `feat/pc-next3`). X-NFR-5의 100 MiB에는 아직 멀다. 같은 날 RAM에 있던 양은 189~285 MiB이고, Windows가 디스크로 옮긴 것까지 합하면 약 560 MiB다. 560 가운데 Android 자신이 203, 커널이 204, `dsa-process` 자신이 약 83, Android의 파일이 62다. 커널은 호환 계층처럼 티가 나지 않을 만큼 작아야 한다(2026-12-25 소유자 결정). 줄이는 일은 `feat/kernel-memory`, `feat/kernel-fixed-memory`, `feat/process-own-memory`와 PR 2096~2101에 나뉘어 있고, 다음 빌드를 PC에서 재어 확인한다. 앞으로 메모리는 RAM에 있는 양, 디스크로 옮긴 것까지 합한 양, 커밋에서 차지하는 양을 함께 적는다. 소유자 결정(2026-12-24): 앱이 없을 때도 떠 있는 예제와 가상 기기용 프로그램 9개(`pmgd`, 오디오 매개변수 예제, `rpmb_dev.test.system`, `tombstone_transmit`, motioncontext, authgraph, secretkeeper, `socket_vsock_proxy`, `suspend_blocker`, 합쳐 약 17.7 MiB)를 이미지에서 뺀다. `feat/example-services`의 이미지 시험은 통과했고(실행 51568940393), PC에서 소리, adb, 절전을 확인한 뒤 병합한다 |
+| B11, B12 | 코드 검토가 끝났다. `develop`과 충돌이 있어 합친 뒤 다시 시험한다(2026-12-25). B11은 PR 1953이고, 소유자 결정(2026-12-23, INTENT D36)대로 앱을 MCP 연결에서 지정한다. FR-45의 수용 기준은 아직 실제 앱으로 확인하지 않았다. B12는 PR 1960이고, DSL 쪽의 DSX PR 358과 함께 들어가야 한다. 둘 다 B8 뒤에 병합한다 |
+| B13, B14 | 코드가 들어갔다(B13: PR 1919, B14: PR 1923). 바뀐 영역 전달(X-FR-26)도 들어갔다(PR 1920, 1922, 1924). 모두 PC에서 재지 않았고 창은 1.0.0 캡처와 비교하지 않았다 |
 | B15 | 코드가 들어갔다(PR 1988, 2026-12-23). CI의 Windows x64에서 시각 읽기가 시스템 콜 17,770 ns에서 398 ns가 됐다(R153). arm64의 게스트와 소유자의 PC, 절전에서 깨어난 뒤는 확인하지 않았다 |
 | B10 | **Linux**: 병합했다(2026-12-25, PR 2071과 PR 2073). Linux x86_64와 arm64에서 Android의 커널이 호스트의 프로그램으로 돌고, Android 16과 17이 부팅해 앱 화면을 보인다(실행 51705320567). 커널의 전체 시험과 Android 기능 확인 14가지도 여기서 돈다(기능 확인은 x86_64). Linux의 VM 코드는 옛 경로를 뗐고(PR 2064), 지우는 일은 PR 2067에 남아 있다. Linux 릴리스는 B16이 들어간 뒤에 낸다. 실제 Linux PC, GPU가 있는 Linux PC에서는 확인하지 않았다. **macOS**: 격리 칸과 arm64 커널이 들어갔고(PR 1835, 1854), VM 없이 커널 프로세스로만 돈다(PR 2061). 커널은 4 KiB 쪽 그대로 돌고 커널 안 매핑만 16 KiB 단위로 맞춘다(2026-12-20 소유자 결정, R144). 공유 소켓, 포트 겹침, 답하지 않는 앱의 처리도 들어갔다(PR 2074). 실제 Mac에서는 확인하지 않았다. **WebAssembly**: 설계가 들어갔고(PR 1957, R150), 커널의 첫 빌드(PR 1980), 번역 방식의 측정(PR 1962), WebGPU 위의 Vulkan(PR 1989)은 Android의 부팅과 메모리를 마친 뒤에 잇는다 |
-| B16 | 진행 중(`feat/linux-guest-stub`). Linux 호스트의 게스트 프로세스가 게스트 커널의 메모리와 떨어져 있지 않다. 앱의 네이티브 코드가 그 메모리를 읽고 쓸 수 있다(x86_64와 arm64, R161). 이것을 막기 전에는 Linux 릴리스를 내지 않는다. 막는 길은 R161의 "나"로 정했다: 게스트 스레드는 매핑을 할 수 없고, 매핑하는 스레드를 따로 둔다. 두 프로세스로 나눈 코드를 `feat/linux-guest-stub`에 쓰고 있다. 이전 방식과 번갈아 잰 첫 값은 한가할 때 비슷하지만, 프로세서가 모두 바쁠 때 쪽의 첫 쓰기가 0.41 ms에서 2.07 ms(x86_64), 0.11 ms에서 1.88 ms(arm64)로 느리다(실행 51492077902). 커널 프로세스가 `userfaultfd`로 쪽을 직접 넣게 바꾼 뒤 바쁠 때의 첫 쓰기는 68.5 µs에서 455 µs(x86_64), 365 µs에서 415 µs(arm64)다(2026-12-24, 커밋 `3138d0ae7`). 그 뒤의 수정은 커널 시험을 모두 통과했다(2026-12-24, 실행 51600047771). 속도가 이전 수준인지 확인한 뒤, B8 다음에 병합한다. 병합 전에 확인할 것은 넷이다. Linux에서 Android의 부팅(`feat/linux-android-boot`)이 `develop`에 들어간다. R161의 세 길을 게스트 프로그램의 시험으로 만들어 두 프로세서에서 실패하는 것을 본다. 변경 큐와 장부가 지금 하는 일과 각각 옮겨 갈 자리를 적는다. 이름과 프록시 찾기를 게스트 프로세스 밖으로 옮기고도 호스트가 어느 앱인지 보는 방법과 시험을 적는다(FR-28). 따로 남는 일이 둘 있다. Linux에서는 모든 게스트 프로세스가 같은 프로그램이라 호스트의 방화벽이 앱을 이름으로 나누지 못한다(FR-28). macOS는 소켓의 마지막 사용자를 커널 프로그램으로 적을 수 있어 Mac에서 확인해야 하고, 게스트가 소켓을 넘긴 뒤 동작을 바꿔 커널 프로세스를 기다리게 하는 길도 남아 있다(PR 2016의 본문) |
+| B16 | 진행 중(`feat/linux-guest-stub`). Linux 호스트의 게스트 프로세스가 게스트 커널의 메모리와 떨어져 있지 않다. 앱의 네이티브 코드가 그 메모리를 읽고 쓸 수 있다(x86_64와 arm64, R161). 이것을 막기 전에는 Linux 릴리스를 내지 않는다. 막는 길은 R161의 "나"로 정했다: 게스트 스레드는 매핑을 할 수 없고, 매핑하는 스레드를 따로 둔다. 두 프로세스로 나눈 코드를 `feat/linux-guest-stub`에 쓰고 있다. 이전 방식과 번갈아 잰 첫 값은 한가할 때 비슷하지만, 프로세서가 모두 바쁠 때 쪽의 첫 쓰기가 0.41 ms에서 2.07 ms(x86_64), 0.11 ms에서 1.88 ms(arm64)로 느리다(실행 51492077902). 커널 프로세스가 `userfaultfd`로 쪽을 직접 넣게 바꾼 뒤 바쁠 때의 첫 쓰기는 68.5 µs에서 455 µs(x86_64), 365 µs에서 415 µs(arm64)다(2026-12-24, 커밋 `3138d0ae7`). 그 뒤의 수정은 커널 시험을 모두 통과했다(2026-12-24, 실행 51600047771). `develop`과 합친 뒤 이전 방식과 다시 견준 값(2026-12-25, 실행 51773616367)은 커널이 답하는 콜이 13.9 µs에서 13.2 µs로, 프로세스 만들기가 3.74 ms에서 3.57 ms로 줄었고, 페이지를 붙이고 쓰고 떼기는 97 µs에서 119 µs로, 스레드가 도는 프로세스를 끝내기는 5.1 ms에서 5.8 ms로 늘었다. 호스트 파일을 열고 읽고 닫기는 약 46% 느리다. 이 손실을 줄인 뒤 병합한다. 병합 전에 확인할 것은 넷이다. Linux에서 Android의 부팅(`feat/linux-android-boot`)이 `develop`에 들어간다. R161의 세 길을 게스트 프로그램의 시험으로 만들어 두 프로세서에서 실패하는 것을 본다. 변경 큐와 장부가 지금 하는 일과 각각 옮겨 갈 자리를 적는다. 이름과 프록시 찾기를 게스트 프로세스 밖으로 옮기고도 호스트가 어느 앱인지 보는 방법과 시험을 적는다(FR-28). 따로 남는 일이 둘 있다. Linux에서는 모든 게스트 프로세스가 같은 프로그램이라 호스트의 방화벽이 앱을 이름으로 나누지 못한다(FR-28). macOS는 소켓의 마지막 사용자를 커널 프로그램으로 적을 수 있어 Mac에서 확인해야 하고, 게스트가 소켓을 넘긴 뒤 동작을 바꿔 커널 프로세스를 기다리게 하는 길도 남아 있다(PR 2016의 본문) |
 | B17 | 시작 전(2026-12-24 확인). 일반 USB 장치의 코드가 어느 호스트에도 없다. B8 병합과 PC 확인 뒤에 한다 |
 | B18 | 시작 전(2026-12-24 확인). 블루투스 어댑터는 Windows에만 있고 macOS와 Linux에는 없다. B8 병합과 PC 확인 뒤에 한다 |
+| B19 | 코드가 완성되어 `feat/pc-next4`에 들어 있다(2026-12-25). 다음에 시작할 프로세스를 예측해 미리 만드는 일(INTENT D44, SPEC X-FR-23)이다. core에 한 번 쓰고 DSL도 쓴다. 짧은 프로그램 50개를 차례로 시작한 시험에서 중앙값이 21~30 ms에서 13~20 ms가 됐다. 켠 것과 끈 것을 PC의 부팅과 `apt update`로 재어 시간이 줄지 않는 경우에는 쓰지 않는다. DSL에서 창 있는 앱을 여는 경우는 아직 이어지지 않았다 |
+| B20 | 진행 중(2026-12-25). 진짜 커널을 앱의 격리 칸 안에서 돌리는 일(INTENT D45, SPEC X-FR-33)이다. `feat/kernel-in-app`에서 다섯 단계로 나누어 꺼진 채로 만든다. 커널의 메모리를 앱의 칸에 붙이고 콜을 칸 안의 특권 모드로 받는 부분의 시험은 소유자의 PC에서 통과했다(커밋 `55cef8852`). 여기서 답한 것은 시험용 코드이고 진짜 커널은 아직 이 길로 돌지 않으며, 콜의 시간도 재지 않았다. 앱이 커널의 일을 하다 끝나면 커널 프로세스가 이어서 마치는 방법은 `feat/kernel-work-kept`에서 도구와 시험을 만든다. 락 없이 하는 쓰기와, 칸 밖의 일을 하다가 끝난 경우의 답이 남아 있다. 이것이 시험을 통과하기 전에는 켜지 않는다 |
+| 합본 | `feat/pc-next4`에 PC에서 잴 수정을 모았다(2026-12-25): 앱마다 이름이 다른 프로그램(FR-37), 프로세스 시작 속도, 예측기, 커널과 `dsa-process`의 메모리, 시스템 디스크를 이미지마다 한 벌만 두기, 부팅의 서비스를 나란히 시작하기, 예제 프로그램 빼기. `develop`에 병합한 뒤 PC에서 1.x와 같은 방법으로 부팅, 앱 열기, 창 크기 변경, 메모리를 재고, 1.x보다 나쁜 항목이 남으면 2.0을 내지 않는다 |
+| DSL | DSX 저장소에서 진행한다. 설치 프로그램이 들어갔다(DSX PR 384). Docker를 WSL2보다 적은 손실로 돌리는 것이 목표다(2026-12-25 소유자 결정). `feat/dsl-docker`에서 컨테이너의 네트워크를 만들고 있고, 가장 큰 숙제는 프로세스 시작 시간이다 |
 | V1a~V1d | 코드가 올라와 CI 시험 중이다(`preview`: PR 1970, 2.0 쪽의 첫 부팅 기록: PR 1971. 2026-12-23). Windows만 된다. V1e(릴리스 스크립트)는 2.0을 낼 때 한다 |
 
 작업 하나가 병합될 때마다 그 PR이 이 표를 고친다.
@@ -151,17 +155,17 @@ INTENT D1의 구조(커널 프로세스와 앱별 격리 칸)를 이 순서로 �
 | B6 커널의 남은 일 | 끝났다(PR 1811, 1875). mTHP는 꺼 둔 채로 들어갔다. 켰을 때 메모리를 얼마나 더 쓰는지는 B9에서 잰다 | 커널 시험 통과, SPEC FR-48 | 3, 6 |
 | B7 파일 일관성 | 호스트 캐시 위 `/data`의 쓰기 순서, `fsync`, 갑작스러운 종료(위험 4) | `/data` 일관성 시험 | 7 |
 | B8 서비스, 장치, 창 | `dsa-hostd`가 커널 프로세스와 Android 프로세스를 잡 오브젝트 안에서 시작한다. HAL이 `dsx/hal/`을 직접 부르고, 합성기와 렌더러가 커널 프로세스와 직접 이어진다. 여기서 VM 구조의 코드를 지운다. A3 뒤 | SPEC FR-3, FR-4, FR-26, FR-28, FR-29, PR-1, PR-3, PR-4의 수용 기준이 VM 없이 통과한다 | 8, 9, 10 |
-| B9 메모리 확인 | 앱이 없을 때와 FLO를 띄웠을 때의 실제 RAM(위험 5). Intel 드라이버가 렌더러 안에 푸는 셰이더 캐시(R138)도 여기서. B1~B3 뒤 | 앱이 없을 때 100 MiB 미만(NFR-1) | 11 |
-| B10 다른 호스트 | macOS(`compartment.macos.rs`, Hypervisor.framework), Linux와 Android(통과), WebAssembly. 호스트 시계가 바뀐 알림(Linux `TFD_TIMER_CANCEL_ON_SET`, macOS `NSSystemClockDidChangeNotification`)도 그 호스트와 함께 | SPEC FR-49, FR-50 | 12 |
+| B9 메모리 확인 | 앱이 없을 때와 FLO를 띄웠을 때의 실제 RAM(위험 5). Intel 드라이버가 렌더러 안에 푸는 셰이더 캐시(R138)도 여기서. B1~B3 뒤 | 앱이 없을 때 100 MiB 미만(X-NFR-5) | 11 |
+| B10 다른 호스트 | macOS(`compartment.macos.rs`, Hypervisor.framework), Linux와 Android(통과), WebAssembly. 호스트 시계가 바뀐 알림(Linux `TFD_TIMER_CANCEL_ON_SET`, macOS `NSSystemClockDidChangeNotification`)도 그 호스트와 함께 | SPEC X-FR-4, FR-49, FR-50 | 12 |
 | B11 AI 에이전트 | 앱 하나의 스크린샷(그 태스크의 버퍼만 읽는다. 가려진 창도 찍고, `FLAG_SECURE` 창은 검은 화면), 트리 읽기(같은 노드는 같은 id, 두 좌표계와 배율), 입력(끌기, 밀기, 여러 손가락, 마우스 이동, 휠, 오른쪽 클릭, 텍스트), 이것들을 로컬 API와 `dsa` 명령(`--json`)으로, MCP 서버(쓸 앱은 연결할 때 지정한다). 규칙은 `dsx/`에 두고 UIA(macOS는 AX) 연결만 플랫폼마다. A1, A2 뒤 | SPEC FR-45의 수용 기준 | 없음 |
 | B12 터미널 통합 | Windows Terminal의 프로필 등록(JSON 프래그먼트 확장), `dsa shell`로 열리는 게스트 셸, 설치할 때 넣고 제거할 때 지우기. 제어 채널을 쓰고 adb를 거치지 않는다. B8 뒤 | SPEC FR-46의 수용 기준 | 없음 |
-| B13 태스크 프레임을 창에 복사 없이 보이기 | 지금은 hwcomposer가 태스크의 레이어를 호스트로 보내면 렌더러(`dsa-gfx`)가 태스크마다 ColorBuffer 하나에 합성하고, 그 ColorBuffer를 공유 텍스처로 창 호스트에 넘긴다. 창 호스트는 공유 텍스처를 자기 스왑체인에 GPU로 한 번 더 복사한 뒤 present한다("창 호스트가 공유 텍스처에서 복사를 끝냈다는 답"은 RESEARCH의 "앱이 프레임을 끝낸 뒤 화면에 닿기까지 (FR-5)" 절, `subsystems/dsa/guest/hwcomposer/src/task_composer.cpp`의 "the host was still copying its last frame out of this ColorBuffer into its window"). 창마다 스왑체인 버퍼 2~3개(1024x1536 창이면 12~18 MiB)가 따로 있다(RESEARCH 메모리 조사 6번, "바꿀 것을 찾지 못했다"). 할 일: 프레임마다의 GPU 복사 한 번과 창마다의 스왑체인 버퍼를 없앤다(SPEC FR-58). Windows는 Composition Swapchain API다. 창 관리자가 태스크의 텍스처(창마다 최대 셋을 돌려 쓴다)를 `IPresentationManager::AddBufferFromResource`로 올리고, 창 호스트가 보이는 표면 핸들에 그 텍스처 자체를 present한다. 렌더러는 버퍼의 available 이벤트가 온 텍스처에만 쓴다. `IsPresentationSupported`가 거짓이거나 등록이 거부되면 지금의 스왑체인 복사로 되돌아간다. `CreateSwapChainForCompositionSurfaceHandle`로 렌더러가 직접 그리는 길은 쓰지 않는다: 렌더러는 Vulkan(gfxstream)으로 그리고, 그 스왑체인의 버퍼는 공유할 수 없어 Vulkan이 들여올 수 없다. macOS는 창의 레이어가 렌더러의 IOSurface를 `contents`로 직접 보인다. Linux는 이미 dma-buf를 Wayland `zwp_linux_dmabuf_v1`로, X11 picture-in-picture는 DRI3 pixmap으로 넘겨 복사가 없다. 정책은 core에 두고 표면 연결만 플랫폼 파일에 둔다. 지킬 것: 렌더러가 죽어도 창은 마지막 화면을 보인다(INTENT D29), 크기 변경과 창 동작(AGENTS "Window behaviour changes": 한 번에 에이전트 하나, 1.0.0 기준 비교), GPU 리셋 복구(INTENT D28). B8 뒤 | 프레임당 GPU 시간과 창당 GPU 메모리를 바꾸기 전후로 재어 기록한다. 창당 스왑체인 버퍼가 없어지고, 위의 지킬 것이 PC에서 1.0.0과 같다 | 없음 |
-| B14 게스트 vsync를 호스트 화면에 맞추기 | 게스트 디스플레이에는 하드웨어가 없어 hwcomposer의 타이머(`vsync_thread.cpp`)가 vsync를 대신하고, 그 위상은 호스트 모니터의 수직 귀선과 무관하다. 앱의 프레임이 호스트 합성기의 마감 직후에 닿으면 한 주기를 더 기다린다. 할 일: 호스트가 프레임을 실제로 보인 시각을 OS의 사건으로 받아 게스트 타이머의 위상을 맞춘다(SPEC FR-60). Windows는 present 통계(DXGI `SyncQPCTime`과 `SyncRefreshCount`, Composition Swapchain의 표시 시각), Linux는 `wp_presentation`, macOS는 창의 `CADisplayLink`다. 기준 창 고르기와 "위상이 바뀔 때만 보내기"는 core에 둔다. 게스트는 보고 사이에 지금처럼 주기로 돈다 | PC에서 입력 추적의 `app.shown`으로 프레임 간격 분포와 입력에서 화면까지의 지연을 바꾸기 전후로 재어 기록한다 | 없음 |
+| B13 태스크 프레임을 창에 복사 없이 보이기 | 지금은 hwcomposer가 태스크의 레이어를 호스트로 보내면 렌더러(`dsa-gfx`)가 태스크마다 ColorBuffer 하나에 합성하고, 그 ColorBuffer를 공유 텍스처로 창 호스트에 넘긴다. 창 호스트는 공유 텍스처를 자기 스왑체인에 GPU로 한 번 더 복사한 뒤 present한다("창 호스트가 공유 텍스처에서 복사를 끝냈다는 답"은 RESEARCH의 "앱이 프레임을 끝낸 뒤 화면에 닿기까지 (FR-5)" 절, `subsystems/dsa/guest/hwcomposer/src/task_composer.cpp`의 "the host was still copying its last frame out of this ColorBuffer into its window"). 창마다 스왑체인 버퍼 2~3개(1024x1536 창이면 12~18 MiB)가 따로 있다(RESEARCH 메모리 조사 6번, "바꿀 것을 찾지 못했다"). 할 일: 프레임마다의 GPU 복사 한 번과 창마다의 스왑체인 버퍼를 없앤다(SPEC X-FR-25). Windows는 Composition Swapchain API다. 창 관리자가 태스크의 텍스처(창마다 최대 셋을 돌려 쓴다)를 `IPresentationManager::AddBufferFromResource`로 올리고, 창 호스트가 보이는 표면 핸들에 그 텍스처 자체를 present한다. 렌더러는 버퍼의 available 이벤트가 온 텍스처에만 쓴다. `IsPresentationSupported`가 거짓이거나 등록이 거부되면 지금의 스왑체인 복사로 되돌아간다. `CreateSwapChainForCompositionSurfaceHandle`로 렌더러가 직접 그리는 길은 쓰지 않는다: 렌더러는 Vulkan(gfxstream)으로 그리고, 그 스왑체인의 버퍼는 공유할 수 없어 Vulkan이 들여올 수 없다. macOS는 창의 레이어가 렌더러의 IOSurface를 `contents`로 직접 보인다. Linux는 이미 dma-buf를 Wayland `zwp_linux_dmabuf_v1`로, X11 picture-in-picture는 DRI3 pixmap으로 넘겨 복사가 없다. 정책은 core에 두고 표면 연결만 플랫폼 파일에 둔다. 지킬 것: 렌더러가 죽어도 창은 마지막 화면을 보인다(INTENT D29), 크기 변경과 창 동작(AGENTS "Window behaviour changes": 한 번에 에이전트 하나, 1.0.0 기준 비교), GPU 리셋 복구(INTENT D28). B8 뒤 | 프레임당 GPU 시간과 창당 GPU 메모리를 바꾸기 전후로 재어 기록한다. 창당 스왑체인 버퍼가 없어지고, 위의 지킬 것이 PC에서 1.0.0과 같다 | 없음 |
+| B14 게스트 vsync를 호스트 화면에 맞추기 | 게스트 디스플레이에는 하드웨어가 없어 hwcomposer의 타이머(`vsync_thread.cpp`)가 vsync를 대신하고, 그 위상은 호스트 모니터의 수직 귀선과 무관하다. 앱의 프레임이 호스트 합성기의 마감 직후에 닿으면 한 주기를 더 기다린다. 할 일: 호스트가 프레임을 실제로 보인 시각을 OS의 사건으로 받아 게스트 타이머의 위상을 맞춘다(SPEC X-FR-27). Windows는 present 통계(DXGI `SyncQPCTime`과 `SyncRefreshCount`, Composition Swapchain의 표시 시각), Linux는 `wp_presentation`, macOS는 창의 `CADisplayLink`다. 기준 창 고르기와 "위상이 바뀔 때만 보내기"는 core에 둔다. 게스트는 보고 사이에 지금처럼 주기로 돈다 | PC에서 입력 추적의 `app.shown`으로 프레임 간격 분포와 입력에서 화면까지의 지연을 바꾸기 전후로 재어 기록한다 | 없음 |
 | B15 시각을 격리 칸 안에서 읽기 | 지금 커널의 `arch/`에는 vDSO가 없어 앱의 `clock_gettime`이 모두 시스템 콜이고, Windows와 macOS에서는 매번 격리 칸을 나간다. 진짜 커널의 공통 vDSO를 쓰고, 시각 정보 페이지 하나를 모든 격리 칸에 읽기 전용으로 붙인다. 이것이 있으면 시간 네임스페이스(`CONFIG_TIME_NS`)도 켤 수 있다 | 게스트가 vDSO로 읽은 시각이 시스템 콜의 시각과 어긋나거나 거꾸로 가지 않고, 시스템 콜보다 싸다는 것을 커널 시험이 확인한다 | 4 |
 | B17 일반 USB 장치 | 커널 프로세스가 PC에 꽂힌 장치마다 usbfs와 같은 장치 파일을 보이고, 앱이 열 때 호스트에서 열고 닫을 때 놓는다. 꽂고 뽑는 것은 호스트의 이벤트로 안다. 권한 대화 상자는 호스트가 앱 창 위에 띄운다. Windows, macOS, Linux | SPEC FR-26의 일반 USB 장치 수용 기준(`fr26_usb_device_*`) | 9 |
 | B18 macOS와 Linux의 블루투스 | 규칙과 메시지는 Windows가 쓰는 core의 것을 그대로 쓰고 어댑터만 만든다. macOS는 CoreBluetooth와 IOBluetooth, Linux는 BlueZ D-Bus | SPEC FR-26의 `fr26_bluetooth_behaves_the_same_on_every_host` | 9 |
 
-게스트가 보는 것은 호스트 자체다(FR-54): 장치는 B8에서 맞춘다. B8은 A3이 끝나 있어야 한다.
+게스트가 보는 것은 호스트 자체다(X-FR-24): 장치는 B8에서 맞춘다. B8은 A3이 끝나 있어야 한다.
 
 #### v1의 마지막 판 (`preview-v1`)
 
@@ -190,13 +194,13 @@ INTENT D1의 구조(커널 프로세스와 앱별 격리 칸)를 이 순서로 �
 |---|---|---|---|
 | 지금 DSA의 기준값 | 새 구조를 만들기 전에 VM 구조에서 앱 없이 쉴 때, FLO를 연 때, Play 서비스가 깨어날 때의 실제 RAM(private와 PSS, 익명과 파일), 쉬는 Android가 건드리는 메모리 | 0 | INTENT D1, D8, SPEC NFR-1 |
 | 시스템 콜 비용 | WHP exit 한 번의 왕복 시간, FLO를 쓸 때의 초당 시스템 콜 수, binder `mmap`의 비용 | 0, 4, 6 | INTENT D1, RESEARCH R101 |
-| `getuid`와 `gettid` | 새 구조에서 Android와 실제 앱(FLO)을 띄워, 두 호출을 어느 프로세스와 코드가 초당 몇 번 부르는지와 CPU 몫을 잰다. 지금 값은 Android 전체의 합계뿐이다(`getuid` 초당 1,377번, `gettid` 1,134번, 계산으로 CPU 한 개의 약 1.3%). 잰 값을 소유자에게 보고하고, 격리 칸 안에서 바로 답할지 그때 다시 정한다(소유자, 2026-12-16). 바로 답하면 FR-48의 수용 기준에 예외가 생기고, 추적과 seccomp 필터가 있을 때 커널로 보내는 길이 필요하다 | 11 | RESEARCH R103, R129, SPEC FR-48 |
+| `getuid`와 `gettid` | 새 구조에서 Android와 실제 앱(FLO)을 띄워, 두 호출을 어느 프로세스와 코드가 초당 몇 번 부르는지와 CPU 몫을 잰다. 지금 값은 Android 전체의 합계뿐이다(`getuid` 초당 1,377번, `gettid` 1,134번, 계산으로 CPU 한 개의 약 1.3%). 잰 값을 소유자에게 보고하고, 격리 칸 안에서 바로 답할지 그때 다시 정한다(소유자, 2026-12-16). 바로 답하면 X-FR-2의 수용 기준에 예외가 생기고, 추적과 seccomp 필터가 있을 때 커널로 보내는 길이 필요하다 | 11 | RESEARCH R103, R129, SPEC FR-48 |
 | 호환성 | CTS 기준 통과율을 VM 구조와 견준다 | 0, 4 | INTENT D1, SPEC FR-48 |
 | zygote fork | fork 한 번의 시간과 COW로 나뉘는 페이지 수, 앱 시작 시간 | 5 | INTENT D1 |
 | 커널 정확성 | 시그널, `futex`, `ptrace`의 동작 | 6 | INTENT D1 |
 | 파일 일관성 | 호스트 캐시 위 `/data`의 쓰기 순서, `fsync`, 갑작스러운 종료 뒤 상태 | 7 | INTENT D11 |
 | 백그라운드 깨어남 | 쉬는 동안 깨어나는 프로세스와 횟수, 그 CPU와 메모리 비용 | 8, 11 | INTENT D7, D9 |
-| 쉴 때 RAM | 앱 없이 100 MiB 미만인지, FLO를 연 때의 값, 커널 프로세스의 실제 크기(지금 VM 커널은 회수 불가 slab 77, 페이지 표 28, vmalloc 41 MiB), 건드리지 않은 페이지를 내보내는 속도 | 11 | SPEC NFR-1 |
+| 쉴 때 RAM | 앱 없이 100 MiB 미만인지, FLO를 연 때의 값, 커널 프로세스의 실제 크기(지금 VM 커널은 회수 불가 slab 77, 페이지 표 28, vmalloc 41 MiB), 건드리지 않은 페이지를 내보내는 속도 | 11 | SPEC X-NFR-5 |
 
 ### 다시 확인할 것
 
@@ -228,7 +232,7 @@ INTENT D1의 구조(커널 프로세스와 앱별 격리 칸)를 이 순서로 �
 | Linux 호스트 | 개발 중, 출시 전. macOS 다음이다 | INTENT D13, CHANGELOG 1.1.0 |
 | macOS와 Linux 패키징과 업데이트 | 명세는 있고 출시 전 | SPEC FR-15 |
 | macOS에서 빠진 기능 | 별도 PR로 채운다 | ARCHITECTURE V7 |
-| Android, WebAssembly 호스트 | 호스트로 정했다(2026-12-13). Android 호스트는 게스트 커널과 통과, WebAssembly는 wasm으로 빌드한 커널이다. 탭이 닫히면 꺼지고 열려 있는 동안 항상 켜져 있다(2026-12-21). 구현 전. 순서는 WebAssembly, Android, iOS(위 단계 12) | INTENT D1, D12, D40, SPEC FR-49, FR-50 |
+| Android, WebAssembly 호스트 | 호스트로 정했다(2026-12-13). Android 호스트는 게스트 커널과 통과, WebAssembly는 wasm으로 빌드한 커널이다. 탭이 닫히면 꺼지고 열려 있는 동안 항상 켜져 있다(2026-12-21). 구현 전. 순서는 WebAssembly, Android, iOS(위 단계 12) | INTENT D1, D12, D40, SPEC X-FR-4, FR-49, FR-50 |
 | iOS 호스트 | 정했다(2026-12-21): WebAssembly 호스트를 네이티브 앱(WKWebView) 안에서 돌리고 태스크 하나를 앱 하나처럼 보인다. 사이드로딩 JIT 판과 원격 모양은 하지 않는다. 구현 전 | INTENT D40, SPEC FR-50, RESEARCH R76, R146 |
 
 ## 나중으로 미룬 일
@@ -236,9 +240,9 @@ INTENT D1의 구조(커널 프로세스와 앱별 격리 칸)를 이 순서로 �
 | 항목 | 시작 조건 | 근거 |
 |---|---|---|
 | 폰 VM 백엔드 (옛 M10) | 하지 않는다. 새 구조에는 VM이 없다(2026-12-21 소유자 결정, INTENT D40) | INTENT_legacy D26, SPEC_legacy FR-33, RESEARCH R21 |
-| 공유 메모리의 다음 대상 | 카메라 프레임, 큰 클립보드와 끌어 놓기 파일, 오디오 버퍼. 소유자 합의 뒤 | SPEC PR-7 |
+| 공유 메모리의 다음 대상 | 카메라 프레임, 큰 클립보드와 끌어 놓기 파일, 오디오 버퍼. 소유자 합의 뒤 | SPEC X-FR-31 |
 | HWUI Skia 명령 원격 | 선택적 개선 | INTENT D4 |
-| `dxil.dll` 배포 | 소유자가 오픈 소스 구성의 예외를 허락할 때 | INTENT D4, NFR-7 |
+| `dxil.dll` 배포 | 소유자가 오픈 소스 구성의 예외를 허락할 때 | INTENT D4, X-NFR-6 |
 | winget과 Microsoft Store 배포, 릴리스 코드 서명 | 소유자가 다시 시작할 때. 서명 공급자(Q7)부터 정한다 | SPEC FR-37, RESEARCH R74 |
 | Linux 패키지 저장소(apt, dnf) 공개 | 소유자가 다시 시작할 때. 서명 키 시크릿 `DSA_REPO_GPG_KEY`를 넣는 것부터 한다. GitHub Pages는 이미 https다. 그때까지 Linux 패키지는 저장소를 등록하지 않고, 새 버전은 릴리스에서 받는다 | INTENT D22, SPEC FR-15 |
 | 옮긴 디스크의 `/data` 줄이기 | 볼륨 크기로 커진 1.1.0 이전 디스크의 그룹 메모리(약 1 MiB)와 비트맵 캐시가 문제로 재어질 때. 오프라인 `resize2fs`와 undo 파일 | INTENT_legacy D31, SPEC_legacy NFR-9, RESEARCH R78 |
@@ -255,7 +259,7 @@ INTENT D1의 구조(커널 프로세스와 앱별 격리 칸)를 이 순서로 �
 | Q4 | Google 서비스 대안(microG)을 선택지로 줄지. Play 설치 도구(FR-32)와 대체 스토어(FR-41)는 이미 있다 | SPEC FR-32, FR-41 |
 | Q7 | 코드 서명 인증서의 신청. 방식과 위치는 정했다(FR-37). 인증서는 SignPath Foundation으로 정했고 아직 신청하지 않았다. 신청 전에 할 일: 코드 서명 정책 페이지 | SPEC FR-37, RESEARCH R74 |
 | Q8 | 파일 공유의 macOS와 Linux 수용 기준 | SPEC FR-29 |
-| Q9 | 공유 메모리의 다음 대상과 순서 | SPEC PR-7 |
+| Q9 | 공유 메모리의 다음 대상과 순서 | SPEC X-FR-31 |
 | Q10 | 이미지 설정 규칙, 메모리 최대치, 메모리 증가 실패, 업데이트 저장소가 열리지 않을 때 | ARCHITECTURE V2~V5 |
 | Q12 | 시스템 디스크에서 DAX를 유지할지(1.2.x VM 구조) | RESEARCH R61 |
 | Q13 | `rkp_only=0` 키 생성을 SPEC 항목으로 둘지 | RESEARCH R66 |
@@ -263,7 +267,7 @@ INTENT D1의 구조(커널 프로세스와 앱별 격리 칸)를 이 순서로 �
 | Q15 | 포인터 입력 기준이 첫 화면 변화인지 새 화면인지 | RESEARCH (FR-5) |
 | Q25 | macOS의 TCC 동의(파일, 카메라, 마이크)가 어느 프로세스에 붙을지 | SPEC FR-26, FR-29 |
 | Q27 | 새 구조에서 Doze를 강제하지 않을지. 메모리를 돌려받는 이유는 사라지고, 창 없는 앱의 CPU와 네트워크를 묶는 이유만 남는다. 창 없이 30분씩 네 구간을 잰 값은 강제할 때 코어 하나의 2.1~2.9%와 받은 양 19~40 KiB, 강제하지 않을 때 5.9~7.3%와 4.5~8.8 MiB다(R105의 둘째 측정). 이 값은 VM 구조에서 잰 것이라, 새 구조가 돌 때 다시 재고 정한다(2026-12-14 소유자 결정). 그때까지는 강제한다. 강제하지 않기로 하면 INTENT D7과 SPEC FR-10을 고치고, FR-12의 놓인 위젯 문장은 저절로 충족된다 | RESEARCH R105, INTENT D7, SPEC FR-10, FR-12 |
-| Q30 | GitHub의 Windows Server 2025 러너에서, 격리 칸에서 뗀 페이지가 그 뒤에 만든 가상 프로세서에 남는다(`fr48_a_write_to_a_shared_page_lands_in_a_private_copy`가 그 러너에서만 실패한다). 원인을 모른다. 격리 칸의 경계(FR-52)에 닿으므로 시험을 고치거나 건너뛰지 않고 실패로 둔다. 가상 머신이 아닌 Windows 11 24H2에서 일어나는지 재고, 일어나면 프로세서를 미리 만들어 두는 식으로 막는다. | RESEARCH R109 |
+| Q30 | GitHub의 Windows Server 2025 러너에서, 격리 칸에서 뗀 페이지가 그 뒤에 만든 가상 프로세서에 남는다(`fr48_a_write_to_a_shared_page_lands_in_a_private_copy`가 그 러너에서만 실패한다). 원인을 모른다. 격리 칸의 경계(X-FR-2)에 닿으므로 시험을 고치거나 건너뛰지 않고 실패로 둔다. 가상 머신이 아닌 Windows 11 24H2에서 일어나는지 재고, 일어나면 프로세서를 미리 만들어 두는 식으로 막는다. | RESEARCH R109 |
 | Q32 | Linux 호스트에서 게스트 파일의 자리를 무엇으로 만들지(FUSE가 후보다). Windows는 WinFsp, macOS는 FSKit(macOS 26 이상)으로 정했다. 남은 확인: `\\dsx` 자체에서 설치한 운영체제의 목록이 보이게 하는 방법, 탐색기와 VS Code 창에서의 동작, FSKit의 속도 | SPEC FR-29, RESEARCH R123 |
 | Q34 | 새 구조에서 앱에 PC의 실제 연결(LAN 주소, 종류, SSID)을 보이는 일. 커널에 네트워크 장치를 두지 않고 질문에만 답하는 방법을 찾았다(RESEARCH R140). FR-28에 예외가 필요 없어 이 방법으로 만든다. 돌려 보았을 때 이 방법으로 되지 않는 앱이 있으면, 그때 표시용 장치를 둘지 묻는다 | SPEC FR-28 |
 | Q36 | WebAssembly 호스트에서 앱의 기계어를 언제 wasm으로 번역할지: 이미지를 만들 때, 앱을 설치할 때, 실행 중, 또는 번역하지 않고 해석. RESEARCH R146의 "미리 번역 먼저"는 제안이고 결정이 아니다. 2026-12-23 소유자 답: 브라우저에서 재고 나서 정한다. 같은 프로그램을 네 방식으로 돌려 시간, 모듈 크기, 메모리를 재고, 그 수치로 다시 묻는다. 그전에는 번역기를 만들지 않는다 | SPEC FR-49, INTENT D40, RESEARCH R146 |

@@ -124,7 +124,7 @@ fn fr23_install_dates_are_utc_days() {
 }
 
 #[test]
-fn fr23_the_entries_point_at_each_apps_window_program_and_skip_bad_names() {
+fn fr23_the_entries_show_an_app_without_a_program_as_dsas_and_skip_bad_names() {
     let bad = AppInfo {
         package_name: "..\\evil".into(),
         label: "Evil".into(),
@@ -132,15 +132,13 @@ fn fr23_the_entries_point_at_each_apps_window_program_and_skip_bad_names() {
     };
     let list = entries(
         &[notes(), bad],
-        Path::new(r"C:\apps"),
+        Path::new(r"C:\DSA\apps\user"),
         Path::new(r"C:\dsa.exe"),
     );
     assert_eq!(list.len(), 1);
     assert_eq!(
         value(&list[0], "DisplayIcon"),
-        Some(&Value::Text(
-            r#""C:\apps\com.example.notes\Notes.exe",0"#.into()
-        ))
+        Some(&Value::Text(r#""C:\DSA\dsa-app-window.exe",0"#.into()))
     );
 }
 
@@ -181,7 +179,7 @@ fn fr23_keys_follow_the_apps_and_only_ours_are_touched() {
         ..Default::default()
     };
     assert!(sync(
-        &entries(&[notes(), clock], Path::new(r"C:\apps"), cli),
+        &entries(&[notes(), clock], Path::new(r"C:\DSA\apps\user"), cli),
         &keys
     )
     .is_empty());
@@ -195,7 +193,11 @@ fn fr23_keys_follow_the_apps_and_only_ours_are_touched() {
     );
 
     // The clock is uninstalled in Android.
-    assert!(sync(&entries(&[notes()], Path::new(r"C:\apps"), cli), &keys).is_empty());
+    assert!(sync(
+        &entries(&[notes()], Path::new(r"C:\DSA\apps\user"), cli),
+        &keys
+    )
+    .is_empty());
     assert_eq!(
         keys.names().unwrap(),
         vec![
@@ -224,7 +226,10 @@ fn fr23_registry_keys_are_written_updated_and_removed() {
     let cli = Path::new(r"C:\dsa.exe");
     keys.write("{other}", &[("DisplayName", Value::Text("Other".into()))])
         .unwrap();
-    let problems = sync(&entries(&[notes()], Path::new(r"C:\apps"), cli), &keys);
+    let problems = sync(
+        &entries(&[notes()], Path::new(r"C:\DSA\apps\user"), cli),
+        &keys,
+    );
     assert!(problems.is_empty(), "{problems:?}");
     let mut names = keys.names().unwrap();
     names.sort();
@@ -242,7 +247,11 @@ fn fr23_registry_keys_are_written_updated_and_removed() {
         version_name: String::new(),
         ..notes()
     };
-    assert!(sync(&entries(&[unversioned], Path::new(r"C:\apps"), cli), &keys).is_empty());
+    assert!(sync(
+        &entries(&[unversioned], Path::new(r"C:\DSA\apps\user"), cli),
+        &keys
+    )
+    .is_empty());
 
     assert!(remove_all(&keys).is_empty());
     assert_eq!(keys.names().unwrap(), vec!["{other}".to_string()]);

@@ -617,7 +617,8 @@ struct hosted_host {
 	void (*pressure_unwatch)(unsigned long watch);
 	/*
 	 * The watches that fired since the kernel last asked, as many as `capacity` at `watches`. How
-	 * many; those left over come with the next call.
+	 * many; those left over come with the next call. HOSTED_PRESSURE_SHORT among them is no program's:
+	 * the host's memory began to be short, which it says once each time.
 	 */
 	unsigned long (*pressure_news)(unsigned long *watches, unsigned long capacity);
 	/*
@@ -1121,6 +1122,41 @@ struct hosted_host {
 	 * may never answer. This does not wait for it. 0, or -ESRCH when the process is gone.
 	 */
 	long (*socket_adopt)(unsigned long thread, unsigned long process, unsigned long link);
+	/*
+	 * Whether a rule of the host's says which of the guest's servers its programs reach at localhost: 1
+	 * or 0. With 1 the kernel calls socket_bind, socket_user and socket_listen also for a socket that
+	 * listens at 127.0.0.1 or ::1 alone, one after the other. When one of them returns an error for such
+	 * a socket, it listens for the guest alone.
+	 */
+	unsigned long localhost;
+	/*
+	 * The program that listens at `place` is called `program`, `length` bytes, by the kernel, and is in
+	 * the control group `group`, `group_length` bytes, right below the root: none of them for one in the
+	 * root itself. Where the guest is several systems that share the kernel, each has such a group, and
+	 * the user alone (socket_user) does not tell them apart. The kernel calls it before socket_listen.
+	 */
+	void (*socket_program)(unsigned long place, const char *group, unsigned long group_length, const char *program, unsigned long length);
+	/*
+	 * The process of `space`, which has no process on the host yet, goes by `name`, `length` bytes that
+	 * whoever made it gave. 0 when the host knows which program it runs such a process from, and
+	 * guest_open does so then. 1 while it asks for that: it sets HOSTED_IRQ_PROGRAM in the first
+	 * processor's word once it knows, and this is called again. A name the host has no program for is no
+	 * error: the process runs from the program every other one runs from.
+	 */
+	unsigned long (*space_program)(unsigned long space, const char *name, unsigned long length);
+	/*
+	 * The process of the new `space` is to have a process of its own on the host, which guest_open asks
+	 * for later. The program of the space `maker` makes it, and it goes by `name`, `length` bytes, none
+	 * for one without a name. The host may start that process from now on, while the kernel does the
+	 * rest. 1 when it also has one for the next that `maker` makes: the kernel calls space_waits then.
+	 */
+	unsigned long (*space_begins)(unsigned long space, unsigned long maker, const char *name, unsigned long length);
+	/*
+	 * The program of the space `maker` waits for something and has no child: the host lets go of what it
+	 * has for the next one, if it still has it. Called with interrupts off, from the scheduler. It waits
+	 * for nothing.
+	 */
+	void (*space_waits)(unsigned long maker);
 };
 
 #endif

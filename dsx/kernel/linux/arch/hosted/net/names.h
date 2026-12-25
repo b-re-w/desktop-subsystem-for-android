@@ -9,6 +9,9 @@
 
 #include <asm/host.h>
 
+/* Whether `to` is an address of the guest's own that no other computer has: 127.0.0.1, ::1. */
+bool hosted_is_loopback(const struct hosted_address *to);
+
 /* Where programs ask for names. What goes there unencrypted is such a question. */
 #define HOSTED_NAMES_PORT	53
 

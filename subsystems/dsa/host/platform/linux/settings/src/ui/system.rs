@@ -1,13 +1,13 @@
 //! The pages about how Android meets this computer: Device identity, Network and Advanced.
 
 use std::cell::{Cell, RefCell};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use adw::prelude::*;
 
 use super::common::*;
 use crate::i18n::tr;
-use crate::model::{AdbAutoConnectState, Identity, Settings};
+use crate::model::{AdbAutoConnectState, Identity, Network, Port, Settings};
 use crate::view;
 
 /// This computer, as its firmware and system report it (its name, maker and model, then its
@@ -345,9 +345,9 @@ pub fn network(ctx: &Shared) -> gtk::Widget {
     status.add(&connection);
     let (dns_row, dns) = value_row(&tr("DNS"), "");
     status.add(&dns_row);
-    let (ports_row, ports) = value_row(&tr("Ports apps are listening on"), "");
-    status.add(&ports_row);
     page.add(&status);
+    let ports = PortRows::new(ctx);
+    page.add(&ports.rows.group);
 
     // The added root certificates: the switch first, then one row for each certificate, which
     // `certificates` replaces each time the service answers.
@@ -359,6 +359,7 @@ pub fn network(ctx: &Shared) -> gtk::Widget {
     let show: Rc<dyn Fn(Result<Settings, crate::api::Failure>)> = Rc::new({
         let (page, connection) = (page.clone(), connection.clone());
         let (certificates, certificate_switch) = (certificates.clone(), certificate_switch.clone());
+        let ports = ports.clone();
         move |r: Result<Settings, crate::api::Failure>| {
             page.show_failure(&tr("The setting was not changed"), r.as_ref().err());
             let Ok(settings) = r else { return };
@@ -381,13 +382,13 @@ pub fn network(ctx: &Shared) -> gtk::Widget {
             connection.set_subtitle_words(&view::network_connection_text(network));
             let told = view::has_network_details(network);
             dns_row.set_visible(told);
-            ports_row.set_visible(told);
             if let Some(network) = network {
                 dns.set_label(&view::list_or_none(&network.dns_servers));
-                ports.set_label(&view::list_or_none(&network.listening_ports));
             }
+            ports.show(network);
         }
     });
+    *ports.changed.borrow_mut() = Some(Rc::downgrade(&show));
 
     let trust = {
         let (ctx, show, slot) = (ctx.clone(), show.clone(), certificate_switch.clone());
@@ -419,6 +420,139 @@ pub fn network(ctx: &Shared) -> gtk::Widget {
     // Each change of the connection, the DNS servers or the ports comes on the service's watch.
     follow_settings(&connection, ctx, move |now| show(Ok(now)));
     page.root.clone().upcast()
+}
+
+/// What shows the settings after a change of a port, or why it was not made.
+type SettingsShown = dyn Fn(Result<Settings, crate::api::Failure>);
+
+/// The ports of Android's apps on the network page: a switch for each, which opens it at this
+/// computer's localhost, and while it is open the port of this computer it is reached at.
+struct PortRows {
+    ctx: Shared,
+    rows: Rc<Rows>,
+    /// The rows shown now. They stay while the same ports are listed, so a change of one leaves
+    /// the others alone, with what is typed in them and the keyboard's place.
+    shown: RefCell<Vec<PortRow>>,
+    /// Held weakly: it is what keeps this.
+    changed: RefCell<Option<Weak<SettingsShown>>>,
+}
+
+struct PortRow {
+    port: Rc<RefCell<Port>>,
+    switch: Switch,
+    host_port: adw::EntryRow,
+}
+
+impl PortRow {
+    fn show(&self, port: &Port) {
+        self.switch.set(port.open);
+        self.switch.row.set_title_words(&view::port_title(port));
+        self.switch.row.set_subtitle_words(&view::port_state(port));
+        self.switch.row.set_sensitive(port.changeable);
+        self.host_port.set_visible(port.open);
+        let before = self.port.replace(port.clone());
+        if before.host_port != port.host_port || before.open != port.open {
+            self.host_port.set_text(&port.host_port.to_string());
+        }
+    }
+}
+
+impl PortRows {
+    fn new(ctx: &Shared) -> Rc<PortRows> {
+        Rc::new(PortRows {
+            ctx: ctx.clone(),
+            rows: Rows::new(group(
+                &tr("Ports apps are listening on"),
+                Some(&tr("Programs outside Android reach an open port at localhost. Each port is closed until you open it, and your choice is kept until the app is uninstalled. Closing a port refuses new connections; connections that are already open go on.")),
+            )),
+            shown: RefCell::default(),
+            changed: RefCell::default(),
+        })
+    }
+
+    fn show(self: &Rc<Self>, network: Option<&Network>) {
+        self.rows.group.set_visible(view::shows_ports(network));
+        let ports = network.map(|n| n.ports.as_slice()).unwrap_or_default();
+        let same = {
+            let shown = self.shown.borrow();
+            !shown.is_empty()
+                && shown.len() == ports.len()
+                && shown.iter().zip(ports).all(|(row, now)| {
+                    let was = row.port.borrow();
+                    was.owner == now.owner && was.port == now.port
+                })
+        };
+        if !same {
+            self.rows.clear();
+            let made: Vec<PortRow> = ports.iter().map(|port| self.row(port)).collect();
+            for row in &made {
+                self.rows.add(&row.switch.row);
+                self.rows.add(&row.host_port);
+            }
+            if made.is_empty() {
+                self.rows.note(&tr("No app listens on a port now."));
+            }
+            self.shown.replace(made);
+        }
+        for (row, port) in self.shown.borrow().iter().zip(ports) {
+            row.show(port);
+        }
+    }
+
+    fn row(self: &Rc<Self>, port: &Port) -> PortRow {
+        let kept = Rc::new(RefCell::new(port.clone()));
+        let switch = {
+            let (all, kept) = (Rc::downgrade(self), kept.clone());
+            Switch::new(&view::port_title(port), "", move |on| {
+                if let Some(all) = all.upgrade() {
+                    let port = kept.borrow().clone();
+                    let host_port = port.host_port;
+                    all.set(port, on, host_port);
+                }
+            })
+        };
+        let host_port = entry_row(&tr("Port at localhost"));
+        host_port.set_show_apply_button(true);
+        host_port.set_input_purpose(gtk::InputPurpose::Digits);
+        host_port.set_text(&port.host_port.to_string());
+        let (all, now) = (Rc::downgrade(self), kept.clone());
+        host_port.connect_apply(move |entry| {
+            let port = now.borrow().clone();
+            match (all.upgrade(), view::typed_port(&entry.text())) {
+                (Some(all), Some(typed)) if typed != port.host_port => all.set(port, true, typed),
+                (_, Some(_)) => {}
+                _ => entry.set_text(&port.host_port.to_string()),
+            }
+        });
+        PortRow {
+            port: kept,
+            switch,
+            host_port,
+        }
+    }
+
+    fn set(self: &Rc<Self>, port: Port, open: bool, host_port: u64) {
+        let all = Rc::downgrade(self);
+        request(
+            &self.ctx,
+            move |c| c.set_localhost_port(&port, open, host_port),
+            move |r| {
+                let Some(all) = all.upgrade() else { return };
+                if r.is_err() {
+                    // Not changed: the rows go back to what the service keeps.
+                    for row in all.shown.borrow().iter() {
+                        let port = row.port.borrow().clone();
+                        row.show(&port);
+                        row.host_port.set_text(&port.host_port.to_string());
+                    }
+                }
+                let show = all.changed.borrow().as_ref().and_then(Weak::upgrade);
+                if let Some(show) = show {
+                    show(r);
+                }
+            },
+        );
+    }
 }
 
 /// The user's switches, applied through the service, and what each switch says it does.

@@ -949,6 +949,25 @@ jobs:
           bash ../.github/scripts/kernel/clean-end.sh ../.scratch/kernel-core/out-arm64 "$RUNNER_TEMP/end" ../.github/scripts/kernel/timed.sh 120 target/debug/dsx-process-kernel.exe
           # And what mounts of an ext4 take, as Android has some sixty.
           bash ../.github/scripts/kernel/mounts.sh ../.scratch/kernel-core/out-arm64 "$RUNNER_TEMP/mounts" ../.github/scripts/kernel/timed.sh 120 target/debug/dsx-process-kernel.exe
+          # Again, with the kernel's process and the guest processes in the host's container, as
+          # on x86-64 below. The program of the host tells the kernel in this container that it
+          # listens again.
+          export KERNEL_CONTAINER=dsx.test.kernel
+          status=0
+          # The host lets no program in a container reach another of the same computer, so the
+          # one to reach is elsewhere.
+          unset PEER_ADDRESS
+          rm "$RUNNER_TEMP/shared/peer.addr"
+          python -I -c 'import socket, struct, sys; open(sys.argv[1], "wb").write(struct.pack("<H", 2) + struct.pack(">H", 443) + socket.inet_aton(socket.gethostbyname("github.com")) + bytes(8) + struct.pack("<H", 2) + struct.pack(">H", 123) + socket.inet_aton(socket.gethostbyname("time.cloudflare.com")) + bytes(8))' "$RUNNER_TEMP/shared/far.addr"
+          # It pings this computer: a process beside the container sends its requests. The IPv6
+          # address is one that the loopback interface gets for this run.
+          MSYS2_ARG_CONV_EXCL='*' netsh.exe interface ipv6 add address 1 fd00:64f3::1/128 store=active
+          ping.exe -n 1 fd00:64f3::1
+          python -I ../.github/scripts/kernel/echo-address.py "$RUNNER_TEMP/shared/echo.addr" own fd00:64f3::1
+          printf '%sdsx\n' "$DATA_KEY" | ../.github/scripts/kernel/timed.sh 120 target/debug/examples/echo.exe dsx.test.echo target/debug/dsx-process-kernel.exe --inside dsx.test.kernel --disk-key data --link "echo=$ECHO_PIPE" --folder "shared=$RUNNER_TEMP/shared" --memory 8192 --first-files ../.scratch/kernel-core/out-arm64/first.cpio ../.scratch/kernel-core/out-arm64/vmlinux "hosted_disk=system=shared/disk.erofs hosted_disk_writable=spare=shared/spare.img hosted_disk_writable=data=shared/data.img" > "$RUNNER_TEMP/inside.txt" 2>&1 || status=$?
+          cat "$RUNNER_TEMP/inside.txt"
+          echo "the host process ended with $status (124: it was still running after two minutes)"
+          bash ../.github/scripts/kernel/first-program.sh inside "$RUNNER_TEMP/inside.txt"
 
       - name: Drop what the cache does not need
         if: ${{ !cancelled() && steps.cargo.outputs.cache-hit != 'true' }}
@@ -1610,6 +1629,11 @@ jobs:
           # one to reach is elsewhere.
           rm "$RUNNER_TEMP/shared/peer.addr"
           python -I -c 'import socket, struct, sys; open(sys.argv[1], "wb").write(struct.pack("<H", 2) + struct.pack(">H", 443) + socket.inet_aton(socket.gethostbyname("github.com")) + bytes(8) + struct.pack("<H", 2) + struct.pack(">H", 123) + socket.inet_aton(socket.gethostbyname("time.cloudflare.com")) + bytes(8))' "$RUNNER_TEMP/shared/far.addr"
+          # It pings this computer: a process beside the container sends its requests. The IPv6
+          # address is one that the loopback interface gets for this run.
+          MSYS2_ARG_CONV_EXCL='*' netsh.exe interface ipv6 add address 1 fd00:64f3::1/128 store=active
+          ping.exe -n 1 fd00:64f3::1
+          python -I ../.github/scripts/kernel/echo-address.py "$RUNNER_TEMP/shared/echo.addr" own fd00:64f3::1
           printf '%sdsx\n' "$DATA_KEY" | ../.github/scripts/kernel/timed.sh 120 target/debug/examples/echo.exe dsx.test.echo target/debug/dsx-process-kernel.exe --inside dsx.test.kernel --disk-key data --link "echo=$ECHO_PIPE" --folder "shared=$RUNNER_TEMP/shared" --memory 8192 --first-files ../.scratch/kernel-core/out/first.cpio ../.scratch/kernel-core/out/vmlinux "hosted_disk=system=shared/disk.erofs hosted_disk_writable=spare=shared/spare.img hosted_disk_writable=data=shared/data.img" > "$RUNNER_TEMP/inside.txt" 2>&1 || status=$?
           cat "$RUNNER_TEMP/inside.txt"
           echo "the host process ended with $status (124: it was still running after two minutes)"
@@ -1729,10 +1753,38 @@ jobs:
             tail -n 24 "$RUNNER_TEMP/tests.txt"
             exit 1
           fi
+          # The pages of files nobody used lately go when the host's memory runs short.
+          if ! grep -a "hosted_shortage: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "the kernel kept files nobody used lately, or dropped others, as the host ran short" >&2
+            grep -a "hosted_shortage" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
+          # A guest that was started to lets go of the files nothing used since it last did.
+          if ! grep -a "hosted_let_go: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "files that nothing uses stayed as nobody looked at the guest, or ones that are used went" >&2
+            grep -a "hosted_let_go" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
+          # Nor does one that was started to lets go of names alone keep those nothing used.
+          if ! grep -a "hosted_let_go_names: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "names that nothing uses stayed as nobody looked at the guest, or others went" >&2
+            grep -a "hosted_let_go_names" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
           # The pages that a journal wrote go with its commit.
           if ! grep -a "hosted_journal: PASSED" "$RUNNER_TEMP/tests.txt"; then
             echo "what a journal wrote stayed in memory, or something else went" >&2
             grep -a "hosted_journal" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
+          # What sleeping threads do not use of their kernel stacks goes back as well.
+          if ! grep -a "hosted_stacks: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "a sleeping thread kept the unused part of its kernel stack, or lost what it used" >&2
+            grep -a "hosted_stacks" "$RUNNER_TEMP/tests.txt" || true
             tail -n 24 "$RUNNER_TEMP/tests.txt"
             exit 1
           fi
@@ -1772,9 +1824,9 @@ jobs:
             exit 1
           fi
           # The pages of a folio go to a program in one copy, as they went one by one.
-          if ! grep -a "hosted_folio: PASSED" "$RUNNER_TEMP/tests.txt"; then
+          if ! grep -a "hosted_runs: PASSED" "$RUNNER_TEMP/tests.txt"; then
             echo "a copy of a folio's pages is not what a copy of each is" >&2
-            grep -a "hosted_folio" "$RUNNER_TEMP/tests.txt" || true
+            grep -a "hosted_runs" "$RUNNER_TEMP/tests.txt" || true
             tail -n 24 "$RUNNER_TEMP/tests.txt"
             exit 1
           fi
@@ -1806,6 +1858,13 @@ jobs:
             tail -n 24 "$RUNNER_TEMP/tests.txt"
             exit 1
           fi
+          # Each block of a disk is read into the page of a folio it belongs to, for every size.
+          if ! grep -a "hosted_folio: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "a block of a disk was read into the wrong page of its folio" >&2
+            grep -a "hosted_folio\|hosted: the kernel's memory does not begin" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
           # An allocation that needs the free blocks the host is being told of waits for them and
           # gets them, instead of the kernel being out of memory with most of it free.
           grep -a "hosted_report: " "$RUNNER_TEMP/tests.txt" || true
@@ -1823,6 +1882,13 @@ jobs:
             tail -n 24 "$RUNNER_TEMP/tests.txt"
             exit 1
           fi
+          # A process goes by the name its maker gave it, and no app can give itself another's.
+          if ! grep -a "hosted_program: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "the name of a process did not hold, or somebody gave one who may not" >&2
+            grep -a "hosted_program" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
           # Eight ways for each of the four threads.
           passed=$(grep -ac "Summary: .* passed: 1 failed: 0 xfailed: 0" "$RUNNER_TEMP/tests.txt" || true)
           if [ "$passed" != 32 ]; then
@@ -1830,6 +1896,12 @@ jobs:
             tail -n 24 "$RUNNER_TEMP/tests.txt"
             exit 1
           fi
+
+      # The same kernel in memory that begins off its place finds the blocks in wrong pages: the
+      # test above would see a host that puts the memory there.
+      - name: See the read into a folio fail in memory that begins at a wrong place
+        working-directory: dsx
+        run: bash ../.github/scripts/kernel/astray-folio.sh "../.github/scripts/kernel/timed.sh 120" target/debug/dsx-process-kernel.exe ../.scratch/kernel-core/out-tests/vmlinux
 
       # The programs and test executables that the build linked are made again by the next run
       # in seconds and are the large part of the folder; the compiled dependencies stay.

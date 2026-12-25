@@ -216,6 +216,9 @@ pub struct Guest {
     room: Room,
     /// Where the host's pages of the process are.
     host_at: u64,
+    /// How many bytes the program takes there, from the first.
+    #[cfg(feature = "settle-dump")]
+    image: u64,
     control: Controls,
     trap_socket: OwnedFd,
     control_socket: OwnedFd,
@@ -398,6 +401,8 @@ impl Guest {
             peer: Arc::new(peer),
             room: Room::new(start.own_at + layout.room, pool.len()),
             host_at: start.own_at,
+            #[cfg(feature = "settle-dump")]
+            image: layout.stack,
             control: Controls::new(control, child),
             trap_socket,
             control_socket,
@@ -747,6 +752,34 @@ impl crate::guests::Process for Guest {
 
     fn end(&self, why: &str) {
         super::end(&self.child, why)
+    }
+
+    fn doing(&self) -> String {
+        let mut says = self.control.doing();
+        if self.handing.try_lock().is_err() {
+            says += "; somebody hands the control a descriptor";
+        }
+        // Each channel is a thread's, but for the control's.
+        match self.channels.try_lock() {
+            Ok(channels) => {
+                let mut stand: BTreeMap<_, usize> = BTreeMap::new();
+                for channel in channels.iter().filter_map(Weak::upgrade) {
+                    let with = channel.answer_had().unwrap_or("nothing");
+                    *stand
+                        .entry((channel.stage(), with, channel.kernel_side()))
+                        .or_default() += 1;
+                }
+                for ((stage, with, side), count) in stand {
+                    says += &format!(
+                        "; {count} channel(s) {stage}, with {with}, the kernel's side {side}"
+                    );
+                }
+            }
+            Err(_) => says += "; somebody holds the list of its channels",
+        }
+        #[cfg(feature = "settle-dump")]
+        crate::standing::tell(self.pid, self.host_at..self.host_at + self.image);
+        says
     }
 
     fn over(&self) {

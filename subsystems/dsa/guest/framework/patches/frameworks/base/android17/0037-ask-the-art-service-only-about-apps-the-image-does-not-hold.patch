@@ -1,0 +1,78 @@
+Subject: DexOptHelper: after an update of the image, ask the ART service only about the apps the image does not hold
+
+The first start of a new image has the ART service go through every app (boot-after-ota) while
+the system server waits: 3.33 s on a PC, for about a hundred apps, one after the other, each
+with calls to artd. What it looks for is an app without code made for this image's framework. An app in the
+image has that code: it is made with the image, and an image whose app lacks it, or has it for
+other dex, other shared libraries or another boot image, is not built. The image says so with
+pm.dexopt.first-boot=skip, for which ART's own service asks nothing on a first start.
+
+The apps that are not in the image, those the user installed and updates of the image's own, do
+have code made for the image before, so they are gone through as Android does. Without any of
+them nothing is asked and artd does not start. While any APEX is one updated on /data, the boot
+image may not be the one the image's code was made for, so then every app is gone through.
+
+ART checks an app's code against its dex, its libraries and the boot image each time it opens it,
+and runs the dex without it when they do not match, so an app left out here is never run with
+code of another image. Code the ART service had made in /data for an app of the image before is
+found stale in the same way; the image's own is used, and the service's own clean-up removes the
+other. An image whose apps are not all of the build (the user's Google apps) does not say
+skip, and is gone through as before, as is every start for another reason.
+
+Both versions make the same change. Applies to frameworks/base at
+94b4c163b7dfe5ce3607f7bb8456f9573f7de57d (Android 17).
+
+---
+diff --git a/services/core/java/com/android/server/pm/DexOptHelper.java b/services/core/java/com/android/server/pm/DexOptHelper.java
+--- a/services/core/java/com/android/server/pm/DexOptHelper.java
++++ b/services/core/java/com/android/server/pm/DexOptHelper.java
+@@ -125,10 +125,49 @@ public final class DexOptHelper {
+ 
+         Log.i(TAG, "Starting boot dexopt for reason " + reason);
+ 
++        // DSA: the image's own apps have their code from the image, made for the APEXes it holds.
++        if (reason.equals(ReasonMapping.REASON_BOOT_AFTER_OTA)
++                && "skip".equals(SystemProperties.get("pm.dexopt.first-boot"))
++                && ApexManager.getInstance().getActiveApexInfos().stream()
++                        .allMatch(apexInfo -> apexInfo.isFactory)) {
++            dsaDexoptAppsNotOfTheImage(reason);
++            return;
++        }
++
+         getArtManagerLocal()
+                 .onBoot(reason, null /* progressCallbackExecutor */, null /* progressCallback */);
+     }
+ 
++    /**
++     * DSA: has the ART service go through the apps that are not as the image holds them: installed
++     * by the user, or updated since.
++     */
++    private void dsaDexoptAppsNotOfTheImage(String reason) {
++        Set<String> packageNames = new HashSet<>();
++        for (var state : mPm.snapshotComputer().getPackageStates().values()) {
++            if (!state.isSystem() || state.isUpdatedSystemApp()) {
++                packageNames.add(state.getPackageName());
++            }
++        }
++        Log.i(TAG, packageNames.size() + " apps are not of the image");
++        if (packageNames.isEmpty()) {
++            return;
++        }
++        ArtManagerLocal artManager = getArtManagerLocal();
++        artManager.setBatchDexoptStartCallback(Runnable::run,
++                (snapshot, batchReason, defaultPackages, builder, cancellationSignal) -> {
++                    List<String> left = new ArrayList<>(defaultPackages);
++                    left.retainAll(packageNames);
++                    builder.setPackages(left);
++                });
++        try {
++            artManager.onBoot(
++                    reason, null /* progressCallbackExecutor */, null /* progressCallback */);
++        } finally {
++            artManager.clearBatchDexoptStartCallback();
++        }
++    }
++
+      /**
+      * Requests that files preopted on a secondary system partition be copied to the data partition
+      * if possible.  Note that the actual copying of the files is accomplished by init for security

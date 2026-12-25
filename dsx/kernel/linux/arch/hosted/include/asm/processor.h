@@ -186,6 +186,11 @@ struct thread_struct {
 	unsigned long absence;
 	u64 counted[2];
 	u64 looked;
+	/*
+	 * How often the task had been switched away from when the host was given what is unused of its
+	 * kernel stack (mm/stacks.c).
+	 */
+	unsigned long stack_given;
 #ifdef CONFIG_HOSTED_TEST_SPENT
 	/* Whose time the kernel's calls of the host are counted as (kernel/spent.c), 0 for nobody's. */
 	unsigned int asks;

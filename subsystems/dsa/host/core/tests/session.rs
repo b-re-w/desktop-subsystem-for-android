@@ -2,7 +2,7 @@
 
 mod common;
 
-use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -98,6 +98,7 @@ struct Guest {
     volume_watch: Option<VolumeChanged>,
     /// How many times the guest was to let go of what it does not use.
     let_go_of_unused: usize,
+    opened: Vec<String>,
     /// Whether the guest is a VM that can power itself off, and why its hypervisor cannot ask
     /// it, if it cannot.
     can_power_off: bool,
@@ -375,6 +376,10 @@ impl TestGuest for FakeLauncher {
     fn let_go_of_unused(&mut self) {
         self.0.lock().unwrap().let_go_of_unused += 1;
         changed().ring();
+    }
+
+    fn app_opens(&mut self, package: &str) {
+        self.0.lock().unwrap().opened.push(package.to_owned());
     }
 
     fn explain_stall(&mut self, _stall: GuestStall) -> Option<String> {
@@ -2477,6 +2482,29 @@ fn fr3_closing_a_task_and_launching_an_app_reach_the_guest() {
 }
 
 #[test]
+fn x_fr23_the_launcher_hears_of_each_app_the_user_opens_and_of_nothing_else() {
+    let (session, mut agent, launcher) = active_session();
+    let requests = [
+        TaskRequest::Launch {
+            package_name: "com.example.clock".into(),
+        },
+        TaskRequest::Close { task_id: 7 },
+        TaskRequest::LaunchShortcut {
+            package_name: "com.example.chat".into(),
+            shortcut_id: "new-chat".into(),
+        },
+    ];
+    for request in requests {
+        session.request(request).expect("the request is sent");
+        agent
+            .recv(Some(WAIT))
+            .expect("the request reaches the guest");
+    }
+    let opened = launcher.0.lock().unwrap().opened.clone();
+    assert_eq!(opened, ["com.example.clock", "com.example.chat"]);
+}
+
+#[test]
 fn fr7_the_window_manager_hears_that_an_app_was_opened() {
     // `dsa launch` and the APK Installer's Open bring a task the app has forward in Android,
     // which no task event says; a window of it that never showed opens when this is heard.
@@ -3298,6 +3326,68 @@ fn nfr1_files_are_let_go_of_once_each_time_no_window_is_shown_any_more() {
     assert_eq!(let_go(), 2);
 }
 
+/// The guest says that a wake which began while it dozed ended there.
+fn doze_wake_ended() -> Body {
+    Body::DozeWakeEnded(dsa_protocol::control::DozeWakeEnded {})
+}
+
+#[test]
+fn nfr1_files_are_let_go_of_again_when_a_wake_in_doze_ends() {
+    let (session, mut agent, launcher) = lifecycle_session(None);
+    let let_go = || launcher.0.lock().unwrap().let_go_of_unused;
+    dozing(&session, &mut agent);
+    wait_until("the files are let go of", || let_go() == 1);
+    // An alarm, then a push: once at the end of each.
+    send_body(&mut agent, doze_wake_ended());
+    wait_until("the alarm's files are let go of", || let_go() == 2);
+    send_body(&mut agent, doze_wake_ended());
+    wait_until("the push's files are let go of", || let_go() == 3);
+    // Nothing goes on by itself afterwards.
+    std::thread::sleep(DOZE_DELAY * 3);
+    assert_eq!(let_go(), 3);
+}
+
+#[test]
+fn nfr1_files_are_let_go_of_again_when_a_maintenance_window_ends() {
+    let (session, mut agent, launcher) = lifecycle_session(None);
+    let let_go = || launcher.0.lock().unwrap().let_go_of_unused;
+    dozing(&session, &mut agent);
+    wait_until("the files are let go of", || let_go() == 1);
+    // The window begins: its jobs are about to read what they need.
+    let watch = session.watch_guest_idle();
+    send_body(&mut agent, device_idle(false));
+    assert_eq!(
+        watch.events.recv_timeout(WAIT).unwrap(),
+        GuestIdleEvent::DeepIdle(false)
+    );
+    assert_eq!(let_go(), 1);
+    send_body(&mut agent, device_idle(true));
+    wait_until("the jobs' files are let go of", || let_go() == 2);
+    // The same word again says nothing new.
+    send_body(&mut agent, device_idle(true));
+    std::thread::sleep(DOZE_DELAY * 3);
+    assert_eq!(let_go(), 2);
+}
+
+#[test]
+fn nfr1_a_wake_that_ends_as_a_window_is_shown_takes_no_files_from_its_app() {
+    let (session, mut agent, launcher) = lifecycle_session(None);
+    let let_go = || launcher.0.lock().unwrap().let_go_of_unused;
+    dozing(&session, &mut agent);
+    wait_until("the files are let go of", || let_go() == 1);
+    session.windows_shown(true).unwrap();
+    assert_eq!(next_body(&mut agent), screen(true));
+    // The guest said so before it heard of the window.
+    let watch = session.watch_guest_idle();
+    send_body(&mut agent, doze_wake_ended());
+    assert_eq!(
+        watch.events.recv_timeout(WAIT).unwrap(),
+        GuestIdleEvent::DozeWakeEnded
+    );
+    std::thread::sleep(DOZE_DELAY);
+    assert_eq!(let_go(), 1);
+}
+
 #[test]
 fn nfr1_the_hosts_sleep_takes_no_files_from_an_app_whose_window_is_shown() {
     let (session, mut agent, launcher) = lifecycle_session(None);
@@ -3306,6 +3396,11 @@ fn nfr1_the_hosts_sleep_takes_no_files_from_an_app_whose_window_is_shown() {
     assert_eq!(next_body(&mut agent), screen(false));
     // It says so once it is done with the screen.
     assert!(matches!(next_body(&mut agent), Body::HostSleep(_)));
+    // The guest dozes behind the window while the host sleeps, and wakes there for an alarm.
+    send_body(&mut agent, device_idle(true));
+    assert!(session.wait_for(SessionState::Dozing, WAIT));
+    send_body(&mut agent, doze_wake_ended());
+    std::thread::sleep(DOZE_DELAY);
     assert_eq!(launcher.0.lock().unwrap().let_go_of_unused, 0);
 }
 
@@ -3554,11 +3649,16 @@ fn fr28_the_listening_ports_shown_follow_the_kernel_and_end_with_it() {
     let news = latest.clone();
     let telling =
         thread::spawn(move || tell(connection, "dsa-host test", &news, &|line| panic!("{line}")));
-    let app = |port| ListeningPort { port, uid: 10_123 };
+    let app = |port| ListeningPort {
+        port,
+        uid: 10_123,
+        ..Default::default()
+    };
     // adbd's own port is Android's, not an app's.
     let system = ListeningPort {
         port: 5555,
         uid: 2000,
+        ..Default::default()
     };
     latest.set(vec![app(9090), system, app(8080)]);
     wait_for_network(&session, |it| it.listening_ports == [8080, 9090]);
@@ -3568,6 +3668,247 @@ fn fr28_the_listening_ports_shown_follow_the_kernel_and_end_with_it() {
     latest.end();
     telling.join().unwrap();
     wait_for_network(&session, |it| it.listening_ports.is_empty());
+}
+
+/// A session whose Android runs, with the kernel's process at the test's end of both its
+/// connections: where the guest's programs listen, and the rules for their ports.
+struct WithPorts {
+    session: Session,
+    agent: Box<dyn Connection>,
+    listening: dsa_protocol::listening_ports::Latest,
+    rules: mpsc::Receiver<dsa_protocol::host_api::types::LocalhostPorts>,
+    /// Kept, or the kernel's process could not connect again.
+    _kernel: Vec<memory::MemoryConnector>,
+}
+
+impl WithPorts {
+    fn new(user: &str) -> WithPorts {
+        use dsa_protocol::{kernel_memory::answer, listening_ports};
+        use dsa_transport::Connector;
+        const BUILD: &str = "dsa-host test";
+        let launcher = FakeLauncher::default();
+        let (session, mut connector) = session_with(launcher.clone(), WAIT);
+        session.set_connection(None);
+        let (listener, mut ports) = memory::pair();
+        session.serve_listening_ports(Box::new(listener), BUILD);
+        let (listener, mut questions) = memory::pair();
+        session.serve_kernel_memory(Box::new(listener), BUILD, user);
+        session.windows_shown(true).unwrap();
+        session.start();
+        let agent = connect_agent(&mut connector, &launcher);
+        assert!(session.wait_for(SessionState::Active, WAIT));
+        let listening = listening_ports::Latest::default();
+        let (news, connection) = (listening.clone(), ports.connect(WAIT).unwrap());
+        thread::spawn(move || listening_ports::tell(connection, BUILD, &news, &|_| {}));
+        let (heard, rules) = mpsc::channel();
+        let connection = questions.connect(WAIT).unwrap();
+        thread::spawn(move || {
+            let hear = |rule| drop(heard.send(rule));
+            answer(connection, BUILD, &Default::default, &hear, &|_| {});
+        });
+        WithPorts {
+            session,
+            agent,
+            listening,
+            rules,
+            _kernel: vec![ports, questions],
+        }
+    }
+
+    /// The agent lists `apps`, each a package, its name and its user, as every app or not.
+    fn apps_are(&mut self, apps: &[(&str, &str, u32)], complete: bool) {
+        for (package, label, uid) in apps {
+            send_body(
+                &mut self.agent,
+                Body::InstalledApp(dsa_protocol::control::InstalledApp {
+                    package_name: package.to_string(),
+                    label: label.to_string(),
+                    uid: *uid,
+                    ..Default::default()
+                }),
+            );
+        }
+        send_body(
+            &mut self.agent,
+            Body::InstalledApps(dsa_protocol::control::InstalledApps {
+                package_names: apps.iter().map(|it| it.0.to_string()).collect(),
+                complete,
+                ..Default::default()
+            }),
+        );
+    }
+
+    fn next_rule(&self) -> dsa_protocol::host_api::types::LocalhostPorts {
+        self.rules.recv_timeout(WAIT).expect("a rule")
+    }
+}
+
+/// The program of the Android user `uid` listens at localhost on `port`.
+fn at_localhost(port: u32, uid: u32) -> dsa_protocol::host_api::types::ListeningPort {
+    dsa_protocol::host_api::types::ListeningPort {
+        port,
+        uid,
+        at_localhost: true,
+        ..Default::default()
+    }
+}
+
+fn opened(port: u32, uid: u32, host_port: u32) -> dsa_protocol::host_api::types::LocalhostPort {
+    dsa_protocol::host_api::types::LocalhostPort {
+        uid,
+        port,
+        open: true,
+        host_port,
+        ..Default::default()
+    }
+}
+
+fn chosen(all: &[(&str, u16, Option<u16>)]) -> dsx_api::guest_ports::Choices {
+    let mut choices = dsx_api::guest_ports::Choices::default();
+    for (package, port, host_port) in all {
+        let choice = dsx_api::guest_ports::Choice {
+            open: true,
+            host_port: *host_port,
+        };
+        choices.set(package, *port, choice, false);
+    }
+    choices
+}
+
+#[test]
+fn fr28_the_kernel_is_told_to_open_an_apps_port_and_no_other_apps() {
+    let mut with = WithPorts::new("fr28 opens");
+    assert_eq!(with.next_rule(), Default::default(), "all are closed");
+    with.apps_are(
+        &[
+            ("com.example.notes", "Notes", 10_123),
+            ("com.example.maps", "Maps", 10_124),
+        ],
+        true,
+    );
+    let everywhere = dsa_protocol::host_api::types::ListeningPort {
+        at_localhost: false,
+        ..at_localhost(7000, 10_123)
+    };
+    with.listening.set(vec![
+        at_localhost(8080, 10_123),
+        at_localhost(8080, 10_124),
+        everywhere,
+    ]);
+    let shown = wait_for_network(&with.session, |it| {
+        it.ports.len() == 3 && it.ports.iter().all(|row| !row.name.is_empty())
+    });
+    let rows: Vec<_> = (shown.ports.iter())
+        .map(|it| (it.name.as_str(), it.port, it.open, it.changeable))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("Maps", 8080, false, true),
+            ("Notes", 7000, false, false),
+            ("Notes", 8080, false, true),
+        ]
+    );
+
+    // Opened at another port of the host.
+    with.session
+        .set_localhost_ports(chosen(&[("com.example.notes", 8080, Some(9090))]));
+    let rule = with.next_rule();
+    assert!(!rule.open_by_default);
+    assert_eq!(rule.ports, [opened(8080, 10_123, 9090)]);
+    // The host's port is another program's.
+    with.listening
+        .set(vec![dsa_protocol::host_api::types::ListeningPort {
+            localhost_taken: true,
+            ..at_localhost(8080, 10_123)
+        }]);
+    let shown = wait_for_network(&with.session, |it| it.ports.iter().any(|row| row.taken));
+    assert_eq!(shown.ports.len(), 1);
+    assert_eq!(shown.ports[0].host_port, 9090);
+
+    // The server ends, and the port stays listed to be changed back.
+    with.listening.set(Vec::new());
+    let shown = wait_for_network(&with.session, |it| {
+        it.ports.iter().all(|row| !row.listening)
+    });
+    assert_eq!(shown.ports[0].name, "Notes");
+    assert!(shown.ports[0].open && shown.ports[0].changeable);
+    with.session.set_localhost_ports(Default::default());
+    assert_eq!(with.next_rule(), Default::default());
+    assert!(with.session.network().unwrap().ports.is_empty());
+}
+
+#[test]
+fn fr28_a_port_of_apps_that_share_a_user_names_them_all() {
+    let mut with = WithPorts::new("fr28 shares");
+    with.next_rule();
+    with.apps_are(
+        &[
+            ("com.example.one", "One", 10_200),
+            ("com.example.two", "Two", 10_200),
+        ],
+        true,
+    );
+    with.listening.set(vec![
+        at_localhost(8080, 10_200),
+        // An app the guest did not list, so nobody can open its port.
+        at_localhost(8081, 10_300),
+    ]);
+    let shown = wait_for_network(&with.session, |it| {
+        it.ports.iter().any(|row| !row.name.is_empty())
+    });
+    assert_eq!(shown.ports[0].name, "One, Two");
+    assert!(shown.ports[0].shared);
+    assert!(!shown.ports[1].shared);
+    assert_eq!(shown.ports[0].owner, "com.example.one");
+    assert_eq!(shown.ports[1].name, "");
+    assert!(!shown.ports[1].changeable);
+    // The choice was made when the other app stood for both.
+    with.session
+        .set_localhost_ports(chosen(&[("com.example.two", 8080, None)]));
+    assert_eq!(with.next_rule().ports, [opened(8080, 10_200, 8080)]);
+    let shown = with.session.network().unwrap();
+    assert_eq!(shown.ports.len(), 2);
+    assert_eq!(shown.ports[0].owner, "com.example.two");
+    assert!(shown.ports[0].open);
+}
+
+#[test]
+fn fr28_an_uninstalled_app_takes_its_choices_along() {
+    let mut with = WithPorts::new("fr28 uninstalls");
+    with.next_rule();
+    let (gone, forgotten) = mpsc::channel();
+    with.session
+        .forget_localhost_ports_by(Arc::new(move |packages: &[String]| {
+            gone.send(packages.to_vec()).unwrap();
+        }));
+    with.session.set_localhost_ports(chosen(&[
+        ("com.example.maps", 3000, None),
+        ("com.example.notes", 8080, None),
+    ]));
+    // It is not known yet who these are.
+    assert_eq!(with.next_rule(), Default::default());
+    let maps = ("com.example.maps", "Maps", 10_124);
+    let notes = ("com.example.notes", "Notes", 10_123);
+    // Before the user's storage is unlocked an app that is not listed may be there all the same.
+    with.apps_are(&[maps], false);
+    assert_eq!(with.next_rule().ports, [opened(3000, 10_124, 3000)]);
+    with.apps_are(&[maps, notes], true);
+    assert_eq!(with.next_rule().ports.len(), 2);
+    with.apps_are(&[maps], true);
+    assert_eq!(
+        forgotten.recv_timeout(WAIT),
+        Ok(vec!["com.example.notes".to_string()])
+    );
+    assert_eq!(with.next_rule().ports, [opened(3000, 10_124, 3000)]);
+    // Uninstalled and installed again between two lists: it has another user.
+    with.apps_are(&[("com.example.maps", "Maps", 10_125)], true);
+    assert_eq!(
+        forgotten.recv_timeout(WAIT),
+        Ok(vec!["com.example.maps".to_string()])
+    );
+    assert_eq!(with.next_rule(), Default::default());
+    assert!(forgotten.try_recv().is_err());
 }
 
 fn display_refresh(hz: u32) -> Body {
@@ -6186,6 +6527,7 @@ fn fr11_an_installed_app_reaches_the_start_menu_through_the_installed_apps_repor
         &mut agent,
         Body::InstalledApps(dsa_protocol::control::InstalledApps {
             package_names: vec!["com.example.notes".into()],
+            ..Default::default()
         }),
     );
     loop {
@@ -6234,6 +6576,7 @@ fn fr7_app_shortcuts_are_jump_list_tasks_and_desktop_shortcuts() {
         &mut agent,
         Body::InstalledApps(dsa_protocol::control::InstalledApps {
             package_names: vec!["com.example.chat".into()],
+            ..Default::default()
         }),
     );
     assert!(next_installed(&watch)[0].shortcuts.is_empty());
@@ -6325,6 +6668,7 @@ fn fr7_app_shortcuts_are_jump_list_tasks_and_desktop_shortcuts() {
         &mut agent,
         Body::InstalledApps(dsa_protocol::control::InstalledApps {
             package_names: vec![],
+            ..Default::default()
         }),
     );
     assert!(next_installed(&watch).is_empty());
@@ -6409,6 +6753,7 @@ fn list_game(agent: &mut Box<dyn Connection>, watch: &dsa_host_core::tasks::Task
         agent,
         Body::InstalledApps(dsa_protocol::control::InstalledApps {
             package_names: vec!["com.example.game".into()],
+            ..Default::default()
         }),
     );
     loop {
@@ -6513,6 +6858,7 @@ fn fr25_an_app_that_runs_as_arm_or_has_no_arm_code_is_offered_nothing() {
         &mut agent,
         Body::InstalledApps(dsa_protocol::control::InstalledApps {
             package_names: vec!["com.example.game".into()],
+            ..Default::default()
         }),
     );
     loop {
@@ -6552,6 +6898,7 @@ fn fr25_a_32_bit_build_that_ends_at_start_is_told_to_get_its_64_bit_build() {
         &mut agent,
         Body::InstalledApps(dsa_protocol::control::InstalledApps {
             package_names: vec!["com.android.chrome".into()],
+            ..Default::default()
         }),
     );
     loop {
@@ -6614,6 +6961,7 @@ fn install_chrome_32_bit(session: &Session, agent: &mut Box<dyn Connection>) {
         agent,
         Body::InstalledApps(dsa_protocol::control::InstalledApps {
             package_names: vec!["com.android.chrome".into()],
+            ..Default::default()
         }),
     );
     loop {
@@ -6715,6 +7063,7 @@ fn fr23_installed_apps_carry_their_version_dates_sizes_and_kind() {
         &mut agent,
         Body::InstalledApps(dsa_protocol::control::InstalledApps {
             package_names: vec!["com.example.notes".into()],
+            ..Default::default()
         }),
     );
     loop {
@@ -6748,6 +7097,7 @@ fn fr23_a_refresh_waits_for_the_agents_fresh_list() {
         &mut agent,
         Body::InstalledApps(dsa_protocol::control::InstalledApps {
             package_names: vec![],
+            ..Default::default()
         }),
     );
     refreshing.join().unwrap().expect("the fresh list");
@@ -9265,6 +9615,7 @@ fn fr35_an_app_the_list_does_not_name_yet_is_shown_by_its_name_and_icon() {
         &mut agent,
         Body::InstalledApps(dsa_protocol::control::InstalledApps {
             package_names: vec!["com.early.app".into()],
+            ..Default::default()
         }),
     );
     assert_eq!(next_installed(&watch).len(), 1);
@@ -9293,6 +9644,7 @@ fn fr35_an_app_the_list_does_not_name_yet_is_shown_by_its_name_and_icon() {
         &mut agent,
         Body::InstalledApps(dsa_protocol::control::InstalledApps {
             package_names: vec!["com.early.app".into(), "com.late.app".into()],
+            ..Default::default()
         }),
     );
     let refused = next_su_decision(&mut agent);
@@ -9352,6 +9704,7 @@ fn fr36_an_app_the_list_does_not_name_yet_is_shown_by_its_name_in_the_owner_chec
         &mut agent,
         Body::InstalledApps(dsa_protocol::control::InstalledApps {
             package_names: Vec::new(),
+            ..Default::default()
         }),
     );
     next_installed(&watch);
@@ -9389,6 +9742,7 @@ fn fr36_an_app_the_list_does_not_name_yet_is_shown_by_its_name_in_the_owner_chec
         &mut agent,
         Body::InstalledApps(dsa_protocol::control::InstalledApps {
             package_names: vec!["com.late.bank".into()],
+            ..Default::default()
         }),
     );
     let result = loop {
@@ -9670,6 +10024,7 @@ fn fr35_apps_sharing_a_user_id_are_approved_as_one_group() {
         &mut agent,
         Body::InstalledApps(dsa_protocol::control::InstalledApps {
             package_names: vec!["com.shared.one".into(), "com.shared.two".into()],
+            ..Default::default()
         }),
     );
     let installed = next_installed(&watch);

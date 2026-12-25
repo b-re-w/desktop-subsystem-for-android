@@ -54,7 +54,11 @@
 //!   once, or when the guest thaws. Nothing looks at the volume on a timer.
 //! - Each time the guest's screen goes off because no window is shown, also once it has started
 //!   with none, the session has the launcher let go of what is not used, such as the files' pages
-//!   that the guest's processes only read ([`GuestLauncher::let_go_of_unused`]).
+//!   that the guest's processes only read ([`GuestLauncher::let_go_of_unused`]). It does so again
+//!   each time the guest is done with work that it woke for while it dozes with no window shown:
+//!   when an alarm's or a push's last wake lock goes, and when a maintenance window ends. The
+//!   processes that did the work read their files again, and nothing else would take those back
+//!   before the next window is closed.
 //! - When the host is about to sleep ([`Session::host_sleeping`]), the guest's screen goes off
 //!   and its daemon puts its pending data on disk and says so. When the host wakes
 //!   ([`Session::host_woke`]), the guest's clock is set to the host's, and its screen comes back
@@ -196,6 +200,7 @@ use crate::widgets::{
 };
 use dsx_hal::connection::Connection as HostConnection;
 
+mod app_programs;
 mod dns_port;
 mod host_services;
 mod network_now;
@@ -708,11 +713,18 @@ pub trait GuestLauncher: Send + 'static {
     fn watch_disk_volume(&mut self, changed: crate::host_volume::VolumeChanged);
 
     /// The guest's screen went off as no window is shown: what it started with, or its last
-    /// window, is over. A launcher whose guest's processes hold pages of files that they only
-    /// read, as the host counts them, has them let go of those now, and what runs the guest gives
-    /// back what it keeps for what ended. It returns before they did.
-    /// The session calls it once for each time the screen goes off so.
+    /// window, is over. Or it has dozed since then, and what it woke for is done. A launcher whose
+    /// guest's processes hold pages of files that they only read, as the host counts them, has
+    /// them let go of those now, and what runs the guest gives back what it keeps for what ended.
+    /// It returns before they did.
+    /// The session calls it once for each time the screen goes off so, and once for each wake
+    /// and each maintenance window that ends while the guest dozes.
     fn let_go_of_unused(&mut self);
+
+    /// The user opened the app `package`, and the running guest was just told so. A launcher that
+    /// makes a process of the host for each of the guest's begins the app's now, if none of it runs:
+    /// Android needs a while until it asks for one. It returns before that is done.
+    fn app_opens(&mut self, package: &str);
 }
 
 /// Checks a new control channel connection before the session trusts it.
@@ -892,8 +904,8 @@ enum Command {
     Stop,
     Send(Vec<u8>, Sender<Result<(), SessionError>>),
     /// Something that opens an app: the guest's screen comes on first, so the app opens on a
-    /// screen that is on, as for a notification's click.
-    Open(Vec<u8>, Sender<Result<(), SessionError>>),
+    /// screen that is on, as for a notification's click. The text is the app's package.
+    Open(Vec<u8>, String, Sender<Result<(), SessionError>>),
     Shutdown,
     /// Whether any task window is shown.
     WindowsShown(bool),
@@ -1028,6 +1040,9 @@ struct Shared {
     state_bells: crate::queue::Bells,
     /// The host's network as the guest is on it ([`Session::network`]).
     network_now: Mutex<network_now::NetworkNow>,
+    /// The way to the kernel's process that opens the guest's ports at the host's localhost.
+    /// Taken before `network_now` where both are.
+    ports_link: Mutex<network_now::PortsLink>,
     /// Rung at each change the memory report shows besides the state: a new report of the
     /// guest's memory, the VM's memory set anew, a task opening or ending
     /// ([`Session::ring_on_memory_change`]).
@@ -1036,6 +1051,8 @@ struct Shared {
     /// Who keeps the installed apps for the next start of the host, told each time the list
     /// changes ([`Session::keep_installed`]).
     installed_keeper: Mutex<Option<InstalledKeeper>>,
+    /// Who makes the programs of the apps ([`Session::set_app_programs`]).
+    app_programs: Mutex<Option<Arc<dyn crate::app_programs::AppPrograms>>>,
     /// A second handle that sends on the active connection, when the transport has one.
     /// Every frame to the guest goes through it while it is set, so a caller's frame goes out
     /// at once instead of waiting for the worker to stop waiting on the channel, and frames
@@ -2168,9 +2185,11 @@ impl Session {
             subscribers: Mutex::new(Vec::new()),
             state_bells: crate::queue::Bells::default(),
             network_now: Mutex::default(),
+            ports_link: Mutex::default(),
             memory_bells: crate::queue::Bells::default(),
             tasks: Mutex::new(TaskHub::default()),
             installed_keeper: Mutex::new(None),
+            app_programs: Mutex::new(None),
             sender: Mutex::new(None),
             channel_closer: Mutex::new(None),
             stops_asked: Mutex::new(Vec::new()),
@@ -4594,10 +4613,10 @@ impl Session {
             TaskRequest::AnswerKeys { .. } => return Ok(()),
         };
         let frame = dsa_protocol::encode(&control::Envelope { body: Some(body) });
-        if launched.is_some() {
+        if let Some(package) = &launched {
             let (reply_tx, reply_rx) = mpsc::channel();
             self.commands
-                .send(Command::Open(frame, reply_tx))
+                .send(Command::Open(frame, package.clone(), reply_tx))
                 .map_err(|_| SessionError::Gone)?;
             reply_rx.recv().map_err(|_| SessionError::Gone)??;
         } else {
@@ -5531,10 +5550,12 @@ impl Session {
 impl Session {
     /// Takes the kernel's process's connection on `listener`, over which it says what the
     /// guest's memory is, and keeps it once it passed the handshake: whoever counts the memory
-    /// of `user`'s Android asks over it then ([`crate::memory::KERNELS`]). The kernel connects
+    /// of `user`'s Android asks over it then ([`crate::memory::KERNELS`]), and it is told which
+    /// ports of the apps to open ([`Session::set_localhost_ports`]). The kernel connects
     /// again when it starts again.
     pub fn serve_kernel_memory(&self, mut listener: Box<dyn Listener>, build: &str, user: &str) {
-        let stop = self.shared.log_port_stop.clone();
+        let shared = Arc::clone(&self.shared);
+        let stop = shared.log_port_stop.clone();
         let user = user.to_owned();
         let build = build.to_owned();
         let spawned = thread::Builder::new()
@@ -5549,6 +5570,7 @@ impl Session {
                         &build,
                     ) {
                         Ok(()) => {
+                            shared.ports_link_is(&*connection);
                             let connection = Box::new(HeldConnection {
                                 connection,
                                 _hold: hold,
@@ -6454,7 +6476,7 @@ impl Worker {
     fn handle_not_running(&mut self, command: Command) {
         match command {
             Command::Send(_, reply)
-            | Command::Open(_, reply)
+            | Command::Open(_, _, reply)
             | Command::Freeze(reply)
             | Command::Notification(_, reply)
             | Command::Background(_, reply) => {
@@ -6573,7 +6595,7 @@ impl Worker {
                 self.stop(StopReason::Requested);
                 false
             }
-            Command::Open(frame, reply) => {
+            Command::Open(frame, package, reply) => {
                 // The app opens on a screen that is on: the guest leaves Doze (or thaws) before
                 // the launch, which it reads after the screen's word on the same channel. The
                 // screen stays on for the doze delay while the app's window comes.
@@ -6594,6 +6616,9 @@ impl Worker {
                     }
                     _ => Err(SessionError::NotActive(state)),
                 };
+                if result.is_ok() {
+                    self.launcher.app_opens(&package);
+                }
                 let _ = reply.send(result);
                 self.running()
             }
@@ -7107,9 +7132,10 @@ impl Worker {
                     return Err(SessionError::NotActive(self.state()));
                 }
                 self.send_body(Body::LaunchApp(control::LaunchApp {
-                    package_name: package,
+                    package_name: package.clone(),
                     new_window: false,
                 }));
+                self.launcher.app_opens(&package);
             }
             native_abi::Notice::NeedsErase
             | native_abi::Notice::Failed
@@ -8412,9 +8438,24 @@ impl Worker {
     /// Each change of whether the guest's device is in deep idle goes to the watchers of
     /// [`Session::watch_guest_idle`].
     fn guest_idle(&mut self, idle: bool) {
+        // It dozed before this, so it goes back into deep idle from a maintenance window.
+        let window_ended =
+            idle && self.state() == SessionState::Dozing && !self.lifecycle.deep_idle();
         // The state first, so a watcher that hears of deep idle finds the session dozing.
         self.lifecycle.guest_idle(idle, Instant::now());
         self.apply_acts();
+        if window_ended {
+            self.done_in_doze();
+        }
+    }
+
+    /// The guest woke while it dozes, and what it woke for is done. What the processes read for it
+    /// goes as it did when the screen went off, unless a window is shown meanwhile or was when the
+    /// host went to sleep: its app goes on where it was.
+    fn done_in_doze(&mut self) {
+        if self.state() == SessionState::Dozing && !self.lifecycle.shown() {
+            self.launcher.let_go_of_unused();
+        }
     }
 
     /// The guest says how far it has got. An agent that comes takes the screen to be on and
@@ -9048,7 +9089,7 @@ impl Worker {
         match command {
             Command::Start(_) => true,
             Command::Send(_, reply)
-            | Command::Open(_, reply)
+            | Command::Open(_, _, reply)
             | Command::Freeze(reply)
             | Command::Notification(_, reply)
             | Command::Background(_, reply) => {
@@ -9424,6 +9465,7 @@ impl Worker {
                         touchable: overlay.touchable,
                         density_dpi: overlay.density_dpi,
                         owner_task_id: overlay.owner_task_id,
+                        system_dialog: overlay.system_dialog,
                     }),
                     below_title_bar: update.below_title_bar,
                     title_bar_contract_forced: update.title_bar_contract_forced,
@@ -9445,17 +9487,23 @@ impl Worker {
                 });
             }
             Some(Body::AppInfo(app)) => {
-                self.shared.publish_task(TaskEvent::App(AppInfo {
+                let app = AppInfo {
                     package_name: app.package_name,
                     label: app.label,
                     icon_png: app.icon_png,
                     caption_icon_png: app.caption_icon_png,
                     multiple_windows: app.multiple_windows,
                     ..Default::default()
-                }));
+                };
+                // Before whoever opens the window hears of it, and asks for the app's program.
+                if let Some(programs) = self.shared.app_programs() {
+                    programs.window_described(&app);
+                }
+                self.shared.publish_task(TaskEvent::App(app));
             }
             Some(Body::InstalledApp(app)) => {
-                self.shared.describe_installed(AppInfo {
+                self.shared.app_runs_as(&app);
+                let app = AppInfo {
                     package_name: app.package_name,
                     label: app.label,
                     icon_png: app.icon_png,
@@ -9472,10 +9520,21 @@ impl Worker {
                     shared_user_id: app.shared_user_id,
                     game: app.game,
                     ..Default::default()
-                });
+                };
+                if let Some(programs) = self.shared.app_programs() {
+                    programs.listed(&app);
+                }
+                self.shared.describe_installed(app);
+            }
+            Some(Body::UnlistedAppIcon(icon)) => {
+                if let Some(programs) = self.shared.app_programs() {
+                    programs.unlisted_icon(&icon.package_name, icon.icon_png);
+                }
             }
             Some(Body::InstalledApps(apps)) => {
+                self.shared.programs_are_of(&apps);
                 self.shared.publish_installed(&apps.package_names);
+                self.shared.apps_with_ports_are(&apps);
                 self.shared.apps_refreshed();
             }
             Some(Body::AppShortcuts(shortcuts)) => {
@@ -9568,9 +9627,11 @@ impl Worker {
                 self.guest_memory_pressure(pressure)
             }
             Some(Body::DeviceIdle(idle)) => self.guest_idle(idle.idle),
-            Some(Body::DozeWakeEnded(_)) => self
-                .shared
-                .publish_guest_idle(GuestIdleEvent::DozeWakeEnded),
+            Some(Body::DozeWakeEnded(_)) => {
+                self.shared
+                    .publish_guest_idle(GuestIdleEvent::DozeWakeEnded);
+                self.done_in_doze();
+            }
             Some(Body::GuestSleepReady(_)) => self.guest_sleep_ready(),
             Some(Body::OpenLink(link)) => self.guest_link(link.url),
             Some(Body::FileProgress(progress)) => self.shared.file_progress(progress),

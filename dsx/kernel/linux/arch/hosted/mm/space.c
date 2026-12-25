@@ -19,6 +19,7 @@
 #include <linux/rmap.h>
 #include <linux/sched.h>
 #include <linux/sched/mm.h>
+#include <linux/sched/signal.h>
 #include <linux/ksm.h>
 #include <linux/slab.h>
 #include <linux/spinlock.h>
@@ -34,10 +35,50 @@
 #include <asm/pass.h>
 #include <asm/pgtable.h>
 #include <asm/processor.h>
+#include <asm/program.h>
 #include <asm/refused.h>
 #include <asm/spent.h>
 #include <asm/state.h>
 #include <asm/tlbflush.h>
+
+/*
+ * Tells the host of a process that is to have one of its own there: a copy of its maker's, or a new
+ * program of a child that shares its maker's memory. The host makes that process while the kernel does
+ * the rest. Any other new program goes on in the process it has.
+ */
+static void space_begins(struct task_struct *task, struct mm_struct *mm)
+{
+	struct mm_struct *maker = current->mm;
+	unsigned long length;
+	const char *name;
+
+	if (!maker || maker == mm || !maker->context.space)
+		return;
+	if (task == current && (!current->vfork_done || atomic_read(&maker->mm_users) == 1))
+		return;
+	name = hosted_program_name(mm, &length);
+	WRITE_ONCE(maker->context.ahead,
+		   hosted_host->space_begins(mm->context.space, maker->context.space, name, length));
+}
+
+/*
+ * The processor goes on with another task than `from`, whose program the host has a process ready for
+ * the next child of. When the task waits for something and has no child, that is not what a program does
+ * that starts one after another. One that stops for less, such as a page of a file, cannot be woken
+ * by a signal meanwhile, and one that shares its maker's memory is no maker itself. Called with
+ * interrupts off.
+ */
+void hosted_space_waits(struct task_struct *from)
+{
+	struct mm_struct *mm = from->mm;
+
+	if (!(READ_ONCE(from->__state) & TASK_INTERRUPTIBLE) || from->vfork_done)
+		return;
+	if (!list_empty(&from->children) || !thread_group_empty(from))
+		return;
+	WRITE_ONCE(mm->context.ahead, false);
+	hosted_host->space_waits(mm->context.space);
+}
 
 int init_new_context(struct task_struct *task, struct mm_struct *mm)
 {
@@ -53,9 +94,13 @@ int init_new_context(struct task_struct *task, struct mm_struct *mm)
 	mm->context.host_at = 0;
 	mm->context.vdso = 0;
 	mm->context.state = HOSTED_STATE_FRONT;
+	mm->context.ahead = false;
+	hosted_program_begin(task, mm);
 	mm->context.queue = __get_free_pages(GFP_KERNEL | __GFP_ZERO, HOSTED_QUEUE_ORDER);
-	if (!mm->context.queue)
+	if (!mm->context.queue) {
+		hosted_program_end(mm);
 		return -ENOMEM;
+	}
 	mm->context.space = hosted_host->space_open(__pa(mm->context.queue),
 						    1UL << HOSTED_QUEUE_ORDER);
 	if (mm->context.space) {
@@ -67,10 +112,12 @@ int init_new_context(struct task_struct *task, struct mm_struct *mm)
 		 */
 		if (mm->context.barriers)
 			hosted_host->space_barriers(mm->context.space, mm->context.barriers);
+		space_begins(task, mm);
 		return 0;
 	}
 	free_pages(mm->context.queue, HOSTED_QUEUE_ORDER);
 	mm->context.queue = 0;
+	hosted_program_end(mm);
 	return -ENOMEM;
 }
 
@@ -235,6 +282,7 @@ void __wrap_exit_mmap(struct mm_struct *mm)
 void destroy_context(struct mm_struct *mm)
 {
 	space_over(mm);
+	hosted_program_end(mm);
 }
 
 /*
