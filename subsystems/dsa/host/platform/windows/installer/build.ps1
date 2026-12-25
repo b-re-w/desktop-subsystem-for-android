@@ -117,9 +117,6 @@ if ($Version -match '^(\d+)\.(\d+)\.(\d+)-dev\.(\d+)$') {
 $rustTarget = if ($Arch -eq "arm64") { "aarch64-pc-windows-msvc" } else { "x86_64-pc-windows-msvc" }
 # The kernel's file in the package: the ELF image the kernel's build links, for either processor.
 $kernelName = "vmlinux"
-# The kernel an image published with DSA 1.0 to 1.2 holds for a VM, which such a bundled image keeps
-# among its files (the service checks that every file image.json names is there).
-$imageKernelName = if ($Arch -eq "arm64") { "Image" } else { "bzImage" }
 
 $localGraphics = if ($Arch -eq "arm64") { "build-host-arm64" } else { "build-host" }
 
@@ -248,7 +245,10 @@ $imageManifest = $ImageDir -and (Test-Path (Join-Path $ImageDir "image.json"))
 if ($imageManifest) {
     $image = Get-Content -Raw (Join-Path $ImageDir "image.json") | ConvertFrom-Json
     foreach ($name in @($image.files.PSObject.Properties.Name)) {
-        if ($name -notin @("disk.vhdx", "system.vhdx", "data.vhdx", "initrd.img", $imageKernelName, "NOTICE.html.gz", "NOTICE.xml.gz", "NOTICE.txt")) {
+        if ($name -in @("bzImage", "Image")) {
+            throw "the image in $ImageDir holds a kernel ($name) for a VM, so it is one for DSA 1.0 to 1.2, which this DSA cannot start"
+        }
+        if ($name -notin @("disk.vhdx", "system.vhdx", "data.vhdx", "initrd.img", "NOTICE.html.gz", "NOTICE.xml.gz", "NOTICE.txt")) {
             throw "image.json names $name, which this package does not know how to install"
         }
         if (-not (Test-Path (Join-Path $ImageDir $name))) { throw "$ImageDir has no $name" }
@@ -399,7 +399,6 @@ if ($imageManifest) {
     $defines += @("-d", "ImageManifest=1")
     # An image of one disk (disk.vhdx), or of a system image and a data disk template.
     if ($image.files.PSObject.Properties.Name -contains "system.vhdx") { $defines += @("-d", "ImageSplitDisks=1") }
-    if ($image.files.PSObject.Properties.Name -contains $imageKernelName) { $defines += @("-d", "ImageKernel=$imageKernelName") }
     foreach ($noticeCandidate in @("NOTICE.html.gz", "NOTICE.xml.gz", "NOTICE.txt")) {
         if (Test-Path (Join-Path $ImageDir $noticeCandidate)) {
             $defines += @("-d", "ImageNotice=$noticeCandidate")

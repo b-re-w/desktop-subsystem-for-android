@@ -204,14 +204,16 @@ the Android image up to date:
 "images_dir": "C:\\ProgramData\\DSA\\images",
 "first_image": {"version": "16.0.1", "android_major": 16, "build": 1},
 "update": {
-  "list_url": "https://.../images.json",
+  "list_url": "https://.../hosted-images.json",
   "trusted_keys": ["<public key from dsa-release keygen>"]
 }
 ```
 
 - A minute after it starts and then every `check_interval_hours` (default 24), it reads
-  the release list and its signature (`images.json.sig`). A list not signed by one of
-  `trusted_keys` changes nothing.
+  the release list and its signature (`hosted-images.json.sig`). A list not signed by one of
+  `trusted_keys` changes nothing. DSA 1.0 to 1.2, which run Android in a VM, read lists of
+  their own beside this one (`images.json`), and this DSA never does, also where the
+  configuration still names theirs.
 - It downloads the newest image the rules allow: a supported Android version, never a
   lower major version, never one that failed here before. Every file is checked against
   the list's SHA-256 before the image becomes current.
@@ -229,7 +231,7 @@ up to date, from a second signed list that the same `trusted_keys` sign:
 
 ```json
 "update": {
-  "list_url": "https://.../images.json",
+  "list_url": "https://.../hosted-images.json",
   "program_list_url": "https://.../program-stable.json",
   "prerelease_program_list_url": "https://.../program-prerelease.json",
   "channel": "prerelease",

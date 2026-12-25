@@ -26,7 +26,7 @@ inputs:
     required: false
     default: ""
   image-list-url:
-    description: The signed image list of the packages' architecture (images.json, images-arm64.json), which the installed service updates the image from
+    description: The signed image list of the packages' architecture (hosted-images.json, hosted-images-arm64.json), which the installed service updates the image from
     required: true
   trusted-key:
     description: The public key (64 hexadecimal digits) that signs the image lists

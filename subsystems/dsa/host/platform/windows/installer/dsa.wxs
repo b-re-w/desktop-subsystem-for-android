@@ -32,8 +32,7 @@
   SettingsDir (the built settings app and APK Installer: their executables, .exe.config
   files and language folders), and,
   when an image is bundled, ImageDir and ImageVersion, plus ImageManifest when the image
-  is one make-image.py made (image.json, initrd.img, disk.vhdx) and ImageKernel, the file
-  name of its own kernel, when it carries one. KernelName is the kernel's file name,
+  is one make-image.py made (image.json, initrd.img, disk.vhdx). KernelName is the kernel's file name,
   vmlinux.
 
   Arch is the package's platform, x64 or arm64, as passed to `wix build -arch`. An arm64
@@ -708,11 +707,6 @@
             <Component Id="FirstImageInitrd" Guid="*">
                 <File Id="FirstImageInitrd" Source="$(ImageDir)\initrd.img" KeyPath="yes" DiskId="2" />
             </Component>
-            <?ifdef ImageKernel ?>
-            <Component Id="FirstImageKernel" Guid="*">
-                <File Id="FirstImageKernel" Source="$(ImageDir)\$(ImageKernel)" KeyPath="yes" DiskId="2" />
-            </Component>
-            <?endif?>
             <?ifdef ImageNotice ?>
             <Component Id="FirstImageNotice" Guid="*">
                 <File Id="FirstImageNotice" Source="$(ImageDir)\$(ImageNotice)" KeyPath="yes" DiskId="2" />

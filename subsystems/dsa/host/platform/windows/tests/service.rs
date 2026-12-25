@@ -504,7 +504,7 @@ fn fr15_the_installed_service_runs_a_signed_setup_and_reports_when_it_fails() {
         "log_file": dir.join("logs").join("dsa-hostd.log"),
         "stop_timeout_secs": 5,
         "update": {
-            "list_url": mirror.join("images.json"),
+            "list_url": mirror.join("hosted-images.json"),
             "program_list_url": list_path,
             "program_dir": dir.join("updates"),
             "trusted_keys": [hex(key.verifying_key().as_bytes())],

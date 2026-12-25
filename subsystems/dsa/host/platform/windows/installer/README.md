@@ -8,7 +8,7 @@ and the .NET SDK, build tools that are not shipped with DSA.
 dotnet tool install --global wix --version 5.0.2
 pwsh subsystems/dsa/host/platform/windows/installer/build.ps1 -Version 0.1.0 -Kernel vmlinux `
     -GfxstreamBackend .scratch/build-host/dist/lib `
-    -ListUrl https://.../images.json -TrustedKey <public key> -AndroidMajor 17 `
+    -ListUrl https://.../hosted-images.json -TrustedKey <public key> -AndroidMajor 17 `
     -ProgramListUrl https://.../program-stable.json `
     -PrereleaseProgramListUrl https://.../program-prerelease.json -Channel prerelease
 ```

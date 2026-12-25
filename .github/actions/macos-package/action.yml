@@ -37,7 +37,7 @@ inputs:
     required: false
     default: ""
   image-list-url:
-    description: The signed image list for ARM64 hosts the installed service reads, with images
+    description: The signed image list for ARM64 hosts the installed service reads; empty for packages that install no configuration, which need it with images
     required: false
     default: ""
   trusted-key:

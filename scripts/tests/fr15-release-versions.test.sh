@@ -81,16 +81,35 @@ grep -Fq -- '--next-revision --channel "$IMAGE_CHANNEL"' "$workflow" \
 grep -Fq 'flags=(--latest=false)' "$workflow" || fail "an image release may become GitHub's latest release"
 grep -Fq '[[ "$IMAGE_CHANNEL" == prerelease ]] && flags+=(--prerelease)' "$workflow" \
     || fail "a pre-release image is not published as a GitHub pre-release"
-grep -Fq 'lists=(images-prerelease.json images-prerelease-arm64.json) ;;' "$workflow" \
+grep -Fq 'lists=(hosted-images-prerelease.json hosted-images-prerelease-arm64.json) ;;' "$workflow" \
     || fail "a pre-release does not publish the pre-release image lists alone"
-grep -Fq 'lists=(images.json images-arm64.json images-prerelease.json images-prerelease-arm64.json) ;;' "$workflow" \
+grep -Fq 'lists=(hosted-images.json hosted-images-arm64.json hosted-images-prerelease.json hosted-images-prerelease-arm64.json) ;;' "$workflow" \
     || fail "a stable release does not publish all four image lists"
-grep -Fq 'lists=("images-prerelease$suffix.json")' "$workflow" \
+grep -Fq 'lists=("hosted-images-prerelease$suffix.json")' "$workflow" \
     || fail "a pre-release writes a list other than the pre-release one"
 grep -Fq 'would name images that are not stable' "$workflow" \
     || fail "nothing stops a stable list from naming a pre-release image"
 grep -Fq -- '--target "$GITHUB_SHA" --latest=false' "$workflow" \
     || fail "the lists' release may become GitHub's latest release"
+
+# fr14_the_image_lists_of_dsa_1_stay_as_they_are
+# DSA 1.0 to 1.2 reads images.json, images-prerelease.json and their arm64 ones in the same
+# release and starts no image of this DSA. No step writes, signs, uploads, renames or deletes
+# one: the only place outside a comment that names one checks its signature.
+old='(^|[^a-z-])images(-prerelease)?(-arm64)?\.json|(^|[^a-z-])images(-prerelease)?(\$|\*)'
+names="$(grep -vE '^ *#' "$workflow" | grep -E "$old" || true)"
+[[ "$names" == '          has "$signed" || signed=images.json' ]] \
+    || fail "the release workflow uses a list of DSA 1.0 to 1.2: $names"
+for script in "$root"/.github/scripts/release/*.sh; do
+    if grep -vE '^ *#' "$script" | grep -Eq "$old"; then fail "$(basename "$script") uses a list of DSA 1.0 to 1.2"; fi
+done
+if grep -rEq 'release (delete-asset|delete images)|releases/assets/.*(DELETE|PATCH)|(DELETE|PATCH).*releases/assets/' \
+    "$root/.github/workflows" "$root/.github/scripts"; then
+    fail "a step deletes or renames a release's file, and the lists of DSA 1.0 to 1.2 are in the release images"
+fi
+# The installers name this DSA's lists.
+[[ "$(grep -Ec 'releases/download/images/hosted-images' "$workflow")" == 5 ]] \
+    || fail "an installer or package does not name this DSA's image list"
 
 # fr15_the_stable_program_list_names_stable_versions_only, with a gh that fails if called:
 # the version is refused before anything is uploaded.

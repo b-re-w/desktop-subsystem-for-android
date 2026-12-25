@@ -10,8 +10,9 @@
 #
 # It publishes nothing: no release, tag, image list, program list or channel, so no installed
 # DSA ever sees it. What it made stays as workflow artifacts for three days:
-#   development-image        the image's files, image.json and the kernel's source
-#   development-image-list   images.json and images.json.sig, the signed list naming them
+#   development-image        the image's files and image.json
+#   development-image-list   hosted-images.json and hosted-images.json.sig, the signed list
+#                            naming them
 #   development-installer    DSA-v<version>-win-x64-setup.exe, SHA256SUMS.txt and the
 #                            kernel's source
 # The installer's version is <next pre-release>-dev.<run number> (1.0.1-dev.12 after the

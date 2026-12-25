@@ -19,11 +19,11 @@ days. This script installs them here:
      trusts (dsa-hostd check-setup, the service's own check of a downloaded update; a DSA
      from before the Development build has no such command, and then the script says so and
      goes on with the SHA-256 alone). The image's files against the sizes and SHA-256 its
-     images.json names.
+     signed list (hosted-images.json, or images.json for a build of DSA 1.x) names.
   4. Runs setup silently, when the run made an installer. Setup stops every user's Android
      while it replaces the program, as an update does.
   5. Installs the image, when the run made one, with "dsa android install-image": the
-     installed service checks the signed images.json against the keys it trusts, applies the
+     installed service checks the signed list against the keys it trusts, applies the
      update rules and checks every file's hash again, then the image boots on trial at the
      next start of Android (a running Android restarts into it once no app window is open),
      and the service goes back to the image before it if it does not finish booting.
@@ -119,6 +119,15 @@ function Resolve-DevBuildRepo([string]$given, [string]$originUrl) {
         throw "the origin remote of this checkout ($originUrl) is not a GitHub repository; name the repository with -Repo owner/name"
     }
     $found
+}
+
+# The signed image list in $dir: this DSA's, or DSA 1.x's (a build of preview), whose images run
+# in a VM. The installed DSA takes only its own kind, and says so.
+function Get-ImageListName([string]$dir) {
+    foreach ($name in @("hosted-images.json", "images.json")) {
+        if (Test-Path (Join-Path $dir $name)) { return $name }
+    }
+    throw "$dir has no signed image list (hosted-images.json)"
 }
 
 # Why the run cannot be installed from $repo, or $null when it can: it must be that
@@ -237,7 +246,7 @@ function Install-Downloaded([string]$dir) {    $installerDir = Join-Path $dir "d
         Write-Host "Installing the Android image through the service's update checks"
         & $dsa android install-image $imageDir
         if ($LASTEXITCODE -ne 0) { throw "the image was not installed (the reason is above)" }
-        $list = Get-Content -Raw (Join-Path $imageDir "images.json") | ConvertFrom-Json
+        $list = Get-Content -Raw (Join-Path $imageDir (Get-ImageListName $imageDir)) | ConvertFrom-Json
         $installed += "Android $($list.images[0].version)"
     }
 
@@ -317,8 +326,9 @@ if (Test-Path $installerDir) {
 # the list's signature and the hashes again when it installs it.
 $imageDir = Join-Path $dir "development-image"
 if (Test-Path $imageDir) {
-    Copy-Item (Join-Path $dir "development-image-list\images.json*") $imageDir -Force
-    $list = Get-Content -Raw (Join-Path $imageDir "images.json") | ConvertFrom-Json
+    $listName = Get-ImageListName (Join-Path $dir "development-image-list")
+    Copy-Item (Join-Path $dir "development-image-list\$listName*") $imageDir -Force
+    $list = Get-Content -Raw (Join-Path $imageDir $listName) | ConvertFrom-Json
     if ($list.images.Count -ne 1) { throw "the image list names $($list.images.Count) images, not one" }
     $image = $list.images[0]
     foreach ($file in $image.files) {

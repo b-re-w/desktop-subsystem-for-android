@@ -8406,7 +8406,7 @@ class Arm64GuestTests(unittest.TestCase):
             self.assertIn("fetch.sh ${{ matrix.android }} ${{ matrix.arch }}", text, name)
         release = (workflows / "release-image.yml").read_text()
         self.assertIn("name: kernel-arm64", release)
-        self.assertIn("images-arm64.json", release)
+        self.assertIn("hosted-images-arm64.json", release)
 
 
 class ArmTranslationImageTests(unittest.TestCase):

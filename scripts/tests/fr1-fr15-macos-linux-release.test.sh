@@ -114,8 +114,9 @@ bash "$assets" check --version 1.2.0 --linux x64 "$x64" >/dev/null \
     || fail "the x86_64 Linux packages alone were asked for an arm64 kernel source"
 
 # fr1_the_packages_carry_no_image_with_a_kernel_of_its_own
-# The images of DSA 1.0 to 1.2 hold a kernel nothing runs any more. A release refuses one; a
-# Development build, which takes the newest published image, takes it with the kernel's source.
+# The images of DSA 1.0 to 1.2 hold a kernel of their own and are on lists of their own, which
+# no package's image comes from. A Development build may come before the first release of an
+# image for this DSA, and then carries none.
 lists="$scratch/lists"
 served="$scratch/served"
 mkdir -p "$lists" "$served" "$scratch/bin"
@@ -144,7 +145,7 @@ list_of() {
             '. + [{name: $name, url: ("https://images.test/" + $name), size: $size, sha256: $sha}]' <<<"$files")"
     done
     jq -n --argjson files "$files" '{images: [{android_major: 17, build: 1, version: "17.0.0-1-1", files: $files}]}' \
-        > "$lists/images-arm64.json"
+        > "$lists/hosted-images-arm64.json"
 }
 take() {
     SERVED="$served" PATH="$scratch/bin:$PATH" bash "$release/take-image.sh" --lists "$lists" \
@@ -153,31 +154,30 @@ take() {
 echo '{"version": "17.0.0-1-1", "android_major": 17, "arch": "arm64", "files": {"system.vhdx": {}}}' > "$served/image.json"
 printf 'the system' > "$served/system.vhdx"
 printf 'the kernel' > "$served/Image"
-printf 'its source' > "$served/kernel-source.tar.gz"
 list_of image.json system.vhdx
 [[ "$(take)" == 17.0.0-1-1 ]] || fail "an image without a kernel was not taken"
-[[ "$(take --kernel-source "$scratch/source/kernel-source.tar.gz")" == 17.0.0-1-1 && ! -e "$scratch/source" ]] \
-    || fail "an image without a kernel left a kernel source"
+[[ "$(take --if-published)" == 17.0.0-1-1 ]] || fail "a Development build does not take the published image"
 list_of image.json system.vhdx Image
-if out="$(take 2>&1)"; then fail "a release took an image that holds a kernel"; fi
-[[ "$out" == *"holds a kernel (Image) of its own"* ]] || fail "the image's kernel is not named: $out"
-[[ "$(take --kernel-source "$scratch/source/kernel-source.tar.gz")" == 17.0.0-1-1 ]] \
-    || fail "a Development build does not take the newest published image"
-[[ "$(cat "$scratch/source/kernel-source.tar.gz")" == "its source" ]] || fail "the image's kernel comes without its source"
-rm "$served/kernel-source.tar.gz"
-if take --kernel-source "$scratch/source/kernel-source.tar.gz" >/dev/null 2>&1; then
-    fail "an image that holds a kernel was taken without the kernel's source"
-fi
+for flag in "" --if-published; do
+    if out="$(take $flag 2>&1)"; then fail "an image that holds a kernel was taken"; fi
+    [[ "$out" == *"holds a kernel (Image) of its own"* ]] || fail "the image's kernel is not named: $out"
+done
+# A list of DSA 1.0 to 1.2 in the folder is not read, and no image is an error for a release only.
+mv "$lists/hosted-images-arm64.json" "$lists/images-arm64.json"
+if out="$(take 2>&1)"; then fail "an image was taken from a list of DSA 1.0 to 1.2"; fi
+[[ "$out" == *"no image list for arm64 (hosted-images-arm64.json)"* ]] || fail "the missing list is not named: $out"
+[[ -z "$(take --if-published 2>/dev/null)" ]] || fail "an image was taken from a list of DSA 1.0 to 1.2"
+rm "$lists/images-arm64.json"
 sed -i.bak 's/"arm64"/"x86_64"/' "$served/image.json"
 list_of image.json system.vhdx
 if out="$(take 2>&1)"; then fail "an x86_64 image was taken for arm64"; fi
 [[ "$out" == *"is for x86_64, not arm64"* ]] || fail "the other architecture is not named: $out"
 for job_name in macos-package linux-packages; do
     text="$(job "$job_name")"
-    [[ "$(grep -Fc -- '--kernel-source' <<<"$text")" == 1 ]] \
-        || fail "the $job_name job takes an image with a kernel in more than one place"
-    [[ "$(grep -F -B1 -- '--kernel-source' <<<"$text" | head -1)" == *'if [[ "${{ inputs.dev_build }}" == true ]]; then' ]] \
-        || fail "the $job_name job of a release may take an image with a kernel of its own"
+    [[ "$(grep -Fc -- '--if-published' <<<"$text")" == 1 ]] \
+        || fail "the $job_name job goes without an image in more than one place"
+    grep -Fq 'if [[ "${{ inputs.dev_build }}" == true ]]; then optional=(--if-published); fi' <<<"$text" \
+        || fail "the $job_name job of a release may go without an image"
 done
 # fr1_the_release_carries_the_source_of_each_kernel
 # The macOS packages run Android with a kernel of their own, built by this run, and the release
@@ -298,8 +298,8 @@ macos_job="$(job macos-package)"
 grep -Fq 'name: Build the macOS packages (macos-latest, arm64)' <<<"$macos_job" || fail "the macOS job is not named in sentence case with its runner"
 grep -Fq 'preset_majors' <<<"$macos_job" || fail "the macOS presets are not taken from the image list"
 grep -Fq 'take-image.sh' <<<"$macos_job" || fail "the macOS packages carry no image from the signed lists"
-grep -Fq 'images: .scratch/macos-images' <<<"$macos_job" || fail "the macOS packages are built without their images"
-grep -Fq 'releases/download/images/images-arm64.json' <<<"$macos_job" || fail "the macOS service does not read the ARM64 image list"
+grep -Fq 'images: ${{ env.IMAGES }}' <<<"$macos_job" || fail "the macOS packages are built without their images"
+grep -Fq 'releases/download/images/hosted-images-arm64.json' <<<"$macos_job" || fail "the macOS service does not read the ARM64 image list"
 if grep -Eq '(a1[0-9]|"1[0-9] 1[0-9]"|--major 1[0-9])' <<<"$macos_job"; then
     fail "the macOS job writes an Android major by hand"
 fi
@@ -335,7 +335,7 @@ if grep -Eq '"image_dir"|"system_image"' "$packaging/dsa-hostd.json.in"; then
 fi
 grep -Fq 'store_image="$stage/var/lib/dsa/images/$image_version"' "$packaging/build-packages.sh" \
     || fail "the Linux package does not put its image in the service's update store"
-grep -Fq 'image-list-url: https://github.com/${{ env.OFFICIAL_REPOSITORY }}/releases/download/images/images${{ matrix.image_arch == '"'arm64'"' && '"'-arm64'"' || '"''"' }}.json' <<<"$linux_job" \
+grep -Fq 'image-list-url: https://github.com/${{ env.OFFICIAL_REPOSITORY }}/releases/download/images/hosted-images${{ matrix.image_arch == '"'arm64'"' && '"'-arm64'"' || '"''"' }}.json' <<<"$linux_job" \
     || fail "the release's Linux packages do not name their architecture's image list"
 grep -Fq 'trusted-key: ${{ needs.list.outputs.public_key || needs.published.outputs.public_key }}' <<<"$linux_job" \
     || fail "the release's Linux packages do not name the image lists' key"

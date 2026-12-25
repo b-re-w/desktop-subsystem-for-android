@@ -5284,7 +5284,18 @@ fn fr14_dsa_android_install_image_takes_the_folder_and_refuses_one_without_a_lis
         .unwrap();
     assert!(!output.status.success());
     let said = String::from_utf8_lossy(&output.stderr);
-    assert!(said.contains("images.json"), "{said}");
+    assert!(said.contains("hosted-images.json"), "{said}");
+    // An image of DSA 1.0 to 1.2 is not one this DSA starts, and the reason says so.
+    std::fs::write(empty.join("images.json"), "{}").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_dsa"))
+        .arg("android")
+        .arg("install-image")
+        .arg(&empty)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(said.contains("DSA 1.0 to 1.2"), "{said}");
 }
 
 #[test]

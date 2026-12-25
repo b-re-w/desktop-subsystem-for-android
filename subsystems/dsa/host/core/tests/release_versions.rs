@@ -15,8 +15,8 @@ use dsa_host_core::update::program::ReleaseChannel;
 use dsa_host_core::update::service::check_on_channel;
 use dsa_host_core::update::store::{Fetch, ImageStore};
 use dsa_host_core::update::versions::{
-    channel_takes_image, development_build_of, image_order, image_revision_of, is_stable_image,
-    prerelease_image_list_url, Channel, ImageRevision,
+    channel_takes_image, development_build_of, hosted_image_list_url, image_order,
+    image_revision_of, is_stable_image, prerelease_image_list_url, Channel, ImageRevision,
 };
 use ed25519_dalek::{Signer, SigningKey};
 use sha2::{Digest, Sha256};
@@ -180,8 +180,8 @@ impl Fetch for Server {
     }
 }
 
-const STABLE_LIST: &str = "mem://download/images/images.json";
-const PRERELEASE_LIST: &str = "mem://download/images/images-prerelease.json";
+const STABLE_LIST: &str = "mem://download/images/hosted-images.json";
+const PRERELEASE_LIST: &str = "mem://download/images/hosted-images-prerelease.json";
 
 /// A store whose current image is `first`, with its files in place.
 fn store_on(first: &InstalledImage) -> ImageStore {
@@ -270,23 +270,92 @@ fn fr15_a_stable_host_never_takes_a_prerelease_or_development_image() {
     );
 }
 
+/// The lists DSA 1.0 to 1.2 read name images that run in a VM. A configuration kept from there
+/// still names them, on any host.
+#[test]
+fn fr14_the_image_lists_of_dsa_1_are_never_read_even_where_the_configuration_names_them() {
+    for (old, new) in [
+        ("images.json", "hosted-images.json"),
+        ("images-arm64.json", "hosted-images-arm64.json"),
+        ("images-prerelease.json", "hosted-images-prerelease.json"),
+        (
+            "images-prerelease-arm64.json",
+            "hosted-images-prerelease-arm64.json",
+        ),
+    ] {
+        let at = |name: &str| format!("https://github.com/o/r/releases/download/images/{name}");
+        assert_eq!(hosted_image_list_url(&at(old)), at(new));
+        assert_eq!(hosted_image_list_url(&at(new)), at(new));
+    }
+    assert_eq!(
+        hosted_image_list_url("D:\\mirror\\images.json"),
+        "D:\\mirror\\hosted-images.json"
+    );
+    assert_eq!(hosted_image_list_url("mem://list.json"), "mem://list.json");
+    assert_eq!(
+        hosted_image_list_url("mem://my-images.json"),
+        "mem://my-images.json"
+    );
+
+    const OLD_STABLE: &str = "mem://download/images/images.json";
+    const OLD_PRERELEASE: &str = "mem://download/images/images-prerelease.json";
+    for (release, expected) in [
+        (ReleaseChannel::Stable, "17.0.0-16373615-16"),
+        (ReleaseChannel::Prerelease, "17.0.0-16373615-16.1"),
+    ] {
+        let mut server = Server::default();
+        // DSA 1.2 goes on publishing on its own lists, with higher revisions.
+        server.publish(OLD_STABLE, &list(vec![image("17.0.0-16373615-20", 20)]));
+        server.publish(
+            OLD_PRERELEASE,
+            &list(vec![image("17.0.0-16373615-20.1", 20)]),
+        );
+        server.publish(STABLE_LIST, &list(vec![image("17.0.0-16373615-16", 16)]));
+        server.publish(
+            PRERELEASE_LIST,
+            &list(vec![
+                image("17.0.0-16373615-16", 16),
+                image("17.0.0-16373615-16.1", 16),
+            ]),
+        );
+        let store = store_on(&installed("17.0.0-16373615-15", 15));
+        check_on_channel(
+            &store,
+            &server,
+            OLD_STABLE,
+            &trusted(),
+            release,
+            &mut |_| {},
+        )
+        .unwrap();
+        assert_eq!(store.state().unwrap().current.version, expected);
+        assert!(!server.fetched(OLD_STABLE) && !server.fetched(OLD_PRERELEASE));
+    }
+}
+
 #[test]
 fn fr15_the_prerelease_channel_reads_the_prerelease_image_list() {
     assert_eq!(
-        prerelease_image_list_url("https://github.com/o/r/releases/download/images/images.json")
-            .as_deref(),
-        Some("https://github.com/o/r/releases/download/images/images-prerelease.json")
+        prerelease_image_list_url(
+            "https://github.com/o/r/releases/download/images/hosted-images.json"
+        )
+        .as_deref(),
+        Some("https://github.com/o/r/releases/download/images/hosted-images-prerelease.json")
     );
     assert_eq!(
         prerelease_image_list_url(
-            "https://github.com/o/r/releases/download/images/images-arm64.json"
+            "https://github.com/o/r/releases/download/images/hosted-images-arm64.json"
         )
         .as_deref(),
-        Some("https://github.com/o/r/releases/download/images/images-prerelease-arm64.json")
+        Some("https://github.com/o/r/releases/download/images/hosted-images-prerelease-arm64.json")
     );
     // A list of another name (a folder a development build left) has none beside it.
     assert_eq!(prerelease_image_list_url("D:\\mirror\\list.json"), None);
     assert_eq!(prerelease_image_list_url("mem://my-images.json"), None);
+    assert_eq!(
+        prerelease_image_list_url("mem://my-hosted-images.json"),
+        None
+    );
 
     let on_15 = installed("17.0.0-16373615-15", 15);
     let mut server = Server::default();

@@ -98,7 +98,7 @@
 # packaged image as the store's first image, which the package puts in the store itself
 # (images/<version>), so the service boots it and writes the copy of its disk Android starts from;
 # and --image-list-url and --trusted-key, the signed image list of the package's architecture
-# (images.json, images-arm64.json) and the key that signs it, with the package's channel. A
+# (hosted-images.json, hosted-images-arm64.json) and the key that signs it, with the package's channel. A
 # newer image from the list goes into the same store, and a later package's image is taken up
 # when it is newer than the one the store boots. Without --image-dir the package carries no
 # image and names none: the service downloads the newest supported image from the list.

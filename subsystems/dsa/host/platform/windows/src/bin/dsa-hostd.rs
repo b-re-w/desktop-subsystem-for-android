@@ -39,7 +39,7 @@
 //!                                  it)
 //! dsa-hostd install-image <folder> [<config.json>]
 //!                                  installs the Android image in <folder> (a signed
-//!                                  images.json and its files) through the update checks, for
+//!                                  hosted-images.json and its files) through the update checks, for
 //!                                  `dsa android install-image`; the configuration is the
 //!                                  installed one unless named
 //! dsa-hostd check-setup <folder> [<config.json>]

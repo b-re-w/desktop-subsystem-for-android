@@ -7,7 +7,7 @@ use dsa_host_core::update::program::ReleaseChannel;
 
 fn update(program_list_url: Option<&str>) -> UpdateSettings {
     UpdateSettings {
-        list_url: "https://example.invalid/images.json".into(),
+        list_url: "https://example.invalid/hosted-images.json".into(),
         trusted_keys: vec![],
         check_interval_hours: 24,
         boot_timeout_secs: 300,
@@ -58,7 +58,7 @@ fn fr15_the_installers_channel_is_the_configured_one_or_follows_the_version() {
         ReleaseChannel::Prerelease
     );
     let read: UpdateSettings = serde_json::from_str(
-        r#"{"list_url": "https://example.invalid/images.json", "trusted_keys": [],
+        r#"{"list_url": "https://example.invalid/hosted-images.json", "trusted_keys": [],
             "program_list_url": "https://example.invalid/program-stable.json",
             "prerelease_program_list_url": "https://example.invalid/program-prerelease.json",
             "channel": "prerelease"}"#,
@@ -160,7 +160,7 @@ mod shared_file {
 
     fn settings(channel: Option<ReleaseChannel>) -> UpdateSettings {
         UpdateSettings {
-            list_url: "https://example.invalid/images.json".into(),
+            list_url: "https://example.invalid/hosted-images.json".into(),
             trusted_keys: vec![],
             check_interval_hours: 24,
             boot_timeout_secs: 77,

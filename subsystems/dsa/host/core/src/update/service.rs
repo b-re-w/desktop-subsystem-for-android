@@ -19,7 +19,8 @@ use super::restart::ImageRestart;
 use super::store::{Fetch, ImageStore, Recovery};
 use super::trial::{self, Boot, Outcome};
 use super::versions::{
-    prerelease_image_list_url, AndroidVersions, Channel, ChooseError, VersionReport,
+    hosted_image_list_url, prerelease_image_list_url, AndroidVersions, Channel, ChooseError,
+    VersionReport,
 };
 use super::UpdateError;
 use crate::accessibility::{AccessibilityWatch, ActionRequest};
@@ -210,10 +211,11 @@ pub fn check_reporting(
 }
 
 /// [`check_reporting`] for a computer on the release channel `release`, as the service's
-/// periodic check runs it. `list_url` is the stable image list (`images.json`). On the
-/// pre-release channel the pre-release list beside it (`images-prerelease.json`) is read
-/// instead, which names the stable images too; while it cannot be fetched (no pre-release
-/// image was published yet) the stable list is read. Whatever list is read, only the images
+/// periodic check runs it. `list_url` is the stable image list (`hosted-images.json`); where a
+/// configuration kept from DSA 1.0 to 1.2 names theirs, the one for this DSA beside it is read
+/// ([`hosted_image_list_url`]). On the pre-release channel the pre-release list beside it
+/// (`hosted-images-prerelease.json`) is read instead, which names the stable images too; while it
+/// cannot be fetched (no pre-release image was published yet) the stable list is read. Whatever list is read, only the images
 /// the channel takes are chosen ([`decide_on_channel`]), so a computer on the stable channel
 /// never moves to a pre-release or development image.
 pub fn check_on_channel(
@@ -224,13 +226,14 @@ pub fn check_on_channel(
     release: ReleaseChannel,
     downloading: &mut dyn FnMut(&Download),
 ) -> Result<Option<String>, UpdateError> {
+    let list_url = hosted_image_list_url(list_url);
     let prerelease = match release {
-        ReleaseChannel::Prerelease => prerelease_image_list_url(list_url),
+        ReleaseChannel::Prerelease => prerelease_image_list_url(&list_url),
         ReleaseChannel::Stable => None,
     };
     let (list, signature) = match prerelease {
-        Some(url) => fetch_list(fetch, &url).or_else(|_| fetch_list(fetch, list_url))?,
-        None => fetch_list(fetch, list_url)?,
+        Some(url) => fetch_list(fetch, &url).or_else(|_| fetch_list(fetch, &list_url))?,
+        None => fetch_list(fetch, &list_url)?,
     };
     apply_list(
         store,
@@ -272,7 +275,7 @@ fn apply_list(
     let state = store.state()?;
     // An image on trial that may still start is waited for; one that failed with no image to
     // go back to is replaced by a newer one, which is the way out of it.
-    if state.trial_holds_updates() {
+    if store.trial_holds_updates(&state) {
         return Ok(moved_up);
     }
     if let Some(pinned) = state.pinned_major() {
@@ -280,9 +283,10 @@ fn apply_list(
             return Ok(Some(super::store::pinned_unsupported(pinned)));
         }
     }
+    let installed = store.to_be_newer_than(&state);
     let decision = match release {
         Some(release) => decide_on_channel(
-            &state.current,
+            &installed,
             &manifest,
             &state.failed,
             state.channel,
@@ -290,7 +294,7 @@ fn apply_list(
             release,
         ),
         None => decide_for(
-            &state.current,
+            &installed,
             &manifest,
             &state.failed,
             state.channel,
@@ -815,10 +819,21 @@ fn failed_trial_notice(
     }
 }
 
+/// The news while Android has no image but the one DSA 1.0 to 1.2 ran in a VM, `image`.
+fn for_a_vm_notice(image: &InstalledImage) -> String {
+    format!(
+        "Android {} is from an earlier DSA, which ran Android in a virtual machine, and this DSA \
+         cannot start it. The service downloads an Android image for this DSA as soon as it can \
+         reach the image list; apps and their data are kept",
+        image.version
+    )
+}
+
 /// The news about the image that holds while nothing newer was said since the service started,
 /// read from the store so that it outlasts a restart of the service: which image is on trial,
-/// or which image failed its trial here, why, and what tries it again. `None` when nothing
-/// is on trial and no failed image waits to be tried again.
+/// or which image failed its trial here, why, and what tries it again; or that the only image is
+/// one an earlier DSA ran in a VM. `None` when nothing is on trial, no failed image waits to be
+/// tried again, and the current image is one this DSA starts.
 pub fn standing_notice(store: &ImageStore) -> Option<String> {
     let state = store.state().ok()?;
     if state.on_trial && store.has_image(&state.current.version) {
@@ -840,7 +855,10 @@ pub fn standing_notice(store: &ImageStore) -> Option<String> {
         .failed
         .iter()
         .rev()
-        .find(|version| store.keeps_failed_image(version))?;
+        .find(|version| store.keeps_failed_image(version));
+    let Some(failed) = failed else {
+        return store.image_for_a_vm().as_ref().map(for_a_vm_notice);
+    };
     let image = InstalledImage {
         version: failed.clone(),
         android_major: super::versions::major_of_version(failed)?,
@@ -1184,7 +1202,16 @@ impl UserGuest for UpdatingAndroid {
             {
                 return Some(own);
             }
-            return Some(NO_IMAGE_YET.into());
+            // What the service does about it is the news it set last: how far a download has got.
+            return Some(match self.store.image_for_a_vm() {
+                Some(image) => match self.notices.get() {
+                    Some(news) if news != for_a_vm_notice(&image) => {
+                        format!("{}\n{news}", for_a_vm_notice(&image))
+                    }
+                    _ => for_a_vm_notice(&image),
+                },
+                None => NO_IMAGE_YET.into(),
+            });
         }
         if let Some(StopReason::GuestFromOtherRelease(why)) = self.session.last_reason() {
             // The boot that still ran the image from before an update cannot talk to the
@@ -2018,6 +2045,8 @@ pub fn open_updates(config: UpdatesConfig<'_>, build: &str) -> Result<Option<Upd
             "{build}: the image {} has missing or broken files; using {} instead",
             broken.version, current.version
         ),
+        // Told below, with the news that holds from the start.
+        Ok(Recovery::ForAVm { .. }) => {}
         Ok(Recovery::NothingBetter { broken }) => {
             // An installation that bundled no image has none yet, which is not broken.
             if store.has_image(&broken.version) {

@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Usage: ./.github/scripts/release/take-image.sh --lists <folder> --channel stable|prerelease
 #                                                --major <n> --arch x86_64|arm64 --out <folder>
-#                                                [--local <image folder>] [--kernel-source <file>]
+#                                                [--local <image folder>] [--if-published]
 #
 # Fills <out> with the files of one Android image, for the macOS and Linux packages, which carry
 # the image their first start boots. The image is the newest of Android <n> for <arch> on the
-# signed image list of the channel: images-prerelease.json (images-prerelease-arm64.json) on
-# the pre-release channel, which names the stable images too, and images.json
-# (images-arm64.json) on the stable one. <lists> holds the lists the release job signed or the
+# signed image list of the channel: hosted-images-prerelease.json
+# (hosted-images-prerelease-arm64.json) on the pre-release channel, which names the stable images
+# too, and hosted-images.json (hosted-images-arm64.json) on the stable one. <lists> holds the lists the release job signed or the
 # published ones it verified, so this reads only lists already checked against DSA's key. Each
 # file is downloaded from where the list says and checked against the size and SHA-256 the list
 # gives, so a package never carries a file the list does not vouch for.
@@ -16,12 +16,13 @@
 # whose list points at the run and serves nothing). When it is the image asked for, its files
 # are taken from there, hard linked, instead of being downloaded.
 #
-# An image holds no kernel: the program carries the one Android runs with. The images published
-# with DSA 1.0 to 1.2 do hold one (bzImage or Image), and a package that carries such an image
-# ships that kernel without need and owes its source. So such an image is refused, and a release
-# makes the images again. --kernel-source is for a Development build, which takes the newest
-# published image as it is: the image is taken, and the source of its kernel, which the image's
-# release holds beside it, is written to <file>. An image without a kernel writes nothing there.
+# An image holds no kernel: the program carries the one Android runs with. The images of DSA 1.0
+# to 1.2 do hold one (bzImage or Image) and are on lists of their own, which this never reads; an
+# image with a kernel on the list read here is a mistake, and refused.
+#
+# --if-published is for a Development build, which can come before the first release of an image:
+# when no list for <arch> is in <lists>, or it names no image of Android <n>, this leaves <out>
+# empty, says so and prints nothing. Without it that is an error.
 #
 # Prints the image's version.
 
@@ -42,7 +43,7 @@ major=""
 arch=""
 out=""
 local_dir=""
-kernel_source=""
+if_published=no
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --lists) lists="$2"; shift 2 ;;
@@ -51,7 +52,7 @@ while [[ $# -gt 0 ]]; do
         --arch) arch="$2"; shift 2 ;;
         --out) out="$2"; shift 2 ;;
         --local) local_dir="$2"; shift 2 ;;
-        --kernel-source) kernel_source="$2"; shift 2 ;;
+        --if-published) if_published=yes; shift ;;
         *) die "unknown argument $1" ;;
     esac
 done
@@ -90,21 +91,28 @@ if [[ -n "$local_dir" && -f "$local_dir/image.json" ]] \
     exit 0
 fi
 
-[[ -n "$lists" && -d "$lists" ]] || die "name the folder of the checked image lists with --lists"
-list="$lists/images$suffix.json"
-if [[ "$channel" == prerelease && -f "$lists/images-prerelease$suffix.json" ]]; then
-    list="$lists/images-prerelease$suffix.json"
+# There is no image to take: an error, or with --if-published only news.
+none() {
+    [[ "$if_published" == yes ]] || die "$*"
+    echo "take-image: $*" >&2
+    exit 0
+}
+
+[[ -n "$lists" ]] || die "name the folder of the checked image lists with --lists"
+list="$lists/hosted-images$suffix.json"
+if [[ "$channel" == prerelease && -f "$lists/hosted-images-prerelease$suffix.json" ]]; then
+    list="$lists/hosted-images-prerelease$suffix.json"
 fi
-[[ -f "$list" ]] || die "there is no image list for $arch ($(basename "$list")) in $lists"
+[[ -f "$list" ]] || none "there is no image list for $arch ($(basename "$list")) in $lists"
 
 # The newest by build and pre-release number (-<n>.<m>), as the service orders them.
 entry="$(jq -c --argjson major "$major" '[.images[] | select(.android_major == $major)]
     | max_by([.build, ((.version | split("-")[2] // "" | split(".")[1] // "0") | tonumber? // 0)]) // empty' "$list")"
-[[ -n "$entry" ]] || die "$(basename "$list") names no image of Android $major"
+[[ -n "$entry" ]] || none "$(basename "$list") names no image of Android $major"
 version="$(jq -r .version <<<"$entry")"
 kernel="$(jq -r '.files[].name' <<<"$entry" | kernel_in)"
-[[ -z "$kernel" || -n "$kernel_source" ]] \
-    || die "the image $version on $(basename "$list") holds a kernel ($kernel) of its own, which nothing runs any more; make the images again (rebuild_images)"
+[[ -z "$kernel" ]] \
+    || die "the image $version on $(basename "$list") holds a kernel ($kernel) of its own, so it is one for DSA 1.0 to 1.2, which this DSA cannot start"
 
 while IFS=$'\t' read -r name url size sha; do
     [[ "$name" =~ ^[A-Za-z0-9._-]+$ ]] || die "the list names a file $name, which is no plain file name"
@@ -117,12 +125,4 @@ done < <(jq -r '.files[] | [.name, .url, (.size | tostring), .sha256] | @tsv' <<
 image_arch="$(jq -r .arch "$out/image.json")"
 [[ "$image_arch" == "$arch" ]] || die "the image $version on $(basename "$list") is for $image_arch, not $arch"
 
-# The source of the kernel the image holds, published beside the image in the same release.
-if [[ -n "$kernel" ]]; then
-    kernel_url="$(jq -r --arg kernel "$kernel" '.files[] | select(.name == $kernel) | .url' <<<"$entry")"
-    mkdir -p "$(dirname "$kernel_source")"
-    curl -fsSL --retry 5 --retry-all-errors -o "$kernel_source" "${kernel_url%/*}/kernel-source.tar.gz" \
-        || die "the release of the image $version has no kernel-source.tar.gz beside its $kernel"
-    [[ -s "$kernel_source" ]] || die "the source of the kernel of the image $version is empty"
-fi
 echo "$version"

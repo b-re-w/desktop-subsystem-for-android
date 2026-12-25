@@ -88,7 +88,7 @@ package() {
     rm -rf "$scratch/out"
     "$build" --bin-dir "$bin" --version 1.3.0 --out "$scratch/out" --arch "$arch" --no-rpm --no-repo \
         --hosted-kernel "$scratch/vmlinux" \
-        --geodata-dir "$geodata" --image-list-url https://example.invalid/images.json \
+        --geodata-dir "$geodata" --image-list-url https://example.invalid/hosted-images.json \
         --trusted-key "$(printf '0%.0s' {1..64})" > "$scratch/log" 2>&1
 }
 deb="$scratch/out/desktop-subsystem-for-android_1.3.0_$arch.deb"

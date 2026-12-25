@@ -415,6 +415,7 @@ pub fn fixture_for(version: &str) -> Fixture {
         },
         "direct_mapped": {
             "fstab_suffix": "dsa_dax",
+            "hosted_fstab_suffix": "dsa_hosted",
             "system_disk": mapped_description(&disk),
         },
     });

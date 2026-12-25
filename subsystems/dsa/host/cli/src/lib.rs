@@ -398,7 +398,7 @@
 //! prints `start_button`, the status card's first button for the state: `start`, `restart`,
 //! `starting`, `restarting` or `stopping`.
 //! `dsa android install-image <folder>` installs the Android image in a folder on this
-//! computer, such as a development build's: its signed `images.json` and the files it names.
+//! computer, such as a development build's: its signed `hosted-images.json` and the files it names.
 //! It runs as administrator, and the image passes the same signature, rule and hash checks as
 //! a downloaded one, then boots on trial the same way.
 //! `host-certificates` (on by default) lets the user's Android trust, as system certificates,
@@ -2042,7 +2042,7 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
                     Some("install-image") => {
                         let folder = args.next().filter(|f| !f.starts_with("--")).ok_or(
                             "dsa android install-image needs the folder that holds the image: \
-                             its signed images.json and the files it names",
+                             its signed hosted-images.json and the files it names",
                         )?;
                         file = Some(std::path::PathBuf::from(folder));
                         Command::AndroidInstallImage
@@ -4359,7 +4359,7 @@ fn android_restart(
 }
 
 /// `dsa android install-image <folder>`: installs the Android image in the folder (a signed
-/// `images.json` and the files it names, as a development build leaves them) into the image
+/// `hosted-images.json` and the files it names, as a development build leaves them) into the image
 /// store the service boots from. The service program beside this one does it, reading the
 /// installed configuration: the list's signature is checked against the keys the service
 /// trusts, and the image goes through the update rules and hash checks. The image store is
@@ -4370,12 +4370,8 @@ fn android_install_image(invocation: &Invocation) -> Result<String, String> {
         .as_deref()
         .ok_or("dsa android install-image needs the folder that holds the image")?;
     let folder = std::path::absolute(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
-    if !folder.join("images.json").is_file() {
-        return Err(format!(
-            "{} has no images.json; name the folder that holds the image's signed list and \
-             its files",
-            folder.display()
-        ));
+    if let Some(why) = dsa_host_core::update::local::folder_problem(&folder) {
+        return Err(why);
     }
     #[cfg(windows)]
     {
