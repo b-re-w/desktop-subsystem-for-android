@@ -189,12 +189,13 @@ fn x_fr33_the_kernels_code_finds_all_that_the_kernel_has_and_leaves_at_once_for_
     let (pool, window) = Pool::for_kernel_with_window(len, room, 32 * VIEW, 1 << 20).unwrap();
     let pool = Arc::new(pool);
     pool.commit(0, len).unwrap();
-    // The records of pages have their place at the window's end, far from the rest.
-    for at in [0, 30 * VIEW] {
-        window.own(at, VIEW).unwrap();
+    // The window's own memory is one range, with a piece at each end of it here. The page that is only
+    // shown is before it.
+    let (shown, first, last) = (9 * VIEW, 10 * VIEW, 30 * VIEW);
+    window.own(first, last + VIEW - first).unwrap();
+    for at in [first, last] {
         window.commit(at, VIEW).unwrap();
     }
-    let shown = 9 * VIEW;
     (window.show(shown, &pool, page, PAGE, Access::READ_WRITE)).unwrap();
 
     // The call's number is the address to read, and its result what is there.
@@ -208,8 +209,8 @@ fn x_fr33_the_kernels_code_finds_all_that_the_kernel_has_and_leaves_at_once_for_
         constants + 8,
         data + 0x40,
         page + 0x100,
-        window_at + 0x18,
-        window_at + 30 * VIEW + 0x7008,
+        window_at + first + 0x18,
+        window_at + last + 0x7008,
     ];
     let mut program = Vec::new();
     for (index, at) in places.into_iter().chain([window_at + shown]).enumerate() {
