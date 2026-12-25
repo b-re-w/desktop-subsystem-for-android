@@ -178,7 +178,7 @@ pub struct Reached([(AtomicU64, AtomicU64); REACHES.len()]);
 
 /// The kinds of [`Reached`]. A page that is copied onto itself is the kernel's own, which goes
 /// into the process's memory.
-const REACHES: [&str; 7] = [
+const REACHES: [&str; 8] = [
     "read less than a page",
     "wrote less than a page",
     "read a page",
@@ -186,6 +186,7 @@ const REACHES: [&str; 7] = [
     "copied a page",
     "moved a page in",
     "had pages brought out",
+    "emptied the kernel's copy of new pages",
 ];
 
 /// Counts the time until it is dropped.
@@ -206,6 +207,11 @@ impl Reached {
     /// A process is asked for pages of its own from now on: the kernel is to have them.
     pub fn brought(&self) -> Reaching<'_> {
         self.kind(6)
+    }
+
+    /// The kernel's memory is emptied from now on where new pages of a process would be in it.
+    pub fn emptied(&self) -> Reaching<'_> {
+        self.kind(7)
     }
 
     fn kind(&self, kind: usize) -> Reaching<'_> {
@@ -478,6 +484,19 @@ impl std::fmt::Display for Told<'_> {
                 us(Work::SlowViewingLow)
             )?;
         }
+        if count(Work::LockedLong) != 0 {
+            let (times, took) = (count(Work::LockedLong), us(Work::LockedLongly));
+            write!(to, ", long for the lock {times} in {took} us")?;
+        }
+        if count(Work::Owned) != 0 {
+            write!(
+                to,
+                ", own pages given {} times, {} beside ones given lately and {} near them",
+                count(Work::Owned),
+                count(Work::OwnedNext),
+                count(Work::OwnedNear)
+            )?;
+        }
         if count(Work::NamedIdle) + count(Work::LetGo) != 0 {
             let (named, let_go) = (count(Work::NamedIdle), count(Work::LetGo));
             write!(to, ", named {named} pieces idle and let go of {let_go}")?;
@@ -537,6 +556,7 @@ mod tests {
         drop(reached.bytes(dsx_memory::PAGE, true));
         drop(reached.copy(true));
         drop(reached.brought());
+        drop(reached.emptied());
         let said = reached.say();
         assert!(
             said.contains(": read less than a page 2 times in "),
@@ -548,6 +568,7 @@ mod tests {
             said.contains(", had pages brought out 1 times in "),
             "{said}"
         );
+        assert!(said.contains(" copy of new pages 1 times in "), "{said}");
         assert!(!said.contains("copied"), "{said}");
         assert_eq!(reached.say(), "");
     }
@@ -607,12 +628,18 @@ mod tests {
         channel.did(Work::Dropping, 7_000);
         channel.did(Work::SlowViews, 1);
         channel.did(Work::SlowViewingLow, 3_000);
+        channel.did(Work::Owned, 5);
+        channel.did(Work::OwnedNext, 3);
         let second = since.say(vec![(5, 1234, channel.counts())], names);
         assert!(second.contains("calls 4 "), "{second}");
         assert!(second.contains("its code 0 runs 3000 us"), "{second}");
         assert!(second.contains(" 39x3="), "{second}");
         assert!(second.contains(", dropped 2 in 7 us,"), "{second}");
         assert!(second.contains(" and 3 us in a low process;"), "{second}");
+        assert!(
+            second.contains(", own pages given 5 times, 3 beside ones given lately and 0 near"),
+            "{second}"
+        );
         assert!(!second.contains("views made"), "{second}");
         assert!(second.contains(", 1 waited "), "{second}");
         channel.close();

@@ -462,10 +462,14 @@ impl Process {
         let locked = clock();
         let timed = Timed::new(&self.compartment);
         let (mut count, mut let_go, mut last) = (0, 0, None);
+        let mut own = spent::Given::default();
         let applied = changes.apply(|taken| {
             let counted = taken.inspect(|change| {
                 count += 1;
                 let_go += u64::from(matches!(change, Change::Take { .. }));
+                if let Change::MapOwn { guest, pages, .. } = change {
+                    spent::given(*guest, *pages, &mut own);
+                }
                 last = Some(*change);
             });
             space.apply(&timed, counted)
@@ -484,7 +488,7 @@ impl Process {
         }
         let passed = self.applying().applied(began, locked, count, timed);
         applied?;
-        Ok(passed.with_pieces(named, let_go))
+        Ok(passed.with_pieces(named, let_go).with_own(own))
     }
 }
 

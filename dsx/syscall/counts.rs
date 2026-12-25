@@ -116,8 +116,18 @@ pub enum Work {
     /// first pages are attached, and their time in a process that the host serves behind others.
     SlowViewingUnmade,
     SlowViewingLow,
+    /// The waits for the address space that took long, and their time, which is in [`Work::Locked`]
+    /// too: another thread had it meanwhile.
+    LockedLong,
+    LockedLongly,
+    /// The changes that gave the process pages of its own, as many as came right after or before
+    /// ones the thread was given lately, and as many as came in the same 64 KiB as such ones and
+    /// not beside them.
+    Owned,
+    OwnedNext,
+    OwnedNear,
 }
-const WORKS: usize = 38;
+const WORKS: usize = 43;
 
 #[repr(C)]
 struct Number {

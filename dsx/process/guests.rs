@@ -2487,6 +2487,8 @@ impl<H: Host> Guests<H> {
     /// would be held beside the process's page for as long as the process has it.
     fn leave(&self, at: u64, pages: u64) {
         if let Some(memory) = self.memory.get() {
+            #[cfg(feature = "settle-dump")]
+            let _emptied = self.reached.emptied();
             // A host that does not take them back holds them until they are the kernel's again.
             let _ = memory.empty(at, pages * PAGE);
         }
