@@ -12,6 +12,7 @@ import io.github.thisisthepy.dsa.control.v1.InstalledApps
 import io.github.thisisthepy.dsa.control.v1.Rect
 import io.github.thisisthepy.dsa.control.v1.TaskRemoved
 import io.github.thisisthepy.dsa.control.v1.TaskUpdated
+import io.github.thisisthepy.dsa.control.v1.UnlistedAppIcon
 
 /** The control frames the agent sends, each one encoded Envelope. */
 object Messages {
@@ -103,14 +104,31 @@ object Messages {
             .addAllNativeLibraries(io.github.thisisthepy.dsa.agent.install.NativeLibraries.messages(app.nativeLibraries))
             .setSharedUserId(app.sharedUserId)
             .setGame(app.game)
+            .setUid(maxOf(0, app.uid))
         return Envelope.newBuilder().setInstalledApp(info).build().toByteArray()
     }
 
-    fun installedApps(packageNames: List<String>): ByteArray =
-        Envelope.newBuilder()
-            .setInstalledApps(InstalledApps.newBuilder().addAllPackageNames(packageNames))
-            .build()
-            .toByteArray()
+    fun installedApps(packageNames: List<String>, unlisted: List<UnlistedApp>, complete: Boolean): ByteArray {
+        val list = InstalledApps.newBuilder().addAllPackageNames(packageNames).setComplete(complete)
+        for (app in unlisted) {
+            list.addUnlistedApps(
+                io.github.thisisthepy.dsa.control.v1.UnlistedApp.newBuilder()
+                    .setPackageName(app.packageName)
+                    .setLabel(app.label)
+                    .setUid(maxOf(0, app.uid)),
+            )
+        }
+        return Envelope.newBuilder().setInstalledApps(list).build().toByteArray()
+    }
+
+    /** The icon of an app that no launcher lists; [iconPng] is empty when it has none. */
+    fun unlistedAppIcon(packageName: String, iconPng: ByteArray, lastUpdateTimeMs: Long): ByteArray =
+        Envelope.newBuilder().setUnlistedAppIcon(
+            UnlistedAppIcon.newBuilder()
+                .setPackageName(packageName)
+                .setIconPng(ByteString.copyFrom(iconPng))
+                .setLastUpdateTimeMs(maxOf(0L, lastUpdateTimeMs)),
+        ).build().toByteArray()
 
     /** [shortcut] as the host reads it. */
     fun shortcut(shortcut: LauncherShortcut): AppShortcut =

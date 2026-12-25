@@ -1,0 +1,291 @@
+Subject: Zygote: tell the host which app each process is of
+
+The host runs every process of an app from a program of the app's own name, by which its task
+manager and its firewall know the app. The kernel starts the host's process as the guest's is
+forked, so it has to hear the app before the fork. All that the zygote had said until then was the
+process's own name, which it sets after the fork and which an app may choose.
+
+Before each fork the zygote now writes the package the activity manager named (--package-name) to
+/sys/kernel/security/dsx_program/child, or that there is none. The write is in ForkCommon, which
+every fork goes through; the two callers that know the package (the fork loop in native code, and
+the older path in ZygoteConnection) hand it over first. A process pool (USAP) forks before it knows
+the app, so a process from it is of none; the pool is off unless a device turns it on.
+
+  - An isolated process and a service in a process of its own carry the package of their app. A
+    WebView renderer carries the package of the app that shows the web content.
+  - The WebView zygote is of no app and may write the file about its children, as the main one does.
+  - The zygote of an app is the app's: AppZygote names it as it asks for it. Its children are the
+    app's by that, and it may write nothing.
+  - system_server and other programs of Android's own are of none, or of a package that the host
+    has no program for.
+
+A kernel without the file changes nothing. When the file refuses, the child starts all the same and
+the log says why.
+
+Applies to frameworks/base at 45034f0663f960d9ee5fb0a101a4732b71f6e2f4 (Android 16), after 0034.
+---
+diff --git a/core/java/android/os/AppZygote.java b/core/java/android/os/AppZygote.java
+--- a/core/java/android/os/AppZygote.java
++++ b/core/java/android/os/AppZygote.java
+@@ -209,7 +209,9 @@
+                     abi, // acceptedAbiList
+                     VMRuntime.getInstructionSet(abi), // instructionSet
+                     mZygoteUidGidMin,
+-                    mZygoteUidGidMax);
++                    mZygoteUidGidMax,
++                    // DSA: the host shows the zygote and its children as the app's.
++                    mAppInfo.packageName);
+ 
+             ZygoteProcess.waitForConnectionToZygote(mZygote.getPrimarySocketAddress());
+             // preload application code in the zygote
+diff --git a/core/java/android/os/ZygoteProcess.java b/core/java/android/os/ZygoteProcess.java
+--- a/core/java/android/os/ZygoteProcess.java
++++ b/core/java/android/os/ZygoteProcess.java
+@@ -1315,6 +1315,28 @@
+                                                String instructionSet,
+                                                int uidRangeStart,
+                                                int uidRangeEnd) {
++        return startChildZygote(processClass, niceName, uid, gid, gids, runtimeFlags, seInfo, abi,
++                acceptedAbiList, instructionSet, uidRangeStart, uidRangeEnd,
++                null /* packageName */);
++    }
++
++    /**
++     * DSA: as above, for the zygote of the app {@code packageName}, which the host then shows as the
++     * app's.
++     *
++     * @hide
++     */
++    public ChildZygoteProcess startChildZygote(final String processClass,
++                                               final String niceName,
++                                               int uid, int gid, int[] gids,
++                                               int runtimeFlags,
++                                               String seInfo,
++                                               String abi,
++                                               String acceptedAbiList,
++                                               String instructionSet,
++                                               int uidRangeStart,
++                                               int uidRangeEnd,
++                                               @Nullable String packageName) {
+         // Create an unguessable address in the global abstract namespace.
+         final LocalSocketAddress serverAddress = new LocalSocketAddress(
+                 processClass + "/" + UUID.randomUUID().toString());
+@@ -1331,7 +1353,7 @@
+             result = startViaZygote(processClass, niceName, uid, gid,
+                     gids, runtimeFlags, 0 /* mountExternal */, 0 /* targetSdkVersion */, seInfo,
+                     abi, instructionSet, null /* appDataDir */, null /* invokeWith */,
+-                    true /* startChildZygote */, null /* packageName */,
++                    true /* startChildZygote */, packageName,
+                     ZYGOTE_POLICY_FLAG_SYSTEM_PROCESS /* zygotePolicyFlags */, false /* isTopApp */,
+                     null /* disabledCompatChanges */, null /* pkgDataInfoMap */,
+                     null /* allowlistedDataInfoList */, true /* bindMountAppsData*/,
+diff --git a/core/java/com/android/internal/os/Zygote.java b/core/java/com/android/internal/os/Zygote.java
+--- a/core/java/com/android/internal/os/Zygote.java
++++ b/core/java/com/android/internal/os/Zygote.java
+@@ -397,6 +397,12 @@
+         return pid;
+     }
+ 
++    /**
++     * DSA: says which app the next process forked here is of, so the host runs it from the app's own
++     * program; null for none. {@code namesChildren} lets the process say so of its own children.
++     */
++    static native void nativeDsaNameNextChild(String packageName, boolean namesChildren);
++
+     private static native int nativeForkAndSpecialize(int uid, int gid, int[] gids,
+             int runtimeFlags, int[][] rlimits, int mountExternal, String seInfo, String niceName,
+             int[] fdsToClose, int[] fdsToIgnore, boolean startChildZygote, String instructionSet,
+diff --git a/core/java/com/android/internal/os/ZygoteConnection.java b/core/java/com/android/internal/os/ZygoteConnection.java
+--- a/core/java/com/android/internal/os/ZygoteConnection.java
++++ b/core/java/com/android/internal/os/ZygoteConnection.java
+@@ -247,6 +247,11 @@
+                     Log.w(TAG, "Resorting to Java fork code; multipleOK = " + multipleOK
+                             + (parsedArgs.mInvokeWith != null ? "; invokeWith used" : ""));
+                     // Continue using old code for now. TODO: Handle these cases in the other path.
++                    // DSA: the host runs the child from its app's own program. The WebView
++                    // zygote is no app's, and says it of its own children.
++                    Zygote.nativeDsaNameNextChild(parsedArgs.mPackageName,
++                            parsedArgs.mStartChildZygote
++                                    && parsedArgs.mUid == Process.WEBVIEW_ZYGOTE_UID);
+                     pid = Zygote.forkAndSpecialize(parsedArgs.mUid, parsedArgs.mGid,
+                             parsedArgs.mGids, parsedArgs.mRuntimeFlags, rlimits,
+                             parsedArgs.mMountExternal, parsedArgs.mSeInfo, parsedArgs.mNiceName,
+diff --git a/core/jni/com_android_internal_os_Zygote.cpp b/core/jni/com_android_internal_os_Zygote.cpp
+--- a/core/jni/com_android_internal_os_Zygote.cpp
++++ b/core/jni/com_android_internal_os_Zygote.cpp
+@@ -2426,6 +2426,48 @@
+ static std::set<int>* gPreloadFds = nullptr;
+ static bool gPreloadFdsExtracted = false;
+ 
++// DSA: the host runs each process of an app from a program of the app's name, so the kernel has to
++// know the app as the process is made. This file of the kernel takes, before a fork, what the next
++// child is of ("name <package>"), or that it may write the file too ("names"), or neither ("none").
++static constexpr char kDsaNextChild[] = "/sys/kernel/security/dsx_program/child";
++
++static std::string& gDsaNextChild = *new std::string();
++
++// DSA: whether this process says of its children what they are. The zygotes do; an app's zygote is
++// the app's already, and so are its children.
++static bool gDsaNamesChildren = true;
++
++void zygote::DsaNameNextChild(const char* package_name, size_t length, bool names_children) {
++  gDsaNextChild.clear();
++  if (names_children) {
++    gDsaNextChild = "names";
++  } else if (package_name != nullptr) {
++    gDsaNextChild = "name ";
++    gDsaNextChild.append(package_name, length);
++  }
++}
++
++// DSA: returns 0, or the error for which the child is of no app. Another kernel has no such file,
++// and then there is nothing to say.
++static int DsaSayNextChild() {
++  if (!gDsaNamesChildren) {
++    return 0;
++  }
++  int fd = TEMP_FAILURE_RETRY(open(kDsaNextChild, O_WRONLY | O_CLOEXEC));
++  if (fd == -1) {
++    return errno == ENOENT ? 0 : errno;
++  }
++  const std::string_view said = gDsaNextChild.empty() ? std::string_view("none") : gDsaNextChild;
++  ssize_t written = TEMP_FAILURE_RETRY(write(fd, said.data(), said.size()));
++  int error = written == static_cast<ssize_t>(said.size()) ? 0 : errno;
++  if (error != 0) {
++    // What was said of the child before stays otherwise.
++    (void)TEMP_FAILURE_RETRY(write(fd, "none", 4));
++  }
++  close(fd);
++  return error;
++}
++
+ // Utility routine to fork a process from the zygote.
+ NO_STACK_PROTECTOR
+ pid_t zygote::ForkCommon(JNIEnv* env, bool is_system_server,
+@@ -2503,9 +2545,14 @@
+     }
+   }
+ 
++  // DSA: after the table of open files is checked, as this opens and closes one.
++  const int dsa_error = DsaSayNextChild();
++
+   pid_t pid = fork();
+ 
+   if (pid == 0) {
++    gDsaNamesChildren = gDsaNextChild == "names";
++    gDsaNextChild.clear();
+     if (is_top_app && use_fifo_ui) {
+       // Explicitly set SCHED_FIFO | SCHED_RESET_ON_FORK for child's main thread to avoid other
+       // threads inheriting the main thread's FIFO scheduling policy.
+@@ -2552,6 +2599,13 @@
+     ALOGE("Failed to fork child process: %s (%d)", strerror(errno), errno);
+   } else {
+     ALOGD("Forked child process %d", pid);
++  }
++  if (pid != 0) {
++    if (dsa_error != 0) {
++      ALOGW("The host does not know the app of child process %d (%s): %s", pid,
++            gDsaNextChild.c_str(), strerror(dsa_error));
++    }
++    gDsaNextChild.clear();
+   }
+ 
+   // We blocked SIGCHLD prior to a fork, we unblock it here.
+@@ -3097,6 +3151,19 @@
+     delete gPreloadFds;
+     gPreloadFds = difference.release();
+     gPreloadFdsExtracted = true;
++}
++
++static void com_android_internal_os_Zygote_nativeDsaNameNextChild(JNIEnv* env, jclass,
++                                                                  jstring package_name,
++                                                                  jboolean names_children) {
++  if (package_name == nullptr) {
++    zygote::DsaNameNextChild(nullptr, 0, names_children == JNI_TRUE);
++    return;
++  }
++  ScopedUtfChars name(env, package_name);
++  if (name.c_str() != nullptr) {
++    zygote::DsaNameNextChild(name.c_str(), name.size(), names_children == JNI_TRUE);
++  }
+ }
+ 
+ static const JNINativeMethod gMethods[] = {
+@@ -3171,6 +3238,16 @@
+ 
+   RegisterMethodsOrDie(env, "com/android/internal/os/Zygote", gMethods, NELEM(gMethods));
+ 
++  // DSA: an image whose framework.jar is the published one declares no such method, and nothing
++  // there calls it. It is no reason for the zygote not to start.
++  static const JNINativeMethod kDsaMethod = {
++          "nativeDsaNameNextChild", "(Ljava/lang/String;Z)V",
++          (void*)com_android_internal_os_Zygote_nativeDsaNameNextChild};
++  if (env->RegisterNatives(gZygoteClass, &kDsaMethod, 1) != JNI_OK) {
++    env->ExceptionClear();
++    ALOGW("This framework.jar does not say which app a process is of");
++  }
++
+   return JNI_OK;
+ }
+ 
+diff --git a/core/jni/com_android_internal_os_Zygote.h b/core/jni/com_android_internal_os_Zygote.h
+--- a/core/jni/com_android_internal_os_Zygote.h
++++ b/core/jni/com_android_internal_os_Zygote.h
+@@ -70,6 +70,13 @@
+ jlong CalculateCapabilities(JNIEnv* env, jint uid, jint gid, jintArray gids, bool is_child_zygote);
+ jlong CalculateBoundingCapabilities(JNIEnv* env, jint uid, jint gid, jintArray gids);
+ 
++/**
++ * DSA: says which app the next process forked here is of, by its package, so the host runs it from
++ * the app's own program. Null for a process of no app. A process that may say so of its own
++ * children too, as the WebView zygote does, is of no app itself. It holds for one fork.
++ */
++void DsaNameNextChild(const char* package_name, size_t length, bool names_children);
++
+ }  // namespace zygote
+ }  // namespace android
+ 
+diff --git a/core/jni/com_android_internal_os_ZygoteCommandBuffer.cpp b/core/jni/com_android_internal_os_ZygoteCommandBuffer.cpp
+--- a/core/jni/com_android_internal_os_ZygoteCommandBuffer.cpp
++++ b/core/jni/com_android_internal_os_ZygoteCommandBuffer.cpp
+@@ -30,6 +30,7 @@
+ #include <jni.h>
+ #include <nativehelper/JNIHelp.h>
+ #include <optional>
++#include <string_view>
+ #include <poll.h>
+ #include <unistd.h>
+ #include <utility>
+@@ -110,6 +111,21 @@
+      while (mLinesLeft > 0) {
+        readLine(fail_fn);
+     }
++  }
++
++  // DSA: the package the buffered command starts a process of, or an empty view. The whole command
++  // is in the buffer.
++  std::string_view packageName() const {
++    constexpr std::string_view kArgument = "--package-name=";
++    std::string_view command(mBuffer, mEnd);
++    while (!command.empty()) {
++      std::string_view line = command.substr(0, command.find('\n'));
++      if (line.substr(0, kArgument.size()) == kArgument) {
++        return line.substr(kArgument.size());
++      }
++      command.remove_prefix(std::min(command.size(), line.size() + 1));
++    }
++    return {};
+   }
+ 
+   void clear() {
+@@ -470,6 +486,10 @@
+   do {
+     n_buffer->readAllLines(first_time ? fail_fn_1 : fail_fn_n);
+     n_buffer->reset();
++    // DSA: the host runs the child from its app's own program.
++    std::string_view package_name = n_buffer->packageName();
++    zygote::DsaNameNextChild(package_name.empty() ? nullptr : package_name.data(),
++                             package_name.size(), /*names_children=*/ false);
+     int pid = zygote::forkApp(env, /* no pipe FDs */ -1, -1, session_socket_fds,
+                               /*args_known=*/ true, /*is_priority_fork=*/ true,
+                               is_top_app == JNI_TRUE, use_fifo_ui == JNI_TRUE,

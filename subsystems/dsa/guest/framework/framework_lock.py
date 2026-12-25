@@ -149,7 +149,9 @@ JAVA_FILES = list(JAVA_OUTPUTS) + list(APEX_JAVA_OUTPUTS)
 # everything else. libandroid_runtime and framework.jar come from one Framework build, but from
 # two of its jobs, so a native method libandroid_runtime registers for a Java method only the
 # patched framework.jar declares would make zygote abort on an image whose services build failed:
-# core/jni changes only what the published framework.jar declares.
+# core/jni changes only what the published framework.jar declares, and registers a method of the
+# patched one by itself, in a way that lets it be absent. One patch then holds both sides of it, for
+# the native build too, which fetches the folder of the Java side and builds nothing from it.
 FRAMEWORKS_BASE_SOURCES = {
     "SYSTEM/lib64/libhwui.so": ["libs/hwui"],
     "SYSTEM/lib64/libandroid_runtime.so": ["core/jni"],

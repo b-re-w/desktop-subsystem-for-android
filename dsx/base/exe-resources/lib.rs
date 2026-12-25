@@ -5,10 +5,12 @@
 //! program of a subsystem carries them, under names of the subsystem's own ([`Product`]).
 //!
 //! The bytes are built here in plain Rust, so the build scripts need no resource compiler:
-//! [`Product::embed`] writes a `.res` file the linker takes as it is. [`version_info`] and
-//! [`icon_group`] are for a program that rewrites the resources of another.
+//! [`Product::embed`] writes a `.res` file the linker takes as it is. [`mui`] makes the files that
+//! give one program another name and icon at each of its names on disk.
 
 use std::path::Path;
+
+pub mod mui;
 
 pub mod languages {
     //! The fourteen languages the subsystems are translated into, in the order every
@@ -116,10 +118,8 @@ fn utf16z(text: &str) -> Vec<u8> {
         .collect()
 }
 
-fn pad4(buffer: &mut Vec<u8>) {
-    while buffer.len() % 4 != 0 {
-        buffer.push(0);
-    }
+fn pad(buffer: &mut Vec<u8>, to: usize) {
+    buffer.resize(buffer.len().next_multiple_of(to), 0);
 }
 
 enum Value<'a> {
@@ -144,10 +144,10 @@ fn block(key: &str, value: Value<'_>, children: &[Vec<u8>]) -> Vec<u8> {
     out.extend_from_slice(&value_length.to_le_bytes());
     out.extend_from_slice(&kind.to_le_bytes());
     out.extend_from_slice(&utf16z(key));
-    pad4(&mut out);
+    pad(&mut out, 4);
     out.extend_from_slice(&value_bytes);
     for child in children {
-        pad4(&mut out);
+        pad(&mut out, 4);
         out.extend_from_slice(child);
     }
     let length = out.len() as u16;
@@ -312,6 +312,30 @@ pub fn dib_icon(pixels: &[u8], side: u32) -> Option<IconImage> {
     })
 }
 
+/// The icon image that `data`, the bytes [`dib_icon`] made, holds. `None` when they are no such
+/// bitmap: another size, other colours, or a length that is not that of the size they name.
+pub fn dib_image(data: &[u8]) -> Option<IconImage> {
+    let word = |at: usize| Some(u32::from_le_bytes(data.get(at..at + 4)?.try_into().ok()?));
+    let side = word(4)?;
+    if !(1..=MAX_ICON_IMAGE_SIDE).contains(&side) {
+        return None;
+    }
+    let rows = side as usize;
+    let length = 40 + rows * rows * 4 + rows.div_ceil(32) * 4 * rows;
+    // The header's length, twice the height, one plane of 32 bits, and no compression.
+    let plain = word(0)? == 40 && word(8)? == 2 * side && word(12)? == 0x0020_0001;
+    if !plain || word(16)? != 0 || data.len() != length {
+        return None;
+    }
+    let byte = if side >= 256 { 0 } else { side as u8 };
+    Some(IconImage {
+        width: byte,
+        height: byte,
+        bit_count: 32,
+        data: data.to_vec(),
+    })
+}
+
 /// The `RT_GROUP_ICON` resource listing `images`, whose `RT_ICON` resources have the IDs
 /// `first_id`, `first_id + 1` and so on.
 pub fn icon_group(images: &[IconImage], first_id: u16) -> Vec<u8> {
@@ -414,7 +438,7 @@ pub fn res_file(resources: &[Resource]) -> Vec<u8> {
         }
         kind.extend_from_slice(&0xFFFFu16.to_le_bytes());
         kind.extend_from_slice(&resource.id.to_le_bytes());
-        pad4(&mut kind);
+        pad(&mut kind, 4);
         out.extend_from_slice(&(resource.data.len() as u32).to_le_bytes());
         // The two sizes, the type and the ID, and sixteen bytes of what follows.
         out.extend_from_slice(&(24 + kind.len() as u32).to_le_bytes());
@@ -430,7 +454,7 @@ pub fn res_file(resources: &[Resource]) -> Vec<u8> {
         out.extend_from_slice(&0u32.to_le_bytes()); // version
         out.extend_from_slice(&0u32.to_le_bytes()); // characteristics
         out.extend_from_slice(&resource.data);
-        pad4(&mut out);
+        pad(&mut out, 4);
     }
     out
 }
@@ -780,5 +804,32 @@ mod tests {
         assert_eq!(&last[8..16], &utf16("MUI\0")[..]);
         assert_eq!(&last[16..20], &[0xFF, 0xFF, 1, 0]);
         assert_eq!(&last[36..], &[1, 2, 3, 0]);
+    }
+
+    #[test]
+    fn fr37_a_bitmap_made_for_an_icon_is_known_again_and_nothing_else_is() {
+        for side in [1, 2, 33, 256] {
+            let pixels = vec![0x7F; (side * side * 4) as usize];
+            let made = dib_icon(&pixels, side).unwrap();
+            let known = dib_image(&made.data).unwrap();
+            let of = |image: &IconImage| (image.width, image.height, image.bit_count);
+            assert_eq!(of(&known), of(&made), "{side}");
+            assert_eq!(known.data, made.data);
+            assert!(dib_image(&made.data[..made.data.len() - 1]).is_none());
+            assert!(dib_image(&[&made.data[..], &[0]].concat()).is_none());
+            // Each word of the header that says another size or other colours.
+            for at in [0, 4, 8, 12, 14, 16] {
+                let mut other = made.data.clone();
+                other[at] ^= 1;
+                assert!(dib_image(&other).is_none(), "{side}: byte {at}");
+            }
+        }
+        assert!(dib_image(b"").is_none());
+        assert!(dib_image(b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR").is_none());
+        // A side whose length would not be a number.
+        let mut huge = vec![0; 64];
+        huge[0] = 40;
+        huge[4..8].fill(0xFF);
+        assert!(dib_image(&huge).is_none());
     }
 }

@@ -70,6 +70,11 @@ pub fn name_option(names: &mut Names, option: &str, value: OsString) -> Option<(
     Some(())
 }
 
+/// Nobody says which programs the guest's processes run from: all run from the one.
+pub fn guest_programs(_names: &Names) -> Option<&str> {
+    None
+}
+
 /// The options that give the same names to the run in the container.
 pub fn name_arguments(names: &Names) -> Vec<String> {
     let mut given = vec![

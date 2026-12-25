@@ -1,8 +1,8 @@
 //! The app window host of Desktop Subsystem for Android.
 //!
-//! Each Android app runs its own copy of this program,
-//! `%LOCALAPPDATA%\DSA\apps\<package>\<Label>.exe`, which carries the app's name and icon, so
-//! Task Manager and the taskbar show the app as itself. It connects to the DSA Window Manager
+//! Each Android app runs this program under a name of its own, `apps\<user>\<package>\<App>.exe`
+//! in DSA's folder, with the app's name and icon beside it, so Task Manager and the taskbar show the
+//! app as itself. It connects to the DSA Window Manager
 //! in the same session, opens the app's task
 //! windows and shows their frames, and ends when the app's last window closes. Started by the
 //! user rather than the window manager (from the app's Start menu shortcut, say), it starts
@@ -74,11 +74,13 @@ fn main() -> std::process::ExitCode {
     // A crash inside a driver or Windows never reaches the panic hook; this writes it too.
     dsa_host_windows::compositor::log::log_crashes_to(logger.clone());
     let program = std::env::current_exe().unwrap_or_default();
-    // Run as the installed window host by an app's program that was made from an earlier
-    // one: that program is made again and run in its place.
-    if let Some(code) = dsa_host_windows::app_exe::run_hand_over(&args, &program, &|line| {
-        note(logger.as_deref(), line)
-    }) {
+    // Run as the installed window host by an app's program of an earlier release: the app opens in
+    // its program of now.
+    let programs = dsa_host_windows::app_programs::window::ServicePrograms::of_this_computer();
+    let say = |line: &str| note(logger.as_deref(), line);
+    if let Some(code) =
+        dsa_host_windows::app_programs::window::run_hand_over(&args, &program, &programs, &say)
+    {
         return std::process::ExitCode::from(code);
     }
     // Started by the service to ask the computer's administrator to approve one of the app's
@@ -359,18 +361,29 @@ fn main() -> std::process::ExitCode {
         note(logger.as_deref(), &why);
     }
     let launch = !args.iter().any(|arg| arg == STARTED_BY_WINDOW_MANAGER);
-    // Started by the user while still made from an earlier window host (a shortcut clicked
-    // before the window manager made it again after an update): this is the earlier
-    // program, so it hands over to the installed window host, which makes it again and runs
-    // it, and ends before it shows anything.
+    // Started by the user while still of an earlier release (a shortcut clicked before the service
+    // renewed the app's programs after an update): it hands over to the installed window host,
+    // which opens the app in the program of now, and ends before it shows anything.
     if launch {
-        match dsa_host_windows::app_exe::hand_over_if_outdated(&program, &args) {
+        match dsa_host_windows::app_programs::window::hand_over_if_earlier(&program, &args) {
             Some(Ok(())) => return std::process::ExitCode::SUCCESS,
             Some(Err(why)) => note(
                 logger.as_deref(),
                 &format!("{package}: runs from an earlier window host: {why}"),
             ),
             None => {}
+        }
+        // Windows shows the app's processes in one row when they are children of one: where some run
+        // already, the window opens in a process among them.
+        if dsa_host_windows::app_programs::app_of(&program).is_some()
+            && dsa_host_windows::app_programs::window::gives_way(
+                &programs,
+                &package,
+                &args,
+                &|line| note(logger.as_deref(), &line),
+            )
+        {
+            return std::process::ExitCode::SUCCESS;
         }
     }
     let window_manager_pipe =
@@ -386,10 +399,9 @@ fn main() -> std::process::ExitCode {
             &format!("the trace settings could not be read ({why}); the traces stay off"),
         );
     }
-    let title = program
-        .file_stem()
-        .map(|stem| stem.to_string_lossy().into_owned())
-        .unwrap_or_else(|| package.clone());
+    // DSA's own program is no app's name.
+    let title = dsa_host_windows::app_programs::app_of(&program)
+        .map_or_else(|| package.clone(), |(_, label)| label);
 
     // Opened by the user (from the Start menu, a pinned button or Windows search): the window
     // manager and Android are started first when they are not running.

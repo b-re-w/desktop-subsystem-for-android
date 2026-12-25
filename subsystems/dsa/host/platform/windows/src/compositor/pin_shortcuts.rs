@@ -164,6 +164,8 @@ impl Ask for FluentDialogAsk {
 /// Where a pinned shortcut is made: the user's desktop, and the folder of the apps' programs.
 pub struct Place {
     pub desktop: Desktop,
+    pub programs_dir: PathBuf,
+    /// The apps' folders in the user's DSA folder, where the shortcuts' icons go.
     pub apps_dir: PathBuf,
 }
 
@@ -172,7 +174,8 @@ impl Place {
     pub fn for_user() -> Option<Place> {
         Some(Place {
             desktop: Desktop::default_for_user()?,
-            apps_dir: crate::app_exe::default_apps_dir()?,
+            programs_dir: crate::app_programs::window::folder_of_this_user()?,
+            apps_dir: crate::paths::UserRoot::current()?.apps(),
         })
     }
 
@@ -182,7 +185,11 @@ impl Place {
         request: &PinShortcutRequest,
         shortcuts: &dyn Shortcuts,
     ) -> Result<PathBuf, String> {
-        let entry = entry_in(&self.apps_dir, &request.package_name, &request.app_label)?;
+        let entry = entry_in(
+            &self.programs_dir,
+            &request.package_name,
+            &request.app_label,
+        )?;
         let app_dir = self.apps_dir.join(&request.package_name);
         self.desktop
             .place_shortcut(&entry, &request.shortcut, &app_dir, shortcuts)

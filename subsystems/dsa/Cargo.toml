@@ -12,6 +12,7 @@ members = [
     "host/platform/windows",
     "host/platform/windows/resources",
     "host/platform/windows/base",
+    "host/platform/windows/group",
     "host/platform/unix",
     "host/platform/linux",
     "host/platform/linux/settings",
@@ -33,6 +34,7 @@ publish = false
 # The shared core, which is not part of this workspace: it has its own in `dsx/`.
 dsx-api = { path = "../../dsx/api" }
 dsx-base = { path = "../../dsx/base" }
+dsx-exe-resources = { path = "../../dsx/base/exe-resources" }
 dsx-files = { path = "../../dsx/files" }
 dsx-hal = { path = "../../dsx/hal" }
 dsx-kernel = { path = "../../dsx/kernel" }

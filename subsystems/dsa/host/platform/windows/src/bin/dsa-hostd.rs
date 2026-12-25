@@ -35,8 +35,8 @@
 //! dsa-hostd undo-firewall-rules <folder>
 //!                                  takes them back when the installation that made them fails
 //! dsa-hostd remove-firewall-rules <folder>
-//!                                  removes every rule of that program (the uninstaller runs
-//!                                  it)
+//!                                  removes every rule of that program, and the apps' own
+//!                                  programs with theirs (the uninstaller runs it)
 //! dsa-hostd install-image <folder> [<config.json>]
 //!                                  installs the Android image in <folder> (a signed
 //!                                  images.json and its files) through the update checks, for
@@ -253,7 +253,15 @@ mod windows_host {
             }
             [mode, folder] if mode == "remove-firewall-rules" => {
                 use dsa_host_windows::uninstall::installer_folder;
-                dsa_host_windows::firewall_rules::remove(&installer_folder(folder))
+                use dsa_host_windows::{app_programs, firewall_rules};
+                let program_folder = installer_folder(folder);
+                let of_apps = firewall_rules::OfApps {
+                    program_folder: program_folder.clone(),
+                };
+                for left in app_programs::clear(&program_folder, &of_apps) {
+                    eprintln!("{left}");
+                }
+                firewall_rules::remove(&program_folder)
             }
             [mode, folder] if mode == "check-setup" => check_setup(folder, None),
             [mode, folder, config] if mode == "check-setup" => check_setup(folder, Some(config)),

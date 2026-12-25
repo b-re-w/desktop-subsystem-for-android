@@ -10,6 +10,7 @@
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{Error, ErrorKind, Result};
+use std::marker::PhantomData;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{
     AsHandle, AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle, RawHandle,
@@ -18,18 +19,19 @@ use std::os::windows::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 use std::ptr::{null, null_mut};
-use windows_sys::Win32::Foundation::{
-    DuplicateHandle, DUPLICATE_SAME_ACCESS, ERROR_ACCESS_DENIED, HANDLE, INVALID_HANDLE_VALUE,
-    WAIT_OBJECT_0, WAIT_TIMEOUT,
-};
+
+use crate::above::host::{Above, Handed};
+use crate::tie::host::Tie;
+use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE};
 use windows_sys::Win32::System::Pipes::CreatePipe;
 use windows_sys::Win32::System::Threading::{
-    CreateProcessW, DeleteProcThreadAttributeList, GetCurrentProcess, GetExitCodeProcess,
+    CreateProcessW, DeleteProcThreadAttributeList, GetExitCodeProcess,
     InitializeProcThreadAttributeList, TerminateProcess, UpdateProcThreadAttribute,
     WaitForSingleObject, CREATE_UNICODE_ENVIRONMENT, DETACHED_PROCESS,
     EXTENDED_STARTUPINFO_PRESENT, INFINITE, LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION,
-    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, STARTF_USESTDHANDLES, STARTUPINFOEXW,
+    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST,
+    PROC_THREAD_ATTRIBUTE_PARENT_PROCESS, STARTF_USESTDHANDLES, STARTUPINFOEXW,
 };
 
 /// A process this one started, as [`std::process::Child`] is one.
@@ -39,6 +41,57 @@ pub struct Child {
 }
 
 impl Child {
+    /// The process of `process`, a handle with every right, that the host knows by `id`.
+    pub(crate) fn made(process: dsx_base::user::OwnedHandle, id: u32) -> Self {
+        let process = std::mem::ManuallyDrop::new(process);
+        // SAFETY: the handle is this value's now, and the other never closes it.
+        let process = unsafe { OwnedHandle::from_raw_handle(process.0.cast()) };
+        Self { process, id }
+    }
+
+    /// Starts `program` with `arguments`, for a window of its own, without the busy pointer. It
+    /// inherits no handle and has no console.
+    pub fn in_background(program: &Path, arguments: &[&str]) -> Result<Self> {
+        let (program, mut line) = command(program, arguments);
+        let start = dsx_base::background_process::startup_info();
+        let mut made = PROCESS_INFORMATION::default();
+        // SAFETY: both texts end with a zero, and the line may be written to.
+        let started = unsafe {
+            CreateProcessW(
+                program.as_ptr(),
+                line.as_mut_ptr(),
+                null(),
+                null(),
+                0,
+                DETACHED_PROCESS,
+                null(),
+                null(),
+                &start,
+                &mut made,
+            )
+        };
+        if started == 0 {
+            return Err(Error::last_os_error());
+        }
+        // SAFETY: the call made both handles for this function.
+        Ok(unsafe { Self::taken(&made) })
+    }
+
+    /// The process that a start wrote in `made`.
+    ///
+    /// # Safety
+    ///
+    /// Both handles in `made` are open and nobody else's.
+    pub(crate) unsafe fn taken(made: &PROCESS_INFORMATION) -> Self {
+        // SAFETY: the caller's word. Nothing asks for the thread's.
+        let process = unsafe {
+            drop(OwnedHandle::from_raw_handle(made.hThread.cast()));
+            OwnedHandle::from_raw_handle(made.hProcess.cast())
+        };
+        let id = made.dwProcessId;
+        Self { process, id }
+    }
+
     /// The host's number of the process.
     pub fn id(&self) -> u32 {
         self.id
@@ -113,12 +166,18 @@ impl AsRawHandle for Child {
 
 /// Starts `program`, and returns the process and the end of a pipe that is its input. Its output
 /// and its errors go where this process's go, and it has this process's folder and variables, and
-/// the one that `also` names with its value.
+/// the one that `also` names with its value. It is tied with `tie` from its very start, and a child
+/// of `above` rather than this process's where there is one, whose token it then has.
 ///
 /// It has no console. With one, each guest process connects to the console host of the kernel's
 /// process in its start, before any of its own code runs, and that one host serves the
 /// connections of every guest process in turn. The handles it inherits need no console.
-pub(crate) fn start(program: &Path, also: Option<(&str, &str)>) -> Result<(Child, File)> {
+pub(crate) fn start(
+    program: &Path,
+    also: Option<(&str, &str)>,
+    above: Option<&Above>,
+    tie: &Tie,
+) -> Result<(Child, File)> {
     let variables = also.map(|(name, value)| with_variable(name, value));
     let path = found(program)?;
     let mut line = vec![u16::from(b'"')];
@@ -133,18 +192,21 @@ pub(crate) fn start(program: &Path, also: Option<(&str, &str)>) -> Result<(Child
         )
     };
     let streams = [
-        inheritable(theirs.as_raw_handle().cast())?,
-        inheritable(output)?,
-        inheritable(errors)?,
+        Handed::of(theirs.as_raw_handle().cast(), above)?,
+        Handed::of(output, above)?,
+        Handed::of(errors, above)?,
     ];
-    let given: [HANDLE; 3] = streams
-        .each_ref()
-        .map(|stream| (stream.as_ref()).map_or(null_mut(), |stream| stream.as_raw_handle().cast()));
+    let given: [HANDLE; 3] =
+        (streams.each_ref()).map(|stream| stream.as_ref().map_or(null_mut(), Handed::at));
     // Only handles that exist may be in the list.
     let handed: Vec<HANDLE> = (given.iter().copied())
         .filter(|handle| !handle.is_null())
         .collect();
-    let list = Inherited::new(&handed)?;
+    let (tie, parent) = ([tie.handle()], above.map(|above| [above.handle()]));
+    let mut about = vec![(PROC_THREAD_ATTRIBUTE_JOB_LIST, &tie[..])];
+    about.extend((!handed.is_empty()).then_some((PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &handed[..])));
+    about.extend((parent.as_ref()).map(|it| (PROC_THREAD_ATTRIBUTE_PARENT_PROCESS, &it[..])));
+    let list = Attributes::new(&about)?;
     let mut start = STARTUPINFOEXW::default();
     start.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
     start.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
@@ -156,7 +218,8 @@ pub(crate) fn start(program: &Path, also: Option<(&str, &str)>) -> Result<(Child
     start.lpAttributeList = list.at();
     let mut made = PROCESS_INFORMATION::default();
     // SAFETY: the path and the line end with a zero, and the line may be written to. The variables
-    // are UTF-16, as the flag says, and end with an empty one. The start information is the extended one the flag announces, and what it names outlives the call.
+    // are UTF-16, as the flag says, and end with an empty one. The start information is the
+    // extended one the flag announces, and what it names outlives the call.
     let started = unsafe {
         CreateProcessW(
             path.as_ptr(),
@@ -174,13 +237,16 @@ pub(crate) fn start(program: &Path, also: Option<(&str, &str)>) -> Result<(Child
     if started == 0 {
         return Err(Error::last_os_error());
     }
-    // SAFETY: the call made both handles for this function. Nothing asks for the thread's.
-    let process = unsafe {
-        drop(OwnedHandle::from_raw_handle(made.hThread.cast()));
-        OwnedHandle::from_raw_handle(made.hProcess.cast())
-    };
-    let id = made.dwProcessId;
-    Ok((Child { process, id }, input))
+    // SAFETY: the call made both handles for this function.
+    Ok((unsafe { Child::taken(&made) }, input))
+}
+
+/// `program`, and the line that runs it with `arguments`, each with a zero at the end.
+pub(crate) fn command(program: &Path, arguments: &[&str]) -> (Vec<u16>, Vec<u16>) {
+    let wide = |text: &OsStr| text.encode_wide().chain([0]).collect();
+    let words: Vec<String> = arguments.iter().map(|word| word.to_string()).collect();
+    let line = dsx_base::background_process::command_line(&program.to_string_lossy(), &words);
+    (wide(program.as_os_str()), wide(line.as_ref()))
 }
 
 /// This process's variables, with `name` as `value`, as Windows takes them for a new process: each
@@ -253,7 +319,7 @@ fn long(path: &Path) -> Result<Vec<u16>> {
 }
 
 /// The two ends of a pipe, to read and to write. No process inherits either.
-fn pipe() -> Result<(OwnedHandle, File)> {
+pub(crate) fn pipe() -> Result<(OwnedHandle, File)> {
     let (mut read, mut write): (HANDLE, HANDLE) = (null_mut(), null_mut());
     // SAFETY: both results are this frame's. With no attributes nobody inherits them.
     if unsafe { CreatePipe(&mut read, &mut write, null(), 0) } == 0 {
@@ -268,71 +334,56 @@ fn pipe() -> Result<(OwnedHandle, File)> {
     })
 }
 
-/// A copy of this process's `own` handle that a new process may inherit. `None` when it has none.
-fn inheritable(own: HANDLE) -> Result<Option<OwnedHandle>> {
-    if own.is_null() || own == INVALID_HANDLE_VALUE {
-        return Ok(None);
-    }
-    let mut copy = null_mut();
-    // SAFETY: the handle is this process's, and the copy is made into this process too.
-    let done = unsafe {
-        let this = GetCurrentProcess();
-        DuplicateHandle(this, own, this, &mut copy, 0, 1, DUPLICATE_SAME_ACCESS)
-    };
-    if done == 0 {
-        return Err(Error::last_os_error());
-    }
-    // SAFETY: the call made it for this function.
-    Ok(Some(unsafe { OwnedHandle::from_raw_handle(copy.cast()) }))
-}
-
-/// What says to a start which handles its process inherits, of words, so that it is aligned.
-struct Inherited<'a> {
+/// What a start is told beside its start information, each by handles, of words, so that it is
+/// aligned.
+pub(crate) struct Attributes<'a> {
     list: Vec<usize>,
-    _handles: &'a [HANDLE],
+    _handles: PhantomData<&'a [HANDLE]>,
 }
 
-impl<'a> Inherited<'a> {
-    fn new(handles: &'a [HANDLE]) -> Result<Self> {
+impl<'a> Attributes<'a> {
+    pub(crate) fn new(about: &[(u32, &'a [HANDLE])]) -> Result<Self> {
+        let count = about.len() as u32;
         let mut size = 0;
-        // SAFETY: with no list the call only says how large one for a single entry is.
-        unsafe { InitializeProcThreadAttributeList(null_mut(), 1, 0, &mut size) };
+        // SAFETY: with no list the call only says how large one for that many entries is.
+        unsafe { InitializeProcThreadAttributeList(null_mut(), count, 0, &mut size) };
         let mut list = vec![0usize; size.div_ceil(size_of::<usize>())];
+        let at = list.as_mut_ptr().cast();
         // SAFETY: the list is at least `size` bytes.
-        let begun =
-            unsafe { InitializeProcThreadAttributeList(list.as_mut_ptr().cast(), 1, 0, &mut size) };
-        if begun == 0 {
+        if unsafe { InitializeProcThreadAttributeList(at, count, 0, &mut size) } == 0 {
             return Err(Error::last_os_error());
         }
         // From here on it is ended when it goes. Its words stay where they are.
         let made = Self {
             list,
-            _handles: handles,
+            _handles: PhantomData,
         };
-        // SAFETY: the list was begun above, and the handles outlive it.
-        let named = unsafe {
-            UpdateProcThreadAttribute(
-                made.at(),
-                0,
-                PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
-                handles.as_ptr().cast(),
-                size_of_val(handles),
-                null_mut(),
-                null(),
-            )
-        };
-        if named == 0 {
-            return Err(Error::last_os_error());
+        for (which, handles) in about {
+            // SAFETY: the list was begun above, and the handles outlive it.
+            let named = unsafe {
+                UpdateProcThreadAttribute(
+                    made.at(),
+                    0,
+                    *which as usize,
+                    handles.as_ptr().cast(),
+                    size_of_val(*handles),
+                    null_mut(),
+                    null(),
+                )
+            };
+            if named == 0 {
+                return Err(Error::last_os_error());
+            }
         }
         Ok(made)
     }
 
-    fn at(&self) -> LPPROC_THREAD_ATTRIBUTE_LIST {
+    pub(crate) fn at(&self) -> LPPROC_THREAD_ATTRIBUTE_LIST {
         self.list.as_ptr().cast_mut().cast()
     }
 }
 
-impl Drop for Inherited<'_> {
+impl Drop for Attributes<'_> {
     fn drop(&mut self) {
         // SAFETY: the list was begun, and nothing uses it after this.
         unsafe { DeleteProcThreadAttributeList(self.at()) };
@@ -343,16 +394,25 @@ impl Drop for Inherited<'_> {
 mod tests {
     use super::*;
     use std::io::Write;
-    use windows_sys::Win32::Foundation::CompareObjectHandles;
+    use windows_sys::Win32::Foundation::{
+        CompareObjectHandles, DuplicateHandle, DUPLICATE_SAME_ACCESS,
+    };
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
     /// A program of the system's that reads its input to the end, and says nothing of an empty one.
     fn reader() -> PathBuf {
         Path::new(&std::env::var_os("SystemRoot").unwrap()).join(r"System32\sort.exe")
     }
 
+    /// One of this process's own, tied until this process ends.
+    fn alone(program: &Path, also: Option<(&str, &str)>) -> Result<(Child, File)> {
+        let tie = std::mem::ManuallyDrop::new(Tie::new()?);
+        start(program, also, None, &tie)
+    }
+
     #[test]
     fn nfr4_a_process_reads_its_input_and_says_how_it_ended() {
-        let (mut child, input) = start(&reader(), None).unwrap();
+        let (mut child, input) = alone(&reader(), None).unwrap();
         assert!(child.try_wait().unwrap().is_none(), "its input goes on");
         drop(input);
         assert_eq!(child.wait().unwrap().code(), Some(0));
@@ -364,7 +424,7 @@ mod tests {
     fn nfr5_a_process_has_the_variable_it_is_given_beside_those_of_this_one() {
         let shell = std::env::var_os("ComSpec").unwrap();
         let given = Some(("DSX_CHILD_TEST", "40"));
-        let (mut child, mut input) = start(Path::new(&shell), given).unwrap();
+        let (mut child, mut input) = alone(Path::new(&shell), given).unwrap();
         input
             .write_all(b"if defined SystemRoot exit %DSX_CHILD_TEST%\r\nexit 1\r\n")
             .unwrap();
@@ -377,17 +437,19 @@ mod tests {
     fn nfr4_processes_that_start_at_once_inherit_none_of_each_others_handles() {
         let _starts = (crate::crash::tests::STARTS.lock()).unwrap_or_else(|held| held.into_inner());
         let (kept, _write) = pipe().unwrap();
-        let other = inheritable(kept.as_raw_handle().cast()).unwrap().unwrap();
+        let other = Handed::of(kept.as_raw_handle().cast(), None)
+            .unwrap()
+            .unwrap();
         let mut started: Vec<_> = std::thread::scope(|scope| {
             let starts: Vec<_> = (0..8)
-                .map(|_| scope.spawn(|| start(&reader(), None).unwrap()))
+                .map(|_| scope.spawn(|| alone(&reader(), None).unwrap()))
                 .collect();
             (starts.into_iter())
                 .map(|start| start.join().unwrap())
                 .collect()
         });
         for (child, _) in &started {
-            assert!(!has(child, other.as_raw_handle().cast()));
+            assert!(!has(child, other.at()));
         }
         // Once a process has ended, nobody has the end of its pipe that is read.
         while let Some((mut child, mut input)) = started.pop() {
@@ -414,8 +476,39 @@ mod tests {
     }
 
     #[test]
+    fn fr37_a_process_is_a_child_of_the_one_it_is_put_under_and_not_tied_to_it() {
+        let (mut parent, _parents_input) = alone(&reader(), None).unwrap();
+        let above = Above::open(parent.id()).unwrap();
+        assert!(above.runs());
+        let under = |tie: &Tie| start(&reader(), None, Some(&above), tie);
+        let (tie, other) = (Tie::new().unwrap(), Tie::new().unwrap());
+        let (mut child, input) = under(&tie).unwrap();
+        let (mut second, _held) = under(&other).unwrap();
+        for child in [&child, &second] {
+            assert!(above.is_above(child.id()).unwrap());
+        }
+        assert!(!above.is_above(parent.id()).unwrap());
+        // One with this process's own rights begins there too, though it is made for a console.
+        let shell = reader().with_file_name("cmd.exe");
+        let mut own = above.start(&shell, &["/c", "exit", "7"]).unwrap();
+        assert_eq!(own.wait().unwrap().code(), Some(7));
+        // It is tied to whoever started it, from its start.
+        drop(other);
+        second.wait().unwrap();
+        // The end of the one above ends nothing below, and nothing can be started under it.
+        parent.kill().unwrap();
+        parent.wait().unwrap();
+        assert!(!above.runs());
+        assert!(under(&tie).is_err());
+        assert!(child.try_wait().unwrap().is_none());
+        // Its input came to it through the one above, and nobody else has an end of it.
+        drop(input);
+        assert_eq!(child.wait().unwrap().code(), Some(0));
+    }
+
+    #[test]
     fn nfr4_a_program_that_is_not_there_is_said_to_be_missing() {
-        let missing = |path: &str| start(Path::new(path), None).err().unwrap();
+        let missing = |path: &str| alone(Path::new(path), None).err().unwrap();
         assert_eq!(missing("no-such-program").kind(), ErrorKind::NotFound);
         let beside = reader().with_file_name("no-such-program.exe");
         assert_eq!(
@@ -442,7 +535,7 @@ mod tests {
             text(Path::new(&format!(r"\\server\share\{deep}\b.exe"))),
             format!(r"\\?\UNC\server\share\{deep}\b.exe")
         );
-        let (mut child, input) = start(&reader().with_extension(""), None).unwrap();
+        let (mut child, input) = alone(&reader().with_extension(""), None).unwrap();
         drop(input);
         assert!(child.wait().unwrap().success());
     }

@@ -33,6 +33,7 @@
 #include <asm/own.h>
 #include <asm/pass.h>
 #include <asm/processor.h>
+#include <asm/program.h>
 #include <asm/refused.h>
 #include <asm/syscall.h>
 #include <asm/unistd.h>
@@ -448,6 +449,8 @@ static bool open_thread(struct thread_struct *thread)
 	bool again = false;
 
 	for (;;) {
+		/* Also after a refusal: the host may want to be asked for the program again. */
+		hosted_program_tell(current->mm);
 		thread->guest = hosted_host->guest_open(current->mm->context.space);
 		if (thread->guest) {
 			thread->guest_mm = current->mm;

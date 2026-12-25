@@ -21,6 +21,7 @@ public  final class InstalledApps extends
     InstalledAppsOrBuilder {
   private InstalledApps() {
     packageNames_ = com.google.protobuf.GeneratedMessageLite.emptyProtobufList();
+    unlistedApps_ = emptyProtobufList();
   }
   public static final int PACKAGE_NAMES_FIELD_NUMBER = 1;
   private com.google.protobuf.Internal.ProtobufList<java.lang.String> packageNames_;
@@ -113,6 +114,210 @@ public  final class InstalledApps extends
     checkByteStringIsUtf8(value);
     ensurePackageNamesIsMutable();
     packageNames_.add(value.toStringUtf8());
+  }
+
+  public static final int UNLISTED_APPS_FIELD_NUMBER = 2;
+  private com.google.protobuf.Internal.ProtobufList<io.github.thisisthepy.dsa.control.v1.UnlistedApp> unlistedApps_;
+  /**
+   * <pre>
+   * The installed apps that no launcher lists, by package name: a turned off app, a keyboard, a
+   * part of the system that runs as an app does. The host shows them only where it names whose a
+   * process or a port of the guest is.
+   * </pre>
+   *
+   * <code>repeated .dsa.control.v1.UnlistedApp unlisted_apps = 2;</code>
+   */
+  @java.lang.Override
+  public java.util.List<io.github.thisisthepy.dsa.control.v1.UnlistedApp> getUnlistedAppsList() {
+    return unlistedApps_;
+  }
+  /**
+   * <pre>
+   * The installed apps that no launcher lists, by package name: a turned off app, a keyboard, a
+   * part of the system that runs as an app does. The host shows them only where it names whose a
+   * process or a port of the guest is.
+   * </pre>
+   *
+   * <code>repeated .dsa.control.v1.UnlistedApp unlisted_apps = 2;</code>
+   */
+  public java.util.List<? extends io.github.thisisthepy.dsa.control.v1.UnlistedAppOrBuilder> 
+      getUnlistedAppsOrBuilderList() {
+    return unlistedApps_;
+  }
+  /**
+   * <pre>
+   * The installed apps that no launcher lists, by package name: a turned off app, a keyboard, a
+   * part of the system that runs as an app does. The host shows them only where it names whose a
+   * process or a port of the guest is.
+   * </pre>
+   *
+   * <code>repeated .dsa.control.v1.UnlistedApp unlisted_apps = 2;</code>
+   */
+  @java.lang.Override
+  public int getUnlistedAppsCount() {
+    return unlistedApps_.size();
+  }
+  /**
+   * <pre>
+   * The installed apps that no launcher lists, by package name: a turned off app, a keyboard, a
+   * part of the system that runs as an app does. The host shows them only where it names whose a
+   * process or a port of the guest is.
+   * </pre>
+   *
+   * <code>repeated .dsa.control.v1.UnlistedApp unlisted_apps = 2;</code>
+   */
+  @java.lang.Override
+  public io.github.thisisthepy.dsa.control.v1.UnlistedApp getUnlistedApps(int index) {
+    return unlistedApps_.get(index);
+  }
+  /**
+   * <pre>
+   * The installed apps that no launcher lists, by package name: a turned off app, a keyboard, a
+   * part of the system that runs as an app does. The host shows them only where it names whose a
+   * process or a port of the guest is.
+   * </pre>
+   *
+   * <code>repeated .dsa.control.v1.UnlistedApp unlisted_apps = 2;</code>
+   */
+  public io.github.thisisthepy.dsa.control.v1.UnlistedAppOrBuilder getUnlistedAppsOrBuilder(
+      int index) {
+    return unlistedApps_.get(index);
+  }
+  private void ensureUnlistedAppsIsMutable() {
+    com.google.protobuf.Internal.ProtobufList<io.github.thisisthepy.dsa.control.v1.UnlistedApp> tmp = unlistedApps_;
+    if (!tmp.isModifiable()) {
+      unlistedApps_ =
+          com.google.protobuf.GeneratedMessageLite.mutableCopy(tmp);
+     }
+  }
+
+  /**
+   * <pre>
+   * The installed apps that no launcher lists, by package name: a turned off app, a keyboard, a
+   * part of the system that runs as an app does. The host shows them only where it names whose a
+   * process or a port of the guest is.
+   * </pre>
+   *
+   * <code>repeated .dsa.control.v1.UnlistedApp unlisted_apps = 2;</code>
+   */
+  private void setUnlistedApps(
+      int index, io.github.thisisthepy.dsa.control.v1.UnlistedApp value) {
+    value.getClass();
+  ensureUnlistedAppsIsMutable();
+    unlistedApps_.set(index, value);
+  }
+  /**
+   * <pre>
+   * The installed apps that no launcher lists, by package name: a turned off app, a keyboard, a
+   * part of the system that runs as an app does. The host shows them only where it names whose a
+   * process or a port of the guest is.
+   * </pre>
+   *
+   * <code>repeated .dsa.control.v1.UnlistedApp unlisted_apps = 2;</code>
+   */
+  private void addUnlistedApps(io.github.thisisthepy.dsa.control.v1.UnlistedApp value) {
+    value.getClass();
+  ensureUnlistedAppsIsMutable();
+    unlistedApps_.add(value);
+  }
+  /**
+   * <pre>
+   * The installed apps that no launcher lists, by package name: a turned off app, a keyboard, a
+   * part of the system that runs as an app does. The host shows them only where it names whose a
+   * process or a port of the guest is.
+   * </pre>
+   *
+   * <code>repeated .dsa.control.v1.UnlistedApp unlisted_apps = 2;</code>
+   */
+  private void addUnlistedApps(
+      int index, io.github.thisisthepy.dsa.control.v1.UnlistedApp value) {
+    value.getClass();
+  ensureUnlistedAppsIsMutable();
+    unlistedApps_.add(index, value);
+  }
+  /**
+   * <pre>
+   * The installed apps that no launcher lists, by package name: a turned off app, a keyboard, a
+   * part of the system that runs as an app does. The host shows them only where it names whose a
+   * process or a port of the guest is.
+   * </pre>
+   *
+   * <code>repeated .dsa.control.v1.UnlistedApp unlisted_apps = 2;</code>
+   */
+  private void addAllUnlistedApps(
+      java.lang.Iterable<? extends io.github.thisisthepy.dsa.control.v1.UnlistedApp> values) {
+    ensureUnlistedAppsIsMutable();
+    com.google.protobuf.AbstractMessageLite.addAll(
+        values, unlistedApps_);
+  }
+  /**
+   * <pre>
+   * The installed apps that no launcher lists, by package name: a turned off app, a keyboard, a
+   * part of the system that runs as an app does. The host shows them only where it names whose a
+   * process or a port of the guest is.
+   * </pre>
+   *
+   * <code>repeated .dsa.control.v1.UnlistedApp unlisted_apps = 2;</code>
+   */
+  private void clearUnlistedApps() {
+    unlistedApps_ = emptyProtobufList();
+  }
+  /**
+   * <pre>
+   * The installed apps that no launcher lists, by package name: a turned off app, a keyboard, a
+   * part of the system that runs as an app does. The host shows them only where it names whose a
+   * process or a port of the guest is.
+   * </pre>
+   *
+   * <code>repeated .dsa.control.v1.UnlistedApp unlisted_apps = 2;</code>
+   */
+  private void removeUnlistedApps(int index) {
+    ensureUnlistedAppsIsMutable();
+    unlistedApps_.remove(index);
+  }
+
+  public static final int COMPLETE_FIELD_NUMBER = 3;
+  private boolean complete_;
+  /**
+   * <pre>
+   * Whether that is every app: false while the user's storage is locked, when only the apps
+   * that run that early can be read. An app that a complete list lacks is not installed any
+   * more, and the host forgets what the user chose for it.
+   * </pre>
+   *
+   * <code>bool complete = 3;</code>
+   * @return The complete.
+   */
+  @java.lang.Override
+  public boolean getComplete() {
+    return complete_;
+  }
+  /**
+   * <pre>
+   * Whether that is every app: false while the user's storage is locked, when only the apps
+   * that run that early can be read. An app that a complete list lacks is not installed any
+   * more, and the host forgets what the user chose for it.
+   * </pre>
+   *
+   * <code>bool complete = 3;</code>
+   * @param value The complete to set.
+   */
+  private void setComplete(boolean value) {
+    
+    complete_ = value;
+  }
+  /**
+   * <pre>
+   * Whether that is every app: false while the user's storage is locked, when only the apps
+   * that run that early can be read. An app that a complete list lacks is not installed any
+   * more, and the host forgets what the user chose for it.
+   * </pre>
+   *
+   * <code>bool complete = 3;</code>
+   */
+  private void clearComplete() {
+    
+    complete_ = false;
   }
 
   public static io.github.thisisthepy.dsa.control.v1.InstalledApps parseFrom(
@@ -310,6 +515,226 @@ public  final class InstalledApps extends
       return this;
     }
 
+    /**
+     * <pre>
+     * The installed apps that no launcher lists, by package name: a turned off app, a keyboard, a
+     * part of the system that runs as an app does. The host shows them only where it names whose a
+     * process or a port of the guest is.
+     * </pre>
+     *
+     * <code>repeated .dsa.control.v1.UnlistedApp unlisted_apps = 2;</code>
+     */
+    @java.lang.Override
+    public java.util.List<io.github.thisisthepy.dsa.control.v1.UnlistedApp> getUnlistedAppsList() {
+      return java.util.Collections.unmodifiableList(
+          instance.getUnlistedAppsList());
+    }
+    /**
+     * <pre>
+     * The installed apps that no launcher lists, by package name: a turned off app, a keyboard, a
+     * part of the system that runs as an app does. The host shows them only where it names whose a
+     * process or a port of the guest is.
+     * </pre>
+     *
+     * <code>repeated .dsa.control.v1.UnlistedApp unlisted_apps = 2;</code>
+     */
+    @java.lang.Override
+    public int getUnlistedAppsCount() {
+      return instance.getUnlistedAppsCount();
+    }/**
+     * <pre>
+     * The installed apps that no launcher lists, by package name: a turned off app, a keyboard, a
+     * part of the system that runs as an app does. The host shows them only where it names whose a
+     * process or a port of the guest is.
+     * </pre>
+     *
+     * <code>repeated .dsa.control.v1.UnlistedApp unlisted_apps = 2;</code>
+     */
+    @java.lang.Override
+    public io.github.thisisthepy.dsa.control.v1.UnlistedApp getUnlistedApps(int index) {
+      return instance.getUnlistedApps(index);
+    }
+    /**
+     * <pre>
+     * The installed apps that no launcher lists, by package name: a turned off app, a keyboard, a
+     * part of the system that runs as an app does. The host shows them only where it names whose a
+     * process or a port of the guest is.
+     * </pre>
+     *
+     * <code>repeated .dsa.control.v1.UnlistedApp unlisted_apps = 2;</code>
+     */
+    public Builder setUnlistedApps(
+        int index, io.github.thisisthepy.dsa.control.v1.UnlistedApp value) {
+      copyOnWrite();
+      instance.setUnlistedApps(index, value);
+      return this;
+    }
+    /**
+     * <pre>
+     * The installed apps that no launcher lists, by package name: a turned off app, a keyboard, a
+     * part of the system that runs as an app does. The host shows them only where it names whose a
+     * process or a port of the guest is.
+     * </pre>
+     *
+     * <code>repeated .dsa.control.v1.UnlistedApp unlisted_apps = 2;</code>
+     */
+    public Builder setUnlistedApps(
+        int index, io.github.thisisthepy.dsa.control.v1.UnlistedApp.Builder builderForValue) {
+      copyOnWrite();
+      instance.setUnlistedApps(index,
+          builderForValue.build());
+      return this;
+    }
+    /**
+     * <pre>
+     * The installed apps that no launcher lists, by package name: a turned off app, a keyboard, a
+     * part of the system that runs as an app does. The host shows them only where it names whose a
+     * process or a port of the guest is.
+     * </pre>
+     *
+     * <code>repeated .dsa.control.v1.UnlistedApp unlisted_apps = 2;</code>
+     */
+    public Builder addUnlistedApps(io.github.thisisthepy.dsa.control.v1.UnlistedApp value) {
+      copyOnWrite();
+      instance.addUnlistedApps(value);
+      return this;
+    }
+    /**
+     * <pre>
+     * The installed apps that no launcher lists, by package name: a turned off app, a keyboard, a
+     * part of the system that runs as an app does. The host shows them only where it names whose a
+     * process or a port of the guest is.
+     * </pre>
+     *
+     * <code>repeated .dsa.control.v1.UnlistedApp unlisted_apps = 2;</code>
+     */
+    public Builder addUnlistedApps(
+        int index, io.github.thisisthepy.dsa.control.v1.UnlistedApp value) {
+      copyOnWrite();
+      instance.addUnlistedApps(index, value);
+      return this;
+    }
+    /**
+     * <pre>
+     * The installed apps that no launcher lists, by package name: a turned off app, a keyboard, a
+     * part of the system that runs as an app does. The host shows them only where it names whose a
+     * process or a port of the guest is.
+     * </pre>
+     *
+     * <code>repeated .dsa.control.v1.UnlistedApp unlisted_apps = 2;</code>
+     */
+    public Builder addUnlistedApps(
+        io.github.thisisthepy.dsa.control.v1.UnlistedApp.Builder builderForValue) {
+      copyOnWrite();
+      instance.addUnlistedApps(builderForValue.build());
+      return this;
+    }
+    /**
+     * <pre>
+     * The installed apps that no launcher lists, by package name: a turned off app, a keyboard, a
+     * part of the system that runs as an app does. The host shows them only where it names whose a
+     * process or a port of the guest is.
+     * </pre>
+     *
+     * <code>repeated .dsa.control.v1.UnlistedApp unlisted_apps = 2;</code>
+     */
+    public Builder addUnlistedApps(
+        int index, io.github.thisisthepy.dsa.control.v1.UnlistedApp.Builder builderForValue) {
+      copyOnWrite();
+      instance.addUnlistedApps(index,
+          builderForValue.build());
+      return this;
+    }
+    /**
+     * <pre>
+     * The installed apps that no launcher lists, by package name: a turned off app, a keyboard, a
+     * part of the system that runs as an app does. The host shows them only where it names whose a
+     * process or a port of the guest is.
+     * </pre>
+     *
+     * <code>repeated .dsa.control.v1.UnlistedApp unlisted_apps = 2;</code>
+     */
+    public Builder addAllUnlistedApps(
+        java.lang.Iterable<? extends io.github.thisisthepy.dsa.control.v1.UnlistedApp> values) {
+      copyOnWrite();
+      instance.addAllUnlistedApps(values);
+      return this;
+    }
+    /**
+     * <pre>
+     * The installed apps that no launcher lists, by package name: a turned off app, a keyboard, a
+     * part of the system that runs as an app does. The host shows them only where it names whose a
+     * process or a port of the guest is.
+     * </pre>
+     *
+     * <code>repeated .dsa.control.v1.UnlistedApp unlisted_apps = 2;</code>
+     */
+    public Builder clearUnlistedApps() {
+      copyOnWrite();
+      instance.clearUnlistedApps();
+      return this;
+    }
+    /**
+     * <pre>
+     * The installed apps that no launcher lists, by package name: a turned off app, a keyboard, a
+     * part of the system that runs as an app does. The host shows them only where it names whose a
+     * process or a port of the guest is.
+     * </pre>
+     *
+     * <code>repeated .dsa.control.v1.UnlistedApp unlisted_apps = 2;</code>
+     */
+    public Builder removeUnlistedApps(int index) {
+      copyOnWrite();
+      instance.removeUnlistedApps(index);
+      return this;
+    }
+
+    /**
+     * <pre>
+     * Whether that is every app: false while the user's storage is locked, when only the apps
+     * that run that early can be read. An app that a complete list lacks is not installed any
+     * more, and the host forgets what the user chose for it.
+     * </pre>
+     *
+     * <code>bool complete = 3;</code>
+     * @return The complete.
+     */
+    @java.lang.Override
+    public boolean getComplete() {
+      return instance.getComplete();
+    }
+    /**
+     * <pre>
+     * Whether that is every app: false while the user's storage is locked, when only the apps
+     * that run that early can be read. An app that a complete list lacks is not installed any
+     * more, and the host forgets what the user chose for it.
+     * </pre>
+     *
+     * <code>bool complete = 3;</code>
+     * @param value The complete to set.
+     * @return This builder for chaining.
+     */
+    public Builder setComplete(boolean value) {
+      copyOnWrite();
+      instance.setComplete(value);
+      return this;
+    }
+    /**
+     * <pre>
+     * Whether that is every app: false while the user's storage is locked, when only the apps
+     * that run that early can be read. An app that a complete list lacks is not installed any
+     * more, and the host forgets what the user chose for it.
+     * </pre>
+     *
+     * <code>bool complete = 3;</code>
+     * @return This builder for chaining.
+     */
+    public Builder clearComplete() {
+      copyOnWrite();
+      instance.clearComplete();
+      return this;
+    }
+
     // @@protoc_insertion_point(builder_scope:dsa.control.v1.InstalledApps)
   }
   @java.lang.Override
@@ -327,9 +752,13 @@ public  final class InstalledApps extends
       case BUILD_MESSAGE_INFO: {
           java.lang.Object[] objects = new java.lang.Object[] {
             "packageNames_",
+            "unlistedApps_",
+            io.github.thisisthepy.dsa.control.v1.UnlistedApp.class,
+            "complete_",
           };
           java.lang.String info =
-              "\u0000\u0001\u0000\u0000\u0001\u0001\u0001\u0000\u0001\u0000\u0001\u021a";
+              "\u0000\u0003\u0000\u0000\u0001\u0003\u0003\u0000\u0002\u0000\u0001\u021a\u0002\u001b" +
+              "\u0003\u0007";
           return newMessageInfo(DEFAULT_INSTANCE, info, objects);
       }
       // fall through

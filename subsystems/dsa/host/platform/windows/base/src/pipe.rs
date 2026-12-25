@@ -379,7 +379,7 @@ pub fn current_process_is_administrator() -> bool {
 }
 
 /// The user SID of the process `pid`.
-fn process_sid(pid: u32) -> io::Result<String> {
+pub fn process_sid(pid: u32) -> io::Result<String> {
     // SAFETY: opened for query only, closed by OwnedHandle.
     let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
     if process.is_null() {

@@ -196,6 +196,7 @@ use crate::widgets::{
 };
 use dsx_hal::connection::Connection as HostConnection;
 
+mod app_programs;
 mod dns_port;
 mod host_services;
 mod network_now;
@@ -1028,6 +1029,9 @@ struct Shared {
     state_bells: crate::queue::Bells,
     /// The host's network as the guest is on it ([`Session::network`]).
     network_now: Mutex<network_now::NetworkNow>,
+    /// The way to the kernel's process that opens the guest's ports at the host's localhost.
+    /// Taken before `network_now` where both are.
+    ports_link: Mutex<network_now::PortsLink>,
     /// Rung at each change the memory report shows besides the state: a new report of the
     /// guest's memory, the VM's memory set anew, a task opening or ending
     /// ([`Session::ring_on_memory_change`]).
@@ -1036,6 +1040,8 @@ struct Shared {
     /// Who keeps the installed apps for the next start of the host, told each time the list
     /// changes ([`Session::keep_installed`]).
     installed_keeper: Mutex<Option<InstalledKeeper>>,
+    /// Who makes the programs of the apps ([`Session::set_app_programs`]).
+    app_programs: Mutex<Option<Arc<dyn crate::app_programs::AppPrograms>>>,
     /// A second handle that sends on the active connection, when the transport has one.
     /// Every frame to the guest goes through it while it is set, so a caller's frame goes out
     /// at once instead of waiting for the worker to stop waiting on the channel, and frames
@@ -2168,9 +2174,11 @@ impl Session {
             subscribers: Mutex::new(Vec::new()),
             state_bells: crate::queue::Bells::default(),
             network_now: Mutex::default(),
+            ports_link: Mutex::default(),
             memory_bells: crate::queue::Bells::default(),
             tasks: Mutex::new(TaskHub::default()),
             installed_keeper: Mutex::new(None),
+            app_programs: Mutex::new(None),
             sender: Mutex::new(None),
             channel_closer: Mutex::new(None),
             stops_asked: Mutex::new(Vec::new()),
@@ -5531,10 +5539,12 @@ impl Session {
 impl Session {
     /// Takes the kernel's process's connection on `listener`, over which it says what the
     /// guest's memory is, and keeps it once it passed the handshake: whoever counts the memory
-    /// of `user`'s Android asks over it then ([`crate::memory::KERNELS`]). The kernel connects
+    /// of `user`'s Android asks over it then ([`crate::memory::KERNELS`]), and it is told which
+    /// ports of the apps to open ([`Session::set_localhost_ports`]). The kernel connects
     /// again when it starts again.
     pub fn serve_kernel_memory(&self, mut listener: Box<dyn Listener>, build: &str, user: &str) {
-        let stop = self.shared.log_port_stop.clone();
+        let shared = Arc::clone(&self.shared);
+        let stop = shared.log_port_stop.clone();
         let user = user.to_owned();
         let build = build.to_owned();
         let spawned = thread::Builder::new()
@@ -5549,6 +5559,7 @@ impl Session {
                         &build,
                     ) {
                         Ok(()) => {
+                            shared.ports_link_is(&*connection);
                             let connection = Box::new(HeldConnection {
                                 connection,
                                 _hold: hold,
@@ -9445,17 +9456,23 @@ impl Worker {
                 });
             }
             Some(Body::AppInfo(app)) => {
-                self.shared.publish_task(TaskEvent::App(AppInfo {
+                let app = AppInfo {
                     package_name: app.package_name,
                     label: app.label,
                     icon_png: app.icon_png,
                     caption_icon_png: app.caption_icon_png,
                     multiple_windows: app.multiple_windows,
                     ..Default::default()
-                }));
+                };
+                // Before whoever opens the window hears of it, and asks for the app's program.
+                if let Some(programs) = self.shared.app_programs() {
+                    programs.window_described(&app);
+                }
+                self.shared.publish_task(TaskEvent::App(app));
             }
             Some(Body::InstalledApp(app)) => {
-                self.shared.describe_installed(AppInfo {
+                self.shared.app_runs_as(&app);
+                let app = AppInfo {
                     package_name: app.package_name,
                     label: app.label,
                     icon_png: app.icon_png,
@@ -9472,10 +9489,21 @@ impl Worker {
                     shared_user_id: app.shared_user_id,
                     game: app.game,
                     ..Default::default()
-                });
+                };
+                if let Some(programs) = self.shared.app_programs() {
+                    programs.listed(&app);
+                }
+                self.shared.describe_installed(app);
+            }
+            Some(Body::UnlistedAppIcon(icon)) => {
+                if let Some(programs) = self.shared.app_programs() {
+                    programs.unlisted_icon(&icon.package_name, icon.icon_png);
+                }
             }
             Some(Body::InstalledApps(apps)) => {
+                self.shared.programs_are_of(&apps);
                 self.shared.publish_installed(&apps.package_names);
+                self.shared.apps_with_ports_are(&apps);
                 self.shared.apps_refreshed();
             }
             Some(Body::AppShortcuts(shortcuts)) => {

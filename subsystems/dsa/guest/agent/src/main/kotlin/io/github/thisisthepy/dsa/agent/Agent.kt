@@ -87,12 +87,12 @@ import io.github.thisisthepy.dsa.agent.settings.DeviceNameSync
 import io.github.thisisthepy.dsa.agent.settings.SystemSettingsPort
 import io.github.thisisthepy.dsa.agent.settings.SystemSettingsSync
 import io.github.thisisthepy.dsa.agent.tasks.AppInfoSource
+import io.github.thisisthepy.dsa.agent.tasks.AppList
 import io.github.thisisthepy.dsa.agent.tasks.BackStacks
 import io.github.thisisthepy.dsa.agent.tasks.FullScreenHolds
 import io.github.thisisthepy.dsa.agent.tasks.ReturnSizes
 import io.github.thisisthepy.dsa.agent.tasks.WindowingChange
 import io.github.thisisthepy.dsa.agent.tasks.InstalledAppReporter
-import io.github.thisisthepy.dsa.agent.tasks.LauncherApp
 import io.github.thisisthepy.dsa.agent.tasks.LauncherApps
 import io.github.thisisthepy.dsa.agent.tasks.LauncherShortcut
 import io.github.thisisthepy.dsa.agent.tasks.PinRequest
@@ -1052,22 +1052,23 @@ class Agent(
     private fun refreshApps(force: Boolean) {
         if (!channel.connected) return
         appsReading = true
+        val icons = installed.icons()
         val started = try {
             reads {
-                val read: Pair<List<LauncherApp>?, Map<String, List<LauncherShortcut>?>> =
+                val read: AppsRead? =
                     try {
                         val apps = launcherApps.list()
-                        val shortcutsOf = apps.orEmpty()
+                        val shortcutsOf = apps?.apps.orEmpty()
                             .map { it.packageName }
                             .filter { it.isNotEmpty() && it != ownPackage }
                             .distinct()
                             .associateWith { packageName -> readShortcuts(packageName) }
-                        apps to shortcutsOf
+                        apps?.let { AppsRead(it, it.missingIcons(icons, ownPackage), shortcutsOf) }
                     } catch (e: Throwable) {
                         log.warn("reading the installed apps failed", e)
-                        null to emptyMap()
+                        null
                     }
-                scheduler.post { appsRead(read.first, read.second, force) }
+                scheduler.post { appsRead(read, force) }
             }
             true
         } catch (e: Exception) {
@@ -1077,17 +1078,21 @@ class Agent(
         if (!started) appsReading = false
     }
 
-    /** The apps and shortcuts [refreshApps] read, on the scheduler's thread. */
-    private fun appsRead(
-        apps: List<LauncherApp>?,
-        shortcutsOf: Map<String, List<LauncherShortcut>?>,
-        force: Boolean,
-    ) {
+    /** What [refreshApps] reads. */
+    private class AppsRead(
+        val apps: AppList,
+        /** The icons the host lacked, of the apps no launcher lists. */
+        val icons: Map<String, ByteArray>,
+        val shortcutsOf: Map<String, List<LauncherShortcut>?>,
+    )
+
+    /** What [refreshApps] read, on the scheduler's thread; null when it could not. */
+    private fun appsRead(read: AppsRead?, force: Boolean) {
         appsReading = false
-        if (apps != null && channel.connected) {
-            installed.update(apps, force)
-            listedPackages = apps.map { it.packageName }
-            shortcutReporter.update(listedPackages) { packageName -> shortcutsOf[packageName] }
+        if (read != null && channel.connected) {
+            installed.update(read.apps, read.icons, force)
+            listedPackages = read.apps.apps.map { it.packageName }
+            shortcutReporter.update(listedPackages) { packageName -> read.shortcutsOf[packageName] }
         }
         if (appsAgain) {
             appsAgain = false

@@ -2028,6 +2028,42 @@ Per un'app che non dichiara di gestirlo, Android ricrea la schermata mantenendon
   <data name="NetworkPortsCard.Header" xml:space="preserve">
     <value>Porte su cui le app sono in ascolto</value>
   </data>
+  <data name="NetworkPortsNote.Text" xml:space="preserve">
+    <value>I programmi al di fuori di Android raggiungono una porta aperta su localhost. Ogni porta è chiusa finché non la apri e la tua scelta resta fino alla disinstallazione dell'app. Chiudendo una porta le nuove connessioni vengono rifiutate; quelle già aperte continuano.</value>
+  </data>
+  <data name="NetworkPortsEmpty.Text" xml:space="preserve">
+    <value>Al momento nessuna app è in ascolto su una porta.</value>
+  </data>
+  <data name="Network_PortTitle" xml:space="preserve">
+    <value>{0}, porta {1}</value>
+  </data>
+  <data name="Network_PortUnknownApp" xml:space="preserve">
+    <value>Programma Android sconosciuto</value>
+  </data>
+  <data name="Network_PortOpen" xml:space="preserve">
+    <value>Aperta su {0}</value>
+  </data>
+  <data name="Network_PortClosed" xml:space="preserve">
+    <value>Chiusa</value>
+  </data>
+  <data name="Network_PortTaken" xml:space="preserve">
+    <value>Non aperta: {0} è già in uso. Scegli un'altra porta.</value>
+  </data>
+  <data name="Network_PortWaiting" xml:space="preserve">
+    <value>Si apre su {0} quando l'app torna in ascolto</value>
+  </data>
+  <data name="Network_PortElsewhere" xml:space="preserve">
+    <value>L'app non è in ascolto su localhost, quindi questa porta non può essere aperta.</value>
+  </data>
+  <data name="Network_PortNoApp" xml:space="preserve">
+    <value>Non si sa di quale app si tratti, quindi la sua porta non può essere aperta.</value>
+  </data>
+  <data name="Network_PortShared" xml:space="preserve">
+    <value>L'interruttore vale per tutte queste app, perché condividono lo stesso utente Android.</value>
+  </data>
+  <data name="NetworkPortField.Text" xml:space="preserve">
+    <value>Porta su localhost</value>
+  </data>
   <data name="Network_None" xml:space="preserve">
     <value>Nessuno</value>
   </data>

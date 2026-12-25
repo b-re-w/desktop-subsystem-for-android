@@ -50,7 +50,8 @@ pub fn creates_desktop_shortcut(args: &[String]) -> bool {
 /// app) on the user's desktop, as the app's jump list asks; returns its path.
 pub fn place_program_on_desktop(package: &str, program: &Path) -> Result<PathBuf, String> {
     // The note has the app's name as it is; the file's name drops what Windows refuses.
-    let label = crate::app_exe::program_label(program)
+    let label = crate::app_programs::app_of(program)
+        .map(|(_, label)| label)
         .or_else(|| {
             program
                 .file_stem()
@@ -477,32 +478,19 @@ impl Desktop {
     }
 }
 
-/// The Start menu entry of the installed app `package` named `label`, whose window program
-/// the window manager made in `apps_dir`. An error when the program is not there yet.
-pub fn entry_in(apps_dir: &Path, package: &str, label: &str) -> Result<MenuEntry, String> {
+/// The Start menu entry of the installed app `package` named `label`, whose window program is in
+/// `programs_dir`. An error when the program is not there yet.
+pub fn entry_in(programs_dir: &Path, package: &str, label: &str) -> Result<MenuEntry, String> {
     let label = if label.trim().is_empty() {
         package
     } else {
         label.trim()
     };
-    let named = crate::app_exe::program_path(apps_dir, package, label);
-    // A program not yet renamed after the app's new name is still the app's.
-    let program = if named.exists() {
-        Some(named)
-    } else {
-        fs::read_dir(apps_dir.join(package))
-            .ok()
-            .and_then(|entries| {
-                entries.flatten().map(|entry| entry.path()).find(|path| {
-                    path.extension()
-                        .is_some_and(|extension| extension.eq_ignore_ascii_case("exe"))
-                })
-            })
-    };
+    let program = crate::app_programs::window_program(programs_dir, package);
     let Some(program) = program else {
         return Err(format!(
-            "{label} has no program to start yet; it is made once the DSA Window Manager \
-             has seen the app, so open DSA and try again"
+            "{label} has no program to start yet; it is made once Android has described the app, \
+             so open DSA and try again"
         ));
     };
     Ok(MenuEntry {
@@ -515,9 +503,9 @@ pub fn entry_in(apps_dir: &Path, package: &str, label: &str) -> Result<MenuEntry
 /// Puts a shortcut to the installed `app` on the user's desktop, as `dsa apps desktop-shortcut`
 /// does; returns its path.
 pub fn place_app_on_desktop(app: &dsa_host_core::tasks::AppInfo) -> Result<PathBuf, String> {
-    let apps_dir =
-        crate::app_exe::default_apps_dir().ok_or("the user's DSA folder cannot be found")?;
-    let entry = entry_in(&apps_dir, &app.package_name, &app.label)?;
+    let programs = crate::app_programs::window::folder_of_this_user()
+        .ok_or("the folder of the apps' programs cannot be found")?;
+    let entry = entry_in(&programs, &app.package_name, &app.label)?;
     let desktop = Desktop::default_for_user().ok_or("the user's desktop cannot be found")?;
     let _com = crate::start_menu::ComApartment::enter();
     desktop.place_app(&entry, &crate::start_menu::ShellLinks)

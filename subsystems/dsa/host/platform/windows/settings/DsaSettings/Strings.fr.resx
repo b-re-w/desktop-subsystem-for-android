@@ -2028,6 +2028,42 @@ Pour une application qui n'indique pas gérer ce changement, Android recrée son
   <data name="NetworkPortsCard.Header" xml:space="preserve">
     <value>Ports écoutés par les applications</value>
   </data>
+  <data name="NetworkPortsNote.Text" xml:space="preserve">
+    <value>Les programmes en dehors d'Android accèdent à un port ouvert sur localhost. Chaque port est fermé tant que vous ne l'ouvrez pas, et votre choix est conservé jusqu'à la désinstallation de l'application. Fermer un port refuse les nouvelles connexions ; celles déjà ouvertes continuent.</value>
+  </data>
+  <data name="NetworkPortsEmpty.Text" xml:space="preserve">
+    <value>Aucune application n'écoute sur un port pour l'instant.</value>
+  </data>
+  <data name="Network_PortTitle" xml:space="preserve">
+    <value>{0}, port {1}</value>
+  </data>
+  <data name="Network_PortUnknownApp" xml:space="preserve">
+    <value>Programme Android inconnu</value>
+  </data>
+  <data name="Network_PortOpen" xml:space="preserve">
+    <value>Ouvert sur {0}</value>
+  </data>
+  <data name="Network_PortClosed" xml:space="preserve">
+    <value>Fermé</value>
+  </data>
+  <data name="Network_PortTaken" xml:space="preserve">
+    <value>Non ouvert : {0} est déjà utilisé. Choisissez un autre port.</value>
+  </data>
+  <data name="Network_PortWaiting" xml:space="preserve">
+    <value>S'ouvrira sur {0} quand l'application écoutera de nouveau</value>
+  </data>
+  <data name="Network_PortElsewhere" xml:space="preserve">
+    <value>L'application n'écoute pas sur localhost, ce port ne peut donc pas être ouvert.</value>
+  </data>
+  <data name="Network_PortNoApp" xml:space="preserve">
+    <value>On ne sait pas de quelle application il s'agit, son port ne peut donc pas être ouvert.</value>
+  </data>
+  <data name="Network_PortShared" xml:space="preserve">
+    <value>L'interrupteur vaut pour toutes ces applications, car elles partagent un même utilisateur Android.</value>
+  </data>
+  <data name="NetworkPortField.Text" xml:space="preserve">
+    <value>Port sur localhost</value>
+  </data>
   <data name="Network_None" xml:space="preserve">
     <value>Aucun</value>
   </data>

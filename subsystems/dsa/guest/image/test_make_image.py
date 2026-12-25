@@ -5833,6 +5833,35 @@ class BootLogTests(unittest.TestCase):
         source = Path(make_image.__file__).read_text()
         self.assertIn('plat_patched += "\\n" + KERNEL_POLICY.read_text()', source)
 
+    # The platform's types these rules name, which zygote.te, webview_zygote.te and file.te declare
+    # in the sepolicy of both android16-release and android17-release.
+    APP_PROGRAM_TYPES = {"zygote", "webview_zygote", "securityfs", "fs_type"}
+
+    def test_fr37_only_the_zygotes_say_which_app_a_process_is_of(self):
+        policy = make_image.APP_PROGRAMS_POLICY.read_text()
+        rules = "\n".join(line.split(";")[0] for line in policy.splitlines())
+        allowed = re.findall(r"\(allow (\S+) (\S+) \((\S+) \(([^)]*)\)\)\)", rules)
+        self.assertEqual({source for source, target, _, _ in allowed if target == "dsa_app_program_file"},
+                         {"zygote", "webview_zygote"})
+        # No more than to find the file and write it.
+        for _, target, kind, permissions in allowed:
+            expected = {"file": {"write", "open"}, "dir": {"search"}}[kind]
+            self.assertEqual(set(permissions.split()), expected, target)
+        named = {word for source, target, _, _ in allowed for word in (source, target)}
+        named |= set(re.findall(r"\(typeattributeset (\S+)", rules))
+        self.assertEqual(named - {"dsa_app_program_file"}, self.APP_PROGRAM_TYPES)
+        self.assertEqual(make_image.app_program_policy_problems(policy), [])
+        source = Path(make_image.__file__).read_text()
+        self.assertIn('plat_patched += "\\n" + APP_PROGRAMS_POLICY.read_text()', source)
+
+    def test_fr37_the_image_check_finds_who_else_could_name_a_process(self):
+        policy = make_image.APP_PROGRAMS_POLICY.read_text()
+        other = "\n(allow untrusted_app dsa_app_program_file (file (append open)))"
+        self.assertEqual(make_image.app_program_policy_problems(policy + other), [
+            "untrusted_app may say which app a process is of, which only the zygotes may"])
+        lacking = policy.replace("(allow zygote dsa_app_program_file (file (write open)))", "")
+        self.assertEqual(len(make_image.app_program_policy_problems(lacking)), 1)
+
     # The platform's types the stop's rules name, and what declares them in each release's
     # sepolicy (android16-release and android17-release): toolbox.te, property.te, file.te.
     POWER_OFF_TYPES_BY_ANDROID = {

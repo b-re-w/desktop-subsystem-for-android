@@ -3,8 +3,8 @@
 //! Android" rather than a file name.
 
 use dsa_exe_resources::{
-    embed, embed_with, icon_resources, names, shell_string_tables, FILES_ICON_FIRST_IMAGE_ID,
-    FILES_ICON_GROUP_ID,
+    build_version, embed, embed_with, icon_resources, mui, names, shell_string_tables,
+    FILES_ICON_FIRST_IMAGE_ID, FILES_ICON_GROUP_ID, WINDOW_BY_APP, WINDOW_KEPT,
 };
 
 const ICON: &str = "installer/setup-ui/assets/logo.ico";
@@ -28,10 +28,11 @@ fn main() {
         ICON,
     );
     embed("dsa-tray", names::TRAY, Some(&names::TRAY_NAMES), ICON);
-    // Each app's copy of the window host gets the app's name and icon instead. The installed
-    // one also carries the words Explorer and the Start menu show for DSA, in every interface
-    // language, which the installer points at as indirect strings, and the icon of Android's
-    // entry in Explorer's navigation pane as its second icon.
+    // Each app has a name of its own for the window host's file, and a file of resources beside
+    // it with the app's name and icon, which Windows shows instead of these. The window host also
+    // carries the words Explorer and the Start menu show for DSA, in every interface language,
+    // which the installer points at as indirect strings, and the icon of Android's entry in
+    // Explorer's navigation pane as its second icon.
     println!("cargo:rerun-if-changed={FILES_ICON}");
     let mut extra = shell_string_tables();
     let files = std::fs::read(FILES_ICON)
@@ -39,6 +40,12 @@ fn main() {
         .and_then(|file| icon_resources(&file, FILES_ICON_GROUP_ID, FILES_ICON_FIRST_IMAGE_ID))
         .unwrap_or_else(|why| panic!("reading the icon {FILES_ICON}: {why}"));
     extra.extend(files);
+    extra.push(mui::program_config(
+        "dsa-app-window",
+        &build_version(),
+        &WINDOW_BY_APP,
+        &WINDOW_KEPT,
+    ));
     embed_with("dsa-app-window", names::APP_WINDOW, None, ICON, extra);
 }
 

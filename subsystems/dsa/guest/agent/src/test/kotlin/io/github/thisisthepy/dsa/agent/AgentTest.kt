@@ -207,7 +207,10 @@ class AgentTest {
         // Drawing every app's icon and reading its sizes and shortcuts took most of a second
         // when the host connected, and a window's new size waited behind it. The apps are read
         // elsewhere; the agent's thread only sends what was read.
-        val apps = FakeLauncherApps().apply { installed = listOf(launcherApp("org.example.clock")) }
+        val apps = FakeLauncherApps().apply {
+            installed = listOf(launcherApp("org.example.clock"))
+            unlisted = listOf(io.github.thisisthepy.dsa.agent.tasks.UnlistedApp("org.example.keyboard", "Keyboard", 10_200))
+        }
         val newChat = io.github.thisisthepy.dsa.agent.tasks.LauncherShortcut("new-chat", "New chat", dynamic = true)
         val shortcuts = FakeShortcuts().apply { byPackage = mapOf("org.example.clock" to listOf(newChat)) }
         val reads = mutableListOf<() -> Unit>()
@@ -233,7 +236,10 @@ class AgentTest {
         scheduler.runDue()
         assertEquals(1, reads.size)
 
+        // The icons of the apps no launcher lists are drawn there too.
+        assertTrue(apps.drawn.isEmpty())
         reads.removeAt(0)()
+        assertEquals(listOf("org.example.keyboard"), apps.drawn)
         scheduler.runDue()
         assertEquals(listOf(listOf("org.example.clock")), listed(daemon))
         assertEquals("org.example.clock", daemon.sentMessages().single { it.hasAppShortcuts() }.appShortcuts.packageName)
@@ -242,6 +248,8 @@ class AgentTest {
         scheduler.runDue()
         assertEquals(listOf(listOf("org.example.clock"), listOf("org.example.clock")), listed(daemon))
         assertTrue(reads.isEmpty())
+        // The host has it already.
+        assertEquals(listOf("org.example.keyboard"), apps.drawn)
     }
 
     @Test
