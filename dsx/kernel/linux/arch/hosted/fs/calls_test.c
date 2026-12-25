@@ -5,7 +5,8 @@
  * disk is another number on each computer. How often it is asked is not.
  *
  * A program writes one digit to /proc/hosted_data_calls. What is asked from then on is counted for
- * that part, and anything else that it writes ends that. In the parts 2 and 3 alone, a file that was cut and grows
+ * that part, and anything else that it writes ends that. The part 7 has only what came since it began
+ * last. In the parts 2 and 3 alone, a file that was cut and grows
  * again waits for ext4's journal first (data_test_waits()). After an "n" no write to a file of /data finds
  * room on the host's volume, until the program writes anything else. After an "m" no more than 40 pages of
  * all files wait for the rest of what is written there. After a "k" no host file of a file that was removed or cut
@@ -17,8 +18,11 @@
  *
  * After "memory:" a line says what the kernel had the host do with the pages of all programs: copy one into a
  * program's own memory, show some to a program or show it none there, bring one out of a program's memory, let go
- * of one that programs have, and wait until a process has what was changed for it. After "ext4:" it says how often
- * ext4 was asked to keep room for a file.
+ * of one that programs have, and wait until a process has what was changed for it. "reached" are the bytes the host
+ * read or wrote in a program's own memory for the kernel, "locked" the pages it took the right to write from, as a
+ * fork does, "committed" the memory it made for new pages, and "freed" the pages it was told are free. "saved" and
+ * "loaded" are the floating point and vector registers of a program, as a signal has them. After "ext4:" it says how
+ * often ext4 was asked to keep room for a file.
  *
  * After "faults:" it says what came of the faults in mapped files of /data (enum data_way). After "program:" are the
  * parts of a fault of the program that has the calls counted, from when its thread runs to when it runs on: "left"
@@ -61,10 +65,12 @@ static const char *const kinds[KINDS] = {
 	"open", "make", "close", "about", "read", "write", "resize", "clear", "skip", "hole", "sync", "cached",
 };
 
-enum { COPIED, SHOWN, HIDDEN, BROUGHT, RESTED, SETTLED, LET_GO, MEMORY };
+enum { COPIED, SHOWN, HIDDEN, BROUGHT, RESTED, SETTLED, LET_GO, REACHED, LOCKED, COMMITTED, FREED, SAVED, LOADED,
+       MEMORY };
 
 static const char *const memory[MEMORY] = {
-	"copied", "shown", "hidden", "brought", "rested", "settled", "dropped",
+	"copied", "shown", "hidden", "brought", "rested", "settled", "dropped", "reached", "locked", "committed",
+	"freed", "saved", "loaded",
 };
 
 static const char *const ways[WAYS] = {
@@ -83,7 +89,9 @@ struct counted {
 	atomic64_t longest;
 };
 
-#define PARTS 7
+#define PARTS 8
+/* The last part is counted anew each time it begins, for a program that has many things to count. */
+#define ANEW (PARTS - 1)
 /* The parts from the first to the second are those that wait. */
 #define WAITS 2
 #define WAITS_END 4
@@ -266,6 +274,57 @@ static unsigned long count_copied(unsigned long to, unsigned long from, unsigned
 	unsigned long done;
 
 	COUNTED_MEMORY(COPIED, PAGE_SIZE, done = real->page_copy(to, from, thread));
+	return done;
+}
+
+static unsigned long count_copied_for(unsigned long to, unsigned long from, unsigned long space)
+{
+	unsigned long done;
+
+	COUNTED_MEMORY(COPIED, PAGE_SIZE, done = real->page_copy_for(to, from, space));
+	return done;
+}
+
+static unsigned long count_reached(unsigned long at, void *bytes, unsigned long length, unsigned long write)
+{
+	unsigned long done;
+
+	COUNTED_MEMORY(REACHED, length, done = real->page_reach(at, bytes, length, write));
+	return done;
+}
+
+static void count_locked(unsigned long space, unsigned long guest, unsigned long pages)
+{
+	COUNTED_MEMORY(LOCKED, pages << PAGE_SHIFT, real->space_read_only(space, guest, pages));
+}
+
+static unsigned long count_committed(unsigned long at, unsigned long length)
+{
+	unsigned long done;
+
+	COUNTED_MEMORY(COMMITTED, length, done = real->memory_commit(at, length));
+	return done;
+}
+
+static void count_freed(unsigned long at, unsigned long pages)
+{
+	COUNTED_MEMORY(FREED, pages << PAGE_SHIFT, real->page_drop(at, pages));
+}
+
+static unsigned long count_saved(unsigned long thread, unsigned long at, unsigned long capacity,
+				 unsigned long *features)
+{
+	unsigned long length;
+
+	COUNTED_MEMORY(SAVED, 0, length = real->guest_extended(thread, at, capacity, features));
+	return length;
+}
+
+static unsigned long count_loaded(unsigned long thread, unsigned long at, unsigned long length)
+{
+	unsigned long done;
+
+	COUNTED_MEMORY(LOADED, length, done = real->guest_set_extended(thread, at, length));
 	return done;
 }
 
@@ -532,6 +591,8 @@ static ssize_t calls_write(struct file *file, const char __user *from, size_t le
 	faulted = false;
 	runs = false;
 	WRITE_ONCE(watched, current);
+	if (digit == '0' + ANEW)
+		memset(&parts[ANEW], 0, sizeof(parts[ANEW]));
 	WRITE_ONCE(counting, digit >= '0' && digit < '0' + PARTS ? digit - '0' : -1);
 	return length;
 }
@@ -567,6 +628,13 @@ static int __init calls_init(void)
 	counter.file_hole = count_hole;
 	counter.file_sync = count_sync;
 	counter.page_copy = count_copied;
+	counter.page_copy_for = count_copied_for;
+	counter.page_reach = count_reached;
+	counter.space_read_only = count_locked;
+	counter.memory_commit = count_committed;
+	counter.page_drop = count_freed;
+	counter.guest_extended = count_saved;
+	counter.guest_set_extended = count_loaded;
 	counter.space_map = count_shown;
 	counter.space_unmap = count_hidden;
 	counter.page_bring = count_brought;

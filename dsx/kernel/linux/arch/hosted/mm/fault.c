@@ -102,6 +102,8 @@ int hosted_user_fault(unsigned long address, unsigned int access, bool own)
 			       !hosted_space_given(vma, address)))
 			hosted_space_around(vma, address,
 					    told && hosted_page_attached(mm, address, access));
+		if (access & HOSTED_ACCESS_WRITE)
+			hosted_space_alone(vma, address);
 		/*
 		 * A page that the tables held may be one whose bytes went with another process, as with
 		 * the one this was forked from. The host shows it to nobody before it is read again.

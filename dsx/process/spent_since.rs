@@ -385,18 +385,20 @@ impl std::fmt::Display for Told<'_> {
             let us = |which| count(which) / 1000;
             write!(
                 to,
-                " {name} {} (heard {} us, {} heard by a sleeper {} us, worked {} us, {} waited \
-                 {} us, back {} us, {} woken {} us);",
+                " {name} {} (heard {} us, {} heard by a sleeper {} us, {} of them soon, \
+                 worked {} us, {} waited {} us, back {} us, {} woken {} us, {} of them soon);",
                 count(Sum::Asked),
                 us(Sum::Taken),
                 count(Sum::TakerWoken),
                 us(Sum::TakenWoken),
+                count(Sum::TakerSoon),
                 us(Sum::Worked),
                 count(Sum::Waits),
                 us(Sum::Waited),
                 us(Sum::Back),
                 count(Sum::ThreadWoken),
                 us(Sum::BackWoken),
+                count(Sum::ThreadSoon),
             )?;
         }
         let count = |which| counts.work(which);

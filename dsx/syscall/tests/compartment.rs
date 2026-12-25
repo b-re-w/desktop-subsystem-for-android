@@ -465,6 +465,36 @@ fn fr48_a_threads_vector_registers_are_read_and_written_from_outside() {
     assert_eq!(thread.get(&[Reg::Rax]).unwrap(), [0x1234_5678]);
 }
 
+/// A signal's handler may leave a frame that holds the first registers alone. What the handler had in
+/// the others does not stay.
+#[test]
+fn fr48_an_extended_state_leaves_nothing_of_the_one_before_it() {
+    let Some(_turn) = hypervisor() else { return };
+    let (compartment, _text, _page) = with_code(SyscallTrap::Target, VECTORS, Access::READ_WRITE);
+    let mut thread = compartment.thread(CODE_AT, DATA_AT + 0x1000).unwrap();
+    if thread.features() & AVX == 0 {
+        eprintln!("skipped: this computer's hypervisor gives a thread no AVX");
+        return;
+    }
+    assert_eq!(thread.run().unwrap(), Exit::Syscall);
+    let mut area = thread.extended().unwrap();
+    assert_eq!(area[YMM2_UPPER..YMM2_UPPER + 16], [0xFF; 16]);
+    // The x87 and SSE parts hold values, and no other does.
+    area[512..520].copy_from_slice(&3u64.to_le_bytes());
+    assert!(thread.set_extended(&area).unwrap());
+    let given = thread.extended().unwrap();
+    let (valued, xmm1) = words(&given);
+    assert_eq!(xmm1, 0x42);
+    assert!(valued & AVX == 0 || given[YMM2_UPPER..YMM2_UPPER + 16] == [0; 16]);
+
+    // And one with nothing in it has the thread start anew.
+    area[512..520].fill(0);
+    assert!(thread.set_extended(&area).unwrap());
+    assert!(vectors_are_clear(&thread.extended().unwrap()));
+    assert_eq!(thread.run().unwrap(), Exit::Syscall);
+    assert_eq!(thread.get(&[Reg::Rax]).unwrap(), [0]);
+}
+
 #[test]
 fn fr48_an_extended_state_the_thread_cannot_take_is_refused_and_leaves_it_as_it_was() {
     let Some(_turn) = hypervisor() else { return };

@@ -609,6 +609,33 @@ fn guest_in(
     (guests, made)
 }
 
+/// Bytes of several pages that the kernel copies at once end where another process's page begins, and
+/// the kernel hears how many were done.
+#[test]
+fn nfr4_a_copy_of_many_pages_ends_before_another_processs_page() {
+    const FIRST: u64 = 16 * PAGE;
+    let manner = Arc::new(Manner::default());
+    let (guests, made) = guest(&manner, &[FIRST, FIRST + PAGE, FIRST + 3 * PAGE]);
+    let copy = |at: u64, bytes: &mut [u8], write| {
+        // SAFETY: the bytes are the caller's own.
+        unsafe { guests.own_run(at, bytes.as_mut_ptr(), bytes.len() as u64, write) }
+    };
+    let whole = PAGE as usize;
+    assert_eq!(copy(FIRST + 8, &mut vec![1; 2 * whole], true), PAGE - 8);
+    let mut second = vec![9; whole];
+    assert_eq!(copy(FIRST + PAGE, &mut second, false), PAGE);
+    assert_eq!(second, vec![0; whole], "another process's page was written");
+    let mut first = vec![9; whole];
+    assert_eq!(copy(FIRST, &mut first, false), PAGE);
+    assert_eq!((first[7], first[8], first[whole - 1]), (0, 1, 1));
+    // The page after the second's is the kernel's, and nothing is done where one is the first.
+    assert_eq!(copy(FIRST + PAGE, &mut vec![2; 3 * whole], true), PAGE);
+    assert_eq!(copy(FIRST + 2 * PAGE, &mut vec![2; 2 * whole], true), 0);
+    for (space, _) in made {
+        guests.close(space, false);
+    }
+}
+
 #[test]
 fn nfr5_a_process_that_does_not_answer_holds_up_no_other() {
     const FIRST: u64 = 16 * PAGE;
