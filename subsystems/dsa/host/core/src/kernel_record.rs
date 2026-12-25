@@ -7,7 +7,7 @@
 //! the same console ([`dsx_process::crash`]), and [`KernelRun::fell`] keeps what it was doing.
 
 use std::fs::File;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -31,6 +31,8 @@ pub struct KernelRun {
     console: Arc<Mutex<Console>>,
     end: Arc<KernelEnd>,
     records: Option<Records>,
+    /// Where the user's data is.
+    data: Option<PathBuf>,
     /// Android's last lines, which whoever writes down the end takes.
     lines: Arc<Mutex<Option<LastLines>>>,
 }
@@ -107,6 +109,9 @@ impl KernelRun {
             let mut console = self.console();
             let rest = (console.watch.as_mut()).map_or_else(Vec::new, Watch::rest);
             console.show(&rest);
+            if let Some(line) = data_line(self.data.as_deref(), &console.log.signs()) {
+                eprintln!("{line}");
+            }
             (console.said.map_or(code, Ok), console.stopping)
         };
         if let Some(records) = &self.records {
@@ -120,6 +125,32 @@ impl KernelRun {
         }
         self.end.ended(code);
     }
+}
+
+/// The log's line for how the kernel whose console showed `signs` left Android's data, which is in
+/// `data`. The kernel's end alone does not say: it ends as well when Android could not unmount
+/// `/data`, and when it is ended by force. What says it is the kernel's own last words of its disks. A
+/// kernel that never ran left nothing.
+fn data_line(data: Option<&Path>, signs: &BootSigns) -> Option<String> {
+    if !signs.kernel_entered {
+        return None;
+    }
+    let of = data.map_or_else(String::new, |data| format!(" in {}", data.display()));
+    let left = &signs.left_unwritten;
+    Some(if !left.is_empty() {
+        format!(
+            "disk: Android did not leave its data clean{of}: it was not unmounted ({}), so its \
+             journal has to be replayed",
+            left.join(", ")
+        )
+    } else if signs.ended_clean {
+        format!("disk: Android left /data clean{of}")
+    } else {
+        format!(
+            "disk: Android did not leave /data clean{of}: its kernel did not end by itself, so \
+             the journal has to be replayed and what was not written yet is lost"
+        )
+    })
 }
 
 /// The boots of one user's Android: the one that runs, and what the last one left to say.
@@ -214,6 +245,7 @@ impl KernelRecord {
                 stopping: false,
             })),
             end: Arc::default(),
+            data: data.clone(),
             records: self.records.clone(),
             lines: Arc::new(Mutex::new(self.lines.take())),
         };
@@ -433,6 +465,32 @@ mod tests {
         assert_eq!(record.explain_stall(GuestStall::AgentUnreachable), None);
         record.starting();
         assert_eq!(*record.log_signs().lock().unwrap(), BootSigns::default());
+    }
+
+    #[test]
+    fn fr2_the_log_says_whether_a_kernel_left_data_clean() {
+        const CLEAN: &[u8] = b"[  9.1] hosted: ended with every file system written\n";
+        const DATA3: &[u8] = b"[  9.1] hosted: ended with a file system to be written on data3\n";
+        let line = |printed: &[&[u8]]| {
+            let (record, run, _folder) = started();
+            for bytes in printed {
+                run.printed(bytes);
+            }
+            let signs = record.running().unwrap().console().log.signs();
+            data_line(run.data.as_deref(), &signs)
+        };
+        assert_eq!(line(&[]), None, "no kernel ran");
+        let clean = line(&[ENTERED, CLEAN]).unwrap();
+        assert!(clean.contains("left /data clean in /data/of/a"), "{clean}");
+        let mounted = line(&[ENTERED, DATA3]).unwrap();
+        assert!(
+            mounted.contains("did not leave its data clean"),
+            "{mounted}"
+        );
+        assert!(mounted.contains("(data3)"), "{mounted}");
+        // Ended by force, or by a crash: it had no last words.
+        let cut_off = line(&[ENTERED]).unwrap();
+        assert!(cut_off.contains("did not leave /data clean"), "{cut_off}");
     }
 
     #[test]

@@ -108,6 +108,10 @@ struct Guest {
     powers_off_when_asked: bool,
     /// How many times the session had the hypervisor ask it.
     asked_to_power_off: usize,
+    /// Set for a guest whose kernel ends when it alone is asked to.
+    kernel_ends_when_asked: bool,
+    /// How many times the session had the launcher ask the kernel alone.
+    asked_the_kernel: usize,
     /// What the session asked to be told of the guest's end.
     exit: Option<GuestExit>,
     /// The launcher's [`TestGuest::exited`] when the session had it end the guest, per
@@ -212,6 +216,18 @@ impl TestGuest for FakeLauncher {
         };
         changed().ring();
         if powers_off {
+            self.power_off();
+        }
+        Ok(())
+    }
+
+    fn ask_kernel_to_end(&mut self) -> Result<(), String> {
+        let ends = {
+            let mut guest = self.0.lock().unwrap();
+            guest.asked_the_kernel += 1;
+            guest.kernel_ends_when_asked
+        };
+        if ends {
             self.power_off();
         }
         Ok(())
@@ -1171,7 +1187,37 @@ fn fr2_an_android_that_does_not_shut_down_is_left_to_init_and_then_ended_by_forc
     assert!(began.elapsed() >= Duration::from_millis(600));
     let guest = launcher.0.lock().unwrap();
     assert_eq!(guest.asked_to_power_off, 1);
+    assert_eq!(guest.asked_the_kernel, 1, "the last thing before force");
     assert_eq!(guest.ended, [None], "it was ended by force");
+}
+
+/// Android and init both hang: the kernel alone still writes what they left, and its end is what
+/// the stop waits for.
+#[test]
+fn fr2_an_android_whose_init_hangs_too_has_its_kernel_write_and_end() {
+    let launcher = FakeLauncher::vm();
+    launcher.0.lock().unwrap().kernel_ends_when_asked = true;
+    let timeout = Duration::from_millis(900);
+    let (session, mut connector) = vm_session(&launcher, timeout);
+    session.start();
+    let mut agent = connect_agent(&mut connector, &launcher);
+    assert!(session.wait_for(SessionState::Active, WAIT));
+
+    let began = std::time::Instant::now();
+    session.stop();
+    assert!(!told_to_power_off(&mut agent));
+    assert!(told_to_power_off(&mut agent), "then init, at once");
+    assert_eq!(
+        launcher.0.lock().unwrap().asked_the_kernel,
+        0,
+        "init has its time yet"
+    );
+    assert!(session.wait_for(SessionState::Stopped, WAIT));
+    assert!(began.elapsed() >= timeout * 8 / 9);
+    let guest = launcher.0.lock().unwrap();
+    assert_eq!(guest.asked_to_power_off, 1);
+    assert_eq!(guest.asked_the_kernel, 1);
+    assert!(guest.ended[0].is_some(), "nothing was ended by force");
 }
 
 /// Whether the guest of a [`StallingListener`] takes what it is sent.
