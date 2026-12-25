@@ -943,6 +943,11 @@ impl Verifier {
             }
             _ => return Err(account(image, failure)),
         };
+        // The one system disk of its image: nothing is left to make it from again, and what is
+        // wrong with it is told as it is.
+        if !image.system_disk.exists() {
+            return Err(account(image, failure));
+        }
         // The copy is the host's: whether the image it is made from passes decides whose the
         // failure is.
         let own = BootImage {

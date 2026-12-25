@@ -102,7 +102,17 @@ impl HostedBoot {
             }),
         };
         let remake = || self.images.remake(&version, &current.dir);
-        let verified = match self.verifier.verify_remaking(&image, &remake)? {
+        let checked = self
+            .verifier
+            .verify_remaking(&image, &remake)
+            .map_err(|why| {
+                // When the image's one system disk is what is wrong, the image is downloaded again.
+                match self.images.check_refused(&version, &current.dir) {
+                    Some(lost) => crate::start_failure::not_verified(&lost),
+                    None => why,
+                }
+            })?;
+        let verified = match checked {
             CheckedBoot::AsGiven(verified) => verified,
             // The kernel reads nothing but the copy, so a copy that does not pass stops the start.
             CheckedBoot::OwnDisk { copy_problem, .. } => {

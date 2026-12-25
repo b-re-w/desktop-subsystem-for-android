@@ -97,4 +97,27 @@ public class Fr1SetupRollbackTests
         Assert.Equal("RollbackUpdates", (string?)Scheduled(all, "RollbackImages").Attribute("Before"));
         Assert.Equal("RollbackImages", (string?)Scheduled(all, "RollbackMachineData").Attribute("Before"));
     }
+
+    [Fact]
+    public void Nfr4_the_image_the_package_brings_is_ready_before_the_service_starts()
+    {
+        var all = Package();
+        // Before the rollbacks above, which are before StartServices; its own rollback is before it.
+        var ready = Action(all, "ReadyImage");
+        Assert.Equal("deferred", (string?)ready.Attribute("Execute"));
+        Assert.Equal("no", (string?)ready.Attribute("Impersonate"));
+        Assert.Equal("ignore", (string?)ready.Attribute("Return"));
+        Assert.StartsWith("ready-image ", (string?)ready.Attribute("ExeCommand"));
+        Assert.Equal("RollbackMachineData", (string?)Scheduled(all, "ReadyImage").Attribute("Before"));
+        // On an upgrade and a repair too, each of which can bring a compressed disk.
+        Assert.Equal("$HostdExe=3", (string?)Scheduled(all, "ReadyImage").Attribute("Condition"));
+        var undo = Action(all, "RollbackReadyImage");
+        Assert.Equal("rollback", (string?)undo.Attribute("Execute"));
+        Assert.Equal("StopProgramsHost", (string?)undo.Attribute("BinaryRef"));
+        Assert.StartsWith("remove-machine-data ", (string?)undo.Attribute("ExeCommand"));
+        Assert.Equal("ReadyImage", (string?)Scheduled(all, "RollbackReadyImage").Attribute("Before"));
+        Assert.StartsWith(
+            "NOT Installed AND NOT WIX_UPGRADE_DETECTED",
+            (string?)Scheduled(all, "RollbackReadyImage").Attribute("Condition"));
+    }
 }

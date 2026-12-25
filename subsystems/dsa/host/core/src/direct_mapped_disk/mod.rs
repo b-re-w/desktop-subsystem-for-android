@@ -17,14 +17,18 @@
 //!
 //! [`Store`] keeps the copies in a folder of the host's: making one in the background,
 //! resuming where an interrupted run stopped, checking it, and removing the copy of an image
-//! that is no longer the current one.
+//! that is no longer the current one. Where Android runs from the copy alone, the copy is the
+//! image's one system disk ([`Store::keep_only`]): the compressed one goes, and the copy stays for
+//! as long as the image does.
 
 pub mod disk;
 pub use crate::{erofs_read, lz4};
 pub mod erofs_write;
+mod only;
 mod pieces;
 pub mod worker;
 
+pub use only::{is_elsewhere, PLACE_FILE};
 pub use worker::DirectMappedImages;
 
 use std::fs;
@@ -201,6 +205,10 @@ struct Record {
     /// The file as it was when it was checked: a copy changed since is not used.
     file_bytes: u64,
     modified_ns: u128,
+    /// The folder of the image whose one system disk this is ([`Store::keep_only`]), from the
+    /// store's folder on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    only_of: Option<PathBuf>,
 }
 
 /// What a run in progress records, so the next one resumes after the last whole stretch.
@@ -352,7 +360,8 @@ impl Store {
     }
 
     /// Removes every copy, finished or not, of an image other than `version`: an image that
-    /// was replaced takes its copy with it.
+    /// was replaced takes its copy with it. One that is the only system disk of an image still on
+    /// this computer stays ([`Store::keep_only`]).
     pub fn remove_others(&self, version: &str) -> Vec<PathBuf> {
         let _run = RUNS.lock().unwrap_or_else(|e| e.into_inner());
         self.remove_others_locked(version)
@@ -372,6 +381,10 @@ impl Store {
         let mut removed = Vec::new();
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
+            let beside = self.folder.join(format!("{name}.json"));
+            if self.is_an_images_only(&entry.path()) || self.is_an_images_only(&beside) {
+                continue;
+            }
             if !mine.contains(&Some(name)) && fs::remove_file(entry.path()).is_ok() {
                 removed.push(entry.path());
             }
@@ -457,12 +470,15 @@ impl Store {
         }
         let meta = fs::metadata(&path)
             .map_err(|e| Failure::Failed(format!("reading {}: {e}", path.display())))?;
+        let only_of =
+            read_json::<Record>(&self.record_path(version)).and_then(|record| record.only_of);
         write_json(
             &self.record_path(version),
             &Record {
                 disk: expected.clone(),
                 file_bytes: meta.len(),
                 modified_ns: modified_ns(&meta),
+                only_of,
             },
         )
         .map_err(Failure::Failed)?;
@@ -784,6 +800,7 @@ impl Store {
                 disk: expected.clone(),
                 file_bytes: meta.len(),
                 modified_ns: modified_ns(&meta),
+                only_of: None,
             },
         )
         .map_err(Failure::Failed)?;

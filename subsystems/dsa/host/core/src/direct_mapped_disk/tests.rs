@@ -1380,6 +1380,143 @@ fn nfr4_a_downloaded_image_has_its_copy_before_it_is_current() {
     let _ = fs::remove_dir_all(&root);
 }
 
+/// Waits until `done`, which another thread brings about, for at most a minute.
+fn wait_until(done: impl Fn() -> bool) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while !done() {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+}
+
+/// The service of a host whose Android runs from the copies alone, over the images in `root`.
+fn one_disk_service(
+    root: &Path,
+    first: &crate::update::policy::InstalledImage,
+) -> (
+    Arc<crate::update::store::ImageStore>,
+    Arc<DirectMappedImages>,
+) {
+    let store = Arc::new(crate::update::store::ImageStore::open(root, first).unwrap());
+    let images = DirectMappedImages::start(
+        Store::raw(root.join("disks")),
+        super::worker::current_image(Some(Arc::clone(&store)), None),
+        Box::new(|| Ok(())),
+        Arc::new(|_: &str| {}),
+    );
+    images.keep_only_copies(&store);
+    (store, images)
+}
+
+fn installed_image(root: &Path, build: u64) -> (crate::update::policy::InstalledImage, PathBuf) {
+    let version = format!("17.0.0-1-{build}");
+    let dir = image_folder(&root.join("images"), &version);
+    let image = crate::update::policy::InstalledImage {
+        version,
+        android_major: 17,
+        build,
+    };
+    (image, dir)
+}
+
+/// An image has one system disk on this computer, the one Android runs from. The image before it
+/// keeps its own for as long as it may be gone back to, and both go with their image.
+#[test]
+fn nfr4_an_image_has_one_system_disk_from_when_it_is_ready_until_it_goes() {
+    use crate::update::store::image_is_usable;
+    let root = scratch("one-disk");
+    let (first, first_dir) = installed_image(&root, 1);
+    let (store, images) = one_disk_service(&root, &first);
+    wait_until(|| !first_dir.join("system.img").exists());
+    assert!(image_is_usable(&first_dir));
+    let (first_disk, _) = images.boot_disk_made(&first.version, &first_dir).unwrap();
+
+    let (second, second_dir) = installed_image(&root, 2);
+    assert!(store.adopt_bundled(&second).unwrap());
+    wait_until(|| !second_dir.join("system.img").exists());
+    let (second_disk, _) = images.boot_disk_made(&second.version, &second_dir).unwrap();
+    // The way back needs nothing made.
+    assert!(image_is_usable(&first_dir) && first_disk.path.exists());
+    images.stop();
+    drop((store, images));
+
+    // Another run of the service checks the disk that is there, and boots it.
+    let (store, images) = one_disk_service(&root, &first);
+    images.boot_disk_made(&second.version, &second_dir).unwrap();
+    store.confirm().unwrap();
+    wait_until(|| !first_disk.path.exists());
+    assert!(!first_dir.exists());
+    assert!(second_disk.path.exists() && image_is_usable(&second_dir));
+    // A repair brings the compressed disk back: it goes again, and the one there stays.
+    let version = &second.version;
+    image_folder(&root.join("images"), version);
+    images.kick();
+    wait_until(|| !second_dir.join("system.img").exists());
+    assert!(second_disk.path.exists());
+    // An image whose disk is gone is not a whole one.
+    images.stop();
+    fs::remove_file(&second_disk.path).unwrap();
+    assert!(!image_is_usable(&second_dir));
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// A changed byte in the one system disk: it is not booted, the reason says so, and the image is
+/// given up, to be downloaded again.
+#[test]
+fn nfr4_a_changed_system_disk_is_refused_and_its_image_given_up() {
+    let root = scratch("one-disk-changed");
+    let (first, dir) = installed_image(&root, 1);
+    let (store, images) = one_disk_service(&root, &first);
+    wait_until(|| !dir.join("system.img").exists());
+    let (disk, _) = images.boot_disk_made(&first.version, &dir).unwrap();
+    images.stop();
+    drop((store, images));
+    let mut bytes = fs::read(&disk.path).unwrap();
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 1;
+    fs::write(&disk.path, bytes).unwrap();
+
+    let store = Arc::new(crate::update::store::ImageStore::open(&root, &first).unwrap());
+    // Nobody looks at the images but the boot.
+    let images = DirectMappedImages::start(
+        Store::raw(root.join("disks")),
+        Box::new(|| None),
+        Box::new(|| Ok(())),
+        Arc::new(|_: &str| {}),
+    );
+    images.keep_only_copies(&store);
+    let why = images.boot_disk_made(&first.version, &dir).unwrap_err();
+    assert!(crate::start_failure::is_not_verified(&why), "{why}");
+    assert!(why.contains("changed or damaged"), "{why}");
+    assert!(!disk.path.exists() && !store.has_image(&first.version));
+    assert!(store
+        .lost_because()
+        .unwrap()
+        .contains("downloads this Android again"));
+    images.stop();
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// The image an installer brought is ready before the service starts, and an older one than the
+/// computer runs is left alone.
+#[test]
+fn nfr4_an_installer_readies_the_image_it_brought() {
+    use super::worker::ready_installed_image;
+    let root = scratch("installer");
+    let disks = Store::raw(root.join("disks"));
+    let (first, first_dir) = installed_image(&root, 1);
+    ready_installed_image(&disks, &root, &first, &|_| {}).unwrap();
+    assert!(disks.path(&first.version).exists() && !first_dir.join("system.img").exists());
+    // Again, as a repair runs it: nothing to do.
+    ready_installed_image(&disks, &root, &first, &|_| {}).unwrap();
+    let (newer, _) = installed_image(&root, 3);
+    crate::update::store::ImageStore::open(&root, &newer).unwrap();
+    let (older, older_dir) = installed_image(&root, 2);
+    ready_installed_image(&disks, &root, &older, &|_| {}).unwrap();
+    assert!(!disks.path(&older.version).exists() && older_dir.join("system.img").exists());
+    let _ = fs::remove_dir_all(&root);
+}
+
 /// A kernel that is a program of the host boots nothing but the copy, so an image that brings
 /// no direct-mapped system disk cannot boot on any host: the start blames the image, and an
 /// update on trial is undone.

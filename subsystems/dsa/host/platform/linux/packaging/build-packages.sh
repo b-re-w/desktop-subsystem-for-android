@@ -520,6 +520,10 @@ fi
 system_units_text="${system_units[*]:-}"
 user_units_text="${user_units[*]:-}"
 read -r -d '' after_install <<EOF || true
+# The system disk Android runs from is made of the packaged image's compressed one, which goes,
+# before the service starts with that image: no start of Android waits for it. The service does it
+# when this does not.
+/usr/lib/dsa/bin/dsa-linux-hostd ready-image /etc/dsa/dsa-hostd.json || true
 if [ -d /run/systemd/system ]; then
     systemctl daemon-reload || true
     for unit in $system_units_text; do

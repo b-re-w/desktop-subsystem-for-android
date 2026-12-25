@@ -15,6 +15,12 @@
 //! does not wait behind the thread either: the thread stops, and the start goes on with the copy
 //! where it was, several stretches of it beside each other.
 //!
+//! Where Android runs from the copy alone ([`DirectMappedImages::keep_only_copies`]), the copy is
+//! the image's one system disk: the compressed disk goes once the copy is made and checked, and the
+//! copy stays for as long as the image does. One that is no longer what the image's signed
+//! description says cannot be made again then, so no boot uses it: the image goes, with the reason,
+//! and is downloaded again.
+//!
 //! A boot uses a copy only once this run of the service has checked it
 //! ([`DirectMappedImages::boot_disk`]). Until then it starts with the image's own disk, as a
 //! boot outside the mode does, and Android is never kept waiting for the copy: at most for the
@@ -22,7 +28,7 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use super::{Failure, Progress, Ready, Store};
@@ -66,6 +72,8 @@ pub struct DirectMappedImages {
     /// Wakes the thread to look at the current image.
     wake: Bell,
     log: Log,
+    /// The images whose copy is their one system disk.
+    only: OnceLock<Weak<ImageStore>>,
 }
 
 /// The version of the image in the folder `dir`: its `image.json`'s, else the folder's name.
@@ -104,6 +112,7 @@ impl DirectMappedImages {
             changed: Condvar::new(),
             wake: Bell::new(),
             log,
+            only: OnceLock::new(),
         });
         let worker = Arc::clone(&images);
         let spawned = std::thread::Builder::new()
@@ -143,6 +152,79 @@ impl DirectMappedImages {
         }));
         // What changed since the thread's first look.
         self.kick();
+    }
+
+    /// [`follow`](Self::follow), for a host whose Android runs from the copies alone: a copy is the
+    /// one system disk of its image in `store`, whose compressed one goes once the copy is there.
+    pub fn keep_only_copies(self: &Arc<Self>, store: &Arc<ImageStore>) {
+        let _ = self.only.set(Arc::downgrade(store));
+        self.follow(store);
+    }
+
+    /// The store of the image in `dir`, when the image's copy is its one system disk.
+    fn only_disk_of(&self, dir: &Path) -> Option<Arc<ImageStore>> {
+        self.only
+            .get()?
+            .upgrade()
+            .filter(|store| store.is_own_folder(dir))
+    }
+
+    /// Removes the compressed system disk of the image `version` in `dir`, whose copy is made and
+    /// checked, where the copy is to be the only one.
+    fn let_go_of_compressed(&self, version: &str, dir: &Path) {
+        if self.only_disk_of(dir).is_none() {
+            return;
+        }
+        let Some(support) = ImageSupport::from_image_dir(dir) else {
+            return;
+        };
+        let Some(ready) = self.store.ready(version, &support.system_disk) else {
+            return;
+        };
+        match self.store.keep_only(version, dir, &ready) {
+            Ok(0) => {}
+            Ok(freed) => (self.log)(&format!(
+                "direct-mapped: {} is now the one system disk of {version}; the compressed one \
+                 ({}) is removed",
+                ready.path.display(),
+                gigabytes(freed)
+            )),
+            Err(why) => (self.log)(&format!(
+                "direct-mapped: the compressed system disk of {version} stays for now: {why}"
+            )),
+        }
+    }
+
+    /// Gives up the image `version` in `dir`, whose one system disk is gone or is not what the
+    /// image's signed description says. Returns why, for the user.
+    fn lose(&self, version: &str, dir: &Path) -> String {
+        let why = format!(
+            "the system disk of Android {version} on this computer is not the one its signed \
+             description names: it was changed or damaged, so it is not started. The service \
+             downloads this Android again; apps and their data stay"
+        );
+        (self.log)(&format!("direct-mapped: {why}"));
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.checked.remove(version);
+        drop(state);
+        if let Some(store) = self.only_disk_of(dir) {
+            store.lose(version, &why);
+        }
+        why
+    }
+
+    /// Checks the one system disk of the image `version` in `dir` again, after a boot was refused:
+    /// when that disk is what is wrong, the image is given up, and the answer says so.
+    pub fn check_refused(&self, version: &str, dir: &Path) -> Option<String> {
+        if image_system_disk(dir).is_some() || self.only_disk_of(dir).is_none() {
+            return None;
+        }
+        let expected = ImageSupport::from_image_dir(dir)?.system_disk;
+        let stop = || self.stopping();
+        let sound = self
+            .store
+            .verify(version, &expected, &mut self.progress_log(version), &stop);
+        matches!(sound, Ok(false)).then(|| self.lose(version, dir))
     }
 
     /// Has the thread make the copy of the image `version` in `dir`, which is not the current one
@@ -198,6 +280,7 @@ impl DirectMappedImages {
                         "direct-mapped: the system disk copy of {version} is made, and matches the \
                          image's hash"
                     ));
+                    self.let_go_of_compressed(&version, &dir);
                     self.end_ahead(&version, true);
                 }
                 // For a boot, after which it goes on, or for good.
@@ -326,8 +409,41 @@ impl DirectMappedImages {
             Err(why) if self.has_failed(version) => return Err(why),
             Err(_) => {}
         }
-        self.make_missing(version, dir)?;
+        if image_system_disk(dir).is_none() && self.only_disk_of(dir).is_some() {
+            self.check_only_disk(version, dir)?;
+        } else {
+            self.make_missing(version, dir)?;
+            // The compressed disk goes, where the copy is to be the only one.
+            self.kick();
+        }
         self.boot_disk(version, dir)
+    }
+
+    /// Checks the one system disk of the image `version` in `dir` for a boot, unless the background
+    /// thread did while the boot waited for the store.
+    fn check_only_disk(&self, version: &str, dir: &Path) -> Result<(), String> {
+        let support = ImageSupport::from_image_dir(dir).ok_or_else(|| {
+            crate::start_failure::image_problem(&format!(
+                "the image {version} has no direct-mapped system disk this host makes"
+            ))
+        })?;
+        let stop = || self.stopping();
+        let checked = self.store.verify_unless(
+            version,
+            &support.system_disk,
+            &mut self.progress_log(version),
+            &stop,
+            &|| self.is_checked(version),
+            &|| self.mark_checked(version),
+        );
+        match checked {
+            Ok(None | Some(true)) => Ok(()),
+            Ok(Some(false)) => Err(crate::start_failure::not_verified(&self.lose(version, dir))),
+            Err(Failure::Stopped) => Err(format!(
+                "the service stopped while the system disk of {version} was checked"
+            )),
+            Err(why) => Err(format!("checking the system disk of {version}: {why}")),
+        }
     }
 
     /// Makes the copy of the image `version` in `dir` for a boot that has no other disk, unless
@@ -475,6 +591,15 @@ impl DirectMappedImages {
         while !self.stopping() {
             if let Some((version, dir)) = current() {
                 self.keep(&version, &dir);
+                if self.is_checked(&version) {
+                    self.let_go_of_compressed(&version, &dir);
+                }
+            }
+            for removed in self.store.remove_gone() {
+                (self.log)(&format!(
+                    "direct-mapped: removed {}, the system disk of an image that is gone",
+                    removed.display()
+                ));
             }
             self.keep_ahead();
             if !self.wake.wait(&mut seen) {
@@ -546,12 +671,23 @@ impl DirectMappedImages {
                      hash; it was removed and is made again"
                 )),
                 Err(Failure::Stopped) => return,
-                Err(why) => log(&format!(
-                    "direct-mapped: checking the system disk copy of {version}: {why}"
-                )),
+                Err(why) => {
+                    log(&format!(
+                        "direct-mapped: checking the system disk copy of {version}: {why}"
+                    ));
+                    // It could not be read, which says nothing against the image's one disk: the
+                    // next start of Android checks it.
+                    if image_system_disk(dir).is_none() && self.only_disk_of(dir).is_some() {
+                        return;
+                    }
+                }
             }
         }
         let Some(source) = image_system_disk(dir) else {
+            if self.only_disk_of(dir).is_some() {
+                self.lose(version, dir);
+                return;
+            }
             log(&format!(
                 "direct-mapped: the image {version} has no system disk to copy"
             ));
@@ -678,6 +814,53 @@ impl DirectMappedImages {
                 .0;
         }
     }
+}
+
+/// Makes the system disk Android runs from of the image an installer just put into the store in
+/// `root`, and lets go of the compressed one it brought, so the first start finds it made. The
+/// installer waits for it, so it is written as for a boot that does. An image older than the one the
+/// store starts from is left as it is: no start uses it. The service does what this leaves undone.
+pub fn ready_installed_image(
+    disks: &Store,
+    root: &Path,
+    image: &crate::update::policy::InstalledImage,
+    log: &dyn Fn(&str),
+) -> Result<(), String> {
+    let dir = root.join("images").join(&image.version);
+    let (Some(support), Some(source)) =
+        (ImageSupport::from_image_dir(&dir), image_system_disk(&dir))
+    else {
+        return Ok(());
+    };
+    let newer = std::fs::read(root.join("state.json"))
+        .ok()
+        .and_then(|text| serde_json::from_slice::<crate::update::store::State>(&text).ok())
+        .is_some_and(|state| state.current.order() > image.order());
+    if newer {
+        return Ok(());
+    }
+    let started = Instant::now();
+    let (ready, _) = disks
+        .make_unless_there(
+            &image.version,
+            &source,
+            &support.system_disk,
+            &support.verified_partitions,
+            &mut |_| {},
+            &|| false,
+            &|| false,
+            &|| {},
+        )
+        .map_err(|why| format!("making the system disk of {}: {why}", image.version))?;
+    let freed = disks.keep_only(&image.version, &dir, &ready)?;
+    log(&format!(
+        "{} is the system disk of {}, made in {:.0} s; the compressed one ({}) is removed",
+        ready.path.display(),
+        image.version,
+        started.elapsed().as_secs_f64(),
+        gigabytes(freed)
+    ));
+    Ok(())
 }
 
 /// The image the next boot starts from, for the disk maker: the update store's current one,
