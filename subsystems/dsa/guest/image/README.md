@@ -277,6 +277,9 @@ aapt2 from the Android SDK's build-tools for the system screen overlays.
 - With the input trace on (`androidboot.hardware.dsa_input_trace=1`), `dsa-trace.rc` makes every
   app's main thread log each message it takes 16 ms or more to handle, or starts 16 ms or more
   late.
+- With the record of the start on (`androidboot.hardware.dsa_boot_trace=1`), `dsa-trace.rc` runs
+  `boot-record.sh` until the first app is on the screen; see
+  [Where the time of a start goes](#where-the-time-of-a-start-goes).
 - ARM app translation stays off unless the host turns it on. The product `build.prop` ends
   with an import of
   `/system/etc/dsa/arm-translation-${ro.boot.dsa.arm_translation:-off}.prop`: the "off" file
@@ -619,6 +622,27 @@ launch request.
 Turn the trace off again with `dsa settings set input-trace off` and by removing the kernel
 command line setting. While on,
 it writes a line per stage and the agent reads the app's frame timings after each release.
+
+## Where the time of a start goes
+
+Android can write a record of its own start: for each stage from the kernel to the first app, what
+every process ran, and for each step of the zygote and of system_server, how long it ran its own
+code, how long the kernel, and how long it waited. It is off, and no build is needed to turn it
+on, because the framework and the image carry it already.
+
+1. Add `androidboot.hardware.dsa_boot_trace=1` to `kernel_cmdline` in the service's configuration.
+2. Restart DSA and open an app. The record ends when the app is on the screen.
+3. Lay it out, soon after, because Android keeps its log in memory:
+
+   ```
+   uv run scripts/boot-record.py
+   ```
+
+   `dsa logcat -d -b all > start.txt` saves the log, and `boot-record.py start.txt` reads it later.
+
+Processes are counted in steps of 10 ms, and so is the kernel's part of a step. The record itself
+costs a little of one processor at the end of each stage, when it reads what every process has
+run. A framework without DSA's patches writes no steps, only the stages.
 
 ## What comes out
 

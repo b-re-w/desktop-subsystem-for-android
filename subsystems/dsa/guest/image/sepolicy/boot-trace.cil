@@ -1,7 +1,7 @@
 
 ; Desktop Subsystem for Android (DSA)
-; The steps of Android's start in the kernel's messages, for a kernel program made to be tested
-; (dsa-trace.rc): a shell that reads the event log with logcat and writes each step to /dev/kmsg.
+; The record of Android's start (boot-record.sh): a shell with logcat, awk, cat and log, which
+; reads what each process has run and writes it to Android's log and the kernel's messages.
 ; Nothing runs in this domain unless the kernel command line asks for it.
 (type dsa_boot_trace)
 (roletype object_r dsa_boot_trace)
@@ -9,10 +9,18 @@
 (allow init dsa_boot_trace (process (transition siginh rlimitinh)))
 (dontaudit init dsa_boot_trace (process (noatsecure)))
 (allow dsa_boot_trace init (fd (use)))
-(allow dsa_boot_trace shell_exec (file (entrypoint read open getattr map execute)))
+(allow dsa_boot_trace shell_exec (file (entrypoint read open getattr map execute execute_no_trans)))
+; awk is a file of the system without a type of its own; cat and log are toybox.
+(allow dsa_boot_trace system_file (file (read open getattr map execute execute_no_trans)))
+(allow dsa_boot_trace toolbox_exec (file (read open getattr map execute execute_no_trans)))
 (allow dsa_boot_trace logcat_exec (file (read open getattr map execute execute_no_trans)))
 (allow dsa_boot_trace self (fifo_file (read write getattr ioctl)))
 (allow dsa_boot_trace kmsg_device (chr_file (open write append getattr)))
 ; logd's reader socket (/dev/socket/logdr).
 (allow dsa_boot_trace logdr_socket (sock_file (write)))
 (allow dsa_boot_trace logd (unix_stream_socket (connectto)))
+; What every process and the whole computer have run.
+(allow dsa_boot_trace domain (dir (search)))
+(allow dsa_boot_trace domain (file (read open getattr)))
+(allow dsa_boot_trace proc_stat (file (read open getattr)))
+(allow dsa_boot_trace proc_uptime (file (read open getattr)))

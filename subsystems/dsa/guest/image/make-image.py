@@ -4376,6 +4376,8 @@ def display_rotation_problems(names, read):
     return problems
 # Main thread timing for the input trace (dsa-trace.rc). A system script, so init itself runs it.
 TRACE_RC = "SYSTEM/etc/init/dsa-trace.rc"
+# Says where the time of each stage of Android's start went, when dsa-trace.rc starts it.
+BOOT_RECORD = "SYSTEM/etc/dsa/boot-record.sh"
 # Quiets the serial console once boot completes, so it carries only the kernel's early boot and
 # a panic. A system script, because only init itself may write the kernel's printk levels.
 CONSOLE_RC = "SYSTEM/etc/init/dsa-console.rc"
@@ -4433,6 +4435,7 @@ LANGUAGE_RC = "SYSTEM/etc/init/dsa-language.rc"
 SYSTEM_FS_CONFIG = "META/filesystem_config.txt"
 TRACE_FS_CONFIG = [
     "system/etc/init/dsa-trace.rc 0 0 644 capabilities=0x0",
+    "system/etc/dsa/boot-record.sh 0 0 644 capabilities=0x0",
     "system/etc/init/dsa-console.rc 0 0 644 capabilities=0x0",
     "system/etc/init/dsa-power-off.rc 0 0 644 capabilities=0x0",
     "system/etc/init/dsa-adb.rc 0 0 644 capabilities=0x0",
@@ -8813,6 +8816,7 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
         zout.writestr(DISPLAY_RC, (HERE / "dsa-display.rc").read_bytes())
         zout.writestr(DISPLAY_SETTINGS, display_settings_xml())
         zout.writestr(TRACE_RC, (HERE / "dsa-trace.rc").read_bytes())
+        zout.writestr(BOOT_RECORD, (HERE / "boot-record.sh").read_bytes())
         zout.writestr(CONSOLE_RC, (HERE / "dsa-console.rc").read_bytes())
         zout.writestr(POWER_OFF_RC, (HERE / "dsa-power-off.rc").read_bytes())
         zout.writestr(ADB_RC, (HERE / "dsa-adb.rc").read_bytes())
