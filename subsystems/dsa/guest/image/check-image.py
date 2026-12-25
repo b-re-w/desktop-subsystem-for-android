@@ -500,6 +500,9 @@ with zipfile.ZipFile(image / "signed-target_files.zip") as z:
     problems += make_image.display_rotation_problems(names, z.read)
     if "SYSTEM/etc/init/dsa-trace.rc" not in names:
         problems.append("SYSTEM/etc/init/dsa-trace.rc is missing, so the input trace has no main thread timing")
+    for needed in ["SYSTEM/etc/dsa/boot-record.sh", "SYSTEM/bin/awk"]:
+        if needed not in names:
+            problems.append(f"{needed} is missing, so the record of Android's start stays empty")
 
     # ARM app translation: an installed package is mounted and its properties imported only
     # when the host says so at boot; without one, nothing in the image may turn a bridge on.

@@ -14,6 +14,7 @@ uv run subsystems/dsa/guest/framework/test_framework_lock.py
 uv run subsystems/dsa/guest/framework/test_forced_density_patches.py
 uv run subsystems/dsa/guest/framework/test_network_programs_patches.py
 uv run subsystems/dsa/guest/framework/test_services_beside_patches.py
+uv run subsystems/dsa/guest/framework/test_boot_record_patches.py
 uv run subsystems/dsa/guest/framework/test_forced_density_views_patches.py
 uv run subsystems/dsa/guest/framework/test_keep_focus_patches.py
 uv run subsystems/dsa/guest/framework/test_overlay_density_patches.py
