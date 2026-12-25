@@ -402,8 +402,8 @@ fn fr37_the_service_answers_at_once_which_program_an_app_runs_from() {
     let _ = std::fs::remove_dir_all(&dsa);
 }
 
-/// What the kernel's process in the test below is told: the program of an app and the process that
-/// it is to be a child of.
+/// What the kernel's process in the test below is told: the program of an app, the process that it
+/// is to be a child of, and whether this computer runs a guest's processes.
 const TOLD: &str = "told.txt";
 
 /// The kernel is let into the folder of its own programs and into no other, and those of the
@@ -439,7 +439,9 @@ fn fr37_the_kernel_in_its_container_starts_the_programs_of_apps() {
     assert_eq!(maker.follow(&said), Ok(Vec::new()));
     let program = maker.programs(CLOCK).unwrap().unwrap().process;
     let (_, parent) = here.groups().guest(CLOCK, &reader());
-    let told = format!("{}\n{}", program.display(), parent.unwrap());
+    // Asked out here: one that the container keeps from the hypervisor is a failure of the test.
+    let runs = dsx_process::hypervisor::usable().is_ok();
+    let told = format!("{}\n{}\n{runs}", program.display(), parent.unwrap());
     std::fs::write(kernels.join(TOLD), told).unwrap();
 
     let container = Container::open(&here.container).unwrap();
@@ -454,13 +456,23 @@ fn fr37_the_kernel_in_its_container_starts_the_programs_of_apps() {
 #[ignore = "the kernel's process in the test above"]
 fn starts_the_program_of_an_app() {
     let told = std::fs::read_to_string(this().with_file_name(TOLD)).unwrap();
-    let (program, parent) = told.split_once('\n').unwrap();
+    let [program, parent, runs] = told.split('\n').collect::<Vec<_>>()[..] else {
+        panic!("{told}");
+    };
     let above = Above::open(parent.parse().unwrap()).unwrap();
     let pool = Arc::new(Pool::create(16 * PAGE).unwrap());
     pool.commit(0, 3 * PAGE).unwrap();
     for above in [None, Some(&above)] {
         let asked = Asked::default();
         let guest = Guest::start_under(above, Path::new(program), &pool, 0, 2, &asked);
-        drop(guest.unwrap_or_else(|why| panic!("{program}: {why}")));
+        match guest {
+            Ok(guest) => drop(guest),
+            // The program was started by then: what a partition can do is asked after that.
+            Err(why) if runs == "false" => {
+                let why = why.to_string();
+                assert!(why.contains("WHvCreatePartition"), "{program}: {why}");
+            }
+            Err(why) => panic!("{program}: {why}"),
+        }
     }
 }
