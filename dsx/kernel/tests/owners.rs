@@ -111,6 +111,34 @@ fn nfr4_a_page_the_kernel_did_not_write_is_not_let_go_of() {
     assert_eq!(empty(), 2 + told, "it may have been written since");
 }
 
+/// Nearly every page of a process has one of the marks that say of its place in the kernel's memory that
+/// it holds nothing. Such a page does not keep the memory around it, and one that a driver may hold, or
+/// that its process has at two addresses, does.
+#[test]
+fn nfr1_a_page_whose_place_holds_nothing_does_not_keep_the_piece_around_it() {
+    let owners = Owners::new(8 * PAGE);
+    assert!(owners.ready(0));
+    let own = Owner::Space {
+        space: 7,
+        guest: 0x40_0000,
+    };
+    owners.set(0, own);
+    owners.set(PAGE, Owner::New);
+    owners.empty(0, 2, |_, _| true);
+    assert!(owners.are_away(0, 0b11));
+    // The kernel took the second and wrote nothing there: HOSTED_PAGE_UNWRITTEN of asm/host.h.
+    // SAFETY: the second word of its entry, while `owners` lives and its part is there.
+    let word = unsafe { &*((owners.address() + 16 + 8) as *const AtomicU64) };
+    assert_eq!(word.swap(8, Ordering::Relaxed), 4);
+    assert!(owners.are_away(0, 0b11));
+
+    assert!(!owners.are_away(0, 0b111), "the third is the kernel's");
+    owners.double(0);
+    assert!(!owners.are_away(0, 0b11) && owners.are_away(0, 0b10));
+    owners.hold(PAGE);
+    assert!(!owners.are_away(0, 0b10));
+}
+
 #[test]
 fn fr44_the_kernel_reads_and_writes_the_same_entries() {
     let owners = Owners::new(8 * PAGE);
