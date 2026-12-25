@@ -1,0 +1,161 @@
+Subject: servicemanager: read the counts of clients only while a lazy service has one
+
+A service that ends once nobody uses it (LazyServiceRegistrar) is told by servicemanager when its
+last client goes. The kernel says nothing of that, so servicemanager read the count of references
+of every service every five seconds, also with no such service, or with none in use: twelve
+wakeups a minute, for ever, in a guest that otherwise sleeps.
+
+The timer is now set only while a service that asked to hear of its clients has one, once each
+time, for the same five seconds. What gives such a service a client goes through servicemanager
+(it is asked for the service, or the service registers with somebody waiting for it), so that is
+when it looks. A service that nobody uses is told as soon as before.
+
+A client that is handed such a service by another one, while servicemanager knows of none, is
+noticed the next time the service is asked for, and no longer within five seconds. The service has
+no client until then as far as it knows, and it does not end by that.
+
+Applies to frameworks/native at ae266dcb706d083868578cfedce381ef44488a07 (Android 17), after 0011.
+---
+--- a/cmds/servicemanager/ServiceManager.cpp
++++ b/cmds/servicemanager/ServiceManager.cpp
+@@ -978,6 +978,16 @@ void ServiceManager::handleClientCallbacks() {
+     }
+ }
+ 
++bool ServiceManager::hasClientsToWatch() const {
++    for (const auto& entry : mNameToClientCallback) {
++        auto it = mNameToService.find(entry.first);
++        if (it != mNameToService.end() && (it->second.hasClients || it->second.guaranteeClient)) {
++            return true;
++        }
++    }
++    return false;
++}
++
+ bool ServiceManager::handleServiceClientCallback(size_t knownClients,
+                                                  const std::string& serviceName,
+                                                  bool isCalledOnInterval) {
+--- a/cmds/servicemanager/ServiceManager.h
++++ b/cmds/servicemanager/ServiceManager.h
+@@ -73,6 +73,8 @@ public:
+                                       bool* outReturn) override;
+     void binderDied(const wp<IBinder>& who) override;
+     void handleClientCallbacks();
++    // Whether a service that asked to hear of its clients has one, so that its last may go.
++    bool hasClientsToWatch() const;
+ 
+     /**
+      *  This API is added for debug purposes. It clears members which hold service and callback
+--- a/cmds/servicemanager/main.cpp
++++ b/cmds/servicemanager/main.cpp
+@@ -23,6 +23,8 @@
+ #include <utils/Looper.h>
+ #include <utils/StrongPointer.h>
+ 
++#include <functional>
++
+ #include "Access.h"
+ #include "ServiceManager.h"
+ 
+@@ -74,9 +76,13 @@ public:
+ 
+     int handleEvent(int /* fd */, int /* events */, void* /* data */) override {
+         IPCThreadState::self()->handlePolledCommands();
++        if (mHandled) mHandled();
+         return 1;  // Continue receiving callbacks.
+     }
+ 
++    // `handled` is called whenever what was asked has been answered.
++    void setHandled(std::function<void()> handled) { mHandled = std::move(handled); }
++
+     void repoll() {
+         if (!mLooper->repoll(mBinderFd)) {
+             ALOGE("Failed to repoll binder FD.");
+@@ -86,6 +92,7 @@ public:
+ private:
+     sp<Looper> mLooper;
+     int mBinderFd = -1;
++    std::function<void()> mHandled;
+ };
+ 
+ // LooperCallback for IClientCallback
+@@ -97,12 +104,36 @@ public:
+         sp<ClientCallbackCallback> cb = sp<ClientCallbackCallback>::make(manager);
+         cb->mBinderCallback = binderCallback;
+ 
++        // Set only while a service waits to hear that its last client went (watchClients).
+         int fdTimer = timerfd_create(CLOCK_MONOTONIC, 0 /*flags*/);
+         LOG_ALWAYS_FATAL_IF(fdTimer < 0, "Failed to timerfd_create: fd: %d err: %d", fdTimer, errno);
+ 
++        cb->mTimerFd = fdTimer;
++
++        int addRes = looper->addFd(fdTimer,
++                                   Looper::POLL_CALLBACK,
++                                   Looper::EVENT_INPUT,
++                                   cb,
++                                   nullptr);
++        LOG_ALWAYS_FATAL_IF(addRes != 1, "Failed to add client callback FD to Looper");
++
++        // What was asked may have given a service its first client. Both live as long as the
++        // process.
++        binderCallback->setHandled([cb] { cb->watchClients(); });
++        return cb;
++    }
++
++    /**
++     * Sets the timer when a service that asked to hear of its clients has one: the kernel says
++     * nothing when the last goes, so its count is read again in five seconds. With no such
++     * service there is nothing to read, and servicemanager sleeps.
++     */
++    void watchClients() {
++        if (mWatching || !mManager->hasClientsToWatch()) return;
++
+         itimerspec timespec {
+             .it_interval = {
+-                .tv_sec = 5,
++                .tv_sec = 0,
+                 .tv_nsec = 0,
+             },
+             .it_value = {
+@@ -111,17 +142,9 @@ public:
+             },
+         };
+ 
+-        int timeRes = timerfd_settime(fdTimer, 0 /*flags*/, &timespec, nullptr);
++        int timeRes = timerfd_settime(mTimerFd, 0 /*flags*/, &timespec, nullptr);
+         LOG_ALWAYS_FATAL_IF(timeRes < 0, "Failed to timerfd_settime: res: %d err: %d", timeRes, errno);
+-
+-        int addRes = looper->addFd(fdTimer,
+-                                   Looper::POLL_CALLBACK,
+-                                   Looper::EVENT_INPUT,
+-                                   cb,
+-                                   nullptr);
+-        LOG_ALWAYS_FATAL_IF(addRes != 1, "Failed to add client callback FD to Looper");
+-
+-        return cb;
++        mWatching = true;
+     }
+ 
+     int handleEvent(int fd, int /*events*/, void* /*data*/) override {
+@@ -131,7 +154,9 @@ public:
+             ALOGE("Read failed to callback FD: ret: %d err: %d", ret, errno);
+         }
+ 
++        mWatching = false;
+         mManager->handleClientCallbacks();
++        watchClients();
+         mBinderCallback->repoll(); // b/316829336
+ 
+         return 1;  // Continue receiving callbacks.
+@@ -141,8 +166,11 @@ private:
+     ClientCallbackCallback(const sp<ServiceManager>& manager) : mManager(manager) {}
+     sp<ServiceManager> mManager;
+     sp<BinderCallback> mBinderCallback;
++    int mTimerFd = -1;
++    bool mWatching = false;
+ };
+ 
++
+ int main(int argc, char** argv) {
+     android::base::InitLogging(argv, android::base::KernelLogger);
+ 

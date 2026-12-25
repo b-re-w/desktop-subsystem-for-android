@@ -1007,6 +1007,7 @@
             "aidl/android/hardware/display",
             "aidl/binder",
             "aidl/gui",
+            "cmds/servicemanager",
             "headers",
             "include",
             "libs/android_runtime_lazy",
@@ -1138,6 +1139,14 @@
           "commit": "278cc346b4a2afd88e9b1155b716ebcb50dff8ca",
           "exclude": [
             "apex/Android.bp"
+          ]
+        },
+        {
+          "path": "packages/modules/Gki",
+          "url": "https://android.googlesource.com/platform/packages/modules/Gki",
+          "commit": "0c2d0423105c14eec22adb5417dfcef6c888c5bd",
+          "cone": [
+            "libkver"
           ]
         },
         {
@@ -1358,7 +1367,10 @@
         {
           "path": "system/libvintf",
           "url": "https://android.googlesource.com/platform/system/libvintf",
-          "commit": "69c456ea4aa2f503a2904cfbc11f279a3b2efb09"
+          "commit": "69c456ea4aa2f503a2904cfbc11f279a3b2efb09",
+          "exclude": [
+            "Android.bp"
+          ]
         },
         {
           "path": "system/libziparchive",
@@ -2557,6 +2569,7 @@
             "aidl/android/hardware/display",
             "aidl/binder",
             "aidl/gui",
+            "cmds/servicemanager",
             "headers",
             "include",
             "libs/android_runtime_lazy",
@@ -2688,6 +2701,14 @@
           "commit": "0aeaf9d222ec761b9e0443a01c7a06590b9d1b4f",
           "exclude": [
             "apex/Android.bp"
+          ]
+        },
+        {
+          "path": "packages/modules/Gki",
+          "url": "https://android.googlesource.com/platform/packages/modules/Gki",
+          "commit": "968142477afa61c98b9f7a1b9f4cce2d1ed5ca91",
+          "cone": [
+            "libkver"
           ]
         },
         {
@@ -2918,7 +2939,10 @@
         {
           "path": "system/libvintf",
           "url": "https://android.googlesource.com/platform/system/libvintf",
-          "commit": "df89ad736e14ac375f61d50fa543ae7cd746a140"
+          "commit": "df89ad736e14ac375f61d50fa543ae7cd746a140",
+          "exclude": [
+            "Android.bp"
+          ]
         },
         {
           "path": "system/libziparchive",

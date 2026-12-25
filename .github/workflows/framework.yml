@@ -1,5 +1,5 @@
 # Builds SurfaceFlinger, libhwui and libEGL with DSA's GPU device loss recovery,
-# libandroid_runtime, which gives Google Play the computer's memory, and DSA's KeyMint, whose root key of key blobs comes from the DSA host, and
+# libandroid_runtime, which gives Google Play the computer's memory, servicemanager, which sleeps while Android does, and DSA's KeyMint, whose root key of key blobs comes from the DSA host, and
 # services.jar, whose window manager gives a dialog no caption bar inset, with framework.jar,
 # whose views a task set to forced system scaling rebuilds at a new density (the patches in
 # subsystems/dsa/guest/framework/patches), for each Android version in subsystems/dsa/guest/framework/framework-lock.json

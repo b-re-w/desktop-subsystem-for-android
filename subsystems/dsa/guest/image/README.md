@@ -313,6 +313,9 @@ aapt2 from the Android SDK's build-tools for the system screen overlays.
   build number and architecture; `image.json` lists their SHA-256 under `framework`, and
   `check-image.py` finds them in the image. `sepolicy/gpu-reset.cil` lets SurfaceFlinger tell
   the apps of a reset through `debug.dsa.gpu.resets`.
+- The same Framework build makes `servicemanager`. The published one wakes every five seconds to
+  read how many clients each service has; this one does so only while a service that ends with its
+  last client has one.
 - The same Framework build makes DSA's KeyMint, `dsa-keymint`. The KeyMint APEX the published
   build selects wraps every key under a fixed all-zero root key, so a copy of the guest's disk
   gives up every key on it. `dsa-keymint` is the same nonsecure KeyMint, patched to take its

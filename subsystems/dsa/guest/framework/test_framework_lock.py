@@ -83,11 +83,33 @@ class LockTests(unittest.TestCase):
             "art": ["build/apex/Android.bp", "build/boot/Android.bp", "build/sdk/Android.bp"],
             "hardware/interfaces": ["power/aidl/default/apex/Android.bp"],
             "system/apex": ["libs/libapexsupport/tests/Android.bp"],
+            "system/libvintf": ["Android.bp"],
         }
         for version in self.lock["versions"]:
             projects = {p["path"]: p for p in version["projects"]}
             for path, files in wanted.items():
                 self.assertEqual(projects[path].get("exclude"), files, f"{version['android']} {path}")
+
+    def test_nfr1_servicemanager_links_a_stand_in_for_the_libvintf_the_image_has(self):
+        # libvintf reads the list of APEXes with a parser xsdc generates, a Java tool whose
+        # libraries the tree does not have. The image keeps the published libvintf, so the one in
+        # the tree is linked against only, and that file's functions have stand-ins.
+        for version in self.lock["versions"]:
+            projects = {p["path"]: p for p in version["projects"]}
+            self.assertIn("cmds/servicemanager", projects["frameworks/native"]["cone"], version["android"])
+            self.assertEqual(projects["packages/modules/Gki"]["cone"], ["libkver"], version["android"])
+        folder = STAND_INS / "common/system/libvintf"
+        build = (folder / "Android.bp").read_text()
+        code = "\n".join(line for line in build.splitlines() if not line.startswith("//"))
+        self.assertRegex(code, r'cc_library \{\s*name: "libvintf"')
+        self.assertRegex(code, r'cc_library_static \{\s*name: "libkernelconfigs"')
+        for gone in ("apex-info-list-tinyxml", "libapexd_flags", '"Apex.cpp"'):
+            self.assertNotIn(gone, code)
+        self.assertIn('"dsa_apex.cpp"', code)
+        stand_in = (folder / "dsa_apex.cpp").read_text()
+        for name in ("GetModifiedTime", "GetVendorVintfDirs", "GetOdmVintfDirs", "GetFrameworkVintfDirs"):
+            self.assertIn(name + "(", stand_in)
+        self.assertNotIn("system/lib64/libvintf.so", framework_lock.OUTPUTS.values())
 
     def test_nfr5_the_sdk_project_gives_only_its_flag_lists_under_a_stand_in_build_file(self):
         # The real prebuilts/sdk/Android.bp declares the prebuilt SDKs, whose API files the tree

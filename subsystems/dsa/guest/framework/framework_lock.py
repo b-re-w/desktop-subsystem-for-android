@@ -1,9 +1,9 @@
 """Reads and checks framework-lock.json, the pins the patched framework build is made from.
 
 The build makes SurfaceFlinger, libhwui and libEGL with DSA's GPU device loss recovery,
-libandroid_runtime, whose Process.getTotalMemory gives Google Play the computer's memory, and
-DSA's KeyMint, whose root key of key blobs comes from the DSA host (the patches in
-patches/<project>/<android>/). The image takes the first four in place of the published build's
+libandroid_runtime, whose Process.getTotalMemory gives Google Play the computer's memory,
+servicemanager, which sleeps while no service waits for its last client to go, and DSA's KeyMint, whose root key of key blobs comes from the DSA host (the patches in
+patches/<project>/<android>/). The image takes the first five in place of the published build's
 own, and installs the KeyMint in place of the build's KeyMint APEX (make-image.py --framework).
 Their neighbours in the image stay the published ones, so each must be built from the exact
 source of the build the image is made from.
@@ -83,6 +83,8 @@ OUTPUTS = {
     # The framework's JNI library, whose Process.getTotalMemory gives the apps the guest names
     # (Google Play) the computer's memory as ActivityManager's totalMem.
     "SYSTEM/lib64/libandroid_runtime.so": "system/lib64/libandroid_runtime.so",
+    # The list of services, which sleeps while no service waits to hear that its last client went.
+    "SYSTEM/bin/servicemanager": "system/bin/servicemanager",
 }
 
 # DSA's KeyMint: the nonsecure KeyMint service whose TA takes the root key of key blobs from the
@@ -200,7 +202,8 @@ REQUIRED = ["build/make", "build/soong", "build/release", "build/blueprint",
             "external/rust/crates/openssl", "external/boringssl"]
 # The folders of a project fetched in part that the patches and the targets need.
 REQUIRED_FOLDERS = {
-    "frameworks/native": ["libs/renderengine", "services/surfaceflinger", "opengl", "libs/binder/rust"],
+    "frameworks/native": ["libs/renderengine", "services/surfaceflinger", "opengl", "libs/binder/rust",
+                          "cmds/servicemanager"],
     "frameworks/base": ["libs/hwui", "core/jni"],
     "hardware/interfaces": ["security/keymint/aidl", "security/rkp/aidl", "security/secureclock/aidl",
                             "security/sharedsecret/aidl"],

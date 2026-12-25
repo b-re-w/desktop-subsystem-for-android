@@ -47,7 +47,7 @@ The results go to subsystems/dsa/target/image/<version>/:
 
 With --framework, the system partition carries the patched SurfaceFlinger, libhwui and libEGL
 that recover from a GPU device loss, and libandroid_runtime, which gives Google Play the
-computer's memory, in place of the build's own (FRAMEWORK_FILES), and
+computer's memory, and servicemanager, which sleeps while Android does, in place of the build's own (FRAMEWORK_FILES), and
 image.json describes them under "framework". When the framework build has DSA's KeyMint
 (KEYMINT_FILES), whose root key of key blobs comes from the host, the vendor partition carries it
 in place of the KeyMint APEX, which the image then does not select. When it has services.jar
