@@ -818,6 +818,28 @@ impl Guest {
         ))
     }
 
+    /// Has `reach` read or write the process's own memory for the `len` bytes from byte `at` of the
+    /// pool: it is given where bytes lie side by side there, and which of the `len` they are. How many
+    /// were done, from the first on. The caller sees to it as for [`Guest::own_read`]. Where each page
+    /// is is known here, so one call to the host does for all that lie together.
+    fn own_run(
+        &self,
+        at: u64,
+        len: usize,
+        mut reach: impl FnMut(u64, Range<usize>) -> Result<()>,
+    ) -> usize {
+        let held = self.memory.hold(Wait::Changes);
+        let mut done = 0;
+        for (address, bytes) in held.space.own_at(at, len as u64) {
+            let part = done..done + bytes as usize;
+            if reach(address, part.clone()).is_err() {
+                break;
+            }
+            done = part.end;
+        }
+        done
+    }
+
     /// Asks the thread that said `place` in its [`Request::Start`] (its host thread's id) to
     /// leave its code. Its request is the news that it did.
     pub fn stop(&self, place: u32) {
@@ -1297,6 +1319,18 @@ impl crate::guests::Process for Guest {
 
     fn own_write(&self, at: u64, guest: u64, bytes: &[u8]) -> Result<()> {
         Guest::own_write(self, at, guest, bytes)
+    }
+
+    fn own_read_run(&self, at: u64, into: &mut [u8]) -> usize {
+        self.own_run(at, into.len(), |address, part| {
+            self.peer.read(address, &mut into[part])
+        })
+    }
+
+    fn own_write_run(&self, at: u64, bytes: &[u8]) -> usize {
+        self.own_run(at, bytes.len(), |address, part| {
+            self.peer.write(address, &bytes[part])
+        })
     }
 
     fn device_read(&self, address: u64, into: &mut [u8]) -> Result<()> {

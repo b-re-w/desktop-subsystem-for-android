@@ -433,6 +433,42 @@ impl AddressSpace {
         self.runs.lookup(guest)
     }
 
+    /// Where in the process the bytes of its own pages are that stand for the `len` bytes from byte
+    /// `at` of the pool: each address with how many bytes lie there side by side, in their order. It
+    /// ends before the first page the process has none of its own for.
+    pub fn own_at(&self, at: u64, len: u64) -> impl Iterator<Item = (u64, u64)> + '_ {
+        let end = at + len;
+        let mut next = at;
+        std::iter::from_fn(move || {
+            let (address, mut to) = self.own_part(next, end)?;
+            while let Some((more, end)) = self.own_part(to, end) {
+                if more != address + (to - next) {
+                    break;
+                }
+                to = end;
+            }
+            let bytes = to - next;
+            next = to;
+            Some((address, bytes))
+        })
+    }
+
+    /// Where the process's own page for byte `at` of the pool has that byte, and up to which byte of
+    /// the pool, `end` at most, what follows it there goes on.
+    fn own_part(&self, at: u64, end: u64) -> Option<(u64, u64)> {
+        let page = at - at % PAGE;
+        let pages = end.saturating_sub(page).div_ceil(PAGE);
+        if at >= end {
+            return None;
+        }
+        let (from, count, place) = self.owned.within_from(page, pages, page)?;
+        let address = match place {
+            Place::Guest { guest, .. } => guest,
+            Place::Shelf | Place::Pool => self.room.shelf(from),
+        };
+        (from == page).then(|| (address + at % PAGE, (from + count * PAGE).min(end)))
+    }
+
     /// How many pages are mapped as the kernel said.
     pub fn pages(&self) -> u64 {
         self.runs.pages()
@@ -987,11 +1023,7 @@ impl AddressSpace {
     /// Where the process has its own page at `at` of the pool. `None` when it was told of the page and
     /// never had it: it is zeros, as a fresh page is.
     fn address_of(&self, at: u64) -> Option<u64> {
-        let (.., place) = self.owned.within_from(at, 1, at)?;
-        Some(match place {
-            Place::Guest { guest, .. } => guest,
-            Place::Shelf | Place::Pool => self.room.shelf(at),
-        })
+        self.own_part(at, at + PAGE).map(|(address, _)| address)
     }
 
     /// Has a page of the process's own come at the guest's address `to`, where none of its own is, with

@@ -533,6 +533,18 @@ pub trait Process: Send + Sync + 'static {
     /// As [`Process::own_read`], writing `bytes` there.
     fn own_write(&self, at: u64, guest: u64, bytes: &[u8]) -> std::io::Result<()>;
 
+    /// As [`Process::own_read`] for bytes of many pages, on a host that knows where each of a process's
+    /// pages is though they move ([`Host::OWN_MOVES`]). How many bytes were read, from the first on: 0
+    /// has the kernel's process read one page at a time.
+    fn own_read_run(&self, _at: u64, _into: &mut [u8]) -> usize {
+        0
+    }
+
+    /// As [`Process::own_read_run`], writing `bytes` there.
+    fn own_write_run(&self, _at: u64, _bytes: &[u8]) -> usize {
+        0
+    }
+
     /// Has the process's own page that stands for byte `at` of the pool be there, with what is in
     /// it. An error when the host has no memory for it. On a host that refuses none there is
     /// nothing to do.
@@ -918,6 +930,9 @@ fn tried<T>(lock: &Mutex<T>) -> Option<MutexGuard<'_, T>> {
         Err(TryLockError::WouldBlock) => None,
     }
 }
+
+/// How many pages are read or written in one step where a process's pages move ([`Guests::moving_run`]).
+const RUN_PAGES: usize = 16;
 
 /// What a thread that waits for the kernel's answer is owed.
 enum Owed {
@@ -3193,21 +3208,21 @@ impl<H: Host> Guests<H> {
         space.own_reachable().then(|| space.guest.clone()).flatten()
     }
 
-    /// Has `act` read or write the page of its own that the process `guest` of `space` has at
-    /// `at` of the pool, which the kernel last mapped at `placed`. The caller has claimed it.
+    /// Has `act` read or write the `pages` of its own that the process `guest` of `space` has: each by
+    /// where it is in the pool, and where the kernel last mapped it. The caller has claimed them.
     ///
-    /// Where such pages move, the process first applies the changes that move this one or what
-    /// is at `placed`, if any wait, and none is queued until `act` returns: it would find
-    /// another page there, or the zeros of an address that a page has just left.
+    /// Where such pages move, the process first applies the changes that move one of these or what
+    /// is where the kernel mapped it, if any wait, and none is queued until `act` returns: it would
+    /// find another page there, or the zeros of an address that a page has just left.
     fn at_rest(
         &self,
         space: u64,
         guest: &Arc<H::Process>,
-        (at, placed): (u64, u64),
+        pages: &[(u64, u64)],
         mut act: impl FnMut(&H::Process) -> bool,
     ) -> bool {
         if !H::OWN_MOVES {
-            return self.copied(space, at, 1) && act(guest);
+            return pages.iter().all(|&(at, _)| self.copied(space, at, 1)) && act(guest);
         }
         // What it has applied by the count here: its own count is in memory it can write, and
         // would keep this waiting for as long as it likes.
@@ -3225,7 +3240,8 @@ impl<H: Host> Guests<H> {
                     return false;
                 }
                 // One that was stopped for good applied what was queued then, and applies nothing after.
-                if guest.halted() || !its.moves_own(at, placed, known) {
+                let mut pages = pages.iter();
+                if guest.halted() || !pages.any(|&(at, placed)| its.moves_own(at, placed, known)) {
                     return act(&guest);
                 }
             }
@@ -3255,6 +3271,53 @@ impl<H: Host> Guests<H> {
             Some(true) => self.applied(space),
             waits => waits.is_some(),
         }
+    }
+
+    /// The first bytes of a run ([`Spaces::own_run`]) in one step, where the pages of a process move.
+    /// Whoever has a change for the process waits meanwhile, so there are [`RUN_PAGES`] at most. 0
+    /// when they are to be done one by one.
+    ///
+    /// # Safety
+    ///
+    /// As [`Spaces::own_run`].
+    unsafe fn moving_run(&self, at: u64, bytes: *mut u8, len: u64, write: bool) -> u64 {
+        let Some(owners) = self.owners.get() else {
+            return 0;
+        };
+        let page = at - at % PAGE;
+        let end = (at + len).min(page + RUN_PAGES as u64 * PAGE);
+        let _claim = self.moves.claim(page, end.div_ceil(PAGE) * PAGE - page);
+        let Owner::Space { space, .. } = owners.of(page) else {
+            return 0;
+        };
+        let mut pages = [(0, 0); RUN_PAGES];
+        let mut count = 0;
+        for one in (page..end).step_by(PAGE as usize) {
+            match owners.of(one) {
+                Owner::Space {
+                    space: whose,
+                    guest,
+                } if whose == space => pages[count] = (one, guest),
+                _ => break,
+            }
+            count += 1;
+        }
+        let Some(guest) = self.reachable(space) else {
+            return 0;
+        };
+        let len = (end.min(page + count as u64 * PAGE) - at) as usize;
+        let mut done = 0;
+        self.at_rest(space, &guest, &pages[..count], |guest| {
+            done = if write {
+                // SAFETY: the caller's contract.
+                guest.own_write_run(at, unsafe { std::slice::from_raw_parts(bytes, len) })
+            } else {
+                // SAFETY: the caller's contract.
+                guest.own_read_run(at, unsafe { std::slice::from_raw_parts_mut(bytes, len) })
+            };
+            done != 0
+        });
+        done as u64
     }
 
     /// Puts a copy of the page at `from` into the page at `to` of the kernel's memory, in the
@@ -3343,7 +3406,7 @@ impl<H: Host> Guests<H> {
                 guest: placed,
             } => (self.reachable(whose).zip(self.own_place(whose, from))).is_some_and(
                 |(its, place)| {
-                    self.at_rest(whose, &its, (from, placed), |its| {
+                    self.at_rest(whose, &its, &[(from, placed)], |its| {
                         its.own_read(place, placed, &mut page).is_ok()
                     })
                 },
@@ -4495,13 +4558,13 @@ impl<H: Host> Spaces for Guests<H> {
         if write {
             // SAFETY: the caller's contract.
             let bytes = unsafe { std::slice::from_raw_parts(bytes, len) };
-            self.at_rest(space, &guest, (page, placed), |guest| {
+            self.at_rest(space, &guest, &[(page, placed)], |guest| {
                 guest.own_write(at, placed, bytes).is_ok()
             })
         } else {
             // SAFETY: the caller's contract.
             let bytes = unsafe { std::slice::from_raw_parts_mut(bytes, len) };
-            self.at_rest(space, &guest, (page, placed), |guest| {
+            self.at_rest(space, &guest, &[(page, placed)], |guest| {
                 guest.own_read(at, placed, bytes).is_ok()
             })
         }
@@ -4513,8 +4576,13 @@ impl<H: Host> Spaces for Guests<H> {
             self.own_bytes(at + done, bytes.add(done as usize), len, write)
         };
         let first = PAGE - at % PAGE;
-        // Where pages move, whoever has a change for the process waits while one is copied, and is
-        // not to wait for many.
+        if H::OWN_MOVES && len > first {
+            // SAFETY: the caller's contract.
+            let done = unsafe { self.moving_run(at, bytes, len, write) };
+            if done != 0 {
+                return done;
+            }
+        }
         if H::OWN_MOVES || len <= first {
             let mut done = 0;
             while done < len {
@@ -7068,6 +7136,8 @@ mod tests {
         soon: AtomicU64,
         /// What happens after a look at the shelf, before the one at the guest's address.
         meanwhile: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+        /// How often it was asked for many pages at once, when it does that.
+        runs: Option<AtomicU64>,
     }
 
     impl Mover {
@@ -7170,6 +7240,24 @@ mod tests {
             Ok(())
         }
 
+        /// Each page is on its shelf, or at its [`guest_of`] but one further on when it moved.
+        fn own_read_run(&self, at: u64, into: &mut [u8]) -> usize {
+            let Some(runs) = &self.runs else { return 0 };
+            runs.fetch_add(1, Ordering::Relaxed);
+            let mut done = 0;
+            for (page, into) in (at / PAGE..).zip(into.chunks_mut(PAGE as usize)) {
+                let places = [guest_of(page), guest_of(page + 10)];
+                let shown = |place| locked(&self.shows).get(&place) == Some(&(page as u8));
+                let place = places.into_iter().find(|&place| shown(place));
+                let Some(place) = place.or_else(|| self.place(page * PAGE, 0)) else {
+                    break;
+                };
+                into.fill(locked(&self.shows)[&place]);
+                done += into.len();
+            }
+            done
+        }
+
         fn give_file(&self, _file: u32, _write: bool) -> std::io::Result<u32> {
             Err(std::io::ErrorKind::Unsupported.into())
         }
@@ -7183,13 +7271,23 @@ mod tests {
 
     /// Guest processes, of which number 1 has pages 5 and 6 of its own where [`guest_of`] says.
     fn with_mover() -> (Guests<MoveHost>, Arc<Mutex<Space<MoveHost>>>, Arc<Mover>) {
+        with_mover_that(None)
+    }
+
+    /// As [`with_mover`], with what the process counts in when it is asked for many pages at once.
+    fn with_mover_that(
+        runs: Option<AtomicU64>,
+    ) -> (Guests<MoveHost>, Arc<Mutex<Space<MoveHost>>>, Arc<Mover>) {
         let pool = Arc::new(Pool::create(4 * VIEW).unwrap());
         pool.commit(0, VIEW).unwrap();
         let guests = Guests::with_host(MoveHost);
         guests.begin(&pool);
         let mut space = Space::new(pool.clone(), 0, 1, None, Arc::default());
         space.queue = Some(Changes::new(pool.clone(), 0, 1));
-        let guest = Arc::new(Mover::default());
+        let guest = Arc::new(Mover {
+            runs,
+            ..Mover::default()
+        });
         let _ = guest.queue.set(Changes::new(pool, 0, 1));
         space.guest = Some(guest.clone());
         for number in [5, 6] {
@@ -7336,6 +7434,26 @@ mod tests {
         assert!(space.try_lock().is_ok());
         let of = |page: usize| bytes[page * PAGE as usize];
         assert_eq!([of(0), of(1), of(2)], [5, 6, 0xEE]);
+    }
+
+    /// A host that knows where the pages are reads many in one step. It is asked once what waits is
+    /// applied that moves any of them, and nothing is queued until they are read.
+    #[test]
+    fn nfr4_pages_that_move_are_read_in_one_step_once_all_are_where_they_go() {
+        let (guests, space, _) = with_mover_that(Some(AtomicU64::new(0)));
+        let guest = locked(&space).guest.clone().unwrap();
+        // Page 6, which is not the first, is on its way elsewhere.
+        locked(&space).change(moved(6, guest_of(6), guest_of(16)));
+        mapped(&guests, 6, guest_of(16));
+        let mut bytes = vec![0xEE; 3 * PAGE as usize];
+        // SAFETY: the bytes are this test's own.
+        let done = unsafe { guests.own_run(5 * PAGE, bytes.as_mut_ptr(), 3 * PAGE, false) };
+        assert_eq!(done, 2 * PAGE, "page 7 is not the process's");
+        let of = |page: usize| bytes[page * PAGE as usize];
+        assert_eq!([of(0), of(1), of(2)], [5, 6, 0xEE]);
+        assert_eq!(guest.runs.as_ref().unwrap().load(Ordering::Relaxed), 1);
+        assert_eq!(guest.asked.load(Ordering::Relaxed), 1, "to apply");
+        assert!(space.try_lock().is_ok());
     }
 
     /// Its count of what it applied is in memory it can write.

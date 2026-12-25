@@ -428,6 +428,58 @@ fn fr49_a_page_of_its_own_that_something_is_mapped_over_keeps_its_bytes_on_the_s
     assert!(peek(room.shelf(6 * PAGE)).is_err());
 }
 
+/// The kernel copies many pages at once, and has to know where each is: pages that lie side by side in
+/// the process are one part, wherever the kernel's changes came from.
+#[test]
+fn nfr4_the_pages_a_process_has_of_its_own_are_found_where_each_is() {
+    let mut g = guest();
+    let shelf = |page: u64| g.space.room().shelf(page * PAGE);
+    let shelves = [shelf(6), shelf(7)];
+    let at = |g: &Guest, from, len| g.space.own_at(from, len).collect::<Vec<_>>();
+    assert_eq!(at(&g, 5 * PAGE, PAGE), [], "none is its own yet");
+    // Two changes, and pages side by side after both. Page 9 is not the process's.
+    g.space
+        .apply([own(g.at, 2, 5 * PAGE), own(g.at + 2 * PAGE, 2, 7 * PAGE)])
+        .unwrap();
+    assert_eq!(at(&g, 5 * PAGE, 6 * PAGE), [(g.at, 4 * PAGE)]);
+    let within = at(&g, 5 * PAGE + 100, PAGE);
+    assert_eq!(within, [(g.at + 100, PAGE)], "from byte to byte");
+    assert_eq!(at(&g, 9 * PAGE, PAGE), []);
+    // One that has no access now is where it was, and one that something is mapped over is not.
+    g.space
+        .apply([
+            Change::Unmap {
+                guest: g.at,
+                pages: 1,
+            },
+            map(g.at + PAGE, 2, 2 * PAGE, Access::READ),
+        ])
+        .unwrap();
+    assert_eq!(shelves[1], shelves[0] + PAGE);
+    let parts = [
+        (g.at, PAGE),
+        (shelves[0], 2 * PAGE),
+        (g.at + 3 * PAGE, PAGE - 1),
+    ];
+    assert_eq!(at(&g, 5 * PAGE, 4 * PAGE - 1), parts);
+    // Nothing goes on behind a page that is gone.
+    (g.space)
+        .apply([Change::Drop {
+            pages: 1,
+            at: 7 * PAGE,
+            own: 7 * PAGE,
+        }])
+        .unwrap();
+    assert_eq!(
+        at(&g, 5 * PAGE, 4 * PAGE),
+        parts[..1]
+            .iter()
+            .copied()
+            .chain([(shelves[0], PAGE)])
+            .collect::<Vec<_>>()
+    );
+}
+
 #[test]
 fn fr49_a_page_the_kernel_still_keeps_makes_way_for_what_the_host_maps_there() {
     let mut g = guest();
