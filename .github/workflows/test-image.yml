@@ -1053,7 +1053,7 @@ jobs:
         if: env.BOOT_IMAGE == 'true'
         working-directory: subsystems/dsa
         run: |
-          cargo build -q --release -p dsa-host-vm --bin dsa-release
+          cargo build -q --release -p dsa-host-core --bin dsa-release
           dir="$(echo target/image/*/)"
           if ! jq -e 'has("direct_mapped")' "$dir/image.json" > /dev/null; then
             echo "::notice::the image declares no direct-mapped mode, so it has no system disk for it"

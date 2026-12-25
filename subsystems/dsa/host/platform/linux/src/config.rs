@@ -142,7 +142,7 @@ pub struct HostConfig {
     /// The direct-mapped mode: each boot attaches the image's system disk and the user's
     /// add-on disk as virtio-pmem instead of virtio-blk, so the guest maps the read-only
     /// partitions' files from the host's page cache rather than keeping a cache of its own
-    /// (`dsa_host_vm::direct_mapped`). Off until its saving is measured; only for images
+    /// (`dsa_host_core::direct_mapped`). Off until its saving is measured; only for images
     /// that carry the mode's mount table.
     #[serde(default)]
     pub direct_mapped_images: bool,
@@ -184,7 +184,7 @@ pub struct HostConfig {
 }
 
 /// What a boot check hands the guest for `/data` (`test_data_space`), as the Windows host hands
-/// it from its volume: bytes, each as `dsa_host_vm::disk::space::DiskRoom` has it.
+/// it from its volume: bytes, each as [`dsa_host_core::bootconfig::data_space`] has it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 pub struct TestDataSpace {
     pub volume_bytes: u64,
@@ -196,12 +196,12 @@ pub struct TestDataSpace {
 impl TestDataSpace {
     /// The bootconfig line that carries it.
     pub fn bootconfig(&self) -> String {
-        dsa_host_vm::disk::space::data_space_line(&dsa_host_vm::disk::space::DiskRoom {
-            volume_bytes: self.volume_bytes,
-            room_bytes: self.room_bytes,
-            grow_below_bytes: self.grow_below_bytes,
-            grow_step_bytes: self.grow_step_bytes,
-        })
+        dsa_host_core::bootconfig::data_space(
+            self.volume_bytes,
+            self.room_bytes,
+            self.grow_below_bytes,
+            self.grow_step_bytes,
+        )
     }
 }
 
