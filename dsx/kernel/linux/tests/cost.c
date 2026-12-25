@@ -1620,17 +1620,22 @@ static void check_known(void)
  * the file's pages is in two of the program's.
  */
 #define MIB (256 * PAGE)
-static void time_much(word rounds)
+static void time_much(const char *folder, word rounds)
 {
-	static const char *const what[2] = { "1 MiB read from a file in memory",
-					     "... to 32 bytes past where a page begins" };
+	static const char *const what[2][3] = {
+		{ "1 MiB read from a file in memory", "... to 32 bytes past where a page begins",
+		  "... written to it" },
+		{ "1 MiB read from a file of the folder", "... to 32 bytes past where a page begins",
+		  "... written to it" },
+	};
 	char *pages = map(MIB / PAGE + 1, READ_WRITE);
 	word at, turn_of, from;
 	long file;
 
 	for (at = 0; at < MIB; at++)
 		pages[at] = of_run(at);
-	file = must(call(MEMFD, (long)"much", 0, 0, 0, 0, 0), "memfd_create");
+	file = folder ? must(call(OPENAT, AT_CWD, (long)folder, UNNAMED, 0600, 0, 0), folder) :
+			must(call(MEMFD, (long)"much", 0, 0, 0, 0, 0), "memfd_create");
 	if (must(call(WRITE, file, (long)pages, MIB, 0, 0, 0), "write") != MIB)
 		must(-1, "a file took less than was written");
 	for (turn_of = 0; turn_of < 2; turn_of++) {
@@ -1645,8 +1650,24 @@ static void time_much(word rounds)
 		for (at = 0; at < MIB; at++)
 			if (to[at] != of_run(at))
 				must(-1, "a read of much came with other bytes");
-		tell(what[turn_of], rounds, 100000);
+		tell(what[!!folder][turn_of], rounds, 100000);
 	}
+	for (at = 0; at < MIB; at++)
+		pages[at] = of_run(at + 1);
+	for (at = 0; at < rounds; at++) {
+		from = counter();
+		if (must(call(PWRITE, file, (long)pages, MIB, 0, 0, 0), "pwrite") != MIB)
+			must(-1, "a write of much was cut short");
+		took[at] = counter() - from;
+	}
+	tell(what[!!folder][2], rounds, 100000);
+	for (at = 0; at < MIB; at++)
+		pages[at] = 0;
+	if (must(call(PREAD, file, (long)pages, MIB, 0, 0, 0), "pread") != MIB)
+		must(-1, "a read of much was cut short");
+	for (at = 0; at < MIB; at++)
+		if (pages[at] != of_run(at + 1))
+			must(-1, "a write of much left other bytes");
 	call(CLOSE, file, 0, 0, 0, 0, 0);
 	must(call(MUNMAP, (long)pages, MIB + PAGE, 0, 0, 0, 0), "munmap");
 }
@@ -2676,6 +2697,7 @@ void begin(word *start)
 	if (count > 2 && same(arguments[1], "write")) {
 		time_file(0, ROUNDS);
 		time_file(arguments[2], ROUNDS);
+		time_much(arguments[2], 200);
 		leave(far_too_long ? 2 : ANSWER);
 	}
 	time_work(ROUNDS / part, part == 1 ? 65536 : 512);
@@ -2685,7 +2707,7 @@ void begin(word *start)
 	time_pages(2000 / part);
 	time_copies(arguments[0], 200 / part);
 	time_file(0, ROUNDS / part);
-	time_much(200 / part);
+	time_much(0, 200 / part);
 	time_after_fork(512 / part);
 	check_strings(arguments[0]);
 	check_zeros();

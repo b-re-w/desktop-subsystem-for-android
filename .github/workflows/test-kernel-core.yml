@@ -1764,6 +1764,13 @@ jobs:
             tail -n 24 "$RUNNER_TEMP/tests.txt"
             exit 1
           fi
+          # The pages of a folio go to a program in one copy, as they went one by one.
+          if ! grep -a "hosted_folio: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "a copy of a folio's pages is not what a copy of each is" >&2
+            grep -a "hosted_folio" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
           # A flush tells the host of what changed, not of all the tables hold.
           if ! grep -a "hosted_told: PASSED" "$RUNNER_TEMP/tests.txt"; then
             echo "the host was told of pages it knew, or not of one that changed" >&2

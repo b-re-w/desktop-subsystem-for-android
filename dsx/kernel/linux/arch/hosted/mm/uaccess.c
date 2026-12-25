@@ -470,8 +470,13 @@ static unsigned long device_bytes(unsigned long address, void *kernel, unsigned 
 static unsigned long user_bytes(unsigned long address, void *kernel, unsigned long count,
 				int what)
 {
-	/* A call of the host's for one page takes longer than its bytes. Who may not wait asks for few. */
-	bool runs = what != CLEAR_USER && hosted_host->page_owners && !faulthandler_disabled();
+	bool waits = !faulthandler_disabled();
+	/*
+	 * A call of the host's for one page takes longer than its bytes. Who only may not wait for a page
+	 * (pagefault_disable(), as a write to a file does) asks for a run of those that are there as well,
+	 * and who may not be interrupted for a page at a time.
+	 */
+	bool runs = what != CLEAR_USER && hosted_host->page_owners && (waits || preemptible());
 	bool write = what != FROM_USER;
 	struct hosted_refusal refusal = {};
 	/* The host did not reach this page with others. */
@@ -486,7 +491,7 @@ static unsigned long user_bytes(unsigned long address, void *kernel, unsigned lo
 		bool done, rest;
 
 		if (!hold_page(&page, address, write, false)) {
-			if (!(runs && write && now < count ?
+			if (!(runs && waits && write && now < count ?
 				      fault_run(address, count) :
 				      hosted_user_fault(address, write ? HOSTED_ACCESS_WRITE :
 									 HOSTED_ACCESS_READ, false)))

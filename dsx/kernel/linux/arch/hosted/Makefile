@@ -124,6 +124,9 @@ ifdef CONFIG_HOSTED_TEST_SPENT
 LDFLAGS_vmlinux += --wrap=memcpy --wrap=memset --wrap=memmove
 endif
 
+# The pages of one folio go to and from a program in one copy, in mm/iter.c.
+LDFLAGS_vmlinux += --wrap=copy_page_to_iter --wrap=copy_page_from_iter
+
 # A page that a plain get_user_pages() brought goes home when the task that took it returns to its
 # program, in mm/own.c.
 LDFLAGS_vmlinux += --wrap=iov_iter_get_pages2 --wrap=iov_iter_get_pages_alloc2
