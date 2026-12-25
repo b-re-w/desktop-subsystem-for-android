@@ -20,14 +20,12 @@
 //! 59.94 Hz monitor, which Windows reports as 59 Hz, is 60 and an 85 Hz one is 75.
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use crate::session::Session;
-
-/// Which monitor counts and how often it is read are the shared device layer's; each running
-/// Android's [`Session`] takes the rate ([`MonitorRefresh`]) and turns it into its display's by
-/// the rule below.
-pub use dsx_hal::display_refresh::{fastest, follow_monitors, MonitorRefresh, MONITOR_POLL};
+/// Which monitor counts is the shared device layer's; each running Android's session takes the
+/// rate and turns it into its display's by the rule below.
+pub use dsx_hal::display_refresh::fastest;
 
 /// The refresh rates the guest's display offers, slowest first. The hwcomposer offers the
 /// same list.
@@ -148,10 +146,53 @@ pub fn parse_record(text: &str) -> Option<u32> {
     (1..=MAX_RECORDED_HZ).contains(&hz).then_some(hz)
 }
 
-/// The follow hands each running Android's session its user's fastest monitor.
-impl MonitorRefresh for Session {
-    fn set_monitor_refresh(&self, hz: u32) {
-        Session::set_monitor_refresh(self, hz);
+/// The record's name in the user's `tmp` folder, on the hosts that keep it there.
+const RECORD_NAME: &str = "monitor-refresh.txt";
+
+/// More than any real record.
+const MAX_RECORD_BYTES: usize = 64;
+
+/// Where the record is, in the user's `tmp` folder `tmp`.
+pub fn record_path(tmp: &Path) -> PathBuf {
+    tmp.join(RECORD_NAME)
+}
+
+/// The rate recorded in `tmp`, in hertz, when there is a record with a rate in it.
+pub fn read_record(tmp: &Path) -> Option<u32> {
+    let bytes = std::fs::read(record_path(tmp)).ok()?;
+    let text = std::str::from_utf8(bytes.get(..MAX_RECORD_BYTES.min(bytes.len()))?).ok()?;
+    parse_record(text)
+}
+
+/// Keeps the record in the user's `tmp` folder, from a program of the user's session.
+pub struct Recorder {
+    tmp: Option<PathBuf>,
+    last: Option<u32>,
+}
+
+impl Recorder {
+    /// Records in `tmp`, the user's `tmp` folder; with none, records nothing.
+    pub fn new(tmp: Option<PathBuf>) -> Recorder {
+        Recorder { tmp, last: None }
+    }
+
+    /// Records `hz`, the fastest monitor's rate, if it changed; an unknown rate leaves the last
+    /// record. The record is put in its place whole, so the service never reads half of one and
+    /// hears of it once. A failure is returned once, not on every call.
+    pub fn record(&mut self, hz: Option<u32>) -> Result<(), String> {
+        let Some(hz) = hz.filter(|hz| self.last != Some(*hz)) else {
+            return Ok(());
+        };
+        self.last = Some(hz);
+        match &self.tmp {
+            Some(tmp) => crate::file_write::replace_in_new_folder(
+                &record_path(tmp),
+                record_text(hz).as_bytes(),
+                "txt.new",
+            )
+            .map_err(|e| format!("recording the monitors' refresh rate: {e}")),
+            None => Ok(()),
+        }
     }
 }
 

@@ -189,7 +189,7 @@ impl Drop for WakeMainOnDrop {
 /// a stopped Android is started and waited for, so the launch reaches a running Android and
 /// the app's window opens once it is ready.
 fn prepare_launch(setup: &HostSetup) -> Result<(), String> {
-    std::os::unix::net::UnixStream::connect(&setup.window_manager)
+    dsa_transport::socket_path::connect(&setup.window_manager)
         .map_err(|e| format!("the window manager is not running: {e}"))?;
     let mut api = UnixLocalConnector {
         path: setup.host_api.clone(),

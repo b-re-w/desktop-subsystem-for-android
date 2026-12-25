@@ -61,12 +61,11 @@ pub struct AndroidApi {
     /// Held while one change to a user's add-ons is made (an install, a removal, or what a boot
     /// needs done for them), so a boot's upkeep never takes an image another change just put on
     /// the add-on disk for one it must remove.
-    addon_change: Mutex<()>,
-    /// The VM of each user's Android that was running when their Google apps image was last
-    /// replaced (an install, or a boot's upkeep making it again), so the status says that VM must
-    /// start again before the new image applies, even when it has Google's apps laid over
-    /// already.
-    gapps_replaced: Mutex<HashMap<String, String>>,
+    addon_change: AddonChanges,
+    /// The boot of each user's Android that ran when their Google apps image was last replaced (an
+    /// install, or a boot's upkeep making it again), so the status says that Android must start
+    /// again before the new image applies, even when it has Google's apps laid over already.
+    gapps_replaced: Mutex<HashMap<String, u64>>,
     /// The users whose Google apps image this service tried to make again at a boot
     /// ([`gapps::Upkeep::Rebuild`], [`gapps::Upkeep::ReplaceServices`]) and could not, and how
     /// that went: their status then says so, and a refused one is not tried again (downloading
@@ -114,6 +113,55 @@ pub struct AndroidApi {
     pub(super) gamepad_watchers: super::games::Watchers,
 }
 
+/// Lets one change to a user's add-ons be made at a time, and tells whoever waits for the next
+/// one's end.
+#[derive(Default)]
+struct AddonChanges {
+    made: Mutex<()>,
+    /// Rung at each change's end, and when the service goes.
+    ended: crate::queue::Bells,
+}
+
+impl AddonChanges {
+    /// Waits for the change under way, if any, and begins one.
+    fn begin(&self) -> AddonChange<'_> {
+        AddonChange {
+            held: Some(self.made.lock().unwrap_or_else(|e| e.into_inner())),
+            ended: &self.ended,
+        }
+    }
+
+    /// Begins a boot's upkeep, unless a change is under way: its end rings the bells. An upkeep
+    /// rings none, since only the thread that runs it waits for them.
+    fn begin_upkeep(&self) -> Option<std::sync::MutexGuard<'_, ()>> {
+        match self.made.try_lock() {
+            Ok(held) => Some(held),
+            Err(std::sync::TryLockError::Poisoned(held)) => Some(held.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => None,
+        }
+    }
+}
+
+impl Drop for AddonChanges {
+    fn drop(&mut self) {
+        self.ended.ring();
+    }
+}
+
+/// A change to a user's add-ons under way, until it is dropped.
+struct AddonChange<'a> {
+    held: Option<std::sync::MutexGuard<'a, ()>>,
+    ended: &'a crate::queue::Bells,
+}
+
+impl Drop for AddonChange<'_> {
+    fn drop(&mut self) {
+        // Let go first: whoever hears of the end begins the next.
+        self.held.take();
+        self.ended.ring();
+    }
+}
+
 impl Default for AndroidApi {
     fn default() -> AndroidApi {
         AndroidApi {
@@ -121,7 +169,7 @@ impl Default for AndroidApi {
             root_approver_unrecorded: None,
             gapps: None,
             addon_disks: None,
-            addon_change: Mutex::new(()),
+            addon_change: AddonChanges::default(),
             gapps_replaced: Mutex::new(HashMap::new()),
             gapps_rebuild_failed: Mutex::new(HashMap::new()),
             gapps_retry: GAPPS_RETRY,
@@ -1199,7 +1247,7 @@ impl AndroidApi {
         let Some((store, _)) = service.settings_store() else {
             return HostApiService::no_settings();
         };
-        let _change = self.addon_change.lock().unwrap_or_else(|e| e.into_inner());
+        let _change = self.addon_change.begin();
         if let Ok(disk) = self.addon_disk(&peer.user) {
             if let Err(why) = disk.remove(Addon::ArmTranslation) {
                 return error(ErrorCode::Unavailable, why);
@@ -1320,7 +1368,7 @@ impl AndroidApi {
         let Some((store, _)) = service.settings_store() else {
             return HostApiService::no_settings();
         };
-        let _change = self.addon_change.lock().unwrap_or_else(|e| e.into_inner());
+        let _change = self.addon_change.begin();
         if let Ok(disk) = self.addon_disk(&peer.user) {
             if let Err(why) = disk.remove(Addon::Widevine) {
                 return error(ErrorCode::Unavailable, why);
@@ -1410,7 +1458,7 @@ impl AndroidApi {
                 return connection.close();
             }
         };
-        let _change = self.addon_change.lock().unwrap_or_else(|e| e.into_inner());
+        let _change = self.addon_change.begin();
         let digest = <sha2::Sha256 as sha2::Digest>::digest(&image);
         let installed = disk.install(
             Addon::Widevine,
@@ -1502,7 +1550,7 @@ impl AndroidApi {
             piece: Vec::new(),
             at: 0,
         };
-        let _change = self.addon_change.lock().unwrap_or_else(|e| e.into_inner());
+        let _change = self.addon_change.begin();
         let installed = disk.install(
             Addon::ArmTranslation,
             install.size,
@@ -1558,7 +1606,7 @@ impl AndroidApi {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .contains_key(&peer.user);
-        // An image replaced while this VM runs applies only once it starts again, even when
+        // An image replaced while this boot runs applies only once it starts again, even when
         // this boot has Google's apps laid over already.
         let replaced = guest.is_some()
             && self.gapps_replaced_in_this_boot(service, &peer.user)
@@ -1579,26 +1627,25 @@ impl AndroidApi {
         })
     }
 
-    /// The VM `user`'s Android runs in now, if it runs and says.
-    fn running_vm(&self, service: &HostApiService, user: &str) -> Option<String> {
+    /// The boot of `user`'s Android that runs now, if one does.
+    fn running_boot(&self, service: &HostApiService, user: &str) -> Option<u64> {
         service
             .guests()
             .guest(user)
             .ok()
-            .and_then(|android| android.vm_id())
-            .filter(|id| !id.is_empty())
+            .and_then(|android| self.android_parts.of(&*android).running_boot())
     }
 
-    /// Takes note that `user`'s Google apps image was just replaced, while the VM their Android
-    /// runs in now (if any) goes on with the one it started with.
+    /// Takes note that `user`'s Google apps image was just replaced, while the boot of their
+    /// Android that runs now (if any) goes on with the one it started with.
     fn note_gapps_replaced(&self, service: &HostApiService, user: &str) {
         let mut replaced = self
             .gapps_replaced
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        match self.running_vm(service, user) {
-            Some(vm) => {
-                replaced.insert(user.to_string(), vm);
+        match self.running_boot(service, user) {
+            Some(boot) => {
+                replaced.insert(user.to_string(), boot);
             }
             None => {
                 replaced.remove(user);
@@ -1606,8 +1653,8 @@ impl AndroidApi {
         }
     }
 
-    /// Whether `user`'s Google apps image was replaced while the VM their Android runs in now
-    /// was running.
+    /// Whether `user`'s Google apps image was replaced while the boot of their Android that
+    /// runs now was running.
     fn gapps_replaced_in_this_boot(&self, service: &HostApiService, user: &str) -> bool {
         let replaced = self
             .gapps_replaced
@@ -1615,7 +1662,7 @@ impl AndroidApi {
             .unwrap_or_else(|e| e.into_inner());
         replaced
             .get(user)
-            .is_some_and(|vm| self.running_vm(service, user).as_deref() == Some(vm.as_str()))
+            .is_some_and(|boot| self.running_boot(service, user) == Some(*boot))
     }
 
     /// Does what `user`'s Android, which has just reached its desktop, needs done for its
@@ -1640,10 +1687,8 @@ impl AndroidApi {
         let Some((store, _)) = service.settings_store() else {
             return true;
         };
-        let _change = match self.addon_change.try_lock() {
-            Ok(held) => held,
-            Err(std::sync::TryLockError::Poisoned(held)) => held.into_inner(),
-            Err(std::sync::TryLockError::WouldBlock) => return false,
+        let Some(_change) = self.addon_change.begin_upkeep() else {
+            return false;
         };
         let Ok(android) = service.guests().guest(user) else {
             return true;
@@ -1735,10 +1780,8 @@ impl AndroidApi {
         let Ok(disk) = self.addon_disk(user) else {
             return true;
         };
-        let _change = match self.addon_change.try_lock() {
-            Ok(held) => held,
-            Err(std::sync::TryLockError::Poisoned(held)) => held.into_inner(),
-            Err(std::sync::TryLockError::WouldBlock) => return false,
+        let Some(_change) = self.addon_change.begin_upkeep() else {
+            return false;
         };
         let Ok(android) = service.guests().guest(user) else {
             return true;
@@ -1985,7 +2028,7 @@ impl AndroidApi {
         let Some((store, _)) = service.settings_store() else {
             return HostApiService::no_settings();
         };
-        let _change = self.addon_change.lock().unwrap_or_else(|e| e.into_inner());
+        let _change = self.addon_change.begin();
         if let Err(why) = store.set_gapps(&peer.user, None) {
             return error(ErrorCode::Unavailable, why);
         }
@@ -2114,7 +2157,7 @@ impl AndroidApi {
             "gapps: {} is installing Google Play for {} Android at API level {}",
             peer.user, target.arch, target.sdk
         );
-        let _change = self.addon_change.lock().unwrap_or_else(|e| e.into_inner());
+        let _change = self.addon_change.begin();
         let prepared = source.prepare(&peer.user, &target, &mut |progress| {
             answer(
                 &mut *connection,
@@ -2218,10 +2261,6 @@ fn play_packages(android: &dyn AndroidUser) -> Result<PlayPackages, TaskRequestE
         store: android.package_state(alt_stores::PLAY_STORE_PACKAGE)?,
     })
 }
-
-/// How often the service looks for a user's Android that has just reached its desktop, for the
-/// add-ons' upkeep of that boot.
-const ADDON_UPKEEP_POLL: Duration = Duration::from_secs(2);
 
 /// How many times one boot's upkeep is tried while the guest has not said where its add-ons
 /// stand, before that boot goes without it.
@@ -2337,10 +2376,7 @@ fn rebuild_gapps_apart(
         let Some((store, _)) = running.settings_store() else {
             return GappsRebuildEnd::Left;
         };
-        let _change = android
-            .addon_change
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let _change = android.addon_change.begin();
         match store.gapps(user) {
             Ok(now) if now.as_ref() == Some(package) => {}
             Ok(_) => {
@@ -2376,8 +2412,8 @@ fn rebuild_gapps_apart(
     }
 }
 
-/// Waits `wait` before the next try at downloading the builds for `user`'s image, looking now and
-/// then whether there is still something to try for. `false` when there is not: the service is
+/// Waits `wait` before the next try at downloading the builds for `user`'s image, looking at each
+/// change to an add-on whether there is still something to try for. `false` when there is not: the service is
 /// gone, or the user installed or removed Google Play meanwhile, so their record is no longer
 /// `package`.
 fn wait_to_retry_gapps(
@@ -2387,6 +2423,17 @@ fn wait_to_retry_gapps(
     wait: Duration,
 ) -> bool {
     let until = Instant::now() + wait;
+    let ended = crate::queue::Bell::new();
+    // Let go of at the next ring once this wait is over.
+    let _over = CloseOnDrop(ended.closer());
+    match service.upgrade() {
+        Some(running) => match running.guest::<AndroidApi>() {
+            Some(android) => android.addon_change.ended.add(ended.clone()),
+            None => return false,
+        },
+        None => return false,
+    }
+    let mut seen = 0;
     loop {
         let Some(running) = service.upgrade() else {
             return false;
@@ -2400,20 +2447,41 @@ fn wait_to_retry_gapps(
         if !same {
             return false;
         }
-        let now = Instant::now();
-        if now >= until {
+        if Instant::now() >= until {
             return true;
         }
-        thread::sleep((until - now).min(Duration::from_secs(5)));
+        ended.wait_until(&mut seen, Some(until));
+    }
+}
+
+/// Closes what it names when it is dropped.
+struct CloseOnDrop(dsa_transport::Closer);
+
+impl Drop for CloseOnDrop {
+    fn drop(&mut self) {
+        self.0.close();
     }
 }
 
 /// Runs each boot's upkeep of the add-ons ([`AndroidApi::addon_upkeep`]) once that boot
 /// reaches its desktop, until `stop` is set or the service is gone. A user's boot counts as new
-/// again once their Android leaves the running states.
+/// again once their Android leaves the running states. It sleeps until a user's Android is made,
+/// changes its state or says late where its add-ons stand, or a change to an add-on ends.
 fn addon_upkeep_loop(service: std::sync::Weak<HostApiService>, stop: Stop) {
     let mut done: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut tries: HashMap<String, u32> = HashMap::new();
+    let changed = crate::queue::Bell::new();
+    let _stopping = stop.close_on_stop(changed.closer());
+    match service.upgrade() {
+        Some(running) => {
+            running.guests().ring_on_change(&changed);
+            if let Some(android) = running.guest::<AndroidApi>() {
+                android.addon_change.ended.add(changed.clone());
+            }
+        }
+        None => return,
+    }
+    let mut seen = 0;
     while !stop.is_stopped() {
         let Some(running) = service.upgrade() else {
             return;
@@ -2447,7 +2515,7 @@ fn addon_upkeep_loop(service: std::sync::Weak<HostApiService>, stop: Stop) {
             }
         }
         drop(running);
-        if stop.wait_timeout(ADDON_UPKEEP_POLL) {
+        if !changed.wait(&mut seen) {
             return;
         }
     }
@@ -2552,3 +2620,67 @@ impl Read for ApkChunks<'_> {
 /// How long the service waits for the next piece of an APK a client sends. A client reads the
 /// file as it sends it, so a gap this long means it is stuck or gone.
 const APK_CHUNK_WAIT: Duration = Duration::from_secs(30);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::queue::{Bell, Bells};
+    use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
+
+    /// Tells each look at which Android runs, and keeps the bell of who follows them.
+    struct NoneRun {
+        looked: Mutex<Sender<()>>,
+        changed: Arc<Bells>,
+    }
+
+    impl crate::host_api::UserGuests<dyn UserAndroid> for NoneRun {
+        fn guest(&self, _: &str) -> Result<Arc<dyn UserAndroid>, String> {
+            Err("no Android here".into())
+        }
+        fn running(&self) -> Vec<(String, SessionState)> {
+            let _ = self.looked.lock().unwrap().send(());
+            Vec::new()
+        }
+        fn stop_all(&self, _: Duration) -> Vec<(String, SessionState)> {
+            Vec::new()
+        }
+        fn ring_on_change(&self, bell: &Bell) {
+            self.changed.add(bell.clone());
+        }
+    }
+
+    #[test]
+    fn nfr3_the_add_ons_upkeep_looks_only_when_an_android_or_an_add_on_changed() {
+        let long = Duration::from_secs(10);
+        let (tell, looks) = channel();
+        let changed = Arc::new(Bells::default());
+        let guests = NoneRun {
+            looked: Mutex::new(tell),
+            changed: Arc::clone(&changed),
+        };
+        let service = Arc::new(
+            HostApiService::new(Arc::new(guests), "test service")
+                .with_gapps_retry(Duration::from_secs(1)),
+        );
+        let stop = Stop::new();
+        let upkeep = {
+            let (service, stop) = (Arc::downgrade(&service), stop.clone());
+            thread::spawn(move || addon_upkeep_loop(service, stop))
+        };
+        looks.recv_timeout(long).expect("it looks as it begins");
+        assert_eq!(
+            looks.recv_timeout(Duration::from_secs(3)),
+            Err(RecvTimeoutError::Timeout),
+            "nothing changed, and it looked again"
+        );
+        changed.ring();
+        looks.recv_timeout(long).expect("an Android changed");
+        let android = service.guest::<AndroidApi>().expect("the Android part");
+        drop(android.addon_change.begin());
+        looks
+            .recv_timeout(long)
+            .expect("a change to an add-on ended");
+        stop.stop();
+        upkeep.join().unwrap();
+    }
+}

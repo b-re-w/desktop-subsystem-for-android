@@ -7,6 +7,7 @@ import re
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -38,15 +39,15 @@ class LockTests(unittest.TestCase):
             translator = digitalis_lock.project(version, digitalis_lock.TRANSLATOR_PATH)
             self.assertTrue(translator["url"].startswith("https://github.com/DigitalisX64/"))
             base = f"{version['android_major']}-{translator['commit'][:12]}"
-            self.assertEqual(digitalis_lock.translator_version(version, patches=HERE / "no-such-folder"), base)
             self.assertRegex(digitalis_lock.translator_version(version),
-                             "^" + re.escape(base) + "(-dsa[0-9a-f]{8})?$")
+                             "^" + re.escape(base) + "-dsa[0-9a-f]{8}$")
             self.assertLessEqual(len(digitalis_lock.translator_version(version)), 64)
 
     def test_fr25_the_package_version_names_the_patches_the_build_applies(self):
         version = self.lock["versions"][0]
         android = version["android"]
-        base = digitalis_lock.translator_version(version, patches=HERE / "no-such-folder")
+        plain = digitalis_lock.translator_version(version, patches=HERE / "no-such-folder")
+        base = plain.rsplit("-dsa", 1)[0]
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp) / digitalis_lock.TRANSLATOR_PATH / android
             folder.mkdir(parents=True)
@@ -55,6 +56,7 @@ class LockTests(unittest.TestCase):
             patched = digitalis_lock.translator_version(version, patches=tmp)
             self.assertRegex(patched, "^" + re.escape(base) + "-dsa[0-9a-f]{8}$")
             self.assertLessEqual(len(patched), 64)
+            self.assertNotEqual(patched, plain)
             # A Windows checkout's line ends name the same build.
             patch.write_bytes(patch.read_bytes().replace(b"\n", b"\r\n"))
             self.assertEqual(digitalis_lock.translator_version(version, patches=tmp), patched)
@@ -65,6 +67,13 @@ class LockTests(unittest.TestCase):
             (folder / "0002-another.patch").write_bytes(b"diff --git a/y b/y\n")
             self.assertEqual([p.name for _, p in digitalis_lock.patch_files(android, tmp)],
                              ["0001-a-change.patch", "0002-another.patch"])
+
+    def test_fr51_a_package_laid_out_another_way_is_another_version(self):
+        # The one before it had the same sources and patches, with its files compressed.
+        for version in self.lock["versions"]:
+            now = digitalis_lock.translator_version(version)
+            with unittest.mock.patch.object(digitalis_lock, "PACKAGE_LAYOUT", b""):
+                self.assertNotEqual(digitalis_lock.translator_version(version), now)
 
     def test_fr25_patches_for_a_project_or_version_the_lock_lacks_are_refused(self):
         with tempfile.TemporaryDirectory() as tmp:

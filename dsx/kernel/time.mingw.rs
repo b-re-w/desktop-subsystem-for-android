@@ -11,18 +11,27 @@
 
 use std::io;
 use std::sync::{Mutex, MutexGuard, OnceLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HANDLE, WAIT_FAILED};
 use windows_sys::Win32::System::Threading::{
     CreateEventW, CreateWaitableTimerExW, SetEvent, SetWaitableTimer, WaitForMultipleObjects,
     WaitForSingleObject, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, INFINITE, TIMER_ALL_ACCESS,
 };
+use windows_sys::Win32::System::WindowsProgramming::QueryUnbiasedInterruptTime;
 
 /// Nanoseconds since this process first asked.
 pub(super) fn monotonic() -> u64 {
     static START: OnceLock<Instant> = OnceLock::new();
     START.get_or_init(Instant::now).elapsed().as_nanos() as u64
+}
+
+/// How long the computer was awake. The other clock here goes on while it sleeps.
+pub(super) fn awake() -> Duration {
+    let mut tenths_of_micros = 0;
+    // SAFETY: the call writes the one value, this frame's.
+    unsafe { QueryUnbiasedInterruptTime(&mut tenths_of_micros) };
+    Duration::from_nanos(tenths_of_micros.saturating_mul(100))
 }
 
 /// A handle this process owns, closed when dropped.
@@ -41,7 +50,7 @@ impl Drop for Owned {
 }
 
 /// What the kernel's timer thread sleeps on until the first time a processor asked for, or
-/// until a processor asks for another.
+/// until a processor asks for one before it.
 pub(super) struct Alarm {
     /// Set when a processor asked for another time, or the kernel is gone. It resets when a
     /// wait takes it, and a set made while nobody waits stays set for the next wait, so no ask
@@ -66,7 +75,7 @@ impl Alarm {
         })
     }
 
-    /// Wakes the timer thread: a processor asked for another time, or the kernel is gone.
+    /// Wakes the timer thread: a processor asked for an earlier time, or the kernel is gone.
     pub(super) fn ring(&self) {
         // SAFETY: this value's own event.
         unsafe { SetEvent(self.asked.0) };

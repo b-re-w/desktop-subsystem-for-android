@@ -1,17 +1,14 @@
-//! What the boot checks of the real image share: the programs they start, which stop with
-//! the check whether it passes, fails or runs out of time, the guest log they keep, and
-//! commands that may not run longer than they are given.
+//! What the checks of the real image share: the Android they look at ([`host`]), adb to it
+//! ([`adb`]), the tools they start, which stop with the check whether it passes, fails or runs
+//! out of time, and commands that may not run longer than they are given.
 //!
-//! The boot checks run one after another on one runner. A check that left its VM running
-//! held the vsock ports, and the next check's service could not listen on them ("vsock port
-//! 5000: Address already in use"). So each program a check starts runs in a process group of
-//! its own, which also holds what that program starts (the service starts crosvm, the window
-//! manager the renderer), and the whole group is stopped with it. A check that runs past its
-//! time stops every group itself and ends, before the job's own timeout kills the test
-//! process and leaves the groups behind.
+//! The checks run one after another against one Android, so a check that hangs must not take
+//! the others with it: one that runs past its time stops what it started and ends.
 #![allow(dead_code)] // Each check uses only part of this.
 
 pub mod adb;
+pub mod collections;
+pub mod host;
 
 use std::io::Read;
 use std::os::unix::process::CommandExt as _;
@@ -24,12 +21,8 @@ use std::time::{Duration, Instant};
 /// The process groups of the programs the checks started that have not been stopped yet.
 static GROUPS: Mutex<Vec<libc::pid_t>> = Mutex::new(Vec::new());
 
-/// How long a stopped program has to end by itself before its group is killed.
-const GRACE: Duration = Duration::from_secs(60);
-
 /// A program a check started, writing to its log, stopped with its whole process group when
-/// dropped: SIGTERM, which has the service stop its VMs, then SIGKILL to anything of the
-/// group still running.
+/// dropped.
 pub struct Process {
     child: Child,
     pub log: PathBuf,
@@ -44,7 +37,7 @@ impl Process {
             .stdout(out.try_clone().unwrap())
             .stderr(out)
             .spawn()
-            .expect("starting a DSA program");
+            .expect("starting a program of the check's");
         groups().push(child.id() as libc::pid_t);
         Process { child, log }
     }
@@ -58,15 +51,7 @@ impl Process {
 impl Drop for Process {
     fn drop(&mut self) {
         let group = self.child.id() as libc::pid_t;
-        // SAFETY: kill with a child's own process ID and a constant signal.
-        unsafe {
-            libc::kill(group, libc::SIGTERM);
-        }
-        let (ended, heard) = mpsc::channel();
-        tell_end(self.child.id(), ended);
-        let _ = heard.recv_timeout(GRACE);
         kill_group(group);
-        let _ = self.child.kill();
         let _ = self.child.wait();
         groups().retain(|&g| g != group);
     }
@@ -112,32 +97,6 @@ fn kill_group(group: libc::pid_t) {
     }
 }
 
-/// Whether any process is left in the process group `group`.
-fn group_alive(group: libc::pid_t) -> bool {
-    // SAFETY: signal 0 only asks whether the group exists.
-    unsafe { libc::kill(-group, 0) == 0 }
-}
-
-/// Stops every program the checks started: SIGTERM to each, up to `grace` for them to end,
-/// then SIGKILL to what is left of their groups.
-pub fn stop_everything(grace: Duration) {
-    let all = groups().clone();
-    for &group in &all {
-        // SAFETY: as in kill_group, with SIGTERM.
-        unsafe {
-            libc::kill(-group, libc::SIGTERM);
-        }
-    }
-    let deadline = Instant::now() + grace;
-    while Instant::now() < deadline && all.iter().any(|&group| group_alive(group)) {
-        std::thread::sleep(Duration::from_millis(250));
-    }
-    for &group in &all {
-        kill_group(group);
-    }
-    groups().clear();
-}
-
 /// Ends the check when it runs past `budget`: it says so, stops every program it started,
 /// and ends the test process. Dropping the watchdog when the check is done stands it down.
 pub struct Watchdog {
@@ -149,11 +108,9 @@ impl Watchdog {
         let (done, wait) = mpsc::channel::<()>();
         std::thread::spawn(move || {
             if let Err(mpsc::RecvTimeoutError::Timeout) = wait.recv_timeout(budget) {
-                eprintln!(
-                    "{check}: the check ran past its {} s budget; stopping the service, its VM and the other programs it started",
-                    budget.as_secs()
-                );
-                stop_everything(Duration::from_secs(20));
+                for &group in groups().iter() {
+                    kill_group(group);
+                }
                 eprintln!(
                     "{check}: failed: it did not finish within {} s",
                     budget.as_secs()
@@ -244,62 +201,6 @@ impl FileWrites {
             // SAFETY: a buffer of the length given; poll said there is something to read, so
             // the read does not block.
             unsafe { libc::read(self.0.as_raw_fd(), events.as_mut_ptr().cast(), events.len()) };
-        }
-    }
-}
-
-/// Waits until `path` exists, on the kernel's word of each name made in its folder (the
-/// watch the service's followers keep for its socket), until `deadline`. True when it does.
-pub fn wait_for_path(path: &std::path::Path, deadline: Instant) -> bool {
-    use dsa_host_core::follower::ServiceStarts;
-    let mut made = dsa_host_unix::socket_starts::SocketStarts::new(path.to_path_buf());
-    let stop = dsa_transport::Stop::new();
-    loop {
-        made.arm();
-        if path.exists() {
-            return true;
-        }
-        if Instant::now() >= deadline {
-            return false;
-        }
-        made.wait_until(&stop, deadline);
-    }
-}
-
-/// Waits on the service's watch of the status (reached through `socket` as `name`) until
-/// Android is stopped, or, with `or_up_again`, on its way up again after it was seen stopping
-/// (something asked for a start before this looked), for at most `limit`. An error says what
-/// was told instead.
-pub fn wait_for_stop(
-    socket: &std::path::Path,
-    name: &str,
-    limit: Duration,
-    or_up_again: bool,
-) -> Result<(), String> {
-    use dsa_host_core::session::SessionState;
-    let until = Instant::now() + limit;
-    let mut watch = client(socket, name, Duration::from_secs(10))
-        .watch_status()
-        .map_err(|why| format!("reading the status: {why}"))?;
-    let mut left = false;
-    let mut last = None;
-    loop {
-        match watch.next_status(until) {
-            Ok(status) if status.state == SessionState::Stopped => return Ok(()),
-            Ok(status) if or_up_again && left && status.state == SessionState::Starting => {
-                return Ok(())
-            }
-            Ok(status) => {
-                left |= status.state == SessionState::Stopping;
-                last = Some(status.state);
-            }
-            Err(_) if Instant::now() >= until => {
-                return Err(match last {
-                    Some(state) => format!("Android did not stop: it is {state:?}"),
-                    None => "Android did not stop: the service told no state".into(),
-                })
-            }
-            Err(why) => return Err(format!("reading the status: {why}")),
         }
     }
 }

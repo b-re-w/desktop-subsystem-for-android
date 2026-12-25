@@ -84,10 +84,13 @@ nothing. Its one activity is the guest's home, which draws nothing (see "The hom
 - **Density and size limits in reports.** Each `TaskUpdated` also carries the density the
   task's app draws at and the display's size, which is the largest a task can be, and
   whether the task's top activity says it handles a change of density itself (its
-  manifest's `configChanges` include `density`, read from the package manager's
-  `ActivityInfo.configChanges`). Android relaunches any other activity whose density
+  manifest's `configChanges` include `density`, read from the `ActivityInfo.configChanges`
+  the framework sends with the task). Android relaunches any other activity whose density
   changes, so the host asks only such a task for another monitor's density and scales the
-  window of any other.
+  window of any other. A read of the tasks asks the package manager for nothing the
+  framework already sent: the tasks are read before each new size of a window, and the
+  system server answers slowly just after an app has opened. Only the root activity under
+  another one is asked for, once for each installed copy of its app.
 - **Pointer input.** The host sends the mouse, touch and pen input of each task's window
   (`PointerEvent`, relative to the task). The agent injects it into the task at the
   place it last reported for the task (see below).

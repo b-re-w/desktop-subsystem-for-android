@@ -78,11 +78,16 @@ impl UpdateNotices {
 /// A request for the update service to check for images now rather than at its next turn,
 /// set when the user chooses another Android version.
 #[derive(Default)]
-pub struct CheckNow(AtomicBool);
+pub struct CheckNow(AtomicBool, crate::queue::Bells);
 
 impl CheckNow {
     pub fn request(&self) {
         self.0.store(true, Ordering::SeqCst);
+        self.1.ring();
+    }
+    /// Rings `bell` each time a check is asked for.
+    fn ring_on_request(&self, bell: &crate::queue::Bell) {
+        self.1.add(bell.clone());
     }
     /// Whether a check was asked for since the last call.
     pub fn take(&self) -> bool {
@@ -522,7 +527,20 @@ impl Boot for SessionBoot {
             let left = deadline
                 .saturating_duration_since(Instant::now())
                 .min(Duration::from_secs(1));
-            match events.recv_timeout(left) {
+            let event = match events.recv_timeout(left) {
+                // The time to boot is over, but a start that has already failed was never a
+                // boot: its stop says why, and whether the image is to blame.
+                Err(RecvTimeoutError::Timeout) if Instant::now() >= deadline => {
+                    if session.start_failed() {
+                        events.recv().map_err(|_| RecvTimeoutError::Disconnected)
+                    } else {
+                        // The stop is sent before the session says that the start is over.
+                        events.try_recv().map_err(|_| RecvTimeoutError::Timeout)
+                    }
+                }
+                event => event,
+            };
+            match event {
                 Ok(event) if event.state == SessionState::Active => return Ok(()),
                 Ok(event) if event.state == SessionState::Stalled => match session.problem() {
                     // Not the image's fault; the same when it moved on again in between.
@@ -881,58 +899,67 @@ pub struct UpdatingAndroid {
     pub check_now: Arc<CheckNow>,
 }
 
-/// How often a user's Android looks whether a downloaded image waits for it.
-pub const WAITING_IMAGE_CHECK: Duration = Duration::from_secs(1);
-
 /// Restarts `android` into each image downloaded while it runs, and keeps a new image once
-/// Android has finished booting from it, from a thread of its own that looks every `every`
-/// ([`UpdatingAndroid::apply_waiting_image`]), until `android` is dropped.
+/// Android has finished booting from it ([`UpdatingAndroid::apply_waiting_image`]), from a
+/// thread of its own that sleeps until the session, the image store, the restart, a rollback or
+/// a trial changes, until `android` is dropped.
 ///
 /// A second thread follows each boot as it begins, so that the image it runs is known
 /// whatever started it: the session reads the current image when it launches the guest, and
-/// reading it here a second later could see an image installed in between.
-pub fn follow_waiting_image(android: &Arc<UpdatingAndroid>, every: Duration) {
+/// reading it here later could see an image installed in between.
+pub fn follow_waiting_image(android: &Arc<UpdatingAndroid>) {
     let events = android.session.events();
     let watched = Arc::downgrade(android);
     let spawned = thread::Builder::new()
         .name("dsa-image-boots".into())
-        .spawn(move || loop {
-            match events.recv_timeout(every) {
-                Ok(event) => {
-                    let Some(android) = watched.upgrade() else {
-                        return;
-                    };
-                    android.follow_boot(event.state);
-                }
-                Err(RecvTimeoutError::Timeout) => {
-                    if watched.strong_count() == 0 {
-                        return;
-                    }
-                }
-                Err(RecvTimeoutError::Disconnected) => return,
+        .spawn(move || {
+            // The queue ends with the session, which its Android keeps.
+            while let Ok(event) = events.recv() {
+                let Some(android) = watched.upgrade() else {
+                    return;
+                };
+                android.follow_boot(event.state);
             }
         });
     if let Err(why) = spawned {
         eprintln!(
-            "update: which image each boot runs is read about once a second, since nothing \
-             can follow the boots as they begin: {why}"
+            "update: which image each boot runs is read once that boot has gone on, since \
+             nothing can follow the boots as they begin: {why}"
         );
     }
+    let changed = crate::queue::Bell::new();
+    android.session.ring_on_change(&changed);
+    android.store.ring_on_change(&changed);
+    android.image_restart.ring_on(&changed);
+    android.rollback.ring_on(&changed);
+    android.notices.ring_on_change(&changed);
     let watched = Arc::downgrade(android);
     let spawned = thread::Builder::new()
         .name("dsa-image-restart".into())
-        .spawn(move || loop {
-            thread::sleep(every);
-            let Some(android) = watched.upgrade() else {
-                return;
-            };
-            android.apply_waiting_image();
+        .spawn(move || {
+            let mut seen = 0;
+            while let Some(android) = watched.upgrade() {
+                android.apply_waiting_image();
+                drop(android);
+                if !changed.wait(&mut seen) {
+                    return;
+                }
+            }
+            // Whatever rings it lets it go at its next change.
+            changed.closer().close();
         });
     if let Err(why) = spawned {
         eprintln!(
             "update: a downloaded Android image waits for the next start, since nothing can \
              follow it: {why}"
         );
+    }
+}
+
+/// Wakes who follows this Android's waiting image, to find it gone.
+impl Drop for UpdatingAndroid {
+    fn drop(&mut self) {
+        self.image_restart.wake();
     }
 }
 
@@ -1269,6 +1296,10 @@ impl UserGuest for UpdatingAndroid {
 
     fn fixed_graphics_memory(&self) -> Option<crate::graphics_memory::DataWindow> {
         UserGuest::fixed_graphics_memory(&*self.session)
+    }
+
+    fn network(&self) -> Option<crate::host_api::NetworkStatus> {
+        UserGuest::network(&*self.session)
     }
 
     fn dns_answered_by_host(&self) -> Option<bool> {
@@ -1727,6 +1758,10 @@ impl UserAndroid for UpdatingAndroid {
         UserAndroid::guest_memory(&*self.session)
     }
 
+    fn app_names(&self) -> Vec<crate::memory::breakdown::AppName> {
+        UserAndroid::app_names(&*self.session)
+    }
+
     fn request_guest_memory(&self) -> Result<(), TaskRequestError> {
         UserAndroid::request_guest_memory(&*self.session)
     }
@@ -2025,7 +2060,7 @@ pub fn open_updates(config: UpdatesConfig<'_>, build: &str) -> Result<Option<Upd
         notices.set(notice);
     }
     Ok(Some(Updates {
-        store: Arc::new(store),
+        store: Arc::new(store.hearing_other_programs()),
         notices: Arc::new(notices),
         boot_timeout: Duration::from_secs(config.boot_timeout_secs.unwrap_or(300)),
         trial_running: Arc::new(AtomicBool::new(false)),
@@ -2049,9 +2084,6 @@ pub fn open_updates_or_disable(
 /// How soon the service tries again while it has no image to boot.
 pub const FIRST_IMAGE_RETRY: Duration = Duration::from_secs(300);
 
-/// How soon an update check that the settings turned off looks at them again.
-pub const SETTINGS_RECHECK: Duration = Duration::from_secs(60);
-
 /// How long after the service starts the first check runs, when there is an image to boot.
 pub const FIRST_CHECK_DELAY: Duration = Duration::from_secs(60);
 
@@ -2061,9 +2093,6 @@ pub struct UpdateCheck {
     pub updates: Updates,
     pub store: Arc<dyn SettingsStore>,
     pub build: String,
-    /// Called after a new image was downloaded and checked, such as to make the image's
-    /// direct-mapped system disk before the next start of Android needs it.
-    pub on_new_image: Option<Box<dyn Fn() + Send>>,
 }
 
 /// Tells the user how a download goes: the notice changes with every whole percent, and the
@@ -2096,6 +2125,8 @@ pub struct UpdateChecker {
     keys: Vec<VerifyingKey>,
     interval: Duration,
     next: Instant,
+    /// Whether the check that was due waits for the settings to turn updates on again.
+    turned_off: bool,
 }
 
 impl UpdateChecker {
@@ -2109,6 +2140,7 @@ impl UpdateChecker {
             keys,
             interval,
             next: now,
+            turned_off: false,
         };
         if !checker.no_image() {
             checker.next = now + FIRST_CHECK_DELAY;
@@ -2129,14 +2161,26 @@ impl UpdateChecker {
             .unwrap_or(false)
     }
 
-    /// Does what is due at `now`. Returns false when nothing was, so the caller waits a
-    /// moment before asking again.
+    /// Rings `bell` each time something may bring the next check forward: the user asks for one,
+    /// the machine's settings change, or the images on this computer do.
+    pub fn ring_on_change(&self, bell: &crate::queue::Bell) {
+        self.check.updates.check_now.ring_on_request(bell);
+        self.check.updates.store.ring_on_change(bell);
+        self.check.store.ring_on_machine_change(bell);
+    }
+
+    /// Does what is due at `now`. Returns false when nothing was, so the caller waits until
+    /// [`next_check`](Self::next_check) or a change before asking again.
     pub fn tick(&mut self, now: Instant, fetch: &dyn Fetch) -> bool {
         let updates = &self.check.updates;
         let build = &self.check.build;
         self.next = next_image_check(self.next, now, !self.no_image(), FIRST_IMAGE_RETRY);
         // A user who chose another Android version waits for it now, not at the next turn.
         if updates.check_now.take() {
+            self.next = now;
+        }
+        if self.turned_off && self.check.store.machine().image_updates {
+            self.turned_off = false;
             self.next = now;
         }
         if now < self.next {
@@ -2150,14 +2194,15 @@ impl UpdateChecker {
             .state()
             .is_ok_and(|state| state.failed_trial().is_some());
         // Turned off in the settings, the list is not read, except for the first image,
-        // without which no Android can start. A minute later it looks again, so turning
-        // updates back on takes effect soon.
+        // without which no Android can start. Turning updates back on makes the check that was
+        // due then ([`run_update_checks`] wakes for it).
         if !waiting_for_first
             && !trial_failed
             && !updates.store.switch_pending()
             && !self.check.store.machine().image_updates
         {
-            self.next = now + SETTINGS_RECHECK;
+            self.turned_off = true;
+            self.next = now + self.interval;
             return true;
         }
         let mut announcer = DownloadAnnouncer::default();
@@ -2178,9 +2223,6 @@ impl UpdateChecker {
             Ok(Some(notice)) => {
                 eprintln!("{build}: {notice}");
                 updates.notices.set(notice);
-                if let Some(made) = &self.check.on_new_image {
-                    made();
-                }
             }
             Ok(None) => {}
             Err(error) => {
@@ -2209,16 +2251,21 @@ impl UpdateChecker {
 /// Checks the release list a minute after the service starts and then every
 /// `check_interval_hours`, until `stop` is set. Without an image to boot (an installation
 /// that bundled none), it checks at once and again every few minutes until one is in place,
-/// and tells the user what it is downloading.
-pub fn run_update_checks(check: UpdateCheck, fetch: &dyn Fetch, stop: Arc<AtomicBool>) {
+/// and tells the user what it is downloading. It sleeps until the next check is due or
+/// something brings it forward.
+pub fn run_update_checks(check: UpdateCheck, fetch: &dyn Fetch, stop: &dsa_transport::Stop) {
     let build = check.build.clone();
     let mut checker = match UpdateChecker::new(check, Instant::now()) {
         Ok(checker) => checker,
         Err(error) => return eprintln!("{build}: not checking for updates: {error}"),
     };
-    while !stop.load(Ordering::Relaxed) {
+    let changed = crate::queue::Bell::new();
+    checker.ring_on_change(&changed);
+    let _stopping = stop.close_on_stop(changed.closer());
+    let mut seen = 0;
+    while !stop.is_stopped() {
         if !checker.tick(Instant::now(), fetch) {
-            thread::sleep(Duration::from_secs(1));
+            changed.wait_until(&mut seen, Some(checker.next_check()));
         }
     }
 }

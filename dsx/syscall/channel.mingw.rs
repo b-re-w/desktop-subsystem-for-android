@@ -3,24 +3,89 @@
 
 use super::{Side, Slot};
 use std::io::{Error, Result};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE, WAIT_TIMEOUT};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, FILETIME, HANDLE, INVALID_HANDLE_VALUE, WAIT_TIMEOUT,
+};
 use windows_sys::Win32::System::Memory::{
     CreateFileMappingW, MapViewOfFile, UnmapViewOfFile, FILE_MAP_ALL_ACCESS,
     MEMORY_MAPPED_VIEW_ADDRESS, PAGE_READWRITE,
 };
 use windows_sys::Win32::System::Threading::{
-    CreateEventW, SetEvent, WaitForSingleObject, INFINITE,
+    CreateEventW, GetCurrentThread, GetThreadTimes, SetEvent, WaitForSingleObject, INFINITE,
 };
 
-const LEN: usize = 4096;
+const LEN: usize = crate::pass::CHANNEL_LEN;
 const _: () = assert!(std::mem::size_of::<Slot>() <= LEN);
+
+/// The host's clock, which both processes of a channel read alike, in nanoseconds.
+#[cfg(feature = "counts")]
+pub(crate) fn now() -> u64 {
+    use windows_sys::Win32::System::Performance::{
+        QueryPerformanceCounter, QueryPerformanceFrequency,
+    };
+    static RATE: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
+    let rate = *RATE.get_or_init(|| {
+        let mut rate = 0;
+        // SAFETY: the call writes one number; it does not fail on any Windows this runs on.
+        unsafe { QueryPerformanceFrequency(&mut rate) };
+        rate
+    });
+    let mut counts = 0;
+    // SAFETY: as above.
+    unsafe { QueryPerformanceCounter(&mut counts) };
+    (counts as u128 * 1_000_000_000 / rate as u128) as u64
+}
+
+/// The host's number of the calling thread.
+#[cfg(feature = "counts")]
+pub(crate) fn thread() -> u64 {
+    // SAFETY: a plain question.
+    u64::from(unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() })
+}
+
+/// The host's processor that the calling thread is on, in its group.
+#[cfg(feature = "counts")]
+pub(crate) fn processor() -> usize {
+    // SAFETY: a plain question.
+    unsafe { windows_sys::Win32::System::Threading::GetCurrentProcessorNumber() as usize }
+}
+
+/// Whether the kernel lets a thread go while its code runs ([`super::Channel::let_go`]).
+pub(crate) const LETS_GO: bool = false;
+
+/// What the host counted as the calling thread's time, in nanoseconds: what
+/// [`super::Channel::let_go`] has counted. On this host a processor of the kernel's stays with a
+/// thread while the thread's code runs, and only one whose process is to make something for the
+/// kernel is let go.
+pub(crate) fn used() -> u64 {
+    parts().iter().sum()
+}
+
+/// [`used`], as the host shares it out between the thread's own code and the host's kernel. It
+/// counts by its ticks.
+pub(crate) fn parts() -> [u64; 2] {
+    let mut times = [FILETIME::default(); 4];
+    let [made, ended, host, own] = &mut times;
+    // SAFETY: the call writes four times, for the calling thread, which may ask that of itself.
+    unsafe { GetThreadTimes(GetCurrentThread(), made, ended, host, own) };
+    // In units of 100 ns, in two halves.
+    let whole = |time: &FILETIME| {
+        ((u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime)) * 100
+    };
+    [whole(own), whole(host)]
+}
 
 pub(crate) struct Shared {
     section: HANDLE,
     view: *mut Slot,
     kernel: HANDLE,
     caller: HANDLE,
+    /// The process's bell, an event of its own that this side sets when it asks while the kernel
+    /// let its thread go. It is not `kernel`: whoever hears bells would take a wake there from a
+    /// thread of the kernel that sleeps. 0 for none.
+    bell: AtomicUsize,
 }
 
 // SAFETY: the view is only reached through `Slot`'s atomics, and the handles are of kernel
@@ -78,6 +143,7 @@ impl Shared {
             view: view.Value.cast(),
             kernel,
             caller,
+            bell: AtomicUsize::new(0),
         })
     }
 
@@ -103,11 +169,17 @@ impl Shared {
         unsafe { SetEvent(self.event(side)) };
     }
 
-    /// A thread whose code runs in a compartment is never let go: the kernel's side always
-    /// waits on its event, so there is no bell.
-    pub(crate) fn ring(&self) {}
+    pub(crate) fn ring(&self) {
+        let bell = self.bell.load(Ordering::Relaxed);
+        if bell != 0 {
+            // SAFETY: the event is open while `self` is used.
+            unsafe { SetEvent(bell as HANDLE) };
+        }
+    }
 
-    pub(crate) fn rings(&self, _bell: usize) {}
+    pub(crate) fn rings(&self, bell: usize) {
+        self.bell.store(bell, Ordering::Relaxed);
+    }
 
     /// Sleeps until `side` is woken, or for `most` if that is shorter. Returns whether it was
     /// woken.

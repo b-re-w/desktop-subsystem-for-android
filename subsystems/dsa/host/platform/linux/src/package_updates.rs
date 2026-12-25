@@ -251,6 +251,9 @@ impl SettingsStore for ChannelFollowingSettings {
             self.inner.set_machine(machine)
         })
     }
+    fn ring_on_machine_change(&self, bell: &dsa_host_core::queue::Bell) {
+        self.inner.ring_on_machine_change(bell);
+    }
     fn app_windows(&self, user: &str) -> Result<Vec<AppWindowSettings>, String> {
         self.inner.app_windows(user)
     }

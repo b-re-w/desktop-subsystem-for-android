@@ -4,8 +4,8 @@
 //! the guest's own among the pool's would take a whole page of the host's, so the kernel's
 //! process chooses where each goes among the process's own.
 
-use super::{Guests, Host};
-use crate::kernel::Guest;
+use super::{Begins, Guests, Host};
+use crate::kernel::{Asked, Guest};
 use dsx_memory::Pool;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -13,6 +13,7 @@ use std::sync::Arc;
 /// The macOS host: guest processes that are each a run of `program`.
 pub struct ThisHost {
     program: PathBuf,
+    asked: Asked,
 }
 
 impl Host for ThisHost {
@@ -28,10 +29,15 @@ impl Host for ThisHost {
         pool: &Arc<Pool>,
         queue_at: u64,
         queue_pages: u64,
-        // A compartment's process has no pages of the host's among the guest's.
-        _host_at: Option<u64>,
+        // A compartment's process has no pages of the host's among the guest's, and the guest's
+        // kernel makes its barriers.
+        _begins: Begins,
     ) -> std::io::Result<Guest> {
-        Guest::start(&self.program, pool, queue_at, queue_pages)
+        Guest::start(&self.program, pool, queue_at, queue_pages, &self.asked)
+    }
+
+    fn on_asked(&self, asked: Box<dyn Fn() + Send + Sync>) {
+        let _ = self.asked.set(asked);
     }
 
     fn file_at(pool: &Pool, at: u64) -> Option<(u32, u64)> {
@@ -48,6 +54,9 @@ impl Host for ThisHost {
 impl Guests<ThisHost> {
     /// Guest processes that are each a run of `program`.
     pub fn new(program: PathBuf) -> Self {
-        Self::with_host(ThisHost { program })
+        Self::with_host(ThisHost {
+            program,
+            asked: Asked::default(),
+        })
     }
 }

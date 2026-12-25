@@ -72,11 +72,19 @@ fn main() {
             &log,
         ));
     }
-    let flag = stop.shared_flag();
+    // An Android whose kernel is a program of this host runs in a container that the service
+    // started, which has no way of its own to the desktop's proxy settings.
+    let _session =
+        dsx_process::contain::share_session(dsa_host_unix::kernel_process::KERNEL_CONTAINER)
+            .map_err(|why| {
+                log(&format!(
+                    "Android's apps do not see the desktop's proxy settings: {why}"
+                ))
+            });
     threads.extend(devices::start_followers(
         connect, api_socket, which, &stop, &log,
     ));
-    threads.extend(devices::start_monitor_refresh(&flag, &log));
+    threads.extend(devices::start_monitor_refresh(&stop, &log));
     eprintln!("dsa-devices {}: running", dsa_host_linux::VERSION);
     stop.wait();
     eprintln!("dsa-devices: stopping");

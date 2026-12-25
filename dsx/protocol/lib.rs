@@ -26,6 +26,8 @@ mod schema {
 pub mod auth;
 pub mod handshake;
 pub mod host_api;
+pub mod kernel_memory;
+pub mod listening_ports;
 pub mod queue;
 pub mod renderer;
 pub mod window_host;

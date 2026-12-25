@@ -33,6 +33,8 @@ struct chunk {
 	struct dev_pagemap pages;
 	DECLARE_BITMAP(used, CHUNK_PIECES);
 	unsigned int count;
+	/* Whoever reads the records of its pages (hosted_places_mapped): they stay meanwhile. */
+	unsigned int readers;
 };
 
 /* The chunks by where they are, marked when a place in them is free. */
@@ -130,7 +132,7 @@ static struct chunk *chunk_spare(unsigned long *index)
 
 	mutex_lock(&chunks_lock);
 	xa_for_each_marked(&chunks, at, chunk, HAS_PLACE) {
-		if (chunk->count)
+		if (chunk->count || chunk->readers)
 			continue;
 		empty++;
 		spare = chunk;
@@ -177,4 +179,41 @@ void place_give(unsigned long place)
 	if (!--chunk->count)
 		schedule_work(&shrink);
 	mutex_unlock(&chunks_lock);
+}
+
+/*
+ * The pages that some program has in its memory, each once. The records of a chunk are read with
+ * no lock held, since whoever maps a file waits for a place under it: the chunk is only kept.
+ */
+unsigned long hosted_places_mapped(void)
+{
+	unsigned long index = 0, mapped = 0, place, at;
+	struct chunk *chunk;
+
+	for (;; index++) {
+		mutex_lock(&chunks_lock);
+		chunk = xa_find(&chunks, &index, ULONG_MAX, XA_PRESENT);
+		/* In an empty one nothing is mapped, and its records may be going. */
+		if (chunk && chunk->count)
+			chunk->readers++;
+		else if (chunk)
+			chunk = ERR_PTR(-ENOENT);
+		mutex_unlock(&chunks_lock);
+		if (!chunk)
+			return mapped;
+		if (IS_ERR(chunk))
+			continue;
+		for_each_set_bit(place, chunk->used, CHUNK_PIECES) {
+			struct page *first = pfn_to_page(PHYS_PFN(chunk->pages.range.start +
+								  (place << PIECE_SHIFT)));
+
+			for (at = 0; at < PIECE_PAGES; at++)
+				mapped += folio_mapped(page_folio(first + at));
+			cond_resched();
+		}
+		mutex_lock(&chunks_lock);
+		if (!--chunk->readers && !chunk->count)
+			schedule_work(&shrink);
+		mutex_unlock(&chunks_lock);
+	}
 }

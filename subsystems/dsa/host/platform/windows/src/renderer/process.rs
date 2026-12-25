@@ -2,40 +2,38 @@
 //!
 //! It dials the window manager that started it (`--window-manager <pipe>`), starts the
 //! gfxstream renderer linked into it on the GPU the window manager's `Start` asks for, and
-//! serves the guest's graphics streams on the Hyper-V sockets of the VM the window manager
-//! names. Each display's frame is copied on the GPU into the texture the window manager hands
+//! serves the guest's graphics streams the window manager takes on the guest kernel's pipes and
+//! hands over. Each display's frame is copied on the GPU into the texture the window manager hands
 //! over (its NT handle duplicated into this process), and the window manager is told once the
 //! copy is done. Where the Vulkan driver refuses those textures, each frame is read back to
 //! memory and written into a section the window manager hands over instead.
 //!
-//! A window manager that stops the renderer, or says the VM it served is gone, ends it at once.
+//! A window manager that stops the renderer, or says the kernel it served is gone, ends it at once.
 //! One that ends without a word (it crashed, or was ended from outside) leaves it waiting on
 //! [`adoption_pipe`](super::adoption_pipe) for the next window manager, for
 //! [`ADOPTION_WAIT`](dsa_host_core::renderer::ADOPTION_WAIT): the guest's streams and everything
 //! its processes made here stay, so Android's apps keep drawing their text, images and icons
 //! after the window manager restarts. When no window manager takes it over in that time, it
-//! ends, so a renderer is never left holding the VM's graphics ports for nobody.
+//! ends, so a renderer is never left holding the guest's graphics streams for nobody.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use dsa_host_core::accept_wait::{accept_until_stopped, Hold};
-use dsa_host_core::compositor::{GraphicsRenderer, GraphicsStreamKind};
+use dsa_host_core::compositor::GraphicsRenderer;
 use dsa_host_core::loaded_modules::ModuleWatch;
 use dsa_host_core::renderer::{
     address_from, adopted_started, adoption_refusal, adoption_wait, follow_device_state, kind_told,
     open_renderer, HeldTargets, RendererProcessMemory, ServedVm, WindowManagerLeft,
     WindowManagerLink, WINDOW_MANAGER_ARGUMENT,
 };
-use dsa_host_core::vsock_ports::device;
 use dsa_protocol::renderer::types::{
     envelope::Body, FrameDone, FramePath, GuestStream, GuestStreamTaken, Note, Start, Started,
 };
 use dsa_protocol::renderer::{decode_body, send};
 use dsa_transport::local::LocalListener;
-use dsa_transport::{Connection, Connector, Stop, TransportError};
+use dsa_transport::{Connection, Connector, TransportError};
 pub(crate) use dsx_base::loaded_modules::host::loaded as loaded_modules;
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
 use windows_sys::Win32::System::ProcessStatus::{
@@ -47,11 +45,11 @@ use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess}
 use super::{adoption_pipe, report_gpu, report_vulkan_driver, request_of, vulkan_driver_of};
 use crate::compositor::adapter::{DisplayPresenter, DisplaySink, GfxstreamAdapter};
 use crate::compositor::frame_section::FrameView;
-use crate::guest_address::{self, GuestAddress};
+use crate::guest_address::GuestAddress;
 use crate::pipe::{
     current_user_only_sddl, given_stream, NamedPipeListener, OwnedHandle, SameUserPipeConnector,
 };
-use crate::vm_listener::{BindFn, VmBoundListener, VmIdSlot};
+use crate::render_gpu::GpuRequest;
 use crate::vulkan_driver::{self, DriverOutcome};
 
 /// What the renderer calls itself in its handshake.
@@ -219,6 +217,12 @@ impl DisplaySink for RemoteSink {
             self.frame(display_id, (width, height));
         }
     }
+
+    /// `None`: the rows are here, in `pixels`, which writes them into the window manager's
+    /// section itself.
+    fn pixel_target(&self, _display_id: u32, _width: u32, _height: u32) -> Option<isize> {
+        None
+    }
 }
 
 /// This process's working set and private commit, in KiB.
@@ -317,49 +321,6 @@ fn device_costs(adapter: &GfxstreamAdapter) -> Option<String> {
     dsa_host_core::renderer::device_costs_line(&dsa_host_core::renderer::parse_device_costs(&text))
 }
 
-/// Accepts the guest's streams of `kind` on `port` of the VM `vm` names, and serves each
-/// through `renderer` on a thread of its own, for as long as the process runs. A listener that
-/// cannot listen for the VM says so and sleeps until the VM changes, since binding for the same
-/// VM again would fail the same way, or until one of its streams ends, which gives back the
-/// handles and memory a new one needs; so each failure is said once.
-fn serve_port(
-    renderer: Arc<GfxstreamAdapter>,
-    vm: VmIdSlot,
-    kind: GraphicsStreamKind,
-    port: u32,
-    device: &'static str,
-    link: Arc<WindowManagerLink>,
-) {
-    let bind: BindFn = Box::new(move |guest| {
-        guest_address::listen(guest, port, device, guest_address::Form::Bytes)
-    });
-    let mut listener = VmBoundListener::new(vm, bind);
-    let _ = thread::Builder::new()
-        .name(format!("dsa-gfx-{port}"))
-        .spawn(move || {
-            let failed = |error: &TransportError| {
-                link.note(&format!(
-                    "the guest's graphics streams cannot be taken on port {port}: {error}"
-                ));
-            };
-            let serve = |connection: Box<dyn Connection>, hold: Hold| {
-                let renderer = Arc::clone(&renderer);
-                let link = Arc::clone(&link);
-                let _ = thread::Builder::new()
-                    .name(format!("dsa-gfx-stream-{port}"))
-                    .spawn(move || {
-                        if let Err(why) = renderer.serve_stream(kind, connection) {
-                            link.note(&format!("a stream on port {port} ended: {why}"));
-                        }
-                        drop(hold);
-                    });
-            };
-            // Nothing stops the port before the process ends, which it does when its window
-            // manager does.
-            let _ = accept_until_stopped(&mut listener, &Stop::new(), failed, serve);
-        });
-}
-
 /// Serves a connection of the guest's that the window manager took and gave to this process.
 fn serve_given(
     renderer: &Arc<GfxstreamAdapter>,
@@ -429,7 +390,6 @@ pub fn run(args: &[String], renderer: Option<&'static dsx_gfx_sys::EntryPoints>)
         end_now(5);
     };
     let link = WindowManagerLink::new(sender);
-
     // gfxstream's lines, and a panic in this process, go to the window manager's log, so the
     // reason a renderer ended is there even when the process then ends.
     let forward = Arc::clone(&link);
@@ -469,14 +429,12 @@ pub fn run(args: &[String], renderer: Option<&'static dsx_gfx_sys::EntryPoints>)
     // before gfxstream loads the loader, and nowhere else. The loader is kept to the GPU's own
     // driver where that finds the GPU, so another GPU's driver is never loaded here.
     let vulkan = vulkan_driver_of(&start);
-    let (found, select, drivers) = vulkan_driver::look_for(vulkan, &request_of(&start));
-    let mut plan = vulkan_driver::plan(vulkan, &found, &request_of(&start));
-    if let Some(select) = select.as_deref() {
+    let asked = request_of(&start);
+    let (found, select, drivers) = vulkan_driver::look_for(vulkan, &asked);
+    let mut plan = vulkan_driver::plan(vulkan, &found, &asked);
+    if let (Some(select), GpuRequest::Luid(luid)) = (select.as_deref(), &asked) {
         if vulkan_driver::keep_only(&mut plan, select) {
-            link.note(&format!(
-                "the renderer loads only the Vulkan driver of the GPU it renders on ({select}); \
-                 no other GPU's driver is loaded"
-            ));
+            link.note(&vulkan_driver::narrowed_note(&found, select, *luid));
         }
     }
     for (name, value) in &plan.env {
@@ -572,9 +530,11 @@ pub fn run(args: &[String], renderer: Option<&'static dsx_gfx_sys::EntryPoints>)
     // A lost device reaches the window manager the moment the renderer finds it, not when the
     // window manager's own Direct3D device fails, which on the owner's PC was 13 s later.
     let watched = Arc::clone(&adapter);
+    let holding = Arc::clone(&adapter);
     if let Err(why) = follow_device_state(
         Arc::clone(&link),
         Box::new(move || (watched.device_losses(), watched.device_generation())),
+        Box::new(move || holding.guest_holders()),
         |changed| adapter.on_device_state(changed),
     ) {
         link.note(&format!(
@@ -598,29 +558,7 @@ pub fn run(args: &[String], renderer: Option<&'static dsx_gfx_sys::EntryPoints>)
         memory_by_owner(&adapter, &sink, &memory(&adapter))
     ));
 
-    let vm = VmIdSlot::default();
     let mut served = ServedVm::new();
-    for (kind, port, device) in [
-        (
-            GraphicsStreamKind::Command,
-            start.command_port,
-            device::GRAPHICS,
-        ),
-        (
-            GraphicsStreamKind::ProcessPipe,
-            start.process_pipe_port,
-            device::GRAPHICS_PROCESS,
-        ),
-    ] {
-        serve_port(
-            Arc::clone(&adapter),
-            vm.clone(),
-            kind,
-            port,
-            device,
-            Arc::clone(&link),
-        );
-    }
 
     // Only the installed renderer, which its window manager names on the command line, waits
     // to be taken over: one a test runs inside its own program ends with the test's window
@@ -632,7 +570,6 @@ pub fn run(args: &[String], renderer: Option<&'static dsx_gfx_sys::EntryPoints>)
             &link,
             &adapter,
             &sink,
-            &vm,
             &mut served,
             &mut modules,
         );
@@ -715,7 +652,6 @@ fn serve_window_manager(
     link: &Arc<WindowManagerLink>,
     adapter: &Arc<GfxstreamAdapter>,
     sink: &Arc<RemoteSink>,
-    vm: &VmIdSlot,
     served: &mut ServedVm,
     modules: &mut ModuleWatch,
 ) -> WindowManagerLeft {
@@ -734,19 +670,19 @@ fn serve_window_manager(
         };
         match body {
             Body::GuestVm(guest) => {
-                // The VM this renderer served is gone: a fresh renderer, which the window
+                // The kernel this renderer served is gone: a fresh renderer, which the window
                 // manager starts at once, serves the next one without what this one kept.
                 let told = (!guest.vm_id.is_empty()).then_some(guest.vm_id.as_str());
                 if told.is_none() && served.awaits_vm() {
                     // A window manager that took this renderer over and has not looked at
-                    // the VM yet: the guest's sockets stay bound to the VM served.
+                    // the kernel yet: the guest's streams stay with the kernel served.
                     continue;
                 }
                 if served.told(told) {
                     let held = memory(adapter);
                     link.note(&format!(
-                        "the VM this renderer served is gone; it ends so that the window \
-                         manager starts a fresh one for the next VM, without the {} MiB of \
+                        "the kernel this renderer served is gone; it ends so that the window \
+                         manager starts a fresh one for the next kernel, without the {} MiB of \
                          private memory this one holds; {}",
                         held.held
                             .private_kb
@@ -766,12 +702,10 @@ fn serve_window_manager(
                         }
                     }
                 };
+                // The window manager takes the guest's connections and gives them here.
                 if let Some(id) = id {
                     adapter.serve(id);
                 }
-                // Where the guest's kernel is a program of the host, the window manager takes
-                // the guest's connections and gives them here.
-                vm.set(id.filter(|id| matches!(id, GuestAddress::Vm(_))));
             }
             Body::GuestStream(given) => serve_given(adapter, given, link),
             Body::ForgetDisplay(forget) => {

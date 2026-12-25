@@ -10,6 +10,7 @@
 #include <linux/initrd.h>
 #include <linux/jump_label.h>
 #include <linux/linkage.h>
+#include <linux/log2.h>
 #include <linux/memblock.h>
 #include <linux/panic.h>
 #include <linux/pfn.h>
@@ -29,6 +30,7 @@
 #include <asm/archrandom.h>
 #include <asm/host.h>
 #include <asm/pgtable.h>
+#include <asm/records.h>
 #include <asm/sections.h>
 #include <asm/setup.h>
 
@@ -117,6 +119,23 @@ size_t hosted_random(unsigned long *words, size_t count)
 	return hosted_host->random(words, count) ? count : 0;
 }
 
+/*
+ * Settings of the memory manager (vm.*) that this kernel starts with, which a guest can change.
+ *
+ * Each processor keeps free pages on lists of its own. Those pages are free to the kernel, but the
+ * host is not told of them (mm/report.c), so it keeps memory behind them. Left to itself the
+ * kernel lets the lists hold as much as the zone's low watermark between them at any time, which
+ * Android raises by 192 MiB for a large display, and up to an eighth of all memory while programs
+ * allocate. A share this small gives each list its least size, four batches: 1 MiB at most.
+ *
+ * kcompactd looks twice a second whether free memory is in pieces, and wakes an idle kernel for
+ * it. It would act when the pieces are most of the zone. The zone here is as large as the host's
+ * memory and most of it is whole blocks that nobody used, so it never would. Compaction for an
+ * allocation that finds no block of its size does not need this.
+ */
+static const char hosted_defaults[] __initconst =
+	"sysctl.vm.percpu_pagelist_high_fraction=1048576 sysctl.vm.compaction_proactiveness=0 ";
+
 void __init setup_arch(char **command_line)
 {
 	unsigned long max_zone_pfn[MAX_NR_ZONES] = { 0 };
@@ -136,6 +155,13 @@ void __init setup_arch(char **command_line)
 	/* A process is given no address below the first one its compartment has. */
 	if (dac_mmap_min_addr < hosted_user_start)
 		dac_mmap_min_addr = hosted_user_start;
+
+	/*
+	 * A host may give a process fewer addresses than the most of its processor. As many bits
+	 * chosen at random as the processor's own Linux has for that many: an eighth of them.
+	 */
+	mmap_rnd_bits_max = min(mmap_rnd_bits_max, ilog2(TASK_SIZE - 1) + 1 - PAGE_SHIFT - 3);
+	mmap_rnd_bits = min(mmap_rnd_bits, mmap_rnd_bits_max);
 
 	/*
 	 * Physical memory is the one range the host process gave, from address 0, all of it from
@@ -166,16 +192,19 @@ void __init setup_arch(char **command_line)
 
 	/*
 	 * What is allocated before the page allocator runs comes from right after the image, where
-	 * the host makes enough ready for it: the records of the pages, which are a 64th of the
-	 * memory, the tables that grow with it, which are less than a 256th, and what every kernel
-	 * has. arch_alloc_page() does it for everything after that.
+	 * the host makes enough ready for it: what every kernel has, the tables that grow with the
+	 * memory up to 2 GiB of it (mm/init.c), which are less than a 256th, and what each
+	 * processor has. arch_alloc_page() does it for everything after that.
 	 */
 	memblock_set_bottom_up(true);
 	if (hosted_host->memory_ready) {
 		unsigned long image = PAGE_ALIGN((unsigned long)_end - hosted_memory_base);
 
-		hosted_host->memory_commit(image, min(memory - image,
-						      memory / 64 + memory / 256 + SZ_8M));
+		if (!hosted_host->memory_commit(image,
+						min(memory - image,
+						    SZ_8M + min(memory, SZ_2G) / 256 +
+						    hosted_host->processors * SZ_256K)))
+			panic("hosted: the host refuses the memory the kernel starts with\n");
 	}
 
 	/*
@@ -199,6 +228,8 @@ void __init setup_arch(char **command_line)
 		panic("hosted: the host's range for the kernel's mappings is too small");
 
 	/* The records of the pages, before anything looks at one. */
+	if (hosted_records_start(max_pfn))
+		panic("hosted: the host has no room for the records of the kernel's pages");
 	sparse_init();
 
 	/* One zone: no device here needs its memory below some address. */
@@ -208,7 +239,7 @@ void __init setup_arch(char **command_line)
 
 void machine_restart(char *command)
 {
-	hosted_halt(0);
+	hosted_halt(HOSTED_HALT_RESTART);
 }
 
 void machine_halt(void)
@@ -233,6 +264,7 @@ asmlinkage __visible void __init hosted_begin(const struct hosted_host *host)
 		"hosted: the kernel's memory does not begin at a multiple of its largest block\n";
 
 	hosted_host = host;
+	hosted_clock_begins();
 	hosted_memory_base = host->memory_base;
 	hosted_vmemmap_start = host->vmalloc_start;
 	/* Records for all of physical memory and for the pages of files that follow it. */
@@ -257,7 +289,9 @@ asmlinkage __visible void __init hosted_begin(const struct hosted_host *host)
 	host->fault_continue((unsigned long)hosted_try_begin, (unsigned long)hosted_try_end,
 			     (unsigned long)hosted_try_failed);
 
-	if (strscpy(boot_command_line, host->command_line, COMMAND_LINE_SIZE) < 0)
+	/* The defaults first: a setting the host's line gives as well is the one that counts. */
+	if (strscpy(boot_command_line, hosted_defaults, COMMAND_LINE_SIZE) < 0 ||
+	    strlcat(boot_command_line, host->command_line, COMMAND_LINE_SIZE) >= COMMAND_LINE_SIZE)
 		host->print(cut, sizeof(cut) - 1);
 
 	start_kernel();

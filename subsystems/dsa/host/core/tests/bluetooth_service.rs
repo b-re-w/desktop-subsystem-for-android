@@ -12,7 +12,8 @@ use std::time::{Duration, Instant};
 use dsa_host_core::android_api::conformance::{RunningService, Waited};
 use dsa_host_core::handshake::ControlHandshake;
 use dsa_host_core::host_api::{HostApiClient, PerUser, UserAndroid};
-use dsa_host_core::session::{GuestLauncher, Session, SessionConfig, SessionState};
+use dsa_host_core::session::{Session, SessionConfig, SessionState};
+use dsa_host_core::test_guest::TestGuest;
 use dsa_host_core::update::policy::InstalledImage;
 use dsa_host_core::update::program_service::{ProgramStatus, WithProgramStatus};
 use dsa_host_core::update::service::{UpdateNotices, UpdatingAndroid};
@@ -41,7 +42,7 @@ impl FakeLauncher {
     }
 }
 
-impl GuestLauncher for FakeLauncher {
+impl TestGuest for FakeLauncher {
     fn start(&mut self, secret: &BootSecret) -> Result<(), String> {
         self.0.set(Some(secret.clone()));
         Ok(())

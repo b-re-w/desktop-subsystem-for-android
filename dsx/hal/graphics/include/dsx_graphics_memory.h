@@ -1244,15 +1244,19 @@ struct StagingReply {
 };
 
 // The process pipe's word that says who the guest process is, so the renderer's memory report
-// names its device and its ColorBuffers: after the handshake the guest writes
-// {kIdentifyRequest, pid, name} once, and the renderer answers nothing. The name is the
-// process's, as /proc/self/cmdline starts (an app's package name), cut to fit and ended with
-// a 0. A renderer that does not know the word reads it as words it drops.
+// names its device and its ColorBuffers, and the window manager knows whose they are before it
+// ends an idle renderer: after the handshake the guest writes {kIdentifyRequest, pid, name, uid}
+// once, and the renderer answers nothing. The name is the process's, as /proc/self/cmdline
+// starts (an app's package name, unless the app chose another), cut to fit and ended with a 0.
+// The uid is the user it runs as, 0 from a guest that does not say it: the process says it
+// itself and nobody vouches for it, so it may keep a renderer up and nothing more. A renderer
+// that does not know the word reads it as words it drops.
 inline constexpr uint32_t kIdentifyRequest = 0x31495344;  // "DSI1"
 struct ProcessIdentity {
     uint32_t op;
     uint32_t pid;
-    char name[56];
+    char name[52];
+    uint32_t uid;
 };
 static_assert(sizeof(ProcessIdentity) == 64, "the process pipe's identity is 64 bytes");
 

@@ -439,6 +439,11 @@ std::map<std::string, v1::Envelope> Cases() {
     address->set_gateway(std::string("\x0a\x00\x00\x01", 4));
     connection->set_mtu(1500);
     connection->set_proxied(true);
+    connection->set_bssid("02:1a:2b:3c:4d:5e");
+    connection->set_rssi_dbm(-57);
+    connection->set_frequency_mhz(5180);
+    connection->set_tx_mbps(866);
+    connection->set_rx_mbps(780);
   }
   cases["host_connection_none"].mutable_host_connection();
   {

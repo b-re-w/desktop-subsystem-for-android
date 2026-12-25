@@ -13,13 +13,20 @@
  *
  * The host shows the pages 64 KiB at a time, when the first of them is asked for, and they stay
  * shown: nobody says when the last use of one is over, and the memory is the host's cache, which
- * it takes back without asking. What stays is the records of the pages.
+ * it takes back without asking. What stays is the records of the pages. A page that the kernel
+ * itself only read, for a program's read(), it lets go of as it is done with it, since a host may
+ * count it as this process's for as long as it does not (dax_copy_to_iter).
  *
  * A disk the guest may write is named with hosted_disk_writable= in the same way. It has no DAX:
  * what is written goes to the host's file, and has reached the host's disk when a flush returns.
+ * What hosted_disk_grows=<name> names of these grows while it is used, with its last part, when the
+ * host's volume is larger than it is (hosted_disk_grow()).
+ * Its file has holes, and the host's volume may have no room for them when they are written, so the
+ * file systems on such a disk are kept whole on a volume that is full (room.c).
  * What the guest says it has no use for any more (a discard) is zeros then, and takes no room on
- * the host's disk. Its file is read and written past the host's cache, in whole pages, so what
- * the kernel's cache has of it is in memory once.
+ * the host's disk, also when it says so of a few blocks at a time (room_rest()). Its file is read and
+ * written past the host's cache, in whole pages, so what the kernel's cache has of it is in memory
+ * once.
  *
  * When the host has a key for such a disk (disk_key), every page of it is encrypted on the
  * host's disk (AES-256-XTS, the page's number the tweak, with a key made for the disk from the
@@ -39,95 +46,123 @@
 #include <linux/dax.h>
 #include <linux/err.h>
 #include <linux/init.h>
-#include <linux/mutex.h>
+#include <linux/iomap.h>
 #include <linux/platform_device.h>
 #include <linux/sizes.h>
 #include <linux/slab.h>
 #include <linux/string.h>
 #include <linux/unaligned.h>
-#include <linux/xarray.h>
 
 #include <asm/host.h>
 
+#include <../block/blk.h>
+
+#include "bow.h"
+#include "dax-offsets.h"
+#include "grow.h"
+#include "loop.h"
+#include "pieces.h"
 #include "places.h"
+#include "room.h"
 
 struct disk {
-	/* The host's number for the open file, and how many whole pages the file has. */
+	/* The host's number for the open file. */
 	unsigned long open;
-	unsigned long pages;
-	/* The place of each piece that is shown, by the piece's number in the file. */
-	struct xarray pieces;
-	struct mutex showing;
+	/* Its pages, for a disk that is only read. */
+	struct pieces pieces;
 	/* The keys of every page (data, tweaks), NULL for a disk the host has no key for. */
 	struct crypto_aes_ctx *cipher;
+	/* The room its file has on the host's volume, for a disk that grows with that, or NULL. */
+	struct room *room;
+	/* The block device's name, for what the kernel's log says of it. */
+	char name[DISK_NAME_LEN];
 };
 
 /* The most bytes one call moves through pages of its own. */
 #define BOUNCE_ORDER	4
 #define BOUNCE_SIZE	(PAGE_SIZE << BOUNCE_ORDER)
 
-/* Has the host show piece `number`, and returns its place, or an error. */
-static long piece_show(struct disk *disk, unsigned long number)
-{
-	long place = place_take();
-	long shown;
-	int error;
-
-	if (place < 0)
-		return place;
-	shown = hosted_host->file_show(disk->open, (unsigned long)disk, number << PIECE_SHIFT,
-				       place_at(place), false);
-	if (shown <= 0) {
-		place_give(place);
-		return shown ?: -EIO;
-	}
-	error = -EIO;
-	/* Less than the file had when the kernel started: somebody else made it shorter. */
-	if (shown >> PAGE_SHIFT >= min(PIECE_PAGES, disk->pages - number * PIECE_PAGES))
-		error = xa_err(xa_store(&disk->pieces, number, xa_mk_value(place), GFP_NOFS));
-	if (error) {
-		hosted_host->file_hide(place_at(place));
-		place_give(place);
-		return error;
-	}
-	return place;
-}
-
-static long piece_place(struct disk *disk, unsigned long number)
-{
-	void *entry = xa_load(&disk->pieces, number);
-	long place;
-
-	if (entry)
-		return xa_to_value(entry);
-	mutex_lock(&disk->showing);
-	entry = xa_load(&disk->pieces, number);
-	place = entry ? xa_to_value(entry) : piece_show(disk, number);
-	mutex_unlock(&disk->showing);
-	return place;
-}
-
 static long disk_direct_access(struct dax_device *dax, pgoff_t page, long count,
 			       enum dax_access_mode mode, void **address, unsigned long *pfn)
 {
 	struct disk *disk = dax_get_private(dax);
-	unsigned long within = page % PIECE_PAGES;
-	unsigned long at;
-	long place;
 
-	if (!disk)
-		return -ENXIO;
-	if (page >= disk->pages)
-		return -ERANGE;
-	place = piece_place(disk, page / PIECE_PAGES);
-	if (place < 0)
-		return place;
-	at = place_at(place) + (within << PAGE_SHIFT);
-	if (address)
-		*address = __va(at);
-	if (pfn)
-		*pfn = at >> PAGE_SHIFT;
-	return min(PIECE_PAGES - within, disk->pages - page);
+	return disk ? pieces_access(&disk->pieces, page, address, pfn) : -ENXIO;
+}
+
+/*
+ * Copies `bytes` bytes at `address`, in the host's own pages of a disk, for a read of a file there
+ * (--wrap in the Makefile), and lets go of each page whose end it reached. The page that a read
+ * ends inside of is likely the next one's too: it goes when that reaches its end.
+ */
+size_t __real_dax_copy_to_iter(struct dax_device *dax, pgoff_t page, void *address, size_t bytes,
+			       struct iov_iter *to);
+size_t __wrap_dax_copy_to_iter(struct dax_device *dax, pgoff_t page, void *address, size_t bytes,
+			       struct iov_iter *to);
+size_t __wrap_dax_copy_to_iter(struct dax_device *dax, pgoff_t page, void *address, size_t bytes,
+			       struct iov_iter *to)
+{
+	size_t copied = __real_dax_copy_to_iter(dax, page, address, bytes, to);
+	unsigned long first = (unsigned long)address & PAGE_MASK;
+	unsigned long end = ((unsigned long)address + copied) & PAGE_MASK;
+
+	if (end > first)
+		hosted_host->file_rest(__pa(first), end - first);
+	return copied;
+}
+
+/*
+ * Files that are only read may have a page in common: a file system keeps equal blocks once, and
+ * a file in a file of the disk (loop.c) has its pages from there. The kernel's records of a page
+ * name one file, unless its file system says, as a program's page fault is answered, that others
+ * may have the page too. Then it counts them, and it does so where the fault brings the page into
+ * the file. It would also take a page that the file has already from every program that maps it
+ * there, so it is told only when the file does not have it yet (--wrap in the Makefile).
+ */
+int __real_iomap_iter(struct iomap_iter *iter, const struct iomap_ops *operations);
+int __wrap_iomap_iter(struct iomap_iter *iter, const struct iomap_ops *operations);
+int __wrap_iomap_iter(struct iomap_iter *iter, const struct iomap_ops *operations)
+{
+	int more = __real_iomap_iter(iter, operations);
+	void *entry;
+
+	if (more <= 0 || !(iter->flags & IOMAP_DAX))
+		return more;
+	/* A file in a file of the disk has the holes of that one too. */
+	hosted_loop_holes(iter);
+	if (!(iter->flags & IOMAP_FAULT) || iter->iomap.type != IOMAP_MAPPED ||
+	    !sb_rdonly(iter->inode->i_sb))
+		return more;
+	/* The one who answers the fault has the entry locked: it stays as it is until then. */
+	entry = xa_load(&iter->inode->i_mapping->i_pages, iter->pos >> PAGE_SHIFT);
+	if (!entry || (xa_to_value(entry) & (DAX_ENTRY_ZERO | DAX_ENTRY_EMPTY)))
+		iter->iomap.flags |= IOMAP_F_SHARED;
+	return more;
+}
+
+/*
+ * As it brings a page into a file that others may have too, fs/dax.c first takes the page from every
+ * program that maps it there (--wrap in the Makefile). The file did not have it until now: its entry
+ * says so (empty), and whoever maps a page of a file has it from an entry that names it. So there
+ * is nobody to take it from. Looking for them all the same is dear: it goes through every mapping
+ * of the file in every program, and while it is in a program where another thread takes pages away
+ * as well, the memory manager can no longer tell which pages are concerned. The host is then told
+ * of all of that program's memory again, for one page that nobody had.
+ */
+void __real_unmap_mapping_pages(struct address_space *mapping, pgoff_t start, pgoff_t count,
+				bool even_cows);
+void __wrap_unmap_mapping_pages(struct address_space *mapping, pgoff_t start, pgoff_t count,
+				bool even_cows);
+void __wrap_unmap_mapping_pages(struct address_space *mapping, pgoff_t start, pgoff_t count,
+				bool even_cows)
+{
+	if (count == 1 && !even_cows && dax_mapping(mapping)) {
+		void *entry = xa_load(&mapping->i_pages, start);
+
+		if (xa_is_value(entry) && (xa_to_value(entry) & DAX_ENTRY_EMPTY))
+			return;
+	}
+	__real_unmap_mapping_pages(mapping, start, count, even_cows);
 }
 
 static int disk_zero_page_range(struct dax_device *dax, pgoff_t page, size_t count)
@@ -180,15 +215,33 @@ static int disk_crypt(struct disk *disk, char *bytes, unsigned long at, unsigned
 static int disk_move(struct disk *disk, char *bytes, unsigned long at, unsigned long length,
 		     bool write)
 {
+	unsigned long done = 0, some;
 	long moved;
 
-	if (write)
-		moved = hosted_host->file_write(disk->open, at, bytes, length);
-	else
-		moved = hosted_host->file_read(disk->open, at, bytes, length);
-	if (moved != length)
-		return moved < 0 ? moved : -EIO;
-	return 0;
+	do {
+		unsigned long open = disk->open;
+		u64 from = at + done;
+
+		some = length - done;
+		if (disk->room)
+			some = room_find(disk->room, from, some, &open, &from);
+		if (write)
+			moved = hosted_host->file_write(open, from, bytes + done, some);
+		else
+			moved = hosted_host->file_read(open, from, bytes + done, some);
+		/* The host's volume was full after some of it: the next call says so. */
+		if (moved > 0)
+			done += round_down(moved, PAGE_SIZE);
+	} while (done < length && (moved == (long)some || (write && moved >= (long)PAGE_SIZE)));
+	if (done == length)
+		return 0;
+	/* A user's disk has a way out (room.c), and another's user hears of it. */
+	if (write && (moved >= 0 || moved == -ENOSPC || moved == -EDQUOT))
+		return -ENOSPC;
+	/* The bio fails as a whole: no part of it is taken as read or written. */
+	pr_err_ratelimited("%s: %s %lu bytes at byte %lu of its file moved %ld\n", disk->name,
+			   write ? "writing" : "reading", length, at, moved);
+	return moved < 0 ? moved : -EIO;
 }
 
 /*
@@ -323,12 +376,69 @@ static struct crypto_aes_ctx * __init disk_cipher(const char *name)
 /* Does what `bio` asks of the disk's file. Returns an error or 0. */
 static int disk_change(struct disk *disk, struct bio *bio)
 {
+	u64 at = bio->bi_iter.bi_sector << SECTOR_SHIFT;
+	long as_one;
+
 	if (bio_op(bio) == REQ_OP_WRITE)
 		return disk_transfer(disk, bio, true);
 	if (!bio->bi_iter.bi_size)
 		return 0;
-	return hosted_host->file_clear(disk->open, bio->bi_iter.bi_sector << SECTOR_SHIFT,
-				       bio->bi_iter.bi_size);
+	as_one = hosted_host->file_clear(disk->open, at, bio->bi_iter.bi_size);
+	if (as_one < 0 || !disk->room)
+		return min(as_one, 0L);
+	room_cleared(disk->room, as_one);
+	return room_clear(disk->room, at, bio->bi_iter.bi_size);
+}
+
+/*
+ * Does what `bio` asks of a disk whose room is looked after. A write that finds the host's volume
+ * full has its pieces moved beside the disk, and is made once more.
+ */
+static int disk_change_kept(struct disk *disk, struct bio *bio)
+{
+	u64 at = bio->bi_iter.bi_sector << SECTOR_SHIFT, length = bio->bi_iter.bi_size;
+	int error;
+
+	room_use_begin(disk->room);
+	error = disk_change(disk, bio);
+	room_use_end(disk->room);
+	if (bio_op(bio) != REQ_OP_WRITE) {
+		room_gone(disk->room, at, length);
+		if (!error && length)
+			room_rest(disk->room, bio->bi_bdev, at, length);
+		return error;
+	}
+	if (error != -ENOSPC)
+		return error;
+	error = room_have(disk->room, at, length, get_capacity(bio->bi_bdev->bd_disk) << SECTOR_SHIFT,
+			  true);
+	if (error)
+		return error;
+	room_use_begin(disk->room);
+	error = disk_change(disk, bio);
+	room_use_end(disk->room);
+	return error;
+}
+
+/* Reads what `bio` asks for. */
+static int disk_read(struct disk *disk, struct bio *bio)
+{
+	int error;
+
+	if (disk->room)
+		room_use_begin(disk->room);
+	error = disk_transfer(disk, bio, false);
+	if (disk->room)
+		room_use_end(disk->room);
+	return error;
+}
+
+/* What was written to the disk is on the host's when it returns. */
+static int disk_sync(struct disk *disk)
+{
+	int error = hosted_host->file_sync(disk->open);
+
+	return error || !disk->room ? error : room_sync(disk->room);
 }
 
 static void disk_submit(struct bio *bio)
@@ -338,18 +448,18 @@ static void disk_submit(struct bio *bio)
 
 	switch (bio_op(bio)) {
 	case REQ_OP_READ:
-		error = disk_transfer(disk, bio, false);
+		error = disk_read(disk, bio);
 		break;
 	case REQ_OP_WRITE:
 	case REQ_OP_DISCARD:
 	case REQ_OP_WRITE_ZEROES:
 		/* What was written before this is to be on the disk first, when it says so. */
 		if (bio->bi_opf & REQ_PREFLUSH)
-			error = hosted_host->file_sync(disk->open);
+			error = disk_sync(disk);
 		if (!error)
-			error = disk_change(disk, bio);
+			error = disk->room ? disk_change_kept(disk, bio) : disk_change(disk, bio);
 		if (!error && (bio->bi_opf & REQ_FUA))
-			error = hosted_host->file_sync(disk->open);
+			error = disk_sync(disk);
 		break;
 	default:
 		error = -EOPNOTSUPP;
@@ -362,6 +472,58 @@ static void disk_submit(struct bio *bio)
 static const struct block_device_operations disk_operations = {
 	.submit_bio	= disk_submit,
 };
+
+struct room *hosted_disk_room(struct block_device *bdev)
+{
+	struct gendisk *gendisk = bdev->bd_disk;
+
+	if (gendisk->fops != &disk_operations)
+		gendisk = hosted_bow_under(bdev)->bd_disk;
+	return gendisk->fops == &disk_operations ? ((struct disk *)gendisk->private_data)->room : NULL;
+}
+
+int hosted_disk_grow(struct block_device *bdev, u64 bytes)
+{
+	struct gendisk *gendisk = bdev->bd_disk;
+	struct disk *disk = gendisk->private_data;
+	static DEFINE_MUTEX(growing);
+	sector_t now, wanted = round_down(bytes, SZ_1M) >> SECTOR_SHIFT;
+	bool grew = false;
+	int error = 0;
+
+	/*
+	 * Not one with dm-bow on it, whose ext4 may go back to what it was: dm-bow is as long as the disk
+	 * was when it was laid there.
+	 */
+	if (gendisk->fops != &disk_operations || !disk->room)
+		return -ENODEV;
+	mutex_lock(&growing);
+	now = get_capacity(gendisk);
+	if (wanted > now) {
+		error = hosted_host->file_resize(disk->open, wanted << SECTOR_SHIFT);
+		if (error) {
+			pr_err("%s: its file does not grow from %llu to %llu bytes: %d\n", disk->name,
+			       now << SECTOR_SHIFT, wanted << SECTOR_SHIFT, error);
+			goto unlock;
+		}
+		set_capacity_and_notify(gendisk, wanted);
+		now = wanted;
+		grew = true;
+	}
+	/* A part whose disk grew when the part could not is grown now. */
+	if (bdev_is_partition(bdev) && bdev->bd_start_sect + bdev_nr_sectors(bdev) < now) {
+		error = bdev_resize_partition(gendisk, bdev_partno(bdev), bdev->bd_start_sect,
+					      now - bdev->bd_start_sect);
+		if (error)
+			pr_err("%s: its part %u does not grow with it: %d\n", disk->name,
+			       bdev_partno(bdev), error);
+		else
+			grew = true;
+	}
+unlock:
+	mutex_unlock(&growing);
+	return error ?: grew;
+}
 
 /* Opens the file that `path` names: a folder, a '/' and the file's path in it. */
 static int __init file_find(const char *path, unsigned long how, struct hosted_about *about,
@@ -386,7 +548,7 @@ static int __init file_find(const char *path, unsigned long how, struct hosted_a
 }
 
 static int __init disk_add(struct device *parent, const char *name, const char *path,
-			   bool writable)
+			   bool writable, bool grows)
 {
 	struct queue_limits limits = {
 		.physical_block_size	= PAGE_SIZE,
@@ -401,14 +563,13 @@ static int __init disk_add(struct device *parent, const char *name, const char *
 	disk = kzalloc(sizeof(*disk), GFP_KERNEL);
 	if (!disk)
 		return -ENOMEM;
-	xa_init(&disk->pieces);
-	mutex_init(&disk->showing);
+	strscpy(disk->name, name, DISK_NAME_LEN);
 	error = file_find(path,
 			  writable ? HOSTED_READ | HOSTED_WRITE | HOSTED_DIRECT : HOSTED_READ, &about,
 			  &disk->open);
 	if (error)
 		goto free;
-	disk->pages = about.size >> PAGE_SHIFT;
+	pieces_start(&disk->pieces, disk->open, about.size >> PAGE_SHIFT, disk->name);
 	if (writable) {
 		disk->cipher = disk_cipher(name);
 		if (IS_ERR(disk->cipher)) {
@@ -424,6 +585,14 @@ static int __init disk_add(struct device *parent, const char *name, const char *
 		limits.max_write_zeroes_sectors = UINT_MAX >> SECTOR_SHIFT;
 		/* A file system need not tell of less: a host may keep the room of it. */
 		limits.discard_granularity = SZ_64K;
+		if (grows) {
+			disk->room = room_start(disk->name, path, disk->open);
+			if (IS_ERR(disk->room)) {
+				error = PTR_ERR(disk->room);
+				disk->room = NULL;
+				goto close;
+			}
+		}
 	} else if (places_exist()) {
 		dax = alloc_dax(disk, &disk_dax_operations);
 		if (IS_ERR(dax)) {
@@ -441,7 +610,7 @@ static int __init disk_add(struct device *parent, const char *name, const char *
 	gendisk->private_data = disk;
 	strscpy(gendisk->disk_name, name, DISK_NAME_LEN);
 	/* What is left after the last whole page is no part of the disk. */
-	set_capacity(gendisk, disk->pages << (PAGE_SHIFT - SECTOR_SHIFT));
+	set_capacity(gendisk, disk->pieces.pages << (PAGE_SHIFT - SECTOR_SHIFT));
 	set_disk_ro(gendisk, !writable);
 	if (dax) {
 		error = dax_add_host(dax, gendisk);
@@ -461,6 +630,7 @@ undax:
 		put_dax(dax);
 	}
 close:
+	room_end(disk->room);
 	kfree_sensitive(disk->cipher);
 	hosted_host->file_close(disk->open);
 free:
@@ -500,6 +670,16 @@ static int __init writable_ask(char *text)
 }
 __setup("hosted_disk_writable=", writable_ask);
 
+/* The writable disk that grows with the host's volume, and whose room there is looked after. */
+static char *grows __initdata;
+
+static int __init grows_ask(char *text)
+{
+	grows = text;
+	return 1;
+}
+__setup("hosted_disk_grows=", grows_ask);
+
 static int __init disks_init(void)
 {
 	struct platform_device *parent;
@@ -517,7 +697,8 @@ static int __init disks_init(void)
 		int error = -EINVAL;
 
 		if (path && *name && strlen(name) < DISK_NAME_LEN && !strchr(name, '/'))
-			error = disk_add(&parent->dev, name, path, asked[number].writable);
+			error = disk_add(&parent->dev, name, path, asked[number].writable,
+					 asked[number].writable && grows && !strcmp(name, grows));
 		if (error)
 			pr_err("%s: no disk of %s: %d\n", name, path ?: "nothing", error);
 	}

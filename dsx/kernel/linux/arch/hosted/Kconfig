@@ -17,12 +17,18 @@ config HOSTED
 	def_bool y
 	select ARCH_ENABLE_MEMORY_HOTPLUG
 	select ARCH_ENABLE_MEMORY_HOTREMOVE
+	# A page table that MADV_DONTNEED left empty goes while the process runs. Whoever walks one
+	# here does it under RCU, or with interrupts off, and has none that is NULL.
+	select ARCH_SUPPORTS_PT_RECLAIM
+	select ARCH_SUPPORTS_SCHED_MC
+	# Where a program's memory goes is x86-64's own rule there (mm/places_x86_64.c).
+	select ARCH_HAS_ELF_RANDOMIZE
 	select ARCH_HAS_PTE_SPECIAL
 	select ARCH_HAS_VDSO_TIME_DATA
 	select ARCH_STACKWALK
 	select ARCH_USES_PG_ARCH_2 if HOSTED_ARM64
 	select ARCH_WANT_DEFAULT_BPF_JIT
-	select ARCH_WANT_DEFAULT_TOPDOWN_MMAP_LAYOUT
+	select ARCH_WANT_DEFAULT_TOPDOWN_MMAP_LAYOUT if HOSTED_ARM64
 	select ARCH_WANT_FRAME_POINTERS
 	select GENERIC_CPU_DEVICES
 	select GENERIC_GETTIMEOFDAY
@@ -52,6 +58,7 @@ config HOSTED
 	select MODULES_USE_ELF_RELA
 	select NO_IOPORT_MAP
 	select THREAD_INFO_IN_TASK
+	select TRACEPOINTS
 	select TRACE_IRQFLAGS_SUPPORT
 
 # Whether the compiler makes ARM64 code: then the kernel is ARM64's, and otherwise x86-64's.
@@ -60,6 +67,12 @@ config HOSTED_ARM64
 
 config HOSTED_X86_64
 	def_bool !HOSTED_ARM64
+
+# Android before 17 shares memory through a memfd only when the memfd also answers the ioctls of
+# its old ashmem driver, which this kernel does not have.
+config HOSTED_MEMFD_ASHMEM
+	bool "Answer the ashmem driver's ioctls on a memfd"
+	depends on MEMFD_CREATE
 
 config 64BIT
 	def_bool y
@@ -86,8 +99,8 @@ config ARCH_SPARSEMEM_ENABLE
 	select SPARSEMEM_VMEMMAP_ENABLE
 
 # The largest free block is 32 MiB, so the records of a free block are 512 KiB, all of which
-# but the first 4 KiB go back to the host with it (mm/records.c): the records of memory nobody
-# uses hold a 128th of what they would. The blocks that kinds of pages are kept apart in stay
+# but the first 4 KiB give their memory back to the host with it (mm/records.c): the records of
+# memory nobody uses hold a 128th of what they would. The blocks that kinds of pages are kept apart in stay
 # 4 MiB (PAGE_BLOCK_MAX_ORDER in hosted.config).
 config ARCH_FORCE_MAX_ORDER
 	int
@@ -148,6 +161,12 @@ config HOSTED_GRANULE_16K
 	  the kernel frees after it has started is in host pages of its own. The patches in
 	  dsx/kernel/linux/macos/ make the rest of the kernel map memory in such blocks.
 
+# Counts in /proc/vmstat how often all of a process's memory was told to the host again
+# (nr_tlb_local_flush_all): the longer its page tables, the dearer. The names are the kernel's.
+config DEBUG_TLBFLUSH
+	def_bool y
+	depends on VM_EVENT_COUNTERS
+
 config HOSTED_DISK
 	bool "Disks that are files of the host"
 	depends on BLOCK && FS_DAX
@@ -175,6 +194,35 @@ config HOSTED_FENCE
 	  The device /dev/dsa_sync, for the guest's driver of a GPU whose work a program of the
 	  host does: it gives out sync files at once and signals them when the host is done.
 
+config HOSTED_SU_GUARD
+	bool "Show the guest's su only to the users the host allows"
+	depends on SECURITY && SECURITYFS
+	help
+	  A security module (dsa_su) for a guest whose image has a su that asks the host. The
+	  file is there only for the programs of the users the host allows: for any other, a
+	  stat, an access, an open or an exec of it says ENOENT. The guest's control daemon
+	  drives it through /sys/kernel/security/dsa_su/control. CONFIG_LSM has to name it,
+	  before selinux, so that what is hidden is missing and not refused.
+
+config HOSTED_PROCESS_STATES
+	bool "Tell the host which of the guest's processes the user uses"
+	select TRACEPOINTS
+	help
+	  For a guest whose manager of apps writes each process's oom_score_adj when its state
+	  changes, on Android's scale: up to 200 the user notices it, from 900 on it does nothing
+	  and is only kept, and between it works out of sight. The host is told once when that
+	  changes, and gives the process's host process the priority that goes with it. Leave it
+	  out for a guest that writes oom_score_adj for other reasons.
+
+config HOSTED_LAST_LINES
+	bool "Keep the programs' last lines past the kernel's end, for the next boot"
+	depends on PSTORE=y && PSTORE_PMSG
+	help
+	  Gives the guest /dev/pmsg0, where Android's programs write each line of their log as well.
+	  The last of them stay with the program of the host that started this kernel, however it
+	  ends, and the next boot finds them, and the last of the console, in /sys/fs/pstore. It
+	  takes the 64 KiB that program gives, and nothing where it gives none.
+
 config HOSTED_TEST_BPF
 	bool "Test what runs BPF's programs as the kernel starts"
 	depends on BPF_JIT && NET
@@ -188,8 +236,35 @@ config HOSTED_TEST_MEMORY
 	help
 	  Checks, once as the kernel starts, that it has all its memory from the start, that
 	  the records of a free block go back to the host, and that an allocation which needs the
-	  free blocks the host is being told of waits for them and gets them. For a kernel that is
-	  made to be tested.
+	  free blocks the host is being told of waits for them and gets them. Has the host refuse
+	  memory, and checks that no refused page leaves the allocator and that the program which
+	  is needed least is ended when nothing else helps. For a kernel that is made to be tested.
+
+config HOSTED_TEST_PRESSURE
+	bool "Let a program wait as for memory"
+	depends on PSI && PROC_FS
+	help
+	  Who writes to /proc/hosted_stall waits a second, counted as a wait for memory, so that a
+	  test program can check what the kernel says of its pressure. For a kernel that is made to
+	  be tested.
+
+config HOSTED_TEST_DATA_CALLS
+	bool "Count what files of /data cost the host"
+	depends on HOSTED_DATA && PROC_FS && TRACEPOINTS
+	help
+	  /proc/hosted_data_calls says how often the host was asked for each kind of thing
+	  for ext4's disk and for the files of /data, how long that took, and what ext4's journal
+	  wrote. A program can also have a file that was cut and grows again wait for the journal,
+	  as it once did, to compare the two on one computer. For a kernel that is made to be
+	  tested.
+
+config HOSTED_TEST_SU_GUARD
+	bool "Test that su is there only for the users the host allows"
+	depends on HOSTED_SU_GUARD
+	help
+	  Checks, once as the kernel starts, that a user who is not allowed finds no su in any way
+	  a program looks for a file, and that one who found it has it no more when the guard is
+	  turned off. For a kernel that is made to be tested.
 
 source "kernel/Kconfig.hz"
 

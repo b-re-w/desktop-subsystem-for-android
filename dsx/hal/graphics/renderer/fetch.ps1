@@ -140,8 +140,15 @@ git -C $GfxstreamDir clean -fdx
 # memory handle type leaves the renderer no format, and it stops itself at every start.
 # Without 0057 a renderer whose instance has no device UUID (Dozen) shows a guest no device, and
 # ANGLE fails every display.
-# Without 0058 the host does not learn where a composed frame differs from the one before it,
+# Without 0058 a guest that asks whether a hardware buffer format is supported without asking
+# for its external memory properties, as Android's swapchain does, ends the renderer on Dozen,
+# which writes those properties through a null pointer.
+# Without 0059 a read of a ColorBuffer that found nothing to read answers as if it read, and the
+# guest copies untouched memory, zeros, into the buffer a CPU reads.
+# Without 0060 the host does not learn where a composed frame differs from the one before it,
 # and the desktop's compositor is told the whole window changed on every frame.
+# Without 0061 the host does not learn which guest processes still have a ColorBuffer, and an idle
+# renderer that ends leaves the pictures of the apps that go on empty.
 # A patch that does not apply stops the fetch.
 $PatchDir = Join-Path $RepoRoot "patches/gfxstream"
 $Patches = @(Get-ChildItem -Path $PatchDir -Filter "0001-*.patch") +
@@ -198,7 +205,10 @@ $Patches = @(Get-ChildItem -Path $PatchDir -Filter "0001-*.patch") +
     @(Get-ChildItem -Path $PatchDir -Filter "0055-*.patch") +
     @(Get-ChildItem -Path $PatchDir -Filter "0056-*.patch") +
     @(Get-ChildItem -Path $PatchDir -Filter "0057-*.patch") +
-    @(Get-ChildItem -Path $PatchDir -Filter "0058-*.patch")
+    @(Get-ChildItem -Path $PatchDir -Filter "0058-*.patch") +
+    @(Get-ChildItem -Path $PatchDir -Filter "0059-*.patch") +
+    @(Get-ChildItem -Path $PatchDir -Filter "0060-*.patch") +
+    @(Get-ChildItem -Path $PatchDir -Filter "0061-*.patch")
 foreach ($Patch in $Patches) {
     Write-Host "Applying patch: $($Patch.Name)"
     git -C $GfxstreamDir apply --recount $Patch.FullName

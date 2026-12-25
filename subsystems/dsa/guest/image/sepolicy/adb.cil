@@ -14,7 +14,28 @@
 (allow vendor_init dsa_adb_prop (file (read open getattr map)))
 
 ; Developer mode's adb key (dsa-adb.rc): init writes the user's adb public key, which the host
-; passed in the boot's bootconfig, into adbd's list of keys in /data/misc/adb, so adb connects
-; without the approval prompt the guest has no screen for.
-(allow init adb_keys_file (dir (search write add_name)))
-(allow init adb_keys_file (file (create open write setattr getattr)))
+; passed in the boot's bootconfig, into a file of its own in /data/misc/adb, and removes the last
+; boot's. /adb_keys leads adbd there, so adb connects without the approval prompt the guest has no
+; screen for. The platform lets adbd read the link (system_file) and the file (adb_keys_file).
+(allow init adb_keys_file (dir (search write add_name remove_name)))
+(allow init adb_keys_file (file (create open write setattr getattr unlink)))
+
+; A key adb made after Android started. dsa-channeld leaves the one the host sends in /dev/dsa_adb (a
+; tmpfs folder init makes, which vendor_file_contexts labels dsa_adb_key_file) and sets
+; vendor.dsa.adb_key; init copies it to its own file above and answers in
+; vendor.dsa.adb_key_in_place. Nobody else writes the folder or either property. The daemon's own
+; rules are in channeld.cil: this file also goes into an image without the daemon, whose property
+; contexts name the type below all the same.
+(type dsa_adb_key_file)
+(roletype object_r dsa_adb_key_file)
+(typeattributeset file_type (dsa_adb_key_file))
+(allow dsa_adb_key_file tmpfs (filesystem (associate)))
+(allow init dsa_adb_key_file (dir (create search getattr setattr open read relabelto)))
+(allow init dsa_adb_key_file (file (open read getattr)))
+
+(type dsa_adb_key_prop)
+(roletype object_r dsa_adb_key_prop)
+(typeattributeset property_type (dsa_adb_key_prop))
+(typeattributeset vendor_property_type (dsa_adb_key_prop))
+(allow init dsa_adb_key_prop (property_service (set)))
+(allow init dsa_adb_key_prop (file (read open getattr map)))

@@ -9,16 +9,19 @@
 //!
 //! A guest process is one host process. Its code runs on the host processor as it is, with a
 //! seccomp filter on every thread, made from [`List`]. The filter lets the host's kernel carry
-//! out a call the list names as [`Route::Host`], and turns every other call into SIGSYS on the
+//! out a call the list names as [`Route::Host`] that uses none of the program's memory, and turns
+//! every other call into SIGSYS on the
 //! thread that made it (`SECCOMP_RET_TRAP`). The signal's handler is the guest process's own
 //! host code, in pages the guest's kernel set aside for it in the process's memory map, as it
 //! sets aside the pages of a vDSO: they show as `[host]` in `/proc/<pid>/maps`, and the guest's
-//! kernel never gives the guest anything there. The filter lets every call made from those
-//! pages through, so that code can do what the guest's kernel asks, and no call made from
-//! anywhere else.
+//! kernel never gives the guest anything there. The filter lets a call made from those pages
+//! through, so that code can do what the guest's kernel asks, and no call made from anywhere
+//! else. The exception is the few calls that would have the kernel's process wait on a
+//! descriptor both processes hold, which no code of a guest process makes.
 //!
-//! The handler does one of two things:
+//! The handler does one of these:
 //!
+//! - A call the list names as [`Route::Host`] that uses the program's memory it makes itself.
 //! - A call the list names as [`Route::Descriptor`] uses a descriptor the guest's kernel may have
 //!   passed. The handler reads the process's [`Descriptors`] table, which the guest's kernel
 //!   writes and the process may only read. When the descriptor has the right the call needs, the
@@ -37,12 +40,23 @@
 //! own for each process.
 //!
 //! When the guest's kernel wants a thread while its code runs (a signal, a stop), it sends the
-//! thread a host signal of its own, the kick, whose handler hands the thread over. A passed call
-//! the kick breaks off goes to the guest's kernel as a call a signal broke off
-//! ([`crate::Request::Broke`], [`List::broke_off`]): the guest's kernel delivers its signal and
-//! then fails the call with EINTR or has it made again, as Linux decides, and made again it is
-//! the host's kernel that makes it. A timed futex wait goes on to the deadline the host's kernel
-//! kept for it (`restart_syscall` passes; the guest's kernel restarts its own calls itself).
+//! thread a host signal of its own, the kick, whose handler hands the thread over. A call that may
+//! wait is made by the handler of SIGSYS, which lets the kick in for that one call. The kick breaks
+//! it off, and it goes to the guest's kernel as a call a signal broke off
+//! ([`crate::Request::Broke`]): the guest's kernel delivers its signal and then fails the call with
+//! EINTR or has it made again, as Linux decides, and made again it is the host's kernel that makes
+//! it. A futex wait with a time is made until a moment, which goes to the guest's kernel with it:
+//! that one has the wait go on to the same moment, as Linux does.
+//!
+//! # Memory that is not there
+//!
+//! A page of the program's is in its process only once the code or the guest's kernel touched it,
+//! and while the guest's kernel does not have it itself. The code's own touch raises a signal,
+//! which brings the page. The host's kernel, when it reads or writes the page for a passed call,
+//! only fails the call with EFAULT, or ends it short when some of it was done. So the handler makes
+//! every passed call that uses the program's memory ([`Entry::memory`], and those by a descriptor),
+//! and one that ended so goes to the guest's kernel, whose own reads and writes bring the page, or
+//! fail with EFAULT where the program has nothing.
 //!
 //! # Who owns each fact
 //!
@@ -65,13 +79,17 @@
 //!   the host's, since the host keeps them in its memory as any program's.
 //! - **Process and thread ids** are the guest's kernel's. Every call that names one, or that
 //!   reads one out of memory (the futex calls of PI locks), goes to it.
-//! - **The futex queues** are the host's: every wait and wake that is not a PI lock's passes,
-//!   so one queue holds all of a word's waiters. The wake the guest's kernel owes when a thread
-//!   ends (`CLONE_CHILD_CLEARTID`) is made on the host's queues too: the kernel clears the word,
-//!   and the thread's host code wakes it. A futex call that comes to the guest's kernel after all
-//!   (a debugger or the thread's own filters sent it there, or it waits until a time of a time
-//!   namespace) is made on the host's queues too, by the thread itself, once the guest's kernel
-//!   is done with it ([`crate::Reply::Wait`]).
+//! - **The queues of a futex private to a process** (`FUTEX_PRIVATE_FLAG`) are the host's, which
+//!   knows the word by the process and its address: every wait and wake that is not a PI lock's
+//!   passes, so one queue holds all of a word's waiters. A call that comes to the guest's kernel
+//!   after all (a debugger or the thread's own filters sent it there, or it waits until a time of a
+//!   time namespace) is made on the host's queues too, by the thread itself, once the guest's
+//!   kernel is done with it ([`crate::Reply::Wait`]).
+//! - **Every other futex** is the guest's kernel's, queues and all. Such a word is known by the
+//!   memory behind it, which processes may share and the guest's kernel wakes by itself (a thread's
+//!   end, `CLONE_CHILD_CLEARTID`; a lock whose holder died). The host's kernel would know it by
+//!   where its page is at the time, and the guest's kernel moves a page between the process and
+//!   itself: a thread that went to sleep before the page moved would never hear of a wake after it.
 //! - **The monotonic clock and the wall clock** are the host's: the guest's kernel reads the
 //!   host's own as its own, so reading them (`clock_gettime` and `clock_getres` of
 //!   `CLOCK_REALTIME`, `CLOCK_MONOTONIC` and their coarse forms, `gettimeofday` without a time
@@ -153,6 +171,40 @@ impl Processor {
     }
 }
 
+/// The first argument of a call that raises SIGSYS on an ARM64 host, where the host's kernel may
+/// have written over it: `pass.linux.rs` says when. The answer of a filter carries 16 bits to
+/// the signal's handler.
+pub mod first_argument {
+    /// The low halves the host's kernel takes for its own results (ERESTARTNOHAND and
+    /// ERESTART_RESTARTBLOCK, negated), in the order of the answer's lowest bit.
+    pub const TAKEN: [u32; 2] = [-514i32 as u32, -516i32 as u32];
+    /// The bits of the argument's upper half that the answer has room for.
+    pub const HIGH: u32 = 0x3fff;
+
+    /// The argument, from the answer's bits and what x0 holds in the handler. An address may have
+    /// two more bits than the answer has room for: `readable` says whether the process has
+    /// memory at an address, and the one that it has is the argument. What is no address of the
+    /// process is a number, whose upper half is its low half's sign or nothing.
+    pub fn of(answer: u16, x0: u64, readable: impl Fn(u64) -> bool) -> u64 {
+        let Some(code) = u64::from(answer).checked_sub(1) else {
+            return x0;
+        };
+        let low = u64::from(TAKEN[(code & 1) as usize]);
+        let high = code >> 1;
+        for top in (0..4u64).rev() {
+            let address = (top << 14 | high) << 32 | low;
+            if readable(address) {
+                return address;
+            }
+        }
+        if high == u64::from(HIGH) {
+            low | 0xffff_ffff << 32
+        } else {
+            high << 32 | low
+        }
+    }
+}
+
 /// The rights a passed descriptor may have, as bits. Each names the calls it lets through.
 pub const READ: u8 = 1;
 pub const WRITE: u8 = 2;
@@ -166,7 +218,8 @@ pub const IOCTL: u8 = 32;
 /// The calls no list may pass, by name. Each either skips a check of the guest's kernel (SELinux
 /// when a file, a socket or a process is reached, the guest's own seccomp filters, a debugger) or
 /// changes a fact the guest's kernel owns: the descriptor table, the position in a file, the memory
-/// map, the ids of processes and threads, signals, credentials.
+/// map, the ids of processes and threads, signals, credentials. Or it has the host's kernel write
+/// to the process's memory later, when the guest's kernel may have changed it (`rseq`).
 pub const NEVER: &[&str] = &[
     "open",
     "openat",
@@ -201,6 +254,7 @@ pub const NEVER: &[&str] = &[
     "getppid",
     "gettid",
     "set_tid_address",
+    "rseq",
     "set_robust_list",
     "get_robust_list",
     "setuid",
@@ -315,11 +369,15 @@ pub struct Entry {
     /// Its number on each processor, by [`Processor`]'s order.
     pub numbers: [Option<u32>; 2],
     pub route: Route,
-    /// The call may wait, for data or for a word to change: one the guest's kernel broke off
-    /// fails with EINTR under a handler that does not ask for calls to be made again.
+    /// The call may wait, for data or for a word to change. The process's host code makes it, so
+    /// that the guest's kernel can take the thread out of it.
     pub waits: bool,
     /// When the call passes: one of these lists of tests holds whole. Empty when it always may.
     pub when: Vec<Vec<Test>>,
+    /// When the host's kernel reads or writes the program's memory for a call of the route
+    /// [`Route::Host`]: as `when`, and empty when it never does. The filter then does not let the
+    /// call run, and the process's host code makes it.
+    pub memory: Vec<Vec<Test>>,
     /// When the call names a time on the monotonic clock: as `when`, and empty when it never does.
     /// Such a call goes to the guest's kernel on a thread whose clock is not the host's
     /// ([`Narrowed::add_monotonic`]).
@@ -363,13 +421,23 @@ impl List {
             if line.is_empty() || line.starts_with('#') {
                 continue;
             }
-            let (line, monotonic) = match line.split_once(';') {
-                Some((line, last)) => match last.trim().strip_prefix("monotonic if ") {
-                    Some(when) => (line.trim(), parse_when(when).map_err(at)?),
-                    None => return Err(at(format!("`{last}` is not `monotonic if WHEN`"))),
-                },
-                None => (line, Vec::new()),
-            };
+            let mut clauses = line.split(';').map(str::trim);
+            let line = clauses.next().unwrap_or_default();
+            let (mut memory, mut monotonic) = (Vec::new(), Vec::new());
+            for clause in clauses {
+                if clause == "memory" {
+                    // Always: one list of no test, which holds.
+                    memory = vec![Vec::new()];
+                } else if let Some(when) = clause.strip_prefix("memory if ") {
+                    memory = parse_when(when).map_err(at)?;
+                } else if let Some(when) = clause.strip_prefix("monotonic if ") {
+                    monotonic = parse_when(when).map_err(at)?;
+                } else {
+                    return Err(at(format!(
+                        "`{clause}` is not `memory`, `memory if WHEN` or `monotonic if WHEN`"
+                    )));
+                }
+            }
             let (head, when) = match line.split_once(" if ") {
                 Some((head, when)) => (head, Some(when)),
                 None => (line, None),
@@ -417,12 +485,19 @@ impl List {
                 None => Vec::new(),
                 Some(when) => parse_when(when).map_err(at)?,
             };
+            if route == Route::Host && waits && memory.is_empty() {
+                return Err(at(format!(
+                    "`{name}` waits and uses no memory: the filter would let it run where nothing \
+                     takes the thread out of it"
+                )));
+            }
             entries.push(Entry {
                 name: name.to_owned(),
                 numbers,
                 route,
                 waits,
                 when,
+                memory,
                 monotonic,
             });
         }
@@ -489,31 +564,6 @@ impl List {
                 }
             }
         }
-    }
-}
-
-impl List {
-    /// What a passed call that the host's kernel broke off, to hand the thread to the guest's
-    /// kernel, says it returned: as a raw call returns it, the error's number negated. A call
-    /// that may wait says `-ERESTARTSYS`, which a handler without SA_RESTART turns into EINTR;
-    /// any other says `-ERESTARTNOINTR`, and is made again whatever runs first. The host's own
-    /// restart (`restart_syscall`) stands for a timed wait, which says `-ERESTART_RESTARTBLOCK`:
-    /// it fails with EINTR under any handler, and goes on to its deadline otherwise.
-    ///
-    /// The host's kernel leaves the registers the same for a call it broke off and for one that
-    /// was about to be made when the kick came, so the second is taken as the first: under a
-    /// handler without SA_RESTART it fails with EINTR before it began, as POSIX lets a call
-    /// that a signal interrupts before it did anything.
-    pub fn broke_off(&self, processor: Processor, number: u64) -> u64 {
-        const ERESTARTSYS: i64 = 512;
-        const ERESTARTNOINTR: i64 = 513;
-        const ERESTART_RESTARTBLOCK: i64 = 516;
-        let errno = match self.entry(processor, number) {
-            Some(entry) if entry.name == "restart_syscall" => ERESTART_RESTARTBLOCK,
-            Some(entry) if entry.waits => ERESTARTSYS,
-            _ => ERESTARTNOINTR,
-        };
-        (-errno) as u64
     }
 }
 
@@ -629,6 +679,10 @@ fn parse_test(text: &str) -> Result<Test, String> {
         }),
     }
 }
+
+/// How many bytes a channel's shared memory takes ([`crate::channel`]): a page, and one more for the
+/// counts of a build that has them. Whoever sets addresses aside for a channel sets this aside.
+pub const CHANNEL_LEN: usize = if cfg!(feature = "counts") { 8192 } else { 4096 };
 
 /// How many pages of its own the host process has for each guest thread, which the guest's
 /// kernel sets aside in the process's memory map as it does the pages of the host's code: the

@@ -13,9 +13,15 @@ the APK Installer's window carry "Android is a trademark of Google LLC.", and th
 files and the setup program say that DSA is independent of Microsoft and Google. The
 first mention of Android in a README reads "Android™".
 
+Program names: what Windows shows for a program in English (its version resource's
+description and product, and a service's display name) reads "for Android™" wherever it
+says "for Android". So does what Linux shows: a systemd unit's description and the package's
+name in a software center.
+
 Usage: nfr6_trademarks.py [repo root]. Prints each problem and exits 1 if there is one.
 """
 
+import html
 import re
 import sys
 import tomllib
@@ -47,6 +53,10 @@ WINDOWS = "subsystems/dsa/host/platform/windows"
 SETTINGS = f"{WINDOWS}/settings/DsaSettings"
 APK_INSTALLER = f"{WINDOWS}/settings/DsaApkInstaller"
 SETUP_UI = f"{WINDOWS}/installer/setup-ui"
+RESOURCES = f"{WINDOWS}/resources/src/lib.rs"
+LINUX_PACKAGE = "subsystems/dsa/host/platform/linux/packaging"
+LINUX_SERVICE = f"{LINUX_PACKAGE}/systemd/dsa-hostd.service"
+METAINFO = f"{LINUX_PACKAGE}/appstream/io.github.thisisthepy.DSA.metainfo.xml"
 
 # Each surface that must carry notices, and which ones.
 NOTICES = {
@@ -158,6 +168,40 @@ def collect_names(root: Path) -> list:
     return names
 
 
+def collect_program_names(root: Path) -> list:
+    """Every (where, name) Windows or Linux shows in English for a program of DSA."""
+    names = []
+    dsa = [root / "dsa", root / "subsystems"]
+    for wxs in _files(dsa, "*.wxs"):
+        for element in re.findall(r"<ServiceInstall\b([^>]*)>", wxs.read_text(encoding="utf-8")):
+            for value in re.findall(r'\bDisplayName="([^"]*)"', element):
+                names.append((f"{wxs.relative_to(root).as_posix()}: service name", html.unescape(value)))
+    for pattern in ("*.csproj", "*.props"):
+        for project in _files(dsa, pattern):
+            text = project.read_text(encoding="utf-8")
+            for tag, value in re.findall(r"<(Product|AssemblyTitle)>([^<]+)</", text):
+                names.append((f"{project.relative_to(root).as_posix()}: {tag}", html.unescape(value)))
+    resources = root / RESOURCES
+    if resources.exists():
+        text = resources.read_text(encoding="utf-8")
+        block = text.partition("pub mod names {")[2].partition("pub mod shell {")[0]
+        for key, value in re.findall(r'pub const (\w+): &str =\s*"([^"]*)";', block):
+            value = re.sub(r"\\u\{([0-9a-fA-F]+)\}", lambda m: chr(int(m.group(1), 16)), value)
+            names.append((f"{RESOURCES}: {key}", value))
+    for unit in _files(dsa, "*.service"):
+        for value in re.findall(r"(?m)^Description=(.*)$", unit.read_text(encoding="utf-8")):
+            names.append((f"{unit.relative_to(root).as_posix()}: description", value))
+    for metainfo in _files(dsa, "*.metainfo.xml"):
+        for value in re.findall(r"(?m)^  <name>([^<]*)</name>", metainfo.read_text(encoding="utf-8")):
+            names.append((f"{metainfo.relative_to(root).as_posix()}: name", html.unescape(value)))
+    return names
+
+
+def program_name_problems(root: Path) -> list:
+    return [f"{where}: '{name}' must read 'for Android™'" for where, name in collect_program_names(root)
+            if re.search(r"for Android(?![a-z™])", name)]
+
+
 def notice_problems(root: Path) -> list:
     problems = []
     for rel, groups in NOTICES.items():
@@ -187,7 +231,7 @@ def notice_problems(root: Path) -> list:
 def check(root: Path) -> list:
     problems = [f"{where}: '{name}' {why}" for where, name in collect_names(root)
                 for why in name_problems(name, title=is_title(where))]
-    return problems + notice_problems(root)
+    return problems + program_name_problems(root) + notice_problems(root)
 
 
 def main() -> int:

@@ -17,6 +17,7 @@ use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::Arc;
 
+use dsa_host_core::renderer::GuestHolder;
 use dsx_gfx_sys::EntryPoints;
 
 pub use dsx_window::wm::frame_sink::FrameSink;
@@ -52,7 +53,7 @@ extern "C" fn read_stream(user: *mut c_void, buffer: *mut c_void, count: usize) 
 ///
 /// The renderer takes 0 to mean "nothing yet, ask again" and reads again at once, and only a
 /// negative answer as the end of the stream. A read of 0 bytes from a socket is its end (the
-/// guest's process closed it, or the VM went), so it is answered -1: answered 0, the stream's
+/// guest's process closed it, or Android stopped), so it is answered -1: answered 0, the stream's
 /// thread asked again forever and kept a core busy for each stream the guest had closed.
 fn read_result(read: std::io::Result<usize>) -> c_int {
     match read {
@@ -138,7 +139,7 @@ extern "C" fn on_copied(context: *mut c_void, display_id: u32, width: u32, heigh
     }));
 }
 
-/// A stream both ways, as a vsock connection is.
+/// A stream both ways, as a connection of the guest's is.
 pub trait ReadWrite: Read + Write {
     /// Ends the stream in both directions, so a read waiting on it on another thread ends:
     /// the renderer asks for it when it ends a stream itself. A stream that cannot be shut
@@ -265,6 +266,11 @@ impl Renderer {
     pub fn on_device_state(&self, changed: Box<dyn Fn() + Send + Sync>) -> bool {
         self.entry.on_device_state(changed);
         true
+    }
+
+    /// The guest's processes that have something in the renderer.
+    pub fn guest_holders(&self) -> Vec<GuestHolder> {
+        self.entry.guest_holders()
     }
 
     /// Makes every Vulkan device's queue and fence calls fail as a GPU reset does, so a test

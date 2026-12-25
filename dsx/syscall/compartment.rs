@@ -111,7 +111,17 @@ impl Compartment {
     /// of its own. Windows refuses memory for a second one in the same process (measured on
     /// Windows 11 build 26300: the first attach fails with 0xC0370008).
     pub fn new(trap: SyscallTrap) -> Result<Self, Error> {
-        let host = HostCompartment::new(trap, Ways::new(end()))?;
+        Self::around(HostCompartment::new(trap, Ways::new(end()))?, trap)
+    }
+
+    /// As [`Compartment::new`], with the hypervisor's partition made only when a thread first
+    /// needs it ([`Compartment::awake`]). Making one takes the host milliseconds, which another
+    /// thread can spend while this one does what needs no partition.
+    pub fn resting(trap: SyscallTrap) -> Result<Self, Error> {
+        Self::around(HostCompartment::resting(trap, Ways::new(end())), trap)
+    }
+
+    fn around(host: HostCompartment, trap: SyscallTrap) -> Result<Self, Error> {
         // SAFETY: the fixed pages live as long as `tables`, which the drop order of the fields
         // releases after the compartment.
         unsafe {
@@ -217,6 +227,13 @@ impl Compartment {
         self.host.rest(quiet)
     }
 
+    /// Gives the host back what the page tables have room for beside their entries, if the
+    /// compartment still rests: attaching and detaching made that room again. One that a thread
+    /// woke meanwhile is left as it is.
+    pub fn fold(&self) {
+        self.host.fold();
+    }
+
     /// Keeps the compartment from resting until the result goes. One that rests is made again.
     pub fn awake(&self) -> Result<Awake<'_>, Error> {
         self.host.awake().map(Awake)
@@ -239,7 +256,25 @@ impl Compartment {
     /// its place before. It fails when the compartment already has
     /// [`Compartment::MAX_THREADS`].
     pub fn thread(&self, entry: u64, stack: u64) -> Result<Thread<'_>, Error> {
-        let host = self.host.thread()?;
+        self.seat()?.thread(entry, stack)
+    }
+
+    /// A place for a thread, which takes no processor and no partition: what a thread says of
+    /// itself before its registers are set ([`Seat::thread`]). It fails when the compartment
+    /// already has [`Compartment::MAX_THREADS`].
+    pub fn seat(&self) -> Result<Seat<'_>, Error> {
+        Ok(Seat {
+            host: self.host.thread()?,
+            compartment: self,
+        })
+    }
+
+    fn ready<'a>(
+        &'a self,
+        host: HostThread<'a>,
+        entry: u64,
+        stack: u64,
+    ) -> Result<Thread<'a>, Error> {
         // A thread's area with nothing in it, as long as the hypervisor's own: the first
         // thread's, cleared. Every thread of the compartment has the same layout.
         let blank = match self.blank.get() {
@@ -289,6 +324,25 @@ impl Compartment {
         thread.set(&start)?;
         thread.set(&cleared)?;
         Ok(thread)
+    }
+}
+
+/// A thread's place in its compartment, before the thread is put on a processor.
+pub struct Seat<'a> {
+    host: HostThread<'a>,
+    compartment: &'a Compartment,
+}
+
+impl<'a> Seat<'a> {
+    /// As [`Thread::place`].
+    pub fn place(&self) -> usize {
+        self.host.place()
+    }
+
+    /// The thread of this place, as [`Compartment::thread`] makes it. This puts it on a
+    /// processor, which makes the compartment's partition if it rests.
+    pub fn thread(self, entry: u64, stack: u64) -> Result<Thread<'a>, Error> {
+        self.compartment.ready(self.host, entry, stack)
     }
 }
 
@@ -450,6 +504,13 @@ impl Thread<'_> {
             self.compartment.ways().show();
         }
         left
+    }
+
+    /// How often the code left the compartment since this was asked before, for something that is
+    /// answered here and that [`Thread::run`] does not tell.
+    #[cfg(feature = "counts")]
+    pub fn left_for_host(&self) -> u64 {
+        self.host.left_for_host()
     }
 
     /// The values of `registers`, in their order.

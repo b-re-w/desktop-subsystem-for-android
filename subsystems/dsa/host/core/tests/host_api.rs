@@ -149,24 +149,20 @@ fn fr19_the_trace_switches_are_machine_settings_only_an_administrator_changes() 
 }
 
 #[test]
-fn fr28_advanced_networking_is_the_users_and_the_network_is_reported_with_the_settings() {
+fn fr28_the_network_is_reported_with_the_settings_of_the_user_who_asks() {
     use dsa_host_core::host_api::{HostApiService, NetworkSource, NetworkStatus, ServiceFacts};
     use dsa_host_core::settings::{Settings, SettingsStore};
     let (listener, connector) = local::pair();
     let store = Arc::new(dsa_host_core::settings::MemorySettings::default());
     // Alice's Android runs; Bob's is not running.
-    let network: NetworkSource = Arc::new(|user: &str, settings: &Settings| {
+    let network: NetworkSource = Arc::new(|user: &str, _: &Settings| {
         (user == "alice").then(|| NetworkStatus {
-            mode: if settings.advanced_networking {
-                NetworkStatus::ADVANCED.into()
-            } else {
-                NetworkStatus::NAT.into()
-            },
+            mode: NetworkStatus::NAT.into(),
             addresses: vec!["172.28.0.2".into(), "fd5a:d5a::2".into()],
             dns_servers: vec!["172.28.0.1".into()],
             gateway: "172.28.0.1".into(),
             problem: None,
-            dns_resolver: String::new(),
+            ..NetworkStatus::default()
         })
     });
     let service = HostApiService::new(Arc::new(FakeAndroids::default()), "test service")
@@ -180,27 +176,27 @@ fn fr28_advanced_networking_is_the_users_and_the_network_is_reported_with_the_se
     let report = alice
         .settings(&dsa_host_core::android_api::SETTINGS_WIRE)
         .unwrap();
-    assert!(!report.settings.advanced_networking, "off by default");
     let status = report.network.expect("the network is reported");
     assert_eq!(status.mode, NetworkStatus::NAT);
     assert_eq!(status.addresses, vec!["172.28.0.2", "fd5a:d5a::2"]);
     assert_eq!(status.dns_servers, vec!["172.28.0.1"]);
     assert_eq!(status.gateway, "172.28.0.1");
 
-    // Any user may turn it on for themselves, without being an administrator.
-    let on = alice
+    // Any user changes a setting of their own without being an administrator, and the network
+    // comes with the answer.
+    let changed = alice
         .set_settings(
             &Settings {
-                advanced_networking: true,
+                host_certificates: false,
                 ..report.settings.clone()
             },
             &dsa_host_core::android_api::SETTINGS_WIRE,
         )
         .unwrap();
-    assert!(on.settings.advanced_networking);
-    assert_eq!(on.network.unwrap().mode, NetworkStatus::ADVANCED);
-    assert!(store.get("alice").unwrap().advanced_networking);
-    assert!(!store.get("bob").unwrap().advanced_networking);
+    assert!(!changed.settings.host_certificates);
+    assert_eq!(changed.network.unwrap().mode, NetworkStatus::NAT);
+    assert!(!store.get("alice").unwrap().host_certificates);
+    assert!(store.get("bob").unwrap().host_certificates);
 
     let mut bob = HostApiClient::connect(&mut AsAdmin(connector, "bob", false), "b", WAIT).unwrap();
     assert_eq!(
@@ -211,6 +207,72 @@ fn fr28_advanced_networking_is_the_users_and_the_network_is_reported_with_the_se
             .mode,
         NetworkStatus::OFF
     );
+}
+
+/// The host's network as the settings report it, for an Android whose apps are on it.
+fn on_the_hosts_network() -> dsa_host_core::host_api::NetworkStatus {
+    use dsa_host_core::host_api::NetworkStatus;
+    NetworkStatus {
+        mode: NetworkStatus::HOST.into(),
+        dns_servers: vec!["192.168.0.1".into(), "2001:db8::53".into()],
+        connection: dsa_protocol::host_api::types::HostConnectionKind::Wifi,
+        listening_ports: vec![8080, 9090],
+        ..NetworkStatus::default()
+    }
+}
+
+#[test]
+fn fr28_the_settings_report_the_connection_dns_and_listening_ports_and_say_when_they_change() {
+    use dsa_host_core::host_api::{HostApiService, NetworkStatus, ServiceFacts, StatusNews};
+    use dsa_protocol::host_api::types::HostConnectionKind;
+    let (listener, connector) = local::pair();
+    let androids = Arc::new(FakeAndroids::default());
+    androids.guest("alice").unwrap();
+    let alices = androids.of("alice").unwrap();
+    alices.set_network(on_the_hosts_network());
+    // No network service of the platform's: the apps are on the host's own network.
+    let service = HostApiService::new(androids, "test service")
+        .with_android_part::<dsa_host_core::android_api::conformance::FakeAndroid>()
+        .with_settings(
+            Arc::new(dsa_host_core::settings::MemorySettings::default()),
+            ServiceFacts::default(),
+        );
+    let _service = RunningService::start_service(Box::new(listener), service);
+    let connect = || {
+        HostApiClient::connect(&mut AsAdmin(connector.clone(), "alice", false), "a", WAIT).unwrap()
+    };
+    let mut alice = connect();
+    let mut network = || {
+        let report = alice.settings(&dsa_host_core::android_api::SETTINGS_WIRE);
+        report.unwrap().network.unwrap()
+    };
+    assert_eq!(network(), on_the_hosts_network());
+
+    let mut news = connect().watch_status().unwrap();
+    assert!(matches!(news.next(WAIT), Ok(Some(StatusNews::Status(_)))));
+    // Each of the three alone is news, and is reported then.
+    let changes = [
+        NetworkStatus {
+            connection: HostConnectionKind::Wired,
+            ..on_the_hosts_network()
+        },
+        NetworkStatus {
+            dns_servers: vec!["9.9.9.9".into()],
+            ..on_the_hosts_network()
+        },
+        NetworkStatus {
+            listening_ports: vec![9090],
+            ..on_the_hosts_network()
+        },
+    ];
+    for change in changes {
+        alices.set_network(change.clone());
+        assert!(matches!(
+            news.next(WAIT),
+            Ok(Some(StatusNews::SettingsChanged))
+        ));
+        assert_eq!(network(), change);
+    }
 }
 
 #[test]
@@ -340,6 +402,50 @@ fn pr5_a_user_the_factory_refuses_is_retried_on_the_next_request() {
     });
     assert!(per_user.android("alice").is_err());
     assert!(per_user.android("alice").is_ok());
+}
+
+/// Whatever making one user's Android waits for, everybody else is answered, the service can
+/// stop, and the user has one Android however many ask for it meanwhile.
+#[test]
+fn pr5_the_service_answers_while_a_users_android_is_being_made() {
+    use std::sync::mpsc;
+    let (begun, begins) = mpsc::channel();
+    let (go, waits) = mpsc::channel::<()>();
+    let (begun, waits) = (std::sync::Mutex::new(begun), std::sync::Mutex::new(waits));
+    let per_user = Arc::new(PerUser::new(move |user: &str| {
+        if user == "alice" {
+            begun.lock().unwrap().send(()).unwrap();
+            waits.lock().unwrap().recv().unwrap();
+        }
+        Ok(Arc::new(FakeAndroid::new()) as Arc<dyn UserAndroid>)
+    }));
+    let bob = per_user.android("bob").unwrap();
+    bob.start();
+    let ask = || {
+        let per_user = Arc::clone(&per_user);
+        std::thread::spawn(move || per_user.android("alice").unwrap())
+    };
+    let first = ask();
+    begins.recv().unwrap();
+    let second = ask();
+    // Alice's is being made until this test says so.
+    let (answered, answers) = mpsc::channel();
+    let others = Arc::clone(&per_user);
+    std::thread::spawn(move || {
+        let running = others.running();
+        let bobs = others.android("bob").unwrap();
+        let left = others.stop_all(Duration::from_secs(5));
+        answered.send((running, bobs.state(), left)).unwrap();
+    });
+    let (running, bobs, left) = answers
+        .recv_timeout(Duration::from_secs(20))
+        .expect("the service answers meanwhile");
+    assert_eq!(running, [("bob".to_string(), SessionState::Active)]);
+    assert_eq!(bobs, SessionState::Stopped);
+    assert!(left.is_empty(), "{left:?}");
+    go.send(()).unwrap();
+    // A second one would wait for ever, as nothing more is sent.
+    assert!(Arc::ptr_eq(&first.join().unwrap(), &second.join().unwrap()));
 }
 
 #[test]
@@ -1118,6 +1224,9 @@ impl UserAndroid for RootRecorder {
 }
 
 impl dsa_host_core::android_api::AndroidUser for RootRecorder {
+    fn running_boot(&self) -> Option<u64> {
+        Some(1)
+    }
     fn set_root_elevation_config(
         &self,
         on: bool,

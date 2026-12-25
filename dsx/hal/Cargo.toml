@@ -10,6 +10,11 @@ publish.workspace = true
 [lib]
 path = "lib.rs"
 
+[features]
+# For a kernel's program made to be tested where the computer has no hardware video decoder: a
+# decoder whose every picture is colour bars (video_pattern.rs). Never in a build that ships.
+pattern-video = []
+
 [dependencies]
 dsx-base.workspace = true
 dsx-names.workspace = true
@@ -46,6 +51,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_NetworkManagement_IpHelper",
     "Win32_NetworkManagement_Ndis",
     "Win32_NetworkManagement_WiFi",
+    "Win32_Networking_WinSock",
     "Win32_Security",
     "Win32_Security_Cryptography",
     "Win32_System_LibraryLoader",
@@ -86,6 +92,8 @@ windows = { version = "0.62", features = [
     "Networking_Connectivity",
     "Networking_Sockets",
     "Storage",
+    # Whether this program may know the Wi-Fi's access point, which is the user's location.
+    "Security_Authorization_AppCapabilityAccess",
     "Storage_Streams",
     "Win32_Foundation",
     "Win32_Graphics_Direct2D",

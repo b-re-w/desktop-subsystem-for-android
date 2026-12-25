@@ -25,6 +25,10 @@ use std::time::Duration;
 pub use bytes::Bytes;
 
 pub mod accept_wait;
+// A guest's way to a program of the host, where its kernel is a program of the host too.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[path = "host_link.linux.rs"]
+pub mod host_link;
 // The wait a listener on Linux or Android sleeps in, ended by an eventfd.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 #[path = "listen_wake.linux.rs"]
@@ -32,6 +36,10 @@ pub mod listen_wake;
 pub mod local;
 pub mod memory;
 pub mod shared;
+// Unix sockets at paths of any length, on the hosts.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "socket_path.posix.rs"]
+pub mod socket_path;
 pub mod stop;
 pub mod stream;
 

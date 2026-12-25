@@ -32,10 +32,12 @@
 //! ends when the program does, which is heard too. A program that keeps no such connection is
 //! not waited for: it would never say it.
 
-use super::{Carrier, Keeper, Link, Presence, Program};
+use super::{Carrier, Keeper, Link, PipeEnd, Presence, Program};
 use crate::poll::{self, Set};
+use dsx_transport::socket_path::named;
 use std::collections::HashMap;
 use std::ffi::CString;
+use std::fs::File;
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
@@ -266,6 +268,19 @@ impl Watch {
     }
 }
 
+/// Makes `fd` not wait in calls, nor raise a signal when its other side is gone.
+pub(crate) fn waits_in_no_call(fd: &OwnedFd) -> io::Result<()> {
+    // SAFETY: an open descriptor of the caller's.
+    let flags = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETFL) };
+    // SAFETY: as above.
+    if flags == -1
+        || unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) } == -1
+    {
+        return Err(io::Error::last_os_error());
+    }
+    poll::quiet(fd.as_raw_fd())
+}
+
 /// An open descriptor in the loop. Dropped, it is closed.
 pub(crate) struct Busy(Arc<Watch>);
 
@@ -280,16 +295,14 @@ impl std::ops::Deref for Busy {
 impl Busy {
     /// Puts `fd` in the loop, made not to wait in calls. It is closed also when this fails.
     pub(crate) fn new(fd: OwnedFd) -> io::Result<Self> {
+        waits_in_no_call(&fd)?;
+        Self::looped(fd)
+    }
+
+    /// Puts `fd`, which [`waits_in_no_call`] already, in the loop. It is closed also when this
+    /// fails.
+    pub(crate) fn looped(fd: OwnedFd) -> io::Result<Self> {
         let looped = Loop::get().map_err(io::Error::from_raw_os_error)?;
-        // SAFETY: an open descriptor of this function's.
-        let flags = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETFL) };
-        // SAFETY: as above.
-        if flags == -1
-            || unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) } == -1
-        {
-            return Err(io::Error::last_os_error());
-        }
-        poll::quiet(fd.as_raw_fd())?;
         let token = looped.next.fetch_add(1, Ordering::Relaxed);
         // Nothing is asked of it yet: it is armed for each thing that waits.
         looped.set.add(fd.as_raw_fd(), token)?;
@@ -378,8 +391,8 @@ pub(crate) fn put(fd: RawFd, from: *const u8, length: usize) -> Result<usize, i3
     }
 }
 
-/// A Unix socket's address for `path`, or an error that says why there is none: the path is
-/// empty, holds a zero byte, or is longer than the 107 bytes such an address holds.
+/// A Unix socket's address for `path`, as [`named`] gives it, or an error that says why there is
+/// none: the path is empty, holds a zero byte, or is longer than the 107 bytes such an address holds.
 fn socket_address(path: &Path) -> io::Result<(libc::sockaddr_un, libc::socklen_t)> {
     unix_address(path).ok_or_else(|| {
         io::Error::new(
@@ -416,13 +429,15 @@ fn unix_socket(at_once: bool) -> io::Result<OwnedFd> {
 }
 
 fn connect_to(fd: RawFd, path: &Path) -> io::Result<()> {
-    let (address, length) = socket_address(path)?;
-    // SAFETY: an address as long as is said.
-    let made = unsafe { libc::connect(fd, std::ptr::from_ref(&address).cast(), length) };
-    if made == -1 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
+    named(path, |path| {
+        let (address, length) = socket_address(path)?;
+        // SAFETY: an address as long as is said.
+        let made = unsafe { libc::connect(fd, std::ptr::from_ref(&address).cast(), length) };
+        if made == -1 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    })
 }
 
 /// Has a connect of `fd`, which waits in calls, wait for room at most as long as Windows waits
@@ -506,8 +521,8 @@ fn root_in(map: &str) -> Option<u32> {
 /// is not asked. The connection goes to the program that started the container, which is
 /// outside the namespace and sees who the other side really is
 /// (`dsx_kernel::pressure::CHECK_SERVICE`), once for each connection. Where no such program can
-/// be asked, nobody is the service. The service's place is also in a folder that only it can
-/// write to.
+/// be asked, nobody is the service. The place itself says nothing: the user's own programs may
+/// write to its folder too.
 fn kept_by(fd: RawFd, keeper: Keeper) -> bool {
     let Some(user) = poll::peer_user(fd) else {
         return false;
@@ -542,7 +557,7 @@ pub(super) fn carry(link: &Arc<Link>, program: &Program, returns: Option<&Return
     // To wait for the program counts as writing: the socket is not closed meanwhile, and ending
     // the connection gives the wait up (`Pipe::cancel`).
     link.state().writing = true;
-    let _ = link.carrier.set(Box::new(Pipe(busy)));
+    let _ = link.carrier.set(Box::new(Pipe(busy, Arc::default())));
     attempt(Asking {
         link: link.clone(),
         watch,
@@ -638,10 +653,18 @@ fn attempt(asking: Asking) {
 }
 
 /// What carries a connection over `pipe`, a socket or a pipe of this process's, which it closes.
-pub(super) fn over(pipe: usize) -> io::Result<Box<dyn Carrier>> {
-    // SAFETY: the caller gives the descriptor away.
-    let busy = unsafe { Busy::of(pipe) }?;
-    Ok(Box::new(Pipe(busy)))
+pub(super) fn over(pipe: PipeEnd) -> io::Result<Box<dyn Carrier>> {
+    // SAFETY: the caller gives the descriptors away. Both are closed also when one cannot be used.
+    let own = |fd: usize| unsafe { OwnedFd::from_raw_fd(fd as RawFd) };
+    let (reads, writes) = (own(pipe.reads), pipe.writes.map(own));
+    let reads = Busy::new(reads)?;
+    Ok(match writes {
+        Some(writes) => Box::new(OneWay {
+            reads,
+            writes: Busy::new(writes)?,
+        }),
+        None => Box::new(Pipe(reads, Arc::default())),
+    })
 }
 
 /// Opens a connection to the program at `place` for this process's own use, as a connection of
@@ -666,8 +689,55 @@ pub fn open_own(place: &str, keeper: Keeper) -> io::Result<OwnedFd> {
     Ok(fd)
 }
 
-/// A connection over a Unix socket, or another descriptor that reads and writes bytes.
-struct Pipe(Busy);
+/// A connection over a Unix socket, or another descriptor that reads and writes bytes, and the
+/// file that goes with the next byte it writes, if any ([`Carrier::attach`]).
+struct Pipe(Busy, Arc<Mutex<Option<OwnedFd>>>);
+
+/// As [`put`], with `file` going along with the first byte when there is one: the file is sent
+/// once some bytes went, and kept for the next try when none did.
+fn put_carrying(
+    fd: RawFd,
+    from: *const u8,
+    length: usize,
+    file: &Mutex<Option<OwnedFd>>,
+) -> Result<usize, i32> {
+    let mut file = locked(file);
+    let Some(carried) = file.as_ref() else {
+        drop(file);
+        return put(fd, from, length);
+    };
+    let mut part = libc::iovec {
+        iov_base: from.cast_mut().cast(),
+        iov_len: length,
+    };
+    // Room for the control message of one descriptor, aligned as the call wants it.
+    let mut control = [0u64; 8];
+    // SAFETY: plain arithmetic of the header's own size.
+    let room = unsafe { libc::CMSG_SPACE(std::mem::size_of::<libc::c_int>() as u32) } as usize;
+    // SAFETY: the structure is plain data, and zero is a valid value of it.
+    let mut message: libc::msghdr = unsafe { std::mem::zeroed() };
+    message.msg_iov = &mut part;
+    message.msg_iovlen = 1;
+    message.msg_control = control.as_mut_ptr().cast();
+    message.msg_controllen = room as _;
+    // SAFETY: the message names the control memory above, which has room for one header.
+    unsafe {
+        let header = libc::CMSG_FIRSTHDR(&message);
+        (*header).cmsg_level = libc::SOL_SOCKET;
+        (*header).cmsg_type = libc::SCM_RIGHTS;
+        (*header).cmsg_len = libc::CMSG_LEN(std::mem::size_of::<libc::c_int>() as u32) as _;
+        libc::CMSG_DATA(header)
+            .cast::<libc::c_int>()
+            .write_unaligned(carried.as_raw_fd());
+    }
+    // SAFETY: the bytes are the caller's, as many as said, and the message is built above.
+    let sent = checked(unsafe { libc::sendmsg(fd, &message, poll::SEND) });
+    if matches!(sent, Ok(count) if count > 0) {
+        // The other side has its own descriptor now, with the first byte that went.
+        *file = None;
+    }
+    sent
+}
 
 fn read_when(watch: &Arc<Watch>, link: Arc<Link>, to: usize, room: usize) -> io::Result<()> {
     let again = watch.clone();
@@ -694,17 +764,23 @@ fn read_when(watch: &Arc<Watch>, link: Arc<Link>, to: usize, room: usize) -> io:
     )
 }
 
-fn write_when(watch: &Arc<Watch>, link: Arc<Link>, from: usize, length: usize) -> io::Result<()> {
+fn write_when(
+    watch: &Arc<Watch>,
+    link: Arc<Link>,
+    from: usize,
+    length: usize,
+    file: Arc<Mutex<Option<OwnedFd>>>,
+) -> io::Result<()> {
     let again = watch.clone();
     watch.when(
         true,
         Box::new(move |ready| {
             let put = ready
-                .then(|| again.with(|fd| put(fd, from as *const u8, length)))
+                .then(|| again.with(|fd| put_carrying(fd, from as *const u8, length, &file)))
                 .flatten();
             match put {
                 Some(Err(poll::errno::EAGAIN | poll::errno::EINTR)) => {
-                    if write_when(&again, link.clone(), from, length).is_err() {
+                    if write_when(&again, link.clone(), from, length, file.clone()).is_err() {
                         link.went(0);
                     }
                 }
@@ -715,13 +791,91 @@ fn write_when(watch: &Arc<Watch>, link: Arc<Link>, from: usize, length: usize) -
     )
 }
 
+/// The kernel's `EPIPE`.
+const BROKEN_PIPE: i32 = 32;
+
+/// Room for the control message that carries one descriptor.
+#[repr(C, align(8))]
+struct Passing([u8; 64]);
+
+/// Sends `bytes` with the descriptor `passed` in one message over a Unix socket.
+fn pass(fd: RawFd, passed: RawFd, bytes: &[u8]) -> Result<usize, i32> {
+    let mut control = Passing([0; 64]);
+    let mut part = libc::iovec {
+        iov_base: bytes.as_ptr() as *mut _,
+        iov_len: bytes.len(),
+    };
+    const ONE: u32 = std::mem::size_of::<RawFd>() as u32;
+    // SAFETY: a message of zeros is an empty one.
+    let mut message: libc::msghdr = unsafe { std::mem::zeroed() };
+    message.msg_iov = &mut part;
+    message.msg_iovlen = 1;
+    message.msg_control = control.0.as_mut_ptr().cast();
+    // SAFETY: a sum of sizes.
+    message.msg_controllen = unsafe { libc::CMSG_SPACE(ONE) } as _;
+    // SAFETY: the room above holds one control message with one descriptor, which is what is
+    // written; the sizes are the system's own.
+    unsafe {
+        let head = libc::CMSG_FIRSTHDR(&message);
+        (*head).cmsg_level = libc::SOL_SOCKET;
+        (*head).cmsg_type = libc::SCM_RIGHTS;
+        (*head).cmsg_len = libc::CMSG_LEN(ONE) as _;
+        libc::CMSG_DATA(head)
+            .cast::<RawFd>()
+            .write_unaligned(passed);
+        checked(libc::sendmsg(fd, &message, poll::SEND))
+    }
+}
+
 impl Carrier for Pipe {
+    fn give(&self, link: &Arc<Link>, file: &File, bytes: &[u8]) -> Result<bool, i32> {
+        let watch = self.0.watch();
+        let passed = file.as_raw_fd();
+        match watch.with(|fd| pass(fd, passed, bytes)) {
+            // A message this short goes whole or not at all.
+            Some(Ok(_)) => Ok(true),
+            Some(Err(poll::errno::EAGAIN | poll::errno::EINTR)) => {
+                let link = link.clone();
+                (watch.when(true, Box::new(move |_| link.may_give()))).map_err(|_| BROKEN_PIPE)?;
+                Ok(false)
+            }
+            Some(Err(error)) => Err(error),
+            None => Err(BROKEN_PIPE),
+        }
+    }
+
     fn read(&self, link: &Arc<Link>, to: *mut u8, room: usize) -> Result<(), i32> {
         read_when(&self.0.watch(), link.clone(), to as usize, room).map_err(|_| 0)
     }
 
     fn write(&self, link: &Arc<Link>, from: *const u8, length: usize) -> Result<(), i32> {
-        write_when(&self.0.watch(), link.clone(), from as usize, length).map_err(|_| 0)
+        write_when(
+            &self.0.watch(),
+            link.clone(),
+            from as usize,
+            length,
+            self.1.clone(),
+        )
+        .map_err(|_| 0)
+    }
+
+    fn attach(&self, file: OwnedFd) -> bool {
+        // Only a Unix socket carries a descriptor.
+        let socket = self.0.with(|fd| {
+            // SAFETY: the structure is plain data, and zero is a valid value of it.
+            let mut address: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
+            let mut size = std::mem::size_of_val(&address) as libc::socklen_t;
+            // SAFETY: room for any address, as said.
+            let asked = unsafe {
+                libc::getsockname(fd, std::ptr::from_mut(&mut address).cast(), &mut size)
+            };
+            asked == 0 && i32::from(address.ss_family) == libc::AF_UNIX
+        });
+        if socket != Some(true) {
+            return false;
+        }
+        *locked(&self.1) = Some(file);
+        true
     }
 
     fn cancel(&self) {
@@ -730,6 +884,33 @@ impl Carrier for Pipe {
 
     fn close(&self) {
         self.0.close();
+    }
+}
+
+/// A connection over two pipes, each of which goes one way. No descriptor goes over a pipe.
+struct OneWay {
+    reads: Busy,
+    writes: Busy,
+}
+
+impl Carrier for OneWay {
+    fn read(&self, link: &Arc<Link>, to: *mut u8, room: usize) -> Result<(), i32> {
+        read_when(&self.reads.watch(), link.clone(), to as usize, room).map_err(|_| 0)
+    }
+
+    fn write(&self, link: &Arc<Link>, from: *const u8, length: usize) -> Result<(), i32> {
+        let (watch, none) = (self.writes.watch(), Arc::default());
+        write_when(&watch, link.clone(), from as usize, length, none).map_err(|_| 0)
+    }
+
+    fn cancel(&self) {
+        self.reads.cancel();
+        self.writes.cancel();
+    }
+
+    fn close(&self) {
+        self.reads.close();
+        self.writes.close();
     }
 }
 
@@ -743,14 +924,20 @@ fn listens_path(place: &str) -> Option<PathBuf> {
 /// to, and the host's service, which every file lets in. A socket left there by a process that is
 /// gone is taken over; one that somebody listens at is not.
 fn listens_socket(path: &Path) -> io::Result<OwnedFd> {
-    let (address, length) = socket_address(path)?;
     let bind = |fd: &OwnedFd| {
-        // SAFETY: an address as long as is said.
-        unsafe { libc::bind(fd.as_raw_fd(), std::ptr::from_ref(&address).cast(), length) }
+        named(path, |path| {
+            let (address, length) = socket_address(path)?;
+            // SAFETY: an address as long as is said.
+            let made =
+                unsafe { libc::bind(fd.as_raw_fd(), std::ptr::from_ref(&address).cast(), length) };
+            if made == -1 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        })
     };
     let fd = unix_socket(true)?;
-    if bind(&fd) == -1 {
-        let error = io::Error::last_os_error();
+    if let Err(error) = bind(&fd) {
         if error.raw_os_error() != Some(libc::EADDRINUSE) {
             return Err(error);
         }
@@ -761,9 +948,7 @@ fn listens_socket(path: &Path) -> io::Result<OwnedFd> {
             }
             _ => return Err(error),
         }
-        if bind(&fd) == -1 {
-            return Err(io::Error::last_os_error());
-        }
+        bind(&fd)?;
     }
     let c_path = CString::new(path.as_os_str().as_bytes())?;
     // SAFETY: the path ends with a zero, and the socket's file was just made.

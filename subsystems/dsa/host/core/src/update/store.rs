@@ -16,6 +16,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -311,6 +312,10 @@ pub struct ImageStore {
     /// The version of the image the package installed last brought with this DSA
     /// ([`ImageStore::knowing_package_image`]).
     package_image: Option<String>,
+    /// Rung each time the store's state was written ([`ImageStore::ring_on_change`]).
+    changed: Arc<crate::queue::Bells>,
+    /// Hears what other programs write there ([`ImageStore::hearing_other_programs`]).
+    others: Option<dsx_files::folder_watch::FolderWatch>,
 }
 
 fn store_error(what: &str, path: &Path, error: impl std::fmt::Display) -> UpdateError {
@@ -352,6 +357,8 @@ impl ImageStore {
             build,
             installed: None,
             package_image: None,
+            changed: Arc::default(),
+            others: None,
         };
         if !store.state_path().exists() {
             if !is_plain_name(&installed.version) {
@@ -537,7 +544,30 @@ impl ImageStore {
             .and_then(|()| file.sync_all())
             .map_err(|e| store_error("writing", &temporary, e))?;
         drop(file);
-        fs::rename(&temporary, &path).map_err(|e| store_error("replacing", &path, e))
+        fs::rename(&temporary, &path).map_err(|e| store_error("replacing", &path, e))?;
+        self.changed.ring();
+        Ok(())
+    }
+
+    /// Rings the bells of [`ring_on_change`](Self::ring_on_change) also when another program
+    /// changed the store, as `dsa android install-image` does while the service runs. Without
+    /// it only what this store writes itself is heard.
+    pub fn hearing_other_programs(mut self) -> ImageStore {
+        let changed = Arc::clone(&self.changed);
+        match dsx_files::folder_watch::FolderWatch::new(vec![self.root.clone()], move || {
+            changed.ring()
+        }) {
+            Ok(watch) => self.others = Some(watch),
+            Err(why) => eprintln!(
+                "update: an image installed by hand is noticed at the next start of Android: {why}"
+            ),
+        }
+        self
+    }
+
+    /// Rings `bell` each time what the store holds, or which image is current, changed.
+    pub fn ring_on_change(&self, bell: &crate::queue::Bell) {
+        self.changed.add(bell.clone());
     }
 
     /// Downloads `image`, checks every file, and makes it current on trial. Refuses an

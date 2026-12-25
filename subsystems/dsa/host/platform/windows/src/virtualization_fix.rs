@@ -9,7 +9,7 @@
 //!
 //! The changes:
 //!
-//! - Virtual Machine Platform: `DismEnableFeature` on the running Windows, with the features it
+//! - Windows Hypervisor Platform: `DismEnableFeature` on the running Windows, with the features it
 //!   needs (`EnableAll`), the way `Enable-WindowsOptionalFeature` does it. The DISM API never
 //!   restarts the computer itself; it only says a restart is needed.
 //! - `hypervisorlaunchtype`: the BCD WMI provider sets element `0x250000f0` of the boot entry
@@ -53,9 +53,9 @@ impl FixStep {
     /// change.
     pub fn for_cause(cause: VirtualizationCause) -> Option<FixStep> {
         match cause {
-            VirtualizationCause::FirmwareOff => None,
+            VirtualizationCause::FirmwareOff | VirtualizationCause::RestartPending => None,
             VirtualizationCause::PlatformFeatureOff => Some(FixStep::EnableFeature {
-                // Virtual Machine Platform, which DSA asks for, not Hyper-V's own hypervisor.
+                // Windows Hypervisor Platform, which DSA asks for, not Hyper-V's own hypervisor.
                 name: HYPERVISOR_FEATURES[0],
                 enable_all: true,
             }),
@@ -166,6 +166,17 @@ pub fn run(
     let result = outcome(&results);
     lines.push(log_line(&results, result));
     finish(lines, result)
+}
+
+/// `DismStateInstallPending`: the feature is turned on, and works once the computer restarts.
+#[cfg(windows)]
+const FEATURE_INSTALL_PENDING: i32 = 5;
+
+/// Whether Windows says that the optional feature `name` is turned on and waits for a restart.
+/// It asks DISM, which only an administrator or the system may.
+#[cfg(windows)]
+pub fn feature_waits_for_restart(name: &str) -> Result<bool, String> {
+    dism::feature_state(name).map(|state| state == FEATURE_INSTALL_PENDING)
 }
 
 /// Makes the change `step`. Returns notes for the log, or why it failed.
@@ -280,8 +291,19 @@ mod dism {
         *const c_void,
         *const c_void,
     ) -> i32;
+    type GetFeatureInfo =
+        unsafe extern "system" fn(u32, *const u16, *const u16, i32, *mut *mut FeatureInfo) -> i32;
+    type Delete = unsafe extern "system" fn(*mut c_void) -> i32;
     type CloseSession = unsafe extern "system" fn(u32) -> i32;
     type Shutdown = unsafe extern "system" fn() -> i32;
+    /// The start of `DismFeatureInfo`, which dismapi.h lays out without gaps.
+    #[repr(C, packed)]
+    struct FeatureInfo {
+        name: *const u16,
+        /// `DismPackageFeatureState`.
+        state: i32,
+    }
+
     /// What GetProcAddress gives, before it is turned into the export's own type.
     type Farproc = unsafe extern "system" fn() -> isize;
 
@@ -289,9 +311,95 @@ mod dism {
         text.encode_utf16().chain(std::iter::once(0)).collect()
     }
 
+    /// Held by who uses the DISM API: it is started once for a process, and a second start of it
+    /// is refused.
+    static IN_USE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     /// Turns on the optional feature `name` of the running Windows, with the features it needs
     /// when `enable_all`. Returns whether a restart is needed for it to take effect.
     pub(super) fn enable_feature(name: &str, enable_all: bool) -> Result<bool, String> {
+        on_running_windows(|session, find| {
+            // SAFETY: the export of that name, whose signature is the one dismapi.h declares.
+            let enable = unsafe {
+                std::mem::transmute::<Farproc, EnableFeature>(find(b"DismEnableFeature\0")?)
+            };
+            let feature = wide(name);
+            // SAFETY: an open session, a NUL-terminated feature name, no sources, no cancel
+            // event and no progress callback.
+            let enabled = unsafe {
+                enable(
+                    session,
+                    feature.as_ptr(),
+                    std::ptr::null(),
+                    PACKAGE_NONE,
+                    0,
+                    std::ptr::null(),
+                    0,
+                    i32::from(enable_all),
+                    std::ptr::null_mut(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                )
+            };
+            if enabled < 0 {
+                Err(format!(
+                    "DismEnableFeature {name} failed (0x{:08x}); DISM's own log, \
+                     %WINDIR%\\Logs\\DISM\\dism.log, says more",
+                    enabled as u32
+                ))
+            } else {
+                Ok(enabled == REBOOT_REQUIRED)
+            }
+        })
+    }
+
+    /// The state of the optional feature `name` of the running Windows
+    /// (`DismPackageFeatureState`).
+    pub(super) fn feature_state(name: &str) -> Result<i32, String> {
+        on_running_windows(|session, find| {
+            // SAFETY: the exports of those names, whose signatures are the ones dismapi.h declares.
+            let (info_of, delete) = unsafe {
+                (
+                    std::mem::transmute::<Farproc, GetFeatureInfo>(find(b"DismGetFeatureInfo\0")?),
+                    std::mem::transmute::<Farproc, Delete>(find(b"DismDelete\0")?),
+                )
+            };
+            let feature = wide(name);
+            let mut info: *mut FeatureInfo = std::ptr::null_mut();
+            // SAFETY: an open session, a NUL-terminated feature name, no package, and a place for
+            // the answer.
+            let answer = unsafe {
+                info_of(
+                    session,
+                    feature.as_ptr(),
+                    std::ptr::null(),
+                    PACKAGE_NONE,
+                    &mut info,
+                )
+            };
+            if answer < 0 || info.is_null() {
+                return Err(format!(
+                    "DismGetFeatureInfo {name} failed (0x{:08x})",
+                    answer as u32
+                ));
+            }
+            // SAFETY: DISM's own structure, read once and then given back.
+            unsafe {
+                let state = (*info).state;
+                delete(info.cast());
+                Ok(state)
+            }
+        })
+    }
+
+    /// Finds an export of the DISM API by its NUL-terminated name.
+    type Find<'a> = &'a dyn Fn(&[u8]) -> Result<Farproc, String>;
+
+    /// Runs `act` with a session on the running Windows.
+    fn on_running_windows<T>(
+        act: impl FnOnce(u32, Find<'_>) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let _turn = IN_USE.lock().unwrap_or_else(|held| held.into_inner());
         let library = wide("dismapi.dll");
         // SAFETY: a NUL-terminated name, looked up in System32 only.
         let module = unsafe {
@@ -319,11 +427,10 @@ mod dism {
         let result = (|| {
             // SAFETY: each pointer is the export of that name, whose signature is the one
             // dismapi.h declares and the type it is turned into.
-            let (initialize, open, enable, close, shutdown) = unsafe {
+            let (initialize, open, close, shutdown) = unsafe {
                 (
                     std::mem::transmute::<Farproc, Initialize>(find(b"DismInitialize\0")?),
                     std::mem::transmute::<Farproc, OpenSession>(find(b"DismOpenSession\0")?),
-                    std::mem::transmute::<Farproc, EnableFeature>(find(b"DismEnableFeature\0")?),
                     std::mem::transmute::<Farproc, CloseSession>(find(b"DismCloseSession\0")?),
                     std::mem::transmute::<Farproc, Shutdown>(find(b"DismShutdown\0")?),
                 )
@@ -351,35 +458,10 @@ mod dism {
                     opened as u32
                 ))
             } else {
-                let feature = wide(name);
-                // SAFETY: an open session, a NUL-terminated feature name, no sources, no cancel
-                // event and no progress callback.
-                let enabled = unsafe {
-                    enable(
-                        session,
-                        feature.as_ptr(),
-                        std::ptr::null(),
-                        PACKAGE_NONE,
-                        0,
-                        std::ptr::null(),
-                        0,
-                        i32::from(enable_all),
-                        std::ptr::null_mut(),
-                        std::ptr::null(),
-                        std::ptr::null(),
-                    )
-                };
+                let answer = act(session, &find);
                 // SAFETY: the session opened above, closed once.
                 unsafe { close(session) };
-                if enabled < 0 {
-                    Err(format!(
-                        "DismEnableFeature {name} failed (0x{:08x}); DISM's own log, \
-                         %WINDIR%\\Logs\\DISM\\dism.log, says more",
-                        enabled as u32
-                    ))
-                } else {
-                    Ok(enabled == REBOOT_REQUIRED)
-                }
+                answer
             };
             // SAFETY: matches the DismInitialize above, after the session is closed.
             unsafe { shutdown() };

@@ -11,6 +11,8 @@
 #[cfg_attr(target_os = "linux", path = "contain.linux.rs")]
 #[cfg_attr(target_os = "macos", path = "contain.macos.rs")]
 pub(crate) mod host;
+#[cfg(target_os = "linux")]
+pub use host::KERNEL_MEMORY;
 
 use std::fs::File;
 use std::io::Result;
@@ -56,10 +58,18 @@ impl Container {
         self.0.admit(folder, host::Right::Write)
     }
 
-    /// Lets programs inside connect to the Unix sockets of the host's programs at `place` or below
-    /// it, and to no others but the host's resolver's. To be let into a folder is not to be let
-    /// connect there.
-    #[cfg(target_os = "macos")]
+    /// Says that the guest processes of the kernel started inside run `program`. A thread of a
+    /// process that runs it, and no other, can be given a debugger's breakpoints from then on:
+    /// Linux gives them only from outside the container, and this program does it. On the other
+    /// hosts the kernel's process gives them itself, and nothing is asked of the container.
+    pub fn guests_run(&self, program: &Path) -> Result<()> {
+        self.0.guests_run(program)
+    }
+
+    /// Lets programs inside connect to the host's program at the Unix socket `place`. To be let into
+    /// a folder is not to be let connect there on macOS, and on Linux the socket is not there at all
+    /// before. A named pipe of Windows says itself which container it lets in.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub fn admit_connecting(&self, place: &Path) -> Result<()> {
         self.0.admit_connecting(place)
     }
@@ -126,7 +136,9 @@ impl Container {
 }
 
 /// Ends this process when the program that started it in a container ends, on a host that ends
-/// no program with another by itself (macOS). A program not started in a container goes on.
+/// no program with another by itself (macOS), and lets this process into and out of the folders
+/// the container is let into and out of while it runs. A program not started in a container goes
+/// on.
 #[cfg(target_os = "macos")]
 pub fn follow_starter() -> Result<()> {
     host::follow_starter()
@@ -146,8 +158,22 @@ pub struct Reachable {
     _rule: host::Reachable,
 }
 
+/// What a program of the user's shares of their session with the container that the host's
+/// service runs for them ([`Container::open_for`]): the desktop's proxy settings, which only the
+/// session's own programs can read. They are kept for as long as this is, and follow the desktop.
+#[cfg(target_os = "linux")]
+pub struct SharedSession {
+    _shared: host::SharedSession,
+}
+
+/// Shares this program's session with the container `name` ([`SharedSession`]).
+#[cfg(target_os = "linux")]
+pub fn share_session(name: &str) -> Result<SharedSession> {
+    host::share_session(name).map(|shared| SharedSession { _shared: shared })
+}
+
 /// A program running inside a container.
-pub struct Contained(host::Contained);
+pub struct Contained(pub(crate) host::Contained);
 
 impl Contained {
     /// Waits for the program to end and gives the code it ended with.
@@ -155,8 +181,8 @@ impl Contained {
         self.0.wait()
     }
 
-    /// The number the host knows the program's process by. No other process has it while this
-    /// is kept, also once the program has ended.
+    /// The number the host knows the program's own process by, which its connections to the
+    /// host's programs come from. No other process has it while the program runs.
     pub fn id(&self) -> u32 {
         self.0.id()
     }

@@ -16,6 +16,7 @@ DXG_CONFIG = Path(__file__).with_name("dxg.config")
 DEBUG_CONFIG = Path(__file__).with_name("android-debug.config")
 PROFILE_CONFIG = Path(__file__).with_name("android-memory-profile.config")
 PATCHES = Path(__file__).with_name("patches")
+HOSTED_ARCH = Path(__file__).resolve().parents[2] / "dsx" / "kernel" / "linux" / "arch" / "hosted"
 BUILD = Path(__file__).with_name("build.sh")
 APPLY = Path(__file__).with_name("apply-patches.sh")
 
@@ -34,11 +35,115 @@ class AndroidKernelConfigTests(unittest.TestCase):
                        "VIRT_WIFI", "VIRTIO_NET", "HYPERV_NET"]:
             self.assertNotIn(f"CONFIG_{device}=y", options)
 
+    def test_nfr1_the_kernel_that_is_a_host_process_keeps_no_second_copy_of_memory_in_zram(self):
+        # Its memory is the host's, which the host compresses and pages out; the image's mount
+        # table for this kernel has no swap either (fstab.dsa_hosted).
+        options = fragment_lines(HOSTED_CONFIG)
+        for option in ["SWAP", "ZRAM", "ZSMALLOC", "ZSWAP"]:
+            self.assertNotIn(f"CONFIG_{option}=y", options)
+
+    def test_fr14_the_kernel_that_is_a_host_process_keeps_data_as_it_was_until_an_update_boots(self):
+        # /data's entry says checkpoint=block: fs_mgr lays dm-bow over the partition while an
+        # update is on trial, and leaves /data unmounted when the target is missing.
+        options = fragment_lines(HOSTED_CONFIG)
+        for option in ["CONFIG_BLK_DEV_DM=y", "CONFIG_DM_BOW=y"]:
+            self.assertIn(option, options)
+
+    def test_nfr5_the_kernel_that_is_a_host_process_has_no_option_of_the_kernels_made_to_be_tested(self):
+        # Such an option adds files that a program can write to, or work as the kernel starts. The
+        # test kernels name them in options of their own.
+        linux = HOSTED_ARCH.parents[1]
+        for path in [HOSTED_CONFIG, linux / "macos" / "macos.config", *sorted((HOSTED_ARCH / "configs").iterdir())]:
+            found = [line for line in fragment_lines(path) if re.match(r"^CONFIG_HOSTED_TEST_\w+=", line)]
+            self.assertEqual(found, [], path.name)
+        # None comes on by itself, or with another option.
+        options = re.split(r"^config ", (HOSTED_ARCH / "Kconfig").read_text(), flags=re.M)[1:]
+        tests = [option for option in options if option.startswith("HOSTED_TEST_")]
+        self.assertTrue(any(option.startswith("HOSTED_TEST_DATA_CALLS\n") for option in tests))
+        for option in tests:
+            self.assertNotRegex(option, r"(?m)^\s+(default|def_bool)\b", option.split("\n")[0])
+        for option in options:
+            self.assertNotRegex(option, r"(?m)^\s+(select|imply) HOSTED_TEST_", option.split("\n")[0])
+
+    def test_fr35_the_kernel_that_is_a_host_process_checks_the_verified_partitions(self):
+        # odm keeps dm-verity in the table this kernel boots with, so first stage init checks the
+        # verified boot data the host passed (vbmeta and its chain) and sets up its hashtree.
+        options = fragment_lines(HOSTED_CONFIG)
+        for option in ["CONFIG_BLK_DEV_DM=y", "CONFIG_DM_VERITY=y", "CONFIG_DM_VERITY_FEC=y",
+                       "CONFIG_CRYPTO_SHA256=y"]:
+            self.assertIn(option, options)
+
+    def test_fr54_the_kernel_that_is_a_host_process_has_the_cpusets_android_mounts(self):
+        # cgroups.json mounts cpuset in the old form at /dev/cpuset; the groups list the
+        # kernel's processors, each a thread of the host that runs on the host's processors.
+        options = fragment_lines(HOSTED_CONFIG)
+        self.assertIn("CONFIG_CPUSETS_V1=y", options)
+
     def test_pr3_the_kernel_that_is_a_host_process_has_the_fences_the_vulkan_driver_signals(self):
         # Without the device a fence cannot be exported, and SurfaceFlinger waits for the GPU.
         options = fragment_lines(HOSTED_CONFIG)
         self.assertIn("CONFIG_SYNC_FILE=y", options)
         self.assertIn("CONFIG_HOSTED_FENCE=y", options)
+
+    def test_fr32_the_kernel_that_is_a_host_process_finds_the_partitions_of_its_disks(self):
+        # The system's and the user's disk have theirs on the command line. The disk of the
+        # add-ons the user installed has a GPT: Android finds dsa_addons and each image by name.
+        options = fragment_lines(HOSTED_CONFIG)
+        for option in ["CONFIG_CMDLINE_PARTITION=y", "CONFIG_EFI_PARTITION=y"]:
+            self.assertIn(option, options)
+
+    def test_fr34_the_kernel_that_is_a_host_process_hides_su_from_who_may_not_ask(self):
+        # The guard is built in, and starts: a security module CONFIG_LSM does not name never
+        # does. It answers before SELinux, so a hidden su is a missing file, not a denial.
+        options = fragment_lines(HOSTED_CONFIG)
+        self.assertIn("CONFIG_HOSTED_SU_GUARD=y", options)
+        self.assertIn("CONFIG_SECURITYFS=y", options)
+        modules = next(line for line in options if line.startswith("CONFIG_LSM="))
+        self.assertEqual(modules, 'CONFIG_LSM="dsa_su,selinux"')
+
+    def test_fr34_the_hosted_kernels_su_guard_answers_every_way_to_find_su(self):
+        guard = (HOSTED_ARCH / "security" / "su_guard.c").read_text()
+        for hook in ["inode_permission", "inode_getattr", "file_open", "bprm_creds_for_exec"]:
+            self.assertIn(f"LSM_HOOK_INIT({hook}, ", guard)
+        self.assertIn("answer = -ENOENT;", guard)
+        # Off, or with nobody allowed, it is hidden from all.
+        self.assertIn("if (!state->enabled)\n\t\treturn false;", guard)
+        # What the image's init script and the control daemon write, and where.
+        self.assertIn('securityfs_create_dir("dsa_su", NULL)', guard)
+        self.assertIn('securityfs_create_file("control", 0200,', guard)
+        for command in ["path", "allow", "enable", "disable", "reset"]:
+            self.assertIn(f'!strcmp(command, "{command}")', guard)
+        # Its folder is part of the build, and it has a place in each hook's table: the kernel
+        # stops as it starts on a module it does not count.
+        self.assertIn(" security/", (HOSTED_ARCH / "Kbuild").read_text())
+        self.assertIn("obj-$(CONFIG_HOSTED_SU_GUARD) += su_guard.o",
+                      (HOSTED_ARCH / "security" / "Makefile").read_text())
+        count = (HOSTED_ARCH / "include" / "linux" / "lsm_count.h").read_text()
+        self.assertIn("#include_next <linux/lsm_count.h>", count)
+        self.assertIn("#define CAPABILITIES_ENABLED 1, 1,", count)
+
+    def test_fr10_the_hosted_kernel_rests_androids_programs_when_the_host_asks(self):
+        # The host's order comes as an interrupt, and the kernel's own freezer of control groups
+        # carries it out, for each group at the top.
+        irq = (HOSTED_ARCH / "kernel" / "irq.c").read_text()
+        self.assertIn("HOSTED_IRQ_FREEZE", irq)
+        self.assertIn("hosted_freeze_interrupt();", irq)
+        self.assertIn("obj-$(CONFIG_CGROUPS) += freeze.o",
+                      (HOSTED_ARCH / "kernel" / "Makefile").read_text())
+        freezer = (HOSTED_ARCH / "kernel" / "freeze.c").read_text()
+        self.assertIn("cgroup_freeze(child->cgroup, freeze);", freezer)
+
+    def test_fr44_the_hosted_kernel_tells_the_host_what_each_process_is_to_the_user(self):
+        # Android writes oom_score_adj whenever a process's state changes, and the kernel hears of
+        # each write: nothing looks at the processes in between.
+        self.assertIn("CONFIG_HOSTED_PROCESS_STATES=y", fragment_lines(HOSTED_CONFIG))
+        self.assertIn("obj-$(CONFIG_HOSTED_PROCESS_STATES) += state.o",
+                      (HOSTED_ARCH / "mm" / "Makefile").read_text())
+        state = (HOSTED_ARCH / "mm" / "state.c").read_text()
+        self.assertIn("register_trace_oom_score_adj_update(score_changed, NULL)", state)
+        # Android's ProcessList: PERCEPTIBLE_APP_ADJ and CACHED_APP_MIN_ADJ.
+        self.assertIn("#define NOTICED_MOST\t200", state)
+        self.assertIn("#define CACHED_LEAST\t900", state)
 
     def test_nfr5_the_debug_fragment_has_the_memory_checks_and_only_an_opt_in_merges_it(self):
         debug = fragment_lines(DEBUG_CONFIG)
@@ -71,6 +176,17 @@ class AndroidKernelConfigTests(unittest.TestCase):
         self.assertIn("case ASHMEM_GET_SIZE:", patch)
         self.assertIn(".unlocked_ioctl\t= shmem_file_ioctl,", patch)
         self.assertIn("config MEMFD_ASHMEM_SHIM", patch)
+
+    def test_fr1_memfds_of_the_hosted_kernel_answer_the_ashmem_ioctls_too(self):
+        # The kernel that runs as a host process has no ashmem driver either: without this,
+        # Android 16's system_server stops with "Failed to create ashmem".
+        self.assertIn("CONFIG_HOSTED_MEMFD_ASHMEM=y", fragment_lines(HOSTED_CONFIG))
+        arch = Path(__file__).resolve().parents[2] / "dsx/kernel/linux/arch/hosted"
+        self.assertIn("config HOSTED_MEMFD_ASHMEM", (arch / "Kconfig").read_text())
+        self.assertIn("#define sys_ioctl hosted_sys_ioctl", (arch / "kernel/syscall_table.c").read_text())
+        source = (arch / "kernel/memfd_ashmem.c").read_text()
+        self.assertIn("case ASHMEM_GET_SIZE:", source)
+        self.assertIn("security_file_ioctl(", source)
 
     def test_fr1_the_arm64_hyper_v_initcall_returns_where_there_is_no_hyper_v(self):
         # The WSL kernel moved Hyper-V detection to hyperv_early_init() and left hyperv_init()

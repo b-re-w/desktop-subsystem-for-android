@@ -44,6 +44,12 @@
 #endif
 #define FIRST_USER_ADDRESS	0UL
 
+/* x86-64 has flags of mmap that say where a mapping goes (mm/places_x86_64.c). */
+#ifndef CONFIG_HOSTED_ARM64
+#define HAVE_ARCH_UNMAPPED_AREA
+#define HAVE_ARCH_UNMAPPED_AREA_TOPDOWN
+#endif
+
 /* A page's entry: the page frame number above the low twelve bits, which are these. */
 #define _PAGE_PRESENT		(_AC(1, UL) << 0)
 #define _PAGE_WRITE		(_AC(1, UL) << 1)
@@ -289,6 +295,17 @@ static inline pmd_t pmd_mkinvalid(pmd_t pmd)
 static inline int pmd_write(pmd_t pmd)		{ return pte_write(pmd_pte(pmd)); }
 #define pmd_dirty pmd_dirty
 static inline int pmd_dirty(pmd_t pmd)		{ return pte_dirty(pmd_pte(pmd)); }
+/*
+ * A page the kernel holds for a device or for a call the host makes with its address
+ * (pin_user_pages) is in use for as long: it does not grow old, so the process keeps it attached.
+ */
+#define __HAVE_ARCH_PTEP_TEST_AND_CLEAR_YOUNG
+int ptep_test_and_clear_young(struct vm_area_struct *vma, unsigned long address, pte_t *ptep);
+#ifdef CONFIG_TRANSPARENT_HUGEPAGE
+#define __HAVE_ARCH_PMDP_TEST_AND_CLEAR_YOUNG
+int pmdp_test_and_clear_young(struct vm_area_struct *vma, unsigned long address, pmd_t *pmdp);
+#endif
+
 #define pmd_young pmd_young
 static inline int pmd_young(pmd_t pmd)		{ return pte_young(pmd_pte(pmd)); }
 static inline pmd_t pmd_mkold(pmd_t pmd)	{ return pte_pmd(pte_mkold(pmd_pte(pmd))); }

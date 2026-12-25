@@ -4,8 +4,8 @@
 //! A named memory entry is a piece of memory with a port that names it. Whoever holds a send
 //! right to the port maps the same pages, so the kernel's process and a guest process share
 //! memory through it, and the right is all that is handed over. The process that makes an entry
-//! "ledger tagged" owns its pages: the host counts them in that process's footprint, once,
-//! however many processes map them. Pages nobody touched take no memory.
+//! "ledger tagged" owns its pages, until another takes them over ([`own`]): the host counts them in
+//! that process's footprint, once, however many processes map them. Pages nobody touched take no memory.
 
 use std::io::{Error, ErrorKind, Result};
 
@@ -59,7 +59,11 @@ extern "C" {
         inheritance: u32,
     ) -> i32;
     fn mach_port_deallocate(task: Port, name: Port) -> i32;
+    fn mach_memory_entry_ownership(entry: Port, owner: Port, tag: i32, flags: i32) -> i32;
 }
+
+/// `VM_LEDGER_TAG_DEFAULT`: the pages count in the footprint of the task that owns them.
+const LEDGER_TAG_DEFAULT: i32 = 1;
 
 /// This process's own task.
 fn task() -> Port {
@@ -113,6 +117,17 @@ pub(crate) fn make_entry(len: u64, run: bool) -> Result<Port> {
     Ok(entry)
 }
 
+/// Has this process own the pages of `entry`, which another process made with [`make_entry`]: the
+/// host counts them in this one's footprint from now on, also those the other touches. Any process
+/// that holds such an entry may take it for itself.
+pub(crate) fn own(entry: Port) -> Result<()> {
+    // SAFETY: plain values; a port that names no such entry makes the call fail.
+    match unsafe { mach_memory_entry_ownership(entry, task(), LEDGER_TAG_DEFAULT, 0) } {
+        KERN_SUCCESS => Ok(()),
+        code => Err(failed("mach_memory_entry_ownership", code)),
+    }
+}
+
 /// Makes entries for `len` bytes, each [`ENTRY`] bytes but the last, which has the rest.
 pub(crate) fn make_entries(len: u64, run: bool) -> Result<Vec<Port>> {
     let mut entries = Vec::new();
@@ -164,6 +179,38 @@ pub(crate) unsafe fn map_at(
     };
     if code != KERN_SUCCESS {
         return Err(failed("mach_vm_map", code));
+    }
+    Ok(())
+}
+
+/// Maps the `len` bytes of `file`, a descriptor of this process's, from byte `from` at `at`, in
+/// place of what this process had there, shared with every other mapping of the file, to be used
+/// as `access` says.
+///
+/// # Safety
+///
+/// The `len` bytes at `at` are the caller's to replace.
+pub(crate) unsafe fn file_at(
+    at: *mut u8,
+    file: u32,
+    from: u64,
+    len: u64,
+    access: i32,
+) -> Result<()> {
+    // SAFETY: the caller's contract; a value that is no descriptor of a file makes the call fail.
+    // The access bits are the same as the ones above.
+    let mapped = unsafe {
+        libc::mmap(
+            at.cast(),
+            len as usize,
+            access,
+            libc::MAP_SHARED | libc::MAP_FIXED,
+            file as libc::c_int,
+            from as libc::off_t,
+        )
+    };
+    if mapped == libc::MAP_FAILED {
+        return Err(Error::last_os_error());
     }
     Ok(())
 }
@@ -288,10 +335,16 @@ pub(crate) unsafe fn nothing_at(at: *mut u8, len: u64) -> Result<()> {
     Ok(())
 }
 
-/// Gives the host the `len` bytes of whole host pages at `at` back: they read as zeros, take no
-/// memory and are out of their owner's footprint until [`reuse`]. They are zeroed first, as the
-/// host does not say what a page it took back holds. A host that refuses to zero them itself has
-/// zeros written.
+/// Has the host drop what is in the `len` bytes of whole host pages at `at`: they read as zeros,
+/// and the host takes their memory as soon as something else needs it, without writing it
+/// anywhere first. Until it does, the pages are in its memory and count in their owner's
+/// footprint. They are zeroed first, as the host does not say what a page it took back holds. A
+/// host that refuses to zero them itself has zeros written.
+///
+/// `MADV_FREE_REUSABLE`, which would take them out of the footprint at once, does nothing and
+/// reports success for memory whose pages are counted for the task that owns them
+/// ([`LEDGER_TAGGED`]). Memory that is one mapping of its own goes back at once when the mapping
+/// does ([`own_page`]).
 ///
 /// # Safety
 ///
@@ -310,21 +363,40 @@ pub(crate) unsafe fn give_back(at: *mut u8, len: u64) -> Result<()> {
         }
     }
     // SAFETY: the caller's contract; the pages are zeros, which the host may drop.
-    if unsafe { libc::madvise(at.cast(), len as usize, libc::MADV_FREE_REUSABLE) } != 0 {
+    if unsafe { libc::madvise(at.cast(), len as usize, libc::MADV_FREE) } != 0 {
         return Err(Error::last_os_error());
     }
     Ok(())
 }
 
-/// Has the `len` bytes of whole host pages at `at`, which [`give_back`] gave back, count in their
-/// owner's footprint again, before anything is written to them. What is in them stays.
+/// Has the host page at `at`, the page number `page` of a range of such pages, be memory of this
+/// process's own that nothing has touched, in place of what was there. The host does both as one:
+/// who reads the page meanwhile reads what was there or zeros.
+///
+/// The host frees the pages of anonymous memory only with the last mapping of the object they are
+/// in, and the pages it maps at once or next to each other are one object. So each page is mapped by
+/// itself, and tagged unlike its neighbours, which keeps the host from joining them: mapping it
+/// again frees the memory in it there and then.
 ///
 /// # Safety
 ///
-/// The `len` bytes at `at` are mapped memory.
-pub(crate) unsafe fn reuse(at: *mut u8, len: u64) -> Result<()> {
-    // SAFETY: the caller's contract; the call changes how the pages are counted, nothing else.
-    if unsafe { libc::madvise(at.cast(), len as usize, libc::MADV_FREE_REUSE) } != 0 {
+/// The host page at `at` is the caller's to replace.
+pub(crate) unsafe fn own_page(at: *mut u8, page: u64) -> Result<()> {
+    /// The first of the tags the host leaves to programs (`VM_MEMORY_APPLICATION_SPECIFIC_1`).
+    const TAG: libc::c_int = 240;
+    let tag = (TAG + (page % 2) as libc::c_int) << 24;
+    // SAFETY: the caller's contract. For memory of no file the descriptor is the mapping's tag.
+    let made = unsafe {
+        libc::mmap(
+            at.cast(),
+            host_page() as usize,
+            libc::PROT_READ | libc::PROT_WRITE,
+            libc::MAP_PRIVATE | libc::MAP_ANON | libc::MAP_FIXED,
+            tag,
+            0,
+        )
+    };
+    if made == libc::MAP_FAILED {
         return Err(Error::last_os_error());
     }
     Ok(())

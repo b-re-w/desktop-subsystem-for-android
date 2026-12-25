@@ -6,7 +6,7 @@ use std::io::{Error, ErrorKind, Result};
 use std::os::windows::io::AsRawHandle;
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED, HANDLE};
 use windows_sys::Win32::System::Memory::{
-    CreateFileMappingW, MapViewOfFile, UnmapViewOfFile, VirtualQuery, FILE_MAP_READ,
+    CreateFileMappingW, MapViewOfFile, UnmapViewOfFile, VirtualQuery, VirtualUnlock, FILE_MAP_READ,
     FILE_MAP_WRITE, MEMORY_BASIC_INFORMATION, MEMORY_MAPPED_VIEW_ADDRESS, PAGE_READONLY,
     PAGE_READWRITE,
 };
@@ -126,6 +126,14 @@ impl View {
 
     pub(crate) fn len(&self) -> u64 {
         self.len
+    }
+
+    /// Has this process hold none of the view's pages, which stay shown.
+    pub(crate) fn rest(&self) {
+        // Unlocking pages that are not locked takes them out of the process's working set. The
+        // call then says they were not locked, which is no failure here.
+        // SAFETY: the range is this value's view, whose pages keep their contents.
+        unsafe { VirtualUnlock(self.base.cast(), self.len as usize) };
     }
 }
 

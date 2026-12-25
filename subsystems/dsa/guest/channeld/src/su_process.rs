@@ -7,7 +7,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{Command, Stdio};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use crate::su_wire::{self, Frame};
@@ -73,9 +73,9 @@ fn pump_output(
     });
 }
 
-/// Whether the child `pid` has ended, leaving it unreaped so its process ID (and the process
+/// Waits until the child `pid` has ended, leaving it unreaped so its process ID (and the process
 /// group it leads) cannot be taken by another process yet.
-fn exited(pid: u32) -> io::Result<bool> {
+fn ended(pid: u32) -> io::Result<()> {
     // SAFETY: zero is a valid siginfo_t, and waitid writes at most one into it.
     let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
     loop {
@@ -85,18 +85,35 @@ fn exited(pid: u32) -> io::Result<bool> {
                 libc::P_PID,
                 pid as libc::id_t,
                 &mut info,
-                libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+                libc::WEXITED | libc::WNOWAIT,
             )
         };
         if result == 0 {
-            // The kernel leaves si_signo 0 when the child has not ended, and sets SIGCHLD
-            // when it has.
-            return Ok(info.si_signo == libc::SIGCHLD);
+            return Ok(());
         }
         let error = io::Error::last_os_error();
         if error.kind() != io::ErrorKind::Interrupted {
             return Err(error);
         }
+    }
+}
+
+/// The process group an approved shell leads, by its number, until the shell is reaped.
+struct Group(Mutex<Option<libc::pid_t>>);
+
+impl Group {
+    /// Ends every process of the group. Once the shell is reaped its number may name others, and
+    /// this does nothing.
+    fn end(&self) {
+        if let Some(leader) = *self.leader() {
+            // SAFETY: the negative PID addresses the process group created by setsid, whose number
+            // is the shell's until it is reaped.
+            unsafe { libc::kill(-leader, libc::SIGKILL) };
+        }
+    }
+
+    fn leader(&self) -> MutexGuard<'_, Option<libc::pid_t>> {
+        self.0.lock().unwrap_or_else(|held| held.into_inner())
     }
 }
 
@@ -240,7 +257,8 @@ fn run_shell(
             );
             (Box::new(child.stdin.take().unwrap()), 2)
         };
-    let (disconnected, connection) = mpsc::channel();
+    let group = Arc::new(Group(Mutex::new(Some(child.id() as libc::pid_t))));
+    let of_caller = Arc::clone(&group);
     std::thread::spawn(move || {
         let mut input = Some(input);
         loop {
@@ -262,43 +280,25 @@ fn run_shell(
                     }
                     input = None;
                 }
-                _ => {
-                    let _ = disconnected.send(());
-                    break;
-                }
+                _ => break,
             }
         }
+        // The caller went away. What the shell runs ends with it, so that nothing keeps running
+        // without a client. After the shell ended by itself, there is nothing left to end.
+        of_caller.end();
     });
-    let status = loop {
-        match exited(child.id()) {
-            Ok(true) => {
-                // Root lasts only as long as the approved command: whatever the shell left
-                // running in its session (a command sent to the background, a daemon that did
-                // not start a session of its own) ends with it. The shell is not reaped yet, so
-                // its process group's ID still names this group and no other.
-                // SAFETY: the negative PID addresses the process group created by setsid.
-                unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL) };
-                break child.wait()?;
-            }
-            Ok(false) => {}
-            Err(error) => {
-                // SAFETY: the negative PID addresses the process group created by setsid.
-                unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL) };
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(error);
-            }
-        }
-        if connection.try_recv().is_ok() {
-            // The shell created a session of its own. Stop its children as well when the
-            // caller goes away, so they do not keep running without a client.
-            // SAFETY: the negative PID addresses the process group created by setsid.
-            unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL) };
-            let _ = child.kill();
-            break child.wait()?;
-        }
-        std::thread::sleep(Duration::from_millis(20));
+    let waited = ended(child.id());
+    // Root lasts only as long as the approved command: whatever the shell left running in its
+    // session (a command sent to the background, a daemon that did not start a session of its own)
+    // ends with it. The shell is not reaped yet, so its process group's ID still names this group
+    // and no other.
+    group.end();
+    let status = {
+        let mut leader = group.leader();
+        *leader = None;
+        child.wait()?
     };
+    waited?;
     let deadline = Instant::now() + Duration::from_secs(2);
     for _ in 0..output_count {
         if finished
@@ -406,6 +406,37 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    #[test]
+    fn fr35_an_open_root_shell_sleeps_and_ends_with_its_caller() {
+        let (client, server) = UnixStream::pair().unwrap();
+        let (tell, told) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            // SAFETY: it takes nothing and gives the calling thread's ID.
+            tell.send(unsafe { libc::syscall(libc::SYS_gettid) })
+                .unwrap();
+            run_shell(server, Some("sleep 300".into()), false, 0, 0, "/bin/sh")
+        });
+        let thread = told.recv().unwrap();
+        let sleeps = || -> u64 {
+            std::fs::read_to_string(format!("/proc/self/task/{thread}/status"))
+                .unwrap()
+                .lines()
+                .find_map(|line| line.strip_prefix("voluntary_ctxt_switches:"))
+                .and_then(|count| count.trim().parse().ok())
+                .unwrap()
+        };
+        // The shell has started by then, and the thread waits for it.
+        std::thread::sleep(Duration::from_secs(1));
+        let before = sleeps();
+        std::thread::sleep(Duration::from_secs(1));
+        assert_eq!(sleeps(), before, "the wait for an idle shell woke");
+        drop(client);
+        // It would be five minutes if the shell were left to itself.
+        let started = Instant::now();
+        let _ = worker.join().unwrap();
+        assert!(started.elapsed() < Duration::from_secs(60));
     }
 
     #[test]

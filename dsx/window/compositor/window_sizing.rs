@@ -37,6 +37,7 @@ use super::display_model::DisplayModel;
 use super::manager_looks::earliest;
 use super::task_windows::{fit_within, window_size};
 pub use crate::app_windows::ScalingMode;
+use crate::ime::ImeCursor;
 use crate::tasks::{Bounds, Task, TaskRequest};
 
 /// How large a window shows each of its task's pixels: `.0` window pixels per `.1` task
@@ -381,6 +382,21 @@ impl FramePlacement {
             axis(x, self.origin.0, self.size.0, view.0),
             axis(y, self.origin.1, self.size.1, view.1),
         )
+    }
+
+    /// The editor's cursor where the window shows it. `cursor` is in window pixels of a frame
+    /// shown from the window's top left at `scale`, as the window manager sends it.
+    pub fn cursor(&self, cursor: ImeCursor, scale: Scale) -> ImeCursor {
+        let at = |value: i32, origin: u32| -> i32 {
+            let task = to_task_position(f64::from(value), scale);
+            (f64::from(origin) + to_window_position(task, self.scale)).round() as i32
+        };
+        ImeCursor {
+            left: at(cursor.left, self.origin.0),
+            top: at(cursor.top, self.origin.1),
+            right: at(cursor.right, self.origin.0),
+            bottom: at(cursor.bottom, self.origin.1),
+        }
     }
 }
 

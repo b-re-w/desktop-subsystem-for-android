@@ -18,7 +18,7 @@ pub fn general(ctx: &Shared) -> gtk::Widget {
 
     let state = group(
         &tr("State"),
-        Some(&tr("Desktop Subsystem for Android™ runs Android in its own lightweight virtual machine and shows each app in its own window.")),
+        Some(&tr("Desktop Subsystem for Android™ runs Android's kernel as a program of this computer and shows each app in its own window.")),
     );
     let (state_row, state_label) = value_row(&tr("Android"), "");
     let start = button(&tr("Start"));
@@ -289,40 +289,46 @@ pub fn general(ctx: &Shared) -> gtk::Widget {
     page.root.clone().upcast()
 }
 
-/// What the VM takes on this computer and Android's own breakdown, and the memory limit.
+/// What Android and DSA hold of this computer's memory, each page once, and the memory limit.
 pub fn memory(ctx: &Shared) -> gtk::Widget {
     let page = Rc::new(Page::new());
 
-    let host = group(&tr("On this computer"), None);
+    let totals = group("", None);
     let refresh = icon_button("view-refresh-symbolic", &tr("Refresh"));
-    host.set_header_suffix(Some(&refresh));
-    let (total_row, total_label) = value_row(&tr("In use on this computer"), "");
-    total_row.set_subtitle_words(&tr(
-        "The RAM the virtual machine, the window manager, the graphics renderer, the app windows and the service hold now.",
-    ));
-    host.add(&total_row);
-    let (vm_row, vm_label) = value_row(&tr("Android's VM now"), "");
-    vm_row.set_subtitle_words(&tr(
-        "The memory the VM holds on this computer, and how much of it Android uses",
-    ));
-    host.add(&vm_row);
-    let host_rows = Rows::new(host);
-    page.add(&host_rows.group);
+    totals.set_header_suffix(Some(&refresh));
+    let (total_row, total_label) = value_row(&tr("In use by Android and DSA"), "");
+    // What the total is made of stands under it.
+    let split_label = gtk::Label::builder().wrap(true).xalign(1.0).build();
+    split_label.add_css_class("dim-label");
+    split_label.add_css_class("caption");
+    total_row.remove(&total_label);
+    let total = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    total.set_valign(gtk::Align::Center);
+    total.append(&total_label);
+    total.append(&split_label);
+    total_row.add_suffix(&total);
+    totals.add(&total_row);
+    let meaning = action_row(&tr("Private is what each process has alone. Shared is what several processes use together; a list of processes leaves it out or counts it for each."), "");
+    meaning.add_css_class("dim-label");
+    totals.add(&meaning);
+    let stopped = action_row(
+        &tr("Android is not running, so it takes no memory on this computer."),
+        "",
+    );
+    stopped.add_css_class("dim-label");
+    stopped.set_visible(false);
+    totals.add(&stopped);
+    page.add(&totals);
 
-    let guest = group(&tr("Inside Android"), None);
-    let (available_row, available_label) = value_row(&tr("Available to Android"), "");
-    let level = gtk::LevelBar::for_interval(0.0, 1.0);
-    level.set_hexpand(true);
-    level.set_valign(gtk::Align::Center);
-    level.set_width_request(160);
-    available_row.add_suffix(&level);
-    guest.add(&available_row);
-    let guest_rows = Rows::new(guest);
-    page.add(&guest_rows.group);
-    let kernel_rows = Rows::new(group(&tr("Android's kernel"), None));
-    page.add(&kernel_rows.group);
-    let process_rows = Rows::new(group(&tr("Largest processes"), None));
-    page.add(&process_rows.group);
+    let parts: Rc<Vec<Rc<MemoryPartView>>> = Rc::new(
+        ["apps", "system", "kernel", "programs"]
+            .into_iter()
+            .map(MemoryPartView::new)
+            .collect(),
+    );
+    for part in parts.iter() {
+        page.add(&part.rows.group);
+    }
 
     let limit_group = group("", None);
     let current_limit = Rc::new(std::cell::Cell::new(0u32));
@@ -330,7 +336,7 @@ pub fn memory(ctx: &Shared) -> gtk::Widget {
         let (ctx, page, current_limit) = (ctx.clone(), page.clone(), current_limit.clone());
         Combo::new(
             &tr("Memory limit"),
-            &tr("The most memory Android may grow to. Android takes only what it needs and returns the rest at once. Automatic sets no fixed limit: up to this computer's memory less what Linux keeps. Takes effect the next time Android starts."),
+            &tr("The most memory Android may use, if you want to set one. Nothing is reserved: Android takes only what it needs and gives the rest back. Applies from the next start of Android."),
             move |index| {
                 let choices = view::memory_limit_choices(current_limit.get());
                 let Some((_, mb)) = choices.get(index as usize).cloned() else {
@@ -352,77 +358,25 @@ pub fn memory(ctx: &Shared) -> gtk::Widget {
 
     // What the page shows of one report, or why it has none.
     let show: Rc<dyn Fn(Result<crate::model::Memory, crate::api::Failure>)> = {
-        let page = page.clone();
-        let (host_rows, guest_rows) = (host_rows.clone(), guest_rows.clone());
-        let (kernel_rows, process_rows) = (kernel_rows.clone(), process_rows.clone());
-        let (total_label, vm_label) = (total_label.clone(), vm_label.clone());
-        let (available_label, level) = (available_label.clone(), level.clone());
-        let available_row = available_row.clone();
+        let (page, parts) = (page.clone(), parts.clone());
         Rc::new(
             move |r: Result<crate::model::Memory, crate::api::Failure>| {
                 page.show_failure(&tr("The memory could not be measured"), r.as_ref().err());
-                host_rows.clear();
-                guest_rows.clear();
-                kernel_rows.clear();
-                process_rows.clear();
-                let Ok(memory) = r else { return };
-                total_label.set_label(&view::size_kb(view::page_total_kb(&memory)));
-                vm_label.set_label(
-                    &match (view::vm_size_kb(&memory), memory.vm_beyond_guest_kb) {
-                        (Some(vm), Some(beyond)) => trf(
-                            "{0}: used by Android {1}, free, not yet returned {2}",
-                            &[
-                                &view::size_kb(vm),
-                                &view::size_kb(vm.saturating_sub(beyond)),
-                                &view::size_kb(beyond),
-                            ],
-                        ),
-                        (Some(vm), None) => view::size_kb(vm),
-                        (None, _) => String::new(),
-                    },
-                );
-                if !view::android_running(&memory) {
-                    host_rows.note(&tr(
-                        "Android is not running, so it takes no memory on this computer.",
-                    ));
-                }
-                for row in view::host_rows(&memory) {
-                    host_rows.add(&memory_row(&row));
-                }
-                match &memory.guest {
-                    None => {
-                        available_row.set_visible(false);
-                        guest_rows.note(&tr("No report yet. Android reports how it uses its memory a few minutes after it starts."));
+                let Ok(memory) = r else {
+                    total_label.set_label("");
+                    split_label.set_label("");
+                    stopped.set_visible(false);
+                    for part in parts.iter() {
+                        part.update(None);
                     }
-                    Some(guest) => {
-                        available_row.set_visible(true);
-                        available_row.set_subtitle_words(&trf(
-                            "Reported {0} seconds ago",
-                            &[&guest.age_seconds.to_string()],
-                        ));
-                        available_label.set_label(&trf(
-                            "{0} available of {1}",
-                            &[
-                                &view::size_kb(guest.available_kb),
-                                &view::size_kb(guest.total_kb),
-                            ],
-                        ));
-                        level.set_value(view::guest_used_fraction(guest));
-                        for row in view::guest_rows(guest) {
-                            guest_rows.add(&memory_row(&row));
-                        }
-                        for row in view::kernel_rows(guest) {
-                            kernel_rows.add(&memory_row(&row));
-                        }
-                        for row in view::process_rows(guest) {
-                            process_rows.add(&memory_row(&row));
-                        }
-                    }
+                    return;
+                };
+                total_label.set_label(&view::size_kb(memory.total_kb));
+                split_label.set_label(&view::memory_split(&memory));
+                stopped.set_visible(!view::android_running(&memory));
+                for part in parts.iter() {
+                    part.update(memory.parts.iter().find(|p| p.part == part.part));
                 }
-                kernel_rows
-                    .group
-                    .set_visible(memory.guest.as_ref().is_some_and(|g| g.kernel.is_some()));
-                process_rows.group.set_visible(memory.guest.is_some());
             },
         )
     };
@@ -511,10 +465,92 @@ pub fn memory(ctx: &Shared) -> gtk::Widget {
     page.root.clone().upcast()
 }
 
-fn memory_row(row: &view::MemoryRow) -> adw::ActionRow {
+/// A part of the memory on the page: its sum, its largest rows, and the others once the user asks
+/// for them.
+struct MemoryPartView {
+    part: &'static str,
+    rows: Rc<Rows>,
+    size: gtk::Label,
+    more: gtk::Button,
+    open: std::cell::Cell<bool>,
+    all: RefCell<Vec<view::MemoryRow>>,
+}
+
+impl MemoryPartView {
+    fn new(part: &'static str) -> Rc<MemoryPartView> {
+        let group = group(&view::memory_part_title(part), None);
+        let suffix = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        let more = button("");
+        more.add_css_class("flat");
+        let size = gtk::Label::new(None);
+        suffix.append(&more);
+        suffix.append(&size);
+        group.set_header_suffix(Some(&suffix));
+        group.set_visible(false);
+        let view = Rc::new(MemoryPartView {
+            part,
+            rows: Rows::new(group),
+            size,
+            more,
+            open: std::cell::Cell::new(false),
+            all: RefCell::new(Vec::new()),
+        });
+        let weak = Rc::downgrade(&view);
+        view.more.connect_clicked(move |_| {
+            if let Some(view) = weak.upgrade() {
+                view.open.set(!view.open.get());
+                view.show();
+            }
+        });
+        view
+    }
+
+    fn update(&self, part: Option<&crate::model::MemoryPart>) {
+        let rows = part.map(view::memory_rows).unwrap_or_default();
+        self.size
+            .set_label(&part.map_or(String::new(), |part| view::size_kb(part.size_kb)));
+        if *self.all.borrow() == rows {
+            return;
+        }
+        self.all.replace(rows);
+        self.show();
+    }
+
+    fn show(&self) {
+        let all = self.all.borrow();
+        self.rows.group.set_visible(!all.is_empty());
+        let shown = if self.open.get() {
+            all.len()
+        } else {
+            view::LARGEST_ROWS
+        };
+        self.rows.clear();
+        for row in all.iter().take(shown) {
+            self.rows.add(&memory_row(row, self.part == "apps"));
+        }
+        self.more.set_visible(all.len() > view::LARGEST_ROWS);
+        self.more.set_label(&if self.open.get() {
+            tr("Show fewer")
+        } else {
+            let left = all.len().saturating_sub(view::LARGEST_ROWS);
+            trf("Show {0} more", &[&left.to_string()])
+        });
+    }
+}
+
+/// A row of the memory page. An app shows its icon, which the compositor keeps in the desktop's
+/// icon theme.
+fn memory_row(row: &view::MemoryRow, app: bool) -> adw::ActionRow {
     let (action, _) = value_row(&row.label, &row.size);
     if !row.detail.is_empty() {
         action.set_subtitle_words(&row.detail);
+    }
+    if app {
+        let icon = crate::model::app_icon_name(&row.package);
+        let themed = gtk::gdk::Display::default()
+            .is_some_and(|display| gtk::IconTheme::for_display(&display).has_icon(&icon));
+        let fallback = "application-x-executable";
+        action.add_prefix(&png_image(&[], if themed { &icon } else { fallback }, 32));
     }
     action
 }

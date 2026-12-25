@@ -13,9 +13,12 @@ pub(crate) mod host;
 #[path = "tie.macos.rs"]
 pub(crate) mod host;
 
+#[cfg(windows)]
+use crate::child::Child;
 #[cfg(target_os = "macos")]
 pub(crate) use host::follow_parent;
 use std::io::Result;
+#[cfg(not(windows))]
 use std::process::Child;
 
 /// What keeps a process this one started alive. When it is dropped, or this process ends in

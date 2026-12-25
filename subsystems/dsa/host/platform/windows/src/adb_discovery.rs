@@ -10,16 +10,16 @@
 
 use std::ffi::c_void;
 use std::sync::mpsc::{self, SyncSender};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::Networking::WinSock::{
     bind, closesocket, listen, setsockopt, WSAAccept, WSAEnumNetworkEvents, WSAEventSelect,
-    WSAGetLastError, WSASocketW, AF_INET, FD_ACCEPT, INVALID_SOCKET, IN_ADDR, IN_ADDR_0,
-    IPPROTO_TCP, QOS, SOCKADDR, SOCKADDR_IN, SOCKET, SOCKET_ERROR, SOCK_STREAM, SOL_SOCKET,
-    SO_CONDITIONAL_ACCEPT, WSABUF, WSAECONNREFUSED, WSAEVENT, WSANETWORKEVENTS,
-    WSA_FLAG_NO_HANDLE_INHERIT,
+    WSAGetLastError, WSASocketW, WSAStartup, AF_INET, FD_ACCEPT, INVALID_SOCKET, IN_ADDR,
+    IN_ADDR_0, IPPROTO_TCP, QOS, SOCKADDR, SOCKADDR_IN, SOCKET, SOCKET_ERROR, SOCK_STREAM,
+    SOL_SOCKET, SO_CONDITIONAL_ACCEPT, WSABUF, WSADATA, WSAECONNREFUSED, WSAEVENT,
+    WSANETWORKEVENTS, WSA_FLAG_NO_HANDLE_INHERIT,
 };
 use windows_sys::Win32::System::Registry::{
     RegGetValueW, HKEY, HKEY_LOCAL_MACHINE, HKEY_USERS, RRF_NOEXPAND, RRF_RT_REG_EXPAND_SZ,
@@ -30,14 +30,31 @@ use windows_sys::Win32::System::Threading::{
 };
 
 use dsa_host_core::adb_discovery::{
-    adb_server_port, emulator_scan_reaches, mdns_instance_name, AdbAdvertise, AdbServerLink,
-    AdbServerStarts, ADB_EMU_VARIABLE, ADB_SCAN_END_VARIABLE, ADB_SERVER_PORT_VARIABLE,
-    MDNS_SERVICE_TYPE, SERVER_START_PROBE_PORT,
+    adb_server_port, mdns_instance_name, server_start_probe_ports, AdbAdvertise, AdbServerLink,
+    AdbServerStarts, NotHeard, ADB_EMU_VARIABLE, ADB_SCAN_END_VARIABLE, ADB_SERVER_PORT_VARIABLE,
+    MDNS_SERVICE_TYPE,
 };
 use dsa_host_core::queue::Bell;
 
 /// The machine's environment, which every user's programs start with.
 const MACHINE_ENVIRONMENT: &str = r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment";
+
+/// Has Winsock ready in this process, once: the reference it takes is never let go of, as a
+/// process that keeps sockets until it ends wants.
+fn winsock_startup() -> std::io::Result<()> {
+    static RESULT: OnceLock<i32> = OnceLock::new();
+    let result = *RESULT.get_or_init(|| {
+        // SAFETY: WSADATA is plain data that WSAStartup fills in.
+        let mut data: WSADATA = unsafe { std::mem::zeroed() };
+        // SAFETY: no preconditions.
+        unsafe { WSAStartup(0x0202, &mut data) }
+    });
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::from_raw_os_error(result))
+    }
+}
 
 /// How long the DNS client service may take to say a registration is done.
 const REGISTER_WAIT: Duration = Duration::from_secs(5);
@@ -108,27 +125,37 @@ fn user_variable(sid: &str, name: &str) -> Option<String> {
 }
 
 /// Hears each adb server of the user with `sid` start, while auto-connect waits for one: it
-/// listens on [`SERVER_START_PROBE_PORT`], which a starting server connects to, unless the
-/// user's `ADB_EMU` or `ADB_LOCAL_TRANSPORT_MAX_PORT` keeps the server from it.
+/// listens on the first free port of those a starting server connects to
+/// ([`server_start_probe_ports`]), of which the user's `ADB_EMU` or
+/// `ADB_LOCAL_TRANSPORT_MAX_PORT` may leave none.
 pub fn adb_server_starts_of(sid: &str) -> AdbServerStarts {
     let sid = sid.to_string();
     Arc::new(move |bell: Bell| {
         let adb_emu = user_variable(&sid, ADB_EMU_VARIABLE);
         let scan_end = user_variable(&sid, ADB_SCAN_END_VARIABLE);
-        if !emulator_scan_reaches(
-            adb_emu.as_deref(),
-            scan_end.as_deref(),
-            SERVER_START_PROBE_PORT,
-        ) {
-            return Err(format!(
-                "the user's {ADB_EMU_VARIABLE} or {ADB_SCAN_END_VARIABLE} keeps a starting adb \
-                 server from port {SERVER_START_PROBE_PORT}"
-            ));
+        let ports = server_start_probe_ports(adb_emu.as_deref(), scan_end.as_deref());
+        if ports.is_empty() {
+            return Err(NotHeard::Meanwhile(format!(
+                "{ADB_EMU_VARIABLE} or {ADB_SCAN_END_VARIABLE} keeps a starting adb server from \
+                 connecting to any port"
+            )));
         }
-        StartProbe::open(SERVER_START_PROBE_PORT, bell)
-            .map(|probe| Box::new(probe) as Box<dyn Send>)
-            .map_err(|error| format!("port {SERVER_START_PROBE_PORT}: {error}"))
+        first_free_probe(&ports, &bell)
+            .map(|(_, probe)| Box::new(probe) as Box<dyn Send>)
+            .map_err(NotHeard::Meanwhile)
     })
+}
+
+/// Listens on the first of `ports` nothing else has, and says which one it is.
+fn first_free_probe(ports: &[u16], bell: &Bell) -> Result<(u16, StartProbe), String> {
+    let mut refused = String::from("no port to listen on");
+    for port in ports {
+        match StartProbe::open(*port, bell.clone()) {
+            Ok(probe) => return Ok((*port, probe)),
+            Err(error) => refused = format!("port {port}: {error}"),
+        }
+    }
+    Err(refused)
 }
 
 /// `CF_REJECT`: a condition function's answer that turns the connection away.
@@ -170,7 +197,7 @@ unsafe impl Send for StartProbe {}
 
 impl StartProbe {
     fn open(port: u16, bell: Bell) -> std::io::Result<StartProbe> {
-        crate::hvsocket::winsock_startup()?;
+        winsock_startup()?;
         let last = || std::io::Error::from_raw_os_error(unsafe { WSAGetLastError() });
         // SAFETY: plain socket creation.
         let socket = unsafe {
@@ -507,4 +534,37 @@ pub fn advertise(port: u16) -> Option<Box<dyn Send>> {
 /// The advertiser developer mode uses on Windows.
 pub fn advertiser() -> AdbAdvertise {
     std::sync::Arc::new(advertise)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::{Ipv4Addr, TcpListener, TcpStream};
+
+    #[test]
+    fn nfr3_a_server_start_is_heard_on_the_next_port_when_the_first_is_taken() {
+        let taken = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let free = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let ports = [&taken, &free].map(|port| port.local_addr().unwrap().port());
+        let bell = Bell::new();
+        assert!(first_free_probe(&ports, &bell).is_err(), "both are taken");
+        drop(free);
+        let (port, probe) = first_free_probe(&ports, &bell).unwrap();
+        assert_eq!(port, ports[1]);
+
+        let (told, tell) = mpsc::channel();
+        let listening = bell.clone();
+        let heard = std::thread::spawn(move || {
+            let mut seen = 0;
+            if listening.wait(&mut seen) {
+                let _ = told.send(());
+            }
+        });
+        // What a starting server's scan does; it is turned away as by a closed port.
+        assert!(TcpStream::connect((Ipv4Addr::LOCALHOST, port)).is_err());
+        tell.recv_timeout(Duration::from_secs(10)).unwrap();
+        drop(probe);
+        bell.close();
+        heard.join().unwrap();
+    }
 }

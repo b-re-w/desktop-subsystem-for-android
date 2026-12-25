@@ -169,6 +169,20 @@ class OverlayReporterTest {
     }
 
     @Test
+    fun fr41_the_last_agents_overlays_end_once_the_windows_are_listed_without_them() {
+        reporter.inherit(OverlayRules.FIRST_ID)
+        reporter.inherit(OverlayRules.FIRST_ID + 1)
+        // Nothing is listed yet, which says nothing of them.
+        reporter.update(emptyList(), display, 262)
+        assertEquals(emptyList<Envelope>(), sent)
+
+        reporter.update(listOf(lyrics()), display, 262)
+        val ended = sent.filter { it.bodyCase == Envelope.BodyCase.TASK_REMOVED }
+        assertEquals(listOf(OverlayRules.FIRST_ID + 1), ended.map { it.taskRemoved.taskId })
+        assertEquals(OverlayRules.FIRST_ID, updates().single().taskId)
+    }
+
+    @Test
     fun fr41_an_overlay_that_could_not_be_sent_is_sent_with_the_next_update() {
         channelUp = false
         reporter.update(listOf(lyrics()), display, 262)

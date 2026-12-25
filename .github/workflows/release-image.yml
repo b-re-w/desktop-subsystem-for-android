@@ -91,11 +91,14 @@
 # .rpm), each in SHA256SUMS.txt and the notes (.github/scripts/release/unix-assets.sh names
 # them). They are built by the actions the macOS and Linux package tests check, with this
 # run's version and the images on its signed lists, and no Windows job waits for them, so a
-# failure there never holds the Windows installers back. The ARM64 installers, the macOS files
-# and the arm64 Linux files ship the arm64 guest kernel, so each job that ships it adds the
-# kernel's source to the release as kernel-source-arm64.tar.gz
+# failure there never holds the Windows installers back. The macOS files and the arm64 Linux
+# files ship the arm64 guest kernel of the VM, so each job that ships it adds the kernel's
+# source to the release as kernel-source-arm64.tar.gz
 # (.github/scripts/release/publish-kernel-source.sh), as the x64 installer adds the x86_64 one's
-# as kernel-source.tar.gz; a Development build keeps it in the artifacts that carry the kernel. With the DSA_REPO_GPG_KEY secret the
+# (the x86_64 Linux packages') as kernel-source.tar.gz. The Windows installers and the Linux
+# packages carry the kernel dsa-kernel runs, and add its source as hosted-kernel-source.tar.gz and
+# hosted-kernel-source-arm64.tar.gz, and the macOS packages theirs, whose source is
+# hosted-kernel-source-arm64-macos.tar.gz; a Development build keeps it in the artifacts that carry the kernel. With the DSA_REPO_GPG_KEY secret the
 # release then starts "Linux repository release", which signs DSA's Linux package
 # repositories with the new packages; without it the packages register no repository. A
 # development build with an installer keeps the default macOS pair and the Linux packages of
@@ -698,6 +701,46 @@ jobs:
             .scratch/kernel-out/kernel-source.tar.gz
           if-no-files-found: error
 
+  # The kernel the Windows installers, the macOS and the Linux packages carry, which dsa-kernel runs as a program of the
+  # computer: the shared core's kernel with Android's options, built from this commit for each
+  # processor on a runner of that processor (.github/actions/hosted-kernel). The x64 installer
+  # takes hosted-kernel-x86_64 and the ARM64 installer hosted-kernel-arm64, each with its
+  # source, which the release publishes beside it (hosted-kernel-source.tar.gz,
+  # hosted-kernel-source-arm64.tar.gz). The Linux packages take the same two. The macOS packages take hosted-kernel-arm64-macos, whose
+  # source is hosted-kernel-source-arm64-macos.tar.gz. A Development build builds both too and keeps them as
+  # artifacts. The images, and the Linux packages beside this one, still carry the VM's kernel above.
+  hosted-kernel:
+    name: Build the kernel with Android's options (${{ matrix.name }})
+    needs: channel
+    if: ${{ inputs.installer_version != '' || inputs.dev_build }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: x86_64, arch: x86_64, runner: ubuntu-latest, source: hosted-kernel-source.tar.gz }
+          - { name: arm64, arch: arm64, runner: ubuntu-24.04-arm, source: hosted-kernel-source-arm64.tar.gz }
+          - { name: arm64-macos, arch: arm64, host: macos, runner: ubuntu-24.04-arm, source: hosted-kernel-source-arm64-macos.tar.gz }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the kernel and bundle its source
+        uses: ./.github/actions/hosted-kernel
+        with:
+          arch: ${{ matrix.arch }}
+          host: ${{ matrix.host }}
+          out: ${{ github.workspace }}/.scratch/hosted-kernel
+          source: ${{ matrix.source }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hosted-kernel-${{ matrix.name }}
+          path: |
+            .scratch/hosted-kernel/vmlinux
+            .scratch/hosted-kernel/${{ matrix.source }}
+          if-no-files-found: error
+
   agent:
     name: Build the guest agent
     needs: channel
@@ -1207,6 +1250,7 @@ jobs:
           --aapt2 .scratch/build-tools/aapt2
           ${{ steps.translator.outputs.args }}
           ${{ steps.framework.outputs.args }}
+          ${{ !inputs.framework && '--published-framework' || '' }}
           ${{ inputs.dev_build && format('--dev-build {0}', github.run_number) || '' }}
 
       # The host makes the direct-mapped mode's uncompressed system disk from system.vhdx
@@ -1220,7 +1264,7 @@ jobs:
       - name: Record the hashes of the system disk the host makes
         working-directory: subsystems/dsa
         run: |
-          cargo build -q --release -p dsa-host-vm --bin dsa-release
+          cargo build -q --release -p dsa-host-core --bin dsa-release
           dir="$(echo target/image/*/)"
           if ! jq -e 'has("direct_mapped")' "$dir/image.json" > /dev/null; then
             echo "::notice::the image declares no direct-mapped mode, so it has no system disk for it"
@@ -1330,7 +1374,7 @@ jobs:
           DIR: ${{ steps.publish.outputs.dir || steps.keep.outputs.dir }}
           DEV_BASE: ${{ steps.keep.outputs.base }}
         run: |
-          cargo build -q --release -p dsa-host-vm --bin dsa-release
+          cargo build -q --release -p dsa-host-core --bin dsa-release
           if [[ -n "$TAG" ]]; then
             base="https://github.com/${{ github.repository }}/releases/download/$TAG"
           else
@@ -1485,7 +1529,7 @@ jobs:
             echo "::error::The DSA_RELEASE_SIGNING_KEY secret is not set; see the top of this workflow." >&2
             exit 1
           fi
-          cargo build -q --release -p dsa-host-vm --bin dsa-release
+          cargo build -q --release -p dsa-host-core --bin dsa-release
           umask 077
           key="$RUNNER_TEMP/release.key"
           printf '%s\n' "$SIGNING_KEY" > "$key"
@@ -1619,7 +1663,7 @@ jobs:
             gh release download images --repo "$OFFICIAL_REPOSITORY" --pattern 'images-prerelease.json*' --dir .. \
               || echo "no pre-release image list is published yet; the kernel comes from images.json"
           fi
-          cargo build -q --release -p dsa-host-vm --bin dsa-release
+          cargo build -q --release -p dsa-host-core --bin dsa-release
           umask 077
           key="$RUNNER_TEMP/release.key"
           printf '%s\n' "$SIGNING_KEY" > "$key"
@@ -1705,8 +1749,9 @@ jobs:
     if: >-
       ${{ !cancelled() && !inputs.dev_build && github.repository == 'thisisthepy/desktop-subsystem-for-android' &&
           inputs.installer_version != '' && needs.channel.result == 'success' &&
+          needs.hosted-kernel.result == 'success' &&
           (needs.list.result == 'success' || needs.published.result == 'success') }}
-    needs: [kernel, list, published, channel]
+    needs: [kernel, hosted-kernel, list, published, channel]
     runs-on: windows-latest
     timeout-minutes: 30
     permissions:
@@ -1723,7 +1768,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # The kernel from this run's guest-kernel artifact; no image inside: the service
+      # The kernel from this run's hosted-kernel-x86_64 artifact; no image inside: the service
       # downloads the newest supported one from the list. The Development build builds
       # through the same action.
       - name: Build the package and setup.exe
@@ -1740,6 +1785,12 @@ jobs:
           channel: ${{ needs.channel.outputs.channel }}
           avb-key: ${{ needs.channel.outputs.avb_key }}
           require-avb-key: "true"
+
+      # The VM's kernel source, which this release carries for the x86_64 Linux packages.
+      - uses: actions/download-artifact@v4
+        with:
+          name: guest-kernel
+          path: .scratch/kernel-out
 
       - name: Publish the installer
         env:
@@ -1792,7 +1843,7 @@ jobs:
 
           Download **$asset** and run it. Setup installs the DSA service and the ``dsa`` command, and the service then downloads the newest supported Android image (Android ${{ needs.list.outputs.newest_major || needs.published.outputs.newest_major }}) in the background.
 
-          - Needs 64-bit Windows 10 1803 or later, or Windows 11, with Virtual Machine Platform turned on.
+          - Needs 64-bit Windows 10 1803 or later, or Windows 11, with Windows Hypervisor Platform turned on (setup turns it on).
           - ``dsa status`` shows the download; ``dsa start --wait`` starts Android once it is in.
           - SHA-256: ``$hash`` (also in SHA256SUMS.txt)
 
@@ -1809,6 +1860,8 @@ jobs:
 
           **$portableAsset** runs DSA from one folder that holds its images, settings and each account's Android. Extract it to an NTFS drive and run ``DSA\dsa-portable.exe``: it installs DSA on the computer and points it at the folder. The same folder works on another computer; the first run there asks for the backup's recovery key.
 
+          The kernel setup.exe and the x86_64 Linux packages install, which runs Android as a program of this computer, is built from **hosted-kernel-source.tar.gz**.
+
           Android is a trademark of Google LLC.
           "@
           gh release view "v$version" *> $null
@@ -1822,13 +1875,17 @@ jobs:
           # The tag names the commit this run built; gh release create would reuse a stale one.
           & "$env:ProgramFiles\Git\bin\bash.exe" .github/scripts/release/check-release-tag.sh "v$version" $env:GITHUB_SHA
           if ($LASTEXITCODE -ne 0) { throw "the tag v$version does not name the commit this run built" }
-          # setup.exe carries the kernel, so this release carries the kernel's source.
+          # setup.exe and the x86_64 Linux packages carry the kernel dsa-kernel runs, so this
+          # release carries that kernel's source. Those packages carry the VM's kernel too, whose
+          # source is kernel-source.tar.gz, published here as well.
+          $hostedSource = '.scratch/hosted-kernel/hosted-kernel-source.tar.gz'
+          if (-not (Test-Path $hostedSource)) { throw "the source of the kernel setup.exe carries is missing; a release that ships the kernel ships its source" }
           $kernelSource = '.scratch/kernel-out/kernel-source.tar.gz'
-          if (-not (Test-Path $kernelSource)) { throw "the kernel source bundle is missing; a release that ships the kernel ships its source" }
+          if (-not (Test-Path $kernelSource)) { throw "the VM kernel's source bundle is missing; a release that ships the kernel ships its source" }
           # A pre-release is published as one, so GitHub never shows it as the latest release.
           $channelFlags = @()
           if ($env:CHANNEL -eq 'prerelease') { $channelFlags += '--prerelease' }
-          gh release create "v$version" @assets (Join-Path $out SHA256SUMS.txt) $kernelSource --target $env:GITHUB_SHA `
+          gh release create "v$version" @assets (Join-Path $out SHA256SUMS.txt) $kernelSource $hostedSource --target $env:GITHUB_SHA `
             --title "DSA v$version" --notes $notes --generate-notes @channelFlags
           if ($LASTEXITCODE -ne 0) { throw "publishing the installer failed" }
 
@@ -1845,7 +1902,7 @@ jobs:
           $asset = "DSA-v$version-win-x64-setup.exe"
           $url = "https://github.com/${{ github.repository }}/releases/download/v$version/$asset"
           Push-Location subsystems\dsa
-          cargo build -q --release -p dsa-host-vm --bin dsa-release
+          cargo build -q --release -p dsa-host-core --bin dsa-release
           if ($LASTEXITCODE -ne 0) { throw "building dsa-release failed" }
           Pop-Location
           $tool = "subsystems\dsa\target\release\dsa-release.exe"
@@ -1878,11 +1935,11 @@ jobs:
   # installed on takes the release it leads up to, which is newer, as an update.
   dev-installer:
     name: Build the installer for the Development build (windows-latest)
-    needs: [channel, kernel, published]
+    needs: [channel, hosted-kernel, published]
     if: >-
       ${{ !cancelled() && inputs.dev_build && inputs.installer_version != '' &&
           needs.channel.result == 'success' && needs.published.result == 'success' &&
-          (needs.kernel.result == 'success' || needs.kernel.result == 'skipped') }}
+          needs.hosted-kernel.result == 'success' }}
     runs-on: windows-latest
     timeout-minutes: 30
     permissions:
@@ -1908,8 +1965,8 @@ jobs:
           channel: ${{ needs.channel.outputs.channel }}
           avb-key: ${{ needs.channel.outputs.avb_key }}
 
-      # Named as a release names its setup file, with the kernel's source beside it, since
-      # setup.exe carries the kernel.
+      # Named as a release names its setup file, with the source of the kernel setup.exe carries
+      # beside it.
       - name: Keep the installer for the Development build
         run: |
           $version = '${{ inputs.installer_version }}'
@@ -1918,7 +1975,7 @@ jobs:
           Copy-Item "subsystems/dsa/target/installer/setup-$version.exe" (Join-Path $out $asset)
           $hash = (Get-FileHash (Join-Path $out $asset) -Algorithm SHA256).Hash.ToLowerInvariant()
           Set-Content -NoNewline -Encoding ascii (Join-Path $out SHA256SUMS.txt) "$hash  $asset`n"
-          $kernelSource = '.scratch/kernel-out/kernel-source.tar.gz'
+          $kernelSource = '.scratch/hosted-kernel/hosted-kernel-source.tar.gz'
           if (-not (Test-Path $kernelSource)) { throw "the kernel source bundle is missing; a build that ships the kernel ships its source" }
           Copy-Item $kernelSource $out
           Get-ChildItem $out
@@ -1938,7 +1995,7 @@ jobs:
           # downloaded artifact by name.
           $url = "https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}/$asset"
           Push-Location subsystems\dsa
-          cargo build -q --release -p dsa-host-vm --bin dsa-release
+          cargo build -q --release -p dsa-host-core --bin dsa-release
           if ($LASTEXITCODE -ne 0) { throw "building dsa-release failed" }
           Pop-Location
           $tool = "subsystems\dsa\target\release\dsa-release.exe"
@@ -1971,12 +2028,12 @@ jobs:
   # release v<version>: its setup.exe joins that release, its hash joins SHA256SUMS.txt, and
   # its own signed program list (program-<channel>-arm64.json) lets ARM64 services update to it. It
   # reads the arm64 image list (images-arm64.json), so an ARM64 PC is only offered arm64
-  # images. The kernel is the arm64 build's Image: from this run's kernel-arm64 artifact
-  # when the images were rebuilt, otherwise from the newest published arm64 image.
+  # images. The kernel is the one dsa-kernel.exe runs, built for arm64 by this run
+  # (hosted-kernel-arm64).
   installer-arm64:
     name: Build and publish the ARM64 installer (windows-11-arm)
     if: ${{ !cancelled() && github.repository == 'thisisthepy/desktop-subsystem-for-android' && needs.installer.result == 'success' }}
-    needs: [kernel, list, published, channel, installer]
+    needs: [hosted-kernel, list, published, channel, installer]
     runs-on: windows-11-arm
     timeout-minutes: 45
     permissions:
@@ -2021,52 +2078,26 @@ jobs:
       - name: Build the release tool
         run: |
           Push-Location subsystems\dsa
-          cargo build -q --release -p dsa-host-vm --bin dsa-release
+          cargo build -q --release -p dsa-host-core --bin dsa-release
           if ($LASTEXITCODE -ne 0) { throw "building dsa-release failed" }
           Pop-Location
 
+      # The kernel dsa-kernel.exe runs, built for arm64 by this run, with its source.
       - name: Take the arm64 kernel
+        uses: actions/download-artifact@v4
+        with:
+          name: hosted-kernel-arm64
+          path: .scratch/hosted-kernel
+
+      - name: Check the arm64 kernel
         run: |
-          $dir = (New-Item -ItemType Directory -Force .scratch\kernel-arm64).FullName
-          if ('${{ needs.list.result }}' -eq 'success') {
-            gh run download ${{ github.run_id }} --repo ${{ github.repository }} --name kernel-arm64 --dir $dir
-            if ($LASTEXITCODE -ne 0) { throw "this run has no kernel-arm64 artifact" }
-          } else {
-            # A pre-release takes the kernel from the pre-release list, which names the newest
-            # images, once one is published.
-            $name = 'images-arm64.json'
-            if ($env:CHANNEL -eq 'prerelease') {
-              gh release download images --repo ${{ github.repository }} --pattern 'images-prerelease-arm64.json*' --dir $dir
-              if ($LASTEXITCODE -eq 0) { $name = 'images-prerelease-arm64.json' }
-            }
-            if ($name -eq 'images-arm64.json') {
-              gh release download images --repo ${{ github.repository }} --pattern 'images-arm64.json*' --dir $dir
-              if ($LASTEXITCODE -ne 0) { throw "there is no published arm64 image list" }
-            }
-            & subsystems\dsa\target\release\dsa-release.exe verify $env:PUBLIC_KEY "$dir\$name"
-            if ($LASTEXITCODE -ne 0) { throw "the published $name does not verify" }
-            $list = Get-Content -Raw "$dir\$name" | ConvertFrom-Json
-            # Newest by major, build and pre-release number (-<n>.<m>).
-            $prerelease = { $m = (($_.version -split '-')[2] -split '\.')[1]; if ($m) { [int]$m } else { 0 } }
-            $newest = $list.images | Sort-Object android_major, build, $prerelease | Select-Object -Last 1
-            $kernel = $newest.files | Where-Object name -eq 'Image'
-            if (-not $kernel) { throw "the newest published arm64 image has no Image" }
-            Invoke-WebRequest -Uri $kernel.url -OutFile "$dir\Image"
-            if ((Get-FileHash "$dir\Image").Hash -ne $kernel.sha256.ToUpperInvariant()) { throw "the arm64 kernel does not match the signed list" }
-            # The kernel's source, published beside it in the same image release.
-            $sourceUrl = $kernel.url.Substring(0, $kernel.url.LastIndexOf('/')) + '/kernel-source.tar.gz'
-            Invoke-WebRequest -Uri $sourceUrl -OutFile "$dir\kernel-source.tar.gz"
-          }
-          $image = Get-ChildItem -Recurse -File $dir -Filter Image | Select-Object -First 1
-          if (-not $image -or $image.Length -eq 0) { throw "no arm64 kernel named Image" }
-          "KERNEL=$($image.FullName)" >> $env:GITHUB_ENV
-          # setup.exe carries this kernel, so the release carries its source: the bundle the
-          # kernel build made, from this run's kernel-arm64 artifact or the image release.
-          $source = Get-ChildItem -Recurse -File $dir -Filter kernel-source.tar.gz | Select-Object -First 1
-          if (-not $source -or $source.Length -eq 0) { throw "the arm64 kernel comes without its source (kernel-source.tar.gz)" }
-          $kept = (New-Item -ItemType Directory -Force .scratch\kernel-source).FullName
-          Copy-Item $source.FullName (Join-Path $kept kernel-source-arm64.tar.gz)
-          "KERNEL_SOURCE=$(Join-Path $kept kernel-source-arm64.tar.gz)" >> $env:GITHUB_ENV
+          $kernel = Get-Item .scratch\hosted-kernel\vmlinux
+          if ($kernel.Length -eq 0) { throw "the arm64 kernel is empty" }
+          "KERNEL=$($kernel.FullName)" >> $env:GITHUB_ENV
+          # setup.exe carries this kernel, so the release carries its source.
+          $source = Get-Item .scratch\hosted-kernel\hosted-kernel-source-arm64.tar.gz
+          if ($source.Length -eq 0) { throw "the arm64 kernel comes without its source (hosted-kernel-source-arm64.tar.gz)" }
+          "KERNEL_SOURCE=$($source.FullName)" >> $env:GITHUB_ENV
 
       # The ARM64 renderer's static library, which dsa-gfx.exe links: from a Graphics test run
       # of this commit's renderer sources, never merely the newest
@@ -2138,10 +2169,10 @@ jobs:
           [IO.File]::WriteAllText($notesFile, $notes, [Text.UTF8Encoding]::new($false))
           gh release edit "v$version" --repo ${{ github.repository }} --notes-file $notesFile
           if ($LASTEXITCODE -ne 0) { throw "updating the release notes failed" }
-          # setup.exe carries the arm64 kernel, so the release carries its source,
-          # kernel-source-arm64.tar.gz, in SHA256SUMS.txt and the notes.
-          & "$env:ProgramFiles\Git\bin\bash.exe" .github/scripts/release/publish-kernel-source.sh --version $version --arch arm64 ($env:KERNEL_SOURCE -replace '\\', '/')
-          if ($LASTEXITCODE -ne 0) { throw "adding kernel-source-arm64.tar.gz to v$version failed" }
+          # setup.exe carries the arm64 kernel dsa-kernel.exe runs, so the release carries its
+          # source, hosted-kernel-source-arm64.tar.gz, in SHA256SUMS.txt and the notes.
+          & "$env:ProgramFiles\Git\bin\bash.exe" .github/scripts/release/publish-kernel-source.sh --hosted --version $version --arch arm64 ($env:KERNEL_SOURCE -replace '\\', '/')
+          if ($LASTEXITCODE -ne 0) { throw "adding hosted-kernel-source-arm64.tar.gz to v$version failed" }
 
       # The ARM64 services update from this list, which names the ARM64 setup file.
       - name: Write, sign, check and publish the ARM64 program list
@@ -2183,9 +2214,10 @@ jobs:
   # never stops the Windows installers; the publish job below then names what is missing.
   macos-package:
     name: Build the macOS packages (macos-latest, arm64)
-    needs: [channel, list, published]
+    needs: [channel, hosted-kernel, list, published]
     if: >-
       ${{ !cancelled() && inputs.installer_version != '' && needs.channel.result == 'success' &&
+          needs.hosted-kernel.result == 'success' &&
           (needs.list.result == 'success' || needs.published.result == 'success') &&
           (!inputs.dev_build || needs.published.result == 'success') }}
     runs-on: macos-latest
@@ -2247,12 +2279,20 @@ jobs:
           echo "RENDERER=$PWD/$(dirname "$renderer")" >> "$GITHUB_ENV"
           brew install vulkan-loader molten-vk
 
+      # The kernel Android runs with on a Mac, built by this run, with its source.
+      - name: Take the kernel this run built for macOS
+        uses: actions/download-artifact@v4
+        with:
+          name: hosted-kernel-arm64-macos
+          path: .scratch/hosted-kernel
+
       - name: Build DSA.app, the packages and the disk images
         uses: ./.github/actions/macos-package
         with:
           version: ${{ inputs.installer_version }}
           out: .scratch/macos-package
           cache-key: release-macos-package
+          kernel: .scratch/hosted-kernel/vmlinux
           renderer: ${{ env.RENDERER }}
           preset-majors: ${{ env.PRESET_MAJORS }}
           images: .scratch/macos-images
@@ -2274,7 +2314,9 @@ jobs:
               mv ".scratch/macos-package/DSA-$VERSION-a$major.$kind" "$out/DSA-v$VERSION-a$major-macos-arm64.$kind"
             done
           done
-          # The packages ship the arm64 kernel, so its source goes with them.
+          # The packages ship the kernel Android runs with, and the images in them the arm64
+          # kernel of the VM, so the source of both goes with them.
+          mv .scratch/hosted-kernel/hosted-kernel-source-arm64-macos.tar.gz "$out/"
           mv .scratch/kernel-source/kernel-source-arm64.tar.gz "$out/"
           .github/scripts/release/unix-assets.sh check --version "$VERSION" --macos "$PRESET_MAJORS" "$out"
           # Each disk image holds the package of its name, so the two install the same thing.
@@ -2292,16 +2334,18 @@ jobs:
 
   # The Linux packages: a .deb and an .rpm per architecture, built natively on a runner
   # of that architecture by the same action the Linux package test checks
-  # (.github/actions/linux-packages). Each carries the guest kernel and the image of the newest
+  # (.github/actions/linux-packages). Each carries the kernel Android runs with, built by this
+  # run for its processor (hosted-kernel), the VM's kernel and the image of the newest
   # Android of its architecture, from the signed lists (a development build's own image when it
   # made one of that architecture), and registers DSA's signed package repository when its
   # signing key (DSA_REPO_GPG_KEY) is set; without it the packages register none and say so in
   # the notes. No Windows job waits for this one.
   linux-packages:
     name: Build the Linux packages (${{ matrix.os }}, ${{ matrix.arch }})
-    needs: [channel, image, list, published]
+    needs: [channel, hosted-kernel, image, list, published]
     if: >-
       ${{ !cancelled() && inputs.installer_version != '' && needs.channel.result == 'success' &&
+          needs.hosted-kernel.result == 'success' &&
           (needs.list.result == 'success' || needs.published.result == 'success') &&
           (!inputs.dev_build || needs.published.result == 'success') }}
     strategy:
@@ -2363,6 +2407,13 @@ jobs:
           [[ -s ".scratch/linux-image/$kernel" ]] || { echo "::error::the image $version has no $kernel" >&2; exit 1; }
           echo "KERNEL=.scratch/linux-image/$kernel" >> "$GITHUB_ENV"
 
+      # The kernel Android runs with, built by this run for the packages' processor, with its source.
+      - name: Take the kernel this run built
+        uses: actions/download-artifact@v4
+        with:
+          name: hosted-kernel-${{ matrix.image_arch }}
+          path: .scratch/hosted-kernel
+
       # The public half of the repository's signing key, which the packages install so the
       # package manager trusts the repository they register. Only the public half leaves this
       # step.
@@ -2390,6 +2441,7 @@ jobs:
           version: ${{ inputs.installer_version }}
           arch: ${{ matrix.arch }}
           out: .scratch/linux-packages
+          hosted-kernel: .scratch/hosted-kernel/vmlinux
           kernel: ${{ env.KERNEL }}
           image-dir: .scratch/linux-image
           # The installed service updates the image from its architecture's signed list.
@@ -2410,6 +2462,11 @@ jobs:
           done
           if [[ -f .scratch/kernel-source/kernel-source-arm64.tar.gz ]]; then
             mv .scratch/kernel-source/kernel-source-arm64.tar.gz "$out/"
+          fi
+          # The x86_64 packages' is hosted-kernel-source.tar.gz, which the Windows installer job
+          # publishes with the release itself.
+          if [[ "${{ matrix.image_arch }}" == arm64 ]]; then
+            mv .scratch/hosted-kernel/hosted-kernel-source-arm64.tar.gz "$out/"
           fi
           .github/scripts/release/unix-assets.sh check --version "$VERSION" --linux "${{ matrix.asset_arch }}" "$out"
           ls -l "$out"
@@ -2460,7 +2517,13 @@ jobs:
             || echo "::warning::this run kept no macOS or Linux package"
           find .scratch/unix-artifacts -type f \( -name '*.pkg' -o -name '*.dmg' -o -name '*.deb' -o -name '*.rpm' \) \
             -exec mv {} .scratch/unix-release/ \;
-          # The source of the arm64 kernel, which the macOS and the ARM64 Linux artifacts both
+          # The source of the kernel the macOS packages run Android with.
+          find .scratch/unix-artifacts -type f -name hosted-kernel-source-arm64-macos.tar.gz \
+            -exec mv {} .scratch/unix-release/ \;
+          # The source of the kernel the ARM64 Linux packages run Android with.
+          find .scratch/unix-artifacts -type f -name hosted-kernel-source-arm64.tar.gz \
+            -exec mv {} .scratch/unix-release/ \;
+          # The source of the VM's arm64 kernel, which the macOS and the ARM64 Linux artifacts both
           # carry: one file, since one kernel ships in both.
           while read -r source; do
             if [[ ! -f .scratch/unix-release/kernel-source-arm64.tar.gz ]]; then

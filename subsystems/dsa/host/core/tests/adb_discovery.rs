@@ -5,7 +5,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use dsa_host_core::adb_discovery::fake::FakeAdbServer;
-use dsa_host_core::adb_discovery::{AutoConnect, AutoConnectState, AutoConnectWatcher, Wanted};
+use dsa_host_core::adb_discovery::{
+    AutoConnect, AutoConnectState, AutoConnectWatcher, NotHeard, Wanted,
+};
 use dsa_host_core::queue::Bell;
 
 const PORT: u16 = 58526;
@@ -467,9 +469,9 @@ fn nfr3_a_platform_that_cannot_hear_a_server_start_looks_for_one_on_the_clock() 
         Duration::from_millis(20),
     )
     .unwrap();
-    watcher.hear_server_starts(std::sync::Arc::new(
-        |_| Err("the port is taken".to_string()),
-    ));
+    watcher.hear_server_starts(std::sync::Arc::new(|_| {
+        Err(NotHeard::Meanwhile("the port is taken".to_string()))
+    }));
     watcher.set_developer_mode(Some(PORT));
     assert!(wait_for(&watcher, AutoConnectState::WaitingForServer));
     let before = tries.load(std::sync::atomic::Ordering::SeqCst);
@@ -477,6 +479,32 @@ fn nfr3_a_platform_that_cannot_hear_a_server_start_looks_for_one_on_the_clock() 
         .load(std::sync::atomic::Ordering::SeqCst)
         > before + 3));
     server.restart();
+    assert!(wait_for(&watcher, AutoConnectState::Attached));
+}
+
+#[test]
+fn nfr3_a_platform_whose_system_refuses_to_hear_a_server_start_never_looks_on_the_clock() {
+    let server = FakeAdbServer::start();
+    server.stop();
+    let (link, tries) = counted(&server);
+    let watcher = AutoConnectWatcher::start(
+        link,
+        std::sync::Arc::new(|| true),
+        Duration::from_millis(20),
+    )
+    .unwrap();
+    watcher.hear_server_starts(std::sync::Arc::new(|_| {
+        Err(NotHeard::Refused("no more watches".to_string()))
+    }));
+    watcher.set_developer_mode(Some(PORT));
+    assert!(wait_for(&watcher, AutoConnectState::WaitingForServer));
+    thread::sleep(Duration::from_millis(100));
+    let before = tries.load(std::sync::atomic::Ordering::SeqCst);
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(tries.load(std::sync::atomic::Ordering::SeqCst), before);
+    // Whatever else rings the watch still finds a server that started meanwhile.
+    server.restart();
+    watcher.bell().ring();
     assert!(wait_for(&watcher, AutoConnectState::Attached));
 }
 
@@ -498,4 +526,29 @@ fn nfr3_the_probe_port_is_one_a_starting_adb_server_connects_to() {
     assert!(emulator_scan_reaches(None, Some("5557"), 5557));
     assert!(emulator_scan_reaches(None, Some("70000"), 5557));
     assert!(emulator_scan_reaches(None, Some("many"), 5557));
+}
+
+#[test]
+fn nfr3_a_taken_probe_port_leaves_the_others_a_starting_adb_server_connects_to() {
+    use dsa_host_core::adb_discovery::{
+        emulator_scan_reaches, server_start_probe_ports, SERVER_START_PROBE_PORT,
+    };
+    let ports = server_start_probe_ports(None, None);
+    assert_eq!(ports[0], SERVER_START_PROBE_PORT);
+    assert_eq!(ports[1], 5559, "the next one when another program has it");
+    assert_eq!(ports[14], 5585);
+    assert_eq!(
+        ports[15], 5555,
+        "the port the first emulator uses comes last"
+    );
+    assert_eq!(ports.len(), 16);
+    assert!(ports.iter().all(|p| emulator_scan_reaches(None, None, *p)));
+    // A scan the user shortened, down to its first port, and one that is off.
+    assert_eq!(
+        server_start_probe_ports(None, Some("5560")),
+        [5557, 5559, 5555]
+    );
+    assert_eq!(server_start_probe_ports(None, Some("5555")), [5555]);
+    assert!(server_start_probe_ports(None, Some("5554")).is_empty());
+    assert!(server_start_probe_ports(Some("0"), None).is_empty());
 }

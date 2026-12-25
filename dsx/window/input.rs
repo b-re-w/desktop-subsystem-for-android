@@ -35,6 +35,7 @@ pub mod view;
 // host so their rules run in tests anywhere; the keyboard layout comes from libxkbcommon, Linux
 // only.
 pub mod seat_keys;
+pub mod seat_pen;
 pub mod seat_pointer;
 pub mod text_input_v3;
 #[cfg(target_os = "linux")]
@@ -611,6 +612,48 @@ pub enum WindowInput {
         /// [`PointerEvent::tilt_x`] and [`PointerEvent::tilt_y`]; (0, 0) when not measured.
         tilt: (f32, f32),
     },
+}
+
+impl WindowInput {
+    /// The input with its position, if it has one, put at `at(position)`.
+    pub fn moved(self, at: impl Fn((f64, f64)) -> (f64, f64)) -> WindowInput {
+        match self {
+            WindowInput::MouseMove { position } => WindowInput::MouseMove {
+                position: at(position),
+            },
+            WindowInput::MouseButton {
+                button,
+                down,
+                position,
+            } => WindowInput::MouseButton {
+                button,
+                down,
+                position: at(position),
+            },
+            WindowInput::Wheel { position, notches } => WindowInput::Wheel {
+                position: at(position),
+                notches,
+            },
+            WindowInput::Contact {
+                tool,
+                pointer_id,
+                phase,
+                position,
+                pressure,
+                buttons,
+                tilt,
+            } => WindowInput::Contact {
+                tool,
+                pointer_id,
+                phase,
+                position: at(position),
+                pressure,
+                buttons,
+                tilt,
+            },
+            WindowInput::MouseLeave | WindowInput::CaptureLost => self,
+        }
+    }
 }
 
 /// Whether the window must take or give up hold of the mouse, so that a drag that leaves

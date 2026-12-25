@@ -15,10 +15,10 @@ use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::AsRawHandle;
 use std::path::Path;
 use std::ptr::{null, null_mut};
+use std::sync::{Mutex, PoisonError};
 use windows_sys::Win32::Foundation::{
     CloseHandle, DuplicateHandle, LocalFree, DUPLICATE_SAME_ACCESS, ERROR_ALREADY_EXISTS,
-    ERROR_SUCCESS, GENERIC_EXECUTE, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE,
-    WAIT_ABANDONED, WAIT_OBJECT_0,
+    ERROR_SUCCESS, HANDLE, INVALID_HANDLE_VALUE, WAIT_ABANDONED, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Security::Authorization::{
     GetNamedSecurityInfoW, SetEntriesInAclW, SetNamedSecurityInfoW, EXPLICIT_ACCESS_W,
@@ -34,7 +34,9 @@ use windows_sys::Win32::Security::{
     DACL_SECURITY_INFORMATION, INHERIT_ONLY_ACE, PSID, SECURITY_CAPABILITIES, SID_AND_ATTRIBUTES,
     SUB_CONTAINERS_AND_OBJECTS_INHERIT, TOKEN_ALL_ACCESS,
 };
-use windows_sys::Win32::Storage::FileSystem::DELETE;
+use windows_sys::Win32::Storage::FileSystem::{
+    DELETE, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
+};
 use windows_sys::Win32::System::Console::{
     GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
 };
@@ -45,9 +47,9 @@ use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentProcessId, GetExitCodeProcess, GetProcessId,
     InitializeProcThreadAttributeList, ReleaseMutex, ResumeThread, TerminateProcess,
     UpdateProcThreadAttribute, WaitForSingleObject, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT,
-    EXTENDED_STARTUPINFO_PRESENT, INFINITE, LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION,
-    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
-    STARTF_USESTDHANDLES, STARTUPINFOEXW,
+    DETACHED_PROCESS, EXTENDED_STARTUPINFO_PRESENT, INFINITE, LPPROC_THREAD_ATTRIBUTE_LIST,
+    PROCESS_INFORMATION, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+    PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, STARTF_USESTDHANDLES, STARTUPINFOEXW,
 };
 
 /// The capabilities of the programs inside: the one the hypervisor's device admits, those for
@@ -248,6 +250,11 @@ impl Container {
 
     /// The identifier of the container `name`, which this thread's user has from now on.
     fn profile(name: &str) -> Result<PSID> {
+        // The host's call is not made for two callers at once: of one name, one of them fails, or
+        // is told that the container is there before its folders and settings are, and a program
+        // started then is not found.
+        static MAKING: Mutex<()> = Mutex::new(());
+        let _alone = MAKING.lock().unwrap_or_else(PoisonError::into_inner);
         let name = wide(name.as_ref());
         let mut this: PSID = null_mut();
         // SAFETY: the name ends with a zero and is given as the display name and the
@@ -366,7 +373,11 @@ impl Container {
         if read != ERROR_SUCCESS {
             return Err(Error::from_raw_os_error(read as i32));
         }
-        let reads = GENERIC_READ | GENERIC_EXECUTE;
+        // The file rights themselves, not GENERIC_*: Windows keeps an inheritable entry with
+        // generic rights as two (the rights mapped for the folder, and the generic ones for what
+        // is below), so the list read back never equals the one asked for and every start would
+        // write it again.
+        let reads = FILE_GENERIC_READ | FILE_GENERIC_EXECUTE;
         let entry = |rights, inheritance| EXPLICIT_ACCESS_W {
             grfAccessPermissions: rights,
             grfAccessMode: if right == Right::None {
@@ -389,7 +400,7 @@ impl Container {
         // remove what is in it by a right to each file, not by one to the folder.
         let entries = match right {
             Right::Write => &[
-                entry(reads | GENERIC_WRITE, below),
+                entry(reads | FILE_GENERIC_WRITE, below),
                 entry(DELETE, below | INHERIT_ONLY_ACE),
             ][..],
             _ => &[entry(reads, below)],
@@ -398,6 +409,19 @@ impl Container {
         // SAFETY: as many entries are given as said, and `list` is the folder's list read above.
         let mut done =
             unsafe { SetEntriesInAclW(entries.len() as u32, entries.as_ptr(), list, &mut changed) };
+        // A folder that already lets the container in as asked is not written again: writing its
+        // list passes it down to every file below, which for the folder of a guest's disk is a walk
+        // of all the guest's files. For the same reason a folder of the user's own is never let
+        // in: a program outside opens its files (`dsx_files::folder::Offered`).
+        // SAFETY: both lists are whole lists the calls above made or read, each `AclSize` long.
+        if done == ERROR_SUCCESS && unsafe { same_list(list, changed) } {
+            // SAFETY: both were allocated by the calls above, and `list` points into `descriptor`.
+            unsafe {
+                LocalFree(changed.cast());
+                LocalFree(descriptor);
+            }
+            return Ok(());
+        }
         if done == ERROR_SUCCESS {
             // SAFETY: the path ends with a zero and `changed` is the list made above.
             done = unsafe {
@@ -422,6 +446,11 @@ impl Container {
         } else {
             Err(Error::from_raw_os_error(done as i32))
         }
+    }
+
+    /// The kernel's process gives a guest's threads their breakpoints itself here.
+    pub(crate) fn guests_run(&self, _program: &Path) -> Result<()> {
+        Ok(())
     }
 
     pub(crate) fn start(
@@ -510,9 +539,24 @@ impl Container {
         start.StartupInfo.hStdOutput = streams[1].0;
         start.StartupInfo.hStdError = streams[2].0;
         start.lpAttributeList = attributes;
+        // A program started as a user from a service would get the service's window station,
+        // which the user may not open: its user32 then fails to start (0xC0000142) before it
+        // runs anything. The interactive desktop of the service's session (`winsta0`) is closed to
+        // users too, and the user's own is in another session. With an empty name Windows gives
+        // the program a window station and a desktop of the user it runs as.
+        let mut desktop = [0u16];
+        if user.is_some() {
+            start.StartupInfo.lpDesktop = desktop.as_mut_ptr();
+        }
         let mut made = PROCESS_INFORMATION::default();
         let hands = i32::from(!handed.is_empty());
-        let flags = EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED;
+        let mut flags = EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED;
+        // A program told where its input and output are needs no console. Started from a
+        // service, which has none, it would otherwise get a console host of its own, and every
+        // program it starts would connect to that host.
+        if told.is_some() {
+            flags |= DETACHED_PROCESS;
+        }
         // SAFETY: the line ends with a zero and may be written to, the start information is
         // the extended one the flag announces, and only the handles in its list are inherited.
         // A user's token and variables are open while they are used.
@@ -571,7 +615,7 @@ impl Container {
         }
         Ok(Contained {
             process: made.hProcess,
-            _tie: tied?,
+            tie: tied?,
         })
     }
 }
@@ -688,7 +732,7 @@ fn quoted(text: &str) -> Result<String> {
 
 pub(crate) struct Contained {
     process: HANDLE,
-    _tie: Tie,
+    tie: Tie,
 }
 
 // SAFETY: the handle is of a kernel object any thread may use.
@@ -700,6 +744,16 @@ impl Contained {
     pub(crate) fn id(&self) -> u32 {
         // SAFETY: the handle is this value's own and open.
         unsafe { GetProcessId(self.process) }
+    }
+
+    /// The process, open with every right for as long as this is kept.
+    pub(crate) fn handle(&self) -> HANDLE {
+        self.process
+    }
+
+    /// Whether the open `process` is this one or one that it started.
+    pub(crate) fn holds(&self, process: HANDLE) -> Result<bool> {
+        self.tie.holds(process)
     }
 
     pub(crate) fn end(&self) -> Result<()> {
@@ -735,4 +789,23 @@ impl Drop for Contained {
         // SAFETY: the handle is this value's own.
         unsafe { CloseHandle(self.process) };
     }
+}
+
+/// Whether two access lists are the same, byte for byte.
+///
+/// # Safety
+///
+/// Each is null or a whole access list, `AclSize` bytes long.
+unsafe fn same_list(one: *const ACL, other: *const ACL) -> bool {
+    if one.is_null() || other.is_null() {
+        return one == other;
+    }
+    // SAFETY: as the caller says.
+    let (one_size, other_size) = unsafe { ((*one).AclSize, (*other).AclSize) };
+    one_size == other_size
+        // SAFETY: as the caller says, each is that many bytes.
+        && unsafe {
+            std::slice::from_raw_parts(one.cast::<u8>(), usize::from(one_size))
+                == std::slice::from_raw_parts(other.cast::<u8>(), usize::from(other_size))
+        }
 }

@@ -230,7 +230,6 @@ impl ServiceSettings {
                 resize_trace: settings.resize_trace,
                 file_sharing: settings.file_sharing,
                 shared_folders: settings.shared_folders,
-                advanced_networking: settings.advanced_networking,
                 touch_gestures_off: settings.touch_gestures_off,
                 image_auto_restart: settings.image_auto_restart,
                 start_at_sign_in: settings.start_at_sign_in,
@@ -279,10 +278,12 @@ impl ServiceSettings {
     }
 }
 
+pub use types::HostConnectionKind;
+
 /// How a user's guest reaches the network.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct NetworkStatus {
-    /// `nat`, `advanced` or `off`.
+    /// `host`, `nat`, `advanced` or `off`.
     pub mode: String,
     /// The guest's addresses, IPv4 and IPv6.
     pub addresses: Vec<String>,
@@ -293,12 +294,19 @@ pub struct NetworkStatus {
     /// Who answers the guest's DNS queries: [`NetworkStatus::DNS_HOST`],
     /// [`NetworkStatus::DNS_NETWORK`], or empty when nobody can say yet.
     pub dns_resolver: String,
+    /// What connects the host, with [`NetworkStatus::HOST`].
+    pub connection: types::HostConnectionKind,
+    /// The TCP ports the guest's apps listen on, with [`NetworkStatus::HOST`].
+    pub listening_ports: Vec<u16>,
 }
 
 impl NetworkStatus {
+    /// The host's own network, which the guest's programs use as any program of the host does.
+    pub const HOST: &'static str = "host";
     /// Behind the NAT network the service makes for the VM.
     pub const NAT: &'static str = "nat";
-    /// On the host's LAN as a device of its own.
+    /// On the host's LAN as a device of its own, which only the Linux host's VM can be. Nobody
+    /// can choose it any more.
     pub const ADVANCED: &'static str = "advanced";
     /// No network, because the guest is not running.
     pub const OFF: &'static str = "off";
@@ -323,11 +331,17 @@ impl NetworkStatus {
             gateway: self.gateway.clone(),
             problem: self.problem.clone().unwrap_or_default(),
             dns_resolver: self.dns_resolver.clone(),
+            connection: self.connection.into(),
+            listening_ports: self.listening_ports.iter().map(|&it| it.into()).collect(),
         }
     }
 
     pub fn from_wire(status: types::NetworkStatus) -> NetworkStatus {
         NetworkStatus {
+            connection: status.connection(),
+            listening_ports: (status.listening_ports.iter())
+                .filter_map(|&it| it.try_into().ok())
+                .collect(),
             mode: status.mode,
             addresses: status.addresses,
             dns_servers: status.dns_servers,
@@ -422,7 +436,6 @@ pub fn settings_to_wire(
         resize_trace: settings.resize_trace,
         file_sharing: settings.file_sharing,
         shared_folders: settings.shared_folders.clone(),
-        advanced_networking: settings.advanced_networking,
         touch_gestures_off: settings.touch_gestures_off,
         image_auto_restart: settings.image_auto_restart,
         start_at_sign_in: settings.start_at_sign_in,

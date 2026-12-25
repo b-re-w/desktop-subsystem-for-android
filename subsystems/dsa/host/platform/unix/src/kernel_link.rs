@@ -27,6 +27,7 @@ use dsa_transport::stream::{
 };
 use dsa_transport::{Closer, Connection, Listener, TransportError};
 
+use crate::user_link::Said;
 use crate::wake::ListenWake;
 
 /// What a device's connections carry.
@@ -178,9 +179,8 @@ pub struct KernelLinkListener {
     form: Form,
     kernel: KernelProcess,
     wake: ListenWake,
-    /// The connection over which the kernel's process heard that this listens, kept while it
-    /// listens, so a connection that found the queue full waits for room.
-    listening: Option<dsx_kernel::links::Listening>,
+    /// What the kernel's process heard: that this listens.
+    said: Said,
 }
 
 impl KernelLinkListener {
@@ -208,7 +208,7 @@ impl KernelLinkListener {
             fs::create_dir_all(folder)?;
             fs::set_permissions(folder, fs::Permissions::from_mode(0o700))?;
         }
-        let listener = UnixListener::bind(path)?;
+        let listener = dsa_transport::socket_path::bind(path)?;
         fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
         listener.set_nonblocking(true)?;
         Ok(KernelLinkListener {
@@ -217,9 +217,7 @@ impl KernelLinkListener {
             form,
             kernel,
             wake: ListenWake::new()?,
-            // A kernel that runs already hears that this listens again; one that starts later
-            // connects when it starts.
-            listening: dsx_kernel::links::listening_again(&path.to_string_lossy()).ok(),
+            said: Said::listens(path),
         })
     }
 }
@@ -247,16 +245,7 @@ impl Listener for KernelLinkListener {
             },
             |timeout| self.wake.wait(fd, timeout),
         )?;
-        // The kernel that connected listens for this program's word that it has room, from the
-        // first connection after this program or the kernel started.
-        let place = self.path.to_string_lossy().into_owned();
-        let said = match &self.listening {
-            Some(listening) => listening.has_room().is_ok(),
-            None => false,
-        };
-        if !said {
-            self.listening = dsx_kernel::links::listening_again(&place).ok();
-        }
+        self.said.took_one();
         Ok(match self.form {
             Form::Messages => Box::new(FramedConnection::new(Socket(stream))),
             Form::Bytes => Box::new(RawStreamConnection::new(Socket(stream))),

@@ -2,84 +2,35 @@ using System.Globalization;
 
 namespace Dsa.Settings.Core;
 
-/// <summary>The Network page: how Android reaches the network now, the advanced networking
-/// switch, and the root certificates added to this computer that Android trusts.</summary>
+/// <summary>The Network page: what connects this computer, its DNS servers and the ports
+/// Android's apps listen on, and the root certificates added to this computer that Android
+/// trusts. Android's apps reach the network as this computer's own programs, so there is no
+/// network of Android's own to show or choose.</summary>
 public sealed partial class SettingsViewModel
 {
-    private NetworkInfo? _network;
-
-    /// <summary>The network as last read: from <c>dsa network</c> after a refresh, else with the
-    /// settings.</summary>
-    public NetworkInfo? Network => _network ?? _settings?.Network;
-
-    /// <summary>Whether Android joins this computer's network as a device of its own. Off by
-    /// default.</summary>
-    public bool AdvancedNetworking => _settings?.AdvancedNetworking ?? false;
-
-    /// <summary>The mode, as the page names it.</summary>
-    public string NetworkModeText => (Network?.Mode ?? NetworkMode.Unknown) switch
+    /// <summary>What connects this computer, in words, or why there is nothing to say.</summary>
+    public string NetworkConnectionText => _settings?.Network switch
     {
-        NetworkMode.Nat => _text.Get("Network_ModeNat"),
-        NetworkMode.Advanced => _text.Get("Network_ModeAdvanced"),
-        NetworkMode.Off => _text.Get("Network_ModeOff"),
-        _ => _text.Get("Network_ModeUnknown"),
+        { Off: true } => _text.Get("Network_ModeOff"),
+        { Connection: NetworkConnection.None } => _text.Get("Network_ConnectionNone"),
+        { Connection: NetworkConnection.Wired } => _text.Get("Network_ConnectionWired"),
+        { Connection: NetworkConnection.Wifi } => _text.Get("Network_ConnectionWifi"),
+        { Connection: NetworkConnection.Cellular } => _text.Get("Network_ConnectionCellular"),
+        _ => Loaded ? _text.Get("Network_ModeUnknown") : "",
     };
 
-    /// <summary>Whether Android has a network whose addresses the page can show.</summary>
-    public bool HasNetworkDetails => Network is { Mode: NetworkMode.Nat or NetworkMode.Advanced };
+    /// <summary>Whether the service told a network, so the DNS servers and ports are shown.</summary>
+    public bool HasNetworkDetails => _settings?.Network is { Off: false, Connection: not NetworkConnection.Unknown };
 
-    private string JoinOrNone(IReadOnlyList<string>? items) =>
+    /// <summary>The DNS servers this computer asks, which answer Android's apps too.</summary>
+    public string NetworkDnsText => ListOrNone(_settings?.Network?.DnsServers);
+
+    /// <summary>The ports Android's apps listen on.</summary>
+    public string NetworkPortsText => ListOrNone(
+        _settings?.Network?.ListeningPorts.Select(port => port.ToString(CultureInfo.InvariantCulture)).ToList());
+
+    private string ListOrNone(IReadOnlyList<string>? items) =>
         items is { Count: > 0 } ? string.Join(", ", items) : _text.Get("Network_None");
-
-    public string NetworkAddresses => JoinOrNone(Network?.Addresses);
-
-    /// <summary>Who answers Android's DNS queries: this PC's resolver, or, when that does not
-    /// answer, the network's DNS servers. A service that does not say shows the servers.</summary>
-    public string NetworkDns => Network?.DnsResolver switch
-    {
-        DnsResolver.Host => _text.Get("Network_DnsHost"),
-        DnsResolver.Network => string.Format(
-            CultureInfo.CurrentCulture, _text.Get("Network_DnsFallback"), JoinOrNone(Network?.DnsServers)),
-        _ => JoinOrNone(Network?.DnsServers),
-    };
-
-    public string NetworkGateway => Network?.Gateway is { Length: > 0 } gateway ? gateway : _text.Get("Network_None");
-
-    public string NetworkProblem => Network?.Problem ?? "";
-
-    public bool HasNetworkProblem => !string.IsNullOrEmpty(Network?.Problem);
-
-    /// <summary>Whether the switch differs from the network Android has now, which changes only
-    /// when Android starts again. A problem explains a difference of its own.</summary>
-    public bool NetworkRestartNeeded => Network is { Mode: NetworkMode.Nat or NetworkMode.Advanced } network
-        && network.Problem is null
-        && AdvancedNetworking != (network.Mode == NetworkMode.Advanced);
-
-    /// <summary>Reads Android's network again. A service that cannot say leaves what the
-    /// settings reported.</summary>
-    public async Task RefreshNetworkAsync()
-    {
-        try
-        {
-            _network = await _service.NetworkAsync().ConfigureAwait(true);
-        }
-        catch (DsaException)
-        {
-            _network = null;
-        }
-        ChangedAll();
-    }
-
-    public async Task SetAdvancedNetworkingAsync(bool on)
-    {
-        if (on == AdvancedNetworking && Loaded)
-        {
-            return;
-        }
-        // The settings answer carries the network as it stands, which the page shows next.
-        _network = null;
-        await ChangeAsync(() => _service.SetAdvancedNetworkingAsync(on)).ConfigureAwait(true);
-    }
 
     /// <summary>Whether Android trusts the root certificates a user or an administrator added to
     /// this computer, such as a company's or a security program's. On by default, and on for a

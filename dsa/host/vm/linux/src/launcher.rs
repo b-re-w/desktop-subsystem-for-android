@@ -88,6 +88,13 @@ fn running_vms() -> &'static Mutex<HashMap<u32, u32>> {
     VMS.get_or_init(Default::default)
 }
 
+/// crosvm's own log (its standard error), beside the guest's console log `console_log`. It
+/// is a file of its own: the console log holds only what the guest printed, after each boot's
+/// header, and crosvm writes from its own thread at any moment of the boot.
+pub fn crosvm_log_of(console_log: &Path) -> PathBuf {
+    console_log.with_file_name("crosvm.log")
+}
+
 /// The process ID of the crosvm that runs the VM at `cid`.
 pub fn vm_process(cid: u32) -> Option<u32> {
     running_vms()
@@ -526,8 +533,9 @@ impl LinuxVmLauncher {
         }
         (!report.is_empty()).then(|| {
             format!(
-                "{report}The whole boot is in {}.",
-                self.console_log.display()
+                "{report}The whole boot is in {}, and crosvm's own log in {}.",
+                self.console_log.display(),
+                crosvm_log_of(&self.console_log).display()
             )
         })
     }
@@ -810,7 +818,7 @@ impl LinuxVmLauncher {
             readers.extend(
                 capture(
                     err,
-                    Some(self.console_log.clone()),
+                    Some(crosvm_log_of(&self.console_log)),
                     None,
                     self.vmm_tail.clone(),
                     Arc::clone(&self.signs),
@@ -866,6 +874,9 @@ impl LinuxVmLauncher {
 }
 
 impl GuestLauncher for LinuxVmLauncher {
+    /// The VM's kernel was given the volume's numbers at its start and asks the host nothing.
+    fn watch_disk_volume(&mut self, _changed: dsa_host_core::host_volume::VolumeChanged) {}
+
     fn start(&mut self, secret: &BootSecret) -> Result<(), String> {
         if let Some(mut vm) = self.vm.take() {
             // A VM left from an earlier start goes first; it has no secret this session knows.
@@ -909,6 +920,11 @@ impl GuestLauncher for LinuxVmLauncher {
     fn ask_power_off(&mut self, within: Duration) -> Result<(), String> {
         let vm = self.vm.as_mut().ok_or("no VM runs")?;
         vm.ask_kernel_to_power_off(&self.tail, within)
+    }
+
+    /// Its SysRqs did it as the VM was asked to power off.
+    fn ask_kernel_to_end(&mut self) -> Result<(), String> {
+        Err("this VM's kernel was asked to write its disks already".into())
     }
 
     fn stop(&mut self, _timeout: Duration) -> Result<(), String> {
@@ -1141,5 +1157,36 @@ impl GuestLauncher for LinuxVmLauncher {
                     .map(|(start, _)| start)
             )
         );
+    }
+    /// This virtual machine has no window for graphics memory, fixed or not, and none was asked
+    /// for: host-visible memory is copied through the graphics stream.
+    fn graphics_memory(
+        &self,
+    ) -> Option<Arc<dyn dsa_host_core::graphics_memory::GraphicsMemoryHost>> {
+        None
+    }
+
+    fn graphics_memory_unavailable(&self) -> Option<String> {
+        None
+    }
+
+    fn fixed_graphics_memory(&self) -> Option<dsa_host_core::graphics_memory::DataWindow> {
+        None
+    }
+
+    /// Its kernel lends no memory on a link: the documents come in the region above.
+    fn prints_through_links(&self) -> bool {
+        false
+    }
+
+    /// The memory is set with one short request, on the session's own thread.
+    fn memory_resizer(&mut self) -> Option<Box<dyn dsa_host_core::session::MemoryResizer>> {
+        None
+    }
+
+    /// The console goes to the log as crosvm writes it, and the session reads a crash from its
+    /// end ([`Self::diagnostics`]).
+    fn crash_console(&mut self) -> Option<String> {
+        None
     }
 }
