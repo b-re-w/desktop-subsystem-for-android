@@ -3,6 +3,8 @@
  * Access to a guest process's memory, through the pages the kernel's tables record for it.
  */
 
+#include <linux/export.h>
+#include <linux/fault-inject-usercopy.h>
 #include <linux/futex.h>
 #include <linux/irqflags.h>
 #include <linux/mm.h>
@@ -560,6 +562,84 @@ unsigned long __clear_user(void __user *to, unsigned long count)
 {
 	return user_bytes((unsigned long)to, NULL, count, CLEAR_USER);
 }
+
+/*
+ * How many of the `count` bytes from `address` can be a string's of the process: those before its
+ * addresses end. 0 when it has none there.
+ */
+static unsigned long string_room(const char __user *at, unsigned long count)
+{
+	unsigned long address = untagged_addr((unsigned long)at);
+
+	if (address >= TASK_SIZE_MAX)
+		return 0;
+	count = min(count, TASK_SIZE_MAX - address);
+	return access_ok(at, count) ? count : 0;
+}
+
+/*
+ * The process's string at `from`, as lib/strncpy_from_user.c copies it. That reads it a word at a time,
+ * and each read of a page in the process's own memory is a call of the host's. Here the rest of the page
+ * is read at once, and the next page only when the string did not end before it: there may be none.
+ * `to` has room for `count` bytes, and what comes after the string in those that were read is not the
+ * caller's: it becomes zeros.
+ */
+long strncpy_from_user(char *to, const char __user *from, long count)
+{
+	unsigned long room, done = 0;
+
+	might_fault();
+	if (should_fail_usercopy())
+		return -EFAULT;
+	if (unlikely(count <= 0))
+		return 0;
+	check_object_size(to, count, false);
+	room = string_room(from, count);
+	while (done < room) {
+		unsigned long address = (unsigned long)from + done;
+		unsigned long now = min(room - done, PAGE_SIZE - offset_in_page(address));
+		unsigned long got = now - user_bytes(address, to + done, now, FROM_USER);
+		unsigned long length = strnlen(to + done, got);
+
+		if (length < got) {
+			memset(to + done + length, 0, got - length);
+			return done + length;
+		}
+		if (!got)
+			return -EFAULT;
+		done += got;
+	}
+	/* As many as were asked for, or all there are before the addresses end. */
+	return done == count ? count : -EFAULT;
+}
+EXPORT_SYMBOL(strncpy_from_user);
+
+/* The length of the process's string at `at` with its end, as lib/strnlen_user.c says it. */
+long strnlen_user(const char __user *at, long count)
+{
+	unsigned long room, done = 0;
+	/* Most strings that are measured are a program's arguments, which are short. */
+	char bytes[256];
+
+	if (unlikely(count <= 0))
+		return 0;
+	room = string_room(at, count);
+	while (done < room) {
+		unsigned long address = (unsigned long)at + done;
+		unsigned long now = min3(room - done, PAGE_SIZE - offset_in_page(address),
+					 sizeof(bytes));
+		unsigned long got = now - user_bytes(address, bytes, now, FROM_USER);
+		unsigned long length = strnlen(bytes, got);
+
+		if (length < got)
+			return done + length + 1;
+		if (!got)
+			return 0;
+		done += got;
+	}
+	return done == count ? count + 1 : 0;
+}
+EXPORT_SYMBOL(strnlen_user);
 
 /*
  * Atomic against the process's own threads too: the kernel and the process reach the same
