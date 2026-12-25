@@ -13,11 +13,19 @@ mod host;
 
 /// Returns when the names in `folder` are on the disk, such as one that a file just got.
 pub fn sync_folder(folder: &Path) -> io::Result<()> {
+    // The folder of a path that is only a name.
+    if folder.as_os_str().is_empty() {
+        return host::sync_folder(Path::new("."));
+    }
     host::sync_folder(folder)
 }
 
 /// Writes `content` to `path`, replacing what is there. `partial_extension` is the extension
 /// of the file written first and renamed over `path` (`path` with its extension replaced).
+///
+/// This is for what can be made or asked for again. A computer that loses its power soon after may have
+/// the new name without the content. What cannot be made again takes [`replace_on_disk`], which waits
+/// for the disk.
 pub fn replace(path: &Path, content: &[u8], partial_extension: &str) -> io::Result<()> {
     let partial = path.with_extension(partial_extension);
     fs::write(&partial, content)?;
@@ -91,6 +99,8 @@ mod tests {
         replace_on_disk(&path, b"two", "new").unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"two");
         assert!(!path.with_extension("new").exists());
+        sync_folder(&dir).unwrap();
+        assert!(sync_folder(&dir.join("none")).is_err());
         let _ = fs::remove_dir_all(&dir);
     }
 
