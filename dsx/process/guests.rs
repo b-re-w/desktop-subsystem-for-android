@@ -2784,6 +2784,15 @@ impl<H: Host> Space<H> {
     fn followed(&self, before: Option<u64>) -> bool {
         (self.queue.as_ref().zip(before)).is_none_or(|(queue, before)| queue.applied_since(before))
     }
+
+    /// What a process is ended for that has not [`Space::followed`].
+    fn said_too_much(&self, before: Option<u64>) -> String {
+        format!(
+            "it was to apply the {} changes queued so far and said it did, and its queue counts {}",
+            before.unwrap_or(0),
+            self.queue.as_ref().map_or(0, Changes::applied)
+        )
+    }
 }
 
 /// The process has yet to take the files it was given before ([`Process::give_file`]).
@@ -2839,13 +2848,9 @@ fn follow<H: Host>(
         }
         let its = locked(space);
         if !its.followed(before) {
-            let applied = its.queue.as_ref().map_or(0, Changes::applied);
+            let why = its.said_too_much(before);
             drop(its);
-            guest.end(&format!(
-                "it was to apply the {} changes queued so far and said it did, and its queue counts \
-                 {applied}",
-                before.unwrap_or(0)
-            ));
+            guest.end(&why);
             return false;
         }
         if queued {
@@ -3611,16 +3616,22 @@ impl<H: Host> Spaces for Guests<H> {
         // queue, no other is: it would not be read. Neither space is locked meanwhile.
         let gate = locked(&old).gate.clone();
         let gate = locked(&gate);
-        loop {
+        // The process applies what is queued before it does what it is asked, so it is asked once.
+        let before = loop {
+            {
+                let mut old = locked(&old);
+                if old.guest.is_none() {
+                    return;
+                }
+                if old.queue_late() {
+                    old.passing = true;
+                    break old.queue.as_ref().map(Changes::written);
+                }
+            }
             if !follow(&old, false, |_| true, |_| known.apply()) {
                 return;
             }
-            let mut old = locked(&old);
-            if old.late.is_empty() {
-                old.passing = true;
-                break;
-            }
-        }
+        };
         let renew = Reply::Renew {
             changes_at,
             changes_pages,
@@ -3632,10 +3643,16 @@ impl<H: Host> Spaces for Guests<H> {
         }
         drop(queue);
         let renewed = |it: &Request| (*it == Request::Renewed).then_some(());
-        let passed = known.apply() && known.ask(renew, renewed).is_some();
+        let passed = known.ask(renew, renewed).is_some();
         let (mut old, mut next) = (locked(&old), locked(&next));
         old.passing = false;
         if !passed {
+            return;
+        }
+        if !old.followed(before) {
+            let why = old.said_too_much(before);
+            drop((old, next));
+            known.guest.end(&why);
             return;
         }
         old.goes_on_in(&mut next);
