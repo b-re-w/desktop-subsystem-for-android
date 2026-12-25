@@ -16,11 +16,12 @@
 # whose list points at the run and serves nothing). When it is the image asked for, its files
 # are taken from there, hard linked, instead of being downloaded.
 #
-# --kernel-source writes the source of the guest kernel the image carries to <file>: the
-# kernel-source.tar.gz the kernel build made, which the image's release (or the --local folder)
-# holds beside the image, so a package that ships the kernel ships its source too. The kernel's
-# SHA-256 is kept beside it (<file>.kernel-sha256), and taking a second image whose kernel is
-# another one fails: one source file per architecture then would not cover every kernel shipped.
+# An image holds no kernel: the program carries the one Android runs with. The images published
+# with DSA 1.0 to 1.2 do hold one (bzImage or Image), and a package that carries such an image
+# ships that kernel without need and owes its source. So such an image is refused, and a release
+# makes the images again. --kernel-source is for a Development build, which takes the newest
+# published image as it is: the image is taken, and the source of its kernel, which the image's
+# release holds beside it, is written to <file>. An image without a kernel writes nothing there.
 #
 # Prints the image's version.
 
@@ -56,8 +57,8 @@ while [[ $# -gt 0 ]]; do
 done
 [[ "$major" =~ ^[1-9][0-9]*$ ]] || die "name the Android major with --major"
 case "$arch" in
-    x86_64) suffix=""; kernel=bzImage ;;
-    arm64) suffix="-arm64"; kernel=Image ;;
+    x86_64) suffix="" ;;
+    arm64) suffix="-arm64" ;;
     *) die "the architecture is x86_64 or arm64, not $arch" ;;
 esac
 case "$channel" in
@@ -68,28 +69,16 @@ esac
 rm -rf "$out"
 mkdir -p "$out"
 
-# keep_source <version> <source file>: puts the kernel's source at --kernel-source, once per
-# kernel.
-keep_source() {
-    local version="$1" source="$2"
-    [[ -n "$kernel_source" ]] || return 0
-    [[ -s "$source" ]] || die "the image $version comes without the source of its kernel (kernel-source.tar.gz)"
-    local sum
-    sum="$(sha256 "$out/$kernel")"
-    if [[ -f "$kernel_source.kernel-sha256" ]]; then
-        [[ "$(cat "$kernel_source.kernel-sha256")" == "$sum" ]] \
-            || die "the image $version carries another $arch kernel than the images taken before it, so one kernel-source file cannot cover both; rebuild the images"
-        return 0
-    fi
-    mkdir -p "$(dirname "$kernel_source")"
-    cp "$source" "$kernel_source"
-    printf '%s\n' "$sum" > "$kernel_source.kernel-sha256"
+# The kernel an image of DSA 1.0 to 1.2 holds, given its files' names on standard input; nothing
+# for an image without one.
+kernel_in() {
+    tr -d '\r' | grep -xE 'bzImage|Image' || true
 }
 
-# This run's own image, when it is the one asked for: Android <major>, with the kernel of <arch>.
+# This run's own image, when it is the one asked for: Android <major> for <arch>.
 if [[ -n "$local_dir" && -f "$local_dir/image.json" ]] \
     && [[ "$(jq -r .android_major "$local_dir/image.json")" == "$major" ]] \
-    && jq -e --arg kernel "$kernel" '.files | has($kernel)' "$local_dir/image.json" > /dev/null; then
+    && [[ "$(jq -r .arch "$local_dir/image.json")" == "$arch" ]]; then
     for name in image.json $(jq -r '.files | keys[]' "$local_dir/image.json"); do
         ln -f "$local_dir/$name" "$out/$name" 2>/dev/null || cp "$local_dir/$name" "$out/$name"
     done
@@ -97,7 +86,6 @@ if [[ -n "$local_dir" && -f "$local_dir/image.json" ]] \
         ln -f "$local_dir/image.json.sig" "$out/" 2>/dev/null || cp "$local_dir/image.json.sig" "$out/"
     fi
     version="$(jq -r .version "$out/image.json")"
-    keep_source "$version" "$local_dir/kernel-source.tar.gz"
     echo "$version"
     exit 0
 fi
@@ -114,8 +102,9 @@ entry="$(jq -c --argjson major "$major" '[.images[] | select(.android_major == $
     | max_by([.build, ((.version | split("-")[2] // "" | split(".")[1] // "0") | tonumber? // 0)]) // empty' "$list")"
 [[ -n "$entry" ]] || die "$(basename "$list") names no image of Android $major"
 version="$(jq -r .version <<<"$entry")"
-jq -e --arg kernel "$kernel" '[.files[].name] | index($kernel)' <<<"$entry" > /dev/null \
-    || die "the image $version on $(basename "$list") has no $kernel, so it is not an $arch image"
+kernel="$(jq -r '.files[].name' <<<"$entry" | kernel_in)"
+[[ -z "$kernel" || -n "$kernel_source" ]] \
+    || die "the image $version on $(basename "$list") holds a kernel ($kernel) of its own, which nothing runs any more; make the images again (rebuild_images)"
 
 while IFS=$'\t' read -r name url size sha; do
     [[ "$name" =~ ^[A-Za-z0-9._-]+$ ]] || die "the list names a file $name, which is no plain file name"
@@ -125,15 +114,15 @@ while IFS=$'\t' read -r name url size sha; do
     [[ "$(sha256 "$out/$name")" == "$sha" ]] || die "$name of $version does not have the SHA-256 the list gives"
 done < <(jq -r '.files[] | [.name, .url, (.size | tostring), .sha256] | @tsv' <<<"$entry")
 [[ -f "$out/image.json" ]] || die "the image $version has no image.json on the list"
+image_arch="$(jq -r .arch "$out/image.json")"
+[[ "$image_arch" == "$arch" ]] || die "the image $version on $(basename "$list") is for $image_arch, not $arch"
 
-# The kernel's source, published beside the image in the same release as the kernel build made
-# it.
-if [[ -n "$kernel_source" ]]; then
+# The source of the kernel the image holds, published beside the image in the same release.
+if [[ -n "$kernel" ]]; then
     kernel_url="$(jq -r --arg kernel "$kernel" '.files[] | select(.name == $kernel) | .url' <<<"$entry")"
-    source_file="$(mktemp "${TMPDIR:-/tmp}/kernel-source.XXXXXX")"
-    trap 'rm -f "$source_file"' EXIT
-    curl -fsSL --retry 5 --retry-all-errors -o "$source_file" "${kernel_url%/*}/kernel-source.tar.gz" \
+    mkdir -p "$(dirname "$kernel_source")"
+    curl -fsSL --retry 5 --retry-all-errors -o "$kernel_source" "${kernel_url%/*}/kernel-source.tar.gz" \
         || die "the release of the image $version has no kernel-source.tar.gz beside its $kernel"
-    keep_source "$version" "$source_file"
+    [[ -s "$kernel_source" ]] || die "the source of the kernel of the image $version is empty"
 fi
 echo "$version"

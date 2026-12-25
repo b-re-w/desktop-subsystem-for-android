@@ -114,10 +114,11 @@ class DirtyTrackingPatchTests(unittest.TestCase):
         self.assertIn("kernel_.processId() == pid_", DIRTY)
 
     def test_nfr2_pr3_the_kernel_and_the_policy_give_the_driver_what_it_needs(self):
-        config = (ROOT / "dsa/kernel/android.config").read_text(encoding="utf-8").splitlines()
-        for option in ["CONFIG_USERFAULTFD=y", "CONFIG_PTE_MARKER_UFFD_WP=y",
-                       "CONFIG_PROC_PAGE_MONITOR=y"]:
+        arch = ROOT / "dsx/kernel/linux/arch/hosted"
+        config = (arch / "configs/hosted.config").read_text(encoding="utf-8").splitlines()
+        for option in ["CONFIG_USERFAULTFD=y", "CONFIG_PROC_PAGE_MONITOR=y"]:
             self.assertIn(option, config)
+        self.assertIn("select HAVE_ARCH_USERFAULTFD_WP if USERFAULTFD", (arch / "Kconfig").read_text(encoding="utf-8"))
         policy = (ROOT / "subsystems/dsa/guest/image/sepolicy/graphics-memory.cil").read_text(encoding="utf-8")
         self.assertIn("(allowx appdomain self (ioctl file (0x6610)))", policy)
 

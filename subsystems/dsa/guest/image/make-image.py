@@ -8,8 +8,8 @@ It takes the pinned target_files, otatools and dexpreopt_tools (fetch.sh downloa
    the apps a desktop subsystem has no use for (UNNEEDED_APPS);
 2. switches the build to user (not debuggable), with adbd stopped until the user turns
    developer mode on (ADB_PROPS);
-3. drops the published kernel modules (they belong to Google's kernel, and DSA ships its
-   own kernel with the drivers built in) and installs the Hyper-V mount table;
+3. drops the published kernel modules (they belong to Google's kernel, and DSA's own, which
+   the program carries, has its drivers built in) and installs the Hyper-V mount table;
    with --channeld and --agent, it adds the control channel daemon and the agent, the
    platform app that reports each app task to the host; with --default-apps, it adds the
    default apps apps/ builds (a clock, a gallery, a camera, a music player, a calculator, a
@@ -36,8 +36,9 @@ The results go to subsystems/dsa/target/image/<version>/:
   vendor_boot);
 - data.vhdx: the template of a user's data disk: empty misc, metadata and userdata
   partitions, which Android writes and formats on first boot;
-- initrd.img: the vendor and generic ramdisks, which the VM boots with DSA's kernel;
-- image.json: the version, the kernel command line the VM needs, and the files' SHA-256;
+- initrd.img: the vendor and generic ramdisks, which the host boots with the kernel
+  the program carries (the image holds none);
+- image.json: the version, the kernel command line Android needs, and the files' SHA-256;
 - image.json.sig: image.json's signature by the verified boot key, which the host checks with
   DSA's AVB public key before every boot (sign-image.sh);
 - arm-translation.zip, with --arm-translation (x86_64 only): the default ARM translation
@@ -8690,14 +8691,11 @@ COMPILED_APPS += [app["image"] for app in default_apps() if app["image"] not in 
 # method the verifier rejects outright: ART would throw a VerifyError instead of running it,
 # and the app would close the moment that class loads.
 EDITED_APPS = [SETTINGS_APP]
-# What differs between the guest architectures DSA makes images for: the kernel's file
-# format and name, ART's instruction set and its variant, and the ELF machine number of a
+# What differs between the guest architectures DSA makes images for: ART's instruction set and its variant, and the ELF machine number of a
 # binary built for the guest. arm64 is 64-bit only: the guest runs no 32-bit ARM code.
 ARCHES = {
-    "x86_64": {"kernel": "bzImage", "isa": "x86_64", "isa_variant": "x86_64", "elf_machine": 62,
-               "abi": "x86_64"},
-    "arm64": {"kernel": "Image", "isa": "arm64", "isa_variant": "generic", "elf_machine": 183,
-              "abi": "arm64-v8a"},
+    "x86_64": {"isa": "x86_64", "isa_variant": "x86_64", "elf_machine": 62, "abi": "x86_64"},
+    "arm64": {"isa": "arm64", "isa_variant": "generic", "elf_machine": 183, "abi": "arm64-v8a"},
 }
 DEFAULT_ARCH = "x86_64"
 # The binaries DSA builds for the guest, where the image keeps them.
@@ -8871,20 +8869,9 @@ def next_revision_label(spec, tags, channel):
     return f"{n}.{m}"
 
 
-def kernel_name(arch):
-    """The file name the guest kernel has in an image: bzImage on x86_64, Image on arm64."""
-    return ARCHES[arch]["kernel"]
-
-
-def kernel_format(data):
-    """The architecture a kernel file boots on, read from its header: x86_64 for a bzImage
-    (its setup header says HdrS at 0x202), arm64 for an arm64 Image (ARM\\x64 at 0x38), and
-    None for anything else."""
-    if len(data) >= 0x206 and data[0x202:0x206] == b"HdrS":
-        return "x86_64"
-    if len(data) >= 0x3c and data[0x38:0x3c] == b"ARM\x64":
-        return "arm64"
-    return None
+# The kernel's name in the images published with DSA 1.0 to 1.2, which held one for a VM: bzImage
+# on x86_64, Image on arm64.
+OLD_KERNEL_NAMES = ("bzImage", "Image")
 
 
 def elf_machine(data):
@@ -11126,8 +11113,6 @@ def main():
     parser.add_argument("--out", type=Path, default=REPO / "subsystems/dsa/target/image")
     parser.add_argument("--arch", choices=sorted(ARCHES), default=DEFAULT_ARCH,
                         help="the guest architecture: x86_64 (the default) or arm64, which is 64-bit only")
-    parser.add_argument("--kernel", type=Path, help="the guest kernel the image boots with (bzImage on "
-                        "x86_64, Image on arm64); without it the host's own kernel is used")
     parser.add_argument("--graphics-library", type=Path,
                         help="a libOpenglSystemCommon.so built for the selected guest")
     parser.add_argument("--vulkan-driver", type=Path,
@@ -11334,16 +11319,9 @@ def main():
     files = ["system.vhdx", "data.vhdx", "initrd.img"]
     if notice_name:
         files.append(notice_name)
-    kernel = kernel_name(args.arch)
-    for name in {a["kernel"] for a in ARCHES.values()}:
+    # One an earlier build of this version left in the folder.
+    for name in OLD_KERNEL_NAMES:
         (out / name).unlink(missing_ok=True)
-    if args.kernel:
-        with open(args.kernel, "rb") as f:
-            found = kernel_format(f.read(0x1000))
-        if found != args.arch:
-            raise SystemExit(f"{args.kernel} is not a kernel for {args.arch} (its header says {found or 'neither'})")
-        shutil.copy(args.kernel, out / kernel)
-        files.append(kernel)
 
     cmdline = kernel_cmdline(partition_cmdline, hwcomposer=args.hwcomposer is not None, arch=args.arch,
                              camera=args.camera is not None,

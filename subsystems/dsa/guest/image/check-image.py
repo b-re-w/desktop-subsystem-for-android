@@ -77,16 +77,11 @@ if arch == "arm64" and "arm64_only" not in target:
 if arch == "x86_64" and "arm64" in target:
     problems.append(f"the x86_64 image is made from the arm64 target {target}")
 
-# The kernel, when the image has one, must be in its architecture's format and name.
-kernel = make_image.kernel_name(arch)
-for other in {a["kernel"] for a in make_image.ARCHES.values()} - {kernel}:
-    if other in manifest["files"]:
-        problems.append(f"the {arch} image carries {other}, a kernel name for another architecture")
-if kernel in manifest["files"]:
-    with open(image / kernel, "rb") as f:
-        found = make_image.kernel_format(f.read(0x1000))
-    if found != arch:
-        problems.append(f"{kernel} is not a kernel for {arch} (its header says {found or 'neither'})")
+# The program carries the kernel Android runs with. Nothing runs one in
+# the image, and the image's release would owe the kernel's source.
+for name in make_image.OLD_KERNEL_NAMES:
+    if name in manifest["files"]:
+        problems.append(f"the image carries a kernel ({name}), and the program has the one Android runs with")
 
 # An x86_64 image's release may carry the default ARM translation package; an arm64 one never.
 problems += make_image.check_default_arm_translation(manifest, image)

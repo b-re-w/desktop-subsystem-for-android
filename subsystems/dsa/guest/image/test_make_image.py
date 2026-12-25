@@ -8479,23 +8479,13 @@ class PublishedOdexTests(unittest.TestCase):
             self.assertTrue(any(words in p for p in problems), (words, problems))
 
 
-def fake_kernel(arch):
-    """The first page of a kernel file: a bzImage's setup header or an arm64 Image's magic."""
-    data = bytearray(0x1000)
-    if arch == "x86_64":
-        data[0x202:0x206] = b"HdrS"
-    else:
-        data[0x38:0x3c] = b"ARM\x64"
-    return bytes(data)
-
-
 def fake_elf(machine):
     """The header of a little-endian 64-bit ELF file for `machine`."""
     return b"\x7fELF" + bytes([2, 1, 1]) + bytes(9) + (3).to_bytes(2, "little") + machine.to_bytes(2, "little") + bytes(44)
 
 
 class Arm64GuestTests(unittest.TestCase):
-    """An arm64 guest image for ARM64 Windows hosts: 64-bit only, with its own kernel format."""
+    """An arm64 guest image for ARM64 Windows hosts: 64-bit only."""
 
     def tearDown(self):
         make_image.use_arch(make_image.DEFAULT_ARCH)
@@ -8530,13 +8520,6 @@ class Arm64GuestTests(unittest.TestCase):
         self.assertEqual(make_image.image_spec(images, 17)["version"], "old")
         with self.assertRaises(ValueError):
             make_image.image_spec(images, 17, "arm64")
-
-    def test_fr27_the_arm64_kernel_is_an_image_and_the_x86_64_kernel_a_bzimage(self):
-        self.assertEqual(make_image.kernel_name("arm64"), "Image")
-        self.assertEqual(make_image.kernel_name("x86_64"), "bzImage")
-        self.assertEqual(make_image.kernel_format(fake_kernel("arm64")), "arm64")
-        self.assertEqual(make_image.kernel_format(fake_kernel("x86_64")), "x86_64")
-        self.assertIsNone(make_image.kernel_format(bytes(0x1000)))
 
     def test_fr27_apps_are_compiled_for_the_arm64_boot_image(self):
         make_image.use_arch("arm64")
@@ -8590,7 +8573,7 @@ class Arm64GuestTests(unittest.TestCase):
             (keys_dir / "test.x509.pem").write_text("-----BEGIN CERTIFICATE-----\n-----END CERTIFICATE-----\n")
             files = {}
             if kernel is not None:
-                name, data = kernel
+                name, data = kernel, b"a kernel"
                 (img_dir / name).write_bytes(data)
                 files[name] = {"size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
             manifest = {"arch": arch, "source": {"target": target}, "files": files,
@@ -8607,27 +8590,26 @@ class Arm64GuestTests(unittest.TestCase):
             self.assertNotEqual(proc.returncode, 0)
             return proc.stdout
 
-    def test_fr27_check_image_rejects_an_x86_64_kernel_and_binaries_in_an_arm64_image(self):
-        out = self.check("arm64", "aosp_cf_arm64_only_phone-userdebug", ("Image", fake_kernel("x86_64")),
+    def test_fr27_check_image_rejects_x86_64_binaries_in_an_arm64_image(self):
+        out = self.check("arm64", "aosp_cf_arm64_only_phone-userdebug", None,
                          {"VENDOR/bin/dsa-channeld": fake_elf(62), "VENDOR/bin/hw/dsa-hwcomposer": fake_elf(183)})
-        self.assertIn("Image is not a kernel for arm64", out)
         self.assertIn("VENDOR/bin/dsa-channeld is built for ELF machine 62, not arm64", out)
         self.assertNotIn("dsa-hwcomposer is built for ELF machine", out)
+        self.assertNotIn("carries a kernel", out)
 
-    def test_fr27_check_image_accepts_an_arm64_kernel_and_rejects_a_bzimage_name(self):
-        out = self.check("arm64", "aosp_cf_arm64_only_phone-userdebug", ("Image", fake_kernel("arm64")), {})
-        self.assertNotIn("is not a kernel for", out)
-        out = self.check("arm64", "aosp_cf_arm64_only_phone-userdebug", ("bzImage", fake_kernel("x86_64")), {})
-        self.assertIn("carries bzImage, a kernel name for another architecture", out)
+    def test_fr2_check_image_rejects_an_image_that_carries_a_kernel(self):
+        for arch, target, kernel in [("arm64", "aosp_cf_arm64_only_phone-userdebug", "Image"),
+                                     ("x86_64", "aosp_cf_x86_64_only_phone-userdebug", "bzImage")]:
+            out = self.check(arch, target, kernel, {})
+            self.assertIn(f"the image carries a kernel ({kernel})", out)
 
     def test_fr27_check_image_rejects_an_arm64_image_with_32_bit_arm(self):
         out = self.check("arm64", "aosp_cf_arm64_phone-userdebug", None, {})
         self.assertIn("not a 64-bit only one", out)
 
     def test_fr27_check_image_takes_an_image_without_an_architecture_as_x86_64(self):
-        out = self.check(None, "aosp_cf_x86_64_only_phone-userdebug", ("bzImage", fake_kernel("x86_64")),
+        out = self.check(None, "aosp_cf_x86_64_only_phone-userdebug", None,
                          {"VENDOR/bin/dsa-channeld": fake_elf(183)})
-        self.assertNotIn("is not a kernel for", out)
         self.assertIn("VENDOR/bin/dsa-channeld is built for ELF machine 183, not x86_64", out)
 
     def test_fr27_the_arm64_kernel_command_line_uses_the_pl011_console(self):
@@ -12786,8 +12768,8 @@ class SyncDeviceImageTests(unittest.TestCase):
                 self.assertNotIn("dsa_sync_device", self.MEMORY)
 
     def test_pr3_the_kernel_makes_the_node_the_image_labels(self):
-        patch = (Path(make_image.__file__).parents[4] / "dsa/kernel/patches/dsa-sync-file.patch").read_text()
-        self.assertIn('+\t.name = "dsa_sync",', patch)
+        source = (Path(make_image.__file__).parents[4] / "dsx/kernel/linux/arch/hosted/kernel/fence.c").read_text()
+        self.assertIn('"dsa_sync"', source)
 
 
 class DxgDriverTests(unittest.TestCase):

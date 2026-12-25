@@ -627,9 +627,9 @@ In `subsystems/dsa/target/image/<version>/`:
   here because the boot control HAL writes the boot state into it. The service copies the
   template for a new user and keeps each user's disk across updates.
 - `initrd.img`: the vendor ramdisk followed by the generic one.
-- `bzImage` (x86_64) or `Image` (arm64), with `--kernel`: the guest kernel (`dsa/kernel/`).
-  The host boots an image's own kernel when it has one, so a kernel update ships with the
-  image. `make-image.py` refuses a kernel built for the other architecture.
+- No kernel: the program carries the one Android runs with (`dsx/kernel/linux/` with the
+  options in `dsa/kernel/hosted.config`), so a kernel update ships with the program. The
+  images published with DSA 1.0 to 1.2 hold one, which nothing runs any more.
 - `image.json`: the version, the architecture (`arch`), the source build, the kernel command
   line, and the files' SHA-256. An arm64 image's version ends in `-arm64`, so both images of
   one build are published side by side. The host is the guest's bootloader: it verifies the

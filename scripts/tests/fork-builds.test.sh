@@ -151,7 +151,7 @@ if not (0 <= dev < dev_end < require):
 if "github.repository" in decide[dev:dev_end] or official in decide[dev:dev_end]:
     errors.append("the Development build's branch check looks at the repository, so a fork's preview or develop is refused")
 for job in jobs(workflows / "release-image.yml"):
-    if job["name"] in ("dev-installer", "published", "image", "list", "kernel", "guest-programs", "agent", "prebuilt"):
+    if job["name"] in ("dev-installer", "published", "image", "list", "hosted-kernel", "guest-programs", "agent", "prebuilt"):
         if guard in job["if"]:
             errors.append(f"release-image.yml: the job {job['name']}, which a Development build runs, needs the official repository")
 

@@ -20,7 +20,8 @@ needs() { printf '%s\n' "${@:2}" | bash "$plan" needs "$1"; }
 # What each part is made from.
 [[ "$(needs image subsystems/dsa/guest/hwcomposer/src/hwc.cpp)" == true ]] || fail "a guest change does not make the image"
 [[ "$(needs installer subsystems/dsa/guest/hwcomposer/src/hwc.cpp)" == false ]] || fail "a guest change makes the installer"
-[[ "$(needs image dsa/kernel/android.config)" == true ]] || fail "a kernel change does not make the image"
+# The image holds no kernel: the program carries it.
+[[ "$(needs image dsa/kernel/hosted.config)" == false ]] || fail "a kernel change makes the image"
 [[ "$(needs installer subsystems/dsa/host/core/src/session.rs)" == true ]] || fail "a host change does not make the installer"
 [[ "$(needs image subsystems/dsa/host/core/src/session.rs)" == false ]] || fail "a host change makes the image"
 # The Windows host has no VM: what only the Linux and macOS VMs are made from does not make it.
