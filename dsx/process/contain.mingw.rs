@@ -18,14 +18,15 @@ use std::os::windows::io::AsRawHandle;
 use std::path::Path;
 use std::ptr::{null, null_mut};
 use std::sync::{Mutex, PoisonError};
+use windows_sys::core::GUID;
 use windows_sys::Win32::Foundation::{
     CloseHandle, DuplicateHandle, LocalFree, DUPLICATE_SAME_ACCESS, ERROR_ALREADY_EXISTS,
     ERROR_SUCCESS, HANDLE, INVALID_HANDLE_VALUE, WAIT_ABANDONED, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Security::Authorization::{
-    GetNamedSecurityInfoW, SetEntriesInAclW, SetNamedSecurityInfoW, EXPLICIT_ACCESS_W,
-    GRANT_ACCESS, NO_MULTIPLE_TRUSTEE, REVOKE_ACCESS, SE_FILE_OBJECT, TRUSTEE_IS_SID,
-    TRUSTEE_IS_WELL_KNOWN_GROUP, TRUSTEE_W,
+    ConvertStringSidToSidW, GetNamedSecurityInfoW, SetEntriesInAclW, SetNamedSecurityInfoW,
+    EXPLICIT_ACCESS_W, GRANT_ACCESS, NO_MULTIPLE_TRUSTEE, REVOKE_ACCESS, SE_FILE_OBJECT,
+    TRUSTEE_IS_SID, TRUSTEE_IS_WELL_KNOWN_GROUP, TRUSTEE_W,
 };
 use windows_sys::Win32::Security::Isolation::{
     CreateAppContainerProfile, DeleteAppContainerProfile, DeriveAppContainerSidFromAppContainerName,
@@ -59,7 +60,8 @@ use windows_sys::Win32::System::Threading::{
 /// let the guest's microphone and cameras be the host's. With the last two, Windows asks its own
 /// privacy settings each time a device is opened, as for any other program: a device the user
 /// turned off for desktop apps stays off, and Windows shows that the device is in use.
-/// The guest's sound, its video codecs and its sensors need none.
+/// The guest's sound, its video codecs and its sensors need none. The cameras need
+/// [`DEVICE_CAPABILITIES`] too.
 const CAPABILITIES: [&str; 6] = [
     "hypervisorPlatform",
     "internetClient",
@@ -68,6 +70,10 @@ const CAPABILITIES: [&str; 6] = [
     "microphone",
     "webcam",
 ];
+/// The same leave for the cameras (`KSCATEGORY_VIDEO_CAMERA`) in the form that a packaged app's
+/// token has it in: named by the kind of the device. With the one named by a word alone, Windows
+/// lists the cameras and refuses to open them.
+const DEVICE_CAPABILITIES: [GUID; 1] = [GUID::from_u128(0xe5323777_f976_4f5b_9b55_b94699c46e44)];
 /// The attribute of a capability that is in force (`SE_GROUP_ENABLED`).
 const ENABLED: u32 = 4;
 
@@ -228,6 +234,7 @@ impl Container {
         let granted = CAPABILITIES
             .into_iter()
             .map(Capability::named)
+            .chain(DEVICE_CAPABILITIES.iter().map(Capability::of_devices))
             .collect::<Result<_>>()?;
         Ok(Self {
             this: Self::profile(name)?,
@@ -723,6 +730,17 @@ impl Drop for Container {
 struct Capability(PSID);
 
 impl Capability {
+    /// The one to use the devices of the kind `class`.
+    fn of_devices(class: &GUID) -> Result<Self> {
+        let text = wide(device_capability(class).as_ref());
+        let mut found = null_mut();
+        // SAFETY: the text ends with a zero, and the identifier is this function's to free.
+        if unsafe { ConvertStringSidToSidW(text.as_ptr(), &mut found) } == 0 {
+            return Err(Error::last_os_error());
+        }
+        Ok(Self(found))
+    }
+
     fn named(name: &str) -> Result<Self> {
         let name = wide(name.as_ref());
         let (mut groups, mut group_count) = (null_mut::<PSID>(), 0);
@@ -765,6 +783,21 @@ impl Capability {
         }
         Ok(Self(found))
     }
+}
+
+/// The capability to use the devices of the kind `class`, as the host writes it: the four numbers
+/// after `S-1-15-3` are the identifier's 16 bytes.
+fn device_capability(class: &GUID) -> String {
+    let [a, b, c, d, e, f, g, h] = class.data4;
+    let numbers = [
+        class.data1,
+        u32::from(class.data2) | u32::from(class.data3) << 16,
+        u32::from_le_bytes([a, b, c, d]),
+        u32::from_le_bytes([e, f, g, h]),
+    ];
+    numbers.iter().fold("S-1-15-3".to_owned(), |text, number| {
+        format!("{text}-{number}")
+    })
 }
 
 impl Drop for Capability {
@@ -865,4 +898,18 @@ unsafe fn same_list(one: *const ACL, other: *const ACL) -> bool {
             std::slice::from_raw_parts(one.cast::<u8>(), usize::from(one_size))
                 == std::slice::from_raw_parts(other.cast::<u8>(), usize::from(other_size))
         }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{device_capability, DEVICE_CAPABILITIES};
+
+    #[test]
+    fn x_fr7_the_container_may_use_the_cameras_as_a_packaged_app_may() {
+        // What `webcam` is in a packaged app's token.
+        assert_eq!(
+            DEVICE_CAPABILITIES.each_ref().map(device_capability),
+            ["S-1-15-3-3845273463-1331427702-1186551195-1148109977"]
+        );
+    }
 }
