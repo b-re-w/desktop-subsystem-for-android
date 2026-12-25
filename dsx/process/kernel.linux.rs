@@ -1065,6 +1065,10 @@ impl crate::guests::Process for Guest {
         Guest::settle(self)
     }
 
+    fn changes_soon(&self) {
+        self.memory.mapper.rouse();
+    }
+
     fn apply(&self) -> Option<bool> {
         Some(Guest::settle(self))
     }

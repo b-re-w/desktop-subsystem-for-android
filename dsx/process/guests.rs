@@ -346,6 +346,10 @@ pub trait Process: Send + Sync + 'static {
         false
     }
 
+    /// A change of the process's memory comes in a moment ([`Process::apply`]). Where a thread of the
+    /// process makes it that sleeps meanwhile, it wakes now. This waits for nothing.
+    fn changes_soon(&self) {}
+
     /// Asks the thread that said `place` in its [`Request::Start`] to leave its code. Its
     /// request is the news that it did.
     fn stop(&self, place: u32);
@@ -2380,6 +2384,23 @@ impl<H: Host> Guests<H> {
         }
     }
 
+    /// A page came from the process of `space`. When `thread` is another process's and waits because it
+    /// touched a page, its process has that one next. What it woke itself for that, as it asked, waited
+    /// for less time than the page took to come, and sleeps again.
+    fn shown_soon(&self, thread: u64, space: u64) {
+        let Some((its, known)) = self.thread(thread).filter(|&(its, _)| its != space) else {
+            return;
+        };
+        // In a call it only has the kernel read or write the page.
+        // Whoever holds the thread now is no reason to wait: this only saves time.
+        if !(known.try_lock()).is_ok_and(|known| matches!(known.owed, Owed::Nothing)) {
+            return;
+        }
+        if let Some(guest) = self.process_of(its) {
+            guest.changes_soon();
+        }
+    }
+
     /// Copies the page at `at`, which the process of `space` has as its own and its guest at `guest`,
     /// into the kernel's memory from outside. `false` unless the process was stopped for good, which does
     /// that itself no more, and has the page.
@@ -3312,7 +3333,11 @@ impl<H: Host> Spaces for Guests<H> {
     fn bring(&self, at: u64, thread: Option<u64>) {
         if let Some(owners) = self.owners.get() {
             let _claim = self.moves.claim(at - at % PAGE, PAGE);
+            let had = owners.of(at);
             self.bring_pages(owners, &[at], thread);
+            if let (Owner::Space { space, .. }, Some(thread)) = (had, thread) {
+                self.shown_soon(thread, space);
+            }
         }
     }
 
@@ -5454,6 +5479,8 @@ mod tests {
         between: Mutex<BTreeMap<u64, u8>>,
         /// How often it was asked to apply its changes.
         asked: AtomicU64,
+        /// How often it was told that changes come soon.
+        soon: AtomicU64,
         /// What happens after a look at the shelf, before the one at the guest's address.
         meanwhile: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     }
@@ -5519,6 +5546,14 @@ mod tests {
                 }
             }
             true
+        }
+
+        fn apply(&self) -> Option<bool> {
+            Some(self.settle())
+        }
+
+        fn changes_soon(&self) {
+            self.soon.fetch_add(1, Ordering::Relaxed);
         }
 
         fn keep(&self, _held: Box<dyn Send + Sync>) {}
@@ -5601,6 +5636,58 @@ mod tests {
         // SAFETY: one byte of this function's own.
         assert!(unsafe { guests.own_bytes(number * PAGE, byte.as_mut_ptr(), 1, false) });
         byte[0]
+    }
+
+    /// Only a thread that touched a page of another process has its own process changed next: not one
+    /// that is in a call, nor one whose own process had the page.
+    #[test]
+    fn nfr1_a_process_that_gets_anothers_page_is_told_once_the_page_came() {
+        let (guests, _, maker) = with_mover();
+        let mut space = Space::new(
+            guests.memory.get().unwrap().clone(),
+            0,
+            1,
+            None,
+            Arc::default(),
+        );
+        let other = Arc::new(Mover::default());
+        space.guest = Some(other.clone());
+        (guests.held().spaces).insert(2, Arc::new(Mutex::new(space)));
+        let threads = [
+            (1, maker.clone(), Owed::Nothing),
+            (2, other.clone(), Owed::Nothing),
+            (2, other.clone(), Owed::Result),
+        ];
+        for (thread, (space, guest, owed)) in threads.into_iter().enumerate() {
+            let known = Thread {
+                guest,
+                channel: Arc::new(Channel::create(std::time::Duration::ZERO).unwrap()),
+                begins: false,
+                place: None,
+                host_at: None,
+                owed,
+                debug: None,
+                narrow: None,
+                tagged: None,
+                telling: None,
+                copies: Vec::new(),
+                making: None,
+                made: Vec::new(),
+            };
+            let known = Arc::new(Mutex::new(known));
+            guests.held().threads.insert(thread as u64, (space, known));
+        }
+        let told = |thread| {
+            mapped(&guests, 5, guest_of(5));
+            guests.bring(5 * PAGE, thread);
+            // The page is here now, and nobody's process is asked for it again.
+            guests.bring(5 * PAGE, thread);
+            [&maker, &other].map(|process| process.soon.swap(0, Ordering::Relaxed))
+        };
+        assert_eq!(told(Some(1)), [0, 1], "a thread that touched the page");
+        assert_eq!(told(Some(2)), [0, 0], "a thread in a call");
+        assert_eq!(told(Some(0)), [0, 0], "a thread of the process that had it");
+        assert_eq!(told(None), [0, 0], "nobody's thread");
     }
 
     /// The kernel said that page 5 goes where page 6 is, and the process has not done it yet.

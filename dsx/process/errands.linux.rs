@@ -14,7 +14,9 @@
 //! - **A thread that is woken before its orders are there** waits awake for them, for as long as the
 //!   page says ([`AWAKE`]), and then sleeps again. A guest thread wakes it so when it asks for
 //!   something that ends in an order ([`turn_at`]): it wakes while the kernel works on the answer,
-//!   and not after. Nothing but a wake has it do that, and what it may do is only in the page.
+//!   and not after. When that takes longer than the thread waits awake, as when another process gives a
+//!   page first, the kernel's process wakes it once more as the order is near ([`Errands::rouse`]).
+//!   Nothing but a wake has it do that, and what it may do is only in the page.
 //! - **The answer** is what the last call it made returned. The thread says it with the length of a
 //!   write to a pipe that keeps each write apart (`O_DIRECT`), and of a second one for a value that
 //!   is neither small nor an error; the bytes themselves are the page's, and mean nothing. So a
@@ -372,8 +374,7 @@ impl Errands {
         self.put(COUNT, count as u64);
         self.put(RINGS, done);
         self.put(FAILS, failed);
-        // SAFETY: the word is the view's, and only this side writes it.
-        let turn = unsafe { &*self.view.add(TURN).cast::<AtomicU32>() };
+        let turn = self.turn();
         if turn.load(Ordering::Relaxed) == 0 {
             // A process was started since this was made: long enough to tell.
             let (clock, counter) = self.made;
@@ -382,17 +383,29 @@ impl Errands {
             self.put(AWAKE_FOR, awake.min(u128::from(AWAKE_MOST)) as u64);
         }
         turn.fetch_add(1, Ordering::Release);
+        self.rouse();
+    }
+
+    fn turn(&self) -> &AtomicU32 {
+        // SAFETY: the word is the view's, and only this side writes it.
+        unsafe { &*self.view.add(TURN).cast::<AtomicU32>() }
+    }
+
+    /// Wakes the thread if it sleeps. Without orders it waits awake for them for a moment ([`AWAKE`]),
+    /// so whoever will have some that soon wakes it ahead. This waits for nothing. Whether it slept.
+    pub fn rouse(&self) -> bool {
         // The shared kind: two processes map the word.
         // SAFETY: the word is mapped for as long as `self` lives; the call only wakes.
-        unsafe {
+        let woken = unsafe {
             libc::syscall(
                 libc::SYS_futex,
-                turn.as_ptr(),
+                self.turn().as_ptr(),
                 libc::FUTEX_WAKE,
                 1,
                 std::ptr::null::<libc::timespec>(),
             )
         };
+        woken > 0
     }
 
     /// Waits for what the thread says of the orders it was told.

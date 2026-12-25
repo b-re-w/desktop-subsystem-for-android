@@ -263,6 +263,11 @@ impl Mapper {
         self.errands().end();
     }
 
+    /// An errand comes in a moment ([`Errands::rouse`]).
+    pub(crate) fn rouse(&self) {
+        self.errands().rouse();
+    }
+
     /// Whether everything asked of the thread is done, or the process is gone.
     pub(crate) fn idle(&self) -> bool {
         self.errands().idle()

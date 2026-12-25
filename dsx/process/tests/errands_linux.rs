@@ -148,6 +148,10 @@ fn nfr1_a_thread_woken_early_sleeps_again_and_takes_its_orders() {
     while wake() == 0 {
         std::thread::yield_now();
     }
+    // The kernel's process wakes it the same way: once it sleeps again, and with nothing to do.
+    while !errands.rouse() {
+        std::thread::yield_now();
+    }
     // Far longer than it may wait awake, however busy the computer is.
     std::thread::sleep(1_000 * errands::AWAKE);
     assert!(
