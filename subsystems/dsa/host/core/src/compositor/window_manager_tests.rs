@@ -799,6 +799,13 @@ fn fr16_androids_windows_send_characters_and_key_events_not_places() {
     assert!(!std::hint::black_box(BY_PLACE));
 }
 
+/// Every item of 1.0.0 is in Android's window menu, and the key map's.
+#[test]
+fn fr22_androids_windows_offer_the_whole_window_menu() {
+    use crate::compositor::window_menu::GuestMenu;
+    assert_eq!(crate::GUEST_MODEL.menu, GuestMenu::WHOLE);
+}
+
 #[test]
 fn fr10_a_minimized_window_lets_android_sleep_and_keeps_its_frames_where_the_platform_wants_them() {
     let mut manager = with_window();

@@ -223,6 +223,7 @@ pub const GUEST_MODEL: dsx_window::guest_model::GuestModel = dsx_window::guest_m
     // Android knows a task's size and nothing of where its window is.
     follows_windows: false,
     types_itself: false,
+    menu: compositor::window_menu::GuestMenu::WHOLE,
 };
 
 pub use dsx_process::awake;

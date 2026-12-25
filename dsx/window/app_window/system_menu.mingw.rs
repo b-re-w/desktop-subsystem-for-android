@@ -17,7 +17,7 @@
 //! (`dsx_base::ui_language`).
 
 use crate::compositor::window_hosts::MenuAction;
-use crate::compositor::window_menu::{guest_items, GuestItem};
+use crate::compositor::window_menu::{guest_items, GuestItem, GuestMenu};
 use dsx_base::ui_language::UiLanguage;
 use dsx_base::ui_text::window_menu::menu_text as shared_menu_text;
 
@@ -36,15 +36,13 @@ pub enum SystemMenuItem {
 
 /// The entries under Windows' own items, in order. New window is left out for an app that
 /// does not support several windows, since its second task would only bring the first to the
-/// front.
-pub fn items(new_window: bool) -> Vec<SystemMenuItem> {
-    let mut items = vec![SystemMenuItem::Separator];
-    items.extend(
-        guest_items(true, new_window)
-            .into_iter()
-            .map(SystemMenuItem::from),
-    );
-    items
+/// front. `menu` says which of the items the guest offers at all; one that offers none has no
+/// separator either.
+pub fn items(menu: &GuestMenu, new_window: bool) -> Vec<SystemMenuItem> {
+    let offered = menu.offered(guest_items(true, new_window));
+    let separator = (!offered.is_empty()).then_some(SystemMenuItem::Separator);
+    let offered = offered.into_iter().map(SystemMenuItem::from);
+    separator.into_iter().chain(offered).collect()
 }
 
 impl From<GuestItem> for SystemMenuItem {
@@ -354,7 +352,7 @@ pub unsafe fn apply(hwnd: windows_sys::Win32::Foundation::HWND, new_window: bool
         DeleteMenu(menu, command(item), MF_BYCOMMAND);
     }
     let text = display_text();
-    for item in items(new_window) {
+    for item in items(&super::window::looks().guest.menu, new_window) {
         let mut label: Vec<u16> = label(&text, item)
             .unwrap_or("")
             .encode_utf16()
@@ -387,7 +385,7 @@ mod tests {
         use SystemMenuItem::*;
         // After Windows' own items: a separator, then the guest's window menu in its order.
         assert_eq!(
-            items(true),
+            items(&GuestMenu::WHOLE, true),
             vec![
                 Separator,
                 FullScreen,
@@ -400,7 +398,7 @@ mod tests {
         );
         // New window only for an app that supports several windows.
         assert_eq!(
-            items(false),
+            items(&GuestMenu::WHOLE, false),
             vec![
                 Separator,
                 FullScreen,
@@ -437,7 +435,7 @@ mod tests {
     fn fr22_the_system_menu_speaks_korean_and_english() {
         for language in [UiLanguage::English, UiLanguage::Korean] {
             let text = menu_text(language);
-            let labels: Vec<&str> = items(true)
+            let labels: Vec<&str> = items(&GuestMenu::WHOLE, true)
                 .into_iter()
                 .filter_map(|item| label(&text, item))
                 .collect();
@@ -464,7 +462,7 @@ mod tests {
         for language in UiLanguage::ALL {
             let text = menu_text(language);
             let mut keys = Vec::new();
-            for item in items(true) {
+            for item in items(&GuestMenu::WHOLE, true) {
                 let (Some(en), Some(marked)) = (label(&english, item), label(&text, item)) else {
                     continue;
                 };

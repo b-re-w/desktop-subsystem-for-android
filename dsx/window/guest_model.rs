@@ -7,6 +7,7 @@
 //! so nothing is looked up or allocated for it.
 
 use crate::compositor::display_model::DisplayModel;
+use crate::compositor::window_menu::GuestMenu;
 
 /// What a guest says of its apps that the window layer works with.
 #[derive(Debug, Clone, Copy)]
@@ -60,6 +61,8 @@ pub struct GuestModel {
     /// itself. Otherwise a key that types comes as its character, any other as a key event, and
     /// F11 is the window's.
     pub types_itself: bool,
+    /// What its windows' menu offers beside the desktop's own items.
+    pub menu: GuestMenu,
 }
 
 impl GuestModel {
@@ -88,6 +91,7 @@ pub(crate) const TEST_GUEST: GuestModel = GuestModel {
     },
     follows_windows: false,
     types_itself: false,
+    menu: GuestMenu::WHOLE,
 };
 
 /// A test guest's rule for an app's name: two or more dot-separated parts, each an ASCII letter
