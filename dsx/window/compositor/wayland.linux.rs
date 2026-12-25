@@ -24,6 +24,8 @@ mod gpu;
 mod key_map;
 #[path = "wayland/menu.linux.rs"]
 mod menu;
+#[path = "wayland/outputs.linux.rs"]
+mod outputs;
 #[path = "wayland/pip.linux.rs"]
 pub mod pip;
 #[path = "wayland/pointer_lock.linux.rs"]
@@ -51,11 +53,12 @@ use std::time::{Duration, Instant};
 
 use crate::compositor::display_model::DisplayModel;
 use crate::compositor::window_hosts::FromHost;
+use crate::compositor::window_monitor::MonitorScreen;
 use crate::guest_model::GuestModel;
 use crate::input::InputEvent;
 use crate::key_map::KeyMapModel;
 use dsx_base::ui_language::UiLanguage;
-use wayland_client::globals::{registry_queue_init, GlobalListContents};
+use wayland_client::globals::registry_queue_init;
 use wayland_client::protocol::wl_subcompositor::WlSubcompositor;
 use wayland_client::protocol::{
     wl_buffer::{self, WlBuffer},
@@ -63,9 +66,8 @@ use wayland_client::protocol::{
     wl_data_device::WlDataDevice,
     wl_data_device_manager::WlDataDeviceManager,
     wl_keyboard::WlKeyboard,
-    wl_output,
+    wl_output::WlOutput,
     wl_pointer::WlPointer,
-    wl_registry,
     wl_seat::WlSeat,
     wl_shm::WlShm,
     wl_surface::WlSurface,
@@ -87,6 +89,7 @@ use wayland_protocols::xdg::decoration::zv1::client::{
     zxdg_toplevel_decoration_v1::ZxdgToplevelDecorationV1,
 };
 use wayland_protocols::xdg::shell::client::xdg_wm_base::{self, XdgWmBase};
+use wayland_protocols::xdg::xdg_output::zv1::client::zxdg_output_manager_v1::ZxdgOutputManagerV1;
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::ZwlrLayerShellV1;
 
 use crate::input::xkb::Keyboard;
@@ -131,6 +134,9 @@ pub enum Event {
     /// The outputs came, went or changed their scale: the scale of each now, so the guest is
     /// told the title bar band a window shows at each.
     Outputs(Vec<u32>),
+    /// The outputs as a guest whose apps are told of the monitors hears of them
+    /// ([`GuestModel::follows_windows`]): each one's name, place, size, scale and refresh rate.
+    Screens(Vec<MonitorScreen>),
 }
 
 /// Wakes the session's loop when another thread has something for it.
@@ -270,10 +276,10 @@ pub struct State {
     /// Whether the input method is on for the window that has the keyboard: off where the
     /// guest's focused view takes no text.
     pub(crate) text_input_enabled: bool,
-    /// Each output's scale and size in pixels.
-    pub(crate) outputs: HashMap<u32, (i32, (i32, i32))>,
-    /// Each output's current refresh rate, in millihertz.
-    pub(crate) output_refresh: HashMap<u32, i32>,
+    /// The outputs, by global name.
+    pub(crate) outputs: BTreeMap<u32, outputs::Known>,
+    /// What says where each output is; only for a guest whose apps are told of the monitors.
+    pub(crate) output_places: Option<ZxdgOutputManagerV1>,
     /// Records the outputs' rates, scales and sizes for the subsystem's service.
     pub(crate) output_records: Box<dyn OutputRecords>,
     /// Whether the desktop's theme is dark, as last said.
@@ -349,16 +355,9 @@ impl Desktop {
         } else {
             None
         };
-        for global in globals.contents().clone_list() {
-            if global.interface == wl_output::WlOutput::interface().name {
-                let _ = globals.registry().bind::<wl_output::WlOutput, _, _>(
-                    global.name,
-                    global.version.min(4),
-                    &qh,
-                    global.name,
-                );
-            }
-        }
+        let output_places = (setup.names.guest_model.follows_windows)
+            .then(|| globals.bind(&qh, 2..=3, ()).ok())
+            .flatten();
         let xkb = Keyboard::new().ok();
         let text = match crate::compositor::text::Text::load() {
             Ok(text) => Some(text),
@@ -401,8 +400,8 @@ impl Desktop {
             data_device: None,
             text_input: None,
             text_input_enabled: false,
-            outputs: HashMap::new(),
-            output_refresh: HashMap::new(),
+            outputs: BTreeMap::new(),
+            output_places,
             output_records: setup.outputs,
             dark: false,
             windows: BTreeMap::new(),
@@ -420,6 +419,11 @@ impl Desktop {
             key_maps: key_map::KeyMaps::new(language),
             blocked: HashSet::new(),
         };
+        for global in globals.contents().clone_list() {
+            if global.interface == WlOutput::interface().name {
+                state.add_output(globals.registry(), global.name, global.version);
+            }
+        }
         if let Some(seat) = seat {
             state.seat_ready(seat);
         }
@@ -524,119 +528,6 @@ impl State {
             return;
         }
         self.events.send(Event::Input(input));
-    }
-
-    /// The scale of the output with global name `name`.
-    pub(crate) fn output_scale(&self, name: u32) -> u32 {
-        self.outputs
-            .get(&name)
-            .map(|(scale, _)| (*scale).max(1) as u32)
-            .unwrap_or(1)
-    }
-
-    /// The size of the first output, in logical units: the area a picture-in-picture
-    /// window is placed against.
-    pub(crate) fn work_area(&self) -> (i32, i32) {
-        self.outputs
-            .values()
-            .next()
-            .map(|(scale, (width, height))| {
-                let scale = (*scale).max(1);
-                (width / scale, height / scale)
-            })
-            .unwrap_or((1920, 1080))
-    }
-}
-
-impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {
-    fn event(
-        state: &mut Self,
-        registry: &wl_registry::WlRegistry,
-        event: wl_registry::Event,
-        _: &GlobalListContents,
-        _: &Connection,
-        qh: &QueueHandle<Self>,
-    ) {
-        match event {
-            wl_registry::Event::Global {
-                name,
-                interface,
-                version,
-            } if interface == wl_output::WlOutput::interface().name => {
-                let _ = registry.bind::<wl_output::WlOutput, _, _>(name, version.min(4), qh, name);
-            }
-            wl_registry::Event::GlobalRemove { name } => {
-                if state.outputs.remove(&name).is_some() {
-                    state.record_outputs();
-                }
-                if state.output_refresh.remove(&name).is_some() {
-                    state.record_refresh();
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
-impl Dispatch<wl_output::WlOutput, u32> for State {
-    fn event(
-        state: &mut Self,
-        _: &wl_output::WlOutput,
-        event: wl_output::Event,
-        name: &u32,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        let entry = state.outputs.entry(*name).or_insert((1, (0, 0)));
-        match event {
-            wl_output::Event::Scale { factor } => {
-                entry.0 = factor;
-                state.record_outputs();
-            }
-            wl_output::Event::Mode {
-                flags: wayland_client::WEnum::Value(flags),
-                width,
-                height,
-                refresh,
-            } if flags.contains(wl_output::Mode::Current) => {
-                entry.1 = (width, height);
-                // An output that sends no scale has a scale of 1, known once it has a mode.
-                state.record_outputs();
-                if state.output_refresh.insert(*name, refresh) != Some(refresh) {
-                    state.record_refresh();
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
-impl State {
-    /// Records the fastest output's refresh rate for the service.
-    fn record_refresh(&mut self) {
-        let rates: Vec<i32> = self.output_refresh.values().copied().collect();
-        if let Err(why) = self.output_records.refresh(rates) {
-            names().log(&why);
-        }
-    }
-
-    /// Records the outputs' scales and sizes for the service, and tells the session the scale
-    /// of each, for the title bar band at each.
-    fn record_outputs(&mut self) {
-        let scales: Vec<u32> = self
-            .outputs
-            .values()
-            .map(|(scale, _)| (*scale).max(1) as u32)
-            .collect();
-        self.events.send(Event::Outputs(scales));
-        let outputs: Vec<Output> = self
-            .outputs
-            .iter()
-            .map(|(&name, &(scale, size))| Output { name, scale, size })
-            .collect();
-        if let Err(why) = self.output_records.outputs(outputs) {
-            names().log(&why);
-        }
     }
 }
 

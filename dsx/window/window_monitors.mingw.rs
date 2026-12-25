@@ -7,6 +7,7 @@
 //! monitor whose path cannot be read is named by its display device (`\\.\DISPLAY2`), which
 //! stays while the monitors are not plugged in again elsewhere.
 
+pub use crate::compositor::window_monitor::MonitorScreen;
 use crate::compositor::window_monitor::{opening_monitor, Area, DesktopMonitor};
 use std::cell::Cell;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, TRUE, WPARAM};
@@ -28,15 +29,6 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 fn text_of(buffer: &[u16]) -> String {
     let end = buffer.iter().position(|c| *c == 0).unwrap_or(buffer.len());
     String::from_utf16_lossy(&buffer[..end])
-}
-
-/// A monitor with the whole of its screen, for a guest whose apps are told of the monitors.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MonitorScreen {
-    pub monitor: DesktopMonitor,
-    pub area: Area,
-    /// How often it draws, in thousandths of a hertz; 0 when Windows does not say.
-    pub refresh_mhz: u32,
 }
 
 /// `monitor` as the core describes it. Called on a thread that is per-monitor aware, so the

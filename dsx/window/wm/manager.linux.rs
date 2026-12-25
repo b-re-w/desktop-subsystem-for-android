@@ -16,8 +16,7 @@ use crate::compositor::task_windows::WindowChange;
 use crate::compositor::wayland::{Desktop, Event};
 use crate::compositor::window_hosts::HostedApp;
 use crate::compositor::window_manager::ManagerEvent;
-use crate::compositor::window_monitor::DesktopMonitor;
-use crate::compositor::window_sizing::BASE_DPI;
+use crate::compositor::window_monitor::{DesktopMonitor, MonitorScreen};
 use crate::input::InputEvent;
 use crate::tasks::AppLook;
 
@@ -52,16 +51,7 @@ impl<A: AppLook> OwnWindows<A> for Desktop {
     /// Each output, at the DPI of its scale. Which one is the main output a Wayland client is
     /// not told, and none is needed: a window's monitor is not known before it opens.
     fn monitors(&self) -> Vec<DesktopMonitor> {
-        self.state
-            .outputs
-            .iter()
-            .map(|(name, (scale, (width, height)))| DesktopMonitor {
-                id: name.to_string(),
-                dpi: BASE_DPI * (*scale).max(1) as u32,
-                main: false,
-                work: (0, 0, *width, *height),
-            })
-            .collect()
+        self.state.output_monitors()
     }
 
     fn caption_band_at(&self, dpi: u32) -> CaptionBand {
@@ -85,6 +75,8 @@ pub enum ForSide {
     Input(InputEvent),
     /// The desktop's clipboard has this text or image.
     HostClipboard(dsx_hal::clipboard::Clip),
+    /// Where the monitors are, for a guest whose apps are told.
+    Screens(Vec<MonitorScreen>),
     /// Files were dropped on a task's window.
     Dropped {
         task_id: i32,
@@ -137,6 +129,7 @@ pub fn desktop_event<A: HostedApp, P>(
             desktop(manager).state.x11_widget_input(widget_id, input);
             None
         }
+        Event::Screens(screens) => Some(ForSide::Screens(screens)),
         Event::HostClipboard(clip) => Some(ForSide::HostClipboard(clip)),
         Event::Dropped {
             task_id,

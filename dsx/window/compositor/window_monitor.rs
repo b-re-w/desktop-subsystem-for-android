@@ -37,6 +37,15 @@ pub struct DesktopMonitor {
     pub work: Area,
 }
 
+/// A monitor with the whole of its screen, for a guest whose apps are told of the monitors.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MonitorScreen {
+    pub monitor: DesktopMonitor,
+    pub area: Area,
+    /// How often it draws, in thousandths of a hertz; 0 when the desktop does not say.
+    pub refresh_mhz: u32,
+}
+
 /// A rectangle on the desktop: left, top, right, bottom.
 pub type Area = (i32, i32, i32, i32);
 
