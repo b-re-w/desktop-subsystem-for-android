@@ -69,7 +69,7 @@ enum { READ = 0, WRITE = 1, MMAP = 9, MPROTECT = 10, MUNMAP = 11, GETPPID = 110,
        PRLIMIT = 302, SETITIMER = 38, NANOSLEEP = 35, MOUNT = 165, UMOUNT = 166, CLOSE = 3,
        GETITIMER = 36, TIMES = 100, TIMER_CREATE = 222, TIMER_SETTIME = 223, TIMER_GETTIME = 224,
        SOCKET = 41, SENDTO = 44, RECVFROM = 45, GETUID = 102, PPOLL = 271,
-       PREAD = 17, MEMFD = 319 };
+       PREAD = 17, MEMFD = 319, MADVISE = 28 };
 
 static long call(long number, long a, long b, long c, long d, long e, long f)
 {
@@ -166,7 +166,7 @@ enum { READ = 63, WRITE = 64, MMAP = 222, MPROTECT = 226, MUNMAP = 215, GETPPID 
        PRLIMIT = 261, SETITIMER = 103, NANOSLEEP = 101, MOUNT = 40, UMOUNT = 39, CLOSE = 57,
        GETITIMER = 102, TIMES = 153, TIMER_CREATE = 107, TIMER_SETTIME = 110, TIMER_GETTIME = 108,
        SOCKET = 198, SENDTO = 206, RECVFROM = 207, GETUID = 174, PPOLL = 73,
-       PREAD = 67, MEMFD = 279 };
+       PREAD = 67, MEMFD = 279, MADVISE = 233 };
 
 static long call(long number, long a, long b, long c, long d, long e, long f)
 {
@@ -545,8 +545,12 @@ static void time_calls(word rounds)
 	tell("a byte written (/dev/null)", rounds, 2000);
 }
 
-/* Whose turn it is: 0 the first thread's, 1 the other's, 2 the other's to end, 3 to only compute. */
+/* Whose turn it is: 0 the first thread's, 1 the other's, 2 the other's to end, 3 to only compute,
+ * 4 to read a word of each of the RUN_PAGES pages from `meanwhile`, from the last to the first.
+ */
 static half turn;
+#define RUN_PAGES 40UL
+static char *volatile meanwhile;
 
 static void pass_turn(half to)
 {
@@ -577,6 +581,12 @@ void other(void)
 			pass_turn(0);
 		while (__atomic_load_n(&turn, __ATOMIC_SEQ_CST) == 3)
 			steps(1000);
+		while (__atomic_load_n(&turn, __ATOMIC_SEQ_CST) == 4) {
+			word at = RUN_PAGES;
+
+			while (at--)
+				(void)*(volatile char *)(meanwhile + at * PAGE);
+		}
 	}
 	for (;;)
 		call(EXIT, 0, 0, 0, 0, 0, 0);
@@ -808,6 +818,7 @@ static void time_steps(char *own, char **environment, word rounds)
 
 static word faults(void);
 static void ends_with(half status, half wanted, const char *what);
+static half child_that(void (*does)(void));
 
 /* Touches each of `count` pages of one's own, which hold `count` pages of data, and says what it cost. */
 static void time_touches(const char *what, char *pages, word count, int write)
@@ -942,6 +953,7 @@ static void time_copies(char *own, word rounds)
 	call(CLOSE, pipe[0], 0, 0, 0, 0, 0);
 	call(CLOSE, pipe[1], 0, 0, 0, 0, 0);
 	must(call(MUNMAP, (long)pages, (long)(MUCH * PAGE), 0, 0, 0, 0), "munmap");
+	count_calls();
 	for (at = 0; at < rounds; at++) {
 		from = counter();
 		pages = map(MUCH, READ_WRITE);
@@ -951,6 +963,7 @@ static void time_copies(char *own, word rounds)
 		must(call(MUNMAP, (long)pages, (long)(MUCH * PAGE), 0, 0, 0, 0), "munmap");
 	}
 	tell("... to pages that are not there yet", rounds, 200000);
+	say_calls(rounds);
 	call(CLOSE, zero, 0, 0, 0, 0, 0);
 	for (at = 0; at < rounds; at++) {
 		long file = must(call(OPENAT, AT_CWD, (long)own, 0, 0, 0, 0), own);
@@ -1183,6 +1196,114 @@ static void check_copies(void)
 	}
 	must(call(MUNMAP, (long)(from - 100), 5 * PAGE, 0, 0, 0, 0), "munmap");
 	must(call(MUNMAP, (long)(to - 300), 5 * PAGE, 0, 0, 0, 0), "munmap");
+}
+
+/* What byte `at` of the file is that check_runs() reads. */
+static char of_run(word at)
+{
+	return (char)(at / 5 + at / PAGE);
+}
+
+/*
+ * A read of many pages finds some of them there, others not, and others that a child has too. What it
+ * brings is the file's, the bytes around it stay, the child keeps what it had, and the pages after a gone
+ * one are not touched.
+ */
+#define RUN_AT 1000UL
+#define RUN_LONG (36 * PAGE + 77)
+
+static long runs_file;
+
+static void check_run(const char *pages, word length, const char *what)
+{
+	word at;
+
+	for (at = 0; at < length; at++)
+		if (pages[RUN_AT + at] != of_run(at)) {
+			put("cost: a read of many pages, ");
+			put(what);
+			put(", brought another byte at ");
+			put_number(at, 0);
+			say();
+			must(-1, "a read of many pages came with other bytes");
+		}
+}
+
+/* As check_runs(), while another thread reads the pages as they come. */
+static void reads_beside_a_thread(void)
+{
+	char *pages = map(RUN_PAGES, READ_WRITE);
+	word round;
+
+	meanwhile = pages;
+	turn = 4;
+	must(start_thread((word)(stack + sizeof(stack))), "a thread");
+	for (round = 0; round < 50; round++) {
+		/* MADV_DONTNEED: they are not there again. */
+		must(call(MADVISE, (long)pages, RUN_PAGES * PAGE, 4, 0, 0, 0), "madvise");
+		if (must(call(PREAD, runs_file, (long)(pages + RUN_AT), RUN_LONG, 0, 0, 0), "pread") !=
+		    RUN_LONG)
+			must(-1, "a read of many pages was cut short");
+		check_run(pages, RUN_LONG, "that another thread reads");
+	}
+	leave(ANSWER);
+}
+
+static void check_runs(void)
+{
+	char *pages = map(RUN_PAGES, READ_WRITE), byte = 0;
+	half pipe[2], status = 0;
+	word at;
+	long file, child;
+
+	for (at = 0; at < RUN_LONG; at++)
+		pages[at] = of_run(at);
+	file = must(call(MEMFD, (long)"runs", 0, 0, 0, 0, 0), "memfd_create");
+	runs_file = file;
+	if (must(call(WRITE, file, (long)pages, RUN_LONG, 0, 0, 0), "write") != RUN_LONG)
+		must(-1, "a file took less than was written");
+	must(call(MUNMAP, (long)pages, RUN_PAGES * PAGE, 0, 0, 0, 0), "munmap");
+
+	pages = map(RUN_PAGES, READ_WRITE);
+	for (at = 0; at < RUN_PAGES; at += 3)
+		*(volatile word *)(pages + at * PAGE) = 7;
+	if (must(call(PREAD, file, (long)(pages + RUN_AT), RUN_LONG, 0, 0, 0), "pread") != RUN_LONG)
+		must(-1, "a read of many pages was cut short");
+	check_run(pages, RUN_LONG, "with some there");
+	if (*(volatile word *)pages != 7 || pages[RUN_AT - 1] || pages[RUN_AT + RUN_LONG])
+		must(-1, "a read of many pages changed what is beside it");
+
+	must(call(PIPE, (long)pipe, 0, 0, 0, 0, 0), "pipe2");
+	child = must(call(CLONE, SIGCHLD, 0, 0, 0, 0, 0), "fork");
+	if (!child) {
+		must(call(READ, pipe[0], (long)&byte, 1, 0, 0, 0), "a byte of the maker's");
+		check_run(pages, RUN_LONG, "that a child has");
+		leave(ANSWER);
+	}
+	if (must(call(PREAD, file, (long)(pages + RUN_AT + 8), RUN_LONG - 8, 0, 0, 0), "pread") !=
+	    RUN_LONG - 8)
+		must(-1, "a read of many pages was cut short");
+	must(call(WRITE, pipe[1], (long)&byte, 1, 0, 0, 0), "a byte for the child");
+	must(call(WAIT4, child, (long)&status, 0, 0, 0, 0), "wait4");
+	ends_with(status, ANSWER << 8, "a child whose maker read into pages of both");
+	check_run(pages + 8, RUN_LONG - 8, "that a child had");
+
+	must(call(MUNMAP, (long)pages, RUN_PAGES * PAGE, 0, 0, 0, 0), "munmap");
+	pages = map(RUN_PAGES, READ_WRITE);
+	must(call(MUNMAP, (long)(pages + 9 * PAGE), PAGE, 0, 0, 0, 0), "munmap");
+	if (must(call(PREAD, file, (long)(pages + RUN_AT), RUN_LONG, 0, 0, 0), "pread") !=
+	    (long)(9 * PAGE - RUN_AT))
+		must(-1, "a read of many pages went on past one that is gone");
+	check_run(pages, 9 * PAGE - RUN_AT, "with one gone");
+	for (at = 10 * PAGE; at < RUN_PAGES * PAGE; at += PAGE)
+		if (pages[at])
+			must(-1, "a read wrote past a page that is gone");
+	must(call(MUNMAP, (long)pages, RUN_PAGES * PAGE, 0, 0, 0, 0), "munmap");
+
+	ends_with(child_that(reads_beside_a_thread), ANSWER << 8, "reads of many pages beside a thread");
+	for (at = 0; at < 2; at++)
+		call(CLOSE, pipe[at], 0, 0, 0, 0, 0);
+	call(CLOSE, file, 0, 0, 0, 0, 0);
 }
 
 /* The process's own time on a processor. */
@@ -2212,6 +2333,7 @@ void begin(word *start)
 	check_neighbours();
 	check_alone();
 	check_copies();
+	check_runs();
 	check_short_runs();
 	/* The kernel's first program made this one, or a shell did. */
 	alone = call(GETPPID, 0, 0, 0, 0, 0, 0) == 1;

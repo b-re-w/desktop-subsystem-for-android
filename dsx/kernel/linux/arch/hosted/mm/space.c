@@ -513,6 +513,23 @@ int pmdp_test_and_clear_young(struct vm_area_struct *vma, unsigned long address,
 }
 #endif
 
+/*
+ * The host is told of pages from `start` to `end` that the tables hold now, or once the run is whole
+ * that the task is bringing. Until then a page of it is one that the host does not know of: it comes
+ * to the kernel as another thread of the process touches it, and the host is told of it alone.
+ */
+static void tell(struct mm_struct *mm, unsigned long start, unsigned long end)
+{
+	struct hosted_run *run = current->thread.run;
+
+	if (!run || mm != current->mm) {
+		hosted_space_sync(mm, start, end);
+		return;
+	}
+	run->mapped.start = min(run->mapped.start, start);
+	run->mapped.end = max(run->mapped.end, end);
+}
+
 static bool unused(pte_t pte)
 {
 	return (pte_val(pte) & _PAGE_PRESENT) && !pte_young(pte);
@@ -578,7 +595,7 @@ void hosted_space_around(struct vm_area_struct *vma, unsigned long address, bool
 	}
 	if (told && to - from == PAGE_SIZE)
 		return;
-	hosted_space_sync(mm, from, to);
+	tell(mm, from, to);
 }
 
 /*
@@ -645,7 +662,7 @@ void hosted_space_alone(struct vm_area_struct *vma, unsigned long address)
 	}
 	pte_unmap_unlock(first, lock);
 	if (from < to)
-		hosted_space_sync(mm, from, to);
+		tell(mm, from, to);
 }
 
 /*
@@ -793,7 +810,7 @@ static void entered(struct mm_struct *mm, unsigned long start, unsigned long end
 {
 	struct thread_struct *thread = &current->thread;
 
-	hosted_space_sync(mm, start, end);
+	tell(mm, start, end);
 	if (thread->touched && thread->touched >= start && thread->touched < end && mm == current->mm)
 		thread->touched_told = true;
 }
@@ -824,6 +841,23 @@ void hosted_space_mapped(struct mm_struct *mm, const struct hosted_mapped *mappe
 {
 	if (mapped->start < mapped->end)
 		entered(mm, mapped->start, mapped->end);
+}
+
+/*
+ * The tables may have changed since a page of the run came, as by a fork or an unmapping of another
+ * thread's: what they hold now is what the host is told, as in hosted_space_mapped().
+ */
+void hosted_run_end(struct mm_struct *mm, struct hosted_run *run)
+{
+	if (run->mapped.start < run->mapped.end) {
+		mmap_read_lock(mm);
+		hosted_space_sync(mm, run->mapped.start, run->mapped.end);
+		mmap_read_unlock(mm);
+	}
+	while (run->left) {
+		run->left--;
+		__free_page(run->pages++);
+	}
 }
 
 /*

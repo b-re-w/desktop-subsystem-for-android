@@ -11,6 +11,7 @@
 #include <linux/types.h>
 
 struct hosted_mapped;
+struct hosted_run;
 struct mm_struct;
 struct page;
 struct vm_area_struct;
@@ -45,6 +46,8 @@ void hosted_space_alone(struct vm_area_struct *vma, unsigned long address);
  * of the address space.
  */
 void hosted_space_mapped(struct mm_struct *mm, const struct hosted_mapped *mapped);
+/* The last page of a run is there: the host is told of them all. */
+void hosted_run_end(struct mm_struct *mm, struct hosted_run *run);
 
 /*
  * The same for a fault in memory a driver gave the program whole when it was mapped: with the

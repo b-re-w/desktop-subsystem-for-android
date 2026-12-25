@@ -22,6 +22,7 @@
 #include <asm/own.h>
 #include <asm/pass.h>
 #include <asm/refused.h>
+#include <asm/tlbflush.h>
 
 /* A page of the current process, held for the kernel to use: see hold_page(). */
 struct held {
@@ -389,24 +390,39 @@ static void let_run_go(void *first, unsigned long pages, bool write)
 }
 
 /*
- * The page at `address`, which was not there, is now, and the kernel writes `count` bytes from there:
- * has the pages after it be there too, so that the bytes go to all of them at once. Each would be
- * asked for next. One that cannot be is asked for again as the bytes come to it.
+ * The page at `address` is not there, and the kernel writes `count` bytes from there: has it be there
+ * as hosted_user_fault() does, and the pages after it too, so that the host hears of all of them at once
+ * and the bytes go to them at once. Each would be asked for next. One that cannot be there is asked for
+ * again as the bytes come to it.
  */
-static void ask_run(unsigned long address, unsigned long count)
+static int fault_run(unsigned long address, unsigned long count)
 {
 	unsigned long first = address & PAGE_MASK;
 	unsigned long end = min(first + RUN, PAGE_ALIGN(address + count));
+	struct hosted_run run = { .mapped.start = ULONG_MAX };
+	struct mm_struct *mm = current->mm;
 	unsigned long at;
+	int error;
 
-	for (at = first + PAGE_SIZE; at < end; at += PAGE_SIZE) {
+	if (!mm)
+		return -EFAULT;
+	current->thread.run = &run;
+	run.wanted = (end - first) >> PAGE_SHIFT;
+	error = hosted_user_fault(address, HOSTED_ACCESS_WRITE, false);
+	for (at = first + PAGE_SIZE; !error && at < end; at += PAGE_SIZE) {
 		struct held page;
 
-		if (hold_page(&page, at, true, false))
+		if (hold_page(&page, at, true, false)) {
 			let_go(&page);
-		else if (hosted_user_fault(at, HOSTED_ACCESS_WRITE, false))
+			continue;
+		}
+		run.wanted = (end - at) >> PAGE_SHIFT;
+		if (hosted_user_fault(at, HOSTED_ACCESS_WRITE, false))
 			break;
 	}
+	current->thread.run = NULL;
+	hosted_run_end(mm, &run);
+	return error;
 }
 
 /*
@@ -461,12 +477,11 @@ static unsigned long user_bytes(unsigned long address, void *kernel, unsigned lo
 		bool done, rest;
 
 		if (!hold_page(&page, address, write, false)) {
-			if (!hosted_user_fault(address, write ? HOSTED_ACCESS_WRITE :
-								HOSTED_ACCESS_READ, false)) {
-				if (runs && write && now < count)
-					ask_run(address, count);
+			if (!(runs && write && now < count ?
+				      fault_run(address, count) :
+				      hosted_user_fault(address, write ? HOSTED_ACCESS_WRITE :
+									 HOSTED_ACCESS_READ, false)))
 				continue;
-			}
 			now = device_bytes(address, kernel, count, what);
 			if (!now)
 				break;
