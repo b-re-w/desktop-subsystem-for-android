@@ -66,6 +66,8 @@ struct thread_struct {
 	bool leaves_large;
 	/* The thread left for a system call and has not run on since. */
 	bool in_syscall;
+	/* The task mounts an ext4 from a device that nobody can write (fs/queue.c). */
+	bool fills_read_only;
 	/* An interrupt broke the thread's own code off, and is being handled. */
 	bool broken_off;
 	/* The trap flag in the registers is a debugger's doing, not the program's. */
