@@ -16,6 +16,7 @@
 //! `system_menu` and `window_menu` are the window's menu, Windows' items and the guest's.
 //! `window` is the window host's UI thread, which opens, sizes and closes the task windows as
 //! the window manager says, and `overlay` the windows of an app's overlays over other apps.
+//! `taskbar` puts an open window in the taskbar or takes it out.
 
 #[path = "app_window/accessibility.mingw.rs"]
 pub mod accessibility;
@@ -49,6 +50,8 @@ pub mod screenshot;
 pub mod splash;
 #[path = "app_window/system_menu.mingw.rs"]
 pub mod system_menu;
+#[path = "app_window/taskbar.mingw.rs"]
+pub mod taskbar;
 #[path = "app_window/text_store.mingw.rs"]
 pub mod text_store;
 #[path = "app_window/thumb_bar.mingw.rs"]
@@ -69,6 +72,12 @@ pub struct AppWindowLooks {
     pub window: &'static crate::compositor::present::WindowLooks,
     pub tree: &'static crate::ui_automation::TreeLooks,
     pub icons: splash::ProgramIcons,
+    /// The guest, whose dialogs about no app go by the product.
+    pub guest: &'static crate::guest_model::GuestModel,
+    /// The product's own icon as a PNG image, which such a dialog has in the taskbar.
+    pub product_icon: fn() -> Option<Vec<u8>>,
+    /// The AppUserModelID of the taskbar button such a dialog stands on, which no app has.
+    pub dialog_item: &'static str,
 }
 
 /// The names and looks a test's windows go by, with the traced display model.
@@ -111,5 +120,8 @@ pub mod test_looks {
             splash: 1,
             caption: 2,
         },
+        guest: &crate::guest_model::TEST_GUEST,
+        product_icon: || None,
+        dialog_item: "Test.SystemDialog",
     };
 }

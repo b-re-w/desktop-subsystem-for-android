@@ -927,6 +927,122 @@ fn fr41_other_windows_cover_a_system_dialog_and_not_an_overlay_or_picture_in_pic
     assert!(is_above(lyrics, window) && is_above(video, window));
 }
 
+/// Whether the taskbar and Alt+Tab show the window, by its styles.
+fn is_listed(hwnd: HWND) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{WS_EX_APPWINDOW, WS_EX_TOOLWINDOW};
+    // SAFETY: reads a window's styles.
+    let style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
+    style & WS_EX_APPWINDOW != 0 && style & WS_EX_TOOLWINDOW == 0
+}
+
+#[test]
+fn fr41_a_system_dialog_without_an_owner_is_in_the_taskbar() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        IsIconic, ICON_BIG, ICON_SMALL, SC_MINIMIZE, WA_ACTIVE, WM_ACTIVATE, WM_SYSCOMMAND,
+    };
+    let running = start(None);
+    running
+        .android
+        .publish(TaskEvent::Updated(task(2, "Maps", 400, 300)));
+    let maps = windows_of(&running, 1)[0].hwnd as HWND;
+
+    // A dialog about app 1, whose task has no window yet.
+    let about = OverlayWindow {
+        window_type: 2010,
+        touchable: true,
+        owner_task_id: 1,
+        system_dialog: true,
+        ..OverlayWindow::default()
+    };
+    let mut dialog = overlay(OVERLAY_ID_BASE, "fr41 listed", about);
+    let window = settled(&running, &mut dialog, "fr41 listed dialog");
+    assert!(is_listed(window));
+    assert_ne!(unsafe { GetForegroundWindow() }, window);
+
+    // Another window covers it; choosing it in the taskbar or Alt+Tab activates it, which
+    // brings it forward although it takes no focus from a click.
+    let keep = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+    assert_ne!(unsafe { SetWindowPos(window, maps, 0, 0, 0, 0, keep) }, 0);
+    assert!(is_above(maps, window));
+    unsafe { SendMessageW(window, WM_ACTIVATE, WA_ACTIVE as usize, 0) };
+    assert!(is_above(window, maps));
+    // Choosing it again never minimizes it.
+    unsafe { SendMessageW(window, WM_SYSCOMMAND, SC_MINIMIZE as usize, 0) };
+    assert_eq!(unsafe { IsIconic(window) }, 0);
+
+    // The app's task gets a window: it owns the dialog, which is above it and leaves the
+    // taskbar.
+    running
+        .android
+        .publish(TaskEvent::Updated(task(1, "Clock", 400, 300)));
+    let clock = running.wait_for("the dialog to be owned", || {
+        let owner = unsafe { GetWindow(window, GW_OWNER) };
+        (!owner.is_null()).then_some(owner as isize)
+    }) as HWND;
+    settled(&running, &mut dialog, "fr41 owned dialog");
+    assert!(!is_listed(window));
+    assert!(is_above(window, clock));
+
+    // That window closes while the dialog is open: the dialog stays, where it was, in the
+    // taskbar again.
+    let mut before: RECT = unsafe { std::mem::zeroed() };
+    unsafe { GetWindowRect(window, &mut before) };
+    running.android.publish(TaskEvent::Removed { task_id: 1 });
+    running.wait_for("the app's window to go", || {
+        (unsafe { IsWindow(clock) } == 0).then_some(())
+    });
+    if let Some(overlay) = &mut dialog.overlay {
+        overlay.owner_task_id = 0;
+    }
+    assert_eq!(
+        settled(&running, &mut dialog, "fr41 dialog alone again"),
+        window
+    );
+    assert!(is_listed(window));
+    assert!(unsafe { GetWindow(window, GW_OWNER) }.is_null());
+    let mut after: RECT = unsafe { std::mem::zeroed() };
+    unsafe { GetWindowRect(window, &mut after) };
+    assert_eq!((after.left, after.top), (before.left, before.top));
+
+    // One about no app is there too, with an icon of its own.
+    let mut system = overlay(
+        OVERLAY_ID_BASE + 1,
+        "fr41 system",
+        OverlayWindow {
+            owner_task_id: 0,
+            ..about
+        },
+    );
+    system.package_name = "android".into();
+    let system = settled(&running, &mut system, "fr41 system dialog");
+    assert!(is_listed(system));
+    assert_ne!(window_icon(system as isize, ICON_BIG), 0);
+    assert_ne!(window_icon(system as isize, ICON_SMALL), 0);
+
+    // An app's overlay is not there.
+    let mut lyrics = overlay(
+        OVERLAY_ID_BASE + 2,
+        "fr41 words",
+        OverlayWindow {
+            window_type: 2010,
+            touchable: true,
+            ..OverlayWindow::default()
+        },
+    );
+    let lyrics = settled(&running, &mut lyrics, "fr41 words shown");
+    assert!(!is_listed(lyrics));
+
+    // Each goes from the taskbar with its window when it closes.
+    for (overlay, window) in (0..).zip([window, system, lyrics]) {
+        running.android.publish(TaskEvent::Removed {
+            task_id: OVERLAY_ID_BASE + overlay,
+        });
+        running.wait_for("the overlay's window to go", || {
+            (unsafe { IsWindow(window) } == 0).then_some(())
+        });
+    }
+}
+
 #[test]
 fn fr3_two_tasks_of_one_app_share_its_window_host() {
     let running = start(None);

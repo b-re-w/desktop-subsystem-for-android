@@ -42,10 +42,23 @@ impl AppModel {
 pub struct GuestModel {
     /// The guest's name as people call it, which a message puts where it means the guest.
     pub name: &'static str,
+    /// The product's name, which a window of the guest's own system without a name goes by.
+    pub product: &'static str,
+    /// The name of the guest's own system among its apps (a package): a dialog of the system
+    /// that is about no app has it.
+    pub system_app: &'static str,
     /// The numbers of the guest's display.
     pub display: DisplayModel,
     /// What the guest says of its apps.
     pub apps: AppModel,
+}
+
+impl GuestModel {
+    /// Whether a dialog of the system reported under `package` shows the product's own icon in
+    /// the host's window lists: it is about no app. One about an app shows that app's.
+    pub fn dialog_shows_product(&self, package: &str) -> bool {
+        package == self.system_app
+    }
 }
 
 /// A guest for the tests: the display numbers the traces were taken with, and apps with no
@@ -53,6 +66,8 @@ pub struct GuestModel {
 #[cfg(test)]
 pub(crate) const TEST_GUEST: GuestModel = GuestModel {
     name: "Guest",
+    product: "Desktop Subsystem for Guests",
+    system_app: "guest",
     display: crate::compositor::display_model::TRACED,
     apps: AppModel {
         is_package: test_package,
