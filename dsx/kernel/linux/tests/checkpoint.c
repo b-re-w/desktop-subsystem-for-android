@@ -2622,7 +2622,7 @@ static word faults(void)
 /*
  * nfr4_a_mapped_file_is_there_with_a_fault_for_many_pages: `pages` pages in memory, of `file` or of nothing, each
  * touched once in order, as a program reads the files it maps when it starts. Says what each asks of the
- * kernel and of the host, which is to show the program many pages at once, with `together`.
+ * kernel and of the host, which is to show the program each page once, and with `together` many at once.
  */
 static void touch(long calls, const char *what, long file, word pages, int together)
 {
@@ -2669,6 +2669,8 @@ static void touch(long calls, const char *what, long file, word pages, int toget
 	/* One for the first page of 32 and one for each 16, which may lie across the 16 that are read together. */
 	CHECK(after[FAULTS] - before[FAULTS] <= pages / 8 + 4);
 	CHECK(after[BRINGS] == before[BRINGS]);
+	/* The program's own few pages may be among them. */
+	CHECK(after[SHOWN_KIB] - before[SHOWN_KIB] <= pages * 4 + 64);
 	if (together)
 		CHECK(after[SHOWS] - before[SHOWS] <= pages / 4);
 }

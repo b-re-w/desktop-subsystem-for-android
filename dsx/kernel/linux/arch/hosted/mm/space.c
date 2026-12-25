@@ -627,9 +627,10 @@ bool hosted_page_attached(struct mm_struct *mm, unsigned long address, unsigned 
  * therefore take such a page for one in use once, until it looks again.
  *
  * Only pages that are in the tables are attached, so no page comes to be by it. The host hears of
- * those from the first to the last that was not attached, and of the page itself.
+ * those from the first to the last that was not attached, and of the page itself, unless it heard of
+ * that one alone as the kernel entered it in the tables (update_mmu_cache_range()).
  */
-void hosted_space_around(struct vm_area_struct *vma, unsigned long address)
+void hosted_space_around(struct vm_area_struct *vma, unsigned long address, bool told)
 {
 	unsigned long start = max(ALIGN_DOWN(address, AROUND), vma->vm_start);
 	unsigned long end = min(ALIGN_DOWN(address, AROUND) + AROUND, vma->vm_end);
@@ -657,6 +658,8 @@ void hosted_space_around(struct vm_area_struct *vma, unsigned long address)
 		from = start;
 		to = end;
 	}
+	if (told && to - from == PAGE_SIZE)
+		return;
 	hosted_space_sync(mm, from, to);
 }
 
@@ -800,6 +803,16 @@ static void check_file_pages(struct vm_area_struct *vma, unsigned long address, 
 	}
 }
 
+/* The host is told of what the kernel entered in the tables from `start` to `end`. */
+static void entered(struct mm_struct *mm, unsigned long start, unsigned long end)
+{
+	struct thread_struct *thread = &current->thread;
+
+	hosted_space_sync(mm, start, end);
+	if (thread->touched && thread->touched >= start && thread->touched < end && mm == current->mm)
+		thread->touched_told = true;
+}
+
 void update_mmu_cache_range(struct vm_fault *fault, struct vm_area_struct *vma,
 			    unsigned long address, pte_t *ptep, unsigned int count)
 {
@@ -813,7 +826,7 @@ void update_mmu_cache_range(struct vm_fault *fault, struct vm_area_struct *vma,
 		mapped->end = max(mapped->end, end);
 		return;
 	}
-	hosted_space_sync(vma->vm_mm, address, end);
+	entered(vma->vm_mm, address, end);
 }
 
 /*
@@ -831,7 +844,7 @@ vm_fault_t hosted_map_pages(struct vm_fault *fault, unsigned long first, unsigne
 	answer = filemap_map_pages(fault, first, last);
 	current->thread.mapped = NULL;
 	if (mapped.start < mapped.end)
-		hosted_space_sync(fault->vma->vm_mm, mapped.start, mapped.end);
+		entered(fault->vma->vm_mm, mapped.start, mapped.end);
 	return answer;
 }
 

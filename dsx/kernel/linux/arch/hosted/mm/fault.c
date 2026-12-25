@@ -16,7 +16,7 @@ int hosted_user_fault(unsigned long address, unsigned int access, bool own)
 	unsigned int flags = FAULT_FLAG_ALLOW_RETRY | FAULT_FLAG_KILLABLE;
 	vm_flags_t needs = VM_READ | VM_WRITE | VM_EXEC;
 	struct vm_area_struct *vma;
-	bool unused, attached;
+	bool unused, attached, told;
 	vm_fault_t fault;
 	int error = -EFAULT;
 
@@ -53,7 +53,11 @@ int hosted_user_fault(unsigned long address, unsigned int access, bool own)
 		attached = hosted_page_attached(mm, address, access);
 		current->thread.leaves_large = own && vma_is_anonymous(vma) &&
 					      hosted_host->page_owners;
+		current->thread.touched = address & PAGE_MASK;
+		current->thread.touched_told = false;
 		fault = handle_mm_fault(vma, address, flags, NULL);
+		current->thread.touched = 0;
+		told = current->thread.touched_told;
 		current->thread.leaves_large = false;
 		if (fault & VM_FAULT_COMPLETED)
 			return 0;
@@ -85,7 +89,8 @@ int hosted_user_fault(unsigned long address, unsigned int access, bool own)
 		if (unused || ((attached || (access & HOSTED_ACCESS_WRITE) ||
 				!hosted_space_shown(vma, address)) &&
 			       !hosted_space_given(vma, address)))
-			hosted_space_around(vma, address);
+			hosted_space_around(vma, address,
+					    told && hosted_page_attached(mm, address, access));
 		hosted_space_check_back(vma, address);
 		mmap_read_unlock(mm);
 		/*

@@ -31,9 +31,10 @@ bool hosted_page_attached(struct mm_struct *mm, unsigned long address, unsigned 
 
 /*
  * The process used the page at `address`, which the tables hold now: attach it, and with it the
- * pages around it that they hold and the process has not.
+ * pages around it that they hold and the process has not. With `told`, the host was told of the page
+ * itself already, and hears of it again only with others.
  */
-void hosted_space_around(struct vm_area_struct *vma, unsigned long address);
+void hosted_space_around(struct vm_area_struct *vma, unsigned long address, bool told);
 
 /*
  * filemap_map_pages(), after which the host is told of what it mapped in one call for pages that lie

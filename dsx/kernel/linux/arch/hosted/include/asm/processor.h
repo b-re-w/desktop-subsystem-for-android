@@ -74,6 +74,12 @@ struct thread_struct {
 	 * after the last (hosted_map_pages(), mm/space.c). NULL while it does not.
 	 */
 	struct hosted_mapped *mapped;
+	/*
+	 * The page that the task handles a fault of, 0 when it handles none, and whether the host was told
+	 * of it as the kernel entered it in the tables (hosted_space_around()).
+	 */
+	unsigned long touched;
+	bool touched_told;
 	/* The thread left for a system call and has not run on since. */
 	bool in_syscall;
 	/* An interrupt broke the thread's own code off, and is being handled. */
