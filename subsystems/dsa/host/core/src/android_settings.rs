@@ -32,7 +32,7 @@
 //! [`AndroidSettings`] reads and keeps them on any store, so every reader (the sessions, the
 //! boot, the local API) goes through the same rules.
 
-use dsx_api::guest_ports::{Choice, Choices};
+use dsx_api::guest_ports::{Choice, Choices, Port};
 use serde::{Deserialize, Serialize};
 
 use crate::android_policy::{names, settings_names, AndroidPolicy, Locked};
@@ -530,7 +530,7 @@ pub trait AndroidSettings: SettingsStore {
         &self,
         user: &str,
         package: &str,
-        port: u16,
+        port: Port,
         choice: Choice,
     ) -> Result<(), String> {
         change_localhost_ports(self, user, &mut |choices| {

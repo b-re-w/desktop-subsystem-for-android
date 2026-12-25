@@ -2949,13 +2949,13 @@ message NetworkStatus {
   // The TCP ports Android's apps listen on, with mode "host": the same ports of the host, each
   // once and in order.
   repeated uint32 listening_ports = 8;
-  // The TCP ports of the guest that the user can open at the host's localhost, by owner and
-  // port, each with what the user chose.
+  // The ports of the guest that the user can open at the host's localhost, by owner and port,
+  // each with what the user chose.
   repeated GuestPort ports = 9;
 }
 
-// A TCP port of the guest, and whether the host's programs reach it at the host's localhost.
-// It is one server's however many addresses that listens at.
+// A port of the guest, and whether the host's programs reach it at the host's localhost. It is
+// one server's however many addresses that listens at.
 message GuestPort {
   uint32 port = 1;
   // Whose port it is, as the subsystem names those the user chooses for: an Android app's
@@ -2982,11 +2982,13 @@ message GuestPort {
   // Whether several owners have it together, as Android apps that share one user do: `name`
   // names them all, and what is chosen for `owner` holds for each.
   bool shared = 9;
+  // Whether it is a UDP port, and a TCP port otherwise: each has its own numbers.
+  bool udp = 10;
 }
 
 // Opens or closes a port of the guest at the host's localhost, at once and from then on. The
-// choice is kept for `owner` and `port`. The answer is Done, or ERROR_CODE_INVALID_SETTING for
-// an owner that is not there or a port that is none.
+// choice is kept for `owner`, `port` and `udp`. The answer is Done, or
+// ERROR_CODE_INVALID_SETTING for an owner that is not there or a port that is none.
 message SetGuestPort {
   string owner = 1;
   uint32 port = 2;
@@ -2994,6 +2996,8 @@ message SetGuestPort {
   // The host's port to reach it at; 0 for the same one. What equals the subsystem's default,
   // with the same port, is forgotten.
   uint32 host_port = 4;
+  // As in GuestPort.
+  bool udp = 5;
 }
 
 // Watches the ports of the caller's guest. The service answers Done, then the connection
@@ -3004,7 +3008,7 @@ message GuestPorts {
   repeated GuestPort ports = 1;
 }
 
-// A TCP port of the host that a program of the guest listens on.
+// A port of the host that a program of the guest listens on, or takes datagrams at.
 message ListeningPort {
   uint32 port = 1;
   // The guest's number for the user the program is one of.
@@ -3023,6 +3027,8 @@ message ListeningPort {
   // Whether they were to, and a program of the host or an earlier one of the guest has the
   // port.
   bool localhost_taken = 7;
+  // As in GuestPort.
+  bool udp = 8;
 }
 
 // Which of the guest's ports the host's programs reach at the host's localhost: the whole rule,
@@ -3045,6 +3051,8 @@ message LocalhostPort {
   bool open = 4;
   // The host's port to reach it at; never 0 while it is open.
   uint32 host_port = 5;
+  // As in GuestPort.
+  bool udp = 6;
 }
 
 // Where the guest's programs listen for connections from outside the guest: all of them. The

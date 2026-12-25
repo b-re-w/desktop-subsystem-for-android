@@ -3255,13 +3255,13 @@ pub struct NetworkStatus {
     /// once and in order.
     #[prost(uint32, repeated, tag = "8")]
     pub listening_ports: ::prost::alloc::vec::Vec<u32>,
-    /// The TCP ports of the guest that the user can open at the host's localhost, by owner and
-    /// port, each with what the user chose.
+    /// The ports of the guest that the user can open at the host's localhost, by owner and port,
+    /// each with what the user chose.
     #[prost(message, repeated, tag = "9")]
     pub ports: ::prost::alloc::vec::Vec<GuestPort>,
 }
-/// A TCP port of the guest, and whether the host's programs reach it at the host's localhost.
-/// It is one server's however many addresses that listens at.
+/// A port of the guest, and whether the host's programs reach it at the host's localhost. It is
+/// one server's however many addresses that listens at.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct GuestPort {
     #[prost(uint32, tag = "1")]
@@ -3298,10 +3298,13 @@ pub struct GuestPort {
     /// names them all, and what is chosen for `owner` holds for each.
     #[prost(bool, tag = "9")]
     pub shared: bool,
+    /// Whether it is a UDP port, and a TCP port otherwise: each has its own numbers.
+    #[prost(bool, tag = "10")]
+    pub udp: bool,
 }
 /// Opens or closes a port of the guest at the host's localhost, at once and from then on. The
-/// choice is kept for `owner` and `port`. The answer is Done, or ERROR_CODE_INVALID_SETTING for
-/// an owner that is not there or a port that is none.
+/// choice is kept for `owner`, `port` and `udp`. The answer is Done, or
+/// ERROR_CODE_INVALID_SETTING for an owner that is not there or a port that is none.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct SetGuestPort {
     #[prost(string, tag = "1")]
@@ -3314,6 +3317,9 @@ pub struct SetGuestPort {
     /// with the same port, is forgotten.
     #[prost(uint32, tag = "4")]
     pub host_port: u32,
+    /// As in GuestPort.
+    #[prost(bool, tag = "5")]
+    pub udp: bool,
 }
 /// Watches the ports of the caller's guest. The service answers Done, then the connection
 /// carries GuestPorts frames alone: all ports at once, and again each time any of them changed.
@@ -3324,7 +3330,7 @@ pub struct GuestPorts {
     #[prost(message, repeated, tag = "1")]
     pub ports: ::prost::alloc::vec::Vec<GuestPort>,
 }
-/// A TCP port of the host that a program of the guest listens on.
+/// A port of the host that a program of the guest listens on, or takes datagrams at.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ListeningPort {
     #[prost(uint32, tag = "1")]
@@ -3351,6 +3357,9 @@ pub struct ListeningPort {
     /// port.
     #[prost(bool, tag = "7")]
     pub localhost_taken: bool,
+    /// As in GuestPort.
+    #[prost(bool, tag = "8")]
+    pub udp: bool,
 }
 /// Which of the guest's ports the host's programs reach at the host's localhost: the whole rule,
 /// which replaces the one before. The service sends it to the kernel's process when that
@@ -3380,6 +3389,9 @@ pub struct LocalhostPort {
     /// The host's port to reach it at; never 0 while it is open.
     #[prost(uint32, tag = "5")]
     pub host_port: u32,
+    /// As in GuestPort.
+    #[prost(bool, tag = "6")]
+    pub udp: bool,
 }
 /// Where the guest's programs listen for connections from outside the guest: all of them. The
 /// kernel's process sends it on a channel of its own when it connects and each time it changed.

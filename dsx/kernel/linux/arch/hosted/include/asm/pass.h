@@ -134,6 +134,29 @@ void hosted_limits_back(void);
 /* From the tick, and from the interrupt that says that the host rang. */
 void hosted_limits_tick(void);
 void hosted_limits_rung(void);
+/*
+ * `task` is to look at its limits again before it runs its code: its thread is taken back if it was
+ * let go.
+ */
+void hosted_limits_call_back(struct task_struct *task);
+
+/* What cgroups may use of the processors (kernel/quota.c). */
+struct rq;
+#ifdef CONFIG_CFS_BANDWIDTH
+/* Whether a cgroup of the current task may not use all there is. */
+bool hosted_quota(void);
+/* The current thread ran for `ran` while it was let go. Under the lock of its runqueue, `rq`. */
+void hosted_quota_ran(struct rq *rq, u64 ran);
+#else
+static inline bool hosted_quota(void) { return false; }
+static inline void hosted_quota_ran(struct rq *rq, u64 ran) { }
+#endif
+/*
+ * Just before the host may let the current thread go, with interrupts off: the host rings in time for
+ * its cgroups' share. False when hosted_quota_prepare(), with interrupts on, is to come first.
+ */
+bool hosted_quota_enter(void);
+void hosted_quota_prepare(void);
 /* Whether `clock` is one of processor time: not one of a device's, which is negative too. */
 bool hosted_is_cpu_clock(clockid_t clock);
 /* The current task's process ends, or goes on with another program: the host rings no more. */

@@ -586,8 +586,15 @@ void hosted_guest(void)
 			runs_on = false;
 			local_irq_disable();
 			if (!(read_thread_flags() & (_TIF_NEED_RESCHED | AWAY_ALL)) &&
-			    jiffies - answered < 2 && may_be_near())
+			    jiffies - answered < 2 && may_be_near()) {
 				how = HOSTED_RUN_NEAR;
+			} else if (!hosted_quota_enter()) {
+				not_near();
+				local_irq_enable();
+				hosted_quota_prepare();
+				runs_on = true;
+				continue;
+			}
 			goto run;
 		}
 		hosted_limits_prepare();
@@ -638,9 +645,15 @@ void hosted_guest(void)
 		 * is counted only while it is away.
 		 */
 		if (hosted_host->passes) {
-			WRITE_ONCE(thread->away, HOSTED_AWAY);
-			if (!hosted_limited() && may_be_near())
+			if (!hosted_limited() && may_be_near()) {
 				how = HOSTED_RUN_NEAR;
+			} else if (!hosted_quota_enter()) {
+				not_near();
+				local_irq_enable();
+				hosted_quota_prepare();
+				continue;
+			}
+			WRITE_ONCE(thread->away, HOSTED_AWAY);
 		}
 		answered = jiffies;
 run:

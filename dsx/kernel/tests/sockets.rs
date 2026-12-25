@@ -229,6 +229,7 @@ mod listens {
     use super::{own_address, socket, socket_of, Done, Guest, Make, AF_INET, AF_INET6, SOON};
     use dsx_kernel::links::{BROKEN, BYTES, ENDED, MADE};
     use dsx_kernel::listens::{AtLocalhost, Listening, Program, Told, AGAIN, WENT};
+    use dsx_kernel::localhost::Protocol;
     use std::io::{Read, Write};
     use std::net::{SocketAddr, TcpListener, TcpStream};
 
@@ -309,6 +310,7 @@ mod listens {
         };
         let at = |place, user| Listening {
             port: guest.links.here(place).unwrap().port(),
+            protocol: Protocol::Tcp,
             user,
             for_localhost: true,
             localhost: AtLocalhost::Not,

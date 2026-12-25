@@ -49,6 +49,7 @@
 #include <asm/pass.h>
 #include <asm/refused.h>
 
+#include "forward.h"
 #include "link.h"
 #include "names.h"
 #include "packet.h"
@@ -392,8 +393,10 @@ void hosted_link_interrupt(void)
 					sk->sk_state_change(sk);
 			}
 			xa_unlock(&links);
-			if (!sk)
+			if (!sk) {
 				hosted_names_came(numbers[i]);
+				hosted_forward_came(numbers[i]);
+			}
 		}
 	} while (count == ARRAY_SIZE(numbers));
 }

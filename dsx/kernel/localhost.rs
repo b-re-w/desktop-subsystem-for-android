@@ -16,11 +16,14 @@
 //! The latter tells when it lets go. No host says when a program of its own does, so that port is
 //! asked for again at the next change of the rule and whenever a program of the guest listens.
 //!
+//! It is the same for connections and for datagrams ([`Protocol`]): a port of the one is none of the
+//! other's, for the rule as for the host. A socket for datagrams serves when its program chose the port,
+//! and is not for one other side alone.
+//!
 //! Who makes those sockets is the host's to say ([`Opens`]): a socket that listens cannot connect,
-//! so having one gives the guest no way to the host's own servers. This is for connections alone. A
-//! socket for datagrams that is made outside a container of Windows' and handed in is heard on as
-//! well, but Windows also takes what is sent over it to a program of the host, even once it was shut
-//! for sending, and the container is there to keep the guest from those.
+//! so having one gives the guest no way to the host's own servers. One for datagrams would, where a
+//! container keeps this process from the host's programs: a program outside has it then, and what is
+//! heard and answered goes through that one ([`Way::Relay`]).
 //!
 //! [`AtLocalhost::Taken`]: crate::listens::AtLocalhost::Taken
 
@@ -35,6 +38,25 @@ mod host;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub use host::Own;
 
+/// What a port is one of. Each has its own ports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub enum Protocol {
+    /// Connections.
+    #[default]
+    Tcp,
+    /// Datagrams.
+    Udp,
+}
+
+impl fmt::Display for Protocol {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Tcp => "TCP",
+            Self::Udp => "UDP",
+        })
+    }
+}
+
 /// Whose a listener is.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Owner {
@@ -47,17 +69,17 @@ pub struct Owner {
 
 /// Says where the host's programs reach a listener of the guest's at localhost.
 pub trait Rule: Send + Sync {
-    /// The port of the host's for the listener of `owner` at `at`, which is where the guest has it, or
-    /// `None` when it is the guest's alone. It is asked while others wait, so it is to know this
-    /// without asking anybody.
-    fn port(&self, owner: &Owner, at: SocketAddr) -> Option<u16>;
+    /// The port of the host's for the listener of `owner` at `at`, which is where the guest has it with
+    /// `protocol`, or `None` when it is the guest's alone. It is asked while others wait, so it is to
+    /// know this without asking anybody.
+    fn port(&self, owner: &Owner, protocol: Protocol, at: SocketAddr) -> Option<u16>;
 }
 
 /// Every listener is at localhost, at the port it has.
 pub struct Every;
 
 impl Rule for Every {
-    fn port(&self, _: &Owner, at: SocketAddr) -> Option<u16> {
+    fn port(&self, _: &Owner, _: Protocol, at: SocketAddr) -> Option<u16> {
         Some(at.port())
     }
 }
@@ -66,7 +88,7 @@ impl Rule for Every {
 pub struct Nothing;
 
 impl Rule for Nothing {
-    fn port(&self, _: &Owner, _: SocketAddr) -> Option<u16> {
+    fn port(&self, _: &Owner, _: Protocol, _: SocketAddr) -> Option<u16> {
         None
     }
 }
@@ -130,6 +152,53 @@ pub trait Opens: Send + Sync {
     /// no other address, and `at` is another's as well (`EADDRINUSE`) when that one has the port at
     /// every address.
     fn open(&self, at: SocketAddr, alone: bool) -> Result<usize, i32>;
+
+    /// As [`Self::open`], for datagrams. With `shared` others of the guest's may have the same one.
+    fn open_datagrams(&self, at: SocketAddr, alone: bool, shared: bool) -> Result<Way, i32>;
+}
+
+/// How this process has a socket for datagrams at localhost. Either is the caller's to close.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Way {
+    /// It is this process's own.
+    Socket(usize),
+    /// Another process has it, at the other end of this pipe, for as long as the pipe is open
+    /// ([`Head`]).
+    Relay(usize),
+}
+
+/// What is before each datagram on the pipe of a [`Way::Relay`], both ways: how long it is, and whose it is
+/// or who is to have it. Each number has its lowest byte first, and an address of IPv4 is as IPv6 has
+/// it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Head {
+    pub length: u16,
+    pub peer: SocketAddr,
+}
+
+impl Head {
+    pub const LENGTH: usize = 20;
+
+    pub fn bytes(&self) -> [u8; Self::LENGTH] {
+        let ip = match self.peer.ip() {
+            IpAddr::V4(ip) => ip.to_ipv6_mapped(),
+            IpAddr::V6(ip) => ip,
+        };
+        let mut bytes = [0; Self::LENGTH];
+        bytes[..2].copy_from_slice(&self.length.to_le_bytes());
+        bytes[2..4].copy_from_slice(&self.peer.port().to_le_bytes());
+        bytes[4..].copy_from_slice(&ip.octets());
+        bytes
+    }
+
+    pub fn of(bytes: &[u8; Self::LENGTH]) -> Self {
+        let [low, high, port_low, port_high, ip @ ..] = *bytes;
+        let ip = IpAddr::from(ip).to_canonical();
+        Self {
+            length: u16::from_le_bytes([low, high]),
+            peer: (ip, u16::from_le_bytes([port_low, port_high])).into(),
+        }
+    }
 }
 
 /// Has the host's programs reach the guest's servers at localhost, as `rules` say, with sockets that
@@ -167,17 +236,17 @@ pub(crate) fn addresses(at: IpAddr, ipv6_alone: bool) -> &'static [IpAddr] {
     }
 }
 
-/// Says, where this process says what went wrong, that the guest's server on `port` is not at `at`,
-/// for the kernel's error number `error`.
-pub(crate) fn say_refused(port: u16, at: SocketAddr, error: i32) {
+/// Says, where this process says what went wrong, that the guest's server on `port` of `protocol` is not
+/// at `at`, for the kernel's error number `error`.
+pub(crate) fn say_refused(protocol: Protocol, port: u16, at: SocketAddr, error: i32) {
     match error {
         IN_USE => eprintln!(
-            "{at} on the host is another program's: the guest's server on port {port} is not \
-             reached there"
+            "{at} on the host is another program's: the guest's server on {protocol} port {port} is \
+             not reached there"
         ),
-        error => {
-            eprintln!("the guest's server on port {port} is not reached at {at}: error {error}")
-        }
+        error => eprintln!(
+            "the guest's server on {protocol} port {port} is not reached at {at}: error {error}"
+        ),
     }
 }
 
@@ -203,6 +272,21 @@ mod tests {
     }
 
     #[test]
+    fn x_fr7_what_a_relay_carries_says_whose_it_is() {
+        for (peer, length) in [
+            ("127.0.0.1:40001", 1200),
+            ("[::1]:9", 0),
+            ("127.0.0.1:1", 65507),
+        ] {
+            let head = Head {
+                length,
+                peer: peer.parse().unwrap(),
+            };
+            assert_eq!(Head::of(&head.bytes()), head);
+        }
+    }
+
+    #[test]
     fn x_fr7_the_rule_in_force_is_the_last_one_and_is_applied_at_once() {
         struct Counts(Mutex<u32>);
         impl Applies for Counts {
@@ -212,7 +296,7 @@ mod tests {
         }
         let at = (Ipv4Addr::LOCALHOST, 3000).into();
         let rules = Rules::new(Arc::new(Nothing));
-        let port = || rules.now().port(&Owner::default(), at);
+        let port = || rules.now().port(&Owner::default(), Protocol::Tcp, at);
         let counts = Arc::new(Counts(Mutex::default()));
         let who: Weak<Counts> = Arc::downgrade(&counts);
         rules.follow(who);

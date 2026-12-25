@@ -112,10 +112,9 @@ pub struct Options {
     /// The host's programs in this process that the guest can connect to, after `links`: its
     /// devices, which this process uses itself.
     pub served: Vec<Served>,
-    /// How the host is asked for its own addresses, where this process is what keeps the guest
-    /// from the host's own services ([`crate::guard`]). `None` where the host itself does, or
-    /// nothing is to.
-    pub own_addresses: Option<crate::guard::Ask>,
+    /// What this process keeps the guest from of the host itself ([`crate::guard`]). `None` where
+    /// nothing is to be kept.
+    pub keeps: Option<crate::guard::Keeps>,
     /// Told where the guest's programs listen for connections, each time that changes
     /// ([`Links::with_listening`]). `None` when nobody asks.
     pub listening: Option<crate::listens::Told>,
@@ -875,7 +874,14 @@ fn socket_adopt(thread: u64, process: u64, link: u64) -> i64 {
         return -ESRCH;
     };
     links
-        .adopt(link, process, |datagrams| spaces.sockets(thread, datagrams))
+        .adopt(link, process, |datagrams| {
+            let kind = SocketKind {
+                ipv6: false,
+                datagrams,
+                echoes: false,
+            };
+            spaces.sockets(thread, kind)
+        })
         .map_or(-ESRCH, |()| 0)
 }
 }
@@ -932,7 +938,7 @@ impl Takes {
     /// How the process makes sockets after the call.
     fn later(&self) -> Option<Later> {
         let thread = self.thread.checked_sub(1)?;
-        spaces()?.sockets(thread, self.datagrams).ok()
+        spaces()?.sockets(thread, self.kind(false)).ok()
     }
 
     /// How the process makes sockets for the call and after it.
@@ -1590,6 +1596,37 @@ fn socket_connect(thread: u64, from: *const Address, to: *const Address) -> i64 
 }
 
 kernel_abi! {
+/// What the guest forwards to `to`: a connection, or a socket for datagrams or for echo requests to
+/// anyone.
+fn forward_open(thread: u64, to: *const Address, what: u64) -> i64 {
+    // SAFETY: the kernel passes an address it keeps until this returns.
+    let to = unsafe { (*to).get() };
+    let (Some(links), Some(spaces), Some(thread)) = (links(), spaces(), thread.checked_sub(1))
+    else {
+        return NO_SOCKET;
+    };
+    let kind = SocketKind {
+        ipv6: to.is_ipv6(),
+        datagrams: what == FORWARD_DATAGRAMS,
+        echoes: what == FORWARD_ECHOES,
+    };
+    let Ok(later) = spaces.sockets(thread, kind) else {
+        return NO_SOCKET;
+    };
+    match what {
+        FORWARD_DATAGRAMS => links.datagrams_later(kind.ipv6, &later) as i64,
+        FORWARD_ECHOES => links.echoes_later(kind.ipv6, &later) as i64,
+        _ => (links.connect_later(to, &later))
+            .map_or_else(|error| -i64::from(error), |link| link as i64),
+    }
+}
+}
+
+/// What [`forward_open`] is asked for, beside a connection (`HOSTED_FORWARD_*`).
+const FORWARD_DATAGRAMS: u64 = 1;
+const FORWARD_ECHOES: u64 = 2;
+
+kernel_abi! {
 /// This side's address. -ENOTCONN while there is none.
 fn socket_here(link: u64, here: *mut Address) -> i64 {
     let Some(known) = links().and_then(|links| links.here(link)) else {
@@ -1609,16 +1646,20 @@ fn datagram_open(thread: u64, at: *const Address, wanted: u64) -> i64 {
         return NO_SOCKET;
     };
     let takes = Takes::new(thread, true);
-    let socket = match takes.first(at.is_ipv6()) {
-        Ok(socket) => socket,
-        Err(said) => return said,
-    };
     let wanted = Wanted {
         exact: wanted & 1 != 0,
         shared: wanted & 2 != 0,
         ipv6_alone: wanted & 4 != 0,
+        serves: wanted & 8 != 0,
     };
-    match links.datagrams_with(socket, at, wanted, || takes.make()) {
+    let opened = match links.datagrams_ruled(at, wanted, || takes.make()) {
+        Some(opened) => opened,
+        None => match takes.first(at.is_ipv6()) {
+            Ok(socket) => links.datagrams_with(socket, at, wanted, || takes.make()),
+            Err(said) => return said,
+        },
+    };
+    match opened {
         Ok(link) => link as i64,
         Err(error) => takes.says(error),
     }
@@ -1728,6 +1769,9 @@ fn socket_listen(thread: u64, place: u64, backlog: u64) -> i64 {
     let Some(links) = links() else {
         return NO_SOCKET;
     };
+    if links.serve(place) {
+        return 0;
+    }
     let takes = Takes::new(thread, false);
     let socket = match socket_for(links, &takes, place) {
         Ok(socket) => socket,
@@ -4488,10 +4532,15 @@ fn run_from(
     .with_served(&options.served, gather(&memory))
     .with_lending(lend(&memory))
     .with_loans(locate(&memory));
-    let own = (options.own_addresses).map(|ask| Arc::new(crate::guard::Own::new(ask)));
-    let links = match &own {
-        Some(own) => links.with_guard(crate::guard::Guard::new(own.clone())),
-        None => links,
+    let own = (options.keeps).map(|it| Arc::new(crate::guard::Own::new(it.ask())));
+    let guard = own.clone().map(crate::guard::Guard::new);
+    let links = match (options.keeps, guard) {
+        (Some(crate::guard::Keeps::Everything(_)), Some(guard)) => links.with_guard(guard),
+        (Some(crate::guard::Keeps::Connections(_)), Some(guard)) => {
+            links.with_connection_guard(guard)
+        }
+        (Some(crate::guard::Keeps::Echoes(_)), Some(guard)) => links.with_echo_guard(guard),
+        _ => links,
     };
     let links = match options.listening {
         Some(told) => links.with_listening(told),

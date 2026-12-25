@@ -219,6 +219,9 @@ mod proxy;
 #[cfg(windows)]
 #[path = "pseudo_console.mingw.rs"]
 pub mod pseudo_console;
+#[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
+#[path = "relay.mingw.rs"]
+mod relay;
 #[cfg(all(
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64"),

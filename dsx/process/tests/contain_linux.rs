@@ -223,6 +223,9 @@ fn own_address() -> IpAddr {
     socket.local_addr().unwrap().ip()
 }
 
+/// How many programs of the host ask one socket of the guest's at each address before any is answered.
+const AT_ONCE: usize = 40;
+
 /// The host's own addresses the guest is kept from: its loopback in IPv4 and IPv6, where the
 /// host has IPv6, and the address it reaches the network from.
 fn host_addresses(own: IpAddr) -> Vec<IpAddr> {
@@ -478,7 +481,7 @@ fn fr28_the_guest_reaches_the_network_and_none_of_the_hosts_own_services() {
                 });
                 connections.push(reached);
             }
-            for port in &datagrams {
+            for port in (datagrams.iter()).flat_map(|port| std::iter::repeat_n(port, AT_ONCE)) {
                 let socket = UdpSocket::bind((at, 0)).unwrap();
                 let to = SocketAddr::new(at, port.port());
                 socket.send_to(FROM_THE_HOST, to).unwrap_or_else(|why| {
@@ -487,8 +490,8 @@ fn fr28_the_guest_reaches_the_network_and_none_of_the_hosts_own_services() {
                 senders.push((socket, to));
             }
         }
-        // The run inside counts what came, answers each datagram, and ends.
-        let count = format!("{}\n", hosts.len());
+        // The run inside counts what came, answers each datagram once all are there, and ends.
+        let count = format!("{} {}\n", hosts.len(), senders.len());
         let _ = to_inside
             .take()
             .map(|mut it| it.write_all(count.as_bytes()));
@@ -622,16 +625,25 @@ fn inside_network() {
     waiting("the host to say how many it sent");
     let mut count = String::new();
     std::io::stdin().read_line(&mut count).unwrap();
-    let count: usize = count.trim().parse().expect("how many the host sent");
+    let (connections, asked) = count.trim().split_once(' ').expect("two counts");
+    let connections: usize = connections.parse().expect("how often the host connected");
+    let asked: usize = asked.parse().expect("how many the host sent");
     datagram.set_read_timeout(Some(REACHED)).unwrap();
     accepts_within(&stream, REACHED);
     waiting("the host's connections and datagrams");
-    for _ in 0..count {
+    for _ in 0..connections {
         let _ = stream.accept().expect("the host's connection");
+    }
+    let mut all = Vec::new();
+    for _ in 0..asked {
         let mut room = [0u8; 64];
         let (got, from) = datagram.recv_from(&mut room).expect("the host's datagram");
         assert_eq!(&room[..got], FROM_THE_HOST);
-        // The host's program that sent it is answered, at its loopback or its own address.
+        all.push(from);
+    }
+    // Each of the host's programs is answered, at its loopback or its own address, also the first
+    // of many that asked at the same time.
+    for from in all {
         datagram
             .send_to(FROM_THE_GUEST, from)
             .unwrap_or_else(|why| panic!("the guest could not answer the host's {from}: {why}"));

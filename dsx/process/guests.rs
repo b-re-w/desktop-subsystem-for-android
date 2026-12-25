@@ -3659,7 +3659,7 @@ impl<H: Host> Spaces for Guests<H> {
         Ok(false)
     }
 
-    fn sockets(&self, thread: u64, datagrams: bool) -> std::io::Result<Later> {
+    fn sockets(&self, thread: u64, kind: spaces::SocketKind) -> std::io::Result<Later> {
         let gone = std::io::ErrorKind::NotFound;
         let space = self.held().threads.get(&thread).map(|(space, _)| *space);
         let space = space.and_then(|space| self.space(space)).ok_or(gone)?;
@@ -3670,8 +3670,7 @@ impl<H: Host> Spaces for Guests<H> {
         Ok(Arc::new(move |ipv6, done| {
             let kind = Socket {
                 ipv6,
-                datagrams,
-                echoes: false,
+                ..socket_of(kind)
             };
             match guest.upgrade() {
                 Some(guest) => guest.make_socket(kind, done),

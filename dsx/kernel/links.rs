@@ -14,12 +14,13 @@
 //! `sockets.mingw.rs`; `links.posix.rs`: a Unix socket, and `sockets.posix.rs`). A program of
 //! the host that runs in this process is reached without either ([`served`]).
 
-use crate::apart::{self, Follower, How, Later, Make, Now};
+use crate::apart::{self, Follower, How, Later, Make, Now, Owned};
 use crate::datagrams::{Datagrams, Wanted};
 use crate::echoes::{Asker, Came, Echoes, Request};
 use crate::guard::{Guard, Peers};
 use crate::listens::Listens;
 use crate::localhost::Localhost;
+use crate::ruled::Says;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io;
@@ -1210,6 +1211,8 @@ pub(crate) struct Shared {
     followers: Mutex<Vec<Weak<dyn Follower>>>,
     /// Those of them for which the kernel is to find a program ([`Links::wanted`]).
     wanted: Mutex<BTreeSet<u64>>,
+    /// The numbers whose sockets a guest process is to make yet ([`Links::datagrams_later`]).
+    coming: Mutex<BTreeSet<u64>>,
     /// Has the kernel ask for them.
     seek: OnceLock<Box<dyn Fn() + Send + Sync>>,
     raise: Box<dyn Fn() + Send + Sync>,
@@ -1301,10 +1304,14 @@ pub struct Links {
     lend: Option<lent::Lend>,
     locate: Option<Locate>,
     shared: Arc<Shared>,
-    datagrams: Datagrams,
-    /// Keeps the guest from the host's own services, where this process does.
+    datagrams: Arc<Datagrams>,
+    /// Keeps the guest's connections from the host's own services, where this process does.
     guard: Option<Guard>,
-    echoes: Echoes,
+    /// The host keeps those connections as well, but for the ones to the guest's own listeners.
+    host_keeps: bool,
+    /// Keeps the guest's echo requests from the host itself, where this process runs in a container.
+    echo_guard: Option<Guard>,
+    echoes: Arc<Echoes>,
     listens: Arc<Listens>,
     /// Whether each of `programs` is there, by the same place.
     presences: Vec<Arc<Presence>>,
@@ -1324,6 +1331,7 @@ impl Links {
             changed: Mutex::default(),
             followers: Mutex::default(),
             wanted: Mutex::default(),
+            coming: Mutex::default(),
             seek: OnceLock::new(),
             raise: Box::new(raise),
         });
@@ -1352,9 +1360,11 @@ impl Links {
             lend: None,
             locate: None,
             shared,
-            datagrams: Datagrams::default(),
+            datagrams: Arc::default(),
             guard: None,
-            echoes: Echoes::default(),
+            host_keeps: false,
+            echo_guard: None,
+            echoes: Arc::default(),
             listens: Arc::default(),
             presences,
             returns,
@@ -1404,12 +1414,42 @@ impl Links {
         self
     }
 
-    /// With `guard` asked before each connection and each datagram: what is to go to the host's
-    /// own services is refused, and nothing of it reaches the host.
-    pub fn with_guard(mut self, guard: Guard) -> Self {
-        self.datagrams.guard = Some(guard.clone());
-        self.guard = Some(guard);
+    /// With `guard` asked before each echo request: one to the host itself is refused, and the host
+    /// hears nothing of it.
+    pub fn with_echo_guard(mut self, guard: Guard) -> Self {
+        self.echo_guard = Some(guard);
         self
+    }
+
+    /// With `guard` asked before each connection and each echo request: one to the host's own
+    /// services is refused at once, and nothing of it reaches the host. The host has to refuse such
+    /// a connection itself, and this only says so: where the guest listens at the port, the host is
+    /// asked, which knows whose of its programs would be reached.
+    pub fn with_connection_guard(mut self, guard: Guard) -> Self {
+        self.guard = Some(guard.clone());
+        self.host_keeps = true;
+        self.with_echo_guard(guard)
+    }
+
+    /// With `guard` asked before each connection, each datagram and each echo request: what is to
+    /// go to the host's own services is refused, and nothing of it reaches the host.
+    pub fn with_guard(mut self, guard: Guard) -> Self {
+        let _ = self.datagrams.guard.set(guard.clone());
+        self.guard = Some(guard.clone());
+        self.with_echo_guard(guard)
+    }
+
+    /// Whether the guest may connect to `to`. If not, the kernel's error number for it.
+    fn may_connect(&self, to: SocketAddr) -> Result<(), i32> {
+        // It heard from nobody: it makes one connection, and has made none.
+        match &self.guard {
+            Some(guard) => (guard.check(to, &Peers::default())).or_else(|refused| {
+                (self.host_keeps && self.listens.at(to))
+                    .then_some(())
+                    .ok_or(refused)
+            }),
+            None => Ok(()),
+        }
     }
 
     /// With `seek` called, on any thread, when [`Links::wanted`] has something that the kernel does
@@ -1419,19 +1459,22 @@ impl Links {
         self
     }
 
-    /// With `told` hearing where the guest's programs listen for connections, each time that
-    /// changes: every place at once, on the thread that changed it, so `told` returns at once.
+    /// With `told` hearing where the guest's programs listen and serve, each time that changes: every place at once, on the thread that changed it, so `told` returns at once.
     /// Only places whose user the kernel said ([`Links::listens_for`]) are among them.
     pub fn with_listening(self, told: crate::listens::Told) -> Self {
-        self.listens.tell(told);
+        let says = Arc::new(Says::new(told));
+        self.listens.tell(says.clone());
+        self.datagrams.tell(says);
         self
     }
 
     /// With the host's programs reaching what listens in the guest at localhost as `localhost` says
-    /// ([`crate::localhost`]). A place is to be asked for by [`Links::bind_ruled`] first then.
+    /// ([`crate::localhost`]). A place is to be asked for by [`Links::bind_ruled`] first then, and a
+    /// socket for datagrams by [`Links::datagrams_ruled`].
     pub fn with_localhost(self, localhost: Option<Localhost>) -> Self {
         if let Some(localhost) = localhost {
-            self.listens.at_localhost(localhost);
+            self.listens.at_localhost(localhost.clone());
+            self.datagrams.at_localhost(localhost);
         }
         self
     }
@@ -1547,12 +1590,9 @@ impl Links {
         from: Option<SocketAddr>,
         to: SocketAddr,
     ) -> Result<u64, i32> {
-        if let Some(guard) = &self.guard {
-            // It heard from nobody: it makes one connection, and has made none.
-            if let Err(refused) = guard.check(to, &Peers::default()) {
-                sockets::close(socket);
-                return Err(refused);
-            }
+        if let Err(refused) = self.may_connect(to) {
+            sockets::close(socket);
+            return Err(refused);
         }
         let link = self.begin();
         sockets::connect(&link, socket, from, to)
@@ -1560,6 +1600,93 @@ impl Links {
             .inspect_err(|_| {
                 self.shared.open().1.remove(&link.number);
             })
+    }
+
+    /// As [`Links::connect`], with a socket that `later` makes: this waits for no process, and the
+    /// number is there at once. The state says [`ENDED`] without [`MADE`] also when no socket was
+    /// made, and [`Links::error`] is 0 then, as nobody was asked.
+    pub fn connect_later(&self, to: SocketAddr, later: &Later) -> Result<u64, i32> {
+        self.may_connect(to)?;
+        let link = self.begin();
+        let number = link.number;
+        later(
+            to.is_ipv6(),
+            Box::new(move |made| {
+                let made = made.map(Owned::of);
+                // Closed meanwhile, it wants none.
+                if link.state().over {
+                    return;
+                }
+                let begun = (made.map_err(|_| 0))
+                    .and_then(|socket| sockets::connect(&link, socket.give(), None, to));
+                if let Err(error) = begun {
+                    link.unreached(error);
+                }
+            }),
+        );
+        Ok(number)
+    }
+
+    /// As [`Links::datagrams`] for a socket that nobody needs at one address, with one that `later`
+    /// makes. Until it is there the state says nothing, and [`ENDED`] when none was made. The kernel is
+    /// told of either.
+    pub fn datagrams_later(&self, ipv6: bool, later: &Later) -> u64 {
+        let datagrams = Arc::downgrade(&self.datagrams);
+        self.coming(later, ipv6, move |links, number, socket| {
+            if let Some(datagrams) = datagrams.upgrade() {
+                let at = match ipv6 {
+                    true => (std::net::Ipv6Addr::UNSPECIFIED, 0).into(),
+                    false => (std::net::Ipv4Addr::UNSPECIFIED, 0).into(),
+                };
+                let _ = datagrams.open_as(number, links, socket.give(), at, Wanted::default());
+            }
+        })
+    }
+
+    /// As [`Links::echoes`], with the handle that `later` makes, and otherwise as
+    /// [`Links::datagrams_later`].
+    pub fn echoes_later(&self, ipv6: bool, later: &Later) -> u64 {
+        let echoes = Arc::downgrade(&self.echoes);
+        self.coming(later, ipv6, move |links, number, handle| {
+            let asker = crate::echoes::asker(handle.give(), ipv6);
+            if let (Some(echoes), Ok(asker)) = (echoes.upgrade(), asker) {
+                echoes.open_as(number, links, asker);
+            }
+        })
+    }
+
+    /// A number whose socket `later` makes, and which `have` is given then, unless it was closed
+    /// meanwhile.
+    fn coming(
+        &self,
+        later: &Later,
+        ipv6: bool,
+        have: impl FnOnce(&Arc<Shared>, u64, Owned) + Send + 'static,
+    ) -> u64 {
+        let number = self.shared.number();
+        apart::locked(&self.shared.coming).insert(number);
+        let links = Arc::downgrade(&self.shared);
+        later(
+            ipv6,
+            Box::new(move |made| {
+                let made = made.map(Owned::of);
+                let Some(links) = links.upgrade() else {
+                    return;
+                };
+                {
+                    // Held until the socket has its number, so that closing that finds one of them.
+                    let mut coming = apart::locked(&links.coming);
+                    if !coming.remove(&number) {
+                        return;
+                    }
+                    if let Ok(socket) = made {
+                        have(&links, number, socket);
+                    }
+                }
+                links.tell(number);
+            }),
+        );
+        number
     }
 
     /// Has the host's `socket` be at `at`, where nobody else is then, and returns a number as for
@@ -1681,14 +1808,24 @@ impl Links {
         Listens::given()
     }
 
-    /// The program that listens at `place` is one of the guest's user `user`.
+    /// The program that listens at `place`, or whose socket for datagrams that is, is one of the guest's
+    /// user `user`.
     pub fn listens_for(&self, place: u64, user: u32) {
         self.listens.of_user(place, user);
+        self.datagrams.of_user(place, user);
     }
 
     /// That program is called `program`, and is in the control group `group` right below the root.
     pub fn listens_as(&self, place: u64, group: &str, program: &str) {
         self.listens.of_program(place, group, program);
+        self.datagrams.of_program(place, group, program);
+    }
+
+    /// Others may reach the socket for datagrams `link` from now on, also at localhost where the rule
+    /// says so of whose it is ([`Links::listens_for`], [`Links::listens_as`]). False when it is none
+    /// for datagrams.
+    pub fn serve(&self, link: u64) -> bool {
+        self.datagrams.serve(link)
     }
 
     /// Others can connect to `place` from now on, of whom the host keeps `backlog`. The first one
@@ -1790,6 +1927,23 @@ impl Links {
         self.datagrams(socket, SocketAddr::new(at.ip(), 0), wanted)
     }
 
+    /// As [`Links::datagrams_with`] where a rule says who reaches a socket at `at` at localhost
+    /// ([`Wanted::serves`]): the guest has the port at each address by itself. `None` where
+    /// [`Links::datagrams_with`] is to be asked.
+    pub fn datagrams_ruled<'a>(
+        &self,
+        at: SocketAddr,
+        wanted: Wanted,
+        make: impl FnOnce() -> Option<Make<'a>>,
+    ) -> Option<Result<u64, i32>> {
+        if !self.datagrams.is_ruled(at, wanted) {
+            return None;
+        }
+        let open =
+            |it: Make| (self.datagrams).open_apart(&self.shared, at, wanted, &*it.now, it.later);
+        Some(make().ok_or(apart::NO_SOCKET).and_then(open))
+    }
+
     /// Datagrams come from `to` alone and go there when no one else is named. `None`: from
     /// anyone again.
     pub fn peer(&self, link: u64, to: Option<SocketAddr>) -> Result<(), i32> {
@@ -1864,6 +2018,9 @@ impl Links {
         bytes: &[u8],
         open: &mut dyn FnMut() -> Result<Box<dyn Asker>, i32>,
     ) -> Result<(), i32> {
+        if let Some(guard) = &self.echo_guard {
+            guard.check_echo(request.to.ip())?;
+        }
         self.echoes.send(link, request, bytes, open)
     }
 
@@ -1934,6 +2091,9 @@ impl Links {
     /// [`BYTES`], [`SPACE`], [`MADE`], [`ENDED`] and [`BROKEN`], those that hold.
     pub fn state(&self, link: u64) -> u64 {
         let Some(link) = self.link(link) else {
+            if apart::locked(&self.shared.coming).contains(&link) {
+                return 0;
+            }
             return match self.listens.ipv6(link) {
                 Some(_) => self.listens.state(link),
                 None if self.echoes.has(link) => MADE | SPACE,
@@ -2011,6 +2171,7 @@ impl Links {
     /// As [`Links::end`], and the number means nothing any more.
     pub fn close(&self, link: u64) {
         self.end(link);
+        apart::locked(&self.shared.coming).remove(&link);
         self.datagrams.close(link);
         self.echoes.close(link);
         self.listens.close(link);

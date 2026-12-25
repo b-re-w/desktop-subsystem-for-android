@@ -329,6 +329,20 @@ impl Pipe {
         Ok(Self { handle, done })
     }
 
+    /// Opens the pipe of `service` as [`open`] does.
+    pub(crate) fn open(service: &str, container: &str) -> Result<Self> {
+        Self::new(opened(service, container, FILE_FLAG_OVERLAPPED)?.into_raw_handle())
+    }
+
+    pub(crate) fn handle(&self) -> HANDLE {
+        raw(&self.handle)
+    }
+
+    /// The pipe alone, for other use.
+    pub(crate) fn into_handle(self) -> OwnedHandle {
+        self.handle
+    }
+
     /// The number of the process that opened it.
     pub(crate) fn client(&self) -> Result<u32> {
         let mut client = 0;
@@ -499,24 +513,13 @@ pub(crate) fn container() -> Option<String> {
 /// Opens the pipe of `service` for the programs of the container `container`, when it is the
 /// user's: a pipe of that name that somebody else made hears nothing.
 pub(crate) fn open(service: &str, container: &str) -> Result<File> {
-    opened(&pipe_name(service, container), 0)
+    opened(service, container, 0).map(File::from)
 }
 
 /// As [`open`], for a service whose pipe carries messages, as a handle that reads and writes at
 /// once and is the caller's to close.
 pub(crate) fn open_messages(service: &str, container: &str) -> Result<usize> {
-    let name = pipe_name(service, container);
-    let pipe = loop {
-        match opened(&name, FILE_FLAG_OVERLAPPED) {
-            // Another program opened the end there was, and the next one is being made. The host
-            // says when it is there, which another may take first.
-            // SAFETY: the name ends with a zero.
-            Err(error)
-                if error.raw_os_error() == Some(ERROR_PIPE_BUSY as i32)
-                    && unsafe { WaitNamedPipeW(name.as_ptr(), BUSY_MS) } != 0 => {}
-            other => break other?,
-        }
-    };
+    let pipe = opened(service, container, FILE_FLAG_OVERLAPPED)?;
     let mode = PIPE_READMODE_MESSAGE;
     // SAFETY: an end just opened, and the mode lives through the call.
     if unsafe { SetNamedPipeHandleState(pipe.as_raw_handle(), &mode, null(), null()) } == 0 {
@@ -525,28 +528,40 @@ pub(crate) fn open_messages(service: &str, container: &str) -> Result<usize> {
     Ok(pipe.into_raw_handle() as usize)
 }
 
-fn opened(name: &[u16], flags: u32) -> Result<File> {
-    // SAFETY: the name ends with a zero. Whoever answers is not let to act as this process.
-    let pipe = unsafe {
-        CreateFileW(
-            name.as_ptr(),
-            GENERIC_READ | GENERIC_WRITE,
-            0,
-            null(),
-            OPEN_EXISTING,
-            flags | SECURITY_SQOS_PRESENT | SECURITY_ANONYMOUS,
-            null_mut(),
-        )
+fn opened(service: &str, container: &str, flags: u32) -> Result<OwnedHandle> {
+    let name = pipe_name(service, container);
+    let pipe = loop {
+        // SAFETY: the name ends with a zero. Whoever answers is not let to act as this process.
+        let pipe = unsafe {
+            CreateFileW(
+                name.as_ptr(),
+                GENERIC_READ | GENERIC_WRITE,
+                0,
+                null(),
+                OPEN_EXISTING,
+                flags | SECURITY_SQOS_PRESENT | SECURITY_ANONYMOUS,
+                null_mut(),
+            )
+        };
+        if pipe != INVALID_HANDLE_VALUE {
+            break pipe;
+        }
+        let error = Error::last_os_error();
+        // Another program opened the end there was, and the next one is being made. The host says when
+        // it is there, which another may take first.
+        // SAFETY: the name ends with a zero.
+        if error.raw_os_error() != Some(ERROR_PIPE_BUSY as i32)
+            || unsafe { WaitNamedPipeW(name.as_ptr(), BUSY_MS) } == 0
+        {
+            return Err(error);
+        }
     };
-    if pipe == INVALID_HANDLE_VALUE {
-        return Err(Error::last_os_error());
-    }
     // SAFETY: just opened, and owned by what is returned.
-    let file = unsafe { File::from_raw_handle(pipe) };
+    let owned = unsafe { OwnedHandle::from_raw_handle(pipe) };
     if !kept_by_user(pipe) {
         return Err(ErrorKind::PermissionDenied.into());
     }
-    Ok(file)
+    Ok(owned)
 }
 
 /// Whether the pipe's owner is whom this thread acts as, or whom the host makes the owner of

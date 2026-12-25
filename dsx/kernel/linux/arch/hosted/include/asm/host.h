@@ -260,6 +260,7 @@ struct hosted_network {
 #define HOSTED_DATAGRAM_EXACT	1	/* with that port, or not at all */
 #define HOSTED_DATAGRAM_SHARED	2	/* others that want it so too may have the same */
 #define HOSTED_DATAGRAM_V6ONLY	4	/* one for IPv6 is not for IPv4 as well */
+#define HOSTED_DATAGRAM_SERVES	8	/* the program chose the port, for others to know it */
 
 /*
  * A call that takes a socket of the program's process says -(HOSTED_SOCKET_WANTED + its kind) while
@@ -275,6 +276,11 @@ struct hosted_network {
  */
 #define HOSTED_SOCKET_COUNT4	4
 #define HOSTED_SOCKET_COUNT6	16
+
+/* What a socket is for that forwards what others send (forward_open). */
+#define HOSTED_FORWARD_CONNECTION	0UL
+#define HOSTED_FORWARD_DATAGRAMS	1UL
+#define HOSTED_FORWARD_ECHOES		2UL
 
 /* What can be set of a connection that leaves the computer. */
 #define HOSTED_SOCKET_NODELAY	1UL	/* 1 sends small pieces at once */

@@ -548,8 +548,15 @@ impl Echoes {
 
     /// Sends requests with `asker` first.
     pub(crate) fn open(&self, links: &Arc<Shared>, asker: Box<dyn Asker>) -> u64 {
+        let number = links.number();
+        self.open_as(number, links, asker);
+        number
+    }
+
+    /// As [`Self::open`], for a number that the kernel has already.
+    pub(crate) fn open_as(&self, number: u64, links: &Arc<Shared>, asker: Box<dyn Asker>) {
         let place = Arc::new(Place {
-            number: links.number(),
+            number,
             links: Arc::downgrade(links),
             state: Mutex::new(State {
                 came: VecDeque::new(),
@@ -560,8 +567,7 @@ impl Echoes {
             }),
         });
         place.add(Arc::from(asker));
-        self.places().insert(place.number, place.clone());
-        place.number
+        self.places().insert(number, place);
     }
 
     pub(crate) fn has(&self, number: u64) -> bool {

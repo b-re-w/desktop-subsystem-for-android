@@ -242,7 +242,17 @@ fn fr28_a_user_opens_a_port_of_their_app_and_it_is_kept_for_them_alone() {
     for user in ["alice", "bob"] {
         androids.guest(user).unwrap();
         (androids.of(user).unwrap()).set_network(NetworkStatus {
-            ports: vec![row("com.example.notes", true), row("", false)],
+            ports: vec![
+                row("com.example.notes", true),
+                row("", false),
+                // Its server for datagrams at another number.
+                GuestPort {
+                    port: 5353,
+                    udp: true,
+                    host_port: 5353,
+                    ..row("com.example.notes", true)
+                },
+            ],
             ..on_the_hosts_network()
         });
     }
@@ -253,13 +263,14 @@ fn fr28_a_user_opens_a_port_of_their_app_and_it_is_kept_for_them_alone() {
     let mut alice =
         HostApiClient::connect(&mut AsAdmin(connector.clone(), "alice", false), "a", WAIT).unwrap();
     let report = alice.settings(&dsa_host_core::android_api::SETTINGS_WIRE);
-    assert_eq!(report.unwrap().network.unwrap().ports.len(), 2);
+    assert_eq!(report.unwrap().network.unwrap().ports.len(), 3);
 
     let set = |owner: &str, port, open, host_port| SetGuestPort {
         owner: owner.into(),
         port,
         open,
         host_port,
+        udp: false,
     };
     alice
         .set_guest_port(set("com.example.notes", 8080, true, 9090))
@@ -280,6 +291,12 @@ fn fr28_a_user_opens_a_port_of_their_app_and_it_is_kept_for_them_alone() {
         set("com.example.notes", 9999, true, 0),
         set("", 8080, true, 0),
         set("com.example.notes", 0, true, 0),
+        // It listens there for datagrams, and for connections at the other.
+        set("com.example.notes", 5353, true, 0),
+        SetGuestPort {
+            udp: true,
+            ..set("com.example.notes", 8080, true, 0)
+        },
         set("com.example.notes", 8080, true, 70_000),
     ] {
         let refused = alice.set_guest_port(wrong.clone()).unwrap_err();
@@ -293,6 +310,17 @@ fn fr28_a_user_opens_a_port_of_their_app_and_it_is_kept_for_them_alone() {
         .unwrap();
     assert!(store.localhost_ports("alice").unwrap().is_empty());
     assert!(told("alice").is_empty());
+    alice
+        .set_guest_port(SetGuestPort {
+            udp: true,
+            ..set("com.example.notes", 5353, true, 0)
+        })
+        .unwrap();
+    let port = "5353/udp".parse::<dsx_api::guest_ports::Port>().unwrap();
+    let kept = store.localhost_ports("alice").unwrap();
+    assert!(kept.get("com.example.notes", port).unwrap().open);
+    assert!(kept.get("com.example.notes", 5353).is_none());
+    assert_eq!(told("alice"), kept);
 }
 
 #[test]
@@ -304,7 +332,7 @@ fn fr28_what_was_chosen_is_followed_after_a_restart_and_forgotten_with_the_app()
     let store: Arc<dyn SettingsStore> = Arc::new(MemorySettings::default());
     let open = Choice::default_of(true);
     for app in ["com.example.maps", "com.example.notes"] {
-        store.set_localhost_port("alice", app, 8080, open).unwrap();
+        (store.set_localhost_port("alice", app, 8080.into(), open)).unwrap();
     }
     let android = FakeAndroid::default();
     dsa_host_core::localhost_ports::follow(&android, &store, "alice");

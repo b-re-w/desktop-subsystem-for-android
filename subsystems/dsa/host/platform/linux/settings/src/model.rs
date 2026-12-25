@@ -219,6 +219,8 @@ pub enum NetworkConnection {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Port {
     pub port: u64,
+    /// Whether it is of UDP, and not of TCP.
+    pub udp: bool,
     /// The app's package; empty when it is not known whose port it is.
     pub owner: String,
     pub name: String,
@@ -241,6 +243,7 @@ impl Port {
         let text = |name: &str| json[name].as_str().unwrap_or_default().to_string();
         Port {
             port: number(json, "port"),
+            udp: flag(json, "udp", false),
             owner: text("owner"),
             name: text("name"),
             listening: flag(json, "listening", false),
@@ -2398,7 +2401,13 @@ impl Client {
         open: bool,
         host_port: u64,
     ) -> Result<Settings, Failure> {
-        let value = format!("{}:{}={}:{host_port}", port.owner, port.port, on_off(open));
+        let udp = if port.udp { "/udp" } else { "" };
+        let value = format!(
+            "{}:{}{udp}={}:{host_port}",
+            port.owner,
+            port.port,
+            on_off(open)
+        );
         self.set("localhost-port", &value)
     }
 

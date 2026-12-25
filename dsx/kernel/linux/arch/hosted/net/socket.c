@@ -52,6 +52,7 @@
 #include <asm/host.h>
 #include <asm/ioctls.h>
 
+#include "forward.h"
 #include "link.h"
 #include "names.h"
 #include "network.h"
@@ -143,6 +144,39 @@ static bool no_rule_here(struct fib_rules_ops *rules, struct flowi *flow,
 }
 #endif
 
+bool hosted_rules_leave4(struct net *net, struct flowi4 *flow)
+{
+#ifdef CONFIG_IP_MULTIPLE_TABLES
+	struct fib_result found;
+	struct fib_lookup_arg arg = {
+		.result = &found,
+		.flags = FIB_LOOKUP_NOREF,
+	};
+
+	if (READ_ONCE(net->ipv4.fib_has_custom_rules))
+		return no_rule_here(net->ipv4.rules_ops, flowi4_to_flowi(flow), &arg);
+#endif
+	return true;
+}
+
+bool hosted_rules_leave6(struct net *net, struct flowi6 *flow)
+{
+#ifdef CONFIG_IPV6_MULTIPLE_TABLES
+	struct fib6_result reached = {};
+	int any = 0;
+	struct fib_lookup_arg arg = {
+		.lookup_ptr = fib6_table_lookup,
+		.lookup_data = &any,
+		.result = &reached,
+		.flags = FIB_LOOKUP_NOREF,
+	};
+
+	if (READ_ONCE(net->ipv6.fib6_has_custom_rules))
+		return no_rule_here(net->ipv6.fib6_rules_ops, flowi6_to_flowi(flow), &arg);
+#endif
+	return true;
+}
+
 static bool no_way_here(struct sock *sk, const struct hosted_address *to)
 {
 	struct net *net = sock_net(sk);
@@ -170,31 +204,15 @@ static bool no_way_here(struct sock *sk, const struct hosted_address *to)
 	if (!to->ipv6) {
 		memcpy(&v4.daddr, to->bytes, sizeof(v4.daddr));
 #ifdef CONFIG_IP_MULTIPLE_TABLES
-		if (READ_ONCE(net->ipv4.fib_has_custom_rules)) {
-			struct fib_lookup_arg arg = {
-				.result = &found,
-				.flags = FIB_LOOKUP_NOREF,
-			};
-
-			return no_rule_here(net->ipv4.rules_ops, flowi4_to_flowi(&v4), &arg);
-		}
+		if (READ_ONCE(net->ipv4.fib_has_custom_rules))
+			return hosted_rules_leave4(net, &v4);
 #endif
 		return fib_lookup(net, &v4, &found, 0) == -ENETUNREACH;
 	}
 	memcpy(&v6.daddr, to->bytes, sizeof(v6.daddr));
 #ifdef CONFIG_IPV6_MULTIPLE_TABLES
-	if (READ_ONCE(net->ipv6.fib6_has_custom_rules)) {
-		struct fib6_result reached = {};
-		int any = 0;
-		struct fib_lookup_arg arg = {
-			.lookup_ptr = fib6_table_lookup,
-			.lookup_data = &any,
-			.result = &reached,
-			.flags = FIB_LOOKUP_NOREF,
-		};
-
-		return no_rule_here(net->ipv6.fib6_rules_ops, flowi6_to_flowi(&v6), &arg);
-	}
+	if (READ_ONCE(net->ipv6.fib6_has_custom_rules))
+		return hosted_rules_leave6(net, &v6);
 #endif
 	way = ip6_route_output(net, sk, &v6);
 	error = way->error;
@@ -303,11 +321,7 @@ bool hosted_is_for_others(struct sock *sk, struct hosted_address *at)
 	return address_of(sk, at) && !hosted_is_loopback(at);
 }
 
-/*
- * Whether the socket is for the guest alone at an address where the host's programs may reach it all
- * the same. The others of 127.0.0.0/8 stay the guest's: systemd-resolved listens at some of them.
- */
-static bool is_at_localhost(struct sock *sk, struct hosted_address *at)
+bool hosted_is_at_localhost(struct sock *sk, struct hosted_address *at)
 {
 	__be32 address;
 
@@ -330,7 +344,7 @@ static int take_place(struct sock *sk, bool listens)
 	for (;;) {
 		if (place_of(sk) || link_of(sk))
 			return 0;
-		if (!hosted_is_for_others(sk, &at) && !(listens && is_at_localhost(sk, &at)))
+		if (!hosted_is_for_others(sk, &at) && !(listens && hosted_is_at_localhost(sk, &at)))
 			return 0;
 		place = hosted_host->socket_bind(current->thread.guest, &at, ipv6_only_sock(sk));
 		if (!hosted_socket_wanted(place))
@@ -671,10 +685,10 @@ static int outside_bind(struct socket *sock, struct sockaddr *uaddr, int length)
 }
 
 /*
- * Says which program listens at `place`: the control group right below the root that it is in, which
- * it cannot leave from within a namespace of control groups, and its name.
+ * A program is known by the control group right below the root that it is in, which it cannot leave from
+ * within a namespace of control groups, and by its name.
  */
-static void say_program(unsigned long place)
+void hosted_say_program(struct sock *sk, unsigned long place)
 {
 	char program[TASK_COMM_LEN], group[NAME_MAX + 1] = "";
 #ifdef CONFIG_CGROUPS
@@ -687,6 +701,7 @@ static void say_program(unsigned long place)
 	rcu_read_unlock();
 #endif
 	get_task_comm(program, current->group_leader);
+	hosted_host->socket_user(place, from_kuid(&init_user_ns, sk_uid(sk)));
 	hosted_host->socket_program(place, group, strlen(group), program, strlen(program));
 }
 
@@ -706,14 +721,13 @@ static int place_to_listen(struct sock *sk, int backlog)
 			unbind(sk);
 	} while (error == -EADDRINUSE && chosen && --tries);
 	/* That the host's programs do not reach it is no news to one that is for the guest alone. */
-	if (error && is_at_localhost(sk, &at))
+	if (error && hosted_is_at_localhost(sk, &at))
 		return 0;
 	while (!error && place_of(sk)) {
-		hosted_host->socket_user(place_of(sk), from_kuid(&init_user_ns, sk_uid(sk)));
-		say_program(place_of(sk));
+		hosted_say_program(sk, place_of(sk));
 		error = hosted_host->socket_listen(current->thread.guest, place_of(sk), backlog);
 		if (!hosted_socket_wanted(error)) {
-			if (!error || !is_at_localhost(sk, &at))
+			if (!error || !hosted_is_at_localhost(sk, &at))
 				return error;
 			leave_place(sk);
 			return 0;
@@ -742,7 +756,7 @@ static int outside_listen(struct socket *sock, int backlog)
 	if (error) {
 		lock_sock(sk);
 		/* Nobody of the host is to come to one that nobody of the guest comes to. */
-		if (sk->sk_state == TCP_CLOSE && is_at_localhost(sk, &at))
+		if (sk->sk_state == TCP_CLOSE && hosted_is_at_localhost(sk, &at))
 			leave_place(sk);
 		release_sock(sk);
 	}
@@ -821,6 +835,11 @@ static int accept_outside(struct socket *sock, struct socket *newsock)
 			error = hosted_socket_get(NULL, link);
 			if (error)
 				return error;
+			link = -ECONNABORTED;
+			continue;
+		}
+		/* Who comes to a port that a rule leads on from is not for the program that has it. */
+		if (link >= 0 && hosted_tcp_takes(sock->sk, link, &from)) {
 			link = -ECONNABORTED;
 			continue;
 		}

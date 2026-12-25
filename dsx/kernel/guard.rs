@@ -8,13 +8,18 @@
 //!
 //! - The host's resolver ([`RESOLVER`]) stays reachable.
 //! - The host's programs reach the guest's as other computers do. A socket for datagrams may
-//!   answer the last few of them it heard from ([`Peers`]), and no other port of the host's.
+//!   answer the last of them it heard from ([`PEERS`]), and no other port of the host's.
 //! - A datagram to a group is not given to the host's own members ([`Guard::group`]).
+//! - An echo request of ICMP to the host goes no further either, as it has no port that could be
+//!   the resolver's.
 //!
-//! On Windows the app container has the host refuse these, and on Linux programs in the host's
-//! kernel do, which `dsx-process` attaches to the container. The sandbox of macOS cannot name
+//! On Windows the app container has the host keep these from itself, and on Linux programs in the
+//! host's kernel do, which `dsx-process` attaches to the container. The sandbox of macOS cannot name
 //! the host's addresses, so there the kernel's process, which makes every connection of the
-//! guest's and sends every datagram, asks this before each.
+//! guest's and sends every datagram, asks this before each. Windows tells nobody that it kept a
+//! connection from the host, and who made it would wait until it gives up, so the kernel's process
+//! asks this before each connection there too. No host keeps echo requests from itself, so it asks
+//! before each of them on every host ([`Keeps`]).
 
 use crate::links::Group;
 use std::collections::BTreeSet;
@@ -25,13 +30,37 @@ use std::sync::{Arc, Mutex, PoisonError};
 /// The port of the host's resolver, the one service of the host's the guest reaches.
 pub const RESOLVER: u16 = 53;
 /// How many of the host's addresses and ports a socket keeps that it heard from: the newest,
-/// each in place of the oldest.
-pub const PEERS: usize = 4;
+/// each in place of the oldest. It is how many small datagrams wait in a socket of the guest's
+/// at most, with the room Linux gives one (208 KiB, of which each takes 832 bytes or more), so
+/// everybody whose question waits there can be answered, as by a server of names that all
+/// programs of the computer ask. A power of two, by which the host's own programs count.
+pub const PEERS: usize = 256;
 /// The kernel's error number for what is refused (`EPERM`).
 pub const REFUSED: i32 = 1;
 
 /// Asks the host for every address it has.
 pub type Ask = fn() -> io::Result<Vec<IpAddr>>;
+
+/// What the kernel's process keeps from the host itself, with how the host is asked for its own
+/// addresses.
+#[derive(Clone, Copy, Debug)]
+pub enum Keeps {
+    /// Connections, datagrams and echo requests: the host does none of it.
+    Everything(Ask),
+    /// Connections and echo requests. The host keeps the rest itself, and connections too, of which
+    /// it says nothing.
+    Connections(Ask),
+    /// Echo requests. The host keeps the rest itself.
+    Echoes(Ask),
+}
+
+impl Keeps {
+    pub(crate) fn ask(self) -> Ask {
+        match self {
+            Self::Everything(ask) | Self::Connections(ask) | Self::Echoes(ask) => ask,
+        }
+    }
+}
 
 /// `address` as it is compared: an IPv4 address within IPv6 is that IPv4 address, and one that
 /// only means something on a network has no number of the network in it, which macOS writes
@@ -109,23 +138,32 @@ impl Own {
     }
 }
 
-/// The addresses and ports of the host's that a socket for datagrams heard from.
+/// The addresses and ports of the host's that a socket for datagrams heard from. Most sockets hear
+/// from none, and take no memory for them.
 #[derive(Debug, Default)]
 pub struct Peers {
-    places: [Option<(IpAddr, u16)>; PEERS],
-    next: usize,
+    places: Vec<(IpAddr, u16)>,
+    /// Where the next one goes once there are [`PEERS`], which is where the oldest is.
+    oldest: usize,
 }
 
 impl Peers {
-    fn has(&self, peer: (IpAddr, u16)) -> bool {
-        // A port of zero is nobody's.
-        peer.1 != 0 && self.places.contains(&Some(peer))
+    pub fn has(&self, peer: (IpAddr, u16)) -> bool {
+        // The newest first: who is answered was mostly heard just now.
+        let (newer, older) = self.places.split_at(self.oldest);
+        (newer.iter().rev().chain(older.iter().rev())).any(|it| *it == peer)
     }
 
-    fn keep(&mut self, peer: (IpAddr, u16)) {
-        if !self.places.contains(&Some(peer)) {
-            self.places[self.next] = Some(peer);
-            self.next = (self.next + 1) % PEERS;
+    pub fn keep(&mut self, peer: (IpAddr, u16)) {
+        // A port of zero is nobody's.
+        if peer.1 == 0 || self.has(peer) {
+            return;
+        }
+        if self.places.len() < PEERS {
+            self.places.push(peer);
+        } else {
+            self.places[self.oldest] = peer;
+            self.oldest = (self.oldest + 1) % PEERS;
         }
     }
 }
@@ -152,6 +190,15 @@ impl Guard {
             Ok(())
         } else {
             Err(REFUSED)
+        }
+    }
+
+    /// Whether an echo request may go to `to`. If not, the kernel's error number for it.
+    pub fn check_echo(&self, to: IpAddr) -> Result<(), i32> {
+        if self.is_host(plain(to)) {
+            Err(REFUSED)
+        } else {
+            Ok(())
         }
     }
 
@@ -224,6 +271,7 @@ mod tests {
                 assert_eq!(guard.check(at(host, port), &nobody), Err(REFUSED), "{host}");
             }
             assert_eq!(guard.check(at(host, RESOLVER), &nobody), Ok(()), "{host}");
+            assert_eq!(guard.check_echo(host.parse().unwrap()), Err(REFUSED));
         }
     }
 
@@ -241,6 +289,7 @@ mod tests {
             "ff02::fb",
         ] {
             assert_eq!(guard.check(at(other, 22), &nobody), Ok(()), "{other}");
+            assert_eq!(guard.check_echo(other.parse().unwrap()), Ok(()), "{other}");
         }
     }
 
@@ -249,7 +298,7 @@ mod tests {
         let (guard, mut peers) = (guard(), Peers::default());
         // Another computer is not kept: it takes no place of one of the host's.
         guard.heard(at("140.82.112.3", 443), &mut peers);
-        assert_eq!(peers.places, [None; PEERS]);
+        assert!(peers.places.is_empty());
         let first = at("127.0.0.1", 40001);
         assert_eq!(guard.check(first, &peers), Err(REFUSED));
         guard.heard(first, &mut peers);

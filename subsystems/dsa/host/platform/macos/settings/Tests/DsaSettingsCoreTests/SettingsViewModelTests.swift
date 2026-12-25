@@ -227,8 +227,9 @@ final class SettingsViewModelTests: XCTestCase {
     }
 
     private func port(_ port: Int, owner: String = "com.example.notes", listening: Bool = true, open: Bool = false,
-                      hostPort: Int? = nil, taken: Bool = false, changeable: Bool = true, shared: Bool = false) -> String {
-        "{\"port\":\(port),\"owner\":\"\(owner)\",\"name\":\"\(owner.isEmpty ? "" : "Notes")\",\"listening\":\(listening),"
+                      hostPort: Int? = nil, taken: Bool = false, changeable: Bool = true, shared: Bool = false,
+                      udp: Bool = false) -> String {
+        "{\"port\":\(port),\"udp\":\(udp),\"owner\":\"\(owner)\",\"name\":\"\(owner.isEmpty ? "" : "Notes")\",\"listening\":\(listening),"
             + "\"open\":\(open),\"host_port\":\(hostPort ?? port),\"taken\":\(taken),\"changeable\":\(changeable),\"shared\":\(shared)}"
     }
 
@@ -255,6 +256,19 @@ final class SettingsViewModelTests: XCTestCase {
         XCTAssertFalse(off.showsNetworkPorts)
         let kept = await onNetwork(ports(port(8080, listening: false, open: true), mode: "off"))
         XCTAssertTrue(kept.showsNetworkPorts)
+    }
+
+    func test_fr28_a_port_of_udp_is_one_by_itself_and_goes_to_the_service_as_that() async {
+        let (cli, service) = make()
+        cli.answer("settings --json", "{\"network\":\(ports(port(8080), port(8080, udp: true)))}")
+        cli.answer("settings set localhost-port com.example.notes:8080/udp=on:8080 --json",
+                   "{\"network\":\(ports(port(8080), port(8080, open: true, udp: true)))}")
+        let settings = SettingsViewModel(service: service, text: KeyText())
+        await settings.load()
+        XCTAssertEqual(settings.networkPorts.map { $0.udp }, [false, true])
+        XCTAssertNotEqual(settings.networkPorts[0].id, settings.networkPorts[1].id)
+        await settings.setPortOpen(settings.networkPorts[1], true)
+        XCTAssertEqual(settings.networkPorts.map { $0.open }, [false, true])
     }
 
     func test_fr28_a_ports_switch_and_its_field_go_to_the_service_and_apply_at_once() async {

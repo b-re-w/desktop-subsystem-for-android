@@ -161,7 +161,7 @@ fn options() -> Options {
         links: Vec::new(),
         served: Vec::new(),
         localhost: None,
-        own_addresses: None,
+        keeps: None,
         listening: None,
         on_fault: None,
         on_halt: None,

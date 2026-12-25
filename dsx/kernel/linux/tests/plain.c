@@ -25,6 +25,7 @@ typedef unsigned int half;
 #define AT_CWD (-100)
 #define READ_WRITE 2
 #define MADE 0100
+#define ENOENT 2
 #define ENODATA 61
 #define ENXIO 6
 #define ENOSPC 28
@@ -44,7 +45,7 @@ typedef unsigned int half;
 #if defined(__x86_64__)
 
 enum { WRITE = 1, CLOSE = 3, FSTAT = 5, LSEEK = 8, MMAP = 9, MUNMAP = 11, PREAD = 17, PWRITE = 18,
-       FSYNC = 74, FTRUNCATE = 77, STATFS = 137, MOUNT = 165, UMOUNT = 166, REBOOT = 169,
+       FSYNC = 74, FTRUNCATE = 77, STATFS = 137, GETDENTS = 217, MOUNT = 165, UMOUNT = 166, REBOOT = 169,
        SETXATTR = 188, GETXATTR = 191, EXIT_ALL = 231, OPENAT = 257, MKDIRAT = 258, MKNODAT = 259,
        UNLINKAT = 263, UTIMENSAT = 280, FALLOCATE = 285, NAME_TO_HANDLE = 303, OPEN_BY_HANDLE = 304, RENAMEAT = 316 };
 
@@ -80,7 +81,7 @@ __asm__(
 #elif defined(__aarch64__)
 
 enum { SETXATTR = 5, GETXATTR = 8, MKNODAT = 33, MKDIRAT = 34, UNLINKAT = 35, UMOUNT = 39, MOUNT = 40, STATFS = 43,
-       FTRUNCATE = 46, FALLOCATE = 47, OPENAT = 56, CLOSE = 57, LSEEK = 62, WRITE = 64, PREAD = 67,
+       FTRUNCATE = 46, FALLOCATE = 47, OPENAT = 56, CLOSE = 57, GETDENTS = 61, LSEEK = 62, WRITE = 64, PREAD = 67,
        PWRITE = 68, FSTAT = 80, FSYNC = 82, UTIMENSAT = 88, EXIT_ALL = 94, REBOOT = 142, MUNMAP = 215,
        MMAP = 222, NAME_TO_HANDLE = 264, OPEN_BY_HANDLE = 265, RENAMEAT = 276 };
 
@@ -446,13 +447,51 @@ static void check_handles(void)
 	close_file(file);
 }
 
-/* As a container has its files: made, copied up from below, and renamed. */
+/* What the folder `path` says that the file `name` in it is, or -1 when it does not have it. */
+static long listed(const char *path, const char *name)
+{
+	long folder = MUST(open_file(path, 0)), got, at, found = -1;
+
+	while ((got = MUST(call(GETDENTS, folder, (long)bytes, sizeof(bytes), 0, 0, 0))) > 0)
+		for (at = 0; at < got; at += *(unsigned short *)(bytes + at + 16)) {
+			const char *own = bytes + at + 19;
+			word same = 0;
+
+			while (own[same] && own[same] == name[same])
+				same++;
+			if (own[same] == name[same])
+				found = (unsigned char)bytes[at + 18];
+		}
+	close_file(folder);
+	return found;
+}
+
+/* A file from below that is gone from `name` in the overlayfs: the device 0:0 has its name above. */
+static void is_covered(const char *name, const char *over, const char *upper)
+{
+	long file;
+
+	GIVES(open_file(over, 0), -ENOENT);
+	GIVES(listed("/over", name), -1);
+	GIVES(listed("/data/upper", name), 2);	/* DT_CHR */
+	file = MUST(open_file(upper, 010000000));	/* O_PATH */
+	CHECK((about(file).mode & 0170000) == 0020000 && about(file).special == 0);
+	close_file(file);
+}
+
+/* As a container has its files: made, copied up from below, renamed and deleted. */
 static void check_overlay(void)
 {
 	long file;
 	char value[8];
 
 	make_folder("/data/below");
+	make_folder("/data/below/folder");
+	close_file(MUST(open_file("/data/below/folder/inside", READ_WRITE | MADE)));
+	close_file(MUST(open_file("/data/below/gone", READ_WRITE | MADE)));
+	file = MUST(open_file("/data/below/moved", READ_WRITE | MADE));
+	put(file, 0, 'm', 10);
+	close_file(file);
 	make_folder("/data/upper");
 	make_folder("/data/work");
 	file = MUST(open_file("/data/below/old", READ_WRITE | MADE));
@@ -470,6 +509,20 @@ static void check_overlay(void)
 	MUST(call(SETXATTR, (long)"/over/new", (long)"user.word", (long)"yes", 3, 0, 0));
 	MUST(call(RENAMEAT, AT_CWD, (long)"/over/new", AT_CWD, (long)"/over/old", 0, 0));
 	GIVES(call(GETXATTR, (long)"/data/upper/old", (long)"user.word", (long)value, 8, 0, 0), 3);
+	MUST(call(UNLINKAT, AT_CWD, (long)"/over/gone", 0, 0, 0, 0));
+	is_covered("gone", "/over/gone", "/data/upper/gone");
+	MUST(call(RENAMEAT, AT_CWD, (long)"/over/moved", AT_CWD, (long)"/over/there", 0, 0));
+	is_covered("moved", "/over/moved", "/data/upper/moved");
+	file = MUST(open_file("/over/there", 0));
+	CHECK(about(file).size == 10 && holds(file, 0, 'm', 10));
+	close_file(file);
+	/* A folder in place of one from below does not show what that one has. */
+	MUST(call(UNLINKAT, AT_CWD, (long)"/over/folder/inside", 0, 0, 0, 0));
+	MUST(call(UNLINKAT, AT_CWD, (long)"/over/folder", 0x200, 0, 0, 0));	/* AT_REMOVEDIR */
+	is_covered("folder", "/over/folder", "/data/upper/folder");
+	make_folder("/over/folder");
+	GIVES(open_file("/over/folder/inside", 0), -ENOENT);
+	GIVES(call(GETXATTR, (long)"/data/upper/folder", (long)"trusted.overlay.opaque", (long)value, 8, 0, 0), 1);
 	MUST(call(UMOUNT, (long)"/over", 0, 0, 0, 0, 0));
 	/* What is the file system's own is no program's. */
 	GIVES(call(GETXATTR, (long)"/data/holes", (long)"trusted.dsx.room", (long)value, 8, 0, 0), -ENODATA);
