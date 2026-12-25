@@ -236,6 +236,21 @@ function Test-NoAppProcess([string]$When) {
     }
 }
 
+# nfr4_services_started_beside_the_main_thread_are_all_there, as in boot-android.sh.
+function Test-Services([string] $When) {
+    & $adb -s $address wait-for-device push (Join-Path $PSScriptRoot 'services.sh') /data/local/tmp/services.sh
+    if ($LASTEXITCODE -ne 0) {
+        $problems.Add("the look at Android's services was not copied to Android after ${When}: adb push ended with $LASTEXITCODE")
+        return
+    }
+    $said = @(& $adb -s $address shell sh /data/local/tmp/services.sh)
+    $ended = $LASTEXITCODE
+    $said | ForEach-Object { Write-Host $_ }
+    if ($ended -ne 0) {
+        $problems.Add("after ${When}: $(@($said | Where-Object { $_ -match 'is not there|does not answer' }) -join ', ') (adb shell ended with $ended)")
+    }
+}
+
 try {
     New-Service -Name DsaHost -BinaryPathName "`"$hostd`" service `"$configPath`"" -StartupType Manual | Out-Null
     # The service reports Running once its local API listens.
@@ -270,6 +285,7 @@ try {
     } elseif ($trim.ExitCode -ne 0) {
         $problems.Add("adb shell sm fstrim ended with $($trim.ExitCode)")
     }
+    Test-Services 'the first start'
     # nfr5_the_crash_of_a_process_with_many_threads_leaves_a_whole_tombstone, as in boot-android.sh.
     & $adb -s $address push (Join-Path $CrashProbe 'dsa-crash-probe') (Join-Path $CrashProbe 'tombstone.sh') /data/local/tmp/
     if ($LASTEXITCODE -ne 0) {
@@ -321,6 +337,7 @@ try {
     Invoke-Dsa arm-translation status
     Invoke-Dsa launch $Package --wait-first-frame
     Test-AppGroup 'after the second launch'
+    Test-Services 'the second start'
     Stop-Android
     Test-NoAppProcess 'after the second stop'
 }
