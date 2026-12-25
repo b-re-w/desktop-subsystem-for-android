@@ -1120,6 +1120,15 @@ struct hosted_host {
 	 * may never answer. This does not wait for it. 0, or -ESRCH when the process is gone.
 	 */
 	long (*socket_adopt)(unsigned long thread, unsigned long process, unsigned long link);
+	/*
+	 * The pieces of 64 KiB of the kernel's memory that hold nothing: `count` pairs of words, where one
+	 * begins and a bit for each of its pages whose bytes are not the kernel's (page_owners). The kernel
+	 * holds those pages, and has the others, which are free, to itself. Each piece of which that is still
+	 * so is not ready any more (memory_ready): the host has back what it set aside for it, and the pages
+	 * stay whose they are. What page_bring brings into one needs memory_commit first, as in any part that
+	 * is not ready. The second word of each that went is 0 then. How many went.
+	 */
+	unsigned long (*pieces_away)(unsigned long *pieces, unsigned long count);
 };
 
 #endif

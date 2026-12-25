@@ -290,6 +290,19 @@ impl Owners {
         self.is_there(at) && self.word(at, 1).load(Ordering::Relaxed) & DOUBLE != 0
     }
 
+    /// Whether nothing is in the kernel's memory of the pages from `at` whose bits in `pages` are
+    /// set, the first in the lowest: each is in a process's, or is zeros that nobody has written, and
+    /// neither a driver of the host's nor a process at two addresses has the kernel's page.
+    pub fn are_away(&self, at: u64, pages: u64) -> bool {
+        (0..u64::from(u64::BITS))
+            .filter(|page| pages & 1 << page != 0)
+            .map(|page| at + page * PAGE)
+            .all(|at| {
+                matches!(self.of(at), Owner::New | Owner::Space { .. })
+                    && self.word(at, 1).load(Ordering::Acquire) & MARKS == 0
+            })
+    }
+
     /// The page at `at` is nobody's now. Whether [`Owners::hold`] was said of it: then what the
     /// driver may still hold has to leave the kernel's memory before the page is used again.
     pub fn release(&self, at: u64) -> bool {

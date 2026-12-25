@@ -208,6 +208,14 @@ pub trait Spaces: Sync {
     /// its own that are free. Without a piece it is about those alone.
     fn pieces_gone(&self, _gone: &[(u64, u64)]) {}
 
+    /// Has `close` take the piece of the kernel's memory at `at` away, if the bytes of each page whose
+    /// bit in `away` is set are not in it, and does so while none of them can come there. The kernel
+    /// holds those pages, and has the piece's others, which are free, to itself. Whether it called
+    /// `close`.
+    fn piece_away(&self, _at: u64, _away: u64, _close: &mut dyn FnMut()) -> bool {
+        false
+    }
+
     /// The kernel has no use for the space any more. Nothing of it is named again. With
     /// `shared`, another space may have pages that this one had, and the bytes of those are
     /// brought into the kernel's memory first.
@@ -1031,6 +1039,15 @@ impl Spaces for Recorded {
                 owners.set(at, Owner::Kernel);
             }
         }
+    }
+
+    fn piece_away(&self, at: u64, away: u64, close: &mut dyn FnMut()) -> bool {
+        let _record = self.record();
+        let goes = (self.owners.get()).is_some_and(|(_, owners)| owners.are_away(at, away));
+        if goes {
+            close();
+        }
+        goes
     }
 
     fn drop_pages(&self, at: u64, pages: u64) {

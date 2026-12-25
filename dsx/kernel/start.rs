@@ -2567,6 +2567,50 @@ fn memory_free(at: u64, len: u64) -> u64 {
 }
 
 kernel_abi! {
+/// Takes the pieces away that hold nothing, each a pair of words: where it is, and which of its pages
+/// are elsewhere. The second word of each that went is 0 then. How many went.
+///
+/// # Safety
+///
+/// `pieces` is `count` pairs of words of the kernel's own, valid until this returns.
+unsafe fn pieces_away(pieces: *mut u64, count: u64) -> u64 {
+    // SAFETY: the caller's contract.
+    let pieces = unsafe { std::slice::from_raw_parts_mut(pieces.cast::<[u64; 2]>(), count as usize) };
+    #[cfg(windows)]
+    {
+        let (Some(mapped), Some(spaces)) = (mapped(), spaces()) else {
+            return 0;
+        };
+        let (mut gone, mut went) = (Vec::new(), 0);
+        for [at, away] in pieces {
+            let mut taken = false;
+            spaces.piece_away(*at, *away, &mut || {
+                if let Ok(piece) = mapped.memory.give_back(*at, dsx_memory::VIEW) {
+                    gone.extend(piece);
+                    taken = true;
+                }
+            });
+            if taken {
+                *away = 0;
+                went += 1;
+            }
+        }
+        // The processes that have one of those pieces let go of it too, once for all of them.
+        if !gone.is_empty() {
+            spaces.pieces_gone(&gone);
+        }
+        went
+    }
+    // Other hosts set nothing aside for a page that nothing is in.
+    #[cfg(not(windows))]
+    {
+        let _ = pieces;
+        0
+    }
+}
+}
+
+kernel_abi! {
 /// The kernel's `length` bytes from byte `at`, whole pieces, are not the kernel's memory any
 /// more: who holds those pieces still keeps what is in them, and the kernel gets new pieces there
 /// when it touches them again.

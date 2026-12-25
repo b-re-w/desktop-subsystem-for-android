@@ -1736,6 +1736,13 @@ jobs:
             tail -n 24 "$RUNNER_TEMP/tests.txt"
             exit 1
           fi
+          # A piece with nothing in it but places of processes' own pages is closed.
+          if ! grep -a "hosted_away: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "the host kept a piece ready that nothing was in, or the kernel lost what was in one" >&2
+            grep -a "hosted_away" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
           # Files take no more of the host's volume than it has for them, whenever it was asked last.
           if ! grep -a "hosted_taken: PASSED" "$RUNNER_TEMP/tests.txt"; then
             echo "files took of the part of the volume that is the host's" >&2

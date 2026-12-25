@@ -42,6 +42,13 @@ void hosted_free_count(struct hosted_free *free);
 void hosted_stacks_give_back(void);
 unsigned long hosted_stacks_given(void);
 
+/*
+ * Closes the pieces of the kernel's memory in which each page is free or in a process's own memory
+ * (mm/away.c), and says how many. And how many were closed in all.
+ */
+unsigned long hosted_away_give_back(void);
+unsigned long hosted_away_closed(void);
+
 /* Tells the host of the free blocks below 2^`order` pages, if that was asked for (mm/small.c). */
 void hosted_small_give_back(unsigned int order);
 #ifdef CONFIG_PAGE_REPORTING

@@ -899,3 +899,10 @@ call sockets_wanted(links: words_out, capacity: u64) -> u64
 /// makes what the socket `link` wants: a program there has it open. Each such process is named, as one
 /// may never answer. This does not wait for it. 0, or -ESRCH when the process is gone.
 call socket_adopt(thread: u64, process: u64, link: u64) -> i64
+/// The pieces of 64 KiB of the kernel's memory that hold nothing: `count` pairs of words, where one
+/// begins and a bit for each of its pages whose bytes are not the kernel's (page_owners). The kernel
+/// holds those pages, and has the others, which are free, to itself. Each piece of which that is still
+/// so is not ready any more (memory_ready): the host has back what it set aside for it, and the pages
+/// stay whose they are. What page_bring brings into one needs memory_commit first, as in any part that
+/// is not ready. The second word of each that went is 0 then. How many went.
+call pieces_away(pieces: words_out, count: u64) -> u64
