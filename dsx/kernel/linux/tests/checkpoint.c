@@ -1519,6 +1519,97 @@ static void run_held(void)
 	MUST(remove(HELD));
 }
 
+/* -------- a file that takes the name of another -------- */
+
+/* A file that is written anew and takes the name of the one before, with nothing synced of it. */
+#define RENAMED "/data/cp-renamed"
+#define RENAMING "/data/cp-renaming"
+#define OLD_SIZE (2 * PAGE)
+#define NEW_SIZE (3 * PAGE + 100)
+
+static void make_old(const char *path)
+{
+	long file = MUST(open_file(path, READ_WRITE | MADE | EMPTIED));
+
+	memset(bytes, CHANGED + 1, OLD_SIZE);
+	write_at(file, 0, OLD_SIZE);
+	done_with(file);
+}
+
+/* Whether the file at `path` is `length` bytes that were written. */
+static int is_changed(const char *path, word length)
+{
+	long file = MUST(open_file(path, 0));
+	int right = call(LSEEK, file, 0, 2, 0, 0, 0) == (long)length && all_changed(file, 0);
+
+	close_file(file);
+	return right;
+}
+
+static void rename_over(void)
+{
+	long file = MUST(open_file(RENAMING, READ_WRITE | MADE | EMPTIED));
+
+	write_changed(file, 0, NEW_SIZE);
+	close_file(file);
+	MUST(call(RENAMEAT, AT_CWD, (long)RENAMING, AT_CWD, (long)RENAMED, 0, 0));
+}
+
+/* The number after ` ordered ` in what the kernel says of /data: files ext4's journal waited for. */
+static word ordered(void)
+{
+	static const char after[] = " ordered ";
+	long file = MUST(open_file("/proc/self/mountstats", 0)), got;
+	word length = 0, at, number = 0;
+
+	while ((got = MUST(call(READ, file, (long)bytes + (long)length, (long)(sizeof(bytes) - length), 0, 0,
+				0))) > 0)
+		length += (word)got;
+	close_file(file);
+	for (at = 0; at + sizeof(after) < length; at++) {
+		word i;
+
+		for (i = 0; after[i] && bytes[at + i] == after[i]; i++)
+			;
+		if (after[i])
+			continue;
+		for (at += i; at < length && bytes[at] >= '0' && bytes[at] <= '9'; at++)
+			number = number * 10 + (word)(bytes[at] - '0');
+		return number;
+	}
+	CHECK(0);
+	return 0;
+}
+
+/*
+ * What a file costs that is written anew and takes the name of the one before, as programs do with their
+ * settings: how long the program is at it, and how many of the files the host's disk was waited for, by the
+ * thread of the ext4's journal. That is once at most for each, and less when one transaction has several.
+ */
+#define RENAMES 100
+static void run_renames(void)
+{
+	word began, took, times, waited;
+
+	make_old(RENAMED);
+	call(SYNC, 0, 0, 0, 0, 0, 0);
+	waited = ordered();
+	began = microseconds();
+	for (times = 0; times < RENAMES; times++)
+		rename_over();
+	took = microseconds() - began;
+	call(SYNC, 0, 0, 0, 0, 0, 0);
+	waited = ordered() - waited;
+	CHECK(is_changed(RENAMED, NEW_SIZE));
+	CHECK(waited <= RENAMES);
+	MUST(remove(RENAMED));
+	call(SYNC, 0, 0, 0, 0, 0, 0);
+	say_number("init: a file of /data took the name of another, times: ", RENAMES);
+	say_number(", microseconds: ", took);
+	say_number(", files the journal waited for: ", waited);
+	say("\n");
+}
+
 /* -------- what the kernel still had as the host ended it -------- */
 
 /*
@@ -1606,6 +1697,9 @@ static void leave_unwritten(void)
 	write_nothing_back();
 	for (how = 0; how < LONGER; how++)
 		leave_longer(how);
+	make_old(RENAMED);
+	rename_over();
+	/* The ext4's disk has all of this once the first program synced a file of its own. */
 	CHECK(call(WRITE, ends[1], (long)&done, 1, 0, 0, 0) == 1);
 	/* It has both ends of another, so nothing ever comes. */
 	MUST(call(PIPE, (long)ends, 0, 0, 0, 0, 0));
@@ -1619,6 +1713,9 @@ static void run_unwritten(void)
 
 	for (how = 0; how < LONGER; how++)
 		check_longer(how);
+	/* fr51_a_file_that_took_the_name_of_another_is_whole_after_a_crash */
+	CHECK(is_changed(RENAMED, NEW_SIZE));
+	MUST(remove(RENAMED));
 	say("init: what files of /data had as the host ended the kernel is what was written\n");
 }
 
@@ -1643,6 +1740,7 @@ void begin(word *start)
 		run_given();
 	}
 	run_rewrites();
+	run_renames();
 	MUST(call(MKNODAT, AT_CWD, (long)"/cp-disk", DISK, DATA_DISK, 0, 0));
 	MUST(call(MKNODAT, AT_CWD, (long)"/cp-control", DEVICE, DM_CONTROL, 0, 0));
 	MUST(call(MKDIRAT, AT_CWD, (long)"/cp-sys", 0755, 0, 0, 0));

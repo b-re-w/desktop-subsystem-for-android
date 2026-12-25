@@ -29,7 +29,8 @@
  * page, or on from where the last read ended, as many pages as the file's readahead allows, and
  * only the page when faults seldom find the pages read ahead), and each page it reads goes into
  * the faulting program's memory as the page itself does. Writes go the same ways back.
- * /proc/self/mountstats says how many times the host's files were read.
+ * /proc/self/mountstats says how many times the host's files were read, and how many of them ext4's
+ * journal waited for (order.c).
  *
  * ext4 keeps the length of a file, and points at the host's file with it. What a write adds is
  * on the host's disk before ext4's length says it is there: the length grows when the file is
@@ -116,6 +117,7 @@
 #include "given.h"
 #include "grow.h"
 #include "left.h"
+#include "order.h"
 #include "room.h"
 #include "taken.h"
 
@@ -170,6 +172,9 @@ struct data_fs {
 	bool commits;
 	/* How many times the host's files were read. */
 	atomic_long_t reads;
+	/* What has the host's disk have a file before ext4's has what is said of it, and how many it had so. */
+	struct order *order;
+	atomic_long_t ordered;
 	/* How large the host's disk was as the ext4 last grew to it, and what grows it. */
 	unsigned long volume;
 	struct work_struct grow_work;
@@ -865,9 +870,13 @@ static loff_t data_given_to(struct inode *inode)
 /*
  * Has the host's disk have what was written of `inode`, and ext4 its length, as far as the host has the
  * file. Whoever writes the pages after that sees to the rest (data_writepages_once()).
+ *
+ * With `later` nobody waits for the host's disk here. ext4's journal does, before its own disk has the
+ * length, or anything else that ext4 is told after this. The file counts as unsynced still.
  */
-static int data_commit(struct inode *inode)
+static int data_commit_how(struct inode *inode, bool later)
 {
+	struct order *order = FS(inode->i_sb)->order;
 	struct data_inode *di = DI(inode);
 	loff_t length;
 	int err = 0;
@@ -875,7 +884,7 @@ static int data_commit(struct inode *inode)
 	mutex_lock(&di->host_lock);
 	length = data_given_to(inode);
 	if (di->host && di->unsynced)
-		err = data_sync_host(di);
+		err = later && order ? order_before(order, di->lower) : data_sync_host(di);
 	if (!err && di->durable < length) {
 		err = data_lower_size(inode, length, di->writer ?: current_cred(), di->appends,
 				      false, NULL);
@@ -884,6 +893,45 @@ static int data_commit(struct inode *inode)
 	}
 	mutex_unlock(&di->host_lock);
 	return err;
+}
+
+static int data_commit(struct inode *inode)
+{
+	return data_commit_how(inode, false);
+}
+
+/* ext4's journal has the host's file of the number `ino` on the host's disk. No lock of the file is held. */
+static int data_ordered(void *of, unsigned long ino)
+{
+	struct data_fs *fs = of;
+	struct hosted_about about;
+	long open = data_open_host(fs, ino, &about, false, HOSTED_READ | HOSTED_WRITE), answer;
+
+	/* A file that was removed meanwhile, with nothing written. */
+	if (open <= 0)
+		return open;
+	answer = hosted_host->file_sync(open);
+	hosted_host->file_close(open);
+	atomic_long_inc(&fs->ordered);
+	return answer;
+}
+
+/*
+ * What ext4 is told of `inode` after this is on its disk only once the host's disk has what the file holds
+ * now, and ext4 its length: a crash leaves both, or neither. The host gets the file's pages here, and
+ * nobody waits for its disk.
+ */
+static int data_order(struct inode *inode)
+{
+	struct data_inode *di = DI(inode);
+	struct data_seen seen = data_look(di);
+	int err = filemap_fdatawrite(inode->i_mapping);
+
+	filemap_fdatawait_keep_errors(inode->i_mapping);
+	if (err)
+		return err;
+	data_reached(di, seen, 0, LLONG_MAX);
+	return data_commit_how(inode, true);
 }
 
 /* -------- what the host's file holds -------- */
@@ -3166,6 +3214,16 @@ drop:
 static int data_rename(struct mnt_idmap *idmap, struct inode *old_dir, struct dentry *old,
 		       struct inode *new_dir, struct dentry *new, unsigned int flags)
 {
+	/*
+	 * A program that writes a file anew and gives it the name of the old one expects one of the two after a
+	 * crash. So does ext4, which has the new file's pages written before.
+	 */
+	if (d_really_is_positive(new) && !(flags & RENAME_EXCHANGE) && S_ISREG(d_inode(old)->i_mode)) {
+		int err = data_order(d_inode(old));
+
+		if (err)
+			return err;
+	}
 	return DATA_ASK(old_dir->i_sb, data_rename_once(old_dir, old, new_dir, new, flags));
 }
 
@@ -4139,14 +4197,20 @@ static int data_show_options(struct seq_file *m, struct dentry *root)
 	return 0;
 }
 
-/* ext4's own device, where quotas are asked for. */
-/* How many times the host's files were read, for /proc/self/mountstats. */
+/*
+ * How many times the host's files were read, and how many of them ext4's journal had on the host's disk
+ * before its own (data_order()), for /proc/self/mountstats.
+ */
 static int data_show_stats(struct seq_file *m, struct dentry *root)
 {
-	seq_printf(m, "reads %ld", atomic_long_read(&FS(root->d_sb)->reads));
+	struct data_fs *fs = FS(root->d_sb);
+
+	seq_printf(m, "reads %ld ordered %ld", atomic_long_read(&fs->reads),
+		   atomic_long_read(&fs->ordered));
 	return 0;
 }
 
+/* ext4's own device, where quotas are asked for. */
 static int data_show_devname(struct seq_file *m, struct dentry *root)
 {
 	seq_escape(m, FS(root->d_sb)->devname, " \t\n\\");
@@ -4170,6 +4234,7 @@ static void data_fs_free(struct data_fs *fs)
 {
 	if (!fs)
 		return;
+	order_end(fs->order);
 	checkpoint_end(fs->checkpoint);
 	given_end(&fs->given);
 	if (fs->lower_mnt)
@@ -4283,6 +4348,12 @@ static int data_fill_super(struct super_block *sb, struct fs_context *fc)
 	err = given_start(&fs->given, fs->lower_mnt, fs->creds, fs->folder, fs->contents);
 	if (err) {
 		errorf(fc, "hosted_data: what files were given room for cannot be told: %d", err);
+		return err;
+	}
+	fs->order = order_begin(lower_sb, data_ordered, fs);
+	if (IS_ERR(fs->order)) {
+		err = PTR_ERR(fs->order);
+		fs->order = NULL;
 		return err;
 	}
 	inode = data_inode_get(sb, root);
