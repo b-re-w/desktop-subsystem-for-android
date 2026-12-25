@@ -14,6 +14,7 @@
 #include <linux/workqueue.h>
 
 #include "given.h"
+#include "limit.h"
 #include "locked.h"
 #include "shown.h"
 #include "taken.h"
@@ -81,6 +82,8 @@ struct data_fs {
 	bool plain;
 	/* The files that programs may have written to in their memory since they were last synced (plain). */
 	struct list_head written;
+	/* The most that they may take of the host's disk (plain). */
+	struct limit limit;
 };
 
 struct data_inode {
@@ -146,6 +149,8 @@ struct data_inode {
 	struct list_head written;
 	/* and what ext4 says of the room its host's file has (PLAIN_*). */
 	u8 mark;
+	/* and what is counted of it for the limit. */
+	struct limit_file limit;
 };
 
 static inline struct data_inode *DI(struct inode *inode)

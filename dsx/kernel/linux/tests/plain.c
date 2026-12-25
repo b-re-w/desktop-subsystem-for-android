@@ -9,7 +9,8 @@
  * the memory of whoever maps it at once, and the other way round.
  *
  * Then it makes more files than the small ext4 has places for: that has to grow. In the end it unmounts it all,
- * mounts it again and finds everything as it was. plain.sh looks at the host's files after that.
+ * mounts it again and finds everything as it was, and once more with a limit to what the files take. plain.sh
+ * looks at the host's files after that.
  *
  * It uses no library (cost.c says how it is built). It powers off when all is as it should be, and ends
  * with status 1 otherwise, at which the kernel panics.
@@ -519,6 +520,60 @@ static void check_again(void)
 	close_file(MUST(open_file("/data/many/19999", READ_WRITE)));
 }
 
+/* How many pages the limit still leaves. */
+static long left(void)
+{
+	return space_of("/data").free;
+}
+
+/* Mounted with 8 MiB, of which 2 are said to be used. */
+static void check_limit(void)
+{
+	long first, second, sparse, before, at;
+
+	GIVES(space_of("/data").blocks, 8 * MIB / PAGE);
+	GIVES(left(), 6 * MIB / PAGE);
+	first = MUST(open_file("/data/first", READ_WRITE | MADE));
+	for (at = 0; at < 4 * MIB; at += 2 * PIECE)
+		put(first, at, 'r', 2 * PIECE);
+	GIVES(left(), 2 * MIB / PAGE);
+	second = MUST(open_file("/data/second", READ_WRITE | MADE));
+	GIVES(call(FALLOCATE, second, 0, 0, 3 * MIB, 0, 0), -ENOSPC);
+	GIVES(about(second).size, 0);
+	GIVES(left(), 2 * MIB / PAGE);
+	MUST(call(FALLOCATE, second, 0, 0, 2 * MIB, 0, 0));
+	GIVES(left(), 0);
+	GIVES(call(PWRITE, second, (long)bytes, 1, 2 * MIB, 0, 0), -ENOSPC);
+	/* What has its room is written still, and every byte that is given back is there at once. */
+	put(second, MIB, 's', PAGE);
+	MUST(call(FTRUNCATE, first, MIB + 1, 0, 0, 0, 0));
+	GIVES(left(), 3 * MIB / PAGE - 1);
+	MUST(call(UNLINKAT, AT_CWD, (long)"/data/first", 0, 0, 0, 0));
+	GIVES(left(), 3 * MIB / PAGE - 1);
+	close_file(first);
+	GIVES(left(), 4 * MIB / PAGE);
+	/* A hole does not count, and what is written into one does. */
+	sparse = MUST(open_file("/data/sparse", READ_WRITE | MADE));
+	MUST(call(FTRUNCATE, sparse, 1024 * MIB, 0, 0, 0, 0));
+	GIVES(left(), 4 * MIB / PAGE);
+	put(sparse, 512 * MIB, 't', PIECE);
+	put(sparse, 512 * MIB + 5, 't', 1);
+	GIVES(left(), (4 * MIB - PIECE) / PAGE);
+	for (at = 0; at < PIECE; at += PAGE)
+		MUST(call(FALLOCATE, sparse, PUNCH_HOLE, 512 * MIB + at, PAGE, 0, 0));
+	GIVES(left(), 4 * MIB / PAGE);
+	GIVES(call(FALLOCATE, sparse, KEEP_SIZE, 0, 5 * MIB, 0, 0), -ENOSPC);
+	put(sparse, 700 * MIB, 'u', PAGE);
+	close_file(sparse);
+	MUST(call(UNLINKAT, AT_CWD, (long)"/data/sparse", 0, 0, 0, 0));
+	GIVES(left(), 4 * MIB / PAGE);
+	/* One with holes that was there before: what it has room for is said by the host. */
+	before = left();
+	MUST(call(UNLINKAT, AT_CWD, (long)"/data/holes", 0, 0, 0, 0));
+	CHECK(left() > before && left() <= before + 16 * PIECE / PAGE);
+	close_file(second);
+}
+
 void begin(void);
 void begin(void)
 {
@@ -544,6 +599,9 @@ void begin(void)
 	unmount_it();
 	mount_it();
 	check_again();
+	unmount_it();
+	mount_with("contents=shared/plain,plain,limit=8388608,used=2097152");
+	check_limit();
 	unmount_it();
 	say("plain: files of the host held what plain files do\n");
 	call(REBOOT, (long)0xfee1dead, 672274793, 0x4321fedc, 0, 0, 0);

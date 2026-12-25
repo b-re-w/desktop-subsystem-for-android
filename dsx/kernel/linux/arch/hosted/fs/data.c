@@ -458,6 +458,7 @@ long data_host(struct inode *inode, bool make)
 			data_close_host(di);
 			return answer;
 		}
+		limit_drops(inode, about.size, 0);
 		about.size = 0;
 	}
 	di->fresh = false;
@@ -471,7 +472,8 @@ long data_host(struct inode *inode, bool make)
 		 * before the file grows over it.
 		 */
 		if (!sb_rdonly(inode->i_sb) && sb_start_write_trylock(inode->i_sb)) {
-			data_cut_end(inode, open);
+			if (data_cut_end(inode, open))
+				limit_drops(inode, about.size, i_size_read(inode));
 			sb_end_write(inode->i_sb);
 		}
 		/* What stays goes when the file grows, and ext4 may have blocks there. */
@@ -4623,6 +4625,8 @@ static void data_evict_inode(struct inode *inode)
 
 	if (fs->plain)
 		plain_inode_end(inode);
+	if (fs->plain)
+		limit_file_end(inode, gone);
 	truncate_inode_pages_final(&inode->i_data);
 	clear_inode(inode);
 	data_close_host(di);
@@ -4654,8 +4658,11 @@ static void data_evict_inode(struct inode *inode)
 	}
 }
 
-/* Cuts the host file of `ino`, which nobody has open, at byte `end` when it is longer. */
-static void data_cut(struct data_fs *fs, unsigned long ino, loff_t end)
+/*
+ * Cuts the host file of `ino`, which nobody has open, at byte `end` when it is longer. Says how much less it
+ * takes of the host's disk then, as limit_says() counts it, when `counts` is there.
+ */
+static void data_cut(struct data_fs *fs, unsigned long ino, loff_t end, u64 *counts)
 {
 	struct hosted_about about;
 	long open = data_open_host(fs, ino, &about, false,
@@ -4663,8 +4670,14 @@ static void data_cut(struct data_fs *fs, unsigned long ino, loff_t end)
 
 	if (open <= 0)
 		return;
-	if (about.size > end)
-		hosted_host->file_resize(open, end);
+	if (about.size > end) {
+		if (counts)
+			*counts = limit_says(open, about.size);
+		if (!hosted_host->file_resize(open, end) && counts)
+			*counts -= min(*counts, limit_says(open, end));
+		else if (counts)
+			*counts = 0;
+	}
 	hosted_host->file_close(open);
 }
 
@@ -4674,6 +4687,7 @@ void hosted_data_left(struct inode *lower)
 	struct data_fs fs = {};
 	char *contents, *slash;
 	long folder;
+	u64 less = 0;
 	int length = __vfs_getxattr(root, d_inode(root), CONTENTS_PLACE, NULL, 0);
 
 	/* What this ext4's files hold is on its own disk. */
@@ -4695,9 +4709,10 @@ void hosted_data_left(struct inode *lower)
 		goto free;
 	/* fs-verity's tree is after the end of the file. */
 	if (!lower->i_nlink)
-		data_cut(&fs, lower->i_ino, 0);
+		data_cut(&fs, lower->i_ino, 0, &less);
 	else if (!data_has_tree(root, lower))
-		data_cut(&fs, lower->i_ino, round_up(i_size_read(lower), PAGE_SIZE));
+		data_cut(&fs, lower->i_ino, round_up(i_size_read(lower), PAGE_SIZE), &less);
+	limit_left(lower->i_sb, less);
 free:
 	kfree(contents);
 }
@@ -4862,7 +4877,7 @@ static void data_release_work(struct work_struct *work)
 			iput(one->inode);
 		} else {
 			if (cuts)
-				data_cut(fs, one->gone->i_ino, 0);
+				data_cut(fs, one->gone->i_ino, 0, NULL);
 			data_came_of(fs, one);
 			iput(one->gone);
 		}
@@ -4923,6 +4938,7 @@ static int data_statfs(struct dentry *dentry, struct kstatfs *buf)
 
 		buf->f_files += more;
 		buf->f_ffree += more;
+		limit_statfs(&fs->limit, buf);
 		return 0;
 	}
 	/* The host's disk is larger than it was: the ext4 is to have room for all that is free. */
@@ -4940,6 +4956,8 @@ static int data_show_options(struct seq_file *m, struct dentry *root)
 	seq_escape(m, fs->contents, ", \t\n\\");
 	if (fs->plain)
 		seq_puts(m, ",plain");
+	if (fs->limit.most)
+		seq_printf(m, ",limit=%llu", fs->limit.most);
 	return 0;
 }
 
@@ -5095,6 +5113,7 @@ static int data_fill_super(struct super_block *sb, struct fs_context *fc)
 		set_default_d_op(sb, &data_ci_dentry_ops);
 	}
 #endif
+	limit_begin(&fs->limit, lower_sb);
 	/* No host file is looked at before it is what the ext4 says. */
 	err = checkpoint_settle(lower_sb, fs->folder, fs->contents);
 	if (err) {
@@ -5136,12 +5155,14 @@ static int data_fill_super(struct super_block *sb, struct fs_context *fc)
 	return 0;
 }
 
-enum { OPT_CONTENTS, OPT_CHECKPOINT, OPT_PLAIN };
+enum { OPT_CONTENTS, OPT_CHECKPOINT, OPT_PLAIN, OPT_LIMIT, OPT_USED };
 
 static const struct fs_parameter_spec data_parameters[] = {
 	fsparam_string("contents", OPT_CONTENTS),
 	fsparam_string("checkpoint", OPT_CHECKPOINT),
 	fsparam_flag("plain", OPT_PLAIN),
+	fsparam_u64("limit", OPT_LIMIT),
+	fsparam_u64("used", OPT_USED),
 	{}
 };
 
@@ -5162,6 +5183,15 @@ static int data_parse_param(struct fs_context *fc, struct fs_parameter *param)
 	}
 	if (option == OPT_PLAIN) {
 		fs->plain = true;
+		return 0;
+	}
+	if (option == OPT_LIMIT || option == OPT_USED) {
+		if (result.uint_64 > S64_MAX)
+			return invalf(fc, "hosted_data: %s is too large", param->key);
+		if (option == OPT_LIMIT)
+			fs->limit.most = result.uint_64;
+		else
+			atomic64_set(&fs->limit.used, result.uint_64);
 		return 0;
 	}
 	/* <the host's folder>/<the path in it> */
@@ -5203,6 +5233,8 @@ static int data_get_tree(struct fs_context *fc)
 		return invalf(fc, "hosted_data: contents=<folder>/<path> is missing");
 	if (fs->plain && !places_exist())
 		return invalf(fc, "hosted_data: this host shows no pages of its files, which plain is about");
+	if (fs->limit.most && !fs->plain)
+		return invalf(fc, "hosted_data: limit is only of plain files");
 	answer = hosted_host->folder_find(fs->folder_name, strlen(fs->folder_name));
 	if (answer < 0)
 		return answer;
@@ -5244,8 +5276,8 @@ static int data_get_tree(struct fs_context *fc)
 			return err;
 		}
 		sb->s_flags |= SB_ACTIVE;
-	} else if (FS(sb)->plain != fs->plain) {
-		errorf(fc, "hosted_data: it is mounted already, and what files hold is not kept as asked");
+	} else if (FS(sb)->plain != fs->plain || FS(sb)->limit.most != fs->limit.most) {
+		errorf(fc, "hosted_data: it is mounted already, with other options");
 		deactivate_locked_super(sb);
 		return -EBUSY;
 	}

@@ -83,9 +83,16 @@ static int plain_mark(struct inode *inode, u8 mark)
 
 	if (di->mark == mark)
 		return 0;
+	if (!di->mark) {
+		err = limit_pieces(inode);
+		if (err)
+			return err;
+	}
 	lower = data_lower_alias(inode);
-	if (!lower)
-		return -ENOENT;
+	if (!lower) {
+		err = -ENOENT;
+		goto out;
+	}
 	old = override_creds(fs->creds);
 	err = mnt_want_write(fs->lower_mnt);
 	if (!err) {
@@ -104,6 +111,10 @@ static int plain_mark(struct inode *inode, u8 mark)
 		WRITE_ONCE(di->mark, mark);
 		di->holes = mark & PLAIN_HOLES;
 	}
+out:
+	/* Without a mark, also when ext4 did not take one, the file counts as one without holes. */
+	if (!di->mark)
+		limit_whole(inode);
 	return err;
 }
 
@@ -166,10 +177,14 @@ static int plain_extend(struct inode *inode, unsigned long host, loff_t pos, lof
 	int err = plain_clean_tail(inode, host);
 
 	/* A program that has the last page in its memory may have written after the end there. */
+	if (!err && size < from)
+		err = limit_take(inode, size, from);
 	if (!err)
 		err = plain_zeros(inode, host, size, from);
 	if (!err && round_up(from, PAGE_SIZE) < round_down(pos, PAGE_SIZE))
 		err = plain_mark(inode, di->mark | PLAIN_HOLES);
+	if (!err)
+		err = limit_take(inode, pos, pos + length);
 	if (err)
 		return err;
 	/* The host may make it that long now. */
@@ -242,12 +257,14 @@ static long plain_put(struct inode *inode, loff_t pos, const char *bytes, size_t
 		return host;
 	if (end <= size && end <= READ_ONCE(di->host_end)) {
 		mutex_lock(&di->shown.showing);
-		answer = hosted_host->file_write(host, pos, bytes, length);
+		answer = di->mark ? limit_take(inode, pos, end) : 0;
+		if (!answer)
+			answer = hosted_host->file_write(host, pos, bytes, length);
 		mutex_unlock(&di->shown.showing);
 	} else {
 		filemap_invalidate_lock(inode->i_mapping);
 		answer = pos >= size ? plain_extend(inode, host, pos, length) :
-				       plain_clean_tail(inode, host);
+				       plain_clean_tail(inode, host) ?: limit_take(inode, pos, end);
 		if (!answer) {
 			answer = hosted_host->file_write(host, pos, bytes, length);
 			di->host_end = max(di->host_end, end);
@@ -255,8 +272,10 @@ static long plain_put(struct inode *inode, loff_t pos, const char *bytes, size_t
 				i_size_write(inode, pos + answer);
 		}
 		/* Of the rest nobody knows what the host's file has. */
-		if (answer < (long)length)
+		if (answer < (long)length) {
 			di->tail_clean = false;
+			limit_ends(inode, false);
+		}
 		filemap_invalidate_unlock(inode->i_mapping);
 	}
 	if (answer > 0)
@@ -354,7 +373,8 @@ static int plain_room(struct file *file, pgoff_t first)
 	int err = 0;
 
 	if (di->mark & PLAIN_HOLES && from < to)
-		err = hosted_host->file_fill(READ_ONCE(di->host), from, to - from);
+		err = limit_take(inode, from, to) ?:
+		      hosted_host->file_fill(READ_ONCE(di->host), from, to - from);
 	/*
 	 * The piece is shown to be written by now (shown_file.written). From here on a commit leaves the file
 	 * unsynced until the host has let go of it.
@@ -443,7 +463,8 @@ static int plain_cut(struct inode *inode, loff_t new, struct file *by, bool *cut
 	loff_t old = i_size_read(inode), edge = min_t(loff_t, old, round_up(new, PAGE_SIZE));
 	bool holes = di->mark & PLAIN_HOLES;
 	long host = plain_host(inode, false);
-	int err = host < 0 ? host : shown_let_go(&di->shown, inode->i_mapping, true);
+	int err = host < 0 ? host : limit_know(inode) ?:
+				    shown_let_go(&di->shown, inode->i_mapping, true);
 
 	/* What the cut leaves of the last page holds nothing after the end. A hole takes no room for that. */
 	if (!err && host && new < edge)
@@ -483,6 +504,7 @@ static int plain_cut(struct inode *inode, loff_t new, struct file *by, bool *cut
 	mutex_unlock(&di->host_lock);
 	if (err)
 		return err;
+	limit_ends(inode, true);
 	if (new < old)
 		truncate_pagecache(inode, new);
 	/* Room that was kept past the end goes with a cut, also with one at the end, which waits for nothing. */
@@ -512,10 +534,12 @@ int plain_resize(struct inode *inode, loff_t new, struct file *by)
 		err = host < 0 ? host : plain_extend(inode, host, new, 0);
 		if (!err && !(di->mark & PLAIN_PAST && di->host_end > new))
 			err = hosted_host->file_resize(host, new);
-		if (err)
+		if (err) {
 			di->tail_clean = false;
-		else
+			limit_ends(inode, false);
+		} else {
 			i_size_write(inode, new);
+		}
 	}
 	/* The host has the room back once ext4's disk has the new length. */
 	if (cut) {
@@ -543,7 +567,8 @@ static int plain_keep(struct inode *inode, unsigned long host, loff_t offset, lo
 	int err = 0;
 
 	if (di->mark & PLAIN_HOLES && offset < size)
-		err = hosted_host->file_fill(host, offset, min(end, size) - offset);
+		err = limit_take(inode, offset, min(end, size)) ?:
+		      hosted_host->file_fill(host, offset, min(end, size) - offset);
 	if (err || end <= size)
 		return err;
 	if (!longer)
@@ -555,10 +580,12 @@ static int plain_keep(struct inode *inode, unsigned long host, loff_t offset, lo
 	/* A file that may have holes has one there still. */
 	if (!err && di->mark & PLAIN_HOLES)
 		err = hosted_host->file_fill(host, from, end - from);
-	if (err)
-		di->tail_clean = false;
-	else if (longer)
+	if (!err && longer)
 		i_size_write(inode, end);
+	if (err) {
+		di->tail_clean = false;
+		limit_ends(inode, false);
+	}
 	return err;
 }
 
@@ -592,6 +619,8 @@ static long plain_fallocate_once(struct file *file, int mode, loff_t offset, lof
 		if (offset < past)
 			err = plain_mark(inode, di->mark | PLAIN_HOLES) ?:
 			      data_clear(inode, host, offset, past - offset);
+		if (!err && offset < past)
+			limit_clears(inode, offset, past, past >= di->host_end);
 	}
 	if (!err && !punch)
 		err = plain_keep(inode, host, offset, end, longer);
@@ -599,8 +628,10 @@ static long plain_fallocate_once(struct file *file, int mode, loff_t offset, lof
 	if (host > 0)
 		plain_changed(inode);
 	inode_unlock(inode);
-	if (!err && punch)
+	if (!err && punch) {
 		data_rest_ends(inode, offset, end);
+		limit_rest(inode, offset, end);
+	}
 	return err;
 }
 
@@ -733,6 +764,7 @@ void plain_inode_begin(struct inode *inode)
 {
 	shown_begin(&DI(inode)->shown, &plain_shown);
 	DI(inode)->mark = 0;
+	limit_file_begin(&DI(inode)->limit);
 }
 
 void plain_inode_end(struct inode *inode)

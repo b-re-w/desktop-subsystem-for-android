@@ -37,6 +37,8 @@ mod host;
 #[path = "folder.macos.rs"]
 mod host;
 
+#[path = "folder_held.rs"]
+mod held;
 #[path = "folder_offered.rs"]
 mod offered;
 #[cfg(windows)]
@@ -46,6 +48,7 @@ mod passing;
 #[path = "folder_passing.posix.rs"]
 mod passing;
 
+pub use held::held;
 pub use offered::{Connect, Offered};
 pub use passing::Passing;
 
