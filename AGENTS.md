@@ -26,7 +26,9 @@ guest are platform neutral so Linux and macOS hosts can follow.
 - `docs/INTENT.md`: why the project exists, decisions (D1 onward), rejected alternatives.
 - `docs/RESEARCH.md`: the investigations behind decisions: what was checked, how, and what
   was found.
-- `docs/SPEC.md`: requirements (`FR-*`, `NFR-*`, `PR-*`) with acceptance criteria.
+- `docs/SPEC.md`: requirements with acceptance criteria. `X-FR-*` and `X-NFR-*` are the
+  shared core's, with the same number and text in both repositories (a core change edits both).
+  DSA's own are `FR-*`, `NFR-*` and `PR-*`; DSX's are `L-*`, `W-*` and `G-*`.
 - `docs/INTENT_legacy.md`, `docs/SPEC_legacy.md`: the VM structure `preview` ships up to 1.2.x,
   with the old IDs that existing test names use.
 - `PROJECT.md`: the roadmap: what comes next, deferred work, and questions not decided yet.

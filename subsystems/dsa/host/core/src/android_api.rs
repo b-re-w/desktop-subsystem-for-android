@@ -55,6 +55,8 @@ pub use wire::{
 
 /// How setting an app's root level went, as [`AndroidClient::set_app_root`] reports it.
 pub use dsa_protocol::host_api::types::AppRootStatus;
+/// A port of an app as the settings list it, and what [`AndroidClient::set_guest_port`] asks.
+pub use dsa_protocol::host_api::types::{GuestPort, SetGuestPort};
 
 /// What the local API asks of one user's Android beyond [`UserAndroid`]. Each method has a
 /// default that says this Android cannot do it, which is what a guest without an Android part
@@ -214,6 +216,13 @@ pub trait AndroidUser: Send + Sync {
     fn gapps(&self) -> Option<GuestGapps> {
         None
     }
+    /// Has the ports of this Android's apps open at the host's localhost as the user chose, from
+    /// now on, and tries again those whose port another program of the host had. What cannot
+    /// open a port would leave the user's switch without effect, so this has no default.
+    fn set_localhost_ports(&self, choices: dsx_api::guest_ports::Choices);
+    /// Has `forget` told the packages of the choices whose apps are not installed any more, each
+    /// time this Android finds some.
+    fn forget_localhost_ports_by(&self, forget: crate::localhost_ports::ForgetPorts);
     /// The boot of this Android that runs, if one does: a number that no other boot has while the
     /// service runs. An Android has it on every host, also where no VM with an ID runs it, so
     /// this has no default.
@@ -232,6 +241,9 @@ pub trait AndroidUser: Send + Sync {
 struct NoAndroid;
 
 impl AndroidUser for NoAndroid {
+    // It has no apps, so there are no ports and none is ever forgotten.
+    fn set_localhost_ports(&self, _: dsx_api::guest_ports::Choices) {}
+    fn forget_localhost_ports_by(&self, _: crate::localhost_ports::ForgetPorts) {}
     fn running_boot(&self) -> Option<u64> {
         None
     }
@@ -489,6 +501,12 @@ impl AndroidUser for Session {
     }
     fn gapps(&self) -> Option<GuestGapps> {
         Session::gapps(self).ok()
+    }
+    fn set_localhost_ports(&self, choices: dsx_api::guest_ports::Choices) {
+        Session::set_localhost_ports(self, choices)
+    }
+    fn forget_localhost_ports_by(&self, forget: crate::localhost_ports::ForgetPorts) {
+        Session::forget_localhost_ports_by(self, forget)
     }
     fn running_boot(&self) -> Option<u64> {
         Session::running_boot(self)

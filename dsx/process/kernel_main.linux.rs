@@ -130,9 +130,9 @@ pub fn prepare() {
     }
 }
 
-/// A connection to the host's service at `place`, in the protocol's frames.
-pub fn connect_service(place: &str) -> std::io::Result<Box<dyn dsx_transport::Connection>> {
-    crate::devices::connect_service(place)
+/// What connects to the host's service at a place, in the protocol's frames.
+pub fn service_connector(_names: &Names) -> crate::devices::ConnectService {
+    std::sync::Arc::new(crate::devices::connect_service)
 }
 
 /// The names before any option.
@@ -215,6 +215,7 @@ pub fn read_by_devices(names: &Names) -> Option<&Path> {
 /// Runs `run`: nothing outside the container answers for it.
 pub fn while_inside(
     _container: &Container,
+    _localhost: bool,
     run: impl FnOnce() -> std::io::Result<u32>,
 ) -> std::io::Result<u32> {
     run()
@@ -228,6 +229,11 @@ pub fn let_connect(container: &Container, places: &[&str]) -> std::io::Result<()
 /// The container has the host itself keep the guest from the host's own services.
 pub fn own_addresses() -> Option<dsx_kernel::guard::Ask> {
     None
+}
+
+/// This process makes the listeners at localhost: the host has its programs reach the container's.
+pub fn opens() -> std::sync::Arc<dyn dsx_kernel::localhost::Opens> {
+    std::sync::Arc::new(dsx_kernel::localhost::Own)
 }
 
 /// Calls `tell` whenever this process is sent `SIGUSR1`. The signal is read from a descriptor by

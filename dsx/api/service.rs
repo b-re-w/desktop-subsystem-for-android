@@ -298,6 +298,8 @@ pub struct NetworkStatus {
     pub connection: types::HostConnectionKind,
     /// The TCP ports the guest's apps listen on, with [`NetworkStatus::HOST`].
     pub listening_ports: Vec<u16>,
+    /// The ports the user can open at the host's localhost ([`crate::guest_ports`]).
+    pub ports: Vec<types::GuestPort>,
 }
 
 impl NetworkStatus {
@@ -326,6 +328,7 @@ impl NetworkStatus {
             dns_resolver: self.dns_resolver.clone(),
             connection: self.connection.into(),
             listening_ports: self.listening_ports.iter().map(|&it| it.into()).collect(),
+            ports: self.ports.clone(),
         }
     }
 
@@ -335,6 +338,7 @@ impl NetworkStatus {
             listening_ports: (status.listening_ports.iter())
                 .filter_map(|&it| it.try_into().ok())
                 .collect(),
+            ports: status.ports,
             mode: status.mode,
             addresses: status.addresses,
             dns_servers: status.dns_servers,

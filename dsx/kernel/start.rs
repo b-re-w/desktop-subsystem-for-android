@@ -29,6 +29,7 @@ use crate::gpu::Gpu;
 use crate::image::{Image, ImageError};
 use crate::links::served::Served;
 use crate::links::{Group, KeepAlive, Links, Program, Setting, BYTES};
+use crate::localhost::Localhost;
 use crate::networks::{Network, Networks};
 use crate::pressure::{Pressure, Stall};
 use crate::shown::Shown;
@@ -111,6 +112,9 @@ pub struct Options {
     /// Told where the guest's programs listen for connections, each time that changes
     /// ([`Links::with_listening`]). `None` when nobody asks.
     pub listening: Option<crate::listens::Told>,
+    /// Says which of the guest's servers the host's programs reach at localhost. `None` leaves them as
+    /// the host has them by itself: one that listens for the guest alone is the guest's.
+    pub localhost: Option<Localhost>,
     /// The guest's first files, as the archive the kernel unpacks (cpio, or several one after
     /// another, each compressed or not). They are put at the end of its memory, which it has
     /// back once they are unpacked. Empty when the kernel carries what it needs inside itself.
@@ -1684,11 +1688,14 @@ fn socket_bind(thread: u64, at: *const Address, ipv6_alone: u64) -> i64 {
         return NO_SOCKET;
     };
     let takes = Takes::new(thread, false);
-    let socket = match takes.first(at.is_ipv6()) {
-        Ok(socket) => socket,
-        Err(said) => return said,
+    let bound = match links.bind_ruled(at, ipv6_alone != 0, || takes.make()) {
+        Some(bound) => bound,
+        None => match takes.first(at.is_ipv6()) {
+            Ok(socket) => links.bind_with(socket, at, ipv6_alone != 0, || takes.make()),
+            Err(said) => return said,
+        },
     };
-    match links.bind_with(socket, at, ipv6_alone != 0, || takes.make()) {
+    match bound {
         Ok(place) => place as i64,
         Err(error) => takes.says(error),
     }
@@ -1732,6 +1739,27 @@ kernel_abi! {
 fn socket_user(place: u64, user: u64) {
     if let (Some(links), Ok(user)) = (links(), user.try_into()) {
         links.listens_for(place, user);
+    }
+}
+}
+
+kernel_abi! {
+fn socket_program(
+    place: u64,
+    group: *const u8,
+    group_length: u64,
+    program: *const u8,
+    length: u64,
+) {
+    // SAFETY: the kernel passes two names of these lengths that it keeps until this returns.
+    let [group, program] = [(group, group_length), (program, length)]
+        .map(|(text, length)| unsafe { std::slice::from_raw_parts(text, length as usize) });
+    if let Some(links) = links() {
+        links.listens_as(
+            place,
+            &String::from_utf8_lossy(group),
+            &String::from_utf8_lossy(program),
+        );
     }
 }
 }
@@ -4144,6 +4172,7 @@ fn run_from(
         Ordering::Release,
     );
     let table = host_table! {
+        localhost: options.localhost.is_some().into(),
         memory_base: address,
         memory_size: memory.len(),
         vmalloc_start: mapped.window.address() as u64,
@@ -4194,7 +4223,8 @@ fn run_from(
     let links = match options.listening {
         Some(told) => links.with_listening(told),
         None => links,
-    };
+    }
+    .with_localhost(options.localhost);
     LINKS.store(std::ptr::from_ref(&links).cast_mut(), Ordering::Release);
     let networks = Networks::with_own(
         {

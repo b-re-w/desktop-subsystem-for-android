@@ -505,6 +505,11 @@ impl Asks {
         addresses(self.at, self.ipv6_alone, networks)
     }
 
+    /// The addresses of localhost that it stands for.
+    pub(crate) fn localhost(&self) -> &'static [IpAddr] {
+        crate::localhost::addresses(self.at.ip(), self.ipv6_alone)
+    }
+
     /// Nobody waits for a process with that held.
     pub(crate) fn later(&self) -> Later {
         locked(&self.later).clone()

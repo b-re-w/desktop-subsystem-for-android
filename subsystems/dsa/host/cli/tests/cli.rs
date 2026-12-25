@@ -3096,10 +3096,11 @@ fn fr9_dsa_open_refuses_a_file_larger_than_the_limit() {
 
 #[test]
 fn fr28_dsa_network_shows_the_connection_the_dns_servers_and_the_listening_ports() {
+    use dsa_host_core::android_settings::AndroidSettings as _;
     use dsa_host_core::host_api::{
         HostApiService, HostConnectionKind, NetworkStatus, ServiceFacts, UserGuests,
     };
-    use dsa_host_core::settings::MemorySettings;
+    use dsa_host_core::settings::{MemorySettings, SettingsStore};
     let ((listener, _, user), endpoint) = local_pair();
     let androids = Arc::new(FakeAndroids::default());
     androids.guest(&user).unwrap();
@@ -3108,17 +3109,55 @@ fn fr28_dsa_network_shows_the_connection_the_dns_servers_and_the_listening_ports
         dns_servers: vec!["192.168.0.1".into(), "9.9.9.9".into()],
         connection: HostConnectionKind::Wifi,
         listening_ports: vec![8080, 9090],
+        ports: vec![dsa_host_core::android_api::GuestPort {
+            port: 8080,
+            owner: "com.example.notes".into(),
+            name: "Notes".into(),
+            listening: true,
+            host_port: 8080,
+            changeable: true,
+            shared: true,
+            ..Default::default()
+        }],
         ..NetworkStatus::default()
     });
+    let store: Arc<dyn SettingsStore> = Arc::new(MemorySettings::default());
     let service = HostApiService::new(androids, "test service")
         .with_android_part::<dsa_host_core::android_api::conformance::FakeAndroid>()
-        .with_settings(Arc::new(MemorySettings::default()), ServiceFacts::default());
+        .with_settings(Arc::clone(&store), ServiceFacts::default());
     let _service = RunningService::start_service(listener, service);
     let status = json_of(&dsa(&endpoint, "network --json"));
     assert_eq!(status["mode"], "host");
     assert_eq!(status["connection"], "wifi");
     assert_eq!(status["dns_servers"][1], "9.9.9.9");
     assert_eq!(status["listening_ports"][0], 8080);
+    let port = &status["ports"][0];
+    assert_eq!(port["owner"], "com.example.notes");
+    assert_eq!(port["changeable"], true);
+    assert_eq!(port["shared"], true);
+    // The settings app's way to open it.
+    let set = |value: &str| {
+        dsa(
+            &endpoint,
+            &format!("settings set localhost-port {value} --json"),
+        )
+    };
+    let told = json_of(&set("com.example.notes:8080=on:9090"));
+    assert_eq!(told["network"]["ports"][0]["port"], 8080);
+    let choices = (store.localhost_ports(&user)).unwrap();
+    let choice = choices.get("com.example.notes", 8080).unwrap();
+    assert_eq!((choice.open, choice.host_port), (true, Some(9090)));
+    assert!(set("com.example.notes:8080=off").status.success());
+    assert!(store.localhost_ports(&user).unwrap().is_empty());
+    for wrong in [
+        "com.example.notes:8080",
+        "com.example.notes=on",
+        "com.example.notes:8080=on:0",
+        "com.example.notes:99999=on",
+        "com.example.maps:8080=on",
+    ] {
+        assert!(!set(wrong).status.success(), "{wrong}");
+    }
     let text = stdout(&dsa(&endpoint, "network"));
     for line in [
         "Connection: Wi-Fi",

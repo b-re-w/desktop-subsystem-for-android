@@ -25,6 +25,7 @@
 //! - [`host_virtualization`]: what keeps the computer's hypervisor from running, as the host
 //!   read it, and the words that name only those causes.
 //! - [`tasks`]: the guest's app tasks, which the session keeps and hands on.
+//! - [`localhost_ports`]: the ports of Android's apps the user opened at the host's localhost.
 //! - [`input`]: pointer input in a task's window, as the guest task receives it.
 //! - [`keys`]: key input in a task's window.
 //! - [`power`]: the host computer's power, which each guest's battery state follows.
@@ -309,6 +310,7 @@ pub mod links;
 pub mod location;
 pub mod lz4;
 pub use dsx_base::log_file;
+pub mod localhost_ports;
 pub mod memory;
 pub mod native_abi;
 pub mod notifications;

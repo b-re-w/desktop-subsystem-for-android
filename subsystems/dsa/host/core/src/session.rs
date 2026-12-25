@@ -884,6 +884,9 @@ struct Shared {
     state_bells: crate::queue::Bells,
     /// The host's network as the guest is on it ([`Session::network`]).
     network_now: Mutex<network_now::NetworkNow>,
+    /// The way to the kernel's process that opens the guest's ports at the host's localhost.
+    /// Taken before `network_now` where both are.
+    ports_link: Mutex<network_now::PortsLink>,
     /// Rung at each change the memory report shows besides the state: a new report of the
     /// guest's memory, a task opening or ending
     /// ([`Session::ring_on_memory_change`]).
@@ -1977,6 +1980,7 @@ impl Session {
             subscribers: Mutex::new(Vec::new()),
             state_bells: crate::queue::Bells::default(),
             network_now: Mutex::default(),
+            ports_link: Mutex::default(),
             memory_bells: crate::queue::Bells::default(),
             tasks: Mutex::new(TaskHub::default()),
             installed_keeper: Mutex::new(None),
@@ -5219,10 +5223,12 @@ impl Session {
 impl Session {
     /// Takes the kernel's process's connection on `listener`, over which it says what the
     /// guest's memory is, and keeps it once it passed the handshake: whoever counts the memory
-    /// of `user`'s Android asks over it then ([`crate::memory::KERNELS`]). The kernel connects
+    /// of `user`'s Android asks over it then ([`crate::memory::KERNELS`]), and it is told which
+    /// ports of the apps to open ([`Session::set_localhost_ports`]). The kernel connects
     /// again when it starts again.
     pub fn serve_kernel_memory(&self, mut listener: Box<dyn Listener>, build: &str, user: &str) {
-        let stop = self.shared.log_port_stop.clone();
+        let shared = Arc::clone(&self.shared);
+        let stop = shared.log_port_stop.clone();
         let user = user.to_owned();
         let build = build.to_owned();
         let spawned = thread::Builder::new()
@@ -5237,6 +5243,7 @@ impl Session {
                         &build,
                     ) {
                         Ok(()) => {
+                            shared.ports_link_is(&*connection);
                             let connection = Box::new(HeldConnection {
                                 connection,
                                 _hold: hold,
@@ -8973,6 +8980,7 @@ impl Worker {
                 }));
             }
             Some(Body::InstalledApp(app)) => {
+                self.shared.app_runs_as(&app);
                 self.shared.describe_installed(AppInfo {
                     package_name: app.package_name,
                     label: app.label,
@@ -8994,6 +9002,7 @@ impl Worker {
             }
             Some(Body::InstalledApps(apps)) => {
                 self.shared.publish_installed(&apps.package_names);
+                self.shared.apps_with_ports_are(&apps);
                 self.shared.apps_refreshed();
             }
             Some(Body::AppShortcuts(shortcuts)) => {

@@ -412,6 +412,7 @@ impl GuestApi<dyn UserAndroid> for AndroidApi {
             }
             Some(request::Body::SetRunAsArm(set)) => self.set_run_as_arm(service, peer, set),
             Some(request::Body::SetAppRoot(set)) => self.set_app_root(service, peer, set),
+            Some(request::Body::SetGuestPort(set)) => self.set_guest_port(service, peer, set),
             Some(request::Body::SetRootApproval(set)) => self.set_root_approval(service, peer, set),
             Some(request::Body::SetInstallPolicy(set)) => {
                 self.set_install_policy(service, peer, set)
@@ -638,6 +639,34 @@ impl AndroidApi {
             Ok(outcome) => response::Body::RunAsArmResult(outcome.to_wire()),
             Err(TaskRequestError::NotRunning(why)) => error(ErrorCode::NotRunning, why),
             Err(TaskRequestError::Failed(why)) => error(ErrorCode::Unavailable, why),
+        }
+    }
+
+    /// Opens or closes one port of an app at the host's localhost, from now on. The settings
+    /// report it with the network, whose watchers hear of it.
+    fn set_guest_port(
+        &self,
+        service: &HostApiService,
+        peer: &Peer,
+        set: types::SetGuestPort,
+    ) -> response::Body {
+        let Some((store, _facts)) = service.settings_store() else {
+            return HostApiService::no_settings();
+        };
+        let android = match service.guests().guest(&peer.user) {
+            Ok(android) => android,
+            Err(why) => return error(ErrorCode::Unavailable, why),
+        };
+        let listed = android.network().map(|it| it.ports).unwrap_or_default();
+        match crate::localhost_ports::change(
+            self.android_parts.of(android.as_ref()),
+            store.as_ref(),
+            &peer.user,
+            &listed,
+            &set,
+        ) {
+            Ok(()) => response::Body::Done(types::Done {}),
+            Err((code, why)) => error(code, why),
         }
     }
 

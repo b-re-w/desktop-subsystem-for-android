@@ -77,6 +77,10 @@ pub struct FakeAndroidPart {
     pub install_abis: Mutex<Vec<Option<String>>>,
     /// Each "Run as ARM" change it was asked for: the package, on, and whether its data may go.
     pub run_as_arm: Mutex<Vec<(String, bool, bool)>>,
+    /// What it was told last of the ports at the host's localhost.
+    pub localhost_ports: Mutex<dsx_api::guest_ports::Choices>,
+    /// Who forgets the choices of the apps it says are uninstalled.
+    pub forget_localhost_ports: Mutex<Option<crate::localhost_ports::ForgetPorts>>,
 }
 
 impl Default for FakeAndroidPart {
@@ -99,6 +103,8 @@ impl Default for FakeAndroidPart {
             translating: Mutex::new(false),
             install_abis: Mutex::new(Vec::new()),
             run_as_arm: Mutex::new(Vec::new()),
+            localhost_ports: Mutex::default(),
+            forget_localhost_ports: Mutex::new(None),
         }
     }
 }
@@ -198,6 +204,12 @@ impl AndroidUser for FakeAndroid {
             abilist: "x86_64,arm64-v8a".into(),
             device_id: String::new(),
         })
+    }
+    fn set_localhost_ports(&self, choices: dsx_api::guest_ports::Choices) {
+        *self.localhost_ports.lock().unwrap() = choices;
+    }
+    fn forget_localhost_ports_by(&self, forget: crate::localhost_ports::ForgetPorts) {
+        *self.forget_localhost_ports.lock().unwrap() = Some(forget);
     }
     fn running_boot(&self) -> Option<u64> {
         self.boot()

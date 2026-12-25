@@ -343,6 +343,27 @@ impl Changes {
         applied
     }
 
+    /// As [`Changes::apply`], for a process that is sent the files its changes name beside the
+    /// queue: `files` puts those that were sent where `state` finds them, and `apply` goes
+    /// through the changes with it.
+    ///
+    /// The kernel's side sends a file before it queues the first change that names it, and it
+    /// may do both at any moment. So which changes are applied is settled first, and the files
+    /// are taken after: those of every one of these changes are there by then. A file and a
+    /// change that come later wait for the next time. The other way round, a change that came
+    /// between the two would name a file that is not there.
+    pub fn apply_with_files<S, R, E>(
+        &self,
+        state: &mut S,
+        files: impl FnOnce(&mut S) -> Result<(), E>,
+        apply: impl FnOnce(&mut S, Taken<'_>) -> Result<R, E>,
+    ) -> Result<R, E> {
+        self.apply(|taken| {
+            files(state)?;
+            apply(state, taken)
+        })
+    }
+
     /// Takes every queued change, oldest first.
     ///
     /// The values come from memory another process writes. A record that is no change the

@@ -111,7 +111,7 @@ static bool address_of(struct sock *sk, struct sockaddr *uaddr, int length,
 	return true;
 }
 
-static bool is_loopback(const struct hosted_address *to)
+bool hosted_is_loopback(const struct hosted_address *to)
 {
 	__be32 v4;
 
@@ -141,7 +141,7 @@ bool hosted_asks_names(struct sock *sk, struct sockaddr *uaddr, int length, bool
 	/* Not one that is for a device of the guest's. */
 	if (device && device != LOOPBACK_IFINDEX && !hosted_network_index(device))
 		return false;
-	return net_eq(sock_net(sk), &init_net) && is_loopback(to) && !answers_here(sk, to);
+	return net_eq(sock_net(sk), &init_net) && hosted_is_loopback(to) && !answers_here(sk, to);
 }
 
 /*
@@ -179,7 +179,7 @@ bool hosted_asks_proxy(struct sock *sk, struct sockaddr *uaddr, int length,
 
 bool hosted_is_proxy(const struct hosted_address *to)
 {
-	return to->port == HOSTED_PROXY_PORT && is_loopback(to);
+	return to->port == HOSTED_PROXY_PORT && hosted_is_loopback(to);
 }
 
 long hosted_proxy_open(struct sock *sk)

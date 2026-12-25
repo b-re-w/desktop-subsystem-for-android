@@ -87,12 +87,12 @@ import io.github.thisisthepy.dsa.agent.settings.DeviceNameSync
 import io.github.thisisthepy.dsa.agent.settings.SystemSettingsPort
 import io.github.thisisthepy.dsa.agent.settings.SystemSettingsSync
 import io.github.thisisthepy.dsa.agent.tasks.AppInfoSource
+import io.github.thisisthepy.dsa.agent.tasks.AppList
 import io.github.thisisthepy.dsa.agent.tasks.BackStacks
 import io.github.thisisthepy.dsa.agent.tasks.FullScreenHolds
 import io.github.thisisthepy.dsa.agent.tasks.ReturnSizes
 import io.github.thisisthepy.dsa.agent.tasks.WindowingChange
 import io.github.thisisthepy.dsa.agent.tasks.InstalledAppReporter
-import io.github.thisisthepy.dsa.agent.tasks.LauncherApp
 import io.github.thisisthepy.dsa.agent.tasks.LauncherApps
 import io.github.thisisthepy.dsa.agent.tasks.LauncherShortcut
 import io.github.thisisthepy.dsa.agent.tasks.PinRequest
@@ -1054,10 +1054,10 @@ class Agent(
         appsReading = true
         val started = try {
             reads {
-                val read: Pair<List<LauncherApp>?, Map<String, List<LauncherShortcut>?>> =
+                val read: Pair<AppList?, Map<String, List<LauncherShortcut>?>> =
                     try {
                         val apps = launcherApps.list()
-                        val shortcutsOf = apps.orEmpty()
+                        val shortcutsOf = apps?.apps.orEmpty()
                             .map { it.packageName }
                             .filter { it.isNotEmpty() && it != ownPackage }
                             .distinct()
@@ -1079,14 +1079,14 @@ class Agent(
 
     /** The apps and shortcuts [refreshApps] read, on the scheduler's thread. */
     private fun appsRead(
-        apps: List<LauncherApp>?,
+        apps: AppList?,
         shortcutsOf: Map<String, List<LauncherShortcut>?>,
         force: Boolean,
     ) {
         appsReading = false
         if (apps != null && channel.connected) {
             installed.update(apps, force)
-            listedPackages = apps.map { it.packageName }
+            listedPackages = apps.apps.map { it.packageName }
             shortcutReporter.update(listedPackages) { packageName -> shortcutsOf[packageName] }
         }
         if (appsAgain) {

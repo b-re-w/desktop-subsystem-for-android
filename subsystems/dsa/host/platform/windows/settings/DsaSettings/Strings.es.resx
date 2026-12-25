@@ -2028,6 +2028,42 @@ Si una aplicación no indica que lo gestiona, Android recrea su pantalla sin per
   <data name="NetworkPortsCard.Header" xml:space="preserve">
     <value>Puertos en los que escuchan las aplicaciones</value>
   </data>
+  <data name="NetworkPortsNote.Text" xml:space="preserve">
+    <value>Los programas fuera de Android acceden a un puerto abierto en localhost. Cada puerto está cerrado hasta que lo abras, y tu elección se conserva hasta que se desinstale la aplicación. Al cerrar un puerto se rechazan las conexiones nuevas; las que ya están abiertas continúan.</value>
+  </data>
+  <data name="NetworkPortsEmpty.Text" xml:space="preserve">
+    <value>Ninguna aplicación escucha en un puerto ahora.</value>
+  </data>
+  <data name="Network_PortTitle" xml:space="preserve">
+    <value>{0}, puerto {1}</value>
+  </data>
+  <data name="Network_PortUnknownApp" xml:space="preserve">
+    <value>Programa de Android desconocido</value>
+  </data>
+  <data name="Network_PortOpen" xml:space="preserve">
+    <value>Abierto en {0}</value>
+  </data>
+  <data name="Network_PortClosed" xml:space="preserve">
+    <value>Cerrado</value>
+  </data>
+  <data name="Network_PortTaken" xml:space="preserve">
+    <value>No está abierto: {0} ya está en uso. Elige otro puerto.</value>
+  </data>
+  <data name="Network_PortWaiting" xml:space="preserve">
+    <value>Se abrirá en {0} cuando la aplicación vuelva a escuchar</value>
+  </data>
+  <data name="Network_PortElsewhere" xml:space="preserve">
+    <value>La aplicación no escucha en localhost, así que este puerto no se puede abrir.</value>
+  </data>
+  <data name="Network_PortNoApp" xml:space="preserve">
+    <value>No se sabe qué aplicación es, así que su puerto no se puede abrir.</value>
+  </data>
+  <data name="Network_PortShared" xml:space="preserve">
+    <value>El interruptor vale para todas estas aplicaciones, ya que comparten un mismo usuario de Android.</value>
+  </data>
+  <data name="NetworkPortField.Text" xml:space="preserve">
+    <value>Puerto en localhost</value>
+  </data>
   <data name="Network_None" xml:space="preserve">
     <value>Ninguno</value>
   </data>

@@ -2028,6 +2028,42 @@ Android の次回起動時から適用されます。</value>
   <data name="NetworkPortsCard.Header" xml:space="preserve">
     <value>アプリが待ち受けているポート</value>
   </data>
+  <data name="NetworkPortsNote.Text" xml:space="preserve">
+    <value>開いているポートには、Android の外のプログラムが localhost で接続できます。ポートは自分で開くまで閉じていて、選択はアプリをアンインストールするまで保存されます。ポートを閉じると新しい接続は拒否され、すでに開いている接続は続きます。</value>
+  </data>
+  <data name="NetworkPortsEmpty.Text" xml:space="preserve">
+    <value>現在、ポートで待ち受けているアプリはありません。</value>
+  </data>
+  <data name="Network_PortTitle" xml:space="preserve">
+    <value>{0}、ポート {1}</value>
+  </data>
+  <data name="Network_PortUnknownApp" xml:space="preserve">
+    <value>不明な Android プログラム</value>
+  </data>
+  <data name="Network_PortOpen" xml:space="preserve">
+    <value>{0} で開いています</value>
+  </data>
+  <data name="Network_PortClosed" xml:space="preserve">
+    <value>閉じています</value>
+  </data>
+  <data name="Network_PortTaken" xml:space="preserve">
+    <value>開いていません。{0} はほかで使用中です。別のポートを選んでください。</value>
+  </data>
+  <data name="Network_PortWaiting" xml:space="preserve">
+    <value>アプリが再び待ち受けると {0} で開きます</value>
+  </data>
+  <data name="Network_PortElsewhere" xml:space="preserve">
+    <value>アプリが localhost で待ち受けていないため、このポートは開けません。</value>
+  </data>
+  <data name="Network_PortNoApp" xml:space="preserve">
+    <value>どのアプリか分からないため、このポートは開けません。</value>
+  </data>
+  <data name="Network_PortShared" xml:space="preserve">
+    <value>これらのアプリは 1 つの Android ユーザーを共有しているため、スイッチはすべてのアプリに適用されます。</value>
+  </data>
+  <data name="NetworkPortField.Text" xml:space="preserve">
+    <value>localhost のポート</value>
+  </data>
   <data name="Network_None" xml:space="preserve">
     <value>なし</value>
   </data>
