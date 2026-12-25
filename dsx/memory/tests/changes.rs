@@ -99,6 +99,23 @@ fn fr48_a_full_queue_takes_no_more_until_the_process_applies_it() {
     assert_eq!(queue.take(), [change(999)]);
 }
 
+#[test]
+fn x_fr2_a_queue_that_is_not_whole_in_the_pool_is_refused() {
+    let pool = Arc::new(Pool::create(4 * PAGE).unwrap());
+    pool.commit(0, 4 * PAGE).unwrap();
+    for (at, pages) in [
+        (0, 0),
+        (1, 1),
+        (0, 5),
+        (3 * PAGE, 2),
+        (PAGE, u64::MAX / PAGE + 1),
+    ] {
+        let made = std::panic::catch_unwind(|| drop(Changes::new(pool.clone(), at, pages)));
+        assert!(made.is_err(), "{pages} pages from {at}");
+    }
+    drop(Changes::new(pool, 3 * PAGE, 1));
+}
+
 /// The kernel's side reaches the memory a change gives back only once the process has applied
 /// the change, not when it has read it.
 #[test]
