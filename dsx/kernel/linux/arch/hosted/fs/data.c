@@ -3321,12 +3321,18 @@ static int data_setattr_once(struct mnt_idmap *idmap, struct dentry *dentry, str
 		/* No file may be open with it, and its host file is not to be closed meanwhile. */
 		atomic_inc(&di->opens);
 		filemap_invalidate_lock(mapping);
-		/* ext4 has the new length at once, so what is before that is the host's first. */
-		if (new < old || new > di->durable)
-			err = data_flush(mapping, min(new, di->durable), LLONG_MAX);
-		if (!err && new < old) {
+		/*
+		 * ext4 has the new length at once, so what is before that is the host's first. What is after a
+		 * shorter one need not be: a volume with no room for it is no reason to keep it. It stays in the
+		 * cache until the file is cut.
+		 */
+		if (new >= old && new > di->durable)
+			err = data_flush(mapping, di->durable, LLONG_MAX);
+		else if (new < old && min(new, di->durable) < round_up(new, PAGE_SIZE))
+			err = data_flush(mapping, min(new, di->durable), round_up(new, PAGE_SIZE) - 1);
+		if (!err && new < old && new & ~PAGE_MASK) {
 			/* What the cut leaves of the last page holds nothing after the end. */
-			truncate_pagecache(inode, new);
+			truncate_pagecache_range(inode, new, round_up(new, PAGE_SIZE) - 1);
 			err = data_zero_range(inode, new, round_up(new, PAGE_SIZE) - new);
 		}
 		mutex_lock(&di->host_lock);
@@ -3365,6 +3371,8 @@ static int data_setattr_once(struct mnt_idmap *idmap, struct dentry *dentry, str
 					   round_up(new, PAGE_SIZE) >> PAGE_SHIFT, ULONG_MAX, false);
 		}
 		mutex_unlock(&di->host_lock);
+		if (!err && new < old)
+			truncate_pagecache(inode, new);
 		/* The host has the room back once ext4's disk has the new length. */
 		if (!err && (new < old || cut)) {
 			ihold(inode);

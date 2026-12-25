@@ -1659,6 +1659,19 @@ static void run_no_room(void)
 		CHECK(is_changed(AGAIN, OLD_SIZE));
 		MUST(remove(AGAIN));
 	}
+	/* What cannot be written is no reason to keep a file as long as it is. */
+	make_old(AGAIN);
+	file = MUST(open_file(AGAIN, READ_WRITE));
+	pages = map_file(file, OLD_SIZE);
+	memset(pages + PAGE, CHANGED, PAGE);
+	tell_calls(calls, "n");
+	MUST(call(FTRUNCATE, file, PAGE, 0, 0, 0, 0));
+	MUST(call(FSYNC, file, 0, 0, 0, 0, 0));
+	tell_calls(calls, "-");
+	MUST(call(MUNMAP, (long)pages, OLD_SIZE, 0, 0, 0, 0));
+	CHECK(call(LSEEK, file, 0, 2, 0, 0, 0) == (long)PAGE);
+	close_file(file);
+	MUST(remove(AGAIN));
 	close_file(calls);
 	say("init: what found no room on the host's volume was written once there was some\n");
 }
