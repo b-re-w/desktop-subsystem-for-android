@@ -1670,6 +1670,19 @@ static void check_longer(word how)
 	MUST(remove(longer[how]));
 }
 
+/* A file that is emptied, written anew and closed, with nothing synced of it. */
+#define CLEARED "/data/cp-cleared"
+
+static void leave_cleared(void)
+{
+	long file;
+
+	make_old(CLEARED);
+	file = MUST(open_file(CLEARED, READ_WRITE | EMPTIED));
+	write_changed(file, 0, NEW_SIZE);
+	close_file(file);
+}
+
 /* A file in a folder with a key of its own, which is written in memory just before the key goes. */
 #define LOCKED "/data/cp-locked"
 #define LOCKED_FILE "/data/cp-locked/file"
@@ -1759,6 +1772,7 @@ static void leave_unwritten(void)
 		leave_longer(how);
 	make_old(RENAMED);
 	rename_over();
+	leave_cleared();
 	leave_locked();
 	/* The ext4's disk has all of this once the first program synced a file of its own. */
 	CHECK(call(WRITE, ends[1], (long)&done, 1, 0, 0, 0) == 1);
@@ -1777,6 +1791,9 @@ static void run_unwritten(void)
 	/* fr51_a_file_that_took_the_name_of_another_is_whole_after_a_crash */
 	CHECK(is_changed(RENAMED, NEW_SIZE));
 	MUST(remove(RENAMED));
+	/* fr51_a_file_that_was_emptied_and_written_anew_is_whole_after_a_crash */
+	CHECK(is_changed(CLEARED, NEW_SIZE));
+	MUST(remove(CLEARED));
 	check_locked();
 	say("init: what files of /data had as the host ended the kernel is what was written\n");
 }

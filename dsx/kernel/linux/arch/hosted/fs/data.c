@@ -212,6 +212,8 @@ struct data_inode {
 	bool fresh;
 	/* ext4 may lack room under part of what the file holds: room is asked for each write. */
 	bool holes;
+	/* The file was cut to nothing, and nobody has closed it since. */
+	bool emptied;
 	/* fs-verity is being turned on. */
 	bool verity_busy;
 	/* The host's file has fs-verity's tree after the end, also in a kernel without fs-verity. */
@@ -2385,6 +2387,16 @@ static int data_open(struct inode *inode, struct file *file)
 
 static int data_release(struct inode *inode, struct file *file)
 {
+	/*
+	 * A program that empties a file and writes it anew has nothing of the old one left after a crash, and
+	 * may close the new one without a sync. As ext4 does then, what was written goes on its way now, and the
+	 * new length with it. Nobody waits for a disk. What fails stays to be written, and a sync says it.
+	 */
+	if (S_ISREG(inode->i_mode) && READ_ONCE(DI(inode)->emptied)) {
+		WRITE_ONCE(DI(inode)->emptied, false);
+		if (DI(inode)->lower->i_nlink)
+			data_order(inode);
+	}
 	if (S_ISREG(inode->i_mode) && atomic_dec_and_test(&DI(inode)->opens))
 		data_host_idle(inode);
 	fput(file->private_data);
@@ -3329,6 +3341,8 @@ static int data_setattr_once(struct mnt_idmap *idmap, struct dentry *dentry, str
 			di->cuts++;
 			/* Whoever looks from here on sees the file as it was cut (data_look()). */
 			i_size_write(inode, new);
+			if (!new)
+				WRITE_ONCE(di->emptied, true);
 			if (new < old)
 				di->tail_clean = false;
 			if (new < di->allocated)
@@ -3911,6 +3925,7 @@ static struct inode *data_alloc_inode(struct super_block *sb)
 	di->unsynced = false;
 	di->fresh = false;
 	di->holes = false;
+	di->emptied = false;
 	di->verity_busy = false;
 	di->looked = false;
 	di->stale = false;
