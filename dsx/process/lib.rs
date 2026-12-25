@@ -37,6 +37,7 @@
 //!   programs, by what the process is to the user.
 //! - [`programs`]: the kernel's program and the program of a guest process, as a subsystem
 //!   ships them under its own names.
+//! - `pipe` (Windows): named pipes, which `link_listener` and every link of the host are made of.
 //! - [`link_listener`]: the place where a program of the host answers the guest.
 //! - `registers`: a guest thread's registers on the processor this is built for, as the kernel
 //!   keeps them and as its compartment, or its own host process, does.
@@ -220,6 +221,9 @@ mod registers;
 ))]
 #[path = "registers_aarch64.rs"]
 mod registers;
+#[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
+#[path = "pipe.mingw.rs"]
+pub mod pipe;
 #[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
 #[path = "service_pipe.mingw.rs"]
 mod service_pipe;
