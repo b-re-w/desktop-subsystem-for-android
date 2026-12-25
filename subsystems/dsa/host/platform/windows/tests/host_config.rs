@@ -730,11 +730,11 @@ fn fr15_an_upgrade_from_the_vm_runs_android_on_the_installed_kernel_process() {
     let kernel_process = config.kernel_process.as_ref().unwrap();
     let guest = kernel_process.guest_program();
     // Only whoever writes it has the kernel's code run in the compartments, and it stays then.
-    let mut config = HostConfig::parse(UPDATING).unwrap();
-    config.kernel_process =
+    let mut written = HostConfig::parse(UPDATING).unwrap();
+    written.kernel_process =
         serde_json::from_str(r#"{"program": "k.exe", "inside": true}"#).unwrap();
-    config.apply_package(&InstalledPackage::parse(KERNEL_PACKAGE).unwrap());
-    assert!(config.kernel_process.is_some_and(|it| it.inside));
+    written.apply_package(&InstalledPackage::parse(KERNEL_PACKAGE).unwrap());
+    assert!(written.kernel_process.is_some_and(|it| it.inside));
     assert_eq!(
         guest.file_name(),
         Some(std::ffi::OsStr::new("dsa-process.exe"))
