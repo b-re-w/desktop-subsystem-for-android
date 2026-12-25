@@ -414,13 +414,14 @@ pub struct Waiting {
 impl Waiting {
     /// Starts one as [`Guest::start_under`] does. With `ahead` it is told so: it makes its compartment
     /// and waits for whatever comes next, which may take any time. `kernel` is
-    /// [`Start::kernel`].
+    /// [`Start::kernel`], and `rings` this process's handles of what [`Start::rings`] are.
     pub fn start(
         above: Option<&Above>,
         program: &Path,
         pool: &Arc<Pool>,
         asked: &Asked,
         kernel: [u64; crate::start::KERNEL],
+        rings: &[usize],
         ahead: bool,
     ) -> Result<Self> {
         let mut steps = Steps::new();
@@ -465,6 +466,9 @@ impl Waiting {
             },
             barriers: 0,
             kernel,
+            rings: (rings.iter())
+                .map(|&ring| peer.give(ring, Right::Set))
+                .collect::<Result<_>>()?,
             platform,
         };
         steps.done("handles");
@@ -575,7 +579,8 @@ impl Guest {
         kernel: [u64; crate::start::KERNEL],
         asked: &Asked,
     ) -> Result<Self> {
-        Waiting::start(above, program, pool, asked, kernel, false)?.begin(changes_at, changes_pages)
+        Waiting::start(above, program, pool, asked, kernel, &[], false)?
+            .begin(changes_at, changes_pages)
     }
 
     /// The process, counted in `ends` from when the kernel lets go of it until it ended.

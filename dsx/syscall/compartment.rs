@@ -105,6 +105,9 @@ pub enum Exit {
     /// The processor raised an exception in the kernel's code. The registers it had are
     /// [`Thread::kernel_registers`].
     KernelFault { vector: u8, code: u32, address: u64 },
+    /// The kernel's code in the compartment halted: the host is to wake what has this number there, and to
+    /// run the thread again, which goes on behind that.
+    Rings { number: u64 },
     /// The kernel's code in the compartment is done with a touch ([`Thread::hears_touches`]). The thread
     /// is at its own code again, and what the kernel wants changed in the process's memory for that
     /// is to be there before it is run.
@@ -851,6 +854,13 @@ impl Thread<'_> {
                 Left::Halted { at } if at == way.gone => {
                     self.stop_owed = took_stop();
                     return Ok(Exit::Outside);
+                }
+                Left::Halted { at } if at < x86_64::RING0_BASE => {
+                    let was = self.get(&[Reg::Rdi, Reg::Cr3])?;
+                    if was[1] != inside::TOP {
+                        return self.told(Left::Halted { at });
+                    }
+                    return Ok(Exit::Rings { number: was[0] });
                 }
                 Left::Stopped { at, flags } => {
                     let table = self.get(&[Reg::Cr3])?[0];

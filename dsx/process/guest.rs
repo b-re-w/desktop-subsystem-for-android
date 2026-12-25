@@ -195,6 +195,7 @@ mod tests {
             barriers: 0,
             pool_at: 0,
             kernel: [0; crate::start::KERNEL],
+            rings: vec![10, 11],
             platform: vec![5, 6],
         };
         let line = start.to_line();

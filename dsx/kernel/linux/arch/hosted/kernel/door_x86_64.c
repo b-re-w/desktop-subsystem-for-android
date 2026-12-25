@@ -13,6 +13,7 @@
  * and everything else on its stack.
  */
 
+#include <linux/atomic.h>
 #include <linux/bug.h>
 #include <linux/cache.h>
 #include <linux/compiler.h>
@@ -30,10 +31,12 @@
 #include <linux/unaligned.h>
 #include <linux/vmalloc.h>
 
+#include <asm/direct.h>
 #include <asm/door.h>
 #include <asm/host.h>
 #include <asm/hw_breakpoint.h>
 #include <asm/inside.h>
+#include <asm/irqflags.h>
 #include <asm/processor.h>
 #include <asm/queue.h>
 #include <asm/sections.h>
@@ -95,6 +98,31 @@ void hosted_go_outside(void)
 		(void)READ_ONCE(*outside);
 	/* Whoever took the call over changed what is said of the thread. */
 	barrier();
+}
+
+/*
+ * Most of what wakes a task wakes it on a processor that has nothing to do and sleeps in the host. That
+ * takes one word of the kernel's memory and one event of the host's, which the program's process has a
+ * handle to, so the call goes on here. A processor that runs something is brought out of it by the
+ * kernel's process alone.
+ *
+ * The processor says that it sleeps before it looks for interrupts a last time, and this writes the
+ * interrupt before it reads that a last time, so one of the two sees the other. A process that ends in
+ * between rings nobody: the host then looks for what it left (Shared::missed in the host's time.rs).
+ */
+bool hosted_inside_send(unsigned int cpu, unsigned long interrupt)
+{
+	const unsigned long *sleeps = hosted_host->timer_asks;
+
+	if (!hosted_is_inside() || !sleeps)
+		return false;
+	sleeps += HOSTED_ASKS_SLEEPS(hosted_host->processors) + cpu;
+	if (!READ_ONCE(*sleeps))
+		return false;
+	atomic_long_or(interrupt, (atomic_long_t *)&hosted_irq_pending[cpu]);
+	smp_mb__after_atomic();
+	/* It may have the interrupt already. That it gets it once more from the host changes nothing. */
+	return READ_ONCE(*sleeps) && hosted_ring(cpu);
 }
 
 static unsigned long door_stack(void)

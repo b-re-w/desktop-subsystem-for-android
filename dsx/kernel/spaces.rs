@@ -94,6 +94,14 @@ pub trait Spaces: Sync {
         false
     }
 
+    /// The kernel's code in a compartment may have an interrupt for a processor that sleeps. Processor n
+    /// sleeps on the event of this process whose handle is `rings[n]`, which is good for as long as the
+    /// kernel runs: the guest's processes started from here on are to set it when that code halts with n
+    /// (`dsx_syscall::Exit::Rings`). `false` where they do not.
+    fn kernel_rings(&self, _rings: &[usize]) -> bool {
+        false
+    }
+
     /// The kernel keeps the processor's tables for its own mappings at `maps`: the compartments made
     /// from here on have them too. Where the kernel's memory begins in each compartment, by which the
     /// tables name its pages. `None` where there is no such place, and the kernel's code leaves the

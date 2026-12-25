@@ -28,8 +28,8 @@
 use std::cell::Cell;
 use std::io;
 use std::ops::{Deref, Range};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -112,6 +112,8 @@ struct Asked {
     /// The processors the kernel started, and those of them that wait for an interrupt.
     works: usize,
     idle: usize,
+    /// The processors that sleep until they are rung.
+    sleeps: Box<[bool]>,
 }
 
 impl Asked {
@@ -193,8 +195,10 @@ pub(crate) struct Shared {
     /// What the timer's thread sleeps on: rung when a processor asked for a time before the one it
     /// sleeps until, or the kernel is gone.
     changed: host::Alarm,
-    /// An interrupt waits for the processor of the same number.
-    raised: Box<[Condvar]>,
+    /// Rung when an interrupt waits for the processor of the same number, as that sleeps.
+    rings: Box<[host::Ring]>,
+    /// The guest's processes ring them too ([`Shared::rung_inside`]).
+    inside: AtomicBool,
     noted: Box<[Noted]>,
     /// Where processors sleep for each other's locks.
     locks: Seats,
@@ -214,9 +218,13 @@ impl Shared {
                 over: false,
                 works: 1,
                 idle: 0,
+                sleeps: vec![false; processors].into(),
             }),
             changed: host::Alarm::new()?,
-            raised: (0..processors).map(|_| Condvar::new()).collect(),
+            rings: (0..processors)
+                .map(|_| host::Ring::new())
+                .collect::<io::Result<_>>()?,
+            inside: AtomicBool::new(false),
             noted: (0..processors).map(|_| Noted(AtomicU64::new(0))).collect(),
             locks: Seats::new(processors, host::awake, crate::start::end_holder),
         })
@@ -256,18 +264,51 @@ impl Shared {
     /// its idle wait, or out of the code of a guest thread it runs. Nothing for a processor
     /// the kernel does not have.
     pub(crate) fn raise(&self, processor: usize, interrupts: u64) {
-        let (Some(pending), Some(raised)) =
-            (self.pending.get(processor), self.raised.get(processor))
-        else {
+        let Some(pending) = self.pending.get(processor) else {
             return;
         };
         {
-            let _asked = self.asked();
+            let asked = self.asked();
             pending.fetch_or(interrupts, Ordering::AcqRel);
-            raised.notify_all();
+            self.ring(&asked, processor);
         }
         self.locks.interrupted(processor);
         crate::start::interrupted(processor);
+    }
+
+    /// Wakes `processor` if it sleeps. Its interrupt is in its word already.
+    fn ring(&self, asked: &Asked, processor: usize) {
+        if asked.sleeps[processor] {
+            self.rings[processor].ring();
+        }
+    }
+
+    /// The host's numbers of what each processor sleeps on, for a guest process to ring when the
+    /// kernel's code in its compartment has an interrupt for one that sleeps. They are good for as long
+    /// as this is. None where that code has no words of this ([`Asks`]), or the host has no such numbers.
+    pub(crate) fn rings(&self) -> Option<Vec<usize>> {
+        self.asks.as_ref()?;
+        self.rings.iter().map(host::Ring::number).collect()
+    }
+
+    /// The guest's processes have [`Shared::rings`]: from here on each processor says in its word when it
+    /// sleeps.
+    pub(crate) fn rung_inside(&self) {
+        self.inside.store(true, Ordering::Release);
+    }
+
+    /// Wakes each processor that sleeps with an interrupt in its word. The kernel's code in a compartment
+    /// writes that word before the process rings, and the process may have ended in between.
+    pub(crate) fn missed(&self) {
+        self.wake_missed(&self.asked());
+    }
+
+    fn wake_missed(&self, asked: &Asked) {
+        for (processor, pending) in self.pending.iter().enumerate() {
+            if pending.load(Ordering::Acquire) != 0 {
+                self.ring(asked, processor);
+            }
+        }
     }
 
     /// The host's monotonic clock, in nanoseconds: never going back, and on a host where guest
@@ -349,11 +390,20 @@ impl Shared {
             rests();
             asked = self.asked();
         }
-        while self.pending[processor].load(Ordering::Acquire) == 0 {
-            asked = self.raised[processor]
-                .wait(asked)
-                .unwrap_or_else(|held| held.into_inner());
+        // The kernel's code in a compartment writes the interrupt and then reads whether this sleeps, and
+        // this is said before the interrupt is looked for: one of the two sees the other.
+        let says = (self.asks.as_ref()).filter(|_| self.inside.load(Ordering::Acquire));
+        asked.sleeps[processor] = true;
+        if let Some(asks) = says {
+            asks.sleeper(processor, true);
         }
+        while self.pending[processor].load(Ordering::SeqCst) == 0 {
+            asked = self.rings[processor].wait(asked, &self.asked);
+        }
+        if let Some(asks) = says {
+            asks.sleeper(processor, false);
+        }
+        asked.sleeps[processor] = false;
         asked.idle -= 1;
     }
 
@@ -384,11 +434,13 @@ impl Shared {
             asked.expects[processor] = self.next_tick(processor, now);
             asked.went_off[processor] = WentOff::At(awake);
             self.pending[processor].fetch_or(INTERRUPT_TIMER, Ordering::AcqRel);
-            self.raised[processor].notify_all();
+            self.ring(asked, processor);
             self.locks.interrupted(processor);
             // The processor may be waiting for a thread of a guest process whose code runs.
             crate::start::interrupted(processor);
         }
+        // A process that is held up may take long to ring. Whoever is up here sees to it.
+        self.wake_missed(asked);
         let ticks = asked.expects.iter().flatten().map(|&(tick, _)| tick);
         let mut until = asked.due.iter().flatten().copied().chain(ticks).min();
         for processor in 0..asked.due.len() {
@@ -550,6 +602,7 @@ mod tests {
             over: false,
             works: 2,
             idle: 0,
+            sleeps: vec![false; 2].into(),
         };
         // It sleeps for good: any time is news, and none is not.
         assert!(!asked.ask(0, None));
@@ -879,6 +932,80 @@ mod tests {
         shared.pending[0].store(0, Ordering::Release);
         shared.pending[1].store(0, Ordering::Release);
         assert_eq!(shared.asked().idle, 0);
+    }
+
+    /// The kernel's code in a compartment writes an interrupt for a processor that says that it sleeps,
+    /// and the guest's process rings it.
+    #[cfg(windows)]
+    #[test]
+    fn x_fr33_a_processor_that_sleeps_is_rung_without_the_kernels_process() {
+        use windows_sys::Win32::System::Threading::SetEvent;
+        let asks = Asks::new(words(Asks::count(2)), crate::asks::tests::counter());
+        let time = Time::new(words(2), Some(asks)).unwrap();
+        let shared = time.shared();
+        let rings = shared.rings().unwrap();
+        assert_eq!(rings.len(), 2);
+        shared.rung_inside();
+        // SAFETY: the words live as long as `time`: the last ones say who sleeps.
+        let sleeps = unsafe { &*shared.asks().add(crate::asks::FIRST + 2 * 2 + 1) };
+        let sleeper = |rounds: u64| {
+            set_processor(1);
+            for _ in 0..rounds {
+                shared.idle(|| {});
+                assert_eq!(sleeps.load(Ordering::SeqCst), 0);
+                assert_ne!(shared.waiting().swap(0, Ordering::AcqRel), 0);
+            }
+        };
+        std::thread::scope(|scope| {
+            scope.spawn(|| sleeper(2_000));
+            for _ in 0..2_000 {
+                // As in the kernel: what is there already is the one it did not take yet.
+                while shared.pending[1].load(Ordering::SeqCst) != 0
+                    || sleeps.load(Ordering::SeqCst) == 0
+                {
+                    std::hint::spin_loop();
+                }
+                shared.pending[1].fetch_or(2, Ordering::SeqCst);
+                if sleeps.load(Ordering::SeqCst) != 0 {
+                    // SAFETY: the event is there as long as `time`.
+                    assert_ne!(unsafe { SetEvent(rings[1] as _) }, 0);
+                }
+            }
+        });
+        // The process ended before it rang.
+        std::thread::scope(|scope| {
+            scope.spawn(|| sleeper(1));
+            while sleeps.load(Ordering::SeqCst) == 0 {
+                std::thread::yield_now();
+            }
+            shared.pending[1].fetch_or(2, Ordering::SeqCst);
+            shared.missed();
+        });
+    }
+
+    #[test]
+    fn x_fr33_a_processor_says_that_it_sleeps_only_where_somebody_rings_it() {
+        let asks = Asks::new(words(Asks::count(1)), crate::asks::tests::counter());
+        let time = Time::new(words(1), Some(asks)).unwrap();
+        let shared = time.shared();
+        // SAFETY: the words live as long as `time`.
+        let sleeps = unsafe { &*shared.asks().add(crate::asks::FIRST + 2) };
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                set_processor(0);
+                shared.idle(|| {});
+            });
+            while !shared.asked().sleeps[0] {
+                std::thread::yield_now();
+            }
+            assert_eq!(sleeps.load(Ordering::SeqCst), 0);
+            shared.raise(0, 1);
+        });
+        assert!(Time::new(words(1), None)
+            .unwrap()
+            .shared()
+            .rings()
+            .is_none());
     }
 
     #[test]

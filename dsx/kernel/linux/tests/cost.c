@@ -622,8 +622,17 @@ static void time_wakes(word rounds)
 		await_turn(0);
 		took[at] = counter() - from;
 	}
-	pass_turn(2);
 	tell("another thread woken, and its wake back", rounds, 10000);
+	/* The other thread sleeps again by then, and the caller has more to do. */
+	for (at = 0; at < rounds; at++) {
+		steps(50000);
+		from = counter();
+		pass_turn(1);
+		took[at] = counter() - from;
+		await_turn(0);
+	}
+	pass_turn(2);
+	tell("a sleeping thread woken, the call alone", rounds, 10000);
 }
 
 static void time_pages(word rounds)

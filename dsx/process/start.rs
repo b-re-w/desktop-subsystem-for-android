@@ -43,6 +43,10 @@ pub struct Start {
     /// its read-only data are. Then where the kernel's own mappings begin, how many GiB they are, and at
     /// which byte of its memory the tables for them are, or three times 0. All 0 when it is not.
     pub kernel: [u64; KERNEL],
+    /// What each of the kernel's processors sleeps on while it has nothing to do, an event for each: the
+    /// process sets one when the kernel's code in its compartment has an interrupt for that processor.
+    /// Empty when no such code runs there.
+    pub rings: Vec<usize>,
     /// What the host's hypervisor gives every compartment of this computer, which the kernel's
     /// process asked once for all of them. Empty where there is nothing to ask.
     pub platform: Vec<u64>,
@@ -100,7 +104,14 @@ impl Start {
             self.barriers,
             self.pool_at,
         ];
-        let values = values.iter().chain(&self.kernel).chain(&self.platform);
+        let rings: Vec<u64> = std::iter::once(self.rings.len())
+            .chain(self.rings.iter().copied())
+            .map(|value| value as u64)
+            .collect();
+        let values = (values.iter())
+            .chain(&self.kernel)
+            .chain(&rings)
+            .chain(&self.platform);
         let values: Vec<String> = values.map(u64::to_string).collect();
         let mut line = values.join(" ");
         line.push('\n');
@@ -113,7 +124,9 @@ impl Start {
             .split_ascii_whitespace()
             .map(|value| value.parse().ok())
             .collect::<Option<_>>()?;
-        let (fixed, platform) = values.split_at_checked(16 + KERNEL)?;
+        let (fixed, rest) = values.split_at_checked(16 + KERNEL)?;
+        let (&rings, rest) = rest.split_first()?;
+        let (rings, platform) = rest.split_at_checked(rings.try_into().ok()?)?;
         let (fixed, kernel_is) = fixed.split_at(16);
         let [pool, pool_len, call, kernel, caller, control_call, control_kernel, control_caller, marks, asked, bell, changes_at, changes_pages, own_at, barriers, pool_at] =
             *fixed
@@ -137,6 +150,7 @@ impl Start {
             barriers,
             pool_at,
             kernel: kernel_is.try_into().ok()?,
+            rings: rings.iter().map(|&ring| ring as usize).collect(),
             platform: platform.to_vec(),
         })
     }
@@ -201,13 +215,18 @@ mod tests {
                 2,
                 0x100_0000,
             ],
+            rings: Vec::new(),
             platform: Vec::new(),
         };
         let told = Start {
             platform: vec![0x410F_D4F0, 40],
             ..start.clone()
         };
-        for start in [start, told] {
+        let rings = Start {
+            rings: vec![0x224, 0x228, 0x22C],
+            ..told.clone()
+        };
+        for start in [start, told, rings] {
             assert_eq!(Start::from_line(&start.to_line()), Some(start));
         }
         assert_eq!(Start::from_line("1\n"), None);
@@ -216,8 +235,10 @@ mod tests {
         assert_eq!(Start::from_line("1 2 3 4 5 6 7 8 9 10 11 12\n"), None);
         assert_eq!(Start::from_line("1 2 3 4 5 6 7 8 9 10 11 12 13\n"), None);
         assert_eq!(Start::from_line("1 2 3 4 5 6 7 8 9 10 11 12 13 14\n"), None);
-        assert_eq!(Start::from_line(&"1 ".repeat(24)), None);
-        assert_eq!(Start::from_line(&"x ".repeat(25)), None);
+        assert_eq!(Start::from_line(&"1 ".repeat(25)), None);
+        // It says that a ring follows, and none does.
+        assert_eq!(Start::from_line(&"1 ".repeat(26)), None);
+        assert_eq!(Start::from_line(&"x ".repeat(26)), None);
         assert_eq!(Start::from_line(""), None);
     }
 }

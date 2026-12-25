@@ -290,6 +290,9 @@ struct Process {
     kernel: [u64; crate::start::KERNEL],
     /// What each thread rings when it asks that the kernel's process let go.
     bell: usize,
+    /// What the kernel's processors sleep on ([`Start::rings`]).
+    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+    rings: Box<[usize]>,
     /// The host had no memory for a page of the process's own, and no thread told the kernel yet.
     refused: AtomicBool,
     /// What applying them was made of, in a build that says where the time goes.
@@ -642,6 +645,7 @@ fn run(
         pool,
         kernel: start.kernel,
         bell: start.bell,
+        rings: start.rings.into(),
         refused: AtomicBool::new(false),
         applying: Mutex::default(),
         spent: Mutex::default(),

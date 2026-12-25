@@ -26,6 +26,8 @@ pub struct ThisHost {
     kernel: OnceLock<[u64; 6]>,
     /// The kernel's own mappings, which it says once it runs.
     maps: OnceLock<KernelMaps>,
+    /// What the kernel's processors sleep on ([`dsx_kernel::spaces::Spaces::kernel_rings`]).
+    rings: OnceLock<Vec<usize>>,
 }
 
 impl ThisHost {
@@ -34,6 +36,10 @@ impl ThisHost {
         let [base, len, a, b, c, d] = self.kernel.get().copied().unwrap_or_default();
         let maps = self.maps.get().copied().unwrap_or_default();
         [base, len, a, b, c, d, maps.start, maps.count, maps.tables]
+    }
+
+    fn rings(&self) -> &[usize] {
+        self.rings.get().map_or(&[], Vec::as_slice)
     }
 }
 
@@ -51,8 +57,16 @@ impl Host for ThisHost {
         program: Option<&Program>,
     ) -> std::io::Result<Guest> {
         let start = |file: &Path, above: Option<&Above>| {
-            let changes = (queue_at, queue_pages);
-            Guest::start_under(above, file, pool, changes, self.place(), &self.asked)
+            Waiting::start(
+                above,
+                file,
+                pool,
+                &self.asked,
+                self.place(),
+                self.rings(),
+                false,
+            )?
+            .begin(queue_at, queue_pages)
         };
         // Without the process it is to be a child of it would be shown apart from the others. It
         // is for the caller to say whether there may be another.
@@ -86,6 +100,10 @@ impl Host for ThisHost {
         let [a, b, c, d] = ends;
         cfg!(target_arch = "x86_64")
             && (self.kernel.set([place.base, place.len, a, b, c, d])).is_ok()
+    }
+
+    fn kernel_rings(&self, rings: &[usize]) -> bool {
+        self.kernel.get().is_some() && self.rings.set(rings.to_vec()).is_ok()
     }
 
     #[cfg(target_arch = "x86_64")]
@@ -123,7 +141,15 @@ impl Host for ThisHost {
         let program = running.as_ref().map(|running| &running.program);
         let file = program.map_or(self.program.as_path(), |it| &it.file);
         let above = program.and_then(|it| it.above.as_deref());
-        let waiting = Waiting::start(above, file, pool, &self.asked, self.place(), true)?;
+        let waiting = Waiting::start(
+            above,
+            file,
+            pool,
+            &self.asked,
+            self.place(),
+            self.rings(),
+            true,
+        )?;
         // Also one that nobody takes runs from the program until it ended.
         waiting.keep(Box::new(running));
         let ends = self.ends.clone();
@@ -194,6 +220,7 @@ impl Guests<ThisHost> {
             asked: Asked::default(),
             kernel: OnceLock::new(),
             maps: OnceLock::new(),
+            rings: OnceLock::new(),
         })
     }
 }

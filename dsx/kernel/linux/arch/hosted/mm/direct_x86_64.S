@@ -2,6 +2,9 @@
 /*
  * The memory of a program, used by the kernel's code in the program's compartment (asm/direct.h).
  *
+ * hosted_ring(), which uses none of it, is here for the same reason: it has an instruction that only
+ * ring 0 may use.
+ *
  * The code may leave the compartment at any instruction and go on in the kernel's process, where the
  * program's memory is not, and where stac and clac are no instructions a program may use. So each
  * function asks the processor itself, in the same stretch, whether it is in ring 0, and every
@@ -134,6 +137,32 @@ SYM_CODE_START(hosted_direct_done)
 	movl	$1, %eax
 	ret
 SYM_CODE_END(hosted_direct_done)
+
+/*
+ * bool hosted_ring(unsigned long cpu)
+ *
+ * The host does what the halt asks for and goes on behind it. Code that left the compartment before the
+ * halt has the kernel's process ask the host instead: there it is no instruction a program may use.
+ */
+SYM_FUNC_START(hosted_ring)
+.Lring_begin:
+	movl	%cs, %eax
+	testb	$3, %al
+	jnz	.Lring_not
+	hlt
+.Lring_done:
+	movl	$1, %eax
+	ret
+.Lring_not:
+	xorl	%eax, %eax
+	ret
+SYM_FUNC_END(hosted_ring)
+	WAY	.Lring_begin, .Lring_done, hosted_ring_not
+
+SYM_CODE_START(hosted_ring_not)
+	xorl	%eax, %eax
+	ret
+SYM_CODE_END(hosted_ring_not)
 
 	.pushsection .rodata.hosted_direct, "a", @progbits
 	.globl	hosted_direct_ways_end

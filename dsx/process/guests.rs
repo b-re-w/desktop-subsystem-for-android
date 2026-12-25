@@ -114,6 +114,11 @@ pub trait Host: Send + Sync + 'static {
         false
     }
 
+    /// As [`Spaces::kernel_rings`]. The processes started from here on have them.
+    fn kernel_rings(&self, _rings: &[usize]) -> bool {
+        false
+    }
+
     /// As [`Spaces::kernel_maps`]. The processes started from here on are told.
     fn kernel_maps(&self, _maps: &spaces::KernelMaps) -> Option<u64> {
         None
@@ -3543,6 +3548,10 @@ impl<H: Host> Spaces for Guests<H> {
         let inside = self.host.kernel_inside(place);
         self.inside.store(inside, Ordering::Relaxed);
         inside
+    }
+
+    fn kernel_rings(&self, rings: &[usize]) -> bool {
+        self.host.kernel_rings(rings)
     }
 
     fn kernel_maps(&self, maps: &spaces::KernelMaps) -> Option<u64> {
