@@ -10,6 +10,8 @@ bool hosted_page_elsewhere(const void *page);
 
 /* hosted_page_here() from where nothing may sleep: false when the host has no memory for it. */
 bool hosted_page_bring(const void *page);
+/* How often that had a piece made ready that was closed, or never was ready. */
+unsigned long hosted_pieces_again(void);
 
 /*
  * Has the host copy the page at `from`, whose bytes are in the running process's memory, to the
