@@ -206,6 +206,11 @@ with zipfile.ZipFile(image / "signed-target_files.zip") as z:
     # Hyper-V that waits behind every tracefs write made at the same time. Wi-Fi's trace
     # instance setup made enough of them to hold lmkd's main loop past its watchdog, which
     # then killed the app just opened.
+    if make_image.CUTTLEFISH_RC in names:
+        loads = make_image.module_loads(z.read(make_image.CUTTLEFISH_RC).decode())
+        if loads:
+            problems.append(f"{make_image.CUTTLEFISH_RC} still loads kernel modules ({'; '.join(loads)}), "
+                            "which the guest's kernel takes none of, and init waits for each")
     if "SYSTEM/etc/init/wifi.rc" in names and re.search(
             r"^on property:sys\.boot_completed=1 && property:sys\.wifitracing\.started=0\s*$",
             z.read("SYSTEM/etc/init/wifi.rc").decode(), re.MULTILINE):

@@ -536,7 +536,12 @@ SERVICES_PROFILE_INPUT = "services_profile"
 # it starts. init starts it again every five seconds, and each exit runs flags_health_check.
 # Nothing takes its place: Android's log stays in logd's memory, and the control daemon sends
 # it to the host only while someone reads it (`dsa logcat`).
-REMOVED_INIT_SCRIPTS = ["VENDOR/etc/init/seriallogging.rc"]
+#
+# kcmdlinemodprobe loads the kernel modules that the kernel's command line names, and init waits
+# for it before anything else of early-init. The guest's kernel is a program of the host with
+# everything built in: it takes no module, so the step only ever started a process to find
+# nothing.
+REMOVED_INIT_SCRIPTS = ["VENDOR/etc/init/seriallogging.rc", "SYSTEM/etc/init/kcmdlinemodprobe.rc"]
 
 # update_engine, the A/B update daemon: the host updates Android by replacing the whole image
 # (its image store downloads, checks and trial-boots each one), and the system disk is read
@@ -3706,6 +3711,37 @@ def key_attestation_problems(names, read):
 # has not yet read the update that made the app the user just opened a foreground one.
 WIFI_RC = "SYSTEM/etc/init/wifi.rc"
 WIFI_TRACING_TRIGGER = "on property:sys.boot_completed=1 && property:sys.wifitracing.started=0"
+
+
+# Cuttlefish's init script loads kernel modules in early-init: the vendor's in the background, then
+# zram and, once the graphics card is there, vkms, each of which init waits for. The guest's
+# kernel is a program of the host with everything built in, so it takes no module: the vendor's
+# list is empty and both of the others failed at every start, after a tenth of a second each. The
+# wait for the card is only for vkms, as the script itself says; ueventd made every device by the
+# end of early-init, which init waits for on its own.
+CUTTLEFISH_RC = "VENDOR/etc/init/init.cutf_cvm.rc"
+MODULE_LOADS = (
+    re.compile(r"start vendor\.dlkm_loader"),
+    re.compile(r"exec \S+ -- /system/bin/modprobe .*\bzram\.ko\b.*"),
+    re.compile(r"wait /dev/dri/card0"),
+    re.compile(r"exec \S+ -- /vendor/bin/modprobe .*\bvkms\.ko\b.*"),
+)
+
+
+def module_loads(text):
+    """The commands of Cuttlefish's init script `text` that load kernel modules or wait to."""
+    return [line.strip() for line in text.splitlines()
+            if any(load.fullmatch(line.strip()) for load in MODULE_LOADS)]
+
+
+def edit_cuttlefish_rc(text):
+    """Returns Cuttlefish's init script without the commands that load kernel modules."""
+    loads = module_loads(text)
+    left = [load.pattern for load in MODULE_LOADS if not any(load.fullmatch(line) for line in loads)]
+    if left:
+        raise ValueError(f"{CUTTLEFISH_RC} has no command like {', '.join(left)}; check how this build "
+                         "loads its kernel modules before making the image")
+    return "".join(line for line in text.splitlines(keepends=True) if line.strip() not in loads)
 
 
 def edit_wifi_rc(text):
@@ -8316,6 +8352,8 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
                     data = without_kernel_disk_entries(data.decode()).encode()
                 elif name == WIFI_RC:
                     data = edit_wifi_rc(data.decode()).encode()
+                elif name == CUTTLEFISH_RC:
+                    data = edit_cuttlefish_rc(data.decode()).encode()
                 elif name == PRELOADED_CLASSES:
                     stock = data.decode()
                     data = edit_preloaded_classes(stock).encode()

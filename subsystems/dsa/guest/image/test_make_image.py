@@ -1815,6 +1815,70 @@ class ImageLayoutTests(unittest.TestCase):
             self.assertNotIn("sys.wifitracing.started=0", rc)
             self.assertIn("on post-fs-data\n", rc)
 
+    # The first two actions of Cuttlefish's init script, the same in Android 16 and 17.
+    CUTTLEFISH_RC = (
+        "on early-init\n"
+        "    setprop ro.hw_timeout_multiplier ${ro.boot.hw_timeout_multiplier}\n"
+        "\n"
+        "    start metrics_helper\n"
+        "    # start module load in the background\n"
+        "    start vendor.dlkm_loader\n"
+        "    # specially load zram as it is a \"leaf\" GKI module\n"
+        "    exec u:r:modprobe:s0 -- /system/bin/modprobe -a -d /system/lib/modules zram.ko\n"
+        "    # only load vkms after virtio_gpu has been loaded\n"
+        "    wait /dev/dri/card0\n"
+        "    exec u:r:vendor_modprobe:s0 -- /vendor/bin/modprobe -d /vendor/lib/modules vkms.ko "
+        "create_default_dev=0\n"
+        "\n"
+        "on init\n"
+        "    # ZRAM setup\n"
+        "    write /sys/block/zram0/comp_algorithm lz4\n"
+        "\n"
+        "service vendor.dlkm_loader /vendor/bin/dlkm_loader\n"
+        "    class main\n"
+        "    disabled\n"
+        "    oneshot\n"
+    )
+
+    def test_nfr4_init_waits_for_no_kernel_module_the_guests_kernel_takes_none_of(self):
+        self.assertEqual(len(make_image.module_loads(self.CUTTLEFISH_RC)), 4)
+        rc = make_image.edit_cuttlefish_rc(self.CUTTLEFISH_RC)
+        self.assertEqual(make_image.module_loads(rc), [])
+        self.assertNotIn("modprobe", rc)
+        self.assertNotIn("wait /dev/dri/card0", rc)
+        # Everything else of the script stays.
+        for line in ["    setprop ro.hw_timeout_multiplier ${ro.boot.hw_timeout_multiplier}\n",
+                     "    start metrics_helper\n",
+                     "on init\n    # ZRAM setup\n    write /sys/block/zram0/comp_algorithm lz4\n",
+                     "service vendor.dlkm_loader /vendor/bin/dlkm_loader\n"]:
+            self.assertIn(line, rc)
+        # A build that loads them another way is looked at before an image is made of it.
+        with self.assertRaisesRegex(ValueError, "zram"):
+            make_image.edit_cuttlefish_rc("on early-init\n    start vendor.dlkm_loader\n")
+        # The modules the kernel's command line names are loaded by a script of their own.
+        self.assertTrue(make_image.removed("SYSTEM/etc/init/kcmdlinemodprobe.rc"))
+        # The kernel takes none: it is made from tinyconfig, which has no loadable modules, and
+        # neither list of options turns them on.
+        repository = Path(make_image.__file__).resolve().parents[4]
+        core = repository / "dsx" / "kernel" / "linux"
+        self.assertIn(" tinyconfig hosted.config", (core / "build.sh").read_text())
+        for options in [core / "arch" / "hosted" / "configs" / "hosted.config",
+                        repository / "dsa" / "kernel" / "hosted.config"]:
+            self.assertNotIn("CONFIG_MODULES=y", options.read_text())
+
+    def test_nfr4_modify_takes_the_module_loads_out_of_the_vendor_image(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "target-files.zip"
+            with zipfile.ZipFile(source, "w") as archive:
+                archive.writestr(make_image.CUTTLEFISH_RC, self.CUTTLEFISH_RC)
+                archive.writestr("SYSTEM/etc/init/kcmdlinemodprobe.rc", "on early-init\n")
+            modified = Path(tmp) / "modified.zip"
+            make_image.modify(source, modified)
+            with zipfile.ZipFile(modified) as archive:
+                self.assertEqual(archive.read(make_image.CUTTLEFISH_RC).decode(),
+                                 make_image.edit_cuttlefish_rc(self.CUTTLEFISH_RC))
+                self.assertNotIn("SYSTEM/etc/init/kcmdlinemodprobe.rc", archive.namelist())
+
     def test_pr3_graphics_clients_can_open_the_drm_card_minigbm_uses(self):
         # Every process that maps a graphics buffer runs minigbm's mapper, which opens the
         # vkms card. Labelled graphics_device, as Cuttlefish labels its composer's cards,

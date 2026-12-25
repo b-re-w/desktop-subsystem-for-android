@@ -406,6 +406,9 @@ aapt2 from the Android SDK's build-tools for the system screen overlays.
   the policy before anything is installed. `check-image.py` checks both.
 - Cuttlefish's `seriallogging.rc` is removed. Its logger writes to a virtio console Hyper-V
   does not have, and init would restart it every five seconds for as long as the guest runs.
+- Nothing loads kernel modules: `kcmdlinemodprobe.rc` is removed, and Cuttlefish's
+  `init.cutf_cvm.rc` keeps everything but its module loads. The guest's kernel has everything built
+  in and takes none, and init waited for each of them at every start.
 - `sepolicy/memory.cil` lets the audio HAL and the software codecs share memory through
   memfds. Refused, each falls back to an ashmem device the kernel does not have, and audio
   policy never starts. It also lets the media services' memfds reach apps and each other: an audio
