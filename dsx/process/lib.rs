@@ -38,6 +38,8 @@
 //! - [`programs`]: the kernel's program and the program of a guest process, as a subsystem
 //!   ships them under its own names.
 //! - [`link_listener`]: the place where a program of the host answers the guest.
+//! - `pseudo_console` (Windows): the console of a host program that a guest's program runs, whose
+//!   terminal is the guest's.
 //! - `registers`: a guest thread's registers on the processor this is built for, as the kernel
 //!   keeps them and as its compartment, or its own host process, does.
 //! - [`session`]: a guest's session as the host sees it: its states and the rules that move it
@@ -203,6 +205,9 @@ pub mod programs;
     all(target_os = "macos", target_arch = "aarch64")
 ))]
 mod proxy;
+#[cfg(windows)]
+#[path = "pseudo_console.mingw.rs"]
+pub mod pseudo_console;
 #[cfg(all(
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64"),
