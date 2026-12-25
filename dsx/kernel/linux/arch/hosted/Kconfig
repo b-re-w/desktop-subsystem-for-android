@@ -240,14 +240,17 @@ config HOSTED_TEST_BPF
 	  kernel that is made to be tested.
 
 config HOSTED_TEST_MEMORY
-	bool "Test that the records of free memory go back to the host"
-	depends on PAGE_REPORTING
+	bool "Test the kernel's memory as it starts"
+	depends on PAGE_REPORTING && BUFFER_HEAD
 	help
 	  Checks, once as the kernel starts, that it has all its memory from the start, that
-	  the records of a free block go back to the host, and that an allocation which needs the
+	  the records of a free block go back to the host, that each block of a disk read into a
+	  folio of any size is in the page it belongs to, and that an allocation which needs the
 	  free blocks the host is being told of waits for them and gets them. Has the host refuse
 	  memory, and checks that no refused page leaves the allocator and that the program which
-	  is needed least is ended when nothing else helps. For a kernel that is made to be tested.
+	  is needed least is ended when nothing else helps. A kernel with this can be told to start
+	  in memory that begins at a wrong place (hosted_folio.astray), where the read into a folio
+	  has to fail. For a kernel that is made to be tested.
 
 config HOSTED_TEST_PRESSURE
 	bool "Let a program wait as for memory"

@@ -1830,6 +1830,13 @@ jobs:
             tail -n 24 "$RUNNER_TEMP/tests.txt"
             exit 1
           fi
+          # Each block of a disk is read into the page of a folio it belongs to, for every size.
+          if ! grep -a "hosted_folio: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "a block of a disk was read into the wrong page of its folio" >&2
+            grep -a "hosted_folio\|hosted: the kernel's memory does not begin" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
           # An allocation that needs the free blocks the host is being told of waits for them and
           # gets them, instead of the kernel being out of memory with most of it free.
           grep -a "hosted_report: " "$RUNNER_TEMP/tests.txt" || true
@@ -1861,6 +1868,12 @@ jobs:
             tail -n 24 "$RUNNER_TEMP/tests.txt"
             exit 1
           fi
+
+      # The same kernel in memory that begins off its place finds the blocks in wrong pages: the
+      # test above would see a host that puts the memory there.
+      - name: See the read into a folio fail in memory that begins at a wrong place
+        working-directory: dsx
+        run: bash ../.github/scripts/kernel/astray-folio.sh "../.github/scripts/kernel/timed.sh 120" target/debug/dsx-process-kernel.exe ../.scratch/kernel-core/out-tests/vmlinux
 
       # The programs and test executables that the build linked are made again by the next run
       # in seconds and are the large part of the folder; the compiled dependencies stay.
