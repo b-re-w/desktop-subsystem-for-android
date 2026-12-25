@@ -15,6 +15,19 @@ use std::time::Instant;
 /// told of, and the one the renderer writes.
 pub const SLOTS: usize = 3;
 
+/// The ID of the surface made for `slot` of a task when `made` counts the surfaces made: it
+/// says which slot the surface is in, so the window host knows which surface it replaces.
+pub fn surface_id(made: u64, slot: usize) -> u64 {
+    made * SLOTS as u64 + slot as u64
+}
+
+/// Whether surface `id` took the place of the same task's surface `older`: it was made later,
+/// for the same slot. The window host lets go of `older` then, and of no other surface: the
+/// ones in the other slots still take frames, however long ago they were made.
+pub fn replaces(id: u64, older: u64) -> bool {
+    id > older && id % SLOTS as u64 == older % SLOTS as u64
+}
+
 /// How long a window host may take to show a frame before the next one goes without its
 /// answer: the same on every host.
 pub use crate::compositor::window_sizing::PRESENT_WAIT;
@@ -325,6 +338,22 @@ mod tests {
         assert_ne!(third, first);
         assert_ne!(third, second);
         assert!(third < SLOTS);
+    }
+
+    #[test]
+    fn fr58_every_surface_that_takes_frames_stays_with_the_window_host() {
+        // The three slots' surfaces, then slot 1's made again twice (its waiting frame was
+        // replaced by one of another kind each time): slot 0's is the oldest and still in use.
+        let made = [(1, 0), (2, 1), (3, 2), (4, 1), (5, 1)];
+        let mut kept: Vec<u64> = Vec::new();
+        for (count, slot) in made {
+            let id = surface_id(count, slot);
+            kept.retain(|older| !replaces(id, *older));
+            kept.push(id);
+        }
+        assert_eq!(kept, [surface_id(1, 0), surface_id(3, 2), surface_id(5, 1)]);
+        // One that comes late does not take the place of the one made after it.
+        assert!(!replaces(surface_id(2, 1), surface_id(5, 1)));
     }
 
     #[test]

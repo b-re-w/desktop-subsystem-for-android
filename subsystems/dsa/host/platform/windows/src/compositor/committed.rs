@@ -1,5 +1,4 @@
-//! Where the window manager's committed memory goes, by owner, and giving back the heap
-//! memory nothing uses.
+//! Where the window manager's committed memory goes, by owner.
 //!
 //! Task Manager shows a process's private commit as one number. To say whose it is, the window
 //! manager walks its own address space: every committed private page, split into the default
@@ -16,13 +15,13 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use dsa_host_core::memory::{CommittedMemory, FloorMemory, HeapUse};
+use dsx_base::heap;
 use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::System::LibraryLoader::GetModuleFileNameW;
 use windows_sys::Win32::System::Memory::{
-    GetProcessHeap, GetProcessHeaps, HeapCompact, HeapSummary, VirtualQuery, HEAP_SUMMARY,
-    MEMORY_BASIC_INFORMATION, MEM_COMMIT, MEM_IMAGE, MEM_PRIVATE, PAGE_EXECUTE_READWRITE,
-    PAGE_EXECUTE_WRITECOPY, PAGE_GUARD, PAGE_NOCACHE, PAGE_READWRITE, PAGE_WRITECOMBINE,
-    PAGE_WRITECOPY,
+    GetProcessHeap, GetProcessHeaps, VirtualQuery, MEMORY_BASIC_INFORMATION, MEM_COMMIT, MEM_IMAGE,
+    MEM_PRIVATE, PAGE_EXECUTE_READWRITE, PAGE_EXECUTE_WRITECOPY, PAGE_GUARD, PAGE_NOCACHE,
+    PAGE_READWRITE, PAGE_WRITECOMBINE, PAGE_WRITECOPY,
 };
 
 /// How many of the largest private allocations a breakdown names.
@@ -91,51 +90,17 @@ fn heaps() -> Vec<HANDLE> {
     }
 }
 
-/// Gives back the free memory of the process's default heap, where the window manager's own
-/// allocations live: a heap keeps freed blocks committed for the next allocation, and
-/// compacting it decommits what is free. The other heaps are left alone: a library may have
-/// made its heap without locking (HEAP_NO_SERIALIZE), and compacting or reading such a heap
-/// while its owner allocates from it corrupts it.
-pub fn compact_heaps() {
-    // SAFETY: the default heap always serializes its callers, so compacting takes its lock
-    // like any allocation does.
-    unsafe {
-        HeapCompact(GetProcessHeap(), 0);
-    }
-}
-
-/// How much one heap has committed, in bytes.
-fn heap_committed(heap: HANDLE) -> u64 {
-    // SAFETY: a summary of the documented size for a heap of this process.
-    unsafe {
-        let mut summary: HEAP_SUMMARY = std::mem::zeroed();
-        summary.cb = std::mem::size_of::<HEAP_SUMMARY>() as u32;
-        if HeapSummary(heap, 0, &mut summary) == 0 {
-            return 0;
-        }
-        summary.cbCommitted as u64
-    }
-}
-
 /// What the default heap has handed out and what it keeps free but committed, from its
 /// summary. A walk of the heap block by block would say more, but it holds the heap's lock for
 /// tens of milliseconds in a heap of tens of MiB, and every thread that allocates (the
 /// renderer's stream decoders, the window manager's frame path) would wait for it.
 fn default_heap_use() -> Option<HeapUse> {
-    // SAFETY: a summary of the documented size for the default heap, which serializes its
-    // callers.
-    unsafe {
-        let mut summary: HEAP_SUMMARY = std::mem::zeroed();
-        summary.cb = std::mem::size_of::<HEAP_SUMMARY>() as u32;
-        if HeapSummary(GetProcessHeap(), 0, &mut summary) == 0 {
-            return None;
-        }
-        let allocated = summary.cbAllocated as u64;
-        let committed = summary.cbCommitted as u64;
-        Some(HeapUse {
-            busy_kb: allocated / 1024,
-            free_kb: committed.saturating_sub(allocated) / 1024,
-        })
+    match heap::takes() {
+        (0, 0) => None,
+        (allocated, committed) => Some(HeapUse {
+            busy_kb: allocated as u64 / 1024,
+            free_kb: committed.saturating_sub(allocated) as u64 / 1024,
+        }),
     }
 }
 
@@ -179,8 +144,8 @@ fn walk() -> (u64, u64, Vec<u64>) {
 /// the caller, which reads them anyway.
 pub fn breakdown(private_kb: Option<u64>, gpu: (Option<u64>, Option<u64>)) -> CommittedMemory {
     let all = heaps();
-    let process_heap = all.first().map_or(0, |heap| heap_committed(*heap));
-    // Other heaps may not lock (see compact_heaps), so they are counted, not read; their
+    let process_heap = heap::committed();
+    // Other heaps may not lock (see `heap::compact`), so they are counted, not read; their
     // pages are among what was allocated directly.
     let other_heaps = 0u64;
     let (walked, gpu_mapped, largest) = walk();
@@ -234,7 +199,7 @@ fn module_name(base: usize) -> Option<String> {
 /// is mostly the Vulkan driver's and gfxstream's. `private_kb` comes from the caller.
 pub fn floor(private_kb: Option<u64>) -> FloorMemory {
     let all = heaps();
-    let process_heap = all.first().map_or(0, |heap| heap_committed(*heap));
+    let process_heap = heap::committed();
     let mut total = 0u64;
     let mut gpu = 0u64;
     // Each private allocation's committed bytes, and whether it has a guard page.
@@ -352,7 +317,7 @@ mod tests {
         assert!(found.walked_private_kb >= found.direct_kb, "{found:?}");
         assert!(block.iter().all(|byte| *byte == 1));
         drop(block);
-        compact_heaps();
+        heap::compact();
     }
 
     #[test]
@@ -380,7 +345,7 @@ mod tests {
             })
             .collect();
         for _ in 0..200 {
-            compact_heaps();
+            heap::compact();
             let found = breakdown(None, (None, None));
             assert!(found.walked_private_kb > 0);
         }

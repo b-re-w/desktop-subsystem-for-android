@@ -12,6 +12,9 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::sync::Arc;
 
+#[path = "wireless.linux.rs"]
+pub mod wireless;
+
 type Changed = Box<dyn Fn() + Send + Sync>;
 
 /// The kinds of messages and the flags of rtnetlink (`linux/rtnetlink.h`, `linux/netlink.h`).
@@ -57,9 +60,14 @@ const ROUTE: usize = 12;
 
 /// A routing socket of this process's, which waits in calls unless `at_once`.
 fn routing(groups: u32, at_once: bool) -> io::Result<OwnedFd> {
+    netlink(libc::NETLINK_ROUTE, groups, at_once)
+}
+
+/// A socket to the part of the kernel that `protocol` names, as [`routing`] makes its own.
+fn netlink(protocol: libc::c_int, groups: u32, at_once: bool) -> io::Result<OwnedFd> {
     let kind = libc::SOCK_RAW | libc::SOCK_CLOEXEC | if at_once { libc::SOCK_NONBLOCK } else { 0 };
     // SAFETY: plain values.
-    let fd = unsafe { libc::socket(libc::AF_NETLINK, kind, libc::NETLINK_ROUTE) };
+    let fd = unsafe { libc::socket(libc::AF_NETLINK, kind, protocol) };
     if fd == -1 {
         return Err(io::Error::last_os_error());
     }
@@ -128,12 +136,25 @@ fn heard(watch: &Arc<crate::links::host::Watch>, changed: Arc<Changed>) -> io::R
 
 /// The messages Linux answers a dump of `kind` with, each its kind and what follows its header.
 fn dump(fd: RawFd, kind: u16, body: usize, sequence: u32) -> io::Result<Vec<(u16, Vec<u8>)>> {
-    let length = MESSAGE + body;
-    let mut request = vec![0u8; length];
+    ask(fd, kind, NLM_F_DUMP, &vec![0; body], sequence)
+}
+
+/// The messages Linux answers a request of `kind` with, which has `flags` and `body`: up to the
+/// end of a dump, or to the word that the request was done, which `NLM_F_ACK` asks for.
+fn ask(
+    fd: RawFd,
+    kind: u16,
+    flags: u16,
+    body: &[u8],
+    sequence: u32,
+) -> io::Result<Vec<(u16, Vec<u8>)>> {
+    let length = MESSAGE + body.len();
+    let mut request = vec![0u8; MESSAGE];
     request[..4].copy_from_slice(&(length as u32).to_ne_bytes());
     request[4..6].copy_from_slice(&kind.to_ne_bytes());
-    request[6..8].copy_from_slice(&(NLM_F_REQUEST | NLM_F_DUMP).to_ne_bytes());
+    request[6..8].copy_from_slice(&(NLM_F_REQUEST | flags).to_ne_bytes());
     request[8..12].copy_from_slice(&sequence.to_ne_bytes());
+    request.extend_from_slice(body);
     // SAFETY: the request is as long as is said; the kernel is its address.
     checked(unsafe { libc::send(fd, request.as_ptr().cast(), length, 0) })
         .map_err(io::Error::from_raw_os_error)?;
@@ -156,6 +177,7 @@ fn dump(fd: RawFd, kind: u16, body: usize, sequence: u32) -> io::Result<Vec<(u16
                     if error != 0 {
                         return Err(io::Error::from_raw_os_error(-error));
                     }
+                    return Ok(found);
                 }
                 kind => found.push((kind, body.to_vec())),
             }
@@ -268,6 +290,21 @@ fn default_route(body: &[u8]) -> Option<(u32, Option<IpAddr>, u32)> {
     ))
 }
 
+/// The address a message is about, on this side.
+fn local(found: &HashMap<u16, &[u8]>) -> Option<IpAddr> {
+    // IPv4 names this side as the local address; IPv6 has only the one.
+    ip(found.get(&IFA_LOCAL).or(found.get(&IFA_ADDRESS))?)
+}
+
+pub(super) fn own_addresses() -> io::Result<Vec<IpAddr>> {
+    let fd = routing(0, false)?;
+    Ok(dump(fd.as_raw_fd(), RTM_GETADDR, ADDRESS, 1)?
+        .into_iter()
+        .filter(|(kind, _)| *kind == RTM_NEWADDR)
+        .filter_map(|(_, body)| local(&attributes(&body, ADDRESS)))
+        .collect())
+}
+
 /// An address of a network: the address, how long its prefix is, its network, and what Linux
 /// says of it. `None` for one that programs cannot use yet, or never.
 fn address(body: &[u8]) -> Option<(IpAddr, u8, u32, u32)> {
@@ -279,9 +316,7 @@ fn address(body: &[u8]) -> Option<(IpAddr, u8, u32, u32)> {
     if flags & (IFA_F_TENTATIVE | IFA_F_DADFAILED) != 0 {
         return None;
     }
-    // IPv4 names this side as the local address; IPv6 has only the one.
-    let at = found.get(&IFA_LOCAL).or(found.get(&IFA_ADDRESS))?;
-    Some((ip(at)?, prefix, index, flags))
+    Some((local(&found)?, prefix, index, flags))
 }
 
 pub(super) fn now() -> io::Result<Vec<Network>> {

@@ -1,12 +1,18 @@
 # SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
 obj-$(CONFIG_NET) += link.o graphics_memory.o
-obj-$(CONFIG_INET) += socket.o datagram.o echo.o groups.o names.o network.o packet.o
+obj-$(CONFIG_INET) += socket.o datagram.o echo.o groups.o names.o network.o packet.o \
+			forward.o forward_tcp.o
 obj-$(CONFIG_INET_DIAG) += diag.o
 obj-$(CONFIG_HOSTED_TEST_BPF) += bpf_test.o
 # Maps of BPF's that take memory for what is in them.
 ifdef CONFIG_BPF_SYSCALL
 obj-y += bpf_maps.o
 obj-$(CONFIG_HOSTED_TEST_BPF) += bpf_maps_test.o
+endif
+# Counters of a firewall's rules that take memory for the rules there are.
+ifdef CONFIG_NETFILTER_XTABLES
+obj-y += counters.o
+obj-$(CONFIG_HOSTED_TEST_MEMORY) += counters_test.o
 endif
 # BPF's programs as code of the host's processor.
 ifdef CONFIG_BPF_JIT

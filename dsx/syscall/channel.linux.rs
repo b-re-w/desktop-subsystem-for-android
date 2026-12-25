@@ -8,15 +8,13 @@ use std::os::fd::IntoRawFd;
 use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 use std::time::Duration;
 
-/// A page, and one more for the counts of a build that has them.
-const LEN: usize = if cfg!(feature = "counts") { 8192 } else { 4096 };
+const LEN: usize = crate::pass::CHANNEL_LEN;
 const _: () = assert!(std::mem::size_of::<Slot>() <= LEN);
 
 /// The descriptor a channel has no use for in its handles: one file is all it needs.
 const NONE: usize = usize::MAX;
 
 /// The host's clock, which both processes of a channel read alike, in nanoseconds.
-#[cfg(feature = "counts")]
 pub(crate) fn now() -> u64 {
     let mut now = libc::timespec {
         tv_sec: 0,
@@ -44,6 +42,13 @@ pub(crate) fn processor() -> usize {
     unsafe { libc::syscall(libc::SYS_getcpu, &mut processor, none, none) };
     processor as usize
 }
+
+/// Whether one call of the host's wakes the other side and has this one sleep. The futex has no such
+/// call: a wake and a wait are two, and the woken thread may be given any processor.
+pub(crate) const HANDS_OVER: bool = false;
+
+/// Whether the kernel lets a thread go while its code runs ([`super::Channel::let_go`]).
+pub(crate) const LETS_GO: bool = true;
 
 /// The nanoseconds the calling thread has run until now, to the moment. It is asked with a call that
 /// needs nothing of the C library's.
@@ -113,7 +118,8 @@ impl Shared {
     ///
     /// # Safety
     ///
-    /// As [`Shared::open`]; the page at `at` is the caller's to replace.
+    /// As [`Shared::open`]; the [`crate::pass::CHANNEL_LEN`] bytes at `at` are the caller's to
+    /// replace.
     pub(crate) unsafe fn open_at(handles: [usize; 3], at: Option<u64>) -> Result<Self> {
         let file = handles[0] as libc::c_int;
         let (address, fixed) = match at {
@@ -196,6 +202,12 @@ impl Shared {
         }
     }
 
+    /// [`Shared::wake`] of the other side, and then [`Shared::sleep`] as `side`.
+    pub(crate) fn hand_over(&self, side: Side, most: Option<Duration>) -> bool {
+        self.wake(side.other());
+        self.sleep(side, most)
+    }
+
     /// Sleeps until `side` is woken, or for `most` if that is shorter. Returns whether it was
     /// woken.
     pub(crate) fn sleep(&self, side: Side, most: Option<Duration>) -> bool {
@@ -244,18 +256,20 @@ impl Drop for Shared {
 }
 
 impl super::Channel {
-    /// [`super::Channel::open`] with the channel's page exactly at `at`, in place of what is
+    /// [`super::Channel::open`] with the channel's memory exactly at `at`, in place of what is
     /// there, which keeps an empty mapping when the channel goes: the host process of a guest
     /// process keeps everything of its own among its pages of the host.
     ///
     /// # Safety
     ///
-    /// As [`super::Channel::open`]; the page at `at` is the caller's to replace.
+    /// As [`super::Channel::open`]; the [`crate::pass::CHANNEL_LEN`] bytes at `at` are the caller's to
+    /// replace.
     pub unsafe fn open_at(handles: [usize; 3], spin: Duration, at: u64) -> std::io::Result<Self> {
         Ok(Self {
             // SAFETY: the caller's contract.
             shared: unsafe { Shared::open_at(handles, Some(at))? },
             spin,
+            pace: super::Pace::default(),
         })
     }
 }

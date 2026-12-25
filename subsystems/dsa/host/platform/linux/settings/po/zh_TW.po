@@ -534,8 +534,8 @@ msgstr "{0} 未傳送到 Android。{1}"
 msgid "State"
 msgstr "狀態"
 
-msgid "Desktop Subsystem for Android™ runs Android in its own lightweight virtual machine and shows each app in its own window."
-msgstr "Desktop Subsystem for Android™ 在專屬的輕量虛擬機器中執行 Android，並將每個應用程式顯示在各自的視窗中。"
+msgid "Desktop Subsystem for Android™ runs Android's kernel as a program of this computer and shows each app in its own window."
+msgstr "Desktop Subsystem for Android™ 將 Android 的核心作為這台電腦的程式執行，並在各自的視窗中顯示每個 App。"
 
 msgid "Android"
 msgstr "Android"
@@ -1064,6 +1064,42 @@ msgstr "DNS"
 
 msgid "Ports apps are listening on"
 msgstr "應用程式正在接聽的連接埠"
+
+msgid "Programs outside Android reach an open port at localhost. Each port is closed until you open it, and your choice is kept until the app is uninstalled. Closing a port refuses new connections; connections that are already open go on."
+msgstr "Android 以外的程式可以透過 localhost 連到已開啟的連接埠。每個連接埠在您開啟之前都是關閉的，您的選擇會保留到解除安裝該應用程式為止。關閉連接埠後會拒絕新連線，已建立的連線會繼續。"
+
+msgid "No app listens on a port now."
+msgstr "目前沒有應用程式在接聽連接埠。"
+
+msgid "{0}, port {1}"
+msgstr "{0}，連接埠 {1}"
+
+msgid "Unknown Android program"
+msgstr "未知的 Android 程式"
+
+msgid "Open at {0}"
+msgstr "已在 {0} 開啟"
+
+msgid "Closed"
+msgstr "已關閉"
+
+msgid "Not open: something else uses {0}. Choose another port."
+msgstr "未開啟：{0} 已被使用。請選擇其他連接埠。"
+
+msgid "Opens at {0} when the app listens again"
+msgstr "應用程式再次接聽時會在 {0} 開啟"
+
+msgid "The app does not listen at localhost, so this port cannot be opened."
+msgstr "此應用程式沒有在 localhost 上接聽，因此無法開啟此連接埠。"
+
+msgid "It is not known which app this is, so its port cannot be opened."
+msgstr "無法得知這是哪個應用程式，因此無法開啟其連接埠。"
+
+msgid "The switch is for all of these apps, as they share one Android user."
+msgstr "這些應用程式共用一個 Android 使用者，因此開關會套用到所有這些應用程式。"
+
+msgid "Port at localhost"
+msgstr "localhost 上的連接埠"
 
 msgid "Restart Android to apply"
 msgstr "請重新啟動 Android 以套用"

@@ -6,19 +6,20 @@
  * computer counts it as that process's and has it back as soon as it is free. The kernel hands
  * out, maps and frees such a page as any other, and the bytes stay where they are when it can:
  * its copies from and to a process (uaccess.c) are done by the host in that process's memory,
- * and a copy that a process gets of a page it writes to (copy_user_highpage) is put there.
+ * and a copy that a process gets of a page it writes to (hosted_page_copied()) is put there.
  * Where the kernel itself touches the bytes it has them brought into its memory first, and
  * they stay there: a page it takes hold of to read or write later (flush_anon_page). A copy of
- * a whole page that the kernel moves (copy_page) stays in the process's memory, and so does a
- * copy for a process that does not run (the child of a fork), which the host keeps for the
- * process until it starts when it has none yet. An atomic operation on a word of a process
+ * a whole page that the kernel moves stays in the process's memory, and so does a copy for
+ * another process than the one that runs, which the host keeps for the process until it starts
+ * when it has none yet. An atomic operation on a word of a process
  * (futexes) is done by the process's waiting thread, where the word is (uaccess.c), and so is
- * reading or writing another process's memory. A page the kernel pinned to use for longer
- * (process_vm_readv, a disk's transfer straight to a program, io_uring's buffers) goes back into
+ * reading or writing another process's memory (uaccess.c, process_vm.c). A page the kernel pinned
+ * to use for longer (a disk's transfer straight to a program, io_uring's buffers) goes back into
  * the process's memory once the last pin goes (see unpinned()), and so does one a plain
  * get_user_pages() took (see after_get()). A new page the kernel filled where it could not be
- * reached (a copy of a page of a host file, one that userfaultfd brings) goes there as it is
- * mapped (folio_add_new_anon_rmap). A page that a process lends the kernel that way again
+ * reached (a copy of a page of a host file) goes there as it is mapped
+ * (folio_add_new_anon_rmap), and what userfaultfd copies from another page of the process's stays
+ * there throughout (hosted_page_filled()). A page that a process lends the kernel that way again
  * and again stays in a piece of the kernel's memory that holds pages of that process alone (see
  * lent_again()). vmsplice copies what it is given rather than taking the program's pages into a
  * pipe.
@@ -32,6 +33,7 @@
 #include <linux/gfp.h>
 #include <linux/highmem.h>
 #include <linux/llist.h>
+#include <linux/log2.h>
 #include <linux/mempool.h>
 #include <linux/migrate.h>
 #include <linux/mm.h>
@@ -46,6 +48,7 @@
 #include <linux/sched.h>
 #include <linux/sched/mm.h>
 #include <linux/sched/signal.h>
+#include <linux/shmem_fs.h>
 #include <linux/slab.h>
 #include <linux/spinlock.h>
 #include <linux/splice.h>
@@ -53,6 +56,7 @@
 #include <linux/syscalls.h>
 #include <linux/task_work.h>
 #include <linux/uio.h>
+#include <linux/userfaultfd_k.h>
 #include <linux/workqueue.h>
 #include <linux/xarray.h>
 
@@ -60,6 +64,7 @@
 #include <asm/own.h>
 #include <asm/records.h>
 #include <asm/refused.h>
+#include <asm/spent.h>
 #include <asm/tlbflush.h>
 
 /*
@@ -171,6 +176,67 @@ static void clear_for_one(void *page)
 		clear_page(page);
 }
 
+/* Whether the host has memory behind the part of the kernel's that the page at `at` is in. */
+static bool part_ready(unsigned long at)
+{
+	const unsigned long *ready = hosted_host->memory_ready;
+
+	return !ready || test_bit(at >> HOSTED_READY_SHIFT, ready);
+}
+
+#ifdef CONFIG_HOSTED_TEST_MEMORY
+void hosted_own_test_new(void *page)
+{
+	clear_for_one(page);
+}
+#endif
+
+#ifdef CONFIG_HOSTED_X86_64
+/*
+ * Memory may come to be behind the part right after this looked, for a page beside this one. Nobody
+ * touches this one there, so it takes none then either.
+ */
+static bool fresh(const struct hosted_owner *owner, unsigned long at, unsigned long said)
+{
+	return READ_ONCE(owner->space) == HOSTED_PAGE_NEW && !(said & HOSTED_PAGE_DOUBLE) &&
+	       ((said & HOSTED_PAGE_EMPTY) || !part_ready(at));
+}
+
+/* The page is in a program's tables, so the entry is there for as long as those are held. */
+bool hosted_page_fresh(unsigned long at)
+{
+	struct hosted_owner *owner = owner_of(at);
+
+	return owner && fresh(owner, at, READ_ONCE(owner->guest));
+}
+
+/*
+ * The kernel's process may change the entry at the same moment. It writes both words of a new page's
+ * entry at once too, so one of the two is first and the other finds that the page is not new.
+ */
+bool hosted_page_goes(unsigned long at, unsigned long space, unsigned long guest)
+{
+	struct hosted_owner *owner = owner_of(at);
+	unsigned long said, says, had_space, had_guest;
+
+	if (!owner)
+		return false;
+	said = READ_ONCE(owner->guest);
+	if (!fresh(owner, at, said))
+		return false;
+	says = guest | (said & ~PAGE_MASK);
+	had_space = HOSTED_PAGE_NEW;
+	had_guest = said;
+	asm volatile("lock cmpxchg16b %0 # kept: twice"
+		     : "+m" (*owner), "+a" (had_space), "+d" (had_guest)
+		     : "b" (space), "c" (says)
+		     : "cc", "memory");
+	/* Done twice, the second finds what the first wrote. */
+	return (had_space == HOSTED_PAGE_NEW && had_guest == said) ||
+	       (had_space == space && had_guest == says);
+}
+#endif
+
 unsigned long hosted_owners_there(void)
 {
 	unsigned long at, there = 0;
@@ -201,15 +267,33 @@ bool hosted_page_elsewhere_for(const void *page, struct mm_struct *mm)
 {
 	unsigned long space = space_of(__pa(page));
 
-	return space && space != mm->context.space;
+	/* The host counts from 0, and the kernel's numbers for the same spaces are one higher. */
+	return space && (!mm->context.space || space != mm->context.space - 1);
 }
 
-/* Whether the host has memory behind the part of the kernel's that the page at `at` is in. */
-static bool part_ready(unsigned long at)
+bool hosted_page_lost(const void *page)
 {
-	const unsigned long *ready = hosted_host->memory_ready;
+	return space_of(__pa(page)) == HOSTED_PAGE_LOST;
+}
 
-	return !ready || test_bit(at >> HOSTED_READY_SHIFT, ready);
+void hosted_page_found(const void *page)
+{
+	struct hosted_owner *owner;
+
+	rcu_read_lock();
+	owner = owner_of(__pa(page));
+	/* Whoever sees it finds the bytes in the page. */
+	if (owner)
+		cmpxchg_release(&owner->space, HOSTED_PAGE_LOST, 0);
+	rcu_read_unlock();
+}
+
+int hosted_page_again(const void *page)
+{
+	if (!hosted_page_lost(page))
+		return 0;
+	/* What a program had for itself is nowhere else. */
+	return PageAnon(virt_to_page(page)) ? -EIO : hosted_data_again(page);
 }
 
 /*
@@ -226,17 +310,31 @@ void hosted_clear_page(void *page)
 }
 EXPORT_SYMBOL(hosted_clear_page);
 
+static atomic_long_t again = ATOMIC_LONG_INIT(0);
+
+unsigned long hosted_pieces_again(void)
+{
+	return atomic_long_read(&again);
+}
+
 /* Has the bytes of the page at `page` be in the kernel's memory, for good. */
 bool hosted_page_bring(const void *page)
 {
 	unsigned long at = __pa(page) & PAGE_MASK;
+	u64 since;
 
 	if (!space_of(at))
 		return true;
-	if (!part_ready(at) && !hosted_commit(at, PAGE_SIZE))
-		return false;
+	if (!part_ready(at)) {
+		if (!hosted_commit(at, PAGE_SIZE))
+			return false;
+		atomic_long_inc(&again);
+	}
+	since = hosted_spent_now();
 	hosted_host->page_bring(at, current->thread.guest);
-	return true;
+	hosted_spent_did(HOSTED_SPENT_BROUGHT, since);
+	/* The piece may have been closed just before (away.c), and the host had no memory for it. */
+	return !hosted_page_elsewhere(page) || hosted_page_lost(page);
 }
 
 /* The same, and it waits for the host to have memory for them. */
@@ -258,9 +356,113 @@ void hosted_page_rest(const void *page)
 		hosted_host->page_rest(__pa(page) & PAGE_MASK, PAGE_SIZE);
 }
 
+/* The kernel takes hold of a page of a program's, to read or write it by its own address. */
 void flush_anon_page(struct vm_area_struct *vma, struct page *page, unsigned long address)
 {
 	hosted_page_here(page_to_virt(page));
+	/* Nobody asks here whether this worked: who takes such a page is refused it (pages_there()). */
+	hosted_page_again(page_to_virt(page));
+}
+
+/*
+ * Of `count` pages from `pages`, which the caller took hold of as they are a process's, how many it
+ * may have: those before the first whose bytes are lost, and -EFAULT when that is the first. The
+ * others are let go of. Without it a transfer to a disk, another process that reads this one's
+ * memory, or a driver would have zeros for what was there.
+ */
+static long pages_there(struct page **pages, long count, bool pinned)
+{
+	long there, at;
+
+	if (!pages)
+		return count;
+	for (there = 0; there < count; there++)
+		if (hosted_page_lost(page_to_virt(pages[there])))
+			break;
+	if (there >= count)
+		return count;
+	for (at = there; at < count; at++) {
+		if (pinned)
+			unpin_user_page(pages[at]);
+		else
+			put_page(pages[at]);
+	}
+	return there ?: -EFAULT;
+}
+
+/* Every way to take hold of a process's pages, as the linker sends the callers here (--wrap). */
+long __real_get_user_pages(unsigned long start, unsigned long count, unsigned int flags,
+		struct page **pages);
+long __wrap_get_user_pages(unsigned long start, unsigned long count, unsigned int flags,
+		struct page **pages);
+long __wrap_get_user_pages(unsigned long start, unsigned long count, unsigned int flags,
+		struct page **pages)
+{
+	return pages_there(pages, __real_get_user_pages(start, count, flags, pages), false);
+}
+
+long __real_get_user_pages_remote(struct mm_struct *mm, unsigned long start, unsigned long count,
+		unsigned int flags, struct page **pages, int *locked);
+long __wrap_get_user_pages_remote(struct mm_struct *mm, unsigned long start, unsigned long count,
+		unsigned int flags, struct page **pages, int *locked);
+long __wrap_get_user_pages_remote(struct mm_struct *mm, unsigned long start, unsigned long count,
+		unsigned int flags, struct page **pages, int *locked)
+{
+	return pages_there(pages, __real_get_user_pages_remote(mm, start, count, flags, pages, locked), false);
+}
+
+long __real_get_user_pages_unlocked(unsigned long start, unsigned long count, struct page **pages,
+		unsigned int flags);
+long __wrap_get_user_pages_unlocked(unsigned long start, unsigned long count, struct page **pages,
+		unsigned int flags);
+long __wrap_get_user_pages_unlocked(unsigned long start, unsigned long count, struct page **pages,
+		unsigned int flags)
+{
+	return pages_there(pages, __real_get_user_pages_unlocked(start, count, pages, flags), false);
+}
+
+int __real_get_user_pages_fast(unsigned long start, int count, unsigned int flags, struct page **pages);
+int __wrap_get_user_pages_fast(unsigned long start, int count, unsigned int flags, struct page **pages);
+int __wrap_get_user_pages_fast(unsigned long start, int count, unsigned int flags, struct page **pages)
+{
+	return pages_there(pages, __real_get_user_pages_fast(start, count, flags, pages), false);
+}
+
+long __real_pin_user_pages(unsigned long start, unsigned long count, unsigned int flags,
+		struct page **pages);
+long __wrap_pin_user_pages(unsigned long start, unsigned long count, unsigned int flags,
+		struct page **pages);
+long __wrap_pin_user_pages(unsigned long start, unsigned long count, unsigned int flags,
+		struct page **pages)
+{
+	return pages_there(pages, __real_pin_user_pages(start, count, flags, pages), true);
+}
+
+long __real_pin_user_pages_remote(struct mm_struct *mm, unsigned long start, unsigned long count,
+		unsigned int flags, struct page **pages, int *locked);
+long __wrap_pin_user_pages_remote(struct mm_struct *mm, unsigned long start, unsigned long count,
+		unsigned int flags, struct page **pages, int *locked);
+long __wrap_pin_user_pages_remote(struct mm_struct *mm, unsigned long start, unsigned long count,
+		unsigned int flags, struct page **pages, int *locked)
+{
+	return pages_there(pages, __real_pin_user_pages_remote(mm, start, count, flags, pages, locked), true);
+}
+
+long __real_pin_user_pages_unlocked(unsigned long start, unsigned long count, struct page **pages,
+		unsigned int flags);
+long __wrap_pin_user_pages_unlocked(unsigned long start, unsigned long count, struct page **pages,
+		unsigned int flags);
+long __wrap_pin_user_pages_unlocked(unsigned long start, unsigned long count, struct page **pages,
+		unsigned int flags)
+{
+	return pages_there(pages, __real_pin_user_pages_unlocked(start, count, pages, flags), true);
+}
+
+int __real_pin_user_pages_fast(unsigned long start, int count, unsigned int flags, struct page **pages);
+int __wrap_pin_user_pages_fast(unsigned long start, int count, unsigned int flags, struct page **pages);
+int __wrap_pin_user_pages_fast(unsigned long start, int count, unsigned int flags, struct page **pages)
+{
+	return pages_there(pages, __real_pin_user_pages_fast(start, count, flags, pages), true);
 }
 
 /*
@@ -281,6 +483,61 @@ static bool entries_ready(unsigned long at, unsigned long length)
 }
 
 /*
+ * The pages from `at` are taken from the allocator. Those that hold nothing in the kernel's memory do so
+ * still when a process alone is to have them (`left`), and the host does not let go of them once more
+ * as it puts them there. Any other may be written by its address from here on, and says only that it
+ * held nothing until now. A kernel that writes to each page as it is taken or freed knows of none.
+ */
+static void taken(unsigned long at, unsigned long length, bool left)
+{
+	bool written = want_init_on_alloc(0) || want_init_on_free() || page_poisoning_enabled_static();
+	unsigned long part = 1UL << hosted_host->page_owners_shift;
+	unsigned long end = at + length;
+
+	if (!hosted_host->page_owners || end > hosted_host->memory_size)
+		return;
+	while (at < end) {
+		unsigned long next = min(end, round_down(at, part) + part);
+		struct hosted_owner *owner = owner_of(at);
+
+		for (; owner && at < next; at += PAGE_SIZE, owner++) {
+			unsigned long said = READ_ONCE(owner->guest);
+			unsigned long says;
+
+			/* Most have neither mark, and nothing is written then. */
+			if (!(said & (HOSTED_PAGE_EMPTY | HOSTED_PAGE_UNWRITTEN)) || (left && !written))
+				continue;
+			do {
+				says = said & ~(HOSTED_PAGE_EMPTY | HOSTED_PAGE_UNWRITTEN);
+				if ((said & HOSTED_PAGE_EMPTY) && !written)
+					says |= HOSTED_PAGE_UNWRITTEN;
+			} while (!try_cmpxchg(&owner->guest, &said, says));
+		}
+		at = next;
+	}
+}
+
+/*
+ * Whether the new pages from `at` are for a process alone, so that the kernel is not to touch them.
+ */
+static bool left_alone(struct page *page, int order, unsigned long at, unsigned long length)
+{
+	/* What the allocation itself allocates, as it finds memory to free, is the kernel's. */
+	if (!in_task() || (current->flags & PF_MEMALLOC))
+		return false;
+	/*
+	 * Or a large folio for an anonymous mapping, which clear_user_highpage() leaves to the
+	 * process. What else a fault allocates (tables, the records of slab) is not movable, and
+	 * the kernel's.
+	 */
+	if (!current->thread.leaves_page &&
+	    !(order && current->thread.leaves_large &&
+	      is_migrate_movable(get_pageblock_migratetype(page))))
+		return false;
+	return entries_ready(at, length);
+}
+
+/*
  * Has the records of the pages say they are newly allocated, as their pages may have been given
  * back to the host while they were free (records.c), and has the host make the pages ready before
  * the kernel touches them. The host would do it on the touch as well, but it reports that on the
@@ -295,22 +552,12 @@ void arch_alloc_page(struct page *page, int order)
 	unsigned long at = page_to_pfn(page) << PAGE_SHIFT;
 	unsigned long length = PAGE_SIZE << order;
 	unsigned long part;
+	bool left;
 
 	hosted_records_ready(page, order);
-	if (!ready)
-		return;
-	/* What the allocation itself allocates, as it finds memory to free, is the kernel's. */
-	if (in_task() && current->thread.leaves_page && !(current->flags & PF_MEMALLOC) &&
-	    entries_ready(at, length))
-		return;
-	/*
-	 * A large folio for an anonymous mapping, which clear_user_highpage() leaves to the
-	 * process. What else a fault allocates (tables, the records of slab) is not movable, and
-	 * the kernel's.
-	 */
-	if (in_task() && order && current->thread.leaves_large &&
-	    !(current->flags & PF_MEMALLOC) &&
-	    is_migrate_movable(get_pageblock_migratetype(page)) && entries_ready(at, length))
+	left = left_alone(page, order, at, length);
+	taken(at, length, left);
+	if (!ready || left)
 		return;
 	for (part = at >> HOSTED_READY_SHIFT; part <= (at + length - 1) >> HOSTED_READY_SHIFT;
 	     part++) {
@@ -323,17 +570,51 @@ void arch_alloc_page(struct page *page, int order)
 }
 
 /*
+ * A new page for the run of pages that the task is bringing, one that lies beside the one before, or
+ * NULL when there is none. The host shows pages that lie side by side to the process with one call, and
+ * the kernel reaches them with one. The allocator gives them one by one in any order, and mostly the
+ * last one that came free first, so the run takes a block and splits it. It holds no more pages than
+ * the run still wants and `vma` has from `address` on, nobody waits for one, and what it does not use is
+ * free as the run ends.
+ */
+static struct page *page_of_run(struct hosted_run *run, const struct vm_area_struct *vma,
+				unsigned long address)
+{
+	unsigned long most = min3(run->wanted, HOSTED_RUN_BYTES >> PAGE_SHIFT,
+				  (vma->vm_end - address) >> PAGE_SHIFT);
+	unsigned int order = most > 1 ? ilog2(most) : 0;
+
+	if (run->wanted)
+		run->wanted--;
+	if (!run->left && order) {
+		run->pages = alloc_pages((GFP_TRANSHUGE_LIGHT | __GFP_CMA) & ~__GFP_COMP, order);
+		if (run->pages) {
+			split_page(run->pages, order);
+			run->left = 1UL << order;
+		}
+	}
+	if (!run->left)
+		return NULL;
+	run->left--;
+	return run->pages++;
+}
+
+/*
  * A page for a process alone, which reads as zeros. The kernel does not touch it, so nothing is
  * made ready for it: its bytes will be in the process's own memory, and the host would count
  * them twice.
  */
 struct folio *vma_alloc_zeroed_movable_folio(struct vm_area_struct *vma, unsigned long address)
 {
+	struct hosted_run *run = vma->vm_mm == current->mm ? current->thread.run : NULL;
 	bool leaves = hosted_host->page_owners;
+	struct page *page;
 	struct folio *folio;
 
 	current->thread.leaves_page = leaves;
-	folio = vma_alloc_folio(GFP_HIGHUSER_MOVABLE | __GFP_CMA, 0, vma, address);
+	page = run ? page_of_run(run, vma, address) : NULL;
+	folio = page ? page_folio(page) :
+		       vma_alloc_folio(GFP_HIGHUSER_MOVABLE | __GFP_CMA, 0, vma, address);
 	current->thread.leaves_page = false;
 	if (folio)
 		clear_for_one(folio_address(folio));
@@ -367,7 +648,6 @@ void arch_free_page(struct page *page, int order)
 	unsigned long part = 1UL << hosted_host->page_owners_shift;
 	unsigned long page_at;
 
-	hosted_views_freed(page, order);
 	/* A page given from a piece of a process's is freed alone, as it was given. */
 	if (!order)
 		own_page_freed(page_to_pfn(page));
@@ -424,6 +704,9 @@ static int hold_pages(struct holding *it, unsigned long pfn, unsigned long pages
 	struct page *page = pfn_to_page(pfn);
 
 	if (PageAnon(page) && !PageAnonExclusive(page)) {
+		/* The process does not have it either, and cannot get a copy. */
+		if (hosted_page_lost(page_to_virt(page)))
+			return 0;
 		it->shared = address;
 		return 1;
 	}
@@ -480,7 +763,10 @@ static int hold_all(struct mm_struct *mm)
 		from = it.shared;
 		/* The process gets a copy, or the page itself when nobody else has it any more. */
 		fault = vma ? handle_mm_fault(vma, from, FAULT_FLAG_UNSHARE, NULL) : VM_FAULT_SIGSEGV;
-		if (fault & VM_FAULT_ERROR) {
+		/* Its bytes went with the process that had them: it is passed over from here on. */
+		if (fault & VM_FAULT_HWPOISON) {
+			from += PAGE_SIZE;
+		} else if (fault & VM_FAULT_ERROR) {
 			error = vm_fault_to_errno(fault, 0);
 			break;
 		}
@@ -516,49 +802,108 @@ int hosted_space_held(void)
 }
 
 /*
- * A process wrote to a page it shares, or one it may only read, and gets a copy of its own. The
- * host puts the copy into that process's memory, where the process's own pages are, so the
- * kernel does not touch it: it would count twice and stay in the kernel's memory after the
- * process is gone. A copy for another process than the one that runs (as when a process forks)
- * is the kernel's to make.
+ * Who a page is copied for is known here and not where it is copied: the kernel copies with
+ * copy_mc_to_kernel() (hosted_copy_mc()), which is told of two addresses and nothing else. The
+ * linker sends every caller here (--wrap in the Makefile).
  */
-static void copy_for(struct page *to, struct page *from, struct vm_area_struct *vma)
-{
-	unsigned long thread = current->thread.guest;
-	unsigned long at = page_to_pfn(to) << PAGE_SHIFT;
-	unsigned long space = vma->vm_mm->context.space;
+vm_fault_t __real_handle_mm_fault(struct vm_area_struct *vma, unsigned long address,
+				  unsigned int flags, struct pt_regs *regs);
+vm_fault_t __wrap_handle_mm_fault(struct vm_area_struct *vma, unsigned long address,
+				  unsigned int flags, struct pt_regs *regs);
 
-	if (hosted_host->page_owners) {
-		if (thread && vma->vm_mm == current->mm &&
-		    hosted_host->page_copy(at, page_to_pfn(from) << PAGE_SHIFT, thread))
-			return;
-		if (vma->vm_mm != current->mm && space &&
-		    hosted_host->page_copy_for(at, page_to_pfn(from) << PAGE_SHIFT, space))
-			return;
-	}
-	hosted_copy_user_page(page_address(to), page_address(from));
-	/* A page of a host file, shown behind the memory: the host's cache has it without us. */
-	if (page_to_phys(from) >= hosted_host->memory_size)
-		hosted_host->file_rest(page_to_phys(from), PAGE_SIZE);
+vm_fault_t __wrap_handle_mm_fault(struct vm_area_struct *vma, unsigned long address,
+				  unsigned int flags, struct pt_regs *regs)
+{
+	struct vm_area_struct *before = current->thread.faulted;
+	vm_fault_t fault;
+
+	current->thread.faulted = vma;
+	fault = __real_handle_mm_fault(vma, address, flags, regs);
+	current->thread.faulted = before;
+	return fault;
 }
 
-void copy_user_highpage(struct page *to, struct page *from, unsigned long address,
-			struct vm_area_struct *vma)
+/*
+ * Has the host make the copy at `to` of the whole page at `from` in the memory of the process it is
+ * for, and leave what is copied where it is. False when it does not, and the kernel is to copy.
+ *
+ * A process that wrote to a page it shares, or to one it may only read, gets a copy of its own. The
+ * host puts it into that process's memory, where the process's own pages are, so the kernel does
+ * not touch it: it would count twice and stay in the kernel's memory after the process is gone. The
+ * page that is copied may be in a process's memory too, and is not brought from there for this. A
+ * page that the kernel moves is locked: a process's own stays in that process's memory, and the
+ * kernel only maps it. The copy of a large folio's page may be one that processes share, and is the
+ * kernel's to make, as is one that no fault is for (as when a process forks).
+ */
+bool hosted_page_copied(void *to, const void *from)
 {
-	copy_for(to, from, vma);
-	/* Whoever made the copy, the host or the kernel, read it here when it is shared. */
-	if (hosted_data_page(page_address(from)))
-		hosted_page_rest(page_address(from));
+	struct vm_area_struct *vma = current->thread.faulted;
+	unsigned long thread = current->thread.guest;
+	unsigned long at = __pa(to);
+	struct folio *folio;
+
+	/* The host has no way to read a page of its files where it shows one. */
+	if (!hosted_host->page_owners || max(at, __pa(from)) >= hosted_host->memory_size)
+		return false;
+	folio = virt_to_folio(to);
+	if (folio_test_locked(folio))
+		return hosted_page_elsewhere(from) && hosted_host->page_copy(at, __pa(from), 0);
+	if (!vma || folio_test_large(folio))
+		return false;
+	if (vma->vm_mm == current->mm)
+		return thread && hosted_host->page_copy(at, __pa(from), thread);
+	return vma->vm_mm->context.space &&
+	       hosted_host->page_copy_for(at, __pa(from), vma->vm_mm->context.space);
+}
+
+bool hosted_page_lost_too(void *to)
+{
+	unsigned long at = __pa(to);
+
+	/* The page a page is moved to is locked, as that one is, and nobody else's yet. */
+	if (!folio_test_locked(virt_to_folio(to)) || !entries_ready(at, PAGE_SIZE))
+		return false;
+	clear_page(to);
+	WRITE_ONCE(owner_of(at)->space, HOSTED_PAGE_LOST);
+	return true;
+}
+
+/*
+ * What splits a large folio of a process's looks for pages of it that are zeros, to have the
+ * process map the one page of zeros instead. The bytes of a page that is not in the kernel's memory
+ * are not looked at for that, and are taken for others: those of one that is lost most of all.
+ */
+int memcmp_pages(struct page *one, struct page *other)
+{
+	if (hosted_page_elsewhere(page_to_virt(one)) || hosted_page_elsewhere(page_to_virt(other)))
+		return 1;
+	return memcmp(page_to_virt(one), page_to_virt(other), PAGE_SIZE);
+}
+
+/*
+ * The page at `from` was copied for a process that writes to it. Whoever made the copy, the host or
+ * the kernel, read it here when it was not in a process's memory, and has no more use for it.
+ */
+void hosted_page_copied_from(const void *from)
+{
+	if (!current->thread.faulted)
+		return;
+	/* A page of a host file, shown behind the memory: the host's cache has it without us. */
+	if (__pa(from) >= hosted_host->memory_size)
+		hosted_host->file_rest(__pa(from), PAGE_SIZE);
+	else if (hosted_data_page(from))
+		hosted_page_rest(from);
 }
 
 /*
  * A new page is about to be mapped for the first time, in one process. What fills such a page
  * leaves it in the kernel's memory where the host cannot read what it is copied from (a page of a
- * host file) or where nothing says that it is for a process (what UFFDIO_COPY brings, and the
- * copies fs/dax.c and fs/pages.c make for a program that writes to a file's page of its own). All
- * of them are complete here and nobody else has them yet, so the host has the running process copy
- * its own into its memory, and the kernel's is free again. A page that is there already, or that
- * nobody wrote yet, stays as it is.
+ * host file) or where nothing says that it is for a process (the copies fs/dax.c and fs/pages.c
+ * make for a program that writes to a file's page of its own, and what UFFDIO_COPY brings of
+ * parts of two pages or of one that is in the kernel's memory itself). All of them are complete
+ * here and nobody else has them yet, so the host has the running process copy its own into its
+ * memory, and the kernel's is free again. A page that is there already, or that nobody wrote
+ * yet, stays as it is.
  */
 void __real_folio_add_new_anon_rmap(struct folio *folio, struct vm_area_struct *vma,
 				    unsigned long address, rmap_t flags);
@@ -570,12 +915,78 @@ void __wrap_folio_add_new_anon_rmap(struct folio *folio, struct vm_area_struct *
 {
 	unsigned long at = folio_pfn(folio) << PAGE_SHIFT;
 	unsigned long thread = current->thread.guest;
+	u64 since = hosted_spent_now();
 
 	/* Where the host does not, the page stays the kernel's, which is as right. */
 	if (hosted_host->page_owners && thread && vma->vm_mm == current->mm &&
-	    !folio_test_large(folio) && !hosted_page_elsewhere(folio_address(folio)))
-		hosted_host->page_copy(at, at, thread);
+	    !folio_test_large(folio) && !hosted_page_elsewhere(folio_address(folio)) &&
+	    hosted_host->page_copy(at, at, thread))
+		hosted_spent_did(HOSTED_SPENT_HOMED, since);
 	__real_folio_add_new_anon_rmap(folio, vma, address, flags);
+}
+
+#ifdef CONFIG_USERFAULTFD
+/*
+ * UFFDIO_COPY fills new pages of a process with others of it: a collector of garbage moves what it
+ * keeps with it, page after page. Upstream copies each into the new page here, and only then says
+ * that the page is a process's (__wrap_folio_add_new_anon_rmap()), so the bytes came out of the
+ * process's memory and went back there, and the kernel's page had to be made and given back for
+ * them. The host copies such a page from the one to the other while the task is in here.
+ */
+ssize_t __real_mfill_atomic_copy(struct userfaultfd_ctx *ctx, unsigned long dst_start,
+				 unsigned long src_start, unsigned long len, uffd_flags_t flags);
+ssize_t __wrap_mfill_atomic_copy(struct userfaultfd_ctx *ctx, unsigned long dst_start,
+				 unsigned long src_start, unsigned long len, uffd_flags_t flags);
+
+ssize_t __wrap_mfill_atomic_copy(struct userfaultfd_ctx *ctx, unsigned long dst_start,
+				 unsigned long src_start, unsigned long len, uffd_flags_t flags)
+{
+	ssize_t copied;
+
+	/* Another process may bring the pages: they are not in the memory of the one that runs. */
+	current->thread.fills_pages = hosted_host->page_owners && current->thread.guest &&
+				      ctx->mm == current->mm;
+	copied = __real_mfill_atomic_copy(ctx, dst_start, src_start, len, flags);
+	current->thread.fills_pages = false;
+	return copied;
+}
+
+#ifdef CONFIG_SHMEM
+/* A page of shared memory is no process's own. */
+int __real_shmem_mfill_atomic_pte(pmd_t *dst_pmd, struct vm_area_struct *dst_vma,
+				  unsigned long dst_addr, unsigned long src_addr,
+				  uffd_flags_t flags, struct folio **foliop);
+int __wrap_shmem_mfill_atomic_pte(pmd_t *dst_pmd, struct vm_area_struct *dst_vma,
+				  unsigned long dst_addr, unsigned long src_addr,
+				  uffd_flags_t flags, struct folio **foliop);
+
+int __wrap_shmem_mfill_atomic_pte(pmd_t *dst_pmd, struct vm_area_struct *dst_vma,
+				  unsigned long dst_addr, unsigned long src_addr,
+				  uffd_flags_t flags, struct folio **foliop)
+{
+	bool fills = current->thread.fills_pages;
+	int error;
+
+	current->thread.fills_pages = false;
+	error = __real_shmem_mfill_atomic_pte(dst_pmd, dst_vma, dst_addr, src_addr, flags,
+					      foliop);
+	/*
+	 * One whose bytes could not be read here is read by the caller with the locks let go, and
+	 * is shared memory's still: the rest of the call copies as upstream does.
+	 */
+	current->thread.fills_pages = fills && error != -ENOENT;
+	return error;
+}
+#endif
+#endif
+
+bool hosted_page_filled(void *to, const void *from)
+{
+	/* An interrupt that reads the process's memory meanwhile reads it for itself. */
+	if (!current->thread.fills_pages || !in_task() || !PAGE_ALIGNED(to) ||
+	    !virt_addr_valid(to) || folio_test_large(virt_to_folio(to)))
+		return false;
+	return hosted_host->page_copy(__pa(to), __pa(from), current->thread.guest);
 }
 
 /*
@@ -589,7 +1000,10 @@ void hosted_copy_page(void *to, const void *from)
 	    hosted_host->page_copy(__pa(to), __pa(from), 0))
 		return;
 	hosted_page_here(from);
-	memcpy(to, from, PAGE_SIZE);
+	if (hosted_page_lost(from))
+		hosted_copy_user_page(to, from);
+	else
+		memcpy(to, from, PAGE_SIZE);
 }
 
 /*
@@ -1185,6 +1599,7 @@ static void own_piece_page_back(struct folio *folio)
 	clear_bit(PG_arch_1, &folio->flags.f);
 	/* A move may have copied into it before it failed; nobody else has it yet. */
 	untouched(pfn, 1);
+	taken(pfn << PAGE_SHIFT, PAGE_SIZE, false);
 	rcu_read_lock();
 	spin_lock_irqsave(&own_pieces_lock, flags);
 	piece = xa_load(&own_pieces, pfn >> PIECE_ORDER);
@@ -1719,7 +2134,7 @@ static void whose_page(struct whose *whose, unsigned long pfn)
 		return;
 	if (space == HOSTED_PAGE_NEW)
 		whose->fresh++;
-	else if (space)
+	else if (space && space != HOSTED_PAGE_LOST)
 		whose->own++;
 	else
 		whose->kernel++;

@@ -1,24 +1,20 @@
 //! The memory measurement's numbers, its report and its comparison with the recorded baseline.
 //!
-//! The boot check (`overlays.rs`) boots the image with Google Play, opens one app window,
-//! leaves it untouched for a minute and then reads the memory several times, as `dsa memory`
-//! reads it. This module turns those readings into the numbers every release shows:
+//! The check (`overlays.rs`) opens one app window on an Android with Google Play, leaves it
+//! untouched for a minute and then reads the memory several times, as `dsa memory` reads it.
+//! This module turns those readings into the numbers every release shows:
 //!
-//! - the host's total: the resident memory of every host process of the user's Android (the
-//!   VM's crosvm process, the window manager, the graphics renderer, the app windows) and of
-//!   the service, the number the one-app-window target is about;
-//! - the same in private memory, which on the VM counts all of the guest's memory it holds;
-//! - in the guest: what it uses, page cache, app memory, the kernel and the rest, zram, and what
-//!   its processes cost (resident plus their share of zram at the ratio zram measures, not the
-//!   size before compression), with Google Play services on a line of its own;
+//! - the host's total: what every host process of the user's Android (its kernel, its own
+//!   processes, the window manager, the graphics renderer, the app windows) and the service has
+//!   alone, and what they share, each page once: the number the one-app-window target is about;
+//! - of what is shared, the pages of files, which the host drops when it needs the room, and
+//!   what the guest's kernel holds of the host's memory and does not use;
+//! - in the guest, as its own kernel counts it: what it uses, page cache, app memory, the kernel
+//!   and the rest, and what its processes cost, with Google Play services on a line of its own;
 //! - the guest's PSS by process, as `dumpsys meminfo` lists it;
-//! - how much more the VM holds than the guest uses (resident and private), the memory the
-//!   guest has freed but the host has not yet taken back;
-//! - after the window has closed and the guest has had its idle reclaim and its zram writeback
-//!   ([`idle_report`]): the same numbers again, with what each writeback wrote and how the zram
-//!   store changed around it, read from the guest's log ([`writeback_runs`]).
+//! - after the window has closed and Android dozes ([`idle_report`]): the same numbers again.
 //!
-//! Each number is the median of the readings, so one reading taken during a reclaim does not
+//! Each number is the median of the readings, so one reading taken while an app works does not
 //! decide it. The check fails only on a large regression: a number more than a quarter above
 //! its baseline and more than 100 MiB above it. A number the baseline does not record yet is
 //! reported and never fails.
@@ -26,8 +22,6 @@
 #![allow(dead_code)]
 
 use dsa_host_core::memory::{HostRole, MemorySnapshot};
-
-pub mod direct_mapped;
 
 /// The recorded baseline the measurement is compared with, checked in beside this module.
 pub const BASELINE: &str = include_str!("baseline.json");
@@ -37,27 +31,27 @@ pub const BASELINE: &str = include_str!("baseline.json");
 pub const REGRESSION_SHARE: f64 = 0.25;
 pub const REGRESSION_MIB: u64 = 100;
 
-/// The service's own process, which the host's snapshot does not list: resident and private,
-/// in KiB.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct ServiceMemory {
-    pub resident_kb: u64,
-    pub private_kb: u64,
-}
-
 /// One reading's numbers, in KiB.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Reading {
+    /// What the processes have alone and what they share, together.
     pub host_total_kb: u64,
+    /// What each process has alone, over all of them.
     pub host_private_kb: u64,
-    pub vm_kb: u64,
-    pub vm_private_kb: u64,
+    /// What the processes share, each page once.
+    pub host_shared_kb: u64,
+    /// Of what is shared, the pages of files.
+    pub host_files_kb: u64,
+    /// Of what is shared, what the guest's kernel holds and does not use.
+    pub host_free_kb: u64,
+    pub kernel_kb: u64,
+    pub android_kb: u64,
+    pub android_processes: u64,
     pub window_manager_kb: u64,
     pub renderer_kb: u64,
     pub app_windows_kb: u64,
     pub app_windows: u64,
     pub service_kb: u64,
-    pub guest_total_kb: u64,
     pub guest_used_kb: u64,
     pub guest_cache_kb: u64,
     pub guest_anon_kb: u64,
@@ -66,55 +60,47 @@ pub struct Reading {
     pub kernel_stack_kb: u64,
     pub page_tables_kb: u64,
     pub vmalloc_kb: u64,
-    pub zram_used_kb: u64,
-    pub zram_stored_kb: u64,
-    /// What the guest's processes cost: resident plus their share of zram.
+    /// What the guest's processes cost, as the guest counts them.
     pub processes_kb: u64,
     /// The same for Google Play services' processes; 0 when none runs.
     pub google_play_kb: u64,
-    /// The guest's free memory, and the part of it free page reporting has handed back to the
-    /// host (0 when the guest's kernel does not say).
-    pub guest_free_kb: u64,
-    pub free_reported_kb: u64,
 }
 
-/// The numbers of one snapshot, with the service's own process. `None` when the guest has not
-/// reported or no VM process was found, as nothing can be measured then.
-pub fn reading(snapshot: &MemorySnapshot, service: ServiceMemory) -> Option<Reading> {
+/// The numbers of one snapshot, with what the service's own process has alone (`service_kb`),
+/// which the snapshot does not list. `None` when the guest has not reported, no kernel of it
+/// was found, or nobody could count what the processes share, as nothing is measured then.
+pub fn reading(snapshot: &MemorySnapshot, service_kb: u64) -> Option<Reading> {
     let guest = &snapshot.guest.as_ref()?.memory;
+    let host = &snapshot.breakdown;
+    let host_shared_kb = host.shared_kb?;
     let role = |role: HostRole| {
         snapshot
             .host
             .iter()
             .filter(|p| p.role == role)
-            .fold((0u64, 0u64, 0u64), |(kb, private, n), p| {
-                (kb + p.working_set_kb, private + p.private_kb, n + 1)
-            })
+            .fold((0u64, 0u64), |(kb, n), p| (kb + p.alone_kb(), n + 1))
     };
-    let (vm_kb, vm_private_kb, vms) = role(HostRole::Kernel);
-    if vms == 0 {
+    let (kernel_kb, kernels) = role(HostRole::Kernel);
+    if kernels == 0 {
         return None;
     }
-    let (window_manager_kb, window_manager_private, _) = role(HostRole::WindowManager);
-    let (renderer_kb, renderer_private, _) = role(HostRole::Renderer);
-    let (app_windows_kb, app_windows_private, app_windows) = role(HostRole::AppWindow);
+    let (android_kb, android_processes) = role(HostRole::GuestProcess);
+    let (app_windows_kb, app_windows) = role(HostRole::AppWindow);
     let k = &guest.kernel;
     Some(Reading {
-        host_total_kb: snapshot.host.iter().map(|p| p.working_set_kb).sum::<u64>()
-            + service.resident_kb,
-        host_private_kb: vm_private_kb
-            + window_manager_private
-            + renderer_private
-            + app_windows_private
-            + service.private_kb,
-        vm_kb,
-        vm_private_kb,
-        window_manager_kb,
-        renderer_kb,
+        host_total_kb: host.private_kb + host_shared_kb + service_kb,
+        host_private_kb: host.private_kb + service_kb,
+        host_shared_kb,
+        host_files_kb: host.files_kb,
+        host_free_kb: host.free_kb,
+        kernel_kb,
+        android_kb,
+        android_processes,
+        window_manager_kb: role(HostRole::WindowManager).0,
+        renderer_kb: role(HostRole::Renderer).0,
         app_windows_kb,
         app_windows,
-        service_kb: service.resident_kb,
-        guest_total_kb: guest.mem_total_kb,
+        service_kb,
         guest_used_kb: guest.used_kb(),
         guest_cache_kb: guest.cached_kb + guest.buffers_kb,
         guest_anon_kb: guest.anon_pages_kb,
@@ -123,12 +109,8 @@ pub fn reading(snapshot: &MemorySnapshot, service: ServiceMemory) -> Option<Read
         kernel_stack_kb: k.kernel_stack_kb,
         page_tables_kb: k.page_tables_kb,
         vmalloc_kb: k.vmalloc_used_kb,
-        zram_used_kb: guest.zram_used_kb,
-        zram_stored_kb: guest.zram_original_kb,
         processes_kb: guest.apps().total_kb(),
         google_play_kb: guest.google_play_share().map_or(0, |play| play.total_kb()),
-        guest_free_kb: guest.mem_free_kb,
-        free_reported_kb: guest.page_reporting.map_or(0, |r| r.free_reported_kb),
     })
 }
 
@@ -146,14 +128,17 @@ pub fn median(readings: &[Reading]) -> Option<Reading> {
     Some(Reading {
         host_total_kb: pick(|r| r.host_total_kb),
         host_private_kb: pick(|r| r.host_private_kb),
-        vm_kb: pick(|r| r.vm_kb),
-        vm_private_kb: pick(|r| r.vm_private_kb),
+        host_shared_kb: pick(|r| r.host_shared_kb),
+        host_files_kb: pick(|r| r.host_files_kb),
+        host_free_kb: pick(|r| r.host_free_kb),
+        kernel_kb: pick(|r| r.kernel_kb),
+        android_kb: pick(|r| r.android_kb),
+        android_processes: pick(|r| r.android_processes),
         window_manager_kb: pick(|r| r.window_manager_kb),
         renderer_kb: pick(|r| r.renderer_kb),
         app_windows_kb: pick(|r| r.app_windows_kb),
         app_windows: pick(|r| r.app_windows),
         service_kb: pick(|r| r.service_kb),
-        guest_total_kb: pick(|r| r.guest_total_kb),
         guest_used_kb: pick(|r| r.guest_used_kb),
         guest_cache_kb: pick(|r| r.guest_cache_kb),
         guest_anon_kb: pick(|r| r.guest_anon_kb),
@@ -162,204 +147,64 @@ pub fn median(readings: &[Reading]) -> Option<Reading> {
         kernel_stack_kb: pick(|r| r.kernel_stack_kb),
         page_tables_kb: pick(|r| r.page_tables_kb),
         vmalloc_kb: pick(|r| r.vmalloc_kb),
-        zram_used_kb: pick(|r| r.zram_used_kb),
-        zram_stored_kb: pick(|r| r.zram_stored_kb),
         processes_kb: pick(|r| r.processes_kb),
         google_play_kb: pick(|r| r.google_play_kb),
-        guest_free_kb: pick(|r| r.guest_free_kb),
-        free_reported_kb: pick(|r| r.free_reported_kb),
     })
 }
 
-/// How much more the VM holds than the guest uses, in KiB, resident and private; negative
-/// when the host has trimmed the VM below what the guest uses.
-pub fn vm_beyond_guest_kb(r: &Reading) -> (i64, i64) {
-    (
-        r.vm_kb as i64 - r.guest_used_kb as i64,
-        r.vm_private_kb as i64 - r.guest_used_kb as i64,
-    )
-}
-
-/// The median of each of [`vm_beyond_guest_kb`]'s two numbers across `readings`, in KiB (the
-/// lower of the two middle ones for an even count). `None` without readings.
-pub fn median_gap_kb(readings: &[Reading]) -> Option<(i64, i64)> {
-    if readings.is_empty() {
-        return None;
-    }
-    let pick = |which: fn((i64, i64)) -> i64| {
-        let mut values: Vec<i64> = readings
-            .iter()
-            .map(|r| which(vm_beyond_guest_kb(r)))
-            .collect();
-        values.sort_unstable();
-        values[(values.len() - 1) / 2]
-    };
-    Some((pick(|g| g.0), pick(|g| g.1)))
-}
-
-/// KiB to whole MiB, rounded to nearest, keeping the sign.
-pub fn signed_mib(kb: i64) -> i64 {
-    if kb < 0 {
-        -(mib(kb.unsigned_abs()) as i64)
-    } else {
-        mib(kb as u64) as i64
-    }
-}
-
-/// One zram writeback as the guest's daemon logged it (`zram writeback: wrote N KiB ...`).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct WritebackRun {
-    pub written_kb: u64,
-    pub took_ms: u64,
-    pub store_before_kb: u64,
-    pub store_after_kb: u64,
-    pub on_disk_kb: u64,
-}
-
-/// The zram writebacks in the guest's log `log`, in order. A line it cannot read is skipped.
-pub fn writeback_runs(log: &str) -> Vec<WritebackRun> {
-    fn number_after(text: &str, marker: &str) -> Option<(u64, usize)> {
-        let at = text.find(marker)? + marker.len();
-        let digits: String = text[at..]
-            .chars()
-            .take_while(|c| c.is_ascii_digit())
-            .collect();
-        Some((digits.parse().ok()?, at + digits.len()))
-    }
-    log.lines()
-        .filter_map(|line| {
-            let line = &line[line.find("zram writeback: wrote ")?..];
-            let (written_kb, at) = number_after(line, "wrote ")?;
-            let line = &line[at..];
-            let (took_ms, at) = number_after(line, " in ")?;
-            let line = &line[at..];
-            let (store_before_kb, at) = number_after(line, "zram store ")?;
-            let line = &line[at..];
-            let (store_after_kb, at) = number_after(line, " -> ")?;
-            let line = &line[at..];
-            let (on_disk_kb, _) = number_after(line, "), ")?;
-            Some(WritebackRun {
-                written_kb,
-                took_ms,
-                store_before_kb,
-                store_after_kb,
-                on_disk_kb,
-            })
-        })
-        .collect()
-}
-
-/// Whether the guest's daemon said zram has no backing device, so no writeback can run.
-pub fn no_backing_file(log: &str) -> bool {
-    log.contains("zram has no backing device")
-        || log.contains("zram has no backing file")
-        || log.contains("cannot read zram's backing device")
-}
-
-/// The second part of the report: the memory with the window open (`open`) and after it closed
-/// (`idle`), and the zram writebacks that ran in between (`runs`), `waited_secs` after the
-/// window closed. `None` without readings of both.
-pub fn idle_report(
-    open: &[Reading],
-    idle: &[Reading],
-    runs: &[WritebackRun],
-    waited_secs: u64,
-) -> Option<Report> {
+/// The second part of the report: the memory with the window open (`open`) and once Android
+/// dozes after it closed (`idle`), the last of it read `waited_secs` after. `None` without
+/// readings of both.
+pub fn idle_report(open: &[Reading], idle: &[Reading], waited_secs: u64) -> Option<Report> {
     let before = median(open)?;
     let after = median(idle)?;
-    let (gap_before, private_gap_before) = median_gap_kb(open)?;
-    let (gap_after, private_gap_after) = median_gap_kb(idle)?;
     let mut md = String::new();
     md.push_str("## After the window closes\n\n");
     md.push_str(&format!(
-        "The window closed and no app was in use for {waited_secs} s: the idle reclaim, which \
-         also reports every free page to the host again, and the zram writeback (the boot \
-         shortens its wait and its page age for this check). The median of {} readings, beside \
-         the ones with the window open.\n\n",
+        "The window closed and Android dozes. The median of {} readings, the last of them \
+         {waited_secs} s after, beside the ones with the window open.\n\n",
         idle.len()
     ));
     md.push_str("| | Window open MiB | Closed MiB |\n|---|---|---|\n");
-    for (name, b, a) in [
-        ("VM resident", before.vm_kb, after.vm_kb),
-        ("VM private", before.vm_private_kb, after.vm_private_kb),
-        ("guest in use", before.guest_used_kb, after.guest_used_kb),
-        ("guest free", before.guest_free_kb, after.guest_free_kb),
-        (
-            "guest free handed back to the host",
-            before.free_reported_kb,
-            after.free_reported_kb,
-        ),
-        ("zram store", before.zram_used_kb, after.zram_used_kb),
-        (
-            "zram holds (before compression)",
-            before.zram_stored_kb,
-            after.zram_stored_kb,
-        ),
-    ] {
-        md.push_str(&format!("| {name} | {} | {} |\n", mib(b), mib(a)));
-    }
-    for (name, b, a) in [
-        ("VM resident beyond guest in use", gap_before, gap_after),
-        (
-            "VM private beyond guest in use",
-            private_gap_before,
-            private_gap_after,
-        ),
-    ] {
+    for (name, number) in HOST_NUMBERS {
         md.push_str(&format!(
             "| {name} | {} | {} |\n",
-            signed_mib(b),
-            signed_mib(a)
+            mib(number(&before)),
+            mib(number(&after))
         ));
     }
-    md.push('\n');
-    let written_kb: u64 = runs.iter().map(|r| r.written_kb).sum();
-    match (runs.first(), runs.last()) {
-        (Some(first), Some(last)) => md.push_str(&format!(
-            "zram writeback: {} run(s) wrote {} KiB; the zram store went from {} to {} KiB \
-             around them, and the backing file holds {} KiB.\n",
-            runs.len(),
-            written_kb,
-            first.store_before_kb,
-            last.store_after_kb,
-            last.on_disk_kb
-        )),
-        _ => md.push_str("No zram writeback ran.\n"),
-    }
+    md.push_str(&format!(
+        "| guest in use | {} | {} |\n",
+        mib(before.guest_used_kb),
+        mib(after.guest_used_kb)
+    ));
     let json = serde_json::json!({
         "waited_secs": waited_secs,
         "readings": idle.len(),
         "median_kb": reading_json(&after),
         "each_kb": idle.iter().map(reading_json).collect::<Vec<_>>(),
-        "vm_beyond_guest_kb": {
-            "open": {"resident": gap_before, "private": private_gap_before},
-            "closed": {"resident": gap_after, "private": private_gap_after},
-        },
-        "writeback": {
-            "runs": runs.len(),
-            "written_kb": written_kb,
-            "each": runs
-                .iter()
-                .map(|r| serde_json::json!({
-                    "written_kb": r.written_kb,
-                    "took_ms": r.took_ms,
-                    "store_before_kb": r.store_before_kb,
-                    "store_after_kb": r.store_after_kb,
-                    "on_disk_kb": r.on_disk_kb,
-                }))
-                .collect::<Vec<_>>(),
-        },
     });
     Some(Report { markdown: md, json })
 }
 
-/// One number of a reading, in MiB.
+/// One number of a reading.
 type Number = fn(&Reading) -> u64;
+
+/// What the host gives for all of Android, in KiB, by the name a table gives it.
+const HOST_NUMBERS: &[(&str, Number)] = &[
+    ("host total", |r| r.host_total_kb),
+    ("each process alone", |r| r.host_private_kb),
+    ("shared, each page once", |r| r.host_shared_kb),
+    ("of it, pages of files", |r| r.host_files_kb),
+    ("of it, held by the kernel and not in use", |r| {
+        r.host_free_kb
+    }),
+];
 
 /// The numbers the baseline records, in MiB, by the name the report gives them.
 const COMPARED: &[(&str, Number)] = &[
     ("host_total_mib", |r| mib(r.host_total_kb)),
-    ("vm_mib", |r| mib(r.vm_kb)),
+    ("host_private_mib", |r| mib(r.host_private_kb)),
     ("guest_used_mib", |r| mib(r.guest_used_kb)),
     ("guest_kernel_mib", |r| mib(r.guest_kernel_kb)),
     ("processes_mib", |r| mib(r.processes_kb)),
@@ -462,7 +307,7 @@ pub fn report(
     md.push_str("## Memory with Google Play and one app window\n\n");
     md.push_str(&format!(
         "{} with {}, one window of {} open and untouched for a minute; the median of {} readings. \
-         The VM has {} MiB and {} processors. Runner: {}.\n\n",
+         The guest sees {} MiB and {} processors. Runner: {}.\n\n",
         if m.google_play_kb > 0 {
             "Google Play services running"
         } else {
@@ -476,13 +321,25 @@ pub fn report(
         setting.environment
     ));
     md.push_str(&format!(
-        "**Host total: {} MiB resident** ({} MiB private)\n\n",
+        "**Host total: {} MiB** ({} MiB that processes have alone, {} MiB they share, each page \
+         counted once)\n\n",
         mib(m.host_total_kb),
-        mib(m.host_private_kb)
+        mib(m.host_private_kb),
+        mib(m.host_shared_kb)
     ));
-    md.push_str("| Host process | Resident MiB |\n|---|---|\n");
+    md.push_str(&format!(
+        "Of what is shared, {} MiB are pages of files, which the host drops when it needs the \
+         room, and {} MiB the guest's kernel holds and does not use.\n\n",
+        mib(m.host_files_kb),
+        mib(m.host_free_kb)
+    ));
+    md.push_str("| Host process | Alone MiB |\n|---|---|\n");
     for (name, kb) in [
-        ("VM (crosvm)".to_string(), m.vm_kb),
+        ("Android's kernel".to_string(), m.kernel_kb),
+        (
+            format!("Android's processes ({})", m.android_processes),
+            m.android_kb,
+        ),
         ("window manager".to_string(), m.window_manager_kb),
         ("graphics renderer".to_string(), m.renderer_kb),
         (format!("app windows ({})", m.app_windows), m.app_windows_kb),
@@ -490,29 +347,9 @@ pub fn report(
     ] {
         md.push_str(&format!("| {name} | {} |\n", mib(kb)));
     }
-    md.push_str(&format!(
-        "\nVM private (all the guest memory it holds): {} MiB.\n\n",
-        mib(m.vm_private_kb)
-    ));
-    let (gap, private_gap) = median_gap_kb(readings)?;
-    md.push_str(&format!(
-        "The VM holds {} MiB resident and {} MiB private beyond what the guest uses (memory the \
-         guest freed that the host has not taken back yet).\n\n",
-        signed_mib(gap),
-        signed_mib(private_gap)
-    ));
-    if m.free_reported_kb > 0 {
-        md.push_str(&format!(
-            "Of the guest's {} MiB free, free page reporting has handed {} MiB back to the host \
-             ({} MiB not yet).\n\n",
-            mib(m.guest_free_kb),
-            mib(m.free_reported_kb),
-            mib(m.guest_free_kb.saturating_sub(m.free_reported_kb))
-        ));
-    }
+    md.push('\n');
     md.push_str("| Guest | MiB |\n|---|---|\n");
     for (name, kb) in [
-        ("given", m.guest_total_kb),
         ("in use", m.guest_used_kb),
         ("page cache and buffers", m.guest_cache_kb),
         ("app memory (anonymous)", m.guest_anon_kb),
@@ -521,13 +358,8 @@ pub fn report(
         ("kernel stacks", m.kernel_stack_kb),
         ("page tables", m.page_tables_kb),
         ("vmalloc", m.vmalloc_kb),
-        ("zram store", m.zram_used_kb),
-        ("zram holds (before compression)", m.zram_stored_kb),
-        ("processes (resident plus zram share)", m.processes_kb),
-        (
-            "Google Play services (resident plus zram share)",
-            m.google_play_kb,
-        ),
+        ("processes", m.processes_kb),
+        ("Google Play services", m.google_play_kb),
     ] {
         md.push_str(&format!("| {name} | {} |\n", mib(kb)));
     }
@@ -536,7 +368,6 @@ pub fn report(
         for p in pss.iter().take(25) {
             md.push_str(&format!("| {} | {} |\n", p.name, mib(p.pss_kb)));
         }
-        md.push_str("\nPSS counts what is in zram at its size before compression.\n");
     }
     md.push('\n');
     if problems.is_empty() {
@@ -569,7 +400,6 @@ pub fn report(
         "readings": readings.len(),
         "baseline": measured,
         "median_kb": reading_json(&m),
-        "vm_beyond_guest_kb": {"resident": gap, "private": private_gap},
         "each_kb": readings.iter().map(reading_json).collect::<Vec<_>>(),
         "pss_by_process_kb": pss
             .iter()
@@ -585,14 +415,17 @@ fn reading_json(r: &Reading) -> serde_json::Value {
     serde_json::json!({
         "host_total": r.host_total_kb,
         "host_private": r.host_private_kb,
-        "vm": r.vm_kb,
-        "vm_private": r.vm_private_kb,
+        "host_shared": r.host_shared_kb,
+        "host_files": r.host_files_kb,
+        "host_free": r.host_free_kb,
+        "kernel": r.kernel_kb,
+        "android": r.android_kb,
+        "android_process_count": r.android_processes,
         "window_manager": r.window_manager_kb,
         "renderer": r.renderer_kb,
         "app_windows": r.app_windows_kb,
         "app_window_count": r.app_windows,
         "service": r.service_kb,
-        "guest_total": r.guest_total_kb,
         "guest_used": r.guest_used_kb,
         "guest_cache": r.guest_cache_kb,
         "guest_anon": r.guest_anon_kb,
@@ -601,12 +434,8 @@ fn reading_json(r: &Reading) -> serde_json::Value {
         "kernel_stack": r.kernel_stack_kb,
         "page_tables": r.page_tables_kb,
         "vmalloc": r.vmalloc_kb,
-        "zram_used": r.zram_used_kb,
-        "zram_stored": r.zram_stored_kb,
         "processes": r.processes_kb,
         "google_play": r.google_play_kb,
-        "guest_free": r.guest_free_kb,
-        "free_reported": r.free_reported_kb,
     })
 }
 
@@ -659,34 +488,6 @@ fn report_lines<'a>(lines: &'a [String], kind: &'a str) -> impl Iterator<Item = 
         let mut words = line.split_whitespace();
         (words.next() == Some(kind)).then(|| words.collect())
     })
-}
-
-/// What the kernel memory report (`lines`, from [`kernel_report`]) says of the guest's
-/// persistent memory disks: the problems, none when it names at least one and every one it
-/// names is read only. The guest reads the flags as root, which the shell may not.
-pub fn persistent_memory_problems(lines: &[String]) -> Vec<String> {
-    let mut problems = Vec::new();
-    let mut disks = 0;
-    for words in report_lines(lines, "block-read-only") {
-        disks += 1;
-        match words.as_slice() {
-            [_, "1"] => {}
-            [name, flag] => {
-                problems.push(format!("{name} is not read only (its ro flag is {flag})"))
-            }
-            other => problems.push(format!("a disk line the check cannot read: {other:?}")),
-        }
-    }
-    for line in lines {
-        if let Some(why) = line.strip_prefix("missing block-read-only ") {
-            disks += 1;
-            problems.push(format!("the guest could not read the flag: {why}"));
-        }
-    }
-    if disks == 0 {
-        problems.push("the guest's report names no persistent memory disk".to_string());
-    }
-    problems
 }
 
 fn number(word: Option<&&str>) -> u64 {

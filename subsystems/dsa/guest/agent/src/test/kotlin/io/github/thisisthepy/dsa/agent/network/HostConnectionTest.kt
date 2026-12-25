@@ -119,6 +119,34 @@ class HostConnectionTest {
     }
 
     @Test
+    fun fr28_the_wifi_is_described_as_the_host_tells_of_it() {
+        hear(
+            wifi("home", 4).setBssid("02:1a:2b:3c:4d:5e").setRssiDbm(-57).setFrequencyMhz(5180)
+                .setTxMbps(866).setRxMbps(780),
+        )
+        // Another access point of the same network.
+        hear(wifi("home", 3).setBssid("02:1a:2b:3c:4d:5f").setRssiDbm(-66).setFrequencyMhz(2437))
+        assertEquals(listOf("connect", "update"), kinds())
+        assertEquals(WifiLink("02:1a:2b:3c:4d:5e", -57, 5180, 866, 780), device.calls[0].second?.link)
+        assertEquals(-57, device.calls[0].second?.dbm)
+        assertEquals(WifiLink("02:1a:2b:3c:4d:5f", -66, 2437), device.calls[1].second?.link)
+    }
+
+    @Test
+    fun fr28_what_the_host_does_not_tell_of_the_wifi_is_not_made_up() {
+        hear(wifi("home", 4))
+        assertEquals(WifiLink(), device.calls.last().second?.link)
+        // The bars still say about how strong the signal is.
+        assertEquals(-60, device.calls.last().second?.dbm)
+        hear(
+            Word.newBuilder().setCarrier(ConnectionCarrier.CONNECTION_CARRIER_WIRED)
+                .setBssid("02:1a:2b:3c:4d:5e").setRssiDbm(-57),
+        )
+        assertEquals(WifiLink(), device.calls.last().second?.link)
+        assertEquals(null, device.calls.last().second?.dbm)
+    }
+
+    @Test
     fun fr28_other_frames_are_left_to_others() {
         assertFalse(connection.handle(Envelope.getDefaultInstance()))
     }

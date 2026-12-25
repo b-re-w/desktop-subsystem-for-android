@@ -22,10 +22,18 @@ pub struct BootSigns {
     /// Whether the kernel itself has run, where it is a program of the host: its first words
     /// (`arch/hosted/kernel/setup.c`) are not those of the program that runs it.
     pub kernel_entered: bool,
+    /// Whether that kernel said, as it ended by itself, that all its disks have what was written.
+    pub ended_clean: bool,
+    /// The disks that it said then still have a file system to be written.
+    pub left_unwritten: Vec<String>,
 }
 
 /// The first words of a kernel that is a program of the host.
 const KERNEL_ENTERED: &str = "hosted: the kernel is in the host process";
+
+/// Its last words of its disks (`arch/hosted/kernel/end.c`).
+const ENDED_CLEAN: &str = "hosted: ended with every file system written";
+const LEFT_UNWRITTEN: &str = "hosted: ended with a file system to be written on ";
 
 impl BootSigns {
     /// Whether the agent was refused the channel for running as `priv_app`, which is what the
@@ -40,6 +48,8 @@ impl BootSigns {
         self.channel_denials += other.channel_denials;
         self.renderer_unreachable += other.renderer_unreachable;
         self.kernel_entered |= other.kernel_entered;
+        self.ended_clean |= other.ended_clean;
+        (self.left_unwritten).extend(other.left_unwritten.iter().cloned());
         if other.denied_domain.is_some() {
             self.denied_domain = other.denied_domain.clone();
         }
@@ -66,6 +76,10 @@ impl BootSigns {
             self.renderer_unreachable += 1;
         } else if line.contains(KERNEL_ENTERED) {
             self.kernel_entered = true;
+        } else if line.contains(ENDED_CLEAN) {
+            self.ended_clean = true;
+        } else if let Some((_, disk)) = line.split_once(LEFT_UNWRITTEN) {
+            self.left_unwritten.push(disk.trim().to_owned());
         }
     }
 }

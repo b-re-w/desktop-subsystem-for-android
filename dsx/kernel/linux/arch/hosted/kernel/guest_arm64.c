@@ -170,10 +170,13 @@ void hosted_guest_fault(struct pt_regs *regs, const struct hosted_left *left)
 		break;
 	case ESR_INSTRUCTION_ABORT:
 	case ESR_DATA_ABORT:
-		if (ESR_FSC(esr) == ESR_FSC_ALIGNMENT)
+		if (ESR_FSC(esr) == ESR_FSC_ALIGNMENT) {
+			hosted_say_exception(regs, SIGBUS, esr, far);
 			force_sig_fault(SIGBUS, BUS_ADRALN, (void __user *)far);
-		else
+		} else {
+			hosted_say_exception(regs, SIGSEGV, esr, far);
 			force_sig_fault(SIGSEGV, SEGV_MAPERR, (void __user *)far);
+		}
 		break;
 	case ESR_FP_EXCEPTION:
 		force_sig_fault(SIGFPE, fp_code(esr), at);
@@ -195,6 +198,7 @@ void hosted_guest_fault(struct pt_regs *regs, const struct hosted_left *left)
 		break;
 	default:
 		/* An instruction the processor does not have, or a state it cannot run in. */
+		hosted_say_exception(regs, SIGILL, esr, far);
 		force_sig_fault(SIGILL, ILL_ILLOPC, at);
 	}
 }

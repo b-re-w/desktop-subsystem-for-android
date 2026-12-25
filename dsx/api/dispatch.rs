@@ -102,7 +102,8 @@ pub trait UserGuest: Send + Sync {
     fn image_auto_restart(&self, on: bool) {
         let _ = on;
     }
-    /// The runtime ID of the VM (such as a GUID on Windows), if running.
+    /// The runtime ID of the VM (such as a GUID on Windows), if it runs in one that has an ID.
+    /// `None` does not say that the guest is not running: [`UserGuest::state`] says that.
     fn vm_id(&self) -> Option<String> {
         None
     }
@@ -1711,6 +1712,10 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
                         U::Subsystem::IDENTITY.guest
                     )
                 }),
+                // The channel has no message for one: the guest's windows send key events.
+                InputEvent::Seat(_) => {
+                    Err("a key by its place came to a guest that takes key events".into())
+                }
                 InputEvent::Capture(event) => android.captured(&event).map_err(|why| {
                     format!(
                         "pointer capture input did not reach {}: {why}",

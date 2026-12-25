@@ -189,7 +189,7 @@ impl Drop for WakeMainOnDrop {
 /// a stopped Android is started and waited for, so the launch reaches a running Android and
 /// the app's window opens once it is ready.
 fn prepare_launch(setup: &HostSetup) -> Result<(), String> {
-    std::os::unix::net::UnixStream::connect(&setup.window_manager)
+    dsa_transport::socket_path::connect(&setup.window_manager)
         .map_err(|e| format!("the window manager is not running: {e}"))?;
     let mut api = UnixLocalConnector {
         path: setup.host_api.clone(),
@@ -327,7 +327,7 @@ pub fn run(setup: HostSetup) -> Result<(), String> {
         })));
     });
     let records = setup.records.clone().map(|dir| {
-        Arc::new(dsa_host_core::compositor::window_monitor::PlacesIn(dir)) as Arc<dyn AppPlaces>
+        Arc::new(dsa_host_core::compositor::window_monitor::places_in(dir)) as Arc<dyn AppPlaces>
     });
     run_window_host(MacHostRun {
         connector: Box::new(UnixLocalConnector {
@@ -347,6 +347,8 @@ pub fn run(setup: HostSetup) -> Result<(), String> {
             // The window shown while Android started fades out over the first task window,
             // in the same turn of the main thread that put it on screen.
             window_opened: super::starting_splash::dismiss,
+            guest_model: &dsa_host_core::GUEST_MODEL,
+            product_icon: include_bytes!("../../packaging/icon/DSA.icns"),
         },
         records,
         serve_input: serve,

@@ -3,7 +3,8 @@
 //! An app overlay window (floating lyrics, a chat head) is a window an app adds over other
 //! apps in the guest. The guest reports it like a task ([`crate::tasks::OverlayWindow`]) and the
 //! host shows it in a borderless window of its own that stays above the others and has no
-//! close button: its app decides when it goes. This module holds the rules of such a window
+//! close button: its app decides when it goes. A dialog of the system comes the same way, and
+//! its window is an ordinary one that others may cover ([`stays_on_top`]). This module holds the rules of such a window
 //! that name no window system; the platform's window host carries them out.
 //!
 //! **One plane per app.** All of an app's overlays are placed with one translation of the
@@ -454,6 +455,35 @@ pub fn owned_dialog_place(owner: Area, size: (u32, u32), work: Area) -> (i32, i3
     )
 }
 
+/// Where a popup's window goes on the desktop: at `at` in its owner's client area, which starts
+/// at `owner` there and shows its app's pixels at `scale`. Its app chose the place for the
+/// monitor already, so it is not moved.
+pub fn popup_place(owner: (i32, i32), at: (i32, i32), scale: Scale) -> (i32, i32) {
+    let along = |from: i32, by: i32| {
+        let (window, task) = (i64::from(scale.0.max(1)), i64::from(scale.1.max(1)));
+        let by = (i64::from(by) * window + task / 2).div_euclid(task);
+        from.saturating_add(by.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32)
+    };
+    (along(owner.0, at.0), along(owner.1, at.1))
+}
+
+/// Whether an overlay's window stays above every other window: an app's overlay does, as on a
+/// phone. A dialog of the system (`system_dialog`), which the user may leave for later, does
+/// not: it appears in front, and other windows may then cover it. Nor does one a task's window
+/// owns (`owned`), which stays above that window only.
+pub fn stays_on_top(system_dialog: bool, owned: bool) -> bool {
+    !system_dialog && !owned
+}
+
+/// Whether an overlay's window is in the host's window lists while it is open: the taskbar, the
+/// Dock or the desktop's window list, and the window switcher. Only a dialog of the system no
+/// window owns is: others may cover it ([`stays_on_top`]), and nothing else would lead back to
+/// it. One a task's window owns (`owned`) is found with that window, and an app's overlay is
+/// above every window already.
+pub fn in_window_lists(system_dialog: bool, owned: bool) -> bool {
+    system_dialog && !owned
+}
+
 /// Whether the window of a task whose ID is `task_id` takes input while the dialogs of the
 /// system whose owners are `owners` are open: not while one of them is about it, so a dialog
 /// blocks its own app's window and no other.
@@ -497,6 +527,15 @@ mod tests {
     const DISPLAY: (u32, u32) = (3840, 3840);
 
     #[test]
+    fn l_fr4_a_popup_opens_where_its_app_has_it_on_its_windows_client_area() {
+        assert_eq!(popup_place((400, 232), (12, 30), (1, 1)), (412, 262));
+        // Beside the window, and shown at another scale with it.
+        assert_eq!(popup_place((400, 232), (-10, 5), (5, 4)), (388, 238));
+        let far = popup_place((400, 232), (i32::MAX, i32::MIN), (3, 1));
+        assert_eq!(far, (i32::MAX, i32::MIN + 232));
+    }
+
+    #[test]
     fn fr41_a_system_anr_dialog_opens_a_host_window_over_its_apps_window() {
         // Firefox's window at (400, 200), 1200 by 800; its ANR dialog 740 by 82 opens centred on it.
         let owner = (400, 200, 1600, 1000);
@@ -506,6 +545,33 @@ mod tests {
             owned_dialog_place((-900, -300, 300, 300), (740, 82), WORK),
             (0, 0)
         );
+    }
+
+    #[test]
+    fn fr41_other_windows_may_cover_a_system_dialog_and_not_an_apps_overlay() {
+        // The system's own ANR has no owner, and a dialog about an app's task has one.
+        assert!(!stays_on_top(true, false));
+        assert!(!stays_on_top(true, true));
+        // Floating lyrics, and any overlay of a guest that does not say which it is.
+        assert!(stays_on_top(false, false));
+        // The dialog of such a guest about an app's task is above that task's window only.
+        assert!(!stays_on_top(false, true));
+    }
+
+    #[test]
+    fn fr41_a_system_dialog_without_an_owner_is_in_the_taskbar() {
+        assert!(in_window_lists(true, false));
+        // Not one an app's window owns, and no overlay of an app.
+        assert!(!in_window_lists(true, true));
+        assert!(!in_window_lists(false, false));
+        assert!(!in_window_lists(false, true));
+        // Whatever others may cover and nothing owns has a way back.
+        for (system_dialog, owned) in [(true, false), (true, true), (false, false)] {
+            assert_eq!(
+                in_window_lists(system_dialog, owned),
+                !stays_on_top(system_dialog, owned) && !owned
+            );
+        }
     }
 
     #[test]

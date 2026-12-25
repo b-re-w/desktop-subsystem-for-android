@@ -331,6 +331,18 @@ pub struct UpdateSource {
 /// Reads one document at an address into `out`.
 pub type Fetch<'a> = &'a dyn Fn(&str, &mut Vec<u8>) -> Result<(), String>;
 
+/// A [`Fetch`] for the shared core's reading of the lists.
+struct Asks<'a>(Fetch<'a>);
+
+impl dsx_api::update::download::Fetch for Asks<'_> {
+    fn fetch(&self, url: &str, out: &mut dyn std::io::Write) -> Result<u64, String> {
+        let mut body = Vec::new();
+        (self.0)(url, &mut body)?;
+        out.write_all(&body).map_err(|e| e.to_string())?;
+        Ok(body.len() as u64)
+    }
+}
+
 /// Finds a DSA of at least version `needed` in the signed program lists of `source`, checked
 /// as the service checks its own updates (the list's signature against the trusted keys, then
 /// the setup file's size and SHA-256), and writes its setup file into `dir`. Returns the file's
@@ -342,6 +354,7 @@ pub fn download_setup(
     fetch: Fetch<'_>,
 ) -> Result<(String, String), String> {
     use crate::update::program::{self, ReleaseChannel};
+    use dsx_api::update::program_lists::{ListProblem, ProgramLists};
     use sha2::{Digest, Sha256};
 
     let keys = source
@@ -350,38 +363,26 @@ pub fn download_setup(
         .map(|key| crate::update::manifest::parse_key(key).map_err(|e| e.to_string()))
         .collect::<Result<Vec<_>, _>>()?;
     let channel = ReleaseChannel::parse(&source.channel).unwrap_or(ReleaseChannel::Stable);
-    let read = |url: &str| -> Option<Result<program::ProgramManifest, String>> {
-        if url.is_empty() {
-            return None;
-        }
-        let list = (|| {
-            let mut bytes = Vec::new();
-            fetch(url, &mut bytes).map_err(|e| format!("the program list {url}: {e}"))?;
-            let mut signature = Vec::new();
-            fetch(&format!("{url}.sig"), &mut signature)
-                .map_err(|e| format!("the signature of {url}: {e}"))?;
-            program::verify(&bytes, &String::from_utf8_lossy(&signature), &keys)
-                .map_err(|e| e.to_string())
-        })();
-        Some(list)
-    };
-    let stable = read(&source.program_list);
-    let prerelease = if channel.takes_prereleases() {
-        read(&source.prerelease_program_list)
-    } else {
-        None
+    fn named(url: &str) -> Option<&str> {
+        Some(url).filter(|url| !url.is_empty())
+    }
+    let lists = ProgramLists {
+        product: program::PRODUCT,
+        stable: named(&source.program_list),
+        prerelease: named(&source.prerelease_program_list),
+        keys: &keys,
     };
     let mut problems = Vec::new();
-    let mut take = |list: Option<Result<program::ProgramManifest, String>>| match list {
-        Some(Ok(list)) => Some(list),
-        Some(Err(why)) => {
-            problems.push(why);
-            None
-        }
-        None => None,
-    };
-    let (stable, prerelease) = (take(stable), take(prerelease));
-    let Some((_, list)) = program::choose(channel, stable.as_ref(), prerelease.as_ref()) else {
+    let newest = lists.newest(channel, &Asks(fetch), &mut |_, url, problem| {
+        problems.push(match problem {
+            ListProblem::List(why) => format!("the program list {url}: {why}"),
+            ListProblem::Signature(why) => format!("the signature of {url}: {why}"),
+            ListProblem::Refused(error) => error.text(program::PRODUCT),
+        });
+    });
+    let Ok((_, list)) = newest else {
+        // The stable list is read last and named first.
+        problems.reverse();
         return Err(if problems.is_empty() {
             "the folder names no program list to download DSA from".into()
         } else {
@@ -430,10 +431,10 @@ pub fn download_setup(
             list.version
         ));
     }
-    let part = dir.join(format!("{name}.part"));
-    std::fs::write(&part, &setup).map_err(|e| format!("writing {}: {e}", part.display()))?;
-    std::fs::rename(&part, dir.join(&name))
-        .map_err(|e| format!("writing {}: {e}", dir.join(&name).display()))?;
+    // On the disk before the folder's file names it, for the drive may be pulled out then.
+    let path = dir.join(&name);
+    dsx_files::file_write::replace_on_disk(&path, &setup, "part")
+        .map_err(|e| format!("writing {}: {e}", path.display()))?;
     Ok((name, list.version.clone()))
 }
 

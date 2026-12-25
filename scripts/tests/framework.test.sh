@@ -12,6 +12,10 @@ cd "$repo_root"
 
 uv run subsystems/dsa/guest/framework/test_framework_lock.py
 uv run subsystems/dsa/guest/framework/test_forced_density_patches.py
+uv run subsystems/dsa/guest/framework/test_process_app_patches.py
+uv run subsystems/dsa/guest/framework/test_network_programs_patches.py
+uv run subsystems/dsa/guest/framework/test_services_beside_patches.py
+uv run subsystems/dsa/guest/framework/test_boot_record_patches.py
 uv run subsystems/dsa/guest/framework/test_forced_density_views_patches.py
 uv run subsystems/dsa/guest/framework/test_keep_focus_patches.py
 uv run subsystems/dsa/guest/framework/test_overlay_density_patches.py
@@ -21,10 +25,13 @@ uv run subsystems/dsa/guest/framework/test_idle_renderengine_patches.py
 uv run subsystems/dsa/guest/framework/test_idle_virtual_display_patches.py
 uv run subsystems/dsa/guest/framework/test_still_vsync_patches.py
 uv run subsystems/dsa/guest/framework/test_webview_zygote_patches.py
+uv run subsystems/dsa/guest/framework/test_host_wifi_patches.py
 uv run subsystems/dsa/guest/framework/test_microg_signature_patches.py
 uv run subsystems/dsa/guest/framework/test_verifier_timeout_patches.py
 uv run subsystems/dsa/guest/framework/test_host_language_patches.py
 uv run subsystems/dsa/guest/framework/test_mouse_wheel_patches.py
+uv run subsystems/dsa/guest/framework/test_mouse_place_patches.py
+uv run subsystems/dsa/guest/framework/test_published.py
 uv run subsystems/dsa/guest/framework/test_scrollbar_thumb_patches.py
 uv run subsystems/dsa/guest/framework/test_keyboard_device_patches.py
 uv run subsystems/dsa/guest/framework/test_pointer_capture_patches.py
@@ -35,6 +42,12 @@ uv run subsystems/dsa/guest/framework/test_caption_band_patches.py
 uv run subsystems/dsa/guest/framework/test_lost_renderer_patches.py
 uv run subsystems/dsa/guest/framework/test_computers_memory_patches.py
 uv run subsystems/dsa/guest/framework/test_client_target_patches.py
+uv run subsystems/dsa/guest/framework/test_image_apps_code_patches.py
+uv run subsystems/dsa/guest/framework/test_doze_wake_patches.py
+uv run subsystems/dsa/guest/framework/test_free_heap_patches.py
+uv run subsystems/dsa/guest/framework/test_lock_owner_patches.py
+uv run subsystems/dsa/guest/framework/test_servicemanager_patches.py
+uv run subsystems/dsa/guest/framework/test_system_dialog_patches.py
 
 out="$(mktemp -d)"
 trap 'rm -rf "$out"' EXIT

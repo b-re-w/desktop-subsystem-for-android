@@ -32,6 +32,7 @@
 #include <net/route.h>
 
 #include "link.h"
+#include "names.h"
 #include "network.h"
 #include "packet.h"
 
@@ -137,7 +138,9 @@ struct sk_buff *hosted_packet(struct sock *sk, const struct hosted_address *peer
 		  length);
 	/* The host looks at the sums, and makes them. */
 	skb->ip_summed = CHECKSUM_UNNECESSARY;
-	skb->dev = hosted_network_device(here, peer->ipv6);
+	/* Rules know a program of this computer by the device, as they do on any other. */
+	skb->dev = hosted_is_loopback(peer) ? sock_net(sk)->loopback_dev :
+					      hosted_network_device(here, peer->ipv6);
 	return skb;
 }
 
@@ -163,7 +166,7 @@ static void nothing_to_let_go(struct sk_buff *skb)
 {
 }
 
-static int pass_tables(struct sock *sk, struct sk_buff *skb, bool out)
+static int pass_tables(struct sock *sk, struct sk_buff *skb, bool out, bool asked)
 {
 	u8 kind = skb->pkt_type;
 	int error;
@@ -175,8 +178,8 @@ static int pass_tables(struct sock *sk, struct sk_buff *skb, bool out)
 	skb->destructor = nothing_to_let_go;
 	/* A rule that answers who sent it has nobody to answer: the error is the program's. */
 	skb->pkt_type = out ? PACKET_OUTGOING : PACKET_OTHERHOST;
-	error = pass(sk, skb, out, out ? NF_INET_LOCAL_OUT : NF_INET_PRE_ROUTING) ?:
-		pass(sk, skb, out, out ? NF_INET_POST_ROUTING : NF_INET_LOCAL_IN);
+	error = asked ? 0 : pass(sk, skb, out, out ? NF_INET_LOCAL_OUT : NF_INET_PRE_ROUTING);
+	error = error ?: pass(sk, skb, out, out ? NF_INET_POST_ROUTING : NF_INET_LOCAL_IN);
 	if (error)
 		return error;
 	skb_orphan(skb);
@@ -187,7 +190,29 @@ static int pass_tables(struct sock *sk, struct sk_buff *skb, bool out)
 
 int hosted_packet_enters(struct sock *sk, struct sk_buff *skb)
 {
-	return pass_tables(sk, skb, false);
+	return pass_tables(sk, skb, false, false);
+}
+
+int hosted_packet_stays(struct sock *sk, struct sk_buff *skb, const struct hosted_address *peer)
+{
+	const void *here = &inet_sk(sk)->inet_saddr;
+	struct udphdr *udp = udp_hdr(skb);
+
+	if (peer->ipv6) {
+		here = &inet6_sk(sk)->saddr;
+		memcpy(&ipv6_hdr(skb)->saddr, peer->bytes, sizeof(struct in6_addr));
+		memcpy(&ipv6_hdr(skb)->daddr, here, sizeof(struct in6_addr));
+	} else {
+		memcpy(&ip_hdr(skb)->saddr, peer->bytes, sizeof(__be32));
+		memcpy(&ip_hdr(skb)->daddr, here, sizeof(__be32));
+	}
+	udp->source = htons(peer->port);
+	udp->dest = inet_sk(sk)->inet_sport;
+	skb->ip_summed = CHECKSUM_UNNECESSARY;
+	skb->dev = hosted_is_loopback(peer) ? sock_net(sk)->loopback_dev :
+					      hosted_network_device(here, peer->ipv6);
+	memset(skb->cb, 0, sizeof(skb->cb));
+	return pass_tables(sk, skb, false, true);
 }
 
 static int ask_group(struct sock *sk, struct sk_buff *skb, bool out)
@@ -230,7 +255,7 @@ static int ask(struct sock *sk, const struct hosted_address *peer, bool out, siz
 		if (peer->ipv6 ? !!way_v6 : !!way_v4)
 			skb_dst_set_noref(skb, peer->ipv6 ? &way_v6->dst : &way_v4->dst);
 	}
-	error = pass_tables(sk, skb, out);
+	error = pass_tables(sk, skb, out, false);
 	if (!error) {
 		error = ask_group(sk, skb, out);
 		consume_skb(skb);

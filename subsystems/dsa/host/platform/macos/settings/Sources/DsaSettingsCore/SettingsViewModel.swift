@@ -441,7 +441,7 @@ public final class SettingsViewModel: ObservableObject {
         }
     }
 
-    /// Whether the service told a network, so its DNS servers and ports are shown.
+    /// Whether the service told a network, so its DNS servers are shown.
     public var hasNetworkDetails: Bool {
         let connection = settings?.network?.connection ?? .unknown
         return connection != .unknown && connection != .off
@@ -453,8 +453,56 @@ public final class SettingsViewModel: ObservableObject {
 
     /// The DNS servers this Mac asks, which answer Android's apps too.
     public var networkDns: String { joinOrNone(settings?.network?.dnsServers ?? []) }
-    /// The ports Android's apps listen on.
-    public var networkPorts: String { joinOrNone((settings?.network?.listeningPorts ?? []).map(String.init)) }
+    /// The ports of Android's apps.
+    public var networkPorts: [PortInfo] { settings?.network?.ports ?? [] }
+
+    /// Whether the ports are shown: with the network, and while one the user changed is still
+    /// listed though Android does not run.
+    public var showsNetworkPorts: Bool { hasNetworkDetails || !networkPorts.isEmpty }
+
+    /// The app and the port, such as "Notes, port 8080 (TCP)". Apps that share an Android user are all
+    /// named, as the port is open for all of them.
+    public func portTitle(_ port: PortInfo) -> String {
+        text.format("Network_PortTitle", port.name.isEmpty ? text.get("Network_PortUnknownApp") : port.name,
+                    "\(port.port) (\(port.udp ? "UDP" : "TCP"))")
+    }
+
+    /// Where the port is reached, or why it is not, and whether the switch is for several apps.
+    public func portState(_ port: PortInfo) -> String {
+        let state = portReached(port)
+        return port.changeable && port.shared ? state + "\n" + text.get("Network_PortShared") : state
+    }
+
+    private func portReached(_ port: PortInfo) -> String {
+        let at = "localhost:\(port.hostPort)"
+        if !port.changeable {
+            return port.owner.isEmpty ? text.get("Network_PortNoApp") : text.get("Network_PortElsewhere")
+        }
+        if !port.open { return text.get("Network_PortClosed") }
+        if port.taken { return text.format("Network_PortTaken", at) }
+        return port.listening ? text.format("Network_PortOpen", at) : text.format("Network_PortWaiting", at)
+    }
+
+    /// Opens or closes a port at localhost.
+    public func setPortOpen(_ port: PortInfo, _ open: Bool) async {
+        if open == port.open { return }
+        await change { try await service.setLocalhostPort(port, open: open, hostPort: port.hostPort) }
+    }
+
+    /// Has an open port reached at the typed port of this Mac. Text that is no port changes
+    /// nothing.
+    public func setHostPort(_ port: PortInfo, _ typed: String) async {
+        guard let hostPort = SettingsViewModel.port(typed), hostPort != port.hostPort else { return }
+        await change { try await service.setLocalhostPort(port, open: port.open, hostPort: hostPort) }
+    }
+
+    /// The port `typed` in a field, if it is one.
+    private static func port(_ typed: String) -> Int? {
+        let trimmed = typed.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty, trimmed.allSatisfy({ $0.isASCII && $0.isNumber }),
+              let port = Int(trimmed), (1...65535).contains(port) else { return nil }
+        return port
+    }
 
     // MARK: Trusted certificates
 
@@ -599,11 +647,7 @@ public final class SettingsViewModel: ObservableObject {
     /// Picks the loopback port adb connects to. Text that is not a port from 1 to 65535
     /// changes nothing.
     public func setAdbPort(_ typed: String) async {
-        let trimmed = typed.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty, trimmed.allSatisfy(\.isASCII), trimmed.allSatisfy(\.isNumber),
-              let port = Int(trimmed), (1...65535).contains(port) else {
-            return
-        }
+        guard let port = SettingsViewModel.port(typed) else { return }
         if port == adbPort && loaded { return }
         await change { try await service.setAdbPort(port) }
     }

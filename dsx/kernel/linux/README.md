@@ -105,6 +105,11 @@ kernel's cache holds it in memory. When the host gives a key for the disk
 (`dsx-process-kernel --disk-key <name>`, the key's 32 bytes first on the process's input), every
 page of it is encrypted on the host's disk with AES-256-XTS, and nothing a file system keeps there,
 names and sizes included, is plain text. `tests/encrypt-disk.py` encrypts a disk the same way.
+With `hosted_disk_later` on the command line, disks also come and go while the kernel runs: a program
+with `CAP_SYS_ADMIN` outside every PID namespace writes `read`, `write` or `grow` and
+`<name>=<folder>/<path>` to `/sys/devices/platform/hosted/add`, and a disk's name to `remove` beside
+it. A disk that something still uses is not removed (`EBUSY`). Once one is, the host has its file
+closed and may move or delete it.
 
 The guest's data is the file system `hosted_data` (`fs/data.c`), laid over a folder of an ext4:
 `mount -t hosted_data -o contents=<folder>/<path> <the ext4's folder> /data`. Names, owners,
@@ -112,15 +117,22 @@ modes, labels, extended attributes, ACLs, quotas and the keys and rules of encry
 ext4, which gets every call about them. What a regular file holds is in a file of the host's folder
 under `<path>`, named after the file's inode (`<number / 4096>/<number>`, in hexadecimal), and
 encrypted as ext4 would keep it on its own disk, with the file's key. Those files are read and
-written past the host's cache, but for a write of a part of a page, which goes through it so that
-many small writes reach the disk as one. What `read()` returns is decrypted in a page that the call takes for
+written past the host's cache, but for what a rename still has to give the host: that goes through
+it, so that the program waits for no disk. What `read()` returns is decrypted in a page that the call takes for
 its own time; a page a program maps is in that program's memory, and the kernel keeps neither. A
-fault reads ahead as the kernel does for a mapped file, into the faulting program's memory as well,
-and `/proc/self/mountstats` says how many times the host's files were read. The
+page of which only a part was written waits in the kernel's memory for the rest, until the file is
+synced or the kernel writes out what is old, so a program that writes a line at a time has each
+page encrypted and written once. At most 16 pages of a file and 16 MiB in all wait so. A
+fault reads ahead as the kernel does for a mapped file, into the faulting program's memory as well.
+`/proc/self/mountstats` says how many times the host's files were read, how many of them ext4's
+journal had on the host's disk before its own (`fs/order.c`), and how many pages wait. The
 bytes written reach the host's disk before ext4's length points at them, and the host's file of a
 removed file is emptied, for the next file of its number, once ext4's disk has the removal. After a
 crash between the two, the ext4's own list of what is not done names the files, and their host files
-are emptied, or cut, as the ext4 is mounted (`fs/left.c`).
+are emptied, or cut, as the ext4 is mounted (`fs/left.c`). Nobody asks ext4's journal for that: it
+writes a transaction out some seconds after the first change, and says so (`fs/order.c`). A write that
+finds no room has it do so at once, for all that waits. Until then `statfs()` counts the room as free, as
+ext4 does with its own: Android removes caches until enough is free, and would remove too many.
 How large `/data` is and how much is free are the host's disk's. The ext4 is mounted without
 `inlinecrypt`, and a guest's policy names the file system `hosted_data` with `fs_use_xattr`.
 
@@ -132,6 +144,14 @@ process's user's, and with `--service-link` the host's service's. The device's
 owner and mode, and its label, say who may. The program opens it and asks for a connection with the
 `ioctl` in `asm/hosted_link.h`, and has the file of a connected stream socket. Its bytes are copied
 once between the program and the host process, and no packet is made of them.
+
+A port that a program of the guest has at every address is the host's port too, so the guest is
+refused one that a program of the host has there, as Linux refuses it. One case differs on Windows and
+macOS. When the guest shares a UDP port at every address (`SO_REUSEADDR`, `SO_REUSEPORT`) and a program
+of the host has that port at one address of a network without sharing it, Linux refuses the guest and
+these hosts give it the port. What is sent to that one address reaches the host's program, and the guest
+hears the rest. It is left so because programs that look for others on the network (mDNS) share a port
+in this way, and a refusal would keep them from finding any.
 
 With `CONFIG_HOSTED_FENCE` the guest has the device `/dev/dsa_sync` (`kernel/fence.c`), for the
 driver of a GPU whose work a program of the host does. The driver gives out a fence as a sync file

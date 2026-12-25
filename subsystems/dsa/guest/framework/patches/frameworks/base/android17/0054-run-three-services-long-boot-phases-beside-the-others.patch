@@ -1,0 +1,104 @@
+Subject: SystemServiceManager: run three services' long boot phases beside the others
+
+As the activity manager is ready, network statistics read their history from their files: 379 ms
+of that boot phase's 469 on a PC's first start and 678 of 1275 on its second. In the phase in which
+apps can start, the emergency affordance took 263 ms and the gesture launcher 96 ms of the second
+start's 927, though next to nothing of the first's, so they seem to wait there. All by the times
+between the names in the log.
+
+These three now do their part of that phase on threads of their own, from its beginning. The main
+thread does the others' and waits at the end of the phase, with no lock held.
+
+Why nothing else in the phase notices, from the source of this version:
+
+- Network policy reads the statistics' history as it gets ready after the phase, and the statistics
+  puller asks in the next. In the phase only battery statistics ask, from a thread of their own,
+  so they met it before, at or after its work already. Whoever asks takes the lock that it
+  holds while it reads.
+- The gesture launcher is asked only as the power key is pressed, and nobody asks the
+  emergency affordance.
+- What they use has been ready since an earlier phase: settings, alarms, broadcasts, sensors,
+  telephony's manager, netd. Their handlers and listeners belong to the main thread or to a thread
+  of their own as before.
+
+The trust manager took 95 ms there too, and stays: its lists belong to the main thread, on which
+other services may ask it in the phase.
+
+Both versions make the same change. Applies to frameworks/base at
+94b4c163b7dfe5ce3607f7bb8456f9573f7de57d (Android 17).
+
+---
+diff --git a/services/core/java/com/android/server/SystemServiceManager.java b/services/core/java/com/android/server/SystemServiceManager.java
+--- a/services/core/java/com/android/server/SystemServiceManager.java
++++ b/services/core/java/com/android/server/SystemServiceManager.java
+@@ -60,6 +60,7 @@ import java.nio.file.Paths;
+ import java.util.ArrayList;
+ import java.util.Collections;
+ import java.util.List;
++import java.util.Map;
+ import java.util.Set;
+ import java.util.concurrent.ExecutorService;
+ import java.util.concurrent.Executors;
+@@ -112,6 +113,18 @@ public final class SystemServiceManager implements Dumpable {
+     private List<SystemService> mServices;
+     private Set<String> mServiceClassnames;
+ 
++    // DSA: services whose work in one boot phase runs beside the main thread, from the phase's
++    // beginning to its end at the latest. None of the phase's other services may ask for them, or
++    // be asked by them for what it does in the phase.
++    private static final Map<String, Integer> PHASE_BESIDE = Map.of(
++            // It reads its history from files, which network policy needs after the phase.
++            "com.android.server.NetworkStatsServiceInitializer",
++            SystemService.PHASE_ACTIVITY_MANAGER_READY,
++            "com.android.server.GestureLauncherService",
++            SystemService.PHASE_THIRD_PARTY_APPS_CAN_START,
++            "com.android.server.emergency.EmergencyAffordanceService",
++            SystemService.PHASE_THIRD_PARTY_APPS_CAN_START);
++
+     // DSA: the steps that run beside the main thread now, or null.
+     @Nullable private volatile ServicesBeside mBeside;
+ 
+@@ -310,6 +323,21 @@ public final class SystemServiceManager implements Dumpable {
+         mBeside.add(group, name, mServices.size(), start);
+     }
+ 
++    private static boolean isPhaseBeside(SystemService service, int phase) {
++        return PHASE_BESIDE.getOrDefault(service.getClass().getName(), -1) == phase;
++    }
++
++    private void startPhaseBeside(int phase) {
++        for (SystemService service : mServices) {
++            if (isPhaseBeside(service, phase)) {
++                final String name = service.getClass().getName();
++                startBeside(name, "OnBootPhase_" + phase + "_" + name,
++                        () -> service.onBootPhase(phase));
++            }
++        }
++        startThoseBeside();
++    }
++
+     /** DSA: starts the groups of {@link #startBeside} that have not started. */
+     void startThoseBeside() {
+         if (mBeside != null) {
+@@ -365,11 +393,13 @@ public final class SystemServiceManager implements Dumpable {
+         Slog.i(TAG, "Starting phase " + mCurrentPhase);
+         try {
+             t.traceBegin("OnBootPhase_" + phase);
++            startPhaseBeside(phase);
+             final int serviceLen = mServices.size();
+             ArrayList<SystemService> serialServices = new ArrayList<>();
+             ArrayList<SystemService> parallelServices = new ArrayList<>();
+             for (int i = 0; i < serviceLen; i++) {
+                 final SystemService service = mServices.get(i);
++                if (isPhaseBeside(service, phase)) continue;
+                 if (!Flags.parallelizeOnbootphase() || service.getBootPhaseSerial(mCurrentPhase)) {
+                     serialServices.add(service);
+                 } else {
+@@ -416,6 +446,7 @@ public final class SystemServiceManager implements Dumpable {
+                     }
+                 }
+             }
++            waitForThoseBeside(t);
+         } finally {
+             t.traceEnd();
+         }

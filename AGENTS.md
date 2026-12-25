@@ -26,7 +26,9 @@ guest are platform neutral so Linux and macOS hosts can follow.
 - `docs/INTENT.md`: why the project exists, decisions (D1 onward), rejected alternatives.
 - `docs/RESEARCH.md`: the investigations behind decisions: what was checked, how, and what
   was found.
-- `docs/SPEC.md`: requirements (`FR-*`, `NFR-*`, `PR-*`) with acceptance criteria.
+- `docs/SPEC.md`: requirements with acceptance criteria. `X-FR-*` and `X-NFR-*` are the
+  shared core's, with the same number and text in both repositories (a core change edits both).
+  DSA's own are `FR-*`, `NFR-*` and `PR-*`; DSX's are `L-*`, `W-*` and `G-*`.
 - `docs/INTENT_legacy.md`, `docs/SPEC_legacy.md`: the VM structure `preview` ships up to 1.2.x,
   with the old IDs that existing test names use.
 - `PROJECT.md`: the roadmap: what comes next, deferred work, and questions not decided yet.
@@ -82,6 +84,21 @@ This file is shared by both repositories and kept identical in them (rule 5).
    The protocol and other code every layer uses sit beside the layers in `dsx/`. What a
    subsystem must implement for itself depends on the core and stays in
    `subsystems/<name>/`. A subsystem never keeps its own copy of something the core has.
+
+   **What the core has is used, by every subsystem** (owner, 2026-12-26). DSL kept a whole
+   distribution in one sparse file of 1 TiB, although the core had the file system that the
+   owner had chosen for every guest's files, and DSL's kernel was even built with it. Nobody
+   had looked, and the review looked only at whether it started. So:
+   - **Before the first line** of a subsystem's feature, its agent lists what `dsx/` has for it
+     and which decisions in `docs/INTENT.md` (of both repositories) speak of it. A brief
+     names them, or says that there are none and where this was looked up.
+   - **The pull request has that list**: for each part of the core that touches the feature,
+     used and where, or not used and why.
+   - "Not used" has two good reasons: only another guest needs it, or it does not fit yet. In
+     the second case the core is changed so that it fits. A second way beside it is not
+     written, not even for the time being.
+   - **The dispatching session checks the list against `dsx/` itself before merging.** Without
+     the list, or with a second version of something the core has, the change goes back.
 4. **Operating system differences are files, named the Kotlin Multiplatform way.** Inside a
    layer, the code common to every host has the plain name, and the code for one host or
    one family of hosts has the source set's name as a suffix, as Kotlin's coding conventions
@@ -352,8 +369,8 @@ These bind the agent and whoever dispatches it equally.
    (approved on 2026-12-19) its `kernel-c` kind, which compiles the kernel C and assembly
    files you changed under `dsx/kernel/linux/` in the build environment that
    `scripts/kernel-toolchain.ps1` makes inside `.scratch/`. The script runs them on four
-   cores at the lowest priority and one at a time across all worktrees, so the owner's work
-   keeps the rest of the machine; never run those commands any other way. Running tests,
+   cores each at the lowest priority and at most two at a time across all worktrees (approved on
+   2026-12-25; of the kernel's kind one), so the owner's work keeps the rest of the machine; never run those commands any other way. Running tests,
    `cargo build` of binaries for use, Gradle, Swift, the Android image, a link of the guest
    kernel and gfxstream stay forbidden. A clean check is not a test result: CI still decides.
 8. **No avoidable cost, and none hidden.** Take the event the OS, the framework or the guest

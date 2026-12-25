@@ -73,5 +73,6 @@ void show_regs(struct pt_regs *regs)
 	for (i = 0; i < 30; i += 3)
 		pr_info("x%-2d %016llx x%-2d %016llx x%-2d %016llx\n", i, regs->regs[i],
 			i + 1, regs->regs[i + 1], i + 2, regs->regs[i + 2]);
-	pr_info("x30 %016llx\n", regs->regs[30]);
+	pr_info("x30 %016llx tpidr %016lx\n", regs->regs[30],
+		user_mode(regs) ? current->thread.tp_value : 0);
 }

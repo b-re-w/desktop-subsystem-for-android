@@ -2494,6 +2494,10 @@ impl InputStream {
             InputEvent::Capture(event) => {
                 send(&mut *self.connection, event.to_wire()).map_err(ClientError::Transport)
             }
+            // Android's windows send key events, so none of these is made for it.
+            InputEvent::Seat(_) => Err(ClientError::Malformed(
+                "a key by its place is for a guest that types with the keyboard itself".into(),
+            )),
         }
     }
 }

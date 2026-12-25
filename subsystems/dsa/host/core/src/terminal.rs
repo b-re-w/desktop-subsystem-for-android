@@ -278,6 +278,7 @@ pub fn android_profiles(
     majors.dedup();
     if majors.is_empty() {
         return vec![profile(
+            NameBegins::Product,
             PRODUCT,
             "Android",
             vec![dsa_exe.to_string(), "shell".into()],
@@ -289,6 +290,7 @@ pub fn android_profiles(
         .into_iter()
         .map(|major| {
             profile(
+                NameBegins::Product,
                 PRODUCT,
                 &format!("Android {major}"),
                 vec![

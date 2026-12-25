@@ -9,7 +9,7 @@ use dsx_transport::stream::{
     accept_when_ready, shut_down_both_ways, FramedConnection, RawStreamConnection, Readiness,
     StreamSocket,
 };
-use dsx_transport::{Closer, Connection, Listener, TransportError};
+use dsx_transport::{socket_path, Closer, Connection, Listener, TransportError};
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
@@ -109,7 +109,7 @@ impl LinkListener {
     pub fn bind(place: &str, carries: Carries, _inside: Option<&str>) -> io::Result<LinkListener> {
         let place = Path::new(place);
         match std::fs::symlink_metadata(place) {
-            Ok(there) if there.file_type().is_socket() => match UnixStream::connect(place) {
+            Ok(there) if there.file_type().is_socket() => match socket_path::connect(place) {
                 Ok(_) => return Err(io::ErrorKind::AddrInUse.into()),
                 Err(_) => std::fs::remove_file(place)?,
             },
@@ -117,7 +117,7 @@ impl LinkListener {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
         }
-        let listener = UnixListener::bind(place)?;
+        let listener = socket_path::bind(place)?;
         std::fs::set_permissions(place, std::fs::Permissions::from_mode(0o600))?;
         listener.set_nonblocking(true)?;
         let (rings, hears) = UnixStream::pair()?;
@@ -199,7 +199,7 @@ impl Listener for LinkListener {
 
 /// Connects a program of the user to the place, which must be one of the user's own.
 pub fn connect(place: &str) -> io::Result<Box<dyn Connection>> {
-    let stream = of_this_user(UnixStream::connect(place)?)?;
+    let stream = of_this_user(socket_path::connect(place)?)?;
     Ok(Box::new(FramedConnection::new(Socket(stream))))
 }
 

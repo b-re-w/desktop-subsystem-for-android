@@ -74,6 +74,16 @@ pub(crate) unsafe fn small_pages(address: u64, len: u64) {
     }
 }
 
+#[cfg(test)]
+type Moved = Box<dyn FnMut(u64, u64)>;
+
+#[cfg(test)]
+thread_local! {
+    /// Called with where pages were and where they are now, before anything else is done to
+    /// either address: what another thread of the process finds there.
+    pub(crate) static MOVED: std::cell::RefCell<Option<Moved>> = const { std::cell::RefCell::new(None) };
+}
+
 /// Moves the private pages of the `len` bytes at `from` to `to`, in place of what is there,
 /// without copying them. `from` keeps an empty mapping of the same kind when `keep` says so, and
 /// has nothing there otherwise ([`unmap`]).
@@ -116,6 +126,8 @@ pub(crate) unsafe fn move_pages(from: u64, len: u64, to: u64, keep: bool) -> Res
         }
         moved => moved?,
     }
+    #[cfg(test)]
+    MOVED.with_borrow_mut(|moved| moved.iter_mut().for_each(|moved| moved(from, to)));
     if keep {
         return Ok(());
     }
@@ -187,9 +199,8 @@ impl Reserved {
         }
         // SAFETY: the descriptor was made above and is this function's own.
         let made = unsafe { OwnedFd::from_raw_fd(made) };
-        // The host gives the lowest free number, which in a guest process is one of the guest's:
-        // it is closed when the process goes on with another program, and a file the guest is
-        // given may take its place. The pool's file is where the process keeps its own.
+        // It stays for the process's life, so it goes behind the pool's file, where the process keeps
+        // its own.
         // SAFETY: plain values; the result is a new descriptor of this process's.
         let file =
             unsafe { libc::fcntl(made.as_raw_fd(), libc::F_DUPFD_CLOEXEC, pool.descriptor()) };
@@ -234,11 +245,21 @@ impl Reserved {
         }
     }
 
-    pub(crate) unsafe fn take(&self, at: usize, len: usize, to: u64) -> Result<()> {
+    pub(crate) unsafe fn take(
+        &self,
+        at: usize,
+        len: usize,
+        to: u64,
+        protection: libc::c_int,
+    ) -> Result<()> {
         let from = self.base as u64 + at as u64;
-        // SAFETY: the caller's contract. The places keep an empty private mapping, which the
+        // SAFETY: the caller's contract. The pages take their access along, so no thread writes
+        // one at `to` that it may only read. The places keep an empty private mapping, which the
         // file of no bytes then takes the place of.
-        unsafe { move_pages(from, len as u64, to, true)? };
+        unsafe {
+            protect(from, len as u64, protection)?;
+            move_pages(from, len as u64, to, true)?;
+        }
         self.clear(at, len)
     }
 

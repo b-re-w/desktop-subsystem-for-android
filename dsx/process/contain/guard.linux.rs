@@ -14,18 +14,20 @@
 //! makes to a listener of the guest's is not the guest's to ask for, so it is let in, and a
 //! datagram the host sends to a socket of the guest's arrives. That socket may answer: each
 //! address and port of the host's that it receives a datagram from is kept with the socket
-//! itself (a socket's own storage, which the host's kernel frees with the socket), a few at
-//! once, and a datagram to one of them, or a connection of that socket to one, is let go. Any
-//! other socket of the guest's, and that one to any other port of the host's, is refused as
-//! before.
+//! itself (a socket's own storage, which the host's kernel frees with the socket), as many as
+//! there may be questions waiting in it, and a datagram to one of them, or a connection of that
+//! socket to one, is let go. Any other socket of the guest's, and that one to any other port of
+//! the host's, is refused as before.
 //!
 //! One service of the host's stays reachable: its resolver (port 53, such as systemd-resolved's
 //! stub at 127.0.0.53, or dnsmasq's at 127.0.1.1), which `getaddrinfo` asks for the guest's
 //! names, as an app container on Windows still has the host's DNS client.
 //!
 //! The programs run in the host's kernel only when a socket connects, sends a datagram to an
-//! address it names, or receives one on a socket not connected: nothing runs for each packet,
-//! no packet is copied, held or sent again, and nothing outside the kernel takes part.
+//! address it names, or receives one on a socket not connected. They look through who was heard
+//! from beginning with the newest, in a loop that the host's kernel counts to its end (Linux
+//! 5.3). Nothing runs for each packet, no packet is copied, held or sent again, and nothing
+//! outside the kernel takes part.
 //! Attaching them needs the host's administrator (`CAP_NET_ADMIN`, and `CAP_BPF`), or the
 //! program that was given those two alone (`guard_main.rs`); a program inside cannot take them
 //! away, as it has no privilege of the host's and no control group of its own to move to.
@@ -142,11 +144,11 @@ pub(super) mod op {
     pub const MULTIPLY: u8 = 0x27;
     pub const AND: u8 = 0x57;
     pub const OR_REGISTER: u8 = 0x4f;
+    pub const XOR_REGISTER: u8 = 0xaf;
     pub const JUMP: u8 = 0x05;
     pub const JUMP_EQUAL: u8 = 0x15;
     pub const JUMP_NOT_EQUAL: u8 = 0x55;
     pub const JUMP_EQUAL_REGISTER: u8 = 0x1d;
-    pub const JUMP_NOT_EQUAL_REGISTER: u8 = 0x5d;
     pub const CALL: u8 = 0x85;
     pub const EXIT: u8 = 0x95;
 }
@@ -157,7 +159,8 @@ enum Label {
     Mapped,
     Lookup,
     Host,
-    NotPeer(usize),
+    Older,
+    Unknown,
     Pass,
     Refuse,
 }
@@ -214,20 +217,36 @@ impl Writing {
     }
 
     /// Jumps to `to` where one of the peers in the storage that `storage` points at is the
-    /// address on the stack's last 16 bytes with the port in register 8.
+    /// address on the stack's last 16 bytes with the port in register 8, and goes on where none is.
+    ///
+    /// It goes from the newest to the oldest, so what it costs is how long ago the peer was heard
+    /// from, and ends at a place that is empty, as those after it are. A round has no jump but
+    /// those out of the loop: the host's kernel looks at each way through the program before it
+    /// takes it, and one jump more within a round would double them each time.
     fn find_peer(&mut self, storage: u8, to: Label) {
-        for peer in 0..PEERS {
-            let base = (4 * (1 + peer * PEER_WORDS)) as i16;
-            self.op(op::LOAD_WORD, 2, storage, base + 16, 0);
-            self.jump_registers(op::JUMP_NOT_EQUAL_REGISTER, 2, 8, Label::NotPeer(peer));
-            for word in 0..4 {
-                self.op(op::LOAD_WORD, 2, storage, base + 4 * word, 0);
-                self.op(op::LOAD_WORD, 3, 10, -16 + 4 * word, 0);
-                self.jump_registers(op::JUMP_NOT_EQUAL_REGISTER, 2, 3, Label::NotPeer(peer));
-            }
-            self.jump(op::JUMP, 0, 0, to);
-            self.here(Label::NotPeer(peer));
+        self.op(op::LOAD_WORD, 1, storage, 0, 0);
+        self.op(op::MOVE, 4, 0, 0, PEERS as i32);
+        self.here(Label::Older);
+        self.op(op::ADD, 1, 0, 0, -1);
+        self.op(op::AND, 1, 0, 0, PEERS as i32 - 1);
+        self.op(op::MOVE_REGISTER, 2, 1, 0, 0);
+        self.op(op::MULTIPLY, 2, 0, 0, (4 * PEER_WORDS) as i32);
+        self.op(op::MOVE_REGISTER, 3, storage, 0, 0);
+        self.op(op::ADD_REGISTER, 3, 2, 0, 0);
+        self.op(op::LOAD_WORD, 5, 3, 4 + 16, 0);
+        self.jump(op::JUMP_EQUAL, 5, 0, Label::Unknown);
+        // Register 5 is zero from here on only while everything is the same.
+        self.op(op::XOR_REGISTER, 5, 8, 0, 0);
+        for word in 0..4 {
+            self.op(op::LOAD_WORD, 2, 3, 4 + 4 * word, 0);
+            self.op(op::LOAD_WORD, 9, 10, -16 + 4 * word, 0);
+            self.op(op::XOR_REGISTER, 2, 9, 0, 0);
+            self.op(op::OR_REGISTER, 5, 2, 0, 0);
         }
+        self.jump(op::JUMP_EQUAL, 5, 0, to);
+        self.op(op::ADD, 4, 0, 0, -1);
+        self.jump(op::JUMP_NOT_EQUAL, 4, 0, Label::Older);
+        self.here(Label::Unknown);
     }
 
     fn here(&mut self, label: Label) {
@@ -311,7 +330,9 @@ pub(super) fn program(ipv6: bool, heard: bool, table: RawFd, peers: RawFd) -> Ve
 
     it.here(Label::Host);
     if heard {
-        // Kept once, in the place of the oldest.
+        // Kept once, in the place of the oldest. A port of zero is nobody's, and an empty
+        // place of the storage is zero.
+        it.jump(op::JUMP_EQUAL, 8, 0, Label::Pass);
         it.storage(peers, true);
         it.jump(op::JUMP_EQUAL, 0, 0, Label::Pass);
         it.op(op::MOVE_REGISTER, 7, 0, 0, 0);
@@ -1007,7 +1028,7 @@ mod tests {
             place: u64,
             length: usize,
         ) -> &'a mut [u8] {
-            if (STORAGE_PLACE..STORAGE_PLACE + 4096).contains(&place) {
+            if (STORAGE_PLACE..STORAGE_PLACE + (4 * STORAGE_WORDS) as u64).contains(&place) {
                 let from = (place - STORAGE_PLACE) as usize;
                 let storage = socket.storage.as_mut().expect("the socket has storage");
                 assert!(from + length <= storage.len(), "past the storage's end");
@@ -1079,6 +1100,7 @@ mod tests {
                 op::MULTIPLY => registers[destination] = registers[destination].wrapping_mul(value),
                 op::AND => registers[destination] &= value,
                 op::OR_REGISTER => registers[destination] |= registers[source],
+                op::XOR_REGISTER => registers[destination] ^= registers[source],
                 op::JUMP => jump(&mut at),
                 op::JUMP_EQUAL | op::JUMP_NOT_EQUAL => {
                     let equal = registers[destination] == value;
@@ -1086,9 +1108,8 @@ mod tests {
                         jump(&mut at);
                     }
                 }
-                op::JUMP_EQUAL_REGISTER | op::JUMP_NOT_EQUAL_REGISTER => {
-                    let equal = registers[destination] == registers[source];
-                    if equal == (instruction.code == op::JUMP_EQUAL_REGISTER) {
+                op::JUMP_EQUAL_REGISTER => {
+                    if registers[destination] == registers[source] {
                         jump(&mut at);
                     }
                 }
@@ -1236,7 +1257,7 @@ mod tests {
         // Another socket heard from none of them.
         let other = &mut Socket::default();
         assert_eq!(run(&ask4, (loopback, 40001), &own, other), REFUSE);
-        // A few are kept: the newest, each in the place of the oldest.
+        // The newest are kept, each in the place of the oldest.
         for port in 40004..40004 + PEERS as u16 {
             assert_eq!(run(&heard4, (loopback, port), &own, socket), PASS);
         }
@@ -1304,12 +1325,21 @@ mod tests {
                     op::JUMP_EQUAL,
                     op::JUMP_NOT_EQUAL,
                     op::JUMP_EQUAL_REGISTER,
-                    op::JUMP_NOT_EQUAL_REGISTER,
                 ];
                 if jumps.contains(&instruction.code) {
                     let to = at as isize + 1 + isize::from(instruction.offset);
+                    // Only the round through the peers goes back, which counts down to zero.
+                    let counts = Instruction {
+                        code: op::ADD,
+                        registers: 4,
+                        offset: 0,
+                        value: -1,
+                    };
+                    let round = instruction.code == op::JUMP_NOT_EQUAL
+                        && (instruction.registers, instruction.value) == (4, 0)
+                        && code[at - 1] == counts;
                     assert!(
-                        (0..code.len() as isize).contains(&to) && to > at as isize,
+                        (0..code.len() as isize).contains(&to) && (to > at as isize || round),
                         "a jump at {at} leaves the program or goes back"
                     );
                     reached[to as usize] = true;

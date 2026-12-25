@@ -1,8 +1,24 @@
 //! A pen on a Wayland desktop: what `zwp_tablet_tool_v2` says between two of its frames, as one
 //! contact for the guest.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use super::seat_pointer::evdev_button;
 use super::{buttons, ContactPhase, PointerTool};
+
+/// One of the desktop's tools, a pen's tip or its eraser. The desktop says which when it tells of
+/// the tool, once, and may tell of the other before this one is used.
+#[derive(Debug, Default)]
+pub struct PenTool {
+    eraser: AtomicBool,
+}
+
+impl PenTool {
+    /// `zwp_tablet_tool_v2.type`.
+    pub fn is_eraser(&self, eraser: bool) {
+        self.eraser.store(eraser, Ordering::Relaxed);
+    }
+}
 
 /// A pen's state, which the tool's events change and its `frame` reads.
 #[derive(Debug, Default)]
@@ -39,6 +55,12 @@ pub struct PenFrame {
 }
 
 impl Pen {
+    /// `tool` came near the surface: what follows is of it.
+    pub fn comes_with(&mut self, tool: &PenTool) {
+        self.left = false;
+        self.eraser = tool.eraser.load(Ordering::Relaxed);
+    }
+
     /// `zwp_tablet_tool_v2.pressure`, of 0 to 65535.
     pub fn pressed_with(&mut self, pressure: u32) {
         self.pressure = Some(pressure as f32 / 65535.0);
@@ -93,6 +115,25 @@ impl Pen {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fr5_a_pen_and_its_eraser_are_told_apart_when_both_are_there() {
+        let (tip, eraser) = (PenTool::default(), PenTool::default());
+        // The desktop tells of both before either is used.
+        tip.is_eraser(false);
+        eraser.is_eraser(true);
+        let mut pen = Pen::default();
+        for (tool, is) in [
+            (&tip, PointerTool::Pen),
+            (&eraser, PointerTool::Eraser),
+            (&tip, PointerTool::Pen),
+        ] {
+            pen.comes_with(tool);
+            assert_eq!(pen.frame().tool, is);
+            pen.left = true;
+            assert_eq!(pen.frame().tool, is);
+        }
+    }
 
     #[test]
     fn lfr5_a_pens_frames_are_one_contact() {

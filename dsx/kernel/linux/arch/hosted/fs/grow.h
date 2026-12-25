@@ -5,6 +5,7 @@
 #ifndef _HOSTED_GROW_H
 #define _HOSTED_GROW_H
 
+#include <linux/err.h>
 #include <linux/types.h>
 
 struct block_device;
@@ -32,6 +33,29 @@ int hosted_ext4_grow(struct super_block *sb, u64 bytes, bool full);
  * does not have yet, in whole blocks.
  */
 u64 hosted_ext4_lacks(struct inode *inode, loff_t pos, loff_t length);
+/*
+ * Finds the first part from `at` up to `end` that the ext4's file `inode` has no blocks for: from `at`, which
+ * is moved there, up to `past`, in whole blocks. False when it has blocks for all of it.
+ */
+bool hosted_ext4_lacking(struct inode *inode, loff_t *at, loff_t end, loff_t *past);
+/* As hosted_ext4_lacking(), but the first part that it has blocks for. */
+bool hosted_ext4_having(struct inode *inode, loff_t *at, loff_t end, loff_t *past);
+/*
+ * The ext4's file `inode`, which has no blocks and whose lock is held, is `size` bytes long, more than before.
+ * Unlike a truncate() it leaves the file's times: whoever wrote the bytes set them then.
+ */
+int hosted_ext4_lengthen(struct inode *inode, loff_t size);
+/* What the ext4 `sb` was told so far is on its disk when this returns 0. */
+int hosted_ext4_commit(struct super_block *sb);
+/* The inode of the ext4 `sb` with the number `ino`, which iput() ends: -ESTALE when no file has it. */
+struct inode *hosted_ext4_file(struct super_block *sb, unsigned long ino);
+/* Calls `each` with each name in the ext4's `folder`, which nobody changes meanwhile, until one fails. */
+int hosted_ext4_names(struct inode *folder, int (*each)(void *of, const char *name, unsigned int length),
+		      void *of);
+/* How many bytes of its room the ext4 `sb` keeps for the system, as its statfs has it. */
+u64 hosted_ext4_keeps(struct super_block *sb);
+/* Whether who runs now may have what the ext4 `sb` keeps for the system, by the ext4's own rule. */
+bool hosted_ext4_gives_all(struct super_block *sb);
 #else
 static inline int hosted_ext4_grow(struct super_block *sb, u64 bytes, bool full)
 {
@@ -41,6 +65,49 @@ static inline int hosted_ext4_grow(struct super_block *sb, u64 bytes, bool full)
 static inline u64 hosted_ext4_lacks(struct inode *inode, loff_t pos, loff_t length)
 {
 	return length;
+}
+
+static inline bool hosted_ext4_lacking(struct inode *inode, loff_t *at, loff_t end, loff_t *past)
+{
+	*past = end;
+	return *at < end;
+}
+
+static inline bool hosted_ext4_having(struct inode *inode, loff_t *at, loff_t end, loff_t *past)
+{
+	return false;
+}
+
+static inline int hosted_ext4_lengthen(struct inode *inode, loff_t size)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int hosted_ext4_commit(struct super_block *sb)
+{
+	return 0;
+}
+
+static inline struct inode *hosted_ext4_file(struct super_block *sb, unsigned long ino)
+{
+	return ERR_PTR(-ESTALE);
+}
+
+static inline int hosted_ext4_names(struct inode *folder,
+				    int (*each)(void *of, const char *name, unsigned int length),
+				    void *of)
+{
+	return 0;
+}
+
+static inline u64 hosted_ext4_keeps(struct super_block *sb)
+{
+	return 0;
+}
+
+static inline bool hosted_ext4_gives_all(struct super_block *sb)
+{
+	return true;
 }
 #endif
 

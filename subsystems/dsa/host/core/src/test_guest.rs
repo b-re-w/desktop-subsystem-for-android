@@ -27,6 +27,10 @@ pub trait TestGuest: Send + 'static {
         Err("this kind of guest cannot be asked to power off".into())
     }
 
+    fn ask_kernel_to_end(&mut self) -> Result<(), String> {
+        Err("this kind of guest has no kernel to ask".into())
+    }
+
     fn awake_time(&self) -> Duration {
         crate::awake::now()
     }
@@ -137,6 +141,10 @@ pub trait TestGuest: Send + 'static {
     fn watch_disk_volume(&mut self, changed: crate::host_volume::VolumeChanged) {
         let _ = changed;
     }
+
+    fn let_go_of_unused(&mut self) {}
+
+    fn app_opens(&mut self, _package: &str) {}
 }
 
 impl<T: TestGuest> GuestLauncher for T {
@@ -154,6 +162,10 @@ impl<T: TestGuest> GuestLauncher for T {
 
     fn ask_power_off(&mut self, within: Duration) -> Result<(), String> {
         TestGuest::ask_power_off(self, within)
+    }
+
+    fn ask_kernel_to_end(&mut self) -> Result<(), String> {
+        TestGuest::ask_kernel_to_end(self)
     }
 
     fn awake_time(&self) -> Duration {
@@ -262,5 +274,13 @@ impl<T: TestGuest> GuestLauncher for T {
 
     fn watch_disk_volume(&mut self, changed: crate::host_volume::VolumeChanged) {
         TestGuest::watch_disk_volume(self, changed)
+    }
+
+    fn let_go_of_unused(&mut self) {
+        TestGuest::let_go_of_unused(self)
+    }
+
+    fn app_opens(&mut self, package: &str) {
+        TestGuest::app_opens(self, package)
     }
 }

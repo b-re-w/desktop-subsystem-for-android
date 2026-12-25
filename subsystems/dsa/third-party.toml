@@ -19,6 +19,10 @@
 #   it runs in its own virtual machine, and DSA talks to it only through system calls and
 #   devices, never by linking. passt, the Linux host's user-mode NAT, is the other: it runs as
 #   its own process and crosvm reaches it only through a vhost-user socket.
+# - A licence from `policy.relinkable` (LGPL) is allowed inside a DSA program only for a library
+#   DSA ships unmodified (`modified = false`), with its source shipped beside it
+#   (`shipped_source`) and how to link the program with a changed one (`relink`). glibc in the
+#   Linux host's static dsa-process is the one such component.
 #
 # crosvm's own crates are not in Cargo.lock: subsystems/dsa/host/platform/linux/crosvm/check-licenses.py
 # lists them for the build DSA ships and fails on any GPL, LGPL or AGPL one.
@@ -41,6 +45,7 @@ allow = [
     "Zlib",
 ]
 weak_copyleft = ["MS-RL"]
+relinkable = ["LGPL-2.1-or-later"]
 separate_program = [
     "GPL-2.0-only",
     "GPL-2.0-only WITH Linux-syscall-note",
@@ -260,6 +265,19 @@ part = "linux"
 distribution = "separate-program"
 source = "https://passt.top/passt"
 shipped_source = "passt-source.tar.gz, installed beside these notices"
+
+# The library is the one of the Ubuntu the packages are built on. Its version and its own notices
+# are in glibc.txt, which .github/actions/linux-packages gives generate-licenses.py.
+[[component]]
+name = "GNU C Library (glibc), inside dsa-process"
+license = "LGPL-2.1-or-later"
+part = "linux-process"
+distribution = "linked"
+modified = false
+source = "https://launchpad.net/ubuntu/+source/glibc"
+shipped_source = "glibc-source.tar, installed beside these notices"
+relink = "In subsystems/dsa of DSA's source: cargo rustc --release -p dsa-host-kernel --bin dsa-process -- -C target-feature=+crt-static -L native=<the folder of your libc.a>"
+notice = "The licence is in lgpl-2.1.txt, and the library's version and own notices are in glibc.txt. You may change the library, link dsa-process with it again, and reverse engineer dsa-process to debug such changes."
 
 # The guest image: AOSP, DSA's own guest programs and what they are built from.
 

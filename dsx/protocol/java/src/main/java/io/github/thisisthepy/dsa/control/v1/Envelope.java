@@ -49,6 +49,7 @@ public  final class Envelope extends
     GUEST_MEMORY(21),
     INSTALLED_APP(22),
     INSTALLED_APPS(23),
+    UNLISTED_APP_ICON(930),
     AGENT_CONNECTED(24),
     GUEST_BOOT(25),
     CLIPBOARD_TEXT(26),
@@ -65,6 +66,8 @@ public  final class Envelope extends
     DISPLAY_VSYNC(419),
     POWER_HINT(110),
     DEVELOPER_MODE(140),
+    ADB_KEY(142),
+    ADB_KEY_IN_PLACE(143),
     ARM_TRANSLATION_REMOVE(152),
     ARM_TRANSLATION_QUERY(153),
     ARM_TRANSLATION_STATE(154),
@@ -292,7 +295,6 @@ public  final class Envelope extends
     SHELL_CLOSE(923),
     SHELL_OUTPUT(924),
     SHELL_EXITED(925),
-    SHELL_INPUT_TAKEN(926),
     BODY_NOT_SET(0);
     private final int value;
     private BodyCase(int value) {
@@ -337,6 +339,7 @@ public  final class Envelope extends
         case 21: return GUEST_MEMORY;
         case 22: return INSTALLED_APP;
         case 23: return INSTALLED_APPS;
+        case 930: return UNLISTED_APP_ICON;
         case 24: return AGENT_CONNECTED;
         case 25: return GUEST_BOOT;
         case 26: return CLIPBOARD_TEXT;
@@ -353,6 +356,8 @@ public  final class Envelope extends
         case 419: return DISPLAY_VSYNC;
         case 110: return POWER_HINT;
         case 140: return DEVELOPER_MODE;
+        case 142: return ADB_KEY;
+        case 143: return ADB_KEY_IN_PLACE;
         case 152: return ARM_TRANSLATION_REMOVE;
         case 153: return ARM_TRANSLATION_QUERY;
         case 154: return ARM_TRANSLATION_STATE;
@@ -580,7 +585,6 @@ public  final class Envelope extends
         case 923: return SHELL_CLOSE;
         case 924: return SHELL_OUTPUT;
         case 925: return SHELL_EXITED;
-        case 926: return SHELL_INPUT_TAKEN;
         case 0: return BODY_NOT_SET;
         default: return null;
       }
@@ -2052,6 +2056,56 @@ public  final class Envelope extends
     }
   }
 
+  public static final int UNLISTED_APP_ICON_FIELD_NUMBER = 930;
+  /**
+   * <code>.dsa.control.v1.UnlistedAppIcon unlisted_app_icon = 930;</code>
+   */
+  @java.lang.Override
+  public boolean hasUnlistedAppIcon() {
+    return bodyCase_ == 930;
+  }
+  /**
+   * <code>.dsa.control.v1.UnlistedAppIcon unlisted_app_icon = 930;</code>
+   */
+  @java.lang.Override
+  public io.github.thisisthepy.dsa.control.v1.UnlistedAppIcon getUnlistedAppIcon() {
+    if (bodyCase_ == 930) {
+       return (io.github.thisisthepy.dsa.control.v1.UnlistedAppIcon) body_;
+    }
+    return io.github.thisisthepy.dsa.control.v1.UnlistedAppIcon.getDefaultInstance();
+  }
+  /**
+   * <code>.dsa.control.v1.UnlistedAppIcon unlisted_app_icon = 930;</code>
+   */
+  private void setUnlistedAppIcon(io.github.thisisthepy.dsa.control.v1.UnlistedAppIcon value) {
+    value.getClass();
+  body_ = value;
+    bodyCase_ = 930;
+  }
+  /**
+   * <code>.dsa.control.v1.UnlistedAppIcon unlisted_app_icon = 930;</code>
+   */
+  private void mergeUnlistedAppIcon(io.github.thisisthepy.dsa.control.v1.UnlistedAppIcon value) {
+    value.getClass();
+  if (bodyCase_ == 930 &&
+        body_ != io.github.thisisthepy.dsa.control.v1.UnlistedAppIcon.getDefaultInstance()) {
+      body_ = io.github.thisisthepy.dsa.control.v1.UnlistedAppIcon.newBuilder((io.github.thisisthepy.dsa.control.v1.UnlistedAppIcon) body_)
+          .mergeFrom(value).buildPartial();
+    } else {
+      body_ = value;
+    }
+    bodyCase_ = 930;
+  }
+  /**
+   * <code>.dsa.control.v1.UnlistedAppIcon unlisted_app_icon = 930;</code>
+   */
+  private void clearUnlistedAppIcon() {
+    if (bodyCase_ == 930) {
+      bodyCase_ = 0;
+      body_ = null;
+    }
+  }
+
   public static final int AGENT_CONNECTED_FIELD_NUMBER = 24;
   /**
    * <code>.dsa.control.v1.AgentConnected agent_connected = 24;</code>
@@ -2847,6 +2901,106 @@ public  final class Envelope extends
    */
   private void clearDeveloperMode() {
     if (bodyCase_ == 140) {
+      bodyCase_ = 0;
+      body_ = null;
+    }
+  }
+
+  public static final int ADB_KEY_FIELD_NUMBER = 142;
+  /**
+   * <code>.dsa.control.v1.AdbKey adb_key = 142;</code>
+   */
+  @java.lang.Override
+  public boolean hasAdbKey() {
+    return bodyCase_ == 142;
+  }
+  /**
+   * <code>.dsa.control.v1.AdbKey adb_key = 142;</code>
+   */
+  @java.lang.Override
+  public io.github.thisisthepy.dsa.control.v1.AdbKey getAdbKey() {
+    if (bodyCase_ == 142) {
+       return (io.github.thisisthepy.dsa.control.v1.AdbKey) body_;
+    }
+    return io.github.thisisthepy.dsa.control.v1.AdbKey.getDefaultInstance();
+  }
+  /**
+   * <code>.dsa.control.v1.AdbKey adb_key = 142;</code>
+   */
+  private void setAdbKey(io.github.thisisthepy.dsa.control.v1.AdbKey value) {
+    value.getClass();
+  body_ = value;
+    bodyCase_ = 142;
+  }
+  /**
+   * <code>.dsa.control.v1.AdbKey adb_key = 142;</code>
+   */
+  private void mergeAdbKey(io.github.thisisthepy.dsa.control.v1.AdbKey value) {
+    value.getClass();
+  if (bodyCase_ == 142 &&
+        body_ != io.github.thisisthepy.dsa.control.v1.AdbKey.getDefaultInstance()) {
+      body_ = io.github.thisisthepy.dsa.control.v1.AdbKey.newBuilder((io.github.thisisthepy.dsa.control.v1.AdbKey) body_)
+          .mergeFrom(value).buildPartial();
+    } else {
+      body_ = value;
+    }
+    bodyCase_ = 142;
+  }
+  /**
+   * <code>.dsa.control.v1.AdbKey adb_key = 142;</code>
+   */
+  private void clearAdbKey() {
+    if (bodyCase_ == 142) {
+      bodyCase_ = 0;
+      body_ = null;
+    }
+  }
+
+  public static final int ADB_KEY_IN_PLACE_FIELD_NUMBER = 143;
+  /**
+   * <code>.dsa.control.v1.AdbKeyInPlace adb_key_in_place = 143;</code>
+   */
+  @java.lang.Override
+  public boolean hasAdbKeyInPlace() {
+    return bodyCase_ == 143;
+  }
+  /**
+   * <code>.dsa.control.v1.AdbKeyInPlace adb_key_in_place = 143;</code>
+   */
+  @java.lang.Override
+  public io.github.thisisthepy.dsa.control.v1.AdbKeyInPlace getAdbKeyInPlace() {
+    if (bodyCase_ == 143) {
+       return (io.github.thisisthepy.dsa.control.v1.AdbKeyInPlace) body_;
+    }
+    return io.github.thisisthepy.dsa.control.v1.AdbKeyInPlace.getDefaultInstance();
+  }
+  /**
+   * <code>.dsa.control.v1.AdbKeyInPlace adb_key_in_place = 143;</code>
+   */
+  private void setAdbKeyInPlace(io.github.thisisthepy.dsa.control.v1.AdbKeyInPlace value) {
+    value.getClass();
+  body_ = value;
+    bodyCase_ = 143;
+  }
+  /**
+   * <code>.dsa.control.v1.AdbKeyInPlace adb_key_in_place = 143;</code>
+   */
+  private void mergeAdbKeyInPlace(io.github.thisisthepy.dsa.control.v1.AdbKeyInPlace value) {
+    value.getClass();
+  if (bodyCase_ == 143 &&
+        body_ != io.github.thisisthepy.dsa.control.v1.AdbKeyInPlace.getDefaultInstance()) {
+      body_ = io.github.thisisthepy.dsa.control.v1.AdbKeyInPlace.newBuilder((io.github.thisisthepy.dsa.control.v1.AdbKeyInPlace) body_)
+          .mergeFrom(value).buildPartial();
+    } else {
+      body_ = value;
+    }
+    bodyCase_ = 143;
+  }
+  /**
+   * <code>.dsa.control.v1.AdbKeyInPlace adb_key_in_place = 143;</code>
+   */
+  private void clearAdbKeyInPlace() {
+    if (bodyCase_ == 143) {
       bodyCase_ = 0;
       body_ = null;
     }
@@ -14202,56 +14356,6 @@ public  final class Envelope extends
     }
   }
 
-  public static final int SHELL_INPUT_TAKEN_FIELD_NUMBER = 926;
-  /**
-   * <code>.dsa.control.v1.ShellInputTaken shell_input_taken = 926;</code>
-   */
-  @java.lang.Override
-  public boolean hasShellInputTaken() {
-    return bodyCase_ == 926;
-  }
-  /**
-   * <code>.dsa.control.v1.ShellInputTaken shell_input_taken = 926;</code>
-   */
-  @java.lang.Override
-  public io.github.thisisthepy.dsa.control.v1.ShellInputTaken getShellInputTaken() {
-    if (bodyCase_ == 926) {
-       return (io.github.thisisthepy.dsa.control.v1.ShellInputTaken) body_;
-    }
-    return io.github.thisisthepy.dsa.control.v1.ShellInputTaken.getDefaultInstance();
-  }
-  /**
-   * <code>.dsa.control.v1.ShellInputTaken shell_input_taken = 926;</code>
-   */
-  private void setShellInputTaken(io.github.thisisthepy.dsa.control.v1.ShellInputTaken value) {
-    value.getClass();
-  body_ = value;
-    bodyCase_ = 926;
-  }
-  /**
-   * <code>.dsa.control.v1.ShellInputTaken shell_input_taken = 926;</code>
-   */
-  private void mergeShellInputTaken(io.github.thisisthepy.dsa.control.v1.ShellInputTaken value) {
-    value.getClass();
-  if (bodyCase_ == 926 &&
-        body_ != io.github.thisisthepy.dsa.control.v1.ShellInputTaken.getDefaultInstance()) {
-      body_ = io.github.thisisthepy.dsa.control.v1.ShellInputTaken.newBuilder((io.github.thisisthepy.dsa.control.v1.ShellInputTaken) body_)
-          .mergeFrom(value).buildPartial();
-    } else {
-      body_ = value;
-    }
-    bodyCase_ = 926;
-  }
-  /**
-   * <code>.dsa.control.v1.ShellInputTaken shell_input_taken = 926;</code>
-   */
-  private void clearShellInputTaken() {
-    if (bodyCase_ == 926) {
-      bodyCase_ = 0;
-      body_ = null;
-    }
-  }
-
   public static io.github.thisisthepy.dsa.control.v1.Envelope parseFrom(
       java.nio.ByteBuffer data)
       throws com.google.protobuf.InvalidProtocolBufferException {
@@ -15756,6 +15860,54 @@ public  final class Envelope extends
     }
 
     /**
+     * <code>.dsa.control.v1.UnlistedAppIcon unlisted_app_icon = 930;</code>
+     */
+    @java.lang.Override
+    public boolean hasUnlistedAppIcon() {
+      return instance.hasUnlistedAppIcon();
+    }
+    /**
+     * <code>.dsa.control.v1.UnlistedAppIcon unlisted_app_icon = 930;</code>
+     */
+    @java.lang.Override
+    public io.github.thisisthepy.dsa.control.v1.UnlistedAppIcon getUnlistedAppIcon() {
+      return instance.getUnlistedAppIcon();
+    }
+    /**
+     * <code>.dsa.control.v1.UnlistedAppIcon unlisted_app_icon = 930;</code>
+     */
+    public Builder setUnlistedAppIcon(io.github.thisisthepy.dsa.control.v1.UnlistedAppIcon value) {
+      copyOnWrite();
+      instance.setUnlistedAppIcon(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.UnlistedAppIcon unlisted_app_icon = 930;</code>
+     */
+    public Builder setUnlistedAppIcon(
+        io.github.thisisthepy.dsa.control.v1.UnlistedAppIcon.Builder builderForValue) {
+      copyOnWrite();
+      instance.setUnlistedAppIcon(builderForValue.build());
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.UnlistedAppIcon unlisted_app_icon = 930;</code>
+     */
+    public Builder mergeUnlistedAppIcon(io.github.thisisthepy.dsa.control.v1.UnlistedAppIcon value) {
+      copyOnWrite();
+      instance.mergeUnlistedAppIcon(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.UnlistedAppIcon unlisted_app_icon = 930;</code>
+     */
+    public Builder clearUnlistedAppIcon() {
+      copyOnWrite();
+      instance.clearUnlistedAppIcon();
+      return this;
+    }
+
+    /**
      * <code>.dsa.control.v1.AgentConnected agent_connected = 24;</code>
      */
     @java.lang.Override
@@ -16520,6 +16672,102 @@ public  final class Envelope extends
     public Builder clearDeveloperMode() {
       copyOnWrite();
       instance.clearDeveloperMode();
+      return this;
+    }
+
+    /**
+     * <code>.dsa.control.v1.AdbKey adb_key = 142;</code>
+     */
+    @java.lang.Override
+    public boolean hasAdbKey() {
+      return instance.hasAdbKey();
+    }
+    /**
+     * <code>.dsa.control.v1.AdbKey adb_key = 142;</code>
+     */
+    @java.lang.Override
+    public io.github.thisisthepy.dsa.control.v1.AdbKey getAdbKey() {
+      return instance.getAdbKey();
+    }
+    /**
+     * <code>.dsa.control.v1.AdbKey adb_key = 142;</code>
+     */
+    public Builder setAdbKey(io.github.thisisthepy.dsa.control.v1.AdbKey value) {
+      copyOnWrite();
+      instance.setAdbKey(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.AdbKey adb_key = 142;</code>
+     */
+    public Builder setAdbKey(
+        io.github.thisisthepy.dsa.control.v1.AdbKey.Builder builderForValue) {
+      copyOnWrite();
+      instance.setAdbKey(builderForValue.build());
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.AdbKey adb_key = 142;</code>
+     */
+    public Builder mergeAdbKey(io.github.thisisthepy.dsa.control.v1.AdbKey value) {
+      copyOnWrite();
+      instance.mergeAdbKey(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.AdbKey adb_key = 142;</code>
+     */
+    public Builder clearAdbKey() {
+      copyOnWrite();
+      instance.clearAdbKey();
+      return this;
+    }
+
+    /**
+     * <code>.dsa.control.v1.AdbKeyInPlace adb_key_in_place = 143;</code>
+     */
+    @java.lang.Override
+    public boolean hasAdbKeyInPlace() {
+      return instance.hasAdbKeyInPlace();
+    }
+    /**
+     * <code>.dsa.control.v1.AdbKeyInPlace adb_key_in_place = 143;</code>
+     */
+    @java.lang.Override
+    public io.github.thisisthepy.dsa.control.v1.AdbKeyInPlace getAdbKeyInPlace() {
+      return instance.getAdbKeyInPlace();
+    }
+    /**
+     * <code>.dsa.control.v1.AdbKeyInPlace adb_key_in_place = 143;</code>
+     */
+    public Builder setAdbKeyInPlace(io.github.thisisthepy.dsa.control.v1.AdbKeyInPlace value) {
+      copyOnWrite();
+      instance.setAdbKeyInPlace(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.AdbKeyInPlace adb_key_in_place = 143;</code>
+     */
+    public Builder setAdbKeyInPlace(
+        io.github.thisisthepy.dsa.control.v1.AdbKeyInPlace.Builder builderForValue) {
+      copyOnWrite();
+      instance.setAdbKeyInPlace(builderForValue.build());
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.AdbKeyInPlace adb_key_in_place = 143;</code>
+     */
+    public Builder mergeAdbKeyInPlace(io.github.thisisthepy.dsa.control.v1.AdbKeyInPlace value) {
+      copyOnWrite();
+      instance.mergeAdbKeyInPlace(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.AdbKeyInPlace adb_key_in_place = 143;</code>
+     */
+    public Builder clearAdbKeyInPlace() {
+      copyOnWrite();
+      instance.clearAdbKeyInPlace();
       return this;
     }
 
@@ -27419,54 +27667,6 @@ public  final class Envelope extends
       return this;
     }
 
-    /**
-     * <code>.dsa.control.v1.ShellInputTaken shell_input_taken = 926;</code>
-     */
-    @java.lang.Override
-    public boolean hasShellInputTaken() {
-      return instance.hasShellInputTaken();
-    }
-    /**
-     * <code>.dsa.control.v1.ShellInputTaken shell_input_taken = 926;</code>
-     */
-    @java.lang.Override
-    public io.github.thisisthepy.dsa.control.v1.ShellInputTaken getShellInputTaken() {
-      return instance.getShellInputTaken();
-    }
-    /**
-     * <code>.dsa.control.v1.ShellInputTaken shell_input_taken = 926;</code>
-     */
-    public Builder setShellInputTaken(io.github.thisisthepy.dsa.control.v1.ShellInputTaken value) {
-      copyOnWrite();
-      instance.setShellInputTaken(value);
-      return this;
-    }
-    /**
-     * <code>.dsa.control.v1.ShellInputTaken shell_input_taken = 926;</code>
-     */
-    public Builder setShellInputTaken(
-        io.github.thisisthepy.dsa.control.v1.ShellInputTaken.Builder builderForValue) {
-      copyOnWrite();
-      instance.setShellInputTaken(builderForValue.build());
-      return this;
-    }
-    /**
-     * <code>.dsa.control.v1.ShellInputTaken shell_input_taken = 926;</code>
-     */
-    public Builder mergeShellInputTaken(io.github.thisisthepy.dsa.control.v1.ShellInputTaken value) {
-      copyOnWrite();
-      instance.mergeShellInputTaken(value);
-      return this;
-    }
-    /**
-     * <code>.dsa.control.v1.ShellInputTaken shell_input_taken = 926;</code>
-     */
-    public Builder clearShellInputTaken() {
-      copyOnWrite();
-      instance.clearShellInputTaken();
-      return this;
-    }
-
     // @@protoc_insertion_point(builder_scope:dsa.control.v1.Envelope)
   }
   @java.lang.Override
@@ -27596,6 +27796,8 @@ public  final class Envelope extends
             io.github.thisisthepy.dsa.control.v1.StopApp.class,
             io.github.thisisthepy.dsa.control.v1.DeveloperMode.class,
             io.github.thisisthepy.dsa.control.v1.GuestMemoryPressure.class,
+            io.github.thisisthepy.dsa.control.v1.AdbKey.class,
+            io.github.thisisthepy.dsa.control.v1.AdbKeyInPlace.class,
             io.github.thisisthepy.dsa.control.v1.ArmTranslationRemove.class,
             io.github.thisisthepy.dsa.control.v1.ArmTranslationQuery.class,
             io.github.thisisthepy.dsa.control.v1.ArmTranslationState.class,
@@ -27757,10 +27959,10 @@ public  final class Envelope extends
             io.github.thisisthepy.dsa.control.v1.ShellClose.class,
             io.github.thisisthepy.dsa.control.v1.ShellOutput.class,
             io.github.thisisthepy.dsa.control.v1.ShellExited.class,
-            io.github.thisisthepy.dsa.control.v1.ShellInputTaken.class,
+            io.github.thisisthepy.dsa.control.v1.UnlistedAppIcon.class,
           };
           java.lang.String info =
-              "\u0000\u0111\u0001\u0000\u0001\u039e\u0111\u0000\u0000\u0000\u0001<\u0000\u0002<" +
+              "\u0000\u0113\u0001\u0000\u0001\u03a2\u0113\u0000\u0000\u0000\u0001<\u0000\u0002<" +
               "\u0000\u0003<\u0000\u0004<\u0000\u0005<\u0000\u0006<\u0000\u0007<\u0000\b<\u0000" +
               "\t<\u0000\n<\u0000\u000b<\u0000\f<\u0000\r<\u0000\u000e<\u0000\u000f<\u0000\u0010" +
               "<\u0000\u0011<\u0000\u0012<\u0000\u0013<\u0000\u0014<\u0000\u0015<\u0000\u0016<\u0000" +
@@ -27774,31 +27976,32 @@ public  final class Envelope extends
               "j<\u0000k<\u0000l<\u0000m<\u0000n<\u0000x<\u0000y<\u0000z<\u0000{<\u0000|<\u0000" +
               "}<\u0000~<\u0000<\u0000\u0080<\u0000\u0081<\u0000\u0082<\u0000\u0083<\u0000\u0084" +
               "<\u0000\u0085<\u0000\u0086<\u0000\u0087<\u0000\u0088<\u0000\u008c<\u0000\u008d<\u0000" +
-              "\u0098<\u0000\u0099<\u0000\u009a<\u0000\u009b<\u0000\u009c<\u0000\u00c8<\u0000\u00c9" +
-              "<\u0000\u00ca<\u0000\u00dc<\u0000\u00dd<\u0000\u00de<\u0000\u00df<\u0000\u00e0<\u0000" +
-              "\u00e1<\u0000\u00e2<\u0000\u00f0<\u0000\u00f1<\u0000\u00f2<\u0000\u0104<\u0000\u0105" +
-              "<\u0000\u0106<\u0000\u0107<\u0000\u0108<\u0000\u0109<\u0000\u010a<\u0000\u010b<\u0000" +
-              "\u0122<\u0000\u0154<\u0000\u0155<\u0000\u0156<\u0000\u0157<\u0000\u0158<\u0000\u015e" +
-              "<\u0000\u015f<\u0000\u0160<\u0000\u0161<\u0000\u0162<\u0000\u0179<\u0000\u017c<\u0000" +
-              "\u017d<\u0000\u017e<\u0000\u017f<\u0000\u0192<\u0000\u0193<\u0000\u0194<\u0000\u0195" +
-              "<\u0000\u0196<\u0000\u0197<\u0000\u0198<\u0000\u0199<\u0000\u019a<\u0000\u019b<\u0000" +
-              "\u019c<\u0000\u019d<\u0000\u019e<\u0000\u019f<\u0000\u01a0<\u0000\u01a1<\u0000\u01a2" +
-              "<\u0000\u01a3<\u0000\u01c2<\u0000\u01c3<\u0000\u01c4<\u0000\u01d6<\u0000\u01d7<\u0000" +
-              "\u01d8<\u0000\u01d9<\u0000\u026c<\u0000\u026d<\u0000\u026e<\u0000\u026f<\u0000\u0270" +
-              "<\u0000\u0271<\u0000\u0272<\u0000\u0273<\u0000\u0274<\u0000\u0275<\u0000\u0276<\u0000" +
-              "\u0277<\u0000\u0280<\u0000\u0281<\u0000\u0282<\u0000\u0283<\u0000\u0284<\u0000\u0285" +
-              "<\u0000\u0286<\u0000\u0287<\u0000\u0288<\u0000\u0289<\u0000\u028a<\u0000\u028b<\u0000" +
-              "\u028c<\u0000\u028d<\u0000\u028e<\u0000\u028f<\u0000\u0290<\u0000\u0291<\u0000\u0292" +
-              "<\u0000\u02a8<\u0000\u02a9<\u0000\u02aa<\u0000\u02ab<\u0000\u02ac<\u0000\u02b2<\u0000" +
-              "\u02b3<\u0000\u02c6<\u0000\u02cb<\u0000\u02cc<\u0000\u02cd<\u0000\u02da<\u0000\u02db" +
-              "<\u0000\u02e4<\u0000\u02e5<\u0000\u0320<\u0000\u0321<\u0000\u0322<\u0000\u0323<\u0000" +
-              "\u0324<\u0000\u0325<\u0000\u0326<\u0000\u0327<\u0000\u0328<\u0000\u0329<\u0000\u032a" +
-              "<\u0000\u032b<\u0000\u032c<\u0000\u032d<\u0000\u032e<\u0000\u032f<\u0000\u0330<\u0000" +
-              "\u0331<\u0000\u0332<\u0000\u0333<\u0000\u0334<\u0000\u0335<\u0000\u0336<\u0000\u0337" +
-              "<\u0000\u0338<\u0000\u0339<\u0000\u033a<\u0000\u033b<\u0000\u033c<\u0000\u033d<\u0000" +
-              "\u033e<\u0000\u033f<\u0000\u0340<\u0000\u0341<\u0000\u0342<\u0000\u0343<\u0000\u0344" +
-              "<\u0000\u0384<\u0000\u0385<\u0000\u0386<\u0000\u0387<\u0000\u0388<\u0000\u0398<\u0000" +
-              "\u0399<\u0000\u039a<\u0000\u039b<\u0000\u039c<\u0000\u039d<\u0000\u039e<\u0000";
+              "\u008e<\u0000\u008f<\u0000\u0098<\u0000\u0099<\u0000\u009a<\u0000\u009b<\u0000\u009c" +
+              "<\u0000\u00c8<\u0000\u00c9<\u0000\u00ca<\u0000\u00dc<\u0000\u00dd<\u0000\u00de<\u0000" +
+              "\u00df<\u0000\u00e0<\u0000\u00e1<\u0000\u00e2<\u0000\u00f0<\u0000\u00f1<\u0000\u00f2" +
+              "<\u0000\u0104<\u0000\u0105<\u0000\u0106<\u0000\u0107<\u0000\u0108<\u0000\u0109<\u0000" +
+              "\u010a<\u0000\u010b<\u0000\u0122<\u0000\u0154<\u0000\u0155<\u0000\u0156<\u0000\u0157" +
+              "<\u0000\u0158<\u0000\u015e<\u0000\u015f<\u0000\u0160<\u0000\u0161<\u0000\u0162<\u0000" +
+              "\u0179<\u0000\u017c<\u0000\u017d<\u0000\u017e<\u0000\u017f<\u0000\u0192<\u0000\u0193" +
+              "<\u0000\u0194<\u0000\u0195<\u0000\u0196<\u0000\u0197<\u0000\u0198<\u0000\u0199<\u0000" +
+              "\u019a<\u0000\u019b<\u0000\u019c<\u0000\u019d<\u0000\u019e<\u0000\u019f<\u0000\u01a0" +
+              "<\u0000\u01a1<\u0000\u01a2<\u0000\u01a3<\u0000\u01c2<\u0000\u01c3<\u0000\u01c4<\u0000" +
+              "\u01d6<\u0000\u01d7<\u0000\u01d8<\u0000\u01d9<\u0000\u026c<\u0000\u026d<\u0000\u026e" +
+              "<\u0000\u026f<\u0000\u0270<\u0000\u0271<\u0000\u0272<\u0000\u0273<\u0000\u0274<\u0000" +
+              "\u0275<\u0000\u0276<\u0000\u0277<\u0000\u0280<\u0000\u0281<\u0000\u0282<\u0000\u0283" +
+              "<\u0000\u0284<\u0000\u0285<\u0000\u0286<\u0000\u0287<\u0000\u0288<\u0000\u0289<\u0000" +
+              "\u028a<\u0000\u028b<\u0000\u028c<\u0000\u028d<\u0000\u028e<\u0000\u028f<\u0000\u0290" +
+              "<\u0000\u0291<\u0000\u0292<\u0000\u02a8<\u0000\u02a9<\u0000\u02aa<\u0000\u02ab<\u0000" +
+              "\u02ac<\u0000\u02b2<\u0000\u02b3<\u0000\u02c6<\u0000\u02cb<\u0000\u02cc<\u0000\u02cd" +
+              "<\u0000\u02da<\u0000\u02db<\u0000\u02e4<\u0000\u02e5<\u0000\u0320<\u0000\u0321<\u0000" +
+              "\u0322<\u0000\u0323<\u0000\u0324<\u0000\u0325<\u0000\u0326<\u0000\u0327<\u0000\u0328" +
+              "<\u0000\u0329<\u0000\u032a<\u0000\u032b<\u0000\u032c<\u0000\u032d<\u0000\u032e<\u0000" +
+              "\u032f<\u0000\u0330<\u0000\u0331<\u0000\u0332<\u0000\u0333<\u0000\u0334<\u0000\u0335" +
+              "<\u0000\u0336<\u0000\u0337<\u0000\u0338<\u0000\u0339<\u0000\u033a<\u0000\u033b<\u0000" +
+              "\u033c<\u0000\u033d<\u0000\u033e<\u0000\u033f<\u0000\u0340<\u0000\u0341<\u0000\u0342" +
+              "<\u0000\u0343<\u0000\u0344<\u0000\u0384<\u0000\u0385<\u0000\u0386<\u0000\u0387<\u0000" +
+              "\u0388<\u0000\u0398<\u0000\u0399<\u0000\u039a<\u0000\u039b<\u0000\u039c<\u0000\u039d" +
+              "<\u0000\u03a2<\u0000";
           return newMessageInfo(DEFAULT_INSTANCE, info, objects);
       }
       // fall through

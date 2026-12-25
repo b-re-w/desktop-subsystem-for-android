@@ -16,6 +16,13 @@ class InstalledAppReporterTest {
         channelUp
     }
 
+    private fun update(apps: List<LauncherApp>, force: Boolean = false) =
+        read(AppList(apps, emptyList(), complete = true), force)
+
+    private fun icons(list: AppList) = list.missingIcons(reporter.icons(), AGENT)
+
+    private fun read(list: AppList, force: Boolean = false) = reporter.update(list, icons(list), force)
+
     private fun app(packageName: String, label: String = "Name of $packageName", icon: Byte = 1) =
         LauncherApp(packageName, label, byteArrayOf(icon, 2, 3))
 
@@ -25,7 +32,7 @@ class InstalledAppReporterTest {
 
     @Test
     fun fr7_every_app_is_described_then_listed_in_package_order() {
-        reporter.update(listOf(app("org.example.maps"), app("org.example.clock"), app(AGENT)))
+        update(listOf(app("org.example.maps"), app("org.example.clock"), app(AGENT)))
 
         assertEquals(
             listOf(Envelope.BodyCase.INSTALLED_APP, Envelope.BodyCase.INSTALLED_APP, Envelope.BodyCase.INSTALLED_APPS),
@@ -40,20 +47,20 @@ class InstalledAppReporterTest {
 
     @Test
     fun fr7_nothing_is_sent_while_nothing_changes() {
-        reporter.update(listOf(app("org.example.clock")))
+        update(listOf(app("org.example.clock")))
         sent.clear()
 
-        reporter.update(listOf(app("org.example.clock")))
+        update(listOf(app("org.example.clock")))
 
         assertTrue(sent.isEmpty())
     }
 
     @Test
     fun fr7_an_installed_app_is_described_and_the_list_sent_again() {
-        reporter.update(listOf(app("org.example.clock")))
+        update(listOf(app("org.example.clock")))
         sent.clear()
 
-        reporter.update(listOf(app("org.example.clock"), app("org.example.maps")))
+        update(listOf(app("org.example.clock"), app("org.example.maps")))
 
         assertEquals(listOf("org.example.maps"), described())
         assertEquals(listOf(listOf("org.example.clock", "org.example.maps")), lists())
@@ -61,10 +68,10 @@ class InstalledAppReporterTest {
 
     @Test
     fun fr7_a_removed_app_leaves_the_list() {
-        reporter.update(listOf(app("org.example.clock"), app("org.example.maps")))
+        update(listOf(app("org.example.clock"), app("org.example.maps")))
         sent.clear()
 
-        reporter.update(listOf(app("org.example.clock")))
+        update(listOf(app("org.example.clock")))
 
         assertEquals(emptyList<String>(), described())
         assertEquals(listOf(listOf("org.example.clock")), lists())
@@ -72,10 +79,10 @@ class InstalledAppReporterTest {
 
     @Test
     fun fr7_an_updated_app_with_a_new_name_or_icon_is_described_again() {
-        reporter.update(listOf(app("org.example.clock")))
+        update(listOf(app("org.example.clock")))
         sent.clear()
 
-        reporter.update(listOf(app("org.example.clock", icon = 9)))
+        update(listOf(app("org.example.clock", icon = 9)))
 
         assertEquals(listOf("org.example.clock"), described())
         assertEquals(listOf(listOf("org.example.clock")), lists())
@@ -83,11 +90,11 @@ class InstalledAppReporterTest {
 
     @Test
     fun fr7_a_new_connection_describes_every_app_again() {
-        reporter.update(listOf(app("org.example.clock")))
+        update(listOf(app("org.example.clock")))
         sent.clear()
 
         reporter.resend()
-        reporter.update(listOf(app("org.example.clock")))
+        update(listOf(app("org.example.clock")))
 
         assertEquals(listOf("org.example.clock"), described())
         assertEquals(listOf(listOf("org.example.clock")), lists())
@@ -96,10 +103,10 @@ class InstalledAppReporterTest {
     @Test
     fun fr7_what_could_not_be_sent_is_sent_on_the_next_update() {
         channelUp = false
-        reporter.update(listOf(app("org.example.clock")))
+        update(listOf(app("org.example.clock")))
         channelUp = true
 
-        reporter.update(listOf(app("org.example.clock")))
+        update(listOf(app("org.example.clock")))
 
         assertEquals(listOf("org.example.clock"), described())
         assertEquals(listOf(listOf("org.example.clock")), lists())
@@ -114,7 +121,7 @@ class InstalledAppReporterTest {
 
     @Test
     fun fr23_each_app_carries_its_version_dates_sizes_and_kind() {
-        reporter.update(listOf(detailed(), app("org.example.clock")))
+        update(listOf(detailed(), app("org.example.clock")))
 
         val notes = sent.first { it.hasInstalledApp() && it.installedApp.packageName == "org.example.notes" }.installedApp
         assertEquals("1.3", notes.versionName)
@@ -131,7 +138,7 @@ class InstalledAppReporterTest {
     fun fr35_apps_sharing_a_user_id_are_approved_as_one_group() {
         val one = LauncherApp("org.example.one", "One", byteArrayOf(1), sharedUserId = "org.example.shared")
         val two = LauncherApp("org.example.two", "Two", byteArrayOf(2), sharedUserId = "org.example.shared")
-        reporter.update(listOf(one, two, app("org.example.alone")))
+        update(listOf(one, two, app("org.example.alone")))
 
         val byPackage = sent.filter { it.hasInstalledApp() }.associate { it.installedApp.packageName to it.installedApp }
         assertEquals("org.example.shared", byPackage.getValue("org.example.one").sharedUserId)
@@ -140,14 +147,14 @@ class InstalledAppReporterTest {
 
         // An app that joins a group is described again, so the host groups it at once.
         sent.clear()
-        reporter.update(listOf(one, two, LauncherApp("org.example.alone", "Name of org.example.alone", byteArrayOf(1, 2, 3), sharedUserId = "org.example.shared")))
+        update(listOf(one, two, LauncherApp("org.example.alone", "Name of org.example.alone", byteArrayOf(1, 2, 3), sharedUserId = "org.example.shared")))
         assertEquals(listOf("org.example.alone"), described())
     }
 
     @Test
     fun fr44_the_host_hears_which_apps_are_games() {
         val game = LauncherApp("com.ustwo.monumentvalley", "Monument Valley", byteArrayOf(1), game = true)
-        reporter.update(listOf(game, app("org.example.notes")))
+        update(listOf(game, app("org.example.notes")))
 
         val byPackage = sent.filter { it.hasInstalledApp() }.associate { it.installedApp.packageName to it.installedApp }
         assertEquals(true, byPackage.getValue("com.ustwo.monumentvalley").game)
@@ -155,17 +162,17 @@ class InstalledAppReporterTest {
 
         // An app whose category changes in an update is described again.
         sent.clear()
-        reporter.update(listOf(game, LauncherApp("org.example.notes", "Name of org.example.notes", byteArrayOf(1, 2, 3), game = true)))
+        update(listOf(game, LauncherApp("org.example.notes", "Name of org.example.notes", byteArrayOf(1, 2, 3), game = true)))
         assertEquals(listOf("org.example.notes"), described())
     }
 
     @Test
     fun fr23_a_new_version_or_size_describes_the_app_again() {
-        reporter.update(listOf(detailed()))
+        update(listOf(detailed()))
         sent.clear()
 
-        reporter.update(listOf(detailed(versionCode = 4)))
-        reporter.update(listOf(detailed(versionCode = 4, dataBytes = 8192)))
+        update(listOf(detailed(versionCode = 4)))
+        update(listOf(detailed(versionCode = 4, dataBytes = 8192)))
 
         assertEquals(listOf("org.example.notes", "org.example.notes"), described())
         assertEquals(2, lists().size)
@@ -173,12 +180,105 @@ class InstalledAppReporterTest {
 
     @Test
     fun fr23_a_forced_update_sends_the_list_even_when_nothing_changed() {
-        reporter.update(listOf(detailed()))
+        update(listOf(detailed()))
         sent.clear()
 
-        reporter.update(listOf(detailed()), force = true)
+        update(listOf(detailed()), force = true)
 
         assertEquals(emptyList<String>(), described())
         assertEquals(listOf(listOf("org.example.notes")), lists())
+    }
+
+    @Test
+    fun fr28_the_host_hears_which_user_each_app_runs_as() {
+        fun notes(uid: Int) = LauncherApp("org.example.notes", "Notes", byteArrayOf(1), uid = uid)
+        update(listOf(notes(10_123)))
+        assertEquals(10_123, sent.first { it.hasInstalledApp() }.installedApp.uid)
+
+        // Uninstalled and installed again between two lists: the same app under another user.
+        sent.clear()
+        update(listOf(notes(10_124)))
+        assertEquals(10_124, sent.first { it.hasInstalledApp() }.installedApp.uid)
+    }
+
+    @Test
+    fun fr28_apps_no_launcher_lists_are_named_and_the_list_says_whether_it_is_complete() {
+        val keyboard = UnlistedApp("org.example.keyboard", "Keyboard", 10_200)
+        val listed = UnlistedApp("org.example.clock", "Clock", 10_201)
+        val clock = listOf(app("org.example.clock"))
+        read(AppList(clock, emptyList(), complete = false))
+        val locked = sent.last().installedApps
+        assertEquals(false, locked.complete)
+        assertEquals(0, locked.unlistedAppsCount)
+
+        // The storage is unlocked: the list goes again though no listed app changed.
+        sent.clear()
+        read(AppList(clock, listOf(keyboard, listed, UnlistedApp(AGENT, "Agent", 10_202)), complete = true))
+        val unlocked = sent.last().installedApps
+        assertEquals(true, unlocked.complete)
+        val only = unlocked.unlistedAppsList.single()
+        assertEquals("org.example.keyboard", only.packageName)
+        assertEquals("Keyboard", only.label)
+        assertEquals(10_200, only.uid)
+
+        sent.clear()
+        read(AppList(clock, listOf(keyboard), complete = true))
+        assertTrue(sent.isEmpty())
+        read(AppList(clock, emptyList(), complete = true))
+        assertEquals(0, sent.single().installedApps.unlistedAppsCount)
+    }
+
+    @Test
+    fun fr37_the_icon_of_an_app_no_launcher_lists_goes_once_before_the_list() {
+        val drawn = mutableListOf<String>()
+        fun update(vararg apps: UnlistedApp) {
+            val list = AppList(emptyList(), apps.toList(), complete = true) {
+                drawn += it
+                byteArrayOf(7)
+            }
+            read(list)
+        }
+        val keyboard = UnlistedApp("org.example.keyboard", "Keyboard", 10_200, lastUpdateTimeMs = 5)
+        update(keyboard, UnlistedApp(AGENT, "Agent", 10_202))
+        assertEquals(listOf(Envelope.BodyCase.UNLISTED_APP_ICON, Envelope.BodyCase.INSTALLED_APPS), sent.map { it.bodyCase })
+        val icon = sent.first().unlistedAppIcon
+        assertEquals("org.example.keyboard", icon.packageName)
+        assertArrayEquals(byteArrayOf(7), icon.iconPng.toByteArray())
+        assertEquals(5L, icon.lastUpdateTimeMs)
+
+        // Neither drawn nor sent again until the app is updated, or the host is another.
+        sent.clear()
+        update(keyboard)
+        assertTrue(sent.isEmpty())
+        update(keyboard.copy(lastUpdateTimeMs = 6))
+        assertEquals(listOf(Envelope.BodyCase.UNLISTED_APP_ICON, Envelope.BodyCase.INSTALLED_APPS), sent.map { it.bodyCase })
+        reporter.resend()
+        update(keyboard.copy(lastUpdateTimeMs = 6))
+        assertEquals(List(3) { "org.example.keyboard" }, drawn)
+    }
+
+    @Test
+    fun fr37_an_icon_that_could_not_be_sent_holds_the_list_back() {
+        channelUp = false
+        val list = AppList(emptyList(), listOf(UnlistedApp("org.example.keyboard", "Keyboard", 10_200)), complete = true)
+        read(list)
+        channelUp = true
+        read(list)
+        assertEquals(listOf(Envelope.BodyCase.UNLISTED_APP_ICON, Envelope.BodyCase.INSTALLED_APPS), sent.map { it.bodyCase })
+    }
+
+    @Test
+    fun fr37_a_host_that_connected_since_the_list_was_read_gets_it_with_every_icon() {
+        val list = AppList(emptyList(), listOf(UnlistedApp("org.example.keyboard", "Keyboard", 10_200)), complete = true)
+        read(list)
+        // The next list is read while the host has the icon, and the host then connects again.
+        val none = icons(list)
+        assertTrue(none.isEmpty())
+        reporter.resend()
+        sent.clear()
+        reporter.update(list, none)
+        assertTrue(sent.isEmpty())
+        read(list)
+        assertEquals(listOf(Envelope.BodyCase.UNLISTED_APP_ICON, Envelope.BodyCase.INSTALLED_APPS), sent.map { it.bodyCase })
     }
 }

@@ -874,6 +874,13 @@ impl LinuxVmLauncher {
 }
 
 impl GuestLauncher for LinuxVmLauncher {
+    /// The guest's processes are not the host's here: Linux counts the guest's memory as
+    /// crosvm's, and the guest gives back what it frees by itself.
+    fn let_go_of_unused(&mut self) {}
+
+    /// Its processes are the machine's own: the host makes none for them.
+    fn app_opens(&mut self, _package: &str) {}
+
     /// The VM's kernel was given the volume's numbers at its start and asks the host nothing.
     fn watch_disk_volume(&mut self, _changed: dsa_host_core::host_volume::VolumeChanged) {}
 
@@ -920,6 +927,11 @@ impl GuestLauncher for LinuxVmLauncher {
     fn ask_power_off(&mut self, within: Duration) -> Result<(), String> {
         let vm = self.vm.as_mut().ok_or("no VM runs")?;
         vm.ask_kernel_to_power_off(&self.tail, within)
+    }
+
+    /// Its SysRqs did it as the VM was asked to power off.
+    fn ask_kernel_to_end(&mut self) -> Result<(), String> {
+        Err("this VM's kernel was asked to write its disks already".into())
     }
 
     fn stop(&mut self, _timeout: Duration) -> Result<(), String> {

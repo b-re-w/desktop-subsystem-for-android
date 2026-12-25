@@ -24,7 +24,7 @@
 use super::{Attach, Change, Memory, Run, Runs, Source, Step};
 #[cfg(windows)]
 use crate::file::Held;
-use crate::file::View;
+use crate::file::{View, SHOWN};
 use crate::own::Own;
 use crate::refusal::is_refusal;
 #[cfg(windows)]
@@ -35,6 +35,7 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 #[cfg(windows)]
 use std::ops::Bound;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
 /// Which view of a file: the file, where the view begins in it, and whether it may be written.
@@ -46,8 +47,8 @@ fn parts(file: u32, run: Run) -> impl Iterator<Item = (ViewKey, u64, u64)> {
     let end = run.at + run.pages * PAGE;
     let mut at = run.at;
     std::iter::from_fn(move || {
-        let view = at - at % VIEW;
-        let part = (view + VIEW).min(end) - at;
+        let view = at - at % SHOWN;
+        let part = (view + SHOWN).min(end) - at;
         let here = (at < end).then_some(((file, view, run.access.write), at, part));
         at += part;
         here
@@ -68,6 +69,25 @@ fn shown(view: &View, key: ViewKey) -> Memory {
     }
 }
 
+/// Drops `views`, each once `to` has released it. One that `to` cannot release stays mapped until
+/// the process ends, and the first failure is returned once the others are gone.
+fn unview<T: Attach>(
+    to: &T,
+    views: impl IntoIterator<Item = (ViewKey, View)>,
+) -> Result<(), T::Error> {
+    let mut done = Ok(());
+    for (key, view) in views {
+        match to.release(shown(&view, key)) {
+            Ok(()) => to.host(Step::Unview, || drop(view)),
+            Err(why) => {
+                std::mem::forget(view);
+                done = done.and(Err(why));
+            }
+        }
+    }
+    done
+}
+
 /// What is attached to one compartment, and from where.
 pub struct AddressSpace {
     pool: Arc<Pool>,
@@ -82,6 +102,8 @@ pub struct AddressSpace {
     views: BTreeMap<ViewKey, (View, u64)>,
     // Pages of the process's own went and no thread was told yet to forget where they were.
     dropped: bool,
+    // What was attached went, or may be written no more, and no thread was told yet either.
+    left: bool,
     // The host had no memory for a page of the process's own, which was left out.
     refused: bool,
     // How many pages of each piece of the pool are attached. A piece none of whose pages are
@@ -132,6 +154,7 @@ impl AddressSpace {
             runs: Runs::default(),
             views: BTreeMap::new(),
             dropped: false,
+            left: false,
             refused: false,
             in_pieces: BTreeMap::new(),
         }
@@ -183,7 +206,7 @@ impl AddressSpace {
         for piece in idle {
             to.release(Memory {
                 base: self.pool.address(piece),
-                len: VIEW.min(self.pool.len() - piece),
+                len: self.pool.piece_len(piece),
                 write: true,
             })?;
             #[cfg(windows)]
@@ -238,7 +261,7 @@ impl AddressSpace {
                     let here = (piece + VIEW - at).min(len - done);
                     let memory = Memory {
                         base: self.pool.address(piece),
-                        len: VIEW.min(self.pool.len() - piece),
+                        len: self.pool.piece_len(piece),
                         write: true,
                     };
                     // SAFETY: the piece is mapped here until the process lets go of it, which
@@ -288,8 +311,8 @@ impl AddressSpace {
             Source::Pool => self.pool.address(at),
             Source::Own => self.own.as_ref()?.address(at),
             Source::File(file) => {
-                let (view, _) = self.views.get(&(file, at - at % VIEW, run.access.write))?;
-                view.base().wrapping_add((at % VIEW) as usize)
+                let (view, _) = self.views.get(&(file, at - at % SHOWN, run.access.write))?;
+                view.base().wrapping_add((at % SHOWN) as usize)
             }
         };
         Some(address.cast())
@@ -299,9 +322,68 @@ impl AddressSpace {
         self.runs.lookup(guest)
     }
 
+    /// Reads the words from `guest` on into `words`, when all of them are in pages of the process's own
+    /// memory that it may read. `false` otherwise, and some of `words` may be written then. The
+    /// process's code may write them meanwhile, as it may while anybody reads its memory.
+    pub fn own_words(&self, guest: u64, words: &mut [u32]) -> bool {
+        let Some(own) = &self.own else { return false };
+        if guest % 4 != 0 {
+            return false;
+        }
+        let mut guest = guest;
+        let mut words = words;
+        while !words.is_empty() {
+            let Some((start, run)) = self.runs.holding(guest) else {
+                return false;
+            };
+            if run.from != Source::Own || !run.access.read {
+                return false;
+            }
+            let there = (start + run.pages * PAGE - guest) / 4;
+            let (now, rest) = words.split_at_mut(words.len().min(there as usize));
+            let from = own.address(run.at + (guest - start)).cast::<AtomicU32>();
+            for (at, word) in now.iter_mut().enumerate() {
+                // SAFETY: the word is aligned, in a page of the run, which is attached for reading for as
+                // long as the address space is held, and an atomic is valid for any bytes.
+                *word = unsafe { &*from.add(at) }.load(Ordering::Relaxed);
+            }
+            let Some(next) = guest.checked_add(4 * now.len() as u64) else {
+                return rest.is_empty();
+            };
+            guest = next;
+            words = rest;
+        }
+        true
+    }
+
+    /// Whether a write to the page at `guest`, which it may not write, asks for more than a new page of
+    /// the process's own, as far as what is attached tells: the page is there to be read and is to be a
+    /// copy, or it is among pages that others have too, as those of a shared file, or of whoever this
+    /// process was forked from. A page among others of its own, or among none, is a new one as a rule.
+    pub fn shared_around(&self, guest: u64) -> bool {
+        /// As many pages as the kernel maps around one that is touched.
+        const AROUND: u64 = 16 * PAGE;
+        let from = guest - guest % AROUND;
+        if from.checked_add(AROUND).is_none() {
+            return false;
+        }
+        self.runs.holding(guest).is_some()
+            || (self.runs.attached(from, AROUND / PAGE)).any(|(_, run)| run.from != Source::Own)
+    }
+
     /// How many pages are attached.
     pub fn pages(&self) -> u64 {
         self.runs.pages()
+    }
+
+    /// How many ranges the attached pages lie in: each is a record this process keeps.
+    pub fn ranges(&self) -> usize {
+        self.runs.count()
+    }
+
+    /// How many bytes of this process's memory the records of them take.
+    pub fn range_bytes(&self) -> usize {
+        self.runs.bytes()
     }
 
     /// How many views of files this process has.
@@ -315,10 +397,11 @@ impl AddressSpace {
     /// Such a page is in the host's cache of the file with or without this process, and to the
     /// host it is memory in use for as long as a process holds it. A process comes to hold more
     /// than it touches: pages are taken up in the compartment as they are attached, with those
-    /// around them. Holding them again costs the touch of a page nothing that can be measured
-    /// next to what it costs in a compartment that was just made, so this is for one that rests.
+    /// around them. Each page that is touched again costs its thread one fault, some 12 us in a
+    /// compartment that stands, and none can be measured in one that was just made. So this is for a
+    /// process that rests, or whose guest is done with what it did.
     ///
-    /// A few at a time, since a view takes about 15 us and whoever applies changes waits. What a
+    /// A few at a time, since [`VIEW`] bytes take about 15 us and whoever applies changes waits. What a
     /// process wrote stays held: the host would write it to its disk sooner.
     #[cfg(windows)]
     pub fn rest_files(&self, done: Option<FilesTo>) -> Option<FilesTo> {
@@ -337,10 +420,16 @@ impl AddressSpace {
     #[cfg(windows)]
     pub fn held_files(&self, done: Option<FilesTo>, held: &mut Vec<Held>) -> Option<FilesTo> {
         let few: Vec<(ViewKey, &View)> = self.next_views(done).collect();
-        let bases: Vec<*const u8> = (few.iter())
-            .map(|(_, view)| view.base().cast_const())
-            .collect();
-        for (&((file, at, _), _), pages) in few.iter().zip(crate::held::held(&bases)) {
+        // No further than each view goes: what lies behind a short one is something else.
+        let (places, bases): (Vec<(u32, u64)>, Vec<*const u8>) = (few.iter())
+            .flat_map(|&((file, at, _), view)| {
+                (0..view.len()).step_by(VIEW as usize).map(move |part| {
+                    let base = view.base().cast_const().wrapping_add(part as usize);
+                    ((file, at + part), base)
+                })
+            })
+            .unzip();
+        for (&(file, at), pages) in places.iter().zip(crate::held::held(&bases)) {
             if pages != 0 {
                 held.push(Held { file, at, pages });
             }
@@ -356,7 +445,7 @@ impl AddressSpace {
             None => Bound::Unbounded,
         };
         (self.views.range((after, Bound::Unbounded)))
-            .take(crate::held::FEW)
+            .take(crate::held::FEW / (SHOWN / VIEW) as usize)
             .map(|(&key, (view, _))| (key, view))
     }
 
@@ -376,9 +465,30 @@ impl AddressSpace {
         to: &T,
         changes: impl IntoIterator<Item = impl Borrow<Change>>,
     ) -> Result<(), T::Error> {
+        self.apply_after(to, changes, &|| ())
+    }
+
+    /// As [`AddressSpace::apply`], and calls `asked` as soon as all of the changes hold for each thread
+    /// whose code begins to run from then on. Those that ran already are waited for after that. It is
+    /// not called when the host had no memory for a page: the threads hear of that first.
+    pub fn apply_after<T: Attach>(
+        &mut self,
+        to: &T,
+        changes: impl IntoIterator<Item = impl Borrow<Change>>,
+        asked: &dyn Fn(),
+    ) -> Result<(), T::Error> {
+        // Pages of its own the kernel let go of, one after the other: they leave together.
+        let mut gone: Vec<(u64, u64)> = Vec::new();
         for change in changes {
             let change = *change.borrow();
-            change.check(self.pool.len());
+            // The process maps pages of the pool alone, and is given pieces of all that the kernel has.
+            change.check(match change {
+                Change::Give { .. } | Change::Take { .. } => self.pool.inside_len(),
+                _ => self.pool.len(),
+            });
+            if !matches!(change, Change::Drop { .. }) {
+                self.drop_own(to, &mut gone)?;
+            }
             match change {
                 Change::Map {
                     guest,
@@ -448,15 +558,7 @@ impl AddressSpace {
                     at,
                     own,
                 } => self.home(to, guest, pages, at, own)?,
-                Change::Drop { pages, own: at, .. } => {
-                    // The page may be one the kernel put there and never mapped: a copy for this
-                    // process that turned out not to be needed. With no places made yet, nobody
-                    // put one there.
-                    if let Some(own) = &self.own {
-                        to.host(Step::Drop, || own.drop_pages(at, pages * PAGE))?;
-                        self.dropped = true;
-                    }
-                }
+                Change::Drop { pages, own: at, .. } => gone.push((at, at + pages * PAGE)),
                 // A process that maps the whole pool is given no piece of it (macOS).
                 #[cfg_attr(not(windows), allow(unused_variables))]
                 Change::Give { at, handle } => {
@@ -471,7 +573,7 @@ impl AddressSpace {
                 Change::Take { at } => {
                     let memory = Memory {
                         base: self.pool.address(at),
-                        len: VIEW.min(self.pool.len() - at),
+                        len: self.pool.piece_len(at),
                         write: true,
                     };
                     to.release(memory)?;
@@ -479,17 +581,89 @@ impl AddressSpace {
                     #[cfg(windows)]
                     to.host(Step::Take, || self.pool.take(at))?;
                 }
+                Change::Copy { at, from } => {
+                    #[cfg(windows)]
+                    self.copy(to, at, from)?;
+                    // Where the pages are in slots, the change does not say in which.
+                    #[cfg(not(windows))]
+                    panic!(
+                        "the kernel's process copies the page at {from:#x} to the one at {at:#x} \
+                         on this host itself"
+                    );
+                }
                 Change::Unmap { guest, pages } => self.take(to, guest, pages)?,
                 Change::ReadOnly { guest, pages } => self.read_only(to, guest, pages)?,
             }
         }
-        self.settle(to)
+        self.drop_own(to, &mut gone)?;
+        self.dropped = false;
+        self.left = false;
+        let refused = self.refused;
+        to.settle_after(&|| {
+            if !refused {
+                asked();
+            }
+        })
+    }
+
+    /// Gives the host back the process's own pages at `gone`, each run by where it begins and
+    /// ends, and empties the list. The kernel frees a program's memory page by page, and one call
+    /// to the host takes as long for all the pages that lie side by side as for one.
+    fn drop_own<T: Attach>(&mut self, to: &T, gone: &mut Vec<(u64, u64)>) -> Result<(), T::Error> {
+        // A page may be one the kernel put there and never mapped: a copy for this process that
+        // turned out not to be needed. With no places made yet, nobody put one there.
+        if let (Some(own), false) = (&self.own, gone.is_empty()) {
+            gone.sort_unstable();
+            gone.dedup_by(|next, before| {
+                let beside = next.0 <= before.1;
+                if beside {
+                    before.1 = before.1.max(next.1);
+                }
+                beside
+            });
+            for &(at, end) in gone.iter() {
+                to.host(Step::Drop, || own.drop_pages(at, end - at))?;
+            }
+            self.dropped = true;
+        }
+        gone.clear();
+        Ok(())
     }
 
     /// Has every thread of the process forget what was taken away.
     fn settle<T: Attach>(&mut self, to: &T) -> Result<(), T::Error> {
         self.dropped = false;
+        self.left = false;
         to.settle()
+    }
+
+    /// Copies the process's own page at `from` to the one at `at`, which the kernel let nobody have
+    /// yet.
+    #[cfg(windows)]
+    fn copy<T: Attach>(&mut self, to: &T, at: u64, from: u64) -> Result<(), T::Error> {
+        // A thread that still knew the way to a page that was at this place before would write into
+        // the copy, and one that could still write to the page that is copied would tear it.
+        if self.dropped || self.left {
+            self.settle(to)?;
+        }
+        let own = self.own_pages()?;
+        // The kernel had the host give memory for the copy before it asked for it.
+        to.host(Step::Make, || own.have(at, PAGE))?;
+        // A page the process was told of and never touched is zeros, and may have no memory.
+        let zeros = match to.host(Step::Make, || own.have(from, PAGE)) {
+            Err(why) if is_refusal(&why) => true,
+            done => done.map(|()| false)?,
+        };
+        let copy = own.address(at);
+        // SAFETY: each is a whole page of the process's own that is there, and they are two. The
+        // copy is attached nowhere. A page of zeros is not read.
+        unsafe {
+            match zeros {
+                true => copy.write_bytes(0, PAGE as usize),
+                false => std::ptr::copy_nonoverlapping(own.address(from), copy, PAGE as usize),
+            }
+        }
+        Ok(())
     }
 
     /// Moves the process's own pages at `place` of its own memory into the pool at `at`. Those
@@ -629,7 +803,11 @@ impl AddressSpace {
 
     /// Attaches what of `wanted` is not at `guest` yet.
     fn put<T: Attach>(&mut self, to: &T, guest: u64, wanted: Run) -> Result<(), T::Error> {
-        for (start, run) in self.differing(guest, wanted) {
+        let differing = self.differing(guest, wanted);
+        if differing.is_empty() {
+            to.host(Step::Same, || ());
+        }
+        for (start, run) in differing {
             match run.from {
                 Source::Pool => {}
                 Source::Own => {
@@ -656,6 +834,7 @@ impl AddressSpace {
             }
             self.attach(to, start, run)?;
             let mut gone = self.forget(start, run.pages);
+            self.left |= !gone.is_empty();
             self.runs.add(start, run);
             self.count(run, true);
             // A page of the pool that is there with another access is not gone.
@@ -683,6 +862,7 @@ impl AddressSpace {
                 continue;
             }
             self.attach(to, start, run)?;
+            self.left = true;
             self.runs.forget(start, run.pages);
             self.runs.add(start, run);
         }
@@ -692,6 +872,7 @@ impl AddressSpace {
     /// Detaches what is attached in `pages` pages from `guest`.
     fn take<T: Attach>(&mut self, to: &T, guest: u64, pages: u64) -> Result<(), T::Error> {
         let gone = self.forget(guest, pages);
+        self.left |= !gone.is_empty();
         for (start, run) in &gone {
             to.detach(*start, run.pages * PAGE)?;
         }
@@ -721,11 +902,7 @@ impl AddressSpace {
                 }
             }
         }
-        for (key, view) in unused {
-            to.release(shown(&view, key))?;
-            to.host(Step::Unview, || drop(view));
-        }
-        Ok(())
+        unview(to, unused)
     }
 
     /// Counts the `len` bytes at `at` of a view as attached, and makes the view if it is the
@@ -762,22 +939,23 @@ impl AddressSpace {
     /// goes on reading and writing the pages of the next program there.
     pub fn clear<T: Attach>(&mut self, to: &T) -> Result<(), T::Error> {
         let attached = self.runs.take_all();
-        for (&start, run) in &attached {
+        for (start, run) in attached.all() {
             to.detach(start, run.pages * PAGE)?;
         }
         self.settle(to)?;
-        for run in attached.values().filter(|run| run.from == Source::Pool) {
+        let of_pool: Vec<(u64, Run)> = (attached.all())
+            .filter(|(_, run)| run.from == Source::Pool)
+            .collect();
+        for (_, run) in &of_pool {
             self.pool.let_go(run.at, run.pages * PAGE);
         }
         self.in_pieces.clear();
-        let attached: Vec<(u64, Run)> = attached.into_iter().collect();
-        self.idle(to, &attached)?;
+        self.idle(to, &of_pool)?;
         // Also those that were named already: the queue they were named in is read no more.
         #[cfg(windows)]
         self.changed.extend(self.pool.given());
-        for (key, (view, _)) in std::mem::take(&mut self.views) {
-            to.release(shown(&view, key))?;
-        }
+        let views = std::mem::take(&mut self.views).into_iter();
+        unview(to, views.map(|(key, (view, _))| (key, view)))?;
         if let Some(own) = &self.own {
             to.release(own.memory())?;
             own.empty()?;

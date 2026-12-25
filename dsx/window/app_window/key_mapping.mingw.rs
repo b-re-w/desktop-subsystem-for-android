@@ -84,10 +84,6 @@ use crate::window_names::WindowNames;
 
 pub use crate::key_map_windows::TaskFrame;
 
-/// The `WM_SYSCOMMAND` of the window menu's "Key mapping" item, beside the guest's items'
-/// (which end at 0xE060), with its low four bits zero as Windows wants.
-pub const MENU_COMMAND: u32 = 0xE070;
-
 /// The task window's timer that sends the touches that come later (a swipe's moves, a
 /// repeat's taps).
 const TOUCH_TIMER: usize = 0x4b4d;
@@ -2006,20 +2002,5 @@ impl Painter {
             }
         }
         target.EndDraw(None, None)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn fr44_the_editor_is_opened_by_a_window_menu_command_windows_does_not_use() {
-        // A guest item's ID: low four bits zero, below Windows' own 0xF000 commands, and
-        // none of the guest's items'.
-        const { assert!(MENU_COMMAND & 0xF == 0 && MENU_COMMAND < 0xF000) };
-        for item in super::super::system_menu::ALL {
-            assert_ne!(super::super::system_menu::command(item), MENU_COMMAND);
-        }
     }
 }

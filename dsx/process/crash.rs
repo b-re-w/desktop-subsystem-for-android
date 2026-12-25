@@ -271,8 +271,20 @@ pub(crate) fn follow_kernel() {
     }
 }
 
-/// Has a panic that ends the process be said. One that ends only its thread is not the
-/// program's end.
+/// Has a panic of any thread end this process, that of a guest process, and be said as every wrong
+/// end of it. The kernel's side waits for the threads of the host's program in it: one that is gone
+/// answers nobody, and only the process's end tells whoever waits that no answer comes. What the
+/// threads share may be half done besides. After [`follow_kernel`].
+pub(crate) fn end_with_panics() {
+    let before = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |panic| {
+        before(panic);
+        leave(ABORTED as i32)
+    }));
+}
+
+/// Has a panic that ends the process be said. One that ends only its thread is not the end of the
+/// kernel's process; it is that of a guest's ([`end_with_panics`]).
 fn hear_panics() {
     let before = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |panic| {
@@ -327,8 +339,13 @@ pub(crate) fn leave(code: i32) -> ! {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// Held while a test starts a program with the standard library's `Command`, which on Windows
+    /// hands on every handle that can be inherited then: another test's too, unless that test
+    /// holds this while it has some.
+    pub(crate) static STARTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     const FALLEN: Fallen = Fallen {
         kernel: true,
@@ -389,6 +406,41 @@ mod tests {
         assert!(fallen.is_empty());
         let word = spell(&[7; WORD]);
         assert!(!shown.windows(word.len()).any(|piece| piece == word));
+    }
+
+    /// What the test below starts this program again for: a thread that is not the first panics,
+    /// and nothing else ends the program before its input's end.
+    #[test]
+    #[ignore = "nfr5_a_panic_of_any_thread_ends_a_guest_process starts it"]
+    fn panics_on_a_thread() {
+        end_with_panics();
+        let fell = std::thread::spawn(|| panic!("a thread that the kernel's side waits for"));
+        assert!(fell.join().is_err());
+        let _ = std::io::read_to_string(std::io::stdin());
+    }
+
+    #[test]
+    fn nfr5_a_panic_of_any_thread_ends_a_guest_process() {
+        let starts = STARTS.lock().unwrap_or_else(|held| held.into_inner());
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "crash::tests::panics_on_a_thread", "--ignored"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        drop(starts);
+        let input = child.stdin.take();
+        let (tell, told) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tell.send(child.wait().unwrap().code()));
+        let ended = told.recv_timeout(std::time::Duration::from_secs(20));
+        // It ends with this at the latest.
+        drop(input);
+        assert_eq!(
+            ended,
+            Ok(Some(ABORTED as i32)),
+            "the process lived on without one of its threads"
+        );
     }
 
     #[test]

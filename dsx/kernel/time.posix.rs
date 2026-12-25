@@ -11,7 +11,7 @@
 
 use std::io;
 use std::sync::{Condvar, Mutex, MutexGuard};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// What the kernel's timer thread sleeps on until the first time a processor asked for, or
 /// until a processor asks for one before it.
@@ -74,6 +74,11 @@ pub(super) fn monotonic() -> u64 {
     // SAFETY: `now` is a whole timespec of this frame's; the clock always exists.
     unsafe { libc::clock_gettime(CLOCK, &mut now) };
     now.tv_sec as u64 * 1_000_000_000 + now.tv_nsec as u64
+}
+
+/// How long the computer was awake: this clock stops while it sleeps.
+pub(super) fn awake() -> Duration {
+    Duration::from_nanos(monotonic())
 }
 
 #[cfg(test)]

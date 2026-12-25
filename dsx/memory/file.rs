@@ -77,16 +77,22 @@ pub struct Held {
     pub pages: u16,
 }
 
-/// A part of a file in this process's memory: [`crate::VIEW`] bytes, or what the file has of
-/// them.
+/// How much of a file one view of a guest process shows. Making a view, attaching it and letting go
+/// of it are each a call to the host whatever its length, so one serves the pages of a file that
+/// lie near each other. It is no longer because the host has a page of tables for each 2 MiB of
+/// addresses that a process holds a page in: views as long as that would each take one.
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) const SHOWN: u64 = 4 * crate::VIEW;
+
+/// A part of a file in this process's memory: [`SHOWN`] bytes, or what the file has of them.
 #[cfg(any(windows, target_os = "macos"))]
 pub(crate) struct View(host::View);
 
 #[cfg(any(windows, target_os = "macos"))]
 impl View {
-    /// The view of `file` from byte `at`, a multiple of [`crate::VIEW`].
+    /// The view of `file` from byte `at`, a multiple of [`SHOWN`].
     pub(crate) fn of(file: u32, at: u64, write: bool) -> Result<Self> {
-        debug_assert!(at % crate::VIEW == 0);
+        debug_assert!(at % SHOWN == 0);
         host::View::of(file, at, write).map(Self)
     }
 

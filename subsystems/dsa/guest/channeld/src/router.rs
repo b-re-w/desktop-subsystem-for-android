@@ -41,11 +41,16 @@
 //!   Only the agent may say so: the platform gives the router a check for the caller, and
 //!   [`agent_caller`] is the rule it applies to what binder and the kernel say of the caller.
 //!
-//! - The host's `DeveloperMode` stops here too: it goes to the platform's developer mode
-//!   switch ([`Router::on_developer_mode`]), which has init start or stop adbd. A guest boots
-//!   with it off; the host says when it is on.
-//! - The host's `DevicePortListening` stops here too: it goes to the platform's count of the
+//! - The host's `DeveloperMode` goes to the platform's developer mode switch
+//!   ([`Router::on_developer_mode`]), which has init start or stop adbd, and then to the agent,
+//!   which has Android's own adb setting agree. A guest boots with it off; the host says when it
+//!   is on.
+//! - The host's `AdbKey` stops here: init puts the user's adb key where adbd finds it
+//!   ([`Router::on_adb_key`]), and the host hears when it is there.
+//! - The host's `DevicePortListening` stops here: it goes to the platform's count of the
 //!   host's device ports ([`Router::on_device_port`]), which the guest's HALs wait on.
+//!   The number of the host's file view goes to the switch that has init start the server of
+//!   Android's files again ([`Router::on_file_view`]) instead.
 //! - The host's `PowerOff` goes to the agent alone, which has Android shut down. With
 //!   `at_once`, while no agent is connected, and when the agent that was told goes away, the
 //!   platform's switch ([`Router::on_power_off`]) has init power the VM off instead.
@@ -79,6 +84,7 @@
 //! rules run and are tested on any platform. The binder service in `binder` is a thin layer
 //! that turns calls into these.
 
+use crate::adb_key::AdbKeys;
 use crate::to_host::ToHost;
 use std::collections::BTreeMap;
 use std::sync::mpsc::Sender;
@@ -86,8 +92,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use dsa_protocol::control::envelope::Body;
 use dsa_protocol::control::{
-    AddonImage, AddonImagePart, AddonImageRead, ArmTranslationState, BluetoothUse, Envelope,
-    FileSharing, GappsState, GoogleDeviceId, GraphicsWaits, GuestBoot, GuestMemory,
+    AdbKeyInPlace, AddonImage, AddonImagePart, AddonImageRead, ArmTranslationState, BluetoothUse,
+    Envelope, FileSharing, GappsState, GoogleDeviceId, GraphicsWaits, GuestBoot, GuestMemory,
     GuestSharedMemory, HostCertificates, LocationRequest, PowerHintKind, RootElevationConfig,
     TaskRemoved,
 };
@@ -95,7 +101,7 @@ use dsa_protocol::control::{
 use crate::arm_translation::ArmTranslation;
 use crate::gamepad::GamepadDevices;
 use crate::gapps::Gapps;
-use crate::guest_mouse::{GuestMouse, MouseCall, MouseError};
+use crate::guest_mouse::{GuestMouse, MouseCall};
 use crate::key_map_touch::{KeyMapTouchscreen, TouchAction};
 
 /// The agent's package, which is the name of its process.
@@ -215,17 +221,12 @@ pub enum SendError {
     Malformed(String),
     /// It is a message only the daemon itself may send, or carries no message at all.
     NotAllowed(String),
-    /// A move of the guest's mouse to a place, before the pointer's place is known: the caller
-    /// reads the place from the framework, gives it, and moves again.
-    Unplaced(String),
 }
 
 impl std::fmt::Display for SendError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            SendError::Malformed(why) | SendError::NotAllowed(why) | SendError::Unplaced(why) => {
-                f.write_str(why)
-            }
+            SendError::Malformed(why) | SendError::NotAllowed(why) => f.write_str(why),
         }
     }
 }
@@ -446,8 +447,12 @@ pub struct Router {
     /// Says whether a caller is the Bluetooth HAL.
     bluetooth_hal_check: Option<CallerCheck>,
     developer_mode: Option<DeveloperModeSwitch>,
+    /// Gives adbd the user's adb key, as the host sends it.
+    adb_keys: Option<Arc<AdbKeys>>,
     /// Counts the device ports the host starts listening on, for the HALs that wait on it.
     device_port: Option<DevicePortSwitch>,
+    /// Has the server of Android's files start, which the host's file view waits for.
+    file_view: Option<FileViewSwitch>,
     /// Powers the VM off through init, as the host asks.
     power_off: Option<PowerOffSwitch>,
     /// Mounts or takes away the host's folders, as the host says.
@@ -491,6 +496,9 @@ type DevicePortSwitch = Box<dyn Fn(u32) + Send + Sync>;
 /// Takes a request for a shell of the host's terminal, and says whether it was one.
 type ShellRequests = Box<dyn Fn(&Body) -> bool + Send + Sync>;
 
+/// Has init start the server of Android's files.
+type FileViewSwitch = Box<dyn Fn() + Send + Sync>;
+
 /// Has init end every process, unmount /data and power the VM off.
 type PowerOffSwitch = Box<dyn Fn() + Send + Sync>;
 
@@ -533,7 +541,9 @@ impl Router {
             agent_check: Box::new(agent_check),
             bluetooth_hal_check: None,
             developer_mode: None,
+            adb_keys: None,
             device_port: None,
+            file_view: None,
             power_off: None,
             file_sharing: None,
             host_certificates: None,
@@ -564,10 +574,23 @@ impl Router {
         self
     }
 
+    /// Hands the user's adb key to `keys`, and its answer to the host.
+    pub fn on_adb_key(mut self, keys: Arc<AdbKeys>) -> Router {
+        self.adb_keys = Some(keys);
+        self
+    }
+
     /// Hands each device port the host starts listening on to `switch`, which counts it where
     /// the guest's HALs wait for it.
     pub fn on_device_port(mut self, switch: impl Fn(u32) + Send + Sync + 'static) -> Router {
         self.device_port = Some(Box::new(switch));
+        self
+    }
+
+    /// Has `switch` start the server of Android's files (`--guest-files`) again, which ended when
+    /// Android came to rest, each time the host waits for it.
+    pub fn on_file_view(mut self, switch: impl Fn() + Send + Sync + 'static) -> Router {
+        self.file_view = Some(Box::new(switch));
         self
     }
 
@@ -706,9 +729,9 @@ impl Router {
     }
 
     /// The agent passes on the host's mouse: `kind` 0 moves the pointer to (`x`, `y`), pixels of
-    /// the display, 1 says the pointer is there, 2 moves it by (`x`, `y`) under pointer capture;
-    /// `buttons` are the buttons down after it, in Android's numbering, and `wheel` and `hwheel`
-    /// the wheels' turn in 120ths of a notch. Only the agent may.
+    /// the display, 2 moves it by (`x`, `y`) under pointer capture; `buttons` are the buttons
+    /// down after it, in Android's numbering, and `wheel` and `hwheel` the wheels' turn in
+    /// 120ths of a notch. Only the agent may.
     #[allow(clippy::too_many_arguments)]
     pub fn mouse(
         &self,
@@ -732,10 +755,7 @@ impl Router {
             .ok_or_else(|| SendError::NotAllowed("this guest has no mouse".to_string()))?;
         mouse
             .report(call, buttons, wheel, hwheel)
-            .map_err(|error| match error {
-                MouseError::Unplaced => SendError::Unplaced(error.to_string()),
-                MouseError::Device(why) => SendError::NotAllowed(why),
-            })
+            .map_err(SendError::NotAllowed)
     }
 
     /// The host went away: no window it showed lifts the key map's touches or releases the
@@ -841,6 +861,34 @@ impl Router {
     fn set_developer_mode(&self, on: bool) {
         if let Some(switch) = &self.developer_mode {
             switch(on);
+        }
+    }
+
+    /// Has adbd accept the user's adb key `key`, and tells the host once it does. init writes
+    /// it, so another thread waits for that, and the host's other messages are not held up.
+    fn adb_key(&self, key: String) {
+        let answer = |answer| {
+            dsa_protocol::encode(&Envelope {
+                body: Some(Body::AdbKeyInPlace(answer)),
+            })
+        };
+        let refused = |key, why: String| {
+            let _ = self.to_host.send(answer(AdbKeyInPlace {
+                public_key: key,
+                error: why,
+            }));
+        };
+        let Some(keys) = self.adb_keys.clone() else {
+            return refused(key, "this guest has no adb to give a key".into());
+        };
+        let (to_host, given) = (self.to_host.clone(), key.clone());
+        let spawned = std::thread::Builder::new()
+            .name("dsa-adb-key".into())
+            .spawn(move || {
+                let _ = to_host.send(answer(keys.take(&given)));
+            });
+        if let Err(why) = spawned {
+            refused(key, format!("no thread for it: {why}"));
         }
     }
 
@@ -968,9 +1016,9 @@ impl Router {
             if let Some(touchscreen) = &self.key_map_touches {
                 touchscreen.cancel_all("the agent is gone");
             }
-            // So are the mouse buttons it held, and the pointer's place it gave.
+            // So are the mouse buttons it held.
             if let Some(mouse) = &self.guest_mouse {
-                mouse.agent_gone();
+                mouse.release_all("the agent is gone");
             }
             // The shutdown it had begun may have died with the framework, as when the zygote
             // restarts. One that got as far as init goes on unchanged.
@@ -1050,13 +1098,23 @@ impl Router {
     /// Passes a frame from the host to every listener.
     pub fn from_host(&self, frame: &[u8]) {
         let body = dsa_protocol::decode(frame).ok().and_then(|e| e.body);
-        if let Some(Body::DeveloperMode(mode)) = body {
-            // For the daemon alone: no client of the channel acts on it.
+        if let Some(Body::DeveloperMode(mode)) = &body {
+            // init starts or stops adbd first; the agent hears of it as well, and has the
+            // framework agree.
             self.set_developer_mode(mode.on);
+        }
+        if let Some(Body::AdbKey(key)) = body {
+            self.adb_key(key.public_key);
             return;
         }
         if let Some(Body::DevicePortListening(listening)) = &body {
-            // For the daemon alone, like developer mode: the HALs hear of it through the count.
+            // For the daemon alone: the HALs hear of it through the count.
+            if listening.port == dsx_files::guest_view::SERVER_PORT {
+                if let Some(switch) = &self.file_view {
+                    switch();
+                }
+                return;
+            }
             if let Some(switch) = &self.device_port {
                 switch(listening.port);
             }
@@ -1113,7 +1171,7 @@ impl Router {
             return;
         }
         if let Some(body) = &body {
-            // For the daemon alone, like developer mode.
+            // For the daemon alone.
             if self.arm_translation_message(body) {
                 return;
             }
@@ -1334,6 +1392,11 @@ impl Router {
             Some(Body::GappsState(_)) => {
                 return Err(SendError::NotAllowed(
                     "where the Google apps stand is the daemon's to say".to_string(),
+                ))
+            }
+            Some(Body::AdbKeyInPlace(_)) => {
+                return Err(SendError::NotAllowed(
+                    "whether adb's key is in place is the daemon's to say".to_string(),
                 ))
             }
             Some(Body::ArmTranslationState(_)) => {

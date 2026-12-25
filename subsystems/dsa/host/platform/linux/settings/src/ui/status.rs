@@ -18,7 +18,7 @@ pub fn general(ctx: &Shared) -> gtk::Widget {
 
     let state = group(
         &tr("State"),
-        Some(&tr("Desktop Subsystem for Android™ runs Android in its own lightweight virtual machine and shows each app in its own window.")),
+        Some(&tr("Desktop Subsystem for Android™ runs Android's kernel as a program of this computer and shows each app in its own window.")),
     );
     let (state_row, state_label) = value_row(&tr("Android"), "");
     let start = button(&tr("Start"));

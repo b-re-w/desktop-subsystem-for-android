@@ -15,7 +15,8 @@ first mention of Android in a README reads "Android™".
 
 Program names: what Windows shows for a program in English (its version resource's
 description and product, and a service's display name) reads "for Android™" wherever it
-says "for Android".
+says "for Android". So does what Linux shows: a systemd unit's description and the package's
+name in a software center.
 
 Usage: nfr6_trademarks.py [repo root]. Prints each problem and exits 1 if there is one.
 """
@@ -53,6 +54,9 @@ SETTINGS = f"{WINDOWS}/settings/DsaSettings"
 APK_INSTALLER = f"{WINDOWS}/settings/DsaApkInstaller"
 SETUP_UI = f"{WINDOWS}/installer/setup-ui"
 RESOURCES = f"{WINDOWS}/resources/src/lib.rs"
+LINUX_PACKAGE = "subsystems/dsa/host/platform/linux/packaging"
+LINUX_SERVICE = f"{LINUX_PACKAGE}/systemd/dsa-hostd.service"
+METAINFO = f"{LINUX_PACKAGE}/appstream/io.github.thisisthepy.DSA.metainfo.xml"
 
 # Each surface that must carry notices, and which ones.
 NOTICES = {
@@ -165,7 +169,7 @@ def collect_names(root: Path) -> list:
 
 
 def collect_program_names(root: Path) -> list:
-    """Every (where, name) Windows shows in English for a program of DSA."""
+    """Every (where, name) Windows or Linux shows in English for a program of DSA."""
     names = []
     dsa = [root / "dsa", root / "subsystems"]
     for wxs in _files(dsa, "*.wxs"):
@@ -184,6 +188,12 @@ def collect_program_names(root: Path) -> list:
         for key, value in re.findall(r'pub const (\w+): &str =\s*"([^"]*)";', block):
             value = re.sub(r"\\u\{([0-9a-fA-F]+)\}", lambda m: chr(int(m.group(1), 16)), value)
             names.append((f"{RESOURCES}: {key}", value))
+    for unit in _files(dsa, "*.service"):
+        for value in re.findall(r"(?m)^Description=(.*)$", unit.read_text(encoding="utf-8")):
+            names.append((f"{unit.relative_to(root).as_posix()}: description", value))
+    for metainfo in _files(dsa, "*.metainfo.xml"):
+        for value in re.findall(r"(?m)^  <name>([^<]*)</name>", metainfo.read_text(encoding="utf-8")):
+            names.append((f"{metainfo.relative_to(root).as_posix()}: name", html.unescape(value)))
     return names
 
 

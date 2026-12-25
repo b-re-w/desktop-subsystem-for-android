@@ -381,6 +381,10 @@ pub enum InputEvent {
     Ime(crate::ime::ImeEvent),
     /// The mouse of a task that holds pointer capture, or the end of the capture.
     Capture(CaptureInput),
+    /// A key by its place, or the keyboard's layout, for a guest that types with the keyboard
+    /// itself ([`GuestModel::types_itself`](crate::guest_model::GuestModel::types_itself)),
+    /// instead of [`InputEvent::Key`].
+    Seat(seat_keys::SeatInput),
 }
 
 impl InputEvent {
@@ -391,6 +395,7 @@ impl InputEvent {
             InputEvent::Key(event) => event.task_id,
             InputEvent::Ime(event) => event.task_id(),
             InputEvent::Capture(event) => event.task_id(),
+            InputEvent::Seat(event) => event.task_id(),
         }
     }
 
@@ -402,6 +407,7 @@ impl InputEvent {
             InputEvent::Pointer(event) => InputEvent::Pointer(PointerEvent { task_id, ..event }),
             InputEvent::Key(event) => InputEvent::Key(crate::keys::KeyEvent { task_id, ..event }),
             InputEvent::Capture(event) => InputEvent::Capture(event.for_task(task_id)),
+            InputEvent::Seat(event) => InputEvent::Seat(event.for_task(task_id)),
             InputEvent::Ime(event) => InputEvent::Ime(match event {
                 ImeEvent::Composition { text, cursor, .. } => ImeEvent::Composition {
                     task_id,
@@ -612,6 +618,48 @@ pub enum WindowInput {
         /// [`PointerEvent::tilt_x`] and [`PointerEvent::tilt_y`]; (0, 0) when not measured.
         tilt: (f32, f32),
     },
+}
+
+impl WindowInput {
+    /// The input with its position, if it has one, put at `at(position)`.
+    pub fn moved(self, at: impl Fn((f64, f64)) -> (f64, f64)) -> WindowInput {
+        match self {
+            WindowInput::MouseMove { position } => WindowInput::MouseMove {
+                position: at(position),
+            },
+            WindowInput::MouseButton {
+                button,
+                down,
+                position,
+            } => WindowInput::MouseButton {
+                button,
+                down,
+                position: at(position),
+            },
+            WindowInput::Wheel { position, notches } => WindowInput::Wheel {
+                position: at(position),
+                notches,
+            },
+            WindowInput::Contact {
+                tool,
+                pointer_id,
+                phase,
+                position,
+                pressure,
+                buttons,
+                tilt,
+            } => WindowInput::Contact {
+                tool,
+                pointer_id,
+                phase,
+                position: at(position),
+                pressure,
+                buttons,
+                tilt,
+            },
+            WindowInput::MouseLeave | WindowInput::CaptureLost => self,
+        }
+    }
 }
 
 /// Whether the window must take or give up hold of the mouse, so that a drag that leaves

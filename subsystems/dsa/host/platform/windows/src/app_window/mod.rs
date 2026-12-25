@@ -1,7 +1,7 @@
 //! The app window host: the program that owns an Android app's task windows.
 //!
 //! Each app runs its own copy of this program, named and drawn as the app (see
-//! [`crate::app_exe`]), so Task Manager and the taskbar show the app as itself. It connects to
+//! [`crate::app_programs`]), so Task Manager and the taskbar show the app as itself. It connects to
 //! the window manager in the same session, says which app it shows, opens the windows the
 //! window manager asks for ([`window`]), and shows the frames the window manager tells it of.
 //! It makes no Direct3D device and no DXGI factory, which would cost each app process tens of
@@ -85,16 +85,38 @@ pub const DSA_APP_WINDOW_LOOKS: dsx_window::app_window::AppWindowLooks =
         window: &crate::compositor::present::DSA_WINDOW_LOOKS,
         tree: &crate::ui_automation::DSA_TREE_LOOKS,
         icons: DSA_PROGRAM_ICONS,
+        guest: &dsa_host_core::GUEST_MODEL,
+        product_icon,
+        dialog_item: SYSTEM_DIALOG_ITEM,
     };
 
-/// Which app a window host shows: the one `--package` names, else the package its folder is
-/// named after (`apps\<package>\<Label>.exe`), else the package its file is named after, as
-/// a program of the earlier layout (`apps\<package>.exe`) is. `None` when none names a valid
-/// package.
+/// The AppUserModelID of the taskbar button a dialog of the system about no app stands on. It
+/// ends in one word, which no app's package is.
+pub const SYSTEM_DIALOG_ITEM: &str = "Thisisthepy.DSA.SystemDialog";
+
+/// DSA's own icon as a PNG image, its largest. An app's copy of this program carries the app's
+/// icon in its resources and not DSA's.
+pub fn product_icon() -> Option<Vec<u8>> {
+    let icon = include_bytes!("../../installer/setup-ui/assets/logo.ico");
+    dsa_exe_resources::parse_ico(icon)
+        .ok()?
+        .into_iter()
+        // The 256 pixel image is the one an icon file keeps as a PNG, its width written as 0.
+        .find(|image| image.width == 0)
+        .map(|image| image.data)
+}
+
+/// Which app a window host shows: the one `--package` names, else the one whose program it is,
+/// else, as in the programs of earlier releases, the package its folder is named after
+/// (`apps\<package>\<Label>.exe`) or its file (`apps\<package>.exe`). `None` when none names a
+/// valid package.
 pub fn package_of(program: &std::path::Path, args: &[String]) -> Option<String> {
     use dsa_host_core::compositor::window_hosts::{is_valid_package, package_argument};
     if let Some(named) = package_argument(args) {
         return named;
+    }
+    if let Some((package, _)) = crate::app_programs::app_of(program) {
+        return Some(package);
     }
     let folder = program
         .parent()
@@ -257,7 +279,7 @@ pub fn run(setup: HostSetup) -> Result<(), String> {
                 package: ui_package,
                 // Beside the apps' window programs, in the user's own DSA folder.
                 places: crate::paths::UserRoot::current().map(|root| {
-                    Arc::new(PlacesIn(root.apps())) as Arc<dyn dsx_window::records::AppPlaces>
+                    Arc::new(places_in(root.apps())) as Arc<dyn dsx_window::records::AppPlaces>
                 }),
             }
         }),
@@ -265,4 +287,4 @@ pub fn run(setup: HostSetup) -> Result<(), String> {
 }
 
 /// What a window host remembers of its app, as files in a folder of the user's DSA folder.
-pub use dsa_host_core::compositor::window_monitor::PlacesIn;
+pub use dsa_host_core::compositor::window_monitor::places_in;

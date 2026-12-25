@@ -60,7 +60,7 @@ impl UserLink {
                 .map_err(|e| format!("creating {}: {e}", folder.display()))?;
         }
         let _ = fs::remove_file(path);
-        let listener = UnixListener::bind(path)
+        let listener = dsa_transport::socket_path::bind(path)
             .map_err(|e| format!("listening on {}: {e}", path.display()))?;
         fs::set_permissions(path, fs::Permissions::from_mode(0o600))
             .map_err(|e| format!("protecting {}: {e}", path.display()))?;

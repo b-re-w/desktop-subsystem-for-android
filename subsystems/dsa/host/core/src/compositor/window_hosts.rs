@@ -724,6 +724,7 @@ mod tests {
                 focusable: true,
                 touchable: false,
                 owner_task_id: 7,
+                system_dialog: true,
             },
             ToHost::TaskSize {
                 task_id: 5,
@@ -883,6 +884,19 @@ mod tests {
                 task_id: 8,
                 width: 2544,
                 height: 1352,
+            },
+            FromHost::Placed {
+                task_id: 8,
+                place: dsx_window::window_words::WindowPlace {
+                    left: -120,
+                    top: 40,
+                    width: 800,
+                    height: 600,
+                    maximized: true,
+                    snapped: false,
+                    full_screen: false,
+                    resizing: true,
+                },
             },
             FromHost::Caption {
                 task_id: 9,

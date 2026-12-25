@@ -19,6 +19,7 @@
  * program has already (link_lend).
  */
 
+#include <linux/fdtable.h>
 #include <linux/file.h>
 #include <linux/highmem.h>
 #include <linux/in6.h>
@@ -28,7 +29,10 @@
 #include <linux/mm.h>
 #include <linux/net.h>
 #include <linux/poll.h>
+#include <linux/rcupdate.h>
 #include <linux/refcount.h>
+#include <linux/sched/signal.h>
+#include <linux/sched/task.h>
 #include <linux/security.h>
 #include <linux/signal.h>
 #include <linux/sizes.h>
@@ -45,6 +49,7 @@
 #include <asm/pass.h>
 #include <asm/refused.h>
 
+#include "forward.h"
 #include "link.h"
 #include "names.h"
 #include "packet.h"
@@ -254,6 +259,66 @@ struct sock *hosted_link_after(unsigned long *link)
 	return sk;
 }
 
+static int is_of(const void *sk, struct file *file, unsigned int fd)
+{
+	struct socket *sock = sock_from_file(file);
+
+	return sock && sock->sk == sk;
+}
+
+/*
+ * Has the host ask each process that has the socket open for what it lacks: one of them may never
+ * answer. Threads mostly have their files together, which are gone through once.
+ */
+static void seek(const struct sock *sk, unsigned long link)
+{
+	const struct files_struct *without = NULL;
+	struct task_struct *process, *task;
+
+	rcu_read_lock();
+	for_each_process(process) {
+		for_each_thread(process, task) {
+			unsigned long thread = READ_ONCE(task->thread.guest);
+			bool found = false;
+
+			if (!thread)
+				continue;
+			task_lock(task);
+			if (task->files && task->files != without) {
+				found = iterate_fd(task->files, 0, is_of, sk);
+				if (!found)
+					without = task->files;
+			}
+			task_unlock(task);
+			/* A thread that has just ended names no process. */
+			if (found && !hosted_host->socket_adopt(thread, task_tgid_nr(task), link))
+				break;
+		}
+	}
+	rcu_read_unlock();
+}
+
+void hosted_links_seek(void)
+{
+	unsigned long numbers[16], count, i;
+	struct sock *sk;
+
+	do {
+		count = hosted_host->sockets_wanted(numbers, ARRAY_SIZE(numbers));
+		for (i = 0; i < count; i++) {
+			xa_lock_irq(&links);
+			sk = xa_load(&links, numbers[i]);
+			if (sk)
+				sock_hold(sk);
+			xa_unlock_irq(&links);
+			if (!sk)
+				continue;
+			seek(sk, numbers[i]);
+			sock_put(sk);
+		}
+	} while (count == ARRAY_SIZE(numbers));
+}
+
 /*
  * The host says once why a connection ended. Under the lock, so that whoever sees the end sees
  * the reason too, and does not look while another has it and has not noted it yet.
@@ -328,8 +393,10 @@ void hosted_link_interrupt(void)
 					sk->sk_state_change(sk);
 			}
 			xa_unlock(&links);
-			if (!sk)
+			if (!sk) {
 				hosted_names_came(numbers[i]);
+				hosted_forward_came(numbers[i]);
+			}
 		}
 	} while (count == ARRAY_SIZE(numbers));
 }
@@ -866,18 +933,6 @@ fail:
 int hosted_link_connect(const char *name, struct socket **made)
 {
 	return link_connect(name, 1, made);
-}
-
-bool hosted_link_present(const char *name)
-{
-	char found[LINK_NAME_MOST];
-	unsigned long index, length;
-
-	for (index = 0; (length = hosted_host->link_name(index, found, sizeof(found))); index++) {
-		if (length == strlen(name) && !memcmp(found, name, length))
-			return hosted_host->link_presence(index) & 1;
-	}
-	return false;
 }
 
 /*

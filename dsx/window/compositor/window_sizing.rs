@@ -37,6 +37,7 @@ use super::display_model::DisplayModel;
 use super::manager_looks::earliest;
 use super::task_windows::{fit_within, window_size};
 pub use crate::app_windows::ScalingMode;
+use crate::ime::ImeCursor;
 use crate::tasks::{Bounds, Task, TaskRequest};
 
 /// How large a window shows each of its task's pixels: `.0` window pixels per `.1` task
@@ -382,6 +383,21 @@ impl FramePlacement {
             axis(y, self.origin.1, self.size.1, view.1),
         )
     }
+
+    /// The editor's cursor where the window shows it. `cursor` is in window pixels of a frame
+    /// shown from the window's top left at `scale`, as the window manager sends it.
+    pub fn cursor(&self, cursor: ImeCursor, scale: Scale) -> ImeCursor {
+        let at = |value: i32, origin: u32| -> i32 {
+            let task = to_task_position(f64::from(value), scale);
+            (f64::from(origin) + to_window_position(task, self.scale)).round() as i32
+        };
+        ImeCursor {
+            left: at(cursor.left, self.origin.0),
+            top: at(cursor.top, self.origin.1),
+            right: at(cursor.right, self.origin.0),
+            bottom: at(cursor.bottom, self.origin.1),
+        }
+    }
 }
 
 /// Where a window of `view` pixels shows a frame of `frame` task pixels at `scale`. Unless
@@ -679,6 +695,14 @@ pub struct WindowSizing {
     /// Whether the task was given a size live outside a drag (a maximise, a snap) and still
     /// has to be reconfigured for it once it has taken it.
     reconfigure: bool,
+    /// Whether that waits for the app to draw the size the task has ([`drawn`](Self::drawn)).
+    once_drawn: bool,
+    /// The size of the last frame the app drew, once the window manager told of one
+    /// ([`frame_drawn`](Self::frame_drawn)).
+    drawn: Option<(u32, u32)>,
+    /// Whether the drag under way began with the task still to be reconfigured for a size it
+    /// was given before the drag.
+    owed: bool,
     /// Whether the window has said which monitor scale it opened on.
     placed: bool,
     /// Whether the task follows its window's monitor's density or keeps its own.
@@ -781,6 +805,9 @@ impl WindowSizing {
             dragging: false,
             resized_live: false,
             reconfigure: false,
+            once_drawn: false,
+            drawn: None,
+            owed: false,
             placed: false,
             mode,
             model: *model,
@@ -846,13 +873,40 @@ impl WindowSizing {
     /// ([`reconfigure`](Self::reconfigure)).
     pub fn retry(&mut self) -> Option<TaskRequest> {
         let size = self.retry.take()?;
-        self.reconfigure = true;
+        self.reconfigure_once_drawn();
         Some(TaskRequest::Resize {
             task_id: self.task_id,
             width: size.0,
             height: size.1,
             live: true,
         })
+    }
+
+    /// The task was given a size live outside a drag: it is reconfigured for it once its app
+    /// has drawn it ([`reconfigure`](Self::reconfigure)).
+    fn reconfigure_once_drawn(&mut self) {
+        self.reconfigure = true;
+        self.once_drawn = true;
+    }
+
+    /// The app drew a frame of `size`, as the window manager hears of each.
+    pub fn frame_drawn(&mut self, size: (u32, u32)) {
+        self.drawn = Some(size);
+        if size == self.guest && self.asked.is_none() {
+            self.once_drawn = false;
+        }
+    }
+
+    /// The size of the frame the task's reconfiguration waits for: the size the task has, as
+    /// long as its app last drew another one. `None` while nothing waits for a frame, and for
+    /// a task none of whose frames was ever told of, since none may be.
+    pub fn awaits_frame(&self) -> Option<(u32, u32)> {
+        let waits = self.reconfigure
+            && self.once_drawn
+            && !self.dragging
+            && self.asked.is_none()
+            && self.drawn.is_some_and(|drawn| drawn != self.guest);
+        waits.then_some(self.guest)
     }
 
     /// The size a window that keeps its size asked of the guest twice without its task taking
@@ -1075,7 +1129,7 @@ impl WindowSizing {
         let current = self.asked.map(|(size, _)| size).unwrap_or(self.guest);
         if size != current {
             self.ask(size, now);
-            self.reconfigure = true;
+            self.reconfigure_once_drawn();
             requests.push(TaskRequest::Resize {
                 task_id: self.task_id,
                 width: size.0,
@@ -1098,7 +1152,7 @@ impl WindowSizing {
     ///
     /// The task is reconfigured afterwards, at a size it already has: at the end of the drag
     /// ([`dragging`](Self::dragging)), or, for a change of size outside a drag (a maximise,
-    /// a snap, a move to a monitor of another scale), once the guest has taken the size
+    /// a snap, a move to a monitor of another scale), once the app has drawn the size
     /// ([`reconfigure`](Self::reconfigure)).
     pub fn view_resized(&mut self, view: (u32, u32), now: Instant) -> Option<TaskRequest> {
         if view.0 == 0 || view.1 == 0 {
@@ -1136,7 +1190,7 @@ impl WindowSizing {
         if self.dragging {
             self.resized_live = true;
         } else {
-            self.reconfigure = true;
+            self.reconfigure_once_drawn();
         }
         Some(TaskRequest::Resize {
             task_id: self.task_id,
@@ -1147,12 +1201,18 @@ impl WindowSizing {
     }
 
     /// Returns the request (not live) that reconfigures the task for a size it was given
-    /// live outside a drag, once the guest has taken that size, or once it has had
-    /// [`SETTLE`] to and the window has gone back to the size the task has
-    /// ([`tick`](Self::tick)). The task has that size already, so it is recreated in place
-    /// and the window waits for nothing. `None` while there is nothing to reconfigure, while
-    /// the guest is still on its way, and while the user drags the window, whose end
-    /// reconfigures the task instead.
+    /// live outside a drag, once the guest has taken that size and the app has drawn it, or
+    /// once the guest has had [`SETTLE`] to take it and the window has gone back to the size
+    /// the task has ([`tick`](Self::tick)). The task has that size already, so it is recreated
+    /// in place and the window waits for nothing. `None` while there is nothing to
+    /// reconfigure, while the guest or the app's frame is still on its way, and while the user
+    /// drags the window, whose end reconfigures the task instead.
+    ///
+    /// The guest reports the size a task is going to before the task has it, so its report
+    /// alone does not say that the app has drawn: sent on the report, the request overtook the
+    /// app's frame, and the window waited on the app being recreated after all. An app that
+    /// is busy draws when it is done, and that frame sends the request; one that has drawn the
+    /// size last already is not waited for ([`awaits_frame`](Self::awaits_frame)).
     pub fn reconfigure(&mut self, now: Instant) -> Option<TaskRequest> {
         if !self.reconfigure || self.dragging {
             return None;
@@ -1163,10 +1223,11 @@ impl WindowSizing {
                 return None;
             }
         }
-        if self.retry.is_some() {
+        if self.retry.is_some() || self.awaits_frame().is_some() {
             return None;
         }
         self.reconfigure = false;
+        self.once_drawn = false;
         Some(TaskRequest::Resize {
             task_id: self.task_id,
             width: self.guest.0,
@@ -1192,7 +1253,7 @@ impl WindowSizing {
             return None;
         }
         self.ask(size, now);
-        self.reconfigure = true;
+        self.reconfigure_once_drawn();
         Some(TaskRequest::Resize {
             task_id: self.task_id,
             width: size.0,
@@ -1219,7 +1280,8 @@ impl WindowSizing {
                 self.drag_ended = None;
                 self.ignored = None;
                 // A size given live just before the drag is reconfigured with the drag's.
-                self.resized_live = std::mem::take(&mut self.reconfigure);
+                self.owed = std::mem::take(&mut self.reconfigure);
+                self.resized_live = self.owed;
             }
             return None;
         }
@@ -1229,6 +1291,7 @@ impl WindowSizing {
         self.dragging = false;
         self.drag_ended = Some(now);
         let rescaled = std::mem::take(&mut self.rescaled_in_drag);
+        let owed = std::mem::take(&mut self.owed);
         if self.interim != 0
             && self.mode == ScalingMode::App
             && self.asked_density.unwrap_or(self.density) != self.monitor_density
@@ -1237,6 +1300,8 @@ impl WindowSizing {
             // the move, and the switch to the new density gives the task its size too.
             self.switch_due = true;
             self.resized_live = false;
+            // A size given live just before the drag is still to be reconfigured for.
+            self.reconfigure = owed;
             return None;
         }
         if rescaled {
@@ -1258,7 +1323,14 @@ impl WindowSizing {
                 });
             }
             if size == current {
-                return None;
+                // Nothing to ask, but for the task still to be reconfigured for a size it was
+                // given just before the drag.
+                return owed.then_some(TaskRequest::Resize {
+                    task_id: self.task_id,
+                    width: size.0,
+                    height: size.1,
+                    live: false,
+                });
             }
             // Dropped after a move across scales (back on the monitor it began on, or not) at a
             // size a few pixels off the task's: since the scale changed, the window shows only
@@ -1270,7 +1342,7 @@ impl WindowSizing {
             // ([`reconfigure`](Self::reconfigure)).
             self.pass(size);
             self.ask(size, now);
-            self.reconfigure = true;
+            self.reconfigure_once_drawn();
             return Some(TaskRequest::Resize {
                 task_id: self.task_id,
                 width: size.0,
@@ -1341,7 +1413,9 @@ impl WindowSizing {
             self.stale = Some((size, previous));
             self.ignored = Some(size);
             if !self.dragging && self.asked.is_none() {
+                // At once: a task that settled at the older size draws no frame of the newer.
                 self.reconfigure = true;
+                self.once_drawn = false;
             }
             return None;
         }
@@ -1462,6 +1536,8 @@ impl WindowSizing {
             self.given_up = Some(size);
         }
         self.asked = None;
+        // The guest did not take the size, so no frame of it comes.
+        self.once_drawn = false;
         let shown = window_size_of(self.guest, self.scale(), &[self.view]);
         if shown == self.view {
             return None;

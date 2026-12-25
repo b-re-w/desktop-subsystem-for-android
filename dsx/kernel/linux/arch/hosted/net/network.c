@@ -43,6 +43,7 @@
 #include <asm/host.h>
 
 #include "../../../fs/sysfs/sysfs.h"
+#include "link.h"
 #include "network.h"
 
 /* What each network is like as a link, as rtnetlink tells it, and as its folder does. */
@@ -628,6 +629,8 @@ static void look(struct work_struct *work)
 	const struct hosted_network *known, *it;
 	unsigned int i;
 
+	/* Before anybody hears of an address, the processes are asked for sockets there. */
+	hosted_links_seek();
 	if (!now)
 		return;
 	before = rcu_dereference_protected(networks, true);
@@ -833,6 +836,66 @@ struct net_device *hosted_network_device(const void *bytes, bool ipv6)
 	if (!it && list && list->count)
 		it = &list->each[0];
 	return it ? xa_load(&devices, it->index) : NULL;
+}
+
+/* What the kernel says of an address: one of the host's is this computer's own, on `index` or any. */
+static unsigned int kind_of(struct net *net, __be32 address, unsigned int index, unsigned int said)
+{
+	if (said == RTN_UNICAST && net_eq(net, &init_net) && is_hosts(&address, false, index))
+		return RTN_LOCAL;
+	return said;
+}
+
+/*
+ * Rules about packets ask these two whether an address is this computer's, as Docker's do for a port
+ * that is published at one address.
+ */
+unsigned int __wrap_inet_dev_addr_type(struct net *net, const struct net_device *dev, __be32 addr)
+{
+	unsigned int said = __real_inet_dev_addr_type(net, dev, addr);
+
+	if (dev && !hosted_network_index(dev->ifindex))
+		return said;
+	return kind_of(net, addr, dev ? hosted_network_index(dev->ifindex) : 0, said);
+}
+
+unsigned int __wrap_inet_addr_type_dev_table(struct net *net, const struct net_device *dev,
+					     __be32 addr)
+{
+	return kind_of(net, addr, 0, __real_inet_addr_type_dev_table(net, dev, addr));
+}
+
+#if IS_ENABLED(CONFIG_NETFILTER) && IS_BUILTIN(CONFIG_IPV6)
+/* For IPv6 they look at the way there. One to this computer is the same for all of its addresses. */
+int __wrap___nf_ip6_route(struct net *net, struct dst_entry **dst, struct flowi *fl, bool strict)
+{
+	struct flowi own;
+
+	if (!net_eq(net, &init_net) || !is_hosts(&fl->u.ip6.daddr, true, 0))
+		return __real___nf_ip6_route(net, dst, fl, strict);
+	own = *fl;
+	own.u.ip6.daddr = in6addr_loopback;
+	return __real___nf_ip6_route(net, dst, &own, strict);
+}
+#endif
+
+bool hosted_network_address(struct in6_addr *address, bool ipv6)
+{
+	const struct networks *list;
+	unsigned int i;
+
+	guard(rcu)();
+	list = rcu_dereference(networks);
+	for (i = 0; list && i < list->count; i++) {
+		if (list->each[i].ipv6 != ipv6)
+			continue;
+		if (ipv6 && (ipv6_addr_type((const struct in6_addr *)list->each[i].bytes) &
+			     IPV6_ADDR_LINKLOCAL))
+			continue;
+		memcpy(address, list->each[i].bytes, sizeof(*address));
+		return true;
+	}
+	return false;
 }
 
 unsigned int hosted_network_at(__be32 address)

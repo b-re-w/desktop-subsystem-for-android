@@ -443,6 +443,22 @@ mod daemon {
     #[cfg(not(target_os = "android"))]
     fn start_device_port_count() {}
 
+    /// Has init start the server of Android's files again. Until Android has booted there is
+    /// nothing to do: init starts it then.
+    #[cfg(target_os = "android")]
+    fn start_file_server() {
+        use dsa_guest_channeld::{device_ports::next_count, guest_files::PROPERTY};
+        if read_property("vendor.dsa.boot_completed") != "1" {
+            return;
+        }
+        if let Err(why) = set_property(PROPERTY, &next_count(&read_property(PROPERTY))) {
+            say!("could not have the server of Android's files start: {why}");
+        }
+    }
+
+    #[cfg(not(target_os = "android"))]
+    fn start_file_server() {}
+
     /// A Linux system other than Android has no such property.
     #[cfg(not(target_os = "android"))]
     fn watch_boot(_router: Arc<Router>) {}
@@ -502,6 +518,45 @@ mod daemon {
     #[cfg(not(target_os = "android"))]
     fn read_property(_name: &str) -> String {
         String::new()
+    }
+
+    /// Leaves the user's adb key for init, which alone may write where adbd reads keys, and waits
+    /// for init's word that it is there (`dsa-adb.rc`).
+    #[cfg(target_os = "android")]
+    fn put_adb_key(key: &str) -> Result<(), String> {
+        use dsa_guest_channeld::adb_key::{FILE, IN_PLACE, IN_PLACE_PROPERTY, PROPERTY};
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static KEYS: AtomicU32 = AtomicU32::new(0);
+        std::fs::write(FILE, key).map_err(|why| format!("{FILE}: {why}"))?;
+        std::fs::set_permissions(FILE, std::fs::Permissions::from_mode(0o644))
+            .map_err(|why| format!("{FILE}: {why}"))?;
+        // Another value than any before it, those of a daemon before this one too, so an older
+        // word of init is not taken for this key's.
+        let turn = format!(
+            "{}.{}",
+            std::process::id(),
+            KEYS.fetch_add(1, Ordering::Relaxed)
+        );
+        set_property(PROPERTY, &turn)?;
+        // Less than the host waits, so the host hears why.
+        let limit = std::time::Duration::from_secs(4);
+        if !wait_for_property_until(IN_PLACE_PROPERTY, |value| value == turn, Some(limit)) {
+            return Err("init did not put it in place".into());
+        }
+        // init answers also when the copy failed, as on a full disk.
+        match std::fs::read_to_string(IN_PLACE) {
+            Ok(there) if there == key => {}
+            Ok(_) => return Err(format!("{IN_PLACE} does not hold it")),
+            Err(why) => return Err(format!("{IN_PLACE}: {why}")),
+        }
+        say!("adbd accepts the user's adb key the host sent");
+        Ok(())
+    }
+
+    #[cfg(not(target_os = "android"))]
+    fn put_adb_key(_key: &str) -> Result<(), String> {
+        Err("there is no adbd off Android".into())
     }
 
     /// Off Android there is no adbd to switch.
@@ -1141,7 +1196,11 @@ mod daemon {
             Router::new(to_host, check_agent)
                 .bluetooth_hal_check(check_bluetooth_hal)
                 .on_developer_mode(move |on| switch_adb(&adb, on))
+                .on_adb_key(Arc::new(dsa_guest_channeld::adb_key::AdbKeys::new(
+                    put_adb_key,
+                )))
                 .on_device_port(count_device_port)
+                .on_file_view(start_file_server)
                 .on_power_off(power_off)
                 .on_file_sharing(switch_shares)
                 .on_host_certificates(install_host_certificates)

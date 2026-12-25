@@ -54,6 +54,10 @@ dsx-base.workspace = true
 # The window layer the compositor's window parts come from.
 dsx-window.workspace = true
 dsx-hal.workspace = true
+# How many processors a guest whose kernel is a program of this host is given.
+dsx-kernel.workspace = true
+# What the user's session shares with the container that guest runs in.
+dsx-process.workspace = true
 dsx-memory.workspace = true
 dsa-protocol.workspace = true
 # The local API's socket and paths, and the VHDX reader for the image's disks.

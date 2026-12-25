@@ -145,9 +145,19 @@ pub struct TerminalProfile {
     pub starting_folder: String,
 }
 
-/// A profile named `product (label)` (the product first, so a guest's trademark never leads
-/// the name), or `product` alone for an empty label.
+/// What a profile's name begins with; the other of the two follows in parentheses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NameBegins {
+    /// `product (label)`, for a label that starts with a trademark that may not lead a name.
+    Product,
+    /// `label (product)`, for a label that is itself the name people look for.
+    Label,
+}
+
+/// A profile named by `product` and `label` as `begins` says, or `product` alone for an empty
+/// label.
 pub fn profile(
+    begins: NameBegins,
     product: &str,
     label: &str,
     command: Vec<String>,
@@ -155,10 +165,10 @@ pub fn profile(
     starting_folder: &str,
 ) -> TerminalProfile {
     TerminalProfile {
-        name: if label.is_empty() {
-            product.to_string()
-        } else {
-            format!("{product} ({label})")
+        name: match begins {
+            _ if label.is_empty() => product.to_string(),
+            NameBegins::Product => format!("{product} ({label})"),
+            NameBegins::Label => format!("{label} ({product})"),
         },
         command,
         icon: icon.to_string(),
@@ -478,14 +488,32 @@ mod tests {
 
     #[test]
     fn fr46_a_profile_names_the_product_first() {
-        let p = profile("DSA", "Android 17", vec!["dsa".into()], "i", "~");
-        assert_eq!(p.name, "DSA (Android 17)");
-        assert_eq!(profile("DSL", "", vec![], "i", "~").name, "DSL");
+        let name = |begins, product, label| profile(begins, product, label, vec![], "i", "~").name;
+        assert_eq!(
+            name(NameBegins::Product, "DSA", "Android 17"),
+            "DSA (Android 17)"
+        );
+        assert_eq!(name(NameBegins::Product, "DSL", ""), "DSL");
+        assert_eq!(name(NameBegins::Label, "DSL", ""), "DSL");
+    }
+
+    #[test]
+    fn fr46_a_profile_names_the_label_first_when_the_subsystem_says_so() {
+        let p = profile(
+            NameBegins::Label,
+            "DSL",
+            "Ubuntu 24.04 LTS",
+            vec![],
+            "i",
+            "~",
+        );
+        assert_eq!(p.name, "Ubuntu 24.04 LTS (DSL)");
     }
 
     #[test]
     fn fr46_the_fragment_names_the_profile_and_its_quoted_command() {
         let p = profile(
+            NameBegins::Product,
             "DSA",
             "Android 17",
             vec![

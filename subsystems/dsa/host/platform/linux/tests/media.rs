@@ -1,7 +1,6 @@
 //! Sound, codecs and root approval in an ordinary app on the real image, with SELinux enforcing:
-//! the service boots the image under crosvm, the test installs the media probe
-//! (`subsystems/dsa/guest/media-probe/`) through adb (developer mode) and runs its instrumentation, which
-//! plays sound and encodes and decodes H.264 and AAC in the app's own process.
+//! on the Android that runs ([`boot_check::host`]), a check installs the media probe
+//! (`subsystems/dsa/guest/media-probe/`) through adb and runs its instrumentation, which plays sound and encodes and decodes H.264 and AAC in the app's own process.
 //!
 //! An app runs in the untrusted app domain at an MLS level of its own, and its sound goes
 //! through memory it shares with the audio server: a streaming track's control block, which
@@ -16,8 +15,8 @@
 //! decoder the guest lists for each type, so a host that offers its GPU's decoder has that one
 //! checked as well.
 //!
-//! The test serves the guest's video port itself, with a host decoder whose pictures are the
-//! probe's colour bars in a padded surface ([`PatternDecoders`]), so the guest lists DSA's
+//! The kernel's program that CI makes for the checks has a host decoder whose pictures are the
+//! probe's colour bars in a padded surface (`dsx_hal::video_pattern`), so the guest lists DSA's
 //! decoders as it does on a host with a GPU decoder. The probe's video check then decodes
 //! clips at 426x240 and 360x640 with those and the guest's own decoders, to buffers and to
 //! surfaces on screen, and fails on green or wrong colours, on pictures that stop reaching the
@@ -47,41 +46,29 @@
 //! certificates stay as they were throughout. It needs passwordless sudo, which CI's runners
 //! have.
 //!
-//! The Widevine check asks the probe whether an app sees Widevine (`MediaDrm`): not before the
-//! user installs it; at L3 once the module is taken from Google's emulator image for this
-//! Android, installed as `dsa drm widevine install` installs it, and Android started again; and
-//! not after it is removed and Android started again, with the device certificates it kept
-//! gone. `DSA_GOOGLE_REPOSITORY` names a mirror of Google's repository instead of Google's own.
+//! The Widevine checks ask the probe whether an app sees Widevine (`MediaDrm`): not before the
+//! user installs it; at L3 once `dsa drm widevine install` took the module from Google's
+//! emulator image for this Android and Android started again; and not after it is removed and
+//! Android started again, with the device certificates it kept gone. The script that starts
+//! Android installs and removes it between two starts.
 //!
-//! Runs when CI gives it what it needs: `DSA_CROSVM` names the crosvm to run,
-//! `DSA_WIDGET_TEST_IMAGE` the image folder built from the commit under test,
-//! `DSA_WIDGET_TEST_KERNEL` the kernel to boot it with when the folder carries none,
-//! `DSA_MEDIA_PROBE` the probe's APK, and `DSA_ADB` the adb to reach the guest with (`adb` on
-//! the path when not set). It needs `/dev/kvm` and `/dev/vhost-vsock`. What it read stays in
-//! its folder (`.scratch/media-<pid>`) for the job to keep.
+//! The root checks look at a start with root elevation off, then at one with it on, where the
+//! service takes each approval from a folder in place of the desktop's prompt
+//! ([`Booted::answer_root_requests`]).
+//!
+//! `DSA_MEDIA_PROBE` names the probe's APK.
 #![cfg(target_os = "linux")]
 
 mod boot_check;
 
 use std::collections::BTreeMap;
-use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use boot_check::{lock, run_bounded, Process as Service, Watchdog};
-
-use dsa_host_core::android_api::AndroidClient;
-use dsa_host_core::android_settings::{AndroidOptions, AndroidOptionsOf};
-use dsa_host_core::guest_log::LogFilter;
-use dsa_host_core::host_api::HostApiClient;
-use dsa_host_core::video::{
-    Codec, CodecSupport, Packet, Picture, VideoDecoder, VideoDecoders, VIDEO_PORT,
-};
-use dsa_host_core::video_layout::SurfaceFormat;
-use dsa_host_linux::devices::relay::{device_socket, DeviceSocketListener};
+use boot_check::host::{run_as_admin, Booted, Followed};
+use boot_check::{run_bounded, Process};
+use dsa_host_core::android_api::{AndroidClient, SETTINGS_WIRE};
 
 const PROBE_PACKAGE: &str = "io.github.thisisthepy.dsa.mediaprobe";
 const PROBE_RUNNER: &str = "io.github.thisisthepy.dsa.mediaprobe/.MediaProbe";
@@ -113,131 +100,59 @@ const SHARED_MEMORY_TYPES: &[&str] = &[
     // The codec services' buffer pool queues.
     "dsa_codec2_tmpfs",
 ];
-/// The media check, boot included, stays under fifteen minutes: the video check decodes
-/// four clips with each decoder three ways.
-const MEDIA_BUDGET: Duration = Duration::from_secs(900);
-/// The root check boots three times (as it starts, then with root elevation on and off), so
-/// it stays under twenty-one minutes.
-const ROOT_BUDGET: Duration = Duration::from_secs(1260);
-/// The root certificate check boots once and waits on five changes of the host's trust, so it
-/// stays under fifteen minutes.
-const CERTIFICATES_BUDGET: Duration = Duration::from_secs(900);
-/// How long past its budget a check may run before it stops everything it started and ends:
-/// inside its job step's limit (18 minutes for media, 23 for root), so the step never kills
-/// it with its VM still running.
-const OVERRUN: Duration = Duration::from_secs(60);
-/// How long one adb command may take. The probe's longest check, the video check, encodes
-/// four clips and decodes each with every decoder to buffers, to a surface and as a feed; a
-/// log dump of the whole boot takes seconds.
-const ADB_LIMIT: Duration = Duration::from_secs(420);
+/// The media check stays under twelve minutes: the video check decodes four clips with each
+/// decoder three ways.
+const MEDIA_BUDGET: Duration = Duration::from_secs(720);
+/// A check that runs the probe a few times, one of them for the 55 s an unanswered request
+/// for root takes.
+const BUDGET: Duration = Duration::from_secs(420);
+/// The root certificate check waits on four changes of the host's trust.
+const CERTIFICATES_BUDGET: Duration = Duration::from_secs(780);
+/// How long one of the probe's checks may take. The longest, the video check, encodes four
+/// clips and decodes each with every decoder to buffers, to a surface and as a feed.
+const PROBE_LIMIT: Duration = Duration::from_secs(420);
 
-fn scratch(kind: &str) -> PathBuf {
-    // Short: the service's socket goes inside, and a socket's path has at most 107 bytes.
-    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let dir = manifest
-        .ancestors()
-        .nth(5)
-        .unwrap()
-        .join(".scratch")
-        .join(format!("{kind}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+/// The Android that runs, with the probe installed, for the check `name`. `None` when there is
+/// none to look at.
+fn with_probe(name: &'static str, budget: Duration) -> Option<Booted> {
+    let booted = Booted::attach(name, budget)?;
+    let probe = std::env::var("DSA_MEDIA_PROBE").expect("DSA_MEDIA_PROBE names no probe");
+    // The policy is part of what is under test, so it must be in force.
+    match booted.adb.shell("getenforce") {
+        Ok(mode) if mode.trim() == "Enforcing" => {}
+        Ok(mode) => booted.fail(format!(
+            "SELinux is {:?} on the image, not enforcing",
+            mode.trim()
+        )),
+        Err(why) => booted.fail(why),
+    }
+    if let Err(why) = booted.adb.run(&["install", "-r", "-g", &probe]) {
+        booted.fail(format!("installing the media probe: {why}"));
+    }
+    Some(booted)
 }
 
-/// Fails the test with what the service printed and the guest log's last lines.
-fn fail(why: String, service: &Service, log: &Mutex<Vec<String>>) -> ! {
-    // The lock is let go before the panic, so the thread that reads the guest log is not
-    // left with a poisoned lock and does not panic on top of this failure.
-    let tail = {
-        let log = lock(log);
-        let _ = std::fs::write(service.log.with_file_name("guest.log"), log.join("\n"));
-        log[log.len().saturating_sub(200)..].join("\n")
-    };
-    let devices =
-        std::fs::read_to_string(service.log.with_file_name("devices.log")).unwrap_or_default();
-    panic!(
-        "{why}\n--- the service's output ---\n{}\n--- the devices' output ---\n{devices}\n--- the guest log's last lines ---\n{tail}",
-        service.log(),
-    )
+/// Ends the check: well when nothing is wrong.
+fn conclude(booted: &Booted, problems: &[String]) {
+    if !problems.is_empty() {
+        booted.fail(problems.join("\n"));
+    }
 }
 
-fn client(socket: &Path, wait: Duration) -> HostApiClient {
-    boot_check::client(socket, "media-test", wait)
+/// Runs one of the probe's checks and returns its results, keeping its output.
+fn run_probe(booted: &Booted, check: &str) -> Result<BTreeMap<String, String>, String> {
+    let out = booted.adb.shell_for(
+        &format!("am instrument -w -r -e check {check} {PROBE_RUNNER}"),
+        PROBE_LIMIT,
+    )?;
+    let _ = std::fs::write(booted.dir.join(format!("probe-{check}.txt")), &out);
+    instrumentation_results(&out)
 }
 
-/// adb, talking to the guest through the service's developer mode port.
-struct Adb {
-    program: PathBuf,
-    serial: String,
-}
-
-impl Adb {
-    /// Runs adb with `args` against the guest, for [ADB_LIMIT] at most: a command that
-    /// hangs fails the check with what it was, instead of holding it until the job's timeout.
-    fn run(&self, args: &[&str]) -> Result<Vec<u8>, String> {
-        let out = run_bounded(
-            Command::new(&self.program)
-                .arg("-s")
-                .arg(&self.serial)
-                .args(args),
-            ADB_LIMIT,
-            usize::MAX,
-        )?;
-        match out.status {
-            Some(status) if status.success() => Ok(out.stdout),
-            Some(_) => Err(format!(
-                "adb {} failed: {}{}",
-                args.join(" "),
-                String::from_utf8_lossy(&out.stdout),
-                String::from_utf8_lossy(&out.stderr)
-            )),
-            None => Err(format!(
-                "adb {} did not finish within {} s and was stopped",
-                args.join(" "),
-                ADB_LIMIT.as_secs()
-            )),
-        }
-    }
-
-    fn shell(&self, command: &str) -> Result<String, String> {
-        self.run(&["shell", command])
-            .map(|out| String::from_utf8_lossy(&out).into_owned())
-    }
-
-    /// Connects, and waits until the guest's shell answers.
-    fn connect(&self, wait: Duration) -> Result<(), String> {
-        let deadline = Instant::now() + wait;
-        let _ = run_bounded(
-            Command::new(&self.program).arg("start-server"),
-            ADB_LIMIT,
-            usize::MAX,
-        );
-        loop {
-            let _ = run_bounded(
-                Command::new(&self.program).arg("connect").arg(&self.serial),
-                ADB_LIMIT,
-                usize::MAX,
-            );
-            match self.shell("echo ready") {
-                Ok(out) if out.trim() == "ready" => return Ok(()),
-                Ok(out) if Instant::now() >= deadline => {
-                    return Err(format!("the guest's shell answered {out:?}"))
-                }
-                Err(why) if Instant::now() >= deadline => return Err(why),
-                _ => std::thread::sleep(Duration::from_secs(2)),
-            }
-        }
-    }
-
-    /// Runs one of the probe's checks and returns its results, keeping its output in `dir`.
-    fn probe(&self, dir: &Path, check: &str) -> Result<BTreeMap<String, String>, String> {
-        let out = self.shell(&format!(
-            "am instrument -w -r -e check {check} {PROBE_RUNNER}"
-        ))?;
-        let _ = std::fs::write(dir.join(format!("probe-{check}.txt")), &out);
-        instrumentation_results(&out)
-    }
+/// Everything Android logged since it started.
+fn android_log(booted: &Booted) -> Result<String, String> {
+    booted.log_is_complete()?;
+    Ok(booted.log.since(0).join("\n"))
 }
 
 /// The results an instrumentation finished with, from `am instrument -r`'s output: each
@@ -265,7 +180,6 @@ fn instrumentation_results(out: &str) -> Result<BTreeMap<String, String>, String
     Ok(results)
 }
 
-/// The lines of `log` that record an SELinux denial naming one of `types`.
 /// The agent's package, whose speech and spelling services the image makes the defaults.
 const AGENT: &str = "io.github.thisisthepy.dsa.agent";
 
@@ -341,6 +255,7 @@ fn language_service_problems(
     problems
 }
 
+/// The lines of `log` that record an SELinux denial naming one of `types`.
 fn denials<'a>(log: &'a str, types: &[&str]) -> Vec<&'a str> {
     log.lines()
         .filter(|line| line.contains("avc:") && line.contains("denied"))
@@ -403,110 +318,65 @@ fn root_absent_problems(results: &BTreeMap<String, String>) -> Vec<String> {
     problems
 }
 
-fn set_machine_switch(dir: &Path, enabled: bool) -> Result<(), String> {
-    let executable = std::env::current_exe().map_err(|e| e.to_string())?;
-    let output = Command::new("sudo")
-        .arg("env")
-        .arg(format!(
-            "DSA_ROOT_TEST_SOCKET={}",
-            dir.join("host.sock").display()
-        ))
-        .arg(format!("DSA_ROOT_TEST_ENABLED={}", u8::from(enabled)))
-        .arg(executable)
-        .args(["--exact", "fr35_set_machine_switch_as_admin", "--nocapture"])
-        .output()
-        .map_err(|e| e.to_string())?;
-    if !output.status.success() {
-        return Err(format!(
-            "setting root elevation: {}",
-            String::from_utf8_lossy(&output.stderr)
+/// Android started with root elevation off: su is nowhere, no helper for it ran, and the image
+/// says it is a release build.
+fn root_off_problems(booted: &Booted) -> Result<Vec<String>, String> {
+    let mut problems = Vec::new();
+    // What the su guard and the mounts are, to read when this fails.
+    let guard = booted
+        .adb
+        .shell("ls -ldZ /system/xbin /system/xbin/su; stat /system/xbin /system/xbin/su; cat /proc/filesystems; cat /proc/mounts; cat /sys/kernel/security/lsm; ls -lZ /sys/kernel/security /sys/kernel/security/dsa_su")
+        .unwrap_or_else(|error| error);
+    let _ = std::fs::write(booted.dir.join("guard.txt"), guard);
+    let helper = booted.adb.shell("getprop init.svc.dsa_su")?;
+    if !matches!(helper.trim(), "" | "stopped") {
+        problems.push(format!(
+            "the root helper is running while root elevation is off: {helper}"
         ));
     }
-    Ok(())
-}
-
-fn restart_for_root(
-    api: &mut HostApiClient,
-    adb: &Adb,
-    dir: &Path,
-    enabled: bool,
-    socket: &Path,
-) -> Result<(), String> {
-    api.stop().map_err(|e| e.to_string())?;
-    boot_check::wait_for_stop(socket, "media-test", Duration::from_secs(90), false)?;
-    set_machine_switch(dir, enabled)?;
-    if enabled {
-        let result = api
-            .set_app_root(PROBE_PACKAGE, "ask")
-            .map_err(|e| e.to_string())?;
-        if result.level != "ask" {
-            return Err(format!(
-                "setting the probe's root level: {}",
-                result.message
-            ));
+    for (property, wanted) in [("ro.debuggable", "0"), ("ro.build.tags", "release-keys")] {
+        let value = booted.adb.shell(&format!("getprop {property}"))?;
+        if value.trim() != wanted {
+            problems.push(format!("{property} is not {wanted}: {value}"));
         }
     }
-    api.ensure_running(
-        Duration::from_secs(360),
-        || client(socket, Duration::from_secs(10)).watch_status(),
-        |_| {},
-    )
-    .map_err(|e| e.to_string())?;
-    adb.connect(Duration::from_secs(120))
+    problems.extend(root_absent_problems(&run_probe(booted, "root_absent")?));
+    Ok(problems)
 }
 
-#[test]
-fn fr35_set_machine_switch_as_admin() {
-    let Some(socket) = std::env::var_os("DSA_ROOT_TEST_SOCKET") else {
-        return;
-    };
-    let enabled = std::env::var("DSA_ROOT_TEST_ENABLED").unwrap() == "1";
-    let mut api = client(Path::new(&socket), Duration::from_secs(10));
-    let mut settings = api
-        .settings(&dsa_host_core::android_api::SETTINGS_WIRE)
-        .unwrap()
-        .settings;
-    settings.set_android(AndroidOptions {
-        root_elevation: enabled,
-        ..settings.android()
-    });
-    api.set_settings(&settings, &dsa_host_core::android_api::SETTINGS_WIRE)
-        .unwrap();
-}
-
-fn root_approval_check(
-    api: &mut HostApiClient,
-    adb: &Adb,
-    dir: &Path,
-    socket: &Path,
-) -> Result<(), String> {
-    let approver = dir.join("approver");
-    std::fs::write(approver.join("answer"), "deny").map_err(|e| e.to_string())?;
-    restart_for_root(api, adb, dir, true, socket)?;
-    let visible_until = Instant::now() + Duration::from_secs(90);
-    loop {
-        let results = adb.probe(dir, "root_visible")?;
-        if results.get("root.visible").map(String::as_str) == Some("yes") {
-            break;
-        }
-        if Instant::now() >= visible_until {
-            return Err(format!("the allowed app cannot see su: {results:?}"));
-        }
-        std::thread::sleep(Duration::from_secs(2));
+/// Sets the probe's root level.
+fn set_probe_level(booted: &mut Booted, level: &str) -> Result<(), String> {
+    let set = booted
+        .api
+        .set_app_root(PROBE_PACKAGE, level)
+        .map_err(|e| e.to_string())?;
+    if set.level == level {
+        Ok(())
+    } else {
+        Err(format!(
+            "setting the probe's root level to {level}: {}",
+            set.message
+        ))
     }
-    let requests = approver.join("requests.jsonl");
-    let count = || -> Result<usize, String> {
-        std::fs::read_to_string(&requests)
-            .map(|text| text.lines().count())
-            .map_err(|e| e.to_string())
-    };
-    let denied = adb.probe(dir, "root_request")?;
-    if number(&denied, "root.exit")? == 0 || count()? != 1 {
+}
+
+/// Android started with root elevation on: an allowed app sees su, and each request for root
+/// waits for this computer's administrator, who is told which app asks and for what.
+fn root_approval_check(booted: &mut Booted) -> Result<(), String> {
+    set_probe_level(booted, "ask")?;
+    let results = run_probe(booted, "root_visible")?;
+    if results.get("root.visible").map(String::as_str) != Some("yes") {
+        return Err(format!("the allowed app cannot see su: {results:?}"));
+    }
+    let before = booted.root_requests()?.len();
+    let count =
+        |booted: &Booted| -> Result<usize, String> { Ok(booted.root_requests()?.len() - before) };
+    booted.answer_root_requests(Some("deny"))?;
+    let denied = run_probe(booted, "root_request")?;
+    if number(&denied, "root.exit")? == 0 || count(booted)? != 1 {
         return Err(format!("a refused root call did not fail once: {denied:?}"));
     }
-    let records = std::fs::read_to_string(&requests).map_err(|e| e.to_string())?;
-    let first: serde_json::Value =
-        serde_json::from_str(records.lines().next().unwrap_or("")).map_err(|e| e.to_string())?;
+    let first = booted.root_requests()?.swap_remove(before);
     if first["package"] != PROBE_PACKAGE
         || first["app_name"] != "DSA media probe"
         || first["command"][0] != "id"
@@ -517,38 +387,45 @@ fn root_approval_check(
             "the approval prompt did not identify the calling app and command: {first}"
         ));
     }
-    std::fs::remove_file(approver.join("answer")).map_err(|e| e.to_string())?;
+    booted.answer_root_requests(None)?;
+    let service = Followed::file_from_now(&booted.logs.join("hostd.log"));
     let waited = Instant::now();
-    let unanswered = adb.probe(dir, "root_request")?;
+    let unanswered = run_probe(booted, "root_request")?;
     if number(&unanswered, "root.exit")? == 0
-        || count()? != 2
+        || count(booted)? != 2
         || waited.elapsed() < Duration::from_secs(55)
     {
         return Err(format!(
             "an unanswered root call did not time out: {unanswered:?}"
         ));
     }
-    // Let the host's own deadline finish before changing the shared answer file.
-    std::thread::sleep(Duration::from_secs(3));
-    std::fs::write(approver.join("answer"), "approve").map_err(|e| e.to_string())?;
-    let approved = adb.probe(dir, "root_request")?;
+    // The service looks for an answer until its own deadline, which must be past before there
+    // is one for the next request. It says so.
+    service
+        .wait_for(0, Duration::from_secs(30), |line| {
+            line.contains("timed out with no answer within")
+                .then_some(())
+        })
+        .ok_or("the service never said that the request timed out")?;
+    booted.answer_root_requests(Some("approve"))?;
+    let approved = run_probe(booted, "root_request")?;
     if number(&approved, "root.exit")? != 0
         || !approved
             .get("root.output")
             .is_some_and(|out| out.contains("uid=0"))
-        || count()? != 3
+        || count(booted)? != 3
     {
         return Err(format!(
             "the approved command did not run as root: {approved:?}"
         ));
     }
-    let grace = adb.probe(dir, "root_request")?;
-    if number(&grace, "root.exit")? != 0 || count()? != 3 {
+    let grace = run_probe(booted, "root_request")?;
+    if number(&grace, "root.exit")? != 0 || count(booted)? != 3 {
         return Err(format!(
             "the app's second root call did not use its grace: {grace:?}"
         ));
     }
-    let stdin_run = adb.probe(dir, "root_stdin")?;
+    let stdin_run = run_probe(booted, "root_stdin")?;
     if number(&stdin_run, "root.exit")? != 0
         || !stdin_run
             .get("root.output")
@@ -558,67 +435,89 @@ fn root_approval_check(
             "su with a command on standard input did not run as root: {stdin_run:?}"
         ));
     }
-    let adb_root = adb.shell("su -c id")?;
-    if !adb_root.contains("uid=0") || count()? != 4 {
+    let adb_root = booted.adb.shell("su -c id")?;
+    if !adb_root.contains("uid=0") || count(booted)? != 4 {
         return Err(format!(
             "adb shell su -c id did not ask the host and run as root: {adb_root:?}"
         ));
     }
-    let records = std::fs::read_to_string(&requests).map_err(|e| e.to_string())?;
-    let adb_record: serde_json::Value =
-        serde_json::from_str(records.lines().nth(3).unwrap_or("")).map_err(|e| e.to_string())?;
+    let adb_record = booted.root_requests()?.swap_remove(before + 3);
     if adb_record["package"] != "com.android.shell" || adb_record["app_name"] != "adb shell" {
         return Err(format!(
             "the approval prompt did not identify adb shell: {adb_record}"
         ));
     }
-    let disallowed = api
-        .set_app_root(PROBE_PACKAGE, "off")
-        .map_err(|e| e.to_string())?;
-    if disallowed.level != "off" {
-        return Err(format!(
-            "setting the probe's root level to off: {}",
-            disallowed.message
-        ));
-    }
-    let per_app_off = adb.probe(dir, "root_absent")?;
-    let problems = root_absent_problems(&per_app_off);
+    set_probe_level(booted, "off")?;
+    let problems = root_absent_problems(&run_probe(booted, "root_absent")?);
     if !problems.is_empty() {
         return Err(problems.join("\n"));
     }
-    let restored = api
-        .set_app_root(PROBE_PACKAGE, "ask")
-        .map_err(|e| e.to_string())?;
-    if restored.level != "ask" {
-        return Err(format!(
-            "restoring the probe's root level to ask: {}",
-            restored.message
-        ));
-    }
-    let visible = adb.probe(dir, "root_visible")?;
+    set_probe_level(booted, "ask")?;
+    let visible = run_probe(booted, "root_visible")?;
     if visible.get("root.visible").map(String::as_str) != Some("yes") {
         return Err(format!("the re-enabled app cannot see su: {visible:?}"));
     }
-    set_machine_switch(dir, false)?;
-    let off = adb.probe(dir, "root_absent")?;
-    let problems = root_absent_problems(&off);
+    Ok(())
+}
+
+/// Root elevation turned off while Android runs: su is gone from the app that was allowed it,
+/// and its helper ends.
+fn root_turned_off_check(booted: &mut Booted) -> Result<(), String> {
+    set_probe_level(booted, "ask")?;
+    let visible = run_probe(booted, "root_visible")?;
+    if visible.get("root.visible").map(String::as_str) != Some("yes") {
+        return Err(format!("the allowed app cannot see su: {visible:?}"));
+    }
+    let console = booted.console();
+    let from = console.now();
+    // The whole computer's switch, so an administrator turns it off.
+    run_as_admin("/usr/lib/dsa/bin/dsa settings set root-elevation off")?;
+    let problems = root_absent_problems(&run_probe(booted, "root_absent")?);
     if !problems.is_empty() {
         return Err(problems.join("\n"));
     }
-    let stop_until = Instant::now() + Duration::from_secs(5);
-    loop {
-        let helper = adb.shell("getprop init.svc.dsa_su")?;
-        if matches!(helper.trim(), "" | "stopped") {
-            break;
-        }
-        if Instant::now() >= stop_until {
-            return Err(format!(
-                "the helper still runs after root elevation is off: {helper}"
-            ));
-        }
-        std::thread::sleep(Duration::from_millis(200));
-    }
-    Ok(())
+    // Android's init says when the helper's process is gone.
+    console
+        .wait_for(from, Duration::from_secs(30), |line| {
+            helper_ended(line).then_some(())
+        })
+        .ok_or("the helper still runs after root elevation is off")
+        .map_err(str::to_string)
+}
+
+/// Whether `line` is Android's init saying that su's helper has ended. Android 16's init numbers
+/// the signal that ended a service, and Android 17's names it.
+fn helper_ended(line: &str) -> bool {
+    line.contains("Service 'dsa_su' (pid ")
+        && [
+            ") received signal ",
+            ") received SIG",
+            ") exited with status ",
+        ]
+        .iter()
+        .any(|end| line.contains(end))
+}
+
+#[test]
+fn fr35_the_helpers_end_is_known_from_inits_line() {
+    assert!(helper_ended(
+        "[  312.402517][    T1] init: Service 'dsa_su' (pid 211) received signal 9"
+    ));
+    assert!(helper_ended(
+        "[  312.402517][    T1] init: Service 'dsa_su' (pid 211) exited with status 0 oneshot service took 3.1 seconds in background"
+    ));
+    assert!(helper_ended(
+        "12-24 21:22:13.026     0     0 I init    : Service 'dsa_su' (pid 1145) received SIGKILL"
+    ));
+    assert!(!helper_ended(
+        "[  312.398121][    T1] init: Sending signal 9 to service 'dsa_su' (pid 211) process group..."
+    ));
+    assert!(!helper_ended(
+        "12-24 21:22:12.990     0     0 I init    : Sending SIGKILL to service 'dsa_su' (pid 1145) process group..."
+    ));
+    assert!(!helper_ended(
+        "[  312.402517][    T1] init: Service 'dsa_files' (pid 212) received signal 9"
+    ));
 }
 
 #[test]
@@ -753,15 +652,6 @@ fn decode_problems(results: &BTreeMap<String, String>) -> Vec<String> {
     problems
 }
 
-/// The bars the probe's video clips show, left to right, as Y, Cb, Cr: grey, red, yellow,
-/// blue. The probe (`VideoCheck.BARS`) encodes the same ones.
-const BARS: [[u8; 3]; 4] = [
-    [180, 128, 128],
-    [81, 90, 240],
-    [210, 16, 146],
-    [41, 240, 110],
-];
-
 /// The probe's video clips, and the guest's own decoder for each format.
 const CLIPS: &[(&str, &str)] = &[
     ("avc_426x240", "c2.android.avc.decoder"),
@@ -770,161 +660,14 @@ const CLIPS: &[(&str, &str)] = &[
     ("vp9_360x640", "c2.android.vp9.decoder"),
 ];
 
-/// The host decoder each clip's format has here: the boot check's own (see
-/// [`PatternDecoders`]), which the guest lists as `c2.dsa.<format>.decoder`.
+/// The host decoder each clip's format has here: that of the kernel's program made for the
+/// checks (`dsx_hal::video_pattern`), which the guest lists as `c2.dsa.<format>.decoder`.
 fn host_decoder(clip: &str) -> &'static str {
     if clip.starts_with("vp9") {
         "c2.dsa.vp9.decoder"
     } else {
         "c2.dsa.avc.decoder"
     }
-}
-
-/// The boot check's host decoder: CI's host has no GPU decoder, so this stands in for one on
-/// the video port. Whatever a packet holds, its picture is the probe's colour bars at the
-/// size the guest opened the stream with, put in a surface padded the way GPU decoders pad
-/// theirs (the coded size rounded up to 16, the surface taller still, its padding zero and
-/// its chroma plane after the surface's rows) and copied out with the rules every host's
-/// decoder uses. So the check covers the whole path a host decoder's picture takes: the plane
-/// offset and visible size on the host, the video port, and the guest's buffer, crop and
-/// surface.
-struct PatternDecoders;
-
-struct PatternDecoder {
-    surface: Vec<u8>,
-    pitch: usize,
-    chroma_row: usize,
-    width: u32,
-    height: u32,
-}
-
-/// The bars at `width` by `height` in a padded NV12 surface: its pitch and the row its chroma
-/// plane starts at.
-fn pattern_surface(width: u32, height: u32) -> (Vec<u8>, usize, usize) {
-    let (w, h) = (width as usize, height as usize);
-    let coded = (w.div_ceil(16) * 16, h.div_ceil(16) * 16);
-    let pitch = coded.0.div_ceil(64) * 64 + 64;
-    // A driver's surface for the largest picture it expects: taller than the coded size.
-    let rows = coded.1.div_ceil(64) * 64 + 64;
-    let chroma_row = dsa_host_core::video_layout::chroma_start_row(Some(rows), coded.1, h);
-    let mut surface = vec![0u8; pitch * (rows + rows.div_ceil(2))];
-    let bar = |x: usize| (x * 4 / w).min(3);
-    for y in 0..h {
-        for x in 0..w {
-            surface[y * pitch + x] = BARS[bar(x)][0];
-        }
-    }
-    for y in 0..h.div_ceil(2) {
-        for x in 0..w.div_ceil(2) {
-            let at = (chroma_row + y) * pitch + 2 * x;
-            surface[at] = BARS[bar(2 * x)][1];
-            surface[at + 1] = BARS[bar(2 * x)][2];
-        }
-    }
-    (surface, pitch, chroma_row)
-}
-
-impl VideoDecoders for PatternDecoders {
-    fn capabilities(&self) -> Vec<CodecSupport> {
-        [Codec::H264, Codec::Vp9]
-            .into_iter()
-            .map(|codec| CodecSupport {
-                codec,
-                max_width: 4096,
-                max_height: 2304,
-            })
-            .collect()
-    }
-
-    fn open(&self, _: Codec, width: u32, height: u32) -> Result<Box<dyn VideoDecoder>, String> {
-        if width == 0 || height == 0 {
-            return Err(format!("the guest opened a stream of {width}x{height}"));
-        }
-        let (surface, pitch, chroma_row) = pattern_surface(width, height);
-        Ok(Box::new(PatternDecoder {
-            surface,
-            pitch,
-            chroma_row,
-            width,
-            height,
-        }))
-    }
-
-    fn all_closed(&self) {}
-
-    fn decoder_closed(&self) {}
-
-    fn picture_slots(
-        &self,
-    ) -> Result<std::sync::Arc<dsa_host_core::video_slots::PictureSlots>, String> {
-        Err("this test shares no memory with the guest".into())
-    }
-}
-
-impl VideoDecoder for PatternDecoder {
-    fn decode(&mut self, packet: Packet) -> Result<Vec<Picture>, String> {
-        if packet.codec_config {
-            return Ok(Vec::new());
-        }
-        dsa_host_core::video_layout::picture_from_surface(
-            packet.id,
-            &self.surface,
-            SurfaceFormat::Nv12,
-            self.pitch,
-            self.chroma_row,
-            self.width,
-            self.height,
-        )
-        .map(|picture| vec![picture])
-        .ok_or_else(|| "the pattern does not fit its surface".into())
-    }
-
-    fn drain(&mut self) -> Result<Vec<Picture>, String> {
-        Ok(Vec::new())
-    }
-
-    fn flush(&mut self) {}
-
-    fn take_report(&mut self) -> dsa_host_core::video::DecoderReport {
-        dsa_host_core::video::DecoderReport::default()
-    }
-
-    fn use_slots(&mut self, _: std::sync::Arc<dsa_host_core::video_slots::StreamSlots>) {}
-
-    fn release(&mut self) -> Option<String> {
-        None
-    }
-}
-
-/// Serves the video port with [`PatternDecoders`] on the socket the service relays the guest's
-/// video port to, until `stop`. Its log lines go to `log`.
-fn serve_pattern_video(
-    stop: dsa_transport::Stop,
-    log: Arc<Mutex<Vec<String>>>,
-) -> Result<std::thread::JoinHandle<()>, String> {
-    let runtime = std::env::var_os("XDG_RUNTIME_DIR")
-        .map(PathBuf::from)
-        .filter(|dir| dir.is_absolute())
-        .ok_or("XDG_RUNTIME_DIR names no runtime folder for the video port's socket")?;
-    let path = device_socket(&runtime, VIDEO_PORT);
-    let listener = DeviceSocketListener::bind(&path)
-        .map_err(|e| format!("{} cannot be opened: {e}", path.display()))?;
-    let decoders: Arc<dyn VideoDecoders> = Arc::new(PatternDecoders);
-    let line: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(move |text: &str| {
-        lock(&log).push(text.to_string());
-    });
-    std::thread::Builder::new()
-        .name("pattern-video".into())
-        .spawn(move || {
-            dsa_host_core::video::serve(
-                Box::new(listener),
-                decoders,
-                "media-test pattern-video".into(),
-                stop,
-                line,
-            )
-        })
-        .map_err(|e| format!("the video port's thread did not start: {e}"))
 }
 
 /// The guest's codec HAL logging that a picture had no buffer or did not fit one.
@@ -1120,44 +863,6 @@ fn video_problems(results: &BTreeMap<String, String>) -> Vec<String> {
         }
     }
     problems
-}
-
-#[test]
-fn fr26_the_pattern_decoders_pictures_are_the_bars_out_of_a_padded_surface() {
-    for (width, height) in [(426u32, 240u32), (360, 640), (425, 239)] {
-        let mut decoder = PatternDecoders.open(Codec::H264, width, height).unwrap();
-        let pictures = decoder
-            .decode(Packet {
-                id: 7,
-                data: vec![0, 0, 0, 1, 0x65].into(),
-                codec_config: false,
-                timestamp_us: 0,
-            })
-            .unwrap();
-        assert_eq!(pictures.len(), 1);
-        let picture = &pictures[0];
-        assert_eq!(
-            (picture.id, picture.width, picture.height),
-            (7, width, height)
-        );
-        let stride = picture.stride as usize;
-        let (w, h) = (width as usize, height as usize);
-        // The right edge and the bottom row hold the last bar, chroma included: nothing of
-        // the zero padding comes along.
-        assert_eq!(picture.nv12[(h - 1) * stride + w - 1], BARS[3][0]);
-        let chroma = &picture.nv12[stride * h..];
-        let last = (h.div_ceil(2) - 1) * stride + 2 * (w.div_ceil(2) - 1);
-        assert_eq!(&chroma[last..last + 2], &BARS[3][1..]);
-        assert!(chroma.chunks(2).all(|pair| pair != [0, 0]), "chroma lost");
-    }
-    let mut decoder = PatternDecoders.open(Codec::Vp9, 426, 240).unwrap();
-    let config = Packet {
-        id: 1,
-        data: vec![1].into(),
-        codec_config: true,
-        timestamp_us: 0,
-    };
-    assert!(decoder.decode(config).unwrap().is_empty());
 }
 
 fn video_results() -> BTreeMap<String, String> {
@@ -1509,32 +1214,169 @@ fn fr26_the_boot_check_finds_sound_turned_down_before_the_host() {
 
 #[test]
 fn pr4_an_app_plays_sound_and_decodes_h264_and_aac_with_selinux_enforcing() {
-    boot_check(true, false, false);
+    let Some(booted) = with_probe("media", MEDIA_BUDGET) else {
+        return;
+    };
+    let problems = media_problems(&booted).unwrap_or_else(|why| booted.fail(why));
+    conclude(&booted, &problems);
 }
 
 #[test]
-fn fr35_an_app_needs_approval_and_su_is_hidden_when_disabled() {
-    boot_check(false, true, false);
+fn fr35_su_is_hidden_while_root_elevation_is_off() {
+    let Some(booted) = with_probe("root-off", BUDGET) else {
+        return;
+    };
+    let problems = root_off_problems(&booted).unwrap_or_else(|why| booted.fail(why));
+    conclude(&booted, &problems);
+}
+
+#[test]
+fn fr35_an_app_needs_approval_for_root() {
+    let Some(mut booted) = with_probe("root", BUDGET) else {
+        return;
+    };
+    if let Err(why) = root_approval_check(&mut booted) {
+        booted.fail(format!("root elevation: {why}"));
+    }
+}
+
+#[test]
+fn fr35_su_goes_when_root_elevation_is_turned_off() {
+    let Some(mut booted) = with_probe("root-turned-off", BUDGET) else {
+        return;
+    };
+    if let Err(why) = root_turned_off_check(&mut booted) {
+        booted.fail(format!("root elevation: {why}"));
+    }
 }
 
 #[test]
 fn fr28_android_trusts_the_root_certificates_the_host_added() {
-    boot_check(false, false, true);
+    let Some(mut booted) = with_probe("certificates", CERTIFICATES_BUDGET) else {
+        return;
+    };
+    let mut problems = Vec::new();
+    if let Err(why) = certificate_check(&mut booted) {
+        problems.push(format!("the host's root certificates: {why}"));
+    }
+    let log = android_log(&booted).unwrap_or_else(|why| booted.fail(why));
+    // The copies' own type, and Android's folders init binds them over.
+    for line in denials(&log, &["dsa_cacerts_file", "system_security_cacerts_file"]) {
+        problems.push(format!("SELinux refused the host's certificates: {line}"));
+    }
+    conclude(&booted, &problems);
 }
 
 #[test]
-fn fr37_widevine_is_offered_only_when_installed() {
-    BOOT_CHECK_DRM.store(true, Ordering::Relaxed);
-    boot_check(false, false, false);
+fn fr37_an_app_sees_no_widevine_before_it_is_installed() {
+    let Some(booted) = with_probe("widevine-absent", BUDGET) else {
+        return;
+    };
+    let before = run_probe(&booted, "drm").unwrap_or_else(|why| booted.fail(why));
+    eprintln!("drm before the install: {before:?}");
+    conclude(&booted, &drm_problems(&before, false));
 }
 
-/// Whether the boot check runs the Widevine check, which boots three times: without the module,
-/// with it, and after it is removed.
-static BOOT_CHECK_DRM: AtomicBool = AtomicBool::new(false);
+#[test]
+fn fr37_an_app_sees_widevine_at_l3_once_installed() {
+    let Some(mut booted) = with_probe("widevine", BUDGET) else {
+        return;
+    };
+    let problems = widevine_problems(&mut booted).unwrap_or_else(|why| booted.fail(why));
+    conclude(&booted, &problems);
+}
 
-/// The Widevine check boots three times and downloads Google's emulator image, so it stays
-/// under twenty-five minutes.
-const DRM_BUDGET: Duration = Duration::from_secs(1500);
+#[test]
+fn fr37_widevine_and_its_certificates_are_gone_after_the_removal() {
+    let Some(mut booted) = with_probe("widevine-removed", BUDGET) else {
+        return;
+    };
+    let problems = widevine_removed_problems(&mut booted).unwrap_or_else(|why| booted.fail(why));
+    conclude(&booted, &problems);
+}
+
+/// Speech and spelling, sound, and the codecs, and what Android's log says went wrong with
+/// them.
+fn media_problems(booted: &Booted) -> Result<Vec<String>, String> {
+    let mut problems = Vec::new();
+    // The agent's text-to-speech engine, speech recognition service and spell checker are the
+    // image's only ones, and its defaults.
+    let mut settings = BTreeMap::new();
+    for key in LANGUAGE_SERVICES
+        .iter()
+        .map(|(key, _, _)| *key)
+        .chain(["spell_checker_enabled"])
+    {
+        let value = booted.adb.shell(&format!("settings get secure {key}"))?;
+        settings.insert(key.to_string(), value.trim().to_string());
+    }
+    let mut services = BTreeMap::new();
+    for (_, action, _) in LANGUAGE_SERVICES {
+        let listed = booted
+            .adb
+            .shell(&format!("cmd package query-services --brief -a {action}"))?;
+        services.insert(action.to_string(), listed);
+    }
+    eprintln!("speech and spelling: {settings:?} {services:?}");
+    problems.extend(language_service_problems(&settings, &services));
+
+    let console = booted.console();
+    let from = console.now();
+    match run_probe(booted, "audio") {
+        Ok(results) => {
+            eprintln!("audio: {results:?}");
+            problems.extend(audio_problems(&results));
+            // How loud the tone reached the host, at Android's default media volume.
+            let loud = console.wait_for(from, LEVEL_WAIT, |line| {
+                sound_level_problems(line).is_empty().then_some(())
+            });
+            let said = console.since(from).join("\n");
+            eprintln!("sound level on the host: {:?}", loudest_peak(&said));
+            if loud.is_none() {
+                problems.extend(sound_level_problems(&said));
+            }
+        }
+        Err(why) => problems.push(why),
+    }
+    match run_probe(booted, "decode") {
+        Ok(results) => {
+            eprintln!("decode: {results:?}");
+            problems.extend(decode_problems(&results));
+        }
+        Err(why) => problems.push(why),
+    }
+    match run_probe(booted, "video") {
+        Ok(results) => {
+            eprintln!("video: {results:?}");
+            problems.extend(video_problems(&results));
+        }
+        Err(why) => problems.push(why),
+    }
+    let log = android_log(booted)?;
+    for line in denials(&log, SHARED_MEMORY_TYPES) {
+        problems.push(format!("SELinux refused shared memory: {line}"));
+    }
+    for line in codec_buffer_errors(&log) {
+        problems.push(format!("the codec HAL lost a picture: {line}"));
+    }
+    for line in copy_up_errors(&log) {
+        problems.push(format!(
+            "the composer could not copy a picture up to the host: {line}"
+        ));
+    }
+    for line in dsa_config_corrupted(&log) {
+        problems.push(format!(
+            "a DSA decoder's configure was refused as corrupted: {line}"
+        ));
+    }
+    for line in cgroup_watch_failures(&log) {
+        problems.push(format!(
+            "the control daemon could not watch an app's cgroup, so it hears no freeze, \
+             thaw or exit of that process: {line}"
+        ));
+    }
+    Ok(problems)
+}
 
 /// What the probe's "drm" check says that the acceptance does not allow: with the module, an
 /// app sees Widevine at L3; without it, not at all.
@@ -1591,94 +1433,30 @@ fn fr37_the_drm_check_reads_what_the_probe_says() {
     assert_eq!(drm_problems(&results(&[]), false).len(), 1);
 }
 
-/// Restarts Android and connects adb to it again.
-fn restart_android(api: &mut HostApiClient, adb: &Adb, socket: &Path) -> Result<(), String> {
-    api.stop().map_err(|e| e.to_string())?;
-    boot_check::wait_for_stop(socket, "media-test", Duration::from_secs(90), false)?;
-    api.ensure_running(
-        Duration::from_secs(360),
-        || client(socket, Duration::from_secs(10)).watch_status(),
-        |_| {},
-    )
-    .map_err(|e| e.to_string())?;
-    adb.connect(Duration::from_secs(120))
-}
-
-/// The Widevine check: an app sees no Widevine before it is installed; the module is taken from
-/// Google's emulator image (`DSA_GOOGLE_REPOSITORY` names a mirror instead) and installed as
-/// `dsa drm widevine install` installs it; after a restart an app sees Widevine at L3 and the
-/// module's service runs; once it is removed and Android restarts, an app sees none again.
-fn widevine_check(
-    api: &mut HostApiClient,
-    socket: &Path,
-    adb: &Adb,
-    dir: &Path,
-) -> Result<Vec<String>, String> {
-    use dsa_host_core::widevine;
+/// What is wrong with an Android that started with Widevine installed: an app must see it at
+/// L3, with the module's own files over Android's and nothing refused to it.
+fn widevine_problems(booted: &mut Booted) -> Result<Vec<String>, String> {
     let mut problems = Vec::new();
-    let before = adb.probe(dir, "drm")?;
-    eprintln!("drm before the install: {before:?}");
-    problems.extend(drm_problems(&before, false));
-
-    let release = adb.shell("getprop ro.build.version.release")?;
-    let major: u32 = release
-        .trim()
-        .split('.')
-        .next()
-        .and_then(|major| major.parse().ok())
-        .ok_or_else(|| format!("Android's version is {release:?}"))?;
-    let abi = adb.shell("getprop ro.product.cpu.abi")?.trim().to_string();
-    let repository = std::env::var(widevine::REPOSITORY_ENV)
-        .unwrap_or_else(|_| widevine::REPOSITORY.to_string());
-    let fetch = dsa_host_core::update::store::FileFetch;
-    let curl = CurlFetch;
-    let fetch: &dyn dsa_host_core::update::store::Fetch = if repository.starts_with("https://") {
-        &curl
-    } else {
-        &fetch
-    };
-    let image = widevine::find_image(fetch, &repository, major, &abi)?;
-    eprintln!("taking Widevine from {}", image.url);
-    let apex = dir.join("widevine.apex");
-    let package = widevine::take_apex(
-        fetch,
-        &image,
-        major,
-        &abi,
-        &dir.join("download"),
-        &apex,
-        &mut |_| {},
-    )?;
-    let mut file = std::fs::File::open(&apex).map_err(|e| e.to_string())?;
-    let installed = client(socket, Duration::from_secs(10))
-        .install_widevine(&package, &mut file)
-        .map_err(|e| format!("installing Widevine: {e}"))?;
-    if !installed.on_disk || !installed.restart_needed {
-        problems.push(format!(
-            "the install did not put the module on the disk for the next start: {installed:?}"
-        ));
-    }
-    restart_android(api, adb, socket)?;
-    let status = api.widevine().map_err(|e| e.to_string())?;
+    let status = booted.api.widevine().map_err(|e| e.to_string())?;
     if !status.active || status.restart_needed {
         problems.push(format!("Android did not start with Widevine: {status:?}"));
     }
-    let mounts = adb.shell("cat /proc/mounts")?;
+    let mounts = booted.adb.shell("cat /proc/mounts")?;
     if !mounts
         .lines()
         .any(|line| line.contains(" /vendor/apex overlay "))
     {
         problems.push("nothing is laid over /vendor/apex".into());
     }
-    let active = adb.shell(&format!("ls /apex/{}", widevine::MODULE))?;
-    let _ = std::fs::write(dir.join("widevine-apex.txt"), &active);
-    let with = adb.probe(dir, "drm")?;
+    let active = booted
+        .adb
+        .shell(&format!("ls /apex/{}", dsa_host_core::widevine::MODULE))?;
+    let _ = std::fs::write(booted.dir.join("widevine-apex.txt"), &active);
+    let with = run_probe(booted, "drm")?;
     eprintln!("drm with Widevine: {with:?}");
     problems.extend(drm_problems(&with, true));
-    let log = adb.shell("logcat -d -b all").unwrap_or_default();
-    let _ = std::fs::write(dir.join("logcat-widevine.txt"), &log);
     for line in denials(
-        &log,
+        &android_log(booted)?,
         &[
             "dsa_widevine_fs",
             "hal_drm_widevine",
@@ -1689,43 +1467,29 @@ fn widevine_check(
     ) {
         problems.push(format!("SELinux refused Widevine: {line}"));
     }
+    Ok(problems)
+}
 
-    let removed = api.remove_widevine().map_err(|e| e.to_string())?;
-    if removed.package.is_some() || removed.on_disk {
-        problems.push(format!("the module was not removed: {removed:?}"));
+/// What is wrong with an Android that started after Widevine was removed: an app must see none
+/// again, and the device certificates it kept must be gone.
+fn widevine_removed_problems(booted: &mut Booted) -> Result<Vec<String>, String> {
+    let mut problems = Vec::new();
+    let status = booted.api.widevine().map_err(|e| e.to_string())?;
+    if status.package.is_some() || status.on_disk || status.active {
+        problems.push(format!("the module was not removed: {status:?}"));
     }
-    restart_android(api, adb, socket)?;
-    let after = adb.probe(dir, "drm")?;
+    let after = run_probe(booted, "drm")?;
     eprintln!("drm after the removal: {after:?}");
     problems.extend(drm_problems(&after, false));
-    let left = adb.shell("ls -A /data/vendor/mediadrm 2>&1 || true")?;
+    let left = booted
+        .adb
+        .shell("ls -A /data/vendor/mediadrm 2>&1 || true")?;
     if !left.trim().is_empty() && !left.contains("Permission denied") {
         problems.push(format!(
             "the device certificates are still there after the removal: {left}"
         ));
     }
     Ok(problems)
-}
-
-/// Downloads through curl, as the command line does on Linux.
-struct CurlFetch;
-
-impl dsa_host_core::update::store::Fetch for CurlFetch {
-    fn fetch(&self, url: &str, out: &mut dyn std::io::Write) -> Result<u64, String> {
-        let mut child = Command::new("curl")
-            .args(["--fail", "--silent", "--show-error", "--location"])
-            .args(["--retry", "3", "--connect-timeout", "30", "--", url])
-            .stdout(std::process::Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("curl cannot run: {e}"))?;
-        let mut body = child.stdout.take().ok_or("curl gave no output")?;
-        let copied = std::io::copy(&mut body, out).map_err(|e| e.to_string())?;
-        let status = child.wait().map_err(|e| e.to_string())?;
-        if !status.success() {
-            return Err(format!("curl failed for {url}: {status}"));
-        }
-        Ok(copied)
-    }
 }
 
 /// Where the certificate check adds its test root, as an administrator adds one: the folder
@@ -1745,7 +1509,7 @@ const GUEST_HTTPS_PORT: u16 = 8443;
 const CERTIFICATE_HOST: &str = "certificate-check.dsa.test";
 
 /// How long a change on the host may take to reach the apps: the host notices the store
-/// changed, sends the guest the roots, and the daemon writes them.
+/// changed, sends the guest the roots, the daemon writes them, and every app is told.
 const TRUST_WAIT: Duration = Duration::from_secs(120);
 
 /// Runs a program the check needs and fails with what it said when it does not succeed.
@@ -1861,84 +1625,172 @@ fn make_test_certificates(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-impl Adb {
-    /// What the probe's HTTPS check found at the test's server ("connected", "untrusted",
-    /// "misnamed" or "unreachable"), and what the probe's process saw of Android's certificate
-    /// folders, of the file `certificate` among them, and of its mount table (its `certs.*`
-    /// results, one line each).
-    fn https(
-        &self,
-        dir: &Path,
-        attempt: usize,
-        certificate: &str,
-    ) -> Result<(String, String), String> {
-        let out = self.shell(&format!(
+/// What the probe's HTTPS check found at the test's server ("connected", "untrusted",
+/// "misnamed" or "unreachable"), and what the probe's process saw of Android's certificate
+/// folders, of the file `certificate` among them, and of its mount table (its `certs.*`
+/// results, one line each).
+fn https(booted: &Booted, name: &str, certificate: &str) -> Result<(String, String), String> {
+    let out = booted.adb.shell_for(
+        &format!(
             "am instrument -w -r -e check https \
              -e url https://{CERTIFICATE_HOST}:{GUEST_HTTPS_PORT}/ -e address 127.0.0.1 \
              -e certificate {certificate} {PROBE_RUNNER}"
-        ))?;
-        let _ = std::fs::write(dir.join(format!("probe-https-{attempt}.txt")), &out);
-        let results = instrumentation_results(&out)?;
-        let seen = results
-            .iter()
-            .filter(|(key, _)| key.starts_with("certs."))
-            .map(|(key, value)| format!("{key}={value}"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        let outcome = results
-            .get("outcome")
-            .cloned()
-            .ok_or_else(|| format!("the HTTPS check said no outcome: {results:?}"))?;
-        Ok((outcome, seen))
+        ),
+        PROBE_LIMIT,
+    )?;
+    let _ = std::fs::write(booted.dir.join(format!("probe-https-{name}.txt")), &out);
+    let results = instrumentation_results(&out)?;
+    let seen = results
+        .iter()
+        .filter(|(key, _)| key.starts_with("certs."))
+        .map(|(key, value)| format!("{key}={value}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let outcome = results
+        .get("outcome")
+        .cloned()
+        .ok_or_else(|| format!("the HTTPS check said no outcome: {results:?}"))?;
+    Ok((outcome, seen))
+}
+
+/// The probe's HTTPS check finds `wanted`. `certificate` is the test root's file name in
+/// Android's folders, which the probe looks for in the app's own view of them, and `name` says
+/// which of the checks this is.
+fn https_finds(booted: &Booted, name: &str, certificate: &str, wanted: &str) -> Result<(), String> {
+    let (outcome, seen) = https(booted, name, certificate)?;
+    eprintln!("HTTPS check, {name}: {outcome}");
+    if outcome == wanted {
+        return Ok(());
+    }
+    Err(match outcome.as_str() {
+        "unreachable" => format!(
+            "{name}: the probe did not reach the test's server at all (probe-https-{name}.txt)"
+        ),
+        "misnamed" => format!(
+            "{name}: the test's server certificate does not name {CERTIFICATE_HOST} \
+             (probe-https-{name}.txt)"
+        ),
+        _ => format!(
+            "{name}: the HTTPS check found {outcome}, not {wanted}; the probe's process saw \
+             (probe-https-{name}.txt):\n{seen}\nand adb's shell mounts:\n{}",
+            certificate_mounts(&booted.adb)
+        ),
+    })
+}
+
+/// What Android's control daemon did with the host's root certificates, from the line it says
+/// it in: how many it added and how many it took away.
+fn certificates_changed(line: &str) -> Option<(usize, usize)> {
+    let said = line.split_once("the host's root certificates: ")?.1;
+    let mut counts = said.split(", ").map(|part| part.split_once(' '));
+    let mut count = |what: &str| -> Option<usize> {
+        let (count, said) = counts.next()??;
+        (said == what).then(|| count.parse().ok())?
+    };
+    let added = count("added")?;
+    count("kept")?;
+    Some((added, count("taken away")?))
+}
+
+#[test]
+fn fr28_the_daemons_line_tells_how_the_certificates_changed() {
+    let line = "12-25 10:00:00.000  1000   300   300 I dsa-channeld: the host's root \
+                certificates: 1 added, 2 kept, 0 taken away, 3 already trusted";
+    assert_eq!(certificates_changed(line), Some((1, 0)));
+    assert_eq!(
+        certificates_changed("the host's root certificates: cannot write a file"),
+        None
+    );
+}
+
+/// What Android's log says of one change of the host's roots, as its lines come: the daemon
+/// writes the certificates and says so, and only then lets the agent know, which tells the apps
+/// and says so too. The two lines stand in the log in either order all the same: the daemon's
+/// goes through the kernel's log and the agent's does not, and Android puts the two together as
+/// they reach it. So both are waited for, and not one after the other.
+struct TrustChange {
+    /// Whether there is to be a root more, and not one less.
+    added: bool,
+    written: bool,
+    told: bool,
+}
+
+impl TrustChange {
+    fn new(added: bool) -> Self {
+        TrustChange {
+            added,
+            written: false,
+            told: false,
+        }
+    }
+
+    /// Takes one more line, and says whether both have come.
+    fn hears(&mut self, line: &str) -> bool {
+        if let Some((more, fewer)) = certificates_changed(line) {
+            self.written |= if self.added { more > 0 } else { fewer > 0 };
+        }
+        if line.contains("Android trusts ") && line.contains("root certificates") {
+            let none = line.contains("trusts none ") || line.contains(" 0 added ");
+            self.told |= !(self.added && none);
+        }
+        self.written && self.told
     }
 }
 
-/// Asks the probe until its HTTPS check finds `wanted`, for [TRUST_WAIT] at most. `certificate`
-/// is the test root's file name in Android's folders, which the probe looks for in the app's
-/// own view of them.
-fn wait_for_https(
-    adb: &Adb,
-    dir: &Path,
-    attempt: &mut usize,
-    certificate: &str,
-    wanted: &str,
-    what: &str,
-) -> Result<(), String> {
-    let deadline = Instant::now() + TRUST_WAIT;
-    loop {
-        *attempt += 1;
-        let (outcome, seen) = adb.https(dir, *attempt, certificate)?;
-        eprintln!("HTTPS check {attempt} ({what}): {outcome}");
-        if outcome == wanted {
-            return Ok(());
-        }
-        if outcome == "unreachable" {
-            return Err(format!(
-                "{what}: the probe did not reach the test's server at all (probe-https-{attempt}.txt)"
-            ));
-        }
-        if outcome == "misnamed" {
-            return Err(format!(
-                "{what}: the test's server certificate does not name {CERTIFICATE_HOST} \
-                 (probe-https-{attempt}.txt)"
-            ));
-        }
-        if Instant::now() >= deadline {
-            return Err(format!(
-                "{what}: the HTTPS check still found {outcome} after {} s, not {wanted}; the \
-                 probe's process saw (probe-https-{attempt}.txt):\n{seen}\nand adb's shell \
-                 mounts:\n{}",
-                TRUST_WAIT.as_secs(),
-                certificate_mounts(adb)
-            ));
-        }
-        std::thread::sleep(Duration::from_secs(5));
+#[test]
+fn fr28_a_change_of_the_roots_is_known_in_either_order_of_its_two_lines() {
+    let hears = |added: bool, lines: &[&str]| {
+        let mut change = TrustChange::new(added);
+        lines.iter().any(|line| change.hears(line))
+    };
+    let added = "12-24 21:09:51.122     0     0 W dsa-channeld: the host's root certificates: 2 added, 0 kept, 0 taken away, 0 already trusted";
+    let trusted = "12-24 21:09:51.530   976  1006 I DsaAgent: Android trusts the host's 1 added root certificates";
+    let untrusted = "12-24 21:09:57.338   976  1006 I DsaAgent: Android trusts none of the host's root certificates";
+    let taken = "12-24 21:09:57.339     0     0 W dsa-channeld: the host's root certificates: 0 added, 0 kept, 2 taken away, 0 already trusted";
+    assert!(hears(true, &[added, trusted]));
+    assert!(hears(true, &[trusted, added]));
+    assert!(hears(false, &[taken, untrusted]));
+    // As the two stood in a log of Android 17.
+    assert!(hears(false, &[untrusted, taken]));
+    // One of the two alone is not the change, nor is the other change.
+    for (change, line) in [
+        (true, added),
+        (true, trusted),
+        (false, taken),
+        (false, untrusted),
+    ] {
+        assert!(!hears(change, &[line, line]), "{line}");
     }
+    assert!(!hears(true, &[untrusted, taken]));
+    assert!(!hears(true, &[untrusted, added]));
+    assert!(!hears(false, &[added, trusted]));
+}
+
+/// Returns once Android trusts a root more (`added`) or a root less than before, as a change
+/// on the host made after its log had `from` lines says ([TrustChange]), and the apps have
+/// heard it.
+fn trust_changed(booted: &Booted, from: usize, added: bool) -> Result<(), String> {
+    let mut change = TrustChange::new(added);
+    booted
+        .log
+        .wait_for(from, TRUST_WAIT, |line| change.hears(line).then_some(()))
+        .ok_or_else(|| {
+            format!(
+                "Android's certificates did not change within {} s after the host's did ({})",
+                TRUST_WAIT.as_secs(),
+                match (change.written, change.told) {
+                    (false, false) => "neither the daemon nor the agent said so",
+                    (false, true) => "the daemon did not say so",
+                    _ => "the agent did not say so",
+                }
+            )
+        })?;
+    booted.broadcasts_are_handled(TRUST_WAIT)
 }
 
 /// The lines of adb's shell's mount table that name a certificate folder, to set beside the
 /// probe's own when the HTTPS check does not find what it should.
-fn certificate_mounts(adb: &Adb) -> String {
+fn certificate_mounts(adb: &boot_check::adb::Adb) -> String {
     match adb.shell("cat /proc/self/mountinfo") {
         Ok(table) => {
             let lines: Vec<&str> = table.lines().filter(|l| l.contains("cacerts")).collect();
@@ -1958,7 +1810,7 @@ fn certificate_mounts(adb: &Adb) -> String {
 const APPS_CERTIFICATES: &str = "/apex/com.android.conscrypt/cacerts";
 
 /// How many certificates the folder apps read holds, and whether `name` is among them.
-fn guest_certificates(adb: &Adb, name: &str) -> Result<(usize, bool), String> {
+fn guest_certificates(adb: &boot_check::adb::Adb, name: &str) -> Result<(usize, bool), String> {
     let listed = adb.shell(&format!("ls {APPS_CERTIFICATES}"))?;
     let names: Vec<&str> = listed.split_whitespace().collect();
     Ok((names.len(), names.contains(&name)))
@@ -1967,7 +1819,10 @@ fn guest_certificates(adb: &Adb, name: &str) -> Result<(usize, bool), String> {
 /// The root certificate check: an app reaches a local HTTPS server signed by a root the host
 /// added, and is refused once the root is taken away or the setting is off; Android's own
 /// certificates stay as they were throughout, and a root the host did not add is not trusted.
-fn certificate_check(api: &mut HostApiClient, adb: &Adb, dir: &Path) -> Result<(), String> {
+fn certificate_check(booted: &mut Booted) -> Result<(), String> {
+    let dir = booted.dir.clone();
+    let dir = dir.as_path();
+    let adb = &booted.adb;
     // The probe stands in for an app the user has open, but it shows no window, so DSA puts
     // Android into Doze partway through the check, and Doze cuts an app off the network: its
     // lookup of "localhost" then fails and the check reads as "unreachable". An app with a
@@ -2003,7 +1858,8 @@ fn certificate_check(api: &mut HostApiClient, adb: &Adb, dir: &Path) -> Result<(
         .and_then(|listener| listener.local_addr())
         .map_err(|e| e.to_string())?
         .port();
-    let _server = Service::spawn(
+    let server_log = dir.join("https-server.log");
+    let _server = Process::spawn(
         Command::new("openssl").current_dir(dir).args([
             "s_server",
             "-accept",
@@ -2014,24 +1870,21 @@ fn certificate_check(api: &mut HostApiClient, adb: &Adb, dir: &Path) -> Result<(
             "server.key",
             "-www",
         ]),
-        dir.join("https-server.log"),
+        server_log.clone(),
     );
     // The server listens before the probe looks, so "unreachable" means the way to it is
-    // broken, not that it was still starting.
-    let listening = Instant::now() + Duration::from_secs(20);
-    while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
-        if Instant::now() >= listening {
-            return Err("the test's HTTPS server did not start (https-server.log)".into());
-        }
-        std::thread::sleep(Duration::from_millis(250));
-    }
+    // broken, not that it was still starting. It says so once it does.
+    Followed::file(&server_log)
+        .wait_for(0, Duration::from_secs(20), |line| {
+            line.starts_with("ACCEPT").then_some(())
+        })
+        .ok_or("the test's HTTPS server did not start (https-server.log)")?;
     adb.run(&[
         "reverse",
         &format!("tcp:{GUEST_HTTPS_PORT}"),
         &format!("tcp:{port}"),
     ])?;
 
-    let mut attempt = 0;
     let (android_count, present) = guest_certificates(adb, &file)?;
     if present {
         return Err(format!(
@@ -2039,32 +1892,21 @@ fn certificate_check(api: &mut HostApiClient, adb: &Adb, dir: &Path) -> Result<(
         ));
     }
     eprintln!("Android has {android_count} system certificates of its own");
-    wait_for_https(
-        adb,
-        dir,
-        &mut attempt,
-        &file,
-        "untrusted",
-        "before the root is added",
-    )?;
+    https_finds(booted, "before-the-root", &file, "untrusted")?;
 
+    let from = booted.log.now();
     let added = AddedRoot::add(&dir.join("root.crt"))?;
-    wait_for_https(
-        adb,
-        dir,
-        &mut attempt,
-        &file,
-        "connected",
-        "with the root added on the host",
-    )
-    .map_err(|why| match guest_certificates(adb, &file) {
-        Ok((count, present)) => format!(
-            "{why}; Android's folder holds {count} certificates (it had {android_count}), and \
-             {file} is {}there",
-            if present { "" } else { "not " }
-        ),
-        Err(listing) => format!("{why}; Android's folder could not be listed: {listing}"),
-    })?;
+    trust_changed(booted, from, true)?;
+    https_finds(booted, "root-added", &file, "connected").map_err(
+        |why| match guest_certificates(adb, &file) {
+            Ok((count, present)) => format!(
+                "{why}; Android's folder holds {count} certificates (it had {android_count}), \
+                 and {file} is {}there",
+                if present { "" } else { "not " }
+            ),
+            Err(listing) => format!("{why}; Android's folder could not be listed: {listing}"),
+        },
+    )?;
     match guest_certificates(adb, &file)? {
         (count, true) if count == android_count + 1 => {}
         (count, present) => {
@@ -2075,9 +1917,8 @@ fn certificate_check(api: &mut HostApiClient, adb: &Adb, dir: &Path) -> Result<(
             ))
         }
     }
-    let report = api
-        .settings(&dsa_host_core::android_api::SETTINGS_WIRE)
-        .map_err(|e| e.to_string())?;
+    let mut api = booted.client();
+    let report = api.settings(&SETTINGS_WIRE).map_err(|e| e.to_string())?;
     if !report
         .imported_certificates
         .iter()
@@ -2092,383 +1933,30 @@ fn certificate_check(api: &mut HostApiClient, adb: &Adb, dir: &Path) -> Result<(
     // Off: the root goes, and Android's own stay.
     let mut wanted = report.settings;
     wanted.host_certificates = false;
-    api.set_settings(&wanted, &dsa_host_core::android_api::SETTINGS_WIRE)
+    let from = booted.log.now();
+    api.set_settings(&wanted, &SETTINGS_WIRE)
         .map_err(|e| e.to_string())?;
-    wait_for_https(
-        adb,
-        dir,
-        &mut attempt,
-        &file,
-        "untrusted",
-        "with the setting off",
-    )?;
+    trust_changed(booted, from, false)?;
+    https_finds(booted, "setting-off", &file, "untrusted")?;
     if guest_certificates(adb, &file)? != (android_count, false) {
         return Err("with the setting off, Android's folder is not as it was".into());
     }
 
     // On again, then the root taken away on the host.
     wanted.host_certificates = true;
-    api.set_settings(&wanted, &dsa_host_core::android_api::SETTINGS_WIRE)
+    let from = booted.log.now();
+    api.set_settings(&wanted, &SETTINGS_WIRE)
         .map_err(|e| e.to_string())?;
-    wait_for_https(
-        adb,
-        dir,
-        &mut attempt,
-        &file,
-        "connected",
-        "with the setting on again",
-    )?;
+    trust_changed(booted, from, true)?;
+    https_finds(booted, "setting-on-again", &file, "connected")?;
+    let from = booted.log.now();
     added.remove()?;
     drop(added);
-    wait_for_https(
-        adb,
-        dir,
-        &mut attempt,
-        &file,
-        "untrusted",
-        "with the root taken away on the host",
-    )?;
+    trust_changed(booted, from, false)?;
+    https_finds(booted, "root-taken-away", &file, "untrusted")?;
     if guest_certificates(adb, &file)? != (android_count, false) {
         return Err("with the root taken away, Android's folder is not as it was".into());
     }
     let _ = adb.run(&["reverse", "--remove-all"]);
     Ok(())
-}
-
-fn boot_check(check_media: bool, check_root: bool, check_certificates: bool) {
-    let (Some(crosvm), Some(image), Some(probe)) = (
-        std::env::var_os("DSA_CROSVM").map(PathBuf::from),
-        std::env::var_os("DSA_WIDGET_TEST_IMAGE").map(PathBuf::from),
-        std::env::var_os("DSA_MEDIA_PROBE").map(PathBuf::from),
-    ) else {
-        eprintln!(
-            "skipped: DSA_CROSVM, DSA_WIDGET_TEST_IMAGE and DSA_MEDIA_PROBE name no crosvm, image and probe"
-        );
-        return;
-    };
-    let kernel = std::env::var_os("DSA_WIDGET_TEST_KERNEL").map(PathBuf::from);
-    let adb_program = std::env::var_os("DSA_ADB")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("adb"));
-    let started = Instant::now();
-    let check_drm = BOOT_CHECK_DRM.load(Ordering::Relaxed);
-    let (budget, what) = if check_drm {
-        (DRM_BUDGET, "the Widevine check")
-    } else if check_root {
-        (ROOT_BUDGET, "the root check")
-    } else if check_certificates {
-        (CERTIFICATES_BUDGET, "the root certificate check")
-    } else {
-        (MEDIA_BUDGET, "the media check")
-    };
-    let deadline = started + budget;
-    let _watchdog = Watchdog::start(what, budget + OVERRUN);
-    let dir = scratch(if check_drm {
-        "drm"
-    } else if check_root {
-        "root"
-    } else if check_certificates {
-        "certs"
-    } else {
-        "media"
-    });
-    let approver = dir.join("approver");
-    std::fs::create_dir_all(&approver).unwrap();
-    std::fs::set_permissions(&approver, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let socket = dir.join("host.sock");
-    let config = dir.join("dsa-hostd.json");
-    let settings = serde_json::json!({
-        "image_dir": image,
-        "kernel": kernel,
-        "crosvm": crosvm,
-        "socket": socket,
-        "machine_dir": dir.join("machine"),
-        "network": false,
-        "memory_mb": 4096,
-        "processors": 2,
-        "data_disk_size_gb": 8,
-        "test_root_approver": approver,
-    });
-    std::fs::write(&config, settings.to_string()).unwrap();
-    // The host decoder the guest's codec store finds when it starts, so it must be up before
-    // the guest boots.
-    let video_stop = dsa_transport::Stop::new();
-    let video_log: Arc<Mutex<Vec<String>>> = Arc::default();
-    let pattern_video = if check_media {
-        Some(serve_pattern_video(
-            video_stop.clone(),
-            Arc::clone(&video_log),
-        ))
-    } else {
-        None
-    };
-    let service = Service::spawn(
-        Command::new(env!("CARGO_BIN_EXE_dsa-linux-hostd"))
-            .arg("--config")
-            .arg(&config),
-        dir.join("hostd.log"),
-    );
-    let _compositor = Service::spawn(
-        Command::new(env!("CARGO_BIN_EXE_dsa-compositor")).env("DSA_SOCKET", &socket),
-        dir.join("compositor.log"),
-    );
-    // The guest's sound goes to the host's audio port, which dsa-devices serves.
-    let devices_log = dir.join("devices.log");
-    let _devices = Service::spawn(
-        Command::new(env!("CARGO_BIN_EXE_dsa-devices"))
-            .arg("--socket")
-            .arg(&socket),
-        devices_log.clone(),
-    );
-    let mut api = client(&socket, Duration::from_secs(30));
-    let log: Arc<Mutex<Vec<String>>> = Arc::default();
-    {
-        let reader = client(&socket, Duration::from_secs(10))
-            .watch_log(&LogFilter::default(), false)
-            .expect("reading the guest log");
-        let log = Arc::clone(&log);
-        std::thread::spawn(move || {
-            let mut reader = reader;
-            loop {
-                match reader.next(Duration::from_secs(5)) {
-                    Ok(Some(batch)) => {
-                        let mut log = lock(&log);
-                        for entry in batch.entries {
-                            log.push(entry.threadtime());
-                        }
-                    }
-                    Ok(None) => {}
-                    Err(_) => return,
-                }
-            }
-        });
-    }
-    let boot = deadline.saturating_duration_since(Instant::now()) - Duration::from_secs(240);
-    if let Err(why) = api.ensure_running(
-        boot,
-        || client(&socket, Duration::from_secs(10)).watch_status(),
-        |state| {
-            eprintln!("{} s: Android is {state:?}", started.elapsed().as_secs());
-        },
-    ) {
-        fail(
-            format!("Android did not become ready: {why}"),
-            &service,
-            &log,
-        );
-    }
-    eprintln!(
-        "Android was ready {} s after the start",
-        started.elapsed().as_secs()
-    );
-
-    // Developer mode, so adb reaches the guest through the service's loopback port.
-    let mut wanted = match api.settings(&dsa_host_core::android_api::SETTINGS_WIRE) {
-        Ok(report) => report.settings,
-        Err(why) => fail(format!("reading the settings: {why}"), &service, &log),
-    };
-    wanted.set_android(AndroidOptions {
-        developer_mode: true,
-        adb_auto_connect: false,
-        ..wanted.android()
-    });
-    let port = wanted.android().adb_port;
-    if let Err(why) = api.set_settings(&wanted, &dsa_host_core::android_api::SETTINGS_WIRE) {
-        fail(format!("turning developer mode on: {why}"), &service, &log);
-    }
-    let adb = Adb {
-        program: adb_program,
-        serial: format!("127.0.0.1:{port}"),
-    };
-    if let Err(why) = adb.connect(Duration::from_secs(120)) {
-        fail(
-            format!("adb did not reach the guest: {why}"),
-            &service,
-            &log,
-        );
-    }
-
-    // The policy is what is under test, so it must be in force.
-    match adb.shell("getenforce") {
-        Ok(mode) if mode.trim() == "Enforcing" => {}
-        Ok(mode) => fail(
-            format!("SELinux is {:?} on the image, not enforcing", mode.trim()),
-            &service,
-            &log,
-        ),
-        Err(why) => fail(why, &service, &log),
-    }
-
-    let probe_path = probe.to_string_lossy().into_owned();
-    if let Err(why) = adb.run(&["install", "-r", "-g", &probe_path]) {
-        fail(format!("installing the media probe: {why}"), &service, &log);
-    }
-    match adb.shell(&format!("pm list packages {PROBE_PACKAGE}")) {
-        Ok(list) if list.contains(PROBE_PACKAGE) => {}
-        Ok(list) => fail(
-            format!("the media probe is not installed: {list}"),
-            &service,
-            &log,
-        ),
-        Err(why) => fail(why, &service, &log),
-    }
-
-    let mut problems = Vec::new();
-    if check_root {
-        // Keep the first boot's init and kernel messages before the approval check restarts it.
-        for (name, command) in [
-            ("boot-logcat.txt", "logcat -d -b all"),
-            ("guard.txt", "ls -ldZ /system/xbin /system/xbin/su; stat /system/xbin /system/xbin/su; cat /proc/filesystems; cat /proc/mounts; cat /sys/kernel/security/lsm; ls -lZ /sys/kernel/security /sys/kernel/security/dsa_su"),
-        ] {
-            let output = adb.shell(command).unwrap_or_else(|error| error);
-            let _ = std::fs::write(dir.join(name), output);
-        }
-        match adb.shell("getprop init.svc.dsa_su") {
-            Ok(state) if matches!(state.trim(), "" | "stopped") => {}
-            Ok(state) => problems.push(format!(
-                "the root helper is running while root elevation is off: {state}"
-            )),
-            Err(why) => problems.push(why),
-        }
-        match adb.shell("getprop ro.debuggable") {
-            Ok(value) if value.trim() == "0" => {}
-            Ok(value) => problems.push(format!("ro.debuggable is not 0: {value}")),
-            Err(why) => problems.push(why),
-        }
-        match adb.shell("getprop ro.build.tags") {
-            Ok(value) if value.trim() == "release-keys" => {}
-            Ok(value) => problems.push(format!("ro.build.tags is not release-keys: {value}")),
-            Err(why) => problems.push(why),
-        }
-        match adb.probe(&dir, "root_absent") {
-            Ok(results) => problems.extend(root_absent_problems(&results)),
-            Err(why) => problems.push(why),
-        }
-    }
-    if check_media {
-        // The agent's text-to-speech engine, speech recognition service and spell checker
-        // are the image's only ones, and its defaults.
-        let mut settings = BTreeMap::new();
-        for key in LANGUAGE_SERVICES
-            .iter()
-            .map(|(key, _, _)| *key)
-            .chain(["spell_checker_enabled"])
-        {
-            let value = adb
-                .shell(&format!("settings get secure {key}"))
-                .unwrap_or_else(|error| error);
-            settings.insert(key.to_string(), value.trim().to_string());
-        }
-        let mut services = BTreeMap::new();
-        for (_, action, _) in LANGUAGE_SERVICES {
-            let listed = adb
-                .shell(&format!("cmd package query-services --brief -a {action}"))
-                .unwrap_or_else(|error| error);
-            services.insert(action.to_string(), listed);
-        }
-        eprintln!("speech and spelling: {settings:?} {services:?}");
-        problems.extend(language_service_problems(&settings, &services));
-        match adb.probe(&dir, "audio") {
-            Ok(results) => {
-                eprintln!("audio: {results:?}");
-                problems.extend(audio_problems(&results));
-                // How loud the tone reached the host, at Android's default media volume.
-                let waited = Instant::now();
-                // Watched before the first read, so a line written after it wakes the wait.
-                let writes = boot_check::FileWrites::new(&devices_log);
-                let level = loop {
-                    let log = std::fs::read_to_string(&devices_log).unwrap_or_default();
-                    let level = sound_level_problems(&log);
-                    if level.is_empty() || waited.elapsed() >= LEVEL_WAIT {
-                        eprintln!("sound level on the host: {:?}", loudest_peak(&log));
-                        break level;
-                    }
-                    match &writes {
-                        // The service writes the level to its devices log: the kernel says
-                        // when it does.
-                        Some(writes) => writes.wait_until(waited + LEVEL_WAIT),
-                        // A log the kernel cannot watch is read once more at the end.
-                        None => std::thread::sleep(LEVEL_WAIT.saturating_sub(waited.elapsed())),
-                    }
-                };
-                problems.extend(level);
-            }
-            Err(why) => problems.push(why),
-        }
-        match adb.probe(&dir, "decode") {
-            Ok(results) => {
-                eprintln!("decode: {results:?}");
-                problems.extend(decode_problems(&results));
-            }
-            Err(why) => problems.push(why),
-        }
-        match &pattern_video {
-            Some(Ok(_)) => match adb.probe(&dir, "video") {
-                Ok(results) => {
-                    eprintln!("video: {results:?}");
-                    problems.extend(video_problems(&results));
-                }
-                Err(why) => problems.push(why),
-            },
-            Some(Err(why)) => problems.push(format!("the boot check's host decoder: {why}")),
-            None => {}
-        }
-        let _ = std::fs::write(dir.join("video.log"), lock(&video_log).join("\n"));
-        // Every denial since the boot, from the guest's own log, where logd keeps the kernel's
-        // audit messages.
-        let guest_log = adb.shell("logcat -d -b all").unwrap_or_default();
-        let _ = std::fs::write(dir.join("logcat.txt"), &guest_log);
-        for line in denials(&guest_log, SHARED_MEMORY_TYPES) {
-            problems.push(format!("SELinux refused shared memory: {line}"));
-        }
-        for line in codec_buffer_errors(&guest_log) {
-            problems.push(format!("the codec HAL lost a picture: {line}"));
-        }
-        for line in copy_up_errors(&guest_log) {
-            problems.push(format!(
-                "the composer could not copy a picture up to the host: {line}"
-            ));
-        }
-        for line in dsa_config_corrupted(&guest_log) {
-            problems.push(format!(
-                "a DSA decoder's configure was refused as corrupted: {line}"
-            ));
-        }
-        for line in cgroup_watch_failures(&guest_log) {
-            problems.push(format!(
-                "the control daemon could not watch an app's cgroup, so it hears no freeze, \
-                 thaw or exit of that process: {line}"
-            ));
-        }
-    }
-    if check_drm {
-        match widevine_check(&mut api, &socket, &adb, &dir) {
-            Ok(found) => problems.extend(found),
-            Err(why) => problems.push(format!("Widevine: {why}")),
-        }
-    }
-    if check_root {
-        if let Err(why) = root_approval_check(&mut api, &adb, &dir, &socket) {
-            problems.push(format!("root elevation: {why}"));
-        }
-    }
-    if check_certificates {
-        if let Err(why) = certificate_check(&mut api, &adb, &dir) {
-            problems.push(format!("the host's root certificates: {why}"));
-        }
-        let guest_log = adb.shell("logcat -d -b all").unwrap_or_default();
-        let _ = std::fs::write(dir.join("logcat.txt"), &guest_log);
-        // The copies' own type, and Android's folders init binds them over.
-        for line in denials(
-            &guest_log,
-            &["dsa_cacerts_file", "system_security_cacerts_file"],
-        ) {
-            problems.push(format!("SELinux refused the host's certificates: {line}"));
-        }
-    }
-
-    video_stop.stop();
-    if !problems.is_empty() {
-        fail(problems.join("\n"), &service, &log);
-    }
 }

@@ -93,12 +93,105 @@ public class NetworkViewModelTests
         Assert.Equal("Network_None", (await OnNetwork(HostNetwork("none", "", ""))).NetworkDnsText);
     }
 
-    [Fact]
-    public async Task Fr28_the_network_page_shows_the_ports_apps_listen_on()
+    private static string Port(int port, string owner = "com.example.notes", string name = "Notes", bool listening = true,
+        bool open = false, int hostPort = 0, bool taken = false, bool changeable = true, bool shared = false, bool udp = false)
     {
-        var vm = await OnNetwork(HostNetwork("ethernet", "", "8080,9090"));
-        Assert.Equal("8080, 9090", vm.NetworkPortsText);
-        Assert.Equal("Network_None", (await OnNetwork(HostNetwork("wifi", "", ""))).NetworkPortsText);
+        string Is(bool value) => value ? "true" : "false";
+        return $"{{\"port\":{port},\"udp\":{Is(udp)},\"owner\":\"{owner}\",\"name\":\"{name}\",\"listening\":{Is(listening)},\"open\":{Is(open)}," +
+            $"\"host_port\":{(hostPort == 0 ? port : hostPort)},\"taken\":{Is(taken)},\"changeable\":{Is(changeable)},\"shared\":{Is(shared)}}}";
+    }
+
+    private static string WithPorts(params string[] ports) =>
+        Settings(false, $"{{\"mode\":\"host\",\"connection\":\"wifi\",\"ports\":[{string.Join(",", ports)}]}}");
+
+    [Fact]
+    public async Task Fr28_the_network_page_lists_each_port_with_its_app_and_says_where_it_is_reached()
+    {
+        var vm = new SettingsViewModel(new DsaService(Cli(WithPorts(
+            Port(8080),
+            Port(8081, open: true),
+            Port(8082, open: true, hostPort: 9090, taken: true),
+            Port(8083, open: true, listening: false),
+            Port(8084, changeable: false),
+            Port(8085, owner: "", name: "", changeable: false),
+            Port(8086, name: "One, Two", shared: true)))), new KeyText());
+        await vm.LoadAsync();
+        Assert.True(vm.ShowsNetworkPorts);
+        Assert.False(vm.HasNoNetworkPorts);
+        Assert.Equal(new[]
+        {
+            "Network_PortClosed", "Network_PortOpen", "Network_PortTaken", "Network_PortWaiting", "Network_PortElsewhere",
+            "Network_PortNoApp", "Network_PortClosed\nNetwork_PortShared",
+        }, vm.NetworkPorts.Select(row => row.StateText));
+        Assert.Equal(new[] { true, true, true, true, false, false, true }, vm.NetworkPorts.Select(row => row.Changeable));
+        Assert.Equal("9090", vm.NetworkPorts[2].HostPort);
+
+        var none = await OnNetwork(HostNetwork("wifi", "", ""));
+        Assert.True(none.HasNoNetworkPorts);
+        // Android does not run: only what the user changed is listed.
+        Assert.False((await OnNetwork("{\"mode\":\"off\",\"ports\":[]}")).ShowsNetworkPorts);
+        Assert.True((await OnNetwork($"{{\"mode\":\"off\",\"ports\":[{Port(8080, open: true, listening: false)}]}}")).ShowsNetworkPorts);
+    }
+
+    private sealed class PortText : ITextSource
+    {
+        public string Get(string key) => key == "Network_PortTitle" ? "{0}, port {1}" : key;
+    }
+
+    [Fact]
+    public async Task Fr28_a_port_of_udp_is_one_by_itself_and_goes_to_the_service_as_that()
+    {
+        const string set = "settings set localhost-port com.example.notes:8080/udp=on:8080 --json";
+        var cli = Cli(WithPorts(Port(8080), Port(8080, udp: true)))
+            .Answer(set, WithPorts(Port(8080), Port(8080, open: true, udp: true)));
+        var vm = new SettingsViewModel(new DsaService(cli), new PortText());
+        await vm.LoadAsync();
+        var rows = vm.NetworkPorts.ToArray();
+        Assert.Equal(new[] { "Notes, port 8080 (TCP)", "Notes, port 8080 (UDP)" }, rows.Select(row => row.Title));
+        Assert.Equal(new[] { false, true }, rows.Select(row => row.Info.Udp));
+        await vm.SetPortOpenAsync(rows[1], true);
+        Assert.Contains(set, cli.Calls);
+        Assert.Equal(rows, vm.NetworkPorts);
+        Assert.Equal(new[] { false, true }, rows.Select(row => row.Open));
+    }
+
+    [Fact]
+    public async Task Fr28_a_ports_switch_and_its_field_go_to_the_service_and_apply_at_once()
+    {
+        const string set = "settings set localhost-port com.example.notes:8080=";
+        var cli = Cli(WithPorts(Port(7070, "com.example.maps", "Maps"), Port(8080)))
+            .Answer(set + "on:8080 --json", WithPorts(Port(7070, "com.example.maps", "Maps"), Port(8080, open: true, taken: true)))
+            .Answer(set + "on:9090 --json", WithPorts(Port(8080, open: true, hostPort: 9090)))
+            .Fail(set + "off:9090 --json", "dsa: refused");
+        var vm = new SettingsViewModel(new DsaService(cli), new KeyText());
+        await vm.LoadAsync();
+        var row = vm.NetworkPorts[1];
+
+        await vm.SetPortOpenAsync(row, true);
+        Assert.Contains(set + "on:8080 --json", cli.Calls);
+        // The row is the same one, so the keyboard stays where it was.
+        Assert.Same(row, vm.NetworkPorts[1]);
+        Assert.Equal("Network_PortTaken", row.StateText);
+
+        await vm.SetHostPortAsync(row, " 9090 ");
+        Assert.Same(row, Assert.Single(vm.NetworkPorts));
+        Assert.Equal("Network_PortOpen", row.StateText);
+        Assert.Equal("9090", row.HostPort);
+
+        var calls = cli.Calls.Count;
+        foreach (var typed in new[] { "9090", "", "0", "65536", "http" })
+        {
+            await vm.SetHostPortAsync(row, typed);
+        }
+        Assert.Equal(calls, cli.Calls.Count);
+
+        // Refused: the switch is told to go back.
+        var told = 0;
+        row.PropertyChanged += (_, _) => told++;
+        await vm.SetPortOpenAsync(row, false);
+        Assert.True(vm.HasError);
+        Assert.True(row.Open);
+        Assert.True(told > 0);
     }
 
     [Theory]
@@ -123,6 +216,9 @@ public class NetworkViewModelTests
             "NetworkStatusHeader.Text", "NetworkConnectionCard.Header", "Network_ConnectionWired",
             "Network_ConnectionWifi", "Network_ConnectionCellular", "Network_ConnectionNone", "Network_ModeOff",
             "Network_ModeUnknown", "NetworkDnsCard.Header", "NetworkPortsCard.Header", "Network_None",
+            "NetworkPortsNote.Text", "NetworkPortsEmpty.Text", "Network_PortTitle", "Network_PortUnknownApp",
+            "Network_PortOpen", "Network_PortClosed", "Network_PortTaken", "Network_PortWaiting",
+            "Network_PortElsewhere", "Network_PortNoApp", "Network_PortShared", "NetworkPortField.Text",
         })
         {
             Assert.Contains(key, names);

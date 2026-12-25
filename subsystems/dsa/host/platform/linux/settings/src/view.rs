@@ -9,8 +9,8 @@ use crate::model::{
     AdbAutoConnectState, AltStore, AndroidVersion, App, AppWindow, ArmTranslation, Backup,
     BackupJob, DpiScaling, FullScreenPlace, GameApp, Gamepad, GamepadList, Gapps, GappsState,
     ImportedCertificate, KeyMapEntry, KeyProtection, KeyProtectionShown, Memory, MemoryPart,
-    MemoryUse, Network, NetworkConnection, Outcome, ProgramUpdateAnswer, ProgramUpdatePhase, State,
-    Status, ALL_FOLDERS,
+    MemoryUse, Network, NetworkConnection, Outcome, Port, ProgramUpdateAnswer, ProgramUpdatePhase,
+    State, Status, ALL_FOLDERS,
 };
 
 /// The dsa commands the Advanced page's command line group shows, each on its own row with a
@@ -1517,7 +1517,7 @@ pub fn network_connection_text(network: Option<&Network>) -> String {
     })
 }
 
-/// Whether the service told a network, so its DNS servers and ports are shown.
+/// Whether the service told a network, so its DNS servers are shown.
 pub fn has_network_details(network: Option<&Network>) -> bool {
     !matches!(
         network.map(|n| n.connection),
@@ -1525,7 +1525,63 @@ pub fn has_network_details(network: Option<&Network>) -> bool {
     )
 }
 
-/// A list of addresses or ports, or "None".
+/// Whether the ports are shown: with the network, and while one the user changed is still listed
+/// though Android does not run.
+pub fn shows_ports(network: Option<&Network>) -> bool {
+    has_network_details(network) || network.is_some_and(|n| !n.ports.is_empty())
+}
+
+/// The app and the port, such as "Notes, port 8080 (TCP)". Apps that share an Android user are all
+/// named, as the port is open for all of them.
+pub fn port_title(port: &Port) -> String {
+    let unknown = tr("Unknown Android program");
+    let name = match port.name.as_str() {
+        "" => &unknown,
+        name => name,
+    };
+    let protocol = if port.udp { "UDP" } else { "TCP" };
+    let number = format!("{} ({protocol})", port.port);
+    trf("{0}, port {1}", &[name, &number])
+}
+
+/// Where the port is reached, or why it is not, and whether the switch is for several apps.
+pub fn port_state(port: &Port) -> String {
+    let state = port_reached(port);
+    if port.changeable && port.shared {
+        let all = tr("The switch is for all of these apps, as they share one Android user.");
+        return format!("{state}\n{all}");
+    }
+    state
+}
+
+fn port_reached(port: &Port) -> String {
+    let at = format!("localhost:{}", port.host_port);
+    if !port.changeable && port.owner.is_empty() {
+        tr("It is not known which app this is, so its port cannot be opened.")
+    } else if !port.changeable {
+        tr("The app does not listen at localhost, so this port cannot be opened.")
+    } else if !port.open {
+        tr("Closed")
+    } else if port.taken {
+        trf(
+            "Not open: something else uses {0}. Choose another port.",
+            &[&at],
+        )
+    } else if !port.listening {
+        trf("Opens at {0} when the app listens again", &[&at])
+    } else {
+        trf("Open at {0}", &[&at])
+    }
+}
+
+/// The port `typed` in a field, if it is one.
+pub fn typed_port(typed: &str) -> Option<u64> {
+    let typed = typed.trim();
+    let digits = !typed.is_empty() && typed.bytes().all(|it| it.is_ascii_digit());
+    (digits.then(|| typed.parse().ok()).flatten()).filter(|port| (1..=65535).contains(port))
+}
+
+/// A list of addresses, or "None".
 pub fn list_or_none(items: &[String]) -> String {
     if items.is_empty() {
         tr("None")

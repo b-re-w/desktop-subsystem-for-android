@@ -7,10 +7,13 @@
 
 use dsx_memory::{Access, Change, Pool, PAGE};
 use dsx_process::contain::Container;
-use dsx_process::kernel::Guest;
+use dsx_process::guests::Process;
+use dsx_process::kernel::{Asked, Guest};
 use dsx_syscall::x86_64::{FRAME_RFLAGS, FRAME_RIP};
 use dsx_syscall::{Compartment, Frame, Reply, Request};
-use std::io::ErrorKind;
+use std::fs::File;
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
+use std::os::windows::io::OwnedHandle;
 use std::path::Path;
 use std::sync::Arc;
 use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
@@ -61,11 +64,28 @@ fn fr52_a_guest_process_in_the_container_runs_code_and_is_refused_the_users_file
     // The only test of this program, so nothing else reads the environment meanwhile.
     std::env::set_var(INSIDE, "1");
     std::env::set_var(SHARED, &shared);
-    let ended = admitted.and_then(|()| {
-        container
-            .start(&std::env::current_exe().unwrap(), &["--exact", TEST])?
-            .wait()
+    let (input, answers) = std::io::pipe().unwrap();
+    let (says, output) = std::io::pipe().unwrap();
+    let [input, output] = [OwnedHandle::from(input), output.into()].map(File::from);
+    let started = admitted.and_then(|()| {
+        let own = std::env::current_exe().unwrap();
+        container.start_into(&own, &["--exact", TEST], &input, &output)
     });
+    // What it says ends with it.
+    drop((input, output));
+    let mut answers = Some(answers);
+    let mut counted = None;
+    for line in BufReader::new(says).lines().map_while(Result::ok) {
+        eprintln!("inside: {line}");
+        if let Some(processes) = line.strip_prefix(PROCESSES) {
+            let of = |pid: &str| capabilities(pid.parse().unwrap());
+            counted = processes.split_once(' ').map(|(it, its)| (of(it), of(its)));
+            // It goes on once its input ends.
+            answers = None;
+        }
+    }
+    drop(answers);
+    let ended = started.and_then(|run| run.wait());
     let dismissed = container
         .dismiss(programs)
         .and_then(|()| container.dismiss(&shared));
@@ -76,6 +96,11 @@ fn fr52_a_guest_process_in_the_container_runs_code_and_is_refused_the_users_file
     assert_eq!(ended.unwrap(), 0, "the run inside the container failed");
     dismissed.unwrap();
     removed.unwrap();
+    // The guest process has the leave for its compartment and its connections, and the one that
+    // started it has more.
+    let (kernel, guest) = counted.expect("the run inside said its processes");
+    assert_eq!(guest, 4);
+    assert!(kernel > guest, "{kernel}");
     assert_eq!(written.unwrap(), b"new", "what was written inside");
     assert!(gone, "what was removed inside");
 }
@@ -92,6 +117,38 @@ fn write_to_the_users_registry() -> u32 {
         unsafe { RegCloseKey(key) };
     }
     opened
+}
+
+/// What the run inside says before the numbers of its own process and of its guest process.
+const PROCESSES: &str = "processes: ";
+
+/// How many capabilities process `pid`, which this one may open, has.
+fn capabilities(pid: u32) -> u32 {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::Security::{GetTokenInformation, TokenCapabilities, TOKEN_QUERY};
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    // Words, as the answer begins with a number and has pointers behind it.
+    let mut told = [0u64; 256];
+    let (mut token, mut length) = (std::ptr::null_mut(), 0);
+    // SAFETY: handles that are closed once, and room of the size given.
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        assert!(!process.is_null(), "{}", std::io::Error::last_os_error());
+        let done = OpenProcessToken(process, TOKEN_QUERY, &mut token) != 0
+            && GetTokenInformation(
+                token,
+                TokenCapabilities,
+                told.as_mut_ptr().cast(),
+                size_of_val(&told) as u32,
+                &mut length,
+            ) != 0;
+        assert!(done, "{}", std::io::Error::last_os_error());
+        CloseHandle(token);
+        CloseHandle(process);
+    }
+    told[0] as u32
 }
 
 /// What the test checks from inside the container.
@@ -124,7 +181,13 @@ fn inside() {
     let pool = Arc::new(Pool::create(16 * PAGE).unwrap());
     pool.commit(0, 3 * PAGE).unwrap();
     pool.write(text, &code).unwrap();
-    let guest = Guest::start(Path::new(HOST), &pool, 0, 2).unwrap();
+    let guest = Guest::start(Path::new(HOST), &pool, 0, 2, [0; 9], &Asked::default()).unwrap();
+    // The run outside looks at both, and ends this one's input then.
+    let (own, its) = (std::process::id(), guest.host_id());
+    let mut said = std::io::stdout();
+    writeln!(said, "\n{PROCESSES}{own} {its}").unwrap();
+    said.flush().unwrap();
+    std::io::stdin().read_to_end(&mut Vec::new()).unwrap();
     let channel = guest.channel.clone();
     assert!(matches!(channel.next(), Some(Request::Start { .. })));
     assert!(guest.changes.push(Change::Map {
@@ -237,4 +300,45 @@ fn fr29_a_folder_that_lets_the_container_in_already_is_not_written_again() {
     assert_eq!(again, admitted, "the same access list was written again");
     // The folder's times do show a write of its list.
     assert_ne!(dismissed, again);
+}
+
+/// Whether the access list of `folder` itself names `sid`.
+fn names(folder: &Path, sid: &str) -> bool {
+    let said = std::process::Command::new("icacls")
+        .arg(folder)
+        .output()
+        .unwrap();
+    assert!(said.status.success(), "{said:?}");
+    String::from_utf8_lossy(&said.stdout).contains(sid)
+}
+
+#[test]
+fn x_fr2_a_container_is_let_into_the_folder_a_link_leads_to_and_out_of_it() {
+    let name = format!("dsx.test.contain.link.{}", std::process::id());
+    let container = Container::open(&name).unwrap();
+    let sid = Container::kernel_of(&Container::identity(&name).unwrap()).unwrap();
+    let place = std::env::temp_dir().join(&name);
+    let (folder, link) = (place.join("folder"), place.join("link"));
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("file"), "a file").unwrap();
+    let linked = std::process::Command::new("cmd")
+        .args(["/c", "mklink", "/J"])
+        .args([&link, &folder])
+        .output()
+        .unwrap();
+    assert!(linked.status.success(), "{linked:?}");
+    let named = || [&folder, &folder.join("file")].map(|path| names(path, &sid));
+    assert_eq!(named(), [false; 2]);
+    container.admit_writing(&link).unwrap();
+    assert_eq!(named(), [true; 2]);
+    container.dismiss(&link).unwrap();
+    assert_eq!(named(), [false; 2]);
+    // Let in by its own name, the folder is closed by the link's too.
+    container.admit_writing(&folder).unwrap();
+    assert_eq!(named(), [true; 2]);
+    container.dismiss(&link).unwrap();
+    assert_eq!(named(), [false; 2]);
+    std::fs::remove_dir(&link).unwrap();
+    std::fs::remove_dir_all(&place).unwrap();
+    Container::remove(&name).unwrap();
 }

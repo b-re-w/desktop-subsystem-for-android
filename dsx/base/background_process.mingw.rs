@@ -3,26 +3,26 @@
 
 use std::fs::File;
 use std::io;
-use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
-use std::path::PathBuf;
+use std::os::windows::io::{
+    AsHandle, AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle, RawHandle,
+};
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use windows_sys::Win32::Foundation::{
-    SetHandleInformation, GENERIC_READ, GENERIC_WRITE, HANDLE, HANDLE_FLAG_INHERIT,
-    INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
-};
-use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
-use windows_sys::Win32::Storage::FileSystem::{
-    CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+    DuplicateHandle, DUPLICATE_SAME_ACCESS, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::System::Pipes::CreatePipe;
 use windows_sys::Win32::System::Threading::{
-    CreateProcessW, DeleteProcThreadAttributeList, GetExitCodeProcess,
-    InitializeProcThreadAttributeList, TerminateProcess, UpdateProcThreadAttribute,
-    WaitForSingleObject, CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT,
-    EXTENDED_STARTUPINFO_PRESENT, INFINITE, PROCESS_INFORMATION, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+    CreateProcessAsUserW, CreateProcessW, DeleteProcThreadAttributeList, GetCurrentProcess,
+    GetExitCodeProcess, GetProcessId, InitializeProcThreadAttributeList, TerminateProcess,
+    UpdateProcThreadAttribute, WaitForSingleObject, CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT,
+    DETACHED_PROCESS, EXTENDED_STARTUPINFO_PRESENT, INFINITE, PROCESS_INFORMATION,
+    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
     STARTF_FORCEOFFFEEDBACK, STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW,
 };
+
+use crate::user;
 
 use super::command_line;
 
@@ -47,12 +47,15 @@ pub enum Output {
 }
 
 /// A helper to start: the program, its arguments, variables it gets beside this process's
-/// own, and where its output goes. It has no console window and no standard input.
+/// own, and where its output goes. It has no console window, and its standard input is at its end
+/// from the start.
 pub struct Background {
     pub program: PathBuf,
     pub args: Vec<String>,
     pub env: Vec<(String, String)>,
     pub output: Output,
+    /// Whose rights it has ([`user::ordinary_token`]); this process's own without one.
+    pub token: Option<user::OwnedHandle>,
 }
 
 impl Background {
@@ -62,8 +65,38 @@ impl Background {
             args: Vec::new(),
             env: Vec::new(),
             output: Output::Discard,
+            token: None,
         }
     }
+}
+
+/// A program to start with everything about it said, where [`Background`] is a helper's usual way.
+pub struct Start<'a> {
+    pub program: &'a Path,
+    /// Its whole command line, its own name first ([`command_line`]).
+    pub line: &'a str,
+    /// Its current folder; this process's own without one.
+    pub folder: Option<&'a Path>,
+    /// Variables it gets beside this process's own.
+    pub env: &'a [(String, String)],
+    /// Its standard input, output and error. It inherits these and no other handle. A `None`
+    /// is no handle, in whose place a pseudo console gives its own when all three are `None`.
+    pub streams: [Option<BorrowedHandle<'a>>; 3],
+    pub console: Console,
+    /// Whose rights it has; this process's own without one.
+    pub token: Option<&'a user::OwnedHandle>,
+}
+
+/// The console a started program is in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Console {
+    None,
+    /// One of its own that nobody sees.
+    Unseen,
+    /// The one this process is in.
+    Shared,
+    /// A pseudo console, by its handle (`HPCON`), which stays open through the start.
+    Pseudo(isize),
 }
 
 /// A started helper. Dropping it closes the handles and leaves the process running.
@@ -77,6 +110,21 @@ pub struct BackgroundChild {
 }
 
 impl BackgroundChild {
+    /// The process of this handle, which has all access. Somebody else started it for this one.
+    pub fn of(process: OwnedHandle) -> io::Result<BackgroundChild> {
+        // SAFETY: an open handle.
+        let id = unsafe { GetProcessId(process.as_raw_handle() as HANDLE) };
+        if id == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(BackgroundChild {
+            process,
+            id,
+            stdout: None,
+            stderr: None,
+        })
+    }
+
     pub fn id(&self) -> u32 {
         self.id
     }
@@ -136,51 +184,35 @@ fn owned(handle: HANDLE) -> OwnedHandle {
     unsafe { OwnedHandle::from_raw_handle(handle as RawHandle) }
 }
 
-fn inheritable() -> SECURITY_ATTRIBUTES {
-    SECURITY_ATTRIBUTES {
-        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
-        lpSecurityDescriptor: std::ptr::null_mut(),
-        bInheritHandle: 1,
-    }
+/// The `NUL` device, for output that goes nowhere. A program in an app container may
+/// not open it on every Windows: Windows Server's gives containers no right to it.
+fn null_device() -> io::Result<File> {
+    File::options().write(true).open("NUL")
 }
 
-/// The `NUL` device, inheritable, for a standard handle that goes nowhere.
-fn null_device() -> io::Result<OwnedHandle> {
-    let name: Vec<u16> = "NUL".encode_utf16().chain([0]).collect();
-    let attributes = inheritable();
-    // SAFETY: a NUL-terminated name and attributes that outlive the call.
-    let handle = unsafe {
-        CreateFileW(
-            name.as_ptr(),
-            GENERIC_READ | GENERIC_WRITE,
-            FILE_SHARE_READ | FILE_SHARE_WRITE,
-            &attributes,
-            OPEN_EXISTING,
-            0,
-            std::ptr::null_mut(),
-        )
-    };
-    if handle == INVALID_HANDLE_VALUE {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(owned(handle))
-}
-
-/// A pipe whose write end the child inherits and whose read end stays here.
-fn output_pipe() -> io::Result<(File, OwnedHandle)> {
-    let attributes = inheritable();
+/// A pipe's reading and writing end. No program inherits either unless its start names it.
+pub fn pipe() -> io::Result<(File, File)> {
     let (mut read, mut write): (HANDLE, HANDLE) = (std::ptr::null_mut(), std::ptr::null_mut());
-    // SAFETY: two handles to fill and attributes that outlive the call.
-    if unsafe { CreatePipe(&mut read, &mut write, &attributes, 0) } == 0 {
+    // SAFETY: two handles to fill, and no attributes.
+    if unsafe { CreatePipe(&mut read, &mut write, std::ptr::null(), 0) } == 0 {
         return Err(io::Error::last_os_error());
     }
-    let (read, write) = (owned(read), owned(write));
-    // SAFETY: the read end just made; only the write end goes to the child.
-    if unsafe { SetHandleInformation(read.as_raw_handle() as HANDLE, HANDLE_FLAG_INHERIT, 0) } == 0
-    {
+    Ok((File::from(owned(read)), File::from(owned(write))))
+}
+
+/// A copy of `handle` that a program can inherit.
+fn inheritable(handle: BorrowedHandle<'_>) -> io::Result<OwnedHandle> {
+    let mut copy: HANDLE = std::ptr::null_mut();
+    // SAFETY: an open handle of this process's, and a handle to fill.
+    let copied = unsafe {
+        let this = GetCurrentProcess();
+        let own = handle.as_raw_handle() as HANDLE;
+        DuplicateHandle(this, own, this, &mut copy, 0, 1, DUPLICATE_SAME_ACCESS)
+    };
+    if copied == 0 {
         return Err(io::Error::last_os_error());
     }
-    Ok((File::from(read), write))
+    Ok(owned(copy))
 }
 
 /// This process's variables with `extra` set over them, in order, as the block `CreateProcessW`
@@ -213,38 +245,53 @@ fn environment_block(extra: &[(String, String)]) -> Vec<u16> {
     block
 }
 
-/// An attribute list that lets the child inherit exactly `handles` and no other handle
-/// of this process, deleted when dropped.
-struct InheritOnly {
+/// What a start says beside the start-up information: that the child inherits exactly `handles`
+/// and no other handle of this process, and its pseudo console. Deleted when dropped.
+struct Attributes {
     /// The list's memory, in `usize`s so it is aligned for the pointers it holds.
     memory: Vec<usize>,
     /// The handles the list points at, which must stay where they are while it lives.
     handles: Box<[HANDLE]>,
 }
 
-impl InheritOnly {
-    fn new(handles: Vec<HANDLE>) -> io::Result<InheritOnly> {
+impl Attributes {
+    fn new(handles: Vec<HANDLE>, console: Console) -> io::Result<Attributes> {
         let mut size = 0usize;
         // SAFETY: asks only for the size; it fails with the size filled in.
-        unsafe { InitializeProcThreadAttributeList(std::ptr::null_mut(), 1, 0, &mut size) };
+        unsafe { InitializeProcThreadAttributeList(std::ptr::null_mut(), 2, 0, &mut size) };
         let words = size.div_ceil(std::mem::size_of::<usize>());
         let mut memory = vec![0usize; words.max(1)];
         // SAFETY: memory of the size asked for.
-        if unsafe { InitializeProcThreadAttributeList(memory.as_mut_ptr().cast(), 1, 0, &mut size) }
+        if unsafe { InitializeProcThreadAttributeList(memory.as_mut_ptr().cast(), 2, 0, &mut size) }
             == 0
         {
             return Err(io::Error::last_os_error());
         }
         let handles = handles.into_boxed_slice();
-        let mut list = InheritOnly { memory, handles };
-        // SAFETY: an initialized list, and handles that live as long as it does.
+        let mut list = Attributes { memory, handles };
+        // Windows takes no empty list of handles. A start without any inherits nothing at all.
+        if !list.handles.is_empty() {
+            let (at, size) = (list.handles.as_ptr(), std::mem::size_of_val(&*list.handles));
+            list.set(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, at.cast(), size)?;
+        }
+        if let Console::Pseudo(console) = console {
+            // Its handle is the value itself, not a pointer to it.
+            let size = std::mem::size_of_val(&console);
+            list.set(PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, console as _, size)?;
+        }
+        Ok(list)
+    }
+
+    fn set(&mut self, what: u32, value: *const std::ffi::c_void, size: usize) -> io::Result<()> {
+        // SAFETY: an initialized list with room for this one, and a value that lives as long as
+        // the list does.
         let updated = unsafe {
             UpdateProcThreadAttribute(
-                list.memory.as_mut_ptr().cast(),
+                self.as_ptr(),
                 0,
-                PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
-                list.handles.as_ptr().cast(),
-                std::mem::size_of_val(&*list.handles),
+                what as usize,
+                value,
+                size,
                 std::ptr::null_mut(),
                 std::ptr::null(),
             )
@@ -252,7 +299,7 @@ impl InheritOnly {
         if updated == 0 {
             return Err(io::Error::last_os_error());
         }
-        Ok(list)
+        Ok(())
     }
 
     fn as_ptr(&mut self) -> *mut std::ffi::c_void {
@@ -260,95 +307,137 @@ impl InheritOnly {
     }
 }
 
-impl Drop for InheritOnly {
+impl Drop for Attributes {
     fn drop(&mut self) {
         // SAFETY: a list initialized in `new`, deleted once.
         unsafe { DeleteProcThreadAttributeList(self.memory.as_mut_ptr().cast()) };
     }
 }
 
-/// Starts `background` with no console window, no busy pointer and no standard input. The
-/// child inherits only its standard handles: an output pipe of another helper started at
+/// Starts `background` with no console window, no busy pointer and nothing to read. The child inherits only its standard handles: an output pipe of another helper started at
 /// the same time never leaks into it, so each pipe ends when its own child does.
 pub fn spawn(background: &Background) -> io::Result<BackgroundChild> {
-    let null = null_device()?;
-    let (stdout, stderr, out_write, err_write) = match background.output {
-        Output::Discard => (None, None, None, None),
+    // A standard input that is at its end: nobody can write to it.
+    let (input, _) = pipe()?;
+    let (stdout, stderr, out, err) = match background.output {
+        Output::Discard => (None, None, null_device()?, None),
         Output::Capture => {
-            let (out_read, out_write) = output_pipe()?;
-            let (err_read, err_write) = output_pipe()?;
-            (
-                Some(out_read),
-                Some(err_read),
-                Some(out_write),
-                Some(err_write),
-            )
+            let (out_read, out_write) = pipe()?;
+            let (err_read, err_write) = pipe()?;
+            (Some(out_read), Some(err_read), out_write, Some(err_write))
         }
     };
-    let raw = |h: &OwnedHandle| h.as_raw_handle() as HANDLE;
-    let out = out_write.as_ref().map_or(raw(&null), raw);
-    let err = err_write.as_ref().map_or(raw(&null), raw);
-    let mut handles = vec![raw(&null)];
-    for handle in [out, err] {
-        if !handles.contains(&handle) {
-            handles.push(handle);
-        }
+    let streams = [&input, &out, err.as_ref().unwrap_or(&out)];
+    let child = start(&Start {
+        program: &background.program,
+        line: &command_line(&background.program.to_string_lossy(), &background.args),
+        folder: None,
+        env: &background.env,
+        streams: streams.map(|stream| Some(stream.as_handle())),
+        // One that only answers has every stream it uses here, so it gets no console at all:
+        // Windows would start another process to host it.
+        console: match background.output {
+            Output::Discard => Console::Unseen,
+            Output::Capture => Console::None,
+        },
+        token: background.token.as_ref(),
+    })?;
+    // This process's copies of the child's ends close here, so each pipe ends when the child does.
+    Ok(BackgroundChild {
+        stdout,
+        stderr,
+        ..child
+    })
+}
+
+/// Starts a program as `start` says, without the busy pointer.
+pub fn start(start: &Start<'_>) -> io::Result<BackgroundChild> {
+    let mut streams = [const { None }; 3];
+    for (copy, stream) in streams.iter_mut().zip(start.streams) {
+        *copy = stream.map(inheritable).transpose()?;
     }
-    let mut inherit = InheritOnly::new(handles)?;
+    let raw = |stream: &OwnedHandle| stream.as_raw_handle() as HANDLE;
+    let handles: Vec<HANDLE> = streams.iter().flatten().map(raw).collect();
+    let inherits = i32::from(!handles.is_empty());
+    let mut attributes = Attributes::new(handles, start.console)?;
+    let [input, output, error] =
+        (streams.each_ref()).map(|stream| stream.as_ref().map_or(std::ptr::null_mut(), raw));
 
     let mut startup = STARTUPINFOEXW {
         StartupInfo: startup_info(),
-        lpAttributeList: inherit.as_ptr(),
+        lpAttributeList: attributes.as_ptr(),
     };
     startup.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
+    // Also without any: the child would take the values of this process's own handles instead.
     startup.StartupInfo.dwFlags |= STARTF_USESTDHANDLES;
-    startup.StartupInfo.hStdInput = raw(&null);
-    startup.StartupInfo.hStdOutput = out;
-    startup.StartupInfo.hStdError = err;
+    startup.StartupInfo.hStdInput = input;
+    startup.StartupInfo.hStdOutput = output;
+    startup.StartupInfo.hStdError = error;
 
-    let program = background.program.to_string_lossy();
-    let application: Vec<u16> = program.encode_utf16().chain([0]).collect();
-    let mut line: Vec<u16> = command_line(&program, &background.args)
-        .encode_utf16()
-        .chain([0])
-        .collect();
-    let mut flags = CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT;
-    let environment = if background.env.is_empty() {
+    let application = wide(&start.program.to_string_lossy());
+    let mut line = wide(start.line);
+    let folder = start.folder.map(|folder| wide(&folder.to_string_lossy()));
+    let mut flags = EXTENDED_STARTUPINFO_PRESENT;
+    flags |= match start.console {
+        Console::None => DETACHED_PROCESS,
+        Console::Unseen => CREATE_NO_WINDOW,
+        Console::Shared | Console::Pseudo(_) => 0,
+    };
+    let environment = if start.env.is_empty() {
         None
     } else {
         flags |= CREATE_UNICODE_ENVIRONMENT;
-        Some(environment_block(&background.env))
+        Some(environment_block(start.env))
     };
+    let folder = folder
+        .as_ref()
+        .map_or(std::ptr::null(), |text| text.as_ptr());
+    let environment = (environment.as_ref()).map_or(std::ptr::null(), |block| block.as_ptr());
     let mut process = PROCESS_INFORMATION::default();
     // SAFETY: NUL-terminated strings, a writable command line, an environment block of
-    // the kind the flags say, and an extended start-up structure whose attribute list
-    // names only the handles above, all of which outlive the call.
+    // the kind the flags say, an open token, and an extended start-up structure whose attribute
+    // list names only the handles above, all of which outlive the call.
     let created = unsafe {
-        CreateProcessW(
-            application.as_ptr(),
-            line.as_mut_ptr(),
-            std::ptr::null(),
-            std::ptr::null(),
-            1,
-            flags,
-            environment
-                .as_ref()
-                .map_or(std::ptr::null(), |block| block.as_ptr().cast()),
-            std::ptr::null(),
-            &startup.StartupInfo,
-            &mut process,
-        )
+        match start.token {
+            Some(token) => CreateProcessAsUserW(
+                token.0,
+                application.as_ptr(),
+                line.as_mut_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                inherits,
+                flags,
+                environment.cast(),
+                folder,
+                &startup.StartupInfo,
+                &mut process,
+            ),
+            None => CreateProcessW(
+                application.as_ptr(),
+                line.as_mut_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                inherits,
+                flags,
+                environment.cast(),
+                folder,
+                &startup.StartupInfo,
+                &mut process,
+            ),
+        }
     };
     if created == 0 {
         return Err(io::Error::last_os_error());
     }
     drop(owned(process.hThread));
-    // The child's ends close here, so each pipe ends when the child does.
-    drop((inherit, out_write, err_write, null));
     Ok(BackgroundChild {
         process: owned(process.hProcess),
         id: process.dwProcessId,
-        stdout,
-        stderr,
+        stdout: None,
+        stderr: None,
     })
+}
+
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain([0]).collect()
 }

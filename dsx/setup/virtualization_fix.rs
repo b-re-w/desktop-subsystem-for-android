@@ -1,0 +1,676 @@
+//! Turning on what keeps the hypervisor off, for the causes software can change, once the user
+//! has seen what changes and approved it: in setup, or later from a settings app's
+//! [Fix and restart].
+//!
+//! Of the three causes in [`crate::virtualization`], two are settings of the operating system:
+//! the feature that brings the hypervisor, and the boot configuration that keeps it from
+//! starting. The third, the processor's virtualization in the firmware, cannot be changed from
+//! the running system, so it is never offered; the user is told how to turn it on.
+//!
+//! The rules, decided here once for every host and subsystem:
+//!
+//! - Only a cause the host read as off is changed. A value it could not read is never changed,
+//!   even when nothing else explains the failure: some users turn the hypervisor off on purpose
+//!   (another hypervisor that cannot run beside it, a game's anti-cheat, performance), and a
+//!   guess would undo their choice. [`fixable_causes`] gives the causes a button offers, and
+//!   [`decide`] the ones that are changed after reading them again, as an administrator.
+//! - Nothing changes until the user has seen exactly what will change ([`plan`]) and approved
+//!   it, and the operating system has asked an administrator. A service, which runs with the
+//!   system's rights, never changes them on a user's click: the boot configuration is the whole
+//!   computer's, so only an administrator may change it. A settings app runs a helper of the
+//!   subsystem ([`fix_arguments`]) with the administrator's approval instead.
+//! - The order is the one the user would fix them in: the feature first, then the boot
+//!   configuration.
+//! - The helper says how it went by its exit code ([`FixOutcome`]); after a change the user is
+//!   asked whether to restart the computer now, since neither takes effect before.
+//!
+//! A host that cannot read these values reports nothing as off, so it offers no button.
+//!
+//! The words that name the guest or the subsystem carry the name in the grammar of each language,
+//! which no name put in as a value gets right. So they are the subsystem's own ([`OwnWords`]), and
+//! the table here holds the rest.
+
+#[cfg(windows)]
+#[path = "virtualization_fix.mingw.rs"]
+mod host;
+#[cfg(windows)]
+pub use host::*;
+
+use dsx_base::ui_language::UiLanguage;
+
+use crate::virtualization::{HostVirtualization, HypervisorLaunch, Reading, VirtualizationCause};
+
+/// Whether software can change `cause`: the feature and the boot configuration, not the
+/// firmware, and nothing is left to change when only a restart is awaited.
+pub fn is_fixable(cause: VirtualizationCause) -> bool {
+    !matches!(
+        cause,
+        VirtualizationCause::FirmwareOff | VirtualizationCause::RestartPending
+    )
+}
+
+/// The causes [Fix and restart] may change for `reading`: those it read as off that software can
+/// change, in the order the user fixes them. Empty when it read none of them as off, as when it
+/// could read nothing.
+pub fn fixable_causes(reading: &HostVirtualization) -> Vec<VirtualizationCause> {
+    reading
+        .causes()
+        .into_iter()
+        .filter(|cause| is_fixable(*cause))
+        .collect()
+}
+
+/// What the helper does about one cause it was asked to change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Decision {
+    /// It reads as off now: change it.
+    Change,
+    /// It reads as on now (the feature is on; the boot configuration does not turn the
+    /// hypervisor off): leave it.
+    AlreadyOn,
+    /// It cannot be read now: leave it, since only what reads as off is changed.
+    NotRead,
+}
+
+/// What the helper does about each of the causes `asked` (those software can change, each once,
+/// in the order the user fixes them), after reading the computer again as `now`. Only a cause
+/// both asked for and read as off now is changed.
+pub fn decide(
+    asked: &[VirtualizationCause],
+    now: &HostVirtualization,
+) -> Vec<(VirtualizationCause, Decision)> {
+    VirtualizationCause::ALL
+        .into_iter()
+        .filter(|cause| is_fixable(*cause) && asked.contains(cause))
+        .map(|cause| {
+            let decision = match cause {
+                VirtualizationCause::PlatformFeatureOff => match now.vm_platform_feature {
+                    Reading::Known(false) => Decision::Change,
+                    Reading::Known(true) => Decision::AlreadyOn,
+                    Reading::Unknown => Decision::NotRead,
+                },
+                VirtualizationCause::HypervisorLaunchOff => match now.hypervisor_launch {
+                    Reading::Known(HypervisorLaunch::Off) => Decision::Change,
+                    Reading::Known(_) => Decision::AlreadyOn,
+                    Reading::Unknown => Decision::NotRead,
+                },
+                VirtualizationCause::FirmwareOff | VirtualizationCause::RestartPending => {
+                    Decision::NotRead
+                }
+            };
+            (cause, decision)
+        })
+        .collect()
+}
+
+/// The word that asks the helper for every cause software can change that reads as off, as setup
+/// does when the user, or the command line of an unattended installation, agreed.
+pub const ALL_FIXABLE: &str = "all";
+
+/// The arguments of the subsystem's program that change `causes` as an administrator: `command`,
+/// then each cause software can change by its name, once, in the order the user fixes them. `None`
+/// when none of them can be changed, and then no button shows.
+pub fn fix_arguments(command: &[&str], causes: &[VirtualizationCause]) -> Option<Vec<String>> {
+    let causes = ordered_fixable(causes);
+    if causes.is_empty() {
+        return None;
+    }
+    Some(
+        command
+            .iter()
+            .copied()
+            .chain(causes.iter().map(|cause| cause.as_str()))
+            .map(str::to_string)
+            .collect(),
+    )
+}
+
+/// `causes` that software can change, each once, in the order the user fixes them.
+fn ordered_fixable(causes: &[VirtualizationCause]) -> Vec<VirtualizationCause> {
+    VirtualizationCause::ALL
+        .into_iter()
+        .filter(|cause| is_fixable(*cause) && causes.contains(cause))
+        .collect()
+}
+
+/// The causes the helper is asked to change, from its arguments. Each word may hold several names
+/// separated by commas, as setup passes them in one property; [`ALL_FIXABLE`] (or `1`, an
+/// unattended installation's yes) asks for every cause software can change. A name this build
+/// does not know, or the firmware's, which software cannot change, is refused.
+pub fn parse_requested(words: &[&str]) -> Result<Vec<VirtualizationCause>, String> {
+    let mut asked = Vec::new();
+    for name in words
+        .iter()
+        .flat_map(|word| word.split([',', ' ']))
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+    {
+        if name == ALL_FIXABLE || name == "1" {
+            asked.extend(VirtualizationCause::ALL);
+            continue;
+        }
+        match VirtualizationCause::from_name(name) {
+            Some(cause) if is_fixable(cause) => asked.push(cause),
+            Some(_) => {
+                return Err(format!(
+                    "{name} cannot be changed by software: virtualization is turned on in the \
+                     computer's firmware settings"
+                ))
+            }
+            None => {
+                return Err(format!(
+                    "{name:?} is not a cause software can change; name {} or {}, or {ALL_FIXABLE}",
+                    VirtualizationCause::PlatformFeatureOff.as_str(),
+                    VirtualizationCause::HypervisorLaunchOff.as_str()
+                ))
+            }
+        }
+    }
+    let asked = ordered_fixable(&asked);
+    if asked.is_empty() {
+        return Err(format!(
+            "name what to change: {}, {} or {ALL_FIXABLE}",
+            VirtualizationCause::PlatformFeatureOff.as_str(),
+            VirtualizationCause::HypervisorLaunchOff.as_str()
+        ));
+    }
+    Ok(asked)
+}
+
+/// How one change went.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChangeResult {
+    /// It was off and is turned on; it takes effect when the computer restarts.
+    Changed,
+    /// It was on already, so nothing was done.
+    AlreadyOn,
+    /// It could not be read, so nothing was done.
+    NotRead,
+    /// Changing it failed, for the reason given.
+    Failed(String),
+}
+
+/// How the helper's run went, as its exit code tells the settings app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FixOutcome {
+    /// Everything that read as off was turned on.
+    Changed,
+    /// Nothing read as off: everything asked for was on already.
+    NothingToChange,
+    /// Some changes were made and others failed or could not be read.
+    PartlyChanged,
+    /// Nothing was changed, and something asked for failed or could not be read.
+    Failed,
+    /// The helper did not run as an administrator, so it changed nothing.
+    NotAdministrator,
+    /// This host has nothing software can change for it.
+    Unsupported,
+}
+
+impl FixOutcome {
+    /// Every outcome.
+    pub const ALL: [FixOutcome; 6] = [
+        FixOutcome::Changed,
+        FixOutcome::NothingToChange,
+        FixOutcome::PartlyChanged,
+        FixOutcome::Failed,
+        FixOutcome::NotAdministrator,
+        FixOutcome::Unsupported,
+    ];
+
+    /// The helper's exit code. They are above the codes a subsystem's program itself ends with
+    /// (1 for a refused command, 2 for a command line it cannot read), which a settings app reads
+    /// as [`FixOutcome::Failed`].
+    pub fn exit_code(self) -> u8 {
+        match self {
+            FixOutcome::Changed => 0,
+            FixOutcome::NothingToChange => 20,
+            FixOutcome::PartlyChanged => 21,
+            FixOutcome::Failed => 22,
+            FixOutcome::NotAdministrator => 23,
+            FixOutcome::Unsupported => 24,
+        }
+    }
+
+    /// The outcome an exit code stands for: any code it does not know is a failure.
+    pub fn from_exit_code(code: i32) -> FixOutcome {
+        FixOutcome::ALL
+            .into_iter()
+            .find(|outcome| i32::from(outcome.exit_code()) == code)
+            .unwrap_or(FixOutcome::Failed)
+    }
+
+    /// Whether the user is asked to restart the computer now: after a change, and when nothing
+    /// needed changing (a restart since the settings were turned on may be all that is left).
+    pub fn asks_restart(self) -> bool {
+        matches!(
+            self,
+            FixOutcome::Changed | FixOutcome::NothingToChange | FixOutcome::PartlyChanged
+        )
+    }
+
+    /// The outcome's name for programs and in the helper's log.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            FixOutcome::Changed => "changed",
+            FixOutcome::NothingToChange => "nothing_to_change",
+            FixOutcome::PartlyChanged => "partly_changed",
+            FixOutcome::Failed => "failed",
+            FixOutcome::NotAdministrator => "not_administrator",
+            FixOutcome::Unsupported => "unsupported",
+        }
+    }
+}
+
+/// How the helper's run went, from how each change went.
+pub fn outcome(results: &[(VirtualizationCause, ChangeResult)]) -> FixOutcome {
+    let changed = results
+        .iter()
+        .filter(|(_, result)| *result == ChangeResult::Changed)
+        .count();
+    let failed = results
+        .iter()
+        .filter(|(_, result)| matches!(result, ChangeResult::Failed(_) | ChangeResult::NotRead))
+        .count();
+    match (changed, failed) {
+        (0, 0) => FixOutcome::NothingToChange,
+        (_, 0) => FixOutcome::Changed,
+        (0, _) => FixOutcome::Failed,
+        _ => FixOutcome::PartlyChanged,
+    }
+}
+
+/// The helper's log line for its run: each cause and how it went, and the outcome with its exit
+/// code.
+pub fn log_line(results: &[(VirtualizationCause, ChangeResult)], outcome: FixOutcome) -> String {
+    let each = results
+        .iter()
+        .map(|(cause, result)| {
+            let how = match result {
+                ChangeResult::Changed => "changed".to_string(),
+                ChangeResult::AlreadyOn => "already on, left as it is".to_string(),
+                ChangeResult::NotRead => "not read, so left as it is".to_string(),
+                ChangeResult::Failed(why) => format!("failed: {why}"),
+            };
+            format!("{}: {how}", cause.as_str())
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
+    format!(
+        "virtualization fix: {}; outcome {} (exit code {})",
+        if each.is_empty() {
+            "nothing asked"
+        } else {
+            &each
+        },
+        outcome.as_str(),
+        outcome.exit_code()
+    )
+}
+
+/// The words of [Fix and restart] in one language that name the guest or the subsystem, and so are
+/// the subsystem's own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OwnWords {
+    /// Before the list of changes: the subsystem changes only these, Windows asks an
+    /// administrator, and they take effect after a restart.
+    pub confirm_intro: &'static str,
+    /// The question whether to restart now, after which the guest can start.
+    pub restart_question: &'static str,
+    /// After [`FixOutcome::PartlyChanged`], with where the subsystem's log is.
+    pub partly: &'static str,
+    /// After [`FixOutcome::Failed`], with where the subsystem's log is.
+    pub failed: &'static str,
+    /// After [`FixOutcome::Unsupported`].
+    pub unsupported: &'static str,
+}
+
+/// The words of [Fix and restart] in one language, but for the subsystem's own.
+struct FixWords {
+    /// The button.
+    button: &'static str,
+    /// The title of the question that shows what will change.
+    confirm_title: &'static str,
+    /// The answer that makes the change.
+    confirm_action: &'static str,
+    /// The change for the feature.
+    feature_change: &'static str,
+    /// The change for the boot configuration.
+    launch_change: &'static str,
+    /// The title of the question whether to restart now.
+    restart_title: &'static str,
+    /// The answer that restarts now.
+    restart_now: &'static str,
+    /// The answer that restarts later.
+    restart_later: &'static str,
+    /// After [`FixOutcome::Changed`].
+    changed: &'static str,
+    /// After [`FixOutcome::NothingToChange`].
+    nothing: &'static str,
+    /// After [`FixOutcome::NotAdministrator`].
+    not_administrator: &'static str,
+    /// When the administrator's approval was not given.
+    declined: &'static str,
+}
+
+fn fix_words(lang: UiLanguage) -> FixWords {
+    match lang {
+        UiLanguage::English => FixWords {
+            button: "Fix and restart",
+            confirm_title: "Change these Windows settings?",
+            confirm_action: "Change",
+            feature_change: "Turn on the Windows feature \"Windows Hypervisor Platform\" (it is off now).",
+            launch_change: "Set hypervisorlaunchtype to Auto in the boot configuration of the running Windows (it is Off now), so the hypervisor starts with Windows.",
+            restart_title: "Restart the computer?",
+            restart_now: "Restart now",
+            restart_later: "Later",
+            changed: "The settings were changed. They take effect when the computer restarts.",
+            nothing: "Nothing needed changing: these settings are on already. If the computer has not restarted since they were turned on, restart it.",
+            not_administrator: "Nothing was changed: the change must run as an administrator.",
+            declined: "Nothing was changed: Windows did not get an administrator's approval.",
+        },
+        UiLanguage::Korean => FixWords {
+            button: "고치고 다시 시작",
+            confirm_title: "다음 Windows 설정을 바꾸시겠습니까?",
+            confirm_action: "바꾸기",
+            feature_change: "Windows 기능 \"Windows 하이퍼바이저 플랫폼\"을 켭니다(지금 꺼져 있습니다).",
+            launch_change: "하이퍼바이저가 Windows와 함께 시작되도록, 실행 중인 Windows의 부팅 구성에서 hypervisorlaunchtype을 Auto로 바꿉니다(지금 Off입니다).",
+            restart_title: "컴퓨터를 다시 시작하시겠습니까?",
+            restart_now: "지금 다시 시작",
+            restart_later: "나중에",
+            changed: "설정을 바꿨습니다. 컴퓨터를 다시 시작하면 적용됩니다.",
+            nothing: "바꿀 것이 없었습니다. 이 설정은 이미 켜져 있습니다. 켠 뒤 컴퓨터를 다시 시작하지 않았다면 다시 시작하십시오.",
+            not_administrator: "아무것도 바꾸지 않았습니다. 이 변경은 관리자 권한으로 실행해야 합니다.",
+            declined: "아무것도 바꾸지 않았습니다. Windows에서 관리자 승인을 받지 못했습니다.",
+        },
+        UiLanguage::Japanese => FixWords {
+            button: "修正して再起動",
+            confirm_title: "次の Windows の設定を変更しますか?",
+            confirm_action: "変更",
+            feature_change: "Windows の機能「Windows ハイパーバイザー プラットフォーム」をオンにします (現在はオフです)。",
+            launch_change: "ハイパーバイザーが Windows と一緒に起動するように、実行中の Windows のブート構成で hypervisorlaunchtype を Auto にします (現在は Off です)。",
+            restart_title: "コンピューターを再起動しますか?",
+            restart_now: "今すぐ再起動",
+            restart_later: "後で",
+            changed: "設定を変更しました。コンピューターを再起動すると有効になります。",
+            nothing: "変更するものはありませんでした。これらの設定は既にオンです。オンにしてからコンピューターを再起動していない場合は、再起動してください。",
+            not_administrator: "何も変更していません。この変更は管理者として実行する必要があります。",
+            declined: "何も変更していません。Windows で管理者の承認が得られませんでした。",
+        },
+        UiLanguage::ChineseSimplified => FixWords {
+            button: "修复并重启",
+            confirm_title: "要更改以下 Windows 设置吗？",
+            confirm_action: "更改",
+            feature_change: "开启 Windows 功能“Windows 虚拟机监控程序平台”（当前已关闭）。",
+            launch_change: "将正在运行的 Windows 的启动配置中的 hypervisorlaunchtype 设为 Auto（当前为 Off），让虚拟机监控程序随 Windows 一起启动。",
+            restart_title: "要重新启动电脑吗？",
+            restart_now: "立即重新启动",
+            restart_later: "稍后",
+            changed: "设置已更改，将在电脑重新启动后生效。",
+            nothing: "没有需要更改的内容：这些设置已经开启。如果开启后还没有重新启动电脑，请重新启动。",
+            not_administrator: "未做任何更改：此更改必须以管理员身份运行。",
+            declined: "未做任何更改：Windows 未获得管理员批准。",
+        },
+        UiLanguage::ChineseTraditional => FixWords {
+            button: "修正並重新啟動",
+            confirm_title: "要變更以下 Windows 設定嗎？",
+            confirm_action: "變更",
+            feature_change: "開啟 Windows 功能「Windows Hypervisor 平台」（目前已關閉）。",
+            launch_change: "將正在執行的 Windows 的開機設定中的 hypervisorlaunchtype 設為 Auto（目前為 Off），讓 Hypervisor 隨 Windows 一起啟動。",
+            restart_title: "要重新啟動電腦嗎？",
+            restart_now: "立即重新啟動",
+            restart_later: "稍後",
+            changed: "設定已變更，會在電腦重新啟動後生效。",
+            nothing: "沒有需要變更的項目：這些設定已經開啟。如果開啟後還沒有重新啟動電腦，請重新啟動。",
+            not_administrator: "未做任何變更：此變更必須以系統管理員身分執行。",
+            declined: "未做任何變更：Windows 未取得系統管理員核准。",
+        },
+        UiLanguage::Spanish => FixWords {
+            button: "Corregir y reiniciar",
+            confirm_title: "¿Cambiar esta configuración de Windows?",
+            confirm_action: "Cambiar",
+            feature_change: "Activar la característica de Windows \"Plataforma del hipervisor de Windows\" (ahora está desactivada).",
+            launch_change: "Establecer hypervisorlaunchtype en Auto en la configuración de arranque del Windows en ejecución (ahora es Off), para que el hipervisor se inicie con Windows.",
+            restart_title: "¿Reiniciar el equipo?",
+            restart_now: "Reiniciar ahora",
+            restart_later: "Más tarde",
+            changed: "Se cambió la configuración. Se aplicará al reiniciar el equipo.",
+            nothing: "No había nada que cambiar: esta configuración ya está activada. Si no has reiniciado el equipo desde que se activó, reinícialo.",
+            not_administrator: "No se cambió nada: el cambio debe ejecutarse como administrador.",
+            declined: "No se cambió nada: Windows no obtuvo la aprobación de un administrador.",
+        },
+        UiLanguage::French => FixWords {
+            button: "Corriger et redémarrer",
+            confirm_title: "Modifier ces paramètres Windows ?",
+            confirm_action: "Modifier",
+            feature_change: "Activer la fonctionnalité Windows « Plateforme de l'hyperviseur Windows » (elle est désactivée).",
+            launch_change: "Mettre hypervisorlaunchtype à Auto dans la configuration de démarrage du Windows en cours d'exécution (il est à Off), pour que l'hyperviseur démarre avec Windows.",
+            restart_title: "Redémarrer l'ordinateur ?",
+            restart_now: "Redémarrer maintenant",
+            restart_later: "Plus tard",
+            changed: "Les paramètres ont été modifiés. Ils s'appliquent au redémarrage de l'ordinateur.",
+            nothing: "Rien n'était à modifier : ces paramètres sont déjà activés. Si l'ordinateur n'a pas redémarré depuis leur activation, redémarrez-le.",
+            not_administrator: "Rien n'a été modifié : la modification doit s'exécuter en tant qu'administrateur.",
+            declined: "Rien n'a été modifié : Windows n'a pas obtenu l'approbation d'un administrateur.",
+        },
+        UiLanguage::German => FixWords {
+            button: "Beheben und neu starten",
+            confirm_title: "Diese Windows-Einstellungen ändern?",
+            confirm_action: "Ändern",
+            feature_change: "Das Windows-Feature „Windows-Hypervisorplattform“ einschalten (es ist jetzt ausgeschaltet).",
+            launch_change: "In der Startkonfiguration des laufenden Windows hypervisorlaunchtype auf Auto setzen (jetzt Off), damit der Hypervisor mit Windows startet.",
+            restart_title: "Computer neu starten?",
+            restart_now: "Jetzt neu starten",
+            restart_later: "Später",
+            changed: "Die Einstellungen wurden geändert. Sie wirken nach einem Neustart des Computers.",
+            nothing: "Es gab nichts zu ändern: Diese Einstellungen sind bereits eingeschaltet. Wurde der Computer seit dem Einschalten nicht neu gestartet, starten Sie ihn neu.",
+            not_administrator: "Nichts wurde geändert: Die Änderung muss als Administrator ausgeführt werden.",
+            declined: "Nichts wurde geändert: Windows hat keine Zustimmung eines Administrators erhalten.",
+        },
+        UiLanguage::PortugueseBrazil => FixWords {
+            button: "Corrigir e reiniciar",
+            confirm_title: "Alterar estas configurações do Windows?",
+            confirm_action: "Alterar",
+            feature_change: "Ativar o recurso do Windows \"Plataforma do Hipervisor do Windows\" (agora está desativado).",
+            launch_change: "Definir hypervisorlaunchtype como Auto na configuração de inicialização do Windows em execução (agora é Off), para que o hipervisor inicie com o Windows.",
+            restart_title: "Reiniciar o computador?",
+            restart_now: "Reiniciar agora",
+            restart_later: "Mais tarde",
+            changed: "As configurações foram alteradas. Elas valem depois que o computador reiniciar.",
+            nothing: "Não havia nada a alterar: essas configurações já estão ativadas. Se o computador não reiniciou desde que elas foram ativadas, reinicie-o.",
+            not_administrator: "Nada foi alterado: a alteração precisa ser executada como administrador.",
+            declined: "Nada foi alterado: o Windows não obteve a aprovação de um administrador.",
+        },
+        UiLanguage::Russian => FixWords {
+            button: "Исправить и перезагрузить",
+            confirm_title: "Изменить эти параметры Windows?",
+            confirm_action: "Изменить",
+            feature_change: "Включить компонент Windows «Платформа низкоуровневой оболочки Windows» (сейчас он выключен).",
+            launch_change: "Установить hypervisorlaunchtype в Auto в конфигурации загрузки запущенной Windows (сейчас Off), чтобы гипервизор запускался вместе с Windows.",
+            restart_title: "Перезагрузить компьютер?",
+            restart_now: "Перезагрузить сейчас",
+            restart_later: "Позже",
+            changed: "Параметры изменены. Они вступят в силу после перезагрузки компьютера.",
+            nothing: "Менять было нечего: эти параметры уже включены. Если компьютер не перезагружался после их включения, перезагрузите его.",
+            not_administrator: "Ничего не изменено: изменение нужно запускать от имени администратора.",
+            declined: "Ничего не изменено: Windows не получила подтверждения администратора.",
+        },
+        UiLanguage::Italian => FixWords {
+            button: "Correggi e riavvia",
+            confirm_title: "Modificare queste impostazioni di Windows?",
+            confirm_action: "Modifica",
+            feature_change: "Attivare la funzionalità di Windows \"Piattaforma hypervisor Windows\" (ora è disattivata).",
+            launch_change: "Impostare hypervisorlaunchtype su Auto nella configurazione di avvio del Windows in esecuzione (ora è Off), così l'hypervisor si avvia con Windows.",
+            restart_title: "Riavviare il computer?",
+            restart_now: "Riavvia ora",
+            restart_later: "Più tardi",
+            changed: "Le impostazioni sono state modificate. Hanno effetto al riavvio del computer.",
+            nothing: "Non c'era niente da modificare: queste impostazioni sono già attive. Se il computer non è stato riavviato da quando sono state attivate, riavvialo.",
+            not_administrator: "Non è stato modificato nulla: la modifica deve essere eseguita come amministratore.",
+            declined: "Non è stato modificato nulla: Windows non ha ottenuto l'approvazione di un amministratore.",
+        },
+        UiLanguage::Vietnamese => FixWords {
+            button: "Sửa và khởi động lại",
+            confirm_title: "Thay đổi các cài đặt Windows này?",
+            confirm_action: "Thay đổi",
+            feature_change: "Bật tính năng Windows \"Nền tảng Trình ảo hóa Windows\" (hiện đang tắt).",
+            launch_change: "Đặt hypervisorlaunchtype thành Auto trong cấu hình khởi động của Windows đang chạy (hiện là Off), để hypervisor khởi chạy cùng Windows.",
+            restart_title: "Khởi động lại máy tính?",
+            restart_now: "Khởi động lại ngay",
+            restart_later: "Để sau",
+            changed: "Đã thay đổi cài đặt. Cài đặt có hiệu lực khi máy tính khởi động lại.",
+            nothing: "Không có gì cần thay đổi: các cài đặt này đã bật. Nếu máy tính chưa khởi động lại kể từ khi bật, hãy khởi động lại.",
+            not_administrator: "Không có gì được thay đổi: thay đổi này phải chạy với quyền quản trị.",
+            declined: "Không có gì được thay đổi: Windows không nhận được sự chấp thuận của quản trị viên.",
+        },
+        UiLanguage::Indonesian => FixWords {
+            button: "Perbaiki dan mulai ulang",
+            confirm_title: "Ubah pengaturan Windows ini?",
+            confirm_action: "Ubah",
+            feature_change: "Aktifkan fitur Windows \"Platform Hypervisor Windows\" (saat ini mati).",
+            launch_change: "Setel hypervisorlaunchtype ke Auto di konfigurasi boot Windows yang sedang berjalan (saat ini Off), agar hypervisor berjalan bersama Windows.",
+            restart_title: "Mulai ulang komputer?",
+            restart_now: "Mulai ulang sekarang",
+            restart_later: "Nanti",
+            changed: "Pengaturan telah diubah. Pengaturan berlaku saat komputer dimulai ulang.",
+            nothing: "Tidak ada yang perlu diubah: pengaturan ini sudah aktif. Jika komputer belum dimulai ulang sejak pengaturan diaktifkan, mulai ulang komputer.",
+            not_administrator: "Tidak ada yang diubah: perubahan ini harus dijalankan sebagai administrator.",
+            declined: "Tidak ada yang diubah: Windows tidak mendapat persetujuan administrator.",
+        },
+        UiLanguage::Turkish => FixWords {
+            button: "Düzelt ve yeniden başlat",
+            confirm_title: "Bu Windows ayarları değiştirilsin mi?",
+            confirm_action: "Değiştir",
+            feature_change: "\"Windows Hiper Yönetici Platformu\" Windows özelliği açılır (şu anda kapalı).",
+            launch_change: "Hipervizörün Windows ile başlaması için çalışan Windows'un önyükleme yapılandırmasında hypervisorlaunchtype Auto yapılır (şu anda Off).",
+            restart_title: "Bilgisayar yeniden başlatılsın mı?",
+            restart_now: "Şimdi yeniden başlat",
+            restart_later: "Daha sonra",
+            changed: "Ayarlar değiştirildi. Bilgisayar yeniden başlatıldığında geçerli olur.",
+            nothing: "Değiştirilecek bir şey yoktu: bu ayarlar zaten açık. Açıldıklarından beri bilgisayar yeniden başlatılmadıysa yeniden başlatın.",
+            not_administrator: "Hiçbir şey değiştirilmedi: değişikliğin yönetici olarak çalıştırılması gerekir.",
+            declined: "Hiçbir şey değiştirilmedi: Windows bir yöneticinin onayını alamadı.",
+        },
+    }
+}
+
+/// The button's label, in `lang`.
+pub fn button_text(lang: UiLanguage) -> &'static str {
+    fix_words(lang).button
+}
+
+/// What changes for `cause`, in `lang`; `None` for a cause software cannot change.
+pub fn change_text(lang: UiLanguage, cause: VirtualizationCause) -> Option<&'static str> {
+    let words = fix_words(lang);
+    match cause {
+        VirtualizationCause::FirmwareOff | VirtualizationCause::RestartPending => None,
+        VirtualizationCause::PlatformFeatureOff => Some(words.feature_change),
+        VirtualizationCause::HypervisorLaunchOff => Some(words.launch_change),
+    }
+}
+
+/// The question's text, in `lang`: that only what is listed changes, then each change for
+/// `causes` that software can change, one per line, in the order the user fixes them.
+pub fn confirm_text(lang: UiLanguage, own: &OwnWords, causes: &[VirtualizationCause]) -> String {
+    let mut text = own.confirm_intro.to_string();
+    for cause in ordered_fixable(causes) {
+        if let Some(change) = change_text(lang, cause) {
+            text.push_str("\n\u{2022} ");
+            text.push_str(change);
+        }
+    }
+    text
+}
+
+/// What the user is told after the helper's run ended with `outcome`, in `lang`.
+pub fn outcome_text(lang: UiLanguage, own: &OwnWords, outcome: FixOutcome) -> &'static str {
+    let words = fix_words(lang);
+    match outcome {
+        FixOutcome::Changed => words.changed,
+        FixOutcome::NothingToChange => words.nothing,
+        FixOutcome::PartlyChanged => own.partly,
+        FixOutcome::Failed => own.failed,
+        FixOutcome::NotAdministrator => words.not_administrator,
+        FixOutcome::Unsupported => own.unsupported,
+    }
+}
+
+/// What the user is told when the administrator's approval was not given, in `lang`.
+pub fn declined_text(lang: UiLanguage) -> &'static str {
+    fix_words(lang).declined
+}
+
+/// Everything a settings app needs for [Fix and restart] in one language: which causes it
+/// changes, the helper's arguments, and every text it shows on the way.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FixPlan {
+    /// The causes it changes, in the order the user fixes them; empty when none can be.
+    pub causes: Vec<VirtualizationCause>,
+    /// The helper's arguments ([`fix_arguments`]); `None` when nothing can be changed.
+    pub arguments: Option<Vec<String>>,
+    pub button: &'static str,
+    pub confirm_title: &'static str,
+    /// The question's text ([`confirm_text`]).
+    pub confirm_text: String,
+    pub confirm_action: &'static str,
+    pub restart_title: &'static str,
+    pub restart_question: &'static str,
+    pub restart_now: &'static str,
+    pub restart_later: &'static str,
+    /// Each outcome with its text.
+    pub outcomes: Vec<(FixOutcome, &'static str)>,
+    pub declined: &'static str,
+}
+
+/// [Fix and restart] for `causes` in `lang`, with the subsystem's `own` words in that language and
+/// the `command` of its helper ([`fix_arguments`]). Only the causes software can change are kept.
+pub fn plan(
+    lang: UiLanguage,
+    own: &OwnWords,
+    command: &[&str],
+    causes: &[VirtualizationCause],
+) -> FixPlan {
+    let words = fix_words(lang);
+    FixPlan {
+        causes: ordered_fixable(causes),
+        arguments: fix_arguments(command, causes),
+        button: words.button,
+        confirm_title: words.confirm_title,
+        confirm_text: confirm_text(lang, own, causes),
+        confirm_action: words.confirm_action,
+        restart_title: words.restart_title,
+        restart_question: own.restart_question,
+        restart_now: words.restart_now,
+        restart_later: words.restart_later,
+        outcomes: FixOutcome::ALL
+            .into_iter()
+            .map(|outcome| (outcome, outcome_text(lang, own, outcome)))
+            .collect(),
+        declined: words.declined,
+    }
+}
+
+/// Every text of [Fix and restart] in `lang` with what it is, for tests that check each
+/// language.
+pub fn all_texts(lang: UiLanguage, own: &OwnWords) -> Vec<(&'static str, &'static str)> {
+    let words = fix_words(lang);
+    vec![
+        ("button", words.button),
+        ("confirm_title", words.confirm_title),
+        ("confirm_intro", own.confirm_intro),
+        ("confirm_action", words.confirm_action),
+        ("feature_change", words.feature_change),
+        ("launch_change", words.launch_change),
+        ("restart_title", words.restart_title),
+        ("restart_question", own.restart_question),
+        ("restart_now", words.restart_now),
+        ("restart_later", words.restart_later),
+        ("changed", words.changed),
+        ("nothing", words.nothing),
+        ("partly", own.partly),
+        ("failed", own.failed),
+        ("not_administrator", words.not_administrator),
+        ("unsupported", own.unsupported),
+        ("declined", words.declined),
+    ]
+}

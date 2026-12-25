@@ -130,7 +130,12 @@ pub fn run_host(host: HostRun) -> Result<(), String> {
 
     // Frames are shown on a thread of their own, which the renderer waits for: showing one
     // waits for the window manager's answer, which this thread reads.
-    let (frames_tx, frames_rx) = std::sync::mpsc::channel::<(Frame, bool, u64)>();
+    let (frames_tx, frames_rx) = std::sync::mpsc::channel::<Work>();
+    let to_frames = frames_tx.clone();
+    surfaces.on_frame_thread(Some(Box::new(move |task_id| {
+        // Refused only once the thread has ended, with the windows.
+        let _ = to_frames.send(Work::Left(task_id));
+    })));
     // Which window manager a frame came from: frames of one that is gone are neither shown nor
     // answered, since the new window manager numbers its frames from the start.
     let epoch = Arc::new(AtomicU64::new(0));
@@ -263,7 +268,7 @@ pub fn run_host(host: HostRun) -> Result<(), String> {
                 Body::Frame(frame) => {
                     let opening = opening.remove(&frame.task_id);
                     let from = epoch.load(Ordering::SeqCst);
-                    if frames_tx.send((frame, opening, from)).is_err() {
+                    if frames_tx.send(Work::Frame(frame, opening, from)).is_err() {
                         break 'connected;
                     }
                 }
@@ -346,6 +351,7 @@ pub fn run_host(host: HostRun) -> Result<(), String> {
     }
     // Nothing waits on the window manager any more.
     surfaces.close();
+    surfaces.on_frame_thread(None);
     drop(frames_tx);
     // A frame still waiting for its window's presenter waits no more.
     presenters.stop();
@@ -356,16 +362,39 @@ pub fn run_host(host: HostRun) -> Result<(), String> {
     Ok(())
 }
 
+/// What the thread that shows the frames does next.
+enum Work {
+    /// Show this frame, whose window may still be opening, of this window manager.
+    Frame(Frame, bool, u64),
+    /// Do what the window of this task left to it: wait until its size is composed, and send
+    /// its title bar.
+    Left(i32),
+}
+
 /// Shows each frame `frames` brings in its window, and tells the window manager once it has
 /// been copied out, until the connection ends.
 fn show_frames(
-    frames: std::sync::mpsc::Receiver<(Frame, bool, u64)>,
+    frames: std::sync::mpsc::Receiver<Work>,
     presenters: Presenters,
     sender: Arc<Mutex<Box<dyn FrameSender>>>,
     epoch: Arc<AtomicU64>,
     log: Option<Arc<CompositorLogger>>,
 ) {
-    for (frame, opening, from) in frames {
+    for work in frames {
+        let (frame, opening, from) = match work {
+            Work::Frame(frame, opening, from) => (frame, opening, from),
+            Work::Left(task_id) => {
+                let presenter = presenters
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(&task_id)
+                    .cloned();
+                if let Some(Err(why)) = presenter.map(|presenter| presenter.carry_out_left()) {
+                    note(log.as_deref(), &why);
+                }
+                continue;
+            }
+        };
         // A frame of a window manager that is gone: its texture is gone with it, and the new
         // window manager sends the window's next frame itself.
         if epoch.load(Ordering::SeqCst) != from {

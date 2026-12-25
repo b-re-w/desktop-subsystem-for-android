@@ -5,7 +5,8 @@
 #   boot-android.ps1 -Kernel <vmlinux> -KernelProgram <dsa-kernel.exe>
 #                    -Programs <folder of dsa-hostd.exe, dsa.exe, dsa-wm.exe, dsa-gfx.exe>
 #                    -Image <image folder> -Work <empty folder> [-Package <app>]
-#                    -Addon <folder of an ARM translation package>
+#                    -Addon <folder of an ARM translation package> -App <an app's APK>
+#                    -CrashProbe <folder of dsa-crash-probe and tombstone.sh>
 #                    [-StartTimeout <seconds>]
 #
 # The service (dsa-hostd, registered as DsaHost and run as SYSTEM, as the installer registers it)
@@ -18,10 +19,20 @@
 #
 # In developer mode, which adb needs, it has Android trim its file systems (`sm fstrim`, what
 # Android does by itself once a day) and checks that both ext4s of the user's disk were trimmed.
+# A program as large as Android's largest process crashes then, and Android has to write its whole
+# tombstone.
+#
+# Then the window is closed and the graphics renderer rests, as on a PC left alone for a minute or
+# two, and the app's window opens again on the renderer that starts for it: Android's framework has
+# to live through that.
 #
 # It also installs an add-on (an ARM translation package) and starts Android again: the user's
 # add-on disk is then one of the kernel's disks, and Android mounts it and the image on it from
 # their partitions.
+#
+# It says how many files ext4's journal had to have on the host's disk before its own (those that
+# took the name of another file): in Android's first boot, for an app that is installed then, and in
+# the second boot. That they can be read is checked, and what they are is printed.
 #
 # Everything the boot wrote is in <Work>\logs, which the job keeps when the boot fails.
 param(
@@ -31,13 +42,18 @@ param(
     [Parameter(Mandatory = $true)][string]$Image,
     [Parameter(Mandatory = $true)][string]$Work,
     [Parameter(Mandatory = $true)][string]$Addon,
+    [Parameter(Mandatory = $true)][string]$App,
+    [Parameter(Mandatory = $true)][string]$CrashProbe,
     [string]$Package = 'com.android.settings',
-    [int]$StartTimeout = 1200
+    [int]$StartTimeout = 1200,
+    # How long the renderer may take to rest once no window is open.
+    [int]$RestTimeout = 600
 )
 $ErrorActionPreference = 'Stop'
 
 foreach ($file in $Kernel, $KernelProgram, (Join-Path $Image 'system.vhdx'), (Join-Path $Image 'image.json'),
-        (Join-Path $Addon 'arm-translation.json'), (Join-Path $Addon 'system.img')) {
+        (Join-Path $Addon 'arm-translation.json'), (Join-Path $Addon 'system.img'), $App,
+        (Join-Path $CrashProbe 'dsa-crash-probe'), (Join-Path $CrashProbe 'tombstone.sh')) {
     if (-not (Test-Path -LiteralPath $file)) { throw "$file is missing" }
 }
 # The service starts dsa-process.exe beside the kernel program for each of Android's processes.
@@ -87,6 +103,23 @@ function Start-Logcat([string]$Name) {
         -RedirectStandardError (Join-Path $logs "$Name-errors.txt")
 }
 
+# The files that ext4's journal waited for since /data was mounted, as the kernel says to adb's
+# shell, or -1. A connection to an earlier boot is let go of first.
+function Get-Ordered {
+    & $adb disconnect $address 2>&1 | Out-Null
+    & $adb connect $address 2>&1 | Write-Host
+    $to = Join-Path $logs 'mountstats.txt'
+    $read = Start-Process -FilePath $adb -PassThru -NoNewWindow -RedirectStandardOutput $to `
+        -ArgumentList '-s', $address, 'wait-for-device', 'shell', 'cat', '/proc/self/mountstats'
+    if (-not $read.WaitForExit(120000)) {
+        Stop-Process -Id $read.Id -Force
+    } elseif ((Get-Content -Raw -LiteralPath $to) -match ' mounted on /data with fstype \S+ .*\bordered (\d+)') {
+        return [long]$Matches[1]
+    }
+    $problems.Add('the kernel did not say how many files of /data its journal waited for')
+    return -1
+}
+
 # Stops Android, and then the log it has nothing more to send to.
 function Stop-Android {
     & $dsa stop --wait 2>&1 | Write-Host
@@ -99,6 +132,125 @@ function Stop-Android {
         $script:logcatProcess = $null
     }
 }
+
+# Writes down where the time went until now, as say_times in boot-android.sh does. This computer counts
+# how long a process ran and not how long it was ready and had no processor.
+Add-Type -Namespace Dsa -Name KernelTimes -MemberDefinition @'
+[StructLayout(LayoutKind.Sequential)] public struct Text { public ushort Length; public ushort Room; public IntPtr At; }
+[StructLayout(LayoutKind.Sequential)] public struct Named {
+    public int Length; public IntPtr Root; public IntPtr Name; public uint Attributes; public IntPtr Security; public IntPtr Quality;
+}
+[DllImport("ntdll.dll")] static extern int NtOpenEvent(out IntPtr handle, uint access, ref Named named);
+[DllImport("kernel32.dll", SetLastError = true)] static extern bool SetEvent(IntPtr handle);
+[DllImport("kernel32.dll", SetLastError = true)] static extern bool CloseHandle(IntPtr handle);
+[DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr OpenProcess(uint access, bool inherit, int id);
+[DllImport("advapi32.dll", SetLastError = true)] static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+[DllImport("kernelbase.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+static extern bool GetAppContainerNamedObjectPath(IntPtr token, IntPtr sid, uint room, System.Text.StringBuilder path, out uint length);
+
+// Has the kernel's process say what it counted: sets the event it waits for, whose name is among those
+// of its container. What did not work, or nothing.
+public static string Ask(int id, int session) {
+    const uint queryLimited = 0x1000, query = 8, modify = 2;
+    IntPtr process = OpenProcess(queryLimited, false, id), token, handle;
+    if (process == IntPtr.Zero) return "OpenProcess: " + Marshal.GetLastWin32Error();
+    bool opened = OpenProcessToken(process, query, out token);
+    int why = Marshal.GetLastWin32Error();
+    CloseHandle(process);
+    if (!opened) return "OpenProcessToken: " + why;
+    var path = new System.Text.StringBuilder(512);
+    uint length;
+    bool said = GetAppContainerNamedObjectPath(token, IntPtr.Zero, (uint)path.Capacity, path, out length);
+    why = Marshal.GetLastWin32Error();
+    CloseHandle(token);
+    if (!said) return "GetAppContainerNamedObjectPath: " + why;
+    string name = "\\Sessions\\" + session + "\\" + path + "\\dsx-kernel-memory-" + id;
+    var text = new Text { Length = (ushort)(name.Length * 2), Room = (ushort)(name.Length * 2), At = Marshal.StringToHGlobalUni(name) };
+    var place = Marshal.AllocHGlobal(Marshal.SizeOf(text));
+    Marshal.StructureToPtr(text, place, false);
+    var named = new Named { Length = Marshal.SizeOf(typeof(Named)), Name = place };
+    int status = NtOpenEvent(out handle, modify, ref named);
+    Marshal.FreeHGlobal(place);
+    Marshal.FreeHGlobal(text.At);
+    if (status != 0) return "NtOpenEvent of " + name + ": " + status.ToString("x8");
+    said = SetEvent(handle);
+    why = Marshal.GetLastWin32Error();
+    CloseHandle(handle);
+    return said ? "" : "SetEvent: " + why;
+}
+'@
+function Write-Times([string]$When, [switch]$Android) {
+    try {
+        $said = @("== $When")
+        foreach ($name in 'dsa-kernel', 'dsa-process') {
+            $all = @(Get-Process -Name $name -ErrorAction SilentlyContinue)
+            $user = ($all | ForEach-Object { $_.UserProcessorTime.TotalMilliseconds } | Measure-Object -Sum).Sum
+            $kernel = ($all | ForEach-Object { $_.PrivilegedProcessorTime.TotalMilliseconds } | Measure-Object -Sum).Sum
+            $said += "$($all.Count) $name used $user ms of user time and $kernel ms of kernel time"
+        }
+        if ($Android) {
+            $said += "Android's own count, in its /proc/stat and /proc/pressure/cpu:"
+            $said += & $adb -s $address shell 'head -1 /proc/stat; cat /proc/pressure/cpu'
+        }
+        foreach ($one in @(Get-Process -Name 'dsa-kernel' -ErrorAction SilentlyContinue)) {
+            $why = [Dsa.KernelTimes]::Ask($one.Id, $one.SessionId)
+            if ($why) { $said += "the kernel's process $($one.Id) was not asked: $why" }
+        }
+        $said | Add-Content -LiteralPath (Join-Path $logs 'host-times.txt') -Encoding utf8NoBOM
+    } catch {
+        Write-Host "the times ($When) were not written down: $_"
+    }
+}
+
+# fr37_each_app_runs_from_a_signed_program_of_its_own_name and
+# fr37_nothing_of_an_app_stays_after_its_last_process, on Android itself: the processes that run
+# from the app's own programs. Its window and its Android processes are children of one of them, or
+# that one is the window's own child where the user opened the app first.
+$appPrograms = Join-Path $Programs 'apps'
+function Get-AppProcesses([string]$Of) {
+    @(Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -like "$appPrograms\*\$Of\*" })
+}
+function Test-AppGroup([string]$When) {
+    $all = Get-AppProcesses $Package
+    foreach ($one in $all) {
+        Write-Host "$When`: $($one.ProcessId) below $($one.ParentProcessId), $([math]::Round($one.PrivatePageCount / 1KB)) KiB: $($one.ExecutablePath)"
+    }
+    $parents = @($all | Where-Object { $_.ExecutablePath -like '*\group\*' })
+    $guests = @($all | Where-Object { $_.ExecutablePath -like '*\process\*' })
+    $windows = @($all | Where-Object { $_.ExecutablePath -notlike '*\group\*' -and $_.ExecutablePath -notlike '*\process\*' })
+    if ($parents.Count -ne 1) { $problems.Add("$When`: $($parents.Count) processes group those of $Package, not one") ; return }
+    if ($guests.Count -eq 0) { $problems.Add("$When`: no process of $Package runs from the app's own program") }
+    if ($windows.Count -ne 1) { $problems.Add("$When`: $($windows.Count) processes show the windows of $Package, not one") }
+    foreach ($one in $guests + $windows) {
+        if ($one.ParentProcessId -ne $parents[0].ProcessId -and $parents[0].ParentProcessId -ne $one.ProcessId) {
+            $problems.Add("$When`: the process $($one.ProcessId) of $Package is shown apart from the app's others")
+        }
+    }
+}
+function Test-NoAppProcess([string]$When) {
+    foreach ($one in Get-AppProcesses '*') {
+        $process = Get-Process -Id $one.ProcessId -ErrorAction SilentlyContinue
+        if ($process -and -not $process.WaitForExit(30000)) {
+            $problems.Add("$When`: $($one.ExecutablePath) still runs, 30 s after Android stopped")
+        }
+    }
+}
+
+# nfr4_services_started_beside_the_main_thread_are_all_there, as in boot-android.sh.
+function Test-Services([string] $When) {
+    & $adb -s $address wait-for-device push (Join-Path $PSScriptRoot 'services.sh') /data/local/tmp/services.sh
+    if ($LASTEXITCODE -ne 0) {
+        $problems.Add("the look at Android's services was not copied to Android after ${When}: adb push ended with $LASTEXITCODE")
+        return
+    }
+    $said = @(& $adb -s $address shell sh /data/local/tmp/services.sh)
+    $ended = $LASTEXITCODE
+    $said | ForEach-Object { Write-Host $_ }
+    if ($ended -ne 0) {
+        $problems.Add("after ${When}: $(@($said | Where-Object { $_ -match 'is not there|does not answer' }) -join ', ') (adb shell ended with $ended)")
+    }
+}
+
 try {
     New-Service -Name DsaHost -BinaryPathName "`"$hostd`" service `"$configPath`"" -StartupType Manual | Out-Null
     # The service reports Running once its local API listens.
@@ -116,11 +268,16 @@ try {
     $started = Get-Date
     Invoke-Dsa start --wait --timeout $StartTimeout
     Write-Host "Android was Active $([int]((Get-Date) - $started).TotalSeconds) s after the start"
+    Write-Times 'Android is Active'
     Invoke-Dsa status
-    Invoke-Dsa launch $Package --wait-first-frame
-    # nfr9_androids_own_trim_reaches_both_disks: `sm fstrim` ends once vold has trimmed them all.
     $address = '127.0.0.1:58526'
-    & $adb connect $address
+    $booted = Get-Ordered
+    Write-Host "files of /data that ext4's journal waited for in Android's first boot: $booted"
+    Invoke-Dsa install $App
+    Write-Host "files of /data that ext4's journal waited for as an app was installed: $((Get-Ordered) - $booted)"
+    Invoke-Dsa launch $Package --wait-first-frame
+    Test-AppGroup 'after the first launch'
+    # nfr9_androids_own_trim_reaches_both_disks: `sm fstrim` ends once vold has trimmed them all.
     $trim = Start-Process -FilePath $adb -ArgumentList '-s', $address, 'wait-for-device', 'shell', 'sm', 'fstrim' -PassThru -NoNewWindow
     if (-not $trim.WaitForExit(120000)) {
         Stop-Process -Id $trim.Id -Force
@@ -128,16 +285,61 @@ try {
     } elseif ($trim.ExitCode -ne 0) {
         $problems.Add("adb shell sm fstrim ended with $($trim.ExitCode)")
     }
+    Test-Services 'the first start'
+    # nfr5_the_crash_of_a_process_with_many_threads_leaves_a_whole_tombstone, as in boot-android.sh.
+    & $adb -s $address push (Join-Path $CrashProbe 'dsa-crash-probe') (Join-Path $CrashProbe 'tombstone.sh') /data/local/tmp/
+    if ($LASTEXITCODE -ne 0) {
+        $problems.Add("the program that crashes was not copied to Android: adb push ended with $LASTEXITCODE")
+    } else {
+        Write-Times 'before the crash' -Android
+        $dump = Join-Path $logs 'crash-dump.txt'
+        $crash = Start-Process -FilePath $adb -ArgumentList '-s', $address, 'shell', 'sh', '/data/local/tmp/tombstone.sh' `
+            -PassThru -NoNewWindow -RedirectStandardOutput $dump
+        $ended = $crash.WaitForExit(180000)
+        if (-not $ended) { Stop-Process -Id $crash.Id -Force }
+        Get-Content -LiteralPath $dump | ForEach-Object { Write-Host $_ }
+        if (-not $ended) {
+            $problems.Add('the look at the crash of a process with 161 threads did not end within three minutes')
+        } elseif ($crash.ExitCode -ne 0) {
+            $problems.Add("Android wrote no whole tombstone of a process with 161 threads in tombstoned's 10 seconds, or the look at it broke off (adb shell ended with $($crash.ExitCode))")
+        }
+        Write-Times 'after the crash' -Android
+    }
     & $dsa logcat -d -b all > (Join-Path $logs 'logcat.txt')
     if ($LASTEXITCODE -ne 0) { $problems.Add("dsa logcat ended with $LASTEXITCODE") }
+
+    # A window, closed, the renderer stops, a window. SurfaceFlinger learns that its renderer went
+    # only when it next draws, and one that does not build its context again ends there, with
+    # Android's framework and every app.
+    $renderer = Get-Process -Name 'dsa-gfx' -ErrorAction Stop | Select-Object -First 1
+    $null = $renderer.Handle
+    # The app's windows are those of the program of its own name that shows them.
+    $window = Get-AppProcesses $Package |
+        ForEach-Object { Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue } |
+        Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+    if (-not $window -or -not $window.CloseMainWindow()) { throw "no program of $Package below $appPrograms has a window to close" }
+    $closed = Get-Date
+    if (-not $renderer.WaitForExit($RestTimeout * 1000)) {
+        throw "the renderer still runs $RestTimeout s after the last window closed"
+    }
+    Write-Host "the renderer rested $([int]((Get-Date) - $closed).TotalSeconds) s after the last window closed"
+    Invoke-Dsa launch $Package --wait-first-frame
+    & $dsa logcat -d -b all > (Join-Path $logs 'logcat-after-rest.txt')
+    if ($LASTEXITCODE -ne 0) { $problems.Add("dsa logcat ended with $LASTEXITCODE after the rest") }
 
     # The add-on goes on the user's add-on disk, which the next start attaches.
     Invoke-Dsa arm-translation install $Addon
     Stop-Android
+    Test-NoAppProcess 'after the first stop'
     Start-Logcat 'logcat-stream-addon'
     Invoke-Dsa start --wait --timeout $StartTimeout
+    Write-Host "files of /data that ext4's journal waited for in Android's second boot: $(Get-Ordered)"
     Invoke-Dsa arm-translation status
     Invoke-Dsa launch $Package --wait-first-frame
+    Test-AppGroup 'after the second launch'
+    Test-Services 'the second start'
+    Stop-Android
+    Test-NoAppProcess 'after the second stop'
 }
 catch {
     $problems.Add("$_")
@@ -147,6 +349,15 @@ finally {
     Stop-Service -Name DsaHost -ErrorAction SilentlyContinue
     & sc.exe delete DsaHost | Out-Null
     if ($wmProcess -and -not $wmProcess.HasExited) { Stop-Process -Id $wmProcess.Id -Force }
+}
+
+# Android's framework started once in the first boot: it lived through the renderer's rest.
+$firstBoot = Join-Path $logs 'logcat-stream.txt'
+if (Test-Path -LiteralPath $firstBoot) {
+    $starts = @(Select-String -LiteralPath $firstBoot -SimpleMatch -Pattern 'Entered the Android system server!')
+    if ($starts.Count -ne 1) {
+        $problems.Add("Android's framework started $($starts.Count) times in the first boot, not once")
+    }
 }
 
 # What the image's mount table, init scripts and cgroups need of the kernel, read from what the
@@ -160,29 +371,16 @@ if (-not $console) {
     $logcat = (@($logcatPath, (Join-Path $logs 'logcat-stream.txt'), (Join-Path $logs 'logcat-stream-addon.txt')) |
         Where-Object { Test-Path -LiteralPath $_ } |
         ForEach-Object { Get-Content -Raw -LiteralPath $_ }) -join "`n"
-    $required = [ordered]@{
-        'androidboot.fstab_suffix=dsa_hosted' = 'the boot did not name the mount table without swap (fstab.dsa_hosted)'
-        'dsa_su: su guard ready' = 'the kernel started without the su guard, so every app finds su'
-        'Returning avb_handle with status: Success' = 'first stage init did not open verified boot with the host''s vbmeta digest'
+    # What each host's boot has to print, and must not (kernel-lines.tsv): the line and what its
+    # absence, or its presence, means.
+    $required = [ordered]@{}
+    $forbidden = [ordered]@{}
+    foreach ($entry in Get-Content -LiteralPath (Join-Path $PSScriptRoot 'kernel-lines.tsv')) {
+        $kind, $line, $meaning = $entry -split "`t", 3
+        if ($kind -eq 'required') { $required[$line] = $meaning } else { $forbidden[$line] = $meaning }
     }
     foreach ($line in $required.Keys) {
         if (-not $text.Contains($line)) { $problems.Add($required[$line]) }
-    }
-    $forbidden = [ordered]@{
-        'Failed to read vbmeta partitions'      = 'first stage init found no vbmeta to verify'
-        'Failed to open AvbHandle'              = 'verified boot did not open'
-        "Failed to setup verity for '/odm'"     = 'odm was not mounted with dm-verity'
-        'Failed to create bow device'           = 'the kernel has no dm-bow, so /data cannot keep a checkpoint'
-        'Failed to add bow target'              = 'the kernel has no dm-bow, so /data cannot keep a checkpoint'
-        'failed to create temporary tombstone'  = 'a program that hung or crashed left no trace, as /data refused the file'
-        "Unable to write to file '/sys/kernel/security/dsa_su/control'" = 'the su guard was not told where su is, so every app finds it'
-        'controller cpuset is not found'        = 'the cpuset controller Android mounts is missing'
-        'swapon_all'                            = 'init started a swap on the kernel process'
-        'zram0'                                 = 'init touched zram on the kernel process'
-        # A first boot waits for each of these, and the image leaves it nothing of the kind to do.
-        'cppreopts took'                        = 'the first boot copied compiled apps to /data'
-        '--compilation-reason=first-boot'       = 'the first boot compiled an app of the image'
-        'is kOatContextOutOfDate'               = 'an app of the image is compiled for other shared libraries than Android loads it with'
     }
     foreach ($line in $forbidden.Keys) {
         foreach ($where in @(@{ name = $console.Name; text = $text }, @{ name = 'logcat'; text = $logcat })) {
@@ -190,6 +388,11 @@ if (-not $console) {
                 $problems.Add("$($forbidden[$line]): $($where.name) says '$line'")
             }
         }
+    }
+    # After this line the kernel's process ends the process it names, and Android may go on.
+    $still = @(Select-String -Path (Join-Path $logs 'android-*.log*') -SimpleMatch -Pattern 'hosted: a processor stands still:')
+    foreach ($line in ($still | Select-Object -First 5)) {
+        $problems.Add("a processor of the kernel stood still: $($line.Line)")
     }
     foreach ($disk in '/metadata', '/mnt/vendor/dsa-data') {
         if ($logcat -notmatch "Trimmed [1-9][0-9]* bytes on $([regex]::Escape($disk)) ") {
@@ -217,14 +420,10 @@ if (-not $console) {
     if ($mounted.Count -ne 2) {
         $problems.Add("Android was started with an add-on, and the kernel mounted $($mounted.Count) partitions of the add-on disk, not the disk's own and the add-on's image")
     }
-    # The test kernel's walks of PermissionController.apk, read and mapped, in two programs.
-    $walks = @(Select-String -LiteralPath $console.FullName -SimpleMatch -Pattern 'hosted mapped apk:')
-    $walks | ForEach-Object { Write-Host $_.Line }
-    if ($walks.Count -eq 0) { Write-Host 'the kernel said nothing of PermissionController.apk read and mapped' }
 }
 
 if ($problems.Count -gt 0) {
     foreach ($problem in $problems) { Write-Host "::error::$problem" }
     exit 1
 }
-Write-Host 'Android booted on the kernel process with its own mount table, verified, and opened a window'
+Write-Host 'Android booted on the kernel process with its own mount table, verified, and opened a window, also after the renderer rested'

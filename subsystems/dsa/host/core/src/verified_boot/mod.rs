@@ -541,6 +541,21 @@ fn hash_file(path: &Path, len: Option<u64>) -> Result<String, Failure> {
     Ok(crate::hex::encode(&hash.finalize()))
 }
 
+/// The hash of the direct-mapped `copy` that its image gives ([`SystemDisk::hash_of`]).
+fn hash_copy(copy: &MappedCopy<'_>) -> Result<String, Failure> {
+    if copy.disk.pieces_sha256.is_none() {
+        return hash_file(copy.path, Some(copy.disk.bytes));
+    }
+    match copy.disk.hash_of(copy.path, &mut |_| {}, &|| false) {
+        Ok(hash) => Ok(hash),
+        // Reading it from its start says what is wrong with the file, and whose fault that is.
+        Err(why) => {
+            hash_file(copy.path, Some(copy.disk.bytes))?;
+            Err(why.to_string().into())
+        }
+    }
+}
+
 /// Reads a disk through [`ReadAt`] as a stream, for the partition table reader.
 struct Stream<'a> {
     disk: &'a mut dyn ReadAt,
@@ -928,6 +943,11 @@ impl Verifier {
             }
             _ => return Err(account(image, failure)),
         };
+        // The one system disk of its image: nothing is left to make it from again, and what is
+        // wrong with it is told as it is.
+        if !image.system_disk.exists() {
+            return Err(account(image, failure));
+        }
         // The copy is the host's: whether the image it is made from passes decides whose the
         // failure is.
         let own = BootImage {
@@ -1091,9 +1111,14 @@ impl Verifier {
                         .into(),
                 );
             }
-            let key = format!("{}#first{}", identity(copy.path)?, copy.disk.bytes);
-            let actual = cache.get_or(key, || hash_file(copy.path, Some(copy.disk.bytes)))?;
-            if !actual.eq_ignore_ascii_case(&copy.disk.sha256) {
+            let what = if copy.disk.pieces_sha256.is_some() {
+                "pieces"
+            } else {
+                "first"
+            };
+            let key = format!("{}#{what}{}", identity(copy.path)?, copy.disk.bytes);
+            let actual = cache.get_or(key, || hash_copy(&copy))?;
+            if !actual.eq_ignore_ascii_case(copy.disk.hash()) {
                 return Err(
                     "the direct-mapped system disk does not have the SHA-256 image.json records"
                         .into(),

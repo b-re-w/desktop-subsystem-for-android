@@ -2,6 +2,7 @@
 #ifndef _ASM_HOSTED_OWN_H
 #define _ASM_HOSTED_OWN_H
 
+#include <linux/errno.h>
 #include <linux/types.h>
 
 /* Whether the bytes of the page at `page` are in a process's memory: see mm/own.c. */
@@ -9,6 +10,38 @@ bool hosted_page_elsewhere(const void *page);
 
 /* hosted_page_here() from where nothing may sleep: false when the host has no memory for it. */
 bool hosted_page_bring(const void *page);
+/* How often that had a piece made ready that was closed, or never was ready. */
+unsigned long hosted_pieces_again(void);
+
+/*
+ * Has the host copy the page at `from`, whose bytes are in the running process's memory, to the
+ * one at `to`, which is new and that process's own as well, where the task fills such pages.
+ * False when it does not, or the page is for something else: the caller copies then.
+ */
+bool hosted_page_filled(void *to, const void *from);
+
+/*
+ * Whether the bytes of the page at `page` went with the process that had them, which the host or its
+ * user can end at any time. hosted_page_elsewhere() says then that the page is not the kernel's, and
+ * what is in it is nothing it held, also after hosted_page_here(). A page of a file of hosted_data has
+ * its bytes in the host's file as well, and is lost until somebody fills it (hosted_data_again()).
+ * What a program had for itself is nowhere else: such a page, which the children of that program
+ * may still map, is lost until it is free, and who touches it or has the kernel read it is told.
+ */
+bool hosted_page_lost(const void *page);
+/* The page at `page` holds what it is to hold again. */
+void hosted_page_found(const void *page);
+/*
+ * The bytes of a program's own page are lost, and the kernel copies it to the page at `to`: when it
+ * moves the page, that one is lost in its place. False when it copies for another reason.
+ */
+bool hosted_page_lost_too(void *to);
+/* 0 when the page at `page`, which the caller holds, has its bytes, or has them again. May sleep. */
+int hosted_page_again(const void *page);
+
+/* Copies of a whole page where the bytes are, for copy_mc_to_kernel(): see mm/own.c. */
+bool hosted_page_copied(void *to, const void *from);
+void hosted_page_copied_from(const void *from);
 
 struct mm_struct;
 struct page;
@@ -23,16 +56,41 @@ void hosted_owners_give_back(struct scatterlist *list, unsigned int count);
 /* How many parts of the entries of who has a page the host holds memory for. */
 unsigned long hosted_owners_there(void);
 
+#ifdef CONFIG_HOSTED_X86_64
+/*
+ * For the kernel's code in a compartment (mm/queue_x86_64.c), of a page that its program has in its
+ * tables: whether nobody wrote to the page yet and the kernel's memory holds nothing there, and that it
+ * is the process's of the host's space `space` from here on, at `guest`. False when it is no such page.
+ */
+bool hosted_page_fresh(unsigned long at);
+bool hosted_page_goes(unsigned long at, unsigned long space, unsigned long guest);
+#endif
+
 #ifdef CONFIG_HOSTED_DATA
 /*
  * Whether the page at `page`, which a process maps or the caller holds, is one of the cache of a
  * file of hosted_data (fs/data.c): what is in it is for the processes that map it alone.
  */
 bool hosted_data_page(const void *page);
+/*
+ * Reads the page at `page`, which the caller holds and has not locked, from the host's file when
+ * its bytes are lost. May sleep. 0 when they are there, or when the page left the file.
+ */
+int hosted_data_again(const void *page);
+/* Puts them into the page at `to` instead. The caller may have the page at `page` locked. */
+int hosted_data_copy(void *to, const void *page);
 #else
 static inline bool hosted_data_page(const void *page)
 {
 	return false;
+}
+static inline int hosted_data_again(const void *page)
+{
+	return 0;
+}
+static inline int hosted_data_copy(void *to, const void *page)
+{
+	return -EIO;
 }
 #endif
 
@@ -47,6 +105,14 @@ void hosted_page_rest(const void *page);
  * `mm`: a page of a file's cache that `mm` maps as well has to be in the kernel's memory first.
  */
 bool hosted_page_elsewhere_for(const void *page, struct mm_struct *mm);
+
+/*
+ * Reads or writes (FOLL_WRITE) the `len` bytes from `address` on, no further than the end of that
+ * page, where the process of `mm` has them. How many that were: 0 where the page is not in a
+ * process's memory, or the kernel's own way (get_user_pages) is to say what is wrong with it.
+ */
+int hosted_remote_bytes(struct mm_struct *mm, unsigned long address, void *buf, int len,
+			unsigned int gup_flags);
 
 /* Lets go of the pieces of memory that held pages of `mm` alone, as it ends: see mm/own.c. */
 void hosted_own_pieces_end(struct mm_struct *mm);
@@ -66,5 +132,11 @@ void hosted_look_home_end(void);
  * a page of the process's never serves another while the driver may hold it. See mm/own.c.
  */
 int hosted_space_held(void);
+
+/*
+ * For the test of mm/away.c, in a kernel with CONFIG_HOSTED_TEST_MEMORY: the page, which the caller
+ * has, is a new one of a process's.
+ */
+void hosted_own_test_new(void *page);
 
 #endif

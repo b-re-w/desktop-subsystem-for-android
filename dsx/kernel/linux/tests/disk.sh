@@ -37,6 +37,12 @@ trap 'rm -rf "$files"' EXIT
 cp "$1" "$files/init"
 # The program that times the kernel's answers, which build.sh puts beside the test program.
 cp "$(dirname "$1")/cost" "$files/cost"
+# And the one that says whether its memory is where it asked for it (places.c).
+cp "$(dirname "$1")/places" "$files/places"
+# And the one that checks a checkpoint of /data (checkpoint.c).
+cp "$(dirname "$1")/checkpoint" "$files/checkpoint"
+# And the one whose threads another process stops, reads and lets go of (traced.c).
+cp "$(dirname "$1")/traced" "$files/traced"
 # Lines of eight bytes, each its own number: 80 pages of them.
 seq -f '%07g' 0 40959 > "$files/numbers.txt"
 mkdir "$files/inner"
@@ -75,7 +81,9 @@ mkfs.erofs -b4096 -Enoinline_data --chunksize=4096 -T0 --all-root "$2" "$files"
 
 rm "$files"/*
 printf 'from the host\n' > "$files/first.txt"
-(cd "$files" && printf 'first.txt\n' | cpio --quiet -o -H newc -R 0:0) > "$3"
+# The first programs of clean-end.sh, mounts.sh and plain.sh, which build.sh puts beside the test program too.
+cp "$(dirname "$1")/end" "$(dirname "$1")/mounts" "$(dirname "$1")/plain" "$files/"
+(cd "$files" && printf 'first.txt\nend\nmounts\nplain\n' | cpio --quiet -o -H newc -R 0:0) > "$3"
 
 if [ $# -ge 4 ]; then
   rm -f "$4"

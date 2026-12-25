@@ -2,7 +2,7 @@
 #![cfg(any(windows, target_os = "linux", target_os = "macos"))]
 
 use dsx_files::file_share::ninep::errno;
-use dsx_files::folder::{Folders, DIRECT, END, FILE, FOLDER, READ, WRITE};
+use dsx_files::folder::{Folders, DIRECT, END, FILE, FOLDER, OWN, READ, WRITE};
 use std::path::{Path, PathBuf};
 use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 
@@ -535,6 +535,75 @@ fn nfr9_the_holes_of_a_file_are_given_room_and_the_rest_stays() {
     assert!(bytes.iter().enumerate().all(is_as_it_was));
 }
 
+/// The kernel asks after a crash which parts of a file have no room yet.
+#[test]
+fn nfr9_the_holes_of_a_file_are_told() {
+    const MIB: u64 = 1 << 20;
+    let scratch = Scratch::new("holes");
+    let folders = scratch.folders();
+    let (open, _) = folders.open(0, b"/word.txt", READ | WRITE).unwrap();
+    folders.resize(open, 4 * MIB).unwrap();
+    folders.clear(open, 0, 4 * MIB).unwrap();
+    folders.write(open, MIB, &vec![7; MIB as usize]).unwrap();
+    folders.sync(open).unwrap();
+    // Not up to the end of the file, where APFS keeps a block.
+    assert_eq!(folders.hole(open, 0, 3 * MIB), Ok(0..MIB));
+    assert_eq!(folders.hole(open, MIB, 2 * MIB), Ok(2 * MIB..3 * MIB));
+    // Where all has room there is none: it is empty, at the end of what was asked about.
+    assert_eq!(folders.hole(open, MIB, MIB), Ok(2 * MIB..2 * MIB));
+    folders.write(open, 0, &vec![7; 4 * MIB as usize]).unwrap();
+    folders.sync(open).unwrap();
+    assert_eq!(folders.hole(open, 0, 4 * MIB), Ok(4 * MIB..4 * MIB));
+    // What is past the end of the file has none either.
+    assert_eq!(folders.hole(open, 0, 5 * MIB), Ok(4 * MIB..5 * MIB));
+    assert_eq!(folders.hole(open, 5 * MIB, MIB), Ok(5 * MIB..6 * MIB));
+}
+
+/// A file of the guest that is the host's as it is goes through the host's cache. What is there alone so far
+/// is no hole to be filled with zeros, and a cut gives its room back while the file is open.
+#[test]
+fn x_fr6_what_only_the_cache_has_of_a_file_stays_as_its_holes_are_filled() {
+    const MIB: u64 = 1 << 20;
+    let scratch = Scratch::new("cached");
+    let folders = scratch.folders();
+    let how = READ | WRITE | OWN;
+    let (open, _) = folders.open(0, b"/word.txt", how).unwrap();
+    folders.resize(open, 0).unwrap();
+    // As the kernel writes far past the end: any bytes, at any place.
+    folders.skip(open, 0, 4 * MIB, 3).unwrap();
+    assert_eq!(folders.write(open, 4 * MIB, b"end"), Ok(3));
+    assert_eq!(folders.about(open).unwrap().size, 4 * MIB + 3);
+    assert_eq!(folders.write(open, MIB + 10, b"word"), Ok(4));
+    folders.fill(open, MIB, 64 << 10).unwrap();
+    folders.fill(open, 4 * MIB, 3).unwrap();
+    let mut bytes = [1; 16];
+    assert_eq!(folders.read(open, MIB, &mut bytes), Ok(16));
+    assert_eq!(&bytes, b"\0\0\0\0\0\0\0\0\0\0word\0\0");
+    assert_eq!(folders.read(open, 4 * MIB, &mut bytes), Ok(3));
+    assert_eq!(&bytes[..3], b"end");
+    folders.sync(open).unwrap();
+    let path = scratch.0.join("shared/word.txt");
+    assert!(on_disk(&path) <= 512 << 10, "{}", on_disk(&path));
+    // The host has what was asked for, and nothing else: a program of it reads the file as it is.
+    assert_eq!(
+        std::fs::read(&path).unwrap()[MIB as usize + 10..][..4],
+        *b"word"
+    );
+    folders.resize(open, 0).unwrap();
+    let whole = vec![7; 4 * MIB as usize];
+    assert_eq!(folders.write(open, 0, &whole), Ok(whole.len()));
+    folders.sync(open).unwrap();
+    assert!(room_of(&path) >= 4 * MIB);
+    folders.resize(open, 5).unwrap();
+    folders.sync(open).unwrap();
+    assert!(room_of(&path) <= 64 << 10, "{}", room_of(&path));
+    assert_eq!(std::fs::read(&path).unwrap(), [7; 5]);
+    assert_eq!(
+        folders.open(0, b"/word.txt", READ | OWN),
+        Err(errno::EINVAL)
+    );
+}
+
 /// A page that begins where a direct write asks for it.
 #[repr(align(4096))]
 struct Page([u8; 4096]);
@@ -658,6 +727,61 @@ fn nfr9_only_a_file_with_something_left_out_is_one_with_holes() {
     assert!(has_holes());
     folders.sync(open).unwrap();
     assert!(on_disk(&path) <= 128 << 10);
+}
+
+/// The room on the disk that is the file's, also after its end.
+#[cfg(windows)]
+fn room_of(path: &Path) -> u64 {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FileStandardInfo, GetFileInformationByHandleEx, FILE_STANDARD_INFO,
+    };
+    let file = std::fs::File::open(path).unwrap();
+    let mut about = FILE_STANDARD_INFO::default();
+    // SAFETY: an open handle and a structure of the size given, which the call fills.
+    let known = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileStandardInfo,
+            (&raw mut about).cast(),
+            size_of::<FILE_STANDARD_INFO>() as u32,
+        )
+    };
+    assert_ne!(known, 0, "{}", std::io::Error::last_os_error());
+    about.AllocationSize as u64
+}
+
+#[cfg(not(windows))]
+fn room_of(path: &Path) -> u64 {
+    on_disk(path)
+}
+
+/// A program may keep a file open that it cut, and another write into the room meanwhile.
+#[test]
+fn nfr9_the_room_of_what_is_cut_off_comes_back_while_the_file_is_open() {
+    const LONG: u64 = 4 << 20;
+    let scratch = Scratch::new("cut");
+    let folders = scratch.folders();
+    let (open, _) = folders
+        .open(0, b"/word.txt", READ | WRITE | DIRECT)
+        .unwrap();
+    let path = scratch.0.join("shared/word.txt");
+    // Nothing is left of it, a page, and more than a piece.
+    for size in [0, 4096, 100 << 10] {
+        folders.resize(open, 0).unwrap();
+        for at in (0..LONG).step_by(4096) {
+            assert_eq!(folders.write(open, at, &Page([7; 4096]).0), Ok(4096));
+        }
+        folders.sync(open).unwrap();
+        assert!(room_of(&path) >= LONG);
+        folders.resize(open, size).unwrap();
+        folders.sync(open).unwrap();
+        let room = room_of(&path);
+        assert!(room <= size + (64 << 10), "{room} bytes for {size}");
+        let left = std::fs::read(&path).unwrap();
+        assert_eq!(left.len() as u64, size);
+        assert!(left.iter().all(|&byte| byte == 7));
+    }
 }
 
 #[test]

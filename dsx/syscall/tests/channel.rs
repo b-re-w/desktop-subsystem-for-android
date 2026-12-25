@@ -1,8 +1,8 @@
 //! A system call's way to the kernel's side of a channel and back.
 #![cfg(any(windows, target_os = "macos", target_os = "linux"))]
 
-use dsx_syscall::channel::STATE;
-use dsx_syscall::{Call, Channel, Reply, Request, DEBUG_PAIRS, KEYS};
+use dsx_syscall::channel::{FRAME, STATE};
+use dsx_syscall::{Call, Channel, Frame, Reply, Request, DEBUG_PAIRS, KEYS};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -276,6 +276,119 @@ fn fr49_a_thread_let_go_rings_for_each_request_however_soon_it_is_answered() {
     assert!(answered);
 }
 
+/// The kernel's side stays near a thread that runs on, and lets it go whenever something else wants it:
+/// at any moment of the thread's next request. Each request is found all the same, by the side that
+/// stayed or by the bell.
+#[cfg(target_os = "linux")]
+#[test]
+fn fr49_no_request_is_lost_as_the_kernels_side_stays_near_or_leaves() {
+    use dsx_syscall::channel::Stayed;
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    const ROUNDS: u64 = 100_000;
+    // SAFETY: plain values; the descriptor is this test's own until its end.
+    let bell = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) };
+    assert!(bell >= 0);
+    let channel = Arc::new(Channel::create(Channel::SPIN).unwrap());
+    // SAFETY: the bell is closed after the thread that asks has ended.
+    unsafe { channel.rings(bell as usize) };
+    let (wanted, over) = (
+        Arc::new(AtomicU64::new(0)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    let caller = {
+        let channel = channel.clone();
+        std::thread::spawn(move || (0..ROUNDS).all(|number| channel.call(call(number)).is_some()))
+    };
+    // Something else wants the kernel's side again and again.
+    let other = {
+        let (channel, wanted, over) = (channel.clone(), wanted.clone(), over.clone());
+        std::thread::spawn(move || {
+            while !over.load(Ordering::Relaxed) {
+                wanted.store(1, Ordering::SeqCst);
+                channel.break_off();
+                (0..200).for_each(|_| std::hint::spin_loop());
+            }
+        })
+    };
+    assert!(matches!(channel.next(), Some(Request::Syscall(_))));
+    let (mut lost, mut left) = (None, 0u64);
+    for number in 1..ROUNDS {
+        channel.reply_near(Reply::Return(number));
+        let mut asked = false;
+        while !asked {
+            match channel.stay(|| wanted.swap(0, Ordering::SeqCst) != 0) {
+                Stayed::Asked => asked = true,
+                Stayed::Waits => unreachable!("the thread makes no call of the host's"),
+                // Every other time it comes back to the thread.
+                Stayed::Broken if number % 2 == 0 => {}
+                Stayed::Broken => {
+                    asked = !channel.go();
+                    if !asked {
+                        left += 1;
+                        break;
+                    }
+                }
+            }
+        }
+        while !channel.asked() {
+            let mut waits = libc::pollfd {
+                fd: bell,
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: one entry, which lives for the call.
+            let rung = unsafe { libc::poll(&mut waits, 1, 10_000) };
+            let mut count = 0u64;
+            // SAFETY: the eight bytes live for the call, which does not wait.
+            unsafe { libc::read(bell, std::ptr::from_mut(&mut count).cast(), 8) };
+            if rung == 0 {
+                lost = Some(number);
+                break;
+            }
+        }
+        if lost.is_some() {
+            break;
+        }
+        assert!(matches!(channel.next(), Some(Request::Syscall(_))));
+    }
+    match lost {
+        Some(_) => channel.close(),
+        None => channel.reply(Reply::Return(0)),
+    }
+    let answered = caller.join().unwrap();
+    over.store(true, Ordering::Relaxed);
+    other.join().unwrap();
+    // SAFETY: nobody rings it any more.
+    unsafe { libc::close(bell) };
+    assert_eq!(lost, None, "this request was not found");
+    assert!(answered);
+    assert!(left > 0, "the kernel's side never left");
+}
+
+/// A thread that waits in a call of the host's is not stayed with: the kernel's side hears of it.
+#[test]
+fn fr49_the_kernels_side_leaves_a_thread_that_waits_in_the_host() {
+    use dsx_syscall::channel::Stayed;
+    let channel = Arc::new(Channel::create(Channel::SPIN).unwrap());
+    let caller = {
+        let channel = channel.clone();
+        std::thread::spawn(move || {
+            assert!(channel.call(call(1)).is_some());
+            // The kernel's side sleeps by now, or finds it before it does.
+            std::thread::sleep(Duration::from_millis(20));
+            channel.waits_in(&call(7), 0x1000);
+        })
+    };
+    assert!(matches!(channel.next(), Some(Request::Syscall(_))));
+    channel.reply_near(Reply::Return(0));
+    assert_eq!(channel.stay(|| false), Stayed::Waits);
+    assert_eq!(
+        channel.waiting().map(|(call, at)| (call.number, at)),
+        Some((7, 0x1000))
+    );
+    caller.join().unwrap();
+}
+
 /// What a thread that was let go ran is what its own clock says: its own code, and neither its sleep
 /// nor its wait for the answer. What the host's kernel did for it is told apart from its own code.
 #[cfg(target_os = "linux")]
@@ -352,6 +465,36 @@ fn fr48_a_thread_let_go_says_how_long_it_ran() {
     // The host shares it out by its ticks, of which there are some in each stretch.
     assert!(ran[1][0] > ran[1][1], "{ran:?}");
     assert!(ran[3][1] > ran[3][0], "{ran:?}");
+}
+
+/// On every host, also where a thread is let go only to do something for the kernel: what it ran
+/// before is not counted as what it ran since.
+#[test]
+fn fr48_a_thread_let_go_counts_nothing_of_what_it_ran_before() {
+    const BEFORE: Duration = Duration::from_millis(400);
+    let channel = Arc::new(Channel::create(Channel::SPIN).unwrap());
+    let caller = std::thread::spawn({
+        let channel = channel.clone();
+        move || {
+            let began = std::time::Instant::now();
+            while began.elapsed() < BEFORE {
+                std::hint::spin_loop();
+            }
+            assert!(channel.call(call(1)).is_some());
+            assert!(channel.call(call(2)).is_some());
+        }
+    });
+    assert!(matches!(channel.next(), Some(Request::Syscall(_))));
+    channel.let_go(Reply::Return(0));
+    while !channel.asked() {
+        std::thread::yield_now();
+    }
+    assert!(matches!(channel.next_asked(), Some(Request::Syscall(_))));
+    let ran = Duration::from_nanos(channel.ran().iter().sum());
+    channel.reply(Reply::Return(0));
+    caller.join().unwrap();
+    // It only asked again. Windows counts by its ticks, of 16 ms.
+    assert!(ran < BEFORE / 4, "{ran:?}");
 }
 
 /// What a thread that was let go ran can be asked while it runs on and asks for nothing. Asking
@@ -463,7 +606,17 @@ fn nfr4_a_thread_counts_where_the_time_of_its_requests_went() {
     assert!(sum(calls(Sum::TakerWoken)) >= 1);
     assert_eq!(sum(calls(Sum::Waits)), 1);
     assert!(sum(calls(Sum::Waited)) >= 29_000_000);
+    // Each answer is in one place by its length, and 30 ms are past the last bound but one.
+    assert_eq!(
+        counts.lengths.map(|kind| kind.iter().sum::<u64>()),
+        [2, 1, 0]
+    );
+    assert_eq!(counts.lengths[0][15], 1);
     assert!(sum(calls(Sum::ThreadWoken)) >= 1);
+    // The one that waited was not answered soon, and nothing was asked soon after its answer
+    // without being counted among those whose taker slept.
+    assert!(sum(calls(Sum::ThreadSoon)) < sum(calls(Sum::Asked)));
+    assert!(sum(touches(Sum::TakerSoon)) <= sum(touches(Sum::TakerWoken)));
     assert_eq!(counts.work(Work::Ran), 5);
     assert_eq!(counts.guest_thread, 4321);
     assert_eq!(counts.numbers[&gettid].0, 1);
@@ -487,4 +640,39 @@ fn fr48_a_threads_extended_state_goes_through_its_channel_whole() {
     for more in [STATE as u64 + 1, u64::MAX] {
         assert_eq!(channel.state_left(more), None);
     }
+}
+
+#[test]
+fn nfr4_registers_left_beside_a_request_are_there_until_it_is_answered() {
+    let channel = Arc::new(Channel::create(Channel::SPIN).unwrap());
+    let there = channel.clone();
+    let frame: Frame = std::array::from_fn(|index| index as u64 * 3 + 1);
+    let thread = std::thread::spawn(move || {
+        there.leave_frame(&frame);
+        assert_eq!(there.call(call(1)), Some(0));
+        // The next one leaves none.
+        assert_eq!(there.call(call(2)), Some(0));
+    });
+    for left in [Some(frame), None] {
+        assert!(matches!(channel.next(), Some(Request::Syscall(_))));
+        assert_eq!(channel.frame_left(), left);
+        // As often as it is asked.
+        assert_eq!(channel.frame_left(), left);
+        channel.answer(0);
+    }
+    thread.join().unwrap();
+}
+
+#[test]
+fn nfr5_a_request_is_told_by_what_it_carries_only_where_that_is_short() {
+    assert_eq!(Request::Applied.told(), "Applied");
+    assert_eq!(Request::Done(7).told(), "Done(7)");
+    assert_eq!(Request::Frame([0x1234_5678; FRAME]).told(), "Frame");
+    let call = Call {
+        number: 202,
+        arguments: [0x5000; 6],
+        next: 0x4000,
+    };
+    assert_eq!(Request::Syscall(call).told(), "Syscall");
+    assert_eq!(Reply::Host(call).name(), "Host");
 }

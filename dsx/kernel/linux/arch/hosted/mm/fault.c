@@ -8,6 +8,7 @@
 #include <linux/uaccess.h>
 
 #include <asm/host.h>
+#include <asm/spent.h>
 #include <asm/tlbflush.h>
 
 int hosted_user_fault(unsigned long address, unsigned int access, bool own)
@@ -15,10 +16,13 @@ int hosted_user_fault(unsigned long address, unsigned int access, bool own)
 	struct mm_struct *mm = current->mm;
 	unsigned int flags = FAULT_FLAG_ALLOW_RETRY | FAULT_FLAG_KILLABLE;
 	vm_flags_t needs = VM_READ | VM_WRITE | VM_EXEC;
+	struct hosted_mapped mapped = { .start = ULONG_MAX };
 	struct vm_area_struct *vma;
-	bool unused, attached;
+	bool unused, attached, told;
 	vm_fault_t fault;
-	int error = -EFAULT;
+	int error = -EFAULT, again;
+	vm_fault_t major = 0;
+	pte_t before;
 
 	if (!mm || faulthandler_disabled())
 		return -EFAULT;
@@ -51,12 +55,39 @@ int hosted_user_fault(unsigned long address, unsigned int access, bool own)
 			break;
 		unused = hosted_page_unused(mm, address);
 		attached = hosted_page_attached(mm, address, access);
+		before = hosted_page_entry(mm, address);
 		current->thread.leaves_large = own && vma_is_anonymous(vma) &&
 					      hosted_host->page_owners;
+		current->thread.touched = address & PAGE_MASK;
+		current->thread.touched_told = false;
+		/* A fault that reads a page of a file has the kernel map those around it as well. */
+		mapped.around = !(access & HOSTED_ACCESS_WRITE) && vma->vm_ops &&
+				vma->vm_ops->map_pages;
+		current->thread.mapped = &mapped;
 		fault = handle_mm_fault(vma, address, flags, NULL);
+		current->thread.mapped = NULL;
+		/*
+		 * The host is told once the lock of the table is free, so that no other thread waits for the
+		 * host's call to touch a page near this one. What a fault entered that is tried again is told
+		 * of with the rest, and one that is over without the lock of the address space takes it.
+		 */
+		if (fault & VM_FAULT_COMPLETED && mapped.start < mapped.end) {
+			mmap_read_lock(mm);
+			hosted_space_mapped(mm, &mapped);
+			mmap_read_unlock(mm);
+		} else if (!(fault & (VM_FAULT_COMPLETED | VM_FAULT_RETRY))) {
+			hosted_space_mapped(mm, &mapped);
+		}
+		current->thread.touched = 0;
+		told = current->thread.touched_told;
 		current->thread.leaves_large = false;
-		if (fault & VM_FAULT_COMPLETED)
+		/* What had to be read may be there as the page is asked for once more. */
+		major |= fault & VM_FAULT_MAJOR;
+		if (fault & VM_FAULT_COMPLETED) {
+			if (own)
+				hosted_spent_touched(before, before, false, false, fault);
 			return 0;
+		}
 		if (fault & VM_FAULT_RETRY) {
 			/* The lock is gone; the page is asked for once more. */
 			if (fatal_signal_pending(current))
@@ -76,6 +107,10 @@ int hosted_user_fault(unsigned long address, unsigned int access, bool own)
 				error = -EIO;
 			break;
 		}
+		if (own)
+			hosted_spent_touched(before, hosted_page_entry(mm, address),
+					     vma_is_anonymous(vma), access & HOSTED_ACCESS_WRITE,
+					     fault | major);
 		/*
 		 * The kernel does nothing more for a page its tables already held, so what is
 		 * attached is brought in step here whatever it did. Pages around it that the tables
@@ -85,9 +120,20 @@ int hosted_user_fault(unsigned long address, unsigned int access, bool own)
 		if (unused || ((attached || (access & HOSTED_ACCESS_WRITE) ||
 				!hosted_space_shown(vma, address)) &&
 			       !hosted_space_given(vma, address)))
-			hosted_space_around(vma, address);
-		hosted_space_check_back(vma, address);
+			hosted_space_around(vma, address,
+					    told && hosted_page_attached(mm, address, access));
+		if (access & HOSTED_ACCESS_WRITE)
+			hosted_space_alone(vma, address);
+		/*
+		 * A page that the tables held may be one whose bytes went with another process, as with
+		 * the one this was forked from. The host shows it to nobody before it is read again.
+		 */
+		again = unused || attached ? hosted_user_page_again(address) : 0;
+		if (again > 0)
+			hosted_space_sync(mm, address & PAGE_MASK, (address & PAGE_MASK) + PAGE_SIZE);
 		mmap_read_unlock(mm);
+		if (again < 0)
+			return again == -ENOMEM ? again : -EIO;
 		/*
 		 * A page that was attached already is touched in vain when another thread had
 		 * it attached just now, and also when the host cannot read it: it is a file's,

@@ -54,6 +54,9 @@ pub mod bluetooth;
 pub mod boundaries;
 pub mod camera;
 pub mod clipboard;
+#[cfg(windows)]
+#[path = "clipboard_window.mingw.rs"]
+pub mod clipboard_window;
 // The user's privacy switches for a device, which Windows keeps in the registry.
 #[cfg(windows)]
 #[path = "capability_access.mingw.rs"]
@@ -85,5 +88,7 @@ pub mod video;
 pub mod video_keyframe;
 pub mod video_layout;
 pub mod video_nal;
+#[cfg(any(test, feature = "pattern-video"))]
+pub mod video_pattern;
 pub mod video_restore;
 pub mod video_slots;

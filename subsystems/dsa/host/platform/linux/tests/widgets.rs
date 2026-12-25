@@ -1,5 +1,5 @@
-//! A desktop widget placed on the real Android image, end to end: the service boots the image
-//! under crosvm, a client places the digital clock widget through the local API, and the
+//! A desktop widget placed on the real Android image, end to end: on the Android that runs
+//! ([`boot_check::host`]) a client places the digital clock widget through the local API, and the
 //! widget's pictures reach the client. The clock app asks how its digital clock should look
 //! before the widget is placed, so the client answers that setup as a user would: it reads the
 //! setup window's accessibility tree and presses the see-through choice. Then it installs the
@@ -8,11 +8,7 @@
 //! open as the probe's own focused task window on the desktop, not in a task the host has no
 //! window for, and its answer must decide whether the widget is placed.
 //!
-//! Runs when CI gives it what it needs: `DSA_CROSVM` names the crosvm to run,
-//! `DSA_WIDGET_TEST_IMAGE` the image folder built from the commit under test,
-//! `DSA_WIDGET_TEST_KERNEL` the kernel to boot it with when the folder carries none, and
-//! `DSA_WIDGET_PROBE` the widget probe's APK. It needs `/dev/kvm` and `/dev/vhost-vsock`, and
-//! is skipped without them.
+//! `DSA_WIDGET_PROBE` names the widget probe's APK.
 //!
 //! The agent's unit tests run against fakes of Android's widget host, so they cannot catch a
 //! widget that Android's own classes fail to draw. This test can: it fails when no picture
@@ -22,18 +18,15 @@
 
 mod boot_check;
 
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use boot_check::{lock, Process as Service, Watchdog};
+use boot_check::host::Booted;
+use boot_check::lock;
 
 use dsa_host_core::accessibility::{ActionRequest, GuestAccessibility, NodeAction, Tree};
 use dsa_host_core::android_api::AndroidClient;
 use dsa_host_core::apk_info::inflate::inflate;
-use dsa_host_core::guest_log::LogFilter;
 use dsa_host_core::host_api::{HostApiClient, UNTIL_CLOSED};
 use dsa_host_core::tasks::{Task, TaskEvent};
 use dsa_host_core::widgets::{Widget, WidgetEvent, WidgetFrame};
@@ -49,48 +42,16 @@ const CLOCK_APP: &str = "com.android.deskclock";
 const CLOCK_SEE_THROUGH: &str = "com.android.deskclock:id/preview_transparent";
 /// What the clock's setup takes, from asking for the widget to its placement.
 const CLOCK_SETUP: Duration = Duration::from_secs(120);
-/// The whole test, boot included, stays under thirteen minutes.
-const BUDGET: Duration = Duration::from_secs(750);
+/// The whole check stays under nine minutes.
+const BUDGET: Duration = Duration::from_secs(540);
 /// The widget probe's package.
 const PROBE: &str = "io.github.thisisthepy.dsa.widgetprobe";
-/// What the probe's widgets take, from its install to the last widget placed.
-const SETUPS: Duration = Duration::from_secs(180);
 /// A setup's window shows this soon after its widget is asked for.
 const SETUP_WINDOW: Duration = Duration::from_secs(60);
 /// The first picture comes this soon after the widget is placed.
 const FIRST_FRAME: Duration = Duration::from_secs(60);
 /// A clock that shows minutes draws a new picture within this long.
 const NEXT_FRAME: Duration = Duration::from_secs(80);
-/// How long past its budget the test may run before it stops everything it started and
-/// ends: well inside the job step's 12 minutes, so the step never kills it with its VM still
-/// running.
-const OVERRUN: Duration = Duration::from_secs(45);
-
-fn scratch() -> PathBuf {
-    // Short: the service's socket goes inside, and a socket's path has at most 107 bytes.
-    let dir = std::env::temp_dir().join(format!("widget-test-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
-
-/// Fails the test with what the service printed and the guest log's last lines.
-fn fail(why: String, service: &Service, log: &Mutex<Vec<String>>) -> ! {
-    // The lock is let go before the panic, so the thread that reads the guest log is not
-    // left with a poisoned lock and does not panic on top of this failure.
-    let tail = {
-        let log = lock(log);
-        let _ = std::fs::write(service.log.with_file_name("guest.log"), log.join("\n"));
-        log[log.len().saturating_sub(200)..].join("\n")
-    };
-    let path = service.log.with_file_name("compositor.log");
-    let compositor = std::fs::read_to_string(path).unwrap_or_default();
-    panic!(
-        "{why}\n--- the service's output ---\n{}\n--- the window manager's output ---\n{compositor}\n--- the guest log's last lines ---\n{tail}",
-        service.log(),
-    )
-}
-
 fn client(socket: &Path, wait: Duration) -> HostApiClient {
     boot_check::client(socket, "widget-test", wait)
 }
@@ -421,7 +382,8 @@ fn place_with_setup(socket: &Path, provider: &str) -> (Result<Widget, String>, S
 }
 
 /// Why the probe's widgets were not placed as their setups answer; Ok when they were.
-fn check_setups(socket: &Path, probe: &Path) -> Result<(), String> {
+fn check_setups(booted: &Booted, probe: &Path) -> Result<(), String> {
+    let socket = &booted.socket;
     let apk = std::fs::read(probe).map_err(|e| format!("reading {}: {e}", probe.display()))?;
     let outcome = client(socket, Duration::from_secs(10))
         .install_apk("dsa-widget-probe.apk", apk.len() as u64, &mut &apk[..])
@@ -431,20 +393,14 @@ fn check_setups(socket: &Path, probe: &Path) -> Result<(), String> {
             "Android did not install the widget probe: {outcome:?}"
         ));
     }
-    // The gallery lists a new app's widgets a moment after it is installed.
-    let until = Instant::now() + Duration::from_secs(30);
-    let offered = loop {
-        let offered: Vec<_> = client(socket, Duration::from_secs(10))
-            .widget_providers()
-            .map_err(|e| format!("listing the widgets: {e}"))?
-            .into_iter()
-            .filter(|p| p.package_name == PROBE)
-            .collect();
-        if offered.len() >= 4 || Instant::now() >= until {
-            break offered;
-        }
-        std::thread::sleep(Duration::from_secs(1));
-    };
+    // Android's widget service hears of the new app as every other program does.
+    booted.broadcasts_are_handled(Duration::from_secs(60))?;
+    let offered: Vec<_> = client(socket, Duration::from_secs(10))
+        .widget_providers()
+        .map_err(|e| format!("listing the widgets: {e}"))?
+        .into_iter()
+        .filter(|p| p.package_name == PROBE)
+        .collect();
     let find = |class: &str| {
         offered
             .iter()
@@ -759,115 +715,27 @@ fn fr12_the_clock_setup_is_answered_with_its_see_through_choice() {
 
 #[test]
 fn fr12_a_placed_clock_widget_draws_on_the_real_image_and_ticks() {
-    let (Some(crosvm), Some(image)) = (
-        std::env::var_os("DSA_CROSVM").map(PathBuf::from),
-        std::env::var_os("DSA_WIDGET_TEST_IMAGE").map(PathBuf::from),
-    ) else {
-        eprintln!("skipped: DSA_CROSVM and DSA_WIDGET_TEST_IMAGE name no crosvm and image");
+    let Some(booted) = Booted::attach("widgets", BUDGET) else {
         return;
     };
-    let kernel = std::env::var_os("DSA_WIDGET_TEST_KERNEL").map(PathBuf::from);
     let probe = std::env::var_os("DSA_WIDGET_PROBE")
         .map(PathBuf::from)
         .filter(|apk| apk.is_file())
         .expect(
             "DSA_WIDGET_PROBE names no widget probe APK (subsystems/dsa/guest/widget-probe/build.sh), so no widget with a setup can be placed",
         );
-    let started = Instant::now();
-    let deadline = started + BUDGET;
-    let _watchdog = Watchdog::start("the widget boot check", BUDGET + OVERRUN);
-    let dir = scratch();
-    let socket = dir.join("host.sock");
-    let config = dir.join("dsa-hostd.json");
-    let settings = serde_json::json!({
-        "image_dir": image,
-        "kernel": kernel,
-        "crosvm": crosvm,
-        "socket": socket,
-        "machine_dir": dir.join("machine"),
-        "network": false,
-        "memory_mb": 4096,
-        "processors": 2,
-        "data_disk_size_gb": 8,
-    });
-    std::fs::write(&config, settings.to_string()).unwrap();
-    let service = Service::spawn(
-        Command::new(env!("CARGO_BIN_EXE_dsa-linux-hostd"))
-            .arg("--config")
-            .arg(&config),
-        dir.join("hostd.log"),
-    );
-    // Android's renderer (dsa-gfx) is started by the window manager, which shows Android in
-    // the desktop session the job runs (a headless Wayland compositor): without it Android
-    // never finishes booting.
-    let _compositor = Service::spawn(
-        Command::new(env!("CARGO_BIN_EXE_dsa-compositor")).env("DSA_SOCKET", &socket),
-        dir.join("compositor.log"),
-    );
-    // The user's devices for Android (sound, sensors, location), as the desktop session runs
-    // them.
-    let _devices = Service::spawn(
-        Command::new(env!("CARGO_BIN_EXE_dsa-devices"))
-            .arg("--socket")
-            .arg(&socket),
-        dir.join("devices.log"),
-    );
-    let mut first = client(&socket, Duration::from_secs(30));
-    // The guest log, read from the start of the boot: Android sends it only while something
-    // reads it, and a boot that fails says why in it.
-    let log: Arc<Mutex<Vec<String>>> = Arc::default();
-    {
-        let reader = client(&socket, Duration::from_secs(10))
-            .watch_log(&LogFilter::default(), false)
-            .expect("reading the guest log");
-        let log = Arc::clone(&log);
-        std::thread::spawn(move || {
-            let mut reader = reader;
-            loop {
-                match reader.next(Duration::from_secs(5)) {
-                    Ok(Some(batch)) => {
-                        let mut log = lock(&log);
-                        for entry in batch.entries {
-                            log.push(entry.threadtime());
-                        }
-                    }
-                    Ok(None) => {}
-                    Err(_) => return,
-                }
-            }
-        });
-    }
-    let boot = deadline
-        .saturating_duration_since(Instant::now())
-        .saturating_sub(CLOCK_SETUP + FIRST_FRAME + NEXT_FRAME + SETUPS);
-    let ready = first.ensure_running(
-        boot,
-        || client(&socket, Duration::from_secs(10)).watch_status(),
-        |state| {
-            eprintln!("{} s: Android is {state:?}", started.elapsed().as_secs());
-        },
-    );
-    if let Err(why) = ready {
-        fail(
-            format!("Android did not become ready: {why}"),
-            &service,
-            &log,
-        );
-    }
-    eprintln!(
-        "Android was ready {} s after the start",
-        started.elapsed().as_secs()
-    );
-    let mut watch = client(&socket, Duration::from_secs(10))
+    let started = booted.started;
+    let (socket, dir) = (&booted.socket, &booted.dir);
+    let mut watch = client(socket, Duration::from_secs(10))
         .watch_widgets()
         .expect("watching the widgets");
     let placed = started.elapsed();
-    let widget = match place_clock(&socket) {
+    let widget = match place_clock(socket) {
         Ok(widget) => widget,
-        Err(why) => fail(format!("placing {CLOCK} failed: {why}"), &service, &log),
+        Err(why) => booted.fail(format!("placing {CLOCK} failed: {why}")),
     };
     let id = widget.widget_id;
-    eprintln!("placed widget {id} {} s after the start", placed.as_secs());
+    eprintln!("placed widget {id} {} s into the check", placed.as_secs());
 
     // The first picture, then one that differs from it as the minute turns.
     let mut pictures: Vec<WidgetFrame> = Vec::new();
@@ -886,36 +754,29 @@ fn fr12_a_placed_clock_widget_draws_on_the_real_image_and_ticks() {
                     NEXT_FRAME.as_secs()
                 )
             };
-            fail(why, &service, &log);
+            booted.fail(why);
         }
         match watch.next(until - now) {
             Ok(Some(WidgetEvent::Frame(frame))) if frame.widget_id == id => {
                 if let Some(why) = blank(&frame) {
-                    fail(
-                        format!(
-                            "widget {id} sent a blank {}x{} picture: {why}",
-                            frame.width, frame.height
-                        ),
-                        &service,
-                        &log,
-                    );
+                    booted.fail(format!(
+                        "widget {id} sent a blank {}x{} picture: {why}",
+                        frame.width, frame.height
+                    ));
                 }
                 if let Some(why) = opaque_everywhere(&frame) {
                     let _ = std::fs::write(dir.join("opaque.png"), &frame.png);
-                    fail(
+                    booted.fail(
                         format!(
                             "widget {id} sent a {}x{} picture with no see-through pixel, so the clock covers the wallpaper: {why}",
                             frame.width, frame.height
-                        ),
-                        &service,
-                        &log,
-                    );
+                        ));
                 }
                 if pictures.last().is_some_and(|last| last.png == frame.png) {
                     continue;
                 }
                 eprintln!(
-                    "widget {id}: a {}x{} picture of {} bytes {} s after the start",
+                    "widget {id}: a {}x{} picture of {} bytes {} s into the check",
                     frame.width,
                     frame.height,
                     frame.png.len(),
@@ -928,47 +789,45 @@ fn fr12_a_placed_clock_widget_draws_on_the_real_image_and_ticks() {
                 pictures.push(frame);
             }
             Ok(_) => {}
-            Err(why) => fail(
-                format!("the watch on the widgets ended: {why}"),
-                &service,
-                &log,
-            ),
+            Err(why) => booted.fail(format!("the watch on the widgets ended: {why}")),
         }
     }
 
     // The widgets that need a setup.
     let setups = Instant::now();
-    if let Err(why) = check_setups(&socket, &probe) {
-        fail(why, &service, &log);
+    if let Err(why) = check_setups(&booted, &probe) {
+        booted.fail(why);
     }
     eprintln!(
         "the probe's widgets were set up in {} s",
         setups.elapsed().as_secs()
     );
 
-    // Records take a moment to come from the guest.
-    std::thread::sleep(Duration::from_secs(3));
-    let lines = lock(&log).clone();
+    if let Err(why) = booted.log_is_complete() {
+        booted.fail(why);
+    }
+    let lines = lock(&booted.log).clone();
     let bad: Vec<&String> = lines
         .iter()
         .filter(|line| drawing_failed(line) || line.contains("null listener"))
         .collect();
     if !bad.is_empty() {
         let bad: Vec<&str> = bad.iter().map(|s| s.as_str()).collect();
-        fail(
-            format!("the guest log says the widget failed:\n{}", bad.join("\n")),
-            &service,
-            &log,
-        );
+        booted.fail(format!(
+            "the guest log says the widget failed:\n{}",
+            bad.join("\n")
+        ));
     }
-    let _ = first.stop();
-    drop(service);
-    let mut report = std::io::stderr();
-    let _ = writeln!(
-        report,
-        "the widget test took {} s; the guest logged {} lines",
+    // Nothing of this check draws on the desktop while the next ones run.
+    let mut api = client(socket, Duration::from_secs(10));
+    let (placed, _) = api.widgets().expect("listing the placed widgets");
+    for widget in placed {
+        api.remove_widget(widget.widget_id)
+            .expect("removing a placed widget");
+    }
+    eprintln!(
+        "the widget check took {} s; Android logged {} lines",
         started.elapsed().as_secs(),
         lines.len()
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }

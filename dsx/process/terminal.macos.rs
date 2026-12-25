@@ -187,12 +187,21 @@ pub fn remove_in(folder: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::terminal::profile;
+    use crate::terminal::{profile, NameBegins};
 
     #[test]
     fn fr46_the_profiles_written_are_the_ones_a_menu_offers() {
         let folder = std::env::temp_dir().join(format!("dsx-terminal-{}", std::process::id()));
-        let of = |label: &str| profile("DSL", label, vec!["dsl".into()], "", "~");
+        let of = |label: &str| {
+            profile(
+                NameBegins::Product,
+                "DSL",
+                label,
+                vec!["dsl".into()],
+                "",
+                "~",
+            )
+        };
         write_in(&folder, &[of("Ubuntu 24"), of("Ubuntu 26")]).unwrap();
         let names = |folder: &Path| -> Vec<String> {
             written_in(folder)
@@ -211,7 +220,16 @@ mod tests {
     #[test]
     fn fr46_terminal_is_given_a_profile_once_and_opens_a_window_each_time() {
         let folder = std::env::temp_dir().join(format!("dsx-terminal-once-{}", std::process::id()));
-        let of = |label: &str| profile("DSL", label, vec!["dsl".into(), "shell".into()], "", "~");
+        let of = |label: &str| {
+            profile(
+                NameBegins::Product,
+                "DSL",
+                label,
+                vec!["dsl".into(), "shell".into()],
+                "",
+                "~",
+            )
+        };
         let ubuntu = of("Ubuntu 26");
         let files = write_in(&folder, std::slice::from_ref(&ubuntu)).unwrap();
         let settings = |name: &str| format!("<dict>\n<key>{name}</key>\n<dict/>\n</dict>");
@@ -240,6 +258,7 @@ mod tests {
     #[test]
     fn fr46_a_terminal_profile_runs_the_shell_command() {
         let p = profile(
+            NameBegins::Product,
             "DSL",
             "Ubuntu",
             vec![

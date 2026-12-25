@@ -17,8 +17,9 @@
 //!
 //! A sandbox's profile stays as it was when the program started. A folder the container is let
 //! into after that is given as the host's own extension of a sandbox: this process has the host
-//! make one, and hands its words to the program on a pipe that only the two have
-//! ([`Admission`]). The program takes the extension on, and lets go of it when told to, so the
+//! make one, and hands its words to the program over a socket that only the two have
+//! ([`Admission`]). A folder below the one whose folders come and go ([`Container::comes_and_goes`])
+//! is given so from the start, as what the profile says could not be taken back. The program takes the extension on, and lets go of it when told to, so the
 //! folders a user shares and stops sharing are open to it only meanwhile. Only the program
 //! itself can let go of one, and what it holds open of the folder stays open. The programs it
 //! starts do not get the extension: the kernel's process opens every file of the host's itself.
@@ -68,26 +69,80 @@ const READS: &CStr = c"com.apple.app-sandbox.read";
 const WRITES: &CStr = c"com.apple.app-sandbox.read-write";
 
 /// The environment's word to a program started in a container of the descriptor it is told on
-/// what it is let into and out of from then on.
+/// what it is let into and out of from then on, and of how many words there it waits for before
+/// anything else: `<descriptor>:<words>`.
 const TOLD: &str = "DSX_CONTAINED_TOLD";
 
-/// This process's side of telling a running program what it is let into: a pipe the program
-/// alone reads.
+/// What the program answers to a word once it has done what it says, or the host did not let it.
+const DONE: u8 = b'.';
+const REFUSED: u8 = b'!';
+
+/// This process's side of telling a running program what it is let into: a socket whose other end
+/// the program alone has.
 struct Admission {
-    pipe: Mutex<File>,
+    socket: Mutex<Telling>,
     /// What its profile lets it into, which it stays in until it ends.
     profile: Vec<PathBuf>,
 }
 
+struct Telling {
+    socket: File,
+    /// How many words are not answered yet, as far as was looked.
+    unanswered: usize,
+}
+
+impl Telling {
+    /// Takes the answers that came, or with `wait` all that are to come: what the last one says.
+    fn answers(&mut self, wait: bool) -> Result<Option<u8>> {
+        let mut last = None;
+        let mut bytes = [0u8; 64];
+        while self.unanswered > 0 {
+            // SAFETY: this frame's own bytes, and a socket that is kept.
+            let read = unsafe {
+                libc::recv(
+                    self.socket.as_raw_fd(),
+                    bytes.as_mut_ptr().cast(),
+                    bytes.len(),
+                    if wait { 0 } else { libc::MSG_DONTWAIT },
+                )
+            };
+            match read {
+                1.. => {
+                    last = Some(bytes[read as usize - 1]);
+                    self.unanswered = self.unanswered.saturating_sub(read as usize);
+                }
+                0 => return Err(ErrorKind::BrokenPipe.into()),
+                _ => match Error::last_os_error() {
+                    why if why.kind() == ErrorKind::Interrupted => {}
+                    why if why.kind() == ErrorKind::WouldBlock => break,
+                    why => return Err(why),
+                },
+            }
+        }
+        Ok(last)
+    }
+}
+
 impl Admission {
-    /// Writes one word: what to do, a folder, and the host's words for it.
-    fn say(&self, what: u8, folder: &Path, words: &[u8]) -> Result<()> {
+    /// Writes one word: what to do, a folder, and the host's words for it. With `wait` it is done
+    /// when this returns.
+    fn say(&self, what: u8, folder: &Path, words: &[u8], wait: bool) -> Result<()> {
         let word = word(what, folder.as_os_str().as_bytes(), words);
-        let mut pipe = held(&self.pipe);
-        pipe.write_all(&word)
+        let mut telling = held(&self.socket);
+        // Nobody waited for these, and they are not to fill the socket.
+        telling.answers(false)?;
+        telling.socket.write_all(&word)?;
+        telling.unanswered += 1;
+        if wait && telling.answers(true)? == Some(REFUSED) {
+            return Err(Error::new(
+                ErrorKind::PermissionDenied,
+                "the host did not let the program into the folder",
+            ));
+        }
+        Ok(())
     }
 
-    fn let_in(&self, folder: &Path, right: Right) -> Result<()> {
+    fn let_in(&self, folder: &Path, right: Right, wait: bool) -> Result<()> {
         let class = match right {
             Right::None if self.profile.iter().any(|known| known == folder) => {
                 return Err(Error::new(
@@ -95,7 +150,7 @@ impl Admission {
                     "the program was started with the folder, which stays open to it until it ends",
                 ));
             }
-            Right::None => return self.say(OUT, folder, &[]),
+            Right::None => return self.say(OUT, folder, &[], wait),
             Right::Read => READS,
             Right::Write => WRITES,
         };
@@ -111,7 +166,7 @@ impl Admission {
             libc::free(issued.cast());
             words
         };
-        self.say(IN, folder, &words)
+        self.say(IN, folder, &words, wait)
     }
 }
 
@@ -155,7 +210,9 @@ struct Admitted {
 }
 
 impl Admitted {
-    fn hear(&mut self, bytes: &[u8]) {
+    /// Does what the whole words of what came say, and gives the answer to each.
+    fn hear(&mut self, bytes: &[u8]) -> Vec<u8> {
+        let mut answers = Vec::new();
         self.came.extend(bytes);
         while let Some((what, folder, words, length)) = first_word(&self.came) {
             // The new one first, so a folder that is let in again is never out meanwhile.
@@ -181,6 +238,27 @@ impl Admitted {
                 // SAFETY: a number the host gave, let go of once.
                 unsafe { sandbox_extension_release(old) };
             }
+            let refused = new.is_some_and(|new| new < 0);
+            answers.push(if refused { REFUSED } else { DONE });
+        }
+        answers
+    }
+
+    /// Reads what came on `fd` once and answers it: how many words that were, or `None` at the end.
+    fn hear_from(&mut self, fd: RawFd) -> Result<Option<usize>> {
+        let mut bytes = [0u8; 1024];
+        // SAFETY: this frame's own bytes, and a descriptor that is kept while it is heard.
+        let read = unsafe { libc::read(fd, bytes.as_mut_ptr().cast(), bytes.len()) };
+        match read {
+            1.. => {
+                let answers = self.hear(&bytes[..read as usize]);
+                // One nobody takes is no more than that: whoever waits for it is there.
+                // SAFETY: bytes of this frame's, and the same descriptor.
+                unsafe { libc::write(fd, answers.as_ptr().cast(), answers.len()) };
+                Ok(Some(answers.len()))
+            }
+            0 => Ok(None),
+            _ => Err(Error::last_os_error()),
         }
     }
 }
@@ -193,34 +271,43 @@ fn follow_admission() -> Result<()> {
     };
     // No program this one starts is told: the descriptor is this process's alone.
     std::env::remove_var(TOLD);
-    let fd: RawFd = (told.to_str())
-        .and_then(|told| told.parse().ok())
+    let (fd, first): (RawFd, usize) = (told.to_str())
+        .and_then(|told| told.split_once(':'))
+        .and_then(|(fd, first)| Some((fd.parse().ok()?, first.parse().ok()?)))
         .ok_or(ErrorKind::InvalidInput)?;
-    // SAFETY: plain calls on a descriptor the program was started with for this.
+    // SAFETY: a plain call on a descriptor the program was started with for this, and that nothing
+    // else of it knows.
     let told = unsafe {
-        if libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) < 0
-            || libc::fcntl(fd, libc::F_SETFL, libc::O_NONBLOCK) < 0
-        {
+        if libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) < 0 {
             return Err(Error::last_os_error());
         }
         OwnedFd::from_raw_fd(fd)
     };
     let mut admitted = Admitted::default();
-    let hearing = dsx_kernel::links::hear(told, move |fd| {
-        let mut bytes = [0u8; 1024];
-        loop {
-            // SAFETY: this frame's own bytes, and a descriptor that is kept while it is heard.
-            let read = unsafe { libc::read(fd, bytes.as_mut_ptr().cast(), bytes.len()) };
-            match read {
-                1.. => admitted.hear(&bytes[..read as usize]),
-                // Whoever started this program went, and this program goes too.
-                0 => return false,
-                _ => match Error::last_os_error().kind() {
-                    ErrorKind::Interrupted => {}
-                    ErrorKind::WouldBlock => return true,
-                    _ => return false,
-                },
-            }
+    // The folders of the start are this program's before it goes on.
+    let mut heard = 0;
+    while heard < first {
+        match admitted.hear_from(fd) {
+            Ok(Some(words)) => heard += words,
+            Ok(None) => return Err(ErrorKind::UnexpectedEof.into()),
+            Err(why) if why.kind() == ErrorKind::Interrupted => {}
+            Err(why) => return Err(why),
+        }
+    }
+    // SAFETY: a plain call on this program's own descriptor.
+    if unsafe { libc::fcntl(fd, libc::F_SETFL, libc::O_NONBLOCK) } < 0 {
+        return Err(Error::last_os_error());
+    }
+    let hearing = dsx_kernel::links::hear(told, move |fd| loop {
+        match admitted.hear_from(fd) {
+            Ok(Some(_)) => {}
+            // Whoever started this program went, and this program goes too.
+            Ok(None) => return false,
+            Err(why) => match why.kind() {
+                ErrorKind::Interrupted => {}
+                ErrorKind::WouldBlock => return true,
+                _ => return false,
+            },
         }
     })?;
     // It is heard for as long as the process lasts.
@@ -234,6 +321,8 @@ pub(crate) struct Container {
     sockets: Mutex<Vec<PathBuf>>,
     /// The programs started in it that run, which are told of each folder from then on.
     running: Mutex<Vec<Weak<Admission>>>,
+    /// The folder below which they come and go.
+    above: Mutex<Option<PathBuf>>,
 }
 
 fn held<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -327,6 +416,7 @@ impl Container {
             folders: Mutex::new(Vec::new()),
             sockets: Mutex::new(Vec::new()),
             running: Mutex::new(Vec::new()),
+            above: Mutex::new(None),
         })
     }
 
@@ -362,7 +452,28 @@ impl Container {
         Ok(unsafe { libc::getuid() }.to_string())
     }
 
+    pub(crate) fn comes_and_goes(&self, above: &Path) -> Result<()> {
+        *held(&self.above) = Some(std::fs::canonicalize(above)?);
+        Ok(())
+    }
+
     pub(crate) fn admit(&self, folder: &Path, right: Right) -> Result<()> {
+        self.tell(folder, right, false)
+    }
+
+    pub(crate) fn let_in_now(&self, folder: &Path) -> Result<()> {
+        self.tell(folder, Right::Write, true)
+    }
+
+    pub(crate) fn let_out_now(&self, folder: &Path) -> Result<()> {
+        match self.tell(folder, Right::None, true) {
+            // One of the start, which its programs keep until they end.
+            Err(why) if why.kind() == ErrorKind::Unsupported => Ok(()),
+            told => told,
+        }
+    }
+
+    fn tell(&self, folder: &Path, right: Right, wait: bool) -> Result<()> {
         let folder = std::fs::canonicalize(folder)?;
         // Held while the running programs are told, so one that starts meanwhile has it either way.
         let mut folders = held(&self.folders);
@@ -375,7 +486,7 @@ impl Container {
         // Every one is told, also after one that could not be.
         let mut done = Ok(());
         for program in running.iter().filter_map(Weak::upgrade) {
-            match program.let_in(&folder, right) {
+            match program.let_in(&folder, right, wait) {
                 // It ended, and its sandbox with it.
                 Err(why) if why.kind() == ErrorKind::BrokenPipe => {}
                 told => done = done.and(told),
@@ -402,6 +513,11 @@ impl Container {
         Ok(())
     }
 
+    /// The kernel's process gives a guest's threads their breakpoints itself here.
+    pub(crate) fn guests_run(&self, _program: &Path) -> Result<()> {
+        Ok(())
+    }
+
     pub(crate) fn start(
         &self,
         program: &Path,
@@ -413,15 +529,21 @@ impl Container {
         let sockets = (self.sockets.lock())
             .unwrap_or_else(|held| held.into_inner())
             .clone();
+        let above = held(&self.above).clone();
+        let (goes, stays): (Vec<_>, Vec<_>) = (folders.iter().cloned()).partition(|(folder, _)| {
+            above
+                .as_ref()
+                .is_some_and(|above| folder.starts_with(above))
+        });
         let profile =
-            CString::new(profile(&folders, &sockets)).map_err(|_| ErrorKind::InvalidInput)?;
+            CString::new(profile(&stays, &sockets)).map_err(|_| ErrorKind::InvalidInput)?;
         let mut command = Command::new(program);
-        let (told, tells) = pipe()?;
+        let (told, tells) = pair()?;
         let fd = told.as_raw_fd();
         command
             .args(arguments)
             .env(INSIDE, "1")
-            .env(TOLD, fd.to_string());
+            .env(TOLD, format!("{fd}:{}", goes.len()));
         if let Some((input, output)) = io {
             command
                 .stdin(Stdio::from(input.try_clone()?))
@@ -450,23 +572,34 @@ impl Container {
         };
         let child = command.spawn()?;
         let admission = Arc::new(Admission {
-            pipe: Mutex::new(File::from(tells)),
-            profile: folders.iter().map(|(folder, _)| folder.clone()).collect(),
+            socket: Mutex::new(Telling {
+                socket: File::from(tells),
+                unanswered: 0,
+            }),
+            profile: stays.into_iter().map(|(folder, _)| folder).collect(),
         });
-        held(&self.running).push(Arc::downgrade(&admission));
-        Ok(Contained {
-            _admission: admission,
+        let contained = Contained {
+            _admission: Arc::clone(&admission),
             id: child.id(),
             ended: Mutex::new(None),
-        })
+        };
+        for (folder, right) in &goes {
+            match admission.let_in(folder, *right, false) {
+                // It ended already, and says why itself.
+                Err(why) if why.kind() == ErrorKind::BrokenPipe => break,
+                told => told?,
+            }
+        }
+        held(&self.running).push(Arc::downgrade(&admission));
+        Ok(contained)
     }
 }
 
-/// The two ends of a pipe, to read from and to write to, which no program started later has.
-fn pipe() -> Result<(OwnedFd, OwnedFd)> {
+/// The two ends of a socket, which no program started later has.
+fn pair() -> Result<(OwnedFd, OwnedFd)> {
     let mut ends = [0; 2];
     // SAFETY: room for the two descriptors.
-    if unsafe { libc::pipe(ends.as_mut_ptr()) } != 0 {
+    if unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM, 0, ends.as_mut_ptr()) } != 0 {
         return Err(Error::last_os_error());
     }
     // SAFETY: both were just made and nothing else holds them.
@@ -477,8 +610,8 @@ fn pipe() -> Result<(OwnedFd, OwnedFd)> {
             return Err(Error::last_os_error());
         }
     }
-    let [read, write] = ends;
-    Ok((read, write))
+    let [theirs, ours] = ends;
+    Ok((theirs, ours))
 }
 
 /// Whether this process was started in a container, or by a program that was.

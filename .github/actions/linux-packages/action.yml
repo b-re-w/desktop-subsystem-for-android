@@ -18,8 +18,11 @@ inputs:
   out:
     description: The output folder, relative to the repository's root
     required: true
+  hosted-kernel:
+    description: The kernel Android runs with, a vmlinux .github/actions/hosted-kernel built for the packages' processor
+    required: true
   kernel:
-    description: The guest kernel the packages carry (bzImage, or Image on arm64); empty for an empty placeholder, which only a package test uses
+    description: The VM's kernel the packages carry (bzImage, or Image on arm64); empty for an empty placeholder, which only a package test uses
     required: false
     default: ""
   image-dir:
@@ -54,19 +57,45 @@ runs:
       uses: actions/cache@v4
       with:
         path: .scratch/vm-programs
-        key: linux-vm-programs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('subsystems/dsa/host/platform/linux/crosvm/**', 'dsx/hal/graphics/renderer/**', 'patches/**', '.github/scripts/linux-vm/**') }}
+        key: linux-vm-programs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('subsystems/dsa/host/platform/linux/crosvm/**', '.github/scripts/linux-vm/**') }}
 
     # Fails when anything crosvm links is GPL, LGPL or AGPL (check-licenses.py).
-    - name: Build crosvm, passt and gfxstream's renderer, and check crosvm's licences
+    - name: Build crosvm and passt, and check crosvm's licences
       shell: bash
       run: bash .github/scripts/linux-vm/build-vm-programs.sh .scratch/vm-programs
+
+    - name: Keep gfxstream's renderer between runs
+      uses: actions/cache@v4
+      with:
+        path: .scratch/renderer
+        key: linux-renderer-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('dsx/hal/graphics/renderer/**', 'patches/**', '.github/scripts/graphics/build-linux-renderer.sh') }}
+
+    - name: Build gfxstream's renderer
+      shell: bash
+      run: bash .github/scripts/graphics/build-linux-renderer.sh .scratch/renderer
 
     - name: Install the packaging tools
       shell: bash
       run: |
+        sudo sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/ubuntu.sources
         bash "$GITHUB_WORKSPACE/.github/scripts/ci/apt-update.sh"
-        sudo apt-get install -y rpm desktop-file-utils gnupg dpkg-dev apt-utils createrepo-c appstream \
-          libgtk-4-dev libadwaita-1-dev gettext libxml2-utils
+        sudo apt-get install -y rpm cpio desktop-file-utils gnupg dpkg-dev apt-utils createrepo-c appstream \
+          libgtk-4-dev libadwaita-1-dev gettext libxml2-utils libc6-dev
+
+    # dsa-process has the C library inside it, so the packages carry the library's licence, its own
+    # notices and its source. The library is Ubuntu's newest, installed above: the archive keeps
+    # the source of no older one.
+    - name: Get the C library's source and notices
+      shell: bash
+      run: |
+        rm -rf .scratch/glibc
+        mkdir -p .scratch/glibc/source-package
+        dpkg-query -W -f '${source:Package} ${source:Version}\n' libc6-dev > .scratch/glibc/source
+        cp /usr/share/doc/libc6-dev/copyright .scratch/glibc/copyright
+        cp /usr/share/common-licenses/LGPL-2.1 .scratch/glibc/LGPL-2.1
+        cd .scratch/glibc/source-package
+        apt-get source --download-only --only-source "glibc=$(dpkg-query -W -f '${source:Version}' libc6-dev)"
+        tar -cf ../glibc-source.tar -- *
 
     # The release build's dependencies come from this architecture's target folder of the last
     # develop run.
@@ -88,15 +117,24 @@ runs:
         fi
         # gfxstream is linked into dsa-gfx from its static library; the folder is in the
         # environment of this one cargo command only.
-        DSX_GFX_BACKEND_DIR="$GITHUB_WORKSPACE/.scratch/vm-programs/gfxstream" \
+        DSX_GFX_BACKEND_DIR="$GITHUB_WORKSPACE/.scratch/renderer" \
           cargo build --release -p dsa-cli -p dsa-host-linux -p dsa-settings-linux \
             --features dsa-host-linux/gfxstream
+        # Android's kernel as a program of the computer. The program of each of Android's
+        # processes is static: there is one for every process of Android's, and none of them loads
+        # the computer's C library.
+        cargo build --release -p dsa-host-kernel --bin dsa-kernel
+        cargo rustc --release -p dsa-host-kernel --bin dsa-process -- -C target-feature=+crt-static
 
     - name: Make the licence bundle with crosvm's crates
       shell: bash
+      env:
+        PROCESSOR: ${{ inputs.arch == 'arm64' && 'arm64' || 'x86_64' }}
       run: |
         uv run subsystems/dsa/host/platform/windows/installer/generate-licenses.py --workspace subsystems/dsa \
-          --out-dir .scratch/licenses --crosvm-crates .scratch/vm-programs/crosvm-crates.txt
+          --out-dir .scratch/licenses --crosvm-crates .scratch/vm-programs/crosvm-crates.txt \
+          --glibc .scratch/glibc \
+          --hosted-kernel "$PROCESSOR"
 
     - name: Build the packages
       shell: bash
@@ -104,6 +142,7 @@ runs:
         VERSION: ${{ inputs.version }}
         ARCH: ${{ inputs.arch }}
         OUT: ${{ inputs.out }}
+        HOSTED_KERNEL: ${{ inputs.hosted-kernel }}
         KERNEL: ${{ inputs.kernel }}
         IMAGE_DIR: ${{ inputs.image-dir }}
         IMAGE_LIST_URL: ${{ inputs.image-list-url }}
@@ -120,6 +159,15 @@ runs:
         subsystems/dsa/host/platform/linux/packaging/build-packages.sh \
           --bin-dir subsystems/dsa/target/release --version "$VERSION" --arch "$ARCH" --out "$OUT" \
           --image-list-url "$IMAGE_LIST_URL" --trusted-key "$TRUSTED_KEY" \
-          --channel "$CHANNEL" --vm-programs .scratch/vm-programs --licenses .scratch/licenses \
+          --channel "$CHANNEL" --hosted-kernel "$HOSTED_KERNEL" \
+          --vm-programs .scratch/vm-programs --licenses .scratch/licenses \
           "${args[@]}"
         ls -l "$OUT"
+
+    # In a release as in the package test: a package that could not start Android fails here.
+    - name: Check the packages carry what Android runs with
+      shell: bash
+      env:
+        ARCH: ${{ inputs.arch }}
+        OUT: ${{ inputs.out }}
+      run: .github/scripts/release/check-linux-package-kernel.sh --arch "$ARCH" "$OUT"/*.deb "$OUT"/*.rpm

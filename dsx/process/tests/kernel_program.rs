@@ -35,6 +35,7 @@ fn fr48_the_kernel_starts_the_guest_program_it_is_given() {
         elsewhere.to_str().unwrap(),
         "--power-button",
         "--orders",
+        "--kernel-inside",
         "vmlinux",
         "console=hvc0",
     ]))
@@ -44,6 +45,7 @@ fn fr48_the_kernel_starts_the_guest_program_it_is_given() {
     assert_eq!(command.memory, 96);
     assert!(command.power_button);
     assert!(command.orders);
+    assert!(command.kernel_inside);
     assert_eq!(command.image, "vmlinux");
     assert_eq!(command.rest, given(&["console=hvc0"]));
 }
@@ -69,6 +71,22 @@ fn fr29_the_kernel_is_told_who_offers_the_folders() {
         .unwrap()
         .offered
         .is_none());
+}
+
+/// Unless it is told whose program the service is, that is the host's own.
+#[cfg(windows)]
+#[test]
+fn l_fr20_the_kernel_is_told_which_users_program_the_service_is() {
+    let user = |words: &[&str]| {
+        let command = Command::parse(given(words)).unwrap();
+        command.names.service_user
+    };
+    assert_eq!(user(&["vmlinux"]), None);
+    assert_eq!(
+        user(&["--service-user", "S-1-5-21-1", "vmlinux"]).as_deref(),
+        Some("S-1-5-21-1")
+    );
+    assert!(Command::parse(given(&["--service-user", "", "vmlinux"])).is_none());
 }
 
 #[test]

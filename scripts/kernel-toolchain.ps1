@@ -111,7 +111,7 @@ if ((Get-Item -LiteralPath $vhd).Attributes -band [System.IO.FileAttributes]::Sp
     }
 }
 
-# The kernel's own work is done under the same lock as every compile check, and at the lowest
+# The kernel's own work is done under the same lock as the kernel's compile check, and at the lowest
 # priority, on four cores.
 $lockPath = Join-Path $scratch 'compile-check.lock'
 $lock = $null

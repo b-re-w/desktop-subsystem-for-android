@@ -2,7 +2,7 @@
 # Builds the Linux packages of DSA, a .deb and an .rpm, from programs already built.
 #
 #   build-packages.sh --bin-dir <cargo release folder> --version <x.y.z[-dev.n]> --out <folder>
-#                     --vm-programs <folder> [--licenses <folder>]
+#                     --hosted-kernel <vmlinux> --vm-programs <folder> [--licenses <folder>]
 #                     (--kernel <file> | --placeholder-kernel) [--image-dir <folder>]
 #                     --image-list-url <url> --trusted-key <hex public key>
 #                     (--repo-key <armored public key> | --no-repo) [--repo-url <url>]
@@ -13,9 +13,16 @@
 # The packages install the same things:
 #
 #   /usr/lib/dsa/bin/        dsa, dsa-linux-hostd, dsa-devices and the other host programs,
-#                            and crosvm and passt, which run the Android VM and its network
+#                            with dsa-kernel, which runs Android's kernel as a program of the
+#                            computer, and dsa-process, the program of each of Android's
+#                            processes, and crosvm and passt, which run the Android VM of a
+#                            configuration that names no kernel process
 #   /usr/bin/dsa             the command line client
-#   /usr/lib/dsa/vm/         the guest kernel (bzImage, or Image on arm64)
+#   /usr/lib/dsa/kernel/vmlinux
+#                            the kernel dsa-kernel runs
+#   /usr/lib/dsa/installed-package.json
+#                            what this package carries, for a configuration an upgrade kept
+#   /usr/lib/dsa/vm/         the VM's kernel (bzImage, or Image on arm64)
 #   /var/lib/dsa/images/<version>/
 #                            the Android image the first start uses, when one is given, in
 #                            the service's update store (see below)
@@ -65,6 +72,14 @@
 #                            which make user namespaces
 #   /usr/share/doc/<package> the licences, crosvm's crate list and passt's source
 #
+# --hosted-kernel is the kernel Android runs with: the vmlinux .github/actions/hosted-kernel builds
+# for the packages' processor. The folder of --bin-dir holds every program an installed DSA starts,
+# which the file programs beside this script lists. A package without the kernel or one of them is
+# not made.
+# The configuration names them (kernel_process). An upgrade keeps a configuration the user
+# edited, which an older package may have written for the VM, so installed-package.json, which
+# every package replaces, names them too and the service follows it.
+#
 # --vm-programs is the folder subsystems/dsa/host/platform/linux/crosvm/build.sh filled: crosvm, passt,
 # passt-source.tar.gz and crosvm-crates.txt. --licenses is a bundle generate-licenses.py made.
 #
@@ -72,8 +87,8 @@
 # (address-boundaries.bin and NOTICE.txt). Without it this script runs build-geodata.py, which
 # downloads its pinned sources once into .scratch/geodata in the repository.
 #
-# --placeholder-kernel puts an empty kernel in the package, for testing the package before a
-# kernel is built. An image folder is one made by subsystems/dsa/guest/image/make-image.py, with its
+# --placeholder-kernel puts an empty VM's kernel in the package, for testing the package before
+# that kernel is built. An image folder is one made by subsystems/dsa/guest/image/make-image.py, with its
 # image.json.
 #
 # The service updates the Android image itself, as on every host: the package itself is
@@ -96,6 +111,7 @@ bin_dir=""
 version=""
 out=""
 kernel=""
+hosted_kernel=""
 placeholder_kernel=0
 image_dir=""
 image_list_url=""
@@ -122,6 +138,7 @@ while [[ $# -gt 0 ]]; do
         --version) version="$2"; shift 2 ;;
         --out) out="$2"; shift 2 ;;
         --kernel) kernel="$2"; shift 2 ;;
+        --hosted-kernel) hosted_kernel="$2"; shift 2 ;;
         --placeholder-kernel) placeholder_kernel=1; shift ;;
         --image-dir) image_dir="$2"; shift 2 ;;
         --image-list-url) image_list_url="$2"; shift 2 ;;
@@ -162,9 +179,17 @@ case "$arch" in
     *) die "the architecture is amd64 or arm64, not $arch" ;;
 esac
 if [[ -z "$kernel" && "$placeholder_kernel" -eq 0 ]]; then
-    die "name the guest kernel with --kernel (or --placeholder-kernel for a package test)"
+    die "name the VM's kernel with --kernel (or --placeholder-kernel for a package test)"
 fi
-[[ -x "$bin_dir/dsa" ]] || die "$bin_dir has no dsa"
+# Every program of DSA's that the package's units and desktop files start, or that one of them
+# starts beside itself: without one, the package would install and a part of DSA not run.
+# dsx-process-guard is not one of them. It attaches the guard of the container Android runs in for
+# a service without the privilege to, and DSA's service has it (CAP_NET_ADMIN and CAP_BPF in
+# dsa-hostd.service), so nothing would ever start it.
+while read -r program; do
+    [[ -x "$bin_dir/$program" ]] || die "$bin_dir has no $program, which an installed DSA starts"
+done < "$here/programs"
+[[ -s "$hosted_kernel" ]] || die "name the kernel Android runs with, a vmlinux, with --hosted-kernel"
 if [[ "$no_repo" -eq 1 ]]; then
     [[ -z "$repo_key" ]] || die "--repo-key and --no-repo exclude each other"
 else
@@ -217,12 +242,10 @@ fi
 install -m 0755 "$vm_programs/crosvm" "$vm_programs/passt" "$stage/usr/lib/dsa/bin/"
 programs+=(crosvm passt)
 echo "programs: ${programs[*]}"
-has_program() {
-    [[ -x "$stage/usr/lib/dsa/bin/$1" ]]
-}
 
-# The guest kernel and the Android image.
-install -d "$stage/usr/lib/dsa/vm"
+# The kernel Android runs with, the VM's kernel and the Android image.
+install -d "$stage/usr/lib/dsa/kernel" "$stage/usr/lib/dsa/vm"
+install -m 0644 "$hosted_kernel" "$stage/usr/lib/dsa/kernel/vmlinux"
 if [[ -n "$kernel" ]]; then
     install -m 0644 "$kernel" "$stage/usr/lib/dsa/vm/$kernel_name"
 else
@@ -251,45 +274,38 @@ if [[ -n "$image_dir" ]]; then
     done
 fi
 
-# The service's configuration (dsa-hostd.json.in).
+# The service's configuration (dsa-hostd.json.in), and what the package carries
+# (installed-package.json.in).
 install -d "$stage/etc/dsa"
-sed -e "s|@KERNEL_NAME@|$kernel_name|g" -e "s|@IMAGE_VERSION@|$image_version|g" \
-    -e "s|@ANDROID_MAJOR@|$image_major|g" -e "s|@BUILD@|$image_build|g" \
-    -e "s|@IMAGE_LIST_URL@|$image_list_url|g" -e "s|@TRUSTED_KEY@|$trusted_key|g" \
-    -e "s|@CHANNEL@|$channel|g" "$here/dsa-hostd.json.in" > "$stage/etc/dsa/dsa-hostd.json"
-if grep -q '@' "$stage/etc/dsa/dsa-hostd.json"; then
-    die "dsa-hostd.json.in has a placeholder this script does not fill"
-fi
-jq -e '.first_image and .update.list_url' "$stage/etc/dsa/dsa-hostd.json" >/dev/null \
+fill_in() {
+    sed -e "s|@IMAGE_VERSION@|$image_version|g" \
+        -e "s|@ANDROID_MAJOR@|$image_major|g" -e "s|@BUILD@|$image_build|g" \
+        -e "s|@IMAGE_LIST_URL@|$image_list_url|g" -e "s|@TRUSTED_KEY@|$trusted_key|g" \
+        -e "s|@CHANNEL@|$channel|g" "$here/$1" > "$2"
+    if grep -q '@' "$2"; then
+        die "$1 has a placeholder this script does not fill"
+    fi
+    chmod 0644 "$2"
+}
+fill_in dsa-hostd.json.in "$stage/etc/dsa/dsa-hostd.json"
+fill_in installed-package.json.in "$stage/usr/lib/dsa/installed-package.json"
+jq -e '.first_image and .update.list_url and .kernel_process' "$stage/etc/dsa/dsa-hostd.json" >/dev/null \
     || die "the service's configuration does not parse"
-chmod 0644 "$stage/etc/dsa/dsa-hostd.json"
+jq -e '.first_image and .kernel_process' "$stage/usr/lib/dsa/installed-package.json" >/dev/null \
+    || die "the package's record of what it carries does not parse"
 
 # systemd, udev and the kernel modules.
 install -d "$stage/usr/lib/systemd/system" "$stage/usr/lib/systemd/user" \
     "$stage/usr/lib/systemd/system-preset" "$stage/usr/lib/systemd/user-preset" \
     "$stage/usr/lib/udev/rules.d" "$stage/usr/lib/modules-load.d"
-system_units=()
-user_units=()
-if has_program dsa-linux-hostd; then
-    install -m 0644 "$here/systemd/dsa-hostd.service" "$stage/usr/lib/systemd/system/"
-    install -m 0644 "$here/systemd/90-dsa.preset" "$stage/usr/lib/systemd/system-preset/"
-    system_units+=(dsa-hostd.service)
-fi
-if has_program dsa-devices; then
-    install -m 0644 "$here/systemd/dsa-devices.service" "$stage/usr/lib/systemd/user/"
-    install -m 0644 "$here/systemd/90-dsa-user.preset" "$stage/usr/lib/systemd/user-preset/"
-    user_units+=(dsa-devices.service)
-fi
-if has_program dsa-compositor; then
-    install -m 0644 "$here/systemd/dsa-compositor.service" "$stage/usr/lib/systemd/user/"
-    install -m 0644 "$here/systemd/90-dsa-user.preset" "$stage/usr/lib/systemd/user-preset/"
-    user_units+=(dsa-compositor.service)
-fi
-if has_program dsa-tray; then
-    install -m 0644 "$here/systemd/dsa-tray.service" "$stage/usr/lib/systemd/user/"
-    install -m 0644 "$here/systemd/90-dsa-user.preset" "$stage/usr/lib/systemd/user-preset/"
-    user_units+=(dsa-tray.service)
-fi
+system_units=(dsa-hostd.service)
+user_units=(dsa-devices.service dsa-compositor.service dsa-tray.service)
+install -m 0644 "$here/systemd/dsa-hostd.service" "$stage/usr/lib/systemd/system/"
+install -m 0644 "$here/systemd/90-dsa.preset" "$stage/usr/lib/systemd/system-preset/"
+for unit in "${user_units[@]}"; do
+    install -m 0644 "$here/systemd/$unit" "$stage/usr/lib/systemd/user/"
+done
+install -m 0644 "$here/systemd/90-dsa-user.preset" "$stage/usr/lib/systemd/user-preset/"
 install -m 0644 "$here/udev/70-dsa.rules" "$stage/usr/lib/udev/rules.d/"
 install -m 0644 "$here/udev/dsa-modules.conf" "$stage/usr/lib/modules-load.d/dsa.conf"
 
@@ -319,38 +335,36 @@ install -m 0644 "$settings_dir/data/icons/hicolor/scalable/status/"*.svg \
     "$stage/usr/share/icons/hicolor/scalable/status/"
 
 # DSA Settings: its desktop entry, its AppStream entry and its translations.
-if has_program dsa-settings; then
-    install -m 0644 "$settings_dir/data/io.github.thisisthepy.DSA.Settings.desktop" \
-        "$stage/usr/share/applications/"
-    install -d "$stage/usr/share/metainfo"
-    sed -e "s|@VERSION@|$package_version|g" -e "s|@DATE@|$(date -u +%Y-%m-%d)|g" \
-        "$settings_dir/data/io.github.thisisthepy.DSA.Settings.metainfo.xml" \
-        > "$stage/usr/share/metainfo/io.github.thisisthepy.DSA.Settings.metainfo.xml"
-    chmod 0644 "$stage/usr/share/metainfo/io.github.thisisthepy.DSA.Settings.metainfo.xml"
-    command -v msgfmt >/dev/null || die "msgfmt (gettext) is needed to build the translations"
-    while read -r language; do
-        [[ -n "$language" ]] || continue
-        [[ -f "$settings_dir/po/$language.po" ]] || die "po/LINGUAS lists $language, which has no po/$language.po"
-        install -d "$stage/usr/share/locale/$language/LC_MESSAGES"
-        msgfmt --check -o "$stage/usr/share/locale/$language/LC_MESSAGES/dsa-settings.mo" \
-            "$settings_dir/po/$language.po"
-        chmod 0644 "$stage/usr/share/locale/$language/LC_MESSAGES/dsa-settings.mo"
-    done < "$settings_dir/po/LINGUAS"
-    # The regions gettext does not find a translation for on its own: it tries the locale's
-    # language and region (zh_HK), then the language alone (zh), so a region that reads
-    # another region's translation gets a link to it. Hong Kong and Macao read Traditional
-    # Chinese, Singapore Simplified, and every Portuguese region (pt_PT finds pt) Brazilian
-    # Portuguese.
-    for alias in zh_HK:zh_TW zh_MO:zh_TW zh_SG:zh_CN pt:pt_BR; do
-        region="${alias%%:*}"
-        source="${alias#*:}"
-        [[ -f "$stage/usr/share/locale/$source/LC_MESSAGES/dsa-settings.mo" ]] \
-            || die "po/LINGUAS does not list $source, which $region reads"
-        install -d "$stage/usr/share/locale/$region/LC_MESSAGES"
-        ln -sfn "../../$source/LC_MESSAGES/dsa-settings.mo" \
-            "$stage/usr/share/locale/$region/LC_MESSAGES/dsa-settings.mo"
-    done
-fi
+install -m 0644 "$settings_dir/data/io.github.thisisthepy.DSA.Settings.desktop" \
+    "$stage/usr/share/applications/"
+install -d "$stage/usr/share/metainfo"
+sed -e "s|@VERSION@|$package_version|g" -e "s|@DATE@|$(date -u +%Y-%m-%d)|g" \
+    "$settings_dir/data/io.github.thisisthepy.DSA.Settings.metainfo.xml" \
+    > "$stage/usr/share/metainfo/io.github.thisisthepy.DSA.Settings.metainfo.xml"
+chmod 0644 "$stage/usr/share/metainfo/io.github.thisisthepy.DSA.Settings.metainfo.xml"
+command -v msgfmt >/dev/null || die "msgfmt (gettext) is needed to build the translations"
+while read -r language; do
+    [[ -n "$language" ]] || continue
+    [[ -f "$settings_dir/po/$language.po" ]] || die "po/LINGUAS lists $language, which has no po/$language.po"
+    install -d "$stage/usr/share/locale/$language/LC_MESSAGES"
+    msgfmt --check -o "$stage/usr/share/locale/$language/LC_MESSAGES/dsa-settings.mo" \
+        "$settings_dir/po/$language.po"
+    chmod 0644 "$stage/usr/share/locale/$language/LC_MESSAGES/dsa-settings.mo"
+done < "$settings_dir/po/LINGUAS"
+# The regions gettext does not find a translation for on its own: it tries the locale's
+# language and region (zh_HK), then the language alone (zh), so a region that reads
+# another region's translation gets a link to it. Hong Kong and Macao read Traditional
+# Chinese, Singapore Simplified, and every Portuguese region (pt_PT finds pt) Brazilian
+# Portuguese.
+for alias in zh_HK:zh_TW zh_MO:zh_TW zh_SG:zh_CN pt:pt_BR; do
+    region="${alias%%:*}"
+    source="${alias#*:}"
+    [[ -f "$stage/usr/share/locale/$source/LC_MESSAGES/dsa-settings.mo" ]] \
+        || die "po/LINGUAS does not list $source, which $region reads"
+    install -d "$stage/usr/share/locale/$region/LC_MESSAGES"
+    ln -sfn "../../$source/LC_MESSAGES/dsa-settings.mo" \
+        "$stage/usr/share/locale/$region/LC_MESSAGES/dsa-settings.mo"
+done
 
 # What the software center shows for the package.
 install -d "$stage/usr/share/metainfo"
@@ -506,6 +520,10 @@ fi
 system_units_text="${system_units[*]:-}"
 user_units_text="${user_units[*]:-}"
 read -r -d '' after_install <<EOF || true
+# The system disk Android runs from is made of the packaged image's compressed one, which goes,
+# before the service starts with that image: no start of Android waits for it. The service does it
+# when this does not.
+/usr/lib/dsa/bin/dsa-linux-hostd ready-image /etc/dsa/dsa-hostd.json || true
 if [ -d /run/systemd/system ]; then
     systemctl daemon-reload || true
     for unit in $system_units_text; do
@@ -569,8 +587,8 @@ fi
 EOF
 
 summary="Runs Android apps in windows of their own on the desktop"
-description="Desktop Subsystem for Android (DSA) runs Android in a dedicated lightweight VM
-and shows each Android task as a real desktop window, with the computer's
+description="Desktop Subsystem for Android (DSA) runs Android's kernel as a program of this
+computer and shows each Android task as a real desktop window, with the computer's
 sound, cameras, location, sensors, printers and folders lent to its apps."
 
 if [[ "$make_deb" -eq 1 ]]; then
@@ -591,7 +609,7 @@ if [[ "$make_deb" -eq 1 ]]; then
         echo "Architecture: $arch"
         echo "Maintainer: thisisthepy <noreply@github.com>"
         echo "Installed-Size: $size_kb"
-        echo "Depends: libc6, libstdc++6, libcap2, libwayland-client0, libdrm2, libvulkan1, libgtk-4-1, libadwaita-1-0, systemd, udev"
+        echo "Depends: libc6, libstdc++6, libcap2, libwayland-client0, libdrm2, libvulkan1, libgtk-4-1, libadwaita-1-0, systemd, udev, curl"
         echo "Recommends: pipewire-pulse | pulseaudio, libpulse0, geoclue-2.0, xdg-desktop-portal, cups-client, upower, power-profiles-daemon, iio-sensor-proxy, xdg-utils, polkitd | policykit-1, speech-dispatcher, libenchant-2-2"
         echo "Section: otherosfs"
         echo "Priority: optional"
@@ -635,6 +653,7 @@ if [[ "$make_rpm" -eq 1 ]]; then
         done
         echo "%dir /usr/lib/dsa"
         echo "%dir /usr/lib/dsa/bin"
+        echo "%dir /usr/lib/dsa/kernel"
         echo "%dir /usr/lib/dsa/vm"
         echo "%dir /usr/lib/dsa/geodata"
         if [[ -d var/lib/dsa/images ]]; then

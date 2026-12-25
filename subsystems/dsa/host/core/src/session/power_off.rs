@@ -10,9 +10,12 @@
 //! 2. Then `PowerOff` with `at_once`, and the launcher's own request
 //!    ([`GuestLauncher::ask_power_off`]): init alone, with no word to apps. This comes at once
 //!    when nothing serves the control channel, as in a guest that is still booting.
+//! 3. In the last of the time ([`until_the_kernel_ends`]), the guest's kernel alone
+//!    ([`GuestLauncher::ask_kernel_to_end`]): it writes what it holds to its disks and powers off,
+//!    whatever its programs do. For a guest whose init hangs as well.
 //!
-//! The two are never sent together, as the second would cut the first short. A guest that has
-//! done neither when the time is up is ended by force, and the log says so.
+//! No two are sent together, as the later one would cut the earlier short. A guest that has
+//! done none of them when the time is up is ended by force, and the log says so.
 
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, TryLockError};
@@ -135,11 +138,18 @@ pub(super) fn android_share(timeout: Duration) -> Duration {
     timeout * 2 / 3
 }
 
+/// How much of `timeout` passes before the kernel alone is asked to end: 40 of the default 45 s.
+/// The 5 left are what a VM's kernel was given for the same on Linux.
+pub(super) fn until_the_kernel_ends(timeout: Duration) -> Duration {
+    timeout * 8 / 9
+}
+
 /// How a stop ended, for the log.
 #[derive(Debug, PartialEq, Eq)]
 enum Outcome {
     /// The VM ended by itself, and how, as the launcher tells it. Whether Android left `/data`
-    /// clean is another matter, which its disk says (the VM structure's `disk::left_clean`).
+    /// clean is another matter, which its kernel says as it ends ([`crate::kernel_record`]) or
+    /// its disk does (the VM structure's `disk::left_clean`).
     Ended(String),
     /// It did not within the time.
     TooLate,
@@ -262,6 +272,8 @@ impl Worker {
                 }
             })
             .then(|| began + android_share(self.config.stop_timeout));
+        // When the kernel alone is asked; `None` once it was.
+        let mut kernel_from = Some(began + until_the_kernel_ends(self.config.stop_timeout));
         drop(limit);
         if android_until.is_some() {
             asked.push("Android to shut down".to_string());
@@ -306,7 +318,21 @@ impl Worker {
                 look = true;
                 continue;
             }
-            let mut wake = android_until.unwrap_or(deadline);
+            if kernel_from.is_some_and(|from| now >= from) {
+                kernel_from = None;
+                asked.push(match self.launcher.ask_kernel_to_end() {
+                    Ok(()) => format!(
+                        "its kernel to write its disks and end, after {:.1} s",
+                        self.since(began).as_secs_f64()
+                    ),
+                    Err(why) => {
+                        format!("its kernel to write its disks and end, which failed ({why})")
+                    }
+                });
+                look = true;
+                continue;
+            }
+            let mut wake = android_until.or(kernel_from).unwrap_or(deadline);
             if !self.exit_notified {
                 wake = wake.min(now + EXIT_POLL);
             }
@@ -401,10 +427,14 @@ mod tests {
     }
 
     #[test]
-    fn fr2_android_has_most_of_the_time_and_init_alone_the_rest() {
+    fn fr2_android_has_most_of_the_time_then_init_alone_and_the_kernel_the_last_of_it() {
         assert_eq!(
             android_share(Duration::from_secs(45)),
             Duration::from_secs(30)
+        );
+        assert_eq!(
+            until_the_kernel_ends(Duration::from_secs(45)),
+            Duration::from_secs(40)
         );
     }
 }

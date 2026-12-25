@@ -16,7 +16,7 @@
 #   first-program.sh torn <kernel out> <shared folder>: puts the superblock of the data's disk where it
 #     belongs, as if the kernel ended as it wrote the journal of a growth out
 #   first-program.sh left <output> <shared folder>: the kernel ended with files that were removed and
-#     still open, whose host files are full
+#     still open, whose host files are full, and with some whose removal or cut the ext4's disk has
 set -eu
 run=$1
 said=$2
@@ -25,6 +25,24 @@ said=$2
 removed() {
   find "$1/contents" -type f -size 28672c | wc -l
 }
+
+# How many host files hold what each file did that checkpoint.c lets go of just before the kernel ends
+# (LET_GO_SIZE). No other file is as long.
+let_go() {
+  find "$1/contents" -type f -size 53248c | wc -l
+}
+
+# Whatever else a run did: no thread of a guest went on with registers of an earlier time.
+if [ "$run" = first ] || [ "$run" = again ] || [ "$run" = inside ]; then
+  if grep "is given registers that are not whole" "$said"; then
+    echo "the kernel gave a thread registers it had not taken from the host" >&2
+    exit 1
+  fi
+fi
+
+case $run in
+first | again | left | inside) bash "$(dirname "$0")/stands-still.sh" "$said" ;;
+esac
 
 case $run in
 cut)
@@ -56,6 +74,11 @@ left)
     exit 1
   fi
   echo "$(removed "$shared") host files of removed files were left full"
+  # The ext4's disk had what became of these four, and the host's files had not let go of it yet.
+  if [ "$(let_go "$shared")" -ne 4 ]; then
+    echo "$(let_go "$shared") host files wait for what the ext4 let go of after the host ended the kernel, not 4" >&2
+    exit 1
+  fi
   ;;
 first)
   shared=$3
@@ -88,12 +111,25 @@ first)
     echo "the line the kernel's first program wrote was not shown" >&2
     exit 1
   fi
+  if ! grep -q "hosted_bytes: PASSED" "$said"; then
+    echo "the kernel does not copy or clear bytes as a loop would" >&2
+    grep "hosted_bytes" "$said" >&2 || true
+    exit 1
+  fi
   if ! grep -q "init: the pages of a lost file are told as lost" "$said"; then
     echo "the program was not told that the file it had mapped was lost" >&2
     exit 1
   fi
   if ! grep -q "init: a process with a program from a disk run in it took" "$said"; then
     echo "the program did not use the disk it was given" >&2
+    exit 1
+  fi
+  if ! grep -q "traced: threads that others stopped and let go kept their registers and memory" "$said"; then
+    echo "threads that another process stopped and let go of were not seen to go on as before" >&2
+    exit 1
+  fi
+  if ! grep -q "places: a new program has its memory where the processor's Linux puts it" "$said"; then
+    echo "a program did not find its memory where it asked for it" >&2
     exit 1
   fi
   if ! grep -q "init: the host's first files are here" "$said"; then
@@ -196,6 +232,11 @@ first)
     echo "the first program did not say what an app's memory took" >&2
     exit 1
   fi
+  # What the cipher of /data costs for a page by itself, and what part of a read of a file it is.
+  if ! grep -a "init: cipher " "$said" || ! grep -a "init: an encrypted file of /data" "$said"; then
+    echo "the first program did not say what the cipher of /data costs" >&2
+    exit 1
+  fi
   # The file it made in the host's folder is the host's: a word and a half.
   if [ "$(cat "$shared/inner/moved.txt")" != "$(printf 'from the host\nfrom th')" ]; then
     echo "the file the program made is not in the host's folder as it wrote it" >&2
@@ -218,7 +259,7 @@ first)
     exit 1
   fi
   # The guest's data: what it wrote, synced, read back and removed.
-  for line in "init: a file of /data was written and synced" "init: /data read 8 MiB and the kernel kept none of it" "init: a mapped file of /data was read from the host many pages at a time" "init: /data's host files hold only cipher text" "init: a file of /data that was removed left its host file for the next" "init: a page far past the end of a file of /data was written, with nothing before it" "init: what a removed file had on the disk of /data is the host's again" "init: file systems in files of /data have the host's pages" "init: a file system behind dm-verity in a file of /data has the host's pages, and a changed page is an error"; do
+  for line in "init: a file of /data was written and synced" "init: /data read 8 MiB and the kernel kept none of it" "init: a mapped file of /data was read from the host many pages at a time" "init: /data's host files hold only cipher text" "init: a file of /data that was removed left its host file for the next" "init: a page far past the end of a file of /data was written, with nothing before it" "init: what a removed file had on the disk of /data is the host's again" "init: file systems in files of /data have the host's pages" "init: a file system behind dm-verity in a file of /data has the host's pages, and a changed page is an error" "init: a file of /data can be passed on by FUSE, as those of the shared storage are" "init: what /data was before a checkpoint is there after it went back" "init: what a committed checkpoint changed in /data stays" "init: what found no room on the host's volume was written once there was some" "init: files of /data were locked as their key was removed" "init: what files of /data let go of was the host's after a sync, and after they were unmounted" "init: parts of pages of /data were read, bounded and written as they should be"; do
     if ! grep -q "$line" "$said"; then
       echo "the guest's data did not do what it should: $line" >&2
       exit 1
@@ -257,7 +298,12 @@ again)
     echo "$(removed "$shared") files that were removed when the host ended the kernel kept their room on the host's disk" >&2
     exit 1
   fi
-  for line in "init: what /data synced was there after the kernel ended" "Attempted to kill init! exitcode=0x00000700"; do
+  # nfr9_what_waited_for_the_journal_as_the_kernel_ended_is_let_go_of_by_the_next_mount
+  if [ "$(let_go "$shared")" -ne 0 ]; then
+    echo "$(let_go "$shared") files that were removed, replaced or cut just before the host ended the kernel kept their room on the host's disk" >&2
+    exit 1
+  fi
+  for line in "init: what /data synced was there after the kernel ended" "init: what files of /data had as the host ended the kernel is what was written" "Attempted to kill init! exitcode=0x00000700"; do
     if ! grep -q "$line" "$said"; then
       echo "what the guest synced before the host ended its kernel is not as it was: $line" >&2
       exit 1
@@ -276,12 +322,20 @@ again)
   fi
   ;;
 inside)
-  for line in "Attempted to kill init! exitcode=0x00000700" "init: a guest program runs" "init: a word to a program of the host and back took" "init: a program of the host that started again was waited for and reached" "init: another computer answered" "init: another computer answered a datagram" "init: the host's resolver answered a name" "init: what goes through the host is counted, and kept back" "init: the host's proxy answered for the way" "init: a rule of the guest's own forbids a way, and its last rule leaves the host's" "init: a fence waited for another process, and a killed program's ended with an error" "init: what /data synced was there after the kernel ended"; do
-    if ! grep -q "$line" "$said"; then
-      echo "the kernel's first program did not run to its end in the container" >&2
+  for line in "Attempted to kill init! exitcode=0x00000700" "init: a guest program runs" "init: a word to a program of the host and back took" "init: a program of the host that started again was waited for and reached" "init: another computer answered" "init: another computer answered a datagram" "init: the host's resolver answered a name" "init: what goes through the host is counted, and kept back" "init: the host's proxy answered for the way" "init: the host answered an echo request of ICMP" "init: the host answered an echo request of ICMPv6" "init: a rule of the guest's own forbids a way, and its last rule leaves the host's" "init: a fence waited for another process, and a killed program's ended with an error" "init: what /data synced was there after the kernel ended"; do
+    # A whole line of the program's: that of ICMP is also how the one of ICMPv6 begins.
+    if ! grep -qE "$line([^v]|$)" "$said"; then
+      echo "the kernel's first program did not do all it should in the container: $line" >&2
       exit 1
     fi
   done
+  # The guest's data was as large as the host's disk when it was mounted here: more than a thousand
+  # groups, which would be three pages each if the mount had the kernel read about all of them.
+  rest=$(sed -n 's/.*the cache has of the disk past its first groups pages: 0x\([0-9a-f]*\).*/\1/p' "$said" | head -n 1)
+  if [ -z "$rest" ] || [ "$((0x$rest))" -gt 512 ]; then
+    echo "the kernel has pages of groups of the disk that nobody used: ${rest:+0x}${rest:-no number}" >&2
+    exit 1
+  fi
   ;;
 *)
   echo "usage: first-program.sh first|again|left|inside <output> [shared folder], or cut|torn <kernel out> <shared folder>" >&2

@@ -25,11 +25,14 @@
 //! <dir>/users/<user>.root-approval.json
 //!                             how the user's root requests are approved, while it is not the
 //!                             default, and the owner check's key
+//! <dir>/users/<user>.localhost-ports.json
+//!                             the ports of the user's apps opened at the host's localhost
 //! ```
 //!
 //! [`AndroidSettings`] reads and keeps them on any store, so every reader (the sessions, the
 //! boot, the local API) goes through the same rules.
 
+use dsx_api::guest_ports::{Choice, Choices, Port};
 use serde::{Deserialize, Serialize};
 
 use crate::android_policy::{names, settings_names, AndroidPolicy, Locked};
@@ -54,6 +57,7 @@ pub mod sections {
     pub const WIDEVINE: &str = "widevine";
     pub const ROOT_APPS: &str = "root-apps";
     pub const ROOT_APPROVAL: &str = "root-approval";
+    pub const LOCALHOST_PORTS: &str = "localhost-ports";
 }
 
 /// The loopback port adb connects to in developer mode unless the user picks another: the one
@@ -366,6 +370,25 @@ fn update_root_apps(apps: &mut Vec<RootApp>, package: &str, level: &str) {
     apps.sort_by(|a, b| a.package.cmp(&b.package));
 }
 
+/// Has `change` change what `user` chose for the ports of their apps, in one step.
+fn change_localhost_ports(
+    store: &(impl SettingsStore + ?Sized),
+    user: &str,
+    change: &mut dyn FnMut(&mut Choices),
+) -> Result<(), String> {
+    store.change_section(
+        Section::User(user, sections::LOCALHOST_PORTS),
+        &mut |stored| {
+            let mut choices: Choices = match stored {
+                Some(stored) => stored.parse()?,
+                None => Choices::default(),
+            };
+            change(&mut choices);
+            Ok((!choices.is_empty()).then(|| section_text(&choices)))
+        },
+    )
+}
+
 fn flag(store: &(impl SettingsStore + ?Sized), name: &str) -> Option<bool> {
     match store.decided(name) {
         Some(Decided::Flag(on)) => Some(on),
@@ -493,6 +516,39 @@ pub trait AndroidSettings: SettingsStore {
             };
             update_root_apps(&mut apps, package, level);
             Ok((!apps.is_empty()).then(|| section_text(&apps)))
+        })
+    }
+
+    /// What `user` chose for the ports of their apps at the host's localhost.
+    fn localhost_ports(&self, user: &str) -> Result<Choices, String> {
+        self.read_section(Section::User(user, sections::LOCALHOST_PORTS))
+            .map(Option::unwrap_or_default)
+    }
+
+    /// Records what `user` chose for the port `port` of the app `package`.
+    fn set_localhost_port(
+        &self,
+        user: &str,
+        package: &str,
+        port: Port,
+        choice: Choice,
+    ) -> Result<(), String> {
+        change_localhost_ports(self, user, &mut |choices| {
+            choices.set(
+                package,
+                port,
+                choice,
+                crate::localhost_ports::OPEN_BY_DEFAULT,
+            );
+        })
+    }
+
+    /// Forgets what `user` chose for the ports of `packages`.
+    fn forget_localhost_ports(&self, user: &str, packages: &[String]) -> Result<(), String> {
+        change_localhost_ports(self, user, &mut |choices| {
+            for package in packages {
+                choices.forget(package);
+            }
         })
     }
 

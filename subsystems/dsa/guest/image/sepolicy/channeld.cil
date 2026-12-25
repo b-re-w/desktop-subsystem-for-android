@@ -236,6 +236,20 @@
 (allow dsa_channeld vendor_data_file (dir (search read open getattr write add_name remove_name)))
 (allow dsa_channeld vendor_data_file (file (create read write open getattr setattr unlink rename)))
 
+; The user's adb key (adb_key.rs, dsa-adb.rc): the daemon leaves the one the host sends in
+; /dev/dsa_adb, sets vendor.dsa.adb_key and waits for init's answer in vendor.dsa.adb_key_in_place
+; (the types are in adb.cil). Then it reads the file init copied the key to,
+; /data/misc/adb/dsa_adb_keys, since init answers also when the copy failed. /data/misc carries the
+; label of /data's own folders. The daemon cannot write there.
+(allow dsa_channeld device (dir (search)))
+(allow dsa_channeld dsa_adb_key_file (dir (search write add_name)))
+(allow dsa_channeld dsa_adb_key_file (file (create open write getattr setattr)))
+(allow dsa_channeld dsa_adb_key_prop (property_service (set)))
+(allow dsa_channeld dsa_adb_key_prop (file (read open getattr map)))
+(allow dsa_channeld system_data_file (dir (search)))
+(allow dsa_channeld adb_keys_file (dir (search)))
+(allow dsa_channeld adb_keys_file (file (open read getattr)))
+
 ; /data's space (data_disk.rs): the daemon's binary hands the host's numbers to /data's ext4
 ; through its files in /sys/fs/ext4 (below) at boot (dsa-channeld --data-space, which init runs in
 ; this domain as the system user). A disk from an older build holds a reserve file in

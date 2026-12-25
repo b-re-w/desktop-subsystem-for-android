@@ -10,7 +10,6 @@
 //! (`dsa-devices`) listen on sockets of their own in the user's folder, which the kernel's process
 //! reaches itself: nothing goes through the agent.
 
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::Arc;
@@ -41,11 +40,11 @@ use dsa_host_core::update::service::{
     Updates, UpdatingAndroid,
 };
 use dsa_host_core::update::store::ImageStore;
+use dsa_host_core::update::web;
 use dsa_host_core::window_manager::{WindowManagerHost, WindowManagerKeeper};
 use dsa_host_unix::socket::UnixLocalListener;
 use dsa_transport::{Listener, Stop};
 
-use crate::fetch::CurlFetch;
 use crate::host_config::{MacHostConfig, UserFolders};
 use crate::host_memory::MacHostMemory;
 
@@ -78,7 +77,7 @@ impl WindowManagerHost for ProgramWindowManager {
             }
             self.child = None;
         }
-        UnixStream::connect(&self.socket).is_ok()
+        dsa_transport::socket_path::connect(&self.socket).is_ok()
     }
 
     fn start(&mut self) -> Result<(), String> {
@@ -234,6 +233,16 @@ const BOOT_WORDS: dsa_host_core::boot_signs::BootWords<'static> =
         start_over: "run `dsa stop` and move",
     };
 
+/// Where the user's adb keeps its public key.
+fn adb_key_files() -> Vec<PathBuf> {
+    dsa_host_core::adb_keys::key_files(
+        &user_folders().home,
+        std::env::var_os("ANDROID_USER_HOME")
+            .map(PathBuf::from)
+            .as_deref(),
+    )
+}
+
 /// The user's Android, whose kernel is a program of this Mac (`kernel_process` in the
 /// configuration), with its session and everything the agent serves it.
 fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, String> {
@@ -265,7 +274,7 @@ fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, S
         )
     };
     if let Some(updates) = &shared.updates {
-        images.follow(&updates.store);
+        images.keep_only_copies(&updates.store);
     }
     let next_boot = dsa_host_core::kernel_boot::HostedBoot {
         id: name.to_string(),
@@ -323,12 +332,7 @@ fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, S
                 Some(u64::from(memory_mb)),
                 &crate::devices::settings::languages_at_start(),
             )
-            + &dsa_host_core::adb_keys::bootconfig(&dsa_host_core::adb_keys::key_files(
-                &user_folders().home,
-                std::env::var_os("ANDROID_USER_HOME")
-                    .map(PathBuf::from)
-                    .as_deref(),
-            ))
+            + &dsa_host_core::adb_keys::bootconfig(&adb_key_files())
             + dsa_host_core::adb_links::BOOTCONFIG;
         Ok(KernelBoot {
             kernel: image.kernel,
@@ -424,6 +428,10 @@ fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, S
         dsa_host_core::adb_links::AdbLinks::start(take(dsa_host_core::vsock_ports::device::ADB))
             .map_err(|why| format!("adb's connections cannot be taken: {why}"))?;
     session.set_adb_connect(Arc::new(move |_| links.take(Duration::from_secs(5))));
+    // The user's adb key as it is when adb connects: adb may have made it since Android started.
+    session.set_adb_key(Arc::new(|| {
+        dsa_host_core::adb_keys::current(&adb_key_files())
+    }));
     session.set_adb_server(crate::adb_discovery::adb_server());
     session.set_adb_server_starts(crate::adb_discovery::adb_server_starts());
     session.set_adb_advertise(crate::adb_discovery::advertiser());
@@ -452,7 +460,9 @@ fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, S
     if let Err(error) = std::thread::Builder::new()
         .name("dsa-guest-power".into())
         .spawn(move || {
-            dsa_host_core::power_hints::follow(hints, &user_name, |wanted| orders.perform(wanted))
+            dsa_host_core::power_hints::follow(hints, &user_name, |wanted| {
+                orders.work(wanted.into())
+            })
         })
     {
         eprintln!("{name}: power: cannot follow Android's power hints: {error}");
@@ -554,25 +564,7 @@ fn apply_settings(
 /// and for each that stays and why. The disk of that VM is not among them: it holds the user's
 /// data, and this version neither reads nor removes it.
 fn remove_vm_leftovers(user: &UserFolders) -> Vec<String> {
-    let mut notes = Vec::new();
-    for path in user.vm_leftovers() {
-        let removed = match path.is_dir() {
-            true => std::fs::remove_dir_all(&path),
-            false => std::fs::remove_file(&path),
-        };
-        match removed {
-            Ok(()) => notes.push(format!(
-                "removed {}, which only Android's VM used",
-                path.display()
-            )),
-            Err(why) if why.kind() == std::io::ErrorKind::NotFound => {}
-            Err(why) => notes.push(format!(
-                "{}, which only Android's VM used, stays until the next start: {why}",
-                path.display()
-            )),
-        }
-    }
-    notes
+    dsa_host_core::vm_leftovers::remove(user.vm_leftovers())
 }
 
 /// Where the Terminal app's profiles go, in the user's own DSA folder.
@@ -698,7 +690,7 @@ pub fn serve(
         let stop = stop_signal.clone();
         if let Err(why) = thread::Builder::new()
             .name("dsa-updates".into())
-            .spawn(move || run_update_checks(check, &CurlFetch, &stop))
+            .spawn(move || run_update_checks(check, &web(crate::VERSION), &stop))
         {
             eprintln!("{build}: starting the update check failed: {why}");
         }
@@ -745,6 +737,12 @@ pub fn serve(
             factory.settings.as_ref(),
             name,
         );
+        // The ports of their apps they opened at this computer's localhost.
+        dsa_host_core::localhost_ports::follow(
+            dsa_host_core::android_api::session_part(android.as_ref()),
+            &factory.settings,
+            name,
+        );
         // The install policy the guest's verifier is answered by.
         dsa_host_core::install_policy::apply(
             dsa_host_core::android_api::session_part(android.as_ref()),
@@ -782,11 +780,7 @@ pub fn serve(
             let logs = dsa_host_core::console_log::diagnostic_files(&console_log);
             (logs.into_iter())
                 .chain([("host/dsa-hostd.log", logs_user.agent_log())])
-                .map(|(name, path)| HostFile {
-                    name: name.into(),
-                    path,
-                    only_user: None,
-                })
+                .map(|(name, path)| HostFile::open(name, &path, None))
                 // What is kept of the boots that ended, and macOS' own reports of the programs
                 // that ended wrongly.
                 .chain(dsa_host_unix::kernel_process::records(&console_log, None).files())
@@ -834,7 +828,7 @@ pub fn serve(
     // Google Play, for a user who asks: downloaded from LiteGapps and made ready in the
     // user's own folder.
     service = service.with_gapps(dsa_host_core::gapps::Source::new(
-        Arc::new(CurlFetch),
+        Arc::new(web(crate::VERSION)),
         config.settings_dir(&user).with_file_name("gapps"),
     ));
     // The user's add-ons, on the add-on disk in their folder. This agent serves its own user

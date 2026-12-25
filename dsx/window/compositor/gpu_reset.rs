@@ -374,6 +374,10 @@ impl GpuResetWindows {
                 task_id: window(task_id),
                 editor,
             },
+            WindowChange::Word { task_id, word } => WindowChange::Word {
+                task_id: window(task_id),
+                word,
+            },
             WindowChange::PointerCapture { task_id, captured } => WindowChange::PointerCapture {
                 task_id: window(task_id),
                 captured,
@@ -439,6 +443,7 @@ impl GpuResetWindows {
                 focusable,
                 touchable,
                 owner_task_id,
+                system_dialog,
             } => WindowChange::Overlay {
                 task_id: window(task_id),
                 left,
@@ -453,6 +458,7 @@ impl GpuResetWindows {
                 } else {
                     window(owner_task_id)
                 },
+                system_dialog,
             },
         }
     }
@@ -477,6 +483,7 @@ fn with_task_id(report: FromHost, task_id: i32) -> FromHost {
             width,
             height,
         },
+        FromHost::Placed { place, .. } => FromHost::Placed { task_id, place },
         FromHost::Caption { band, .. } => FromHost::Caption { task_id, band },
         FromHost::MenuChosen { action, .. } => FromHost::MenuChosen { task_id, action },
         FromHost::MediaButton { button, .. } => FromHost::MediaButton { task_id, button },

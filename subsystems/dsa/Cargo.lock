@@ -504,6 +504,9 @@ dependencies = [
 [[package]]
 name = "dsa-exe-resources"
 version = "0.1.0"
+dependencies = [
+ "dsx-exe-resources",
+]
 
 [[package]]
 name = "dsa-ext4"
@@ -548,15 +551,22 @@ dependencies = [
  "dsx-memory",
  "dsx-process",
  "dsx-protocol",
+ "dsx-setup",
  "dsx-transport",
  "dsx-window",
  "ed25519-dalek",
  "getrandom 0.2.17",
- "png",
  "prost",
  "serde",
  "serde_json",
  "sha2 0.11.1",
+]
+
+[[package]]
+name = "dsa-host-group"
+version = "0.1.0"
+dependencies = [
+ "dsa-exe-resources",
 ]
 
 [[package]]
@@ -579,7 +589,9 @@ dependencies = [
  "dsx-files",
  "dsx-gfx-sys",
  "dsx-hal",
+ "dsx-kernel",
  "dsx-memory",
+ "dsx-process",
  "dsx-protocol",
  "dsx-transport",
  "dsx-window",
@@ -642,7 +654,6 @@ dependencies = [
  "dsa-host-vm",
  "dsx-protocol",
  "dsx-transport",
- "ed25519-dalek",
  "getrandom 0.2.17",
  "serde",
  "serde_json",
@@ -687,6 +698,7 @@ dependencies = [
  "dsa-exe-resources",
  "dsa-host-core",
  "dsa-host-windows-base",
+ "dsx-api",
  "dsx-base",
  "dsx-files",
  "dsx-gfx-sys",
@@ -695,6 +707,7 @@ dependencies = [
  "dsx-memory",
  "dsx-process",
  "dsx-protocol",
+ "dsx-setup",
  "dsx-transport",
  "dsx-window",
  "ed25519-dalek",
@@ -746,12 +759,14 @@ dependencies = [
  "dsx-hal",
  "dsx-process",
  "dsx-protocol",
+ "dsx-proxy",
  "dsx-transport",
  "dsx-window",
  "ed25519-dalek",
  "prost",
  "serde",
  "serde_json",
+ "sha2 0.11.1",
 ]
 
 [[package]]
@@ -759,10 +774,15 @@ name = "dsx-base"
 version = "0.1.0"
 dependencies = [
  "block2",
+ "libc",
  "objc2",
  "windows-sys 0.61.2",
  "zbus",
 ]
+
+[[package]]
+name = "dsx-exe-resources"
+version = "0.1.0"
 
 [[package]]
 name = "dsx-files"
@@ -882,6 +902,15 @@ dependencies = [
  "libc",
  "windows-sys 0.61.2",
  "zbus",
+]
+
+[[package]]
+name = "dsx-setup"
+version = "0.1.0"
+dependencies = [
+ "dsx-base",
+ "windows",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

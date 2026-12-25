@@ -50,7 +50,7 @@ fn main() {
 #[cfg(any(windows, target_os = "linux"))]
 mod network {
     use std::io::{copy, Read, Result, Write};
-    use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream, UdpSocket};
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
     use std::path::Path;
 
     /// `struct sockaddr_in`.
@@ -69,14 +69,24 @@ mod network {
         copy(&mut &*stream, &mut &*stream)
     }
 
-    fn call(mut who: TcpStream) -> Result<u64> {
+    /// The guest sees only that nobody comes, so why is said here. `own` are the ports this program
+    /// listens at.
+    fn call(mut who: TcpStream, own: [u16; 2]) -> Result<u64> {
         let mut ports = [0; 4];
         who.read_exact(&mut ports)?;
         let [a, b, c, d] = ports;
         let ip = who.peer_addr()?.ip();
         let datagrams = UdpSocket::bind((who.local_addr()?.ip(), 0))?;
         datagrams.send_to(b"calling\n", (ip, u16::from_be_bytes([c, d])))?;
-        let mut there = TcpStream::connect((ip, u16::from_be_bytes([a, b])))?;
+        let port = u16::from_be_bytes([a, b]);
+        if own.contains(&port) {
+            eprintln!(
+                "the guest listens at port {port}, and so does this program: it hears itself"
+            );
+        }
+        let mut there = TcpStream::connect((ip, port)).inspect_err(|error| {
+            eprintln!("the guest was not called back at {ip}:{port}: {error}");
+        })?;
         there.write_all(b"calling\n")?;
         back(&there)
     }
@@ -96,11 +106,35 @@ mod network {
         }
     }
 
-    /// A TCP port at `here` that is held and not listened at, so whoever comes is refused. One
-    /// that is let go may be the next socket's of anybody.
-    fn held(here: IpAddr) -> Result<TcpListener> {
+    /// The first of `ports` at `here` where nobody listens and nobody takes datagrams, for as long
+    /// as what this gives back is kept. A connection there is refused, as the port is held and not
+    /// listened at. For datagrams a port cannot be held so: to whoever sends to one that somebody
+    /// has, the host says nothing. So `ports` are to be those that no host gives to a socket that
+    /// asks for any.
+    fn nobody(here: IpAddr, ports: impl IntoIterator<Item = u16>) -> Result<TcpListener> {
+        // Windows lets a port be taken at one address while somebody has it at every one.
+        let everywhere = IpAddr::from(Ipv4Addr::UNSPECIFIED);
+        for port in ports {
+            if TcpListener::bind((everywhere, port)).is_err() {
+                continue;
+            }
+            let Ok(held) = held((here, port).into()) else {
+                continue;
+            };
+            if [here, everywhere]
+                .iter()
+                .all(|&at| UdpSocket::bind((at, port)).is_ok())
+            {
+                return Ok(held);
+            }
+        }
+        Err(std::io::ErrorKind::AddrInUse.into())
+    }
+
+    /// A TCP port that is held and not listened at.
+    fn held(at: SocketAddr) -> Result<TcpListener> {
         // As aligned as any address the host reads.
-        let at = u128::from_ne_bytes(bytes((here, 0).into()));
+        let at = u128::from_ne_bytes(bytes(at));
         let socket = socket()?;
         #[cfg(windows)]
         // SAFETY: the socket is open, and the address is as long as is said.
@@ -171,10 +205,12 @@ mod network {
         let ask = UdpSocket::bind("0.0.0.0:0")?;
         ask.connect("192.0.2.1:9")?;
         let here = ask.local_addr()?.ip();
-        let nobody = held(here)?;
+        // Linux gives a socket that asks for any port one from 32768 on, Windows from 49152 on.
+        let nobody = nobody(here, 20000..32768)?;
         let (listener, datagrams) = both(here)?;
         let place = listener.local_addr()?;
         let caller = TcpListener::bind((here, 0))?;
+        let own = [place.port(), caller.local_addr()?.port()];
         let places = [
             bytes(place),
             bytes(nobody.local_addr()?),
@@ -183,7 +219,7 @@ mod network {
         std::fs::write(file, places.concat())?;
         std::thread::spawn(move || {
             for who in caller.incoming().flatten() {
-                std::thread::spawn(move || call(who));
+                std::thread::spawn(move || call(who, own));
             }
         });
         std::thread::spawn(move || {
@@ -201,6 +237,39 @@ mod network {
             }
         });
         Ok(nobody)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        const HERE: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
+
+        #[test]
+        fn fr28_a_port_that_somebody_takes_datagrams_at_is_not_nobodys() {
+            // Both are free for TCP, which is all that was asked of the port before.
+            let everywhere = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
+            let one = UdpSocket::bind((HERE, 0)).unwrap();
+            let taken = [&everywhere, &one].map(|it| it.local_addr().unwrap().port());
+            let found = nobody(HERE, taken);
+            assert!(found.is_err(), "{found:?} of {taken:?} has somebody");
+            let found = nobody(HERE, taken.into_iter().chain(20000..32768)).unwrap();
+            let port = found.local_addr().unwrap().port();
+            assert!((20000..32768).contains(&port), "{port}");
+        }
+
+        #[test]
+        fn fr28_who_goes_to_the_port_of_nobody_is_refused() {
+            let held = nobody(HERE, 20000..32768).unwrap();
+            let at = held.local_addr().unwrap();
+            let refused = std::io::ErrorKind::ConnectionRefused;
+            assert_eq!(TcpStream::connect(at).unwrap_err().kind(), refused);
+            // Another that looks for one finds another.
+            assert_ne!(
+                nobody(HERE, 20000..32768).unwrap().local_addr().unwrap(),
+                at
+            );
+        }
     }
 }
 

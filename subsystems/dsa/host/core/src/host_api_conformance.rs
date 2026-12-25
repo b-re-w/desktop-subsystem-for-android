@@ -12,6 +12,7 @@
 
 use crate::queue::Sender;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -80,6 +81,10 @@ type FakeWidgets = (
 /// guest implements for `FakeGuest<P>`. [`PlainGuest`] has none.
 pub struct FakeGuest<P> {
     state: Mutex<SessionState>,
+    /// How many times it left [`SessionState::Stopped`]: the number of the boot that runs.
+    boots: AtomicU64,
+    /// The runtime ID it has while it is active; `None` on a host whose guests have none.
+    pub runtime_id: Mutex<Option<String>>,
     /// Rung at each change of `state`.
     state_bells: crate::queue::Bells,
     network: Mutex<Option<crate::host_api::NetworkStatus>>,
@@ -257,9 +262,18 @@ impl<P: Send + Sync + 'static> FakeGuest<P> {
         if *now == state {
             return;
         }
+        if *now == SessionState::Stopped {
+            self.boots.fetch_add(1, Ordering::SeqCst);
+        }
         *now = state;
         drop(now);
         self.state_bells.ring();
+    }
+
+    /// The number of the boot that runs, if one does.
+    pub fn boot(&self) -> Option<u64> {
+        let stopped = *self.state.lock().unwrap() == SessionState::Stopped;
+        (!stopped).then(|| self.boots.load(Ordering::SeqCst))
     }
 
     /// Has the guest be on the host's network as `network` says, and rings the watches of the
@@ -476,6 +490,8 @@ impl<P: Default> FakeGuest<P> {
     pub fn new() -> Self {
         FakeGuest {
             state: Mutex::new(SessionState::Stopped),
+            boots: AtomicU64::new(0),
+            runtime_id: Mutex::new(Some("fake-vm-id-1234".into())),
             state_bells: crate::queue::Bells::default(),
             network: Mutex::new(None),
             told_bells: Arc::default(),
@@ -651,7 +667,8 @@ impl<P: Send + Sync + 'static> UserGuest for FakeGuest<P> {
     }
 
     fn vm_id(&self) -> Option<String> {
-        (self.state() == SessionState::Active).then(|| "fake-vm-id-1234".into())
+        let id = self.runtime_id.lock().unwrap().clone();
+        id.filter(|_| self.state() == SessionState::Active)
     }
 
     fn ring_on_status_change(&self, bell: &crate::queue::Bell) {

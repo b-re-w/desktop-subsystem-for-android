@@ -6,8 +6,9 @@
 //! disks. What is not there costs a look at the folder, once a start. A user's disk of the VM is
 //! not among them: it holds their data, and this version neither reads nor removes it.
 
-use std::io;
 use std::path::{Path, PathBuf};
+
+use dsa_host_core::vm_leftovers::remove;
 
 use crate::paths::{is_sid, pstore_disk_beside, zram_disk_beside, MachineRoot};
 
@@ -31,33 +32,12 @@ pub fn machine_leftover_files(machine: &MachineRoot) -> Vec<PathBuf> {
 /// Administrators write ([`machine_leftover_files`] and the direct-mapped mode's folder).
 /// Returns a line for each thing removed, and for each that stays and why.
 pub fn remove_machine_leftovers(machine: &MachineRoot) -> Vec<String> {
-    let mut notes = Vec::new();
-    for file in machine_leftover_files(machine) {
-        match std::fs::remove_file(&file) {
-            Ok(()) => notes.push(format!(
-                "removed {}, which only Android's VM used",
-                file.display()
-            )),
-            Err(why) if why.kind() == io::ErrorKind::NotFound => {}
-            Err(why) => notes.push(format!(
-                "{}, which only Android's VM used, stays until the next start: {why}",
-                file.display()
-            )),
-        }
-    }
     let direct_mapped = machine.direct_mapped();
-    match std::fs::remove_dir_all(&direct_mapped) {
-        Ok(()) => notes.push(format!(
-            "removed {}, which only Android's VM used",
-            direct_mapped.display()
-        )),
-        Err(why) if why.kind() == io::ErrorKind::NotFound => {}
-        Err(why) => notes.push(format!(
-            "{}, which only Android's VM used, stays until the next start: {why}",
-            direct_mapped.display()
-        )),
-    }
-    notes
+    remove(
+        machine_leftover_files(machine)
+            .into_iter()
+            .chain([direct_mapped]),
+    )
 }
 
 /// The files beside a VM's disk `vm_disk` kept in a folder only the service writes (a

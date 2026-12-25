@@ -7,6 +7,7 @@ resolver = "2"
 members = [
     "api",
     "base",
+    "base/exe-resources",
     "files",
     "hal",
     "hal/graphics/renderer/sys",
@@ -20,6 +21,7 @@ members = [
     "protocol/codegen",
     "protocol/schema",
     "protocol/transport",
+    "setup",
     "syscall",
     "window",
 ]
@@ -33,6 +35,7 @@ publish = false
 [workspace.dependencies]
 dsx-api = { path = "api" }
 dsx-base = { path = "base" }
+dsx-exe-resources = { path = "base/exe-resources" }
 dsx-files = { path = "files" }
 dsx-hal = { path = "hal" }
 dsx-gfx-sys = { path = "hal/graphics/renderer/sys" }
@@ -43,6 +46,7 @@ dsx-proxy = { path = "hal/proxy" }
 dsx-process = { path = "process" }
 dsx-protocol = { path = "protocol" }
 dsx-protocol-schema = { path = "protocol/schema" }
+dsx-setup = { path = "setup" }
 dsx-shell = { path = "process/shell" }
 dsx-syscall = { path = "syscall" }
 dsx-transport = { path = "protocol/transport" }

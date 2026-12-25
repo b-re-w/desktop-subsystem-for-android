@@ -30,14 +30,35 @@ path = "bin/kernel.rs"
 # control thread is; the process says when its own part of a settle was slow. Each guest
 # process says what its start was made of, and each of its threads (Windows) where its time
 # went. Asked for its memory, the kernel's process also says where the time of every guest thread
-# went since it was asked before (spent_since.rs). Never in a build that ships: the lines of one boot fill its console's log.
+# went since it was asked before (spent_since.rs), and once nobody looks at the guest which places in
+# its code hold its heap (Windows, heap_sites.mingw.rs). Never in a build that ships: the lines of one boot fill its console's log.
 settle-dump = ["dsx-kernel/counts", "dsx-syscall/counts"]
+# Linux only, for a kernel made to be tested on a computer without a hardware video decoder: the
+# guest is offered one whose every picture is colour bars, so the way of a decoded picture
+# from the host to the screen can be looked at. Never in a build that ships.
+pattern-video = ["dsx-hal/pattern-video"]
 
 # Linux only: what keeps a user's container from the host's own services, the one program that its
 # installation gives a privilege.
 [[bin]]
 name = "dsx-process-guard"
 path = "guard_main.rs"
+
+# What it gives the guest's first program has tests of its own.
+[[example]]
+name = "echo"
+test = true
+
+# Its own `main`: the devices' HALs run the program they are in again, with an argument of theirs.
+[[test]]
+name = "contain_devices"
+harness = false
+
+# Its own `main`: a program whose streams are partly a pseudo console's is started by the program
+# it is in, run again inside that console.
+[[test]]
+name = "pseudo_console"
+harness = false
 
 [dependencies]
 # The folders whose files a program beside the container opens.
@@ -56,6 +77,8 @@ dsx-base.workspace = true
 # The guest's devices that the kernel's process uses itself: sound, video, cameras, sensors.
 dsx-hal.workspace = true
 windows-sys = { version = "0.61", features = [
+    # The parent of a process.
+    "Wdk_System_Threading",
     "Win32_Foundation",
     # The rule that lets programs of the host reach sockets inside the container.
     "Win32_NetworkManagement_WindowsFilteringPlatform",
@@ -96,6 +119,8 @@ zbus = { version = "5", default-features = false, features = ["blocking-api", "a
 [target.'cfg(target_os = "macos")'.dependencies]
 # Descriptors handed over Unix sockets, the watch of the kernel's process, and the sandbox.
 libc = "0.2"
+# What the process's heap keeps.
+dsx-base.workspace = true
 # The guest's devices that the kernel's process uses itself: sound, video, cameras, sensors.
 dsx-hal.workspace = true
 
@@ -109,10 +134,14 @@ libc = "0.2"
 # The test of a guest's connections asks the host whose they are (IpHelper).
 windows-sys = { version = "0.61", features = [
     "Win32_NetworkManagement_IpHelper",
+    "Win32_Security",
     "Win32_Storage_CloudFilters",
     "Win32_System_CorrelationVector",
     "Win32_System_Diagnostics_Debug",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_IO",
+    # Whether a program in a container is in the jobs it was given.
+    "Win32_System_JobObjects",
     "Win32_System_Registry",
+    "Win32_System_Threading",
 ] }

@@ -23,7 +23,7 @@
 use std::io;
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard, RwLock};
+use std::sync::{Mutex, MutexGuard, OnceLock, RwLock};
 
 #[cfg_attr(windows, path = "interrupt.mingw.rs")]
 #[cfg_attr(unix, path = "interrupt.posix.rs")]
@@ -33,8 +33,9 @@ mod host;
 #[cfg_attr(target_arch = "aarch64", path = "interrupt_aarch64.rs")]
 mod processor;
 
+pub(crate) use host::frame;
 pub(crate) use processor::{bring, dsx_kernel_back, resume, Frame};
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 pub(crate) use processor::{
     AX, BP, BX, CX, DI, DX, FLAGS, IP, R10, R11, R12, R13, R14, R15, R8, R9, SI, SP,
 };
@@ -81,6 +82,9 @@ pub(crate) struct Interrupts {
     /// stack pointer: on x86-64 [`resume`] has the thread find them there.
     #[cfg(target_arch = "x86_64")]
     resumes: Box<[[AtomicU64; 2]]>,
+    /// For each processor, the record of a touch on its way to the kernel's stack ([`enter`]). Only
+    /// a kernel that takes its touches itself has any.
+    touches: OnceLock<Box<[processor::Kept]>>,
     _host: host::Installed,
 }
 
@@ -102,6 +106,7 @@ impl Interrupts {
             resumes: (0..processors)
                 .map(|_| [AtomicU64::new(0), AtomicU64::new(0)])
                 .collect(),
+            touches: OnceLock::new(),
             _host: host::Installed::new()?,
         });
         CODE[0].store(code.start, Ordering::Release);
@@ -153,6 +158,40 @@ pub(crate) fn told(entry: u64, on: u64, out: u64, flags: u64, ret: u64) {
     OUT_FLAGS.store(flags, Ordering::Release);
     OUT_RETURN.store(ret, Ordering::Release);
     ENTRY.store(entry, Ordering::Release);
+}
+
+/// The kernel takes touches of its mappings itself from now on: its host call `fault_entry`.
+pub(crate) fn take_touches() {
+    if let Some(interrupts) = interrupts() {
+        interrupts.touches.get_or_init(|| {
+            (0..interrupts.in_host.len())
+                .map(|_| std::array::from_fn(|_| AtomicU64::new(0)))
+                .collect()
+        });
+    }
+}
+
+/// Has the thread of the kernel's code that `state` are the registers of go on at the kernel's `entry`
+/// for a touch of `address`, which was a write if `written`: `state` is what the thread is given for
+/// that, and its processor's interrupts are off. `false`, with everything as it was, when the stack has
+/// no room for the record.
+///
+/// The thread is in the host's handler of the fault, which on Windows is on the kernel's stack, right
+/// below what the code has there. So the record waits in memory of the host's, and the thread writes it
+/// to the stack itself once it is out of the handler, on its way to the entry. With its interrupts off
+/// nothing makes another record meanwhile.
+pub(crate) fn enter(state: &mut Frame, entry: u64, address: u64, written: bool) -> bool {
+    interrupts()
+        .and_then(|interrupts| interrupts.touches.get()?.get(crate::time::processor()))
+        .and_then(|kept| processor::enter(state, kept, entry, address, written))
+        .is_some()
+}
+
+/// Whether the processor whose code has its stack pointer at `sp` takes interrupts now.
+pub(crate) fn takes(sp: u64) -> bool {
+    stack_end(sp)
+        .and_then(|end| word(end - IRQS_ON_AT))
+        .is_some_and(|on| on != 0)
 }
 
 /// The calling thread is the kernel's processor `processor` until this is dropped.
@@ -258,6 +297,17 @@ fn set_word(at: u64, value: u64) {
             }
         }
     }
+}
+
+/// Turns off the interrupts of the task whose kernel stack `sp` is on, and says whether they were
+/// on. The task's code ran in its program's compartment, and its processor waits in the host.
+pub(crate) fn turn_off(sp: u64) -> bool {
+    let Some(at) = stack_end(sp).map(|end| end - IRQS_ON_AT) else {
+        return false;
+    };
+    let on = word(at).is_some_and(|word| word != 0);
+    set_word(at, 0);
+    on
 }
 
 /// What a thread had before it was sent to the kernel's entry for interrupts, when the host

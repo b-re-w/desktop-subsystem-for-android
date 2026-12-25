@@ -2,9 +2,12 @@
 #ifndef _ASM_HOSTED_MMU_H
 #define _ASM_HOSTED_MMU_H
 
+#include <linux/atomic.h>
 #include <linux/spinlock_types.h>
 #include <linux/types.h>
 
+struct hosted_touched;
+struct hosted_program_name;
 struct task_struct;
 struct xarray;
 
@@ -23,6 +26,11 @@ typedef struct {
 	unsigned long space;
 	/* The pages the kernel gave the host with the space, to free when the space ends. */
 	unsigned long queue;
+	/*
+	 * What the space is still there for: one for the address space's users together, and one for
+	 * each host thread of a task's in it. The space ends as it comes to 0 (mm/space.c).
+	 */
+	atomic_t needed;
 	/* Whether a process was made by fork from this one, and may share pages with it. */
 	bool forked;
 	/*
@@ -67,19 +75,24 @@ typedef struct {
 	unsigned long vdso;
 	/* What the host was last told the process is (mm/state.c), HOSTED_STATE_FRONT at first. */
 	unsigned long state;
-#ifdef CONFIG_HOSTED_TEST_MAPPED_APK
-	/*
-	 * A test: the kernel's page that each page of the space shows, as the host was last told
-	 * (mm/space.c), so that a page freed while a space still shows it is said.
-	 */
-	struct xarray *views;
+#ifdef CONFIG_HOSTED_TOUCHED
+	/* The kernel's memory that was touched for the process (mm/touched.c), or NULL. */
+	struct hosted_touched *touched;
 #endif
-#ifdef CONFIG_HOSTED_ARM64
 	/*
-	 * Where the page is that a signal's handler returns through when its program named no
-	 * way back (kernel/signal_arm64.c).
+	 * Whether the host has a process ready for the next child of the program's, and is to hear
+	 * when the program waits without one (mm/space.c).
 	 */
-	unsigned long sigpage;
+	bool ahead;
+#ifdef CONFIG_HOSTED_PROGRAM_NAMES
+	/* The name the process goes by for the host (kernel/program.c), or NULL. */
+	struct hosted_program_name *name;
+	/* What it said of the next process it makes by fork: whether anything, and what. */
+	struct hosted_program_name *child_name;
+	bool child_said;
+	bool child_names;
+	/* Whether it may say so without being root. */
+	bool names;
 #endif
 } mm_context_t;
 

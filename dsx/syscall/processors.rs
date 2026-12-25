@@ -44,7 +44,7 @@ const REST: Duration = Duration::from_millis(2);
 /// What [`Processor::holder`] is when no thread's registers are there.
 const NOBODY: u32 = u32::MAX;
 /// What [`Processor::clock`] is before its counter was set: no [`Hypervisor::clock`] is as large.
-const UNSET: u64 = u64::MAX;
+pub(crate) const UNSET: u64 = u64::MAX;
 /// What [`Processor::owner`] is while a bound processor is not there.
 const GONE: u64 = 0;
 /// What [`Processor::holder`] has beside the thread's place while the thread uses the processor.
@@ -52,7 +52,7 @@ const USED: u32 = 1 << 31;
 
 /// What a thread has beside the processors while another thread is on the one it used.
 struct Kept<S> {
-    registers: Option<Box<S>>,
+    registers: Option<S>,
     /// The thread is over: nobody comes back for anything.
     ended: bool,
 }
@@ -184,6 +184,21 @@ impl<S> Seats<S> {
     /// The thread in `place`, if there is one.
     pub fn at(&self, place: usize) -> Option<Arc<Seat<S>>> {
         self.places().seats.get(place)?.clone()
+    }
+
+    /// How many threads keep their registers themselves now, and the bytes of this process's memory
+    /// those take.
+    pub fn kept<H: Hypervisor<Saved = S>>(&self) -> (usize, usize) {
+        // The seats are not held while one of them is waited for.
+        let seats = self.places().seats.len();
+        let (mut threads, mut bytes) = (0, 0);
+        for seat in (0..seats).filter_map(|place| self.at(place)) {
+            if let Some(registers) = &seat.kept().registers {
+                threads += 1;
+                bytes += H::kept(registers);
+            }
+        }
+        (threads, bytes)
     }
 
     /// The thread ended: its place, and its processor if it has one of `processors`, are for
@@ -351,7 +366,7 @@ impl Processors {
         if let Some(owner) = seats.at(holder as usize) {
             let mut kept = owner.kept();
             if !kept.ended {
-                kept.registers = Some(Box::new(hypervisor.save(index)?));
+                kept.registers = Some(hypervisor.save(index)?);
             }
         }
         self.unmake(hypervisor, index)
@@ -395,7 +410,7 @@ impl Processors {
                 continue;
             };
             let registers = hypervisor.save(index)?;
-            owner.kept().registers = Some(Box::new(registers));
+            owner.kept().registers = Some(registers);
             processor.holder.store(NOBODY, Ordering::SeqCst);
         }
         // Also one whose processor another thread had taken still names it, and the next
@@ -458,8 +473,9 @@ impl Processors {
     ) -> Result<u32, Error> {
         let mut looking = self.looking();
         let mut waits = false;
+        let mut refused = false;
         let found = loop {
-            let full = self.made() == self.most as usize;
+            let full = refused || self.made() == self.most as usize;
             let rest = if full { 0 } else { REST.as_nanos() as u64 };
             if let Some((index, processor, holder)) = self.resting(rest) {
                 match self.take_from(hypervisor, index, processor, holder, seats, seat) {
@@ -469,7 +485,14 @@ impl Processors {
                 }
             }
             if !full {
-                break self.make(hypervisor, seat);
+                match self.make(hypervisor, seat) {
+                    // The host has nothing left for one more. The threads share those there are.
+                    Err(_) if self.made() != 0 => {
+                        refused = true;
+                        continue;
+                    }
+                    made => break made,
+                }
             }
             if !waits {
                 // One that came to rest before this was seen is found by looking once more.
@@ -478,6 +501,8 @@ impl Processors {
                 continue;
             }
             looking = (self.rested.wait(looking)).unwrap_or_else(|held| held.into_inner());
+            // The host may have something again by now.
+            refused = false;
         };
         if waits {
             self.waiting.fetch_sub(1, Ordering::SeqCst);
@@ -507,7 +532,7 @@ impl Processors {
             if let Some(owner) = seats.at(holder as usize) {
                 let mut kept = owner.kept();
                 if !kept.ended {
-                    kept.registers = Some(Box::new(hypervisor.save(index)?));
+                    kept.registers = Some(hypervisor.save(index)?);
                 }
             }
             processor.holder.store(seat.place | USED, Ordering::SeqCst);
@@ -608,7 +633,7 @@ impl Processors {
         }
         match hypervisor.save(index) {
             Ok(registers) => {
-                kept.registers = Some(Box::new(registers));
+                kept.registers = Some(registers);
                 Ok(true)
             }
             Err(error) => {

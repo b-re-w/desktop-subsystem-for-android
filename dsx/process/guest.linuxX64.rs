@@ -98,19 +98,6 @@ std::arch::global_asm!(
     ".popsection",
 );
 
-/// The signature the C library registers a thread's restartable sequences with.
-pub(super) const SIGNATURE: u32 = 0x5305_3053;
-
-/// The thread pointer: where the C library's block for this thread is.
-pub(super) fn thread_pointer() -> u64 {
-    let thread: u64;
-    // SAFETY: reads the first word of the thread's control block, which is its own address.
-    unsafe {
-        std::arch::asm!("mov {}, fs:0", out(reg) thread, options(nostack, readonly, preserves_flags))
-    };
-    thread
-}
-
 /// What the program's copy needs done before its C library starts: nothing here.
 pub(super) fn before_start() -> Option<Op> {
     None

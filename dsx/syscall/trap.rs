@@ -13,7 +13,8 @@
 mod host;
 #[cfg(target_os = "linux")]
 pub use host::{
-    enter, kick_signal, own_descriptors, prepare, Memory, Process, Setup, SIGNAL_STACK,
+    allow_descriptors, enter, files_most, guests_from, host_socket, kick_signal, prepare, Memory,
+    Process, Setup, SIGNAL_STACK,
 };
 
 use crate::channel::{Call, Channel, Frame, Reply, Request, Socket};
@@ -157,7 +158,11 @@ pub fn carry_out(channel: &Channel, thread: &mut dyn Thread, mut request: Reques
             | Reply::Names(_)
             | Reply::Proxy(_)
             | Reply::Files(_)
-            | Reply::Release(_) => {
+            | Reply::LetGo(_)
+            | Reply::Release(_)
+            // Nor has it a compartment that the kernel's code could be in.
+            | Reply::Enter { .. }
+            | Reply::GoOutside => {
                 return After::Lost("the kernel asked a thread what only the process does")
             }
             Reply::End => return After::End,

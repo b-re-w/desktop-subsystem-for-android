@@ -2,9 +2,9 @@
 # the systemd units are where they belong and valid, the package installs and removes on
 # Ubuntu (the .deb) and Fedora (the .rpm), and the programs run, crosvm and passt among them,
 # built from their pinned revisions with the licence check of everything crosvm links. The
-# kernel and the Android
-# image are built elsewhere, so the packages here carry a placeholder kernel and a small
-# stand-in image laid out like a real one. The signed apt and dnf repositories the packages
+# packages carry the kernel Android runs with, built here for each processor. The VM's kernel and
+# the Android image are built elsewhere, so a placeholder kernel and a small stand-in image laid
+# out like a real one take their places. The signed apt and dnf repositories the packages
 # register are built too, with a throwaway key, and served locally, so the package manager
 # is seen reading them.
 
@@ -22,6 +22,7 @@ on:
   #     - ".github/workflows/test-linux-package.yml"
   #     - ".github/scripts/release/build-linux-repo.sh"
   #     - ".github/scripts/linux-vm/**"
+  #     - ".github/scripts/graphics/build-linux-renderer.sh"
   #     - ".github/actions/linux-packages/**"
   workflow_dispatch:
   # Checks (checks.yml) runs it as one of its jobs, with every other test, in one run.
@@ -41,8 +42,37 @@ permissions:
   contents: read
 
 jobs:
+  # The kernel Android runs with, which the packages carry.
+  kernel:
+    name: Build the kernel with Android's options (${{ matrix.os }}, ${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, arch: x86_64, package: amd64 }
+          - { os: ubuntu-24.04-arm, arch: arm64, package: arm64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the kernel and bundle its source
+        uses: ./.github/actions/hosted-kernel
+        with:
+          arch: ${{ matrix.arch }}
+          out: ${{ github.workspace }}/.scratch/hosted-kernel
+          source: hosted-kernel-source.tar.gz
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-package-kernel-${{ matrix.package }}
+          path: .scratch/hosted-kernel/vmlinux
+          if-no-files-found: error
+          retention-days: 3
+
   package:
     name: Build the Linux packages (${{ matrix.os }}, ${{ matrix.arch }})
+    needs: kernel
     strategy:
       fail-fast: false
       matrix:
@@ -82,8 +112,14 @@ jobs:
             "files": { "disk.img": {}, "initrd.img": {}, "NOTICE.txt": {} } }
           EOF
 
+      - name: Take the kernel Android runs with
+        uses: actions/download-artifact@v4
+        with:
+          name: linux-package-kernel-${{ matrix.arch }}
+          path: .scratch/hosted-kernel
+
       # The build steps the image release runs too (.github/actions/linux-packages), with the
-      # placeholder kernel, the stand-in image and the throwaway key.
+      # placeholder for the VM's kernel, the stand-in image and the throwaway key.
       - name: Read the version
         id: version
         run: echo "version=$(grep -m1 '^version' subsystems/dsa/host/platform/linux/Cargo.toml | cut -d'"' -f2)" >> "$GITHUB_OUTPUT"
@@ -94,6 +130,7 @@ jobs:
           version: ${{ steps.version.outputs.version }}
           arch: ${{ matrix.arch }}
           out: .scratch/packages
+          hosted-kernel: .scratch/hosted-kernel/vmlinux
           image-dir: .scratch/stand-in-image
           # Nothing serves this list here; the installed configuration only has to name it.
           image-list-url: http://127.0.0.1:8080/images.json
@@ -151,12 +188,17 @@ jobs:
               /usr/share/applications/dsa-apk.desktop /etc/geoclue/conf.d/90-dsa.conf \
               /usr/share/mime/packages/io.github.thisisthepy.DSA.apk-bundles.xml \
               /etc/dsa/dsa-hostd.json /var/lib/dsa/images/17.0.0-1/image.json \
+              /usr/lib/dsa/bin/dsa-kernel /usr/lib/dsa/bin/dsa-process \
+              /usr/lib/dsa/kernel/vmlinux /usr/lib/dsa/installed-package.json \
               /usr/lib/dsa/bin/crosvm /usr/lib/dsa/bin/passt \
               /etc/apparmor.d/dsa-vm /etc/apparmor.d/dsa-container \
               /usr/share/polkit-1/actions/io.github.thisisthepy.DSA.policy \
               /usr/share/doc/desktop-subsystem-for-android/crosvm-crates.txt \
               /usr/share/doc/desktop-subsystem-for-android/passt-source.tar.gz \
               /usr/share/doc/desktop-subsystem-for-android/licenses/crosvm-crates.txt \
+              /usr/share/doc/desktop-subsystem-for-android/licenses/glibc.txt \
+              /usr/share/doc/desktop-subsystem-for-android/licenses/lgpl-2.1.txt \
+              /usr/share/doc/desktop-subsystem-for-android/licenses/glibc-source.tar \
               /usr/share/metainfo/io.github.thisisthepy.DSA.metainfo.xml \
               /usr/lib/dsa/bin/dsa-settings \
               /usr/share/applications/io.github.thisisthepy.DSA.Settings.desktop \
@@ -271,6 +313,9 @@ jobs:
           /usr/lib/dsa/bin/dsa-devices --version
           /usr/lib/dsa/bin/crosvm version
           /usr/lib/dsa/bin/passt --version
+          # The kernel's program finds every library it links on a system with the package alone.
+          ldd /usr/lib/dsa/bin/dsa-kernel | tee .scratch/kernel-links
+          if grep -q 'not found' .scratch/kernel-links; then exit 1; fi
           # polkit reads the action the package installed, where the runner has polkit.
           if command -v pkaction >/dev/null; then
             pkaction --action-id io.github.thisisthepy.DSA.root-elevation --verbose
@@ -339,6 +384,8 @@ jobs:
           /usr/lib/dsa/bin/dsa-devices --version
           /usr/lib/dsa/bin/crosvm version
           /usr/lib/dsa/bin/passt --version
+          ldd /usr/lib/dsa/bin/dsa-kernel | tee kernel-links
+          if grep -q 'not found' kernel-links; then exit 1; fi
           test -L /usr/bin/dsa
           test -f /usr/lib/systemd/user/dsa-devices.service
           rpm -V desktop-subsystem-for-android

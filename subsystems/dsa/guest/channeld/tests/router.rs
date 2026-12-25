@@ -812,12 +812,16 @@ fn fr2_the_host_hears_when_the_agent_dies() {
 }
 
 #[test]
-fn fr20_developer_mode_reaches_the_switch_and_no_client() {
+fn fr20_developer_mode_reaches_the_switch_and_then_the_agent() {
     let (router, _host) = router();
     let switched = Arc::new(Mutex::new(Vec::new()));
     let seen = Arc::clone(&switched);
-    let router = router.on_developer_mode(move |on| seen.lock().unwrap().push(on));
     let agent = Arc::new(Recorder::default());
+    let told = Arc::clone(&agent);
+    let router = router.on_developer_mode(move |on| {
+        // How many of the host's words the agent had when init was asked.
+        seen.lock().unwrap().push((on, told.frames().len()));
+    });
     router.subscribe(AGENT, agent.clone());
 
     router.host_connected();
@@ -830,8 +834,45 @@ fn fr20_developer_mode_reaches_the_switch_and_no_client() {
     router.from_host(&mode(false));
     router.from_host(&mode(true));
 
-    assert_eq!(*switched.lock().unwrap(), vec![true, false, true]);
-    assert!(agent.frames().is_empty(), "the agent is not told");
+    assert_eq!(
+        *switched.lock().unwrap(),
+        vec![(true, 0), (false, 1), (true, 2)],
+        "init is asked before the agent is told"
+    );
+    assert_eq!(agent.frames(), vec![mode(true), mode(false), mode(true)]);
+}
+
+#[test]
+fn fr36_the_users_adb_key_goes_to_init_and_only_the_daemon_says_it_is_there() {
+    use dsa_guest_channeld::adb_key::AdbKeys;
+    use dsa_protocol::control::{AdbKey, AdbKeyInPlace};
+    let (router, host) = router();
+    let put = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&put);
+    let router = router.on_adb_key(Arc::new(AdbKeys::new(move |key| {
+        seen.lock().unwrap().push(key.to_string());
+        Ok(())
+    })));
+    let agent = Arc::new(Recorder::default());
+    router.subscribe(AGENT, agent.clone());
+    host.try_iter().count();
+
+    let key = "a".repeat(700);
+    router.from_host(&frame(Body::AdbKey(AdbKey {
+        public_key: key.clone(),
+    })));
+    let there = frame(Body::AdbKeyInPlace(AdbKeyInPlace {
+        public_key: key.clone(),
+        error: String::new(),
+    }));
+    assert_eq!(
+        host.recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap(),
+        there
+    );
+    assert_eq!(*put.lock().unwrap(), vec![key]);
+    assert!(agent.frames().is_empty(), "no client hears of the key");
+    assert!(router.from_guest(AGENT, there).is_err());
 }
 
 #[test]
@@ -854,6 +895,27 @@ fn fr26_each_device_port_the_host_listens_on_reaches_the_count_and_no_client() {
 
     assert_eq!(*counted.lock().unwrap(), vec![5572, 5568]);
     assert!(agent.frames().is_empty(), "the agent is not told");
+}
+
+#[test]
+fn nfr1_the_host_waiting_for_androids_files_starts_their_server_and_wakes_no_hal() {
+    let (router, _host) = router();
+    let counted = Arc::new(Mutex::new(Vec::new()));
+    let started = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (seen, starts) = (Arc::clone(&counted), Arc::clone(&started));
+    let router = router
+        .on_device_port(move |port| seen.lock().unwrap().push(port))
+        .on_file_view(move || {
+            starts.fetch_add(1, Ordering::SeqCst);
+        });
+    router.host_connected();
+    router.from_host(&frame(Body::DevicePortListening(
+        dsa_protocol::control::DevicePortListening {
+            port: dsx_files::guest_view::SERVER_PORT,
+        },
+    )));
+    assert_eq!(started.load(Ordering::SeqCst), 1);
+    assert!(counted.lock().unwrap().is_empty());
 }
 
 /// A router whose power-off switch counts how often it was thrown.
@@ -1630,20 +1692,19 @@ fn fr5_the_agent_alone_moves_the_guests_mouse_and_its_buttons_go_up_with_the_hos
     let id = router.subscribe(AGENT, agent);
     router.from_guest(AGENT, agent_connected()).unwrap();
 
-    // Only the agent, and a move to a place waits for the pointer's place.
+    // Only the agent, and only the calls there are.
     assert!(matches!(
-        router.mouse(COMPOSER, 1, 0.0, 0.0, 0, 0, 0),
+        router.mouse(COMPOSER, 0, 0.0, 0.0, 0, 0, 0),
         Err(SendError::NotAllowed(_))
     ));
     assert!(matches!(
-        router.mouse(AGENT, 0, 5.0, 5.0, 1, 0, 0),
-        Err(SendError::Unplaced(_))
+        router.mouse(AGENT, 1, 5.0, 5.0, 1, 0, 0),
+        Err(SendError::Malformed(_))
     ));
     assert!(matches!(
         router.mouse(AGENT, 7, 5.0, 5.0, 0, 0, 0),
         Err(SendError::Malformed(_))
     ));
-    router.mouse(AGENT, 1, 4.0, 4.0, 0, 0, 0).unwrap();
     router.mouse(AGENT, 0, 5.0, 5.0, 1, 0, 0).unwrap();
     assert_eq!(mouse.buttons(), 1);
 
@@ -1654,10 +1715,9 @@ fn fr5_the_agent_alone_moves_the_guests_mouse_and_its_buttons_go_up_with_the_hos
     assert_eq!(release[0].code, BTN_LEFT);
     assert_eq!(release[0].value, 0);
 
-    // The agent goes away: its button goes up and the place it gave is forgotten.
+    // The agent goes away: its button goes up.
     router.host_connected();
     router.mouse(AGENT, 0, 6.0, 5.0, 1, 0, 0).unwrap();
     assert!(router.remove(id));
     assert_eq!(mouse.buttons(), 0);
-    assert_eq!(mouse.place(), None);
 }

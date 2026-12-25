@@ -6,7 +6,8 @@
 //! in its image or in code that it made as it ran,
 //! the fault is written down and the thread is sent out of the kernel the way a halt sends
 //! it. The kernel may name one stretch of its code that goes on elsewhere after such a touch
-//! of memory ([`go_on`]). A fault anywhere else is not the kernel's and is left to whoever had it before.
+//! of memory ([`go_on`]), and an entry of its own that brings what other touches of its mappings
+//! find missing ([`ask_at`]). A fault anywhere else is not the kernel's and is left to whoever had it before.
 //! It ends the process, which first says what it was, where, and which places in code are on the
 //! thread's stack ([`Last`]): whoever waits for the process only sees a number.
 
@@ -112,6 +113,8 @@ static FLAGS: AtomicU64 = AtomicU64::new(0);
 static MAY_START: AtomicU64 = AtomicU64::new(0);
 static MAY_END: AtomicU64 = AtomicU64::new(0);
 static GO_ON: AtomicU64 = AtomicU64::new(0);
+// Where the kernel brings what a touch of its mappings found missing: 0 until it says so.
+static ASKED: AtomicU64 = AtomicU64::new(0);
 
 /// A touch of memory that is not there, by an instruction from `start` up to `end`, has the
 /// thread go on at `at` from now on. Until a kernel says so there is no such code.
@@ -119,6 +122,21 @@ pub(crate) fn go_on(start: u64, end: u64, at: u64) {
     GO_ON.store(at, Ordering::Release);
     MAY_END.store(end, Ordering::Release);
     MAY_START.store(start, Ordering::Release);
+}
+
+/// A read or a write by the kernel's code, with interrupts on, of an address among its mappings that
+/// has nothing has the thread go on at the kernel's entry `at` from now on. Until a kernel says so such
+/// a touch ends it.
+pub(crate) fn ask_at(at: u64) {
+    ASKED.store(at, Ordering::Release);
+}
+
+/// Where a thread goes on whose fault [`note`] took.
+enum Goes {
+    /// At this address, in the kernel's code or out of it.
+    To(u64),
+    /// At the kernel's entry for a touch: the host has given the thread its registers for that.
+    Asked,
 }
 
 /// Faults in the kernel's code are taken for as long as this lives.
@@ -134,6 +152,7 @@ impl Watch {
         FOLLOWED.store(false, Ordering::Release);
         CLAIMED.store(false, Ordering::Release);
         go_on(0, 0, 0);
+        ask_at(0);
         LEAVE.store(leave, Ordering::Release);
         MAPS_END.store(maps.end, Ordering::Release);
         MAPS_START.store(maps.start, Ordering::Release);
@@ -199,7 +218,7 @@ fn leaves(to: u64) -> bool {
 /// none of its. The host's code copies backwards with the direction flag set, and the trap flag
 /// stops it after one instruction, so that the kernel's fault is never told.
 #[cfg(target_arch = "x86_64")]
-fn hosts_flags(_kernels: u64) -> u64 {
+pub(crate) fn hosts_flags(_kernels: u64) -> u64 {
     // Interrupts are on, and the bit beside the first is always set.
     0x202
 }
@@ -424,6 +443,11 @@ fn tell_followed(at: u64, made: bool) {
 /// the stack is `whole`, the host wrote past its end to say so, and the kernel does not go on
 /// with what it lost there.
 ///
+/// `ask` is called for a touch that the kernel's entry `entry` is to answer ([`ask_at`]), with the
+/// entry and the address. It has the thread go on there and says `Some(true)`, says `Some(false)` when
+/// the stack has no room for the record, and `None` when the instruction neither read nor wrote. It is
+/// only called where the fault would end the kernel otherwise.
+///
 /// The fault of another processor that comes after the first does not take its place: the first is
 /// nearly always the cause. That one followed is said at once, once, and its thread leaves too.
 fn note(
@@ -433,7 +457,8 @@ fn note(
     address: Option<u64>,
     flags: u64,
     whole: bool,
-) -> Option<u64> {
+    ask: impl FnOnce(u64, u64) -> Option<bool>,
+) -> Option<Goes> {
     let within = |start: &AtomicU64, end: &AtomicU64| {
         let start = start.load(Ordering::Acquire);
         (start..end.load(Ordering::Acquire))
@@ -449,15 +474,23 @@ fn note(
         && instruction < MAY_END.load(Ordering::Acquire)
     {
         if whole {
-            return Some(GO_ON.load(Ordering::Acquire));
+            return Some(Goes::To(GO_ON.load(Ordering::Acquire)));
         }
         kind = FaultKind::Stack;
+    } else if matches!(kind, FaultKind::Access) {
+        if let Some((entry, address)) = asked(address, stack) {
+            match whole.then(|| ask(entry, address)) {
+                Some(Some(true)) => return Some(Goes::Asked),
+                Some(None) => {}
+                None | Some(Some(false)) => kind = FaultKind::Stack,
+            }
+        }
     }
     if CLAIMED.swap(true, Ordering::AcqRel) {
         if !FOLLOWED.swap(true, Ordering::AcqRel) {
             tell_followed(at, made);
         }
-        return Some(LEAVE.load(Ordering::Acquire));
+        return Some(Goes::To(LEAVE.load(Ordering::Acquire)));
     }
     CLAIMED_FROM.store(crate::start::entered_from(), Ordering::Release);
     AT.store(at, Ordering::Release);
@@ -480,25 +513,70 @@ fn note(
         },
         Ordering::Release,
     );
-    Some(LEAVE.load(Ordering::Acquire))
+    Some(Goes::To(LEAVE.load(Ordering::Acquire)))
+}
+
+/// The kernel's entry for a touch of `address` by its code with its stack pointer at `stack`, and that
+/// address, if the kernel has one and the touch is one it answers.
+fn asked(address: Option<u64>, stack: u64) -> Option<(u64, u64)> {
+    let entry = ASKED.load(Ordering::Acquire);
+    if entry == 0 {
+        return None;
+    }
+    let address = address?;
+    let maps = MAPS_START.load(Ordering::Acquire)..MAPS_END.load(Ordering::Acquire);
+    (maps.contains(&address) && crate::interrupt::takes(stack)).then_some((entry, address))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::{Mutex, MutexGuard};
+
+    /// The tests share the words above.
+    fn alone() -> MutexGuard<'static, ()> {
+        static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+        ONE_AT_A_TIME
+            .lock()
+            .unwrap_or_else(|held| held.into_inner())
+    }
 
     #[test]
     fn nfr5_a_fault_at_the_highest_address_keeps_its_address() {
+        let _one = alone();
         for (kind, address) in [
             (FaultKind::Access, Some(u64::MAX)),
             (FaultKind::Access, None),
             (FaultKind::HostMemory, Some(8)),
         ] {
             let _watch = Watch::new(0x1000..0x2000, 0..0, 0).unwrap();
-            note(0x1010, 0, kind, address, 0x246, true);
+            note(0x1010, 0, kind, address, 0x246, true, |_, _| None);
             let fault = taken().unwrap();
             assert_eq!((fault.kind, fault.address), (kind, address));
             assert_eq!(fault.flags, 0x246);
         }
+    }
+
+    /// The Linux kernel never calls `fault_entry`: its touches go the way they went before there was
+    /// one, and nothing of the new way is reached.
+    #[test]
+    fn nfr1_a_kernel_that_named_no_entry_is_never_asked() {
+        let _one = alone();
+        let _watch = Watch::new(0x1000..0x2000, 0x10_0000..0x20_0000, 0x77).unwrap();
+        let touch = |at| {
+            let address = Some(0x10_1000);
+            note(at, 0, FaultKind::Access, address, 0x246, true, |_, _| {
+                panic!("the kernel named no entry")
+            })
+        };
+        go_on(0x1000, 0x1008, 0x1800);
+        assert!(matches!(touch(0x1000), Some(Goes::To(0x1800))));
+        assert_eq!(taken(), None);
+        assert!(matches!(touch(0x1010), Some(Goes::To(0x77))));
+        assert_eq!(taken().unwrap().kind, FaultKind::Access);
+
+        // Nor is one that has an entry for what the stretch it named touches.
+        ask_at(0x1900);
+        assert!(matches!(touch(0x1000), Some(Goes::To(0x1800))));
     }
 }

@@ -16,9 +16,10 @@
 //! - Linux has no passkey store a program can use, so no desktop session watches for passkey
 //!   ceremonies. A request is still checked (the app's signature against the site's Digital
 //!   Asset Links) and then answered as unavailable, with that reason.
-//! - The KeyMint root key is given once per boot on its own vsock port.
-//! - The guest's DNS queries come on a vsock port of their own and are answered by the
-//!   system's resolver ([`dsa_host_unix::dns_resolver`]).
+//! - The KeyMint root key is given once per boot on a connection of its own.
+//! - The DNS queries of a VM's guest come on a vsock port of their own and are answered by the
+//!   system's resolver ([`dsa_host_unix::dns_resolver`]). A guest whose kernel is a program of
+//!   this host asks that resolver itself.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -26,20 +27,17 @@ use std::sync::Arc;
 use dsa_host_core::backup::{
     folder_in, BackupService, BackupSwitch, FileAccess, FileSwitch, MemorySwitch,
 };
-use dsa_host_core::dns::DNS_PORT;
 use dsa_host_core::file_share::ShareHost;
 use dsa_host_core::host_keys::{HardwareOrStore, HostKeyStore, SealedKeys, StoredSealer};
-use dsa_host_core::keymint_root::KEYMINT_PORT;
 use dsa_host_core::passkeys::PasskeyService;
 use dsa_host_core::session::Session;
 use dsa_host_unix::backup_folder::keep_private;
 use dsa_host_unix::dns_resolver::SystemResolver;
-use dsa_host_unix::https_get::CurlHttpsGet;
+use dsa_transport::Listener;
 
 use crate::devices::file_share::UserFolders;
 use crate::secret_service::SecretServiceKeys;
 use crate::users::Account;
-use crate::vsock::VsockHub;
 
 /// What an app that asks for a passkey is told on Linux.
 pub const NO_PASSKEYS: &str = "Linux has no passkey store DSA can use, so apps cannot make or \
@@ -101,13 +99,21 @@ fn keymint_keys(settings_dir: &Path, uid: u32, keyring: Arc<dyn HostKeyStore>) -
     SealedKeys::new(dir, Arc::new(sealers))
 }
 
-/// Gives `session` the user's backup, passkey check and KeyMint root key. `cid` is their
-/// guest's vsock address; `build` names this host in the KeyMint port's handshake;
-/// `settings_dir` is the service's settings folder, where the backup choice is kept.
+/// The user's keys that seal: where the KeyMint root key is kept.
+pub fn root_keys(settings_dir: &Path, account: &Account) -> Arc<dyn HostKeyStore> {
+    let keyring: Arc<dyn HostKeyStore> = Arc::new(SecretServiceKeys::new(account.clone()));
+    Arc::new(keymint_keys(settings_dir, account.uid, keyring))
+}
+
+/// Gives `session` the user's backup, passkey check and KeyMint root key, which their guest asks
+/// for on `keymint`. `dns` takes the DNS queries of a VM's guest. `build` names this host in the
+/// KeyMint connection's handshake; `settings_dir` is the service's settings folder, where the
+/// backup choice is kept.
 pub fn serve(
     session: &Session,
     account: &Account,
-    cid: u32,
+    keymint: Box<dyn Listener>,
+    dns: Option<Box<dyn Listener>>,
     build: &str,
     user: &str,
     settings_dir: &Path,
@@ -139,23 +145,17 @@ pub fn serve(
         Arc::clone(&keyring),
     )));
     session.set_keymint_keys(Arc::new(keymint_keys(settings_dir, account.uid, keyring)));
-    let listener = VsockHub::shared(KEYMINT_PORT)
-        .map_err(|e| format!("vsock port {KEYMINT_PORT}: {e}"))?
-        .listener(cid, false);
-    session.serve_keymint_port(Box::new(listener), build);
+    session.serve_keymint_port(keymint, build);
 
     // The guest's DNS queries, answered by the system's resolver, so the hosts file,
     // systemd-resolved's per-link DNS (a VPN's split DNS) and DNS filters apply to Android's apps.
-    let dns = VsockHub::shared(DNS_PORT)
-        .map_err(|e| format!("vsock port {DNS_PORT}: {e}"))?
-        .listener(cid, false);
-    session.serve_dns_port(Box::new(dns), Arc::new(SystemResolver), build);
+    if let Some(dns) = dns {
+        session.serve_dns_port(dns, Arc::new(SystemResolver), build);
+    }
 
     // The asset links are read with the user's rights, not root's.
-    let curl = crate::network::find_program("curl")
-        .unwrap_or_else(|| std::path::PathBuf::from("/usr/bin/curl"));
     let reader = account.clone();
-    let fetch = CurlHttpsGet::new(curl).with_prepare(Box::new(move |command| {
+    let fetch = dsa_host_core::update::web(crate::VERSION).with_prepare(Box::new(move |command| {
         reader.run_as(command, None);
     }));
     session.serve_passkeys(Arc::new(

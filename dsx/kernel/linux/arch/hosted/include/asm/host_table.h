@@ -48,7 +48,9 @@ struct hosted_host {
 	 * An address space of guest processes, as the host holds it. space_open gives a new,
 	 * empty one, or 0 when the host has no room for it; space_close ends one. The kernel
 	 * gives each space `queue_pages` zeroed pages of its physical memory from byte
-	 * `queue_at`, which are the host's to use while the space lives. space_map
+	 * `queue_at`, which are the host's to use while the space lives. space_close returns 1 when
+	 * they are the kernel's again, and 0 when the process that has them has yet to end: it may
+	 * read and write them until then, and queues_free names them once it did. space_map
 	 * puts `pages` pages of the kernel's physical memory from byte `at` at the address
 	 * `guest`, in place of whatever was there, for the process to use as `access` says
 	 * (HOSTED_ACCESS_*). space_unmap leaves nothing at `guest` for `pages` pages.
@@ -57,16 +59,19 @@ struct hosted_host {
 	 * bytes are in the process's own memory (page_owners) are brought first.
 	 */
 	unsigned long (*space_open)(unsigned long queue_at, unsigned long queue_pages);
-	void (*space_close)(unsigned long space, unsigned long shared);
+	unsigned long (*space_close)(unsigned long space, unsigned long shared);
 	void (*space_map)(unsigned long space, unsigned long guest, unsigned long pages, unsigned long at, unsigned int access);
 	void (*space_unmap)(unsigned long space, unsigned long guest, unsigned long pages);
 	/*
 	 * A thread of a guest process, as the host runs it. guest_open gives a new one in
-	 * `space`, or 0 when the host cannot run one; guest_close ends one.
+	 * `space`, or 0 when the host cannot run one; guest_close ends one. It returns 0 when the host's
+	 * thread may use its pages of the host's still (host_thread_pages): it was let go and has said
+	 * nothing since. They stay its own then, for as long as the space is there. 1 otherwise.
 	 *
 	 * guest_run runs the thread's code until it needs the kernel, and says why in `left`.
 	 * `registers` are the thread's, as struct pt_regs and the FS and GS bases after it
-	 * (HOSTED_REGISTERS words). With `set` the thread runs on with exactly these; without,
+	 * (HOSTED_REGISTERS words). With HOSTED_RUN_SET in `how` the thread runs on with exactly
+	 * these; without,
 	 * it runs on as it stands, with the word at ax as its system call's result if it left
 	 * for a system call. When it leaves for a system call, the host writes the number at
 	 * orig_ax, the six arguments and ip, and nothing else: guest_registers writes all the
@@ -81,6 +86,10 @@ struct hosted_host {
 	 * guest_run also returns, with HOSTED_LEFT_INTERRUPT, when an interrupt waits: before
 	 * the code runs if one waits already, and out of the running code when one arrives.
 	 *
+	 * A host that lets threads go keeps the processor near the thread with HOSTED_RUN_NEAR, and
+	 * without it lets the thread go. An interrupt then leaves the thread to its code
+	 * (HOSTED_LEFT_RUNS_ON), and the next guest_run comes back to it or lets it go.
+	 *
 	 * With HOSTED_LEFT_FAULT, `left` says which exception: on x86-64 its vector in detail, and
 	 * for the debug exception (1) DR6's bits in address; on ARM64 its syndrome (ESR) in detail
 	 * and the address it was about (FAR) in address, 0 where the exception has none.
@@ -91,8 +100,8 @@ struct hosted_host {
 	 * nothing else: it never writes orig_x0 or syscallno, which are the kernel's to keep.
 	 */
 	unsigned long (*guest_open)(unsigned long space);
-	void (*guest_close)(unsigned long thread);
-	void (*guest_run)(unsigned long thread, unsigned long *registers, unsigned long set, struct hosted_left *left);
+	unsigned long (*guest_close)(unsigned long thread);
+	void (*guest_run)(unsigned long thread, unsigned long *registers, unsigned long how, struct hosted_left *left);
 	unsigned long (*guest_registers)(unsigned long thread, unsigned long *registers);
 	/*
 	 * The addresses a guest process has, from the first to the one after the last: what
@@ -265,9 +274,11 @@ struct hosted_host {
 	 * process it is mapped for.
 	 *
 	 * page_bring returns when the bytes of the page at `at` are in the kernel's memory, and
-	 * they stay there. It may be called with any lock held. `thread` is the guest thread that
-	 * waits for the calling task, 0 for none: if the page is its process's, the host asks it,
-	 * which is sooner done than to wake another one. page_drop says that the `pages`
+	 * they stay there. When they went with the process that had them, as with one that the host
+	 * ended, there are zeros instead and the page's entry says so (HOSTED_PAGE_LOST), as it does
+	 * when that was found before the kernel asked. It may be called with any lock held. `thread` is
+	 * the guest thread that waits for the calling task, 0 for none: if the page is its process's,
+	 * the host asks it, which is sooner done than to wake another one. page_drop says that the `pages`
 	 * pages from `at` are free: no address space has them, and their bytes are lost.
 	 */
 	struct hosted_owner *page_owners;
@@ -334,8 +345,14 @@ struct hosted_host {
 	 * link_error says why a connection ended that did not end well, as a positive error number,
 	 * and 0 from then on. link_counts says how many bytes came and were not taken, and how many
 	 * were sent and have not gone. link_finish has the other side see the end after what was
-	 * sent, and bytes still come. link_set sets one of HOSTED_SOCKET_*. None of these waits,
-	 * but for the host to make the socket.
+	 * sent, and bytes still come. link_set sets one of HOSTED_SOCKET_*. None of these waits.
+	 *
+	 * The process makes the socket before (socket_get). While the thread has none of the kind that
+	 * the call takes, the call does nothing and returns -(HOSTED_SOCKET_WANTED + the kind), which
+	 * is no error number. So do datagram_open, socket_bind, socket_listen, socket_accept, echo_open
+	 * and echo_send, which take one as well, and datagram_send, datagram_peer and datagram_group, which
+	 * do where the guest's socket is one of the host's at each address. Such a one takes several in one
+	 * call, and says how many.
 	 */
 	long (*socket_connect)(unsigned long thread, const struct hosted_address *from, const struct hosted_address *to);
 	long (*socket_here)(unsigned long link, struct hosted_address *here);
@@ -347,6 +364,9 @@ struct hosted_host {
 	 * Datagrams that leave the computer. datagram_open gets a socket as socket_connect does,
 	 * at the address `at`, and returns a number as for a connection, or a negative error
 	 * number. The host chooses the port when `at` has none. `wanted` is of HOSTED_DATAGRAM_*.
+	 * With HOSTED_DATAGRAM_SERVES a rule may say who reaches it at localhost (localhost): then
+	 * socket_user, socket_program and socket_listen are called for it once, in that order, and `at`
+	 * may be an address of localhost.
 	 * socket_here says its address, link_state says HOSTED_LINK_SPACE while the host takes datagrams, link_set and
 	 * link_close are as for a connection, and the same interrupt tells of news.
 	 *
@@ -354,10 +374,13 @@ struct hosted_host {
 	 * again with NULL. datagram_send sends one, to the peer when `to` is NULL; -EAGAIN while
 	 * the host takes none. datagram_receive takes the next and returns its length, or a negative
 	 * error number. Only a call that returned -EAGAIN has the interrupt tell of the next one.
+	 *
+	 * `thread` is the guest thread that calls, whose process may be asked for sockets of the host's
+	 * meanwhile, or 0.
 	 */
 	long (*datagram_open)(unsigned long thread, const struct hosted_address *at, unsigned long wanted);
-	long (*datagram_peer)(unsigned long link, const struct hosted_address *to);
-	long (*datagram_send)(unsigned long link, const struct hosted_address *to, const void *bytes, unsigned long length);
+	long (*datagram_peer)(unsigned long thread, unsigned long link, const struct hosted_address *to);
+	long (*datagram_send)(unsigned long thread, unsigned long link, const struct hosted_address *to, const void *bytes, unsigned long length);
 	long (*datagram_receive)(unsigned long link, void *to, unsigned long room, struct hosted_address *from);
 	/*
 	 * Connections that come in. socket_bind takes the address `at` of the host for a socket of
@@ -377,15 +400,16 @@ struct hosted_host {
 	/*
 	 * The addresses of the host, those it would rather reach the internet by first: as many as
 	 * there is `room` for in `to`. Returns how many there are. The host sets HOSTED_IRQ_NETWORK
-	 * in the first processor's word when there are others. It does not wait.
+	 * in the first processor's word when there are others. It waits for no guest process. The kernel
+	 * asks sockets_wanted then.
 	 */
 	unsigned long (*networks)(struct hosted_network *to, unsigned long room);
 	/*
 	 * The socket for datagrams hears what is sent to the group at the address `group`, on the
 	 * host's network of its `scope`, or not any more with `join` 0. 0, or a negative error
-	 * number.
+	 * number. `thread` is as for datagram_peer.
 	 */
-	long (*datagram_group)(unsigned long link, const struct hosted_address *group, unsigned long join);
+	long (*datagram_group)(unsigned long thread, unsigned long link, const struct hosted_address *group, unsigned long join);
 	/*
 	 * Names are answered by the host, which is asked by the process of the guest thread
 	 * `thread`, any one there is. Returns a number as link_open does, for a connection that is
@@ -419,12 +443,13 @@ struct hosted_host {
 	/*
 	 * The bytes of a page that one process alone uses, where the host keeps them: in that
 	 * process's memory (page_owners). page_reach reads (`write` 0) or writes `length` bytes
-	 * at `bytes`, of the kernel's own, from byte `at` of the kernel's memory, inside one page.
+	 * at `bytes`, of the kernel's own, from byte `at` of the kernel's memory. It says how many it
+	 * did, the first ones, which end with a page when they are not all of them.
 	 * page_copy puts a copy of the page at `from` into the page at `to`, which the kernel just
 	 * took for the process of the guest thread `thread` alone, in that process's memory: `to` is
 	 * its own from then on. With `thread` 0 the copy is for the process whose own page `from`
-	 * is (the kernel moves the page). Both return 0 when the host did not, and the kernel
-	 * brings the page and does it itself. Either may be called with any lock held.
+	 * is (the kernel moves the page), and it returns 1. Both return 0 when the host did not, and the
+	 * kernel brings the page and does it itself. Either may be called with any lock held.
 	 */
 	unsigned long (*page_reach)(unsigned long at, void *bytes, unsigned long length, unsigned long write);
 	unsigned long (*page_copy)(unsigned long to, unsigned long from, unsigned long thread);
@@ -595,7 +620,8 @@ struct hosted_host {
 	void (*pressure_unwatch)(unsigned long watch);
 	/*
 	 * The watches that fired since the kernel last asked, as many as `capacity` at `watches`. How
-	 * many; those left over come with the next call.
+	 * many; those left over come with the next call. HOSTED_PRESSURE_SHORT among them is no program's:
+	 * the host's memory began to be short, which it says once each time.
 	 */
 	unsigned long (*pressure_news)(unsigned long *watches, unsigned long capacity);
 	/*
@@ -1049,6 +1075,198 @@ struct hosted_host {
 	 * longer then.
 	 */
 	long (*file_skip)(unsigned long open, unsigned long from, unsigned long at, unsigned long length);
+	/*
+	 * The queues of spaces that space_close returned 0 for whose processes are gone since the kernel last
+	 * called, by the byte of its memory each begins at (`queue_at` of space_open), as many as `capacity`
+	 * at `queues`. How many; those left over come with the next call. The host sets HOSTED_IRQ_QUEUE in
+	 * the first processor's word when there are any.
+	 */
+	unsigned long (*queues_free)(unsigned long *queues, unsigned long capacity);
+	/*
+	 * Finds the first part of the `length` bytes from byte `at` of an open file that the host's disk has no
+	 * room for: a hole, or what is past the file's end. Returns where it begins, and writes where it
+	 * ends to `past`: the end of what was asked about, both, when there is none. The host may count what
+	 * is beside a hole in pieces of its own size as not in it.
+	 */
+	long (*file_hole)(unsigned long open, unsigned long at, unsigned long length, unsigned long *past);
+	/*
+	 * Writes at `text` what the host's thread of `processor` is with and which interrupts wait for it, in
+	 * words, for a report of a processor that does not take them. How many bytes, `capacity` at most. It
+	 * waits for nothing that processor may hold.
+	 */
+	unsigned long (*processor_doing)(unsigned long processor, char *text, unsigned long capacity);
+	/*
+	 * Has the process of the guest thread `thread`, which waits for the calling task, make a socket of
+	 * this kind (HOSTED_SOCKET_IPV6 and those after it), or as many as the kind says, for the thread's
+	 * next call that takes them. 0
+	 * once it is there. 1 when the thread is let go to make it: the kernel's task waits for it with
+	 * guest_wait, and calls this again then, as often as it says 1. The process is the program's own,
+	 * and may never answer. A negative error number when there is none. One that no call took is closed
+	 * when the thread goes on.
+	 */
+	long (*socket_get)(unsigned long thread, unsigned long kind);
+	/*
+	 * The kernel's task `task` waits for guest thread `thread` no more, though it asked for nothing: the
+	 * task is killed. 1 when the host kept the task until now, which guests_woken does not give then,
+	 * and 0 when it did not, or gives it.
+	 */
+	unsigned long (*guest_unwait)(unsigned long thread, unsigned long task);
+	/*
+	 * The sockets of the guest's for which a process is to make another of the host's, as many as
+	 * `capacity` at `links`: the computer has a new address, and the socket has a socket of the host's
+	 * for each (socket_bind, datagram_open). How many; it is called again when that was all there is
+	 * room for. The host sets HOSTED_IRQ_NETWORK when there are any after the process that was asked
+	 * ended.
+	 */
+	unsigned long (*sockets_wanted)(unsigned long *links, unsigned long capacity);
+	/*
+	 * The process of the guest thread `thread`, any one there is, which the kernel knows by `process`,
+	 * makes what the socket `link` wants: a program there has it open. Each such process is named, as one
+	 * may never answer. This does not wait for it. 0, or -ESRCH when the process is gone.
+	 */
+	long (*socket_adopt)(unsigned long thread, unsigned long process, unsigned long link);
+	/*
+	 * Whether a rule of the host's says which of the guest's servers its programs reach at localhost: 1
+	 * or 0. With 1 the kernel calls socket_bind, socket_user and socket_listen also for a socket that
+	 * listens at 127.0.0.1 or ::1 alone, one after the other. When one of them returns an error for such
+	 * a socket, it listens for the guest alone. The same goes for a socket for datagrams whose program
+	 * chose the port, with datagram_open and HOSTED_DATAGRAM_SERVES in place of socket_bind.
+	 */
+	unsigned long localhost;
+	/*
+	 * The program that listens at `place` is called `program`, `length` bytes, by the kernel, and is in
+	 * the control group `group`, `group_length` bytes, right below the root: none of them for one in the
+	 * root itself. Where the guest is several systems that share the kernel, each has such a group, and
+	 * the user alone (socket_user) does not tell them apart. The kernel calls it before socket_listen.
+	 */
+	void (*socket_program)(unsigned long place, const char *group, unsigned long group_length, const char *program, unsigned long length);
+	/*
+	 * The process of `space`, which has no process on the host yet, goes by `name`, `length` bytes that
+	 * whoever made it gave. 0 when the host knows which program it runs such a process from, and
+	 * guest_open does so then. 1 while it asks for that: it sets HOSTED_IRQ_PROGRAM in the first
+	 * processor's word once it knows, and this is called again. A name the host has no program for is no
+	 * error: the process runs from the program every other one runs from.
+	 */
+	unsigned long (*space_program)(unsigned long space, const char *name, unsigned long length);
+	/*
+	 * The process of the new `space` is to have a process of its own on the host, which guest_open asks
+	 * for later. The program of the space `maker` makes it, and it goes by `name`, `length` bytes, none
+	 * for one without a name. The host may start that process from now on, while the kernel does the
+	 * rest. 1 when it also has one for the next that `maker` makes: the kernel calls space_waits then.
+	 * `maker` is 0 for a new program of a process that is there already and cannot go on in the host's.
+	 */
+	unsigned long (*space_begins)(unsigned long space, unsigned long maker, const char *name, unsigned long length);
+	/*
+	 * The program of the space `maker` waits for something and has no child: the host lets go of what it
+	 * has for the next one, if it still has it. Called with interrupts off, from the scheduler. It waits
+	 * for nothing.
+	 */
+	void (*space_waits)(unsigned long maker);
+	/*
+	 * The pieces of 64 KiB of the kernel's memory that hold nothing: `count` pairs of words, where one
+	 * begins and a bit for each of its pages whose bytes are not the kernel's (page_owners). The kernel
+	 * holds those pages, and has the others, which are free, to itself. Each piece of which that is still
+	 * so is not ready any more (memory_ready): the host has back what it set aside for it, and the pages
+	 * stay whose they are. What page_bring brings into one needs memory_commit first, as in any part that
+	 * is not ready. The second word of each that went is 0 then. How many went.
+	 */
+	unsigned long (*pieces_away)(unsigned long *pieces, unsigned long count);
+	/*
+	 * What is in the kernel's `length` bytes from byte `at` is lost, whole pages of its own that no
+	 * address space has: the host uses their memory for something else until the kernel touches them
+	 * again, and they are zeroes then. The kernel goes on using the pages, so a part of 64 KiB stays
+	 * ready (memory_ready), and no guest process is told. It waits for no process and for no lock of
+	 * one, so that the kernel can call it while it holds a spinlock. 0 when the host kept them.
+	 */
+	unsigned long (*memory_empty)(unsigned long at, unsigned long length);
+	/*
+	 * Reads `length` bytes from `address` of the process of the guest thread `thread` into `bytes`, when the
+	 * thread left all of them with the call it is in, as they were when it made it: 1. 0 when they are not
+	 * among those it left, and 2 when it left nothing, or has had a word from the host since. It is for a
+	 * page that is the process's own (page_owners) and that the kernel knows may be read. It may be called
+	 * with any lock held.
+	 */
+	unsigned long (*guest_input)(unsigned long thread, unsigned long address, void *bytes, unsigned long length);
+	/*
+	 * 1 when the kernel's code may run in a program's compartment (guest_inside), with the kernel's
+	 * memory at the addresses it has here, and 0 otherwise.
+	 */
+	unsigned long inside;
+	/*
+	 * From here on the system calls of the guest thread `thread`, which waits for the calling task, enter
+	 * the kernel's code at `enter` in the thread's compartment, with its registers (struct pt_regs) right
+	 * below `stack`. `door` is its struct hosted_door. guest_run returns with HOSTED_LEFT_INSIDE when that
+	 * code leaves the compartment before it is through. 1, or 0 when the thread's calls go on leaving the
+	 * compartment.
+	 */
+	unsigned long (*guest_inside)(unsigned long thread, unsigned long stack, unsigned long door, unsigned long enter);
+	/*
+	 * The kernel's processor that calls sleeps for as long as the word at `word` has `value`: a lock that
+	 * the processor `holder`, plus 1, has, and 0 when it is not known which. It may return before, and does
+	 * for an interrupt, when `how` has 1: the processor takes them. With 2 in `how` it has a place among
+	 * those that wait for the lock, from the first call until lock_got. The host has a holder run that is in
+	 * a guest process and that the host keeps from it.
+	 */
+	void (*lock_wait)(const unsigned int *word, unsigned int value, unsigned long holder, unsigned long how);
+	/*
+	 * Wakes who sleeps for the word at `word` (lock_wait), which was changed: of those that have a place the
+	 * one that has waited longest for `who` 0, all that sleep for ~0, and else the processor `who`, minus 1.
+	 */
+	void (*lock_kick)(const unsigned int *word, unsigned long who);
+	/*
+	 * The kernel's processor that calls waits awake for something, and cannot say of whom. The host has all
+	 * those run that are in guest processes and that the host keeps from it, and may run them first.
+	 */
+	void (*lock_spun)(void);
+	/*
+	 * Kernel code in a compartment finds the kernel's own mappings by the tables that begin at byte `tables`
+	 * of the kernel's memory: one page for each of the `count` GiB of addresses from `start` on, as the
+	 * processor reads tables of that level. Called once, before the first guest process. Where the kernel's
+	 * memory begins in every compartment, which the tables name it by, or 0 when no compartment has them.
+	 */
+	unsigned long (*inside_maps)(unsigned long start, unsigned long count, unsigned long tables);
+	/*
+	 * Where a processor asks for its timer's interrupt with a word, or NULL: processor n's is the eighth and
+	 * n further. It writes when, by the processor's counter (counter_frequency), or 1 for no interrupt, and
+	 * then reads the first word: with a time there that is no later it is done, and otherwise it calls
+	 * timer. The last thing it asked for, in either way, counts. Behind the processors' words are as many
+	 * again, where a processor writes before it asks, in either way, when the tick after that time is, or 0:
+	 * the host sleeps no longer than until then once the time found the processor's thread in a program. The
+	 * second word is how many counts a tick is. The words are pages of the kernel's memory that hold nothing
+	 * else.
+	 */
+	unsigned long *timer_asks;
+	/*
+	 * The kernel's processor that calls has the lock at `word`: it has no place among those that wait for it
+	 * any more. The processor that has waited longest, plus 1, whether it sleeps or not, or 0 when none has a
+	 * place.
+	 */
+	unsigned long (*lock_got)(const unsigned int *word);
+	/*
+	 * Where a processor goes on when an instruction of the kernel's own code, with interrupts on, reads or
+	 * writes an address from vmalloc_start up to vmalloc_end that has no memory yet: the kernel brings it, or
+	 * ends. The host turns its interrupts off and writes the same record as for an interrupt, at the same
+	 * place on the stack the code was on (interrupt_entry). The entry gets what a function of three arguments
+	 * does: where the record is, which is the stack pointer too, the address, and 1 for a write or 0 for a
+	 * read. It goes back as from an interrupt, and the instruction runs again. The stretch of
+	 * fault_continue still goes on where that says. Interrupts off, any other address and an address that the
+	 * kernel's code runs at are faults that end the kernel, and so is a stack without room for the record or
+	 * for what the host itself writes there. A kernel that has all of its memory there does not call this, and
+	 * one that does says it once, before the first such touch.
+	 */
+	void (*fault_entry)(unsigned long at);
+	/*
+	 * A socket of the host's for packets that the guest forwards for others: a container's, which has no
+	 * socket here. `what` is one of HOSTED_FORWARD_*: a TCP connection to `to`, or a socket that sends
+	 * datagrams or echo requests to any address of the kind `to` is. The process of the guest thread
+	 * `thread`, any one there is, makes it as for socket_connect. Nothing waits: the number is returned
+	 * at once, and link_state says HOSTED_LINK_MADE once the socket is there, or connected, and
+	 * HOSTED_LINK_ENDED without that when there is none, with link_error as for socket_connect. The number
+	 * is used as those of socket_connect, datagram_open and echo_open, with 0 for the thread of a call
+	 * that takes one. The socket is the kernel's process's from then on, whatever becomes of the process
+	 * that made it, until link_close. A negative error number at once where `to` is the host's own.
+	 */
+	long (*forward_open)(unsigned long thread, const struct hosted_address *to, unsigned long what);
 };
 
 #endif

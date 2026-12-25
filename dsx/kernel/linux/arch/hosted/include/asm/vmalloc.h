@@ -23,6 +23,7 @@ static inline int arch_vmap_pte_supported_shift(unsigned long size)
 	return HOSTED_GRANULE_SHIFT;
 }
 #else
+#define HOSTED_GRANULE		PAGE_SIZE
 #define HOSTED_GRANULE_MASK	PAGE_MASK
 #define HOSTED_GRANULE_ALIGN(x)	PAGE_ALIGN(x)
 #endif

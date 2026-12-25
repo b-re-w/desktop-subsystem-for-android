@@ -1,9 +1,25 @@
 # SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
-obj-y := census.o init.o fault.o host.o own.o pressure.o records.o refused.o space.o uaccess.o vmap.o
-obj-$(CONFIG_HOSTED_X86_64) += maccess_x86_64.o
+obj-y := census.o direct.o init.o fault.o host.o iter.o own.o pressure.o ranges.o records.o refused.o space.o uaccess.o vmap.o
+obj-$(CONFIG_HOSTED_X86_64) += maccess_x86_64.o places_x86_64.o direct_x86_64.o shown_x86_64.o
+ifdef CONFIG_HOSTED_LOCK_WAIT
+obj-$(CONFIG_HOSTED_X86_64) += queue_x86_64.o
+endif
 obj-$(CONFIG_HOSTED_ARM64) += maccess_arm64.o code_arm64.o
-obj-$(CONFIG_HOSTED_TEST_MEMORY) += lists_test.o records_test.o report_test.o refused_test.o
-obj-$(CONFIG_HOSTED_TEST_MEMORY) += small_test.o table_test.o end_test.o
-obj-$(CONFIG_PAGE_REPORTING) += lists.o report.o small.o
+obj-$(CONFIG_HOSTED_TEST_MEMORY) += away_test.o folio_test.o lists_test.o records_test.o report_test.o
+obj-$(CONFIG_HOSTED_TEST_MEMORY) += refused_test.o small_test.o stacks_test.o shortage_test.o table_test.o
+obj-$(CONFIG_HOSTED_TEST_MEMORY) += end_test.o move_test.o
+obj-$(CONFIG_HOSTED_TEST_MEMORY) += own_test.o iter_test.o entered_test.o
+ifdef CONFIG_HOSTED_X86_64
+obj-$(CONFIG_HOSTED_TEST_MEMORY) += direct_test_x86_64.o shown_test_x86_64.o
+endif
+ifdef CONFIG_HOSTED_TEST_SPENT
+obj-$(CONFIG_HOSTED_TEST_MEMORY) += space_test.o
+endif
+obj-$(CONFIG_CROSS_MEMORY_ATTACH) += process_vm.o
+obj-$(CONFIG_PAGE_REPORTING) += away.o let_go.o lists.o report.o shortage.o small.o stacks.o
 obj-$(CONFIG_HOSTED_PROCESS_STATES) += state.o
-obj-$(CONFIG_HOSTED_TEST_MAPPED_APK) += mapped_apk_test.o
+obj-$(CONFIG_HOSTED_TOUCHED) += touched.o
+# What the compiler has every access call is not to call itself. The compile check builds this file
+# in a kernel without the option too.
+CFLAGS_REMOVE_touched.o := -fsanitize=thread
+CFLAGS_touched.o := -DCONFIG_HOSTED_TOUCHED=1

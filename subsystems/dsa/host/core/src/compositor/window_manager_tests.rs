@@ -644,6 +644,61 @@ fn fr4_the_end_of_a_drag_that_resized_the_task_asks_once_more() {
 }
 
 #[test]
+fn fr4_the_first_frame_of_a_snapped_windows_size_reconfigures_its_task_without_waiting_for_a_look()
+{
+    use crate::compositor::resize_queue::DrawnFrames;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    let mut manager = with_window();
+    let drawn = DrawnFrames::new();
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&wakes);
+    manager.watch_frames(drawn.clone(), move || {
+        counted.fetch_add(1, Ordering::SeqCst);
+    });
+    let task = task(7);
+    let bounds = task.bounds;
+    drawn.frame_drawn(
+        7,
+        (
+            (bounds.right - bounds.left) as u32,
+            (bounds.bottom - bounds.top) as u32,
+        ),
+    );
+    let snapped = FromHost::Resized {
+        task_id: 7,
+        width: 800,
+        height: 500,
+    };
+    report(&mut manager, snapped);
+    let taken = Task {
+        bounds: Bounds {
+            right: bounds.left + 800,
+            bottom: bounds.top + 500,
+            ..bounds
+        },
+        ..task
+    };
+    task_event(&mut manager, TaskEvent::Updated(taken));
+    let end = TaskRequest::Resize {
+        task_id: 7,
+        width: 800,
+        height: 500,
+        live: false,
+    };
+    assert!(!asked(&manager, &end), "the app has not drawn the size yet");
+    assert_eq!(wakes.load(Ordering::SeqCst), 0);
+    // The frame wakes the loop, which the clock has not moved for.
+    drawn.frame_drawn(7, (800, 500));
+    assert_eq!(wakes.load(Ordering::SeqCst), 1);
+    step(&mut manager, ManagerEvent::Look);
+    assert_eq!(times_asked(&manager, &end), 1);
+    step(&mut manager, ManagerEvent::Look);
+    assert_eq!(times_asked(&manager, &end), 1);
+}
+
+#[test]
 fn fr4_a_held_window_says_so_in_the_log_both_ways() {
     let mut manager = with_window();
     report(
@@ -683,6 +738,90 @@ fn fr4_the_room_a_window_has_is_kept_for_later_and_asks_nothing_now() {
     report(&mut manager, room);
     assert_eq!(manager.platform().requests.len(), requests);
     assert_eq!(manager.platform().sent.len(), sent);
+}
+
+#[test]
+fn l_fr4_what_an_app_asks_of_its_window_goes_to_the_window_once() {
+    use dsx_window::window_words::{WindowCall, WindowWord};
+    let word = WindowWord::Call(WindowCall::Move);
+    let mut manager = with_window();
+    manager.handle(ManagerEvent::Word {
+        task_id: 7,
+        word: word.clone(),
+    });
+    let of = |task_id| ToHost::Word {
+        task_id,
+        word: word.clone(),
+    };
+    let sent = |manager: &Manager<Fake>, task_id| {
+        let message = of(task_id);
+        let sent = &manager.platform().sent;
+        sent.iter().filter(|(_, sent)| *sent == message).count()
+    };
+    assert_eq!(sent(&manager, 7), 1);
+    // A task without a window has nobody to ask.
+    manager.handle(ManagerEvent::Word {
+        task_id: 99,
+        word: word.clone(),
+    });
+    assert_eq!(sent(&manager, 99), 0);
+}
+
+#[test]
+fn l_fr4_the_place_of_a_window_that_says_it_reaches_the_guest() {
+    let mut manager = with_window();
+    let place = dsx_window::window_words::WindowPlace {
+        left: 100,
+        top: 50,
+        width: 640,
+        height: 480,
+        maximized: true,
+        ..Default::default()
+    };
+    report(&mut manager, FromHost::Placed { task_id: 7, place });
+    assert!(asked(
+        &manager,
+        &TaskRequest::WindowPlaced { task_id: 7, place }
+    ));
+}
+
+/// Android is told a task's size and nothing of where its window is, nor which is the active
+/// one, as in 1.0.0.
+#[test]
+fn fr4_androids_windows_never_say_where_they_are() {
+    const FOLLOWS: bool = crate::GUEST_MODEL.follows_windows;
+    assert!(!std::hint::black_box(FOLLOWS));
+    let mut manager = with_window();
+    report(
+        &mut manager,
+        FromHost::Focus {
+            task_id: 7,
+            focused: true,
+        },
+    );
+    assert!(!(manager.platform().requests.iter())
+        .any(|request| matches!(request, TaskRequest::ActiveWindow { .. })));
+}
+
+/// Android takes characters and key events, and F11 is the window's, as in 1.0.0.
+#[test]
+fn fr16_androids_windows_send_characters_and_key_events_not_places() {
+    const BY_PLACE: bool = crate::GUEST_MODEL.types_itself;
+    assert!(!std::hint::black_box(BY_PLACE));
+}
+
+/// The user's close closes an Android window at once, as in 1.0.0.
+#[test]
+fn fr3_androids_apps_are_not_asked_whether_their_window_may_close() {
+    const ASKED: bool = crate::GUEST_MODEL.apps_decide_to_close;
+    assert!(!std::hint::black_box(ASKED));
+}
+
+/// Every item of 1.0.0 is in Android's window menu, and the key map's.
+#[test]
+fn fr22_androids_windows_offer_the_whole_window_menu() {
+    use crate::compositor::window_menu::GuestMenu;
+    assert_eq!(crate::GUEST_MODEL.menu, GuestMenu::WHOLE);
 }
 
 #[test]

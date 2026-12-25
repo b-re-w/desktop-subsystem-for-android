@@ -14,8 +14,9 @@
 //!    host's kernel starts a program. The C library starts again there and relocates itself.
 //! 2. Running ([`run`]): the copy finds every address outside the host's pages taken, so all
 //!    that the host's kernel places where the process names no address (the C library's memory)
-//!    lands in the one free run left, inside the host's pages. Its own descriptors go above the
-//!    guest's; then it waits on its control channel for the threads the kernel starts.
+//!    lands in the one free run left, inside the host's pages. Its own descriptors stay the first
+//!    ones, below the guest's ([`trap::guests_from`]); then it waits on its control channel for the
+//!    threads the kernel starts.
 //!
 //! A guest thread is a host thread whose pages (its channel, its handler's stack and its own
 //! stack) are the run the guest's kernel set aside for it. The control's thread starts it there
@@ -38,7 +39,6 @@ use crate::layout::{self, Layout, CLOCK, HEAP, NO_SEQUENCES, PAGE, STACK};
 use crate::Start;
 use dsx_kernel::spaces::WORD_LOAD;
 use dsx_memory::{AddressSpace, Changes, PoolFile, Room};
-use dsx_syscall::channel::Names;
 use dsx_syscall::pass::{List, DESCRIPTORS_LEN};
 use dsx_syscall::trap::{self, After, Memory, Setup};
 use dsx_syscall::{Channel, Reply, Request};
@@ -52,7 +52,7 @@ use std::ops::Range;
 use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::FileExt;
-use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
+use std::sync::atomic::AtomicU32;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 /// What the placed copy of the program is started with first, then its start line.
@@ -161,37 +161,6 @@ fn messages(ops: &[Op], at: u64, host: (u64, u64)) -> Vec<u8> {
     bytes
 }
 
-/// Lets go of the area the C library registered for this thread's restartable sequences. It is
-/// in memory the move takes away, and the host's kernel writes the thread's processor there each
-/// time the thread is scheduled: once it cannot, it ends the process with SIGSEGV. The placed
-/// copy registers an area of its own, inside the host's pages.
-fn let_go_of_restartable_sequences() -> std::result::Result<(), Failure> {
-    extern "C" {
-        static __rseq_offset: isize;
-        static __rseq_size: u32;
-    }
-    const UNREGISTER: u32 = 1;
-    // SAFETY: values the C library set at its start and does not change.
-    let (offset, size) = unsafe { (__rseq_offset, __rseq_size) };
-    if size == 0 {
-        return Ok(());
-    }
-    let area = hop::thread_pointer().wrapping_add_signed(offset as i64);
-    // The C library registers at least the area's first 32 bytes.
-    let len = size.max(32);
-    // SAFETY: plain values; the call only drops the registration of this thread's own area.
-    let done = unsafe { libc::syscall(libc::SYS_rseq, area, len, UNREGISTER, hop::SIGNATURE) };
-    if done != 0 {
-        return Err(format!(
-            "the C library's restartable sequences area at {area:#x} ({len} bytes) cannot be let \
-             go of before the move: {}",
-            Error::last_os_error()
-        )
-        .into());
-    }
-    Ok(())
-}
-
 fn call(number: libc::c_long, arguments: [u64; 6]) -> Op {
     Op {
         kind: CALL,
@@ -232,20 +201,13 @@ fn bytes_of<T: Copy>(values: &[T]) -> &[u8] {
     unsafe { std::slice::from_raw_parts(values.as_ptr().cast(), std::mem::size_of_val(values)) }
 }
 
-/// Where this process reports what goes wrong: its own copy of the error output it was started
-/// with. The guest's descriptor 2 is the guest's.
-static REPORT: AtomicI32 = AtomicI32::new(2);
+/// Where this process reports what goes wrong: the error output it was started with.
+const REPORT: RawFd = 2;
 
 fn report(what: &str) {
     let line = format!("the guest process cannot run: {what}\n");
     // SAFETY: the bytes live for the call.
-    unsafe {
-        libc::write(
-            REPORT.load(Ordering::Relaxed),
-            line.as_ptr().cast(),
-            line.len(),
-        )
-    };
+    unsafe { libc::write(REPORT, line.as_ptr().cast(), line.len()) };
 }
 
 /// As [`report`], with nothing from the heap: a guest thread's handler says it too. What does not
@@ -257,7 +219,7 @@ fn tell(what: std::fmt::Arguments<'_>) {
     let _ = writeln!(rest, "the guest process cannot go on: {what}");
     let len = room - rest.len();
     // SAFETY: the bytes live for the call.
-    unsafe { libc::write(REPORT.load(Ordering::Relaxed), line.as_ptr().cast(), len) };
+    unsafe { libc::write(REPORT, line.as_ptr().cast(), len) };
 }
 
 fn fail(what: &str) -> ! {
@@ -509,7 +471,7 @@ fn place(start: Start) -> std::result::Result<i32, Failure> {
         taken(host_end, top - host_end),
     ];
     last.extend(hop::before_start());
-    let report = REPORT.load(Ordering::Relaxed) as u64;
+    let report = REPORT as u64;
     let second_ops = stack_at + std::mem::size_of::<Plan>() as u64;
     let second_messages = second_ops + std::mem::size_of_val(last.as_slice()) as u64;
     let second = Plan {
@@ -522,7 +484,7 @@ fn place(start: Start) -> std::result::Result<i32, Failure> {
         report,
     };
     let mut tail = bytes_of(&[second]).to_vec();
-    tail.extend_from_slice(bytes_of(last.as_slice()));
+    tail.extend_from_slice(bytes_of(&last));
     tail.extend_from_slice(&messages(&last, second_messages, (host_at, host_end)));
     if tail.len() as u64 > STACK {
         return Err("the move's last steps do not fit in the copy's stack".into());
@@ -537,12 +499,15 @@ fn place(start: Start) -> std::result::Result<i32, Failure> {
     );
     let code_len = hop_end - hop;
     let planned = PAGE;
-    let tail_len = layout::up(tail.len() as u64);
     // The first plan's lines: each step's is at most this long.
     let told = (MOST_OPS as u64) * 16 + (MOST_OPS as u64) * 320;
-    let told_len = layout::up(told);
-    let bounce_len =
-        PAGE + layout::up(planned) + layout::up(first.len() as u64) + tail_len + told_len + CLOCK;
+    let tail_len = layout::up(tail.len() as u64);
+    let bounce_len = PAGE
+        + layout::up(planned)
+        + layout::up(first.len() as u64)
+        + tail_len
+        + layout::up(told)
+        + CLOCK;
     let bounce = free_outside(bounce_len, (host_at, host_end))?;
     let (plan_at, first_at) = (bounce + PAGE, bounce + PAGE + layout::up(planned));
     let tail_at = first_at + layout::up(first.len() as u64);
@@ -559,7 +524,7 @@ fn place(start: Start) -> std::result::Result<i32, Failure> {
     let clock_start = clock.first().map_or(0, |data| data.start);
     // Where the host had put them among the pages it now takes, they go out of the way first.
     if clock_start < host_end && clock_end > host_at {
-        let aside = told_at + told_len;
+        let aside = told_at + layout::up(told);
         for pages in &mut clock {
             let to = aside + (pages.start - clock_start);
             ops.push(moved(pages, to));
@@ -647,7 +612,6 @@ fn place(start: Start) -> std::result::Result<i32, Failure> {
     if lines.len() as u64 > told {
         return Err("the move's steps take more words to report than it has room for".into());
     }
-    let_go_of_restartable_sequences()?;
 
     // SAFETY: new private memory at addresses this process does not use.
     let made = unsafe {
@@ -707,7 +671,8 @@ struct Process {
     pool: Arc<PoolFile>,
     /// The files' socket ([`crate::kernel::FILES_SOCKET`]).
     files: RawFd,
-    own_from: u64,
+    /// Where the guest's descriptors begin ([`trap::guests_from`]).
+    guests_from: u64,
     /// Where the queue of changes is, in the host's pages.
     queue_at: u64,
 }
@@ -719,45 +684,68 @@ impl Process {
 
     /// Takes the files the kernel's process sent for the queued changes: each message names the
     /// number the kernel gave a file, with its descriptor to keep or with none to let go of.
-    /// Whether every file it gave has a place.
-    fn take_files(&self, space: &mut AddressSpace) -> bool {
+    /// An error, which is told, when a file it gave has no place.
+    fn take_files(&self, space: &mut AddressSpace) -> std::result::Result<(), ()> {
         // SAFETY: the socket is this process's own, and nothing else reads it.
-        while let Some((number, file)) = unsafe { receive(self.files, self.own_from, true) } {
+        while let Some((number, file)) = unsafe { receive(self.files, true) } {
             let number = u32::from_ne_bytes(number);
             match file {
                 Some(file) => {
                     if space.give_file(number, file).is_err() {
-                        return false;
+                        tell(format_args!("a file the kernel gave it has no place"));
+                        return Err(());
                     }
                 }
                 None => space.take_file(number),
             }
         }
-        true
+        Ok(())
     }
 
+    /// As [`Process::apply_queued`], and counts it in a kernel made to be tested.
     fn apply_held(&self, held: &mut Held) -> bool {
-        if !self.take_files(&mut held.space) {
-            tell(format_args!("a file the kernel gave it has no place"));
-            return false;
+        #[cfg(feature = "settle-dump")]
+        let (began, before) = (
+            std::time::Instant::now(),
+            held.changes.as_ref().map_or(0, Changes::applied),
+        );
+        let applied = self.apply_queued(held);
+        #[cfg(feature = "settle-dump")]
+        if let Some(changes) = &held.changes {
+            use dsx_syscall::channel::counts::Work;
+            // SAFETY: the control's channel is there for as long as the process runs.
+            if let Some(control) =
+                unsafe { CONTROL.load(std::sync::atomic::Ordering::Acquire).as_ref() }
+            {
+                control.did(Work::Passes, 1);
+                control.did(Work::Changes, changes.applied().wrapping_sub(before));
+                control.did(Work::Applied, began.elapsed().as_nanos() as u64);
+            }
         }
+        applied
+    }
+
+    fn apply_queued(&self, held: &mut Held) -> bool {
         let Held { space, changes } = held;
         let Some(changes) = changes else {
-            return true;
+            return self.take_files(space).is_ok();
         };
-        changes.apply(|mut taken| {
-            taken.all(|change| match space.apply([change]) {
-                Ok(()) => true,
-                Err(error) => {
-                    tell(format_args!(
-                        "the host refused {change:?}: {:?}, error {}",
-                        error.kind(),
-                        error.raw_os_error().unwrap_or(0)
-                    ));
-                    false
-                }
-            })
-        })
+        let applied = changes.apply_with_files(
+            space,
+            |space| self.take_files(space),
+            |space, mut taken| {
+                taken.try_for_each(|change| {
+                    space.apply([change]).map_err(|error| {
+                        tell(format_args!(
+                            "the host refused {change:?}: {:?}, error {}",
+                            error.kind(),
+                            error.raw_os_error().unwrap_or(0)
+                        ));
+                    })
+                })
+            },
+        );
+        applied.is_ok()
     }
 }
 
@@ -774,8 +762,15 @@ impl Memory for Process {
             return false;
         }
         // Whatever the guest's old program was given goes with it.
-        // SAFETY: plain values; the guest's descriptors are below the process's own.
-        unsafe { libc::syscall(libc::SYS_close_range, 0u32, self.own_from as u32 - 1, 0u32) };
+        // SAFETY: plain values; every descriptor from there on is the guest's.
+        unsafe {
+            libc::syscall(
+                libc::SYS_close_range,
+                self.guests_from as u32,
+                u32::MAX,
+                0u32,
+            )
+        };
         // SAFETY: the queue's place is the process's own, among the host's pages.
         let changes = unsafe { Changes::map(&self.pool, changes_at, changes_pages, self.queue_at) };
         match changes {
@@ -821,14 +816,18 @@ impl Memory for Process {
 
 static PROCESS: OnceLock<Process> = OnceLock::new();
 
-/// One message from `socket`: up to four bytes, and the descriptor it carried, moved among the
-/// process's own from `own_from`. `None` when no message waits and `now` says not to wait, or
-/// when the socket is gone.
+/// The process's control channel, where all of its threads count what they applied.
+#[cfg(feature = "settle-dump")]
+static CONTROL: std::sync::atomic::AtomicPtr<Channel> =
+    std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+
+/// One message from `socket`: up to four bytes, and the descriptor it carried, among the process's
+/// own. `None` when no message waits and `now` says not to wait, or when the socket is gone.
 ///
 /// # Safety
 ///
 /// `socket` is a socket of this process's.
-unsafe fn receive(socket: RawFd, own_from: u64, now: bool) -> Option<([u8; 4], Option<OwnedFd>)> {
+unsafe fn receive(socket: RawFd, now: bool) -> Option<([u8; 4], Option<OwnedFd>)> {
     let mut bytes = [0u8; 4];
     let mut io = libc::iovec {
         iov_base: bytes.as_mut_ptr().cast(),
@@ -855,27 +854,37 @@ unsafe fn receive(socket: RawFd, own_from: u64, now: bool) -> Option<([u8; 4], O
         };
     let file = carried.then(|| {
         // SAFETY: an SCM_RIGHTS message carries at least one descriptor, now this process's.
-        let got = unsafe { libc::CMSG_DATA(header).cast::<RawFd>().read_unaligned() };
-        // SAFETY: as above.
-        let moved = unsafe { libc::fcntl(got, libc::F_DUPFD_CLOEXEC, own_from as libc::c_int) };
-        // SAFETY: as above.
-        unsafe { libc::close(got) };
-        // SAFETY: made just now, and the caller's.
-        (moved >= 0).then(|| unsafe { OwnedFd::from_raw_fd(moved) })
+        unsafe {
+            let got = libc::CMSG_DATA(header).cast::<RawFd>().read_unaligned();
+            OwnedFd::from_raw_fd(got)
+        }
     });
-    Some((bytes, file.flatten()))
+    Some((bytes, file))
 }
 
-/// Moves `fd` among the process's own descriptors, from `own_from`, and closes it where it was.
-fn own(fd: RawFd, own_from: u64) -> Result<RawFd> {
-    // SAFETY: plain values; the result is a new descriptor of this process's.
-    let moved = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, own_from as libc::c_int) };
-    if moved < 0 {
-        return Err(Error::last_os_error());
+/// Leaves the process, which has one thread, with the descriptors that it keeps of those it was
+/// started with, and with room for the guest's from `guests_from` on.
+fn keep_descriptors(guests_from: u64) -> Result<()> {
+    use crate::kernel::{BELL, PROGRAM};
+    let at = guests_from as RawFd;
+    // SAFETY: plain values; nothing of this process uses what is closed or replaced any more.
+    unsafe {
+        // Nothing reads the start line's pipe or writes the output any more, and what a library
+        // still writes there is none of the files that come: both numbers stay taken.
+        for number in [0, 1] {
+            if libc::dup3(REPORT, number, libc::O_CLOEXEC) < 0 {
+                return Err(Error::last_os_error());
+            }
+        }
+        libc::close(PROGRAM);
+        libc::syscall(libc::SYS_close_range, BELL as u32 + 1, u32::MAX, 0u32);
+        // The host makes the table of descriptors as long as the highest number takes. With more
+        // threads it would have each processor pass a quiet moment first, while the guest waits.
+        if libc::dup3(REPORT, at, libc::O_CLOEXEC) >= 0 {
+            libc::close(at);
+        }
     }
-    // SAFETY: the descriptor was the kernel's process's gift, and is not used where it was.
-    unsafe { libc::close(fd) };
-    Ok(moved)
+    Ok(())
 }
 
 /// Registers the process with the commands of membarrier() in `barriers`: bit n is command
@@ -902,25 +911,15 @@ fn run(start: Start) -> std::result::Result<Infallible, Failure> {
         return Err("the program did not start where it placed itself".into());
     }
     register_barriers(start.barriers)?;
-    let own_from = trap::own_descriptors()?;
-    // Its error output stays the process's own; the guest's 0, 1 and 2 are the guest's.
-    // SAFETY: plain values.
-    let kept = unsafe { libc::fcntl(2, libc::F_DUPFD_CLOEXEC, own_from as libc::c_int) };
-    if kept >= 0 {
-        REPORT.store(kept, Ordering::Relaxed);
-    }
+    let guests_from = trap::allow_descriptors()?;
     std::panic::set_hook(Box::new(|panic| report(&panic.to_string())));
-    let pool = own(start.pool as RawFd, own_from)?;
-    let trap_socket = own(start.channel[0] as RawFd, own_from)?;
-    let control_socket = own(start.channel[1] as RawFd, own_from)?;
-    let files = own(start.channel[2] as RawFd, own_from)?;
-    let control = own(start.control[0] as RawFd, own_from)?;
-    let descriptors = own(start.stops[0] as RawFd, own_from)?;
-    let bell = own(start.stops[1] as RawFd, own_from)?;
+    let [trap_socket, control_socket, files] = start.channel.map(|socket| socket as RawFd);
+    let [descriptors, bell] = start.stops.map(|handle| handle as RawFd);
+    let (pool, control) = (start.pool, start.control[0]);
     crate::crash::host::rings(bell);
     crate::crash::follow_kernel();
-    // SAFETY: plain values; nothing of this process uses them any more.
-    unsafe { libc::syscall(libc::SYS_close_range, 0u32, own_from as u32 - 1, 0u32) };
+    crate::crash::end_with_panics();
+    keep_descriptors(guests_from)?;
 
     // SAFETY: the program's headers are in its first page, where it placed itself.
     let headers = unsafe { std::slice::from_raw_parts(host_at as *const u8, PAGE as usize) };
@@ -945,7 +944,7 @@ fn run(start: Start) -> std::result::Result<Infallible, Failure> {
     // SAFETY: the mapping holds the file.
     unsafe { libc::close(descriptors) };
     // SAFETY: the kernel's process gave this process the pool's file, which nothing else uses.
-    let pool = Arc::new(unsafe { PoolFile::open(pool as usize, start.pool_len) });
+    let pool = Arc::new(unsafe { PoolFile::open(pool, start.pool_len) });
     let queue_at = host_at + layout.queue;
     // SAFETY: the queue's place and the room are the process's own, among the host's pages.
     let (changes, space) = unsafe {
@@ -964,24 +963,30 @@ fn run(start: Start) -> std::result::Result<Infallible, Failure> {
         }),
         pool,
         files,
-        own_from,
+        guests_from,
         queue_at,
     });
     // SAFETY: the kernel's process made the file for this process's control channel alone.
     let control = unsafe {
         Channel::open_at(
-            [control as usize, NONE, NONE],
+            [control, NONE, NONE],
             Channel::SPIN,
             host_at + layout.control,
         )?
     };
+    // It is given up only as the process ends.
+    #[cfg(feature = "settle-dump")]
+    CONTROL.store(
+        (&raw const control).cast_mut(),
+        std::sync::atomic::Ordering::Release,
+    );
     trap::prepare(Setup {
         list: List::first(),
         // Not the host's function for the time, which the guest's code runs.
         host: host_at..host_at + layout.clock,
         descriptors: table_at as *const u8,
         socket: trap_socket,
-        report: REPORT.load(Ordering::Relaxed),
+        report: REPORT,
         bell: crate::crash::host::bell(),
         memory: process,
     })?;
@@ -989,7 +994,6 @@ fn run(start: Start) -> std::result::Result<Infallible, Failure> {
         running: BTreeMap::new(),
         socket: control_socket,
         bell,
-        own_from,
     };
     loop {
         let done = match control.request(Request::Spawned) {
@@ -1004,12 +1008,22 @@ fn run(start: Start) -> std::result::Result<Infallible, Failure> {
             }
             // The pipe came over the control's socket just before.
             Some(Reply::Names(asked)) => threads.handed().map(|pipe| {
-                crate::names::answer(Names {
-                    pipe,
-                    datagrams: asked.datagrams,
-                })
+                // SAFETY: the kernel's process gave this process the descriptor, for this alone.
+                crate::names::answer(unsafe { crate::names::open(pipe) }, asked.datagrams)
             }),
-            Some(Reply::Proxy(_)) => threads.handed().map(crate::proxy::answer),
+            Some(Reply::Proxy(_)) => threads.handed().map(|pipe| {
+                // SAFETY: as above.
+                crate::proxy::answer(unsafe { crate::names::open(pipe) }, crate::proxy::Hand)
+            }),
+            Some(Reply::Socket(kind)) => {
+                let made = trap::host_socket(kind);
+                control.request(Request::Socket(made.map(|socket| socket as usize)));
+                if let Ok(socket) = made {
+                    // SAFETY: this process's own, and the kernel's process has taken its own.
+                    unsafe { libc::close(socket) };
+                }
+                Ok(())
+            }
             Some(Reply::Release(at)) => {
                 threads.release(at);
                 control.request(Request::Applied);
@@ -1029,7 +1043,6 @@ struct Threads {
     /// The control's socket, which a new thread's channel comes over.
     socket: RawFd,
     bell: RawFd,
-    own_from: u64,
 }
 
 /// What a new thread is started with.
@@ -1042,7 +1055,7 @@ impl Threads {
     /// The descriptor that came over the control's socket, the caller's own.
     fn handed(&self) -> std::result::Result<usize, Failure> {
         // SAFETY: the socket is this process's own, and only this thread reads it.
-        let file = unsafe { receive(self.socket, self.own_from, false) }
+        let file = unsafe { receive(self.socket, false) }
             .and_then(|(_, file)| file)
             .ok_or("what the kernel handed the control did not come")?;
         Ok(file.into_raw_fd() as usize)
@@ -1054,7 +1067,7 @@ impl Threads {
         // A thread that went on into another program is gone from its pages first.
         self.release(at);
         // SAFETY: the socket is this process's own, and only this thread reads it.
-        let file = unsafe { receive(self.socket, self.own_from, false) }
+        let file = unsafe { receive(self.socket, false) }
             .and_then(|(_, file)| file)
             .ok_or("the new thread's channel did not come")?;
         // The guest may have had pages of its own there before, which the kernel still keeps.
@@ -1077,7 +1090,7 @@ impl Threads {
         if mapped == libc::MAP_FAILED {
             return Err(Error::last_os_error().into());
         }
-        // SAFETY: the file is this thread's channel's, and its page is the thread's own.
+        // SAFETY: the file is this thread's channel's, and its place is the thread's own.
         let channel = unsafe {
             Channel::open_at(
                 [file.into_raw_fd() as usize, NONE, NONE],
@@ -1149,23 +1162,29 @@ extern "C" fn enter_thread(entered: *mut libc::c_void) -> *mut libc::c_void {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::fd::AsRawFd;
 
-    /// Runs a plan in a process of its own and returns the status it ends with, and what it
-    /// reported.
+    /// Runs a plan in a process of its own: the status it ends with, and what it reported.
     fn ends_with(ops: &[Op]) -> (i32, String) {
-        let mut stack = vec![0u64; 512];
+        let mut ends = [0; 2];
+        // SAFETY: room for both ends, which this function owns from then on.
+        let (mut said, report) = unsafe {
+            assert_eq!(libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC), 0);
+            (File::from_raw_fd(ends[0]), File::from_raw_fd(ends[1]))
+        };
+        // The lines say where they are themselves, and are as long wherever they are.
         let mut lines = messages(ops, 0, (0, 0));
-        let lines_at = lines.as_ptr() as u64;
-        lines.copy_from_slice(&messages(ops, lines_at, (0, 0)));
-        let (mut told, report) = std::io::pipe().unwrap();
+        let at = lines.as_ptr() as u64;
+        lines.copy_from_slice(&messages(ops, at, (0, 0)));
+        let mut stack = vec![0u64; 512];
         let plan = Plan {
             ops: bytes_of(ops).as_ptr() as u64,
             count: ops.len() as u64,
             rsp: (&raw mut stack[508]) as u64 & !15,
             jump: ended as *const () as u64,
             next: 7,
-            messages: lines_at,
-            report: std::os::fd::AsRawFd::as_raw_fd(&report) as u64,
+            messages: at,
+            report: report.as_raw_fd() as u64,
         };
         // SAFETY: the child only runs the plan, which ends it.
         unsafe {
@@ -1179,9 +1198,9 @@ mod tests {
             assert_eq!(libc::waitpid(child, &mut status, 0), child);
             assert!(libc::WIFEXITED(status), "the plan ended by {status:#x}");
             drop(report);
-            let mut said = String::new();
-            std::io::Read::read_to_string(&mut told, &mut said).unwrap();
-            (libc::WEXITSTATUS(status), said)
+            let mut line = String::new();
+            std::io::Read::read_to_string(&mut said, &mut line).unwrap();
+            (libc::WEXITSTATUS(status), line)
         }
     }
 
@@ -1215,23 +1234,17 @@ mod tests {
         let copy = step(COPY, [at, from.as_ptr() as u64, 5, 0, 0, 0]);
         let zero = step(ZERO, [at + 1, 2, 0, 0, 0, 0]);
         let fine = call(libc::SYS_getpid, [0; 6]);
-        let went_on = (7, String::new());
-        assert_eq!(
-            ends_with(&[copy, fine, zero]),
-            went_on,
-            "goes on with its value"
-        );
+        let goes_on = ends_with(&[copy, fine, zero]);
+        assert_eq!(goes_on, (7, String::new()), "goes on with its value");
         // SAFETY: the memory was made above.
         let wrote = unsafe { std::slice::from_raw_parts(at as *const u8, 5) };
         assert_eq!(wrote, b"m\0\0ed");
         let refused = call(libc::SYS_close, [u64::from(u32::MAX), 0, 0, 0, 0, 0]);
-        let (status, said) = ends_with(&[refused, copy]);
+        let (status, said) = ends_with(&[fine, refused, copy]);
         assert_eq!(status, 125);
-        let error = format!("error {:#05x}\n", libc::EBADF);
-        assert!(
-            said.contains("step 0, ") && said.ends_with(&error),
-            "{said:?}"
-        );
+        let what = format!("step 1, system call {}, failed", libc::SYS_close);
+        assert!(said.contains(&what), "{said}");
+        assert!(said.ends_with("with error 0x009\n"), "EBADF: {said}");
     }
 
     #[test]

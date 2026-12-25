@@ -41,6 +41,23 @@ pub struct Names {
     /// The pipe of the host's service that asks what the guest's memory is, when the user's
     /// memory is counted.
     pub kernel_memory: Option<String>,
+    /// The pipe of the host's service that says which program the guest's processes of a name run
+    /// from. Without it they all run from the one program.
+    pub guest_programs: Option<String>,
+    /// The user whose program the service at those pipes is; `None` for the host's own service.
+    pub service_user: Option<String>,
+}
+
+impl Names {
+    /// What connects to the service at one of those pipes.
+    pub fn service_connector(&self) -> super::ConnectService {
+        match self.service_user.clone() {
+            None => Arc::new(crate::service_pipe::connect),
+            Some(user) => {
+                Arc::new(move |place| crate::service_pipe::connect_to_users(place, &user))
+            }
+        }
+    }
 }
 
 /// Serves the device the guest calls `name` on this thread, as long as the process lasts.
@@ -70,7 +87,7 @@ pub(super) fn serve(
                 volumes,
                 build.clone(),
                 Arc::clone(&log),
-                crate::service_pipe::connect,
+                names.service_connector(),
             );
             let listener: &mut dyn Listener = &mut listener;
             dsx_hal::audio::serve_port(listener, device, &build, &stop, log);
@@ -80,7 +97,7 @@ pub(super) fn serve(
             let decoders = MediaFoundationDecoders::lazy(
                 Box::new(move |line: &str| probe_log(line)),
                 // What the decoders let go of goes back to Windows at once.
-                Box::new(compact_heaps),
+                Box::new(dsx_base::heap::compact),
                 // Each stream's pictures go in the memory its own connection maps.
                 Box::new(|| Err("the guest's pictures go in each connection's memory".into())),
             );
@@ -96,19 +113,6 @@ pub(super) fn serve(
             let sensors = WindowsSensors::hearing_display_changes("Host");
             dsx_hal::sensors::serve(Box::new(listener), Arc::new(sensors), build, stop, log);
         }
-    }
-}
-
-/// Has the process's heaps give Windows back the free memory they hold: what a video's decoder
-/// and Media Foundation took is freed into them, and a heap keeps it until it is asked.
-fn compact_heaps() {
-    use windows_sys::Win32::System::Memory::{GetProcessHeaps, HeapCompact};
-    let mut heaps = [std::ptr::null_mut(); 64];
-    // SAFETY: room for so many handles.
-    let count = unsafe { GetProcessHeaps(heaps.len() as u32, heaps.as_mut_ptr()) } as usize;
-    for &heap in &heaps[..count.min(heaps.len())] {
-        // SAFETY: a heap of this process; compacting it changes no block in use.
-        unsafe { HeapCompact(heap, 0) };
     }
 }
 

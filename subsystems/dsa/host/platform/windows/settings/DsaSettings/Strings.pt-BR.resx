@@ -2028,6 +2028,42 @@ Para um app que não diz tratar isso, o Android recria a tela e mantém o estado
   <data name="NetworkPortsCard.Header" xml:space="preserve">
     <value>Portas em que os aplicativos estão escutando</value>
   </data>
+  <data name="NetworkPortsNote.Text" xml:space="preserve">
+    <value>Programas fora do Android acessam uma porta aberta em localhost. Cada porta fica fechada até você abri-la, e sua escolha é mantida até o app ser desinstalado. Fechar uma porta recusa novas conexões; as que já estão abertas continuam.</value>
+  </data>
+  <data name="NetworkPortsEmpty.Text" xml:space="preserve">
+    <value>Nenhum app está escutando em uma porta agora.</value>
+  </data>
+  <data name="Network_PortTitle" xml:space="preserve">
+    <value>{0}, porta {1}</value>
+  </data>
+  <data name="Network_PortUnknownApp" xml:space="preserve">
+    <value>Programa Android desconhecido</value>
+  </data>
+  <data name="Network_PortOpen" xml:space="preserve">
+    <value>Aberta em {0}</value>
+  </data>
+  <data name="Network_PortClosed" xml:space="preserve">
+    <value>Fechada</value>
+  </data>
+  <data name="Network_PortTaken" xml:space="preserve">
+    <value>Não está aberta: {0} já está em uso. Escolha outra porta.</value>
+  </data>
+  <data name="Network_PortWaiting" xml:space="preserve">
+    <value>Abre em {0} quando o app voltar a escutar</value>
+  </data>
+  <data name="Network_PortElsewhere" xml:space="preserve">
+    <value>O app não escuta em localhost, então esta porta não pode ser aberta.</value>
+  </data>
+  <data name="Network_PortNoApp" xml:space="preserve">
+    <value>Não se sabe qual app é este, então a porta dele não pode ser aberta.</value>
+  </data>
+  <data name="Network_PortShared" xml:space="preserve">
+    <value>A chave vale para todos estes apps, pois eles compartilham um mesmo usuário do Android.</value>
+  </data>
+  <data name="NetworkPortField.Text" xml:space="preserve">
+    <value>Porta em localhost</value>
+  </data>
   <data name="Network_None" xml:space="preserve">
     <value>Nenhum</value>
   </data>

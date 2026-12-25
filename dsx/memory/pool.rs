@@ -19,6 +19,8 @@ use std::sync::{Mutex, MutexGuard};
 mod host;
 #[cfg(target_os = "linux")]
 pub use host::PoolFile;
+#[cfg(windows)]
+pub(crate) use host::{Behind, Section, Tables};
 
 /// One process's view of a pool.
 pub struct Pool {
@@ -26,6 +28,14 @@ pub struct Pool {
     len: u64,
     // How many bytes of addresses follow the pages, for pages of files.
     room: u64,
+    // The addresses of the window that follows the pages and the room, for the process that made
+    // both of them so ([`Pool::for_kernel_with_window`]).
+    #[cfg(windows)]
+    behind: Option<std::sync::Arc<Behind>>,
+    // How many bytes of addresses the pieces go in that this process can be given: more than `len`
+    // where it is given those of the window too ([`Pool::open_with_window`]).
+    #[cfg(windows)]
+    reach: u64,
     // By its place in the room, what each piece shows: the file's handle, and where in it the
     // piece begins.
     files: Mutex<BTreeMap<u64, (u32, u64)>>,
@@ -71,6 +81,55 @@ impl Pool {
     pub fn for_kernel(len: u64, room: u64, block: u64) -> Result<Self> {
         let block = Self::kernels(len, room, block)?;
         Self::make(len, room, block)
+    }
+
+    /// As [`Pool::for_kernel`], with a window of `window` bytes of addresses right behind the pool's
+    /// own and its room's, so that one range of addresses holds all that the kernel has at its
+    /// addresses. The window's own memory ([`crate::Window::own`]) is in pieces as the pool's is, each
+    /// of which another process can be given: [`Pool::piece`] answers for them, by their place
+    /// counted from the pool's first page ([`Pool::inside_len`]).
+    ///
+    /// Behind the window are `tables` bytes of addresses for a table of the kernel's process
+    /// ([`crate::table::Table::beside`]), whose pieces another process can be given as well, and behind
+    /// those which parts of the pool are there ([`Pool::parts`]). All four are whole pieces, and
+    /// `tables` may be 0: nothing follows the window then.
+    #[cfg(windows)]
+    pub fn for_kernel_with_window(
+        len: u64,
+        room: u64,
+        window: u64,
+        tables: u64,
+        block: u64,
+    ) -> Result<(Self, crate::Window)> {
+        let block = Self::kernels(len, room, block)?;
+        if window == 0 || window % VIEW != 0 || tables % VIEW != 0 {
+            return Err(Error::new(
+                ErrorKind::InvalidInput,
+                "a window behind a pool is whole pieces",
+            ));
+        }
+        // Which memory is there is told behind the table, to whoever has the table.
+        let whole = match tables {
+            0 => 0,
+            tables => tables + Tables::ready_len(len),
+        };
+        let (mut host, base) = host::Section::create_with_behind(len, room, window + whole, block)?;
+        let tables = match tables {
+            0 => None,
+            // SAFETY: the placeholder that was made for all of them, which nothing else uses.
+            tables => Some(unsafe { Tables::behind(base, window, tables, whole) }?),
+        };
+        let behind = std::sync::Arc::new(Behind::new(window, tables));
+        // SAFETY: the placeholder that was made for the window, which nothing else uses.
+        let window = unsafe { crate::Window::behind(base, behind.clone()) };
+        if behind.tables().is_some() {
+            host.ready_behind(&behind)?;
+        }
+        let pool = Self {
+            behind: Some(behind),
+            ..Self::over(host, len, room)
+        };
+        Ok((pool, window))
     }
 
     /// As [`Pool::for_kernel`], in a file of its own in `folder`: a file system in memory that is
@@ -131,6 +190,10 @@ impl Pool {
             host,
             len,
             room,
+            #[cfg(windows)]
+            behind: None,
+            #[cfg(windows)]
+            reach: len,
             files: Mutex::default(),
             code: Mutex::default(),
             code_end: Default::default(),
@@ -198,27 +261,108 @@ impl Pool {
     /// yet: the process is given each piece it is to reach ([`Pool::give`]).
     #[cfg(windows)]
     pub fn open(len: u64) -> Result<Self> {
+        Self::open_with_window(len, len)
+    }
+
+    /// As [`Pool::open_with_window`], at the addresses from `at` that the maker reserved in this
+    /// process ([`crate::Peer::reserve_pool`]). The maker may take a piece away there by itself
+    /// ([`crate::Peer::take_piece`]) before this process does.
+    ///
+    /// # Safety
+    ///
+    /// `at` is where such `reach` bytes begin, which nothing else in this process uses.
+    #[cfg(windows)]
+    pub unsafe fn open_at(at: u64, len: u64, reach: u64) -> Result<Self> {
+        Self::check_reach(len, reach)?;
         Ok(Self {
-            host: host::Section::open(len)?,
-            len,
-            room: 0,
-            files: Mutex::default(),
-            code: Mutex::default(),
-            code_end: Default::default(),
-            #[cfg(unix)]
-            lent: Mutex::default(),
-            #[cfg(unix)]
-            lending: Default::default(),
+            reach,
+            ..Self::over(host::Section::open_at(at as *mut u8, reach), len, 0)
         })
+    }
+
+    #[cfg(windows)]
+    fn check_reach(len: u64, reach: u64) -> Result<()> {
+        if reach < len || (reach > len && (len % VIEW != 0 || reach % VIEW != 0)) {
+            return Err(Error::new(
+                ErrorKind::InvalidInput,
+                "what follows a pool begins and ends with a piece",
+            ));
+        }
+        Ok(())
+    }
+
+    /// As [`Pool::open`], with addresses for all that its maker has there, `reach` bytes of them
+    /// ([`Pool::inside_len`]): the process can be given the pieces of the window's own memory too.
+    #[cfg(windows)]
+    pub fn open_with_window(len: u64, reach: u64) -> Result<Self> {
+        Self::check_reach(len, reach)?;
+        Ok(Self {
+            reach,
+            ..Self::over(host::Section::open(reach)?, len, 0)
+        })
+    }
+
+    /// How many bytes of addresses there are from the pool's first page to the end of all that the
+    /// kernel has there: the pool, its room for files, and the window and the table where those lie
+    /// behind them.
+    pub fn inside_len(&self) -> u64 {
+        let len = self.len + self.room;
+        #[cfg(windows)]
+        let len = match &self.behind {
+            Some(behind) => len + behind.whole(),
+            None => len.max(self.reach),
+        };
+        len
+    }
+
+    /// Where the window that lies behind the pool begins, counted from the pool's first page.
+    #[cfg(windows)]
+    pub(crate) fn window_at(&self) -> u64 {
+        self.len + self.room
+    }
+
+    /// What lies behind the pool in this process, which made it so.
+    #[cfg(windows)]
+    pub(crate) fn behind(&self) -> Option<&std::sync::Arc<Behind>> {
+        self.behind.as_ref()
+    }
+
+    /// How many bytes the piece that begins at `at` has: fewer than others only at the end of a
+    /// pool that is no whole number of pieces.
+    #[cfg(any(windows, target_os = "macos"))]
+    pub(crate) fn piece_len(&self, at: u64) -> u64 {
+        match self.len.checked_sub(at) {
+            Some(left) if left > 0 => left.min(crate::VIEW),
+            _ => crate::VIEW,
+        }
+    }
+
+    /// Whether a piece that this process can be given holds `at`.
+    #[cfg(windows)]
+    fn check_piece(&self, at: u64) -> Result<()> {
+        match at < self.reach {
+            true => Ok(()),
+            false => Err(Error::new(
+                ErrorKind::InvalidInput,
+                "the piece is not inside the pool or its window",
+            )),
+        }
     }
 
     /// The piece of [`crate::VIEW`] bytes that holds the page at `at`, as this process has it:
     /// its handle here, and a number no other piece of this process had. `None` when it has none.
     /// The handle stays this pool's: another process is given a duplicate.
     ///
+    /// A place behind the pool and its room is one in the window that was made there
+    /// ([`Pool::for_kernel_with_window`]), and the piece is one of the window's own memory.
+    ///
     /// A host whose processes map pages of the pool straight from its file (Linux) has no
     /// pieces, and says `None`.
     pub fn piece(&self, at: u64) -> Option<(usize, u64)> {
+        #[cfg(windows)]
+        if let (Some(behind), Some(at)) = (&self.behind, at.checked_sub(self.len + self.room)) {
+            return behind.piece(at);
+        }
         self.check(at, 1).ok()?;
         self.host.piece(at)
     }
@@ -232,14 +376,14 @@ impl Pool {
     /// [`Pool::piece`] of the process that made it, and nothing else uses or closes it.
     #[cfg(windows)]
     pub unsafe fn give(&self, at: u64, handle: usize) -> Result<()> {
-        self.check(at, 1)?;
+        self.check_piece(at)?;
         // SAFETY: the caller's contract.
         unsafe { self.host.give(at, handle) }
     }
 
     /// Whether this process was given the piece that holds `at`, and has it. Never in the maker.
     #[cfg(windows)]
-    pub(crate) fn has_given(&self, at: u64) -> bool {
+    pub fn has_given(&self, at: u64) -> bool {
         self.host.has_given(at)
     }
 
@@ -274,7 +418,7 @@ impl Pool {
     /// reaches its pages any more, through the pool or a compartment.
     #[cfg(windows)]
     pub fn take(&self, at: u64) -> Result<()> {
-        self.check(at, 1)?;
+        self.check_piece(at)?;
         self.host.take(at).map(drop)
     }
 
@@ -555,7 +699,18 @@ impl Pool {
     /// is there.
     #[cfg(windows)]
     pub fn held_pieces(&self) -> Vec<crate::file::Held> {
-        let shown = self.host.shown();
+        let mut shown = self.host.shown();
+        // The window's own memory is the kernel's too, and held by whoever was given it.
+        if let Some((start, own)) = self.behind.as_ref().and_then(|behind| behind.own()) {
+            let from = self.len + self.room + start;
+            shown.extend((own.shown().iter()).map(|&(at, lent)| (from + at, lent)));
+        }
+        // So is the table behind the window, which is lent to nobody.
+        if let Some(behind) = &self.behind {
+            let from = self.window_at() + behind.len();
+            let tables = behind.tables().map(Tables::shown).unwrap_or_default();
+            shown.extend(tables.into_iter().map(|at| (from + at, false)));
+        }
         let mut held = Vec::new();
         for few in shown.chunks(crate::held::FEW) {
             let bases: Vec<*const u8> = (few.iter())
@@ -656,6 +811,14 @@ impl Pool {
     pub fn code_pages(&self, at: u64, len: u64) -> Result<crate::CodePages> {
         self.check(at, len)?;
         self.host.code_pages(at, len)
+    }
+
+    /// Has this process hold none of the pages that [`Pool::show_code`] showed and nobody wrote,
+    /// until it touches one again: the host's cache of the file has them either way. The kernel
+    /// starts by reading much that it does not need again, the description of its types above all.
+    #[cfg(windows)]
+    pub fn rest_code(&self) -> Result<()> {
+        self.host.rest_code()
     }
 
     fn check(&self, at: u64, len: u64) -> Result<()> {
@@ -905,10 +1068,10 @@ impl Pool {
     /// whatever guest code runs on them.
     pub fn address(&self, at: u64) -> *mut u8 {
         assert!(
-            at < self.len + self.room,
-            "the page is not inside the pool or its room"
+            at < self.inside_len(),
+            "the page is not inside the pool or what follows it"
         );
-        // SAFETY: `at` is inside the view or the room that follows it.
+        // SAFETY: `at` is inside the view, or the room or the window that follows it.
         unsafe { self.host.base().add(at as usize) }
     }
 

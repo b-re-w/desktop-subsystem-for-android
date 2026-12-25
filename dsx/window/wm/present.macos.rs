@@ -2,9 +2,10 @@
 //!
 //! The renderer's frames come per guest display. The manager's routes say which task window
 //! each display's frames are for; frames of any other display are dropped. Each window has
-//! two shared surfaces ([`FrameSlots`]): the renderer writes one while the window host shows
-//! the other, and the window host is told of each new surface (`FrameTexture`, its Mach port
-//! sent alongside) and of each frame in it (`Frame`).
+//! three shared surfaces ([`FrameSlots`]): the renderer writes one the window host neither
+//! shows nor reads, and the window host is told of each new surface (`FrameTexture`, its Mach
+//! port sent alongside) and of each frame in it (`Frame`). A new surface's ID says which of
+//! the three it replaces ([`surface_id`]).
 //!
 //! A window takes its task's frames from the moment it has a route, before its window host
 //! has connected: the first ones are often the app's splash screen, drawn once. Until the
@@ -43,7 +44,7 @@ use dsx_protocol::window_host::types::envelope::Body;
 use dsx_protocol::window_host::types::{Frame, FrameTexture};
 
 use super::frame_sink::FrameSink;
-use super::frame_slots::{earlier_due, Announce, FrameSlots, SLOTS};
+use super::frame_slots::{earlier_due, surface_id, Announce, FrameSlots, SLOTS};
 use super::hosts::HostLink;
 use crate::compositor::surface::Surface;
 use crate::compositor::surface_port::SurfacePorts;
@@ -132,6 +133,7 @@ struct State {
     windows: HashMap<i32, Shown>,
     /// The window each routed display's frames go to.
     displays: HashMap<u32, i32>,
+    /// The count of the next surface made, for its ID ([`surface_id`]).
     next_texture: u64,
     /// The deadline the window manager's loop last read, or was woken for.
     due_told: Option<Instant>,
@@ -506,7 +508,7 @@ impl Presenter {
         });
         if !fits {
             shown.surfaces[slot] = None;
-            let texture_id = *next_texture;
+            let texture_id = surface_id(*next_texture, slot);
             *next_texture += 1;
             let made = self.make_surface(shown.link.as_deref(), shown.window, texture_id, size);
             match made {
@@ -580,8 +582,8 @@ impl Presenter {
         })
     }
 
-    /// Tells the window host on `link` of the surface kept in `slot` for `window` before it
-    /// connected. A private surface goes as a Mach port; when the window host's port does not
+    /// Tells the window host on `link` of the surface kept in `slot`, the first, for `window`
+    /// before it connected. A private surface goes as a Mach port; when the window host's port does not
     /// come, the frame in it is copied into a global surface, under a new texture, which the
     /// renderer is given from then on.
     fn hand_surface(
@@ -600,7 +602,7 @@ impl Presenter {
                 let global = copy_to_global(&have.surface)?;
                 have.handle = u64::from(global.id());
                 have.surface = global;
-                have.texture_id = *next_texture;
+                have.texture_id = surface_id(*next_texture, 0);
                 *next_texture += 1;
             }
         }
@@ -654,7 +656,7 @@ impl Presenter {
             // No window host yet: the frame stays in the surface until one connects, and is
             // shown then, so the window need not ask the guest for one.
             shown.slots.abandon();
-            self.drawn.frame_arrived(shown.drawing);
+            self.drawn.frame_arrived(shown.drawing, content);
             return false;
         }
         // The app has drawn this size: the next size of a drag may go to it.

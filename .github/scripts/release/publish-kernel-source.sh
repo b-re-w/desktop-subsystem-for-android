@@ -7,8 +7,8 @@
 # the kernel's source goes with it. The x86_64 kernel's source, kernel-source.tar.gz, is the
 # Windows installer job's.
 #
-# --hosted adds the source of the kernel the ARM64 Windows installers carry instead, the one
-# dsa-kernel.exe runs, as hosted-kernel-source-arm64.tar.gz. The x64 installer job publishes the
+# --hosted adds the source of the kernel the ARM64 Windows installers and the ARM64 Linux packages
+# run Android with, the one dsa-kernel runs, as hosted-kernel-source-arm64.tar.gz. The x64 installer job publishes the
 # x86_64 one's, hosted-kernel-source.tar.gz, with the release itself.
 #
 # --hosted-macos adds the source of the kernel the macOS packages run Android with, which has
@@ -54,7 +54,7 @@ if [[ "$hosted" == 1 ]]; then
     asset="hosted-kernel-source-$arch.tar.gz"
     marker="<!-- dsa-hosted-kernel-source-$arch -->"
     line_for() {
-        echo "The kernel the ARM64 setup files install, which runs Android as a program of the computer, is built from **$asset** (SHA-256 \`$1\`)."
+        echo "The kernel the ARM64 setup files and the ARM64 Linux packages install, which runs Android as a program of the computer, is built from **$asset** (SHA-256 \`$1\`)."
     }
 elif [[ "$hosted" == macos ]]; then
     asset="hosted-kernel-source-$arch-macos.tar.gz"

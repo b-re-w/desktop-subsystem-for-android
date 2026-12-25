@@ -88,4 +88,10 @@
     <Resource Include="Assets\apk-installer.png" />
     <Resource Include="Assets\apk-installer.ico" />
   </ItemGroup>
+
+  <!-- The interface languages, shared with setup, by their short names. -->
+  <ItemGroup>
+    <Using Include="Dsx.Setup.UiLanguage" Alias="UiLanguage" />
+    <Using Include="Dsx.Setup.KoreanWords" Alias="KoreanWords" />
+  </ItemGroup>
 </Project>

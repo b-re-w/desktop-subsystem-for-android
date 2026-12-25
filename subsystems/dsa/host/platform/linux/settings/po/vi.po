@@ -534,8 +534,8 @@ msgstr "{0} không đến được Android. {1}"
 msgid "State"
 msgstr "Trạng thái"
 
-msgid "Desktop Subsystem for Android™ runs Android in its own lightweight virtual machine and shows each app in its own window."
-msgstr "Desktop Subsystem for Android™ chạy Android trong máy ảo nhẹ riêng và hiển thị mỗi ứng dụng trong cửa sổ riêng."
+msgid "Desktop Subsystem for Android™ runs Android's kernel as a program of this computer and shows each app in its own window."
+msgstr "Desktop Subsystem for Android™ chạy nhân Android như một chương trình của máy tính này và hiển thị mỗi ứng dụng trong cửa sổ riêng."
 
 msgid "Android"
 msgstr "Android"
@@ -1064,6 +1064,42 @@ msgstr "DNS"
 
 msgid "Ports apps are listening on"
 msgstr "Các cổng mà ứng dụng đang lắng nghe"
+
+msgid "Programs outside Android reach an open port at localhost. Each port is closed until you open it, and your choice is kept until the app is uninstalled. Closing a port refuses new connections; connections that are already open go on."
+msgstr "Các chương trình bên ngoài Android truy cập cổng đang mở tại localhost. Mỗi cổng đều đóng cho đến khi bạn mở, và lựa chọn của bạn được giữ cho đến khi gỡ cài đặt ứng dụng. Khi đóng cổng, các kết nối mới bị từ chối; những kết nối đang mở vẫn tiếp tục."
+
+msgid "No app listens on a port now."
+msgstr "Hiện không có ứng dụng nào lắng nghe trên cổng."
+
+msgid "{0}, port {1}"
+msgstr "{0}, cổng {1}"
+
+msgid "Unknown Android program"
+msgstr "Chương trình Android không xác định"
+
+msgid "Open at {0}"
+msgstr "Đang mở tại {0}"
+
+msgid "Closed"
+msgstr "Đã đóng"
+
+msgid "Not open: something else uses {0}. Choose another port."
+msgstr "Chưa mở: {0} đang được sử dụng. Hãy chọn cổng khác."
+
+msgid "Opens at {0} when the app listens again"
+msgstr "Sẽ mở tại {0} khi ứng dụng lắng nghe trở lại"
+
+msgid "The app does not listen at localhost, so this port cannot be opened."
+msgstr "Ứng dụng không lắng nghe tại localhost nên không thể mở cổng này."
+
+msgid "It is not known which app this is, so its port cannot be opened."
+msgstr "Không xác định được đây là ứng dụng nào nên không thể mở cổng của nó."
+
+msgid "The switch is for all of these apps, as they share one Android user."
+msgstr "Công tắc áp dụng cho tất cả các ứng dụng này vì chúng dùng chung một người dùng Android."
+
+msgid "Port at localhost"
+msgstr "Cổng tại localhost"
 
 msgid "Restart Android to apply"
 msgstr "Khởi động lại Android để áp dụng"

@@ -9,5 +9,6 @@ grep -Fq 'bash subsystems/dsa/guest/widget-probe/build.sh .scratch/widget-probe'
 grep -Fq 'name: guest-widget-probe' "$workflow"
 grep -Fq 'DSA_WIDGET_PROBE="$GITHUB_WORKSPACE/.scratch/widget-probe/dsa-widget-probe.apk"' "$workflow"
 grep -Fq '"subsystems/dsa/guest/widget-probe/**"' "$workflow"
-grep -Fq 'check: Place a widget on the booted image' "$workflow"
+grep -Fq 'check widgets fr12_a_placed_clock_widget_draws_on_the_real_image_and_ticks' \
+  "$(dirname "$workflow")/../scripts/kernel-boot/check-android.sh"
 echo "image widget probe workflow: ok"

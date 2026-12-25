@@ -128,7 +128,7 @@ fn model(scale: u32) -> Toplevel {
         "Settings",
         (400, 600),
     );
-    model.scale = scale;
+    model.rescale(scale);
     model
 }
 
@@ -1253,4 +1253,33 @@ fn fr18_a_listening_client_keeps_the_tree() {
     let settled = dials.load(Ordering::SeqCst);
     std::thread::sleep(Duration::from_millis(1500));
     assert_eq!(dials.load(Ordering::SeqCst), settled);
+}
+
+#[test]
+fn fr18_a_node_is_where_a_window_that_keeps_its_size_shows_the_frame() {
+    use dsa_host_linux::compositor::toplevel::States;
+    let mut model = model(1);
+    model.task = (400, 600);
+    model.show_frame((300, 600));
+    let full_screen = States {
+        fullscreen: true,
+        ..States::default()
+    };
+    model.configure((1920, 1080), full_screen);
+    model.acknowledged();
+    // The task's answer does not cover the window, which shows it in its middle.
+    model.show_frame((400, 600));
+    let facts = facts_of(&model, false);
+    assert_eq!(facts.shown, (1920, 1080));
+    assert_eq!(facts.frame, Some(((760, 240), (400, 600))));
+
+    let mut windowed = settings(1);
+    let place = |access: &Access| access.extents(at(1, 5), coord::WINDOW).unwrap();
+    let (x, y, width, height) = place(&windowed);
+    windowed.sync(TASK, facts);
+    assert_eq!(place(&windowed), (x + 760, y + 240, width, height));
+    assert_eq!(
+        windowed.at_point(Object::Window(TASK), x + 761, y + 241, coord::WINDOW),
+        Some(at(1, 5))
+    );
 }

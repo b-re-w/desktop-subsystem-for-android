@@ -11,9 +11,12 @@
 
 #include <linux/blkdev.h>
 #include <linux/buffer_head.h>
+#include <linux/capability.h>
+#include <linux/cred.h>
 #include <linux/fs.h>
 #include <linux/pagemap.h>
 #include <linux/swap.h>
+#include <linux/uidgid.h>
 
 #include <../fs/ext4/ext4.h>
 #include <../fs/ext4/ext4_extents.h>
@@ -83,11 +86,14 @@ int hosted_ext4_grow(struct super_block *sb, u64 bytes, bool full)
 	return error ?: second ?: 1;
 }
 
-u64 hosted_ext4_lacks(struct inode *inode, loff_t pos, loff_t length)
+/*
+ * Finds the first part from `from` up to `to` that the ext4 has blocks for, or none for, as `want` says. What
+ * cannot be looked at has none: it is asked room for, and the ext4 says what is wrong with it.
+ */
+static bool blocks_find(struct inode *inode, loff_t *from, loff_t to, loff_t *past, bool want)
 {
 	unsigned int bits = inode->i_blkbits;
-	u64 at = pos >> bits, end = ((u64)pos + length + i_blocksize(inode) - 1) >> bits;
-	u64 lacks = 0;
+	u64 at = *from >> bits, end = ((u64)to + i_blocksize(inode) - 1) >> bits;
 
 	while (at < end) {
 		struct ext4_map_blocks map = {
@@ -95,16 +101,115 @@ u64 hosted_ext4_lacks(struct inode *inode, loff_t pos, loff_t length)
 			.m_len = min_t(u64, end - at, INT_MAX),
 		};
 		int has = 0;
+		u64 next;
 
 		/* A file that is still in its inode has no blocks. */
 		if (at < EXT_MAX_BLOCKS && !ext4_has_inline_data(inode))
 			has = ext4_map_blocks(NULL, inode, &map, 0);
-		/* What cannot be looked at is asked room for: the ext4 says what is wrong with it. */
-		if (has < 0)
-			return (lacks + end - at) << bits;
-		if (!has)
-			lacks += map.m_len;
-		at += has ?: map.m_len;
+		next = at >= EXT_MAX_BLOCKS || has < 0 ? end : at + (has ?: map.m_len);
+		if ((has > 0) == want) {
+			*from = at << bits;
+			*past = next << bits;
+			return true;
+		}
+		at = next;
 	}
-	return lacks << bits;
+	return false;
+}
+
+bool hosted_ext4_lacking(struct inode *inode, loff_t *at, loff_t end, loff_t *past)
+{
+	return blocks_find(inode, at, end, past, false);
+}
+
+bool hosted_ext4_having(struct inode *inode, loff_t *at, loff_t end, loff_t *past)
+{
+	return blocks_find(inode, at, end, past, true);
+}
+
+int hosted_ext4_lengthen(struct inode *inode, loff_t size)
+{
+	handle_t *handle = ext4_journal_start(inode, EXT4_HT_INODE, 3);
+	int error, second;
+
+	if (IS_ERR(handle))
+		return PTR_ERR(handle);
+	down_write(&EXT4_I(inode)->i_data_sem);
+	i_size_write(inode, size);
+	EXT4_I(inode)->i_disksize = size;
+	up_write(&EXT4_I(inode)->i_data_sem);
+	error = ext4_mark_inode_dirty(handle, inode);
+	second = ext4_journal_stop(handle);
+	return error ?: second;
+}
+
+int hosted_ext4_commit(struct super_block *sb)
+{
+	/* Without a journal there is no order in which its disk gets anything. */
+	return EXT4_SB(sb)->s_journal ? ext4_journal_force_commit(EXT4_SB(sb)->s_journal) :
+					sync_blockdev(sb->s_bdev);
+}
+
+struct inode *hosted_ext4_file(struct super_block *sb, unsigned long ino)
+{
+	return ext4_iget(sb, ino, EXT4_IGET_HANDLE);
+}
+
+/* The names are read as they are on the disk: a program would have to be let open the folder. */
+int hosted_ext4_names(struct inode *folder, int (*each)(void *of, const char *name, unsigned int length),
+		      void *of)
+{
+	unsigned int size = i_blocksize(folder);
+	ext4_lblk_t block, blocks = i_size_read(folder) >> folder->i_blkbits;
+	int error = ext4_has_inline_data(folder) ? -EOPNOTSUPP : 0;
+
+	for (block = 0; !error && block < blocks; block++) {
+		struct buffer_head *bh = ext4_bread(NULL, folder, block, 0);
+		unsigned int at, length;
+
+		if (IS_ERR(bh))
+			return PTR_ERR(bh);
+		if (!bh)
+			continue;
+		/* A block of the folder's index is one entry of no file. */
+		for (at = 0; !error && at + offsetof(struct ext4_dir_entry_2, name) <= size; at += length) {
+			struct ext4_dir_entry_2 *entry = (void *)(bh->b_data + at);
+
+			length = ext4_rec_len_from_disk(entry->rec_len, size);
+			if (length < offsetof(struct ext4_dir_entry_2, name) + entry->name_len ||
+			    length > size - at)
+				error = -EUCLEAN;
+			else if (entry->inode)
+				error = each(of, entry->name, entry->name_len);
+		}
+		brelse(bh);
+	}
+	return error;
+}
+
+u64 hosted_ext4_lacks(struct inode *inode, loff_t pos, loff_t length)
+{
+	loff_t past;
+	u64 lacks = 0;
+
+	for (loff_t at = pos; hosted_ext4_lacking(inode, &at, pos + length, &past); at = past)
+		lacks += past - at;
+	return lacks;
+}
+
+u64 hosted_ext4_keeps(struct super_block *sb)
+{
+	struct ext4_sb_info *sbi = EXT4_SB(sb);
+
+	return (ext4_r_blocks_count(sbi->s_es) +
+		EXT4_C2B(sbi, atomic64_read(&sbi->s_resv_clusters))) << sb->s_blocksize_bits;
+}
+
+bool hosted_ext4_gives_all(struct super_block *sb)
+{
+	struct ext4_sb_info *sbi = EXT4_SB(sb);
+
+	return uid_eq(sbi->s_resuid, current_fsuid()) ||
+	       (!gid_eq(sbi->s_resgid, GLOBAL_ROOT_GID) && in_group_p(sbi->s_resgid)) ||
+	       capable(CAP_SYS_RESOURCE);
 }

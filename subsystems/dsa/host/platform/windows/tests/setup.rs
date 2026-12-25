@@ -2,22 +2,17 @@
 
 use std::path::Path;
 
-use dsa_host_core::update::program_service::{after_setup, AfterSetup, SetupOutcome};
+#[cfg(windows)]
+use dsa_host_core::update::program_service::{after_setup, AfterSetup};
+#[cfg(windows)]
+use dsa_host_windows::setup::setup_outcome;
 use dsa_host_windows::setup::{
     parse_process_key, process_key, quote_argument, restart_command_line, setup_command_line,
-    setup_outcome,
 };
 
+#[cfg(windows)]
 #[test]
 fn fr15_setup_that_installed_and_asks_for_a_restart_counts_as_installed() {
-    assert_eq!(setup_outcome(0), SetupOutcome::Installed);
-    // ERROR_SUCCESS_REBOOT_REQUIRED (0xbc2), as setup ended when a file was in use.
-    assert_eq!(setup_outcome(0xbc2), SetupOutcome::InstalledRestartPending);
-    assert_eq!(setup_outcome(1641), SetupOutcome::InstalledRestartPending);
-    assert_eq!(setup_outcome(3011), SetupOutcome::InstalledRestartPending);
-    for failed in [1, 1602, 1603, 1618, 0x8007_0005] {
-        assert_eq!(setup_outcome(failed), SetupOutcome::Failed, "{failed}");
-    }
     // 3010 from a setup that put the new files in place restarts the old service into them,
     // where it was reported as a failure before.
     assert_eq!(

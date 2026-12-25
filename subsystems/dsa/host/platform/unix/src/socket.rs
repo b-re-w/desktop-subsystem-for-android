@@ -122,7 +122,7 @@ impl UnixLocalListener {
         if fs::symlink_metadata(&staged).is_ok_and(|meta| meta.file_type().is_socket()) {
             fs::remove_file(&staged)?;
         }
-        let listener = UnixListener::bind(&staged)?;
+        let listener = dsa_transport::socket_path::bind(&staged)?;
         let published = fs::set_permissions(&staged, fs::Permissions::from_mode(mode))
             .and_then(|()| fs::rename(&staged, path));
         if let Err(error) = published {
@@ -139,7 +139,7 @@ impl UnixLocalListener {
 }
 
 /// The name a socket for `path` is bound under before it listens: in the same folder, so the
-/// rename to `path` is one step, and short, since a socket's path has at most about 100 bytes.
+/// rename to `path` is one step.
 /// The process ID and a count keep two listeners from taking the same one.
 fn staged_path(path: &Path) -> PathBuf {
     use std::sync::atomic::{AtomicU32, Ordering};
@@ -209,7 +209,7 @@ pub struct UnixLocalConnector {
 impl Connector for UnixLocalConnector {
     fn connect(&mut self, _timeout: Duration) -> Result<Box<dyn Connection>, TransportError> {
         // A local connect either succeeds or fails at once; there is nothing to wait for.
-        let stream = UnixStream::connect(&self.path)?;
+        let stream = dsa_transport::socket_path::connect(&self.path)?;
         Ok(Box::new(FramedConnection::new(Socket(stream))))
     }
 }

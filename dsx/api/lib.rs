@@ -12,6 +12,8 @@
 //!   stands, the requests that start and stop the guest, and the watch that follows it.
 //! - [`follow_status`]: a follower's watch of the status, kept up as long as the follower
 //!   runs.
+//! - [`guest_ports`]: the guest's TCP ports the host's programs reach at the host's localhost,
+//!   as the user chose.
 //! - [`org_policy`]: the policy an organization sets on the computers it manages, which wins
 //!   over what a user chooses: what each value decides, once for every host.
 //! - [`service`]: what the service end shares whatever its guest: the streams it carries with
@@ -23,6 +25,8 @@
 //!   knows of its apps.
 //! - [`update`]: the signed lists every update reads, checked before anything in them is
 //!   used, and the program list that names the subsystem's newest release.
+//! - [`web`]: what an address on the web holds, read the way the host says and checked as the
+//!   host checks who answers.
 //!
 //! This layer names no guest and no subsystem. What a guest has of its own (the list of its
 //! images, the words its messages say) stays in that subsystem, which builds on what is here.
@@ -31,9 +35,11 @@ pub mod client;
 pub mod client_requests;
 pub mod dispatch;
 pub mod follow_status;
+pub mod guest_ports;
 pub mod org_policy;
 pub mod service;
 pub mod settings;
 pub mod status;
 pub mod tasks;
 pub mod update;
+pub mod web;

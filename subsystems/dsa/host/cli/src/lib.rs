@@ -563,6 +563,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use dsa_host_core::alt_stores;
+use dsa_host_core::android_api::SetGuestPort;
 use dsa_host_core::android_api::{
     AndroidClient, AppRootStatus, ArmTranslationStatus, GappsStatus, SettingsReport,
 };
@@ -584,12 +585,12 @@ use dsa_host_core::host_api::{
     ClientError, HostApiClient, HostConnectionKind, NetworkStatus, ProgramPhase, Status,
     StatusNews, StatusStream, TaskList,
 };
+use dsa_host_core::localhost_ports::Port;
 use dsa_host_core::memory::MemorySnapshot;
 use dsa_host_core::native_abi;
 use dsa_host_core::session::{KeyMintKeyState, SessionState};
 use dsa_host_core::tasks::{AppInfo, Task};
 use dsa_host_core::touch_gestures::TouchGesturesState;
-use dsa_host_core::update::store::Fetch;
 use dsa_host_core::update::versions::{Channel, VersionReport};
 use dsa_host_core::widevine::{self, WidevineStatus};
 use dsa_host_core::widgets::{
@@ -940,6 +941,8 @@ pub enum Change {
     /// Which Vulkan implementation the renderer uses: auto, native or dozen.
     VulkanDriver(String),
     Freeze(bool),
+    /// A port of an app, opened or closed at this computer's localhost.
+    LocalhostPort(SetGuestPort),
     LinksInAndroid(bool),
     Clipboard(bool),
     ProgramUpdates(bool),
@@ -1072,6 +1075,8 @@ impl Change {
                     "adb-port is a TCP port from 1 to 65535, not {value:?}"
                 )),
             },
+            // How the settings app opens and closes a port; its page is where a user does.
+            "localhost-port" => parse_localhost_port(value).map(Change::LocalhostPort),
             _ => Err(format!(
                 "there is no setting {name:?}; the settings are render-gpu, freeze, \
                  clipboard, links-in-android, program-updates, prerelease-updates, \
@@ -1086,6 +1091,39 @@ impl Change {
             )),
         }
     }
+}
+
+/// What the settings app gives `dsa settings set localhost-port`: the app's package, the port it
+/// listens on, with `/udp` for one of UDP, on or off, and the host's port where that is another,
+/// such as `com.example.notes:8080=on:9090` or `com.example.notes:5353/udp=on`.
+fn parse_localhost_port(value: &str) -> Result<SetGuestPort, String> {
+    let wrong = || {
+        format!("localhost-port is <package>:<port>[/udp]=on or off, and then :<port> for another port of this computer, not {value:?}")
+    };
+    let number = |text: &str| {
+        (text.parse::<u16>().ok())
+            .filter(|port| *port > 0)
+            .map(u32::from)
+            .ok_or_else(|| format!("a port is a number from 1 to 65535, not {text:?}"))
+    };
+    let (whose, wanted) = value.split_once('=').ok_or_else(wrong)?;
+    let (owner, port) = whose.rsplit_once(':').ok_or_else(wrong)?;
+    let port: Port = port.parse()?;
+    let (open, host_port) = match wanted.split_once(':') {
+        Some((open, host_port)) => (open, number(host_port)?),
+        None => (wanted, 0),
+    };
+    Ok(SetGuestPort {
+        owner: owner.into(),
+        port: port.number.into(),
+        udp: port.udp,
+        open: match open {
+            "on" => true,
+            "off" => false,
+            _ => return Err(wrong()),
+        },
+        host_port,
+    })
 }
 
 /// The allowlist `dsa settings set install-allowlist` takes: `none`, or entries separated by
@@ -1197,7 +1235,7 @@ pub struct LaunchAgentStarter {
 impl ServiceStarter for LaunchAgentStarter {
     fn start_service(&self) -> Result<(), String> {
         let socket = default_socket()?;
-        if std::os::unix::net::UnixStream::connect(&socket).is_ok() {
+        if dsa_transport::socket_path::connect(&socket).is_ok() {
             return Ok(());
         }
         let uid = dsa_host_unix::socket::current_uid();
@@ -1216,7 +1254,7 @@ impl ServiceStarter for LaunchAgentStarter {
         // bounds that wait.
         let deadline = Instant::now() + self.wait;
         let reached = dsa_host_core::follower::reach_until(&mut starts, deadline, || {
-            std::os::unix::net::UnixStream::connect(&socket).ok()
+            dsa_transport::socket_path::connect(&socket).ok()
         });
         if reached.is_some() {
             return Ok(());
@@ -3837,7 +3875,8 @@ fn connection_words(kind: HostConnectionKind) -> (&'static str, &'static str) {
 }
 
 /// The network as one JSON object (`mode`, `connection`, `addresses`, `dns_servers`, `gateway`,
-/// `problem`, `dns_resolver`, `listening_ports`), or null from a service that does not report it.
+/// `problem`, `dns_resolver`, `listening_ports`, and `ports`: those that can be opened at the
+/// host's localhost, by app), or null from a service that does not report it.
 pub fn network_json(network: Option<&NetworkStatus>) -> Value {
     match network {
         Some(network) => json!({
@@ -3849,6 +3888,18 @@ pub fn network_json(network: Option<&NetworkStatus>) -> Value {
             "problem": network.problem,
             "dns_resolver": network.dns_resolver,
             "listening_ports": network.listening_ports,
+            "ports": network.ports.iter().map(|it| json!({
+                "port": it.port,
+                "udp": it.udp,
+                "owner": it.owner,
+                "name": it.name,
+                "listening": it.listening,
+                "open": it.open,
+                "host_port": it.host_port,
+                "taken": it.taken,
+                "shared": it.shared,
+                "changeable": it.changeable,
+            })).collect::<Vec<_>>(),
         }),
         None => Value::Null,
     }
@@ -3891,8 +3942,13 @@ pub fn describe_network(report: &SettingsReport) -> String {
             lines.push(format!("Gateway: {}", network.gateway));
         }
         if network.mode == NetworkStatus::HOST {
+            let of_udp = (network.ports.iter()).filter(|it| it.listening && it.udp);
+            let mut of_udp: Vec<u32> = of_udp.map(|it| it.port).collect();
+            of_udp.sort_unstable();
+            of_udp.dedup();
             let ports: Vec<String> = (network.listening_ports.iter())
                 .map(ToString::to_string)
+                .chain(of_udp.iter().map(|port| format!("{port}/udp")))
                 .collect();
             lines.push(format!("Ports apps listen on: {}", list(&ports)));
         }
@@ -5150,6 +5206,11 @@ fn settings(invocation: &Invocation, client: &mut HostApiClient) -> Result<Strin
             .set_install_policy(&policy)
             .map_err(|e| e.to_string())?;
         report = client.android_settings().map_err(|e| e.to_string())?;
+    } else if let Some(Change::LocalhostPort(set)) = &invocation.change {
+        client
+            .set_guest_port(set.clone())
+            .map_err(|e| e.to_string())?;
+        report = client.android_settings().map_err(|e| e.to_string())?;
     } else if let Some(change) = &invocation.change {
         let mut wanted = report.settings.clone();
         match change {
@@ -5203,7 +5264,8 @@ fn settings(invocation: &Invocation, client: &mut HostApiClient) -> Result<Strin
                 ..wanted.android()
             }),
             Change::RootApproval(_) => {}
-            Change::InstallPolicy(_)
+            Change::LocalhostPort(_)
+            | Change::InstallPolicy(_)
             | Change::InstallAllowlist(_)
             | Change::InstallAllowlistAdd(_)
             | Change::InstallAllowlistRemove(_) => unreachable!("answered above"),
@@ -5375,8 +5437,7 @@ pub fn describe(status: &Status) -> String {
 }
 
 fn build() -> String {
-    // The installer build sets DSA_VERSION to the release's version.
-    let version = option_env!("DSA_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"));
+    let version = version();
     format!("dsa {version}")
 }
 
@@ -5795,10 +5856,10 @@ fn install_widevine(
 ) -> Result<String, String> {
     let major = android_major(&mut client);
     let abi = widevine::guest_abi();
-    let fetch = web_fetch();
+    let fetch = dsa_host_core::update::web(version());
     let repository = std::env::var(widevine::REPOSITORY_ENV);
     let repository = repository.unwrap_or_else(|_| widevine::REPOSITORY.to_string());
-    let image = widevine::find_image(&*fetch, &repository, major, abi)?;
+    let image = widevine::find_image(&fetch, &repository, major, abi)?;
     if !invocation.yes && !agree(&widevine_notice(&image)) {
         return Err(
             "Google's image was not downloaded, and nothing was changed. dsa drm widevine \
@@ -5832,7 +5893,7 @@ fn install_widevine(
     // The download takes minutes; the connection is opened again for the install.
     drop(client);
     let work = base.join("download");
-    let taken = widevine::take_apex(&*fetch, &image, major, abi, &work, &apex, &mut progress);
+    let taken = widevine::take_apex(&fetch, &image, major, abi, &work, &apex, &mut progress);
     let installed = taken.and_then(|package| {
         let mut file = std::fs::File::open(&apex)
             .map_err(|e| format!("{} cannot be read: {e}", apex.display()))?;
@@ -6373,8 +6434,8 @@ fn install_store(
     }
     let dir = user_tmp()?.join(format!("dsa-store-{}-{}", id.code(), std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let fetch = web_fetch();
-    let result = alt_stores::download(&store, &*fetch, &dir).and_then(|paths| {
+    let fetch = dsa_host_core::update::web(version());
+    let result = alt_stores::download(&store, &fetch, &dir).and_then(|paths| {
         paths.into_iter().try_for_each(|path| {
             let mut install_as = invocation.clone();
             install_as.command = Command::Install;
@@ -6506,74 +6567,9 @@ fn android_major(client: &mut HostApiClient) -> u32 {
         .unwrap_or_else(dsa_host_core::update::versions::newest_major)
 }
 
-/// Downloads through curl, which every Linux distribution has, so the command line needs no
-/// TLS library of its own. A path or `file:` URL is read directly, for a mirror on disk.
-#[cfg(all(unix, not(target_os = "macos")))]
-struct CurlFetch;
-
-#[cfg(all(unix, not(target_os = "macos")))]
-impl Fetch for CurlFetch {
-    fn fetch(&self, url: &str, out: &mut dyn std::io::Write) -> Result<u64, String> {
-        self.fetch_as(url, None, out)
-    }
-
-    fn fetch_as(
-        &self,
-        url: &str,
-        user_agent: Option<&str>,
-        out: &mut dyn std::io::Write,
-    ) -> Result<u64, String> {
-        use std::io::Read;
-        use std::process::Stdio;
-        if !url.starts_with("https://") {
-            return dsa_host_core::update::store::FileFetch.fetch(url, out);
-        }
-        let mut command = std::process::Command::new("curl");
-        if let Some(agent) = user_agent {
-            command.arg("--user-agent").arg(agent);
-        }
-        let mut child = command
-            .args(["--fail", "--silent", "--show-error", "--location"])
-            .args(["--proto", "=https", "--proto-redir", "=https"])
-            .args(["--retry", "3", "--connect-timeout", "30", "--", url])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("curl, which downloads here, cannot run: {e}"))?;
-        let mut body = child.stdout.take().ok_or("curl gave no output")?;
-        let copied = std::io::copy(&mut body, out);
-        let mut error = String::new();
-        if let Some(mut stderr) = child.stderr.take() {
-            let _ = stderr.read_to_string(&mut error);
-        }
-        let status = child.wait();
-        let status = status.map_err(|e| format!("curl did not finish: {e}"))?;
-        if !status.success() {
-            return Err(format!("downloading {url}: {}", error.trim()));
-        }
-        copied.map_err(|e| format!("downloading {url}: {e}"))
-    }
-}
-
-/// What downloads from the web here: the platform's own HTTPS.
-fn web_fetch() -> Box<dyn Fetch> {
-    #[cfg(windows)]
-    {
-        Box::new(dsa_host_windows::https::UrlFetch::default())
-    }
-    #[cfg(target_os = "macos")]
-    {
-        Box::new(dsa_host_macos::fetch::CurlFetch)
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        Box::new(CurlFetch)
-    }
-    #[cfg(not(any(windows, unix)))]
-    {
-        Box::new(dsa_host_core::update::store::FileFetch)
-    }
+/// The version of this program. The installer build sets `DSA_VERSION` to the release's.
+fn version() -> &'static str {
+    option_env!("DSA_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"))
 }
 
 /// Asks on the terminal whether to download, after `notice`. No answer is no.
@@ -6603,10 +6599,10 @@ fn fetch_google(
         );
     }
     let major = android_major(&mut client);
-    let fetch = web_fetch();
+    let fetch = dsa_host_core::update::web(version());
     let repository = std::env::var("DSA_GOOGLE_REPOSITORY");
     let repository = repository.unwrap_or_else(|_| google::REPOSITORY.to_string());
-    let image = google::find_image(&*fetch, &repository, major)?;
+    let image = google::find_image(&fetch, &repository, major)?;
     if !invocation.yes && !agree(&google_notice(&image)) {
         return Err(
             "Google's ARM translator was not downloaded, and nothing was changed. dsa \
@@ -6640,7 +6636,7 @@ fn fetch_google(
     // The download takes minutes; the connection is opened again for the install.
     drop(client);
     let work = base.join("download");
-    let made = google::make_package(&*fetch, &image, &work, &package, &mut progress);
+    let made = google::make_package(&fetch, &image, &work, &package, &mut progress);
     let installed = made.and_then(|_| {
         let client = connect(connector, None, false, Duration::from_secs(10))?;
         install_package(invocation, client, connector, &package)
@@ -7891,7 +7887,7 @@ fn user_tmp() -> Result<std::path::PathBuf, String> {
         dsa_host_windows::paths::UserRoot::current()
             .map(|root| root.tmp())
             .ok_or_else(|| {
-                "neither LOCALAPPDATA nor USERPROFILE is set, so DSA has no folder of yours".into()
+                "Windows did not say where your folders are, so DSA has no folder of yours".into()
             })
     }
     #[cfg(unix)]

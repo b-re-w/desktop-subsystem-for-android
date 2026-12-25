@@ -17,7 +17,10 @@ struct room;
 struct room *room_start(const char *name, const char *path, unsigned long open);
 void room_end(struct room *room);
 
-/* The room of the disk that `bdev` is or is a part of: NULL for a disk whose room is not looked after. */
+/*
+ * The room of the disk that `bdev` is or is a part of, or that is under the dm-bow that `bdev` is: NULL for
+ * a disk whose room is not looked after.
+ */
 #ifdef CONFIG_HOSTED_DISK
 struct room *hosted_disk_room(struct block_device *bdev);
 #else

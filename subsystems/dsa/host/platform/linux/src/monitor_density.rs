@@ -67,7 +67,12 @@ pub fn main_output_dpi(outputs: impl IntoIterator<Item = (u32, i32)>) -> Option<
     outputs
         .into_iter()
         .min_by_key(|(name, _)| *name)
-        .map(|(_, scale)| BASE_DPI * scale.max(1) as u32)
+        .map(|(_, scale)| dpi_of_scale(scale))
+}
+
+/// The DPI of an output of scale `scale`.
+pub fn dpi_of_scale(scale: i32) -> u32 {
+    BASE_DPI.saturating_mul(scale.max(1) as u32)
 }
 
 /// Keeps the record up to date from the window manager's outputs.

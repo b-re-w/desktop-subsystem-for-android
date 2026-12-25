@@ -34,6 +34,8 @@ class LauncherApp(
      * sets the older android:isGame. The host lists games first on its Games page.
      */
     val game: Boolean = false,
+    /** The Linux user ID the app runs as, by which the host tells whose a port is; 0 when unknown. */
+    val uid: Int = 0,
 ) {
     /** Whether the host would show [other] exactly as this. */
     fun sameAs(other: LauncherApp): Boolean =
@@ -51,13 +53,51 @@ class LauncherApp(
             primaryAbi == other.primaryAbi &&
             nativeLibraries == other.nativeLibraries &&
             sharedUserId == other.sharedUserId &&
-            game == other.game
+            game == other.game &&
+            uid == other.uid
+}
+
+/** An installed app that no launcher lists. */
+data class UnlistedApp(
+    val packageName: String,
+    val label: String,
+    val uid: Int,
+    /** When the app was last updated, in milliseconds since the Unix epoch: its icon is another only then. */
+    val lastUpdateTimeMs: Long = 0,
+)
+
+/** The installed apps, as read at one time. */
+class AppList(
+    /** The apps a launcher lists. */
+    val apps: List<LauncherApp>,
+    /** The others, whose processes and ports the host shows under their names too. */
+    val unlisted: List<UnlistedApp>,
+    /**
+     * Whether these are all of them: not while the user's storage is locked, when only the apps
+     * that run that early can be read. The host forgets what the user chose for an app that a
+     * complete list lacks.
+     */
+    val complete: Boolean,
+    /**
+     * The icon of one of [unlisted] as a square PNG image, by its package; empty when it has none.
+     * Drawn as it is asked for, which takes a while: [missingIcons] asks for those the host needs.
+     */
+    private val unlistedIcon: (String) -> ByteArray = { ByteArray(0) },
+) {
+    /**
+     * Draws the icons of [unlisted] that the host lacks, by package: [has] are those it has
+     * ([InstalledAppReporter.icons]). The agent's own app, [ownPackage], is never reported. From the
+     * thread that read the list.
+     */
+    fun missingIcons(has: Map<String, Long>, ownPackage: String): Map<String, ByteArray> =
+        unlisted.filter { it.packageName != ownPackage && has[it.packageName] != it.lastUpdateTimeMs }
+            .associate { it.packageName to unlistedIcon(it.packageName) }
 }
 
 /** The installed apps a launcher lists, and word of every change to them. */
 interface LauncherApps {
     /** The apps installed now, or null when they cannot be read, so nothing is reported. */
-    fun list(): List<LauncherApp>?
+    fun list(): AppList?
 
     /** Calls [onChange], from any thread, whenever an app is installed, updated or removed. */
     fun listen(onChange: () -> Unit)
@@ -65,7 +105,7 @@ interface LauncherApps {
     companion object {
         /** Lists nothing, so the host is never told which apps are installed. */
         val NONE = object : LauncherApps {
-            override fun list(): List<LauncherApp>? = null
+            override fun list(): AppList? = null
             override fun listen(onChange: () -> Unit) = Unit
         }
     }
@@ -76,11 +116,12 @@ interface LauncherApps {
  *
  * Each [update] sends InstalledApp for every app the host has not been told about on this
  * connection, or whose name, icon, version or size changed, then InstalledApps naming every
- * app, when the apps or what the host knows of them changed. A forced update (the host asked
- * for a fresh list and waits for it) sends InstalledApps even when nothing changed. Each app
- * goes in a frame of its own, so no frame carries every icon. A frame that could not be sent
- * is not recorded as told, so the next update tries again. The agent's own package is never
- * listed: it has nothing to open.
+ * app, when the apps or what the host knows of them changed. Of an app no launcher lists, the
+ * icon goes before the list, once for each version of the app, and the rest is in the list. A
+ * forced update (the host asked for a fresh list and waits for it) sends InstalledApps even when
+ * nothing changed. Each app goes in a frame of its own, so no frame carries every icon. A frame
+ * that could not be sent is not recorded as told, so the next update tries again. The agent's
+ * own package is never listed: it has nothing to open.
  *
  * Not thread safe: the agent calls it from one thread.
  */
@@ -90,12 +131,21 @@ class InstalledAppReporter(
     private val send: (ByteArray) -> Boolean,
 ) {
     private val told = HashMap<String, LauncherApp>()
-    private var toldNames: List<String>? = null
+    /** The apps no launcher lists whose icon the host has, with the time it is of. */
+    private val toldIcons = HashMap<String, Long>()
+    private var toldList: Told? = null
     private var listOwed = false
 
-    fun update(apps: List<LauncherApp>, force: Boolean = false) {
+    /** What the last InstalledApps said. */
+    private data class Told(val names: List<String>, val unlisted: List<UnlistedApp>, val complete: Boolean)
+
+    /** The icons of apps no launcher lists that the host has now, by package, with the time each is of. */
+    fun icons(): Map<String, Long> = HashMap(toldIcons)
+
+    /** [icons] are those of the list's that the host lacked as it was read ([AppList.missingIcons]). */
+    fun update(list: AppList, icons: Map<String, ByteArray>, force: Boolean = false) {
         val current = sortedMapOf<String, LauncherApp>()
-        for (app in apps) {
+        for (app in list.apps) {
             if (app.packageName.isNotEmpty() && app.packageName != ownPackage && app.packageName !in current) {
                 current[app.packageName] = app
             }
@@ -108,19 +158,33 @@ class InstalledAppReporter(
             // The host takes what changed only with the list that follows.
             listOwed = true
         }
-        val names = current.keys.toList()
-        if (!force && !listOwed && names == toldNames) return
-        if (send(Messages.installedApps(names))) {
-            toldNames = names
+        val unlisted = list.unlisted
+            .filter { it.packageName.isNotEmpty() && it.packageName != ownPackage && it.packageName !in current }
+            .sortedBy { it.packageName }
+        for (app in unlisted) {
+            if (toldIcons[app.packageName] == app.lastUpdateTimeMs) continue
+            // The host connected again since the list was read and lacks them all. A new
+            // connection has the apps read again, and that list has this icon.
+            val icon = icons[app.packageName] ?: return
+            if (!send(Messages.unlistedAppIcon(app.packageName, icon, app.lastUpdateTimeMs))) return
+            toldIcons[app.packageName] = app.lastUpdateTimeMs
+            listOwed = true
+        }
+        val now = Told(current.keys.toList(), unlisted, list.complete)
+        if (!force && !listOwed && now == toldList) return
+        if (send(Messages.installedApps(now.names, now.unlisted, now.complete))) {
+            toldList = now
             listOwed = false
             told.keys.retainAll(current.keys)
+            toldIcons.keys.retainAll(unlisted.mapTo(HashSet()) { it.packageName })
         }
     }
 
     /** Treats what the host was told as unknown, for a new connection. */
     fun resend() {
         told.clear()
-        toldNames = null
+        toldIcons.clear()
+        toldList = null
         listOwed = false
     }
 }

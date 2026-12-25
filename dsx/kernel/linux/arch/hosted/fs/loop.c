@@ -468,8 +468,11 @@ static int fill_ext4(struct super_block *sb, struct fs_context *fc)
 	made = shown;
 	if (made)
 		error = vfs_parse_fs_string(fc, "dax", "always");
-	if (!error)
+	if (!error) {
+		current->thread.fills_read_only = bdev_read_only(sb->s_bdev);
 		error = READ_ONCE(ext4_fill)(sb, fc);
+		current->thread.fills_read_only = false;
+	}
 	/* Who mounted it gave it back already if it had taken it. */
 	if (made && error) {
 		shown = shown_take(NULL, sb->s_bdev);

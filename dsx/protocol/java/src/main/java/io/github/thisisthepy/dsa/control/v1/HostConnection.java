@@ -22,6 +22,7 @@ public  final class HostConnection extends
   private HostConnection() {
     ssid_ = "";
     addresses_ = emptyProtobufList();
+    bssid_ = "";
   }
   public static final int CARRIER_FIELD_NUMBER = 1;
   private int carrier_;
@@ -505,6 +506,218 @@ public  final class HostConnection extends
   private void clearProxied() {
     
     proxied_ = false;
+  }
+
+  public static final int BSSID_FIELD_NUMBER = 10;
+  private java.lang.String bssid_;
+  /**
+   * <pre>
+   * The address of the Wi-Fi's access point, six bytes in lower case hexadecimal with colons
+   * between them; empty when there is none or the host does not tell it.
+   * </pre>
+   *
+   * <code>string bssid = 10;</code>
+   * @return The bssid.
+   */
+  @java.lang.Override
+  public java.lang.String getBssid() {
+    return bssid_;
+  }
+  /**
+   * <pre>
+   * The address of the Wi-Fi's access point, six bytes in lower case hexadecimal with colons
+   * between them; empty when there is none or the host does not tell it.
+   * </pre>
+   *
+   * <code>string bssid = 10;</code>
+   * @return The bytes for bssid.
+   */
+  @java.lang.Override
+  public com.google.protobuf.ByteString
+      getBssidBytes() {
+    return com.google.protobuf.ByteString.copyFromUtf8(bssid_);
+  }
+  /**
+   * <pre>
+   * The address of the Wi-Fi's access point, six bytes in lower case hexadecimal with colons
+   * between them; empty when there is none or the host does not tell it.
+   * </pre>
+   *
+   * <code>string bssid = 10;</code>
+   * @param value The bssid to set.
+   */
+  private void setBssid(
+      java.lang.String value) {
+    java.lang.Class<?> valueClass = value.getClass();
+  
+    bssid_ = value;
+  }
+  /**
+   * <pre>
+   * The address of the Wi-Fi's access point, six bytes in lower case hexadecimal with colons
+   * between them; empty when there is none or the host does not tell it.
+   * </pre>
+   *
+   * <code>string bssid = 10;</code>
+   */
+  private void clearBssid() {
+    
+    bssid_ = getDefaultInstance().getBssid();
+  }
+  /**
+   * <pre>
+   * The address of the Wi-Fi's access point, six bytes in lower case hexadecimal with colons
+   * between them; empty when there is none or the host does not tell it.
+   * </pre>
+   *
+   * <code>string bssid = 10;</code>
+   * @param value The bytes for bssid to set.
+   */
+  private void setBssidBytes(
+      com.google.protobuf.ByteString value) {
+    checkByteStringIsUtf8(value);
+    bssid_ = value.toStringUtf8();
+    
+  }
+
+  public static final int RSSI_DBM_FIELD_NUMBER = 11;
+  private int rssiDbm_;
+  /**
+   * <pre>
+   * How strong the Wi-Fi's signal is, in dBm; 0 when the host does not tell it.
+   * </pre>
+   *
+   * <code>sint32 rssi_dbm = 11;</code>
+   * @return The rssiDbm.
+   */
+  @java.lang.Override
+  public int getRssiDbm() {
+    return rssiDbm_;
+  }
+  /**
+   * <pre>
+   * How strong the Wi-Fi's signal is, in dBm; 0 when the host does not tell it.
+   * </pre>
+   *
+   * <code>sint32 rssi_dbm = 11;</code>
+   * @param value The rssiDbm to set.
+   */
+  private void setRssiDbm(int value) {
+    
+    rssiDbm_ = value;
+  }
+  /**
+   * <pre>
+   * How strong the Wi-Fi's signal is, in dBm; 0 when the host does not tell it.
+   * </pre>
+   *
+   * <code>sint32 rssi_dbm = 11;</code>
+   */
+  private void clearRssiDbm() {
+    
+    rssiDbm_ = 0;
+  }
+
+  public static final int FREQUENCY_MHZ_FIELD_NUMBER = 12;
+  private int frequencyMhz_;
+  /**
+   * <pre>
+   * The middle of the Wi-Fi's channel, in MHz; 0 when the host does not tell it.
+   * </pre>
+   *
+   * <code>uint32 frequency_mhz = 12;</code>
+   * @return The frequencyMhz.
+   */
+  @java.lang.Override
+  public int getFrequencyMhz() {
+    return frequencyMhz_;
+  }
+  /**
+   * <pre>
+   * The middle of the Wi-Fi's channel, in MHz; 0 when the host does not tell it.
+   * </pre>
+   *
+   * <code>uint32 frequency_mhz = 12;</code>
+   * @param value The frequencyMhz to set.
+   */
+  private void setFrequencyMhz(int value) {
+    
+    frequencyMhz_ = value;
+  }
+  /**
+   * <pre>
+   * The middle of the Wi-Fi's channel, in MHz; 0 when the host does not tell it.
+   * </pre>
+   *
+   * <code>uint32 frequency_mhz = 12;</code>
+   */
+  private void clearFrequencyMhz() {
+    
+    frequencyMhz_ = 0;
+  }
+
+  public static final int TX_MBPS_FIELD_NUMBER = 13;
+  private int txMbps_;
+  /**
+   * <pre>
+   * How fast the Wi-Fi's link sends and receives, in Mbit/s; 0 when the host does not tell it.
+   * </pre>
+   *
+   * <code>uint32 tx_mbps = 13;</code>
+   * @return The txMbps.
+   */
+  @java.lang.Override
+  public int getTxMbps() {
+    return txMbps_;
+  }
+  /**
+   * <pre>
+   * How fast the Wi-Fi's link sends and receives, in Mbit/s; 0 when the host does not tell it.
+   * </pre>
+   *
+   * <code>uint32 tx_mbps = 13;</code>
+   * @param value The txMbps to set.
+   */
+  private void setTxMbps(int value) {
+    
+    txMbps_ = value;
+  }
+  /**
+   * <pre>
+   * How fast the Wi-Fi's link sends and receives, in Mbit/s; 0 when the host does not tell it.
+   * </pre>
+   *
+   * <code>uint32 tx_mbps = 13;</code>
+   */
+  private void clearTxMbps() {
+    
+    txMbps_ = 0;
+  }
+
+  public static final int RX_MBPS_FIELD_NUMBER = 14;
+  private int rxMbps_;
+  /**
+   * <code>uint32 rx_mbps = 14;</code>
+   * @return The rxMbps.
+   */
+  @java.lang.Override
+  public int getRxMbps() {
+    return rxMbps_;
+  }
+  /**
+   * <code>uint32 rx_mbps = 14;</code>
+   * @param value The rxMbps to set.
+   */
+  private void setRxMbps(int value) {
+    
+    rxMbps_ = value;
+  }
+  /**
+   * <code>uint32 rx_mbps = 14;</code>
+   */
+  private void clearRxMbps() {
+    
+    rxMbps_ = 0;
   }
 
   public static io.github.thisisthepy.dsa.control.v1.HostConnection parseFrom(
@@ -1124,6 +1337,228 @@ public  final class HostConnection extends
       return this;
     }
 
+    /**
+     * <pre>
+     * The address of the Wi-Fi's access point, six bytes in lower case hexadecimal with colons
+     * between them; empty when there is none or the host does not tell it.
+     * </pre>
+     *
+     * <code>string bssid = 10;</code>
+     * @return The bssid.
+     */
+    @java.lang.Override
+    public java.lang.String getBssid() {
+      return instance.getBssid();
+    }
+    /**
+     * <pre>
+     * The address of the Wi-Fi's access point, six bytes in lower case hexadecimal with colons
+     * between them; empty when there is none or the host does not tell it.
+     * </pre>
+     *
+     * <code>string bssid = 10;</code>
+     * @return The bytes for bssid.
+     */
+    @java.lang.Override
+    public com.google.protobuf.ByteString
+        getBssidBytes() {
+      return instance.getBssidBytes();
+    }
+    /**
+     * <pre>
+     * The address of the Wi-Fi's access point, six bytes in lower case hexadecimal with colons
+     * between them; empty when there is none or the host does not tell it.
+     * </pre>
+     *
+     * <code>string bssid = 10;</code>
+     * @param value The bssid to set.
+     * @return This builder for chaining.
+     */
+    public Builder setBssid(
+        java.lang.String value) {
+      copyOnWrite();
+      instance.setBssid(value);
+      return this;
+    }
+    /**
+     * <pre>
+     * The address of the Wi-Fi's access point, six bytes in lower case hexadecimal with colons
+     * between them; empty when there is none or the host does not tell it.
+     * </pre>
+     *
+     * <code>string bssid = 10;</code>
+     * @return This builder for chaining.
+     */
+    public Builder clearBssid() {
+      copyOnWrite();
+      instance.clearBssid();
+      return this;
+    }
+    /**
+     * <pre>
+     * The address of the Wi-Fi's access point, six bytes in lower case hexadecimal with colons
+     * between them; empty when there is none or the host does not tell it.
+     * </pre>
+     *
+     * <code>string bssid = 10;</code>
+     * @param value The bytes for bssid to set.
+     * @return This builder for chaining.
+     */
+    public Builder setBssidBytes(
+        com.google.protobuf.ByteString value) {
+      copyOnWrite();
+      instance.setBssidBytes(value);
+      return this;
+    }
+
+    /**
+     * <pre>
+     * How strong the Wi-Fi's signal is, in dBm; 0 when the host does not tell it.
+     * </pre>
+     *
+     * <code>sint32 rssi_dbm = 11;</code>
+     * @return The rssiDbm.
+     */
+    @java.lang.Override
+    public int getRssiDbm() {
+      return instance.getRssiDbm();
+    }
+    /**
+     * <pre>
+     * How strong the Wi-Fi's signal is, in dBm; 0 when the host does not tell it.
+     * </pre>
+     *
+     * <code>sint32 rssi_dbm = 11;</code>
+     * @param value The rssiDbm to set.
+     * @return This builder for chaining.
+     */
+    public Builder setRssiDbm(int value) {
+      copyOnWrite();
+      instance.setRssiDbm(value);
+      return this;
+    }
+    /**
+     * <pre>
+     * How strong the Wi-Fi's signal is, in dBm; 0 when the host does not tell it.
+     * </pre>
+     *
+     * <code>sint32 rssi_dbm = 11;</code>
+     * @return This builder for chaining.
+     */
+    public Builder clearRssiDbm() {
+      copyOnWrite();
+      instance.clearRssiDbm();
+      return this;
+    }
+
+    /**
+     * <pre>
+     * The middle of the Wi-Fi's channel, in MHz; 0 when the host does not tell it.
+     * </pre>
+     *
+     * <code>uint32 frequency_mhz = 12;</code>
+     * @return The frequencyMhz.
+     */
+    @java.lang.Override
+    public int getFrequencyMhz() {
+      return instance.getFrequencyMhz();
+    }
+    /**
+     * <pre>
+     * The middle of the Wi-Fi's channel, in MHz; 0 when the host does not tell it.
+     * </pre>
+     *
+     * <code>uint32 frequency_mhz = 12;</code>
+     * @param value The frequencyMhz to set.
+     * @return This builder for chaining.
+     */
+    public Builder setFrequencyMhz(int value) {
+      copyOnWrite();
+      instance.setFrequencyMhz(value);
+      return this;
+    }
+    /**
+     * <pre>
+     * The middle of the Wi-Fi's channel, in MHz; 0 when the host does not tell it.
+     * </pre>
+     *
+     * <code>uint32 frequency_mhz = 12;</code>
+     * @return This builder for chaining.
+     */
+    public Builder clearFrequencyMhz() {
+      copyOnWrite();
+      instance.clearFrequencyMhz();
+      return this;
+    }
+
+    /**
+     * <pre>
+     * How fast the Wi-Fi's link sends and receives, in Mbit/s; 0 when the host does not tell it.
+     * </pre>
+     *
+     * <code>uint32 tx_mbps = 13;</code>
+     * @return The txMbps.
+     */
+    @java.lang.Override
+    public int getTxMbps() {
+      return instance.getTxMbps();
+    }
+    /**
+     * <pre>
+     * How fast the Wi-Fi's link sends and receives, in Mbit/s; 0 when the host does not tell it.
+     * </pre>
+     *
+     * <code>uint32 tx_mbps = 13;</code>
+     * @param value The txMbps to set.
+     * @return This builder for chaining.
+     */
+    public Builder setTxMbps(int value) {
+      copyOnWrite();
+      instance.setTxMbps(value);
+      return this;
+    }
+    /**
+     * <pre>
+     * How fast the Wi-Fi's link sends and receives, in Mbit/s; 0 when the host does not tell it.
+     * </pre>
+     *
+     * <code>uint32 tx_mbps = 13;</code>
+     * @return This builder for chaining.
+     */
+    public Builder clearTxMbps() {
+      copyOnWrite();
+      instance.clearTxMbps();
+      return this;
+    }
+
+    /**
+     * <code>uint32 rx_mbps = 14;</code>
+     * @return The rxMbps.
+     */
+    @java.lang.Override
+    public int getRxMbps() {
+      return instance.getRxMbps();
+    }
+    /**
+     * <code>uint32 rx_mbps = 14;</code>
+     * @param value The rxMbps to set.
+     * @return This builder for chaining.
+     */
+    public Builder setRxMbps(int value) {
+      copyOnWrite();
+      instance.setRxMbps(value);
+      return this;
+    }
+    /**
+     * <code>uint32 rx_mbps = 14;</code>
+     * @return This builder for chaining.
+     */
+    public Builder clearRxMbps() {
+      copyOnWrite();
+      instance.clearRxMbps();
+      return this;
+    }
+
     // @@protoc_insertion_point(builder_scope:dsa.control.v1.HostConnection)
   }
   @java.lang.Override
@@ -1150,10 +1585,16 @@ public  final class HostConnection extends
             io.github.thisisthepy.dsa.control.v1.ConnectionAddress.class,
             "mtu_",
             "proxied_",
+            "bssid_",
+            "rssiDbm_",
+            "frequencyMhz_",
+            "txMbps_",
+            "rxMbps_",
           };
           java.lang.String info =
-              "\u0000\t\u0000\u0000\u0001\t\t\u0000\u0001\u0000\u0001\f\u0002\u0208\u0003\u000b" +
-              "\u0004\u0007\u0005\u0007\u0006\u0007\u0007\u001b\b\u000b\t\u0007";
+              "\u0000\u000e\u0000\u0000\u0001\u000e\u000e\u0000\u0001\u0000\u0001\f\u0002\u0208" +
+              "\u0003\u000b\u0004\u0007\u0005\u0007\u0006\u0007\u0007\u001b\b\u000b\t\u0007\n\u0208" +
+              "\u000b\u000f\f\u000b\r\u000b\u000e\u000b";
           return newMessageInfo(DEFAULT_INSTANCE, info, objects);
       }
       // fall through

@@ -87,7 +87,108 @@ class HostLockTest {
             calls.handle(answer)
             true
         }, log)
-        return HostLock(calls, lock, log, waitMillis = 1000, confirmWaitMillis = 1000)
+        return HostLock(calls, lock, log, waitMillis = 1000, confirmWaitMillis = 1000, background = { it() })
+    }
+
+    /** What the lock came to once the host connected and answered. */
+    private fun HostLock.followed(): LockOutcome? {
+        follow()
+        return outcome
+    }
+
+    /** The host's answer to request [id], which a test hands over when it wants to. */
+    private fun answer(id: Long) = Envelope.newBuilder().setHostLock(
+        HostLockMessage.newBuilder().setRequestId(id).setSecured(true).setCredential(ByteString.copyFrom(hostCredential)),
+    ).build()
+
+    /** A host that takes the questions, whose numbers go to [questions], and says nothing by itself. */
+    private fun silentHost(lock: LockCalls, questions: MutableList<Long>): HostLock {
+        calls = HostCalls({ frame -> questions.add(Envelope.parseFrom(frame).hostLockRequest.requestId) }, log)
+        return HostLock(calls, lock, log, waitMillis = 1, background = { it() })
+    }
+
+    private fun lockedLikeTheHost() = FakeLock(password = LockCalls.passwordOf(hostCredential))
+
+    @Test
+    fun fr36_an_answer_that_comes_late_still_opens_the_storage() {
+        val lock = lockedLikeTheHost()
+        val questions = mutableListOf<Long>()
+        val host = silentHost(lock, questions)
+        host.follow()
+        // Longer than any wait there is for the host.
+        Thread.sleep(20)
+        assertFalse(lock.storageOpen)
+        assertTrue(calls.handle(answer(questions.single())))
+        assertTrue(lock.storageOpen)
+        assertEquals(LockOutcome.UNLOCKED, host.outcome)
+    }
+
+    @Test
+    fun fr36_a_lost_answer_is_asked_for_again_when_android_has_booted_and_when_an_app_does_not_start() {
+        val lock = lockedLikeTheHost()
+        val questions = mutableListOf<Long>()
+        val host = silentHost(lock, questions)
+        // Before the host connects there is nobody to ask.
+        host.booted()
+        host.appDidNotStart()
+        assertEquals(0, questions.size)
+
+        host.follow()
+        host.booted()
+        host.appDidNotStart()
+        assertEquals(3, questions.size)
+        calls.handle(answer(questions[2]))
+        assertTrue(lock.storageOpen)
+
+        // Answered, nothing is asked any more, and a late first answer changes nothing.
+        host.booted()
+        host.appDidNotStart()
+        assertEquals(3, questions.size)
+        lock.storageOpen = false
+        calls.handle(answer(questions[0]))
+        assertFalse(lock.storageOpen)
+    }
+
+    @Test
+    fun fr36_a_request_that_could_not_be_sent_is_sent_again() {
+        val lock = lockedLikeTheHost()
+        var reachable = false
+        calls = HostCalls({ frame ->
+            if (reachable) calls.handle(answer(Envelope.parseFrom(frame).hostLockRequest.requestId))
+            reachable
+        }, log)
+        val host = HostLock(calls, lock, log, background = { it() })
+        host.follow()
+        assertEquals(null, host.outcome)
+        assertEquals(0, calls.pending)
+        reachable = true
+        host.booted()
+        assertTrue(lock.storageOpen)
+    }
+
+    @Test
+    fun fr36_the_answer_of_a_host_that_went_away_is_not_followed() {
+        val lock = lockedLikeTheHost()
+        val questions = mutableListOf<Long>()
+        val host = silentHost(lock, questions)
+        host.follow()
+        calls.connected()
+        host.follow()
+        calls.handle(answer(questions[0]))
+        assertFalse(lock.storageOpen)
+        calls.handle(answer(questions[1]))
+        assertTrue(lock.storageOpen)
+    }
+
+    @Test
+    fun fr36_a_lock_set_inside_android_is_not_tried_at_each_app_that_does_not_start() {
+        val questions = mutableListOf<Long>()
+        val host = silentHost(FakeLock(password = "1234"), questions)
+        host.follow()
+        calls.handle(answer(questions[0]))
+        assertEquals(LockOutcome.NOT_OURS, host.outcome)
+        host.appDidNotStart()
+        assertEquals(1, questions.size)
     }
 
     @Test
@@ -95,34 +196,34 @@ class HostLockTest {
         // The host has a lock and Android none: Android's lock is set with the host's
         // credential, so apps see a secured device.
         val lock = FakeLock()
-        assertEquals(LockOutcome.SET, hostLock(lock).follow())
+        assertEquals(LockOutcome.SET, hostLock(lock).followed())
         assertEquals(LockCalls.passwordOf(hostCredential), lock.password)
 
         // The next boot: the storage is locked until the credential opens it, with no screen.
         lock.storageOpen = false
-        assertEquals(LockOutcome.UNLOCKED, hostLock(lock).follow())
+        assertEquals(LockOutcome.UNLOCKED, hostLock(lock).followed())
         assertTrue(lock.storageOpen)
 
         // The host's sign-in lock is gone: the lock DSA set is removed.
         secured = false
-        assertEquals(LockOutcome.CLEARED, hostLock(lock).follow())
+        assertEquals(LockOutcome.CLEARED, hostLock(lock).followed())
         assertFalse(lock.hasLock())
 
         // Neither has a lock: nothing changes.
-        assertEquals(LockOutcome.NONE, hostLock(lock).follow())
+        assertEquals(LockOutcome.NONE, hostLock(lock).followed())
         assertFalse(lock.hasLock())
     }
 
     @Test
     fun fr36_a_lock_set_inside_android_is_left_and_the_way_back_is_logged() {
         val lock = FakeLock(password = "1234")
-        assertEquals(LockOutcome.NOT_OURS, hostLock(lock).follow())
+        assertEquals(LockOutcome.NOT_OURS, hostLock(lock).followed())
         assertEquals("1234", lock.password)
         assertFalse(lock.storageOpen)
         assertTrue(log.lines.any { "reset Android's data" in it })
         // Not removed either when the host has no lock: the agent cannot open it.
         secured = false
-        assertEquals(LockOutcome.NOT_OURS, hostLock(lock).follow())
+        assertEquals(LockOutcome.NOT_OURS, hostLock(lock).followed())
         assertEquals("1234", lock.password)
     }
 
@@ -161,10 +262,10 @@ class HostLockTest {
     fun fr36_a_secured_android_has_the_fingerprint_sensors_finger() {
         // Set, and at each boot after, the sensor's one finger is the host's sign-in.
         val lock = FakeLock()
-        assertEquals(LockOutcome.SET, hostLock(lock).follow())
+        assertEquals(LockOutcome.SET, hostLock(lock).followed())
         assertTrue(lock.finger)
         lock.finger = false
-        assertEquals(LockOutcome.UNLOCKED, hostLock(lock).follow())
+        assertEquals(LockOutcome.UNLOCKED, hostLock(lock).followed())
         assertTrue(lock.finger)
     }
 

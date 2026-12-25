@@ -40,7 +40,6 @@
 #include <linux/blkdev.h>
 #include <linux/buffer_head.h>
 #include <linux/err.h>
-#include <linux/init.h>
 #include <linux/jbd2.h>
 #include <linux/mutex.h>
 #include <linux/pagemap.h>
@@ -52,6 +51,7 @@
 
 #include <asm/host.h>
 
+#include "bow.h"
 #include "replay.h"
 #include "room.h"
 
@@ -440,6 +440,9 @@ void room_rest(struct room *room, struct block_device *bdev, u64 at, u64 length)
 	/* The host gave all of it back already. */
 	if (READ_ONCE(room->clears) <= PAGE_SIZE)
 		return;
+	/* With another disk on this one (dm-bow), what is about to be written is in that one's cache. */
+	if (bdev->bd_holder && bdev->bd_holder_ops != &fs_holder_ops)
+		return;
 	if (at != first || end < first + PIECE)
 		room_piece(room, bdev, first);
 	if (last != first && end != last + PIECE)
@@ -591,13 +594,15 @@ static u64 disk_byte(struct block_device *bdev, u64 block, unsigned int size)
 static void room_keep(struct buffer_head *bh)
 {
 	struct room *room = hosted_disk_room(bh->b_bdev);
+	struct block_device *bdev;
 	int error;
 	u64 at;
 
 	if (!room)
 		return;
-	at = disk_byte(bh->b_bdev, bh->b_blocknr, bh->b_size);
-	error = room_have(room, at, bh->b_size, bdev_nr_bytes(bdev_whole(bh->b_bdev)), false);
+	bdev = hosted_bow_under(bh->b_bdev);
+	at = disk_byte(bdev, bh->b_blocknr, bh->b_size);
+	error = room_have(room, at, bh->b_size, bdev_nr_bytes(bdev_whole(bdev)), false);
 	if (error)
 		pr_err_ratelimited("%s: no room for byte %llu, which the journal keeps: %d\n",
 				   room->name, at, error);
@@ -664,11 +669,13 @@ int __wrap_jbd2_journal_load(journal_t *journal)
 	int error = __real_jbd2_journal_load(journal);
 	unsigned long long first = 0, place;
 	unsigned long number, count = 0;
+	struct block_device *bdev;
 
 	if (!error)
 		error = hosted_ext4_replayed(journal);
 	if (error || !room)
 		return error;
+	bdev = hosted_bow_under(journal->j_dev);
 	/* The blocks that follow each other on the disk are given room together. */
 	for (number = 0; number < journal->j_total_len; number++) {
 		error = jbd2_journal_bmap(journal, number, &place);
@@ -679,14 +686,13 @@ int __wrap_jbd2_journal_load(journal_t *journal)
 			continue;
 		}
 		if (count)
-			room_journal_part(room, disk_byte(journal->j_dev, first,
-							  journal->j_blocksize),
+			room_journal_part(room, disk_byte(bdev, first, journal->j_blocksize),
 					  (u64)count * journal->j_blocksize);
 		first = place;
 		count = 1;
 	}
 	if (count)
-		room_journal_part(room, disk_byte(journal->j_dev, first, journal->j_blocksize),
+		room_journal_part(room, disk_byte(bdev, first, journal->j_blocksize),
 				  (u64)count * journal->j_blocksize);
 	return 0;
 }
@@ -695,7 +701,7 @@ int __wrap_jbd2_journal_load(journal_t *journal)
 
 /* -------- the disk's -------- */
 
-struct room * __init room_start(const char *name, const char *path, unsigned long open)
+struct room *room_start(const char *name, const char *path, unsigned long open)
 {
 	struct room *room = kzalloc(sizeof(*room), GFP_KERNEL);
 	int error = -ENOMEM;

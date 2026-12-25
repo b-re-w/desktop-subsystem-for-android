@@ -19,22 +19,24 @@
 //! for as long as it uses the memory: the pipe's end is its word that it let go of it, and comes
 //! too when the program ends in any way.
 
-use super::{Carrier, Keeper, Link, Loan, Presence, Program};
+use super::{Carrier, Keeper, Link, Loan, PipeEnd, Presence, Program};
 use std::cell::UnsafeCell;
 use std::ffi::c_void;
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_IO_PENDING, ERROR_NO_DATA, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, HANDLE,
-    INVALID_HANDLE_VALUE,
+    CloseHandle, LocalFree, ERROR_IO_PENDING, ERROR_NO_DATA, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED,
+    HANDLE, INVALID_HANDLE_VALUE,
 };
+use windows_sys::Win32::Security::Authorization::ConvertStringSidToSidW;
 use windows_sys::Win32::Security::{
-    AddAccessAllowedAce, CreateWellKnownSid, EqualSid, GetKernelObjectSecurity,
-    GetSecurityDescriptorOwner, GetTokenInformation, InitializeAcl, InitializeSecurityDescriptor,
-    IsWellKnownSid, SetSecurityDescriptorDacl, TokenOwner, TokenUser, WinLocalSystemSid,
-    OWNER_SECURITY_INFORMATION, PSID, SECURITY_ATTRIBUTES, SECURITY_DESCRIPTOR, TOKEN_OWNER,
-    TOKEN_QUERY, TOKEN_USER,
+    AddAccessAllowedAce, CreateWellKnownSid, EqualSid, GetAce, GetKernelObjectSecurity,
+    GetSecurityDescriptorOwner, GetSecurityDescriptorSacl, GetSidSubAuthority, GetTokenInformation,
+    InitializeAcl, InitializeSecurityDescriptor, IsWellKnownSid, SetSecurityDescriptorDacl,
+    TokenOwner, TokenUser, WinLocalSystemSid, ACE_HEADER, LABEL_SECURITY_INFORMATION,
+    OWNER_SECURITY_INFORMATION, PSID, SECURITY_ATTRIBUTES, SECURITY_DESCRIPTOR,
+    SYSTEM_MANDATORY_LABEL_ACE, TOKEN_OWNER, TOKEN_QUERY, TOKEN_USER,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, ReadFile, WriteFile, FILE_APPEND_DATA, FILE_FLAG_FIRST_PIPE_INSTANCE,
@@ -81,10 +83,11 @@ pub(super) fn carry(link: &Arc<Link>, program: &Program, _: Option<&Returns>) {
     }
 }
 
-/// What carries a connection over `pipe`, which it closes.
-pub(super) fn over(pipe: usize) -> io::Result<Box<dyn Carrier>> {
+/// What carries a connection over `pipe`, which it closes. A pipe of Windows goes both ways, so its
+/// end is one handle.
+pub(super) fn over(pipe: PipeEnd) -> io::Result<Box<dyn Carrier>> {
     // SAFETY: the caller gives the pipe away, which was opened to be used so.
-    let pipe = unsafe { Busy::new(pipe as HANDLE, close_pipe) }?;
+    let pipe = unsafe { Busy::new(pipe.reads as HANDLE, close_pipe) }?;
     Ok(Box::new(Over(pipe)))
 }
 
@@ -104,9 +107,18 @@ unsafe extern "system" fn open(_: PTP_CALLBACK_INSTANCE, asked: *mut c_void) {
 /// Room for what the host says of a user, aligned for any of it.
 type Told = [u64; 64];
 
-/// Whether the pipe belongs to `keeper`, by the host's own word. A user's program cannot make
-/// another user its pipe's owner.
+/// Whether the pipe belongs to `keeper`, by the host's own word.
 fn kept_by(pipe: HANDLE, keeper: Keeper) -> bool {
+    owned(pipe, |owner| match keeper {
+        // SAFETY: the owner was just read.
+        Keeper::Service => unsafe { IsWellKnownSid(owner, WinLocalSystemSid) != 0 },
+        Keeper::User => is_this_user(owner),
+    })
+}
+
+/// Whether the pipe's owner is one `is` says yes to. A user's program cannot make another user its
+/// pipe's owner.
+fn owned(pipe: HANDLE, is: impl FnOnce(PSID) -> bool) -> bool {
     let mut told: Told = [0; 64];
     let mut owner: PSID = std::ptr::null_mut();
     let (mut needed, mut by_default) = (0, 0);
@@ -123,13 +135,79 @@ fn kept_by(pipe: HANDLE, keeper: Keeper) -> bool {
                 != 0
             && !owner.is_null()
     };
-    known
-        && match keeper {
-            // SAFETY: the owner was just read.
-            Keeper::Service => unsafe { IsWellKnownSid(owner, WinLocalSystemSid) != 0 },
-            Keeper::User => is_this_user(owner),
-        }
+    known && is(owner)
 }
+
+/// The integrity level of a program with the rights a user's programs have
+/// (`SECURITY_MANDATORY_MEDIUM_RID`).
+const MEDIUM: u32 = 0x2000;
+
+/// Whether the pipe is one that a program of the user `owner` (an `S-1-...` string) made with the
+/// rights the user's programs have. One of the user's that runs with lower rights, as a browser's
+/// page does, owns its pipes too: Windows labels those with its integrity level.
+fn made_by(pipe: HANDLE, owner: &str) -> bool {
+    let mut user: PSID = std::ptr::null_mut();
+    // SAFETY: a string that ends with a zero; what is made is freed below.
+    if unsafe { ConvertStringSidToSidW(wide(owner).as_ptr(), &mut user) } == 0 {
+        return false;
+    }
+    // SAFETY: two valid SIDs.
+    let own = owned(pipe, |owner| unsafe { EqualSid(owner, user) != 0 });
+    // SAFETY: made above, and not used after.
+    unsafe { LocalFree(user) };
+    own && integrity(pipe).is_some_and(|level| level >= MEDIUM)
+}
+
+/// The integrity level the pipe is labelled with; medium for one without a label, as Windows has
+/// it. `None` when Windows does not say.
+fn integrity(pipe: HANDLE) -> Option<u32> {
+    let mut told: Told = [0; 64];
+    let (mut needed, mut present, mut by_default) = (0, 0, 0);
+    let mut labels = std::ptr::null_mut();
+    // SAFETY: an open pipe, and room of the size given; the list lies in that room.
+    let known = unsafe {
+        GetKernelObjectSecurity(
+            pipe,
+            LABEL_SECURITY_INFORMATION,
+            told.as_mut_ptr().cast(),
+            size_of::<Told>() as u32,
+            &mut needed,
+        ) != 0
+            && GetSecurityDescriptorSacl(
+                told.as_mut_ptr().cast(),
+                &mut present,
+                &mut labels,
+                &mut by_default,
+            ) != 0
+    };
+    if !known {
+        return None;
+    }
+    if present == 0 || labels.is_null() {
+        return Some(MEDIUM);
+    }
+    // SAFETY: a list Windows made, whose count says how many entries it has.
+    let count = unsafe { (*labels).AceCount };
+    for index in 0..u32::from(count) {
+        let mut entry: *mut c_void = std::ptr::null_mut();
+        // SAFETY: an entry of the list, which starts with its header; a label's holds a SID, the
+        // last part of which is the level.
+        unsafe {
+            if GetAce(labels, index, &mut entry) == 0 {
+                return None;
+            }
+            if u32::from((*entry.cast::<ACE_HEADER>()).AceType) == LABEL {
+                let label = entry.cast::<SYSTEM_MANDATORY_LABEL_ACE>();
+                let sid = (&raw mut (*label).SidStart).cast::<c_void>();
+                return Some(*GetSidSubAuthority(sid, 0));
+            }
+        }
+    }
+    Some(MEDIUM)
+}
+
+/// The kind of a label's entry (`SYSTEM_MANDATORY_LABEL_ACE_TYPE`).
+const LABEL: u32 = 0x11;
 
 /// Whether `owner` is who runs this process, or whom the host makes the owner of what this
 /// process makes: for an administrator's process those are all administrators.
@@ -252,6 +330,27 @@ impl Busy {
         told: Ended<T>,
         begin: impl FnOnce(HANDLE, *mut OVERLAPPED) -> i32,
     ) -> io::Result<()> {
+        self.begun(whose, told, false, begin).map(drop)
+    }
+
+    /// As [`Self::start`], on a handle whose host tells the pool nothing of what ended at once
+    /// (`FILE_SKIP_COMPLETION_PORT_ON_SUCCESS`): how many bytes that was then, and `ended` is not called.
+    pub(crate) fn start_or_end<T: Send + Sync + 'static>(
+        &self,
+        whose: &Arc<T>,
+        told: Ended<T>,
+        begin: impl FnOnce(HANDLE, *mut OVERLAPPED) -> i32,
+    ) -> io::Result<Option<usize>> {
+        self.begun(whose, told, true, begin)
+    }
+
+    fn begun<T: Send + Sync + 'static>(
+        &self,
+        whose: &Arc<T>,
+        told: Ended<T>,
+        at_once: bool,
+        begin: impl FnOnce(HANDLE, *mut OVERLAPPED) -> i32,
+    ) -> io::Result<Option<usize>> {
         // Held until the host has what is started: the handle stays open for that long.
         let open = self.handle.lock().unwrap_or_else(|held| held.into_inner());
         let handle = open.ok_or(io::ErrorKind::NotConnected)?;
@@ -267,19 +366,21 @@ impl Busy {
         // SAFETY: the pool is told before each one that it is to hear of, and told otherwise
         // when there is none after all.
         unsafe { StartThreadpoolIo(self.io) };
-        if begin(handle, under.cast()) != 0 {
-            return Ok(());
+        let ended = match begin(handle, under.cast()) {
+            0 => Err(io::Error::last_os_error()),
+            _ if !at_once => return Ok(None),
+            // SAFETY: the host is done with it, and wrote there how many bytes it was.
+            _ => Ok(Some(unsafe { (*under).under.overlapped.InternalHigh })),
+        };
+        if (ended.as_ref()).is_err_and(|it| it.raw_os_error() == Some(ERROR_IO_PENDING as i32)) {
+            return Ok(None);
         }
-        let error = io::Error::last_os_error();
-        if error.raw_os_error() == Some(ERROR_IO_PENDING as i32) {
-            return Ok(());
-        }
-        // SAFETY: the host did not take it, so it is this function's again.
+        // SAFETY: the host has nothing of it any more and tells nobody, so it is this function's again.
         unsafe {
             CancelThreadpoolIo(self.io);
             drop(Box::from_raw(under));
         }
-        Err(error)
+        ended
     }
 
     pub(super) fn read(
@@ -353,7 +454,7 @@ unsafe extern "system" fn done(
     unsafe { ((*under).done)(under, result, count) };
 }
 
-unsafe fn close_pipe(pipe: HANDLE) {
+pub(crate) unsafe fn close_pipe(pipe: HANDLE) {
     // SAFETY: the caller's contract.
     unsafe { CloseHandle(pipe) };
 }
@@ -379,8 +480,22 @@ pub fn open_own(place: &str, keeper: Keeper) -> io::Result<std::os::windows::io:
     Ok(unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(handle) })
 }
 
+/// [`open_own`], for a service that is a program of the user `owner` (an `S-1-...` string): the
+/// pipe has to be made by that user's program, and by none that runs with lower rights.
+pub fn open_made_by(place: &str, owner: &str) -> io::Result<std::os::windows::io::OwnedHandle> {
+    use std::os::windows::io::FromRawHandle;
+    let handle = opened_when(&wide(place), |pipe| made_by(pipe, owner))?;
+    // SAFETY: opened above, and nobody else has it.
+    Ok(unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(handle) })
+}
+
 /// The pipe at `place`, opened when it belongs to `keeper`.
 fn opened(place: &[u16], keeper: Keeper) -> io::Result<HANDLE> {
+    opened_when(place, |pipe| kept_by(pipe, keeper))
+}
+
+/// The pipe at `place`, opened when `is_right` says so of it.
+fn opened_when(place: &[u16], is_right: impl FnOnce(HANDLE) -> bool) -> io::Result<HANDLE> {
     let handle = loop {
         // SAFETY: the name ends with a zero. The other side may learn who this process
         // is, and may not act as it.
@@ -406,7 +521,7 @@ fn opened(place: &[u16], keeper: Keeper) -> io::Result<HANDLE> {
             return Err(error);
         }
     };
-    if !kept_by(handle, keeper) {
+    if !is_right(handle) {
         // SAFETY: opened above, and nobody else has it.
         unsafe { CloseHandle(handle) };
         return Err(io::ErrorKind::PermissionDenied.into());

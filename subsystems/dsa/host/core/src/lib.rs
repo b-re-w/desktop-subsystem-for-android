@@ -25,6 +25,7 @@
 //! - [`host_virtualization`]: what keeps the computer's hypervisor from running, as the host
 //!   read it, and the words that name only those causes.
 //! - [`tasks`]: the guest's app tasks, which the session keeps and hands on.
+//! - [`localhost_ports`]: the ports of Android's apps the user opened at the host's localhost.
 //! - [`input`]: pointer input in a task's window, as the guest task receives it.
 //! - [`keys`]: key input in a task's window.
 //! - [`power`]: the host computer's power, which each guest's battery state follows.
@@ -97,6 +98,7 @@
 //! - [`ui_language`]: the fourteen languages DSA's own user interface is shown in, and how the
 //!   system's display language picks one (the shared core's).
 //! - [`ui_text`]: the words the host shows itself, kept with the policy they belong to.
+//! - [`vm_leftovers`]: removing what only Android's VM of earlier releases used.
 //! - [`vsock_ports`]: every vsock port of the guest's VM, and whether the service, the user's
 //!   session or the guest listens on it and dials it.
 //! - [`accept_wait`]: what an accept loop waits for after its listener failed for itself: what
@@ -213,8 +215,19 @@ pub const APP_MODEL: dsx_window::guest_model::AppModel = dsx_window::guest_model
 /// and what it says of its apps.
 pub const GUEST_MODEL: dsx_window::guest_model::GuestModel = dsx_window::guest_model::GuestModel {
     name: IDENTITY.guest,
+    // As a window's title shows it, with the trademark sign.
+    product: "Desktop Subsystem for Android\u{2122}",
+    system_app: compositor::window_hosts::SYSTEM_PACKAGE,
     display: DISPLAY_MODEL,
     apps: APP_MODEL,
+    // Android knows a task's size and nothing of where its window is.
+    follows_windows: false,
+    fractional_scales: false,
+    apps_own_buffers: false,
+    gives_icons: false,
+    types_itself: false,
+    apps_decide_to_close: false,
+    menu: compositor::window_menu::GuestMenu::WHOLE,
 };
 
 pub use dsx_process::awake;
@@ -241,6 +254,7 @@ pub mod apk;
 pub mod apk_bundle;
 pub mod apk_info;
 pub mod app_audio;
+pub mod app_programs;
 pub mod app_windows;
 pub mod apps;
 pub mod arm_translation;
@@ -311,6 +325,7 @@ pub mod links;
 pub mod location;
 pub mod lz4;
 pub use dsx_base::log_file;
+pub mod localhost_ports;
 pub mod memory;
 pub mod native_abi;
 pub mod notifications;
@@ -342,6 +357,7 @@ pub mod update;
 pub mod verified_boot;
 pub mod vhdx;
 pub mod virtualization_fix;
+pub mod vm_leftovers;
 pub mod vsock_ports;
 pub mod widevine;
 pub mod widget_stacks;

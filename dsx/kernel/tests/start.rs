@@ -6,7 +6,8 @@ use dsx_kernel::fault::FaultKind;
 use dsx_kernel::image::ImageError;
 use dsx_kernel::spaces::{Left, Page, Recorded, Registers, Spaces, State, Told, ORIG_AX, WHOLE};
 use dsx_kernel::start::{
-    ask_freeze, ask_power_off, give_input, run, run_with, Ended, Options, StartError,
+    ask_end, ask_freeze, ask_let_go, ask_power_off, give_input, run, run_with, Ended, Options,
+    StartError,
 };
 use dsx_memory::Access;
 use dsx_memory::Pool;
@@ -151,6 +152,7 @@ fn options() -> Options {
         map_range: 1 << 20,
         file_room: 0,
         memory_in: None,
+        inside: false,
         command_line: "quiet loglevel=0".into(),
         processors: 1,
         folders: Vec::new(),
@@ -158,7 +160,8 @@ fn options() -> Options {
         first_files: Vec::new(),
         links: Vec::new(),
         served: Vec::new(),
-        own_addresses: None,
+        localhost: None,
+        keeps: None,
         listening: None,
         on_fault: None,
         on_halt: None,
@@ -785,9 +788,11 @@ fn nfr5_the_first_fault_is_kept_when_another_processor_faults_after_it() {
     const CHILD: &str = "DSX_TEST_TWO_FAULTS";
     const NAME: &str = "nfr5_the_first_fault_is_kept_when_another_processor_faults_after_it";
     let _alone = alone();
-    // The first processor starts the second at `second` and waits for an interrupt. The second's
-    // first instruction cannot run, and only who is told of that wakes the first, whose next
-    // instruction cannot run either.
+    // The first processor starts the second at `second` and waits for input. The second's
+    // first instruction cannot run, and only who is told of that gives the first its input. The
+    // instruction after the first's wait cannot run either. The host may wake the first for
+    // something else before, such as memory that runs low or another network: it waits on then.
+    const INPUT: u8 = 16;
     #[rustfmt::skip]
     let mut code: Vec<u8> = vec![
         0x53, // push rbx
@@ -795,7 +800,12 @@ fn nfr5_the_first_fault_is_kept_when_another_processor_faults_after_it() {
         0x48, 0x8d, 0x35, 0, 0, 0, 0, // lea rsi, [rip + second]
         0xbf, 1, 0, 0, 0, // mov edi, 1
         0xff, 0x93, low("processor_start"), high("processor_start"), 0, 0, // call [rbx + processor_start]
-        0xff, 0x93, low("idle"), high("idle"), 0, 0, // call [rbx + idle]
+        0xff, 0x93, low("idle"), high("idle"), 0, 0, // wait: call [rbx + idle]
+        0x48, 0x8b, 0x83, low("pending"), high("pending"), 0, 0, // mov rax, [rbx + pending]
+        0x31, 0xc9, // xor ecx, ecx
+        0x48, 0x87, 0x08, // xchg [rax], rcx
+        0xf6, 0xc1, INPUT, // test cl, INPUT
+        0x74, 0xe9, // jz wait
         0x0f, 0x0b, // ud2
     ];
     let second = code.len();
@@ -925,6 +935,174 @@ fn nfr5_a_kernel_does_not_go_on_when_the_hosts_report_went_past_its_stack() {
     assert_eq!(ended([0xf0, 0xbf]), Ended::Halted(8));
 }
 
+/// A kernel that writes to an address of its mappings that has nothing, on a stack of its own `stack`
+/// bytes into its memory. It says where it brings such an address when it is `asked`, and takes interrupts
+/// when they are `on`. Its entry looks at what the host gives it, has the instruction write into the
+/// kernel's memory instead, and goes back as from an interrupt. The kernel halts with [`BROUGHT`] when the
+/// instruction ran again and all else is as it was, and with 3 when the entry was given something else.
+fn touches(asked: bool, on: bool, stack: u16) -> Vec<u8> {
+    /// Where the last word of the stack that says whether its processor takes interrupts is.
+    const ON: [u8; 2] = 0xbff0_u16.to_le_bytes();
+    let stack = stack.to_le_bytes();
+    let start = [low("vmalloc_start"), high("vmalloc_start")];
+    #[rustfmt::skip]
+    let mut entry = vec![
+        // Each `jne` goes to the end, which is written behind it below.
+        0x48, 0x39, 0xe7, 0x75, 0, // cmp rdi, rsp
+        0x48, 0x2b, 0xb3, start[0], start[1], 0, 0, // sub rsi, [rbx + vmalloc_start]
+        0x48, 0x81, 0xfe, 0x00, 0x10, 0, 0, 0x75, 0, // cmp rsi, 0x1000
+        0x48, 0x83, 0xfa, 1, 0x75, 0, // cmp rdx, 1
+        0x48, 0x8b, 0x03, // mov rax, [rbx]
+        0x48, 0x83, 0xb8, ON[0], ON[1], 0, 0, 0, 0x75, 0, // cmp qword [rax + on], 0
+        0x48, 0xc7, 0x80, ON[0], ON[1], 0, 0, 1, 0, 0, 0, // mov qword [rax + on], 1
+        0x48, 0x05, 0x00, 0xc0, 0, 0, // add rax, 0xc000
+        0x48, 0x89, 0xc6, // mov rsi, rax: where the instruction writes now
+        0x48, 0x8b, 0x44, 0x24, 0x50, // mov rax, [rsp + ax]
+        0x48, 0x8b, 0x4c, 0x24, 0x58, // mov rcx, [rsp + cx]
+        0x48, 0x8b, 0x54, 0x24, 0x60, // mov rdx, [rsp + dx]
+        0x48, 0x8b, 0x7c, 0x24, 0x70, // mov rdi, [rsp + di]
+        0x4c, 0x8b, 0x44, 0x24, 0x48, // mov r8, [rsp + r8]
+        0x4c, 0x8b, 0x4c, 0x24, 0x40, // mov r9, [rsp + r9]
+        0x4c, 0x8b, 0x54, 0x24, 0x38, // mov r10, [rsp + r10]
+        0x4c, 0x8b, 0x5c, 0x24, 0x30, // mov r11, [rsp + r11]
+        0x48, 0x8b, 0xa4, 0x24, 0x98, 0, 0, 0, // mov rsp, [rsp + sp]
+        0x48, 0x8d, 0x64, 0x24, 0xf0, // lea rsp, [rsp - 16]
+        0x9d, // popfq
+        0xc3, // ret
+    ];
+    let end = entry.len();
+    for at in [4, 20, 26, 39] {
+        assert_eq!(entry[at - 1..=at], [0x75, 0]);
+        entry[at] = (end - at - 1) as u8;
+    }
+    #[rustfmt::skip]
+    let wrong = [
+        0xbf, 3, 0, 0, 0, // mov edi, 3
+        0xff, 0x93, low("halt"), high("halt"), 0, 0, // call [rbx + halt]
+        0x0f, 0x0b, // ud2
+    ];
+    entry.extend(wrong);
+
+    #[rustfmt::skip]
+    let mut code = vec![
+        0x48, 0x83, 0xec, 0x08, // sub rsp, 8
+        0x48, 0x89, 0xfb, // mov rbx, rdi
+    ];
+    if asked {
+        #[rustfmt::skip]
+        let says = [
+            0x48, 0x8d, 0x3d, AFTER, 0, 0, 0, // lea rdi, [rip + entry]
+            0xff, 0x93, low("fault_entry"), high("fault_entry"), 0, 0, // call [rbx + fault_entry]
+        ];
+        code.extend(says);
+    }
+    #[rustfmt::skip]
+    let main = [
+        0x48, 0x8b, 0x03, // mov rax, [rbx]: where its memory is
+        0x48, 0xc7, 0x80, ON[0], ON[1], 0, 0, u8::from(on), 0, 0, 0, // mov qword [rax + on], on
+        0x48, 0x8d, 0xa0, stack[0], stack[1], 0, 0, // lea rsp, [rax + stack]
+        0x48, 0x8b, 0xb3, start[0], start[1], 0, 0, // mov rsi, [rbx + vmalloc_start]
+        0xb8, 0x00, 1, 0, 0, // mov eax, 0x100
+        0xb9, 0x01, 0, 0, 0, // mov ecx, 0x1
+        0xba, 0x02, 0, 0, 0, // mov edx, 0x2
+        0xbf, 0x04, 0, 0, 0, // mov edi, 0x4
+        0x41, 0xb8, 0x08, 0, 0, 0, // mov r8d, 0x8
+        0x41, 0xb9, 0x10, 0, 0, 0, // mov r9d, 0x10
+        0x41, 0xba, 0x20, 0, 0, 0, // mov r10d, 0x20
+        0x41, 0xbb, 0x40, 0, 0, 0, // mov r11d, 0x40
+        0xfd, // std
+        0x89, 0x8e, 0x00, 0x10, 0, 0, // mov [rsi + 0x1000], ecx
+        0x01, 0xc7, // add edi, eax
+        0x01, 0xcf, // add edi, ecx
+        0x01, 0xd7, // add edi, edx
+        0x44, 0x01, 0xc7, // add edi, r8d
+        0x44, 0x01, 0xcf, // add edi, r9d
+        0x44, 0x01, 0xd7, // add edi, r10d
+        0x44, 0x01, 0xdf, // add edi, r11d
+        0x9c, // pushfq
+        0x58, // pop rax
+        0xfc, // cld
+        0x25, 0x00, 0x04, 0, 0, // and eax, 0x400: the direction flag
+        0x01, 0xc7, // add edi, eax
+        0xc1, 0xa6, 0x00, 0x10, 0, 0, 9, // shl dword [rsi + 0x1000], 9
+        0x03, 0xbe, 0x00, 0x10, 0, 0, // add edi, [rsi + 0x1000]
+        0xff, 0x93, low("halt"), high("halt"), 0, 0, // call [rbx + halt]
+        0x0f, 0x0b, // ud2
+    ];
+    /// From behind the instruction that names the entry to the entry.
+    const AFTER: u8 = 134;
+    assert_eq!(main.len() + 6, usize::from(AFTER));
+    code.extend(main);
+    code.extend(entry);
+    code.resize(OWN_STACK, 0);
+    image_of(&code)
+}
+
+/// The registers' values, the direction flag, and what was written, each in bits of its own.
+const BROUGHT: i32 = 0x17f + 0x400 + 0x200;
+
+#[test]
+fn nfr5_a_kernel_brings_what_its_touch_found_missing_and_the_touch_is_done_again() {
+    let _alone = alone();
+    // What the host writes on the stack itself differs from one processor to the next (Windows, all of
+    // its registers), so how deep a touch may be is looked for: from there on up each one goes on.
+    let mut deepest = None;
+    for stack in (0x8000_u16 + 1024..0xbf00).step_by(1024) {
+        let ended = run(&touches(true, true, stack), &options(), &mut |_| {}).unwrap();
+        match ended {
+            Ended::Halted(BROUGHT) => {
+                deepest.get_or_insert(stack - 0x8000);
+            }
+            Ended::Faulted(fault) if fault.kind == FaultKind::Stack => {
+                assert_eq!(
+                    deepest, None,
+                    "a deeper touch went on, and not one at {stack:#x}"
+                );
+            }
+            other => panic!("{other:?} for a stack pointer at {stack:#x}"),
+        }
+    }
+    let deepest = deepest.expect("one goes on");
+    println!("a touch goes on with {deepest} bytes of its stack free");
+    // The handler of a signal has a stack of its own, and the record is all the kernel's one has to hold.
+    let wanted = if cfg!(windows) { 12 << 10 } else { 1 << 10 };
+    assert!(deepest <= wanted, "{deepest} bytes are too many");
+}
+
+#[test]
+fn nfr5_a_touch_that_no_entry_is_for_ends_the_kernel_as_before() {
+    let _alone = alone();
+    // One that named no entry, and one whose processor takes no interrupts.
+    for (asked, on) in [(false, true), (true, false)] {
+        let ended = run(&touches(asked, on, 0xbf00), &options(), &mut |_| {}).unwrap();
+        let Ended::Faulted(fault) = ended else {
+            panic!("the kernel went on: {ended:?}");
+        };
+        assert_eq!(fault.kind, FaultKind::Access);
+        assert_eq!(
+            fault.address.map(|address| address % 0x1_0000),
+            Some(0x1000)
+        );
+    }
+}
+
+/// The record goes on the stack the touch was made on, or nowhere.
+#[cfg(target_os = "linux")]
+#[test]
+fn nfr5_a_touch_goes_on_down_to_where_the_record_just_fits() {
+    let _alone = alone();
+    // The address, the flags and 21 registers, which begin at a multiple of 16 bytes.
+    let ended = |free: u16| {
+        let image = touches(true, true, 0x8000 + free);
+        run(&image, &options(), &mut |_| {}).unwrap()
+    };
+    assert_eq!(ended(184 + 8), Ended::Halted(BROUGHT));
+    let Ended::Faulted(fault) = ended(184 - 8) else {
+        panic!("the kernel went on");
+    };
+    assert_eq!(fault.kind, FaultKind::Stack);
+}
+
 /// What a kernel allocates it has made ready, and its touch then is no fault at all.
 #[cfg(windows)]
 #[test]
@@ -1042,6 +1220,31 @@ fn nfr1_memory_the_kernel_frees_goes_back_to_the_host() {
 }
 
 #[test]
+fn nfr1_pages_the_kernel_goes_on_using_lose_what_is_in_them() {
+    let _alone = alone();
+    // Writes 8 at 0x80000 of its memory and at 0x84000, has the host take the 16 KiB from the
+    // first, and halts with the answer, 1, and what it then reads at both: 1 + 0 + 8.
+    #[rustfmt::skip]
+    let code = [
+        0x48, 0x83, 0xec, 0x08, // sub rsp, 8
+        0x48, 0x89, 0xfb, // mov rbx, rdi
+        0x4c, 0x8b, 0x23, // mov r12, [rbx]: where its memory is
+        0x41, 0xc6, 0x84, 0x24, 0x00, 0x00, 0x08, 0x00, 8, // mov byte [r12 + 0x80000], 8
+        0x41, 0xc6, 0x84, 0x24, 0x00, 0x40, 0x08, 0x00, 8, // mov byte [r12 + 0x84000], 8
+        0xbf, 0x00, 0x00, 0x08, 0x00, // mov edi, 0x80000
+        0xbe, 0x00, 0x40, 0x00, 0x00, // mov esi, 0x4000
+        0xff, 0x93, low("memory_empty"), high("memory_empty"), 0, 0, // call [rbx + memory_empty]
+        0x41, 0x02, 0x84, 0x24, 0x00, 0x00, 0x08, 0x00, // add al, [r12 + 0x80000]
+        0x41, 0x02, 0x84, 0x24, 0x00, 0x40, 0x08, 0x00, // add al, [r12 + 0x84000]
+        0x0f, 0xb6, 0xf8, // movzx edi, al
+        0xff, 0x93, low("halt"), high("halt"), 0, 0, // call [rbx + halt]
+        0x0f, 0x0b, // ud2
+    ];
+    let ended = run(&image_of(&code), &options(), &mut |_| {}).unwrap();
+    assert_eq!(ended, Ended::Halted(9));
+}
+
+#[test]
 fn nfr1_memory_at_the_kernels_own_addresses_is_there_when_it_asks_and_goes_back() {
     let _alone = alone();
     // Has half of where its own mappings go be memory of the host's, has the page at 0x1000 in it
@@ -1079,8 +1282,15 @@ fn nfr1_memory_at_the_kernels_own_addresses_is_there_when_it_asks_and_goes_back(
         0xff, 0x93, low("halt"), high("halt"), 0, 0, // call [rbx + halt]
         0x0f, 0x0b, // ud2
     ];
-    let ended = run(&image_of(&code), &options(), &mut |_| {}).unwrap();
-    assert_eq!(ended, Ended::Halted(0b111 << 4 | 2));
+    // Also where that memory is in pieces that other processes can be given.
+    for inside in [false, true] {
+        let options = Options {
+            inside,
+            ..options()
+        };
+        let ended = run(&image_of(&code), &options, &mut |_| {}).unwrap();
+        assert_eq!(ended, Ended::Halted(0b111 << 4 | 2), "inside: {inside}");
+    }
 }
 
 #[test]
@@ -1346,7 +1556,7 @@ impl Spaces for OneCall {
         self.spaces.open(queue_at, queue_pages)
     }
     fn interrupt(&self, _processor: usize) {}
-    fn close(&self, space: u64, shared: bool) {
+    fn close(&self, space: u64, shared: bool) -> bool {
         self.spaces.close(space, shared)
     }
     fn map(&self, space: u64, guest: u64, pages: u64, at: u64, access: Access) {
@@ -1371,8 +1581,9 @@ impl Spaces for OneCall {
         self.saw(format!("open in {space}"));
         Some(0)
     }
-    fn thread_close(&self, thread: u64) {
+    fn thread_close(&self, thread: u64) -> bool {
         self.saw(format!("close {thread}"));
+        true
     }
     fn run(
         &self,
@@ -1656,10 +1867,9 @@ fn fr10_a_kernel_hears_that_the_guests_programs_are_to_rest_and_to_go_on() {
     assert_eq!(shown, b"ready\nrest\n");
 }
 
-/// A machine's power button reaches a kernel that has nothing to do, and one that has not
-/// started when it is pressed.
+/// A kernel with nothing to do hears that nobody looks at the guest any more.
 #[test]
-fn fr2_a_kernel_hears_that_it_is_to_power_off() {
+fn nfr1_a_kernel_hears_that_it_is_to_give_its_free_memory_back() {
     let _alone = alone();
     #[rustfmt::skip]
     let mut code = vec![
@@ -1672,7 +1882,49 @@ fn fr2_a_kernel_hears_that_it_is_to_power_off() {
         // again:
         0xff, 0x93, low("idle"), high("idle"), 0, 0, // call [rbx + idle]
         0x48, 0x8b, 0x83, low("pending"), high("pending"), 0, 0, // mov rax, [rbx + pending]: the words of waiting interrupts
-        0xf7, 0x00, 0x80, 0, 0, 0, // test dword [rax], 128
+        0xf7, 0x00, 0, 0, 1, 0, // test dword [rax], 65536
+        0x74, 0xeb, // jz again
+        0xbf, 7, 0, 0, 0, // mov edi, 7
+        0xff, 0x93, low("halt"), high("halt"), 0, 0, // call [rbx + halt]
+        0x0f, 0x0b, // ud2
+    ];
+    let ready = code.len() as i32 - 15;
+    code[11..15].copy_from_slice(&ready.to_le_bytes());
+    code.extend(b"ready\n");
+    let ended = run(&image_of(&code), &options(), &mut |_| ask_let_go()).unwrap();
+    assert_eq!(ended, Ended::Halted(7));
+}
+
+/// A machine's power button reaches a kernel that has nothing to do, and one that has not
+/// started when it is pressed.
+#[test]
+fn fr2_a_kernel_hears_that_it_is_to_power_off() {
+    a_kernel_hears(ask_power_off, 128);
+}
+
+/// So does the order to write what it holds and end, which is another one.
+#[test]
+fn fr2_a_kernel_hears_that_it_is_to_write_what_it_holds_and_end() {
+    a_kernel_hears(ask_end, 262144);
+}
+
+/// A kernel that waits for the interrupt `bit` ends once `ask` was called, before it started or
+/// while it runs.
+fn a_kernel_hears(ask: fn(), bit: u32) {
+    let _alone = alone();
+    let bit = bit.to_le_bytes();
+    #[rustfmt::skip]
+    let mut code = vec![
+        0x53, // push rbx
+        0x48, 0x89, 0xfb, // mov rbx, rdi: the table
+        0x48, 0x83, 0xec, 0x20, // sub rsp, 32
+        0x48, 0x8d, 0x3d, 0, 0, 0, 0, // lea rdi, [rip + ready]
+        0xbe, 6, 0, 0, 0, // mov esi, 6
+        0xff, 0x93, low("print"), high("print"), 0, 0, // call [rbx + print]
+        // again:
+        0xff, 0x93, low("idle"), high("idle"), 0, 0, // call [rbx + idle]
+        0x48, 0x8b, 0x83, low("pending"), high("pending"), 0, 0, // mov rax, [rbx + pending]: the words of waiting interrupts
+        0xf7, 0x00, bit[0], bit[1], bit[2], bit[3], // test dword [rax], bit
         0x74, 0xeb, // jz again
         0xbf, 7, 0, 0, 0, // mov edi, 7
         0xff, 0x93, low("halt"), high("halt"), 0, 0, // call [rbx + halt]
@@ -1683,11 +1935,11 @@ fn fr2_a_kernel_hears_that_it_is_to_power_off() {
     code.extend(b"ready\n");
     for before in [false, true] {
         if before {
-            ask_power_off();
+            ask();
         }
         let ended = run(&image_of(&code), &options(), &mut |_| {
             if !before {
-                ask_power_off();
+                ask();
             }
         })
         .unwrap();

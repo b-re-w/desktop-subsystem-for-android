@@ -1,5 +1,6 @@
-//! A connection over a Unix socket that carries open files beside bytes: the host puts a file
-//! that one process sends into the other.
+//! A connection over a Unix socket that carries open files beside bytes: the kernel puts a file
+//! that one process sends into the other. Each message is a frame of the transport
+//! ([`dsx_transport::stream`]), so the other end of one without a file may read frames alone.
 
 use std::fs::File;
 use std::io::{Error, ErrorKind, Read, Result, Write};

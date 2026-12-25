@@ -534,8 +534,8 @@ msgstr "{0} não chegou ao Android. {1}"
 msgid "State"
 msgstr "Estado"
 
-msgid "Desktop Subsystem for Android™ runs Android in its own lightweight virtual machine and shows each app in its own window."
-msgstr "O Desktop Subsystem for Android™ executa o Android em uma máquina virtual leve própria e mostra cada app em sua própria janela."
+msgid "Desktop Subsystem for Android™ runs Android's kernel as a program of this computer and shows each app in its own window."
+msgstr "O Desktop Subsystem for Android™ executa o kernel do Android como um programa deste computador e mostra cada app em sua própria janela."
 
 msgid "Android"
 msgstr "Android"
@@ -1064,6 +1064,42 @@ msgstr "DNS"
 
 msgid "Ports apps are listening on"
 msgstr "Portas em que os aplicativos estão escutando"
+
+msgid "Programs outside Android reach an open port at localhost. Each port is closed until you open it, and your choice is kept until the app is uninstalled. Closing a port refuses new connections; connections that are already open go on."
+msgstr "Programas fora do Android acessam uma porta aberta em localhost. Cada porta fica fechada até você abri-la, e sua escolha é mantida até o app ser desinstalado. Fechar uma porta recusa novas conexões; as que já estão abertas continuam."
+
+msgid "No app listens on a port now."
+msgstr "Nenhum app está escutando em uma porta agora."
+
+msgid "{0}, port {1}"
+msgstr "{0}, porta {1}"
+
+msgid "Unknown Android program"
+msgstr "Programa Android desconhecido"
+
+msgid "Open at {0}"
+msgstr "Aberta em {0}"
+
+msgid "Closed"
+msgstr "Fechada"
+
+msgid "Not open: something else uses {0}. Choose another port."
+msgstr "Não está aberta: {0} já está em uso. Escolha outra porta."
+
+msgid "Opens at {0} when the app listens again"
+msgstr "Abre em {0} quando o app voltar a escutar"
+
+msgid "The app does not listen at localhost, so this port cannot be opened."
+msgstr "O app não escuta em localhost, então esta porta não pode ser aberta."
+
+msgid "It is not known which app this is, so its port cannot be opened."
+msgstr "Não se sabe qual app é este, então a porta dele não pode ser aberta."
+
+msgid "The switch is for all of these apps, as they share one Android user."
+msgstr "A chave vale para todos estes apps, pois eles compartilham um mesmo usuário do Android."
+
+msgid "Port at localhost"
+msgstr "Porta em localhost"
 
 msgid "Restart Android to apply"
 msgstr "Reinicie o Android para aplicar"
