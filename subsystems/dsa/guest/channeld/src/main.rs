@@ -1,6 +1,6 @@
 //! `dsa-channeld`: the guest's control channel daemon, as init starts it.
 //!
-//!     dsa-channeld [--port <port>] [--log-port <port>] [--bootconfig <path>] [--cid <cid>]
+//!     dsa-channeld [--bootconfig <path>]
 //!     dsa-channeld --keymint-key
 //!     dsa-channeld --cacerts-setup
 //!     dsa-channeld --memory-report
@@ -10,11 +10,11 @@
 //!     dsa-channeld --data-space <host numbers>
 //!     dsa-channeld --data-fill <host numbers>
 //!
-//! It reads the boot's secret from the kernel's bootconfig, connects to the host over
-//! vsock, and keeps the connection, connecting again whenever it is lost. While the host
-//! asks for Android's log, it reads logd and sends the records on the log port, a vsock port
-//! of its own. It exits only
-//! when it cannot work at all: no secret, or a host that refuses this guest for good.
+//! It reads the boot's secret from the kernel's bootconfig, connects to the host through the
+//! kernel's device for it, and keeps the connection, connecting again whenever it is lost. While
+//! the host asks for Android's log, it reads logd and sends the records on a connection of their
+//! own. It exits only when it cannot work at all: no secret, or a host that refuses this guest
+//! for good.
 //! With `--keymint-key` it only fetches KeyMint's root key from the host and exits. With
 //! `--cacerts-setup` it only copies Android's system certificates into the folders init binds
 //! over them, so the host's roots can be added beside them later, and exits.
@@ -76,20 +76,30 @@ mod daemon {
     use dsa_guest_channeld::router::{Peer, Router};
     use dsa_guest_channeld::su_relay::{ConfigApplier, SuRelay};
     use dsa_guest_channeld::{ChannelEvent, Credentials, RetryPolicy};
-    use dsa_guest_transport::host::HostConnector;
-    use dsa_guest_transport::vsock::VMADDR_CID_HOST;
     use dsa_protocol::auth::{secret_from_bootconfig, BOOTCONFIG_KEY};
     use dsa_protocol::control::Role;
     use dsa_protocol::handshake::{guest_connect, local_hello};
-    use dsa_transport::Connector;
+    use dsa_transport::{host_link, Connection, Connector, TransportError};
 
-    /// The host's control channel port unless the command line names another. The host's
-    /// configuration has the same default.
-    const DEFAULT_PORT: u32 = 5000;
-    /// The host's log port unless the command line names another; the host's configuration
-    /// has the same default.
-    const DEFAULT_LOG_PORT: u32 = 5001;
     const DEFAULT_BOOTCONFIG: &str = "/proc/bootconfig";
+
+    /// Connects to the host's program of this name.
+    struct HostConnector(&'static str);
+
+    impl Connector for HostConnector {
+        fn connect(
+            &mut self,
+            _timeout: std::time::Duration,
+        ) -> Result<Box<dyn Connection>, TransportError> {
+            match host_link::link(self.0)? {
+                Some(link) => Ok(host_link::framed(link)),
+                None => Err(TransportError::Unsupported(format!(
+                    "the kernel has no device for the host's {}",
+                    self.0
+                ))),
+            }
+        }
+    }
 
     /// logd's reader socket.
     struct Logd;
@@ -197,48 +207,18 @@ mod daemon {
         }
     }
 
-    struct Options {
-        port: u32,
-        log_port: u32,
-        bootconfig: String,
-        /// The host's vsock address; another only for a test over vsock loopback.
-        cid: u32,
-    }
-
-    fn options() -> Result<Options, String> {
-        let mut options = Options {
-            port: DEFAULT_PORT,
-            log_port: DEFAULT_LOG_PORT,
-            bootconfig: DEFAULT_BOOTCONFIG.into(),
-            cid: VMADDR_CID_HOST,
-        };
+    /// The file the boot's secret is read from: the kernel's bootconfig, unless a test names
+    /// another.
+    fn bootconfig_path() -> Result<String, String> {
+        let mut path = DEFAULT_BOOTCONFIG.to_string();
         let mut args = std::env::args().skip(1);
         while let Some(arg) = args.next() {
-            let mut value = || args.next().ok_or(format!("{arg} needs a value"));
             match arg.as_str() {
-                "--port" => {
-                    let text = value()?;
-                    options.port = text
-                        .parse()
-                        .map_err(|_| format!("--port {text} is not a port number"))?;
-                }
-                "--log-port" => {
-                    let text = value()?;
-                    options.log_port = text
-                        .parse()
-                        .map_err(|_| format!("--log-port {text} is not a port number"))?;
-                }
-                "--bootconfig" => options.bootconfig = value()?,
-                "--cid" => {
-                    let text = value()?;
-                    options.cid = text
-                        .parse()
-                        .map_err(|_| format!("--cid {text} is not a vsock address"))?;
-                }
+                "--bootconfig" => path = args.next().ok_or("--bootconfig needs a value")?,
                 other => return Err(format!("unknown argument {other}")),
             }
         }
-        Ok(options)
+        Ok(path)
     }
 
     /// Registers the binder service the guest's clients call. Without it the daemon still
@@ -546,7 +526,7 @@ mod daemon {
     /// The way from the host's adb to adbd.
     fn adb_link() -> AdbLink {
         AdbLink::new(
-            Box::new(|| Ok(dsa_guest_transport::host::link("adb")?.map(UnixStream::from))),
+            Box::new(|| Ok(host_link::link("adb")?.map(UnixStream::from))),
             Box::new(|| {
                 UnixStream::connect_addr(&SocketAddr::from_abstract_name(adb_link::ADBD_SOCKET)?)
             }),
@@ -848,11 +828,7 @@ mod daemon {
             Role::Guest,
             concat!("dsa-channeld ", env!("CARGO_PKG_VERSION"), " (keymint)"),
         );
-        let mut connector = HostConnector {
-            name: "keymint",
-            cid: VMADDR_CID_HOST,
-            port: keymint_key::PORT,
-        };
+        let mut connector = HostConnector("keymint");
         keymint_key::run(
             &mut connector,
             &hello,
@@ -940,8 +916,8 @@ mod daemon {
         if std::env::args().nth(1).as_deref() == Some(dsa_guest_channeld::page_cache_files::MODE) {
             return dsa_guest_channeld::page_cache_files::run();
         }
-        let options = match options() {
-            Ok(options) => options,
+        let bootconfig = match bootconfig_path() {
+            Ok(path) => path,
             Err(why) => {
                 say!("{why}");
                 return 2;
@@ -956,20 +932,20 @@ mod daemon {
         ) {
             say!("cannot take CAP_DAC_OVERRIDE out of effect: {error}");
         }
-        let secret = match std::fs::read_to_string(&options.bootconfig) {
+        let secret = match std::fs::read_to_string(&bootconfig) {
             Ok(text) => match secret_from_bootconfig(&text) {
                 Some(secret) => secret,
                 None => {
                     say!(
                         "{} has no {BOOTCONFIG_KEY}; the host did not start this \
                          boot, so there is nothing to connect to",
-                        options.bootconfig
+                        bootconfig
                     );
                     return 1;
                 }
             },
             Err(error) => {
-                say!("could not read {}: {error}", options.bootconfig);
+                say!("could not read {}: {error}", bootconfig);
                 return 1;
             }
         };
@@ -980,11 +956,7 @@ mod daemon {
             ),
             secret,
         };
-        let mut connector = HostConnector {
-            name: "control",
-            cid: options.cid,
-            port: options.port,
-        };
+        let mut connector = HostConnector("control");
 
         // The guest's clients (the agent and the hwcomposer) reach the daemon over binder.
         // Frames they send go to the host through `to_host`; the host's frames go to them.
@@ -1072,18 +1044,14 @@ mod daemon {
                 }),
         );
         let (to_guest, from_host) = mpsc::channel::<Vec<u8>>();
-        // The guest's log goes on a port of its own, past the same handshake as the control
+        // The guest's log goes on a connection of its own, past the same handshake as the control
         // channel, and only while the host asks for it.
         let connect_log: Arc<PortConnector> = {
-            let (credentials, cid, port) = (credentials.clone(), options.cid, options.log_port);
+            let credentials = credentials.clone();
             Arc::new(move || {
-                let mut connection = HostConnector {
-                    name: "log",
-                    cid,
-                    port,
-                }
-                .connect(std::time::Duration::from_secs(10))
-                .map_err(|e| e.to_string())?;
+                let mut connection = HostConnector("log")
+                    .connect(std::time::Duration::from_secs(10))
+                    .map_err(|e| e.to_string())?;
                 guest_connect(
                     connection.as_mut(),
                     &credentials.hello,
@@ -1146,7 +1114,7 @@ mod daemon {
             }
         });
 
-        say!("connecting to the host on vsock port {}", options.port);
+        say!("connecting to the host");
         let stop = dsa_transport::Stop::new();
         let ended = dsa_guest_channeld::run(
             &mut connector,

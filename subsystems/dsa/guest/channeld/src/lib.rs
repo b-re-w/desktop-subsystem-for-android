@@ -9,7 +9,7 @@
 //!
 //! The connection half and the routing ([`router`]) are independent of how the guest's
 //! users reach the daemon, so they run and are tested on any Linux, over the in-memory
-//! transport and over vsock. The binder service (`binder`, Android only) is the thin layer
+//! transport. The binder service (`binder`, Android only) is the thin layer
 //! that lets those users in, [`held_calls`] keeps the order of what they cannot take yet, and
 //! [`aidl`] holds the values it shares with their generated code.
 //! [`arm_translation`] says where the ARM translation package stands, and [`gapps`]

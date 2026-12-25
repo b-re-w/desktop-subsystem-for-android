@@ -5799,7 +5799,7 @@ GRAPHICS_MEMORY_DEVICE_CONTEXT = "/dev/dsa_graphics_memory u:object_r:gpu_device
 # each of those domains, and the platform's neverallows keep untrusted apps to the devices it
 # names, gpu_device among them, on Android 16 and 17 alike.
 # Where the kernel is a program of the host, it has a device for each of the host's programs the
-# guest connects to (/dev/host-<name>; device_ports/host_socket.h, transport/src/host.rs). Each has
+# guest connects to (/dev/host-<name>; device_ports/host_socket.h, dsx/protocol/transport/host_link.linux.rs). Each has
 # the label of those who may reach that program, and ueventd's rule with the same owner; a VM's
 # kernel has none of them. Every process that draws reaches the renderer, as it opens the GPU. The
 # others' types are in memory.cil, which every image carries, so the labels are too.

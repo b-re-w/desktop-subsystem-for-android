@@ -12550,8 +12550,8 @@ class HostProgramDeviceTests(unittest.TestCase):
             text = path.read_text(encoding="utf-8")
             asked |= set(re.findall(r'connectToHost\("([^"]+)"', text))
             asked |= set(re.findall(r'HostStream>\([^,]+, "([^"]+)"', text))
-            asked |= set(re.findall(r'HostConnector \{\s*name: "([^"]+)"', text))
-            asked |= set(re.findall(r'host::link\("([^"]+)"\)', text))
+            asked |= set(re.findall(r'HostConnector\("([^"]+)"\)', text))
+            asked |= set(re.findall(r'host_link::link\("([^"]+)"\)', text))
         # The agent opens the print documents' link itself.
         for path in self.GUEST.glob("agent/src/main/kotlin/**/*.kt"):
             asked |= set(re.findall(r'"/dev/host-([a-z-]+)"', path.read_text(encoding="utf-8")))

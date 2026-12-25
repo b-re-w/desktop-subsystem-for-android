@@ -399,15 +399,6 @@ jobs:
         run: |
           cargo test -p dsa-host-windows --test service -- --nocapture
 
-      # The guest transport's suite over real vsock needs the loopback transport, which
-      # the runner's kernel ships as a module.
-      - name: Run the vsock tests over vsock loopback
-        if: ${{ !cancelled() && runner.os == 'Linux' }}
-        working-directory: subsystems/dsa
-        run: |
-          sudo modprobe vsock_loopback
-          cargo test -p dsa-guest-transport -p dsa-guest-channeld --features vsock-loopback-tests
-
   # The Linux host's compositor in a real Wayland session: a headless compositor stands in
   # for the desktop. With no DSA service to reach, the compositor connects to the display,
   # takes the seat, says it is waiting for the service and keeps running, as it must on a

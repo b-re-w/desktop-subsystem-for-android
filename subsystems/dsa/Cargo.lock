@@ -510,18 +510,9 @@ name = "dsa-guest-channeld"
 version = "0.1.0"
 dependencies = [
  "dsa-ext4",
- "dsa-guest-transport",
  "dsx-files",
  "dsx-protocol",
  "dsx-protocol-schema",
- "dsx-transport",
- "libc",
-]
-
-[[package]]
-name = "dsa-guest-transport"
-version = "0.1.0"
-dependencies = [
  "dsx-transport",
  "libc",
 ]

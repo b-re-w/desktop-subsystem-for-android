@@ -6,7 +6,7 @@
 //!
 //! Every transport implements the same two traits, [`Connection`] and [`Listener`] (and
 //! [`Connector`] on the side that dials), so the code above it does not know whether it is
-//! talking over hvsocket, vsock, a Unix socket or the in-memory fake in [`memory`]. The
+//! talking over a pipe, a Unix socket or the in-memory fake in [`memory`]. The
 //! socket transports share one framing implementation in [`stream`].
 //!
 //! A transport never panics on what the peer sends. A malformed or oversized frame is an

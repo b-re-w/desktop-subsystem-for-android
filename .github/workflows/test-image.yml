@@ -42,7 +42,6 @@ on:
   #     - "subsystems/dsa/guest/bluetooth/**"
   #     - "subsystems/dsa/guest/channel_link/**"
   #     - "subsystems/dsa/guest/aidl/**"
-  #     - "subsystems/dsa/guest/transport/**"
   #     - "subsystems/dsa/guest/agent/**"
   #     - "subsystems/dsa/guest/aidl/**"
   #     - "dsx/protocol/**"
