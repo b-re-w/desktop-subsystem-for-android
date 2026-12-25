@@ -211,7 +211,13 @@ class FakeLauncherApps : io.github.thisisthepy.dsa.agent.tasks.LauncherApps {
     var complete = true
     private var onChange: (() -> Unit)? = null
 
-    override fun list() = io.github.thisisthepy.dsa.agent.tasks.AppList(installed, unlisted, complete)
+    /** The packages whose icons were drawn, in turn. */
+    val drawn = mutableListOf<String>()
+
+    override fun list() = io.github.thisisthepy.dsa.agent.tasks.AppList(installed, unlisted, complete) {
+        drawn += it
+        byteArrayOf(7)
+    }
 
     override fun listen(onChange: () -> Unit) {
         this.onChange = onChange

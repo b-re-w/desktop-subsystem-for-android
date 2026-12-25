@@ -80,10 +80,19 @@ class AppList(
     val complete: Boolean,
     /**
      * The icon of one of [unlisted] as a square PNG image, by its package; empty when it has none.
-     * Drawn when the host needs it, as most lists are of apps it has every icon of.
+     * Drawn as it is asked for, which takes a while: [missingIcons] asks for those the host needs.
      */
-    val unlistedIcon: (String) -> ByteArray = { ByteArray(0) },
-)
+    private val unlistedIcon: (String) -> ByteArray = { ByteArray(0) },
+) {
+    /**
+     * Draws the icons of [unlisted] that the host lacks, by package: [has] are those it has
+     * ([InstalledAppReporter.icons]). The agent's own app, [ownPackage], is never reported. From the
+     * thread that read the list.
+     */
+    fun missingIcons(has: Map<String, Long>, ownPackage: String): Map<String, ByteArray> =
+        unlisted.filter { it.packageName != ownPackage && has[it.packageName] != it.lastUpdateTimeMs }
+            .associate { it.packageName to unlistedIcon(it.packageName) }
+}
 
 /** The installed apps a launcher lists, and word of every change to them. */
 interface LauncherApps {
@@ -108,11 +117,11 @@ interface LauncherApps {
  * Each [update] sends InstalledApp for every app the host has not been told about on this
  * connection, or whose name, icon, version or size changed, then InstalledApps naming every
  * app, when the apps or what the host knows of them changed. Of an app no launcher lists, the
- * icon goes before the list, once for each version of the app, and the rest is in the list. A forced update (the host asked
- * for a fresh list and waits for it) sends InstalledApps even when nothing changed. Each app
- * goes in a frame of its own, so no frame carries every icon. A frame that could not be sent
- * is not recorded as told, so the next update tries again. The agent's own package is never
- * listed: it has nothing to open.
+ * icon goes before the list, once for each version of the app, and the rest is in the list. A
+ * forced update (the host asked for a fresh list and waits for it) sends InstalledApps even when
+ * nothing changed. Each app goes in a frame of its own, so no frame carries every icon. A frame
+ * that could not be sent is not recorded as told, so the next update tries again. The agent's
+ * own package is never listed: it has nothing to open.
  *
  * Not thread safe: the agent calls it from one thread.
  */
@@ -130,7 +139,11 @@ class InstalledAppReporter(
     /** What the last InstalledApps said. */
     private data class Told(val names: List<String>, val unlisted: List<UnlistedApp>, val complete: Boolean)
 
-    fun update(list: AppList, force: Boolean = false) {
+    /** The icons of apps no launcher lists that the host has now, by package, with the time each is of. */
+    fun icons(): Map<String, Long> = HashMap(toldIcons)
+
+    /** [icons] are those of the list's that the host lacked as it was read ([AppList.missingIcons]). */
+    fun update(list: AppList, icons: Map<String, ByteArray>, force: Boolean = false) {
         val current = sortedMapOf<String, LauncherApp>()
         for (app in list.apps) {
             if (app.packageName.isNotEmpty() && app.packageName != ownPackage && app.packageName !in current) {
@@ -150,7 +163,9 @@ class InstalledAppReporter(
             .sortedBy { it.packageName }
         for (app in unlisted) {
             if (toldIcons[app.packageName] == app.lastUpdateTimeMs) continue
-            val icon = list.unlistedIcon(app.packageName)
+            // The host connected again since the list was read and lacks them all. A new
+            // connection has the apps read again, and that list has this icon.
+            val icon = icons[app.packageName] ?: return
             if (!send(Messages.unlistedAppIcon(app.packageName, icon, app.lastUpdateTimeMs))) return
             toldIcons[app.packageName] = app.lastUpdateTimeMs
             listOwed = true

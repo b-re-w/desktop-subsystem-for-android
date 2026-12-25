@@ -17,7 +17,11 @@ class InstalledAppReporterTest {
     }
 
     private fun update(apps: List<LauncherApp>, force: Boolean = false) =
-        reporter.update(AppList(apps, emptyList(), complete = true), force)
+        read(AppList(apps, emptyList(), complete = true), force)
+
+    private fun icons(list: AppList) = list.missingIcons(reporter.icons(), AGENT)
+
+    private fun read(list: AppList, force: Boolean = false) = reporter.update(list, icons(list), force)
 
     private fun app(packageName: String, label: String = "Name of $packageName", icon: Byte = 1) =
         LauncherApp(packageName, label, byteArrayOf(icon, 2, 3))
@@ -202,14 +206,14 @@ class InstalledAppReporterTest {
         val keyboard = UnlistedApp("org.example.keyboard", "Keyboard", 10_200)
         val listed = UnlistedApp("org.example.clock", "Clock", 10_201)
         val clock = listOf(app("org.example.clock"))
-        reporter.update(AppList(clock, emptyList(), complete = false))
+        read(AppList(clock, emptyList(), complete = false))
         val locked = sent.last().installedApps
         assertEquals(false, locked.complete)
         assertEquals(0, locked.unlistedAppsCount)
 
         // The storage is unlocked: the list goes again though no listed app changed.
         sent.clear()
-        reporter.update(AppList(clock, listOf(keyboard, listed, UnlistedApp(AGENT, "Agent", 10_202)), complete = true))
+        read(AppList(clock, listOf(keyboard, listed, UnlistedApp(AGENT, "Agent", 10_202)), complete = true))
         val unlocked = sent.last().installedApps
         assertEquals(true, unlocked.complete)
         val only = unlocked.unlistedAppsList.single()
@@ -218,21 +222,22 @@ class InstalledAppReporterTest {
         assertEquals(10_200, only.uid)
 
         sent.clear()
-        reporter.update(AppList(clock, listOf(keyboard), complete = true))
+        read(AppList(clock, listOf(keyboard), complete = true))
         assertTrue(sent.isEmpty())
-        reporter.update(AppList(clock, emptyList(), complete = true))
+        read(AppList(clock, emptyList(), complete = true))
         assertEquals(0, sent.single().installedApps.unlistedAppsCount)
     }
 
     @Test
     fun fr37_the_icon_of_an_app_no_launcher_lists_goes_once_before_the_list() {
         val drawn = mutableListOf<String>()
-        fun update(vararg apps: UnlistedApp) = reporter.update(
-            AppList(emptyList(), apps.toList(), complete = true) {
+        fun update(vararg apps: UnlistedApp) {
+            val list = AppList(emptyList(), apps.toList(), complete = true) {
                 drawn += it
                 byteArrayOf(7)
-            },
-        )
+            }
+            read(list)
+        }
         val keyboard = UnlistedApp("org.example.keyboard", "Keyboard", 10_200, lastUpdateTimeMs = 5)
         update(keyboard, UnlistedApp(AGENT, "Agent", 10_202))
         assertEquals(listOf(Envelope.BodyCase.UNLISTED_APP_ICON, Envelope.BodyCase.INSTALLED_APPS), sent.map { it.bodyCase })
@@ -256,9 +261,24 @@ class InstalledAppReporterTest {
     fun fr37_an_icon_that_could_not_be_sent_holds_the_list_back() {
         channelUp = false
         val list = AppList(emptyList(), listOf(UnlistedApp("org.example.keyboard", "Keyboard", 10_200)), complete = true)
-        reporter.update(list)
+        read(list)
         channelUp = true
-        reporter.update(list)
+        read(list)
+        assertEquals(listOf(Envelope.BodyCase.UNLISTED_APP_ICON, Envelope.BodyCase.INSTALLED_APPS), sent.map { it.bodyCase })
+    }
+
+    @Test
+    fun fr37_a_host_that_connected_since_the_list_was_read_gets_it_with_every_icon() {
+        val list = AppList(emptyList(), listOf(UnlistedApp("org.example.keyboard", "Keyboard", 10_200)), complete = true)
+        read(list)
+        // The next list is read while the host has the icon, and the host then connects again.
+        val none = icons(list)
+        assertTrue(none.isEmpty())
+        reporter.resend()
+        sent.clear()
+        reporter.update(list, none)
+        assertTrue(sent.isEmpty())
+        read(list)
         assertEquals(listOf(Envelope.BodyCase.UNLISTED_APP_ICON, Envelope.BodyCase.INSTALLED_APPS), sent.map { it.bodyCase })
     }
 }
