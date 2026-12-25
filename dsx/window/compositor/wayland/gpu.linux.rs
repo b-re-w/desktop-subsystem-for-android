@@ -329,17 +329,32 @@ impl FrameLayer {
 }
 
 impl State {
+    /// The rows the title bar of the task's window stands above its app's frame.
+    pub fn rows_above_frame(&self, task_id: i32) -> u32 {
+        (self.windows.get(&task_id)).map_or(0, |window| window.model.rows_above_frame())
+    }
+
+    /// Whether `surface` is the title bar's of the task's window.
+    pub(crate) fn is_caption(&self, task_id: i32, surface: &WlSurface) -> bool {
+        (self.windows.get(&task_id))
+            .and_then(|window| window.caption_layer.as_ref())
+            .is_some_and(|layer| &layer.surface == surface)
+    }
+
     /// Where `surface` sits in its task's window, in logical units: the title bar's layer
-    /// where it was placed, the window's own surface at the origin.
+    /// where it was placed, the window's own surface at the origin, or below the title bar.
     pub(crate) fn surface_offset(&self, task_id: i32, surface: &WlSurface) -> (f64, f64) {
         let Some(window) = self.windows.get(&task_id) else {
             return (0.0, 0.0);
         };
+        let own = f64::from(window.content_top);
         match &window.caption_layer {
-            Some(layer) if &layer.surface == surface => {
-                (f64::from(layer.position.0), f64::from(layer.position.1))
-            }
-            _ => (0.0, 0.0),
+            Some(layer) if &layer.surface == surface => (
+                f64::from(layer.position.0),
+                own + f64::from(layer.position.1),
+            ),
+            _ if window.pip.is_some() => (0.0, 0.0),
+            _ => (0.0, own),
         }
     }
 
@@ -523,6 +538,8 @@ impl State {
         }
         window.last_gpu = Some((display_id, frame));
         let in_pip = window.pip.is_some();
+        // The title bar's rows above the frame are the window's too.
+        let above = window.model.rows_above_frame();
         // A task that keeps its density on a monitor of another scale fills the window at the
         // window's scale; the viewport scales it there.
         let layout = if in_pip {
@@ -531,13 +548,17 @@ impl State {
                 .frame_shown(window.model.frame_in_window((width, height)));
             None
         } else {
-            Some(window.model.show_frame((width, height)))
+            Some(window.model.show_frame((width, height + above)))
         };
         let filled = layout.filter(|layout| !layout.covers());
         // The band's fill and lightness, and the color beside a frame that does not cover its
         // window, from two rows of the frame read back, now and then.
         let now = Instant::now();
+        if window.model.desktop_app {
+            window.gpu_band = super::framed::plain_band(self.dark);
+        }
         let probe = ((window.model.has_caption() || filled.is_some())
+            && !window.model.desktop_app
             && !in_pip
             && band_probe_due(window.band_probed, now))
         // The band is the window's; the frame is read in its own pixels.
@@ -561,6 +582,14 @@ impl State {
         };
         let view = layout.map_or(window.model.shown, |layout| layout.view);
         let (logical_width, logical_height) = window.model.to_logical(view);
+        // Where the window's own surface begins, below a title bar that is above the app's frame.
+        let top = if above > 0 {
+            let caption = window.model.caption_height().min(i32::MAX as u32) as i32;
+            window.model.place_to_logical((0, caption)).1
+        } else {
+            0
+        };
+        window.content_top = top;
 
         // Where the frame goes: the window's surface, or a layer over its fill.
         let own = window.target().clone();
@@ -581,7 +610,7 @@ impl State {
                 window.damage.forget();
             }
             let (x, y) = window.model.to_logical(layout.visible.origin);
-            layer.subsurface.set_position(x, y);
+            layer.subsurface.set_position(x, y.max(top) - top);
             if let Some(pixel) = layer.fill(&self.shm, &self.qh, fill) {
                 own.set_buffer_scale(1);
                 own.attach(Some(pixel), 0, 0);
@@ -601,12 +630,15 @@ impl State {
                     f64::from(frame) * f64::from(visible) / f64::from(whole.max(1))
                 };
                 let (visible, whole) = (layout.visible.size, layout.placement.size);
+                let (across, down) = window.model.to_logical(visible);
                 (
                     (
                         part(width, visible.0, whole.0),
-                        part(height, visible.1, whole.1),
+                        // The title bar's rows of what is shown are not in the frame.
+                        (part(height + above, visible.1, whole.1) - f64::from(above))
+                            .clamp(1.0, f64::from(height)),
                     ),
-                    window.model.to_logical(visible),
+                    (across, down - top),
                 )
             }
             None => (
@@ -623,7 +655,7 @@ impl State {
         let viewport = match &window.frame_layer {
             Some(layer) if filled.is_some() => {
                 own_viewport.set_source(0.0, 0.0, 1.0, 1.0);
-                own_viewport.set_destination(logical_width, logical_height);
+                own_viewport.set_destination(logical_width, (logical_height - top).max(1));
                 &layer.viewport
             }
             _ => &*own_viewport,
@@ -654,8 +686,8 @@ impl State {
             if let Some(buffer) = &mut layer.buffer {
                 buffer.write(&pixels);
                 buffer.set_busy();
-                layer.position = (0, 0);
-                layer.subsurface.set_position(0, 0);
+                layer.position = (0, -top);
+                layer.subsurface.set_position(0, -top);
                 set_scale(
                     &layer.surface,
                     &mut layer.viewport,
@@ -698,7 +730,7 @@ impl State {
         if !in_pip {
             window
                 .xdg_surface()
-                .set_window_geometry(0, 0, logical_width, logical_height);
+                .set_window_geometry(0, -top, logical_width, logical_height);
         }
         if filled.is_some() {
             // The layer's state is applied with the window's commit below.

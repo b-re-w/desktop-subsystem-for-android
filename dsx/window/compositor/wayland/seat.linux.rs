@@ -47,10 +47,8 @@ use crate::compositor::toplevel::Toplevel;
 use crate::input::seat_keys::{
     self as keymap, evdev_key, guest_key, HeldKeys, SeatInput, SeatLayout,
 };
-use crate::input::seat_pen::{Pen, PenTool};
-use crate::input::seat_pointer::{
-    evdev_button, kept_to_corners, mouse_button, window_hit, Scroll, WindowHit,
-};
+use crate::input::seat_pen::{Pen, PenFrame, PenTool};
+use crate::input::seat_pointer::{evdev_button, mouse_button, window_hit, Scroll, WindowHit};
 use crate::input::xkb::Typed;
 
 /// Whether the guest types with the keyboard itself.
@@ -74,7 +72,28 @@ struct WindowPen {
     task: Option<i32>,
     /// The widget whose window the pen is over.
     widget: Option<i32>,
+    /// The surface it is over.
+    surface: Option<WlSurface>,
+    /// Whether it went down on the window's frame, which has it until it comes up.
+    in_frame: bool,
     tool: Pen,
+}
+
+/// A press on a title bar that may become a drag of the window.
+#[derive(Debug, Clone, Copy)]
+struct BarPress {
+    task_id: i32,
+    serial: u32,
+    /// Where, in the desktop's units.
+    at: (f64, f64),
+}
+
+/// How far apart two clicks may be to count as one place, in the desktop's units, and how far a
+/// press goes before it is a drag.
+const CLICK_REACH: f64 = 4.0;
+
+fn is_far(from: (f64, f64), to: (f64, f64)) -> bool {
+    (to.0 - from.0).hypot(to.1 - from.1) > CLICK_REACH
 }
 
 /// The seat's input state.
@@ -83,8 +102,8 @@ pub struct SeatState {
     pub keyboard_focus: Option<i32>,
     /// The pointer's position on its window, in logical units.
     position: (f64, f64),
-    /// Where the surface the pointer is on sits in its window.
-    offset: (f64, f64),
+    /// The surface of its window the pointer is on, which its places are from.
+    surface: Option<WlSurface>,
     scroll: Scroll,
     /// The caption button a press started on, while it is held.
     pressed_button: Option<CaptionButton>,
@@ -100,7 +119,12 @@ pub struct SeatState {
     /// How the pointer looks now, as the desktop was last told.
     look: Option<PointerLook>,
     pub(crate) enter_serial: u32,
-    touches: HashMap<i32, (i32, (f64, f64))>,
+    /// Each finger in an app: its window, where it is, in pixels of the window, and the surface
+    /// it went down on.
+    touches: HashMap<i32, (i32, (f64, f64), WlSurface)>,
+    /// A press on the title bar of a desktop app's window, which moves the window once the
+    /// pointer goes on with it.
+    bar_press: Option<BarPress>,
     /// A touch on a caption button of a full screen window's revealed title bar: its id, its
     /// window, the button it pressed and where it landed, in pixels of the window.
     band_touch: Option<(i32, i32, CaptionButton, (f64, f64))>,
@@ -141,7 +165,8 @@ impl SeatState {
         if self.pen.task == Some(task_id) {
             self.pen.task = None;
         }
-        self.touches.retain(|_, (task, _)| *task != task_id);
+        self.touches.retain(|_, (task, ..)| *task != task_id);
+        self.bar_press.take_if(|press| press.task_id == task_id);
     }
 
     pub(crate) fn look(&self) -> Option<&PointerLook> {
@@ -157,9 +182,9 @@ impl SeatState {
         self.pointer_focus == Some(task_id) && self.on_content
     }
 
-    /// The task whose window the pen is over.
-    pub(crate) fn pen_in_app(&self) -> Option<i32> {
-        self.pen.task
+    /// The task whose window the pen is over, and the surface of it.
+    pub(crate) fn pen_over(&self) -> Option<(i32, &WlSurface)> {
+        self.pen.task.zip(self.pen.surface.as_ref())
     }
 }
 
@@ -169,7 +194,7 @@ impl Default for SeatState {
             pointer_focus: None,
             keyboard_focus: None,
             position: (0.0, 0.0),
-            offset: (0.0, 0.0),
+            surface: None,
             scroll: Scroll::default(),
             pressed_button: None,
             pressed_back: false,
@@ -181,6 +206,7 @@ impl Default for SeatState {
             enter_serial: 0,
             touches: HashMap::new(),
             band_touch: None,
+            bar_press: None,
             pen: WindowPen::default(),
             locks: 0,
             repeat_rate: 0,
@@ -249,27 +275,25 @@ impl State {
     }
 
     fn pointer_moved(&mut self, task_id: i32) {
+        let position = self.seat_state.position;
+        let dragged = |press: &mut BarPress| is_far(press.at, position);
+        if let Some(press) = self.seat_state.bar_press.take_if(dragged) {
+            if let (Some(seat), Some(window)) = (&self.seat, self.windows.get(&press.task_id)) {
+                window.toplevel._move(seat, press.serial);
+            }
+            return;
+        }
         let Some(window) = self.windows.get_mut(&task_id) else {
             return;
         };
         let (x, y) = window.model.point_to_pixels(self.seat_state.position);
         // A full screen window shows its title bar while the pointer is at the top edge.
         let revealed = window.model.pointer_at(Some(y));
-        let mut hit = WindowHit::Caption(CaptionHit::Client);
-        if window.model.has_caption() && !self.seat_state.pointer_in_app {
-            let border = window.model.caption_layout().resize_border;
-            hit = kept_to_corners(
-                window_hit(
-                    &window.model.caption_layout(),
-                    window.model.shown,
-                    border,
-                    x as i32,
-                    y as i32,
-                    &window.title_bar,
-                ),
-                window.model.aspect,
-            );
-        }
+        let hit = if self.seat_state.pointer_in_app {
+            WindowHit::Caption(CaptionHit::Client)
+        } else {
+            window.hit((x, y))
+        };
         let hovered = match hit {
             WindowHit::Caption(CaptionHit::Button(button)) => Some(button),
             _ => None,
@@ -355,22 +379,14 @@ impl State {
         };
         let (x, y) = window.model.point_to_pixels(self.seat_state.position);
         let in_app = self.seat_state.pointer_in_app;
-        let hit = if window.model.has_caption() && !in_app {
-            let layout = window.model.caption_layout();
-            kept_to_corners(
-                window_hit(
-                    &layout,
-                    window.model.shown,
-                    layout.resize_border,
-                    x as i32,
-                    y as i32,
-                    &window.title_bar,
-                ),
-                window.model.aspect,
-            )
-        } else {
+        let hit = if in_app {
             WindowHit::Caption(CaptionHit::Client)
+        } else {
+            window.hit((x, y))
         };
+        if code == evdev_button::LEFT && !down {
+            self.seat_state.bar_press = None;
+        }
         // The title bar's key map cells act on the left button's release, and neither move the
         // window nor reach the app.
         if code == evdev_button::LEFT && !in_app {
@@ -450,12 +466,21 @@ impl State {
                     return;
                 };
                 if left {
-                    let now = Instant::now();
-                    let double = window
-                        .last_caption_click
-                        .is_some_and(|at| now.duration_since(at) < DOUBLE_CLICK);
-                    window.last_caption_click = Some(now);
-                    if double {
+                    let at = self.seat_state.position;
+                    let double = window.clicked_again(at);
+                    if window.model.desktop_app {
+                        // The window moves once the pointer goes on with the press: a click
+                        // alone is not a move, which some desktops act on.
+                        if double {
+                            window.toggle_maximized();
+                        } else {
+                            self.seat_state.bar_press = Some(BarPress {
+                                task_id,
+                                serial,
+                                at,
+                            });
+                        }
+                    } else if double {
                         if window.model.states.maximized {
                             window.toplevel.unset_maximized();
                         } else {
@@ -513,6 +538,58 @@ impl State {
                     self.seat_state.pressed_button = None;
                 }
             }
+        }
+    }
+
+    /// A finger or a pen went down at `at` (logical units of the window) on the frame of a
+    /// desktop app's window, where `hit` says. It takes the window at once, since it hovers over
+    /// nothing first.
+    fn frame_touched(&mut self, task_id: i32, serial: u32, at: (f64, f64), hit: WindowHit) {
+        let Some(window) = self.windows.get_mut(&task_id) else {
+            return;
+        };
+        match hit {
+            WindowHit::Caption(CaptionHit::Caption) => {
+                if window.clicked_again(at) {
+                    window.toggle_maximized();
+                } else if let Some(seat) = &self.seat {
+                    window.toplevel._move(seat, serial);
+                }
+            }
+            WindowHit::Caption(CaptionHit::Button(button)) => {
+                self.caption_button_clicked(task_id, button)
+            }
+            WindowHit::Resize(edge) => {
+                if let (Some(seat), Ok(edge)) = (&self.seat, ResizeEdge::try_from(edge as u32)) {
+                    window.toplevel.resize(seat, serial, edge);
+                }
+            }
+            WindowHit::WindowMenu => {
+                if let Some(place) = below_icon(&window.model) {
+                    if !self.open_menu(task_id, place, serial) {
+                        self.desktop_window_menu_at(task_id, serial, desktop_menu_point(place));
+                    }
+                }
+            }
+            WindowHit::Caption(_) | WindowHit::Back => {}
+        }
+    }
+
+    /// The part of a desktop app's window at `at` (logical units of the window) that is its
+    /// frame and not its app's; `None` elsewhere, and for any other window. `edges` is whether
+    /// what points there sizes a window.
+    fn frame_at(&self, task_id: i32, at: (f64, f64), edges: bool) -> Option<WindowHit> {
+        let window = self.windows.get(&task_id)?;
+        if !window.model.desktop_app {
+            return None;
+        }
+        match window.hit(window.model.point_to_pixels(at)) {
+            WindowHit::Caption(CaptionHit::Client) => None,
+            WindowHit::Resize(_) if !edges => {
+                let on_bar = at.1 < f64::from(window.content_top);
+                on_bar.then_some(WindowHit::Caption(CaptionHit::Caption))
+            }
+            hit => Some(hit),
         }
     }
 
@@ -594,7 +671,9 @@ impl State {
     /// nothing; Wayland gives the window no word of it.
     pub(crate) fn desktop_window_menu_at(&mut self, task_id: i32, serial: u32, at: (i32, i32)) {
         if let (Some(seat), Some(window)) = (&self.seat, self.windows.get(&task_id)) {
-            window.toplevel.show_window_menu(seat, serial, at.0, at.1);
+            // The desktop takes the place on the window's own surface.
+            let y = at.1 - window.content_top;
+            window.toplevel.show_window_menu(seat, serial, at.0, y);
         }
     }
 
@@ -892,8 +971,20 @@ impl State {
         }
     }
 
+    /// The place of the pointer in its window, from the one on the surface it is on. The title
+    /// bar may have come or gone above the app's since the pointer entered.
+    fn pointer_in_window(&self, (x, y): (f64, f64)) -> (f64, f64) {
+        let on = (self.seat_state.pointer_focus).zip(self.seat_state.surface.as_ref());
+        let (left, top) = on.map_or((0.0, 0.0), |(task_id, surface)| {
+            self.surface_offset(task_id, surface)
+        });
+        (x + left, y + top)
+    }
+
     /// The pointer left the surface it was on.
     fn pointer_left(&mut self) {
+        self.seat_state.surface = None;
+        self.seat_state.bar_press = None;
         if std::mem::take(&mut self.seat_state.on_menu) {
             self.menu_pointer_left();
             return;
@@ -935,7 +1026,7 @@ impl State {
             self.redraw(task_id);
         }
         let touches: Vec<_> = self.seat_state.touches.drain().collect();
-        for (id, (task_id, position)) in touches {
+        for (id, (task_id, position, _)) in touches {
             // A cancel ends the contact whatever the time.
             self.task_touch(task_id, touch(id, ContactPhase::Cancel, position), 0);
         }
@@ -1056,12 +1147,48 @@ impl State {
         let (left, top) = model.place_to_logical((cursor.left, cursor.top));
         let size = (cursor.right - cursor.left, cursor.bottom - cursor.top);
         let (width, height) = model.place_to_logical(size);
+        let top = top - window.content_top;
         text_input.set_cursor_rectangle(left, top, width.max(1), height.max(1));
         text_input.commit();
     }
 
     fn contact(&mut self, task_id: i32, input: WindowInput) {
         self.pointer_input(task_id, input);
+    }
+
+    /// Whether the frame of a desktop app's window has the pen, which is at `at` in it: a pen
+    /// takes the title bar as a finger does, and an edge as the mouse does, and lights the
+    /// title bar's buttons while it hovers.
+    fn pen_on_frame(&mut self, task_id: i32, pen: &PenFrame, at: (f64, f64)) -> bool {
+        if pen.was_down {
+            let has = self.seat_state.pen.in_frame;
+            self.seat_state.pen.in_frame &= pen.down;
+            return has;
+        }
+        let begins = pen.phase == ContactPhase::Down;
+        let hit = (self.frame_at(task_id, at, begins)).filter(|_| !pen.left);
+        let button = match hit {
+            Some(WindowHit::Caption(CaptionHit::Button(button))) if !begins => Some(button),
+            _ => None,
+        };
+        if let Some(window) = self.windows.get_mut(&task_id) {
+            if window.model.desktop_app && window.hover(button) {
+                self.redraw(task_id);
+            }
+        }
+        let on_bar = (self.seat_state.pen.surface.as_ref())
+            .is_some_and(|surface| self.is_caption(task_id, surface));
+        if let Some(hit) = hit.filter(|_| begins) {
+            self.seat_state.pen.in_frame = true;
+            let serial = self.serial;
+            self.frame_touched(task_id, serial, at, hit);
+            return true;
+        }
+        on_bar
+            && self
+                .windows
+                .get(&task_id)
+                .is_some_and(|w| w.model.desktop_app)
     }
 
     fn pen_frame(&mut self) {
@@ -1078,13 +1205,19 @@ impl State {
             return;
         };
         let pen = self.seat_state.pen.tool.frame();
+        let offset = (self.seat_state.pen.surface.as_ref())
+            .map_or((0.0, 0.0), |surface| self.surface_offset(task_id, surface));
+        let at = (pen.position.0 + offset.0, pen.position.1 + offset.1);
         if pen.left {
             self.seat_state.pen.task = None;
+        }
+        if self.pen_on_frame(task_id, &pen, at) {
+            return;
         }
         let Some(window) = self.windows.get(&task_id) else {
             return;
         };
-        let position = window.model.point_to_pixels(pen.position);
+        let position = window.model.point_to_pixels(at);
         self.contact(
             task_id,
             WindowInput::Contact {
@@ -1097,6 +1230,35 @@ impl State {
                 tilt: pen.tilt,
             },
         );
+    }
+}
+
+impl super::Window {
+    /// Whether a click on the title bar at `at` is the second of a double click.
+    fn clicked_again(&mut self, at: (f64, f64)) -> bool {
+        let now = Instant::now();
+        let before = self.last_caption_click.replace((now, at));
+        let double = before.is_some_and(|(when, where_)| {
+            now.duration_since(when) < DOUBLE_CLICK
+                && !(self.model.desktop_app && is_far(where_, at))
+        });
+        if double && self.model.desktop_app {
+            // A third click is a first one again.
+            self.last_caption_click = None;
+        }
+        double
+    }
+
+    /// A double click on the title bar of a desktop app's window.
+    fn toggle_maximized(&self) {
+        if !self.model.resizable {
+            return;
+        }
+        if self.model.states.maximized {
+            self.toplevel.unset_maximized();
+        } else {
+            self.toplevel.set_maximized();
+        }
     }
 }
 
@@ -1246,13 +1408,8 @@ impl Dispatch<WlPointer, ()> for State {
                     state.hide_locked_pointer();
                     return;
                 }
-                let offset = state
-                    .seat_state
-                    .pointer_focus
-                    .map(|task_id| state.surface_offset(task_id, &surface))
-                    .unwrap_or((0.0, 0.0));
-                state.seat_state.offset = offset;
-                state.seat_state.position = (surface_x + offset.0, surface_y + offset.1);
+                state.seat_state.surface = Some(surface);
+                state.seat_state.position = state.pointer_in_window((surface_x, surface_y));
                 if let Some(task_id) = state.seat_state.pointer_focus {
                     state.pointer_moved(task_id);
                 }
@@ -1279,8 +1436,7 @@ impl Dispatch<WlPointer, ()> for State {
                 if state.locked_task().is_some() {
                     return;
                 }
-                let offset = state.seat_state.offset;
-                state.seat_state.position = (surface_x + offset.0, surface_y + offset.1);
+                state.seat_state.position = state.pointer_in_window((surface_x, surface_y));
                 if let Some(task_id) = state.seat_state.pointer_focus {
                     let position = state.seat_state.position;
                     state.key_map_pointer_at(task_id, Some(position));
@@ -1517,6 +1673,8 @@ impl Dispatch<WlTouch, ()> for State {
                 let Some(task_id) = task_of(&surface) else {
                     return;
                 };
+                let (left, top) = state.surface_offset(task_id, &surface);
+                let (x, y) = (x + left, y + top);
                 // Move or Size from the window menu starts with this touch, held.
                 if state.start_armed(task_id, serial, (x, y)) {
                     return;
@@ -1525,6 +1683,10 @@ impl Dispatch<WlTouch, ()> for State {
                     return;
                 };
                 let position = window.model.point_to_pixels((x, y));
+                if let Some(hit) = state.frame_at(task_id, (x, y), false) {
+                    state.frame_touched(task_id, serial, (x, y), hit);
+                    return;
+                }
                 // A caption button of a full screen window's revealed title bar.
                 if let Some(button) = state.full_screen_button_at(task_id, position) {
                     if let Some(window) = state.windows.get_mut(&task_id) {
@@ -1540,21 +1702,22 @@ impl Dispatch<WlTouch, ()> for State {
                         state.redraw(task_id);
                     }
                 }
-                state.seat_state.touches.insert(id, (task_id, position));
+                (state.seat_state.touches).insert(id, (task_id, position, surface));
                 state.task_touch(task_id, touch(id, ContactPhase::Down, position), time);
             }
             wl_touch::Event::Motion { id, x, y, time, .. } => {
                 if state.widget_touch_motion(id, (x, y)) {
                     return;
                 }
-                let Some((task_id, _)) = state.seat_state.touches.get(&id).copied() else {
+                let Some((task_id, _, surface)) = state.seat_state.touches.get(&id).cloned() else {
                     return;
                 };
+                let (left, top) = state.surface_offset(task_id, &surface);
                 let Some(window) = state.windows.get(&task_id) else {
                     return;
                 };
-                let position = window.model.point_to_pixels((x, y));
-                state.seat_state.touches.insert(id, (task_id, position));
+                let position = window.model.point_to_pixels((x + left, y + top));
+                (state.seat_state.touches).insert(id, (task_id, position, surface));
                 state.task_touch(task_id, touch(id, ContactPhase::Move, position), time);
             }
             wl_touch::Event::Up { id, time, .. } => {
@@ -1575,7 +1738,7 @@ impl Dispatch<WlTouch, ()> for State {
                         return;
                     }
                 }
-                if let Some((task_id, position)) = state.seat_state.touches.remove(&id) {
+                if let Some((task_id, position, _)) = state.seat_state.touches.remove(&id) {
                     state.task_touch(task_id, touch(id, ContactPhase::Up, position), time);
                 }
             }
@@ -1748,6 +1911,8 @@ impl Dispatch<ZwpTabletToolV2, PenTool> for State {
             } => {
                 pen.task = task_of(&surface);
                 pen.widget = surface.data::<WidgetSurface>().map(|widget| widget.0);
+                pen.surface = Some(surface);
+                pen.in_frame = false;
                 pen.tool.comes_with(kind);
                 state.pen_came(tool, serial, qh);
             }

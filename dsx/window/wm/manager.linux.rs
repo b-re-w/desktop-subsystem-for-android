@@ -55,6 +55,11 @@ impl<A: AppLook> OwnWindows<A> for Desktop {
     }
 
     fn caption_band_at(&self, dpi: u32) -> CaptionBand {
+        // A desktop app's window is expected to have none of this process's where the desktop
+        // draws title bars; one that gets one all the same says so as it opens.
+        if self.state.desktop_draws_bars() {
+            return CaptionBand::default();
+        }
         crate::compositor::toplevel::caption_band_at(
             crate::compositor::wayland::desktop_names().model,
             dpi,
@@ -191,8 +196,10 @@ pub fn present_app<A: HostedApp, P>(
         desktop(manager).state.pass_over(display_id, frame);
         return;
     };
-    drawn.frame_drawn(task_id, (frame.width, frame.height));
     let state = &mut desktop(manager).state;
+    // The task is as high as its window: its app's frame and the title bar above it.
+    let above = state.rows_above_frame(window);
+    drawn.frame_drawn(task_id, (frame.width, frame.height.saturating_add(above)));
     state.present_gpu(window, display_id, frame);
 }
 

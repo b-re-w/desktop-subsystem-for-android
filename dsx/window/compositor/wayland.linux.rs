@@ -20,6 +20,8 @@ mod data;
 pub mod drag_files;
 #[path = "wayland/dropped_files.linux.rs"]
 pub mod dropped_files;
+#[path = "wayland/framed.linux.rs"]
+mod framed;
 #[path = "wayland/gpu.linux.rs"]
 mod gpu;
 #[path = "wayland/key_map.linux.rs"]
@@ -90,10 +92,7 @@ use wayland_protocols::wp::text_input::zv3::client::{
 };
 use wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
 use wayland_protocols::xdg::activation::v1::client::xdg_activation_v1::XdgActivationV1;
-use wayland_protocols::xdg::decoration::zv1::client::{
-    zxdg_decoration_manager_v1::ZxdgDecorationManagerV1,
-    zxdg_toplevel_decoration_v1::ZxdgToplevelDecorationV1,
-};
+use wayland_protocols::xdg::decoration::zv1::client::zxdg_decoration_manager_v1::ZxdgDecorationManagerV1;
 use wayland_protocols::xdg::shell::client::xdg_wm_base::{self, XdgWmBase};
 use wayland_protocols::xdg::toplevel_icon::v1::client::xdg_toplevel_icon_manager_v1::XdgToplevelIconManagerV1;
 use wayland_protocols::xdg::xdg_output::zv1::client::zxdg_output_manager_v1::ZxdgOutputManagerV1;
@@ -594,7 +593,6 @@ delegate_noop!(State: ignore WlShm);
 delegate_noop!(State: ignore wayland_client::protocol::wl_shm_pool::WlShmPool);
 delegate_noop!(State: ignore WpFractionalScaleManagerV1);
 delegate_noop!(State: ignore ZxdgDecorationManagerV1);
-delegate_noop!(State: ignore ZxdgToplevelDecorationV1);
 delegate_noop!(State: ignore WlDataDeviceManager);
 delegate_noop!(State: ignore ZwpTextInputManagerV3);
 delegate_noop!(State: ignore WpCursorShapeManagerV1);

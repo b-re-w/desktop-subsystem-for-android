@@ -164,7 +164,9 @@ impl State {
         let Some(NearPen { tool, came, shapes }) = &self.looks.pen else {
             return;
         };
-        let over = (self.seat_state.pen_in_app()).and_then(|id| self.windows.get(&id));
+        let over = (self.seat_state.pen_over())
+            .filter(|(task_id, surface)| !self.is_caption(*task_id, surface))
+            .and_then(|(task_id, _)| self.windows.get(&task_id));
         let look = over.map(|window| window.look.clone()).unwrap_or_default();
         match look {
             PointerLook::Shape(shape) => {

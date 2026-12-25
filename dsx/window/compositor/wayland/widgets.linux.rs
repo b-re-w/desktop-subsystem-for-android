@@ -423,7 +423,7 @@ impl State {
                 toplevel.set_title(title);
                 toplevel.set_app_id(desktop_names().widget_app_id.into());
                 if let Some(manager) = &self.decorations {
-                    let decoration = manager.get_toplevel_decoration(&toplevel, &self.qh, ());
+                    let decoration = manager.get_toplevel_decoration(&toplevel, &self.qh, -1);
                     decoration.set_mode(
                         wayland_protocols::xdg::decoration::zv1::client::zxdg_toplevel_decoration_v1::Mode::ClientSide,
                     );

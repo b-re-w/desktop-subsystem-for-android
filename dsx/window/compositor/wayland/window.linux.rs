@@ -28,6 +28,7 @@ use wayland_protocols::xdg::decoration::zv1::client::zxdg_toplevel_decoration_v1
 use wayland_protocols::xdg::shell::client::xdg_surface::{self, XdgSurface};
 use wayland_protocols::xdg::shell::client::xdg_toplevel::{self, XdgToplevel};
 
+use super::framed::DesktopFrame;
 use super::shm::{set_scale, ShmBuffer};
 use super::State;
 use crate::compositor::drawn_title_bar::{
@@ -53,7 +54,7 @@ pub struct Window {
     pub surface: WlSurface,
     xdg_surface: XdgSurface,
     pub toplevel: XdgToplevel,
-    decoration: Option<ZxdgToplevelDecorationV1>,
+    pub(crate) decoration: Option<ZxdgToplevelDecorationV1>,
     buffers: Vec<ShmBuffer>,
     /// Whether the first configure has been acknowledged; nothing is drawn before.
     pub(crate) configured: bool,
@@ -73,8 +74,8 @@ pub struct Window {
     pub keys: KeyMapper,
     pub ime: TextInputV3,
     pub ime_cursor: Option<ImeCursor>,
-    /// When the title bar was last clicked, for a double click.
-    pub last_caption_click: Option<Instant>,
+    /// When the title bar was last clicked, and where on the window, for a double click.
+    pub last_caption_click: Option<(Instant, (f64, f64))>,
     /// Whether the window was reported to the window rules as opened (with its DPI).
     pub dpi_told: bool,
     /// Crops a GPU image to the frame in it, when frames come as dmabufs.
@@ -115,6 +116,12 @@ pub struct Window {
     /// The task whose window this one is a dialog of, as its app said, open or not, and the one
     /// whose toplevel is this one's parent for it ([`State::follow_owners`]).
     pub(crate) owned_by: Option<i32>,
+    /// What the app draws of its window's frame, and what the desktop does.
+    pub(crate) own_frame: Option<crate::window_words::OwnFrame>,
+    pub(crate) desktop_frame: DesktopFrame,
+    /// How far below the window's top its own surface begins, in logical units: a desktop app's
+    /// buffer is on that surface, and the title bar above it.
+    pub(crate) content_top: i32,
     /// How the app has the pointer look over what it draws.
     pub(crate) look: crate::window_words::PointerLook,
     pub(crate) parent: Option<i32>,
@@ -217,13 +224,25 @@ impl State {
         toplevel.set_app_id((super::desktop_names().app_id)(package));
         toplevel.set_title(title.to_string());
         let decoration = self.decorations.as_ref().map(|manager| {
-            let decoration = manager.get_toplevel_decoration(&toplevel, &self.qh, ());
-            decoration.set_mode(zxdg_toplevel_decoration_v1::Mode::ClientSide);
+            let decoration = manager.get_toplevel_decoration(&toplevel, &self.qh, task_id);
+            decoration.set_mode(if self.desktop_draws_bars() {
+                zxdg_toplevel_decoration_v1::Mode::ServerSide
+            } else {
+                zxdg_toplevel_decoration_v1::Mode::ClientSide
+            });
             decoration
         });
+        let desktop_frame = if self.desktop_draws_bars() {
+            DesktopFrame::Asked
+        } else {
+            DesktopFrame::None
+        };
         let fractional = self.watch_scale(&surface, task_id);
         let look = self.app_looks.get(package).cloned().unwrap_or_default();
-        let model = Toplevel::new(super::desktop_names().model, task_id, package, title, size);
+        let names = super::desktop_names();
+        let mut model = Toplevel::new(names.model, task_id, package, title, size);
+        model.desktop_app = names.guest_model.follows_windows;
+        model.own_bar = desktop_frame == DesktopFrame::None;
         let (width, height) = model.to_logical(size);
         xdg_surface.set_window_geometry(0, 0, width, height);
         // The first commit, with no buffer, asks the desktop for the first configure.
@@ -266,6 +285,9 @@ impl State {
                 pip: None,
                 dialog_owner: None,
                 owned_by: None,
+                own_frame: None,
+                desktop_frame,
+                content_top: 0,
                 look: crate::window_words::PointerLook::default(),
                 parent: None,
                 place_told: None,
@@ -537,6 +559,10 @@ impl State {
                 task_id,
                 word: WindowWord::Pointer(look),
             } => self.window_look(*task_id, look.clone()),
+            WindowChange::Word {
+                task_id,
+                word: WindowWord::OwnFrame(own),
+            } => self.own_frame(*task_id, *own),
             // The guests that say these show their windows by a desktop of their own here.
             WindowChange::Word { task_id, word } => crate::program_names::names().log(&format!(
                 "task {task_id}'s window does not carry out {word:?} on this host"
@@ -585,7 +611,7 @@ impl State {
 
     /// Tells the window rules the title bar's band after the mode or the scale changed, and
     /// draws.
-    fn after_mode(&mut self, task_id: i32) {
+    pub(crate) fn after_mode(&mut self, task_id: i32) {
         let caption = self
             .windows
             .get_mut(&task_id)
@@ -957,6 +983,8 @@ impl Window {
         }
         let (frame, blank) = match self.waiting.take() {
             Some(frame) => (frame, false),
+            // A desktop app's window comes with its first frame.
+            None if self.model.desktop_app => return,
             None if self.last.is_none() => {
                 let (width, height) = self.model.shown;
                 (Frame::solid(width, height, BLANK), true)
