@@ -6250,7 +6250,12 @@ mod tests {
         assert_eq!(owners.of(copy), Owner::Space { space: 1, guest: 0 });
         guests.map(1, AT + PAGE, 1, copy, Access::READ_WRITE);
         assert_eq!(*locked(&guest.settled), 0, "nobody waited");
-        let queued: Vec<Change> = guest.queue.waiting(None).collect();
+        // The side that queues says what waits: the process's own value counts nothing queued.
+        let queued: Vec<Change> = {
+            let space = guests.space(1).unwrap();
+            let space = locked(&space);
+            space.queue.as_ref().unwrap().waiting(None).collect()
+        };
         assert_eq!(
             queued,
             [
