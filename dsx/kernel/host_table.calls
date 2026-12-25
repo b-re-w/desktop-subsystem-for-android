@@ -899,3 +899,9 @@ call sockets_wanted(links: words_out, capacity: u64) -> u64
 /// makes what the socket `link` wants: a program there has it open. Each such process is named, as one
 /// may never answer. This does not wait for it. 0, or -ESRCH when the process is gone.
 call socket_adopt(thread: u64, process: u64, link: u64) -> i64
+/// The process of `space`, which has no process on the host yet, goes by `name`, `length` bytes that
+/// whoever made it gave. 0 when the host knows which program it runs such a process from, and
+/// guest_open does so then. 1 while it asks for that: it sets HOSTED_IRQ_PROGRAM in the first
+/// processor's word once it knows, and this is called again. A name the host has no program for is no
+/// error: the process runs from the program every other one runs from.
+call space_program(space: u64, name: text, length: u64) -> u64
