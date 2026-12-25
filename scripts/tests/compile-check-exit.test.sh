@@ -43,6 +43,10 @@ grep -Fq 'compile-check.lock' <<<"$code" && grep -Fq "'None')" <<<"$code" ||
     fail 'the exclusive lock across worktrees is gone'
 grep -Fq '[System.Threading.Mutex]::new(' <<<"$code" ||
     fail 'checks that wait no longer take turns in the order they came'
+test "$(grep -o 'compile-check[-0-9]*\.lock' <<<"$code" | sort -u | wc -l)" -eq 2 ||
+    fail 'more or fewer than two checks may run at a time'
+grep -Fq "if (\$Kind -ne 'kernel-c')" <<<"$code" ||
+    fail 'two kernel checks may run at once, and the first to end stops the distribution of both'
 
 # The kernel's kind compiles in its own WSL distribution: at the lowest priority there, on four
 # cores, and the distribution stops when the check ends, so WSL does not keep its memory.
