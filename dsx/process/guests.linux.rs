@@ -62,6 +62,10 @@ impl Host for ThisHost {
     // A process maps the whole pool, and its thread has its state in the frame of a signal.
     const STATE_IN_POOL: bool = true;
 
+    /// A process takes this host 0.4 to 1.7 ms, which is no more than the kernel's own part of a start:
+    /// one that waits would cost its memory and bring nothing.
+    const MAKES_AHEAD: bool = false;
+
     fn start(
         &self,
         pool: &Arc<Pool>,

@@ -126,6 +126,11 @@ impl Named {
         false
     }
 
+    /// Whether the program of the process of `space` is known by now. Nobody is asked.
+    pub fn knows_already(&self, space: u64) -> bool {
+        self.state().known.contains_key(&space)
+    }
+
     /// The process of `space` could not be started as the answer says: its name is asked for anew,
     /// as what the answer named may have ended since. `false` when that was done once already.
     pub fn again(&self, space: u64) -> bool {

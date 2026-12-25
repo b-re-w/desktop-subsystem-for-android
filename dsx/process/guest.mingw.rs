@@ -9,7 +9,7 @@
 #[path = "spent.mingw.rs"]
 mod spent;
 
-use super::{end_with, live, word_op, Failure, FAILED};
+use super::{end_with, live_ahead, word_op, Failure, FAILED};
 use crate::aside::Aside;
 use crate::priority::Ahead;
 use crate::registers;
@@ -58,7 +58,15 @@ pub fn main(input: impl BufRead) -> i32 {
         #[cfg(feature = "settle-dump")]
         made_of: MADE_OF.get().copied(),
     });
-    live(input, |start| run(start, (now, loaded)))
+    let ready = |platform: Vec<u64>| begin(&platform);
+    live_ahead(input, ready, |start, begun| match begun {
+        // What it took to begin was over before anybody waited.
+        Some(begun) => run(start, begun, (Instant::now(), None)),
+        None => {
+            let begun = begin(&start.platform)?;
+            run(start, begun, (now, loaded))
+        }
+    })
 }
 
 /// When the C runtime ran its first initializer: the system's loader has mapped the program
@@ -480,10 +488,17 @@ impl Process {
     }
 }
 
-fn run(start: Start, (entered, loaded): (Instant, Option<Loaded>)) -> Result<i32, Failure> {
-    let line = entered.elapsed();
+/// A process with a compartment and nothing of a guest's in it: all that is the same for each.
+struct Begun {
+    compartment: Arc<Compartment>,
+    /// The thread that makes the compartment, and is the control's after that.
+    controls: std::sync::mpsc::SyncSender<(Arc<Process>, Arc<Channel>)>,
+    took: Duration,
+}
+
+fn begin(platform: &[u64]) -> Result<Begun, Failure> {
     let step = Instant::now();
-    if !Compartment::know(&start.platform) {
+    if !Compartment::know(platform) {
         return Err("the kernel's process says of this computer what no compartment has".into());
     }
     // The kernel waits for the first thread's word before it goes on with the guest process that
@@ -516,7 +531,24 @@ fn run(start: Start, (entered, loaded): (Instant, Option<Loaded>)) -> Result<i32
                 control_loop(&process, &control)
             }
         })?;
-    let compartment_took = step.elapsed();
+    Ok(Begun {
+        compartment,
+        controls,
+        took: step.elapsed(),
+    })
+}
+
+fn run(
+    start: Start,
+    begun: Begun,
+    (entered, loaded): (Instant, Option<Loaded>),
+) -> Result<i32, Failure> {
+    let Begun {
+        compartment,
+        controls,
+        took: compartment_took,
+    } = begun;
+    let line = entered.elapsed().saturating_sub(compartment_took);
     let step = Instant::now();
     // SAFETY: the kernel's process made these handles for this process alone, and nothing
     // else here uses them.
