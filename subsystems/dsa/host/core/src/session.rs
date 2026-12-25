@@ -1785,6 +1785,16 @@ impl Shared {
         Some(sender.send(frame).map_err(SessionError::Transport))
     }
 
+    /// Sends `frame` to whoever connected in the guest, also while Android still boots: its
+    /// agent connects before that ends, and what it asks for must be answered then. `None`
+    /// when no daemon is connected, or the guest is frozen.
+    fn send_to_connected(&self, frame: &[u8]) -> Option<Result<(), SessionError>> {
+        let mut sender = self.sender.lock().unwrap_or_else(|e| e.into_inner());
+        let sender = sender.as_mut()?;
+        let state = self.status.lock().unwrap_or_else(|e| e.into_inner()).0;
+        connected_guest_hears(state).then(|| sender.send(frame).map_err(SessionError::Transport))
+    }
+
     /// Sends the running guest's daemon what the log's readers need of it now, with the newest
     /// `tail` records first. `None` when no daemon is connected, or the guest is frozen. What is
     /// needed is read while nothing else can be sent, so the last word the daemon gets is what
@@ -1793,13 +1803,7 @@ impl Shared {
         let mut sender = self.sender.lock().unwrap_or_else(|e| e.into_inner());
         let sender = sender.as_mut()?;
         let state = self.status.lock().unwrap_or_else(|e| e.into_inner()).0;
-        if !matches!(
-            state,
-            SessionState::Starting
-                | SessionState::Stalled
-                | SessionState::Active
-                | SessionState::Dozing
-        ) {
+        if !connected_guest_hears(state) {
             return None;
         }
         let mut stream = self.logs.lock().unwrap_or_else(|e| e.into_inner()).stream();
@@ -5935,13 +5939,27 @@ fn give_adb_key(shared: &Shared, commands: &Sender<Command>, key: String) -> Res
     answer
 }
 
+/// Whether what is connected in the guest reads its channel in `state`: from the handshake on,
+/// so also while Android boots, until the guest is frozen or stops.
+fn connected_guest_hears(state: SessionState) -> bool {
+    matches!(
+        state,
+        SessionState::Starting
+            | SessionState::Stalled
+            | SessionState::Active
+            | SessionState::Dozing
+    )
+}
+
 /// Sends `body` to the guest without waiting for it to go out, from any thread: through the
-/// connection's second handle when the guest can take it, else through the worker. A frame
-/// for a guest that is not running is dropped; what it said is sent again when the agent
-/// connects.
+/// connection's second handle when the guest can take it, else through the worker. Every
+/// answer to what the guest asked goes this way, so it goes out while Android boots as well:
+/// the agent asks its first questions before the boot ends, and nobody would ask them again.
+/// A frame for a guest that is not running is dropped; what it said is sent again when the
+/// agent connects.
 fn send_quietly(shared: &Shared, commands: &Sender<Command>, body: Body) {
     let frame = dsa_protocol::encode(&control::Envelope { body: Some(body) });
-    match shared.send_direct(&frame) {
+    match shared.send_to_connected(&frame) {
         Some(Ok(())) => {}
         Some(Err(error)) => {
             eprintln!("control channel: a message to the guest did not go out: {error}")
