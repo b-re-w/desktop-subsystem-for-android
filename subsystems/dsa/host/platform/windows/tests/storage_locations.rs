@@ -39,6 +39,7 @@ fn is_paths_module(path: &Path) -> bool {
     let text = path.to_string_lossy().replace('\\', "/");
     text.ends_with("platform/windows/base/src/paths.rs")
         || text.ends_with("settings/DsaSettings.Core/StoragePaths.cs")
+        || text.ends_with("settings/DsaSettings.Core/UserFolders.cs")
 }
 
 fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
