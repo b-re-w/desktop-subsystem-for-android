@@ -1070,6 +1070,12 @@ struct hosted_host {
 	 * is beside a hole in pieces of its own size as not in it.
 	 */
 	long (*file_hole)(unsigned long open, unsigned long at, unsigned long length, unsigned long *past);
+	/*
+	 * Writes at `text` what the host's thread of `processor` is with and which interrupts wait for it, in
+	 * words, for a report of a processor that does not take them. How many bytes, `capacity` at most. It
+	 * waits for nothing that processor may hold.
+	 */
+	unsigned long (*processor_doing)(unsigned long processor, char *text, unsigned long capacity);
 };
 
 #endif
