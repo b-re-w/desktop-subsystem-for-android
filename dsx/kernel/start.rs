@@ -2754,7 +2754,7 @@ fn space_close(space: u64, shared: u64) -> u64 {
 
 /// The interrupt that tells the kernel that the host knows more of its programs
 /// ([`space_program`]). Its first processor takes it.
-const IRQ_PROGRAM: u64 = 65536;
+const IRQ_PROGRAM: u64 = 524288;
 
 /// The longest name a process goes by, in bytes.
 const NAME_ROOM: u64 = 255;

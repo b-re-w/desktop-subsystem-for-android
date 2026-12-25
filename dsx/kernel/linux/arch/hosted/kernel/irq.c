@@ -17,6 +17,7 @@
 #include <asm/host.h>
 #include <asm/irq_regs.h>
 #include <asm/irqflags.h>
+#include <asm/program.h>
 #include <asm/ptrace.h>
 #include <asm/refused.h>
 #include <asm/stack.h>
@@ -111,6 +112,8 @@ static void hosted_irq_handle(unsigned long waiting, struct pt_regs *regs)
 		hosted_room_came();
 	if (waiting & HOSTED_IRQ_QUEUE)
 		hosted_queue_interrupt();
+	if (waiting & HOSTED_IRQ_PROGRAM)
+		hosted_program_interrupt();
 
 	set_irq_regs(before);
 	irq_exit();
