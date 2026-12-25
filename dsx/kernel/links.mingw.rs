@@ -330,6 +330,27 @@ impl Busy {
         told: Ended<T>,
         begin: impl FnOnce(HANDLE, *mut OVERLAPPED) -> i32,
     ) -> io::Result<()> {
+        self.begun(whose, told, false, begin).map(drop)
+    }
+
+    /// As [`Self::start`], on a handle whose host tells the pool nothing of what ended at once
+    /// (`FILE_SKIP_COMPLETION_PORT_ON_SUCCESS`): how many bytes that was then, and `ended` is not called.
+    pub(crate) fn start_or_end<T: Send + Sync + 'static>(
+        &self,
+        whose: &Arc<T>,
+        told: Ended<T>,
+        begin: impl FnOnce(HANDLE, *mut OVERLAPPED) -> i32,
+    ) -> io::Result<Option<usize>> {
+        self.begun(whose, told, true, begin)
+    }
+
+    fn begun<T: Send + Sync + 'static>(
+        &self,
+        whose: &Arc<T>,
+        told: Ended<T>,
+        at_once: bool,
+        begin: impl FnOnce(HANDLE, *mut OVERLAPPED) -> i32,
+    ) -> io::Result<Option<usize>> {
         // Held until the host has what is started: the handle stays open for that long.
         let open = self.handle.lock().unwrap_or_else(|held| held.into_inner());
         let handle = open.ok_or(io::ErrorKind::NotConnected)?;
@@ -345,19 +366,21 @@ impl Busy {
         // SAFETY: the pool is told before each one that it is to hear of, and told otherwise
         // when there is none after all.
         unsafe { StartThreadpoolIo(self.io) };
-        if begin(handle, under.cast()) != 0 {
-            return Ok(());
+        let ended = match begin(handle, under.cast()) {
+            0 => Err(io::Error::last_os_error()),
+            _ if !at_once => return Ok(None),
+            // SAFETY: the host is done with it, and wrote there how many bytes it was.
+            _ => Ok(Some(unsafe { (*under).under.overlapped.InternalHigh })),
+        };
+        if (ended.as_ref()).is_err_and(|it| it.raw_os_error() == Some(ERROR_IO_PENDING as i32)) {
+            return Ok(None);
         }
-        let error = io::Error::last_os_error();
-        if error.raw_os_error() == Some(ERROR_IO_PENDING as i32) {
-            return Ok(());
-        }
-        // SAFETY: the host did not take it, so it is this function's again.
+        // SAFETY: the host has nothing of it any more and tells nobody, so it is this function's again.
         unsafe {
             CancelThreadpoolIo(self.io);
             drop(Box::from_raw(under));
         }
-        Err(error)
+        ended
     }
 
     pub(super) fn read(
@@ -431,7 +454,7 @@ unsafe extern "system" fn done(
     unsafe { ((*under).done)(under, result, count) };
 }
 
-unsafe fn close_pipe(pipe: HANDLE) {
+pub(crate) unsafe fn close_pipe(pipe: HANDLE) {
     // SAFETY: the caller's contract.
     unsafe { CloseHandle(pipe) };
 }

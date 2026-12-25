@@ -1,6 +1,6 @@
 //! A socket for datagrams of a host with POSIX calls (Linux, macOS), which a guest process made.
 
-use super::{reaching, take_address, Network, Place, Setting, Wanted, ROOM};
+use super::{reaching, take_address, Network, Place, Setting, Wanted, Way, ROOM};
 use crate::links::host::{checked, Busy, Watch};
 use crate::links::sockets::{self, last, number_of, Address};
 use crate::links::Group;
@@ -69,6 +69,11 @@ fn ipv4(octets: [u8; 4]) -> libc::in_addr {
     }
 }
 
+fn has_room(socket: RawFd) {
+    let room = ROOM as libc::c_int;
+    sockets::set(socket, libc::SOL_SOCKET, libc::SO_RCVBUF, &room);
+}
+
 impl Socket {
     pub(super) fn new(
         socket: usize,
@@ -84,18 +89,26 @@ impl Socket {
                     let alone = libc::c_int::from(wanted.ipv6_alone);
                     sockets::set(socket, libc::IPPROTO_IPV6, libc::IPV6_V6ONLY, &alone);
                 }
-                sockets::set(
-                    socket,
-                    libc::SOL_SOCKET,
-                    libc::SO_RCVBUF,
-                    &(ROOM as libc::c_int),
-                );
+                has_room(socket);
                 let how = wanted.how();
                 let nobody_has_all = take_address(at, wanted, |at| sockets::own(socket, at, how))?;
                 Ok::<_, i32>((sockets::here(socket).ok_or_else(last)?, nobody_has_all))
             })
             .ok_or(super::GONE)??;
         Ok((Self { busy, ipv6 }, here, nobody_has_all))
+    }
+
+    /// The one at `at`, an address of localhost, that this process made.
+    pub(super) fn at_localhost(way: Way, at: SocketAddr) -> Result<Self, i32> {
+        // Nothing keeps this process from having it itself.
+        let Way::Socket(socket) = way else {
+            return Err(super::GONE);
+        };
+        // SAFETY: the caller gives the socket away.
+        let busy = unsafe { Busy::of(socket) }.map_err(number_of)?;
+        busy.with(has_room);
+        let ipv6 = at.is_ipv6();
+        Ok(Self { busy, ipv6 })
     }
 
     /// Whether this one hears what is sent to a whole network. A socket at an address of the

@@ -1014,7 +1014,7 @@ pub fn run(program: &Kernel<'_>, test_words: &str) -> u32 {
         listening,
         localhost: (rules.clone())
             .map(|rules| dsx_kernel::localhost::Localhost::new(rules, host::opens())),
-        own_addresses: host::own_addresses(),
+        keeps: host::keeps(),
         first_files,
         // Its other processors may wait for ever for the one that is gone.
         on_fault: Some(|fault| {

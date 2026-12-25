@@ -285,6 +285,28 @@ void hosted_space_let_go(struct mm_struct *mm)
 }
 
 /*
+ * Lets go of the memory of a program that is ended for want of it. The kernel passes over such a
+ * program (MMF_OOM_SKIP) once its pages are out of its tables, and frees them only after that, all at
+ * once. Telling the host's process lies in between here, so another program of the same control group
+ * that asks for memory meanwhile finds none, and one more would be ended for it.
+ */
+static void free_first(struct mm_struct *mm)
+{
+	struct vm_area_struct *vma;
+	VMA_ITERATOR(vmi, mm, 0);
+
+	if (READ_ONCE(current->signal->oom_mm) != mm)
+		return;
+	mmap_read_lock(mm);
+	for_each_vma(vmi, vma)
+		if (vma_is_anonymous(vma) ||
+		    !(vma->vm_flags & (VM_SHARED | VM_HUGETLB | VM_PFNMAP)))
+			zap_page_range_single(vma, vma->vm_start, vma->vm_end - vma->vm_start,
+					      NULL);
+	mmap_read_unlock(mm);
+}
+
+/*
  * The last user of the address space is gone, and with this all that was mapped. A task that ends is
  * that user before its host thread is told (exit_thread()), and lets go of files between the two,
  * whose drivers may still ask the host of its process: so that thread needs the space for as long.
@@ -300,6 +322,7 @@ void __wrap_exit_mmap(struct mm_struct *mm);
 
 void __wrap_exit_mmap(struct mm_struct *mm)
 {
+	free_first(mm);
 	__real_exit_mmap(mm);
 	if (atomic_dec_and_test(&mm->context.needed))
 		space_over(mm);

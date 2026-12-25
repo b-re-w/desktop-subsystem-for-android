@@ -242,8 +242,9 @@ pub trait Spaces: Sync {
     /// `thread` may be any thread, also one that runs, and the process makes them whatever its threads
     /// do, on any thread's behalf. What is to be done with a socket is told once: with
     /// [`std::io::ErrorKind::BrokenPipe`] or [`std::io::ErrorKind::NotFound`] when the process is
-    /// gone, which is also what this fails with then.
-    fn sockets(&self, _thread: u64, _datagrams: bool) -> std::io::Result<crate::apart::Later> {
+    /// gone, which is also what this fails with then. Each time one is asked for, that says whether it
+    /// is for IPv6, whatever `kind` says of it.
+    fn sockets(&self, _thread: u64, _kind: SocketKind) -> std::io::Result<crate::apart::Later> {
         Err(std::io::ErrorKind::Unsupported.into())
     }
 

@@ -364,6 +364,9 @@ struct hosted_host {
 	 * Datagrams that leave the computer. datagram_open gets a socket as socket_connect does,
 	 * at the address `at`, and returns a number as for a connection, or a negative error
 	 * number. The host chooses the port when `at` has none. `wanted` is of HOSTED_DATAGRAM_*.
+	 * With HOSTED_DATAGRAM_SERVES a rule may say who reaches it at localhost (localhost): then
+	 * socket_user, socket_program and socket_listen are called for it once, in that order, and `at`
+	 * may be an address of localhost.
 	 * socket_here says its address, link_state says HOSTED_LINK_SPACE while the host takes datagrams, link_set and
 	 * link_close are as for a connection, and the same interrupt tells of news.
 	 *
@@ -1126,7 +1129,8 @@ struct hosted_host {
 	 * Whether a rule of the host's says which of the guest's servers its programs reach at localhost: 1
 	 * or 0. With 1 the kernel calls socket_bind, socket_user and socket_listen also for a socket that
 	 * listens at 127.0.0.1 or ::1 alone, one after the other. When one of them returns an error for such
-	 * a socket, it listens for the guest alone.
+	 * a socket, it listens for the guest alone. The same goes for a socket for datagrams whose program
+	 * chose the port, with datagram_open and HOSTED_DATAGRAM_SERVES in place of socket_bind.
 	 */
 	unsigned long localhost;
 	/*
@@ -1238,6 +1242,18 @@ struct hosted_host {
 	 * place.
 	 */
 	unsigned long (*lock_got)(const unsigned int *word);
+	/*
+	 * A socket of the host's for packets that the guest forwards for others: a container's, which has no
+	 * socket here. `what` is one of HOSTED_FORWARD_*: a TCP connection to `to`, or a socket that sends
+	 * datagrams or echo requests to any address of the kind `to` is. The process of the guest thread
+	 * `thread`, any one there is, makes it as for socket_connect. Nothing waits: the number is returned
+	 * at once, and link_state says HOSTED_LINK_MADE once the socket is there, or connected, and
+	 * HOSTED_LINK_ENDED without that when there is none, with link_error as for socket_connect. The number
+	 * is used as those of socket_connect, datagram_open and echo_open, with 0 for the thread of a call
+	 * that takes one. The socket is the kernel's process's from then on, whatever becomes of the process
+	 * that made it, until link_close. A negative error number at once where `to` is the host's own.
+	 */
+	long (*forward_open)(unsigned long thread, const struct hosted_address *to, unsigned long what);
 };
 
 #endif

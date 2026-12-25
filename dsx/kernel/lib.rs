@@ -100,6 +100,7 @@ mod poll;
 pub mod pressure;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod processors;
+mod ruled;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod shown;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]

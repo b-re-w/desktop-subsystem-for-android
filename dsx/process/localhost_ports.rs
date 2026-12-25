@@ -2,7 +2,7 @@
 //! it ([`dsx_protocol::kernel_memory::answer`]), and what the service hears of each port.
 
 use dsx_kernel::listens::{AtLocalhost, Listening};
-use dsx_kernel::localhost::{Every, Nothing, Owner, Rule, Rules};
+use dsx_kernel::localhost::{Every, Nothing, Owner, Protocol, Rule, Rules};
 use dsx_protocol::host_api::types::{ListeningPort, LocalhostPorts};
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
@@ -25,10 +25,13 @@ pub fn at_first(every: bool, service: bool) -> Option<Rules> {
 pub struct Given {
     open_by_default: bool,
     /// By the user and the port: the host's port, or `None` for one that is shut.
-    of_users: BTreeMap<(u32, u16), Option<u16>>,
+    of_users: BTreeMap<(u32, Port), Option<u16>>,
     /// The same by the control group, whatever the user.
-    of_groups: BTreeMap<String, BTreeMap<u16, Option<u16>>>,
+    of_groups: BTreeMap<String, BTreeMap<Port, Option<u16>>>,
 }
+
+/// Its number, and whether it is of UDP.
+type Port = (u16, bool);
 
 impl Given {
     /// What names no port that there is is left out.
@@ -42,6 +45,7 @@ impl Given {
             let Some(guests) = port(one.port) else {
                 continue;
             };
+            let guests = (guests, one.udp);
             let hosts = port(one.host_port).filter(|_| one.open);
             if one.group.is_empty() {
                 given.of_users.insert((one.uid, guests), hosts);
@@ -54,13 +58,13 @@ impl Given {
 }
 
 impl Rule for Given {
-    fn port(&self, owner: &Owner, at: SocketAddr) -> Option<u16> {
-        let port = at.port();
+    fn port(&self, owner: &Owner, protocol: Protocol, at: SocketAddr) -> Option<u16> {
+        let port = (at.port(), protocol == Protocol::Udp);
         (self.of_groups.get(&owner.group))
             .and_then(|ports| ports.get(&port))
             .or_else(|| self.of_users.get(&(owner.user, port)))
             .copied()
-            .unwrap_or_else(|| self.open_by_default.then_some(port))
+            .unwrap_or_else(|| self.open_by_default.then_some(at.port()))
     }
 }
 
@@ -79,6 +83,7 @@ pub fn told(one: Listening) -> ListeningPort {
         at_localhost: one.for_localhost,
         localhost_port: localhost_port.into(),
         localhost_taken,
+        udp: one.protocol == Protocol::Udp,
     }
 }
 
@@ -90,8 +95,19 @@ mod tests {
     use std::net::Ipv4Addr;
 
     fn asked(rule: &dyn Rule, user: u32, group: &str, port: u16) -> Option<u16> {
+        asked_of(rule, user, group, Protocol::Tcp, port)
+    }
+
+    fn asked_of(
+        rule: &dyn Rule,
+        user: u32,
+        group: &str,
+        protocol: Protocol,
+        port: u16,
+    ) -> Option<u16> {
         let group = group.to_owned();
-        rule.port(&Owner { user, group }, (Ipv4Addr::LOCALHOST, port).into())
+        let at = (Ipv4Addr::LOCALHOST, port).into();
+        rule.port(&Owner { user, group }, protocol, at)
     }
 
     fn port(uid: u32, group: &str, port: u32, open: bool, host_port: u32) -> LocalhostPort {
@@ -101,6 +117,24 @@ mod tests {
             port,
             open,
             host_port,
+            udp: false,
+        }
+    }
+
+    #[test]
+    fn x_fr7_a_port_of_udp_is_not_the_one_of_tcp() {
+        let udp = |port| LocalhostPort { udp: true, ..port };
+        let given = Given::new(LocalhostPorts {
+            open_by_default: false,
+            ports: vec![
+                port(10_123, "", 53, true, 53),
+                udp(port(0, "ubuntu", 53, true, 5353)),
+            ],
+        });
+        for (group, tcp, udp) in [("apps", Some(53), None), ("ubuntu", Some(53), Some(5353))] {
+            assert_eq!(asked(&given, 10_123, group, 53), tcp, "{group}");
+            let of_udp = asked_of(&given, 10_123, group, Protocol::Udp, 53);
+            assert_eq!(of_udp, udp, "{group}");
         }
     }
 
@@ -148,6 +182,7 @@ mod tests {
     fn fr28_the_service_hears_of_a_port_that_another_program_has() {
         let one = |localhost| Listening {
             port: 8080,
+            protocol: Protocol::Udp,
             user: 10_123,
             for_localhost: true,
             localhost,
@@ -164,6 +199,7 @@ mod tests {
             at_localhost: true,
             localhost_port: 0,
             localhost_taken: false,
+            udp: true,
         };
         assert_eq!(told(one(AtLocalhost::Not)), shut);
         let open = ListeningPort {

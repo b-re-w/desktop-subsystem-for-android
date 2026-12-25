@@ -2506,6 +2506,73 @@ static void pressure_beside_a_loop(void)
 	leave(ANSWER);
 }
 
+static void loops_for_ever(void)
+{
+	for (;;)
+		steps(1000);
+}
+
+/*
+ * A loop that asks the kernel for nothing runs no more than the share its cgroup may have, a fifth
+ * of a processor, whichever comes first: the share, the loop in the cgroup, or the loop.
+ */
+static void check_quotas(void)
+{
+	static const char *const orders[] = {
+		"a loop in a cgroup with a share", "a loop whose cgroup gets a share",
+		"a loop that comes to a cgroup with a share",
+	};
+	static const char share[] = "20000 100000", all[] = "max 100000";
+	word order, at, had, ran, held;
+
+	if (!has_file("/cg/cgroup.controllers") || !after(0, "cpu"))
+		return;
+	write_file("/cg/cgroup.subtree_control", "+cpu");
+	must(call(MKDIRAT, AT_CWD, (long)"/cg/q", 0700, 0, 0, 0), "a cgroup with a share");
+	for (order = 0; order < 3 && has_file("/cg/q/cpu.max"); order++) {
+		long loop;
+
+		write_file("/cg/q/cpu.max", order == 1 ? all : share);
+		loop = must(call(CLONE, SIGCHLD, 0, 0, 0, 0, 0), "fork");
+		if (!loop) {
+			timer(ITIMER_REAL, 30000000, 0);
+			if (order < 2)
+				write_file("/cg/q/cgroup.procs", "0");
+			loops_for_ever();
+		}
+		rest(200);
+		if (order == 1)
+			write_file("/cg/q/cpu.max", share);
+		if (order == 2) {
+			char pid[21];
+			word left = (word)loop;
+
+			pid[at = 20] = 0;
+			do {
+				pid[--at] = (char)('0' + left % 10);
+				left /= 10;
+			} while (left);
+			write_file("/cg/q/cgroup.procs", pid + at);
+		}
+		has_file("/cg/q/cpu.stat");
+		at = after(0, "usage_usec");
+		had = number(&at);
+		at = after(0, "nr_throttled");
+		held = number(&at);
+		rest(2000);
+		has_file("/cg/q/cpu.stat");
+		at = after(0, "usage_usec");
+		ran = number(&at) - had;
+		at = after(0, "nr_throttled");
+		held = number(&at) - held;
+		call(KILL, loop, SIGKILL, 0, 0, 0, 0);
+		must(call(WAIT4, loop, 0, 0, 0, 0, 0), "wait4");
+		if (ran < 100000 || ran > 600000 || !held)
+			told_wrong(orders[order], ran * 1000, 2 * SECOND);
+	}
+	remove_cgroup("/cg/q");
+}
+
 static void check_reads(void)
 {
 	if (alone) {
@@ -2528,6 +2595,7 @@ static void check_reads(void)
 	if (alone) {
 		/* All of the guest: nobody else is to work, and the first cgroup is there to ask. */
 		ends_with(child_that(pressure_beside_a_loop), ANSWER << 8, "the pressure beside a loop");
+		check_quotas();
 		remove_cgroup("/ca/a");
 		remove_cgroup("/cg/a");
 		must(call(UMOUNT, (long)"/ca", 0, 0, 0, 0, 0), "umount");

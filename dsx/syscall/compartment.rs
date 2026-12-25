@@ -1063,7 +1063,7 @@ impl Thread<'_> {
                     let hidden = ways.tables.hide(at);
                     ways.hidden.extend(hidden);
                     hid = true;
-                    self.compartment.host.forget_ways(&|| ())?;
+                    self.compartment.host.forget_ways()?;
                 }
                 left => break left,
             }

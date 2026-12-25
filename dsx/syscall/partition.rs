@@ -750,7 +750,7 @@ impl<H: Hypervisor> Compartment<H> {
         let mut ways = self.ways();
         self.take_up(&mut ways.given);
         if std::mem::take(&mut ways.stale) {
-            self.forget_ways(asked)?;
+            self.forget_ways_after(asked)?;
             ways.tables.forgotten();
             ways.blocks.forgotten();
         } else {
@@ -802,10 +802,14 @@ impl<H: Hypervisor> Compartment<H> {
     }
 
     /// Returns once no processor of the compartment remembers where its page tables led
-    /// before this call. A thread that runs its code leaves for it and goes on by itself. Calls
-    /// `asked` once each processor is told: one that a thread's code begins to run on after that
-    /// has forgotten.
-    pub fn forget_ways(&self, asked: &dyn Fn()) -> Result<(), Error> {
+    /// before this call. A thread that runs its code leaves for it and goes on by itself.
+    pub fn forget_ways(&self) -> Result<(), Error> {
+        self.forget_ways_after(&|| ())
+    }
+
+    /// As [`Compartment::forget_ways`], and calls `asked` once each processor is told. One that a
+    /// thread's code begins to run on after that has forgotten.
+    fn forget_ways_after(&self, asked: &dyn Fn()) -> Result<(), Error> {
         let told = self.forgets.fetch_add(1, Ordering::SeqCst) + 1;
         asked();
         let partition = self.partition();
