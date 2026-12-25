@@ -209,6 +209,6 @@ upstream=(
 
 "$cxx" -std=c++17 "${upstream[@]}" -I"$root/subsystems/dsa/guest/device_ports" -I"$include" -c \
     "$scratch/gfxstream/guest/OpenglSystemCommon/HvSocketStream.cpp" -o "$out/HvSocketStream.o"
-"$cxx" -std=c++17 -Wall -Wextra -Werror "${upstream[@]}" \
+"$cxx" -std=c++17 -Wall -Wextra -Werror -pthread "${upstream[@]}" -I"$include" \
     "$here/hvsocket_stream_test.cpp" "$out/HvSocketStream.o" -o "$out/hvsocket_stream_test"
 "$out/hvsocket_stream_test"
