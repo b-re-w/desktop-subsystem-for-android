@@ -490,7 +490,7 @@ aapt2 from the Android SDK's build-tools for the system screen overlays.
   certificates from `/apex/com.android.conscrypt/cacerts` and `/system/etc/security/cacerts`,
   which are read only. `dsa-cacerts.rc` makes the tmpfs folder `/dev/dsa_cacerts` at
   post-fs-data and has `dsa-channeld --cacerts-setup` copy both folders into it while init goes
-  on. At load-bpf-programs, before the zygote starts, it waits for the copy to be done and binds
+  on. At dsa-before-zygote, right before the zygote starts, it waits for the copy to be done and binds
   each over the original, so every app's mount namespace has them.
   The daemon then writes each root the host sends there, named as Android names its own
   (`<subject hash>.<n>`), and takes away those the host no longer names, or all of them when

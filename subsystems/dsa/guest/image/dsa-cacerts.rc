@@ -17,8 +17,8 @@
 # it, so a copy that failed is not there and its bind fails, leaving Android's folder in use.
 #
 # The copy is some hundred files and takes about 0.2 seconds, in which nothing else waits for it, so
-# it is started at post-fs-data and waited for at load-bpf-programs, the trigger init runs after
-# every action of post-fs-data and before zygote-start.
+# it is started at post-fs-data and waited for at dsa-before-zygote, the trigger make-image.py puts
+# into init.rc's late-init right before zygote-start.
 #
 # The wait ends in every case. init says "running" once the service has started and "stopped" once
 # it has ended, whether or not it could copy; a service init cannot start at all (no program, no
@@ -37,7 +37,7 @@ on post-fs-data
     setprop init.svc.dsa_cacerts_setup stopped
     start dsa_cacerts_setup
 
-on load-bpf-programs
+on dsa-before-zygote
     wait_for_prop init.svc.dsa_cacerts_setup stopped
     mount none /dev/dsa_cacerts/conscrypt /apex/com.android.conscrypt/cacerts bind
     mount none /dev/dsa_cacerts/system /system/etc/security/cacerts bind

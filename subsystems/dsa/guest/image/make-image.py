@@ -5621,6 +5621,97 @@ def with_widevine_early(init_rc, fragment=None):
     return "\n".join(spliced) + "\n"
 
 
+# The trigger of what must be in place before the first zygote (dsa-cacerts.rc).
+BEFORE_ZYGOTE = "dsa-before-zygote"
+# How far the start is with the network's BPF programs, which init loads beside the zygote's preload
+# when the framework's libandroid_runtime has system_server wait for them: init says "loading"
+# from the first stage on and "loaded" once they are in place and netd is started.
+NETWORK_PROGRAMS_PROPERTY = "vendor.dsa.network_programs"
+NETWORK_PROGRAMS_PROPERTY_CONTEXT = (f"{NETWORK_PROGRAMS_PROPERTY} u:object_r:dsa_network_programs_prop:s0 "
+                                     "exact enum loading loaded")
+NETWORK_PROGRAMS_TRIGGER = "dsa-network-programs"
+NETWORK_PROGRAMS_LOADS = ["trigger load-bpf-programs", "trigger bpf-progs-loaded"]
+NETWORK_PROGRAMS_RC = f"""
+# DSA: late-init loads the network's BPF programs beside the zygote's preload, and system_server
+# waits for this property, which init sets in a stage before the zygote's.
+on early-init
+    setprop {NETWORK_PROGRAMS_PROPERTY} loading
+
+on {NETWORK_PROGRAMS_TRIGGER}
+    setprop {NETWORK_PROGRAMS_PROPERTY} loaded
+"""
+
+
+def waits_for_network_programs(runtime):
+    """Whether a libandroid_runtime has the system_server it forks wait for the network's BPF
+    programs: the framework build's names the property, the published build's does not."""
+    return runtime is not None and NETWORK_PROGRAMS_PROPERTY.encode() + b"\0" in runtime
+
+
+def with_zygote_first(init_rc, programs_later):
+    """The system's init.rc with a trigger of DSA's right before zygote-start in late-init. With
+    `programs_later`, late-init also starts the zygote before it loads the network's BPF programs
+    and starts netd: init waits for each program that does so, 1.3 seconds in all on the kernel
+    process, and nothing the zygote does needs them. Android 16 starts netd in a second trigger
+    (bpf-progs-loaded), Android 17 in the same one; both keep their order. An init.rc that has the
+    trigger already is returned as it is."""
+    lines = init_rc.splitlines()
+    if f"trigger {BEFORE_ZYGOTE}" in [line.strip() for line in lines]:
+        return init_rc
+    start = next((i for i, line in enumerate(lines) if line.strip() == "on late-init"), None)
+    if start is None:
+        raise ValueError("init.rc has no late-init, so nothing can be put before the zygote's start")
+    end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith(("on ", "service ", "import "))),
+               len(lines))
+    late = lines[start:end]
+    at = next((i for i, line in enumerate(late) if line.strip() == "trigger zygote-start"), None)
+    if at is None:
+        raise ValueError("init.rc's late-init does not start the zygote")
+    after = []
+    if programs_later:
+        after = [line for line in late[:at] if line.strip() in NETWORK_PROGRAMS_LOADS]
+        if not after:
+            raise ValueError("init.rc's late-init does not load the network's BPF programs before the zygote")
+        after.append(f"    trigger {NETWORK_PROGRAMS_TRIGGER}")
+    before = [line for line in late[:at] if line not in after]
+    late = before + [f"    trigger {BEFORE_ZYGOTE}", late[at]] + after + late[at + 1:]
+    text = "\n".join(lines[:start] + late + lines[end:]) + "\n"
+    return text + NETWORK_PROGRAMS_RC if programs_later else text
+
+
+def zygote_first_problems(names, read):
+    """What an image that loads the network's BPF programs after it starts the zygote lacks for
+    system_server to wait for them."""
+    if INIT_RC not in names:
+        return []
+    sections = rc_sections(read(INIT_RC).decode(errors="replace"))
+    late = [command for trigger, commands in sections if trigger == "on late-init" for command in commands]
+    loads = [late.index(command) for command in NETWORK_PROGRAMS_LOADS if command in late]
+    if "trigger zygote-start" not in late or not loads or max(loads) < late.index("trigger zygote-start"):
+        return []
+    problems = []
+    told = f"trigger {NETWORK_PROGRAMS_TRIGGER}"
+    if told not in late or late.index(told) < max(loads):
+        problems.append(f"init.rc never says the network's BPF programs are loaded ({NETWORK_PROGRAMS_TRIGGER} after "
+                        "them in late-init), so system_server waits for ever")
+    for trigger, value in [("on early-init", "loading"), (f"on {NETWORK_PROGRAMS_TRIGGER}", "loaded")]:
+        line = f"setprop {NETWORK_PROGRAMS_PROPERTY} {value}"
+        if not any(t == trigger and line in commands for t, commands in sections):
+            problems.append(f"init.rc lacks \"{line}\" at {trigger[3:]}")
+    runtime = "SYSTEM/lib64/libandroid_runtime.so"
+    if not waits_for_network_programs(read(runtime) if runtime in names else None):
+        problems.append("init.rc starts the zygote before the network's BPF programs, but libandroid_runtime does "
+                        "not have system_server wait for them")
+    policy = "SYSTEM/etc/selinux/plat_sepolicy.cil"
+    rule = "(allow system_server dsa_network_programs_prop (file (read open getattr map)))"
+    if policy in names and rule not in read(policy).decode(errors="replace"):
+        problems.append(f"the SELinux policy lacks {rule}, so system_server cannot see the programs are loading")
+    if (VENDOR_PROPERTY_CONTEXTS in names
+            and NETWORK_PROGRAMS_PROPERTY_CONTEXT not in read(VENDOR_PROPERTY_CONTEXTS).decode().splitlines()):
+        problems.append(f"vendor_property_contexts does not give {NETWORK_PROGRAMS_PROPERTY} its type")
+    return problems
+
+
 def early_mounts_vold_unmounts(sections):
     """The mounts that the init script sections `sections` (as rc_sections gives them, all run
     before vold starts) make under /mnt where vold, when it starts, force-unmounts them: it is
@@ -6042,7 +6133,7 @@ CACERTS_SCRIPT = [
     f"    mkdir {CACERTS_DIR} 0755 system system",
     "    setprop init.svc.dsa_cacerts_setup stopped",
     "    start dsa_cacerts_setup",
-    "on load-bpf-programs",
+    "on dsa-before-zygote",
     "    wait_for_prop init.svc.dsa_cacerts_setup stopped",
     f"    mount none {CACERTS_DIR}/conscrypt /apex/com.android.conscrypt/cacerts bind",
     f"    mount none {CACERTS_DIR}/system /system/etc/security/cacerts bind",
@@ -7273,7 +7364,8 @@ def update_vendor_property_contexts(text):
     if not any(line.split()[:1] == [PRINT_DOCUMENTS_PROPERTY] for line in lines):
         lines.append(PRINT_DOCUMENTS_PROPERTY_CONTEXT)
     for name, context in {**GAPPS_COMPILE_PROPERTY_CONTEXTS, **APP_MEMORY_PROPERTY_CONTEXTS,
-                          **ADB_KEY_PROPERTY_CONTEXTS}.items():
+                          **ADB_KEY_PROPERTY_CONTEXTS,
+                          NETWORK_PROGRAMS_PROPERTY: NETWORK_PROGRAMS_PROPERTY_CONTEXT}.items():
         if not any(line.split()[:1] == [name] for line in lines):
             lines.append(context)
     return "\n".join(lines) + "\n"
@@ -7440,6 +7532,7 @@ ARM_TRANSLATION_POLICY = HERE / "sepolicy/arm-translation.cil"
 GAPPS_POLICY = HERE / "sepolicy/gapps.cil"
 APP_MEMORY_POLICY = HERE / APP_MEMORY_POLICY_FILE
 ADDONS_POLICY = HERE / "sepolicy/addons.cil"
+NETWORK_PROGRAMS_POLICY = HERE / "sepolicy/network-programs.cil"
 WIDEVINE_POLICY = HERE / "sepolicy/widevine.cil"
 WIDEVINE_HAL_POLICY = HERE / "sepolicy/widevine-hal.cil"
 GPU_RESET_POLICY = HERE / "sepolicy/gpu-reset.cil"
@@ -7685,9 +7778,9 @@ def cacerts_problems(names, read):
         problems += endless_waits(CACERTS_RC, rc_sections("\n".join(script)))
         if INIT_RC in names:
             late = dict(rc_sections(read(INIT_RC).decode(errors="replace"))).get("on late-init", [])
-            order = [f"trigger {name}" for name in ("post-fs-data", "load-bpf-programs", "zygote-start")]
+            order = [f"trigger {name}" for name in ("post-fs-data", BEFORE_ZYGOTE, "zygote-start")]
             if [command for command in late if command in order] != order:
-                problems.append(f"{INIT_RC} does not run post-fs-data, load-bpf-programs and zygote-start in that "
+                problems.append(f"{INIT_RC} does not run post-fs-data, {BEFORE_ZYGOTE} and zygote-start in that "
                                 f"order, which {CACERTS_RC} counts on to bind the copies before the zygote starts")
     contexts = (read("VENDOR/etc/selinux/vendor_file_contexts").decode().splitlines()
                 if "VENDOR/etc/selinux/vendor_file_contexts" in names else [])
@@ -8198,6 +8291,8 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
             plat_patched += "\n" + APP_MEMORY_POLICY.read_text()
             # init mounting the user's add-on disk, which those images are on.
             plat_patched += "\n" + ADDONS_POLICY.read_text()
+            # system_server waiting for the network's BPF programs.
+            plat_patched += "\n" + NETWORK_PROGRAMS_POLICY.read_text()
             # init laying a user's Widevine module over /vendor/apex, and its service's types
             # where the vendor policy has none.
             plat_patched += "\n" + WIDEVINE_POLICY.read_text()
@@ -8536,7 +8631,11 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
                 data = with_ext4_payload(data, name, otatools, Path(dest).parent)
             if name == INIT_RC:
                 # The Widevine module's image, laid over /vendor/apex before apexd-bootstrap.
-                data = with_widevine_early(data.decode()).encode()
+                data = with_widevine_early(data.decode())
+                # The zygote starts before the network's BPF programs are loaded, where the
+                # framework's system_server waits for them.
+                data = with_zygote_first(
+                    data, waits_for_network_programs((framework or {}).get(HOST_MEMORY_FRAMEWORK_FILE))).encode()
             info.compress_type = zipfile.ZIP_STORED
             zout.writestr(info, data)
         zout.writestr(PREBUILT_OAT_RECORD, json.dumps(prebuilt, indent=2, sort_keys=True) + "\n")

@@ -9484,7 +9484,75 @@ on init
 
 on post-fs-data
     exec_start apexd
+
+on late-init
+    trigger late-fs
+
+    # Now we can mount /data.
+    trigger post-fs-data
+
+    # Should be before netd, but after apex, properties and logging is available.
+    trigger load-bpf-programs
+
+    # Now we can start zygote.
+    trigger zygote-start
+
+    trigger early-boot
+    trigger boot
 """
+
+    def test_nfr4_the_zygote_starts_beside_the_networks_programs(self):
+        android_16 = self.ANDROID_17_INIT_RC.replace(
+            "    trigger load-bpf-programs\n", "    trigger load-bpf-programs\n    trigger bpf-progs-loaded\n")
+        loads = {"17": ["trigger load-bpf-programs"],
+                 "16": ["trigger load-bpf-programs", "trigger bpf-progs-loaded"]}
+        for android, init_rc in {"17": self.ANDROID_17_INIT_RC, "16": android_16}.items():
+            with self.subTest(android=android):
+                before = make_image.rc_sections(init_rc)
+                sections = make_image.rc_sections(make_image.with_zygote_first(init_rc, True))
+                late = next(commands for trigger, commands in sections if trigger == "on late-init")
+                self.assertEqual(late, ["trigger late-fs", "trigger post-fs-data", "trigger dsa-before-zygote",
+                                        "trigger zygote-start", *loads[android], "trigger dsa-network-programs",
+                                        "trigger early-boot", "trigger boot"])
+                # Everything else is as it was, and the two sections that say how far it is follow.
+                same = [s for s in sections[:len(before)] if s[0] != "on late-init"]
+                self.assertEqual(same, [s for s in before if s[0] != "on late-init"])
+                self.assertEqual(sections[len(before):], [
+                    ("on early-init", ["setprop vendor.dsa.network_programs loading"]),
+                    ("on dsa-network-programs", ["setprop vendor.dsa.network_programs loaded"])])
+                # A libandroid_runtime without the wait: the programs come first, as Android has it.
+                late = dict(make_image.rc_sections(make_image.with_zygote_first(init_rc, False)))["on late-init"]
+                self.assertEqual(late, ["trigger late-fs", "trigger post-fs-data", *loads[android],
+                                        "trigger dsa-before-zygote", "trigger zygote-start",
+                                        "trigger early-boot", "trigger boot"])
+                once = make_image.with_zygote_first(init_rc, True)
+                self.assertEqual(make_image.with_zygote_first(once, True), once)
+        self.assertTrue(make_image.waits_for_network_programs(b"\0vendor.dsa.network_programs\0loading\0"))
+        self.assertFalse(make_image.waits_for_network_programs(b"\0loading\0"))
+        self.assertFalse(make_image.waits_for_network_programs(None))
+        with self.assertRaises(ValueError):
+            make_image.with_zygote_first("on late-init\n    trigger boot\n", True)
+
+    def test_nfr5_no_zygote_starts_before_the_networks_programs_without_the_wait(self):
+        policy = make_image.NETWORK_PROGRAMS_POLICY.read_bytes()
+        files = {
+            make_image.INIT_RC: make_image.with_zygote_first(self.ANDROID_17_INIT_RC, True).encode(),
+            "SYSTEM/lib64/libandroid_runtime.so": b"\0vendor.dsa.network_programs\0",
+            "SYSTEM/etc/selinux/plat_sepolicy.cil": policy,
+            make_image.VENDOR_PROPERTY_CONTEXTS: make_image.update_vendor_property_contexts("").encode(),
+        }
+        problems = lambda changed: make_image.zygote_first_problems(list(changed), changed.__getitem__)  # noqa: E731
+        self.assertEqual(problems(files), [])
+        for name, data in [("SYSTEM/lib64/libandroid_runtime.so", b"published"),
+                           ("SYSTEM/etc/selinux/plat_sepolicy.cil", b"(type a)"),
+                           (make_image.VENDOR_PROPERTY_CONTEXTS, b"\n"),
+                           (make_image.INIT_RC, files[make_image.INIT_RC].replace(
+                               b"    trigger dsa-network-programs\n", b"")),
+                           (make_image.INIT_RC, files[make_image.INIT_RC].replace(
+                               b"    setprop vendor.dsa.network_programs loaded\n", b""))]:
+            self.assertEqual(len(problems(dict(files, **{name: data}))), 1, (name, problems(dict(files, **{name: data}))))
+        # The published build's order needs none of it.
+        self.assertEqual(problems({make_image.INIT_RC: self.ANDROID_17_INIT_RC.encode()}), [])
 
     def test_fr37_widevine_is_laid_over_vendor_apex_only_when_the_host_says_it_is_installed(self):
         rc = make_image.WIDEVINE_EARLY_RC.read_text()
@@ -9632,7 +9700,8 @@ on post-fs-data
     def test_fr37_the_image_splices_widevine_into_init_rc(self):
         with tempfile.TemporaryDirectory() as tmp, self._modify(Path(tmp)) as archive:
             init_rc = archive.read(make_image.INIT_RC).decode()
-        self.assertEqual(init_rc, make_image.with_widevine_early(self.ANDROID_17_INIT_RC))
+        self.assertEqual(init_rc, make_image.with_zygote_first(
+            make_image.with_widevine_early(self.ANDROID_17_INIT_RC), False))
         self.assertIn(make_image.WIDEVINE_OVERLAY, init_rc)
 
     def test_fr37_the_image_carries_widevines_policy_ahead_of_any_install(self):
@@ -11935,7 +12004,7 @@ class HostCertificatesImageTests(KeyMintKeyImageTests):
         # init goes on while the certificates are copied, and waits for the copy, which ends in
         # "stopped" whatever came of it, before either bind, so the binds find whole folders.
         early = self._block(script, "on post-fs-data\n")
-        late = self._block(script, "on load-bpf-programs\n")
+        late = self._block(script, "on dsa-before-zygote\n")
         self.assertEqual(early + late, [line.strip() for line in make_image.CACERTS_SCRIPT])
         self.assertEqual(early[-1], "start dsa_cacerts_setup")
         self.assertNotIn("exec_start", script)
@@ -11965,9 +12034,9 @@ class HostCertificatesImageTests(KeyMintKeyImageTests):
             files = {name: archive.read(name) for name in archive.namelist()}
         for android, late_init in self.LATE_INIT_BY_ANDROID.items():
             with self.subTest(android=android):
-                files[make_image.INIT_RC] = late_init.encode()
+                files[make_image.INIT_RC] = make_image.with_zygote_first(late_init, True).encode()
                 self.assertEqual(make_image.cacerts_problems(list(files), files.__getitem__), [])
-                files[make_image.INIT_RC] = late_init.replace("    trigger load-bpf-programs\n", "").encode()
+                files[make_image.INIT_RC] = late_init.encode()
                 self.assertTrue(any("in that order" in p for p in
                                     make_image.cacerts_problems(list(files), files.__getitem__)))
 
