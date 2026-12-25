@@ -2058,6 +2058,9 @@ Per un'app che non dichiara di gestirlo, Android ricrea la schermata mantenendon
   <data name="Network_PortNoApp" xml:space="preserve">
     <value>Non si sa di quale app si tratti, quindi la sua porta non può essere aperta.</value>
   </data>
+  <data name="Network_PortShared" xml:space="preserve">
+    <value>L'interruttore vale per tutte queste app, perché condividono lo stesso utente Android.</value>
+  </data>
   <data name="NetworkPortField.Text" xml:space="preserve">
     <value>Porta su localhost</value>
   </data>

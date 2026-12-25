@@ -2058,6 +2058,9 @@ Handhabt eine App das nicht selbst, baut Android ihren Bildschirm neu auf und be
   <data name="Network_PortNoApp" xml:space="preserve">
     <value>Es ist nicht bekannt, welche App das ist, daher kann ihr Port nicht geöffnet werden.</value>
   </data>
+  <data name="Network_PortShared" xml:space="preserve">
+    <value>Der Schalter gilt für alle diese Apps, da sie sich einen Android-Benutzer teilen.</value>
+  </data>
   <data name="NetworkPortField.Text" xml:space="preserve">
     <value>Port unter localhost</value>
   </data>

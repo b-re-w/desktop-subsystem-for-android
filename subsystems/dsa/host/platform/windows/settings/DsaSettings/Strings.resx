@@ -2058,6 +2058,9 @@ For an app that does not say it handles this, Android recreates its screen and k
   <data name="Network_PortNoApp" xml:space="preserve">
     <value>It is not known which app this is, so its port cannot be opened.</value>
   </data>
+  <data name="Network_PortShared" xml:space="preserve">
+    <value>The switch is for all of these apps, as they share one Android user.</value>
+  </data>
   <data name="NetworkPortField.Text" xml:space="preserve">
     <value>Port at localhost</value>
   </data>

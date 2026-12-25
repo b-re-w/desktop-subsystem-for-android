@@ -148,7 +148,7 @@ public final class DsaService {
             port: json["port"].number?.intValue ?? 0, owner: json.string("owner"), name: json.string("name"),
             listening: json.bool("listening"), open: json.bool("open"),
             hostPort: json["host_port"].number?.intValue ?? 0, taken: json.bool("taken"),
-            changeable: json.bool("changeable"))
+            changeable: json.bool("changeable"), shared: json.bool("shared"))
     }
 
     public func settings() async throws -> SettingsInfo { DsaService.readSettings(try await runJson(["settings"])) }

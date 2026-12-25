@@ -2058,6 +2058,9 @@ Với ứng dụng không cho biết tự xử lý việc này, Android tạo l�
   <data name="Network_PortNoApp" xml:space="preserve">
     <value>Không xác định được đây là ứng dụng nào nên không thể mở cổng của nó.</value>
   </data>
+  <data name="Network_PortShared" xml:space="preserve">
+    <value>Công tắc áp dụng cho tất cả các ứng dụng này vì chúng dùng chung một người dùng Android.</value>
+  </data>
   <data name="NetworkPortField.Text" xml:space="preserve">
     <value>Cổng tại localhost</value>
   </data>

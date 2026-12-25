@@ -3890,6 +3890,7 @@ pub fn network_json(network: Option<&NetworkStatus>) -> Value {
                 "open": it.open,
                 "host_port": it.host_port,
                 "taken": it.taken,
+                "shared": it.shared,
                 "changeable": it.changeable,
             })).collect::<Vec<_>>(),
         }),

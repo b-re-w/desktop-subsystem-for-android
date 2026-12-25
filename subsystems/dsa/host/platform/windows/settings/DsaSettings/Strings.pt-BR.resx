@@ -2058,6 +2058,9 @@ Para um app que não diz tratar isso, o Android recria a tela e mantém o estado
   <data name="Network_PortNoApp" xml:space="preserve">
     <value>Não se sabe qual app é este, então a porta dele não pode ser aberta.</value>
   </data>
+  <data name="Network_PortShared" xml:space="preserve">
+    <value>A chave vale para todos estes apps, pois eles compartilham um mesmo usuário do Android.</value>
+  </data>
   <data name="NetworkPortField.Text" xml:space="preserve">
     <value>Porta em localhost</value>
   </data>

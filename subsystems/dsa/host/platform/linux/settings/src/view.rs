@@ -1542,8 +1542,17 @@ pub fn port_title(port: &Port) -> String {
     trf("{0}, port {1}", &[name, &port.port.to_string()])
 }
 
-/// Where the port is reached, or why it is not.
+/// Where the port is reached, or why it is not, and whether the switch is for several apps.
 pub fn port_state(port: &Port) -> String {
+    let state = port_reached(port);
+    if port.changeable && port.shared {
+        let all = tr("The switch is for all of these apps, as they share one Android user.");
+        return format!("{state}\n{all}");
+    }
+    state
+}
+
+fn port_reached(port: &Port) -> String {
     let at = format!("localhost:{}", port.host_port);
     if !port.changeable && port.owner.is_empty() {
         tr("It is not known which app this is, so its port cannot be opened.")

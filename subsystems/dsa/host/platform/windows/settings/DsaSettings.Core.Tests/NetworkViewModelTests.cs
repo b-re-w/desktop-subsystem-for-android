@@ -94,11 +94,11 @@ public class NetworkViewModelTests
     }
 
     private static string Port(int port, string owner = "com.example.notes", string name = "Notes", bool listening = true,
-        bool open = false, int hostPort = 0, bool taken = false, bool changeable = true)
+        bool open = false, int hostPort = 0, bool taken = false, bool changeable = true, bool shared = false)
     {
         string Is(bool value) => value ? "true" : "false";
         return $"{{\"port\":{port},\"owner\":\"{owner}\",\"name\":\"{name}\",\"listening\":{Is(listening)},\"open\":{Is(open)}," +
-            $"\"host_port\":{(hostPort == 0 ? port : hostPort)},\"taken\":{Is(taken)},\"changeable\":{Is(changeable)}}}";
+            $"\"host_port\":{(hostPort == 0 ? port : hostPort)},\"taken\":{Is(taken)},\"changeable\":{Is(changeable)},\"shared\":{Is(shared)}}}";
     }
 
     private static string WithPorts(params string[] ports) =>
@@ -113,16 +113,17 @@ public class NetworkViewModelTests
             Port(8082, open: true, hostPort: 9090, taken: true),
             Port(8083, open: true, listening: false),
             Port(8084, changeable: false),
-            Port(8085, owner: "", name: "", changeable: false)))), new KeyText());
+            Port(8085, owner: "", name: "", changeable: false),
+            Port(8086, name: "One, Two", shared: true)))), new KeyText());
         await vm.LoadAsync();
         Assert.True(vm.ShowsNetworkPorts);
         Assert.False(vm.HasNoNetworkPorts);
         Assert.Equal(new[]
         {
             "Network_PortClosed", "Network_PortOpen", "Network_PortTaken", "Network_PortWaiting", "Network_PortElsewhere",
-            "Network_PortNoApp",
+            "Network_PortNoApp", "Network_PortClosed\nNetwork_PortShared",
         }, vm.NetworkPorts.Select(row => row.StateText));
-        Assert.Equal(new[] { true, true, true, true, false, false }, vm.NetworkPorts.Select(row => row.Changeable));
+        Assert.Equal(new[] { true, true, true, true, false, false, true }, vm.NetworkPorts.Select(row => row.Changeable));
         Assert.Equal("9090", vm.NetworkPorts[2].HostPort);
 
         var none = await OnNetwork(HostNetwork("wifi", "", ""));
@@ -195,7 +196,7 @@ public class NetworkViewModelTests
             "Network_ModeUnknown", "NetworkDnsCard.Header", "NetworkPortsCard.Header", "Network_None",
             "NetworkPortsNote.Text", "NetworkPortsEmpty.Text", "Network_PortTitle", "Network_PortUnknownApp",
             "Network_PortOpen", "Network_PortClosed", "Network_PortTaken", "Network_PortWaiting",
-            "Network_PortElsewhere", "Network_PortNoApp", "NetworkPortField.Text",
+            "Network_PortElsewhere", "Network_PortNoApp", "Network_PortShared", "NetworkPortField.Text",
         })
         {
             Assert.Contains(key, names);

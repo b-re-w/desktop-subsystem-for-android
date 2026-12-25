@@ -151,11 +151,13 @@ public struct PortInfo: Equatable, Sendable, Identifiable {
     public var taken: Bool
     /// Whether the user can open and close it.
     public var changeable: Bool
+    /// Whether several apps, all named, have it together.
+    public var shared: Bool
 
     public var id: String { "\(owner):\(port)" }
 
     public init(port: Int, owner: String, name: String, listening: Bool, open: Bool, hostPort: Int, taken: Bool,
-                changeable: Bool) {
+                changeable: Bool, shared: Bool) {
         self.port = port
         self.owner = owner
         self.name = name
@@ -164,6 +166,7 @@ public struct PortInfo: Equatable, Sendable, Identifiable {
         self.hostPort = hostPort
         self.taken = taken
         self.changeable = changeable
+        self.shared = shared
     }
 }
 

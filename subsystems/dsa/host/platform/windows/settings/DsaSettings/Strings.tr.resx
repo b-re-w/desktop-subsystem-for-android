@@ -2058,6 +2058,9 @@ Bunu işlediğini belirtmeyen bir uygulamada Android ekranı durumu koruyarak ye
   <data name="Network_PortNoApp" xml:space="preserve">
     <value>Hangi uygulama olduğu bilinmiyor, bu yüzden bağlantı noktası açılamaz.</value>
   </data>
+  <data name="Network_PortShared" xml:space="preserve">
+    <value>Bu uygulamalar tek bir Android kullanıcısını paylaştığından anahtar hepsi için geçerlidir.</value>
+  </data>
   <data name="NetworkPortField.Text" xml:space="preserve">
     <value>localhost bağlantı noktası</value>
   </data>

@@ -9527,6 +9527,95 @@
         }
       }
     },
+    "Network_PortShared": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Schalter gilt für alle diese Apps, da sie sich einen Android-Benutzer teilen."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The switch is for all of these apps, as they share one Android user."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El interruptor vale para todas estas aplicaciones, ya que comparten un mismo usuario de Android."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "L'interrupteur vaut pour toutes ces applications, car elles partagent un même utilisateur Android."
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sakelar ini berlaku untuk semua aplikasi ini karena berbagi satu pengguna Android."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "L'interruttore vale per tutte queste app, perché condividono lo stesso utente Android."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "これらのアプリは 1 つの Android ユーザーを共有しているため、スイッチはすべてのアプリに適用されます。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 앱들은 하나의 Android 사용자를 함께 쓰므로 스위치가 모든 앱에 적용됩니다."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A chave vale para todos estes apps, pois eles compartilham um mesmo usuário do Android."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Переключатель действует для всех этих приложений, так как у них общий пользователь Android."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bu uygulamalar tek bir Android kullanıcısını paylaştığından anahtar hepsi için geçerlidir."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Công tắc áp dụng cho tất cả các ứng dụng này vì chúng dùng chung một người dùng Android."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这些应用共用一个 Android 用户，因此开关对所有这些应用生效。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "這些應用程式共用一個 Android 使用者，因此開關會套用到所有這些應用程式。"
+          }
+        }
+      }
+    },
     "NetworkPortField.Text": {
       "extractionState": "manual",
       "localizations": {

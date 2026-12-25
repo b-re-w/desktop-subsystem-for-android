@@ -1095,6 +1095,9 @@ msgstr "アプリが localhost で待ち受けていないため、このポー�
 msgid "It is not known which app this is, so its port cannot be opened."
 msgstr "どのアプリか分からないため、このポートは開けません。"
 
+msgid "The switch is for all of these apps, as they share one Android user."
+msgstr "これらのアプリは 1 つの Android ユーザーを共有しているため、スイッチはすべてのアプリに適用されます。"
+
 msgid "Port at localhost"
 msgstr "localhost のポート"
 

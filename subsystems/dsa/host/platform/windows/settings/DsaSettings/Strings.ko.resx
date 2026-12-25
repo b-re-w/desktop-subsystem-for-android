@@ -2058,6 +2058,9 @@ Android를 다음에 시작할 때부터 적용됩니다.</value>
   <data name="Network_PortNoApp" xml:space="preserve">
     <value>어느 앱인지 알 수 없어 포트를 열 수 없습니다.</value>
   </data>
+  <data name="Network_PortShared" xml:space="preserve">
+    <value>이 앱들은 하나의 Android 사용자를 함께 쓰므로 스위치가 모든 앱에 적용됩니다.</value>
+  </data>
   <data name="NetworkPortField.Text" xml:space="preserve">
     <value>localhost의 포트</value>
   </data>

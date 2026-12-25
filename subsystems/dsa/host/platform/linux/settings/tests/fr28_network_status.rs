@@ -63,6 +63,7 @@ fn fr28_the_network_page_lists_each_port_with_its_app_and_says_where_it_is_reach
             8085,
             json!({ "changeable": false, "owner": "", "name": "" }),
         ),
+        port(8086, json!({ "name": "One, Two", "shared": true })),
     ];
     let shown = network(json!({ "mode": "host", "connection": "wifi", "ports": ports }));
     assert!(view::shows_ports(shown.as_ref()));
@@ -77,6 +78,7 @@ fn fr28_the_network_page_lists_each_port_with_its_app_and_says_where_it_is_reach
             "Opens at localhost:8083 when the app listens again",
             "The app does not listen at localhost, so this port cannot be opened.",
             "It is not known which app this is, so its port cannot be opened.",
+            "Closed\nThe switch is for all of these apps, as they share one Android user.",
         ]
     );
     assert_eq!(view::port_title(&shown.ports[0]), "Notes, port 8080");
@@ -143,6 +145,7 @@ fn fr28_the_network_texts_are_translated() {
             "Opens at {0} when the app listens again",
             "The app does not listen at localhost, so this port cannot be opened.",
             "It is not known which app this is, so its port cannot be opened.",
+            "The switch is for all of these apps, as they share one Android user.",
             "Port at localhost",
             "Ethernet",
             "Wi-Fi",
