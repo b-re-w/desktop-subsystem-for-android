@@ -220,6 +220,10 @@ pub trait AndroidUser: Send + Sync {
     /// now on, and tries again those whose port another program of the host had. What cannot
     /// open a port would leave the user's switch without effect, so this has no default.
     fn set_localhost_ports(&self, choices: dsx_api::guest_ports::Choices);
+
+    /// Who makes the programs of this Android's apps, on a host whose apps have programs of their
+    /// own ([`crate::app_programs`]).
+    fn app_programs(&self) -> Option<std::sync::Arc<dyn crate::app_programs::AppPrograms>>;
     /// Has `forget` told the packages of the choices whose apps are not installed any more, each
     /// time this Android finds some.
     fn forget_localhost_ports_by(&self, forget: crate::localhost_ports::ForgetPorts);
@@ -243,6 +247,10 @@ struct NoAndroid;
 impl AndroidUser for NoAndroid {
     // It has no apps, so there are no ports and none is ever forgotten.
     fn set_localhost_ports(&self, _: dsx_api::guest_ports::Choices) {}
+
+    fn app_programs(&self) -> Option<std::sync::Arc<dyn crate::app_programs::AppPrograms>> {
+        None
+    }
     fn forget_localhost_ports_by(&self, _: crate::localhost_ports::ForgetPorts) {}
     fn running_boot(&self) -> Option<u64> {
         None
@@ -502,6 +510,10 @@ impl AndroidUser for Session {
     fn gapps(&self) -> Option<GuestGapps> {
         Session::gapps(self).ok()
     }
+    fn app_programs(&self) -> Option<std::sync::Arc<dyn crate::app_programs::AppPrograms>> {
+        Session::app_programs(self)
+    }
+
     fn set_localhost_ports(&self, choices: dsx_api::guest_ports::Choices) {
         Session::set_localhost_ports(self, choices)
     }

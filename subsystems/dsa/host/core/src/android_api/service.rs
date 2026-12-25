@@ -413,6 +413,29 @@ impl GuestApi<dyn UserAndroid> for AndroidApi {
             Some(request::Body::SetRunAsArm(set)) => self.set_run_as_arm(service, peer, set),
             Some(request::Body::SetAppRoot(set)) => self.set_app_root(service, peer, set),
             Some(request::Body::SetGuestPort(set)) => self.set_guest_port(service, peer, set),
+            Some(request::Body::OpenAppProgram(open)) => {
+                self.with_programs(service, peer, |programs| {
+                    let made = programs.window_program(&open.package_name);
+                    let (program, why) = match made {
+                        Ok(program) => (program, String::new()),
+                        Err(why) => (Default::default(), why),
+                    };
+                    response::Body::OpenedAppProgram(types::OpenedAppProgram {
+                        program: program.program,
+                        icon: program.icon,
+                        why,
+                        ..Default::default()
+                    })
+                })
+            }
+            Some(request::Body::AppShortcutsFollowed(followed)) => {
+                self.with_programs(service, peer, |programs| {
+                    match programs.shortcuts_followed(&followed.package_name) {
+                        Ok(()) => response::Body::Done(types::Done {}),
+                        Err(why) => error(ErrorCode::Unavailable, why),
+                    }
+                })
+            }
             Some(request::Body::SetRootApproval(set)) => self.set_root_approval(service, peer, set),
             Some(request::Body::SetInstallPolicy(set)) => {
                 self.set_install_policy(service, peer, set)
@@ -639,6 +662,26 @@ impl AndroidApi {
             Ok(outcome) => response::Body::RunAsArmResult(outcome.to_wire()),
             Err(TaskRequestError::NotRunning(why)) => error(ErrorCode::NotRunning, why),
             Err(TaskRequestError::Failed(why)) => error(ErrorCode::Unavailable, why),
+        }
+    }
+
+    /// Has `answer` answer with who makes the programs of the caller's apps.
+    fn with_programs(
+        &self,
+        service: &HostApiService,
+        peer: &Peer,
+        answer: impl FnOnce(&dyn crate::app_programs::AppPrograms) -> response::Body,
+    ) -> response::Body {
+        let android = match service.guests().guest(&peer.user) {
+            Ok(android) => android,
+            Err(why) => return error(ErrorCode::Unavailable, why),
+        };
+        match self.android_parts.of(android.as_ref()).app_programs() {
+            Some(programs) => answer(&*programs),
+            None => error(
+                ErrorCode::Unavailable,
+                "apps have no programs of their own here".into(),
+            ),
         }
     }
 

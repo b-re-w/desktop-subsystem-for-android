@@ -193,6 +193,7 @@ use crate::widgets::{
 };
 use dsx_hal::connection::Connection as HostConnection;
 
+mod app_programs;
 mod dns_port;
 mod host_services;
 mod network_now;
@@ -1029,6 +1030,8 @@ struct Shared {
     /// Who keeps the installed apps for the next start of the host, told each time the list
     /// changes ([`Session::keep_installed`]).
     installed_keeper: Mutex<Option<InstalledKeeper>>,
+    /// Who makes the programs of the apps ([`Session::set_app_programs`]).
+    app_programs: Mutex<Option<Arc<dyn crate::app_programs::AppPrograms>>>,
     /// A second handle that sends on the active connection, when the transport has one.
     /// Every frame to the guest goes through it while it is set, so a caller's frame goes out
     /// at once instead of waiting for the worker to stop waiting on the channel, and frames
@@ -2165,6 +2168,7 @@ impl Session {
             memory_bells: crate::queue::Bells::default(),
             tasks: Mutex::new(TaskHub::default()),
             installed_keeper: Mutex::new(None),
+            app_programs: Mutex::new(None),
             sender: Mutex::new(None),
             channel_closer: Mutex::new(None),
             stops_asked: Mutex::new(Vec::new()),
@@ -9438,18 +9442,23 @@ impl Worker {
                 });
             }
             Some(Body::AppInfo(app)) => {
-                self.shared.publish_task(TaskEvent::App(AppInfo {
+                let app = AppInfo {
                     package_name: app.package_name,
                     label: app.label,
                     icon_png: app.icon_png,
                     caption_icon_png: app.caption_icon_png,
                     multiple_windows: app.multiple_windows,
                     ..Default::default()
-                }));
+                };
+                // Before whoever opens the window hears of it, and asks for the app's program.
+                if let Some(programs) = self.shared.app_programs() {
+                    programs.window_described(&app);
+                }
+                self.shared.publish_task(TaskEvent::App(app));
             }
             Some(Body::InstalledApp(app)) => {
                 self.shared.app_runs_as(&app);
-                self.shared.describe_installed(AppInfo {
+                let app = AppInfo {
                     package_name: app.package_name,
                     label: app.label,
                     icon_png: app.icon_png,
@@ -9466,9 +9475,19 @@ impl Worker {
                     shared_user_id: app.shared_user_id,
                     game: app.game,
                     ..Default::default()
-                });
+                };
+                if let Some(programs) = self.shared.app_programs() {
+                    programs.listed(&app);
+                }
+                self.shared.describe_installed(app);
+            }
+            Some(Body::UnlistedAppIcon(icon)) => {
+                if let Some(programs) = self.shared.app_programs() {
+                    programs.unlisted_icon(&icon.package_name, icon.icon_png);
+                }
             }
             Some(Body::InstalledApps(apps)) => {
+                self.shared.programs_are_of(&apps);
                 self.shared.publish_installed(&apps.package_names);
                 self.shared.apps_with_ports_are(&apps);
                 self.shared.apps_refreshed();

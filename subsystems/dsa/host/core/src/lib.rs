@@ -243,6 +243,7 @@ pub mod apk;
 pub mod apk_bundle;
 pub mod apk_info;
 pub mod app_audio;
+pub mod app_programs;
 pub mod app_windows;
 pub mod apps;
 pub mod arm_translation;

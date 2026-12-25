@@ -1343,6 +1343,9 @@ impl dsa_host_core::android_api::AndroidUser for RootRecorder {
         }
     }
     fn set_localhost_ports(&self, _choices: dsx_api::guest_ports::Choices) {}
+    fn app_programs(&self) -> Option<std::sync::Arc<dyn dsa_host_core::app_programs::AppPrograms>> {
+        None
+    }
     fn forget_localhost_ports_by(&self, _forget: dsa_host_core::localhost_ports::ForgetPorts) {}
 }
 

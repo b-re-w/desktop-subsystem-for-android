@@ -108,6 +108,13 @@ pub trait AndroidClient {
         level: &str,
     ) -> Result<types::AppRootResult, ClientError>;
 
+    /// The program an app's window runs from. An empty one: it has none of its own, and `why` says
+    /// why.
+    fn open_app_program(&mut self, package: &str) -> Result<types::OpenedAppProgram, ClientError>;
+
+    /// Says that every shortcut of the user's to `package` runs the program of its present name.
+    fn app_shortcuts_followed(&mut self, package: &str) -> Result<(), ClientError>;
+
     /// Opens or closes a port of an app at the host's localhost, as `set` says.
     fn set_guest_port(&mut self, set: types::SetGuestPort) -> Result<(), ClientError>;
 
@@ -386,6 +393,29 @@ impl AndroidClient for HostApiClient {
             response::Body::AppRootResult(result) => Ok(result),
             _ => Err(ClientError::Malformed(
                 "expected how setting the app's root level went".into(),
+            )),
+        }
+    }
+
+    fn open_app_program(&mut self, package: &str) -> Result<types::OpenedAppProgram, ClientError> {
+        let open = types::OpenAppProgram {
+            package_name: package.to_owned(),
+            ..Default::default()
+        };
+        match self.exchange(request::Body::OpenAppProgram(open), self.timeout())? {
+            response::Body::OpenedAppProgram(opened) => Ok(opened),
+            _ => Err(ClientError::Malformed("expected the app's program".into())),
+        }
+    }
+
+    fn app_shortcuts_followed(&mut self, package: &str) -> Result<(), ClientError> {
+        let followed = types::AppShortcutsFollowed {
+            package_name: package.to_owned(),
+        };
+        match self.exchange(request::Body::AppShortcutsFollowed(followed), self.timeout())? {
+            response::Body::Done(_) => Ok(()),
+            _ => Err(ClientError::Malformed(
+                "expected the earlier programs to be gone".into(),
             )),
         }
     }
