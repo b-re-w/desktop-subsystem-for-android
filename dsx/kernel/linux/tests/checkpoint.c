@@ -1920,6 +1920,47 @@ static void run_renames(void)
 	close_file(calls);
 }
 
+/* -------- a file with a hole that is written -------- */
+
+/*
+ * nfr4_a_write_to_blocks_that_a_file_with_holes_has_asks_the_ext4_for_none: the ext4 keeps room for what is
+ * written first, and once.
+ */
+#define HOLED "/data/cp-holed"
+#define PAST_HOLE 64UL
+#define EACH_ONCE 16UL
+static void run_holed(void)
+{
+	static const char *const asked[] = { "7: ", "ext4:", " kept ", 0 };
+	long calls = open_calls(), file = MUST(open_file(HOLED, READ_WRITE | MADE | EMPTIED));
+	word at;
+
+	/* The pages before these are a hole. */
+	write_all(file, PAST_HOLE * PAGE, (PAST_HOLE + EACH_ONCE) * PAGE);
+	MUST(call(FSYNC, file, 0, 0, 0, 0, 0));
+	tell_calls(calls, "7");
+	for (at = 0; at < EACH_ONCE; at++)
+		write_changed(file, (PAST_HOLE + at) * PAGE, PAGE);
+	tell_calls(calls, "-");
+	CHECK(counted(calls, asked) == 0);
+	tell_calls(calls, "7");
+	for (at = 0; at < EACH_ONCE; at++)
+		write_changed(file, at * PAGE, PAGE);
+	tell_calls(calls, "-");
+	CHECK(counted(calls, asked) == EACH_ONCE);
+	MUST(call(FSYNC, file, 0, 0, 0, 0, 0));
+	CHECK(starts_zero(file, EACH_ONCE * PAGE, PAGE));
+	CHECK(call(PREAD, file, (long)bytes, EACH_ONCE * PAGE, 0, 0, 0) == (long)(EACH_ONCE * PAGE));
+	for (at = 0; at < EACH_ONCE * PAGE; at++)
+		CHECK(bytes[at] == CHANGED);
+	CHECK(call(PREAD, file, (long)bytes, EACH_ONCE * PAGE, PAST_HOLE * PAGE, 0, 0) == (long)(EACH_ONCE * PAGE));
+	for (at = 0; at < EACH_ONCE * PAGE; at++)
+		CHECK(bytes[at] == CHANGED);
+	close_file(file);
+	MUST(remove(HOLED));
+	close_file(calls);
+}
+
 /* -------- what waits for the journal -------- */
 
 /* How many commits the kernel counted since it was told of the sixth part first. */
@@ -3713,6 +3754,7 @@ void begin(word *start)
 		run_under_fuse();
 	}
 	run_rewrites();
+	run_holed();
 	run_renames();
 	run_no_room();
 	run_locked();

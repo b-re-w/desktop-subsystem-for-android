@@ -15,7 +15,6 @@ const _: () = assert!(std::mem::size_of::<Slot>() <= LEN);
 const NONE: usize = usize::MAX;
 
 /// The host's clock, which both processes of a channel read alike, in nanoseconds.
-#[cfg(feature = "counts")]
 pub(crate) fn now() -> u64 {
     let mut now = libc::timespec {
         tv_sec: 0,
@@ -43,6 +42,10 @@ pub(crate) fn processor() -> usize {
     unsafe { libc::syscall(libc::SYS_getcpu, &mut processor, none, none) };
     processor as usize
 }
+
+/// Whether one call of the host's wakes the other side and has this one sleep. The futex has no such
+/// call: a wake and a wait are two, and the woken thread may be given any processor.
+pub(crate) const HANDS_OVER: bool = false;
 
 /// Whether the kernel lets a thread go while its code runs ([`super::Channel::let_go`]).
 pub(crate) const LETS_GO: bool = true;
@@ -199,6 +202,12 @@ impl Shared {
         }
     }
 
+    /// [`Shared::wake`] of the other side, and then [`Shared::sleep`] as `side`.
+    pub(crate) fn hand_over(&self, side: Side, most: Option<Duration>) -> bool {
+        self.wake(side.other());
+        self.sleep(side, most)
+    }
+
     /// Sleeps until `side` is woken, or for `most` if that is shorter. Returns whether it was
     /// woken.
     pub(crate) fn sleep(&self, side: Side, most: Option<Duration>) -> bool {
@@ -260,6 +269,7 @@ impl super::Channel {
             // SAFETY: the caller's contract.
             shared: unsafe { Shared::open_at(handles, Some(at))? },
             spin,
+            pace: super::Pace::default(),
         })
     }
 }

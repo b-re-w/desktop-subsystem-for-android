@@ -835,6 +835,8 @@ fn thread(
                 changes_pages,
             } => {
                 let _awake = compartment.awake()?;
+                // The new program's thread is this one.
+                thread.begin(registers::START, registers::START)?;
                 let mut memory = process.memory.first();
                 memory.0.clear(compartment)?;
                 // The old queue's pages are the kernel's again once this is answered.
@@ -904,6 +906,7 @@ fn thread(
         spent.ran(running);
         spent::ran(&channel, thread, running);
         request = process.told(registers::request(thread, exit)?);
+        registers::look_at_clock(thread, &request);
         if registers::wanted_whole(&request) {
             channel.leave_frame(&registers::frame(thread)?);
         }

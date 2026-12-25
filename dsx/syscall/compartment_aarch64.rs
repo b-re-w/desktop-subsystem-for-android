@@ -235,29 +235,11 @@ impl<'a> Seat<'a> {
     /// The thread of this place, as [`Compartment::thread`] makes it. This puts it on a
     /// processor, which makes the compartment's partition if it rests.
     pub fn thread(self, entry: u64, stack: u64) -> Result<Thread<'a>, Error> {
-        let host = self.host;
-        let thread = Thread {
-            host,
+        let mut thread = Thread {
+            host: self.host,
             stop_owed: false,
         };
-        let mut start: Vec<(Reg, u64)> = aarch64::GENERAL.iter().map(|&reg| (reg, 0)).collect();
-        start.extend([
-            (Reg::Sp, stack),
-            (Reg::Pc, entry),
-            (Reg::Pstate, aarch64::EL0),
-            (Reg::TpidrEl0, 0),
-            (Reg::TpidrroEl0, 0),
-            (Reg::SctlrEl1, aarch64::SCTLR),
-            // No breakpoint and no step: whatever the processor held is another thread's.
-            (Reg::MdscrEl1, 0),
-        ]);
-        start.extend(thread.debug_registers()?.into_iter().map(|reg| (reg, 0)));
-        if thread.authenticates()? {
-            start.extend(aarch64::KEYS.iter().map(|&reg| (reg, 0)));
-        }
-        thread.host.set(&start)?;
-        let zero = aarch64::Vectors::zero(host::Vm::sve_length()?);
-        thread.host.set_area(&zero.records())?;
+        thread.begin(entry, stack)?;
         Ok(thread)
     }
 }
@@ -298,6 +280,30 @@ impl Thread<'_> {
     /// one exists. It is what [`Compartment::stop`] takes.
     pub fn place(&self) -> usize {
         self.host.place()
+    }
+
+    /// The thread is as a new one from here on, with nothing left of what it ran before: it starts
+    /// at `entry` as [`Compartment::thread`] says.
+    pub fn begin(&mut self, entry: u64, stack: u64) -> Result<(), Error> {
+        self.stop_owed = false;
+        let mut start: Vec<(Reg, u64)> = aarch64::GENERAL.iter().map(|&reg| (reg, 0)).collect();
+        start.extend([
+            (Reg::Sp, stack),
+            (Reg::Pc, entry),
+            (Reg::Pstate, aarch64::EL0),
+            (Reg::TpidrEl0, 0),
+            (Reg::TpidrroEl0, 0),
+            (Reg::SctlrEl1, aarch64::SCTLR),
+            // No breakpoint and no step: whatever the processor held is another thread's.
+            (Reg::MdscrEl1, 0),
+        ]);
+        start.extend(self.debug_registers()?.into_iter().map(|reg| (reg, 0)));
+        if self.authenticates()? {
+            start.extend(aarch64::KEYS.iter().map(|&reg| (reg, 0)));
+        }
+        self.host.set(&start)?;
+        let zero = aarch64::Vectors::zero(host::Vm::sve_length()?);
+        self.host.set_area(&zero.records())
     }
 
     /// Runs the thread until it leaves the compartment, and says why it left.

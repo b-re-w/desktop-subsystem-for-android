@@ -57,6 +57,20 @@ pub(crate) fn wanted_whole(request: &Request) -> bool {
     matches!(request, Request::Syscall(call) if CALLS.contains(&call.number))
 }
 
+/// Has the thread's processor say how its counter goes with the host's, if `request` is what a
+/// program asks the kernel while it does not: `clock_gettime` of a clock that the counter gives
+/// (the real time, the monotonic one, its raw form, the one since the start and TAI), and
+/// `gettimeofday`.
+pub(crate) fn look_at_clock(thread: &Thread, request: &Request) {
+    const CLOCKS: [u64; 5] = [0, 1, 4, 7, 11];
+    if let Request::Syscall(call) = request {
+        let clock = call.number == 228 && CLOCKS.contains(&call.arguments[0]);
+        if clock || call.number == 96 {
+            thread.wants_clock();
+        }
+    }
+}
+
 /// What the thread tells the kernel for why it left its compartment. An error when the
 /// hypervisor cannot run the thread any more.
 pub(crate) fn request(thread: &Thread, exit: Exit) -> Result<Request, Box<dyn std::error::Error>> {

@@ -275,18 +275,9 @@ impl Compartment {
         entry: u64,
         stack: u64,
     ) -> Result<Thread<'a>, Error> {
-        // A thread's area with nothing in it, as long as the hypervisor's own: the first
-        // thread's, cleared. Every thread of the compartment has the same layout.
-        let blank = match self.blank.get() {
-            Some(blank) => blank,
-            None => {
-                let mut area = host.area()?;
-                assert!(extended::clear(&mut area), "an area has its header");
-                self.blank.get_or_init(|| area)
-            }
-        };
+        let blank = self.blank(&host)?;
         let (_, held) = extended::header(blank).expect("an area has its header");
-        let thread = Thread {
+        let mut thread = Thread {
             host,
             compartment: self,
             features: held & extended::USER,
@@ -295,35 +286,19 @@ impl Compartment {
             stop_owed: false,
             debug_status: 0,
         };
-        thread.host.set_area(blank).inspect_err(|_| {
-            eprintln!(
-                "the hypervisor refused a new thread's extended state: {}",
-                extended::described(blank)
-            );
-        })?;
-        let start = x86_64::user_start(
-            entry,
-            stack,
-            self.trap == SyscallTrap::Target,
-            thread.features,
-        );
-        // No breakpoint either: whatever the processor held is another thread's.
-        let cleared: Vec<(Reg, Value)> = x86_64::FRAME
-            .iter()
-            .chain(&x86_64::DEBUG)
-            .filter(|register| !start.iter().any(|(set, _)| set == *register))
-            .map(|&register| {
-                let value = if register == Reg::Dr7 {
-                    x86_64::DR7_FIXED
-                } else {
-                    0
-                };
-                (register, Value::Word(value))
-            })
-            .collect();
-        thread.set(&start)?;
-        thread.set(&cleared)?;
+        thread.begin(entry, stack)?;
         Ok(thread)
+    }
+
+    /// A thread's area with nothing in it, as long as the hypervisor's own: that of `host`, the
+    /// first thread, cleared. Every thread of the compartment has the same layout.
+    fn blank(&self, host: &HostThread<'_>) -> Result<&[u8], Error> {
+        if let Some(blank) = self.blank.get() {
+            return Ok(blank);
+        }
+        let mut area = host.area()?;
+        assert!(extended::clear(&mut area), "an area has its header");
+        Ok(self.blank.get_or_init(|| area))
     }
 }
 
@@ -375,6 +350,49 @@ impl Thread<'_> {
     /// one exists. It is what [`Compartment::stop`] takes.
     pub fn place(&self) -> usize {
         self.host.place()
+    }
+
+    /// The thread is as a new one from here on, with nothing left of what it ran before: it starts
+    /// at `entry` as [`Compartment::thread`] says.
+    pub fn begin(&mut self, entry: u64, stack: u64) -> Result<(), Error> {
+        (self.in_target, self.stop_owed, self.debug_status) = (false, false, 0);
+        let blank = self.compartment.blank(&self.host)?;
+        self.host.set_area(blank).inspect_err(|_| {
+            eprintln!(
+                "the hypervisor refused a new thread's extended state: {}",
+                extended::described(blank)
+            );
+        })?;
+        let start = x86_64::user_start(
+            entry,
+            stack,
+            self.trap == SyscallTrap::Target,
+            self.features,
+        );
+        // No breakpoint either: whatever the processor held is another thread's.
+        let cleared: Vec<(Reg, Value)> = x86_64::FRAME
+            .iter()
+            .chain(&x86_64::DEBUG)
+            .filter(|register| !start.iter().any(|(set, _)| set == *register))
+            .map(|&register| {
+                let value = if register == Reg::Dr7 {
+                    x86_64::DR7_FIXED
+                } else {
+                    0
+                };
+                (register, Value::Word(value))
+            })
+            .collect();
+        self.set(&start)?;
+        self.set(&cleared)
+    }
+
+    /// The code asked its kernel for the time. A program does that while the processor says nothing
+    /// of its counter, as [`crate::counter`] describes: from its next run on it says it, if the
+    /// host can tell. It is found out only now since it takes the host longer than most other parts
+    /// of a process's start, and many programs never ask.
+    pub fn wants_clock(&self) {
+        self.host.wants_clock();
     }
 
     /// Runs the thread until it leaves the compartment, and says why it left.

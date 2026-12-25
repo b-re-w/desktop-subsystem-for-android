@@ -342,44 +342,33 @@ fn fr48_two_guest_processes_share_a_page_until_each_writes_to_it() {
     assert_eq!(byte(shared), 40, "the shared page is as it was");
 }
 
-/// The names of the libraries in the host processes this process started, in lower case.
-fn libraries_of_guests() -> Vec<String> {
-    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+/// The names of the libraries in the host process of `guest`, in lower case.
+fn libraries_of(guest: &Guest) -> Vec<String> {
+    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_BAD_LENGTH, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-        CreateToolhelp32Snapshot, Module32FirstW, Module32NextW, Process32FirstW, Process32NextW,
-        MODULEENTRY32W, PROCESSENTRY32W, TH32CS_SNAPMODULE, TH32CS_SNAPPROCESS,
+        CreateToolhelp32Snapshot, Module32FirstW, Module32NextW, MODULEENTRY32W, TH32CS_SNAPMODULE,
     };
-    let (mut started, mut libraries) = (Vec::new(), Vec::new());
-    // SAFETY: each entry says its own size, and each list is closed once it was read.
+    let mut libraries = Vec::new();
+    // SAFETY: each entry says its own size, and the list is closed once it was read.
     unsafe {
-        let list = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-        assert_ne!(list, INVALID_HANDLE_VALUE);
-        let mut entry: PROCESSENTRY32W = std::mem::zeroed();
-        entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
-        let mut more = Process32FirstW(list, &mut entry);
-        while more != 0 {
-            if entry.th32ParentProcessID == std::process::id() {
-                started.push(entry.th32ProcessID);
+        let list = loop {
+            let list = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, guest.host_id());
+            if list != INVALID_HANDLE_VALUE {
+                break list;
             }
-            more = Process32NextW(list, &mut entry);
+            // What the host says when the process loads a library just then: ask again.
+            let error = std::io::Error::last_os_error();
+            assert_eq!(error.raw_os_error(), Some(ERROR_BAD_LENGTH as i32));
+        };
+        let mut entry: MODULEENTRY32W = std::mem::zeroed();
+        entry.dwSize = size_of::<MODULEENTRY32W>() as u32;
+        let mut more = Module32FirstW(list, &mut entry);
+        while more != 0 {
+            let name = entry.szModule.split(|&unit| unit == 0).next().unwrap();
+            libraries.push(String::from_utf16_lossy(name).to_lowercase());
+            more = Module32NextW(list, &mut entry);
         }
         CloseHandle(list);
-        for process in started {
-            let list = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, process);
-            // One of another test that begins or ends right now has no list.
-            if list == INVALID_HANDLE_VALUE {
-                continue;
-            }
-            let mut entry: MODULEENTRY32W = std::mem::zeroed();
-            entry.dwSize = size_of::<MODULEENTRY32W>() as u32;
-            let mut more = Module32FirstW(list, &mut entry);
-            while more != 0 {
-                let name = entry.szModule.split(|&unit| unit == 0).next().unwrap();
-                libraries.push(String::from_utf16_lossy(name).to_lowercase());
-                more = Module32NextW(list, &mut entry);
-            }
-            CloseHandle(list);
-        }
     }
     libraries
 }
@@ -438,7 +427,7 @@ fn nfr1_a_guest_process_loads_what_reaches_the_network_when_it_first_does() {
         return;
     }
     let (guest, second, _pool) = two_threads();
-    let has = |library: &str| libraries_of_guests().iter().any(|name| name == library);
+    let has = |library: &str| libraries_of(&guest).iter().any(|name| name == library);
     assert!(has("winhvplatform.dll"), "the process runs its code");
     assert!(!has("ws2_32.dll"), "it has asked for no socket");
     let kind = dsx_syscall::channel::Socket {
@@ -821,6 +810,64 @@ fn fr48_a_guest_process_runs_another_program_with_nothing_of_the_first_left() {
     assert_eq!(guest.wait().unwrap().code(), Some(6));
 }
 
+/// The thread that takes the process on to another program is the new one's first. Its registers are a
+/// new thread's, and a breakpoint of the old program stops it no more.
+#[test]
+fn fr48_the_thread_that_brings_another_program_has_nothing_of_the_first_left() {
+    if !hypervisor() {
+        return;
+    }
+    // mov rax, 0x1122334455667788; movq xmm0, rax; mov rbx, rax; mov eax, 39; syscall
+    let code = [
+        0x48, 0xB8, 0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, 0x66, 0x48, 0x0F, 0x6E, 0xC0,
+        0x48, 0x89, 0xC3, 0xB8, 0x27, 0x00, 0x00, 0x00, 0x0F, 0x05,
+    ];
+    let pool = Arc::new(Pool::create(16 * PAGE).unwrap());
+    pool.commit(0, 8 * PAGE).unwrap();
+    pool.write(4 * PAGE, &code).unwrap();
+    let guest = Guest::start(Path::new(HOST), &pool, 0, 2, &Asked::default()).unwrap();
+    let channel = guest.channel.clone();
+    let has = || {
+        channel.reply(Reply::WantFrame);
+        let Some(Request::Frame(frame)) = channel.next() else {
+            panic!("the thread's registers were expected");
+        };
+        channel.reply(Reply::WantState);
+        let Some(Request::Extended { len, .. }) = channel.next() else {
+            panic!("the thread's extended state was expected");
+        };
+        let mut state = channel.state_left(len).unwrap();
+        // Which parts hold values, in the area's header, is not compared: one that holds none has those
+        // it starts with written out, and it may be said of them either way.
+        state[512..520].fill(0);
+        (frame, state)
+    };
+    started(channel.next());
+    let new = has();
+    let text = map(CODE_AT, 4 * PAGE, Access::READ_EXECUTE);
+    assert!(guest.changes.push(text));
+    channel.reply(Reply::SetFrame(entry()));
+    assert_eq!(number_and_first(channel.next()).0, GETPID);
+    assert!(has() != new);
+    // A breakpoint at the code's first instruction: DR0 has it, and DR7 turns it on. The bit of DR7
+    // that is always 1 is no breakpoint's, and a thread takes none that has it.
+    channel.reply(Reply::SetDebug([CODE_AT, 0, 0, 0, 1]));
+    assert_eq!(channel.next(), Some(Request::DebugSet { taken: true }));
+
+    channel.reply(Reply::Renew {
+        changes_at: 6 * PAGE,
+        changes_pages: 2,
+    });
+    assert_eq!(channel.next(), Some(Request::Renewed));
+    assert!(has() == new, "something of the first program is left");
+    let changes = dsx_memory::Changes::new(pool.clone(), 6 * PAGE, 2);
+    assert!(changes.push(text));
+    channel.reply(Reply::SetFrame(entry()));
+    assert_eq!(number_and_first(channel.next()).0, GETPID);
+    channel.reply(Reply::Exit(6));
+    assert_eq!(guest.wait().unwrap().code(), Some(6));
+}
+
 #[test]
 fn fr48_a_guest_process_ends_when_one_thread_is_told_so_whatever_the_others_do() {
     if !hypervisor() {
@@ -1148,6 +1195,44 @@ fn fr48_a_stop_asked_of_a_thread_that_waits_in_the_kernel_is_not_lost() {
     channel.reply(Reply::Resume);
     guest.stop(place);
     assert_eq!(channel.next(), Some(Request::Stopped));
+    channel.reply(Reply::Exit(0));
+    assert_eq!(guest.wait().unwrap().code(), Some(0));
+}
+
+/// The kernel's side hands the thread its answer and sleeps with the same call. An interrupt stops the
+/// thread all the same, whether it comes while that call is made, or while the code runs.
+#[test]
+fn nfr4_an_interrupt_reaches_a_thread_that_was_handed_its_answer() {
+    if !hypervisor() {
+        return;
+    }
+    // jmp to itself
+    let code = [0xEB, 0xFE];
+    let pool = Arc::new(Pool::create(8 * PAGE).unwrap());
+    pool.commit(0, 3 * PAGE).unwrap();
+    pool.write(2 * PAGE, &code).unwrap();
+    let guest = Guest::start(Path::new(HOST), &pool, 0, 2, &Asked::default()).unwrap();
+    let channel = guest.channel.clone();
+    let place = started(channel.next());
+    assert!(guest
+        .changes
+        .push(map(CODE_AT, 2 * PAGE, Access::READ_EXECUTE)));
+    let mut reply = Reply::SetFrame(entry());
+    for round in 0..200u64 {
+        // Each stop comes a little later than the one before.
+        let stopped = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let from = std::time::Instant::now();
+                while from.elapsed().as_micros() < u128::from(round) {
+                    std::hint::spin_loop();
+                }
+                guest.stop(place);
+            });
+            let next = std::mem::replace(&mut reply, Reply::Resume);
+            channel.reply_and_next(next)
+        });
+        assert_eq!(stopped, Some(Request::Stopped));
+    }
     channel.reply(Reply::Exit(0));
     assert_eq!(guest.wait().unwrap().code(), Some(0));
 }

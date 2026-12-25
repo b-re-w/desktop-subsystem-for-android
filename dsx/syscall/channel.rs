@@ -10,8 +10,15 @@
 //! and only then sleeps until the other side wakes it. While calls follow each other closely,
 //! neither side sleeps, and a call costs no trip through the host's scheduler. When they stop,
 //! both sides are asleep and nothing runs.
+//!
+//! To wait awake for a side that sleeps, or for one that works for longer than it takes to hand over,
+//! costs both a processor and the time the host takes to find another one for the thread that wakes. So
+//! where the host has one call that wakes the other side and sleeps, a side that finds the other asleep
+//! hands over with it, and one that knows its wait to be long sleeps at once. What they know is how long
+//! the kernel's side worked for a call and how long the thread ran before it asked the next thing, which
+//! each writes beside what it says. Only calls for which both are short keep the two sides awake.
 
-use std::sync::atomic::{fence, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{fence, AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 #[cfg(windows)]
@@ -195,7 +202,7 @@ pub enum Reply {
     /// The process runs another program from here on, in an address space of its own: let go
     /// of everything attached, take changes from the empty queue in `changes_pages` pages of
     /// the pool from `changes_at`, and say [`Request::Renewed`]. The thread is the process's
-    /// only one.
+    /// only one, and is as a new one from then on: nothing of the old program's registers is left.
     Renew { changes_at: u64, changes_pages: u64 },
     /// Start another thread of the process on the channel these handles open (the process's
     /// own, from [`Channel::handles`] as the kernel's side gave them to it). Sent on the
@@ -464,6 +471,14 @@ pub(crate) struct Slot {
     parts: [AtomicU64; 2],
     unparted: AtomicU64,
     in_host: AtomicU64,
+    // How long the thread was at something else before this request, and how long the kernel's side
+    // was at the last one, in nanoseconds. A guest process may write anything there: it is only ever
+    // the choice between a short wait awake and none.
+    ran_for: AtomicU32,
+    // [`UNTIMED`] when the kernel's side did not look: the thread's own clock says it then.
+    worked: AtomicU32,
+    // Whether the thread expects its answer to take long, and so sleeps for it.
+    expects_long: AtomicU32,
     #[cfg(feature = "counts")]
     counts: counts::Kept,
 }
@@ -515,6 +530,109 @@ pub(crate) enum Side {
     Caller,
 }
 
+impl Side {
+    fn other(self) -> Self {
+        match self {
+            Self::Kernel => Self::Caller,
+            Self::Caller => Self::Kernel,
+        }
+    }
+}
+
+/// What one end remembers of how the channel is used, in its own process's memory: when it last had
+/// something from the other side, and what was followed by a long wait when it was last said.
+#[derive(Default)]
+struct Pace {
+    /// By [`Side`]: when it last had something from the other side, or said something to it.
+    since: [AtomicU64; 2],
+    /// Whether the kernel's side times its work for the request it has.
+    timed: AtomicBool,
+    /// By [`Side`]: a bit for each of [`SAID`] things.
+    long: [[AtomicU64; 2]; 2],
+    /// Which of them the kernel's side answered last.
+    answered: AtomicU32,
+}
+
+/// What the kernel's side says of its work for a request that it took awake for a thread that stays awake:
+/// the thread's own wait is as long as that, and is timed anyway. So a call for which both stay awake
+/// takes two looks at the host's clock and not four.
+const UNTIMED: u32 = u32::MAX;
+
+/// How many things are told apart: system calls by the end of their numbers, then every other request,
+/// then every answer after which the thread runs none of its code.
+const SAID: u32 = 128;
+
+/// What a request is among [`SAID`] things.
+fn asked_of(kind: u32, first: u64) -> u32 {
+    match kind {
+        SYSCALL => first as u32 % 64,
+        _ => 64 + kind % 32,
+    }
+}
+
+/// What an answer to `asked` is among them. When the code runs on, what it does then goes with what it
+/// asked; else with what its process is asked now.
+fn answer_of(kind: u32, asked: u32) -> u32 {
+    match kind {
+        RETURN | RESUME | SET_FRAME => asked,
+        _ => 96 + kind % 32,
+    }
+}
+
+impl Pace {
+    /// `side` has something from the other now, or has said something. How long the last time is ago, in
+    /// nanoseconds.
+    fn turns(&self, side: Side) -> u32 {
+        let now = host::now();
+        let since = self.since[side as usize].swap(now, Ordering::Relaxed);
+        now.saturating_sub(since).min(u64::from(UNTIMED) - 1) as u32
+    }
+
+    /// `side` said `what`, and the other was at it for `took`.
+    fn learn(&self, side: Side, what: u32, took: u32) {
+        let (word, bit) = self.place(side, what);
+        let was = word.load(Ordering::Relaxed);
+        let is = if long(took) { was | bit } else { was & !bit };
+        if is != was {
+            word.store(is, Ordering::Relaxed);
+        }
+    }
+
+    /// Whether the other side was at `what` for long when `side` said it last.
+    fn is_long(&self, side: Side, what: u32) -> bool {
+        let (word, bit) = self.place(side, what);
+        word.load(Ordering::Relaxed) & bit != 0
+    }
+
+    fn place(&self, side: Side, what: u32) -> (&AtomicU64, u64) {
+        let what = what % SAID;
+        (
+            &self.long[side as usize][what as usize / 64],
+            1 << (what % 64),
+        )
+    }
+}
+
+/// Whether to hand over costs less than to wait awake for `took` nanoseconds.
+fn long(took: u32) -> bool {
+    u128::from(took) >= Channel::HANDED.as_nanos()
+}
+
+/// How a side waits ([`Channel::wait`]).
+#[derive(Clone, Copy)]
+struct Waits {
+    /// For a short time awake, before it sleeps.
+    awake: bool,
+    /// The other side sleeps, and this one has not woken it for what it said.
+    owes: bool,
+}
+
+/// A side that owes no wake and waits awake before it sleeps.
+const NEAR: Waits = Waits {
+    awake: true,
+    owes: false,
+};
+
 /// Why the kernel's side stays no longer near a thread that runs on ([`Channel::stay`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stayed {
@@ -531,6 +649,7 @@ pub enum Stayed {
 pub struct Channel {
     shared: host::Shared,
     spin: Duration,
+    pace: Pace,
 }
 
 impl Channel {
@@ -538,11 +657,17 @@ impl Channel {
     /// a few times what the other side needs to answer a call that does not block.
     pub const SPIN: Duration = Duration::from_micros(20);
 
+    /// What it costs to hand over to the other side and to be handed back, in time and on the two sides'
+    /// processors together: 6 to 12 us on a PC with Windows (examples/cost.rs). A side that waits awake
+    /// for longer than that costs more than one that sleeps at once.
+    const HANDED: Duration = Duration::from_micros(10);
+
     /// Makes a channel. `spin` is how long this end waits awake before it sleeps.
     pub fn create(spin: Duration) -> std::io::Result<Self> {
         Ok(Self {
             shared: host::Shared::create()?,
             spin,
+            pace: Pace::default(),
         })
     }
 
@@ -563,6 +688,7 @@ impl Channel {
             // SAFETY: the caller's contract.
             shared: unsafe { host::Shared::open(handles)? },
             spin,
+            pace: Pace::default(),
         })
     }
 
@@ -723,6 +849,12 @@ impl Channel {
             Request::Word(None) => self.put(NO_WORD, &[]),
             Request::Done(result) => self.put(DONE, &[*result]),
         }
+        let what = asked_of(slot.kind.load(Ordering::Relaxed), self.word(0));
+        if host::HANDS_OVER {
+            (slot.ran_for).store(self.pace.turns(Side::Caller), Ordering::Relaxed);
+            let long = self.pace.is_long(Side::Caller, what);
+            slot.expects_long.store(long.into(), Ordering::Relaxed);
+        }
         // The mark of the reply this thread had last, which nobody changes until it asks. It is
         // taken before the request can be seen: once it is, the kernel's side may answer and let
         // the thread go again before this returns, and that mark is for the next request.
@@ -741,14 +873,36 @@ impl Channel {
         // The kernel's side may have let the thread go since the look above ([`Channel::go`]). The
         // mark stays then: it may be there for the next request already. If it is not, the kernel's
         // side takes it away with the request ([`Channel::next`]).
-        if away || self.wake(Side::Kernel) == Err(AWAY) {
+        let mut waits = NEAR;
+        if away {
             self.shared.ring();
+        } else {
+            match self.finds_asleep(Side::Kernel) {
+                Ok(()) if host::HANDS_OVER => {
+                    waits = Waits {
+                        awake: false,
+                        owes: true,
+                    }
+                }
+                Ok(()) => self.shared.wake(Side::Kernel),
+                Err(AWAY) => self.shared.ring(),
+                // It is awake, and stays so while this is short.
+                Err(_) => waits.awake = !self.pace.is_long(Side::Caller, what),
+            }
         }
-        let (state, _slept) = self.wait(Side::Caller, late, |state| {
+        let (state, _slept) = self.wait(Side::Caller, waits, late, |state| {
             state == ANSWERED || state == CLOSED
         });
         if state == CLOSED {
             return None;
+        }
+        if host::HANDS_OVER {
+            let waited = self.pace.turns(Side::Caller);
+            let took = match slot.worked.load(Ordering::Relaxed) {
+                UNTIMED => waited,
+                worked => worked,
+            };
+            self.pace.learn(Side::Caller, what, took);
         }
         #[cfg(feature = "counts")]
         {
@@ -886,21 +1040,36 @@ impl Channel {
     }
 
     fn take(&self, late: Option<(Duration, &dyn Fn())>) -> Option<Request> {
-        let (_, slept) = self.wait(Side::Kernel, late, |state| {
+        self.take_as(NEAR, late)
+    }
+
+    fn take_as(&self, waits: Waits, late: Option<(Duration, &dyn Fn())>) -> Option<Request> {
+        let (_, slept) = self.wait(Side::Kernel, waits, late, |state| {
             state == CALLED || state == CLOSED
         });
         self.taken(slept)
     }
 
-    /// The request that is there, if one is. `_slept`: this side slept until it came.
-    fn taken(&self, _slept: bool) -> Option<Request> {
+    /// The request that is there, if one is. `slept`: this side slept until it came.
+    fn taken(&self, slept: bool) -> Option<Request> {
         let slot = self.slot();
         // A request is taken once: until it is answered, the next wait is for the one after.
         slot.state
             .compare_exchange(CALLED, TAKEN, Ordering::SeqCst, Ordering::SeqCst)
             .ok()?;
         #[cfg(feature = "counts")]
-        slot.counts.takes(_slept);
+        slot.counts.takes(slept);
+        if host::HANDS_OVER {
+            let last = self.pace.answered.load(Ordering::Relaxed);
+            let ran_for = slot.ran_for.load(Ordering::Relaxed);
+            self.pace.learn(Side::Kernel, last, ran_for);
+            // A side that sleeps for the other, or is slept for, counts the time to wake in what it waits.
+            let timed = slept || slot.expects_long.load(Ordering::Relaxed) != 0;
+            self.pace.timed.store(timed, Ordering::Relaxed);
+            if timed {
+                self.pace.turns(Side::Kernel);
+            }
+        }
         // A mark that the request found too late to take away ([`Channel::go`]). It is not for the
         // next one: this side may wait for that here, and a thread that found the mark would ring
         // and wake nobody. The thread sees this no later than the answer.
@@ -966,6 +1135,34 @@ impl Channel {
 
     /// Answers the request [`Channel::next`] returned.
     pub fn reply(&self, reply: Reply) {
+        let (asleep, _) = self.say(reply);
+        if asleep {
+            self.shared.wake(Side::Caller);
+        }
+    }
+
+    /// [`Channel::reply`] and then [`Channel::next`], for a kernel's side that does nothing in between.
+    /// Where the host has one call for it, the thread is handed its answer with the same call that this
+    /// side sleeps with, unless the two follow each other so closely that it pays to stay awake.
+    ///
+    /// Nothing that ends this wait depends on how the thread was woken. Its next request does, and
+    /// whoever stops the thread for an interrupt has it make one; and [`Channel::close`], which whoever
+    /// sees the process end does. They wake this side by what this side says of itself and by its own
+    /// event, as they do in [`Channel::next`].
+    pub fn reply_and_next(&self, reply: Reply) -> Option<Request> {
+        let (asleep, close) = self.say(reply);
+        let awake = !host::HANDS_OVER || close;
+        if asleep && awake {
+            self.shared.wake(Side::Caller);
+        }
+        let owes = asleep && !awake;
+        self.take_as(Waits { awake, owes }, None)
+    }
+
+    /// Writes the answer, and says whether the thread sleeps and is to be woken for it, and whether the
+    /// call and what follows it are short, so that the next one finds this side awake if it stays so.
+    fn say(&self, reply: Reply) -> (bool, bool) {
+        let asked = asked_of(self.slot().kind.load(Ordering::Relaxed), self.word(0));
         // What it left was for this request alone.
         self.slot().frame_there.store(0, Ordering::Relaxed);
         match &reply {
@@ -1045,14 +1242,24 @@ impl Channel {
         }
         #[cfg(feature = "counts")]
         self.slot().counts.answers();
-        if self
-            .slot()
-            .state
-            .compare_exchange(TAKEN, ANSWERED, Ordering::SeqCst, Ordering::SeqCst)
-            .is_ok()
-        {
-            let _ = self.wake(Side::Caller);
+        let mut close = false;
+        let timed = self.pace.timed.load(Ordering::Relaxed);
+        if host::HANDS_OVER {
+            let worked = match timed {
+                true => self.pace.turns(Side::Kernel),
+                false => UNTIMED,
+            };
+            self.slot().worked.store(worked, Ordering::Relaxed);
+            let what = answer_of(self.slot().kind.load(Ordering::Relaxed), asked);
+            self.pace.answered.store(what, Ordering::Relaxed);
+            close = !(timed && long(worked)) && !self.pace.is_long(Side::Kernel, what);
         }
+        let answered = (self.slot().state)
+            .compare_exchange(TAKEN, ANSWERED, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok();
+        let asleep = answered && self.finds_asleep(Side::Caller).is_ok();
+        // A thread that meant to stay awake and sleeps by now waited for long.
+        (asleep, close && (timed || !asleep))
     }
 
     /// [`Channel::reply`], after which the kernel's side does not wait for the thread's next
@@ -1257,8 +1464,15 @@ impl Channel {
     /// Wakes `side` if it sleeps. It costs a call into the host only then. Any other word there
     /// stays ([`AWAY`]), and is returned: `side` may have gone on already and said something new.
     fn wake(&self, side: Side) -> Result<(), u32> {
-        let slept = (self.asleep(side)).compare_exchange(1, 0, Ordering::SeqCst, Ordering::SeqCst);
-        slept.map(|_| self.shared.wake(side))
+        self.finds_asleep(side).map(|()| self.shared.wake(side))
+    }
+
+    /// Whether `side` sleeps, or is about to. It counts as awake from here on, and whoever finds it so
+    /// wakes it.
+    fn finds_asleep(&self, side: Side) -> Result<(), u32> {
+        (self.asleep(side))
+            .compare_exchange(1, 0, Ordering::SeqCst, Ordering::SeqCst)
+            .map(drop)
     }
 
     /// Has the thread's side ring `bell`, a descriptor of the process's own, when it asks while
@@ -1292,18 +1506,30 @@ impl Channel {
 
     /// Waits as `side` until the state is one `ready` accepts, and returns it, with whether it
     /// slept for it. `late` is what to do once if that takes longer than the time with it.
+    ///
+    /// No wake is lost when a side hands over (`waits.owes`). It has said what it has to say, and then
+    /// says that it sleeps, before it wakes the other. A side that is woken so and says something finds
+    /// that this one sleeps, and sets its event. If this side does not sleep yet by then, the event stays
+    /// set until it does. One that says something before it is woken does so before this side looks at
+    /// the state for the last time, or finds that this side sleeps. And the wake that is owed is given in
+    /// each case: with the sleep, or before this returns without one.
     fn wait(
         &self,
         side: Side,
+        waits: Waits,
         mut late: Option<(Duration, &dyn Fn())>,
         ready: impl Fn(u32) -> bool,
     ) -> (u32, bool) {
         let state = &self.slot().state;
+        let mut owes = waits.owes;
         let now = state.load(Ordering::SeqCst);
         if ready(now) {
+            if owes {
+                self.shared.wake(side.other());
+            }
             return (now, false);
         }
-        if !self.spin.is_zero() {
+        if waits.awake && !self.spin.is_zero() {
             let start = Instant::now();
             loop {
                 for _ in 0..32 {
@@ -1327,10 +1553,19 @@ impl Channel {
             let now = state.load(Ordering::SeqCst);
             if ready(now) {
                 asleep.store(0, Ordering::SeqCst);
+                if owes {
+                    self.shared.wake(side.other());
+                }
                 return (now, slept);
             }
             slept = true;
-            if !self.shared.sleep(side, late.map(|(long, _)| long)) {
+            let most = late.map(|(long, _)| long);
+            let woken = if std::mem::take(&mut owes) {
+                self.shared.hand_over(side, most)
+            } else {
+                self.shared.sleep(side, most)
+            };
+            if !woken {
                 if let Some((_, meanwhile)) = late.take() {
                     meanwhile();
                 }
@@ -1341,7 +1576,8 @@ impl Channel {
 
 #[cfg(test)]
 mod tests {
-    use super::{Call, Channel, Reply, Request, Side, Stayed, ARGUMENTS, CALLED, IDLE};
+    use super::{answer_of, asked_of, Call, Channel, Pace, Reply, Request, Side, Stayed};
+    use super::{ARGUMENTS, AWAY, CALLED, IDLE, NEAR, RESUME, RETURN, SYSCALL, WANT_FRAME};
     use std::cell::RefCell;
     use std::sync::atomic::Ordering;
     use std::sync::{mpsc, Arc};
@@ -1418,13 +1654,205 @@ mod tests {
         assert_eq!(answer, Ok(Some(Request::Applied)));
     }
 
+    fn number(number: u64) -> Request {
+        Request::Syscall(Call {
+            number,
+            arguments: [0; ARGUMENTS],
+            next: 0,
+        })
+    }
+
+    /// Whether `side` says that it sleeps, within a time that is long for any computer.
+    fn sleeps(channel: &Channel, side: Side) -> bool {
+        let from = std::time::Instant::now();
+        while channel.asleep(side).load(Ordering::SeqCst) != 1 {
+            if from.elapsed() > Duration::from_secs(20) {
+                return false;
+            }
+            std::thread::yield_now();
+        }
+        true
+    }
+
+    /// Both sides would wait awake for an hour. The thread finds the kernel's side asleep, and that one
+    /// finds the thread asleep after some work: each sleeps at once, and the other hears it.
+    #[cfg(windows)]
+    #[test]
+    fn nfr4_a_side_that_finds_the_other_asleep_hands_over_to_it() {
+        let channel = Channel::create(Duration::from_secs(3600)).unwrap();
+        std::thread::scope(|scope| {
+            let kernel = scope.spawn(|| {
+                let asleep = super::Waits {
+                    awake: false,
+                    owes: false,
+                };
+                let first = channel.take_as(asleep, None);
+                let caller = sleeps(&channel, Side::Caller);
+                // Longer than a hand-over.
+                std::thread::sleep(Duration::from_millis(2));
+                (first, caller, channel.reply_and_next(Reply::Return(7)))
+            });
+            let kernel_slept = sleeps(&channel, Side::Kernel);
+            let answer = channel.request(number(1));
+            let handed = sleeps(&channel, Side::Kernel);
+            let guest = scope.spawn(|| channel.request(number(2)));
+            let (first, caller, second) = kernel.join().unwrap();
+            channel.close();
+            assert!(kernel_slept, "the kernel's side does not sleep");
+            assert_eq!(first, Some(number(1)));
+            assert!(caller, "the thread waited awake for a side that slept");
+            assert_eq!(answer, Some(Reply::Return(7)));
+            assert!(handed, "the kernel's side stayed awake after long work");
+            assert_eq!(second, Some(number(2)));
+            assert_eq!(guest.join().unwrap(), None);
+        });
+    }
+
+    /// What a side knows of the last time decides, for each thing that is said on its own.
+    #[test]
+    fn nfr4_a_wait_is_expected_as_long_as_the_same_took_before() {
+        let pace = Pace::default();
+        let [reads, opens] = [0, 257].map(|number| asked_of(SYSCALL, number));
+        assert_ne!(reads, opens);
+        assert!(!pace.is_long(Side::Caller, opens));
+        pace.learn(Side::Caller, opens, 50_000);
+        assert!(pace.is_long(Side::Caller, opens));
+        assert!(!pace.is_long(Side::Caller, reads));
+        assert!(!pace.is_long(Side::Kernel, opens));
+        pace.learn(Side::Caller, opens, 3_000);
+        assert!(!pace.is_long(Side::Caller, opens));
+        // What the code does after an answer goes with the call, and what its process is asked does not.
+        for answer in [RETURN, RESUME] {
+            assert_eq!(answer_of(answer, opens), opens);
+        }
+        assert_ne!(answer_of(WANT_FRAME, opens), opens);
+        assert_ne!(
+            answer_of(WANT_FRAME, opens),
+            answer_of(WANT_FRAME + 1, opens)
+        );
+        pace.learn(Side::Kernel, u32::MAX, u32::MAX);
+        assert!(pace.is_long(Side::Kernel, u32::MAX));
+    }
+
+    /// The kernel's side looks at the clock only for a request that one of the two sleeps for.
+    #[cfg(windows)]
+    #[test]
+    fn nfr4_a_call_both_sides_stay_awake_for_is_timed_by_the_thread_alone() {
+        let channel = Channel::create(Duration::from_secs(3600)).unwrap();
+        let what = asked_of(SYSCALL, 1);
+        let worked = || channel.slot().worked.load(Ordering::Relaxed);
+        std::thread::scope(|scope| {
+            let kernel = scope.spawn(|| {
+                while channel.next().is_some() {
+                    channel.reply(Reply::Return(7));
+                }
+            });
+            let mut said = Vec::new();
+            for long in [0, 50_000, 0] {
+                channel.pace.learn(Side::Caller, what, long);
+                let answer = channel.request(number(1));
+                said.push((answer, worked() == super::UNTIMED));
+            }
+            channel.close();
+            kernel.join().unwrap();
+            let seven = || Some(Reply::Return(7));
+            assert_eq!(said, [(seven(), true), (seven(), false), (seven(), true)]);
+        });
+    }
+
+    /// Both sides work for a while that changes each time, so that each finds the other awake, asleep,
+    /// and on its way to either. Every call has its own answer.
+    #[test]
+    fn nfr4_no_call_is_lost_whichever_side_sleeps_first() {
+        const CALLS: u64 = 20_000;
+        for spin in [Duration::ZERO, Channel::SPIN] {
+            let channel = Channel::create(spin).unwrap();
+            let work = |seed: u64| {
+                let long = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 58;
+                let from = std::time::Instant::now();
+                while from.elapsed() < Duration::from_micros(long / 2) {
+                    std::hint::spin_loop();
+                }
+            };
+            let (ends, ended) = mpsc::channel::<()>();
+            std::thread::scope(|scope| {
+                let channel = &channel;
+                // One that is lost would be waited for for ever.
+                scope.spawn(move || {
+                    let _ = ended.recv_timeout(Duration::from_secs(60));
+                    channel.close();
+                });
+                let kernel = scope.spawn(move || {
+                    let mut asked = channel.next();
+                    let mut served = 0;
+                    while let Some(Request::Syscall(call)) = asked {
+                        work(call.number * 2 + 1);
+                        served += 1;
+                        asked = channel.reply_and_next(Reply::Return(call.number * 3));
+                    }
+                    served
+                });
+                let mut had = 0;
+                for call in 0..CALLS {
+                    work(call * 2);
+                    if channel.request(number(call)) != Some(Reply::Return(call * 3)) {
+                        break;
+                    }
+                    had += 1;
+                }
+                drop(ends);
+                assert_eq!((had, kernel.join().unwrap()), (CALLS, CALLS));
+            });
+        }
+    }
+
+    /// The thread was handed its answer, and its process writes what it likes: that nobody sleeps, or
+    /// everybody, that no time went by, or all of it, and it wakes both sides again and again. The
+    /// kernel's side takes nothing for a request, and still hears that the process is gone.
+    #[test]
+    fn nfr5_a_process_cannot_keep_a_side_that_handed_over_from_its_other_wakes() {
+        for word in [0, 1, AWAY, 7, u32::MAX] {
+            let channel = Channel::create(Channel::SPIN).unwrap();
+            let slot = channel.slot();
+            let (said, says) = mpsc::channel();
+            std::thread::scope(|scope| {
+                let guest = scope.spawn(|| channel.request(number(1)));
+                assert_eq!(channel.next(), Some(number(1)));
+                assert!(sleeps(&channel, Side::Caller));
+                scope.spawn(|| {
+                    // Longer than a hand-over.
+                    std::thread::sleep(Duration::from_millis(1));
+                    let _ = said.send(channel.reply_and_next(Reply::Return(5)));
+                });
+                assert_eq!(guest.join().unwrap(), Some(Reply::Return(5)));
+                assert!(sleeps(&channel, Side::Kernel));
+                for round in 0..1000u32 {
+                    slot.kernel_asleep.store(word, Ordering::SeqCst);
+                    slot.caller_asleep.store(word, Ordering::SeqCst);
+                    slot.ran_for.store(word, Ordering::Relaxed);
+                    slot.worked.store(word, Ordering::Relaxed);
+                    slot.expects_long.store(word, Ordering::Relaxed);
+                    if round % 2 == 0 {
+                        channel.shared.wake(Side::Kernel);
+                        channel.shared.wake(Side::Caller);
+                    }
+                }
+                assert_eq!(says.try_recv(), Err(mpsc::TryRecvError::Empty));
+                // Last it says that the kernel's side does not sleep.
+                slot.kernel_asleep.store(word, Ordering::SeqCst);
+                channel.close();
+                assert_eq!(says.recv_timeout(Duration::from_secs(20)), Ok(None));
+            });
+        }
+    }
+
     /// A process writes what it likes into the memory it shares with the kernel's.
     #[test]
     fn nfr5_a_request_that_was_taken_back_is_not_waited_for() {
         let channel = Channel::create(Channel::SPIN).unwrap();
         std::thread::scope(|scope| {
             let guest = scope.spawn(|| channel.request(Request::Start { place: 0 }));
-            channel.wait(Side::Kernel, None, |state| state == CALLED);
+            channel.wait(Side::Kernel, NEAR, None, |state| state == CALLED);
             assert!(channel.asked());
             channel.slot().state.store(IDLE, Ordering::SeqCst);
             assert_eq!(channel.next_asked(), None);

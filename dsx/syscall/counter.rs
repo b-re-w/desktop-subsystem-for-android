@@ -9,7 +9,8 @@
 //! - Windows on x86-64 (`counter.mingwX64.rs`): a partition's counter has an offset from the
 //!   host's that the hypervisor chooses and does not tell. The host finds out by how much each
 //!   processor of a compartment is behind, to no more than [`Counter::slack`], and the processor
-//!   says it beside its counter, in TSC_AUX.
+//!   says it beside its counter, in TSC_AUX. It does so once the code asked its kernel for the time
+//!   ([`crate::Thread::wants_clock`]), which it does while the processor says nothing.
 //! - macOS (`counter.macosArm64.rs`): the hypervisor gives a compartment the very counter
 //!   `mach_absolute_time` reads.
 //! - Windows on ARM64: the platform gives a program neither the offset nor a way to say beside

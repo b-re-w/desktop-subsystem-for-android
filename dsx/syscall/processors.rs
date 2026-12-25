@@ -44,7 +44,7 @@ const REST: Duration = Duration::from_millis(2);
 /// What [`Processor::holder`] is when no thread's registers are there.
 const NOBODY: u32 = u32::MAX;
 /// What [`Processor::clock`] is before its counter was set: no [`Hypervisor::clock`] is as large.
-const UNSET: u64 = u64::MAX;
+pub(crate) const UNSET: u64 = u64::MAX;
 /// What [`Processor::owner`] is while a bound processor is not there.
 const GONE: u64 = 0;
 /// What [`Processor::holder`] has beside the thread's place while the thread uses the processor.

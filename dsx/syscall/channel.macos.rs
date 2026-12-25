@@ -14,7 +14,6 @@ const CALLER: usize = LEN - 4;
 const _: () = assert!(std::mem::size_of::<Slot>() <= KERNEL);
 
 /// The host's clock, which both processes of a channel read alike, in nanoseconds.
-#[cfg(feature = "counts")]
 pub(crate) fn now() -> u64 {
     let mut now = libc::timespec {
         tv_sec: 0,
@@ -42,6 +41,10 @@ pub(crate) fn processor() -> usize {
     unsafe { libc::pthread_cpu_number_np(&mut processor) };
     processor
 }
+
+/// Whether one call of the host's wakes the other side and has this one sleep. A wait on an address has
+/// no such call: a wake and a wait are two.
+pub(crate) const HANDS_OVER: bool = false;
 
 /// Whether the kernel lets a thread go while its code runs ([`super::Channel::let_go`]).
 pub(crate) const LETS_GO: bool = false;
@@ -139,6 +142,12 @@ impl Shared {
 
     pub(crate) fn rings(&self, bell: usize) {
         self.bell.store(bell as i32, Ordering::Relaxed);
+    }
+
+    /// [`Shared::wake`] of the other side, and then [`Shared::sleep`] as `side`.
+    pub(crate) fn hand_over(&self, side: Side, most: Option<Duration>) -> bool {
+        self.wake(side.other());
+        self.sleep(side, most)
     }
 
     /// Sleeps until `side` is woken, or for `most` if that is shorter. Returns whether it was

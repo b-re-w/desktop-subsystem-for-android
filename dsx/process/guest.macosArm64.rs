@@ -327,6 +327,8 @@ fn thread(process: &Process, channel: Channel) -> Result<Option<i32>, Failure> {
                 changes_pages,
             } => {
                 let _awake = compartment.awake()?;
+                // The new program's thread is this one.
+                thread.begin(registers::START, registers::START)?;
                 let mut memory = process
                     .memory
                     .lock()

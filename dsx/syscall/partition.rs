@@ -17,7 +17,7 @@
 //! [`processors`]: crate::processors
 
 use crate::blocks::{Blocks, BLOCK};
-use crate::processors::{Processor, Processors, Seat, Seats};
+use crate::processors::{Processor, Processors, Seat, Seats, UNSET};
 use crate::tables::{Format, Tables};
 use crate::SyscallTrap;
 use dsx_memory::{Access, Memory};
@@ -283,6 +283,10 @@ pub(crate) struct Awake<'a, H: Hypervisor>(
 pub(crate) struct Partition<H> {
     pub(crate) hypervisor: H,
     processors: Processors,
+    /// The [`Hypervisor::clock`] when the partition was made.
+    clock_made: u64,
+    /// The one when the code last asked for the time ([`Thread::wants_clock`]), or [`UNSET`].
+    clock_wanted: AtomicU64,
 }
 
 /// Host memory that is attached to a compartment.
@@ -329,6 +333,8 @@ impl<H: Hypervisor> Partition<H> {
         Ok(Partition {
             hypervisor: H::new(trap)?,
             processors: Processors::new(H::most(), H::BOUND, H::FORGETS_FIRST),
+            clock_made: H::clock().into(),
+            clock_wanted: AtomicU64::new(UNSET),
         })
     }
 
@@ -778,7 +784,8 @@ impl<H: Hypervisor> Thread<'_, H> {
     }
 
     /// Has the processor follow the last telling to forget where the page tables led, if it
-    /// has not yet, and have the host's counter if the computer slept since it got it.
+    /// has not yet, and have the host's counter if the code looks at it, or if the computer slept
+    /// since the partition was made.
     fn follow(&self, held: &Held<H>) -> Result<(), Error> {
         let processor = held.processor();
         let told = self.compartment.forgets.load(Ordering::SeqCst);
@@ -800,11 +807,28 @@ impl<H: Hypervisor> Thread<'_, H> {
             self.compartment.moved();
         }
         let clock = H::clock();
-        if processor.clock.load(Ordering::Relaxed) != u64::from(clock) {
-            (held.partition().hypervisor).set_clock(held.index, clock)?;
-            processor.clock.store(u64::from(clock), Ordering::Relaxed);
+        let now = u64::from(clock);
+        if processor.clock.load(Ordering::Relaxed) != now {
+            let partition = held.partition();
+            // Finding out by how much the counter is behind the host's takes two of the host's
+            // processors for 0.3 to 4 ms, and most programs that begin and end never look.
+            let wanted = partition.clock_wanted.load(Ordering::Relaxed) == now;
+            if wanted || partition.clock_made != now {
+                partition.hypervisor.set_clock(held.index, clock)?;
+                processor.clock.store(now, Ordering::Relaxed);
+            }
         }
         Ok(())
+    }
+
+    /// The code asked its kernel for the time, as it does while no processor says how its counter
+    /// goes with the host's: each processor of the partition says it from its next run on
+    /// ([`Hypervisor::set_clock`]).
+    #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
+    pub fn wants_clock(&self) {
+        if let Some(partition) = &*self.compartment.partition() {
+            (partition.clock_wanted).store(H::clock().into(), Ordering::Relaxed);
+        }
     }
 
     fn run_inside(&self, held: &Held<H>) -> Result<H::Left, Error> {
@@ -903,6 +927,9 @@ mod tests {
         static MADE: Cell<u32> = const { Cell::new(0) };
         /// The calls that had pages taken up.
         static TAKEN_UP: RefCell<Vec<TakenUp>> = const { RefCell::new(Vec::new()) };
+        /// How often the computer slept, and how often a processor's counter was looked at.
+        static SLEPT: Cell<u32> = const { Cell::new(0) };
+        static CLOCKS: Cell<u32> = const { Cell::new(0) };
     }
 
     /// A hypervisor that runs nothing, whose processors are bound to a host thread or not.
@@ -968,6 +995,13 @@ mod tests {
         }
         fn outdated((): &()) -> bool {
             false
+        }
+        fn clock() -> u32 {
+            SLEPT.get()
+        }
+        fn set_clock(&self, _: u32, _: u32) -> Result<(), Error> {
+            CLOCKS.set(CLOCKS.get() + 1);
+            Ok(())
         }
         fn get(&self, _: u32, _: &[()]) -> Result<Vec<u64>, Error> {
             Ok(Vec::new())
@@ -1078,6 +1112,31 @@ mod tests {
         stands_over_its_tables::<false>();
         // And where a processor answers only the host thread that made it.
         stands_over_its_tables::<true>();
+    }
+
+    #[test]
+    fn nfr4_a_counter_is_looked_at_once_the_code_asked_for_the_time() {
+        let (compartment, _page) = with_a_page::<false>();
+        let mut thread = compartment.thread().unwrap();
+        let looked = |thread: &mut Thread<'_, Fake<false>>| {
+            thread.run().unwrap();
+            thread.run().unwrap();
+            CLOCKS.replace(0)
+        };
+        assert_eq!(looked(&mut thread), 0, "nobody asked for the time");
+        thread.wants_clock();
+        assert_eq!(looked(&mut thread), 1);
+        thread.wants_clock();
+        assert_eq!(looked(&mut thread), 0, "it is known");
+
+        // The next partition's counter is another one.
+        assert!(compartment.rest(Duration::ZERO).unwrap());
+        assert_eq!(looked(&mut thread), 0);
+        // After a sleep it may be far from the host's, and the code may read it by itself.
+        SLEPT.set(1);
+        assert_eq!(looked(&mut thread), 1);
+        thread.wants_clock();
+        assert_eq!(looked(&mut thread), 0);
     }
 
     #[test]
