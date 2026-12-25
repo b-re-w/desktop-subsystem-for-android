@@ -7242,7 +7242,12 @@ mod tests {
         assert!(guests.own_copy_for(copy, VIEW, 1));
         assert_eq!(owners.of(copy), Owner::Space { space: 1, guest: 0 });
         assert_eq!(*locked(&guest.settled), 0, "nobody waited");
-        let queued: Vec<Change> = guest.queue.waiting(None).collect();
+        // The side that queues says what waits: the process's own value counts nothing queued.
+        let queued: Vec<Change> = {
+            let space = guests.space(1).unwrap();
+            let space = locked(&space);
+            space.queue.as_ref().unwrap().waiting(None).collect()
+        };
         let from = VIEW;
         assert_eq!(queued, [Change::Copy { at: copy, from }]);
 
