@@ -214,6 +214,34 @@ pub fn prepare_contents(folder: &std::path::Path, fresh: bool) -> Result<(), Str
         .map_err(|why| format!("creating {}: {why}", contents.display()))
 }
 
+/// The names in the user's disk folder of what holds their Android data: the disk, the files
+/// beside it that describe it, and the folder of what `/data`'s files hold, with whatever a start
+/// or a reset that ended midway left of them.
+pub fn names_of_user_data() -> Vec<std::ffi::OsString> {
+    let disk = std::path::Path::new(DATA_FILE);
+    let of_the_disk = [
+        version_file(disk),
+        crate::unverified_boot::unverified_boot_record(disk),
+    ];
+    let before_reset = [disk.to_path_buf(), version_file(disk)].map(|file| {
+        let mut name = file.into_os_string();
+        name.push(".before-reset");
+        name
+    });
+    [
+        DATA_FILE.to_string(),
+        DATA_SPARE_FILE.to_string(),
+        format!("{DATA_FILE}.new"),
+        CONTENTS_FOLDER.to_string(),
+        format!("{CONTENTS_FOLDER}.new"),
+    ]
+    .into_iter()
+    .map(std::ffi::OsString::from)
+    .chain(of_the_disk.map(std::path::PathBuf::into_os_string))
+    .chain(before_reset)
+    .collect()
+}
+
 /// Erases the user's Android data in the user's disk folder `folder`: the disk, the files beside
 /// it that describe it, and the contents of `/data`'s files, with whatever a start that ended
 /// midway left of them. The next start makes a new disk, as for a new user.

@@ -741,11 +741,7 @@ pub fn serve(
             let logs = dsa_host_core::console_log::diagnostic_files(&console_log);
             (logs.into_iter())
                 .chain([("host/dsa-hostd.log", logs_user.agent_log())])
-                .map(|(name, path)| HostFile {
-                    name: name.into(),
-                    path,
-                    only_user: None,
-                })
+                .map(|(name, path)| HostFile::open(name, &path, None))
                 // What is kept of the boots that ended, and macOS' own reports of the programs
                 // that ended wrongly.
                 .chain(dsa_host_unix::kernel_process::records(&console_log, None).files())

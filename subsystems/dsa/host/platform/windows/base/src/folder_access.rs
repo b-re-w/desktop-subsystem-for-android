@@ -52,14 +52,8 @@ pub fn prepare_backup_folder(folder: &Path, sid: &str) -> Result<(), String> {
         dsx_files::safe_fs::GuardedDir::open(folder)?;
         return Ok(());
     }
-    if let Some(parent) = folder
-        .parent()
-        .filter(|p| std::fs::symlink_metadata(p).is_ok())
-    {
-        dsx_files::safe_fs::GuardedDir::open(parent)?;
-    }
-    std::fs::create_dir_all(folder).map_err(|e| format!("creating {}: {e}", folder.display()))?;
-    let _guard = dsx_files::safe_fs::GuardedDir::open(folder)?;
+    // Held until its access list is set.
+    let _held = dsx_files::safe_fs::make_folder(folder)?;
     protect_folder_as(folder, &backup_folder_sddl(sid))
 }
 
@@ -164,4 +158,40 @@ pub fn access_list(path: &Path) -> Result<String, String> {
     // SAFETY: allocated by GetNamedSecurityInfoW.
     unsafe { LocalFree(descriptor as HLOCAL) };
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn nfr5_a_backup_folder_is_made_for_its_user_and_a_link_is_refused() {
+        let me = dsx_base::user::current_user_sid().unwrap();
+        let dir = std::env::temp_dir().join(format!("dsa-backup-folder-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let other = dir.join("other");
+        fs::create_dir_all(&other).unwrap();
+
+        let folder = dir.join("profile").join("DSA Backup");
+        prepare_backup_folder(&folder, &me).unwrap();
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
+        fs::write(folder.join("backup"), b"kept").unwrap();
+        prepare_backup_folder(&folder, &me).unwrap();
+        assert_eq!(fs::read(folder.join("backup")).unwrap(), b"kept");
+
+        let link = dir.join("link");
+        let made = std::process::Command::new("cmd")
+            .args(["/D", "/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(&other)
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+        assert!(prepare_backup_folder(&link, &me).is_err());
+        assert!(prepare_backup_folder(&link.join("DSA Backup"), &me).is_err());
+        assert_eq!(fs::read_dir(&other).unwrap().count(), 0);
+        fs::remove_dir(&link).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }

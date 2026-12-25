@@ -748,16 +748,29 @@ pub fn host_logs_of(user: &str, vm: bool) -> Vec<HostFile> {
         let old = dsa_host_core::console_log::old_copy_path(&log);
         [("host/crosvm.1.log", old), ("host/crosvm.log", log)]
     });
-    dsa_host_core::console_log::diagnostic_files(&files.console_log)
+    let logs = dsa_host_core::console_log::diagnostic_files(&files.console_log)
         .into_iter()
-        .chain(crosvm_logs.into_iter().flatten())
-        .map(|(name, path)| HostFile {
-            name: name.into(),
-            path,
-            only_user: None,
+        .chain(crosvm_logs.into_iter().flatten());
+    let mut opened = open_logs(&logs.collect::<Vec<_>>(), &rights);
+    opened.extend(boot_records(&files.console_log, rights));
+    opened
+}
+
+/// Opens `logs`, each its name in the archive and where it is. They
+/// are opened with the user's `rights`.
+fn open_logs(logs: &[(&str, PathBuf)], rights: &Result<FileAccess, String>) -> Vec<HostFile> {
+    let mut opened = Vec::new();
+    let done = rights.clone().and_then(|as_user| {
+        as_user(&mut || {
+            opened = (logs.iter())
+                .map(|(name, path)| HostFile::open(*name, path, None))
+                .collect();
         })
-        .chain(boot_records(&files.console_log, rights))
-        .collect()
+    });
+    if let Err(why) = done {
+        eprintln!("the logs of the user's Android are left out: {why}");
+    }
+    opened
 }
 
 /// What is kept of the boots whose console is in `console_log`. The folder is the user's, so it is
@@ -1276,6 +1289,33 @@ mod tests {
         assert!(boot_records(&console, Err("no such user".into())).is_empty());
         let refused: FileAccess = Arc::new(|_: &mut dyn FnMut()| Err("signed out".into()));
         assert!(boot_records(&console, Ok(refused)).is_empty());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn nfr5_a_users_logs_are_opened_with_the_users_rights_and_read_from_what_was_opened() {
+        let root = std::env::temp_dir().join(format!("dsa-user-logs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let log = root.join("android-console.log");
+        std::fs::write(&log, "the user's").unwrap();
+        let logs = [("host/android-console.log", log.clone())];
+        let theirs = Arc::new(Mutex::new(false));
+        let now = Arc::clone(&theirs);
+        let access: FileAccess = Arc::new(move |work: &mut dyn FnMut()| {
+            *now.lock().unwrap() = true;
+            work();
+            Ok(())
+        });
+        let opened = open_logs(&logs, &Ok(access));
+        assert!(*theirs.lock().unwrap());
+        std::fs::remove_file(&log).unwrap();
+        std::fs::write(&log, "another's").unwrap();
+        let text = std::io::read_to_string(opened[0].file.as_ref().unwrap()).unwrap();
+        assert_eq!(text, "the user's");
+        let refused: FileAccess = Arc::new(|_: &mut dyn FnMut()| Err("signed out".into()));
+        assert!(open_logs(&logs, &Ok(refused)).is_empty());
+        assert!(open_logs(&logs, &Err("no such user".into())).is_empty());
         std::fs::remove_dir_all(&root).unwrap();
     }
 
