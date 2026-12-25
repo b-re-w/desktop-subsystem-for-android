@@ -547,8 +547,14 @@ REMOVED_INIT_SCRIPTS = ["VENDOR/etc/init/seriallogging.rc"]
 # on (settings put global adb_enabled 1), and the framework then starts adbd, whatever the user's
 # developer mode is. The agent makes that setting follow developer mode, and nothing else sets it.
 ADB_SWITCHED_ON_AT_BOOT = ["SYSTEM_EXT/etc/init/set_adb.rc", "SYSTEM_EXT/bin/set_adb.sh"]
+# media.metrics: it gathers what the media libraries say of each playback and recording, to send
+# it to the device maker's statistics. Nothing in Android reads it back (an app's own playback
+# metrics come from its player object, not from here), and it ran from boot to shutdown. The media
+# libraries look for it only while MEDIA_METRICS_PROPS does not say it is off, so without it they
+# wait for nothing.
+MEDIA_METRICS_SERVICE = ["SYSTEM/etc/init/mediametrics.rc", "SYSTEM/bin/mediametrics"]
 REMOVED_SYSTEM_FILES = ["SYSTEM/etc/init/update_engine.rc", "SYSTEM/bin/update_engine",
-                        *ADB_SWITCHED_ON_AT_BOOT]
+                        *ADB_SWITCHED_ON_AT_BOOT, *MEDIA_METRICS_SERVICE]
 
 # The user's disk. The super partition's UUID is how first-stage init finds the disk, so it
 # is fixed and passed on the kernel command line.
@@ -765,6 +771,19 @@ def preload_count(text):
 # VM, is unchanged.
 SERVICE_PROPS = {
     "ro.config.isolated_compilation_enabled": "false",
+}
+
+# Tells the media libraries that no service takes their metrics (MEDIA_METRICS_SERVICE). Each reads
+# it before it looks for the service; without it every program that plays or records a sound would
+# wait for a service that never comes, for seconds each time.
+MEDIA_METRICS_PROPS = {
+    "persist.media.metrics.enabled": "0",
+}
+# The platform gives the property no type of its own, and then only its own programs may read it:
+# a vendor program with a media library would take it as not set, and wait. So it gets the type of
+# the settings every program may read.
+MEDIA_METRICS_PROPERTY_CONTEXTS = {
+    name: f"{name} u:object_r:exported_config_prop:s0 exact bool" for name in MEDIA_METRICS_PROPS
 }
 
 # What a first boot does for each app's code before Android has started. The published build has
@@ -3420,7 +3439,7 @@ def permission_controller_edits():
 # product one too for the key attestation property, which only init and a few system services
 # may set. adbd's listening address and the USB configuration are the system's to set too.
 VENDOR_FORBIDDEN_PROPS = {*USER_PROPS, *ADB_PROPS, "sys.use_memfd", *SERVICE_PROPS,
-                          *FIRST_BOOT_PROPS, *KEY_ATTESTATION_PROPS}
+                          *MEDIA_METRICS_PROPS, *FIRST_BOOT_PROPS, *KEY_ATTESTATION_PROPS}
 VENDOR_PROP_FILES = {"VENDOR/build.prop", "ODM/etc/build.prop"}
 
 # The build's own fingerprint is AOSP's, and it stays the same however often DSA's image
@@ -3577,7 +3596,7 @@ def edit_props(text, codec2=False, vendor=False, build_tag=None, product=False, 
     with the imports of the identity the user chose. With `network`, it is the vendor build.prop
     that chooses how the VM's network adapter reaches Android (NETWORK_PROPS)."""
     props_to_apply = {**USER_PROPS, **ADB_PROPS, **GRAPHICS_PROPS, **MEMORY_PROPS, **SERVICE_PROPS,
-                      **FIRST_BOOT_PROPS, **LOADER_PROPS, **FRP_PROPS, **KEY_ATTESTATION_PROPS,
+                      **MEDIA_METRICS_PROPS, **FIRST_BOOT_PROPS, **LOADER_PROPS, **FRP_PROPS, **KEY_ATTESTATION_PROPS,
                       **LOG_PROPS, **(CODEC2_PROPS if codec2 else {}), **(NETWORK_PROPS if network else {})}
     if vendor:
         props_to_apply = {k: v for k, v in props_to_apply.items() if k not in VENDOR_FORBIDDEN_PROPS}
@@ -7222,7 +7241,7 @@ def update_vendor_property_contexts(text):
     if not any(line.split()[:1] == [PRINT_DOCUMENTS_PROPERTY] for line in lines):
         lines.append(PRINT_DOCUMENTS_PROPERTY_CONTEXT)
     for name, context in {**GAPPS_COMPILE_PROPERTY_CONTEXTS, **APP_MEMORY_PROPERTY_CONTEXTS,
-                          **ADB_KEY_PROPERTY_CONTEXTS}.items():
+                          **ADB_KEY_PROPERTY_CONTEXTS, **MEDIA_METRICS_PROPERTY_CONTEXTS}.items():
         if not any(line.split()[:1] == [name] for line in lines):
             lines.append(context)
     return "\n".join(lines) + "\n"

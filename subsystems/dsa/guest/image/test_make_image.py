@@ -4252,6 +4252,28 @@ class GuestMemoryTests(unittest.TestCase):
         self.assertFalse(make_image.removed("SYSTEM/bin/update_verifier"))
         self.assertFalse(make_image.removed("SYSTEM/etc/init/update_verifier.rc"))
 
+    def test_nfr1_the_service_that_gathers_media_statistics_is_removed_and_nothing_waits_for_it(self):
+        # Nothing in Android reads what it gathers.
+        self.assertTrue(make_image.removed("SYSTEM/etc/init/mediametrics.rc"))
+        self.assertTrue(make_image.removed("SYSTEM/bin/mediametrics"))
+        # The media services that play and record stay.
+        for name in ["SYSTEM/bin/mediaserver", "SYSTEM/bin/audioserver", "SYSTEM/etc/init/mediaserver.rc"]:
+            self.assertFalse(make_image.removed(name), name)
+        # The media libraries read this before they look for the service, and would otherwise wait
+        # for it in every program that plays a sound.
+        off = "persist.media.metrics.enabled=0"
+        self.assertIn(off, make_image.edit_props("persist.media.metrics.enabled=1\n").splitlines())
+        self.assertNotIn("media.metrics", make_image.edit_props("a=b\n", vendor=True))
+        # Every program may read it, a vendor one too.
+        self.assertIn("persist.media.metrics.enabled u:object_r:exported_config_prop:s0 exact bool",
+                      make_image.update_vendor_property_contexts("").splitlines())
+
+    def test_nfr1_no_diagnostics_ask_the_service_that_gathers_media_statistics(self):
+        collector = (make_image.REPO / "subsystems/dsa/guest/agent/src/main/kotlin/io/github/thisisthepy/dsa/agent")
+        sources = [path for path in collector.rglob("DiagnosticsCollector.kt")]
+        self.assertEqual(len(sources), 1)
+        self.assertNotIn("media.metrics", sources[0].read_text(encoding="utf-8"))
+
     def test_fr29_the_policy_of_the_file_sharing_jobs_goes_into_the_image_with_the_daemon(self):
         with tempfile.TemporaryDirectory() as tmp, self._modify(Path(tmp), channeld=True) as archive:
             policy = archive.read("SYSTEM/etc/selinux/plat_sepolicy.cil").decode()
