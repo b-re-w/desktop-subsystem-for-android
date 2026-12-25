@@ -129,12 +129,17 @@ impl State {
             .map(|(name, output)| (*name, output))
     }
 
-    /// Each output, at the DPI of its scale.
+    /// Each output, at the DPI of its scale: of the one its windows have there.
     pub(crate) fn output_monitors(&self) -> Vec<DesktopMonitor> {
+        let whole = self.fractional_scales.is_none();
         self.known_outputs()
             .map(|(name, output)| DesktopMonitor {
                 id: name.to_string(),
-                dpi: BASE_DPI * output.whole_scale(),
+                dpi: if whole {
+                    BASE_DPI * output.whole_scale()
+                } else {
+                    output.look().screen("").monitor.dpi
+                },
                 main: false,
                 work: (0, 0, output.mode.0, output.mode.1),
             })
@@ -156,9 +161,14 @@ impl State {
     /// The size of the first output, in logical units: the area a picture-in-picture
     /// window is placed against.
     pub(crate) fn work_area(&self) -> (i32, i32) {
-        self.first_output()
-            .map(|(scale, (width, height))| (width / scale as i32, height / scale as i32))
-            .unwrap_or((1920, 1080))
+        let Some((_, output)) = self.known_outputs().next() else {
+            return (1920, 1080);
+        };
+        if output.units.0 > 0 {
+            return output.units;
+        }
+        let scale = output.whole_scale() as i32;
+        (output.mode.0 / scale, output.mode.1 / scale)
     }
 
     /// Records the fastest output's refresh rate for the service.

@@ -13,6 +13,7 @@
 
 use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_client::{Connection, Dispatch, QueueHandle};
+use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::WpFractionalScaleV1;
 use wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport;
 use wayland_protocols_wlr::layer_shell::v1::client::{
     zwlr_layer_shell_v1::{Layer, ZwlrLayerShellV1},
@@ -39,6 +40,7 @@ pub enum Pip {
         surface: WlSurface,
         layer: ZwlrLayerSurfaceV1,
         viewport: Option<WpViewport>,
+        fractional: Option<WpFractionalScaleV1>,
         configured: bool,
     },
     /// An X11 window, through XWayland.
@@ -73,9 +75,13 @@ impl Pip {
             surface,
             layer,
             viewport,
+            fractional,
             ..
         } = self
         {
+            if let Some(fractional) = fractional {
+                fractional.destroy();
+            }
             if let Some(viewport) = viewport {
                 viewport.destroy();
             }
@@ -150,6 +156,7 @@ impl State {
             layer.set_keyboard_interactivity(KeyboardInteractivity::None);
             surface.commit();
             Pip::Layer {
+                fractional: self.watch_scale(&surface, task_id),
                 surface,
                 layer,
                 viewport: None,
@@ -225,6 +232,7 @@ impl State {
             layer.set_keyboard_interactivity(KeyboardInteractivity::None);
             surface.commit();
             Pip::Layer {
+                fractional: self.watch_scale(&surface, task_id),
                 surface,
                 layer,
                 viewport: None,
@@ -262,8 +270,8 @@ impl State {
             return;
         };
         // In the output's pixels, which the window's size and scale are in.
-        let output = window.model.scale.max(1) as i32;
-        let area = (0, 0, work.0 * output, work.1 * output);
+        let whole = window.model.to_pixels(work);
+        let area = (0, 0, whole.0 as i32, whole.1 as i32);
         let size = shown_size(window.model.shown, area);
         let scale = window.model.frame_scale;
         let task = window.model.task;
@@ -280,7 +288,8 @@ impl State {
         }
         let (width, height) = window.model.to_logical(size);
         layer.set_size(width.max(1) as u32, height.max(1) as u32);
-        layer.set_margin(at.1 / output, 0, 0, at.0 / output);
+        let (left, top) = window.model.place_to_logical(at);
+        layer.set_margin(top, 0, 0, left);
         surface.commit();
     }
 

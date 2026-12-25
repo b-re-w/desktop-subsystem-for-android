@@ -78,6 +78,7 @@ use wayland_protocols::wp::cursor_shape::v1::client::{
     wp_cursor_shape_device_v1::WpCursorShapeDeviceV1,
     wp_cursor_shape_manager_v1::WpCursorShapeManagerV1,
 };
+use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1;
 use wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1;
 use wayland_protocols::wp::tablet::zv2::client::zwp_tablet_manager_v2::ZwpTabletManagerV2;
 use wayland_protocols::wp::text_input::zv3::client::{
@@ -251,6 +252,8 @@ pub struct State {
     pub(crate) tablet_manager: Option<ZwpTabletManagerV2>,
     pub(crate) dmabuf: Option<ZwpLinuxDmabufV1>,
     pub(crate) viewporter: Option<WpViewporter>,
+    /// What says a window's scale between two whole ones; only for a guest that draws at one.
+    pub(crate) fractional_scales: Option<WpFractionalScaleManagerV1>,
     pub(crate) subcompositor: Option<WlSubcompositor>,
     /// The desktop's presentation-time protocol, which says when a frame reached the screen,
     /// and the clock its times are on (`wp_presentation`).
@@ -346,7 +349,11 @@ impl Desktop {
         let relative_pointers = globals.bind(&qh, 1..=1, ()).ok();
         let tablet_manager = globals.bind(&qh, 1..=1, ()).ok();
         let dmabuf = globals.bind(&qh, 3..=4, ()).ok();
-        let viewporter = globals.bind(&qh, 1..=1, ()).ok();
+        let viewporter: Option<WpViewporter> = globals.bind(&qh, 1..=1, ()).ok();
+        // Shown through the viewporter.
+        let fractional_scales = (setup.names.guest_model.fractional_scales && viewporter.is_some())
+            .then(|| globals.bind(&qh, 1..=1, ()).ok())
+            .flatten();
         let subcompositor = globals.bind(&qh, 1..=1, ()).ok();
         let presentation = globals.bind(&qh, 1..=1, ()).ok();
         let layer_shell: Option<ZwlrLayerShellV1> = globals.bind(&qh, 1..=4, ()).ok();
@@ -385,6 +392,7 @@ impl Desktop {
             tablet_manager,
             dmabuf,
             viewporter,
+            fractional_scales,
             subcompositor,
             presentation,
             presentation_clock: None,
@@ -549,6 +557,7 @@ impl Dispatch<XdgWmBase, ()> for State {
 delegate_noop!(State: ignore WlCompositor);
 delegate_noop!(State: ignore WlShm);
 delegate_noop!(State: ignore wayland_client::protocol::wl_shm_pool::WlShmPool);
+delegate_noop!(State: ignore WpFractionalScaleManagerV1);
 delegate_noop!(State: ignore ZxdgDecorationManagerV1);
 delegate_noop!(State: ignore ZxdgToplevelDecorationV1);
 delegate_noop!(State: ignore WlDataDeviceManager);

@@ -222,6 +222,7 @@ pub const GUEST_MODEL: dsx_window::guest_model::GuestModel = dsx_window::guest_m
     apps: APP_MODEL,
     // Android knows a task's size and nothing of where its window is.
     follows_windows: false,
+    fractional_scales: false,
     types_itself: false,
     apps_decide_to_close: false,
     menu: compositor::window_menu::GuestMenu::WHOLE,

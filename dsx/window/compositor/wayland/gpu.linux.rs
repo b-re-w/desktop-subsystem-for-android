@@ -34,7 +34,7 @@ use wayland_protocols::wp::viewporter::client::{
     wp_viewport::WpViewport, wp_viewporter::WpViewporter,
 };
 
-use super::shm::ShmBuffer;
+use super::shm::{set_scale, ShmBuffer};
 use super::State;
 use crate::compositor::dmabuf_read::{read_linear, DmabufReader, Imported, Rows};
 use crate::compositor::drawn_title_bar::rows_band_sample;
@@ -197,6 +197,8 @@ pub struct CaptionLayer {
     surface: WlSurface,
     subsurface: WlSubsurface,
     buffer: Option<ShmBuffer>,
+    /// Says the scale the band is drawn at, where that is not a whole one.
+    viewport: Option<WpViewport>,
     /// Where the layer stands in its window, in logical units.
     position: (i32, i32),
 }
@@ -217,6 +219,7 @@ impl CaptionLayer {
             surface,
             subsurface,
             buffer: None,
+            viewport: None,
             position: (0, 0),
         }
     }
@@ -229,6 +232,9 @@ impl CaptionLayer {
     }
 
     pub fn destroy(self) {
+        if let Some(viewport) = &self.viewport {
+            viewport.destroy();
+        }
         self.subsurface.destroy();
         self.surface.destroy();
     }
@@ -519,7 +525,6 @@ impl State {
         // color as sampled last when the app leaves the band empty, its glyphs in the tone
         // the band's lightness calls for.
         if window.model.has_caption() && !in_pip {
-            let scale = window.model.scale.max(1) as i32;
             let parent = window.surface.clone();
             let sample = window.gpu_band;
             let (layout, pixels) = window.band_pixels(self.text.as_ref(), sample);
@@ -541,7 +546,14 @@ impl State {
                 buffer.set_busy();
                 layer.position = (0, 0);
                 layer.subsurface.set_position(0, 0);
-                layer.surface.set_buffer_scale(scale);
+                set_scale(
+                    &layer.surface,
+                    &mut layer.viewport,
+                    Some(viewporter),
+                    &self.qh,
+                    &window.model,
+                    size,
+                );
                 layer.surface.attach(Some(&buffer.buffer), 0, 0);
                 layer
                     .surface

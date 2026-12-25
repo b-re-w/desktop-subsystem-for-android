@@ -55,6 +55,9 @@ pub struct GuestModel {
     /// Whether the guest follows where its windows are on the host's desktop and how they are
     /// shown ([`crate::window_words::WindowPlace`]): its windows report it then, and only then.
     pub follows_windows: bool,
+    /// Whether its apps draw at any scale the desktop has, as desktop apps do. Otherwise a
+    /// desktop with a scale between two whole ones shows its windows at a whole one, scaled.
+    pub fractional_scales: bool,
     /// Whether the guest types with the keyboard itself: it is told which key is down by its
     /// place and what the user's layout types, and only an input method's text comes as text.
     /// Its apps have every key then, F11 among them, which a desktop app takes for full screen
@@ -94,6 +97,7 @@ pub(crate) const TEST_GUEST: GuestModel = GuestModel {
         forced_density: true,
     },
     follows_windows: false,
+    fractional_scales: false,
     types_itself: false,
     apps_decide_to_close: false,
     menu: GuestMenu::WHOLE,
