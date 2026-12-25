@@ -45,13 +45,15 @@
 
 use std::collections::HashMap;
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::compositor::caption::BandSample;
 use crate::compositor::caption_pieces::{
-    drawn_detail, CaptionFollow, CaptionImage, CaptionPlacement, CAPTION_DRAWN_STAGE,
-    CAPTION_STAGE, FILL_COLUMN, FILL_STRETCH,
+    caption_step, drawn_detail, CaptionFollow, CaptionImage, CaptionPieces, CaptionPlacement,
+    CaptionStep, CaptionTurns, CAPTION_DRAWN_STAGE, CAPTION_SENT_STAGE, CAPTION_STAGE, FILL_COLUMN,
+    FILL_STRETCH,
 };
 use crate::compositor::display_model::DisplayModel;
 use crate::compositor::frame_buffers::{
@@ -67,9 +69,10 @@ use crate::compositor::resize_latency::ResizeLatency;
 use crate::compositor::resize_split::{timed, Part};
 use crate::compositor::splash;
 use crate::compositor::surface_calls::{
-    assemble_read, band_from_answer, SURFACE_OP_CAPTION, SURFACE_OP_FILL, SURFACE_OP_PRESENT_FRAME,
-    SURFACE_OP_PRESENT_KEPT, SURFACE_OP_READ_FRAME, SURFACE_OP_RELEASE_ALL,
-    SURFACE_OP_RELEASE_FRAME, SURFACE_OP_RELEASE_SPLASH, SURFACE_OP_SPLASH, SURFACE_OP_TICK,
+    answer_is_late, assemble_read, band_from_answer, SURFACE_OP_CAPTION, SURFACE_OP_FILL,
+    SURFACE_OP_PRESENT_FRAME, SURFACE_OP_PRESENT_KEPT, SURFACE_OP_READ_FRAME,
+    SURFACE_OP_RELEASE_ALL, SURFACE_OP_RELEASE_FRAME, SURFACE_OP_RELEASE_SPLASH, SURFACE_OP_SPLASH,
+    SURFACE_OP_TICK,
 };
 use crate::compositor::window_sizing::{
     placement_ratios, shown_frame_placement, to_task_length, uncovered_fill, window_size_of,
@@ -91,8 +94,8 @@ use windows_numerics::Matrix3x2;
 
 pub use super::gpu::{Devices, Gpu, SharedTexture};
 use super::log::{
-    host_clock, input_trace, input_trace_on, note, qpc_frequency, qpc_to_duration, trace_stage,
-    trace_summary, CompositorLogger,
+    host_clock, input_trace, input_trace_on, note, qpc_frequency, qpc_to_duration, trace_detailed,
+    trace_stage, trace_summary, CompositorLogger,
 };
 use super::surfaces::STALE_FRAME;
 use super::window_marks;
@@ -350,6 +353,13 @@ struct State {
     wm_generation: u64,
     /// The title bar last drawn, drawn again after a GPU reset.
     caption_image: Option<CaptionImage>,
+    /// How many times a new window manager took this window on.
+    managers: u64,
+    /// The newest call whose answer was taken in.
+    answered_call: u64,
+    /// Whether that image is on its way to the window manager or shown by it.
+    caption_handed: bool,
+    caption_turns: CaptionTurns,
     /// Where its visuals are, and for which width and middle button ([`CaptionFollow`]).
     caption_follow: CaptionFollow,
     caption_hidden: bool,
@@ -510,6 +520,36 @@ pub struct WindowLooks {
     pub dark_mode: fn() -> bool,
 }
 
+/// The call that has the window manager show `image` as the window's title bar.
+fn caption_call(image: &CaptionImage) -> SurfaceCall {
+    let (width, height) = image.pieces.size();
+    SurfaceCall {
+        op: SURFACE_OP_CAPTION,
+        width,
+        height,
+        pixels: image.pixels.clone(),
+        ..Default::default()
+    }
+}
+
+/// Lets go of the surfaces `answer` placed in this process, which no visual shows.
+///
+/// # Safety
+///
+/// The handles are of this process, and nothing else closes them.
+unsafe fn drop_surfaces(answer: &SurfaceAnswer) {
+    for value in [
+        answer.frame_surface,
+        answer.caption_surface,
+        answer.splash_surface,
+        answer.fill_surface,
+    ] {
+        if value != 0 {
+            drop(Handle(HANDLE(value as usize as *mut c_void)));
+        }
+    }
+}
+
 /// What a window that took a size waits for, outside the state's lock.
 #[derive(Default)]
 struct SizeWaits {
@@ -538,6 +578,8 @@ pub struct WindowPresenter {
     logger: Option<Arc<CompositorLogger>>,
     see_through: bool,
     looks: WindowLooks,
+    /// Whether the user drags the window's edge now ([`WindowPresenter::set_edge_drag`]).
+    edge_drag: AtomicBool,
 }
 
 // SAFETY: every COM object in the state is used under the state's lock.
@@ -599,6 +641,10 @@ impl WindowPresenter {
                 fill_surface: None,
                 wm_generation: 0,
                 caption_image: None,
+                managers: 0,
+                answered_call: 0,
+                caption_handed: false,
+                caption_turns: CaptionTurns::default(),
                 caption_follow: CaptionFollow::new(),
                 caption_hidden: false,
                 caption_full_screen: false,
@@ -652,6 +698,7 @@ impl WindowPresenter {
             logger,
             see_through,
             looks,
+            edge_drag: AtomicBool::new(false),
         }))
     }
 
@@ -763,6 +810,15 @@ impl WindowPresenter {
         call.task_id = self.task_id;
         call.see_through = self.see_through;
         let answers = self.link.call(call, wait)?;
+        self.take_answers(state, answers)
+    }
+
+    /// Takes in what `answers` say besides their result, as [`ask`](Self::ask) does.
+    fn take_answers(
+        &self,
+        state: &mut State,
+        answers: Vec<SurfaceAnswer>,
+    ) -> Result<Vec<SurfaceAnswer>, String> {
         let Some(first) = answers.first().cloned() else {
             return Err("the window manager gave no answer".into());
         };
@@ -773,6 +829,17 @@ impl WindowPresenter {
         // SAFETY: plain COM calls on this window's tree; the handles were placed in this
         // process for it.
         unsafe { self.take_surfaces(state, &first) };
+        // The thread that shows the frames waits for a title bar's answer without the lock, so
+        // the answer of a later call may have been taken in first. What this one says of the
+        // window's band and frames is older than what is known then.
+        if first.call_id < state.answered_call {
+            return if first.error.is_empty() {
+                Ok(answers)
+            } else {
+                Err(first.error)
+            };
+        }
+        state.answered_call = first.call_id;
         if first.buffer_width != 0 && first.buffer_height != 0 {
             state.buffers = Some((first.buffer_width, first.buffer_height));
         }
@@ -808,6 +875,7 @@ impl WindowPresenter {
         state.committed = None;
         state.frame = (0, 0);
         state.fill_colour = None;
+        state.caption_handed = false;
         state.newest = None;
         state.kept_region = None;
         state.follow.release();
@@ -833,6 +901,7 @@ impl WindowPresenter {
         self.wm_devices_replaced(&mut state);
         // The new window manager's generation is taken as it is, not as a second replacement.
         state.wm_generation = 0;
+        state.managers += 1;
         state.redraw_due = true;
         self.want_tick(&mut state, Instant::now());
     }
@@ -840,16 +909,7 @@ impl WindowPresenter {
     /// Shows the surfaces an answer placed in this process, in place of the ones before.
     unsafe fn take_surfaces(&self, state: &mut State, answer: &SurfaceAnswer) {
         let Some(tree) = &state.tree else {
-            for value in [
-                answer.frame_surface,
-                answer.caption_surface,
-                answer.splash_surface,
-                answer.fill_surface,
-            ] {
-                if value != 0 {
-                    drop(Handle(HANDLE(value as usize as *mut c_void)));
-                }
-            }
+            drop_surfaces(answer);
             return;
         };
         // The title bar's image is the content of its three visuals: the fill column, the band
@@ -1509,11 +1569,43 @@ impl WindowPresenter {
         if image.pixels.len() < (image_width * height * 4) as usize {
             return Err("the caption image is smaller than its size".into());
         }
+        let edge_drag = self.edge_drag.load(Ordering::Relaxed) && !state.caption_hidden;
         state.band = height;
         state.caption_hidden = false;
         state.caption_full_screen = full_screen;
         let generation = state.wm_generation;
         let restores = self.caption_restores(&state);
+        let handed = state
+            .caption_image
+            .as_ref()
+            .filter(|_| state.caption_handed);
+        match caption_step(edge_drag, handed, &image) {
+            CaptionStep::Move => {
+                // The image handed over stays, for a drawing after a GPU reset too: it shows
+                // this title bar at every width it is kept for.
+                if let Some(placement) = state.caption_follow.kept(width, restores) {
+                    if let Some(tree) = &state.tree {
+                        // SAFETY: plain COM calls on this window's visuals, under the state's
+                        // lock.
+                        unsafe {
+                            place_caption_visuals(tree, placement, false);
+                        }
+                    }
+                    self.commit(&mut state);
+                }
+                return Ok(());
+            }
+            CaptionStep::SendLater => {
+                let told =
+                    !state.caption_turns.owe() || self.link.leave_to_frame_thread(self.task_id);
+                if told {
+                    state.caption_image = Some(image);
+                    state.caption_handed = true;
+                    return Ok(());
+                }
+            }
+            CaptionStep::SendNow => {}
+        }
         let drawn = self.draw_caption(&mut state, &image, width, restores);
         state.caption_image = Some(image);
         if generation != 0 && generation != state.wm_generation {
@@ -1549,23 +1641,124 @@ impl WindowPresenter {
         width: u32,
         restores: bool,
     ) -> Result<(), String> {
-        let (image_width, height) = image.pieces.size();
-        let call = SurfaceCall {
-            op: SURFACE_OP_CAPTION,
-            width: image_width,
-            height,
-            pixels: image.pixels.clone(),
-            ..Default::default()
+        state.caption_turns.send();
+        state.caption_handed = false;
+        timed(Part::CaptionCall, || {
+            self.ask(state, caption_call(image), CALL_WAIT)
+        })?;
+        state.caption_handed = true;
+        self.caption_drawn(state, image.pieces, width, restores, false);
+        Ok(())
+    }
+
+    /// The window's edge is dragged by the user from now on, or not any more. While it is, a
+    /// title bar drawn again never holds the window's thread up.
+    pub fn set_edge_drag(&self, dragged: bool) {
+        self.edge_drag.store(dragged, Ordering::Relaxed);
+    }
+
+    /// Sends the title bar that a drag of the window's edge left to the thread that shows the
+    /// frames, and commits where its visuals go. Called on that thread. The state's lock is
+    /// held while the call is sent, so title bars reach the window manager in the order they
+    /// were drawn, and not while the answer is waited for, so the window takes its next size
+    /// meanwhile.
+    pub fn send_owed_caption(&self) -> Result<(), String> {
+        let traced = trace_detailed().then(Instant::now);
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.closed {
+            return Ok(());
+        }
+        let Some(turn) = state.caption_turns.take_owed() else {
+            return Ok(());
         };
-        timed(Part::CaptionCall, || self.ask(state, call, CALL_WAIT))?;
+        let Some(image) = &state.caption_image else {
+            return Ok(());
+        };
+        let pieces = image.pieces;
+        let mut call = caption_call(image);
+        call.task_id = self.task_id;
+        call.see_through = self.see_through;
+        let asked = (state.wm_generation, state.managers);
+        let sent = self.link.send(call);
+        drop(state);
+        let answers = sent.and_then(|id| Ok((id, self.link.wait(id, CALL_WAIT)?)));
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Ok((id, answers)) = &answers {
+            // A new window manager counts its devices from the start, so theirs are not
+            // compared with those of the one before.
+            let late = self.link.outlived(*id)
+                || state.managers == asked.1
+                    && answers.first().is_some_and(|answer| {
+                        answer_is_late(asked.0, state.wm_generation, answer.generation)
+                    });
+            if state.closed || late {
+                // The surfaces are gone with their devices; the title bar is drawn again on
+                // the new ones, unless whoever learned of them has done so.
+                for answer in answers {
+                    // SAFETY: the handles were placed in this process for this answer alone.
+                    unsafe { drop_surfaces(answer) };
+                }
+                if !state.closed && !state.caption_handed {
+                    state.redraw_due = true;
+                    self.want_tick(&mut state, Instant::now());
+                }
+                return Ok(());
+            }
+        } else if state.closed {
+            return Ok(());
+        }
+        let before = state.wm_generation;
+        let taken = answers.and_then(|(_, answers)| self.take_answers(&mut state, answers));
+        if before != 0 && before != state.wm_generation {
+            // The window manager made its devices again: everything is drawn again on them.
+            self.redraw(&mut state);
+            self.commit_visual(&mut state);
+            return taken.map(drop);
+        }
+        if !state.caption_turns.is_newest(turn) {
+            return taken.map(drop);
+        }
+        if let Err(why) = taken {
+            state.caption_handed = false;
+            state.redraw_due = true;
+            self.want_tick(&mut state, Instant::now());
+            return Err(why);
+        }
+        // The window may have taken another width since.
+        let width = state.follow.view().0;
+        let restores = self.caption_restores(&state);
+        let hidden = state.caption_hidden;
+        self.caption_drawn(&mut state, pieces, width, restores, hidden);
+        if let Some(started) = traced {
+            trace_stage(
+                self.logger.as_deref(),
+                self.task_id,
+                CAPTION_SENT_STAGE,
+                (pieces.band, pieces.height),
+                &format!("window_width={width} took_ms={}", millis(started.elapsed())),
+            );
+        }
+        Ok(())
+    }
+
+    /// The window manager shows the title bar laid out as `pieces`: its visuals are placed for
+    /// a window `width` pixels wide whose middle button restores it or not, and committed.
+    fn caption_drawn(
+        &self,
+        state: &mut State,
+        pieces: CaptionPieces,
+        width: u32,
+        restores: bool,
+        hidden: bool,
+    ) {
         let (placement, behind) =
             state
                 .caption_follow
-                .drawn(image.pieces, width, restores, Instant::now());
+                .drawn(pieces, width, restores, Instant::now());
         if let Some(tree) = &state.tree {
             // SAFETY: plain COM calls on this window's visuals, under the state's lock.
             unsafe {
-                place_caption_visuals(tree, placement, false);
+                place_caption_visuals(tree, placement, hidden);
             }
         }
         self.commit(state);
@@ -1574,11 +1767,10 @@ impl WindowPresenter {
                 self.logger.as_deref(),
                 self.task_id,
                 CAPTION_DRAWN_STAGE,
-                (width, height),
+                (width, pieces.height),
                 &drawn_detail(width, behind),
             );
         }
-        Ok(())
     }
 
     /// The window was minimized. The window manager lets its frame swapchain go: a minimized

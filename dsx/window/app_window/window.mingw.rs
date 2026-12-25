@@ -1238,6 +1238,9 @@ unsafe extern "system" fn task_window_proc(
                 data.drag_pointer.set(None);
                 // WM_SIZING says when the drag is of an edge.
                 data.sizing.set(false);
+                if let Some(presenter) = data.presenter.borrow().as_deref() {
+                    presenter.set_edge_drag(false);
+                }
                 if message == WM_EXITSIZEMOVE {
                     data.loop_kind.set(LoopKind::None);
                 }
@@ -1297,6 +1300,9 @@ unsafe extern "system" fn task_window_proc(
                 // snap zone): those sizes are taken as they are.
                 if is_edge_drag(data.loop_kind.get(), true) {
                     data.sizing.set(true);
+                    if let Some(presenter) = data.presenter.borrow().as_deref() {
+                        presenter.set_edge_drag(true);
+                    }
                     let left = matches!(edge, WMSZ_LEFT | WMSZ_TOPLEFT | WMSZ_BOTTOMLEFT);
                     let top = matches!(edge, WMSZ_TOP | WMSZ_TOPLEFT | WMSZ_TOPRIGHT);
                     data.drag_edges.set((left, top));
