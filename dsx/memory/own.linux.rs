@@ -199,9 +199,8 @@ impl Reserved {
         }
         // SAFETY: the descriptor was made above and is this function's own.
         let made = unsafe { OwnedFd::from_raw_fd(made) };
-        // The host gives the lowest free number, which in a guest process is one of the guest's:
-        // it is closed when the process goes on with another program, and a file the guest is
-        // given may take its place. The pool's file is where the process keeps its own.
+        // It stays for the process's life, so it goes behind the pool's file, where the process keeps
+        // its own.
         // SAFETY: plain values; the result is a new descriptor of this process's.
         let file =
             unsafe { libc::fcntl(made.as_raw_fd(), libc::F_DUPFD_CLOEXEC, pool.descriptor()) };

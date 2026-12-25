@@ -115,9 +115,8 @@ pub struct Process {
     /// The calls narrowed on every thread of the process ([`Narrowed`]).
     narrowed: [AtomicU64; NARROWED_WORDS],
     narrowed_all: AtomicBool,
-    /// The first descriptor number of the host process's own: no descriptor passes at it or
-    /// above ([`own_descriptors`]).
-    own_from: u64,
+    /// The host's number of the guest's descriptor 0 ([`guests_from`]).
+    guests_from: u64,
 }
 
 static PROCESS: OnceLock<Process> = OnceLock::new();
@@ -139,6 +138,14 @@ impl Process {
         unsafe { Descriptors::at(self.setup.descriptors.cast_mut()) }
     }
 
+    /// `call`, which passes, with the host's number of the guest's descriptor that it names.
+    fn at_host(&self, mut call: Call, route: &Route) -> Call {
+        if let Route::Descriptor { argument, .. } = route {
+            call.arguments[*argument] += self.guests_from;
+        }
+        call
+    }
+
     fn narrowed(&self, thread: &Narrowed) -> Narrowed {
         let words = std::array::from_fn(|index| self.narrowed[index].load(Ordering::Acquire));
         let mut all = Narrowed::from_words(words, self.narrowed_all.load(Ordering::Acquire));
@@ -157,7 +164,7 @@ pub fn prepare(setup: Setup) -> Result<&'static Process> {
         cpu: cpu::Host::new(),
         narrowed: Default::default(),
         narrowed_all: AtomicBool::new(false),
-        own_from: own_descriptors()?,
+        guests_from: allow_descriptors()?,
     };
     let process = match PROCESS.set(process) {
         Ok(()) => PROCESS.get().expect("set just now"),
@@ -174,12 +181,41 @@ pub fn prepare(setup: Setup) -> Result<&'static Process> {
     Ok(process)
 }
 
-/// Lets the process have as many descriptors as the host allows it, and says where its own begin:
-/// at [`crate::pass::DESCRIPTORS`], or in the upper half of what the host allows when that is
-/// fewer than twice as many. The host's kernel gives no descriptor at or above the process's
-/// limit (`F_DUPFD` fails with EINVAL there), and a host commonly allows a process no more
-/// than 65536, so the limit decides where the host's own may go.
-pub fn own_descriptors() -> Result<u64> {
+/// Lets the process have as many descriptors as the host allows it, and says where the guest's begin
+/// ([`guests_from`]).
+pub fn allow_descriptors() -> Result<u64> {
+    let limit = descriptors_allowed()?;
+    if limit.rlim_cur < limit.rlim_max {
+        // A process may raise its own limit up to the hard one without any privilege.
+        let raised = libc::rlimit {
+            rlim_cur: limit.rlim_max,
+            rlim_max: limit.rlim_max,
+        };
+        // Where it cannot, the host refuses the guest's descriptors, and they do not pass.
+        // SAFETY: `raised` is a whole rlimit of this frame's.
+        unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raised) };
+    }
+    Ok(from(limit.rlim_max))
+}
+
+/// Where the guest's descriptors are among a guest process's: its descriptor `n` that passes is the
+/// host's `n` numbers after this one, in that process and in the one that asks here, which starts it.
+///
+/// The host's kernel gives every new descriptor the lowest number that is free, so the numbers below
+/// are the host process's own. Whatever makes one there, this code, a library or a device's driver,
+/// has it at a number that no thread of the guest can be given, from the first moment on. The process
+/// is given fewer files than there are numbers ([`files_most`]).
+pub fn guests_from() -> Result<u64> {
+    Ok(from(descriptors_allowed()?.rlim_max))
+}
+
+/// The most files to map that a guest process is given at a time, where the guest's descriptors begin
+/// at `guests_from`: the rest of its own numbers is for all else that it opens.
+pub fn files_most(guests_from: u64) -> u32 {
+    u32::try_from(guests_from / 4 * 3).unwrap_or(u32::MAX)
+}
+
+fn descriptors_allowed() -> Result<libc::rlimit> {
     let mut limit = libc::rlimit {
         rlim_cur: 0,
         rlim_max: 0,
@@ -188,22 +224,13 @@ pub fn own_descriptors() -> Result<u64> {
     if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } != 0 {
         return Err(Error::last_os_error());
     }
-    if limit.rlim_cur < limit.rlim_max {
-        // A process may raise its own limit up to the hard one without any privilege.
-        let raised = libc::rlimit {
-            rlim_cur: limit.rlim_max,
-            rlim_max: limit.rlim_max,
-        };
-        // SAFETY: as above.
-        if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raised) } == 0 {
-            limit = raised;
-        }
-    }
-    Ok(own_from(limit.rlim_cur))
+    Ok(limit)
 }
 
-/// Where the host process's own descriptors begin when it may have `limit` of them.
-fn own_from(limit: u64) -> u64 {
+/// [`guests_from`] of a process that may have `limit` descriptors: as many as may pass, or half of
+/// what the host allows when that is fewer than twice as many. A host commonly allows a process no
+/// more than 65536, and its kernel gives none at or above the limit.
+fn from(limit: u64) -> u64 {
     crate::pass::DESCRIPTORS.min(limit / 2)
 }
 
@@ -405,7 +432,7 @@ impl Trapped<'_> {
             Route::Descriptor { right, .. } => right,
             Route::Host => 0,
         };
-        let mut made = call;
+        let mut made = self.process.at_host(call, &entry.route);
         let mut until = 0;
         // A `timespec` of the host's, which the call reads as it begins.
         let mut end = [0u64; 2];
@@ -448,7 +475,7 @@ impl Trapped<'_> {
         }
         // A request of a device's names more memory than its argument, in a way only the device
         // knows: the guest's kernel could not bring it.
-        if (result == failed(libc::EFAULT) && right != IOCTL) || ended_short(&call, right, result) {
+        if (result == failed(libc::EFAULT) && right != IOCTL) || ended_short(&made, right, result) {
             return Some(Request::Syscall(call));
         }
         self.result_is(result);
@@ -678,9 +705,9 @@ impl Thread for Trapped<'_> {
     }
 
     fn take_descriptor(&mut self, number: u64) -> u64 {
-        let own_from = self.process.own_from;
+        let guests_from = self.process.guests_from;
         // SAFETY: the socket is the process's own to the kernel's process.
-        let received = unsafe { receive_descriptor(self.process.setup.socket, own_from) };
+        let received = unsafe { receive_descriptor(self.process.setup.socket) };
         if number == OWN_DESCRIPTOR {
             // Kept among the process's own, for a call the kernel has it make next.
             return match received {
@@ -688,8 +715,9 @@ impl Thread for Trapped<'_> {
                 Err(error) => (-i64::from(error)) as u64,
             };
         }
-        if number >= own_from {
-            // The host process's own are there: the descriptor stays the guest kernel's alone.
+        if number >= guests_from {
+            // The process has as many numbers for the guest's as for its own: the descriptor stays
+            // the guest kernel's alone.
             if let Ok(got) = received {
                 // SAFETY: plain values; `got` is this process's own new descriptor.
                 unsafe { raw(libc::SYS_close as u64, [got as u64, 0, 0, 0, 0, 0]) };
@@ -702,7 +730,14 @@ impl Thread for Trapped<'_> {
                 let done = unsafe {
                     raw(
                         libc::SYS_dup3 as u64,
-                        [got as u64, number, libc::O_CLOEXEC as u64, 0, 0, 0],
+                        [
+                            got as u64,
+                            guests_from + number,
+                            libc::O_CLOEXEC as u64,
+                            0,
+                            0,
+                            0,
+                        ],
                     )
                 };
                 // SAFETY: as above.
@@ -764,15 +799,15 @@ impl Thread for Trapped<'_> {
     }
 
     fn socket(&mut self, socket: Socket) -> std::result::Result<usize, i32> {
-        let moved = host_socket(socket, self.process.own_from)?;
-        self.state.made = Some(moved);
-        Ok(moved as usize)
+        let made = host_socket(socket)?;
+        self.state.made = Some(made);
+        Ok(made as usize)
     }
 }
 
-/// Makes a socket of the host's, a descriptor at `own_from` or above, where none passes, and the
+/// Makes a socket of the host's, a descriptor among the process's own ([`guests_from`]) and the
 /// caller's to close. The host's error number when there is none.
-pub fn host_socket(socket: Socket, own_from: u64) -> std::result::Result<i32, i32> {
+pub fn host_socket(socket: Socket) -> std::result::Result<i32, i32> {
     let family = if socket.ipv6 {
         libc::AF_INET6
     } else {
@@ -801,30 +836,16 @@ pub fn host_socket(socket: Socket, own_from: u64) -> std::result::Result<i32, i3
     if made < 0 {
         return Err(-made as i32);
     }
-    // The descriptor sits among the host process's own, where none passes, until the
-    // kernel's process took its own, and is closed then.
-    // SAFETY: plain values; `made` is this process's own.
-    let moved = unsafe {
-        raw(
-            libc::SYS_fcntl as u64,
-            [made as u64, libc::F_DUPFD_CLOEXEC as u64, own_from, 0, 0, 0],
-        )
-    } as i64;
-    // SAFETY: as above.
-    unsafe { raw(libc::SYS_close as u64, [made as u64, 0, 0, 0, 0, 0]) };
-    if moved < 0 {
-        return Err(-moved as i32);
-    }
-    Ok(moved as i32)
+    Ok(made as i32)
 }
 
-/// Takes one descriptor from `socket`, sent with SCM_RIGHTS, as a new descriptor of this process
-/// at `own_from` or above, where no descriptor passes. The host's error number when none came.
+/// Takes one descriptor from `socket`, sent with SCM_RIGHTS, among this process's own
+/// ([`guests_from`]). The host's error number when none came.
 ///
 /// # Safety
 ///
 /// `socket` is a socket of this process's.
-unsafe fn receive_descriptor(socket: i32, own_from: u64) -> std::result::Result<i32, i32> {
+unsafe fn receive_descriptor(socket: i32) -> std::result::Result<i32, i32> {
     let mut byte = 0u8;
     let mut io = libc::iovec {
         iov_base: std::ptr::from_mut(&mut byte).cast(),
@@ -866,21 +887,7 @@ unsafe fn receive_descriptor(socket: i32, own_from: u64) -> std::result::Result<
         return Err(libc::EBADMSG);
     }
     // SAFETY: an SCM_RIGHTS message carries at least one descriptor.
-    let got = unsafe { libc::CMSG_DATA(header).cast::<i32>().read_unaligned() };
-    // Among the host process's own, until it goes where the kernel says.
-    // SAFETY: plain values; `got` is this process's own.
-    let moved = unsafe {
-        raw(
-            libc::SYS_fcntl as u64,
-            [got as u64, libc::F_DUPFD_CLOEXEC as u64, own_from, 0, 0, 0],
-        )
-    } as i64;
-    // SAFETY: as above.
-    unsafe { raw(libc::SYS_close as u64, [got as u64, 0, 0, 0, 0, 0]) };
-    if moved < 0 {
-        return Err(-moved as i32);
-    }
-    Ok(moved as i32)
+    Ok(unsafe { libc::CMSG_DATA(header).cast::<i32>().read_unaligned() })
 }
 
 extern "C" fn on_sigsys(_signal: i32, info: *mut libc::siginfo_t, context: *mut libc::c_void) {
@@ -1139,15 +1146,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fr49_the_host_descriptors_begin_where_the_host_still_gives_descriptors() {
+    fn fr49_the_guests_descriptors_begin_where_the_host_still_gives_as_many() {
         // A host that allows plenty: every number the table has may pass.
-        assert_eq!(own_from(1 << 20), crate::pass::DESCRIPTORS);
-        assert_eq!(
-            own_from(2 * crate::pass::DESCRIPTORS),
-            crate::pass::DESCRIPTORS
-        );
-        // A host that allows 65536, as many do: the lower half passes, the host's are above.
-        assert_eq!(own_from(65536), 32768);
-        assert_eq!(own_from(1024), 512);
+        assert_eq!(from(1 << 20), crate::pass::DESCRIPTORS);
+        assert_eq!(from(2 * crate::pass::DESCRIPTORS), crate::pass::DESCRIPTORS);
+        // A host that allows 65536, as many do: the lower half is the process's own.
+        assert_eq!(from(65536), 32768);
+        assert_eq!(from(1024), 512);
+    }
+
+    #[test]
+    fn nfr5_the_files_a_process_maps_leave_it_numbers_of_its_own() {
+        for limit in [1 << 20, 65536, 1024] {
+            let own = from(limit);
+            let files = u64::from(files_most(own));
+            assert!(files >= own / 2 && own - files >= 128, "{limit}: {files}");
+        }
     }
 }
