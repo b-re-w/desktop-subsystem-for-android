@@ -1,7 +1,7 @@
 #nullable enable
 using System.Threading;
 
-namespace Dsa.Setup
+namespace Dsx.Setup
 {
     /// <summary>Where a run of setup is, from the press of Install (or Repair, Uninstall) to the
     /// engine's last answer.</summary>

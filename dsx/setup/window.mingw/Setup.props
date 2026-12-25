@@ -1,0 +1,18 @@
+<Project>
+  <!--
+    The setup window every subsystem shares. A subsystem's setup program is a project of its own
+    (WiX 5's managed bootstrapper application, .NET Framework 4.7.2, WPF) that imports this file
+    and adds what Subsystem.cs lists. The window's pages keep their names at the root of the
+    program, where the logo's assets folder is.
+  -->
+  <ItemGroup>
+    <Compile Include="$(MSBuildThisFileDirectory)*.cs" Link="Shared\%(Filename)%(Extension)" />
+    <Page Include="$(MSBuildThisFileDirectory)MainWindow.xaml" Link="MainWindow.xaml" />
+    <Page Include="$(MSBuildThisFileDirectory)Styles.xaml" Link="Styles.xaml" />
+  </ItemGroup>
+
+  <!-- WMI, for reading before installing whether virtualization is off. -->
+  <ItemGroup>
+    <Reference Include="System.Management" />
+  </ItemGroup>
+</Project>

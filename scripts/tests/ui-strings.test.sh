@@ -46,6 +46,7 @@ korean_ui = [
     "subsystems/dsa/host/platform/linux/settings/data/io.github.thisisthepy.DSA.Settings.metainfo.xml",
     f"{windows}/installer/dsa.ko-kr.wxl",
     f"{windows}/installer/setup-ui/Text.cs",
+    "dsx/setup/window.mingw/Text.cs",
     f"{windows}/resources/src/lib.rs",
 ]
 korean_text = []
@@ -130,7 +131,8 @@ for needed in ["Android 앱에서 열기", "Android 앱으로 공유"]:
         fail(f"fr3_shell_words_have_korean: the shell string table has no \"{needed}\"")
 
 # The setup window has Korean for every English line it shows.
-text_cs = open(f"{windows}/installer/setup-ui/Text.cs", encoding="utf-8").read()
+text_cs = "".join(open(path, encoding="utf-8").read() for path in (
+    "dsx/setup/window.mingw/Text.cs", f"{windows}/installer/setup-ui/Text.cs"))
 for name, english_text, ko in re.findall(r'public static string (\w+) => Pick\(\s*' + string + r'(?:\s*\+\s*"(?:[^"\\]|\\.)*")*,\s*' + string, text_cs):
     if name != "FailureLogBefore" and not re.search(r"[가-힣]", ko):
         fail(f"fr3_setup_window_has_korean: {name} has no Korean")
