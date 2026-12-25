@@ -84,6 +84,21 @@ This file is shared by both repositories and kept identical in them (rule 5).
    The protocol and other code every layer uses sit beside the layers in `dsx/`. What a
    subsystem must implement for itself depends on the core and stays in
    `subsystems/<name>/`. A subsystem never keeps its own copy of something the core has.
+
+   **What the core has is used, by every subsystem** (owner, 2026-12-26). DSL kept a whole
+   distribution in one sparse file of 1 TiB, although the core had the file system that the
+   owner had chosen for every guest's files, and DSL's kernel was even built with it. Nobody
+   had looked, and the review looked only at whether it started. So:
+   - **Before the first line** of a subsystem's feature, its agent lists what `dsx/` has for it
+     and which decisions in `docs/INTENT.md` (of both repositories) speak of it. A brief
+     names them, or says that there are none and where this was looked up.
+   - **The pull request has that list**: for each part of the core that touches the feature,
+     used and where, or not used and why.
+   - "Not used" has two good reasons: only another guest needs it, or it does not fit yet. In
+     the second case the core is changed so that it fits. A second way beside it is not
+     written, not even for the time being.
+   - **The dispatching session checks the list against `dsx/` itself before merging.** Without
+     the list, or with a second version of something the core has, the change goes back.
 4. **Operating system differences are files, named the Kotlin Multiplatform way.** Inside a
    layer, the code common to every host has the plain name, and the code for one host or
    one family of hosts has the source set's name as a suffix, as Kotlin's coding conventions
