@@ -137,8 +137,8 @@ impl Range {
                 }
                 // So must one that shows the same page in another way. Windows refuses what the view
                 // was not mapped for, which is only a page that is to be run or was.
-                if of[index] >> 2 == what >> 2 && protect(address, PAGE, protection).is_ok() {
-                    of[index] = what;
+                if block.of[page] >> 2 == what >> 2 && protect(address, PAGE, protection).is_ok() {
+                    block.of[page] = what;
                     continue;
                 }
                 self.unmap(address)?;
