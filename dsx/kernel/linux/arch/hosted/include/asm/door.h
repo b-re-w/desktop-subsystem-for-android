@@ -35,7 +35,19 @@ struct hosted_door {
 	unsigned long words[HOSTED_DOOR_WORDS];
 	/* Where the stack of whoever took the call over stands. */
 	unsigned long back;
+	/*
+	 * The thread waits for the lock of its queue of changes or has it (mm/queue_x86_64.c). Who has
+	 * that lock is waited for by the host's part of the kernel's process, with things held that
+	 * bringing a piece of the kernel's memory to the program's process needs. So none is brought
+	 * meanwhile: the thread leaves, and is done with the lock in the kernel's process.
+	 */
+	unsigned int turn;
 };
+
+/* The host reads it there. */
+#define HOSTED_DOOR_TURN	(8 + 8 * HOSTED_DOOR_WORDS + 8)
+_Static_assert(__builtin_offsetof(struct hosted_door, turn) == HOSTED_DOOR_TURN,
+	       "the host looks elsewhere for whether a thread has the lock of its queue");
 
 struct hosted_host;
 struct pt_regs;

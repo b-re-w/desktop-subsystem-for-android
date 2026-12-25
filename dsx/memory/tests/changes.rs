@@ -104,6 +104,59 @@ fn fr48_a_full_queue_takes_no_more_until_the_process_applies_it() {
     assert_eq!(queue.take(), [change(999)]);
 }
 
+/// The kernel's code in a compartment writes a record and the count as `struct hosted_queue` has them.
+/// What the kernel's process queues next goes behind it.
+#[test]
+fn x_fr33_a_queue_that_both_sides_write_is_one_queue() {
+    let pool = Arc::new(Pool::create(4 * PAGE).unwrap());
+    pool.commit(0, PAGE).unwrap();
+    let words = pool.address(0).cast::<u64>();
+    // SAFETY: the words are in the queue's page, which this test alone has.
+    let (read, write) = unsafe {
+        (
+            |at: u64| words.add(at as usize).read_volatile(),
+            |at: u64, what: u64| words.add(at as usize).write_volatile(what),
+        )
+    };
+    let kernel = Changes::new(pool.clone(), 0, 1).shared();
+    let process = Changes::new(pool.clone(), 0, 1);
+    assert_eq!(read(3), kernel.capacity());
+    assert!(kernel.push(change(1)));
+
+    let number = read(0);
+    let (guest, at) = (0x7000, 9 * PAGE);
+    // To be read and written, mapped, and the process's own.
+    let flags = 1 | 2 | 1 << 8 | 1 << 10 | (at / PAGE) << 32;
+    for (field, what) in [guest, 1, at, flags].into_iter().enumerate() {
+        write(4 + 4 * (number % read(3)) + field as u64, what);
+    }
+    write(0, number + 1);
+
+    assert_eq!(
+        (kernel.written(), kernel.room()),
+        (2, kernel.capacity() - 2)
+    );
+    assert!(kernel.push(change(2)));
+    let own = Change::MapOwn {
+        guest,
+        pages: 1,
+        at,
+        own: at,
+        access: Access::READ_WRITE,
+    };
+    assert_eq!(process.take(), [change(1), own, change(2)]);
+    assert!(kernel.applied_since(3));
+
+    // The lock and what is beside it are the two halves of the third word.
+    // SAFETY: the queue's page is there.
+    unsafe {
+        (*Changes::turn(pool.address(0))).store(7, std::sync::atomic::Ordering::Relaxed);
+        Changes::open(pool.address(0), true);
+    }
+    assert_eq!(read(2), 7 | 1 << 32);
+    assert_eq!(kernel.written(), 3);
+}
+
 /// The kernel's side reaches the memory a change gives back only once the process has applied
 /// the change, not when it has read it.
 #[test]

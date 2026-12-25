@@ -158,6 +158,8 @@ struct hosted_owner {
 #define HOSTED_PAGE_LOST	(~1UL)
 /* A bit of `guest`: a driver of the host's may hold the kernel's page (device_holds). */
 #define HOSTED_PAGE_HELD	1UL
+/* Another: the process may have the page, its own, in the kernel's memory. The host marks it. */
+#define HOSTED_PAGE_DOUBLE	2UL
 /*
  * Two more of them. The kernel's page holds nothing: the host has no memory behind it, and it reads as
  * zeros. And it held nothing when the kernel took it for something: whoever has the page and knows that

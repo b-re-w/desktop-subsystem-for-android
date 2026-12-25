@@ -206,6 +206,48 @@ fn nfr1_the_table_takes_memory_for_the_pages_of_processes_alone() {
     assert_eq!(owners.held_bytes(), part);
 }
 
+/// The kernel's code in a compartment gives a new page to its process with nothing claimed, while the
+/// kernel's process wants the page for something else. One of them has it, and the other sees that.
+#[test]
+fn x_fr33_a_new_page_goes_one_way_whoever_asks() {
+    let owners = Owners::new(8 * PAGE);
+    let at = 3 * PAGE;
+    let its = |space: u64| Owner::Space {
+        space,
+        guest: space << 20,
+    };
+    assert!(!owners.from_new(at, its(1)), "there is no entry");
+    assert!(owners.ready(at));
+    assert!(!owners.from_new(at, its(1)), "it is the kernel's");
+    for _ in 0..2000 {
+        owners.set(at, Owner::New);
+        let start = std::sync::Barrier::new(4);
+        let won: Vec<u64> = std::thread::scope(|scope| {
+            // One marks the page meanwhile, which is said in the same entry.
+            scope.spawn(|| {
+                start.wait();
+                owners.hold(at);
+            });
+            let threads = [1, 2, 3].map(|space| {
+                let (owners, start) = (&owners, &start);
+                scope.spawn(move || {
+                    start.wait();
+                    owners.from_new(at, its(space)).then_some(space)
+                })
+            });
+            (threads.into_iter())
+                .filter_map(|it| it.join().unwrap())
+                .collect()
+        });
+        assert_eq!(won.len(), 1);
+        assert_eq!(owners.of(at), its(won[0]));
+        assert!(owners.release(at), "the mark is lost");
+    }
+    owners.set(at, Owner::New);
+    assert!(owners.from_new(at, Owner::Kernel));
+    assert_eq!(owners.of(at), Owner::Kernel);
+}
+
 /// The kernel looks at the mark as it frees a page: it stays however the page comes and goes.
 #[test]
 fn lfr8_a_page_a_driver_may_hold_is_marked_until_it_is_let_go() {

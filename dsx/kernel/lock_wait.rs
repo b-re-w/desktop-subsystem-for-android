@@ -16,9 +16,15 @@
 //!
 //! A process whose thread does not come out for twice [`LONG`] though all that was done, such as one a
 //! debugger holds, is ended. The kernel's work in it is then finished in the kernel's process.
+//!
+//! The kernel's process takes some of those locks for itself ([`Turn`]): what it shares with the kernel's
+//! code in a compartment. A thread that does so has a number of its own for as long as it lives, above
+//! those of all processors ([`Seats::other`]), so a lock never names a processor for it. It runs no code
+//! of a guest's, and nobody has to have it run.
 
+use std::cell::RefCell;
 use std::sync::atomic::{fence, AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock};
 use std::thread::Thread;
 use std::time::Duration;
 
@@ -79,8 +85,8 @@ struct Seat {
     /// Whether `asked` has something.
     asks: AtomicBool,
     asked: Mutex<Option<Asked>>,
-    /// The processor's own thread.
-    thread: OnceLock<Thread>,
+    /// The processor's own thread, or the thread that has the number now.
+    thread: Mutex<Option<Thread>>,
 }
 
 impl Seat {
@@ -137,8 +143,15 @@ impl Seat {
         Some((process, now.saturating_sub(asked.since) >= 2 * LONG))
     }
 
+    /// The calling thread is the one that sleeps here.
+    fn is_mine(&self) {
+        let mut thread = self.thread.lock().unwrap_or_else(|held| held.into_inner());
+        thread.get_or_insert_with(std::thread::current);
+    }
+
     fn wake(&self) {
-        if let Some(thread) = self.thread.get() {
+        let thread = self.thread.lock().unwrap_or_else(|held| held.into_inner());
+        if let Some(thread) = &*thread {
             thread.unpark();
         }
     }
@@ -149,6 +162,8 @@ impl Seat {
 pub(crate) struct Seats {
     processors: usize,
     seats: OnceLock<Box<[Seat]>>,
+    /// Those of the threads that are no processor, by their numbers: `None` for one that is free.
+    others: RwLock<Vec<Option<Arc<Seat>>>>,
     /// How many began to sleep.
     turns: AtomicU64,
     /// How long the computer was awake.
@@ -162,6 +177,7 @@ impl Seats {
         Self {
             processors,
             seats: OnceLock::new(),
+            others: RwLock::default(),
             turns: AtomicU64::new(1),
             awake,
             end,
@@ -184,10 +200,44 @@ impl Seats {
         holder: u64,
         pending: Option<&AtomicU64>,
     ) {
-        let Some(seat) = self.seat(processor) else {
-            return;
-        };
-        seat.thread.get_or_init(std::thread::current);
+        if let Some(seat) = self.seat(processor) {
+            self.sleep(seat, processor, (word, value), holder, pending);
+        }
+    }
+
+    /// A number for the calling thread, which is no processor's and takes locks of the kernel's. The
+    /// thread has it until the value goes.
+    pub(crate) fn other(&self) -> Other<'_> {
+        let mut others = self.others.write().unwrap_or_else(|held| held.into_inner());
+        let free = others.iter().position(Option::is_none);
+        let index = free.unwrap_or_else(|| {
+            others.push(None);
+            others.len() - 1
+        });
+        let number = self.processors + index + 1;
+        assert!(
+            number <= OWNER as usize,
+            "more threads take the kernel's locks than a lock has numbers for"
+        );
+        let seat = Arc::new(Seat::default());
+        others[index] = Some(seat.clone());
+        Other {
+            seats: self,
+            seat,
+            number: number as u32,
+        }
+    }
+
+    /// As [`Seats::wait`], on `seat`, the calling thread's, whose number is `index`, plus 1.
+    fn sleep(
+        &self,
+        seat: &Seat,
+        index: usize,
+        (word, value): (&AtomicU32, u32),
+        holder: u64,
+        pending: Option<&AtomicU64>,
+    ) {
+        seat.is_mine();
         seat.turn.store(
             self.turns.fetch_add(1, Ordering::Relaxed),
             Ordering::Relaxed,
@@ -201,7 +251,7 @@ impl Seats {
         {
             // The timer's thread says whom the processor waits for if it stands still, and ends it.
             let _noted = self
-                .run(processor, holder)
+                .run(index, holder)
                 .map(|process| waits::noted(process, Wait::Lock));
             // A wake that came since the seat was taken has this return at once.
             std::thread::park();
@@ -213,21 +263,26 @@ impl Seats {
     /// minus 1.
     pub(crate) fn kick(&self, word: *const AtomicU32, who: u64) {
         fence(Ordering::SeqCst);
-        let Some(seats) = self.seats.get() else {
-            return;
-        };
+        let processors = self.seats.get().map_or(&[][..], |seats| seats);
+        let others = self.others.read().unwrap_or_else(|held| held.into_inner());
         let sleeps = |seat: &&Seat| seat.word.load(Ordering::SeqCst) == word as u64;
+        let all = || (processors.iter()).chain(others.iter().flatten().map(|seat| &**seat));
         match who {
             LONGEST => {
-                let longest = (seats.iter().filter(sleeps))
-                    .min_by_key(|seat| seat.turn.load(Ordering::Relaxed));
+                let longest =
+                    (all().filter(sleeps)).min_by_key(|seat| seat.turn.load(Ordering::Relaxed));
                 if let Some(seat) = longest {
                     seat.wake();
                 }
             }
-            ALL => seats.iter().filter(sleeps).for_each(Seat::wake),
+            ALL => all().filter(sleeps).for_each(Seat::wake),
             one => {
-                if let Some(seat) = seats.get(one as usize - 1).filter(sleeps) {
+                let index = one as usize - 1;
+                let seat = match index.checked_sub(self.processors) {
+                    None => processors.get(index),
+                    Some(other) => others.get(other).and_then(Option::as_deref),
+                };
+                if let Some(seat) = seat.filter(sleeps) {
                     seat.wake();
                 }
             }
@@ -251,7 +306,8 @@ impl Seats {
     }
 
     /// Has the host run whom `processor` waits for: the thread inside for the processor `holder`, minus
-    /// 1, or all there are but its own for 0. One of their processes.
+    /// 1, or all there are but its own for 0. One of their processes. A thread that is no processor runs
+    /// in the kernel's process, as whoever waits for it does, and needs nobody's help.
     fn run(&self, processor: usize, holder: u64) -> Option<u32> {
         let seats = self.seats.get()?;
         let now = (self.awake)();
@@ -268,6 +324,146 @@ impl Seats {
             }
         }
         one
+    }
+}
+
+/// The bits of a lock's word, as the kernel has them (`asm/lock_wait.h`): who has it, whether somebody
+/// sleeps, and from which bit on who gets it next.
+const OWNER: u32 = 0x3fff;
+const SLEEPS: u32 = 0x8000;
+const NEXT: u32 = 16;
+
+/// How often a waiter looks before it sleeps, as in the kernel (`kernel/lock_wait.c`).
+const LOOKS: u32 = if cfg!(target_arch = "aarch64") {
+    1024
+} else {
+    128
+};
+
+/// The number of a thread that is no processor's ([`Seats::other`]).
+pub(crate) struct Other<'a> {
+    seats: &'a Seats,
+    seat: Arc<Seat>,
+    number: u32,
+}
+
+impl Other<'_> {
+    fn put(word: &AtomicU32, old: u32, new: u32) -> bool {
+        word.compare_exchange(old, new, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+    }
+
+    /// Takes the lock that `word` is, as the kernel's `hosted_spin_lock_slow()` does.
+    fn take(&self, word: &AtomicU32) {
+        let me = self.number;
+        let (mut next, mut slept, mut looks) = (false, false, 0);
+        loop {
+            let seen = word.load(Ordering::SeqCst);
+            let owner = seen & OWNER;
+            if next && owner == me {
+                return;
+            }
+            if owner == 0 {
+                if Self::put(word, seen, me | if slept { SLEEPS } else { 0 }) {
+                    return;
+                }
+                continue;
+            }
+            debug_assert!(owner != me, "the thread has the lock already");
+            if seen & SLEEPS == 0 && looks < LOOKS {
+                looks += 1;
+                std::hint::spin_loop();
+                continue;
+            }
+            let mut wants = seen | SLEEPS;
+            if slept && seen >> NEXT == 0 {
+                wants |= me << NEXT;
+            }
+            if wants != seen && !Self::put(word, seen, wants) {
+                continue;
+            }
+            next |= wants >> NEXT == me;
+            let index = me as usize - 1;
+            (self.seats).sleep(&self.seat, index, (word, wants), u64::from(owner), None);
+            slept = true;
+        }
+    }
+
+    /// Lets go of it, as `hosted_spin_unlock_slow()` does.
+    fn let_go(&self, word: &AtomicU32) {
+        loop {
+            let had = word.load(Ordering::SeqCst);
+            debug_assert_eq!(had & OWNER, self.number);
+            let next = had >> NEXT;
+            if Self::put(word, had, if next != 0 { next | SLEEPS } else { 0 }) {
+                if had & !OWNER != 0 {
+                    self.seats.kick(word, u64::from(next));
+                }
+                return;
+            }
+        }
+    }
+}
+
+impl Drop for Other<'_> {
+    fn drop(&mut self) {
+        let mut others = (self.seats.others.write()).unwrap_or_else(|held| held.into_inner());
+        others[self.number as usize - 1 - self.seats.processors] = None;
+        // The highest numbers that are free are forgotten.
+        while others.last().is_some_and(Option::is_none) {
+            others.pop();
+        }
+    }
+}
+
+/// A lock of the kernel's that a thread of the kernel's process has, for what both change, until the
+/// value goes. The thread calls nothing of the kernel's meanwhile and waits for no thread of a guest's
+/// process: the kernel's code there may wait for this lock.
+pub struct Turn {
+    word: *const AtomicU32,
+}
+
+thread_local! {
+    /// The calling thread's number, from the first lock it takes on until it ends.
+    static MINE: RefCell<Option<Other<'static>>> = const { RefCell::new(None) };
+}
+
+impl Turn {
+    /// Takes the lock that the word at `word` is.
+    ///
+    /// # Safety
+    ///
+    /// `word` is a lock of the kernel's (`arch_spinlock_t` of a kernel whose locks sleep), which stays
+    /// there until the value went, and which the calling thread does not have.
+    pub unsafe fn take(word: *const AtomicU32) -> Self {
+        // Without a kernel that runs, as in a test, there are no processors.
+        static ALONE: OnceLock<Seats> = OnceLock::new();
+        let seats = crate::start::locks()
+            .unwrap_or_else(|| ALONE.get_or_init(|| Seats::new(0, || Duration::ZERO, |_| {})));
+        MINE.with_borrow_mut(|mine| {
+            if mine
+                .as_ref()
+                .is_none_or(|it| !std::ptr::eq(it.seats, seats))
+            {
+                *mine = Some(seats.other());
+            }
+            if let Some(mine) = mine {
+                // SAFETY: the caller's contract.
+                mine.take(unsafe { &*word });
+            }
+        });
+        Self { word }
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        MINE.with_borrow(|mine| {
+            if let Some(mine) = mine {
+                // SAFETY: the word is there, as [`Turn::take`] was told.
+                mine.let_go(unsafe { &*self.word });
+            }
+        });
     }
 }
 
@@ -297,9 +493,6 @@ mod tests {
 
     /// The kernel's lock (asm/lock_wait.h, kernel/lock_wait.c) as it uses what is here.
     struct Lock(AtomicU32);
-
-    const OWNER: u32 = 0x3fff;
-    const SLEEPS: u32 = 0x8000;
 
     impl Lock {
         fn put(&self, old: u32, new: u32) -> bool {
@@ -382,6 +575,60 @@ mod tests {
             }
         });
         assert_eq!(lock.0.load(Ordering::SeqCst) & OWNER, 0);
+    }
+
+    #[test]
+    fn xfr33_threads_that_are_no_processors_share_a_lock_with_those_that_are() {
+        const ROUNDS: usize = 2000;
+        let processors = 3;
+        let seats = seats(processors);
+        let lock = Lock(AtomicU32::new(0));
+        // Changed by two steps, which only who has the lock may take.
+        let counts = [AtomicUsize::new(0), AtomicUsize::new(0)];
+        let turn = || {
+            let count = counts[0].load(Ordering::Relaxed);
+            counts[0].store(count + 1, Ordering::Relaxed);
+            assert_eq!(counts[1].swap(count + 1, Ordering::Relaxed), count);
+        };
+        std::thread::scope(|scope| {
+            for processor in 0..processors {
+                let (seats, lock) = (&seats, &lock);
+                scope.spawn(move || {
+                    for _ in 0..ROUNDS {
+                        lock.take(seats, processor);
+                        turn();
+                        lock.let_go(seats);
+                    }
+                });
+            }
+            for _ in 0..processors {
+                scope.spawn(|| {
+                    let mine = seats.other();
+                    assert!(mine.number as usize > processors);
+                    for _ in 0..ROUNDS {
+                        mine.take(&lock.0);
+                        turn();
+                        mine.let_go(&lock.0);
+                    }
+                });
+            }
+        });
+        assert_eq!(lock.0.load(Ordering::SeqCst), 0);
+        assert_eq!(counts[1].load(Ordering::Relaxed), 2 * processors * ROUNDS);
+        assert!(
+            seats.others.read().unwrap().is_empty(),
+            "each gave its number back"
+        );
+    }
+
+    #[test]
+    fn xfr33_a_number_is_one_threads_until_it_gives_it_back() {
+        let seats = seats(4);
+        let (first, second) = (seats.other(), seats.other());
+        assert_eq!((first.number, second.number), (5, 6));
+        drop(first);
+        assert_eq!(seats.other().number, 5);
+        assert_eq!(second.number, 6);
     }
 
     #[test]

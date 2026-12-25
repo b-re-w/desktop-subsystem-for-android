@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
 obj-y := census.o direct.o init.o fault.o host.o iter.o own.o pressure.o records.o refused.o space.o uaccess.o vmap.o
 obj-$(CONFIG_HOSTED_X86_64) += maccess_x86_64.o places_x86_64.o direct_x86_64.o
+ifdef CONFIG_HOSTED_LOCK_WAIT
+obj-$(CONFIG_HOSTED_X86_64) += queue_x86_64.o
+endif
 obj-$(CONFIG_HOSTED_ARM64) += maccess_arm64.o code_arm64.o
 obj-$(CONFIG_HOSTED_TEST_MEMORY) += folio_test.o lists_test.o records_test.o report_test.o refused_test.o
 obj-$(CONFIG_HOSTED_TEST_MEMORY) += small_test.o stacks_test.o shortage_test.o table_test.o end_test.o move_test.o

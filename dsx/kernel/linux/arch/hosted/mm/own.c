@@ -176,6 +176,48 @@ static void clear_for_one(void *page)
 		clear_page(page);
 }
 
+#ifdef CONFIG_HOSTED_X86_64
+static bool fresh(const struct hosted_owner *owner, unsigned long said)
+{
+	return READ_ONCE(owner->space) == HOSTED_PAGE_NEW &&
+	       (said & (HOSTED_PAGE_EMPTY | HOSTED_PAGE_DOUBLE)) == HOSTED_PAGE_EMPTY;
+}
+
+/* The page is in a program's tables, so the entry is there for as long as those are held. */
+bool hosted_page_fresh(unsigned long at)
+{
+	struct hosted_owner *owner = owner_of(at);
+
+	return owner && fresh(owner, READ_ONCE(owner->guest));
+}
+
+/*
+ * The kernel's process may change the entry at the same moment. It writes both words of a new page's
+ * entry at once too, so one of the two is first and the other finds that the page is not new.
+ */
+bool hosted_page_goes(unsigned long at, unsigned long space, unsigned long guest)
+{
+	struct hosted_owner *owner = owner_of(at);
+	unsigned long said, says, had_space, had_guest;
+
+	if (!owner)
+		return false;
+	said = READ_ONCE(owner->guest);
+	if (!fresh(owner, said))
+		return false;
+	says = guest | (said & ~PAGE_MASK);
+	had_space = HOSTED_PAGE_NEW;
+	had_guest = said;
+	asm volatile("lock cmpxchg16b %0 # kept: twice"
+		     : "+m" (*owner), "+a" (had_space), "+d" (had_guest)
+		     : "b" (space), "c" (says)
+		     : "cc", "memory");
+	/* Done twice, the second finds what the first wrote. */
+	return (had_space == HOSTED_PAGE_NEW && had_guest == said) ||
+	       (had_space == space && had_guest == says);
+}
+#endif
+
 unsigned long hosted_owners_there(void)
 {
 	unsigned long at, there = 0;

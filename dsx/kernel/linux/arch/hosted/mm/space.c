@@ -36,6 +36,7 @@
 #include <asm/pgtable.h>
 #include <asm/processor.h>
 #include <asm/program.h>
+#include <asm/queue.h>
 #include <asm/refused.h>
 #include <asm/spent.h>
 #include <asm/state.h>
@@ -360,6 +361,8 @@ static void check_where(const struct run *run)
 
 static void run_end(struct run *run)
 {
+	unsigned long queued;
+
 	if (!run->pages)
 		return;
 	run->pages -= run->known;
@@ -367,11 +370,15 @@ static void run_end(struct run *run)
 	run->known = 0;
 	run->calls++;
 	run->told += run->access ? run->pages : 0;
-	if (run->access)
-		hosted_host->space_map(run->space, run->guest, run->pages, run->at,
-				       run->access);
-	else
+	if (run->access) {
+		queued = hosted_queue_own(run->mm, run->guest, run->pages, run->at, run->access);
+		if (queued < run->pages)
+			hosted_host->space_map(run->space, run->guest + (queued << PAGE_SHIFT),
+					       run->pages - queued,
+					       run->at + (queued << PAGE_SHIFT), run->access);
+	} else {
 		hosted_host->space_unmap(run->space, run->guest, run->pages);
+	}
 	if (run->access)
 		check_where(run);
 	run->pages = 0;

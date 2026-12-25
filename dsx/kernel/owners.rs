@@ -326,6 +326,65 @@ impl Owners {
         self.word(at, 0).store(space, Ordering::Release);
     }
 
+    /// As [`Owners::set`] for a page that is [`Owner::New`] and that the caller has claimed. `false`,
+    /// and nothing said, when it is not new: the kernel's code in the compartment of the page's
+    /// process, which claims nothing, gave it to that process meanwhile (`hosted_page_goes()`). Both
+    /// change the entry's two words at once, so one of them is first and the other sees it.
+    pub fn from_new(&self, at: u64, owner: Owner) -> bool {
+        let new = self.is_there(at) && self.word(at, 0).load(Ordering::Acquire) == NEW;
+        #[cfg(target_arch = "x86_64")]
+        if new && std::arch::is_x86_feature_detected!("cmpxchg16b") {
+            // SAFETY: the processor has the instruction, and the entry is there.
+            return unsafe { self.exchange_new(at, owner) };
+        }
+        if new {
+            self.set(at, owner);
+        }
+        new
+    }
+
+    /// # Safety
+    ///
+    /// The part of the page at `at` is there.
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "cmpxchg16b")]
+    unsafe fn exchange_new(&self, at: u64, owner: Owner) -> bool {
+        let whole = |space: u64, guest: u64| u128::from(guest) << 64 | u128::from(space);
+        let entry = std::ptr::from_ref(self.word(at, 0))
+            .cast::<u128>()
+            .cast_mut();
+        loop {
+            let said = self.word(at, 1).load(Ordering::Relaxed);
+            let says = match owner {
+                Owner::Kernel => whole(0, said),
+                Owner::New => return true,
+                Owner::Lost => whole(LOST, said),
+                Owner::Space { space, guest } => {
+                    assert!(space != 0 && space < LOST);
+                    whole(space, guest | said & MARKS)
+                }
+            };
+            // SAFETY: the entry is there, and begins at a multiple of its 16 bytes: the entries
+            // begin at a page. Everybody else changes its words as atomics.
+            let had = unsafe {
+                std::arch::x86_64::cmpxchg16b(
+                    entry,
+                    whole(NEW, said),
+                    says,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                )
+            };
+            if had == whole(NEW, said) {
+                return true;
+            }
+            if had as u64 != NEW {
+                return false;
+            }
+            // A mark of the page changed meanwhile.
+        }
+    }
+
     /// Says that a driver of the host's may hold the page at `at` of the kernel's memory, whatever
     /// the kernel does with it: a process had it that has the driver take memory of its own by
     /// its address. The page keeps the mark until [`Owners::release`], and

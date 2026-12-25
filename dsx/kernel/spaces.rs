@@ -65,6 +65,12 @@ pub struct Entrance {
     pub enter: u64,
 }
 
+impl Entrance {
+    /// Where the 32-bit word of `struct hosted_door` is that is not 0 while the thread waits for the
+    /// lock of its queue of changes, or has it (`HOSTED_DOOR_TURN`).
+    pub const TURN: u64 = 192;
+}
+
 /// What the kernel's host does for the address spaces of the guest's processes. The kernel
 /// calls it from its own thread, with a space named by the number [`Spaces::open`] gave.
 pub trait Spaces: Sync {
