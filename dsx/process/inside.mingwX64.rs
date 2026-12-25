@@ -17,6 +17,9 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 /// The words of the kernel's registers are this many bytes behind the one that says where the
 /// thread is.
 const WORDS_AT: u64 = 8;
+/// Behind them and one word of the kernel's own is what the kernel's code sets before it leaves only
+/// because the processor does not say how its counter goes with the host's.
+const CLOCK_AT: u64 = WORDS_AT + (LEFT_WORDS as u64 + 1) * 8;
 
 /// The process's compartment, with a place for the kernel's memory where `kernel` says that it is
 /// ([`crate::Start::kernel`]) and the processor has the addresses.
@@ -168,9 +171,13 @@ impl Inside {
             self.wanted = Some((from, Some((address, code))));
             return Ok(Next::Piece(from));
         }
-        // SAFETY: the kernel keeps the words and the one before them for this thread, side by side in
+        // SAFETY: the kernel keeps the words and those around them for this thread, side by side in
         // one piece of its memory, which this process has while the lock is held.
         unsafe {
+            let clock = process.pool.address(at + CLOCK_AT).cast::<AtomicU64>();
+            if (*clock).swap(0, Ordering::Relaxed) != 0 {
+                thread.misses_clock();
+            }
             let to = process.pool.address(at + WORDS_AT).cast::<AtomicU64>();
             for (index, word) in words.into_iter().enumerate() {
                 (*to.add(index)).store(word, Ordering::Relaxed);
@@ -182,4 +189,4 @@ impl Inside {
     }
 }
 
-const _: () = assert!(LEFT_WORDS * 8 + WORDS_AT as usize <= 256);
+const _: () = assert!(CLOCK_AT + 8 <= 256);

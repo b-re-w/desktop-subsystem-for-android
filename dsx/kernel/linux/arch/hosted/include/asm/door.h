@@ -35,6 +35,11 @@ struct hosted_door {
 	unsigned long words[HOSTED_DOOR_WORDS];
 	/* Where the stack of whoever took the call over stands. */
 	unsigned long back;
+	/*
+	 * Set by code that leaves the compartment only because the processor does not say how its counter
+	 * goes with the host's. The host clears it, and has the processor say it once this came often.
+	 */
+	unsigned long clock;
 };
 
 struct hosted_host;

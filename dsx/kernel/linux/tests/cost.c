@@ -550,6 +550,13 @@ static void time_calls(word rounds)
 		took[at] = counter() - from;
 	}
 	tell("a byte written (/dev/null)", rounds, 2000);
+	/* By the call itself. The kernel reads the processor's counter for it. */
+	for (at = 0; at < rounds; at++) {
+		from = counter();
+		clock_now();
+		took[at] = counter() - from;
+	}
+	tell("the time asked of the kernel", rounds, 2000);
 }
 
 /* Whose turn it is: 0 the first thread's, 1 the other's, 2 the other's to end, 3 to only compute,

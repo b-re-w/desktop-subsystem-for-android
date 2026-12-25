@@ -35,6 +35,7 @@
 #include <linux/jiffies.h>
 #include <linux/math64.h>
 #include <linux/percpu.h>
+#include <linux/sched.h>
 #include <linux/sched/clock.h>
 #include <linux/time.h>
 #include <linux/timekeeping.h>
@@ -119,6 +120,7 @@ static u64 hosted_counter_read(struct clocksource *clock)
 
 		if (likely(cycles != HOSTED_NO_CYCLES))
 			return cycles;
+		WRITE_ONCE(current->thread.door.clock, 1);
 		hosted_go_outside();
 	}
 	/* Not before what comes before it: a time that was read earlier is never later. */

@@ -279,6 +279,10 @@ pub(crate) struct Awake<'a, H: Hypervisor>(
     #[allow(dead_code)] RwLockReadGuard<'a, Option<Partition<H>>>,
 );
 
+/// How often the kernel's code leaves a partition for the time before its processors
+/// say how their counter goes with the host's ([`Thread::misses_clock`]).
+const CLOCKS_MISSED: u64 = 32;
+
 /// The hypervisor's part of a compartment.
 pub(crate) struct Partition<H> {
     pub(crate) hypervisor: H,
@@ -287,6 +291,8 @@ pub(crate) struct Partition<H> {
     clock_made: u64,
     /// The one when the code last asked for the time ([`Thread::wants_clock`]), or [`UNSET`].
     clock_wanted: AtomicU64,
+    /// How often the kernel's code left the compartment for the time ([`Thread::misses_clock`]).
+    clock_missed: AtomicU64,
 }
 
 /// Host memory that is attached to a compartment.
@@ -335,6 +341,7 @@ impl<H: Hypervisor> Partition<H> {
             processors: Processors::new(H::most(), H::BOUND, H::FORGETS_FIRST),
             clock_made: H::clock().into(),
             clock_wanted: AtomicU64::new(UNSET),
+            clock_missed: AtomicU64::new(0),
         })
     }
 
@@ -840,6 +847,19 @@ impl<H: Hypervisor> Thread<'_, H> {
         }
     }
 
+    /// The kernel's code in the compartment left it to read the counter in the kernel's process, as it
+    /// does while its processor says nothing of its own. To leave costs 10 us and more, and to find out
+    /// what the processor is to say 0.3 ms and more, once for the partition: so it is found out when the
+    /// first has cost about as much as the second does.
+    #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
+    pub fn misses_clock(&self) {
+        let missed = (self.compartment.partition().as_ref())
+            .map_or(0, |it| it.clock_missed.fetch_add(1, Ordering::Relaxed) + 1);
+        if missed >= CLOCKS_MISSED {
+            self.wants_clock();
+        }
+    }
+
     fn run_inside(&self, held: &Held<H>) -> Result<H::Left, Error> {
         let hypervisor = &held.partition().hypervisor;
         let mut tried = None;
@@ -1146,6 +1166,30 @@ mod tests {
         assert_eq!(looked(&mut thread), 1);
         thread.wants_clock();
         assert_eq!(looked(&mut thread), 0);
+    }
+
+    #[test]
+    fn x_nfr2_a_counter_is_looked_at_once_the_kernels_code_left_for_it_often() {
+        let (compartment, _page) = with_a_page::<false>();
+        let mut thread = compartment.thread().unwrap();
+        let looked = |thread: &mut Thread<'_, Fake<false>>| {
+            thread.run().unwrap();
+            thread.run().unwrap();
+            CLOCKS.replace(0)
+        };
+        for _ in 0..2 {
+            thread.run().unwrap();
+            for _ in 1..CLOCKS_MISSED {
+                thread.misses_clock();
+                assert_eq!(looked(&mut thread), 0, "it costs more than it saved so far");
+            }
+            thread.misses_clock();
+            assert_eq!(looked(&mut thread), 1);
+            thread.misses_clock();
+            assert_eq!(looked(&mut thread), 0, "it is known");
+            // The next partition's counter is another one.
+            assert!(compartment.rest(Duration::ZERO).unwrap());
+        }
     }
 
     #[test]

@@ -75,6 +75,9 @@ fn x_fr1_a_call_is_answered_in_the_compartment_and_one_that_needs_the_host_is_ha
     }));
 
     let (stack, door) = (data + 0x2008, data + 0x3000);
+    // The kernel's code says that it leaves for the time, which the process hears of once.
+    let clock = door + 8 + (LEFT_WORDS as u64 + 1) * 8;
+    pool.write(clock, &1u64.to_le_bytes()).unwrap();
     channel.reply(Reply::Enter {
         stack: base + stack,
         door: base + door,
@@ -111,6 +114,7 @@ fn x_fr1_a_call_is_answered_in_the_compartment_and_one_that_needs_the_host_is_ha
     let words: [u64; LEFT_WORDS] = std::array::from_fn(|index| word(door + 8 + index as u64 * 8));
     let registers = stack - REGISTERS_LEN;
     assert_eq!(words[1], host_word);
+    assert_eq!(word(clock), 0);
     // Below the program's registers is only the address the code returns to.
     assert_eq!(
         (words[7], words[4]),

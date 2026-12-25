@@ -775,6 +775,13 @@ impl Thread<'_> {
         self.host.wants_clock();
     }
 
+    /// The kernel's code left the compartment in the middle of its work, to read the counter that the
+    /// processor says nothing of. Once that happened often enough the processor says it, as after
+    /// [`Thread::wants_clock`].
+    pub fn misses_clock(&self) {
+        self.host.misses_clock();
+    }
+
     /// Runs the thread until it leaves the compartment, and says why it left.
     ///
     /// After [`Exit::Syscall`] the thread stands just behind the call: running it again
