@@ -236,6 +236,23 @@ class ServicesBesidePatchTests(unittest.TestCase):
         self.assertGreater(wait, text.rindex("startThoseBeside"))
         self.assertIn("propagate to the runnable below", text[wait:])
 
+    def test_nfr4_three_services_do_their_long_phase_beside_the_others(self):
+        both = [changes(patch(android, "0054")) for android in ANDROIDS]
+        self.assertEqual(both[0], both[1])
+        added, removed = both[0][MANAGER]
+        self.assertEqual(removed, "")
+        self.assertEqual(re.findall(r'"([\w.]+)",\n +SystemService\.(\w+)', added), [
+            ("com.android.server.NetworkStatsServiceInitializer", "PHASE_ACTIVITY_MANAGER_READY"),
+            ("com.android.server.GestureLauncherService", "PHASE_THIRD_PARTY_APPS_CAN_START"),
+            ("com.android.server.emergency.EmergencyAffordanceService", "PHASE_THIRD_PARTY_APPS_CAN_START")])
+        # Each does its phase once, and the phase ends only with all.
+        self.assertEqual(added.count("service.onBootPhase(phase)"), 1)
+        self.assertIn("if (isPhaseBeside(service, phase)) continue;", added)
+        for android in ANDROIDS:
+            text = patch(android, "0054")
+            wait = text.index("+            waitForThoseBeside(t);\n         } finally {")
+            self.assertGreater(wait, text.index("+            startPhaseBeside(phase);"))
+
     def test_nfr4_a_start_that_asks_too_early_fails_the_boot_test(self):
         """Android writes every look-up of a service that is not there."""
         lines = (HERE.parents[3] / ".github/scripts/kernel-boot/kernel-lines.tsv").read_text(encoding="utf-8")
