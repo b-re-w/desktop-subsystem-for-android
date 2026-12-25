@@ -2,13 +2,13 @@
 using System.Collections.Generic;
 using System.Linq;
 
-namespace Dsa.Setup
+namespace Dsx.Setup
 {
     /// <summary>What setup read of the computer's virtualization before installing, without
     /// administrator rights. A value it could not read is null.</summary>
     internal sealed class VirtualizationReading
     {
-        /// <summary>Whether Windows Hypervisor Platform, the feature that lets dsa-kernel.exe use
+        /// <summary>Whether Windows Hypervisor Platform, the feature that lets the kernel use
         /// the hypervisor, is on.</summary>
         public bool? FeatureOn { get; set; }
 
@@ -36,10 +36,10 @@ namespace Dsa.Setup
     /// <summary>The three answers to the question setup asks when virtualization is off.</summary>
     internal enum VirtualizationChoice
     {
-        /// <summary>Turn on what is listed and install DSA (the default button).</summary>
+        /// <summary>Turn on what is listed and install (the default button).</summary>
         TurnOnAndInstall,
 
-        /// <summary>Install DSA and leave virtualization as it is.</summary>
+        /// <summary>Install and leave virtualization as it is.</summary>
         InstallWithoutTurningOn,
 
         /// <summary>Install nothing and change nothing: setup ends as cancelled. Escape and the
@@ -48,12 +48,12 @@ namespace Dsa.Setup
     }
 
     /// <summary>Whether setup offers to turn virtualization on, and what it passes to the package
-    /// (<c>DSA_ENABLE_VIRTUALIZATION</c>). The package's action, run as the system, reads the
+    /// (<see cref="Variable"/>). The package's action, run as the system, reads the
     /// computer again and turns on only the causes named that read as off then.</summary>
     internal static class VirtualizationOffer
     {
         /// <summary>The bundle variable and the package property.</summary>
-        public const string Variable = "DSA_ENABLE_VIRTUALIZATION";
+        public const string Variable = Names.VirtualizationVariable;
 
         /// <summary>Its value when nothing is to be changed.</summary>
         public const string No = "0";
@@ -62,7 +62,7 @@ namespace Dsa.Setup
         public const string FeatureCause = "hypervisor_platform_feature_off";
         public const string LaunchCause = "hypervisor_launch_off";
 
-        /// <summary>The Windows feature that lets dsa-kernel.exe use the hypervisor, by its
+        /// <summary>The Windows feature that lets the kernel use the hypervisor, by its
         /// name in <c>Win32_OptionalFeature</c>.</summary>
         public const string FeatureName = "HypervisorPlatform";
 
@@ -125,7 +125,7 @@ namespace Dsa.Setup
         public static bool IsYes(string? value) => !string.IsNullOrWhiteSpace(value) && value!.Trim() != No;
 
         /// <summary>The value passed to the package. A value given on the command line wins
-        /// (<c>DSA_ENABLE_VIRTUALIZATION=1</c>). Otherwise only a user who saw the question and
+        /// (<see cref="Variable"/> set to 1). Otherwise only a user who saw the question and
         /// said yes turns anything on, and then only the causes offered; a quiet or passive
         /// installation, which asks nothing, changes nothing.</summary>
         public static string PropertyValue(bool interactive, string? commandLine, IReadOnlyList<string> offered, bool agreed)

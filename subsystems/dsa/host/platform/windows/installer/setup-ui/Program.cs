@@ -1,5 +1,6 @@
 namespace Dsa.Setup
 {
+    using Dsx.Setup;
     using WixToolset.BootstrapperApplicationApi;
 
     internal static class Program
@@ -10,7 +11,7 @@ namespace Dsa.Setup
         /// </summary>
         private static int Main()
         {
-            ManagedBootstrapperApplication.Run(new SetupApplication());
+            ManagedBootstrapperApplication.Run(new SetupApplication(new DsaSubsystem()));
             return 0;
         }
     }
