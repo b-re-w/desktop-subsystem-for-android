@@ -49,11 +49,13 @@ pub type Failure = Box<dyn std::error::Error>;
 /// The whole life of a guest process's host process, from the line the kernel's process
 /// started it with on `input` to the status it ends with, which `run` gives.
 pub fn live(mut input: impl BufRead, run: impl FnOnce(Start) -> Result<i32, Failure>) -> i32 {
-    let mut line = String::new();
-    let start = match input.read_line(&mut line) {
-        Ok(_) => Start::from_line(&line),
-        Err(_) => None,
+    let start = {
+        let mut line = String::new();
+        let read = input.read_line(&mut line);
+        read.ok().and_then(|_| Start::from_line(&line))
     };
+    // Nothing more comes, and the process may run for days.
+    drop(input);
     let Some(start) = start else {
         eprintln!("this program is started by a guest's kernel, not by hand");
         return FAILED;
@@ -113,6 +115,39 @@ mod tests {
     use dsx_kernel::spaces::{
         WORD_ADD, WORD_ANDN, WORD_CMPXCHG, WORD_LOAD, WORD_OR, WORD_SET, WORD_XOR,
     };
+
+    /// Input that says when it is let go.
+    struct Watched<'a>(&'a [u8], &'a std::cell::Cell<bool>);
+
+    impl std::io::Read for Watched<'_> {
+        fn read(&mut self, to: &mut [u8]) -> std::io::Result<usize> {
+            self.0.read(to)
+        }
+    }
+
+    impl Drop for Watched<'_> {
+        fn drop(&mut self) {
+            self.1.set(true);
+        }
+    }
+
+    #[test]
+    fn nfr1_a_process_keeps_nothing_of_its_start_line_while_it_runs() {
+        let start = Start {
+            pool_len: 1 << 40,
+            changes_pages: 3,
+            ..Default::default()
+        };
+        let gone = std::cell::Cell::new(false);
+        let line = start.to_line();
+        let input = std::io::BufReader::with_capacity(8, Watched(line.as_bytes(), &gone));
+        let status = live(input, |told| {
+            assert_eq!(told, start);
+            assert!(gone.get(), "the input is still there");
+            Ok(7)
+        });
+        assert_eq!(status, 7);
+    }
 
     #[test]
     fn fr48_a_word_of_the_guest_changes_as_the_futex_operation_says() {

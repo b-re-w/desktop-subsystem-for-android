@@ -72,7 +72,12 @@ pub fn guest() -> i32 {
         ),
         all(target_os = "macos", target_arch = "aarch64")
     ))]
-    return crate::guest::main(std::io::stdin().lock());
+    {
+        // Not `std::io::stdin`: it keeps 8 KiB for as long as the process runs, and all that ever
+        // comes is one line.
+        let input = crate::input::standard();
+        crate::guest::main(std::io::BufReader::with_capacity(512, &*input))
+    }
     #[cfg(not(any(
         all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
         all(
