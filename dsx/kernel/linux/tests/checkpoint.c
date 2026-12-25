@@ -70,6 +70,7 @@ typedef unsigned int half;
 #define EMPTIED 01000
 #define AT_ONCE 04010000	/* O_SYNC */
 #define ENOENT 2
+#define EIO 5
 #define EFAULT 14
 #define EBUSY 16
 #define EINVAL 22
@@ -94,6 +95,9 @@ typedef unsigned int half;
 #define FUSE_DEV_IOC_BACKING_OPEN 0x4010e501
 #define FUSE_DEV_IOC_BACKING_CLOSE 0x4004e502
 #define BOW_MAGIC 0x00574f42
+#define WAIT_FOR 128		/* FUTEX_WAIT, of this process alone */
+#define WAKE_OP 133		/* FUTEX_WAKE_OP, the same */
+#define SET_TO_1 0x1000		/* FUTEX_OP_SET of 1, and FUTEX_OP_CMP_EQ with 0 */
 #define SIGBUS 7
 #define SIGKILL 9
 #define SIGCHLD 17
@@ -105,7 +109,8 @@ enum { READ = 0, WRITE = 1, CLOSE = 3, LSEEK = 8, MMAP = 9, MUNMAP = 11, IOCTL =
        EXIT_ALL = 231, OPENAT = 257, MKDIRAT = 258, MKNODAT = 259, UNLINKAT = 263, FALLOCATE = 285,
        RENAMEAT = 316, STATFS = 137, CLONE = 56, WAIT = 61, KILL = 62, SETRESUID = 117, CLOCK_GETTIME = 228,
        YIELD = 24, NANOSLEEP = 35, PIPE = 293, GETDENTS = 217, SENDFILE = 40, CACHESTAT = 451, MEMFD = 319,
-       GETRUSAGE = 98, GETPID = 39, READ_OTHER = 310 /* process_vm_readv */ };
+       GETRUSAGE = 98, GETPID = 39, READ_OTHER = 310 /* process_vm_readv */,
+       FUTEX = 202 };
 #define PAST_CACHE 040000	/* O_DIRECT */
 
 static long call(long number, long a, long b, long c, long d, long e, long f)
@@ -137,7 +142,8 @@ enum { MKNODAT = 33, MKDIRAT = 34, UNLINKAT = 35, IOCTL = 29, UMOUNT = 39, MOUNT
        PWRITE = 68, SYNC = 81, FSYNC = 82, FSTAT = 80, EXIT_ALL = 94, MUNMAP = 215, MMAP = 222, MSYNC = 227,
        RENAMEAT = 276, STATFS = 43, CLONE = 220, WAIT = 260, KILL = 129,
        SETRESUID = 147, CLOCK_GETTIME = 113, YIELD = 124, NANOSLEEP = 101, PIPE = 59, GETDENTS = 61, SENDFILE = 71, CACHESTAT = 451, MEMFD = 279,
-       GETRUSAGE = 165, GETPID = 172, READ_OTHER = 270 /* process_vm_readv */ };
+       GETRUSAGE = 165, GETPID = 172, READ_OTHER = 270 /* process_vm_readv */,
+       FUTEX = 98 };
 #define PAST_CACHE 0200000	/* O_DIRECT */
 
 static long call(long number, long a, long b, long c, long d, long e, long f)
@@ -246,6 +252,20 @@ static long must(long result, long line)
 
 #define MUST(result) must((long)(result), __LINE__)
 #define CHECK(right) must((right) ? 0 : -1, __LINE__)
+
+/* As CHECK(), for a call that is to give `wanted`: it says what came instead. */
+static void gives(long result, long wanted, long line)
+{
+	if (result == wanted)
+		return;
+	say_number("checkpoint: failed at line ", (word)line);
+	say_number(result < 0 ? ", which gave -" : ", which gave ", (word)(result < 0 ? -result : result));
+	say_number(wanted < 0 ? " and not -" : " and not ", (word)(wanted < 0 ? -wanted : wanted));
+	say("\n");
+	leave(1);
+}
+
+#define GIVES(result, wanted) gives((long)(result), (long)(wanted), __LINE__)
 
 /* -------- files -------- */
 
@@ -3001,6 +3021,8 @@ static void have_all(long file, int go, int ready, int how)
 	}
 	MUST(call(PIPE, (long)never, 0, 0, 0, 0, 0));
 	CHECK(call(WRITE, ready, (long)&done, 1, 0, 0, 0) == 1);
+	/* The child alone has it from here, so whoever waits for the child hears when it failed. */
+	close_file(ready);
 	for (;;)
 		call(READ, never[0], (long)&done, 1, 0, 0, 0);
 }
@@ -3103,11 +3125,16 @@ static void run_ended(void)
 	say("init: a file of /data has its bytes after the host ended a program that mapped it\n");
 }
 
-/* The pages that a program shares with its child, by who comes to them first. */
-enum { LOST_READ, LOST_WRITTEN, LOST_BY_CALL, LOST_BY_OTHER, LOST_BY_FILE, NOT_LOST, LOST_PAGES };
+/*
+ * The pages that a program shares with its child, by who comes to them first. The child writes to the last one
+ * while the other program is there. With a page that it touches, a program is given those it has within the same
+ * 64 KiB, which are in the kernel's memory from then on, as two programs have them. So that one is farther away.
+ */
+enum { LOST_READ, LOST_WRITTEN, LOST_BY_CALL, LOST_BY_OTHER, LOST_BY_FILE, LOST_BY_FUTEX, LOST_ONES,
+       NOT_LOST = LOST_ONES + 16, LOST_PAGES };
 
-/* Whether a program that comes to the page at `at` is ended by SIGBUS. */
-static int is_refused(char *at, int write)
+/* The signal that ends a program which comes to the page at `at`, or 0. */
+static int ended_by(char *at, int write)
 {
 	int status = 0;
 	long toucher = MUST(call(CLONE, SIGCHLD, 0, 0, 0, 0, 0));
@@ -3120,7 +3147,7 @@ static int is_refused(char *at, int write)
 		leave(ANSWER);
 	}
 	CHECK(call(WAIT, toucher, (long)&status, 0, 0, 0, 0) == toucher);
-	return (status & 0x7f) == SIGBUS;
+	return status & 0x7f;
 }
 
 /* The child of the program that is ended. What it has of that one's at `pages` is lost. */
@@ -3142,36 +3169,41 @@ static void miss(char *pages, int go, int ready)
 	CHECK(call(READ, go, (long)&word_of, 1, 0, 0, 0) == 1);
 
 	/* A system call that reads it, and the two ways to read another program's memory. */
-	CHECK(call(PWRITE, copy, (long)(pages + LOST_BY_CALL * PAGE), PAGE, 0, 0, 0) == -EFAULT);
-	CHECK(call(READ_OTHER, call(GETPID, 0, 0, 0, 0, 0, 0), (long)here, 1, (long)there, 1, 0) == -EFAULT);
+	GIVES(call(PWRITE, copy, (long)(pages + LOST_BY_CALL * PAGE), PAGE, 0, 0, 0), -EFAULT);
+	GIVES(call(READ_OTHER, call(GETPID, 0, 0, 0, 0, 0, 0), (long)here, 1, (long)there, 1, 0), -EFAULT);
 	CHECK(kept[0] == CHANGED);
 	all = MUST(open_file("/proc/self/mem", 0));
-	CHECK(call(PREAD, all, (long)kept, PAGE, (long)(pages + LOST_BY_FILE * PAGE), 0, 0) < 0);
+	GIVES(call(PREAD, all, (long)kept, PAGE, (long)(pages + LOST_BY_FILE * PAGE), 0, 0), -EIO);
 	CHECK(kept[0] == CHANGED);
 	close_file(all);
+	/* The kernel changes a word of it, for one that it wakes others by, and does not try for ever. */
+	GIVES(call(FUTEX, (long)(pages + NOT_LOST * PAGE), WAKE_OP, 1, 1, (long)(pages + LOST_BY_FUTEX * PAGE), SET_TO_1),
+	      -EFAULT);
+	GIVES(call(FUTEX, (long)(pages + LOST_BY_FUTEX * PAGE), WAIT_FOR, 0, 0, 0, 0), -EFAULT);
 	/* The kernel puts free memory together, and may move them. */
 	all = open_file("/proc/sys/vm/compact_memory", 1);
 	if (all >= 0) {
 		CHECK(call(WRITE, all, (long)"1", 1, 0, 0, 0) == 1);
 		close_file(all);
 	}
-	for (page = 0; page < NOT_LOST; page++)
-		CHECK(is_refused(pages + page * PAGE, page == LOST_WRITTEN));
+	for (page = 0; page < LOST_ONES; page++)
+		GIVES(ended_by(pages + page * PAGE, page == LOST_WRITTEN), SIGBUS);
 	/* As it would be with the page touched once already. */
-	CHECK(is_refused(pages, 0) && is_refused(pages, 1));
-	CHECK(call(PWRITE, copy, (long)pages, PAGE, 0, 0, 0) == -EFAULT);
+	GIVES(ended_by(pages, 0), SIGBUS);
+	GIVES(ended_by(pages, 1), SIGBUS);
+	GIVES(call(PWRITE, copy, (long)pages, PAGE, 0, 0, 0), -EFAULT);
 	/* Its own is there, and nobody else is told of anything. */
 	CHECK(pages[NOT_LOST * PAGE] == CHANGED && pages[NOT_LOST * PAGE + 1] == before(MAPPED, NOT_LOST * PAGE + 1));
 
 	/* The pages are free then, and new ones are zeros and hold what is written there. */
 	MUST(call(MUNMAP, (long)pages, LOST_PAGES * PAGE, 0, 0, 0, 0));
-	others = (char *)MUST(call(MMAP, 0, 16 * LOST_PAGES * PAGE, 3, 0x22, -1, 0));
-	for (page = 0; page < 16 * LOST_PAGES; page++) {
+	others = (char *)MUST(call(MMAP, 0, 4 * LOST_PAGES * PAGE, 3, 0x22, -1, 0));
+	for (page = 0; page < 4 * LOST_PAGES; page++) {
 		CHECK(!others[page * PAGE]);
 		others[page * PAGE] = CHANGED;
 	}
-	CHECK(call(PWRITE, copy, (long)others, 16 * LOST_PAGES * PAGE, 0, 0, 0) == (long)(16 * LOST_PAGES * PAGE));
-	for (page = 0; page < 16 * LOST_PAGES; page++)
+	GIVES(call(PWRITE, copy, (long)others, 4 * LOST_PAGES * PAGE, 0, 0, 0), 4 * LOST_PAGES * PAGE);
+	for (page = 0; page < 4 * LOST_PAGES; page++)
 		CHECK(others[page * PAGE] == CHANGED);
 	CHECK(call(WRITE, ready, (long)&word_of, 1, 0, 0, 0) == 1);
 	leave(0);
@@ -3191,6 +3223,8 @@ static void have_own(int go, int ready)
 		miss(pages, go, ready);
 	MUST(call(PIPE, (long)never, 0, 0, 0, 0, 0));
 	CHECK(call(WRITE, ready, (long)&done, 1, 0, 0, 0) == 1);
+	/* As in have_all(). */
+	close_file(ready);
 	for (;;)
 		call(READ, never[0], (long)&done, 1, 0, 0, 0);
 }
