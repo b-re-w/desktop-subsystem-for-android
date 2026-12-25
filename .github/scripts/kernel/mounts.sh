@@ -6,6 +6,8 @@
 #
 # DATA_KEY is the key of the data's disk.
 set -euo pipefail
+# Git Bash on Windows makes a path of its own of what looks like one, and this one is the guest's.
+export MSYS2_ARG_CONV_EXCL="rdinit="
 out=$1
 shared=$2
 shift 2
