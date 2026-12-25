@@ -136,9 +136,12 @@ struct hosted_name {
 
 /*
  * Where the bytes of one page of the kernel's memory are. `space` is 0 when they are there, or
- * the host's number for the address space whose process has them in its own memory, or
- * HOSTED_PAGE_NEW when they are zeros that nobody has written anywhere. The kernel writes only
- * the last, for a page it has just taken for a process; `guest` is the host's to use.
+ * the host's number for the address space whose process has them in its own memory (which is one
+ * less than what the kernel has in mm->context.space, where 0 is no space), or
+ * HOSTED_PAGE_NEW when they are zeros that nobody has written anywhere, or HOSTED_PAGE_LOST when
+ * they were in the memory of a process that is gone, and nobody has them. No process is shown such
+ * a page. The kernel writes HOSTED_PAGE_NEW, for a page it has just taken for a process, and 0
+ * once it has put bytes into a page that had lost its own; `guest` is the host's to use.
  */
 struct hosted_owner {
 	unsigned long space;
@@ -146,6 +149,7 @@ struct hosted_owner {
 };
 
 #define HOSTED_PAGE_NEW		(~0UL)
+#define HOSTED_PAGE_LOST	(~1UL)
 /* A bit of `guest`: a driver of the host's may hold the kernel's page (device_holds). */
 #define HOSTED_PAGE_HELD	1UL
 /* What page_owners_there says of a part that is not there, of whose pages each may be held so. */

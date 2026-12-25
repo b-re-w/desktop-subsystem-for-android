@@ -61,9 +61,9 @@ bool given_lacking(struct given *given, unsigned long ino, unsigned long *first,
 		   unsigned long *until);
 /*
  * They have the host's room now, when they were `written`, or the file let go of them. Those that were not
- * given are left out.
+ * given are left out. Returns how many bytes the others come to.
  */
-void given_gone(struct given *given, unsigned long ino, unsigned long first, unsigned long last,
+u64 given_gone(struct given *given, unsigned long ino, unsigned long first, unsigned long last,
 		bool written);
 
 /* How often given pages of the file were written, for given_synced() once the host's disk has them. */
@@ -71,7 +71,7 @@ u64 given_writes(struct given *given, unsigned long ino);
 void given_synced(struct given *given, unsigned long ino, u64 writes);
 /* Nobody has the file open: its name goes when it has no such pages any more. */
 void given_closed(struct given *given, unsigned long ino);
-/* The file's inode goes, and with `removed` the file. */
-void given_leave(struct given *given, unsigned long ino, bool removed);
+/* The file's inode goes, and with `removed` the file. Returns what it had that was given then, in bytes. */
+u64 given_leave(struct given *given, unsigned long ino, bool removed);
 
 #endif

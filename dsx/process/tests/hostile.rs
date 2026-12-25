@@ -271,6 +271,8 @@ struct Manner {
     lies: AtomicBool,
     /// The number of a process that was ended, or 0.
     ended: AtomicU64,
+    /// The process whose number this is was ended by somebody else, and the kernel has not heard.
+    dead: AtomicU64,
     /// What it was ended for.
     why: Mutex<String>,
     made: AtomicU64,
@@ -463,6 +465,12 @@ impl Host for Fake {
     }
 }
 
+impl FakeProcess {
+    fn dead(&self) -> bool {
+        self.manner.dead.load(Ordering::SeqCst) == self.number
+    }
+}
+
 impl Process for FakeProcess {
     fn channel(&self) -> Arc<Channel> {
         if self.manner.slow.load(Ordering::SeqCst) == self.number {
@@ -481,6 +489,9 @@ impl Process for FakeProcess {
     }
 
     fn settle(&self) -> bool {
+        if self.dead() {
+            return false;
+        }
         let silent = self.manner.silent.load(Ordering::SeqCst) == self.number;
         if silent && self.manner.applies.load(Ordering::SeqCst) {
             // As a guest process does it: a record is read when its turn comes.
@@ -499,7 +510,8 @@ impl Process for FakeProcess {
         if !self.manner.lies.load(Ordering::SeqCst) {
             self.queue.take();
         }
-        true
+        // It may have been ended while it was waited for.
+        !self.dead()
     }
 
     fn keep(&self, held: Box<dyn Send + Sync>) {
@@ -538,6 +550,9 @@ impl Process for FakeProcess {
     }
 
     fn own_read(&self, at: u64, _guest: u64, into: &mut [u8]) -> std::io::Result<()> {
+        if self.dead() {
+            return Err(std::io::ErrorKind::BrokenPipe.into());
+        }
         let at = at as usize;
         into.copy_from_slice(&self.own.lock().unwrap()[at..at + into.len()]);
         Ok(())
@@ -910,7 +925,118 @@ fn nfr5_a_process_that_says_it_applied_what_it_did_not_is_ended() {
     let counts: Vec<u64> = why.split(' ').filter_map(|it| it.parse().ok()).collect();
     assert_eq!(counts.len(), 2, "{why}");
     assert!(counts[0] > counts[1], "{why}");
-    assert_eq!(guests.owners().unwrap().of(PAGE_AT), Owner::Kernel);
+    assert_eq!(guests.owners().unwrap().of(PAGE_AT), Owner::Lost);
+}
+
+/// A process that does not answer is ended for the processor that waits for it to give up a page. The
+/// page's bytes went with it, so what the processor is given is no page of zeros.
+#[test]
+fn nfr5_a_page_of_a_process_that_was_ended_as_it_did_not_answer_is_lost() {
+    const PAGE_AT: u64 = 16 * PAGE;
+    let manner = Arc::new(Manner::default());
+    let (guests, made) = guest(&manner, &[PAGE_AT, 17 * PAGE]);
+    let other = made[1].0;
+    manner.silent.store(1, Ordering::SeqCst);
+    std::thread::scope(|scope| {
+        let guests = &guests;
+        let waits = scope.spawn(move || guests.bring(PAGE_AT, None));
+        manner.asked.pass();
+        assert!(guests.end_silent(1));
+        assert_eq!(manner.ended.load(Ordering::SeqCst), 1);
+        manner.dead.store(1, Ordering::SeqCst);
+        manner.answers.open();
+        waits.join().unwrap();
+    });
+    let owners = guests.owners().unwrap();
+    assert_eq!(owners.of(PAGE_AT), Owner::Lost);
+    assert!(!guests.own_copy_for(18 * PAGE, PAGE_AT, other));
+    // The kernel has no use for the process any more, and the page is any page once it is free.
+    guests.close(made[0].0, true);
+    assert_eq!(owners.of(PAGE_AT), Owner::Lost);
+    guests.drop_pages(PAGE_AT, 1);
+    assert_eq!(owners.of(PAGE_AT), Owner::Kernel);
+}
+
+/// Somebody ends a process of the guest, and the kernel hears nothing of it. The bytes of the page
+/// that process had are nowhere: another one that has the page too is not shown it, whoever finds
+/// that they are gone, until the kernel filled it again.
+#[test]
+fn fr51_a_page_that_went_with_its_process_is_shown_to_nobody_until_the_kernel_fills_it() {
+    const FIRST: u64 = 16 * PAGE;
+    const LOST: u64 = 17 * PAGE;
+    const OTHER: u64 = 24 * PAGE;
+    for closed in [false, true] {
+        let manner = Arc::new(Manner::default());
+        let (guests, made) = guest(&manner, &[LOST, OTHER]);
+        let (dead, other) = (made[0].0, made[1].0);
+        let owners = guests.owners().unwrap();
+        manner.dead.store(1, Ordering::SeqCst);
+        // What the other process takes from its queue is kept.
+        manner.silent.store(2, Ordering::SeqCst);
+        manner.applies.store(true, Ordering::SeqCst);
+        manner.answers.open();
+        if closed {
+            guests.close(dead, true);
+            assert_eq!(owners.of(LOST), Owner::Lost);
+        }
+
+        // The page between two that the kernel has.
+        let at = AT + PAGE;
+        guests.map(other, at, 3, FIRST, Access::READ);
+        assert_eq!(owners.of(LOST), Owner::Lost);
+        guests.bring(LOST, None);
+        assert_eq!(owners.of(LOST), Owner::Lost);
+        let mut byte = [7u8];
+        // SAFETY: a byte of this function's own.
+        assert!(!unsafe { guests.own_bytes(LOST, byte.as_mut_ptr(), 1, false) });
+        assert!(!guests.own_copy_for(25 * PAGE, LOST, other));
+        assert!(!guests.own_copy_beside(25 * PAGE, LOST));
+        assert_eq!(owners.of(25 * PAGE), Owner::Kernel);
+        assert_eq!(
+            shown(&guests, &manner, at),
+            [Some(FIRST), None, Some(18 * PAGE)]
+        );
+
+        // The kernel read the page anew.
+        owners.set(LOST, Owner::Kernel);
+        guests.map(other, at + PAGE, 1, LOST, Access::READ);
+        assert_eq!(
+            shown(&guests, &manner, at),
+            [Some(FIRST), Some(LOST), Some(18 * PAGE)]
+        );
+        // One that nobody filled is any page again once it is free.
+        owners.set(LOST, Owner::Lost);
+        guests.drop_pages(LOST, 1);
+        assert_eq!(owners.of(LOST), Owner::Kernel);
+    }
+}
+
+/// The kernel's pages that the second process was shown at the three from `at`, as its queue said.
+fn shown(guests: &Guests<Fake>, manner: &Manner, at: u64) -> [Option<u64>; 3] {
+    // It applies what waits as a page of its own is asked for.
+    const ITS: u64 = 24 * PAGE;
+    let owners = guests.owners().unwrap();
+    let space = guests.host_ids().into_iter().find(|&(_, id)| id == 2);
+    let space = space.unwrap().0;
+    owners.set(ITS, Owner::Space { space, guest: AT });
+    guests.bring(ITS, None);
+    let mut there = [None; 3];
+    for change in manner.took.lock().unwrap().iter() {
+        let (from, pages, page) = match *change {
+            Change::Map {
+                guest, pages, at, ..
+            } => (guest, pages, Some(at)),
+            Change::Unmap { guest, pages } => (guest, pages, None),
+            _ => continue,
+        };
+        for number in 0..pages {
+            let guest = from + number * PAGE;
+            if (at..at + 3 * PAGE).contains(&guest) {
+                there[((guest - at) / PAGE) as usize] = page.map(|at| at + number * PAGE);
+            }
+        }
+    }
+    there
 }
 
 #[test]

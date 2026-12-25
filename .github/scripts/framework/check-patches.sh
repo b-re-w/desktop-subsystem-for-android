@@ -16,8 +16,9 @@ patches="$repo/subsystems/dsa/guest/framework/patches"
 mkdir -p "$top"
 top="$(cd "$top" && pwd)"
 for dir in $(cd "$patches" && find . -type d -name "$android" | sed 's|^\./||; s|/'"$android"'$||' | sort); do
-  url="$(jq -r --arg a "$android" --arg p "$dir" '.versions[] | select(.android == $a) | .projects[] | select(.path == $p) | .url' "$lock")"
-  commit="$(jq -r --arg a "$android" --arg p "$dir" '.versions[] | select(.android == $a) | .projects[] | select(.path == $p) | .commit' "$lock")"
+  # A project only the services build fetches is pinned apart (services_projects).
+  url="$(jq -r --arg a "$android" --arg p "$dir" '.versions[] | select(.android == $a) | (.projects + (.services_projects // []))[] | select(.path == $p) | .url' "$lock")"
+  commit="$(jq -r --arg a "$android" --arg p "$dir" '.versions[] | select(.android == $a) | (.projects + (.services_projects // []))[] | select(.path == $p) | .commit' "$lock")"
   [[ -n "$url" && -n "$commit" ]] || { echo "$android does not fetch $dir, which it has patches for" >&2; exit 1; }
   # The folders the patches change, from their diff headers.
   folders="$(cat "$patches/$dir/$android"/*.patch | sed -n 's|^+++ b/||p; s|^--- a/||p' | grep -v '^/dev/null' \
