@@ -253,7 +253,7 @@ pub fn repeated(_channel: &Channel, _thread: &Thread<'_>, _exit: &Exit) {
     #[cfg(all(feature = "settle-dump", target_arch = "x86_64"))]
     {
         use dsx_syscall::channel::counts::Work;
-        if !matches!(_exit, Exit::Memory { write: true, .. }) {
+        if !matches!(_exit, Exit::Memory { write: true, .. } | Exit::Touched) {
             return;
         }
         if let Ok(Some((copies, left))) = _thread.left_to_repeat() {

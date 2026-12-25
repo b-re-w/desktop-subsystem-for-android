@@ -6,11 +6,17 @@
 //! put the thread's registers on its kernel stack as the kernel's `struct pt_regs` before the first
 //! function of the kernel runs. The way back takes them from there.
 //!
-//! A touch of memory that the process does not have comes in beside them ([`Doorway::touch`]). The
-//! host writes into the slot what the processor would push for an exception, and has the thread begin
-//! there in ring 0. The kernel's function is the same for both and hears of a touch by its error code,
-//! as a table of interrupts would bring it too. A thread that the host stopped in its own code for an
-//! interrupt of the kernel's processor comes in the same way, with a code that no touch has.
+//! A touch of memory that the process does not have comes in beside them ([`Doorway::fault`]). It is a
+//! page fault, the one exception that the compartment has a handler for ([`gate`]). The processor
+//! writes where the thread was into the slot ([`Slot::ist`]). From there on the way is that of a call:
+//! the kernel's function is the same for both, and hears of a touch by its error code. Only a write
+//! to a page that is not there goes in, and only while the thread is to hear of them
+//! ([`Slot::hears`]). Every other fault leaves the compartment at once ([`Doorway::told`]), one of the
+//! kernel's own code too ([`Doorway::failed`]).
+//!
+//! A thread that the host stopped in its own code for an interrupt of the kernel's processor comes in
+//! by [`Doorway::interrupt`], with a code that no touch has. The host writes into the slot what the
+//! processor would have, and has the thread begin there in ring 0.
 //!
 //! What they hold while they run:
 //!
@@ -130,9 +136,12 @@ pub struct Door {
 
 /// What the instructions need of one thread, in a page that ring 0 alone reaches, under the
 /// process's tables too. GS leads to it while they run.
-#[repr(C)]
+#[repr(C, align(16))]
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct Slot {
+    /// The processor's error code of a page fault. It and the five words behind it are what the
+    /// processor writes for one, down from [`FRAME_END`].
+    pub code: u64,
     /// What `iretq` takes: where the thread goes on, with which flags and which stack, and ring 3's
     /// selectors. The stack pointer is here on every way in and out.
     pub ip: u64,
@@ -140,7 +149,7 @@ pub(crate) struct Slot {
     pub flags: u64,
     pub sp: u64,
     pub ss: u64,
-    /// Where that is for ring 0: the slot's own address.
+    /// Where that is for ring 0: the address of `ip`.
     pub here: u64,
     pub kernel_tables: u64,
     pub user_tables: u64,
@@ -150,20 +159,40 @@ pub(crate) struct Slot {
     /// Not 0 when the thread is to leave its compartment before its own code goes on.
     pub asked: u64,
     /// Always 0: the selector that `verw` is given.
-    pub none: u64,
-    /// The address of the thread's own that it touched, and the processor's error code of that, for a
-    /// way in that begins with a touch.
+    pub none: u32,
+    /// Not 0 when the kernel's code in the compartment is to hear of the thread's writes to pages that
+    /// are not there.
+    pub hears: u32,
+    /// The address of the last page fault.
     pub address: u64,
-    pub code: u64,
-    pub rest: u64,
+    /// The address of [`FRAME_END`]: the stack that the processor takes for a page fault. It finds it
+    /// in the thread's state segment, of which this is the only word there is ([`state_segment`]).
+    pub ist: u64,
+}
+
+/// Where the words end that the processor writes into a slot. Its stacks begin at a multiple of 16.
+pub(crate) const FRAME_END: u64 = std::mem::offset_of!(Slot, ss) as u64 + 8;
+const _: () = assert!(FRAME_END == 48 && std::mem::offset_of!(Slot, code) == 0);
+
+/// Where the first of the processor's interrupt stacks is in a state segment, and the segment's last
+/// byte's place here. The rest of one is for other stacks, which no gate names, and for ports, of
+/// which a program has none: the processor refuses what is behind the end.
+const IST1: u64 = 0x24;
+pub(crate) const STATE_SEGMENT_LIMIT: u32 = IST1 as u32 + 7;
+const _: () = assert!(std::mem::offset_of!(Slot, ist) as u64 + 8 == SLOT);
+
+/// The address of the state segment of the thread whose slot is at `slot`, both for ring 0. It ends
+/// where the slot does.
+pub(crate) fn state_segment(slot: u64) -> u64 {
+    slot + std::mem::offset_of!(Slot, ist) as u64 - IST1
 }
 
 /// The second argument of [`Door::enter`] for a thread that was stopped in its own code, for an interrupt
 /// of the kernel's processor. No error code of a page fault has the bit.
 pub(crate) const INTERRUPTED: u64 = 1 << 63;
 
-/// What [`Slot::asked`] says: somebody has the thread stop, or a touch is done with ([`Slot::code`])
-/// and the host has something to do in the thread's process before its code goes on.
+/// What [`Slot::asked`] says: somebody has the thread stop, or a touch is done with and the host has
+/// something to do in the thread's process before its code goes on.
 pub(crate) const ASKED_STOP: u64 = 1;
 pub(crate) const ASKED_TOUCH: u64 = 2;
 /// The kernel's code set it (`inside_x86_64.S`): a call took something of the process's memory away,
@@ -185,8 +214,8 @@ const _: () = assert!(
     "the kernel writes elsewhere that a thread is to leave"
 );
 const _: () = assert!(ASKED_CHANGES & (ASKED_STOP | ASKED_TOUCH) == 0);
-// What `iretq` takes begins where `here` says.
-const _: () = assert!(std::mem::offset_of!(Slot, ip) == 0);
+/// Where in a slot is what `iretq` takes ([`Slot::here`]).
+pub(crate) const HERE: u64 = std::mem::offset_of!(Slot, ip) as u64;
 
 /// The flags a program can have. The others are the kernel's to change, and it never does.
 pub(crate) const USER_FLAGS: u64 = 0x25_0FD5;
@@ -198,7 +227,7 @@ pub(crate) const USER_CS: u64 = crate::x86_64::SELECTOR_USER_CODE as u64;
 pub(crate) const USER_SS: u64 = crate::x86_64::SELECTOR_USER_DATA as u64;
 
 /// Where the instructions are in the page of the system call target.
-const AT: u64 = 0x100;
+const AT: u64 = 0x200;
 const BASE: u64 = RING0_BASE + ENTRY_PAGE + AT;
 
 core::arch::global_asm!(
@@ -212,7 +241,12 @@ core::arch::global_asm!(
     ".globl dsx_door_left",
     ".globl dsx_door_out",
     ".globl dsx_door_gone",
-    ".globl dsx_door_touch",
+    ".globl dsx_door_interrupt",
+    ".globl dsx_door_fault",
+    ".globl dsx_door_seen",
+    ".globl dsx_door_heard",
+    ".globl dsx_door_told",
+    ".globl dsx_door_failed",
     ".globl dsx_door_end",
     ".balign 16",
     "dsx_door_begin:",
@@ -400,12 +434,14 @@ core::arch::global_asm!(
     // The registers are those of the thread's own code but for the instruction, the flags and the
     // segments. The stack is not used before it is the kernel's.
     ".balign 16",
-    "dsx_door_touch:",
+    "dsx_door_interrupt:",
     "swapgs",
     "mov gs:[{sp}], rsp",
     "mov rsp, gs:[{kernel_tables}]",
     "mov cr3, rsp",
     "mov rsp, gs:[{stack}]",
+    // A touch is on the same way from here on.
+    "8:",
     "mov qword ptr [rsp + {note}], 0",
     "push {ss}",
     "push qword ptr gs:[{sp}]",
@@ -456,6 +492,46 @@ core::arch::global_asm!(
     "7:",
     "mov [rsp], rax",
     "ret",
+    // The processor's way in for a page fault, with the stack pointer at the slot and every other
+    // register as the code had it, ring 3's or the kernel's. GS is still that code's.
+    ".balign 16",
+    "dsx_door_fault:",
+    "mov [rsp + {address}], rax",
+    "mov rax, cr2",
+    "dsx_door_seen:",
+    "xchg [rsp + {address}], rax",
+    "dsx_door_heard:",
+    "test byte ptr [rsp + {from}], 3",
+    "jz 12f",
+    "cmp dword ptr [rsp + {hears}], 0",
+    "je 9f",
+    "test byte ptr [rsp + {code}], {wrote}",
+    "jz 9f",
+    "test byte ptr [rsp + {code}], {no_new_page}",
+    "jz 13f",
+    // The host is told. When it changed none of the registers the thread goes on behind this.
+    "9:",
+    "hlt",
+    "dsx_door_told:",
+    "add rsp, {ip}",
+    "iretq",
+    "12:",
+    "hlt",
+    "dsx_door_failed:",
+    "add rsp, {ip}",
+    "iretq",
+    "13:",
+    "swapgs",
+    // The processor does not go on with the thread's own GS before it knows which one it has.
+    "lfence",
+    "or qword ptr gs:[{asked}], {touch}",
+    "mov rsp, gs:[{kernel_tables}]",
+    "mov cr3, rsp",
+    "mov rsp, gs:[{stack}]",
+    // The flags are the thread's yet, but for those that the gate turned off.
+    "push {flags_fixed}",
+    "popfq",
+    "jmp 8b",
     "dsx_door_end:",
     ".text",
     sp = const std::mem::offset_of!(Slot, sp),
@@ -472,6 +548,11 @@ core::arch::global_asm!(
     address = const std::mem::offset_of!(Slot, address),
     code = const std::mem::offset_of!(Slot, code),
     here = const std::mem::offset_of!(Slot, here),
+    from = const std::mem::offset_of!(Slot, cs),
+    hears = const std::mem::offset_of!(Slot, hears),
+    touch = const ASKED_TOUCH,
+    wrote = const FAULT_WROTE,
+    no_new_page = const FAULT_THERE | FAULT_BROKEN | FAULT_RAN | FAULT_KEY,
     user_flags = const USER_FLAGS,
     flags_fixed = const FLAGS_FIXED,
     ss = const USER_SS,
@@ -490,7 +571,12 @@ extern "C" {
     static dsx_door_left: u8;
     static dsx_door_out: u8;
     static dsx_door_gone: u8;
-    static dsx_door_touch: u8;
+    static dsx_door_interrupt: u8;
+    static dsx_door_fault: u8;
+    static dsx_door_seen: u8;
+    static dsx_door_heard: u8;
+    static dsx_door_told: u8;
+    static dsx_door_failed: u8;
     static dsx_door_end: u8;
 }
 
@@ -516,9 +602,21 @@ pub struct Doorway {
     pub out: u64,
     /// Behind its `hlt`.
     pub(crate) gone: u64,
-    /// Where a thread begins in ring 0 that touched memory it does not have, with its slot saying
-    /// where it was and what it touched.
-    pub(crate) touch: u64,
+    /// Where a thread begins in ring 0 that the host stopped in its own code, with its slot saying
+    /// where it was.
+    pub(crate) interrupt: u64,
+    /// Where the processor begins with a page fault.
+    pub(crate) fault: u64,
+    /// Where rax has the address of the fault and the slot has rax, and where each is in its place. Up
+    /// to there the address is in a register that is the processor's and no thread's own.
+    pub(crate) seen: u64,
+    pub(crate) heard: u64,
+    /// Behind the `hlt` for a fault of the thread's own code that the host is told of, and behind the
+    /// one for a fault of the kernel's. The slot says where the thread was and what it touched, and
+    /// every register that is not in it is as it was. Behind either the thread goes on where it was.
+    pub(crate) told: u64,
+    pub(crate) failed: u64,
+    pub(crate) end: u64,
 }
 
 impl Doorway {
@@ -537,7 +635,13 @@ impl Doorway {
                 left: at(&raw const dsx_door_left),
                 out: at(&raw const dsx_door_out),
                 gone: at(&raw const dsx_door_gone),
-                touch: at(&raw const dsx_door_touch),
+                interrupt: at(&raw const dsx_door_interrupt),
+                fault: at(&raw const dsx_door_fault),
+                seen: at(&raw const dsx_door_seen),
+                heard: at(&raw const dsx_door_heard),
+                told: at(&raw const dsx_door_told),
+                failed: at(&raw const dsx_door_failed),
+                end: at(&raw const dsx_door_end),
             }
         })
     }
@@ -547,13 +651,70 @@ impl Doorway {
         (self.leave..self.left).contains(&at)
             && ![self.last, self.last_whole, self.parting].contains(&at)
     }
+
+    /// Whether `at` is behind a fault that the host was told of, where only the thread's own code is
+    /// left to go on.
+    pub(crate) fn is_told(&self, at: u64) -> bool {
+        const HALT: u64 = 1;
+        (self.told..self.failed - HALT).contains(&at)
+    }
+
+    /// Whether `at` is on the way that begins with a page fault, before the kernel's part of it.
+    pub(crate) fn is_faulting(&self, at: u64) -> bool {
+        (self.fault..self.end).contains(&at)
+    }
 }
 
-/// Where the segments' table is in the page of the system call target, and what is in it: nothing
-/// but ring 3's two, which `iretq` looks up there. They are marked as used, so that the processor
+/// The bits of the processor's error code of a page fault: the page is there, it was written to, the
+/// tables are not ones, an instruction was taken from it, and its protection key refused it.
+const FAULT_THERE: u32 = 1;
+pub(crate) const FAULT_WROTE: u32 = 1 << 1;
+const FAULT_BROKEN: u32 = 1 << 3;
+const FAULT_RAN: u32 = 1 << 4;
+const FAULT_KEY: u32 = 1 << 5;
+
+/// The exception that the compartment has a handler for: a page fault. Every other one leaves it.
+pub(crate) const PAGE_FAULT: u8 = 14;
+/// Where the table of the handlers is in the page of the system call target, up to its last one's end.
+/// Those before it are none.
+const GATES_AT: u64 = 0x100;
+const GATE: u64 = 16;
+const GATES_LEN: u64 = (PAGE_FAULT as u64 + 1) * GATE;
+const _: () = assert!(GATES_AT + GATES_LEN <= AT);
+/// The address of that table for ring 0, and its last byte's place: what a processor's IDTR holds.
+pub(crate) const GATES_REGISTER: (u64, u16) =
+    (RING0_BASE + ENTRY_PAGE + GATES_AT, GATES_LEN as u16 - 1);
+
+/// The handler of a page fault as the processor reads it, and where it goes in the page of the system
+/// call target: ring 0's code at [`Doorway::fault`], on the first interrupt stack, with interrupts off.
+/// A program does not get there by an instruction of its own.
+pub(crate) fn gate() -> (usize, [u8; GATE as usize]) {
+    const STACK: u64 = 1;
+    const INTERRUPT: u64 = 0x8E;
+    let to = Doorway::get().fault;
+    let low = to & 0xFFFF
+        | u64::from(crate::x86_64::SELECTOR_RING0_CODE) << 16
+        | STACK << 32
+        | INTERRUPT << 40
+        | (to >> 16 & 0xFFFF) << 48;
+    let mut gate = [0; GATE as usize];
+    gate[..8].copy_from_slice(&low.to_le_bytes());
+    gate[8..].copy_from_slice(&(to >> 32).to_le_bytes());
+    ((GATES_AT + GATES_LEN - GATE) as usize, gate)
+}
+
+/// Where the segments' table is in the page of the system call target, and what is in it: ring 0's
+/// two, of which a page fault takes the code's, and ring 3's two, which `iretq` looks up there.
+/// They are marked as used, so that the processor
 /// writes nothing to the page.
 const SEGMENTS_AT: u64 = 0x40;
-const SEGMENTS: [u64; 5] = [0, 0, 0, 0x00CF_F300_0000_FFFF, 0x00AF_FB00_0000_FFFF];
+const SEGMENTS: [u64; 5] = [
+    0,
+    0x00AF_9B00_0000_FFFF,
+    0x00CF_9300_0000_FFFF,
+    0x00CF_F300_0000_FFFF,
+    0x00AF_FB00_0000_FFFF,
+];
 
 /// The segments' table as bytes, and where it goes in the page of the system call target.
 pub(crate) fn segments() -> (usize, Vec<u8>) {
@@ -567,7 +728,7 @@ pub(crate) const SEGMENTS_REGISTER: (u64, u16) = (
     RING0_BASE + ENTRY_PAGE + SEGMENTS_AT,
     size_of::<[u64; SEGMENTS.len()]>() as u16 - 1,
 );
-const _: () = assert!(SEGMENTS_AT + SEGMENTS_REGISTER.1 as u64 <= AT);
+const _: () = assert!(SEGMENTS_AT + SEGMENTS_REGISTER.1 as u64 <= GATES_AT);
 
 /// The bytes of the instructions, and where they go in the page of the system call target.
 pub(crate) fn instructions() -> (usize, &'static [u8]) {
@@ -617,17 +778,25 @@ mod tests {
             way.left,
             way.out,
             way.gone,
-            way.touch,
+            way.interrupt,
+            way.fault,
+            way.seen,
+            way.heard,
+            way.told,
+            way.failed,
+            way.end,
         ];
         assert!(order.is_sorted(), "{order:x?}");
         let byte = |at: u64| bytes[(at - way.begin) as usize];
         // swapgs, sysretq, iretq, and the two hlt.
-        for begins in [way.begin, way.touch] {
+        for begins in [way.begin, way.interrupt] {
             assert_eq!([0, 1, 2].map(|n| byte(begins + n)), [0x0F, 0x01, 0xF8]);
         }
         assert_eq!([0, 1, 2].map(|n| byte(way.last + n)), [0x48, 0x0F, 0x07]);
         assert_eq!([0, 1].map(|n| byte(way.last_whole + n)), [0x48, 0xCF]);
-        assert_eq!([way.left, way.gone].map(|at| byte(at - 1)), [0xF4; 2]);
+        for halted in [way.left, way.gone, way.told, way.failed] {
+            assert_eq!(byte(halted - 1), 0xF4);
+        }
         assert_eq!(way.parting, way.left - 1);
         // GS is the thread's own again before the first of them.
         let own = [3, 2, 1].map(|n| byte(way.parting - n));
@@ -661,9 +830,39 @@ mod tests {
             way.parting,
             way.left,
             way.out,
-            way.touch,
+            way.interrupt,
+            way.fault,
         ] {
             assert!(!way.is_leaving(at), "{at:#x}");
         }
+        assert!(way.is_faulting(way.fault) && !way.is_faulting(way.fault - 1));
+        // From behind the one `hlt` up to the other, which is a way of the kernel's code.
+        assert!(way.is_told(way.told) && way.is_told(way.failed - 2));
+        assert!(!way.is_told(way.told - 1) && !way.is_told(way.failed - 1));
+    }
+
+    /// The one handler is entered by the processor alone, in ring 0, on a stack inside the thread's slot.
+    #[test]
+    fn x_fr33_a_page_fault_is_the_only_exception_with_a_handler_and_no_instruction_calls_it() {
+        let (at, gate) = gate();
+        assert_eq!(at as u64 + GATE, GATES_AT + u64::from(GATES_REGISTER.1) + 1);
+        let word = |from: usize| u16::from_le_bytes([gate[from], gate[from + 1]]);
+        let to = [0, 6, 8, 10]
+            .iter()
+            .rev()
+            .fold(0, |to, &from| to << 16 | u64::from(word(from)));
+        assert_eq!(to, Doorway::get().fault);
+        // The first interrupt stack; present, ring 0's to call, interrupts off.
+        assert_eq!((gate[4], gate[5]), (1, 0x8E));
+        let code = SEGMENTS[usize::from(word(2)) / 8];
+        // Of 64 bits, present, ring 0's, code.
+        assert_eq!(code >> 40 & 0x20FF, 0x209B);
+        // Its state segment has the stack's address at the end of the slot, and nothing behind it.
+        let segment = state_segment(SLOTS_BASE + SLOT);
+        assert_eq!(
+            segment + u64::from(STATE_SEGMENT_LIMIT) + 1,
+            SLOTS_BASE + 2 * SLOT
+        );
+        assert_eq!((SLOTS_BASE + FRAME_END) % 16, 0);
     }
 }

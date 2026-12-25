@@ -604,6 +604,26 @@ impl<H: Hypervisor> Compartment<H> {
         Ok(Some(true))
     }
 
+    /// The first bytes of the instruction at `guest`, where they are in one page that is attached.
+    #[cfg(feature = "counts")]
+    #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
+    pub fn code_at(&self, guest: u64) -> Option<[u8; 3]> {
+        const LEN: u64 = 3;
+        // While it is held nothing is detached.
+        let ways = self.ways();
+        let at = ways.tables.leads(guest)? + guest % PAGE;
+        let regions = self.regions();
+        let (start, region) = regions.range(..=at).next_back()?;
+        let from = at - start;
+        (guest % PAGE + LEN <= PAGE && from + LEN <= region.len).then(|| {
+            std::array::from_fn(|byte| {
+                // SAFETY: the bytes are of a region that is attached, whose memory is there until it is
+                // released, which waits for the lock above. The process's code may write them at once.
+                unsafe { region.memory.add(from as usize + byte).read_volatile() }
+            })
+        })
+    }
+
     /// Has the hypervisor take up the pages the code was given since this was last called, in one
     /// call for each access, where it can. The code's touch settles whatever is left out here, so a
     /// failure changes nothing.

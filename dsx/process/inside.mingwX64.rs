@@ -6,10 +6,11 @@
 //! reaches for another asks for it ([`Next::Piece`]). For everything else its registers go into
 //! the kernel's memory, and the kernel's process goes on with them ([`Next::Outside`]).
 //!
-//! A write to a page that the process does not have goes to the kernel's code in the compartment too.
-//! What that finds is a new page as a rule: it queues the change for the process, and the thread that
-//! touched the page takes it from the host itself, with nobody woken. A page that others have too is
-//! the kernel's process's from the start: it is copied, or a file is asked, and neither is done here.
+//! A write to a page that the process does not have goes to the kernel's code in the compartment too,
+//! without leaving it. For a new page that code queues the change for the process, and the thread that
+//! touched the page leaves once and takes it from the host itself, with nobody woken. What others have
+//! too is the kernel's process's from the start: it is copied, or a file is asked, and neither is done
+//! there.
 //!
 //! A thread that is stopped in its own code, for an interrupt of the kernel's processor that runs it,
 //! goes to the kernel's code there as well, which takes the interrupt.
@@ -116,6 +117,15 @@ impl Inside {
         Ok(unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() }.into())
     }
 
+    /// Before `thread` runs. The kernel's code there hears of its touches, unless the host had no memory
+    /// for a page of the process's: only the kernel's process has the host find some
+    /// ([`dsx_syscall::Request::Refused`]), and it is told of the next touch.
+    pub(super) fn runs(&self, process: &Process, thread: &mut Thread) {
+        if self.door.is_some() {
+            thread.hears_touches(!process.refused.load(Ordering::Acquire));
+        }
+    }
+
     /// What comes of `exit`.
     pub(super) fn left(
         &mut self,
@@ -125,35 +135,15 @@ impl Inside {
         exit: Exit,
     ) -> Result<Next, Failure> {
         match exit {
-            Exit::Memory {
-                address,
-                write,
-                execute,
-            } if self.door.is_some() => {
-                // The kernel's code queues what a call or a touch of any thread changed, and goes on
-                // without waiting until the process has it.
-                if !process.caught_up() {
-                    spent::touched(channel, Touch::Given);
-                    process.apply()?.tell(channel);
-                    return Ok(Next::RunsOn);
-                }
-                // All others end with what only the kernel's process has the host do: the pages of
-                // files, those that are shared, and the one page of zeros. So does one of a page that
-                // the host had no memory for, and a write to a page that others have. To hear of one here and
-                // leave in the middle of it costs an exit and all registers twice, and most writes after a
-                // fork are such. With the memory in another thread's hands nobody waits to look.
-                let there = write
-                    && !execute
-                    && !process.refused.load(Ordering::Acquire)
-                    && !(process.memory.free())
-                        .is_some_and(|memory| memory.0.shared_around(address));
-                if there && thread.touches(address, write, execute)? {
-                    spent::touched(channel, Touch::Heard);
-                    return Ok(Next::RunsOn);
-                }
-                Ok(Next::Left(exit))
+            // The kernel's code queues what a call or a touch of any thread changed, and goes on without
+            // waiting until the process has it.
+            Exit::Memory { .. } if self.door.is_some() && !process.caught_up() => {
+                spent::touched(channel, Touch::Given);
+                process.apply()?.tell(channel);
+                Ok(Next::RunsOn)
             }
             Exit::Touched => {
+                spent::touched(channel, Touch::Heard);
                 spent::touched(channel, Touch::There);
                 process.apply()?.tell(channel);
                 Ok(Next::RunsOn)
