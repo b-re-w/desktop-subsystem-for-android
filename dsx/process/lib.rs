@@ -52,6 +52,8 @@
 ))]
 #[path = "alarms.linux.rs"]
 mod alarms;
+#[cfg(any(windows, test))]
+mod aside;
 pub mod awake;
 #[cfg(windows)]
 #[path = "beside.mingw.rs"]
@@ -101,6 +103,11 @@ pub mod guest;
     all(target_os = "macos", target_arch = "aarch64")
 ))]
 pub mod guests;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[cfg_attr(windows, path = "heap.mingw.rs")]
+#[cfg_attr(target_os = "linux", path = "heap.linux.rs")]
+#[cfg_attr(target_os = "macos", path = "heap.macos.rs")]
+mod heap;
 #[cfg(any(windows, test))]
 mod held;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
@@ -127,6 +134,11 @@ pub mod layout;
     target_os = "macos"
 ))]
 pub mod link_listener;
+#[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
+#[path = "localhost.mingw.rs"]
+pub mod localhost;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+pub mod localhost_ports;
 #[cfg(any(
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
     all(
@@ -152,6 +164,13 @@ pub mod programs;
     all(target_os = "macos", target_arch = "aarch64")
 ))]
 mod proxy;
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64"),
+    feature = "settle-dump"
+))]
+#[path = "standing.linux.rs"]
+mod standing;
 /// What a guest process does with a request to a proxy, for tests that have no compartment.
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[doc(hidden)]

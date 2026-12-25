@@ -226,11 +226,56 @@ final class SettingsViewModelTests: XCTestCase {
         XCTAssertEqual(none.networkDns, "Network_None")
     }
 
-    func test_fr28_the_network_page_shows_the_ports_apps_listen_on() async {
-        let settings = await onNetwork(#"{"mode":"host","connection":"wifi","listening_ports":[8080,9090]}"#)
-        XCTAssertEqual(settings.networkPorts, "8080, 9090")
-        let none = await onNetwork(#"{"mode":"host","connection":"wifi","listening_ports":[]}"#)
-        XCTAssertEqual(none.networkPorts, "Network_None")
+    private func port(_ port: Int, owner: String = "com.example.notes", listening: Bool = true, open: Bool = false,
+                      hostPort: Int? = nil, taken: Bool = false, changeable: Bool = true, shared: Bool = false) -> String {
+        "{\"port\":\(port),\"owner\":\"\(owner)\",\"name\":\"\(owner.isEmpty ? "" : "Notes")\",\"listening\":\(listening),"
+            + "\"open\":\(open),\"host_port\":\(hostPort ?? port),\"taken\":\(taken),\"changeable\":\(changeable),\"shared\":\(shared)}"
+    }
+
+    private func ports(_ ports: String..., mode: String = "host") -> String {
+        "{\"mode\":\"\(mode)\",\"connection\":\"wifi\",\"ports\":[\(ports.joined(separator: ","))]}"
+    }
+
+    func test_fr28_the_network_page_lists_each_port_with_its_app_and_says_where_it_is_reached() async {
+        let settings = await onNetwork(ports(
+            port(8080), port(8081, open: true), port(8082, open: true, hostPort: 9090, taken: true),
+            port(8083, listening: false, open: true), port(8084, changeable: false),
+            port(8085, owner: "", changeable: false), port(8086, shared: true)))
+        XCTAssertTrue(settings.showsNetworkPorts)
+        XCTAssertEqual(settings.networkPorts.map { settings.portState($0) }, [
+            "Network_PortClosed", "Network_PortOpen", "Network_PortTaken", "Network_PortWaiting",
+            "Network_PortElsewhere", "Network_PortNoApp", "Network_PortClosed\nNetwork_PortShared",
+        ])
+        XCTAssertEqual(settings.networkPorts[2].hostPort, 9090)
+        let none = await onNetwork(ports())
+        XCTAssertTrue(none.showsNetworkPorts)
+        XCTAssertTrue(none.networkPorts.isEmpty)
+        // Android does not run: only what the user changed is listed.
+        let off = await onNetwork(ports(mode: "off"))
+        XCTAssertFalse(off.showsNetworkPorts)
+        let kept = await onNetwork(ports(port(8080, listening: false, open: true), mode: "off"))
+        XCTAssertTrue(kept.showsNetworkPorts)
+    }
+
+    func test_fr28_a_ports_switch_and_its_field_go_to_the_service_and_apply_at_once() async {
+        let (cli, service) = make()
+        cli.answer("settings --json", "{\"network\":\(ports(port(8080)))}")
+        cli.answer("settings set localhost-port com.example.notes:8080=on:8080 --json",
+                   "{\"network\":\(ports(port(8080, open: true, taken: true)))}")
+        cli.answer("settings set localhost-port com.example.notes:8080=on:9090 --json",
+                   "{\"network\":\(ports(port(8080, open: true, hostPort: 9090)))}")
+        let settings = SettingsViewModel(service: service, text: KeyText())
+        await settings.load()
+        await settings.setPortOpen(settings.networkPorts[0], true)
+        XCTAssertTrue(settings.networkPorts[0].taken)
+        await settings.setHostPort(settings.networkPorts[0], " 9090 ")
+        XCTAssertEqual(settings.portState(settings.networkPorts[0]), "Network_PortOpen")
+        XCTAssertEqual(settings.networkPorts[0].hostPort, 9090)
+        let calls = cli.calls.count
+        for typed in ["9090", "", "0", "65536", "http"] {
+            await settings.setHostPort(settings.networkPorts[0], typed)
+        }
+        XCTAssertEqual(cli.calls.count, calls)
     }
 
     func test_fr28_without_a_network_the_page_says_why_and_shows_no_empty_rows() async {

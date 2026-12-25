@@ -228,6 +228,7 @@ mod system {
     pub struct ConsentWatch {
         _followed: Vec<Followed>,
         _desktop: Arc<DesktopSwitch>,
+        hears_user: bool,
     }
 
     // SAFETY: the waits may be unregistered from any thread, and the callback is Send + Sync.
@@ -276,6 +277,12 @@ mod system {
     }
 
     impl ConsentWatch {
+        /// Whether the user's own switch is followed. A program in an app container may read the
+        /// machine's switches and not the user's.
+        pub fn hears_user(&self) -> bool {
+            self.hears_user
+        }
+
         /// Calls `changed` from Windows' thread pool each time the user's or the machine's
         /// switch for `capability` (`webcam`, `location`, `microphone`) may have changed. An
         /// app's use of the device, which Windows records below the switches, is not a change.
@@ -333,6 +340,7 @@ mod system {
             // After the user's key, so the desktop apps' key cannot appear unheard between the
             // two.
             let desktop_followed = desktop.follow();
+            let hears_user = user.is_some();
             let followed: Vec<Followed> = [user, machine].into_iter().flatten().collect();
             if followed.is_empty() && !desktop_followed {
                 return None;
@@ -340,6 +348,7 @@ mod system {
             Some(ConsentWatch {
                 _followed: followed,
                 _desktop: desktop,
+                hears_user,
             })
         }
     }

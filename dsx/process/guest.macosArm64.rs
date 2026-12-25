@@ -74,10 +74,25 @@ impl Process {
     /// compartment that rests goes on resting: the changes hold for it when it is made again.
     fn apply_as_it_is(&self) -> Result<(), Failure> {
         let mut memory = self.memory.lock().unwrap_or_else(|held| held.into_inner());
-        take_files();
         let (space, changes) = &mut *memory;
-        Ok(changes.apply(|taken| space.apply(&self.compartment, taken))?)
+        follow(space, changes, &self.compartment)
     }
+}
+
+/// Applies the changes in the queue `changes` to `space`, with the files they name.
+fn follow(
+    space: &mut AddressSpace,
+    changes: &Changes,
+    compartment: &Compartment,
+) -> Result<(), Failure> {
+    changes.apply_with_files(
+        space,
+        |_| {
+            take_files();
+            Ok(())
+        },
+        |space, taken| Ok(space.apply(compartment, taken)?),
+    )
 }
 
 /// Puts the files the kernel's process sent for its queued changes at the descriptors they are
@@ -246,6 +261,13 @@ fn thread(process: &Process, channel: Channel) -> Result<Option<i32>, Failure> {
             return Ok(Some(FAILED));
         };
         _made = None;
+        // No code runs after these. The kernel closes the address space of a process that ends
+        // before its threads, so there may be no queue of changes to read any more.
+        match reply {
+            Reply::End => return Ok(None),
+            Reply::Exit(status) => return Ok(Some(status)),
+            _ => {}
+        }
         // Whatever comes next, the code must not run on an address space the kernel has
         // already changed.
         process.apply()?;
@@ -329,7 +351,7 @@ fn thread(process: &Process, channel: Channel) -> Result<Option<i32>, Failure> {
                     .lock()
                     .unwrap_or_else(|held| held.into_inner());
                 let (space, changes) = &mut *memory;
-                changes.apply(|taken| space.apply(compartment, taken))?;
+                follow(space, changes, compartment)?;
                 let held = space.word(address, op != WORD_LOAD).and_then(|word| {
                     // SAFETY: the word is aligned, in a page attached for it, which stays
                     // while the address space is held; the process's code reaches it at once,
@@ -355,6 +377,7 @@ fn thread(process: &Process, channel: Channel) -> Result<Option<i32>, Failure> {
             Reply::Names(_) => return Err("the kernel asked a thread for names".into()),
             Reply::Proxy(_) => return Err("the kernel asked a thread for a way".into()),
             Reply::Files(_) => return Err("the kernel asked a thread what it holds".into()),
+            Reply::LetGo(_) => return Err("the kernel asked a thread to let go of files".into()),
             Reply::Release(_) => return Err("the kernel asked a thread to let go of pages".into()),
             // The state goes through the channel: the process may not have that part of the pool.
             Reply::WantExtended { .. } | Reply::SetExtended { .. } => {
@@ -369,8 +392,7 @@ fn thread(process: &Process, channel: Channel) -> Result<Option<i32>, Failure> {
             | Reply::Narrow { .. } => {
                 return Err("the kernel asked a compartment's thread to pass a call".into())
             }
-            Reply::End => return Ok(None),
-            Reply::Exit(status) => return Ok(Some(status)),
+            Reply::End | Reply::Exit(_) => unreachable!("a thread that ends does so above"),
         }
         let exit = thread.run()?;
         request = registers::request(&thread, exit)?;

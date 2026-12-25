@@ -141,6 +141,8 @@ pub trait TestGuest: Send + 'static {
     fn watch_disk_volume(&mut self, changed: crate::host_volume::VolumeChanged) {
         let _ = changed;
     }
+
+    fn let_go_of_unused(&mut self) {}
 }
 
 impl<T: TestGuest> GuestLauncher for T {
@@ -270,5 +272,9 @@ impl<T: TestGuest> GuestLauncher for T {
 
     fn watch_disk_volume(&mut self, changed: crate::host_volume::VolumeChanged) {
         TestGuest::watch_disk_volume(self, changed)
+    }
+
+    fn let_go_of_unused(&mut self) {
+        TestGuest::let_go_of_unused(self)
     }
 }

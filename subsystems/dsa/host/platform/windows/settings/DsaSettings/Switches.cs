@@ -37,11 +37,21 @@ public class SettingRadioButton : RadioButton
     protected override AutomationPeer OnCreateAutomationPeer() => new SettingRadioButtonAutomationPeer(this, OnClick);
 }
 
+/// <summary>A card that does something when pressed, with its name and its press for a screen
+/// reader. WPF UI's own card has neither: UI Automation shows the texts on it and nothing to
+/// press.</summary>
+public class SettingCard : CardAction
+{
+    public SettingCard() => SetResourceReference(StyleProperty, typeof(CardAction));
+
+    protected override AutomationPeer OnCreateAutomationPeer() => new SettingCardAutomationPeer(this, OnClick);
+}
+
 /// <summary>A press asked for through UI Automation. It runs after the call returns, as WPF's
 /// own button does: what a press does may show a window that waits for the user.</summary>
 internal static class AutomationPress
 {
-    internal static void Start(ToggleButton owner, Action click)
+    internal static void Start(ButtonBase owner, Action click)
     {
         if (!owner.IsEnabled)
         {
@@ -62,6 +72,22 @@ internal static class AutomationPress
         false => ToggleState.Off,
         null => ToggleState.Indeterminate,
     };
+}
+
+public sealed class SettingCardAutomationPeer : ButtonBaseAutomationPeer, IInvokeProvider
+{
+    private readonly Action _click;
+
+    public SettingCardAutomationPeer(SettingCard owner, Action click) : base(owner) => _click = click;
+
+    protected override string GetClassNameCore() => nameof(SettingCard);
+
+    protected override AutomationControlType GetAutomationControlTypeCore() => AutomationControlType.Button;
+
+    public override object? GetPattern(PatternInterface pattern) =>
+        pattern == PatternInterface.Invoke ? this : base.GetPattern(pattern);
+
+    void IInvokeProvider.Invoke() => AutomationPress.Start((ButtonBase)Owner, _click);
 }
 
 public sealed class SettingSwitchAutomationPeer : ToggleButtonAutomationPeer, IToggleProvider

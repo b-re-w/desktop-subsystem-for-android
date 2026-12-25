@@ -50,9 +50,12 @@ and islands need nothing of their own. dsx_hal::boundaries reads the file.
 
 import argparse
 import hashlib
+import http.client
 import json
 import re
 import sys
+import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -130,6 +133,33 @@ CHECKS = [
 ]
 
 
+# How long a download waits after each failure that may pass, in seconds; after the last it fails.
+DOWNLOAD_WAITS = (5, 15, 45, 90)
+
+
+def may_pass(error):
+    """Whether a failed download may work a moment later: the server is busy, or the connection
+    was cut. An address that is wrong stays wrong."""
+    if isinstance(error, urllib.error.HTTPError):
+        return error.code == 429 or error.code >= 500
+    return isinstance(error, (OSError, http.client.HTTPException))
+
+
+def download(url, to):
+    request = urllib.request.Request(url, headers={"User-Agent": "dsx-build-geodata"})
+    for wait in (*DOWNLOAD_WAITS, None):
+        try:
+            with urllib.request.urlopen(request, timeout=300) as response, to.open("wb") as out:
+                while chunk := response.read(1 << 20):
+                    out.write(chunk)
+            return
+        except (OSError, http.client.HTTPException) as error:
+            if wait is None or not may_pass(error):
+                raise
+            print(f"{url}: {error}; again in {wait} s", file=sys.stderr, flush=True)
+            time.sleep(wait)
+
+
 def fetch(name, cache):
     """The source `name`, downloaded into `cache` unless it is there with the right hash."""
     source = SOURCES[name]
@@ -137,10 +167,7 @@ def fetch(name, cache):
     if not path.exists() or sha256_of(path) != source["sha256"]:
         path.parent.mkdir(parents=True, exist_ok=True)
         partial = path.with_suffix(".part")
-        request = urllib.request.Request(source["url"], headers={"User-Agent": "dsx-build-geodata"})
-        with urllib.request.urlopen(request, timeout=300) as response, partial.open("wb") as out:
-            while chunk := response.read(1 << 20):
-                out.write(chunk)
+        download(source["url"], partial)
         digest = sha256_of(partial)
         if digest != source["sha256"]:
             partial.unlink()

@@ -675,7 +675,7 @@ fn fr28_a_guest_process_answers_names_with_the_resolver_of_the_host() {
 /// The process says which pages of a file it holds, by its own name for the file, and holds none of
 /// one it was only given.
 #[test]
-fn nfr1_a_guest_process_says_which_pages_of_files_it_holds() {
+fn nfr1_a_guest_process_says_which_pages_of_files_it_holds_and_lets_go_of_them() {
     if !hypervisor() {
         return;
     }
@@ -701,10 +701,13 @@ fn nfr1_a_guest_process_says_which_pages_of_files_it_holds() {
         access: Access::READ,
     }));
     assert!(guest.settle());
-    let held = held();
-    assert_eq!(held.len(), 1, "{held:?}");
-    assert_eq!((held[0].file, held[0].at), (theirs[0], 16 * PAGE));
-    assert_ne!(held[0].pages, 0);
+    let now = held();
+    assert_eq!(now.len(), 1, "{now:?}");
+    assert_eq!((now[0].file, now[0].at), (theirs[0], 16 * PAGE));
+    assert_ne!(now[0].pages, 0);
+    // Told so, it holds none once it says that it is through, with its compartment as it was.
+    guest.rest_files().unwrap();
+    assert_eq!(held(), []);
     // The process runs on as ever.
     guest.channel.reply(Reply::Exit(3));
     assert_eq!(guest.wait().unwrap().code(), Some(3));

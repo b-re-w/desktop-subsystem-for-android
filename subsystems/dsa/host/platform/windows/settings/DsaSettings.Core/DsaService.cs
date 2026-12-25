@@ -213,9 +213,23 @@ public sealed partial class DsaService
             _ => NetworkConnection.Unknown,
         },
         Strings(json, "dns_servers"),
-        json.TryGetProperty("listening_ports", out var ports) && ports.ValueKind == JsonValueKind.Array
-            ? ports.EnumerateArray().Where(port => port.ValueKind == JsonValueKind.Number).Select(port => port.GetInt32()).ToList()
-            : Array.Empty<int>());
+        json.TryGetProperty("ports", out var ports) && ports.ValueKind == JsonValueKind.Array
+            ? ports.EnumerateArray().Where(port => port.ValueKind == JsonValueKind.Object).Select(ReadPort).ToList()
+            : Array.Empty<PortInfo>());
+
+    private static PortInfo ReadPort(JsonElement json)
+    {
+        int Number(string name) => json.TryGetProperty(name, out var value) && value.TryGetInt32(out var number) ? number : 0;
+        bool Is(string name) => json.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.True;
+        return new PortInfo(Number("port"), String(json, "owner"), String(json, "name"), Is("listening"), Is("open"),
+            Number("host_port"), Is("taken"), Is("changeable"), Is("shared"));
+    }
+
+    /// <summary>Opens or closes a port of an app at this PC's localhost, reached there at
+    /// <paramref name="hostPort"/>. It applies at once.</summary>
+    public Task<SettingsInfo> SetLocalhostPortAsync(PortInfo port, bool open, int hostPort) =>
+        SetAsync("localhost-port", FormattableString.Invariant(
+            $"{port.Owner}:{port.Port}={(open ? "on" : "off")}:{hostPort}"));
 
     /// <summary>The graphics state a name stands for. An empty or unknown name, as an older
     /// service gives, is unknown.</summary>

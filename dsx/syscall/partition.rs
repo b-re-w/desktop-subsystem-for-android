@@ -121,9 +121,10 @@ pub(crate) unsafe trait Hypervisor: Sized + Send + Sync {
     /// attached in one piece.
     fn unmap(&self, at: u64, len: u64) -> Result<(), Error>;
 
-    /// Has the hypervisor take up pages the code was just given, before the code touches them.
-    /// A hypervisor that takes them up only at the touch has nothing to do.
-    fn populate(&self, _at: u64, _len: u64, _write: bool) {}
+    /// Has the hypervisor take up pages the code was just given, before the code touches them:
+    /// `ranges` of the partition, each with its length, in one call. A hypervisor that takes them
+    /// up only at the touch has nothing to do.
+    fn populate(&self, _ranges: &[(u64, u64)], _write: bool) {}
 
     /// Makes processor `index`, one where none is.
     fn make(&self, index: u32) -> Result<(), Error>;
@@ -207,6 +208,8 @@ pub(crate) struct Ways<F> {
     blocks: Blocks,
     /// A processor may remember a way that is not there any more.
     stale: bool,
+    /// What the hypervisor is to take up before the code touches it.
+    given: Vec<Given>,
     /// Entries that are out of the tables while a thread finds which of them it used.
     pub(crate) hidden: Vec<(u64, u64)>,
 }
@@ -218,8 +221,15 @@ impl<F: Format> Ways<F> {
             tables: Tables::new(),
             blocks: Blocks::new(F::TABLES_END, end),
             stale: false,
+            given: Vec::new(),
             hidden: Vec::new(),
         }
+    }
+
+    /// Forgets what was given in `len` bytes from `guest`: something else is there now, or
+    /// nothing, and what was is not to take memory again.
+    fn not_given(&mut self, guest: u64, len: u64) {
+        (self.given).retain(|one| one.guest + one.len <= guest || guest + len <= one.guest);
     }
 
     /// Has the hidden entries be there again. A thread that did not use them yet hides them
@@ -230,6 +240,18 @@ impl<F: Format> Ways<F> {
         }
     }
 }
+
+/// Pages the code was given at `guest`, which are at `at` of the compartment.
+struct Given {
+    guest: u64,
+    at: u64,
+    len: u64,
+    write: bool,
+}
+
+/// The most ranges that wait to be taken up. Pages of a process's own lie wherever the kernel had
+/// one free, so one pass can have as many ranges as pages.
+const GIVEN: usize = 64;
 
 pub struct Compartment<H: Hypervisor> {
     trap: SyscallTrap,
@@ -502,13 +524,26 @@ impl<H: Hypervisor> Compartment<H> {
         Ok(Some(true))
     }
 
-    /// Has the hypervisor take up pages the code was just given, in one call, where it can.
-    /// The code's touch settles whatever is left out here, so a failure changes nothing.
-    pub fn fill(&self, at: u64, len: u64, write: bool) {
+    /// Has the hypervisor take up the pages the code was given since this was last called, in one
+    /// call for each access, where it can. The code's touch settles whatever is left out here, so a
+    /// failure changes nothing.
+    fn take_up(&self, given: &mut Vec<Given>) {
+        if given.is_empty() {
+            return;
+        }
         let partition = self.partition();
         if let Some(partition) = &*partition {
-            partition.hypervisor.populate(at, len, write);
+            for write in [false, true] {
+                let ranges: Vec<(u64, u64)> = (given.iter())
+                    .filter(|one| one.write == write)
+                    .map(|one| (one.at, one.len))
+                    .collect();
+                if !ranges.is_empty() {
+                    partition.hypervisor.populate(&ranges, write);
+                }
+            }
         }
+        given.clear();
     }
 
     pub fn detach(&self, at: u64, len: u64) -> Result<(), Error> {
@@ -551,10 +586,12 @@ impl<H: Hypervisor> Compartment<H> {
         }
         let mut ways = self.ways();
         ways.show();
+        ways.not_given(guest, len);
         let Ways {
             tables,
             blocks,
             stale,
+            given,
             ..
         } = &mut *ways;
         let mut done = 0;
@@ -591,7 +628,15 @@ impl<H: Hypervisor> Compartment<H> {
             )?;
             // Pages that were there already, with another access, were taken up then.
             if kept * PAGE < here {
-                self.fill(first, here, access.write);
+                given.push(Given {
+                    guest: guest + done,
+                    at: first,
+                    len: here,
+                    write: access.write,
+                });
+                if given.len() == GIVEN {
+                    self.take_up(given);
+                }
             }
             done += here;
         }
@@ -603,14 +648,16 @@ impl<H: Hypervisor> Compartment<H> {
     pub fn detach_part(&self, guest: u64, len: u64) {
         let mut ways = self.ways();
         ways.show();
+        ways.not_given(guest, len);
         let Ways { tables, stale, .. } = &mut *ways;
         tables.take(guest, guest + len, |_| *stale = true);
     }
 
     /// Returns once no thread reaches what was detached or replaced before. One that runs its
-    /// code is taken out for it, and goes on.
+    /// code is taken out for it, and goes on. What was attached before is taken up by now.
     pub fn settle(&self) -> Result<(), Error> {
         let mut ways = self.ways();
+        self.take_up(&mut ways.given);
         if std::mem::take(&mut ways.stale) {
             self.forget_ways()?;
             ways.tables.forgotten();
@@ -625,6 +672,8 @@ impl<H: Hypervisor> Compartment<H> {
         let mut ways = self.ways();
         let blocks = memory.len.div_ceil(BLOCK);
         for (place, len) in ways.blocks.release(memory.base as usize, blocks) {
+            ways.given
+                .retain(|one| one.at < place || place + len <= one.at);
             self.detach(place, len)?;
             // Its place is another's only after the processors forgot it.
             ways.stale = true;
@@ -879,12 +928,17 @@ mod tests {
     /// What a test does as a partition is made.
     type Meanwhile = Box<dyn FnOnce()>;
 
+    /// The ranges of one call that had pages taken up, and whether to write.
+    type TakenUp = (Vec<(u64, u64)>, bool);
+
     thread_local! {
         static MEANWHILE: RefCell<Option<Meanwhile>> = const { RefCell::new(None) };
         static MADE: Cell<u32> = const { Cell::new(0) };
         /// How often the computer slept, and how often a processor's counter was looked at.
         static SLEPT: Cell<u32> = const { Cell::new(0) };
         static CLOCKS: Cell<u32> = const { Cell::new(0) };
+        /// The calls that had pages taken up.
+        static TAKEN_UP: RefCell<Vec<TakenUp>> = const { RefCell::new(Vec::new()) };
     }
 
     /// A hypervisor that runs nothing, whose processors are bound to a host thread or not.
@@ -920,6 +974,9 @@ mod tests {
         }
         fn unmap(&self, _: u64, _: u64) -> Result<(), Error> {
             Ok(())
+        }
+        fn populate(&self, ranges: &[(u64, u64)], write: bool) {
+            TAKEN_UP.with_borrow_mut(|calls| calls.push((ranges.to_vec(), write)));
         }
         fn make(&self, _: u32) -> Result<(), Error> {
             Ok(())
@@ -967,6 +1024,50 @@ mod tests {
         fn set_area(&self, _: u32, _: &[u8]) -> Result<(), Error> {
             Ok(())
         }
+    }
+
+    /// A process gets pages of its own from wherever the kernel had one free. They are taken up
+    /// together once its changes are applied, and none that is gone or was replaced by then.
+    #[test]
+    fn nfr4_pages_that_lie_apart_are_taken_up_in_one_call() {
+        let made =
+            Compartment::<Fake<false>>::new(SyscallTrap::Target, Ways::new(1 << 40)).unwrap();
+        let mut pages = Pages::new(16);
+        let memory = Memory {
+            base: pages.bytes_mut().as_mut_ptr(),
+            len: 16 * PAGE,
+            write: true,
+        };
+        let attach = |page: u64, from: u64, access| {
+            let guest = (1 << 30) + page * PAGE;
+            // SAFETY: the pages are kept beside the compartment.
+            unsafe { made.attach_part(guest, memory, from * PAGE, PAGE, access) }.unwrap();
+        };
+        for (page, from) in [(0, 9), (1, 3), (2, 12), (3, 5)] {
+            attach(page, from, Access::READ_WRITE);
+        }
+        attach(4, 1, Access::READ);
+        attach(2, 7, Access::READ_WRITE);
+        made.detach_part((1 << 30) + 3 * PAGE, PAGE);
+        assert!(TAKEN_UP.take().is_empty(), "before the changes are done");
+        made.settle().unwrap();
+        let calls = TAKEN_UP.take();
+        let from = |calls: &[(u64, u64)]| -> Vec<u64> {
+            (calls.iter())
+                .map(|&(at, len)| {
+                    assert_eq!(len, PAGE);
+                    at % (16 * PAGE) / PAGE
+                })
+                .collect()
+        };
+        assert_eq!(calls.len(), 2);
+        assert_eq!((from(&calls[0].0), calls[0].1), (vec![1], false));
+        assert_eq!((from(&calls[1].0), calls[1].1), (vec![9, 3, 7], true));
+        made.settle().unwrap();
+        attach(5, 2, Access::READ_WRITE);
+        made.release(memory).unwrap();
+        made.settle().unwrap();
+        assert!(TAKEN_UP.take().is_empty(), "nothing new, and nothing gone");
     }
 
     /// Has the tables be there if they are folded. Returns whether they were.

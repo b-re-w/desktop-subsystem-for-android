@@ -14,6 +14,7 @@ public class Fr17NotePlacementTests
     private static readonly XNamespace Wpf = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
 
     private static readonly XNamespace Ui = "http://schemas.lepo.co/wpfui/2022/xaml";
+    private static readonly XNamespace Local = "clr-namespace:Dsa.Settings";
 
     private const string NoteStyle = "{StaticResource Note}";
 
@@ -40,7 +41,7 @@ public class Fr17NotePlacementTests
         "{l:Text UpdatesMachineNote.Text}",
     };
 
-    private static readonly string[] Cards = { "CardControl", "CardAction", "CardExpander" };
+    private static readonly string[] Cards = { "CardControl", "SettingCard", "CardExpander" };
 
     private static string Pages()
     {
@@ -66,12 +67,12 @@ public class Fr17NotePlacementTests
     /// the card of its list.</summary>
     private static bool IsCardStack(XElement panel) =>
         panel.Name == Wpf + "StackPanel"
-        && panel.Elements().Any(e => (e.Name.Namespace == Ui && Cards.Contains(e.Name.LocalName)) || e.Name.LocalName == "RowList")
+        && panel.Elements().Any(e => ((e.Name.Namespace == Ui || e.Name.Namespace == Local) && Cards.Contains(e.Name.LocalName)) || e.Name.LocalName == "RowList")
         && !panel.Ancestors().Any(IsCard);
 
     /// <summary>A card: one of the card controls, or a border drawn with the card's own fill.</summary>
     private static bool IsCard(XElement element) =>
-        (element.Name.Namespace == Ui && Cards.Contains(element.Name.LocalName))
+        ((element.Name.Namespace == Ui || element.Name.Namespace == Local) && Cards.Contains(element.Name.LocalName))
         || (element.Name == Wpf + "Border"
             && ((string?)element.Attribute("Background") ?? "").Contains("CardBackgroundFillColorDefaultBrush"));
 

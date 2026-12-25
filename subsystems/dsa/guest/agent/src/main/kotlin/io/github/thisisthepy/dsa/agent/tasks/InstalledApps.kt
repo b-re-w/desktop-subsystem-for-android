@@ -34,6 +34,8 @@ class LauncherApp(
      * sets the older android:isGame. The host lists games first on its Games page.
      */
     val game: Boolean = false,
+    /** The Linux user ID the app runs as, by which the host tells whose a port is; 0 when unknown. */
+    val uid: Int = 0,
 ) {
     /** Whether the host would show [other] exactly as this. */
     fun sameAs(other: LauncherApp): Boolean =
@@ -51,13 +53,31 @@ class LauncherApp(
             primaryAbi == other.primaryAbi &&
             nativeLibraries == other.nativeLibraries &&
             sharedUserId == other.sharedUserId &&
-            game == other.game
+            game == other.game &&
+            uid == other.uid
 }
+
+/** An installed app that no launcher lists and that may use the network. */
+data class UnlistedApp(val packageName: String, val label: String, val uid: Int)
+
+/** The installed apps, as read at one time. */
+class AppList(
+    /** The apps a launcher lists. */
+    val apps: List<LauncherApp>,
+    /** The other apps that may use the network, so the host can name whose a port is. */
+    val unlisted: List<UnlistedApp>,
+    /**
+     * Whether these are all of them: not while the user's storage is locked, when only the apps
+     * that run that early can be read. The host forgets what the user chose for an app that a
+     * complete list lacks.
+     */
+    val complete: Boolean,
+)
 
 /** The installed apps a launcher lists, and word of every change to them. */
 interface LauncherApps {
     /** The apps installed now, or null when they cannot be read, so nothing is reported. */
-    fun list(): List<LauncherApp>?
+    fun list(): AppList?
 
     /** Calls [onChange], from any thread, whenever an app is installed, updated or removed. */
     fun listen(onChange: () -> Unit)
@@ -65,7 +85,7 @@ interface LauncherApps {
     companion object {
         /** Lists nothing, so the host is never told which apps are installed. */
         val NONE = object : LauncherApps {
-            override fun list(): List<LauncherApp>? = null
+            override fun list(): AppList? = null
             override fun listen(onChange: () -> Unit) = Unit
         }
     }
@@ -90,12 +110,15 @@ class InstalledAppReporter(
     private val send: (ByteArray) -> Boolean,
 ) {
     private val told = HashMap<String, LauncherApp>()
-    private var toldNames: List<String>? = null
+    private var toldList: Told? = null
     private var listOwed = false
 
-    fun update(apps: List<LauncherApp>, force: Boolean = false) {
+    /** What the last InstalledApps said. */
+    private data class Told(val names: List<String>, val unlisted: List<UnlistedApp>, val complete: Boolean)
+
+    fun update(list: AppList, force: Boolean = false) {
         val current = sortedMapOf<String, LauncherApp>()
-        for (app in apps) {
+        for (app in list.apps) {
             if (app.packageName.isNotEmpty() && app.packageName != ownPackage && app.packageName !in current) {
                 current[app.packageName] = app
             }
@@ -108,10 +131,13 @@ class InstalledAppReporter(
             // The host takes what changed only with the list that follows.
             listOwed = true
         }
-        val names = current.keys.toList()
-        if (!force && !listOwed && names == toldNames) return
-        if (send(Messages.installedApps(names))) {
-            toldNames = names
+        val unlisted = list.unlisted
+            .filter { it.packageName.isNotEmpty() && it.packageName != ownPackage && it.packageName !in current }
+            .sortedBy { it.packageName }
+        val now = Told(current.keys.toList(), unlisted, list.complete)
+        if (!force && !listOwed && now == toldList) return
+        if (send(Messages.installedApps(now.names, now.unlisted, now.complete))) {
+            toldList = now
             listOwed = false
             told.keys.retainAll(current.keys)
         }
@@ -120,7 +146,7 @@ class InstalledAppReporter(
     /** Treats what the host was told as unknown, for a new connection. */
     fun resend() {
         told.clear()
-        toldNames = null
+        toldList = null
         listOwed = false
     }
 }

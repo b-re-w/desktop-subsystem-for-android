@@ -2028,6 +2028,42 @@ DSA 不会附带或转发该转译器。</value>
   <data name="NetworkPortsCard.Header" xml:space="preserve">
     <value>应用正在监听的端口</value>
   </data>
+  <data name="NetworkPortsNote.Text" xml:space="preserve">
+    <value>Android 之外的程序可以通过 localhost 访问已打开的端口。每个端口在您打开之前都是关闭的，您的选择会保留到卸载该应用为止。关闭端口后会拒绝新连接，已建立的连接会继续。</value>
+  </data>
+  <data name="NetworkPortsEmpty.Text" xml:space="preserve">
+    <value>目前没有应用在监听端口。</value>
+  </data>
+  <data name="Network_PortTitle" xml:space="preserve">
+    <value>{0}，端口 {1}</value>
+  </data>
+  <data name="Network_PortUnknownApp" xml:space="preserve">
+    <value>未知的 Android 程序</value>
+  </data>
+  <data name="Network_PortOpen" xml:space="preserve">
+    <value>已在 {0} 打开</value>
+  </data>
+  <data name="Network_PortClosed" xml:space="preserve">
+    <value>已关闭</value>
+  </data>
+  <data name="Network_PortTaken" xml:space="preserve">
+    <value>未打开：{0} 已被占用。请选择其他端口。</value>
+  </data>
+  <data name="Network_PortWaiting" xml:space="preserve">
+    <value>应用再次监听时将在 {0} 打开</value>
+  </data>
+  <data name="Network_PortElsewhere" xml:space="preserve">
+    <value>该应用没有在 localhost 上监听，因此无法打开此端口。</value>
+  </data>
+  <data name="Network_PortNoApp" xml:space="preserve">
+    <value>无法确定这是哪个应用，因此无法打开其端口。</value>
+  </data>
+  <data name="Network_PortShared" xml:space="preserve">
+    <value>这些应用共用一个 Android 用户，因此开关对所有这些应用生效。</value>
+  </data>
+  <data name="NetworkPortField.Text" xml:space="preserve">
+    <value>localhost 上的端口</value>
+  </data>
   <data name="Network_None" xml:space="preserve">
     <value>无</value>
   </data>

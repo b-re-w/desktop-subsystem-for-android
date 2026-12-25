@@ -1777,3 +1777,15 @@ jobs:
             .scratch/kernel-boot/logs/
           include-hidden-files: true
           if-no-files-found: ignore
+
+      # A processor that stood still is told of with addresses in these two (dsx/process/standing.linux.rs).
+      - name: Keep the programs a failed boot's log has addresses of
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kernel-boot-linux-programs-android-${{ matrix.android }}-${{ matrix.arch }}
+          path: |
+            .scratch/kernel-boot/programs/dsa-kernel
+            .scratch/kernel-boot/programs/dsa-process
+          include-hidden-files: true
+          if-no-files-found: ignore

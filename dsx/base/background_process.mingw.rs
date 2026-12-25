@@ -8,8 +8,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use windows_sys::Win32::Foundation::{
-    SetHandleInformation, GENERIC_READ, GENERIC_WRITE, HANDLE, HANDLE_FLAG_INHERIT,
-    INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    SetHandleInformation, GENERIC_WRITE, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE,
+    WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 use windows_sys::Win32::Storage::FileSystem::{
@@ -19,7 +19,7 @@ use windows_sys::Win32::System::Pipes::CreatePipe;
 use windows_sys::Win32::System::Threading::{
     CreateProcessW, DeleteProcThreadAttributeList, GetExitCodeProcess,
     InitializeProcThreadAttributeList, TerminateProcess, UpdateProcThreadAttribute,
-    WaitForSingleObject, CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT,
+    WaitForSingleObject, CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, DETACHED_PROCESS,
     EXTENDED_STARTUPINFO_PRESENT, INFINITE, PROCESS_INFORMATION, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
     STARTF_FORCEOFFFEEDBACK, STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW,
 };
@@ -47,7 +47,8 @@ pub enum Output {
 }
 
 /// A helper to start: the program, its arguments, variables it gets beside this process's
-/// own, and where its output goes. It has no console window and no standard input.
+/// own, and where its output goes. It has no console window, and its standard input is at its end
+/// from the start.
 pub struct Background {
     pub program: PathBuf,
     pub args: Vec<String>,
@@ -144,7 +145,8 @@ fn inheritable() -> SECURITY_ATTRIBUTES {
     }
 }
 
-/// The `NUL` device, inheritable, for a standard handle that goes nowhere.
+/// The `NUL` device, inheritable, for output that goes nowhere. A program in an app container may
+/// not open it on every Windows: Windows Server's gives containers no right to it.
 fn null_device() -> io::Result<OwnedHandle> {
     let name: Vec<u16> = "NUL".encode_utf16().chain([0]).collect();
     let attributes = inheritable();
@@ -152,7 +154,7 @@ fn null_device() -> io::Result<OwnedHandle> {
     let handle = unsafe {
         CreateFileW(
             name.as_ptr(),
-            GENERIC_READ | GENERIC_WRITE,
+            GENERIC_WRITE,
             FILE_SHARE_READ | FILE_SHARE_WRITE,
             &attributes,
             OPEN_EXISTING,
@@ -164,6 +166,18 @@ fn null_device() -> io::Result<OwnedHandle> {
         return Err(io::Error::last_os_error());
     }
     Ok(owned(handle))
+}
+
+/// A standard input that is at its end, inheritable: a pipe that nobody can write to.
+fn ended_input() -> io::Result<OwnedHandle> {
+    let attributes = inheritable();
+    let (mut read, mut write): (HANDLE, HANDLE) = (std::ptr::null_mut(), std::ptr::null_mut());
+    // SAFETY: two handles to fill and attributes that outlive the call.
+    if unsafe { CreatePipe(&mut read, &mut write, &attributes, 0) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    drop(owned(write));
+    Ok(owned(read))
 }
 
 /// A pipe whose write end the child inherits and whose read end stays here.
@@ -267,33 +281,23 @@ impl Drop for InheritOnly {
     }
 }
 
-/// Starts `background` with no console window, no busy pointer and no standard input. The
-/// child inherits only its standard handles: an output pipe of another helper started at
+/// Starts `background` with no console window, no busy pointer and nothing to read. The child inherits only its standard handles: an output pipe of another helper started at
 /// the same time never leaks into it, so each pipe ends when its own child does.
 pub fn spawn(background: &Background) -> io::Result<BackgroundChild> {
-    let null = null_device()?;
+    let input = ended_input()?;
     let (stdout, stderr, out_write, err_write) = match background.output {
-        Output::Discard => (None, None, None, None),
+        Output::Discard => (None, None, null_device()?, None),
         Output::Capture => {
             let (out_read, out_write) = output_pipe()?;
             let (err_read, err_write) = output_pipe()?;
-            (
-                Some(out_read),
-                Some(err_read),
-                Some(out_write),
-                Some(err_write),
-            )
+            (Some(out_read), Some(err_read), out_write, Some(err_write))
         }
     };
     let raw = |h: &OwnedHandle| h.as_raw_handle() as HANDLE;
-    let out = out_write.as_ref().map_or(raw(&null), raw);
-    let err = err_write.as_ref().map_or(raw(&null), raw);
-    let mut handles = vec![raw(&null)];
-    for handle in [out, err] {
-        if !handles.contains(&handle) {
-            handles.push(handle);
-        }
-    }
+    let out = raw(&out_write);
+    let mut handles = vec![raw(&input), out];
+    handles.extend(err_write.as_ref().map(raw));
+    let err = err_write.as_ref().map_or(out, raw);
     let mut inherit = InheritOnly::new(handles)?;
 
     let mut startup = STARTUPINFOEXW {
@@ -302,7 +306,7 @@ pub fn spawn(background: &Background) -> io::Result<BackgroundChild> {
     };
     startup.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
     startup.StartupInfo.dwFlags |= STARTF_USESTDHANDLES;
-    startup.StartupInfo.hStdInput = raw(&null);
+    startup.StartupInfo.hStdInput = raw(&input);
     startup.StartupInfo.hStdOutput = out;
     startup.StartupInfo.hStdError = err;
 
@@ -312,7 +316,13 @@ pub fn spawn(background: &Background) -> io::Result<BackgroundChild> {
         .encode_utf16()
         .chain([0])
         .collect();
-    let mut flags = CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT;
+    // One that only answers has every stream it uses here, so it gets no console at all: Windows
+    // would start another process to host it.
+    let console = match background.output {
+        Output::Discard => CREATE_NO_WINDOW,
+        Output::Capture => DETACHED_PROCESS,
+    };
+    let mut flags = console | EXTENDED_STARTUPINFO_PRESENT;
     let environment = if background.env.is_empty() {
         None
     } else {
@@ -344,7 +354,7 @@ pub fn spawn(background: &Background) -> io::Result<BackgroundChild> {
     }
     drop(owned(process.hThread));
     // The child's ends close here, so each pipe ends when the child does.
-    drop((inherit, out_write, err_write, null));
+    drop((inherit, out_write, err_write, input));
     Ok(BackgroundChild {
         process: owned(process.hProcess),
         id: process.dwProcessId,
