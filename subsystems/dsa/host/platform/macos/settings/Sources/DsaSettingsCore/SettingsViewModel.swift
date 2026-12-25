@@ -460,10 +460,11 @@ public final class SettingsViewModel: ObservableObject {
     /// listed though Android does not run.
     public var showsNetworkPorts: Bool { hasNetworkDetails || !networkPorts.isEmpty }
 
-    /// The app and the port, such as "Notes, port 8080". Apps that share an Android user are all
+    /// The app and the port, such as "Notes, port 8080 (TCP)". Apps that share an Android user are all
     /// named, as the port is open for all of them.
     public func portTitle(_ port: PortInfo) -> String {
-        text.format("Network_PortTitle", port.name.isEmpty ? text.get("Network_PortUnknownApp") : port.name, String(port.port))
+        text.format("Network_PortTitle", port.name.isEmpty ? text.get("Network_PortUnknownApp") : port.name,
+                    "\(port.port) (\(port.udp ? "UDP" : "TCP"))")
     }
 
     /// Where the port is reached, or why it is not, and whether the switch is for several apps.

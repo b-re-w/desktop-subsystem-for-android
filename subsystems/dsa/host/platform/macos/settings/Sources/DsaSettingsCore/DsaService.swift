@@ -148,7 +148,7 @@ public final class DsaService {
             port: json["port"].number?.intValue ?? 0, owner: json.string("owner"), name: json.string("name"),
             listening: json.bool("listening"), open: json.bool("open"),
             hostPort: json["host_port"].number?.intValue ?? 0, taken: json.bool("taken"),
-            changeable: json.bool("changeable"), shared: json.bool("shared"))
+            changeable: json.bool("changeable"), shared: json.bool("shared"), udp: json.bool("udp"))
     }
 
     public func settings() async throws -> SettingsInfo { DsaService.readSettings(try await runJson(["settings"])) }
@@ -172,7 +172,7 @@ public final class DsaService {
     /// Opens or closes a port of an app at this Mac's localhost, reached there at `hostPort`. It
     /// applies at once.
     public func setLocalhostPort(_ port: PortInfo, open: Bool, hostPort: Int) async throws -> SettingsInfo {
-        try await set("localhost-port", "\(port.owner):\(port.port)=\(onOff(open)):\(hostPort)")
+        try await set("localhost-port", "\(port.owner):\(port.port)\(port.udp ? "/udp" : "")=\(onOff(open)):\(hostPort)")
     }
     public func setAdbPort(_ port: Int) async throws -> SettingsInfo { try await set("adb-port", String(port)) }
     /// Whether developer mode's port is attached to this Mac's adb server by itself.

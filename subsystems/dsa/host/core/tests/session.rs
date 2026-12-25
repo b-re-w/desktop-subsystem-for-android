@@ -3831,6 +3831,33 @@ fn fr28_the_kernel_is_told_to_open_an_apps_port_and_no_other_apps() {
     assert_eq!(shown.ports.len(), 1);
     assert_eq!(shown.ports[0].host_port, 9090);
 
+    // One for datagrams at the same number is another port, which stays closed.
+    let datagrams = dsa_protocol::host_api::types::ListeningPort {
+        udp: true,
+        ..at_localhost(8080, 10_123)
+    };
+    (with.listening).set(vec![at_localhost(8080, 10_123), datagrams]);
+    let shown = wait_for_network(&with.session, |it| it.ports.len() == 2);
+    let open: Vec<_> = shown.ports.iter().map(|it| (it.udp, it.open)).collect();
+    assert_eq!(open, [(false, true), (true, false)]);
+    assert_eq!(shown.listening_ports, [8080]);
+    let mut choices = dsx_api::guest_ports::Choices::default();
+    let port = dsx_api::guest_ports::Port {
+        number: 8080,
+        udp: true,
+    };
+    let choice = dsx_api::guest_ports::Choice::default_of(true);
+    choices.set("com.example.notes", port, choice, false);
+    with.session.set_localhost_ports(choices);
+    let udp = dsa_protocol::host_api::types::LocalhostPort {
+        udp: true,
+        ..opened(8080, 10_123, 8080)
+    };
+    assert_eq!(with.next_rule().ports, [udp]);
+    with.session
+        .set_localhost_ports(chosen(&[("com.example.notes", 8080, Some(9090))]));
+    with.next_rule();
+
     // The server ends, and the port stays listed to be changed back.
     with.listening.set(Vec::new());
     let shown = wait_for_network(&with.session, |it| {

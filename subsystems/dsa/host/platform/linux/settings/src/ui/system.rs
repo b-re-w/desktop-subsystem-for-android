@@ -479,7 +479,7 @@ impl PortRows {
                 && shown.len() == ports.len()
                 && shown.iter().zip(ports).all(|(row, now)| {
                     let was = row.port.borrow();
-                    was.owner == now.owner && was.port == now.port
+                    was.owner == now.owner && (was.port, was.udp) == (now.port, now.udp)
                 })
         };
         if !same {

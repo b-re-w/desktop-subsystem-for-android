@@ -583,6 +583,7 @@ use dsa_host_core::host_api::{
     ClientError, HostApiClient, HostConnectionKind, NetworkStatus, ProgramPhase, Status,
     StatusNews, StatusStream, TaskList,
 };
+use dsa_host_core::localhost_ports::Port;
 use dsa_host_core::memory::MemorySnapshot;
 use dsa_host_core::native_abi;
 use dsa_host_core::session::{KeyMintKeyState, SessionState};
@@ -1089,11 +1090,11 @@ impl Change {
 }
 
 /// What the settings app gives `dsa settings set localhost-port`: the app's package, the port it
-/// listens on, on or off, and the host's port where that is another, such as
-/// `com.example.notes:8080=on:9090`.
+/// listens on, with `/udp` for one of UDP, on or off, and the host's port where that is another,
+/// such as `com.example.notes:8080=on:9090` or `com.example.notes:5353/udp=on`.
 fn parse_localhost_port(value: &str) -> Result<SetGuestPort, String> {
     let wrong = || {
-        format!("localhost-port is <package>:<port>=on or off, and then :<port> for another port of this computer, not {value:?}")
+        format!("localhost-port is <package>:<port>[/udp]=on or off, and then :<port> for another port of this computer, not {value:?}")
     };
     let number = |text: &str| {
         (text.parse::<u16>().ok())
@@ -1103,13 +1104,15 @@ fn parse_localhost_port(value: &str) -> Result<SetGuestPort, String> {
     };
     let (whose, wanted) = value.split_once('=').ok_or_else(wrong)?;
     let (owner, port) = whose.rsplit_once(':').ok_or_else(wrong)?;
+    let port: Port = port.parse()?;
     let (open, host_port) = match wanted.split_once(':') {
         Some((open, host_port)) => (open, number(host_port)?),
         None => (wanted, 0),
     };
     Ok(SetGuestPort {
         owner: owner.into(),
-        port: number(port)?,
+        port: port.number.into(),
+        udp: port.udp,
         open: match open {
             "on" => true,
             "off" => false,
@@ -3883,6 +3886,7 @@ pub fn network_json(network: Option<&NetworkStatus>) -> Value {
             "listening_ports": network.listening_ports,
             "ports": network.ports.iter().map(|it| json!({
                 "port": it.port,
+                "udp": it.udp,
                 "owner": it.owner,
                 "name": it.name,
                 "listening": it.listening,
@@ -3934,8 +3938,13 @@ pub fn describe_network(report: &SettingsReport) -> String {
             lines.push(format!("Gateway: {}", network.gateway));
         }
         if network.mode == NetworkStatus::HOST {
+            let of_udp = (network.ports.iter()).filter(|it| it.listening && it.udp);
+            let mut of_udp: Vec<u32> = of_udp.map(|it| it.port).collect();
+            of_udp.sort_unstable();
+            of_udp.dedup();
             let ports: Vec<String> = (network.listening_ports.iter())
                 .map(ToString::to_string)
+                .chain(of_udp.iter().map(|port| format!("{port}/udp")))
                 .collect();
             lines.push(format!("Ports apps listen on: {}", list(&ports)));
         }

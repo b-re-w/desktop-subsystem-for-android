@@ -3118,7 +3118,17 @@ fn fr28_dsa_network_shows_the_connection_the_dns_servers_and_the_listening_ports
             changeable: true,
             shared: true,
             ..Default::default()
-        }],
+        }]
+        .into_iter()
+        .flat_map(|port| {
+            // A server for datagrams of the same number, which is another port.
+            let udp = dsa_host_core::android_api::GuestPort {
+                udp: true,
+                ..port.clone()
+            };
+            [port, udp]
+        })
+        .collect(),
         ..NetworkStatus::default()
     });
     let store: Arc<dyn SettingsStore> = Arc::new(MemorySettings::default());
@@ -3135,6 +3145,10 @@ fn fr28_dsa_network_shows_the_connection_the_dns_servers_and_the_listening_ports
     assert_eq!(port["owner"], "com.example.notes");
     assert_eq!(port["changeable"], true);
     assert_eq!(port["shared"], true);
+    assert_eq!(port["udp"], false);
+    assert_eq!(status["ports"][1]["udp"], true);
+    let said = stdout(&dsa(&endpoint, "network"));
+    assert!(said.contains("8080, 9090, 8080/udp"), "{said}");
     // The settings app's way to open it.
     let set = |value: &str| {
         dsa(
@@ -3149,11 +3163,20 @@ fn fr28_dsa_network_shows_the_connection_the_dns_servers_and_the_listening_ports
     assert_eq!((choice.open, choice.host_port), (true, Some(9090)));
     assert!(set("com.example.notes:8080=off").status.success());
     assert!(store.localhost_ports(&user).unwrap().is_empty());
+    let told = json_of(&set("com.example.notes:8080/udp=on"));
+    assert_eq!(told["network"]["ports"][1]["udp"], true);
+    let choices = (store.localhost_ports(&user)).unwrap();
+    assert!(choices.get("com.example.notes", 8080).is_none());
+    let udp: dsa_host_core::localhost_ports::Port = "8080/udp".parse().unwrap();
+    assert!(choices.get("com.example.notes", udp).unwrap().open);
+    assert!(set("com.example.notes:8080/udp=off").status.success());
+    assert!(store.localhost_ports(&user).unwrap().is_empty());
     for wrong in [
         "com.example.notes:8080",
         "com.example.notes=on",
         "com.example.notes:8080=on:0",
         "com.example.notes:99999=on",
+        "com.example.notes:8080/sctp=on",
         "com.example.maps:8080=on",
     ] {
         assert!(!set(wrong).status.success(), "{wrong}");
