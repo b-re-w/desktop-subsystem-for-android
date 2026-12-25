@@ -7,8 +7,13 @@ use std::os::windows::io::{AsRawHandle, BorrowedHandle};
 use windows_sys::Win32::Foundation::{
     CloseHandle, DuplicateHandle, DUPLICATE_CLOSE_SOURCE, DUPLICATE_SAME_ACCESS, HANDLE,
 };
-use windows_sys::Win32::System::Memory::{VirtualAllocEx, MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE};
-use windows_sys::Win32::System::Threading::GetCurrentProcess;
+use windows_sys::Win32::Storage::FileSystem::{FILE_GENERIC_READ, FILE_GENERIC_WRITE};
+use windows_sys::Win32::System::Memory::{
+    VirtualAllocEx, FILE_MAP_READ, FILE_MAP_WRITE, MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE,
+};
+use windows_sys::Win32::System::Threading::{
+    GetCurrentProcess, EVENT_MODIFY_STATE, SYNCHRONIZATION_SYNCHRONIZE,
+};
 
 // The system calls that read and write another process's memory. ReadProcessMemory and
 // WriteProcessMemory end in them too, but the latter first looks at and changes the pages'
@@ -40,8 +45,36 @@ unsafe impl Send for Peer {}
 // SAFETY: as above.
 unsafe impl Sync for Peer {}
 
-/// A duplicate of this process's `handle` in the handle table of `to`, not inheritable.
-fn duplicate(handle: HANDLE, to: HANDLE) -> Result<HANDLE> {
+/// What the other process may do with a handle it is given. This process may do more with its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Right {
+    /// Map a section to read it. No view of it can be made one that writes, or that runs code.
+    MapRead,
+    /// Map a section to read and write it, and not to run code there.
+    MapWrite,
+    /// Set an event.
+    Set,
+    /// Wait for an event.
+    Wait,
+    /// Read and write a pipe.
+    Talk,
+}
+
+impl Right {
+    fn access(self) -> u32 {
+        match self {
+            Right::MapRead => FILE_MAP_READ,
+            Right::MapWrite => FILE_MAP_READ | FILE_MAP_WRITE,
+            Right::Set => EVENT_MODIFY_STATE,
+            Right::Wait => SYNCHRONIZATION_SYNCHRONIZE,
+            Right::Talk => FILE_GENERIC_READ | FILE_GENERIC_WRITE,
+        }
+    }
+}
+
+/// A duplicate of this process's `handle` in the handle table of `to`, not inheritable, with every
+/// right `handle` has or with `right` alone.
+fn duplicate(handle: HANDLE, to: HANDLE, right: Option<Right>) -> Result<HANDLE> {
     let mut made: HANDLE = std::ptr::null_mut();
     // SAFETY: the call takes handles by value and writes the one it makes to `made`. A value
     // that is no handle of this process makes the call fail.
@@ -51,9 +84,9 @@ fn duplicate(handle: HANDLE, to: HANDLE) -> Result<HANDLE> {
             handle,
             to,
             &mut made,
+            right.map_or(0, Right::access),
             0,
-            0,
-            DUPLICATE_SAME_ACCESS,
+            right.map_or(DUPLICATE_SAME_ACCESS, |_| 0),
         )
     };
     if done == 0 {
@@ -67,12 +100,12 @@ impl Peer {
         // SAFETY: the pseudo handle of this process needs no closing.
         let own = unsafe { GetCurrentProcess() };
         Ok(Self {
-            process: duplicate(process.as_raw_handle().cast(), own)?,
+            process: duplicate(process.as_raw_handle().cast(), own, None)?,
         })
     }
 
-    pub(crate) fn give(&self, handle: usize) -> Result<usize> {
-        Ok(duplicate(handle as HANDLE, self.process)? as usize)
+    pub(crate) fn give(&self, handle: usize, right: Right) -> Result<usize> {
+        Ok(duplicate(handle as HANDLE, self.process, Some(right))? as usize)
     }
 
     pub(crate) fn fetch(&self, handle: usize) -> Result<usize> {
@@ -198,5 +231,89 @@ impl Peer {
             )
         };
         status(called, done, bytes.len())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::windows::io::AsHandle;
+    use windows_sys::Win32::Foundation::{INVALID_HANDLE_VALUE, WAIT_OBJECT_0};
+    use windows_sys::Win32::System::Memory::{
+        CreateFileMappingW, MapViewOfFile, UnmapViewOfFile, VirtualProtect, FILE_MAP_EXECUTE,
+        PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE,
+    };
+    use windows_sys::Win32::System::Threading::{CreateEventW, SetEvent, WaitForSingleObject};
+
+    /// This process as its own peer: it has both its own handle and the one that is given.
+    fn itself() -> Peer {
+        struct This;
+        impl AsHandle for This {
+            fn as_handle(&self) -> BorrowedHandle<'_> {
+                // SAFETY: the pseudo handle of this process is always open.
+                unsafe { BorrowedHandle::borrow_raw(GetCurrentProcess().cast()) }
+            }
+        }
+        Peer::of(This.as_handle()).unwrap()
+    }
+
+    #[test]
+    fn x_fr2_a_section_given_to_read_is_never_written_and_one_to_write_runs_no_code() {
+        const LEN: usize = 4096;
+        // SAFETY: a section of this test's own, whose views are not read or written, and handles
+        // that are closed once.
+        unsafe {
+            let own = CreateFileMappingW(
+                INVALID_HANDLE_VALUE,
+                std::ptr::null(),
+                PAGE_EXECUTE_READWRITE,
+                0,
+                LEN as u32,
+                std::ptr::null(),
+            );
+            assert!(!own.is_null());
+            for (right, writes) in [(Right::MapRead, false), (Right::MapWrite, true)] {
+                let given = itself().give(own as usize, right).unwrap() as HANDLE;
+                let maps = |access| {
+                    let view = MapViewOfFile(given, access, 0, 0, LEN);
+                    let made = !view.Value.is_null();
+                    if made {
+                        UnmapViewOfFile(view);
+                    }
+                    made
+                };
+                assert_eq!(maps(FILE_MAP_WRITE), writes, "{right:?}");
+                assert!(!maps(FILE_MAP_READ | FILE_MAP_EXECUTE), "{right:?}");
+                // Nor does a view become more than it was mapped as.
+                let view = MapViewOfFile(given, FILE_MAP_READ, 0, 0, LEN);
+                assert!(!view.Value.is_null(), "{right:?}");
+                for more in [PAGE_READWRITE, PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE] {
+                    let mut before = 0;
+                    let changed = VirtualProtect(view.Value, LEN, more, &mut before);
+                    assert_eq!(changed, 0, "{right:?} became {more:#x}");
+                }
+                UnmapViewOfFile(view);
+                CloseHandle(given);
+            }
+            CloseHandle(own);
+        }
+    }
+
+    #[test]
+    fn x_fr2_an_event_is_given_to_set_or_to_wait_for_and_not_for_both() {
+        // SAFETY: an event of this test's own, and handles that are closed once.
+        unsafe {
+            let own = CreateEventW(std::ptr::null(), 1, 1, std::ptr::null());
+            assert!(!own.is_null());
+            let [sets, waits] = [Right::Set, Right::Wait]
+                .map(|right| itself().give(own as usize, right).unwrap() as HANDLE);
+            assert_ne!(SetEvent(sets), 0);
+            assert_eq!(SetEvent(waits), 0);
+            assert_eq!(WaitForSingleObject(waits, 0), WAIT_OBJECT_0);
+            assert_ne!(WaitForSingleObject(sets, 0), WAIT_OBJECT_0);
+            for handle in [sets, waits, own] {
+                CloseHandle(handle);
+            }
+        }
     }
 }

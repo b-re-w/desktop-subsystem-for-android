@@ -572,7 +572,7 @@ impl Process for FakeProcess {
         Ok(())
     }
 
-    fn give_file(&self, _file: u32) -> std::io::Result<u32> {
+    fn give_file(&self, _file: u32, _write: bool) -> std::io::Result<u32> {
         Err(std::io::ErrorKind::Unsupported.into())
     }
 }

@@ -11,6 +11,8 @@ mod host;
 
 #[cfg(target_os = "macos")]
 pub use host::meet;
+#[cfg(windows)]
+pub use host::Right;
 use std::io::Result;
 #[cfg(windows)]
 use std::os::windows::io::AsHandle;
@@ -34,14 +36,14 @@ impl Peer {
         host::Peer::of(process.as_handle()).map(Self)
     }
 
-    /// Gives the peer a handle of its own to what this process's `handle` names, with the
-    /// same rights, and returns its value in the peer. This process keeps its own.
+    /// Gives the peer a handle of its own to what this process's `handle` names, with `right` to it
+    /// and no other, and returns its value in the peer. This process keeps its own.
     ///
     /// A host that hands a process descriptors only over a socket it reads (Linux) has no
     /// such call: its guest process takes them over its socket to the kernel's process.
     #[cfg(windows)]
-    pub fn give(&self, handle: usize) -> Result<usize> {
-        self.0.give(handle)
+    pub fn give(&self, handle: usize, right: Right) -> Result<usize> {
+        self.0.give(handle, right)
     }
 
     /// The process `child` is, which meets this one over Mach once and is answered then with

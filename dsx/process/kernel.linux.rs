@@ -828,7 +828,7 @@ impl crate::guests::Process for Guest {
         self.peer.write(address, bytes)
     }
 
-    fn give_file(&self, file: u32) -> Result<u32> {
+    fn give_file(&self, file: u32, _write: bool) -> Result<u32> {
         Guest::give_file(self, file)
     }
 
