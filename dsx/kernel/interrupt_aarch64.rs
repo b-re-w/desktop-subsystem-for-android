@@ -99,22 +99,68 @@ fn record(state: &Frame) -> Option<u64> {
     if word(end - IRQS_ON_AT)? == 0 {
         return None;
     }
-    let at = sp.checked_sub(16 + PT_BYTES)?;
-    if at < end - STACK {
-        return None;
-    }
+    let at = room(sp, end)?;
     set_word(sp - 16, state[PC]);
+    for (index, value) in recorded(state).iter().enumerate() {
+        set_word(at + index as u64 * 8, *value);
+    }
+    set_word(end - IRQS_ON_AT, 0);
+    Some(at)
+}
+
+/// Where the record of code with its stack pointer at `sp` begins, on the stack that ends at `end`.
+/// `None` when that has no room for it.
+fn room(sp: u64, end: u64) -> Option<u64> {
+    let at = sp.checked_sub(16 + PT_BYTES)?;
+    (at >= end - STACK).then_some(at)
+}
+
+/// `state` as the kernel finds it in a record.
+fn recorded(state: &Frame) -> [u64; PT_REGS] {
     let mut regs = [0u64; PT_REGS];
     regs[..FRAME].copy_from_slice(state);
     regs[PSTATE] = (state[PSTATE] & NZCV) | EL1H;
     // Not a system call's.
     regs[FRAME] = state[0];
     regs[FRAME + 1] = u64::MAX;
-    for (index, value) in regs.iter().enumerate() {
-        set_word(at + index as u64 * 8, *value);
+    regs
+}
+
+/// A record on its way to the kernel's stack.
+pub(crate) type Kept = [AtomicU64; PT_REGS];
+
+/// Leaves the record of the kernel's code with the registers `state` in `kept`, turns its processor's
+/// interrupts off, and makes `state` what the thread needs to write the record to its stack and go on at
+/// `entry` ([`dsx_kernel_asked`]). `None` when the stack has no room for it.
+pub(crate) fn enter(
+    state: &mut Frame,
+    kept: &Kept,
+    entry: u64,
+    address: u64,
+    written: bool,
+) -> Option<()> {
+    let (pc, sp) = (state[PC], state[SP]);
+    if sp % 16 != 0 {
+        return None;
+    }
+    let end = stack_end(sp)?;
+    let record = room(sp, end)?;
+    for (to, value) in kept.iter().zip(recorded(state)) {
+        to.store(value, Ordering::Relaxed);
     }
     set_word(end - IRQS_ON_AT, 0);
-    Some(at)
+    state[PC] = at(dsx_kernel_asked);
+    state[SP] = record;
+    state[0] = record;
+    state[1] = address;
+    state[2] = written.into();
+    state[9] = kept.as_ptr() as u64;
+    state[10] = record;
+    state[11] = PT_REGS as u64;
+    state[12] = pc;
+    state[13] = sp;
+    state[X15] = entry;
+    Some(())
 }
 
 /// A fault in the kernel's code that the kernel goes on from, at `to` with its stack pointer at
@@ -136,6 +182,8 @@ kernel_abi! { extern {
     fn dsx_kernel_back_cleared();
     fn dsx_kernel_back_last();
     fn dsx_kernel_back_return();
+    /// The way of a fault's handler to the kernel's entry for a touch ([`enter`]).
+    fn dsx_kernel_asked();
 } }
 
 /// The word in a static of this program, in `reg`.
@@ -272,11 +320,24 @@ std::arch::global_asm!(
     "mov sp, x2",
     load!("x0", "{entry}"),
     "br x0",
+    // The record goes from the host's memory (x9) to the stack (x10, x11 words, two at a time), and the
+    // address to where the code's stack pointer was (x13), as `record` puts it. The entry (x15) has its
+    // three arguments already.
+    ".globl {asked}",
+    "{asked}:",
+    "4:",
+    "ldp x3, x4, [x9], #16",
+    "stp x3, x4, [x10], #16",
+    "subs x11, x11, #2",
+    "b.ne 4b",
+    "stur x12, [x13, #-16]",
+    "br x15",
     back = sym dsx_kernel_back,
     check = sym dsx_kernel_back_check,
     cleared = sym dsx_kernel_back_cleared,
     last = sym dsx_kernel_back_last,
     ret = sym dsx_kernel_back_return,
+    asked = sym dsx_kernel_asked,
     memory = sym MEMORY,
     memory_size = sym MEMORY_SIZE,
     count = sym COUNT,
@@ -299,6 +360,8 @@ std::arch::global_asm!(
 const _: () = assert!(PT_BYTES + 16 - BACK_BYTES == 256);
 const _: () = assert!(BACK_PC == BACK_BYTES - 16);
 const _: () = assert!(PC as u64 * 8 == PT_BYTES + 16 - BACK_BYTES);
+// The way to the entry for a touch writes two words of a record at a time.
+const _: () = assert!(PT_REGS % 2 == 0);
 
 #[cfg(test)]
 mod tests {
@@ -449,6 +512,76 @@ mod tests {
         // A fault anywhere else is the instruction's own.
         assert_eq!(before_entry(pc + 4, record), None);
         assert_eq!(before_entry(CODE_AT + 0x500, sp), None);
+    }
+
+    #[test]
+    fn nfr5_arm64_a_touch_goes_to_the_kernels_entry_with_its_record_and_arguments() {
+        let _one = ONE_AT_A_TIME
+            .lock()
+            .unwrap_or_else(|held| held.into_inner());
+        let kernel = Kernel::new();
+        let end = kernel.stack(true);
+        let kept: Kept = std::array::from_fn(|_| AtomicU64::new(0));
+        let sp = end - 1024;
+        let code = frame(CODE_AT + 0x500, sp);
+        let mut state = code;
+        assert!(enter(&mut state, &kept, ENTRY_AT, 0x7000, true).is_some());
+        assert_eq!(word(end - IRQS_ON_AT), Some(0));
+        let record = sp - 16 - PT_BYTES;
+        assert_eq!((state[PC], state[SP]), (at(dsx_kernel_asked), record));
+        assert_eq!(state[..3], [record, 0x7000, 1]);
+        assert_eq!(state[X15], ENTRY_AT);
+        assert_eq!(state[18], code[18], "the host's own register");
+        // The handler may be on the stack: nothing is there yet.
+        assert_eq!((word(record), word(sp - 16)), (Some(0), Some(0)));
+
+        // The thread writes it, and gets to the entry with the arguments it was given.
+        let (mut given, mut second, mut third) = (state[0], state[1], state[2]);
+        // SAFETY: the way uses the registers named here and writes the record into the test's stack.
+        unsafe {
+            std::arch::asm!(
+                "adr x15, 5f",
+                "b {asked}",
+                "5:",
+                asked = sym dsx_kernel_asked,
+                inout("x0") given,
+                inout("x1") second,
+                inout("x2") third,
+                out("x3") _,
+                out("x4") _,
+                inout("x9") state[9] => _,
+                inout("x10") state[10] => _,
+                inout("x11") state[11] => _,
+                in("x12") state[12],
+                in("x13") state[13],
+                out("x15") _,
+            );
+        }
+        assert_eq!((given, second, third), (record, 0x7000, 1));
+        assert_eq!(word(sp - 16), Some(CODE_AT + 0x500));
+        for (index, value) in recorded(&code).into_iter().enumerate() {
+            assert_eq!(word(record + index as u64 * 8), Some(value), "{index}");
+        }
+    }
+
+    #[test]
+    fn nfr5_arm64_a_touch_without_room_for_its_record_stays_a_fault() {
+        let _one = ONE_AT_A_TIME
+            .lock()
+            .unwrap_or_else(|held| held.into_inner());
+        let kernel = Kernel::new();
+        let end = kernel.stack(true);
+        let kept: Kept = std::array::from_fn(|_| AtomicU64::new(0));
+        let least = end - STACK + 16 + PT_BYTES;
+        for sp in [least - 16, end - 1024 - 8] {
+            let mut state = frame(CODE_AT + 0x500, sp);
+            assert!(enter(&mut state, &kept, ENTRY_AT, 0x7000, false).is_none());
+            assert_eq!(state, frame(CODE_AT + 0x500, sp));
+            assert_eq!(word(end - IRQS_ON_AT), Some(1));
+        }
+        let mut state = frame(CODE_AT + 0x500, least);
+        assert!(enter(&mut state, &kept, ENTRY_AT, 0x7000, false).is_some());
+        assert_eq!((state[SP], state[2]), (end - STACK, 0));
     }
 
     #[test]

@@ -1238,6 +1238,19 @@ struct hosted_host {
 	 * place.
 	 */
 	unsigned long (*lock_got)(const unsigned int *word);
+	/*
+	 * Where a processor goes on when an instruction of the kernel's own code, with interrupts on, reads or
+	 * writes an address from vmalloc_start up to vmalloc_end that has no memory yet: the kernel brings it, or
+	 * ends. The host turns its interrupts off and writes the same record as for an interrupt, at the same
+	 * place on the stack the code was on (interrupt_entry). The entry gets what a function of three arguments
+	 * does: where the record is, which is the stack pointer too, the address, and 1 for a write or 0 for a
+	 * read. It goes back as from an interrupt, and the instruction runs again. The stretch of
+	 * fault_continue still goes on where that says. Interrupts off, any other address and an address that the
+	 * kernel's code runs at are faults that end the kernel, and so is a stack without room for the record or
+	 * for what the host itself writes there. A kernel that has all of its memory there does not call this, and
+	 * one that does says it once, before the first such touch.
+	 */
+	void (*fault_entry)(unsigned long at);
 };
 
 #endif
