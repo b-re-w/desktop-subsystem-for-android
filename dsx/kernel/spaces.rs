@@ -438,6 +438,9 @@ pub trait Spaces: Sync {
     /// `maker` makes it, and it goes by `name`. The host may start one while the kernel copies the
     /// maker. Whether one waits for the next that `maker` makes too: the kernel says then when that
     /// one waits ([`Spaces::waits`]).
+    ///
+    /// `maker` is 0 where nobody makes it: a process that is there already takes a new program that
+    /// cannot run in the host process it has.
     fn begins(&self, _space: u64, _maker: u64, _name: Option<&str>) -> bool {
         false
     }
