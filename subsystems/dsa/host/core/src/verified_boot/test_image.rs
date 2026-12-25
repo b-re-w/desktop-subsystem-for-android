@@ -391,6 +391,7 @@ pub fn mapped_description(disk: &[u8]) -> SystemDisk {
         bytes: disk.len() as u64,
         sha256: hex_sha256(disk),
         super_bytes: PART as u64,
+        pieces_sha256: None,
     }
 }
 

@@ -245,6 +245,44 @@ fn inode_bytes(node: &Node, ino: u32) -> Vec<u8> {
     out
 }
 
+/// A stretch of the copy that is written apart from the others: whole files, one after the other.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stretch {
+    /// Which of the inodes' data it holds.
+    nodes: std::ops::Range<usize>,
+    /// Where it is in the copy, and how long it is.
+    pub offset: u64,
+    pub len: u64,
+}
+
+impl Plan {
+    /// The copy in stretches of at least `least` bytes, in order: the first also holds what is
+    /// before the files' data, and the last may be shorter.
+    pub fn stretches(&self, least: u64) -> Vec<Stretch> {
+        let mut stretches = Vec::new();
+        let mut now = Stretch {
+            nodes: 0..0,
+            offset: 0,
+            len: (1 + self.meta_blocks) * BLOCK,
+        };
+        for (index, node) in self.nodes.iter().enumerate() {
+            if now.len >= least {
+                let offset = now.offset + now.len;
+                stretches.push(now);
+                now = Stretch {
+                    nodes: index..index,
+                    offset,
+                    len: 0,
+                };
+            }
+            now.nodes.end = index + 1;
+            now.len += node.size.div_ceil(BLOCK) * BLOCK;
+        }
+        stretches.push(now);
+        stretches
+    }
+}
+
 /// Writes the copy `plan` lays out to `out`, reading each file's data from `reader`.
 /// `stop` is asked between files; when it says so, the write ends with an error.
 pub fn write(
@@ -253,6 +291,28 @@ pub fn write(
     out: &mut dyn Write,
     stop: &dyn Fn() -> bool,
 ) -> Result<(), String> {
+    for stretch in plan.stretches(u64::MAX) {
+        write_stretch(reader, plan, &stretch, out, stop)?;
+    }
+    Ok(())
+}
+
+/// Writes one of the [`stretches`](Plan::stretches) of the copy to `out`, as [`write`] does all.
+pub fn write_stretch(
+    reader: &mut Reader,
+    plan: &Plan,
+    stretch: &Stretch,
+    out: &mut dyn Write,
+    stop: &dyn Fn() -> bool,
+) -> Result<(), String> {
+    if stretch.offset == 0 {
+        write_head(plan, out)?;
+    }
+    write_nodes(reader, &plan.nodes[stretch.nodes.clone()], out, stop)
+}
+
+/// Writes what is before the files' data: the superblock and the inodes.
+fn write_head(plan: &Plan, out: &mut dyn Write) -> Result<(), String> {
     let io = |e: std::io::Error| format!("writing the copy: {e}");
     let mut head = vec![0u8; BLOCK as usize];
     head[SUPERBLOCK_OFFSET as usize..SUPERBLOCK_OFFSET as usize + 128]
@@ -264,8 +324,18 @@ pub fn write(
         let at = (node.nid * SLOT) as usize;
         meta[at..at + bytes.len()].copy_from_slice(&bytes);
     }
-    out.write_all(&meta).map_err(io)?;
-    for node in &plan.nodes {
+    out.write_all(&meta).map_err(io)
+}
+
+/// Writes the data of `nodes`, each up to a whole block.
+fn write_nodes(
+    reader: &mut Reader,
+    nodes: &[Node],
+    out: &mut dyn Write,
+    stop: &dyn Fn() -> bool,
+) -> Result<(), String> {
+    let io = |e: std::io::Error| format!("writing the copy: {e}");
+    for node in nodes {
         if stop() {
             return Err("stopped".into());
         }

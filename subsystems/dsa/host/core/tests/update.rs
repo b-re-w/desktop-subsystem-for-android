@@ -235,6 +235,32 @@ fn fr14_a_staged_image_is_current_on_trial_with_the_previous_kept() {
     assert_eq!(reopened.state().unwrap(), state);
 }
 
+/// What a start needs of a new image is made while the image before it is still the current one.
+#[test]
+fn nfr4_a_downloaded_image_is_readied_before_it_is_current() {
+    let first = installed("16.0.1", 16, 1);
+    let (store, root) = fresh_store(&first);
+    let reading = ImageStore::open(&root, &first).unwrap();
+    let readied = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    {
+        let readied = std::sync::Arc::clone(&readied);
+        store.before_current(Box::new(move |version, dir| {
+            assert!(dir.join("system.vhdx").exists());
+            let current = reading.state().unwrap().current.version;
+            readied.lock().unwrap().push((version.to_string(), current));
+        }));
+    }
+    let offered = image("16.0.2", 16, 2, b"second image");
+    let manifest = list(&[16], vec![offered.clone()]);
+    let served = serving(&[("16.0.2", b"second image")]);
+    store.stage(&offered, &manifest, &served).unwrap();
+    assert_eq!(store.state().unwrap().current.version, "16.0.2");
+    assert_eq!(
+        *readied.lock().unwrap(),
+        [("16.0.2".to_string(), "16.0.1".to_string())]
+    );
+}
+
 /// A guest that boots every image except the ones named.
 struct FakeGuest {
     broken: Vec<String>,

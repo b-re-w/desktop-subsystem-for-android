@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -316,7 +316,13 @@ pub struct ImageStore {
     changed: Arc<crate::queue::Bells>,
     /// Hears what other programs write there ([`ImageStore::hearing_other_programs`]).
     others: Option<dsx_files::folder_watch::FolderWatch>,
+    /// What a downloaded image needs done before it is the current one
+    /// ([`ImageStore::before_current`]).
+    before_current: OnceLock<BeforeCurrent>,
 }
+
+/// Readies a downloaded image, by its version and folder, before it is the current one.
+pub type BeforeCurrent = Box<dyn Fn(&str, &Path) + Send + Sync>;
 
 fn store_error(what: &str, path: &Path, error: impl std::fmt::Display) -> UpdateError {
     UpdateError::Store(format!("{what} {}: {error}", path.display()))
@@ -359,6 +365,7 @@ impl ImageStore {
             package_image: None,
             changed: Arc::default(),
             others: None,
+            before_current: OnceLock::new(),
         };
         if !store.state_path().exists() {
             if !is_plain_name(&installed.version) {
@@ -570,6 +577,13 @@ impl ImageStore {
         self.changed.add(bell.clone());
     }
 
+    /// Has `ready` called for each image this store downloads, once its files are checked and in
+    /// place and before it is the current one, so the start that applies it finds everything made.
+    /// What it cannot do the start does. The first caller's stays.
+    pub fn before_current(&self, ready: BeforeCurrent) {
+        let _ = self.before_current.set(ready);
+    }
+
     /// Downloads `image`, checks every file, and makes it current on trial. Refuses an
     /// image the rules do not allow, with the rule's reason.
     pub fn stage(
@@ -643,6 +657,9 @@ impl ImageStore {
         let target = self.own_image_dir(&image.version);
         let _ = fs::remove_dir_all(&target);
         fs::rename(&staging, &target).map_err(|e| store_error("placing", &target, e))?;
+        if let Some(ready) = self.before_current.get() {
+            ready(&image.version, &target);
+        }
         let replaced = std::mem::replace(&mut state.current, InstalledImage::of(image));
         let given_up = match failed_trial {
             Some(reason) => {

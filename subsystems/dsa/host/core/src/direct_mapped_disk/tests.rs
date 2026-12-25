@@ -1234,6 +1234,152 @@ fn fr14_a_boot_waiting_for_the_background_copy_neither_makes_nor_reads_it_again(
     let _ = fs::remove_dir_all(&root);
 }
 
+/// The copy is hashed in pieces beside each other, and that hash finds what the hash of the whole
+/// disk finds; an image from before it is checked with that one.
+#[test]
+fn nfr4_the_copy_is_checked_in_pieces_and_every_byte_still_counts() {
+    let dir = scratch("pieces");
+    let (source, expected) = image(&dir);
+    let pieces = expected.pieces_sha256.clone().unwrap();
+    assert_eq!(expected.hash(), pieces);
+    let store = Store::raw(dir.join("copies"));
+    let ready = store
+        .produce("1", &source, &expected, &keep(), &mut nothing, &|| false)
+        .unwrap();
+    let data = fs::read(&ready.path).unwrap();
+    let one_by_one: Vec<u8> = data
+        .chunks(4 * MIB)
+        .flat_map(|piece| Sha256::digest(piece).to_vec())
+        .collect();
+    assert_eq!(pieces, hex(&Sha256::digest(&one_by_one)));
+    let hash = |expected: &SystemDisk| expected.hash_of(&ready.path, &mut nothing, &|| false);
+    assert_eq!(hash(&expected), Ok(pieces.clone()));
+    let mut before = expected.clone();
+    before.pieces_sha256 = None;
+    assert!(before.is_usable());
+    assert_eq!(hash(&before), Ok(expected.sha256.clone()));
+    // A byte of the first piece, of the last one, and a disk that is shorter.
+    for at in [0, data.len() - 1] {
+        let mut other = data.clone();
+        other[at] ^= 1;
+        fs::write(&ready.path, &other).unwrap();
+        assert_ne!(hash(&expected), Ok(pieces.clone()));
+    }
+    fs::write(&ready.path, &data[..data.len() - 1]).unwrap();
+    assert!(matches!(hash(&expected), Err(Failure::Mismatch(_))));
+    // An image that names something else than a hash describes no disk this host makes.
+    let mut wrong = expected.clone();
+    wrong.pieces_sha256 = Some("ab".into());
+    assert!(!wrong.is_usable());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// However a file system's copy is cut into stretches, they are the same bytes.
+#[test]
+fn nfr4_the_stretches_of_a_copy_are_the_copy() {
+    let mut dev = RawDisk::new(Cursor::new(source_erofs())).unwrap();
+    let mut reader = Reader::new(&mut dev).unwrap();
+    let plan = erofs_write::plan(&mut reader).unwrap();
+    let mut whole = Vec::new();
+    erofs_write::write(&mut reader, &plan, &mut whole, &|| false).unwrap();
+    let stretches = plan.stretches(1);
+    assert!(stretches.len() > 2);
+    // Written in any order, each where it says it is.
+    let mut apart = vec![0xffu8; whole.len()];
+    for stretch in stretches.iter().rev() {
+        let mut bytes = Vec::new();
+        erofs_write::write_stretch(&mut reader, &plan, stretch, &mut bytes, &|| false).unwrap();
+        assert_eq!(bytes.len() as u64, stretch.len);
+        put(&mut apart, stretch.offset as usize, &bytes);
+    }
+    assert!(apart == whole);
+}
+
+/// A boot that needs the copy does not wait behind the thread that makes it at the lowest
+/// priority: the thread leaves the store, and the boot goes on where it was.
+#[test]
+fn nfr4_a_boot_goes_on_with_the_copy_the_background_began() {
+    let dir = scratch("goes-on");
+    let (source, expected) = image(&dir);
+    let store = Store::raw(dir.join("copies"));
+    let asked = AtomicUsize::new(0);
+    let awaited = || asked.fetch_add(1, Ordering::Relaxed) > 3;
+    let never = || false;
+    let begun = store.produce_then(
+        "1",
+        &source,
+        &expected,
+        &keep(),
+        &mut nothing,
+        &never,
+        &awaited,
+        &|| {},
+    );
+    assert_eq!(begun, Err(Failure::Stopped));
+    let resume = fs::read_to_string(store.resume_path("1")).unwrap();
+    let resume: Resume = serde_json::from_str(&resume).unwrap();
+    assert!(resume.stretches_done > 0);
+    let mut first = None;
+    let (ready, made) = store
+        .make_unless_there(
+            "1",
+            &source,
+            &expected,
+            &keep(),
+            &mut |progress| {
+                first.get_or_insert(progress.done);
+            },
+            &never,
+            &never,
+            &|| {},
+        )
+        .unwrap();
+    assert!(made);
+    // What was done is not made again: the first it hears of is past it.
+    assert!(first.unwrap() > 2 * MIB as u64);
+    assert_eq!(sha256_of(&ready.path, expected.bytes), expected.sha256);
+    assert!(!store.part_path("1").exists());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// The copy of a downloaded image is made while the image before it is still the current one,
+/// whose copy stays until then, so no start waits for it.
+#[test]
+fn nfr4_a_downloaded_image_has_its_copy_before_it_is_current() {
+    let root = scratch("ahead");
+    let first = image_folder(&root.join("images"), "17.0.0-1-1");
+    let second = image_folder(&root.join("images"), "17.0.0-1-2");
+    let current = Arc::new(Mutex::new((String::from("17.0.0-1-1"), first.clone())));
+    let images = {
+        let current = Arc::clone(&current);
+        DirectMappedImages::start(
+            Store::raw(root.join("direct-mapped")),
+            Box::new(move || Some(current.lock().unwrap().clone())),
+            Box::new(|| Ok(())),
+            Arc::new(|_: &str| {}),
+        )
+    };
+    assert!(images.wait_checked("17.0.0-1-1", Duration::from_secs(60)));
+    images.make_ahead("17.0.0-1-2", &second);
+    let (old, _) = images.boot_disk("17.0.0-1-1", &first).unwrap();
+    let (new, _) = images.boot_disk("17.0.0-1-2", &second).unwrap();
+    assert!(old.path.exists() && new.path.exists());
+    // It becomes the current one: the other's copy goes, its own stays.
+    *current.lock().unwrap() = (String::from("17.0.0-1-2"), second.clone());
+    images.kick();
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while old.path.exists() && std::time::Instant::now() < deadline {
+        std::thread::yield_now();
+    }
+    assert!(!old.path.exists() && new.path.exists());
+    // An image whose copy cannot be made keeps nobody waiting.
+    let empty = root.join("images").join("17.0.0-1-3");
+    fs::create_dir_all(&empty).unwrap();
+    images.make_ahead("17.0.0-1-3", &empty);
+    images.stop();
+    let _ = fs::remove_dir_all(&root);
+}
+
 /// A kernel that is a program of the host boots nothing but the copy, so an image that brings
 /// no direct-mapped system disk cannot boot on any host: the start blames the image, and an
 /// update on trial is undone.

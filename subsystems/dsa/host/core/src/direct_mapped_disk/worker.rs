@@ -9,6 +9,12 @@
 //! images are removed. It runs at the lowest priority the host offers, so the user's Android and
 //! the desktop go first.
 //!
+//! A downloaded image has its copy before it becomes the current one
+//! ([`DirectMappedImages::follow`]), so the start that applies it does not wait for the copy. A
+//! start that needs a copy which is not done yet (the first image, right after the installation)
+//! does not wait behind the thread either: the thread stops, and the start goes on with the copy
+//! where it was, several stretches of it beside each other.
+//!
 //! A boot uses a copy only once this run of the service has checked it
 //! ([`DirectMappedImages::boot_disk`]). Until then it starts with the image's own disk, as a
 //! boot outside the mode does, and Android is never kept waiting for the copy: at most for the
@@ -44,6 +50,12 @@ struct State {
     /// Versions whose copy cannot be made here (another format, a disk this host cannot copy),
     /// with the reason, so they are not tried again until the service restarts.
     failed: HashSet<String>,
+    /// An image that is not the current one yet, and its folder, whose copy is asked for.
+    ahead: Option<(String, PathBuf)>,
+    /// The version whose copy was made ahead; the copies of others go once it is the current one.
+    made_ahead: Option<String>,
+    /// How many boots make a copy, or wait to: the thread leaves the store to them.
+    boots: usize,
 }
 
 /// The maker of direct-mapped system disks; see the module.
@@ -119,11 +131,113 @@ impl DirectMappedImages {
     }
 
     /// Has the thread look at the current image each time `store` changes, whoever changed it:
-    /// a downloaded image, one installed by hand, or the way back to the image before.
-    pub fn follow(&self, store: &ImageStore) {
+    /// a downloaded image, one installed by hand, or the way back to the image before. An image
+    /// that `store` downloaded becomes current once its copy is made, or cannot be made.
+    pub fn follow(self: &Arc<Self>, store: &ImageStore) {
         store.ring_on_change(&self.wake);
+        let images = Arc::downgrade(self);
+        store.before_current(Box::new(move |version, dir| {
+            if let Some(images) = images.upgrade() {
+                images.make_ahead(version, dir);
+            }
+        }));
         // What changed since the thread's first look.
         self.kick();
+    }
+
+    /// Has the thread make the copy of the image `version` in `dir`, which is not the current one
+    /// yet, and returns once it did, gave up or was stopped.
+    pub(super) fn make_ahead(&self, version: &str, dir: &Path) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.ahead = Some((version.to_string(), dir.to_path_buf()));
+        self.wake.ring();
+        while !state.stop && state.ahead.as_ref().is_some_and(|(v, _)| v == version) {
+            state = self.changed.wait(state).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+
+    /// Makes the copies that [`make_ahead`](Self::make_ahead) asked for, on the thread.
+    fn keep_ahead(&self) {
+        loop {
+            let (version, dir) = {
+                let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                // A boot that waits for a copy goes first.
+                while state.boots > 0 && !state.stop {
+                    state = self.changed.wait(state).unwrap_or_else(|e| e.into_inner());
+                }
+                match state.ahead.clone() {
+                    Some(ahead) if !state.stop => ahead,
+                    _ => return,
+                }
+            };
+            let result = match (ImageSupport::from_image_dir(&dir), image_system_disk(&dir)) {
+                (Some(support), Some(source)) => {
+                    (self.log)(&format!(
+                        "direct-mapped: making the system disk copy of {version} before it is the \
+                         current image"
+                    ));
+                    self.store.make_ahead(
+                        &version,
+                        &source,
+                        &support.system_disk,
+                        &support.verified_partitions,
+                        &mut self.progress_log(&version),
+                        &|| self.stopping(),
+                        &|| self.boot_waits(),
+                    )
+                }
+                // Nothing to make: the image says so itself once it is started.
+                _ => {
+                    self.end_ahead(&version, false);
+                    continue;
+                }
+            };
+            match result {
+                Ok(_) => {
+                    (self.log)(&format!(
+                        "direct-mapped: the system disk copy of {version} is made, and matches the \
+                         image's hash"
+                    ));
+                    self.end_ahead(&version, true);
+                }
+                // For a boot, after which it goes on, or for good.
+                Err(Failure::Stopped) => {}
+                Err(why) => {
+                    (self.log)(&format!(
+                        "direct-mapped: the system disk copy of {version} is not made ahead: {why}; \
+                         its first start makes it"
+                    ));
+                    self.end_ahead(&version, false);
+                }
+            }
+        }
+    }
+
+    fn end_ahead(&self, version: &str, made: bool) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.ahead.as_ref().is_some_and(|(v, _)| v == version) {
+            state.ahead = None;
+        }
+        if made {
+            state.checked.insert(version.to_string());
+            state.made_ahead = Some(version.to_string());
+        }
+        self.changed.notify_all();
+    }
+
+    fn boot_waits(&self) -> bool {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).boots > 0
+    }
+
+    /// Says that a boot makes a copy, or no longer does.
+    fn count_boot(&self, one_more: bool) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if one_more {
+            state.boots += 1;
+        } else {
+            state.boots -= 1;
+        }
+        self.changed.notify_all();
     }
 
     /// Tells the thread to look at the current image now: one was installed or replaced, or a
@@ -233,11 +347,12 @@ impl DirectMappedImages {
         })?;
         log(&format!(
             "direct-mapped: the system disk copy of {version} is not made and checked yet; \
-             this start makes it from {} unless it is there once the copy in hand is done",
+             this start makes it from {}, or what is left of it",
             source.display()
         ));
         let started = Instant::now();
         let stop = || self.stopping();
+        self.count_boot(true);
         let result = self.store.make_unless_there(
             version,
             &source,
@@ -248,6 +363,7 @@ impl DirectMappedImages {
             &|| self.is_checked(version),
             &|| self.mark_checked(version),
         );
+        self.count_boot(false);
         match result {
             Ok((ready, made)) => {
                 log(&format!(
@@ -360,6 +476,7 @@ impl DirectMappedImages {
             if let Some((version, dir)) = current() {
                 self.keep(&version, &dir);
             }
+            self.keep_ahead();
             if !self.wake.wait(&mut seen) {
                 return;
             }
@@ -377,9 +494,16 @@ impl DirectMappedImages {
             return;
         };
         {
-            let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            if state.checked.contains(version) || state.failed.contains(version) {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if state.failed.contains(version) {
                 return;
+            }
+            if state.checked.contains(version) {
+                // Its copy was made while another image was the current one: that one's goes now.
+                if state.made_ahead.as_deref() != Some(version) {
+                    return;
+                }
+                state.made_ahead = None;
             }
         }
         for removed in self.store.remove_others(version) {
@@ -387,6 +511,9 @@ impl DirectMappedImages {
                 "direct-mapped: removed {}, the copy of an image that was replaced",
                 removed.display()
             ));
+        }
+        if self.is_checked(version) {
+            return;
         }
         let expected = &support.system_disk;
         let stop = || self.stopping();
@@ -451,6 +578,7 @@ impl DirectMappedImages {
             &support.verified_partitions,
             &mut self.progress_log(version),
             &stop,
+            &|| self.boot_waits(),
             &|| self.mark_checked(version),
         );
         match result {
@@ -465,7 +593,8 @@ impl DirectMappedImages {
             }
             Err(Failure::Stopped) => log(&format!(
                 "direct-mapped: stopped making the system disk of {version} after {:.0} s; the \
-                 next start of the service resumes it",
+                 start of Android that waits for it, or the next start of the service, goes on \
+                 with it",
                 started.elapsed().as_secs_f64()
             )),
             Err(Failure::Mismatch(why)) => {
