@@ -102,9 +102,9 @@ struct Asked {
     /// When the timer's thread looks at `due` again by itself. `None` when it does not, until it is
     /// rung.
     looks: Option<Instant>,
-    /// Shortly before each processor that computes in a compartment has its next tick, which it asks for
-    /// there ([`crate::asks`]).
-    expects: Box<[Option<Instant>]>,
+    /// The next tick of each processor that computes in a compartment, which it asks for there
+    /// ([`crate::asks`]): when it is, and what the processor's counter says then.
+    expects: Box<[Option<(Instant, u64)>]>,
     /// Each processor's last timer that went off.
     went_off: Box<[WentOff]>,
     /// The kernel is gone and the timer's thread ends.
@@ -357,19 +357,16 @@ impl Shared {
         asked.idle -= 1;
     }
 
-    /// When to look for the next tick of `processor`, whose time `due` came, if it runs a program's code
-    /// and asks for that tick in the program's compartment. It is a little before the tick: the kernel
-    /// counts its ticks from their own times, and `due` was heard of a moment after it was meant.
-    fn next_tick(&self, processor: usize, due: Instant, now: Instant) -> Option<Instant> {
-        const BEFORE: Duration = Duration::from_micros(50);
-        let tick = self.asks.as_ref()?.tick()?;
+    /// The next tick of `processor`, whose time came, if it runs a program's code and so asks for that tick
+    /// in the program's compartment.
+    fn next_tick(&self, processor: usize, now: Instant) -> Option<(Instant, u64)> {
         let waits = crate::waits::told(self.noted(processor).load(Ordering::Relaxed));
         if !matches!(waits, Some((_, Wait::Code))) {
             return None;
         }
-        let late = now.duration_since(due).as_nanos() / tick.as_nanos();
-        let ticks = u32::try_from(late + 1).ok()?;
-        Some(due + tick * ticks - BEFORE).filter(|&next| next > now)
+        let (tick, left) = self.asks.as_ref()?.next_tick(processor)?;
+        // The counter was read before this, so that the thread is not up too early.
+        Some((now.max(Instant::now()) + left, tick))
     }
 
     /// Raises the timer's interrupt for each processor whose time came, and says what is next. `now` is
@@ -377,14 +374,14 @@ impl Shared {
     /// counts it: a sleep of the computer holds no process up.
     fn look(&self, asked: &mut Asked, now: Instant, awake: Duration) -> Next {
         for processor in 0..asked.due.len() {
-            if asked.expects[processor].is_some_and(|tick| tick <= now) {
+            if asked.expects[processor].is_some_and(|(tick, _)| tick <= now) {
                 asked.expects[processor] = None;
             }
-            let Some(due) = asked.due[processor].filter(|&due| due <= now) else {
+            if asked.due[processor].is_none_or(|due| now < due) {
                 continue;
-            };
+            }
             asked.due[processor] = None;
-            asked.expects[processor] = self.next_tick(processor, due, now);
+            asked.expects[processor] = self.next_tick(processor, now);
             asked.went_off[processor] = WentOff::At(awake);
             self.pending[processor].fetch_or(INTERRUPT_TIMER, Ordering::AcqRel);
             self.raised[processor].notify_all();
@@ -392,8 +389,8 @@ impl Shared {
             // The processor may be waiting for a thread of a guest process whose code runs.
             crate::start::interrupted(processor);
         }
-        let times = asked.due.iter().chain(&asked.expects);
-        let mut until = times.flatten().min().copied();
+        let ticks = asked.expects.iter().flatten().map(|&(tick, _)| tick);
+        let mut until = asked.due.iter().flatten().copied().chain(ticks).min();
         for processor in 0..asked.due.len() {
             let waits = self.noted(processor).load(Ordering::Relaxed);
             let (since, told) = match asked.went_off[processor] {
@@ -435,7 +432,8 @@ impl Shared {
                 // alarm keeps for the sleep.
                 Next::Sleep(until) => {
                     let sleeps = until.map(|until| until.saturating_duration_since(now));
-                    if (self.asks.as_ref()).is_some_and(|asks| !asks.sleeps(sleeps)) {
+                    let tick = asked.expects.iter().flatten().map(|&(_, tick)| tick).min();
+                    if (self.asks.as_ref()).is_some_and(|asks| !asks.sleeps(sleeps, tick)) {
                         continue;
                     }
                     asked.looks = until;
@@ -745,38 +743,69 @@ mod tests {
         assert_eq!(wakes, 3 + 1, "the three times, and once for all of them");
     }
 
-    /// A processor that computes in a compartment asks for each tick by a word there, which wakes nobody
-    /// as the thread is up for it. Once the processor stops, the thread looks once more and not again.
+    /// A processor that computes in a compartment asks for each tick by a word there. The thread wakes once
+    /// for each, when it is due, and once more when the processor stopped.
     #[test]
-    fn x_nfr2_the_timers_thread_is_up_for_the_next_tick_of_a_processor_in_a_program() {
-        const EARLY: Duration = Duration::from_micros(50);
-        let asks = Asks::new(words(16), crate::asks::tests::counter());
-        let tick = asks.word(crate::asks::TICK);
-        tick.store(TICK.as_nanos() as u64, Ordering::Relaxed);
+    fn x_nfr2_the_timers_thread_wakes_once_for_each_tick_of_a_processor_in_a_program() {
+        use crate::asks::{FIRST, TICK as COUNTS};
+        thread_local! {
+            static COUNT: Cell<u64> = const { Cell::new(1_000_000) };
+        }
+        let counter = crate::spaces::Counter {
+            now: || COUNT.get(),
+            ..crate::asks::tests::counter()
+        };
+        let tick = TICK.as_nanos() as u64;
         let mut it = Moved {
-            shared: Shared::new(words(3), Some(asks)).unwrap(),
+            shared: Shared::new(words(3), Some(Asks::new(words(Asks::count(3)), counter))).unwrap(),
+            // Behind every reading of the host's clock that this test makes.
+            now: Instant::now() + Duration::from_secs(3600),
             ..Moved::new()
         };
+        let passes = |it: &mut Moved, time: Duration| {
+            it.passes(time);
+            COUNT.set(COUNT.get() + time.as_nanos() as u64);
+        };
+        // The kernel asks for a time by the word, and says when the tick after it is.
+        let word = |it: &Moved, at: usize, value: u64| {
+            (it.shared.asks.as_ref().unwrap().word(at)).store(value, Ordering::SeqCst);
+        };
+        let looks = |it: &Moved| {
+            it.shared.asks.as_ref().unwrap().take(|processor, ask| {
+                if let Ask::After(after) = ask {
+                    it.ask(processor, after);
+                }
+            });
+            it.looks()
+        };
+        word(&it, COUNTS, tick);
         it.waits(1, OTHER);
-        for _ in 0..100 {
-            it.ask(1, TICK);
-            it.passes(TICK);
-            assert_eq!(it.looks(), Ok(Some(TICK - EARLY)));
+        let first = COUNT.get();
+        for round in 1..=100 {
+            word(&it, FIRST + 3 + 1, first + (round + 1) * tick);
+            word(&it, FIRST + 1, first + round * tick);
+            passes(&mut it, TICK);
+            assert_eq!(looks(&it), Ok(Some(TICK)), "one look for a tick");
+            let sleeps = it.shared.asked().expects[1].map(|(_, tick)| tick);
+            assert_eq!(sleeps, Some(first + (round + 1) * tick));
             it.takes(1);
         }
-        // This one goes off late, and the tick after it is as far from its own time.
-        it.ask(1, TICK);
-        it.passes(TICK + TICK / 2);
-        assert_eq!(it.looks(), Ok(Some(TICK / 2 - EARLY)));
+        // The thread is late by one tick and a half: the next one it sees is the third.
+        word(&it, FIRST + 3 + 1, first + 102 * tick);
+        word(&it, FIRST + 1, first + 101 * tick);
+        passes(&mut it, TICK * 2 + TICK / 2);
+        assert_eq!(looks(&it), Ok(Some(TICK / 2)));
         it.takes(1);
-        it.passes(TICK / 2 - EARLY);
-        assert_eq!(it.looks(), Ok(Some(LONG - (TICK / 2 - EARLY))));
+        // The processor stopped, and asks for nothing.
+        passes(&mut it, TICK / 2);
+        assert_eq!(looks(&it), Ok(Some(LONG - TICK / 2)));
         // One that waits for something else, or for nobody, asks in no compartment.
-        for word in [ONE, 0] {
-            it.waits(1, word);
-            it.ask(1, TICK);
-            it.passes(TICK);
-            assert_eq!(it.looks(), Ok(Some(LONG)));
+        for waits in [ONE, 0] {
+            it.waits(1, waits);
+            word(&it, FIRST + 3 + 1, COUNT.get() + 2 * tick);
+            word(&it, FIRST + 1, COUNT.get() + tick);
+            passes(&mut it, TICK);
+            assert_eq!(looks(&it), Ok(Some(LONG)));
             it.takes(1);
         }
     }

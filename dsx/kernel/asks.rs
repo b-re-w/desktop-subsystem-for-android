@@ -9,9 +9,10 @@
 //! and nobody calls.
 //!
 //! A processor that computes takes its tick in the compartment too, and asks there for the next one, which
-//! may be before anything the thread would sleep until. So after a time that found the processor in a
-//! program the thread sleeps no longer than to the next tick ([`TICK`]). It does so once for each time
-//! that goes off.
+//! may be before anything the thread would sleep until. So with each time the kernel also writes when the
+//! tick after it is, and after a time that found the processor in a program the thread sleeps no longer
+//! than until then. The kernel asks for that tick by the very number, so nobody calls for it, and the
+//! thread wakes once for each tick: when it is due.
 //!
 //! The times are the processor's counter's, which both sides read and which the kernel's own clock, that
 //! is set right now and then, does not move. After a sleep of the computer the counter may stand
@@ -26,7 +27,7 @@ use std::time::Duration;
 /// The first processor's word. How long the thread sleeps is the first of all, with a cache line of its
 /// own.
 pub(crate) const FIRST: usize = 8;
-/// The word that says how long the kernel's tick is, in nanoseconds.
+/// The word that says how many counts the kernel's tick is.
 pub(crate) const TICK: usize = 1;
 /// In a processor's word: it wants no interrupt. 0 says that it asked for nothing since the last look.
 pub(crate) const NONE: u64 = 1;
@@ -40,18 +41,25 @@ pub(crate) enum Ask {
 
 pub(crate) struct Asks {
     words: Words,
+    processors: usize,
     counter: Counter,
     /// How long the computer had slept at the last look.
     slept: AtomicU64,
 }
 
 impl Asks {
-    /// `words` are [`FIRST`] and one for each processor.
+    /// How many words that many processors have.
+    pub(crate) fn count(processors: usize) -> usize {
+        FIRST + 2 * processors
+    }
+
+    /// `words` are [`Asks::count`] of them.
     pub(crate) fn new(words: Words, counter: Counter) -> Self {
         let slept = AtomicU64::new((counter.slept)());
         // Until its first look the timer's thread is awake.
         words[0].store(0, Ordering::SeqCst);
         Self {
+            processors: (words.len() - FIRST) / 2,
             words,
             counter,
             slept,
@@ -67,17 +75,33 @@ impl Asks {
         &self.words[at]
     }
 
-    /// How long the kernel's tick is, once it said a time that can be one.
-    pub(crate) fn tick(&self) -> Option<Duration> {
-        let tick = Duration::from_nanos(self.words[TICK].load(Ordering::Relaxed));
-        (Duration::from_millis(1)..=Duration::from_millis(10))
-            .contains(&tick)
-            .then_some(tick)
+    /// Each processor's word.
+    fn asked(&self) -> &[AtomicU64] {
+        &self.words[FIRST..][..self.processors]
+    }
+
+    /// When the tick after the last time that `processor` asked for is, by the counter, and how long that
+    /// is from now. One that is over already, as the thread ran late, is followed by others: the first
+    /// that is to come.
+    pub(crate) fn next_tick(&self, processor: usize) -> Option<(u64, Duration)> {
+        let next = self.words[FIRST + self.processors + processor].load(Ordering::Relaxed);
+        let tick = self.words[TICK].load(Ordering::Relaxed);
+        if next == 0 || tick == 0 {
+            return None;
+        }
+        let now = (self.counter.now)();
+        let next = match now.checked_sub(next) {
+            Some(late) => next.checked_add((late / tick + 1).checked_mul(tick)?)?,
+            None => next,
+        };
+        let left = u128::from(next - now) * 1_000_000_000;
+        let left = left.div_ceil(u128::from(self.counter.frequency.max(1)));
+        (left <= LONGEST).then(|| (next, Duration::from_nanos(left as u64)))
     }
 
     /// `processor` asks by a call now.
     pub(crate) fn forget(&self, processor: usize) {
-        if let Some(word) = self.words.get(FIRST + processor) {
+        if let Some(word) = self.asked().get(processor) {
             word.store(0, Ordering::SeqCst);
         }
     }
@@ -88,7 +112,7 @@ impl Asks {
         let slept = (self.counter.slept)();
         let elsewhere = self.slept.swap(slept, Ordering::Relaxed) != slept;
         let now = (self.counter.now)();
-        for (processor, word) in self.words[FIRST..].iter().enumerate() {
+        for (processor, word) in self.asked().iter().enumerate() {
             match word.swap(0, Ordering::SeqCst) {
                 0 => {}
                 NONE => asked(processor, Ask::Nothing),
@@ -104,15 +128,17 @@ impl Asks {
         }
     }
 
-    /// The timer's thread is to sleep for `time`, or for good. `false` when a processor asked for an
+    /// The timer's thread is to sleep for `time`, or for good, and no longer than until the counter says
+    /// `tick`. `false` when a processor asked for an
     /// earlier time meanwhile, and the thread has to look again.
-    pub(crate) fn sleeps(&self, time: Option<Duration>) -> bool {
+    pub(crate) fn sleeps(&self, time: Option<Duration>, tick: Option<u64>) -> bool {
         let looks = time.map_or(u64::MAX, |time| {
             let counts = time.as_nanos() * u128::from(self.counter.frequency) / 1_000_000_000;
             (self.counter.now)().saturating_add(counts.try_into().unwrap_or(u64::MAX))
         });
+        let looks = tick.map_or(looks, |tick| looks.min(tick));
         self.words[0].store(looks, Ordering::SeqCst);
-        !(self.words[FIRST..].iter()).any(|word| {
+        !(self.asked().iter()).any(|word| {
             let due = word.load(Ordering::SeqCst);
             due > NONE && due < looks
         })
@@ -146,7 +172,7 @@ pub(crate) mod tests {
 
     fn asks(counter: Counter) -> Asks {
         let memory = Arc::new(Pool::create(dsx_memory::VIEW).unwrap());
-        let words = Words::first_in(&memory, 0..memory.len(), FIRST + 3).unwrap();
+        let words = Words::first_in(&memory, 0..memory.len(), Asks::count(3)).unwrap();
         Asks::new(words, counter)
     }
 
@@ -189,17 +215,17 @@ pub(crate) mod tests {
             now: || 5_000,
             ..counter()
         });
-        assert!(asks.sleeps(Some(Duration::from_nanos(1_000))));
+        assert!(asks.sleeps(Some(Duration::from_nanos(1_000)), None));
         assert_eq!(asks.words[0].load(Ordering::SeqCst), 6_000);
         // A later time waits for the next look, and so does one that is taken back.
         asks.words[FIRST].store(6_000, Ordering::SeqCst);
         asks.words[FIRST + 1].store(NONE, Ordering::SeqCst);
-        assert!(asks.sleeps(Some(Duration::from_nanos(1_000))));
-        assert!(!asks.sleeps(Some(Duration::from_nanos(1_001))));
-        assert!(!asks.sleeps(None));
+        assert!(asks.sleeps(Some(Duration::from_nanos(1_000)), None));
+        assert!(!asks.sleeps(Some(Duration::from_nanos(1_001)), None));
+        assert!(!asks.sleeps(None, None));
         taken(&asks);
         assert_eq!(asks.words[0].load(Ordering::SeqCst), 0, "it is awake");
-        assert!(asks.sleeps(None));
+        assert!(asks.sleeps(None, None));
         assert_eq!(asks.words[0].load(Ordering::SeqCst), u64::MAX);
     }
 
@@ -217,5 +243,52 @@ pub(crate) mod tests {
         asks.words[FIRST].store(6_000, Ordering::SeqCst);
         let after = Ask::After(Duration::from_nanos(1_000));
         assert_eq!(taken(&asks), [(0, after)]);
+    }
+
+    /// The kernel asks for a tick by the number that it said before, which is no earlier than what the
+    /// thread sleeps until, however the time until then is rounded.
+    #[test]
+    fn x_nfr2_a_tick_is_asked_for_without_a_call_when_the_thread_sleeps_until_it() {
+        // Three counts are ten nanoseconds.
+        let asks = asks(Counter {
+            frequency: 300_000_000,
+            now: || 5_000,
+            ..counter()
+        });
+        assert_eq!(asks.next_tick(1), None, "nobody asked for a time");
+        asks.words[TICK].store(1_000, Ordering::SeqCst);
+        assert_eq!(asks.next_tick(1), None);
+        let said = &asks.words[FIRST + 3 + 1];
+        said.store(5_100, Ordering::SeqCst);
+        let (tick, left) = asks.next_tick(1).unwrap();
+        assert_eq!((tick, left), (5_100, Duration::from_nanos(334)));
+        assert_eq!(asks.next_tick(0), None, "it is the other processor's");
+        for sleeps in [Some(left), Some(2 * left), None] {
+            asks.words[FIRST + 1].store(0, Ordering::SeqCst);
+            assert!(asks.sleeps(sleeps, Some(tick)));
+            assert_eq!(asks.words[0].load(Ordering::SeqCst), 5_100);
+            asks.words[FIRST + 1].store(5_100, Ordering::SeqCst);
+            assert!(asks.sleeps(sleeps, Some(tick)), "the word is no earlier");
+        }
+        // Something else is due before it.
+        asks.words[FIRST + 1].store(0, Ordering::SeqCst);
+        assert!(asks.sleeps(Some(Duration::from_nanos(100)), Some(tick)));
+        assert_eq!(asks.words[0].load(Ordering::SeqCst), 5_030);
+        // The thread ran late, for less than a tick, for one, and for some.
+        for (over, next) in [
+            (5_000, 6_000),
+            (4_001, 5_001),
+            (4_000, 6_000),
+            (1_700, 5_700),
+        ] {
+            said.store(over, Ordering::SeqCst);
+            assert_eq!(asks.next_tick(1).unwrap().0, next);
+        }
+        // No number that a word may hold does more.
+        for (tick, next) in [(u64::MAX, 1), (1, u64::MAX), (u64::MAX, u64::MAX)] {
+            asks.words[TICK].store(tick, Ordering::SeqCst);
+            said.store(next, Ordering::SeqCst);
+            assert_eq!(asks.next_tick(1), None);
+        }
     }
 }

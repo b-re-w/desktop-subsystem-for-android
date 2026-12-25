@@ -4318,7 +4318,7 @@ fn run_from(
         let asks = match counter.filter(|_| inside) {
             Some(counter) => {
                 let behind = pending.end(&memory)..first_files_at;
-                let count = crate::asks::FIRST + options.processors.max(1);
+                let count = crate::asks::Asks::count(options.processors.max(1));
                 let words = Words::first_in(&memory, behind, count)?;
                 Some(crate::asks::Asks::new(words, counter))
             }
