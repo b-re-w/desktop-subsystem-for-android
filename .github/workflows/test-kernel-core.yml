@@ -389,6 +389,7 @@ jobs:
             fr49_a_guest_process_cannot_write_the_queue_of_changes_or_the_books \
             fr52_a_guest_process_shows_its_program_nothing_of_the_kernels_memory \
             nfr5_what_the_host_has_for_a_thread_goes_after_its_end \
+            nfr1_a_file_is_handed_over_only_for_calls_that_name_a_place_in_it \
             nfr1_what_works_for_the_kernel_is_not_put_behind_with_its_process
 
       # Printed, not held to a bound: a runner's times are compared with another build's.
@@ -868,6 +869,7 @@ jobs:
             fr49_a_guest_process_cannot_write_the_queue_of_changes_or_the_books \
             fr52_a_guest_process_shows_its_program_nothing_of_the_kernels_memory \
             nfr5_what_the_host_has_for_a_thread_goes_after_its_end \
+            nfr1_a_file_is_handed_over_only_for_calls_that_name_a_place_in_it \
             nfr1_what_works_for_the_kernel_is_not_put_behind_with_its_process
 
       # Printed, not held to a bound: a runner's times are compared with another build's.

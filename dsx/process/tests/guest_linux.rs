@@ -1657,6 +1657,78 @@ fn looked_at_program() -> Vec<u8> {
     elf(&data, entry)
 }
 
+/// A program that reads a host's file from its start to its end (descriptor 3), another at a place it
+/// names (4), and one more like that, which it closes (5). Then it says [`LOOK`] and sleeps.
+fn reads_program() -> Vec<u8> {
+    const HERE: u64 = -100i64 as u64;
+    const AT: u64 = 0x1000_0000;
+    let mut data = LOOK.to_vec();
+    let mut place = |bytes: &[u8]| {
+        data.resize(data.len().next_multiple_of(8), 0);
+        let at = BASE + HEADERS + data.len() as u64;
+        data.extend(bytes);
+        at
+    };
+    let long = place(&[600u64.to_le_bytes(), 0u64.to_le_bytes()].concat());
+    let folder = place(b"/words\0");
+    let shared = place(b"shared\0");
+    let kind = place(b"hosted\0");
+    let options = place(b"uid=0,gid=0\0");
+    let file = place(b"/words/words.txt\0");
+    data.resize(data.len().next_multiple_of(8), 0);
+    let words = WORDS.len() as u64;
+
+    let mut steps = Steps::default();
+    // To read and write, private, anonymous and at that address.
+    steps.call(number::MMAP, &[AT, 4096, 3, 0x32, u64::MAX, 0]);
+    steps.expect(AT, 20);
+    steps.call(libc::SYS_mkdirat as u64, &[HERE, folder, 0o755]);
+    steps.expect(0, 21);
+    steps.call(libc::SYS_mount as u64, &[shared, folder, kind, 0, options]);
+    steps.expect(0, 22);
+    for descriptor in 3..=5 {
+        steps.call(number::OPENAT, &[HERE, file, 0, 0]);
+        steps.expect(descriptor, 23);
+    }
+    steps.call(libc::SYS_read as u64, &[3, AT, 4096]);
+    steps.expect(words, 24);
+    steps.call(libc::SYS_read as u64, &[3, AT, 4096]);
+    steps.expect(0, 25);
+    for descriptor in [4, 5] {
+        steps.call(libc::SYS_pread64 as u64, &[descriptor, AT, 4096, 0]);
+        steps.expect(words, 26);
+    }
+    steps.call(libc::SYS_close as u64, &[5]);
+    steps.expect(0, 27);
+    steps.call(number::WRITE, &[1, BASE + HEADERS, LOOK.len() as u64]);
+    steps.expect(LOOK.len() as u64, 28);
+    steps.call(libc::SYS_nanosleep as u64, &[long, 0]);
+    steps.call(number::EXIT_GROUP, &[STATUS.into()]);
+    let entry = data.len() as u64;
+    data.extend(steps.0);
+    elf(&data, entry)
+}
+
+/// The host process of a guest process has a file of the host's only for calls that can use it there,
+/// which are those that name their place, and no more once the program closed it.
+#[test]
+#[ignore = "needs a kernel image and a static host process (DSX_TEST_KERNEL_IMAGE, DSX_TEST_PROCESS_KERNEL)"]
+fn nfr1_a_file_is_handed_over_only_for_calls_that_name_a_place_in_it() {
+    let shared = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("guest-reads-shared");
+    std::fs::create_dir_all(&shared).unwrap();
+    std::fs::write(shared.join("words.txt"), WORDS).unwrap();
+    let folder = format!("shared={}", shared.display());
+    let options = ["--folder", &folder];
+    while_runs("guest-reads", &reads_program(), &options, |guest| {
+        let has = |descriptor: u32| {
+            let what = std::fs::read_link(format!("/proc/{guest}/fd/{descriptor}"));
+            println!("descriptor {descriptor}: {what:?}");
+            what.is_ok_and(|what| what.ends_with("words.txt"))
+        };
+        assert_eq!([3, 4, 5].map(has), [false, true, false]);
+    });
+}
+
 /// How many threads [`threads_program`] makes that end before the next.
 const THREADS: u32 = 1_000;
 
@@ -1707,7 +1779,7 @@ fn threads_program() -> Vec<u8> {
 #[ignore = "needs a kernel image and a static host process (DSX_TEST_KERNEL_IMAGE, DSX_TEST_PROCESS_KERNEL)"]
 fn nfr5_what_the_host_has_for_a_thread_goes_after_its_end() {
     use dsx_process::layout::THREAD_PAGES;
-    while_runs("guest-threads", &threads_program(), |guest| {
+    while_runs("guest-threads", &threads_program(), &[], |guest| {
         // Every guest thread has its channel's page, and on ARM64 the page of its code to write.
         let each = 1 + usize::from(dsx_syscall::trap::CODE_AT.is_some());
         let channels = || {
@@ -1807,7 +1879,7 @@ fn treated(id: u32) -> (i32, u64, u32) {
 #[test]
 #[ignore = "needs a kernel image and a static host process (DSX_TEST_KERNEL_IMAGE, DSX_TEST_PROCESS_KERNEL)"]
 fn nfr1_what_works_for_the_kernel_is_not_put_behind_with_its_process() {
-    while_runs("guest-kept", &kept_program(), |guest| {
+    while_runs("guest-kept", &kept_program(), &[], |guest| {
         let status = std::fs::read_to_string(format!("/proc/{guest}/status")).unwrap();
         let parent = status.lines().find_map(|line| line.strip_prefix("PPid:"));
         let kernels = treated(parent.unwrap().trim().parse().unwrap());
@@ -1945,11 +2017,11 @@ fn guests_of(kernel: u32) -> Vec<u32> {
 /// Runs the kernel with [`looked_at_program`] as its first program, and has `look` look at the
 /// program's host process while it sleeps.
 fn while_it_runs(name: &str, look: impl FnOnce(u32)) {
-    while_runs(name, &looked_at_program(), look);
+    while_runs(name, &looked_at_program(), &[], look);
 }
 
-/// As [`while_it_runs`], with `program`, which says [`LOOK`] too.
-fn while_runs(name: &str, program: &[u8], look: impl FnOnce(u32)) {
+/// As [`while_it_runs`], with `program`, which says [`LOOK`] too, and a kernel with `options`.
+fn while_runs(name: &str, program: &[u8], options: &[&str], look: impl FnOnce(u32)) {
     let image = std::env::var_os("DSX_TEST_KERNEL_IMAGE").expect("DSX_TEST_KERNEL_IMAGE");
     let kernel = std::env::var_os("DSX_TEST_PROCESS_KERNEL").expect("DSX_TEST_PROCESS_KERNEL");
     let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
@@ -1959,6 +2031,7 @@ fn while_runs(name: &str, program: &[u8], look: impl FnOnce(u32)) {
     let mut run = Command::new(kernel)
         .arg("--first-files")
         .arg(&files)
+        .args(options)
         .arg(image)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

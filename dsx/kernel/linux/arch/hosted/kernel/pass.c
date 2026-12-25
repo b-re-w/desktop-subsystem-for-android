@@ -6,8 +6,9 @@
  * process for the guest process decides each call by a table of rights per descriptor, and
  * this file keeps that table true.
  *
- * A descriptor passes after this kernel carried out a read or a write on it and its checks
- * allowed it (rw_verify_area, and in it security_file_permission, SELinux's). The host's
+ * A descriptor passes after this kernel carried out a read or a write on it that names its place,
+ * and its checks allowed it (rw_verify_area, and in it security_file_permission, SELinux's). One
+ * that is only read or written at its position never does: nothing would pass there. The host's
  * process then holds the host's own file behind it at the same number, with the rights the
  * open file has. Only a file of a host folder (fs/folder.c) has such a file, and only reads
  * and writes at a place the call names pass for it: its position is this kernel's.
@@ -251,7 +252,7 @@ static bool alone(void)
 	       atomic_read(&current->mm->mm_users) <= threads;
 }
 
-/* The thread's last call read or wrote descriptor `fd`, and this kernel allowed it. */
+/* The thread's last call named a place in descriptor `fd`, and this kernel allowed it. */
 static void grant(unsigned long fd)
 {
 	struct thread_struct *thread = &current->thread;
@@ -575,16 +576,16 @@ void hosted_pass_after(struct pt_regs *regs, unsigned long number)
 	/* The arguments as the call had them: its result has taken the place of one on ARM64. */
 	syscall_get_arguments(current, regs, arg);
 	switch (number) {
-	case __NR_read:
-	case __NR_readv:
+	case __NR_preadv2:
+	case __NR_pwritev2:
+		/* No place is the file's position. */
+		if (arg[3] == -1UL)
+			break;
+		fallthrough;
 	case __NR_pread64:
 	case __NR_preadv:
-	case __NR_preadv2:
-	case __NR_write:
-	case __NR_writev:
 	case __NR_pwrite64:
 	case __NR_pwritev:
-	case __NR_pwritev2:
 		if (result >= 0)
 			grant(arg[0]);
 		break;
