@@ -1199,13 +1199,14 @@ struct hosted_host {
 	/*
 	 * The kernel's processor that calls sleeps for as long as the word at `word` has `value`: a lock that
 	 * the processor `holder`, plus 1, has, and 0 when it is not known which. It may return before, and does
-	 * for an interrupt, when `interrupts` says that the processor takes them. The host has a holder run
-	 * that is in a guest process and that the host keeps from it.
+	 * for an interrupt, when `how` has 1: the processor takes them. With 2 in `how` it has a place among
+	 * those that wait for the lock, from the first call until lock_got. The host has a holder run that is in
+	 * a guest process and that the host keeps from it.
 	 */
-	void (*lock_wait)(const unsigned int *word, unsigned int value, unsigned long holder, unsigned long interrupts);
+	void (*lock_wait)(const unsigned int *word, unsigned int value, unsigned long holder, unsigned long how);
 	/*
-	 * Wakes who sleeps for the word at `word` (lock_wait), which was changed: the one that has slept longest
-	 * for `who` 0, all of them for ~0, and else the processor `who`, minus 1.
+	 * Wakes who sleeps for the word at `word` (lock_wait), which was changed: of those that have a place the
+	 * one that has waited longest for `who` 0, all that sleep for ~0, and else the processor `who`, minus 1.
 	 */
 	void (*lock_kick)(const unsigned int *word, unsigned long who);
 	/*
@@ -1231,6 +1232,12 @@ struct hosted_host {
 	 * else.
 	 */
 	unsigned long *timer_asks;
+	/*
+	 * The kernel's processor that calls has the lock at `word`: it has no place among those that wait for it
+	 * any more. The processor that has waited longest, plus 1, whether it sleeps or not, or 0 when none has a
+	 * place.
+	 */
+	unsigned long (*lock_got)(const unsigned int *word);
 };
 
 #endif

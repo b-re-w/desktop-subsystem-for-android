@@ -78,8 +78,6 @@ struct Asked {
 struct Seat {
     /// The address of the word the processor sleeps for, or 0.
     word: AtomicU64,
-    /// Its place among all that began to sleep.
-    turn: AtomicU64,
     /// The process and the thread that run the kernel's code for the processor, or 0.
     inside: AtomicU64,
     /// Whether `asked` has something.
@@ -157,9 +155,12 @@ impl Seat {
     }
 }
 
-/// Of those that sleep for one word, the one that began first.
-fn longest<'a>(sleepers: impl Iterator<Item = &'a Seat>) -> Option<&'a Seat> {
-    sleepers.min_by_key(|seat| seat.turn.load(Ordering::Relaxed))
+/// The place of one that waits for a lock, from when it first sleeps for it until it has it.
+struct Place {
+    /// The address of the lock's word.
+    word: u64,
+    /// The number of who waits, minus 1.
+    index: usize,
 }
 
 /// All processors' parts. Nothing is there before the first one is used: a kernel whose locks do not
@@ -169,8 +170,10 @@ pub(crate) struct Seats {
     seats: OnceLock<Box<[Seat]>>,
     /// Those of the threads that are no processor, by their numbers: `None` for one that is free.
     others: RwLock<Vec<Option<Arc<Seat>>>>,
-    /// How many began to sleep.
-    turns: AtomicU64,
+    /// The places of all that wait for a lock, the one that has waited longest first. One that an
+    /// interrupt has awake has its place meanwhile, and one that waits for another lock in that
+    /// interrupt has two.
+    places: Mutex<Vec<Place>>,
     /// How long the computer was awake.
     awake: fn() -> Duration,
     /// Ends the host process of this number.
@@ -183,7 +186,7 @@ impl Seats {
             processors,
             seats: OnceLock::new(),
             others: RwLock::default(),
-            turns: AtomicU64::new(1),
+            places: Mutex::default(),
             awake,
             end,
         }
@@ -197,17 +200,46 @@ impl Seats {
 
     /// The calling thread, which is the kernel's `processor`, sleeps while `word` has `value`, which
     /// the processor `holder`, plus 1, changes, or an unknown one for 0. It may come back before, and
-    /// does when an interrupt waits in `pending`, the word of a processor that takes interrupts.
+    /// does when an interrupt waits in `pending`, the word of a processor that takes interrupts. With
+    /// `place` it has a place among those that wait for the word, until [`Seats::got`].
     pub(crate) fn wait(
         &self,
         processor: usize,
         (word, value): (&AtomicU32, u32),
         holder: u64,
         pending: Option<&AtomicU64>,
+        place: bool,
     ) {
         if let Some(seat) = self.seat(processor) {
+            if place {
+                self.has_place(processor, word);
+            }
             self.sleep(seat, processor, (word, value), holder, pending);
         }
+    }
+
+    fn places(&self) -> MutexGuard<'_, Vec<Place>> {
+        self.places.lock().unwrap_or_else(|held| held.into_inner())
+    }
+
+    /// Who has the number `index`, plus 1, waits for `word`: behind all that do, unless it did already.
+    /// Said before the word is looked at, as who has the lock looks here after it changed the word.
+    fn has_place(&self, index: usize, word: *const AtomicU32) {
+        let word = word as u64;
+        let mut places = self.places();
+        if !(places.iter()).any(|place| place.word == word && place.index == index) {
+            places.push(Place { word, index });
+        }
+    }
+
+    /// Who has the number `index`, plus 1, has the lock at `word`, and no place among those that wait
+    /// for it. The number of the one that has waited longest, or 0 when none has a place.
+    pub(crate) fn got(&self, index: usize, word: *const AtomicU32) -> u32 {
+        let word = word as u64;
+        let mut places = self.places();
+        places.retain(|place| place.word != word || place.index != index);
+        let longest = places.iter().find(|place| place.word == word);
+        longest.map_or(0, |place| place.index as u32 + 1)
     }
 
     /// A number for the calling thread, which is no processor's and takes locks of the kernel's. The
@@ -243,10 +275,6 @@ impl Seats {
         pending: Option<&AtomicU64>,
     ) {
         seat.is_mine();
-        seat.turn.store(
-            self.turns.fetch_add(1, Ordering::Relaxed),
-            Ordering::Relaxed,
-        );
         // Said before the word is looked at, as whoever changes the word looks here after.
         seat.word
             .store(std::ptr::from_ref(word) as u64, Ordering::SeqCst);
@@ -264,28 +292,31 @@ impl Seats {
         seat.word.store(0, Ordering::SeqCst);
     }
 
-    /// `word` was changed: wakes the one that has slept longest for it, all, or a processor's number,
-    /// minus 1.
+    /// `word` was changed: wakes the one that has waited longest of those that have a place and sleep
+    /// for it, all that sleep, or a processor's number, minus 1.
     pub(crate) fn kick(&self, word: *const AtomicU32, who: u64) {
         fence(Ordering::SeqCst);
         let processors = self.seats.get().map_or(&[][..], |seats| seats);
         let others = self.others.read().unwrap_or_else(|held| held.into_inner());
         let sleeps = |seat: &&Seat| seat.word.load(Ordering::SeqCst) == word as u64;
-        let all = || (processors.iter()).chain(others.iter().flatten().map(|seat| &**seat));
+        let seat = |index: usize| match index.checked_sub(self.processors) {
+            None => processors.get(index),
+            Some(other) => others.get(other).and_then(Option::as_deref),
+        };
         match who {
             LONGEST => {
-                if let Some(seat) = longest(all().filter(sleeps)) {
+                let places = self.places();
+                let mut waiting = places.iter().filter(|place| place.word == word as u64);
+                if let Some(seat) = waiting.find_map(|place| seat(place.index).filter(sleeps)) {
                     seat.wake();
                 }
             }
-            ALL => all().filter(sleeps).for_each(Seat::wake),
+            ALL => (processors.iter())
+                .chain(others.iter().flatten().map(|seat| &**seat))
+                .filter(sleeps)
+                .for_each(Seat::wake),
             one => {
-                let index = one as usize - 1;
-                let seat = match index.checked_sub(self.processors) {
-                    None => processors.get(index),
-                    Some(other) => others.get(other).and_then(Option::as_deref),
-                };
-                if let Some(seat) = seat.filter(sleeps) {
+                if let Some(seat) = seat(one as usize - 1).filter(sleeps) {
                     seat.wake();
                 }
             }
@@ -343,6 +374,82 @@ const LOOKS: u32 = if cfg!(target_arch = "aarch64") {
     128
 };
 
+fn put(word: &AtomicU32, old: u32, new: u32) -> bool {
+    word.compare_exchange(old, new, Ordering::SeqCst, Ordering::SeqCst)
+        .is_ok()
+}
+
+impl Seats {
+    /// Whoever has the number `me` takes the lock that `word` is, as the kernel's
+    /// `hosted_spin_lock_slow()` does. `sleep` is its sleep while the word has a value, for an owner.
+    fn take(&self, word: &AtomicU32, me: u32, mut sleep: impl FnMut(u32, u64)) {
+        let (mut place, mut looks) = (false, 0);
+        loop {
+            let seen = word.load(Ordering::SeqCst);
+            let owner = seen & OWNER;
+            if place && owner == me {
+                return self.settle(word, me, true);
+            }
+            if owner == 0 {
+                let sleeps = if place { SLEEPS } else { seen & SLEEPS };
+                if !put(word, seen, me | sleeps) {
+                    continue;
+                }
+                if sleeps != 0 {
+                    self.settle(word, me, false);
+                }
+                return;
+            }
+            debug_assert!(owner != me, "the thread has the lock already");
+            if seen & SLEEPS == 0 {
+                if !place && looks < LOOKS {
+                    looks += 1;
+                    std::hint::spin_loop();
+                } else {
+                    word.fetch_or(SLEEPS, Ordering::SeqCst);
+                }
+                continue;
+            }
+            sleep(seen, u64::from(owner));
+            place = true;
+        }
+    }
+
+    /// Who has the number `me` has the lock, and its word says that somebody waits, as the kernel's
+    /// `settle()` has it: one that was not `given` the lock makes the one that has waited longest the
+    /// next, and when nobody waits the word says so.
+    fn settle(&self, word: &AtomicU32, me: u32, given: bool) {
+        let index = me as usize - 1;
+        let next = self.got(index, word);
+        if next != 0 {
+            if !given {
+                put(word, me | SLEEPS, me | SLEEPS | next << NEXT);
+            }
+            return;
+        }
+        put(word, me | SLEEPS, me);
+        // One that got its place since may have said so before the word was changed here.
+        if self.got(index, word) != 0 {
+            word.fetch_or(SLEEPS, Ordering::SeqCst);
+        }
+    }
+
+    /// Lets go of it, as `hosted_spin_unlock_slow()` does.
+    fn let_go(&self, word: &AtomicU32, me: u32) {
+        loop {
+            let had = word.load(Ordering::SeqCst);
+            debug_assert_eq!(had & OWNER, me);
+            let next = had >> NEXT;
+            if put(word, had, next | had & SLEEPS) {
+                if had & !OWNER != 0 {
+                    self.kick(word, u64::from(next));
+                }
+                return;
+            }
+        }
+    }
+}
+
 /// The number of a thread that is no processor's ([`Seats::other`]).
 pub(crate) struct Other<'a> {
     seats: &'a Seats,
@@ -351,60 +458,16 @@ pub(crate) struct Other<'a> {
 }
 
 impl Other<'_> {
-    fn put(word: &AtomicU32, old: u32, new: u32) -> bool {
-        word.compare_exchange(old, new, Ordering::SeqCst, Ordering::SeqCst)
-            .is_ok()
-    }
-
-    /// Takes the lock that `word` is, as the kernel's `hosted_spin_lock_slow()` does.
     fn take(&self, word: &AtomicU32) {
-        let me = self.number;
-        let (mut next, mut slept, mut looks) = (false, false, 0);
-        loop {
-            let seen = word.load(Ordering::SeqCst);
-            let owner = seen & OWNER;
-            if next && owner == me {
-                return;
-            }
-            if owner == 0 {
-                if Self::put(word, seen, me | if slept { SLEEPS } else { 0 }) {
-                    return;
-                }
-                continue;
-            }
-            debug_assert!(owner != me, "the thread has the lock already");
-            if seen & SLEEPS == 0 && looks < LOOKS {
-                looks += 1;
-                std::hint::spin_loop();
-                continue;
-            }
-            let mut wants = seen | SLEEPS;
-            if slept && seen >> NEXT == 0 {
-                wants |= me << NEXT;
-            }
-            if wants != seen && !Self::put(word, seen, wants) {
-                continue;
-            }
-            next |= wants >> NEXT == me;
-            let index = me as usize - 1;
-            (self.seats).sleep(&self.seat, index, (word, wants), u64::from(owner), None);
-            slept = true;
-        }
+        self.seats.take(word, self.number, |value, owner| {
+            let index = self.number as usize - 1;
+            self.seats.has_place(index, word);
+            (self.seats).sleep(&self.seat, index, (word, value), owner, None);
+        });
     }
 
-    /// Lets go of it, as `hosted_spin_unlock_slow()` does.
     fn let_go(&self, word: &AtomicU32) {
-        loop {
-            let had = word.load(Ordering::SeqCst);
-            debug_assert_eq!(had & OWNER, self.number);
-            let next = had >> NEXT;
-            if Self::put(word, had, if next != 0 { next | SLEEPS } else { 0 }) {
-                if had & !OWNER != 0 {
-                    self.seats.kick(word, u64::from(next));
-                }
-                return;
-            }
-        }
+        self.seats.let_go(word, self.number);
     }
 }
 
@@ -498,56 +561,15 @@ mod tests {
         }
     }
 
-    /// The kernel's lock (asm/lock_wait.h, kernel/lock_wait.c) as it uses what is here.
-    struct Lock(AtomicU32);
+    /// A processor takes a lock, and no interrupt comes.
+    fn take(seats: &Seats, word: &AtomicU32, processor: usize) {
+        seats.take(word, processor as u32 + 1, |value, owner| {
+            seats.wait(processor, (word, value), owner, None, true);
+        });
+    }
 
-    impl Lock {
-        fn put(&self, old: u32, new: u32) -> bool {
-            (self.0)
-                .compare_exchange(old, new, Ordering::SeqCst, Ordering::SeqCst)
-                .is_ok()
-        }
-
-        fn take(&self, seats: &Seats, processor: usize) {
-            let me = processor as u32 + 1;
-            let (mut next, mut slept) = (false, false);
-            loop {
-                let seen = self.0.load(Ordering::SeqCst);
-                let owner = seen & OWNER;
-                if next && owner == me {
-                    return;
-                }
-                if owner == 0 {
-                    if self.put(seen, me | if slept { SLEEPS } else { 0 }) {
-                        return;
-                    }
-                    continue;
-                }
-                let mut wants = seen | SLEEPS;
-                if slept && seen >> 16 == 0 {
-                    wants |= me << 16;
-                }
-                if wants != seen && !self.put(seen, wants) {
-                    continue;
-                }
-                next |= wants >> 16 == me;
-                seats.wait(processor, (&self.0, wants), u64::from(owner), None);
-                slept = true;
-            }
-        }
-
-        fn let_go(&self, seats: &Seats) {
-            loop {
-                let had = self.0.load(Ordering::SeqCst);
-                let next = had >> 16;
-                if self.put(had, if next != 0 { next | SLEEPS } else { 0 }) {
-                    if had & !OWNER != 0 {
-                        seats.kick(&self.0, u64::from(next));
-                    }
-                    return;
-                }
-            }
-        }
+    fn let_go(seats: &Seats, word: &AtomicU32, processor: usize) {
+        seats.let_go(word, processor as u32 + 1);
     }
 
     #[test]
@@ -556,13 +578,13 @@ mod tests {
         let host = std::thread::available_parallelism().map_or(4, usize::from);
         let (waiters, hogs) = (4 * host, 2);
         let seats = seats(waiters + hogs);
-        let lock = Lock(AtomicU32::new(0));
+        let lock = AtomicU32::new(0);
         let (inside, left) = (AtomicUsize::new(0), AtomicUsize::new(waiters));
         let turn = |processor| {
-            lock.take(&seats, processor);
+            take(&seats, &lock, processor);
             assert_eq!(inside.fetch_add(1, Ordering::SeqCst), 0);
             inside.fetch_sub(1, Ordering::SeqCst);
-            lock.let_go(&seats);
+            let_go(&seats, &lock, processor);
         };
         std::thread::scope(|scope| {
             for waiter in 0..waiters {
@@ -581,7 +603,90 @@ mod tests {
                 });
             }
         });
-        assert_eq!(lock.0.load(Ordering::SeqCst) & OWNER, 0);
+        assert_eq!(lock.load(Ordering::SeqCst), 0);
+    }
+
+    /// Processor 0 waits for a lock that two others take again and again, and an interrupt comes to it
+    /// whenever the lock is let go of, so it is in its interrupt then and not asleep. When it looks at
+    /// the lock again, one of the others is already the next.
+    #[test]
+    fn xfr33_a_waiter_that_interrupts_keep_from_sleeping_has_a_limit_to_being_passed_by() {
+        const ENOUGH: usize = 50;
+        // The fourth has the lock first.
+        let seats = seats(4);
+        let lock = AtomicU32::new(0);
+        take(&seats, &lock, 3);
+        let pending = [const { AtomicU64::new(0) }; 3];
+        let over = AtomicBool::new(false);
+        let (entered, enters) = channel();
+        let (has, had) = channel();
+        let mut passed = 0;
+        std::thread::scope(|scope| {
+            // What ends a processor's interrupt, and what has it let go of the lock. Without these
+            // each goes on by itself.
+            let mut leave = Vec::new();
+            let mut release = Vec::new();
+            for (processor, pending) in pending.iter().enumerate() {
+                let (leaves, left) = channel::<()>();
+                let (releases, released) = channel::<()>();
+                leave.push(leaves);
+                release.push(releases);
+                let (seats, lock, over) = (&seats, &lock, &over);
+                let (entered, has) = (entered.clone(), has.clone());
+                scope.spawn(move || loop {
+                    let me = processor as u32 + 1;
+                    seats.take(lock, me, |value, owner| {
+                        seats.wait(processor, (lock, value), owner, Some(pending), true);
+                        if pending.swap(0, Ordering::SeqCst) != 0 {
+                            entered.send(processor).unwrap();
+                            let _ = left.recv();
+                        }
+                    });
+                    has.send(processor).unwrap();
+                    let _ = released.recv();
+                    seats.let_go(lock, me);
+                    if processor == 0 || over.load(Ordering::SeqCst) {
+                        return;
+                    }
+                });
+                sleeps(seats, processor, lock);
+            }
+            let interrupt = |processor: usize| {
+                pending[processor].store(1, Ordering::SeqCst);
+                seats.interrupted(processor);
+                assert_eq!(enters.recv(), Ok(processor));
+            };
+            let (mut owner, mut other) = (3, 2);
+            interrupt(0);
+            while passed < ENOUGH {
+                // The other one looks at the lock, and then processor 0 does.
+                interrupt(other);
+                for processor in [other, 0] {
+                    leave[processor].send(()).unwrap();
+                    sleeps(&seats, processor, &lock);
+                }
+                interrupt(0);
+                match release.get(owner) {
+                    Some(release) => release.send(()).unwrap(),
+                    None => let_go(&seats, &lock, owner),
+                }
+                let mut now = owner as u32 + 1;
+                while now == 0 || now == owner as u32 + 1 {
+                    std::thread::yield_now();
+                    now = lock.load(Ordering::SeqCst) & OWNER;
+                }
+                if now == 1 {
+                    break;
+                }
+                passed += 1;
+                owner = had.recv().unwrap();
+                other = 3 - owner;
+                sleeps(&seats, other, &lock);
+            }
+            over.store(true, Ordering::SeqCst);
+        });
+        // None was before it, and one may be faster.
+        assert!(passed <= 1, "it was passed by {passed} times");
     }
 
     #[test]
@@ -589,7 +694,7 @@ mod tests {
         const ROUNDS: usize = 2000;
         let processors = 3;
         let seats = seats(processors);
-        let lock = Lock(AtomicU32::new(0));
+        let lock = AtomicU32::new(0);
         // Changed by two steps, which only who has the lock may take.
         let counts = [AtomicUsize::new(0), AtomicUsize::new(0)];
         let turn = || {
@@ -602,9 +707,9 @@ mod tests {
                 let (seats, lock) = (&seats, &lock);
                 scope.spawn(move || {
                     for _ in 0..ROUNDS {
-                        lock.take(seats, processor);
+                        take(seats, lock, processor);
                         turn();
-                        lock.let_go(seats);
+                        let_go(seats, lock, processor);
                     }
                 });
             }
@@ -613,14 +718,14 @@ mod tests {
                     let mine = seats.other();
                     assert!(mine.number as usize > processors);
                     for _ in 0..ROUNDS {
-                        mine.take(&lock.0);
+                        mine.take(&lock);
                         turn();
-                        mine.let_go(&lock.0);
+                        mine.let_go(&lock);
                     }
                 });
             }
         });
-        assert_eq!(lock.0.load(Ordering::SeqCst), 0);
+        assert_eq!(lock.load(Ordering::SeqCst), 0);
         assert_eq!(counts[1].load(Ordering::Relaxed), 2 * processors * ROUNDS);
         assert!(
             seats.others.read().unwrap().is_empty(),
@@ -649,7 +754,7 @@ mod tests {
             for (processor, pending) in pending.iter().enumerate() {
                 let (seats, word, said) = (&seats, &word, said.clone());
                 scope.spawn(move || {
-                    seats.wait(processor, (word, 7), 0, Some(pending));
+                    seats.wait(processor, (word, 7), 0, Some(pending), true);
                     said.send(processor).unwrap();
                 });
                 sleeps(seats, processor, word);
@@ -658,10 +763,13 @@ mod tests {
             // an interrupt of its own. Once it is changed, one that was about to sleep, or that looks
             // again, comes back without a wake, so the order they come back in says nothing.
             let chosen = || {
-                let all = seats.seats.get().unwrap();
-                let sleeps = |seat: &&Seat| seat.word.load(Ordering::SeqCst) != 0;
-                let one = longest(all.iter().filter(sleeps)).unwrap();
-                all.iter().position(|seat| std::ptr::eq(seat, one))
+                let sleeps = |index: usize| {
+                    let seat = seats.seat(index).unwrap();
+                    seat.word.load(Ordering::SeqCst) != 0
+                };
+                let places = seats.places();
+                let mut waiting = places.iter().map(|place| place.index);
+                waiting.find(|&index| sleeps(index))
             };
             let interrupt = |processor: usize| {
                 pending[processor].store(1, Ordering::SeqCst);
@@ -680,6 +788,9 @@ mod tests {
             let mut last = [(); 2].map(|()| came.recv_timeout(PATIENCE).unwrap());
             last.sort_unstable();
             assert_eq!(last, [1, 3]);
+            // One that came back has its place until it says that it has the lock.
+            assert_eq!(seats.got(1, &word), 1);
+            assert_eq!(seats.got(0, &word), 3);
         });
     }
 
@@ -769,7 +880,7 @@ mod tests {
         std::thread::scope(|scope| {
             scope.spawn(|| {
                 while word.load(Ordering::SeqCst) != 0 {
-                    seats.wait(0, (&word, 2 | SLEEPS), 2, None);
+                    seats.wait(0, (&word, 2 | SLEEPS), 2, None, true);
                 }
                 said.send(()).unwrap();
             });
