@@ -1774,6 +1774,13 @@ jobs:
             tail -n 24 "$RUNNER_TEMP/tests.txt"
             exit 1
           fi
+          # And the blocks of its disks that say where files are.
+          if ! grep -a "hosted_let_go_blocks: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "blocks of a disk that nothing used stayed as nobody looked, or others went" >&2
+            grep -a "hosted_let_go_blocks" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
           # The pages that a journal wrote go with its commit.
           if ! grep -a "hosted_journal: PASSED" "$RUNNER_TEMP/tests.txt"; then
             echo "what a journal wrote stayed in memory, or something else went" >&2

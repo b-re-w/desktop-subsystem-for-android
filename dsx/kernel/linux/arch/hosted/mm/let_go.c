@@ -26,11 +26,14 @@
  * Android's files are the host's to keep, and its own disk is small. What it has much of is names and
  * inodes: of each file that was looked at once, for as long as it runs, since nothing here is ever so
  * short of memory that Linux would drop them. So it is started with `hosted_let_go=names`, and those
- * that nobody holds go by the same rule at each word of the host. The pages of files stay, and with
- * them the inodes that have some, and no pass comes later. A file that is looked at again is read
- * from its folder again.
+ * that nobody holds go by the same rule at each word of the host. So do the blocks of its disks that
+ * say where files are: each file system leaves those it read in the cache of its disk, and the host
+ * has them as well, in the file that the disk is. The pages of files stay, and with them the inodes
+ * that have some, and no pass comes later. A file that is looked at again is read from its folder
+ * again.
  */
 
+#include <linux/blkdev.h>
 #include <linux/dax.h>
 #include <linux/fs.h>
 #include <linux/init.h>
@@ -70,6 +73,8 @@ struct pass {
 	bool is_last;
 	/* Something may go the next time. */
 	bool kept;
+	/* How many pages went. */
+	unsigned long gone;
 };
 
 static int __init let_go_ask(char *what)
@@ -91,19 +96,13 @@ static bool was_used(struct folio *folio)
 	return true;
 }
 
+/* One that is changed, or on its way to the disk, is kept. */
 static void drop_unused(struct address_space *mapping, struct pass *pass)
 {
 	struct folio_batch batch;
 	pgoff_t next = 0;
 	unsigned int at;
 
-	/*
-	 * Only what the disk has can go. The last pass finds changes that it does not have when the
-	 * computer slept meanwhile or the disk is slow: Linux is about to write them, and does now.
-	 */
-	if (pass->is_last)
-		filemap_flush(mapping);
-	filemap_fdatawait_keep_errors(mapping);
 	folio_batch_init(&batch);
 	while (filemap_get_folios(mapping, &next, ULONG_MAX, &batch)) {
 		for (at = 0; at < folio_batch_count(&batch); at++) {
@@ -117,13 +116,29 @@ static void drop_unused(struct address_space *mapping, struct pass *pass)
 				continue;
 			}
 			/* Nor does one that is held or changed go. */
-			if (folio->mapping == mapping && !mapping_evict_folio(mapping, folio))
-				pass->kept = true;
+			if (folio->mapping == mapping) {
+				if (mapping_evict_folio(mapping, folio))
+					pass->gone++;
+				else
+					pass->kept = true;
+			}
 			folio_unlock(folio);
 		}
 		folio_batch_release(&batch);
 		cond_resched();
 	}
+}
+
+static void drop_file(struct address_space *mapping, struct pass *pass)
+{
+	/*
+	 * Only what the disk has can go. The last pass finds changes that it does not have when the
+	 * computer slept meanwhile or the disk is slow: Linux is about to write them, and does now.
+	 */
+	if (pass->is_last)
+		filemap_flush(mapping);
+	filemap_fdatawait_keep_errors(mapping);
+	drop_unused(mapping, pass);
 }
 
 /* Goes through the inodes as drop_pagecache_sb() does. */
@@ -145,7 +160,7 @@ static void drop_files(struct super_block *sb, void *pass)
 
 		/* The pages of such a file are the host's (disk.c). */
 		if (!dax_mapping(inode->i_mapping))
-			drop_unused(inode->i_mapping, pass);
+			drop_file(inode->i_mapping, pass);
 		/* The one held keeps the place in the list. */
 		iput(last);
 		last = inode;
@@ -217,15 +232,26 @@ static void drop_names_of(struct super_block *sb, void *gone)
 	}
 }
 
+/* What a file system read of its disk to find files. A block that it holds or changed stays. */
+static void drop_blocks(struct super_block *sb, void *pass)
+{
+	if (sb->s_bdev)
+		drop_unused(sb->s_bdev->bd_mapping, pass);
+}
+
 static void drop_only_names(void)
 {
 	unsigned long gone = 0, inodes = 0;
+	struct pass pass = {};
 	u64 start = ktime_get_ns();
 
 	iterate_supers(drop_names_of, &gone);
 	iterate_supers(drop_inodes, &inodes);
-	pr_info("hosted_let_go: nobody looks: dropped %lu names and %lu inodes nothing used, in %llu us\n",
-		gone, inodes, (ktime_get_ns() - start) / NSEC_PER_USEC);
+	/* A processor's lists hold the blocks that it looked for last, and pages that just came. */
+	lru_add_drain_all();
+	iterate_supers(drop_blocks, &pass);
+	pr_info("hosted_let_go: nobody looks: dropped %lu names, %lu inodes and %lu pages of disks' blocks nothing used, in %llu us\n",
+		gone, inodes, pass.gone, (ktime_get_ns() - start) / NSEC_PER_USEC);
 	/* The pages they were in are free now. */
 	hosted_small_let_go();
 }
