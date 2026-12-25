@@ -35,6 +35,7 @@
 #include <asm/hw_breakpoint.h>
 #include <asm/inside.h>
 #include <asm/processor.h>
+#include <asm/queue.h>
 #include <asm/sections.h>
 #include <asm/stack.h>
 #include <asm/syscall.h>
@@ -321,6 +322,9 @@ asmlinkage __visible struct hosted_door *hosted_inside_touch(struct pt_regs *at,
 	local_irq_enable();
 	if (read_thread_flags() & WATCHED)
 		hosted_go_outside();
+	/* What another thread queued may be all there is to it. The process has that first. */
+	if (hosted_queue_waits(current->mm))
+		return ends(at);
 	hosted_guest_memory(regs, address, code & FAULT_WRITE ? HOSTED_ACCESS_WRITE :
 					   code & FAULT_FETCH ? HOSTED_ACCESS_EXECUTE :
 								HOSTED_ACCESS_READ);

@@ -107,4 +107,12 @@ bool hosted_queue_read_only(struct mm_struct *mm, unsigned long guest, unsigned 
 	return done;
 }
 
+bool hosted_queue_waits(struct mm_struct *mm)
+{
+	const struct hosted_queue *queue = (const struct hosted_queue *)mm->context.queue;
+
+	return hosted_is_inside() && READ_ONCE(queue->open) &&
+	       READ_ONCE(queue->applied) != READ_ONCE(queue->written);
+}
+
 #endif

@@ -709,6 +709,13 @@ bool hosted_page_unused(struct mm_struct *mm, unsigned long address)
 	return pmd && unused(entry_of(pmd, address));
 }
 
+bool hosted_page_none(struct mm_struct *mm, unsigned long address)
+{
+	pmd_t *pmd = table_of(mm, address);
+
+	return !pmd || pte_none(entry_of(pmd, address));
+}
+
 #ifdef CONFIG_HOSTED_TEST_SPENT
 pte_t hosted_page_entry(struct mm_struct *mm, unsigned long address)
 {
