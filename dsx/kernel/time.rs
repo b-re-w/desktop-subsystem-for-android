@@ -32,6 +32,8 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use crate::lock_wait::Seats;
+
 #[cfg_attr(windows, path = "time.mingw.rs")]
 #[cfg_attr(unix, path = "time.posix.rs")]
 mod host;
@@ -46,7 +48,7 @@ const INTERRUPT_TIMER: u64 = 1;
 /// processor busy with little else and is never ended, as the processor goes on in between. And one
 /// that the user suspended, or holds in a debugger, is ended when a processor waits for it, and only
 /// then: all of Android stands still until it answers.
-const LONG: Duration = Duration::from_secs(21);
+pub(crate) const LONG: Duration = Duration::from_secs(21);
 
 thread_local! {
     /// The processor of the kernel this host thread is. 0 until it is told otherwise.
@@ -123,6 +125,8 @@ pub(crate) struct Shared {
     /// An interrupt waits for the processor of the same number.
     raised: Box<[Condvar]>,
     noted: Box<[Noted]>,
+    /// Where processors sleep for each other's locks.
+    locks: Seats,
 }
 
 impl Shared {
@@ -138,6 +142,7 @@ impl Shared {
             changed: host::Alarm::new()?,
             raised: (0..processors).map(|_| Condvar::new()).collect(),
             noted: (0..processors).map(|_| Noted(AtomicU64::new(0))).collect(),
+            locks: Seats::new(processors, host::awake, crate::start::end_holder),
         })
     }
 
@@ -161,6 +166,11 @@ impl Shared {
         &self.noted[processor].0
     }
 
+    /// Where the kernel's processors sleep for each other's locks.
+    pub(crate) fn locks(&self) -> &Seats {
+        &self.locks
+    }
+
     /// How many processors the kernel may have.
     pub(crate) fn processors(&self) -> usize {
         self.pending.len()
@@ -180,6 +190,7 @@ impl Shared {
             pending.fetch_or(interrupts, Ordering::AcqRel);
             raised.notify_all();
         }
+        self.locks.interrupted(processor);
         crate::start::interrupted(processor);
     }
 
@@ -226,6 +237,7 @@ impl Shared {
             asked.went_off[processor] = WentOff::At(awake);
             self.pending[processor].fetch_or(INTERRUPT_TIMER, Ordering::AcqRel);
             self.raised[processor].notify_all();
+            self.locks.interrupted(processor);
             // The processor may be waiting for a thread of a guest process whose code runs.
             crate::start::interrupted(processor);
         }
@@ -276,6 +288,7 @@ impl Shared {
                     drop(asked);
                     let interrupts = self.pending[processor].load(Ordering::Acquire);
                     crate::start::stands_still(processor, waits, interrupts, LONG);
+                    self.locks.interrupted(processor);
                     asked = self.asked();
                 }
                 Next::End(_, waits) => {

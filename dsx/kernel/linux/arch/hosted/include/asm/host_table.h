@@ -1135,6 +1135,23 @@ struct hosted_host {
 	 * the user alone (socket_user) does not tell them apart. The kernel calls it before socket_listen.
 	 */
 	void (*socket_program)(unsigned long place, const char *group, unsigned long group_length, const char *program, unsigned long length);
+	/*
+	 * The kernel's processor that calls sleeps for as long as the word at `word` has `value`: a lock that
+	 * the processor `holder`, plus 1, has, and 0 when it is not known which. It may return before, and does
+	 * for an interrupt, when `interrupts` says that the processor takes them. The host has a holder run
+	 * that is in a guest process and that the host keeps from it.
+	 */
+	void (*lock_wait)(const unsigned int *word, unsigned int value, unsigned long holder, unsigned long interrupts);
+	/*
+	 * Wakes who sleeps for the word at `word` (lock_wait), which was changed: the one that has slept longest
+	 * for `who` 0, all of them for ~0, and else the processor `who`, minus 1.
+	 */
+	void (*lock_kick)(const unsigned int *word, unsigned long who);
+	/*
+	 * The kernel's processor that calls waits awake for something, and cannot say of whom. The host has all
+	 * those run that are in guest processes and that the host keeps from it, and may run them first.
+	 */
+	void (*lock_spun)(void);
 };
 
 #endif
