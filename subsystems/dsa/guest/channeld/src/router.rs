@@ -283,8 +283,6 @@ struct State {
     /// The host's last `DisplaySize`, for a hwcomposer that restarts: it starts at the size
     /// Android booted with, and grows to this one again.
     display_size_frame: Option<Vec<u8>>,
-    /// The host said it is short of memory.
-    host_memory_low: bool,
     next_id: u64,
     /// Android has finished booting.
     boot_completed: bool,
@@ -1052,11 +1050,6 @@ impl Router {
             .count()
     }
 
-    /// Whether the host last said it is short of memory.
-    pub fn host_memory_low(&self) -> bool {
-        self.lock().host_memory_low
-    }
-
     /// Passes a frame from the host to every listener.
     pub fn from_host(&self, frame: &[u8]) {
         let body = dsa_protocol::decode(frame).ok().and_then(|e| e.body);
@@ -1145,9 +1138,6 @@ impl Router {
             Some(Body::DisplaySize(_)) => state.display_size_frame = Some(frame.to_vec()),
             Some(Body::ScreenState(screen)) => {
                 state.screen_off = !screen.on;
-            }
-            Some(Body::HostMemory(memory)) => {
-                state.host_memory_low = memory.low;
             }
             Some(Body::PowerState(_)) => state.power_state = Some(frame.to_vec()),
             Some(
@@ -1251,7 +1241,6 @@ impl Router {
         // The host takes the screen to be on when it connects, and says so if not; it says
         // again if it is short of memory.
         state.screen_off = false;
-        state.host_memory_low = false;
         // It says again which task windows it shows.
         state.shown_tasks = None;
         // It says again what its renderer waits for, if anything: what the last one waited for

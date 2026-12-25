@@ -60,42 +60,23 @@ class ImageLayoutTests(unittest.TestCase):
         self.assertIn("const val MAX_CACHED_PROCESSES = 8", closed)
 
     def test_nfr2_channeld_keeps_only_the_capabilities_it_still_uses(self):
-        # The pageout to zram was the daemon's only use of SYS_NICE and of a write to an app's
-        # cgroup files; with it gone neither init nor the policy gives them.
+        # The pageout to zram was the daemon's only use of SYS_NICE; its reports of a VM's memory
+        # were the only use of SYS_RESOURCE (the stall trigger), of DAC_OVERRIDE (the watches on
+        # the apps' groups) and of the groups themselves. Neither init nor the policy gives them.
         here = Path(__file__).parent
         cil = (here / "sepolicy" / "channeld.cil").read_text()
         rules = re.sub(r";[^\n]*", "", cil)
-        self.assertNotIn("sys_nice", rules)
+        for gone in ["sys_nice", "sys_resource", "dac_override"]:
+            self.assertNotRegex(rules, rf"\(allow dsa_channeld self \(capability \([^)]*\b{gone}\b")
         # Nor does it trim or read the disk itself: the kernel asks the host for /data's space.
         self.assertNotRegex(rules, r"\(allow dsa_channeld self \(capability \([^)]*\bsys_admin\b")
         self.assertNotIn("(allow dsa_channeld userdata_block_device", rules)
         self.assertNotIn("(allow dsa_channeld metadata_file", rules)
-        self.assertNotRegex(rules, r"\(allow dsa_channeld cgroup_v2 \(file \([^)]*\bwrite\b")
-        self.assertNotIn("dac_override_allowed", rules)
+        self.assertNotIn("(allow dsa_channeld cgroup_v2", rules)
+        self.assertNotIn("(allow dsa_channeld proc_pressure_mem", rules)
         rc = (here / "dsa-channeld.rc").read_text()
         service = rc[rc.index("service dsa_channeld"):rc.index("on property:sys.boot_completed=1")]
-        self.assertIn("capabilities SYS_PTRACE SYS_RESOURCE DAC_OVERRIDE\n", service)
-
-    def test_nfr2_channeld_watches_an_app_group_before_libprocessgroup_hands_it_over(self):
-        # libprocessgroup makes each uid_<uid> and pid_<pid> group as root and gives it its owner
-        # and mode after the mkdir, which the kernel already reported. On Image test 48232230512
-        # (Android 17) the daemon's watch landed in between and the folder's mode refused it
-        # ("cannot watch .../uid_10037: Permission denied") with no SELinux denial. So the watch
-        # is added with CAP_DAC_OVERRIDE in effect, which init gives the daemon and the policy
-        # lets it use, on Android 16 and 17 alike (one rc file and one policy file for both).
-        here = Path(__file__).parent
-        cil = (here / "sepolicy" / "channeld.cil").read_text()
-        self.assertRegex(cil, r"\(allow dsa_channeld self \(capability \([^)]*\bdac_override\b")
-        self.assertRegex(cil, r"\(allow dsa_channeld cgroup_v2 \(dir \([^)]*\bwatch\b")
-        self.assertRegex(cil, r"\(allow dsa_channeld cgroup_v2 \(file \([^)]*\bwatch\b")
-        rc = (here / "dsa-channeld.rc").read_text()
-        service = rc[rc.index("service dsa_channeld"):rc.index("on property:sys.boot_completed=1")]
-        self.assertIn(" DAC_OVERRIDE\n", service)
-        source = (here.parent / "channeld" / "src" / "app_cgroups.rs").read_text()
-        add = source[source.index("fn add(&self, path: &Path, mask: u32)"):]
-        add = add[:add.index("\n        }\n")]
-        self.assertIn("with_capability(CAP_DAC_OVERRIDE", add)
-        self.assertIn("inotify_add_watch", add)
+        self.assertIn("capabilities SYS_PTRACE\n", service)
 
     def test_nfr2_the_kernel_process_turns_the_base_device_zram_off_whenever_it_is_set(self):
         # init.cutf_cvm.rc runs swapon_all once the boot completes while
@@ -401,33 +382,7 @@ class ImageLayoutTests(unittest.TestCase):
         "/proc/bootconfig": [("proc_bootconfig", "file")],
         "/sys/fs/pstore": [("pstorefs", "dir"), ("pstorefs", "file")],
         "/proc/meminfo": [("proc_meminfo", "file")],
-        # Read, and written with the stall trigger the pressure reports wait on.
-        "/proc/pressure/memory": [("proc_pressure_mem", "file"), ("proc_pressure_mem", "file", "write")],
         "/proc/vmstat": [("proc_vmstat", "file")],
-        # The apps' cgroup v2 groups, whose folders are listed and watched, each process group's
-        # cgroup.events, which is watched (app_cgroups.rs). /sys and /sys/fs are sysfs.
-        "/sys/fs/cgroup": [
-            ("sysfs", "dir"),
-            ("cgroup_v2", "dir"),
-            ("cgroup_v2", "dir", "read"),
-            ("cgroup_v2", "dir", "open"),
-            ("cgroup_v2", "dir", "watch"),
-            ("cgroup_v2", "file", "watch"),
-        ],
-        "/sys/fs/cgroup/apps": [
-            ("cgroup_v2", "dir"),
-            ("cgroup_v2", "dir", "read"),
-            ("cgroup_v2", "dir", "open"),
-            ("cgroup_v2", "dir", "watch"),
-            ("cgroup_v2", "file", "watch"),
-        ],
-        "/sys/fs/cgroup/system": [
-            ("cgroup_v2", "dir"),
-            ("cgroup_v2", "dir", "read"),
-            ("cgroup_v2", "dir", "open"),
-            ("cgroup_v2", "dir", "watch"),
-            ("cgroup_v2", "file", "watch"),
-        ],
         # The process listing, the owner of each process's entry (an app's or not), and each
         # app process's /proc/<pid>/cmdline.
         "/proc": [("proc", "dir"), ("appdomain", "dir"), ("appdomain", "dir", "getattr"), ("appdomain", "file")],
@@ -553,51 +508,13 @@ class ImageLayoutTests(unittest.TestCase):
                     found += 1
                     for target, cls, *asked in paths[path]:
                         perm = asked[0] if asked else "search" if cls == "dir" else "read"
-                        # inotify_add_watch asks read of what it watches as well as watch: with
-                        # watch alone, every cgroup.events watch was refused on Development
-                        # build 85 and no freeze, thaw or emptied group was heard.
-                        for perm in [perm, "read"] if perm == "watch" else [perm]:
-                            self.assertRegex(
-                                policy,
-                                rf"\(allow\s+{domain}\s+{target}\s+\(\s*{cls}\s+\([^)]*\b{perm}\b",
-                                f"{where}, but sepolicy/{policy_file} does not let {domain} "
-                                f"{perm} {target} ({cls})",
-                            )
-        self.assertGreaterEqual(found, 5, "the scan found none of the daemon's kernel reads")
-
-    # What the Android 16 and 17 platform policies say of the stall file the daemon arms its
-    # trigger on: the types, which AOSP's public/file.te declares, and their labels, from its
-    # private/genfs_contexts (system/sepolicy at the commits framework-lock.json pins, 43e4494a
-    # for 16 and e066568e for 17). Both releases carry the same lines.
-    PRESSURE_POLICY_BY_ANDROID = {
-        release: "(type proc_pressure_io)\n(type proc_pressure_mem)\n"
-                 '(genfscon proc "/pressure/io" (u object_r proc_pressure_io ((s0) (s0))))\n'
-                 '(genfscon proc "/pressure/memory" (u object_r proc_pressure_mem ((s0) (s0))))\n'
-        for release in ("16", "17")
-    }
-
-    def test_nfr3_the_daemon_may_arm_its_stall_triggers_on_every_android_release(self):
-        # The pressure reports sleep on a memory stall trigger. A rule naming a type a release does not declare stops that release's policy compiling,
-        # and a type other than the one the release labels the file with is refused at the open.
-        here = Path(__file__).parent
-        supported = json.loads((here.parents[1] / "android-versions.json").read_text())
-        self.assertEqual(sorted(self.PRESSURE_POLICY_BY_ANDROID),
-                         sorted(str(m) for m in supported["supported_majors"]),
-                         "give every supported Android release its labels here")
-        policy = self._daemon_policy(here)
-        for release, platform in self.PRESSURE_POLICY_BY_ANDROID.items():
-            for path in ("/proc/pressure/memory",):
-                with self.subTest(android=release, path=path):
-                    label = make_image.genfs_label(platform, "proc", path[len("/proc"):])
-                    self.assertIsNotNone(label)
-                    self.assertIn(f"(type {label})", platform)
-                    self.assertEqual({target for target, *_ in self.CHANNELD_KERNEL_PATHS[path]}, {label})
-                    for perm in ("open", "read", "write"):
                         self.assertRegex(
                             policy,
-                            rf"\(allow\s+dsa_channeld\s+{label}\s+\(\s*file\s+\([^)]*\b{perm}\b",
-                            f"Android {release}: dsa_channeld may not {perm} {path} ({label})",
+                            rf"\(allow\s+{domain}\s+{target}\s+\(\s*{cls}\s+\([^)]*\b{perm}\b",
+                            f"{where}, but sepolicy/{policy_file} does not let {domain} "
+                            f"{perm} {target} ({cls})",
                         )
+        self.assertGreaterEqual(found, 5, "the scan found none of the daemon's kernel reads")
 
     # Every folder on the way down to a place on /data the daemon uses, with the label the
     # Android 16 and 17 file_contexts give it. /data/media is media_userdir_file, not the

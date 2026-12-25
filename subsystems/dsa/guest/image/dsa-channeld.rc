@@ -8,13 +8,8 @@ service dsa_channeld /vendor/bin/dsa-channeld
     # daemon makes the host's game controllers gamepads.
     group system readproc uhid
     # SYS_PTRACE: the daemon reads the smaps of another user's process for the memory report.
-    # SYS_RESOURCE: the kernel takes the pressure reports' stall trigger as a privileged one only
-    # with it in effect. DAC_OVERRIDE: the daemon watches each app's group and its
-    # cgroup.events as the group appears, which is before libprocessgroup gives the new folder its owner and mode, while it is root's alone. The
-    # daemon takes the capability out of effect when it starts and puts it in effect only around
-    # each of those watches. The user is system, not root, so init raises these in the ambient
-    # set for the exec.
-    capabilities SYS_PTRACE SYS_RESOURCE DAC_OVERRIDE
+    # The user is system, not root, so init raises it in the ambient set for the exec.
+    capabilities SYS_PTRACE
     stdio_to_kmsg
     # Every pointer event passes through here on its way to the agent; it must not wait
     # behind apps. Only the framework's display and input threads go ahead of it.

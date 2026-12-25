@@ -97,7 +97,7 @@
 (allow dsa_channeld powerctl_prop (property_service (set)))
 (allow dsa_channeld powerctl_prop (file (read open getattr map)))
 
-; The daemon reads how the guest uses its memory for its reports to the host, and sets the
+; The daemon reads /proc/meminfo for the diagnostics the host asks for, and sets the
 ; memory report's property (vendor.dsa.memory.report; its type, dsa_memory_prop, is in
 ; memory.cil), which has init's vendor script run the report (dsa-channeld.rc).
 (allow dsa_channeld proc_meminfo (file (read open getattr)))
@@ -119,39 +119,6 @@
 (allow dsa_channeld sysfs_loop (dir (search getattr)))
 (allow dsa_channeld sysfs_loop (file (read open getattr)))
 
-; The pressure reports to the host read the kernel's pressure stall information.
-(allow dsa_channeld proc_pressure_mem (file (read open getattr)))
-;
-; The pressure reports to the host wait on the kernel instead of sampling: the daemon writes a
-; stall trigger ("some 50000 1000000") to /proc/pressure/memory and polls it for POLLPRI, as
-; lmkd does. init makes the file system's and writable by its group (init.rc), and the daemon
-; runs as system.
-(allow dsa_channeld proc_pressure_mem (file (write)))
-;
-; The pressure reports learn that an app's process started,
-; exited, froze or thawed from the cgroup v2 groups Android makes for each
-; (/sys/fs/cgroup[/apps|/system]/uid_<uid>/pid_<pid>): the daemon lists the uid folders and
-; watches them, and each process group's cgroup.events, with inotify. Reads and watches only;
-; it writes nothing there. inotify_add_watch asks read of what it watches
-; as well as watch (the kernel checks a watch as a read of the file), so without read every
-; cgroup.events watch was refused ("Permission denied"), no freeze, thaw or emptied group was
-; heard. The daemon never
-; opens cgroup.events: read is for the watch. Every file of the hierarchy is cgroup_v2, so the
-; read cannot be given to cgroup.events alone. The kernel reports a group at its mkdir, before
-; libprocessgroup gives the folder its owner and mode, so the daemon adds each watch with
-; dac_override in effect (below); SELinux still asks read and watch of the folder and the file.
-(allow dsa_channeld cgroup_v2 (dir (search read open getattr watch)))
-(allow dsa_channeld cgroup_v2 (file (getattr watch read)))
-;
-; The daemon (the system user) adds each watch on a group root made with dac_override, which
-; init gives it (dsa-channeld.rc) and which it holds in effect only around adding a watch.
-; Android's source policy lets only dac_override_allowed domains use dac_override, but that
-; attribute appears only in neverallow rules, which the built plat_sepolicy.cil leaves out, so
-; the shipped policy does not declare it and naming it here would stop the policy from
-; compiling. The image compiles and loads the policy without neverallow checks, so the grant
-; below is all the daemon needs.
-(allow dsa_channeld self (capability (dac_override)))
-;
 ; The memory report carries /proc/vmstat.
 (allow dsa_channeld proc_vmstat (file (read open getattr)))
 ;
@@ -163,9 +130,9 @@
 (allow dsa_channeld appdomain (dir (search getattr)))
 (allow dsa_channeld appdomain (file (read open getattr)))
 ;
-; sys_ptrace reads the smaps of a process of another user, and sys_resource is what growing
-; /data online asks for (below). init gives the daemon both (dsa-channeld.rc).
-(allow dsa_channeld self (capability (sys_ptrace sys_resource)))
+; sys_ptrace reads the smaps of a process of another user. init gives it to the daemon
+; (dsa-channeld.rc).
+(allow dsa_channeld self (capability (sys_ptrace)))
 ;
 ; The agent's memory report lists the processes with the largest PSS, and the daemon fills in
 ; how much of each is the system disk mapped in place (DAX), from /proc/<pid>/smaps and its own

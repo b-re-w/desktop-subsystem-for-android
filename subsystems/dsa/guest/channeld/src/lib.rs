@@ -16,8 +16,6 @@
 //! the Google apps; [`image_store`] reads and removes the image of either that an older host
 //! left on the user's disk, which the host moves onto its add-on disk.
 //! [`gamepad`] makes the host's game controllers gamepad devices of the guest.
-//! [`pressure`] tells the host how much memory the guest has and when it runs short, and
-//! [`app_cgroups`] when an app's processes exit.
 //! [`data_template`] lays a small ext4 on a new `/data`, and [`data_fill`] grows it to its partition.
 //! [`logbridge`] sends the guest's log on the log port, only while the host asks for it, and
 //! the guest's diagnostics; [`logd`] reads logd for it.
@@ -36,7 +34,6 @@ pub mod adb_key;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub mod adb_link;
 pub mod aidl;
-pub mod app_cgroups;
 pub mod arm_translation;
 #[cfg(target_os = "android")]
 pub mod binder;
@@ -61,7 +58,6 @@ pub mod logd;
 pub mod loop_devices;
 pub mod memory_report;
 pub mod page_cache_files;
-pub mod pressure;
 pub mod router;
 pub mod share_mount;
 pub mod smaps;

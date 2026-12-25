@@ -583,48 +583,6 @@ mod daemon {
     #[cfg(not(target_os = "android"))]
     fn install_host_certificates(_certificates: &dsa_protocol::control::HostCertificates) {}
 
-    /// Tells the host how much memory the guest has, so it can add memory before the guest
-    /// runs out and take it back once the guest no longer needs it (see `pressure`): woken by
-    /// the kernel's stall trigger and by app processes exiting, and otherwise asleep. While the
-    /// guest dozes with no app window open, the host also takes a report of memory given back as
-    /// the guest having settled, and empties the VM's working set of what it touched meanwhile.
-    fn report_memory_pressure(router: Arc<Router>) {
-        use dsa_guest_channeld::app_cgroups::system::AppCgroups;
-        use dsa_guest_channeld::pressure::system::{arm_stall_trigger, report};
-        let trigger = match arm_stall_trigger() {
-            Ok((trigger, armed)) => {
-                say!("memory pressure: the kernel wakes the daemon on a stall ({armed} on /proc/pressure/memory)");
-                Some(trigger)
-            }
-            // DSA's kernel has them, so this is an image built wrong.
-            Err(error) => {
-                say!(
-                    "WARNING: memory pressure: cannot arm a stall trigger on \
-                     /proc/pressure/memory ({error}): the host does not hear that the guest is \
-                     short of memory, only what it gave back"
-                );
-                None
-            }
-        };
-        let exits = match AppCgroups::open() {
-            Ok(mut cgroups) => {
-                for why in cgroups.take_failures() {
-                    say!("{why}: memory freed when that app's processes exit is reported at the next stall");
-                }
-                Some(cgroups)
-            }
-            Err(error) => {
-                say!(
-                    "cannot watch the apps' cgroups ({error}): memory freed when an app's \
-                     processes exit is reported at the next stall"
-                );
-                None
-            }
-        };
-        report(&router, trigger, exits);
-        say!("WARNING: memory pressure: the wait for the guest's memory to change failed: it is no longer reported to the host");
-    }
-
     /// This process's user, groups and SELinux context, as the kernel reports them, for a
     /// message about a file it could not read.
     fn who_am_i() -> String {
@@ -771,15 +729,6 @@ mod daemon {
                 return 2;
             }
         };
-        // init gives the daemon CAP_DAC_OVERRIDE for the apps' cgroups alone: the cgroup watches
-        // reach a group libprocessgroup has made but not yet handed to its owner. It is taken out
-        // of effect here, before any thread starts, so no thread reaches past a file's mode;
-        // those calls put it in effect only around each one.
-        if let Err(error) = dsa_guest_channeld::app_cgroups::system::lower_capability(
-            dsa_guest_channeld::app_cgroups::system::CAP_DAC_OVERRIDE,
-        ) {
-            say!("cannot take CAP_DAC_OVERRIDE out of effect: {error}");
-        }
         let secret = match std::fs::read_to_string(&bootconfig) {
             Ok(text) => match secret_from_bootconfig(&text) {
                 Some(secret) => secret,
@@ -930,10 +879,6 @@ mod daemon {
             });
         }
         serve_clients(&router);
-        {
-            let router = Arc::clone(&router);
-            thread::spawn(move || report_memory_pressure(router));
-        }
         {
             let router = Arc::clone(&router);
             thread::spawn(move || watch_boot(router));
