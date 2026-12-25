@@ -876,6 +876,7 @@ bool hosted_space_given(struct vm_area_struct *vma, unsigned long address)
 
 static void check_file_pages(struct vm_area_struct *vma, unsigned long address, pte_t *ptep,
 			     unsigned int count);
+static void entering(struct mm_struct *mm, unsigned long start, unsigned long end);
 
 #ifdef CONFIG_TRANSPARENT_HUGEPAGE
 void update_mmu_cache_pmd(struct vm_area_struct *vma, unsigned long address, pmd_t *pmdp)
@@ -884,7 +885,7 @@ void update_mmu_cache_pmd(struct vm_area_struct *vma, unsigned long address, pmd
 
 	check_file_pages(vma, address & PMD_MASK, &first, 1);
 	hosted_code_mapped_pmd(vma, pmdp);
-	hosted_space_sync(vma->vm_mm, address & PMD_MASK, (address & PMD_MASK) + PMD_SIZE);
+	entering(vma->vm_mm, address & PMD_MASK, (address & PMD_MASK) + PMD_SIZE);
 }
 #endif
 
@@ -933,20 +934,25 @@ static void entered(struct mm_struct *mm, unsigned long start, unsigned long end
 		thread->touched_told = true;
 }
 
-void update_mmu_cache_range(struct vm_fault *fault, struct vm_area_struct *vma,
-			    unsigned long address, pte_t *ptep, unsigned int count)
+/* As entered(), for one who holds the lock of the table: a fault tells once it is free. */
+static void entering(struct mm_struct *mm, unsigned long start, unsigned long end)
 {
 	struct hosted_mapped *mapped = current->thread.mapped;
-	unsigned long end = address + ((unsigned long)count << PAGE_SHIFT);
 
-	check_file_pages(vma, address, ptep, count);
-	hosted_code_mapped(vma, ptep, count);
 	if (mapped) {
-		mapped->start = min(mapped->start, address);
+		mapped->start = min(mapped->start, start);
 		mapped->end = max(mapped->end, end);
 		return;
 	}
-	entered(vma->vm_mm, address, end);
+	entered(mm, start, end);
+}
+
+void update_mmu_cache_range(struct vm_fault *fault, struct vm_area_struct *vma,
+			    unsigned long address, pte_t *ptep, unsigned int count)
+{
+	check_file_pages(vma, address, ptep, count);
+	hosted_code_mapped(vma, ptep, count);
+	entering(vma->vm_mm, address, address + ((unsigned long)count << PAGE_SHIFT));
 }
 
 /*
