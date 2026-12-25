@@ -412,7 +412,10 @@ impl AndroidClient for HostApiClient {
         let followed = types::AppShortcutsFollowed {
             package_name: package.to_owned(),
         };
-        match self.exchange(request::Body::AppShortcutsFollowed(followed), self.timeout())? {
+        match self.exchange(
+            request::Body::AppShortcutsFollowed(followed),
+            self.timeout(),
+        )? {
             response::Body::Done(_) => Ok(()),
             _ => Err(ClientError::Malformed(
                 "expected the earlier programs to be gone".into(),
