@@ -64,12 +64,13 @@
 //! copy of it:
 //!
 //! - **The descriptor table** is the guest's kernel's: it gives every number, as Linux does.
-//!   The host process holds a host descriptor at the same number only for a descriptor the
-//!   guest's kernel passed, and the guest's kernel is the one that puts it there
-//!   ([`crate::Reply::TakeDescriptor`]) and closes it, on the process's own thread, before the
-//!   thread runs code again. The host's own descriptors of the process sit above every number
-//!   a descriptor may pass at ([`DESCRIPTORS`], or fewer where the host allows the process
-//!   fewer descriptors): a descriptor of the guest's above them stays the guest kernel's alone.
+//!   The host process holds a host descriptor for one of the guest's only when the guest's kernel
+//!   passed it, always so many numbers after the guest's (`guests_from` of the trap), and the
+//!   guest's kernel is the one that puts it there ([`crate::Reply::TakeDescriptor`]) and closes it,
+//!   on the process's own thread, before the thread runs code again. The numbers below are the
+//!   process's own, where the host's kernel puts every new descriptor. As many may pass as there
+//!   are of those ([`DESCRIPTORS`], or fewer where the host allows the process fewer descriptors):
+//!   one of the guest's beyond them stays the guest kernel's alone.
 //! - **The position in a file** is the guest's kernel's. So a regular file passes only for the
 //!   calls that name where they read or write ([`READ_AT`], [`WRITE_AT`]), and `lseek` never
 //!   passes.
@@ -690,8 +691,8 @@ pub const CHANNEL_LEN: usize = if cfg!(feature = "counts") { 8192 } else { 4096 
 pub const HOST_THREAD_PAGES: u64 = 64;
 
 /// How many descriptors, from 0, may pass: the table has rights for these. On a host that lets
-/// a process have fewer than twice as many, the lower half of what it allows may pass, and the
-/// host process's own descriptors are in the upper half.
+/// a process have fewer than twice as many, half of what it allows may pass, and the other half is
+/// the host process's own.
 pub const DESCRIPTORS: u64 = 1 << 16;
 
 /// How many `ioctl` commands a process may have allowed at once, over all its descriptors. A

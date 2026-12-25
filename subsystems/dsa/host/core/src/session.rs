@@ -1793,6 +1793,16 @@ impl Shared {
         Some(sender.send(frame).map_err(SessionError::Transport))
     }
 
+    /// Sends `frame` to whoever connected in the guest, also while Android still boots: its
+    /// agent connects before that ends, and what it asks for must be answered then. `None`
+    /// when no daemon is connected, or the guest is frozen.
+    fn send_to_connected(&self, frame: &[u8]) -> Option<Result<(), SessionError>> {
+        let mut sender = self.sender.lock().unwrap_or_else(|e| e.into_inner());
+        let sender = sender.as_mut()?;
+        let state = self.status.lock().unwrap_or_else(|e| e.into_inner()).0;
+        connected_guest_hears(state).then(|| sender.send(frame).map_err(SessionError::Transport))
+    }
+
     /// Sends the running guest's daemon what the log's readers need of it now, with the newest
     /// `tail` records first. `None` when no daemon is connected, or the guest is frozen. What is
     /// needed is read while nothing else can be sent, so the last word the daemon gets is what
@@ -1801,13 +1811,7 @@ impl Shared {
         let mut sender = self.sender.lock().unwrap_or_else(|e| e.into_inner());
         let sender = sender.as_mut()?;
         let state = self.status.lock().unwrap_or_else(|e| e.into_inner()).0;
-        if !matches!(
-            state,
-            SessionState::Starting
-                | SessionState::Stalled
-                | SessionState::Active
-                | SessionState::Dozing
-        ) {
+        if !connected_guest_hears(state) {
             return None;
         }
         let mut stream = self.logs.lock().unwrap_or_else(|e| e.into_inner()).stream();
@@ -2318,6 +2322,7 @@ impl Session {
             host_memory_pending: false,
             device_ports: BTreeSet::new(),
             device_ports_pending: BTreeSet::new(),
+            file_server_pending: false,
             tasks_shown: None,
             tasks_shown_pending: false,
             graphics_waits: Vec::new(),
@@ -5944,13 +5949,27 @@ fn give_adb_key(shared: &Shared, commands: &Sender<Command>, key: String) -> Res
     answer
 }
 
+/// Whether what is connected in the guest reads its channel in `state`: from the handshake on,
+/// so also while Android boots, until the guest is frozen or stops.
+fn connected_guest_hears(state: SessionState) -> bool {
+    matches!(
+        state,
+        SessionState::Starting
+            | SessionState::Stalled
+            | SessionState::Active
+            | SessionState::Dozing
+    )
+}
+
 /// Sends `body` to the guest without waiting for it to go out, from any thread: through the
-/// connection's second handle when the guest can take it, else through the worker. A frame
-/// for a guest that is not running is dropped; what it said is sent again when the agent
-/// connects.
+/// connection's second handle when the guest can take it, else through the worker. Every
+/// answer to what the guest asked goes this way, so it goes out while Android boots as well:
+/// the agent asks its first questions before the boot ends, and nobody would ask them again.
+/// A frame for a guest that is not running is dropped; what it said is sent again when the
+/// agent connects.
 fn send_quietly(shared: &Shared, commands: &Sender<Command>, body: Body) {
     let frame = dsa_protocol::encode(&control::Envelope { body: Some(body) });
-    match shared.send_direct(&frame) {
+    match shared.send_to_connected(&frame) {
         Some(Ok(())) => {}
         Some(Err(error)) => {
             eprintln!("control channel: a message to the guest did not go out: {error}")
@@ -6296,6 +6315,9 @@ struct Worker {
     device_ports: BTreeSet<u32>,
     /// The device ports that started listening while the guest was frozen, told after the thaw.
     device_ports_pending: BTreeSet<u32>,
+    /// The host's file view waits for the server of the guest's files, and the guest could not be
+    /// told yet.
+    file_server_pending: bool,
     /// The tasks whose window is shown, as last recorded, once the window manager has said.
     tasks_shown: Option<Vec<i32>>,
     /// Set when they changed while the guest was frozen, so it is told after the thaw.
@@ -7927,6 +7949,7 @@ impl Worker {
                 port,
             }));
         }
+        self.ask_for_file_server();
         if std::mem::take(&mut self.tasks_shown_pending) {
             if let Some(task_ids) = self.tasks_shown.clone() {
                 self.send_body(Body::TasksShown(control::TasksShown { task_ids }));
@@ -8150,6 +8173,12 @@ impl Worker {
     /// Records a device port the host started listening on, and tells the guest's control
     /// daemon when it is connected. A frozen guest is told after the thaw.
     fn device_port_listening(&mut self, port: u32) {
+        if port == dsx_files::guest_view::SERVER_PORT {
+            // Said once for each time the server is waited for, so it is not recorded.
+            self.file_server_pending = true;
+            self.ask_for_file_server();
+            return;
+        }
         self.device_ports.insert(port);
         if self.state() == SessionState::Frozen {
             self.device_ports_pending.insert(port);
@@ -8159,6 +8188,21 @@ impl Worker {
         self.send_body(Body::DevicePortListening(control::DevicePortListening {
             port,
         }));
+    }
+
+    /// Has the guest start the server of its files if the host's file view waits for it. A frozen
+    /// guest is asked after the thaw, and one whose daemon is not connected when it is.
+    fn ask_for_file_server(&mut self) {
+        if !self.file_server_pending || self.state() == SessionState::Frozen {
+            return;
+        }
+        let body = Body::DevicePortListening(control::DevicePortListening {
+            port: dsx_files::guest_view::SERVER_PORT,
+        });
+        let frame = dsa_protocol::encode(&control::Envelope { body: Some(body) });
+        if let Some(Ok(())) = self.send_on_channel(&frame) {
+            self.file_server_pending = false;
+        }
     }
 
     /// Records whether the host is short of memory and tells a guest that can hear it.
@@ -9075,6 +9119,7 @@ impl Worker {
                 port,
             }));
         }
+        self.ask_for_file_server();
         // The slots of the memory this boot shares for print documents, which each print layout
         // is lent one of.
         let region = self.launcher.print_region();

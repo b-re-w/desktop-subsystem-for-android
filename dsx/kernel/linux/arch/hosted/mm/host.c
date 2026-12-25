@@ -243,18 +243,18 @@ bool hosted_host_thread_pages(void)
 }
 
 /*
- * The task leaves `mm`, as it ends or as it runs another program. Its pages go from `mm`, which
- * may live on as the address space of the process that made it by vfork. A task that runs another
- * program keeps their address: where its host process goes on with the new program, its host
- * thread's stack is still there, so the new program has the pages there too
+ * The task leaves `mm`, as it ends or as it runs another program, before its host thread is told
+ * (exit_thread), and that thread waits on its channel and runs its handler in the task's pages
+ * until then. `mm` may live on: as the address space of the task's other threads, or of the process
+ * that made the task by vfork, which goes on at once. Were the pages free meanwhile, another thread
+ * there could be given them. The host would map that one's stack over the one in use, and then wait
+ * for the new thread to end where it was told that the old one did. So they stay where they are, as
+ * the address space's, until the host thread is gone (hosted_host_thread_pages_gone).
+ *
+ * A task that runs another program keeps their address: where its host process goes on with the new
+ * program, its host thread's stack is still there, so the new program has the pages there too
  * (hosted_setup_new_exec), and nothing of the program is mapped over the stack the thread's
  * handler is on while the call runs.
- *
- * A task that ends leaves its address space before its host thread is told (exit_thread), and
- * that thread waits on its channel and runs its handler in these pages until then. Were they
- * free meanwhile, another thread of the process could be given them, and the host would map that
- * one's pages over the stack the ending thread is on. So they stay where they are, as the
- * address space's, until the host thread is gone (hosted_host_thread_pages_gone).
  */
 static void take_thread_pages(struct mm_struct *mm, unsigned long address)
 {
@@ -269,16 +269,11 @@ static void take_thread_pages(struct mm_struct *mm, unsigned long address)
 
 void hosted_deactivate_mm(struct task_struct *task, struct mm_struct *mm)
 {
-	unsigned long address = task->thread.host_pages;
-
-	if (!address || !mm)
+	/* One that ends as it was to run another program may have left the space of its pages before. */
+	if (!task->thread.host_pages || !mm || task->thread.host_mm)
 		return;
-	if (task->flags & PF_EXITING) {
-		mmgrab(mm);
-		task->thread.host_mm = mm;
-		return;
-	}
-	take_thread_pages(mm, address);
+	mmgrab(mm);
+	task->thread.host_mm = mm;
 }
 
 void hosted_host_thread_pages_gone(struct task_struct *task, bool gone)
@@ -297,5 +292,7 @@ void hosted_host_thread_pages_gone(struct task_struct *task, bool gone)
 		mmput(mm);
 	}
 	mmdrop(mm);
-	task->thread.host_pages = 0;
+	/* The new program may have them at the same place (hosted_setup_new_exec). */
+	if (task->flags & PF_EXITING)
+		task->thread.host_pages = 0;
 }

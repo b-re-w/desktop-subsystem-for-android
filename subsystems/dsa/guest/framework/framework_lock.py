@@ -2,9 +2,10 @@
 
 The build makes SurfaceFlinger, libhwui and libEGL with DSA's GPU device loss recovery,
 libandroid_runtime, whose Process.getTotalMemory gives Google Play the computer's memory,
-libinputflinger, which puts the guest's mouse pointer where the host says it is, and
-DSA's KeyMint, whose root key of key blobs comes from the DSA host (the patches in
-patches/<project>/<android>/). The image takes the first five in place of the published build's
+libinputflinger, which puts the guest's mouse pointer where the host says it is,
+servicemanager, which sleeps while no service waits for its last client to go,
+libcamera2ndk, which waits for cameraserver, and DSA's KeyMint, whose root key of key blobs comes from the DSA host (the patches in
+patches/<project>/<android>/). The image takes the first seven in place of the published build's
 own, and installs the KeyMint in place of the build's KeyMint APEX (make-image.py --framework).
 Their neighbours in the image stay the published ones, so each must be built from the exact
 source of the build the image is made from.
@@ -87,6 +88,10 @@ OUTPUTS = {
     # The input reader and dispatcher, whose cursor mapper takes the place the guest's mouse
     # says, and its wheel's turn as it is.
     "SYSTEM/lib64/libinputflinger.so": "system/lib64/libinputflinger.so",
+    # The list of services, which sleeps while no service waits to hear that its last client went.
+    "SYSTEM/bin/servicemanager": "system/bin/servicemanager",
+    # The camera for native code, which waits for cameraserver when it does not run.
+    "SYSTEM/lib64/libcamera2ndk.so": "system/lib64/libcamera2ndk.so",
 }
 # The files the build compares with the published build's own before it keeps them (published.py):
 # libinputflinger carries the input of every app, and only one of its mappers may differ. The
@@ -164,7 +169,8 @@ FRAMEWORKS_BASE_SOURCES = {
     "SYSTEM/lib64/libhwui.so": ["libs/hwui"],
     "SYSTEM/lib64/libandroid_runtime.so": ["core/jni"],
     SERVICES_JAR: ["services"],
-    FRAMEWORK_JAR: ["core/java", "graphics/java"],
+    FRAMEWORK_JAR: ["core/java", "graphics/java", "identity/java",
+                    "keystore/java"],
 }
 # The projects the services tree takes in part, as the native tree takes them: each holds every
 # toolchain version the platform ever used, and the build reads only the ones the lock names.
@@ -211,7 +217,8 @@ REQUIRED = ["build/make", "build/soong", "build/release", "build/blueprint",
 # The folders of a project fetched in part that the patches and the targets need.
 REQUIRED_FOLDERS = {
     "frameworks/native": ["libs/renderengine", "services/surfaceflinger", "services/inputflinger", "opengl",
-                          "libs/binder/rust"],
+                          "libs/binder/rust", "cmds/servicemanager"],
+    "frameworks/av": ["camera"],
     "frameworks/base": ["libs/hwui", "core/jni"],
     "hardware/interfaces": ["security/keymint/aidl", "security/rkp/aidl", "security/secureclock/aidl",
                             "security/sharedsecret/aidl"],

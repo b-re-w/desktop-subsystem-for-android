@@ -1,0 +1,73 @@
+Subject: SystemServer: start Safety Center, AppSearch and Health Connect beside each other
+
+They are the last large steps before the activity manager is ready, one after the other on
+system_server's main thread: 47, 25 and 83 ms of a PC's first start and 202, 195 and 154 ms of
+its second, by the times between their names in the log.
+
+Each now runs on a thread of its own beside the few steps that follow. The main thread waits for
+all three, with no lock held, before the activity manager starts anything, so the next boot phase
+and every app find them.
+
+Who asks for what they bring, from the source of this version and of the modules' release:
+
+- The main thread's steps up to the wait (media communication, the app compatibility overrides,
+  device lock, sensitive content protection) ask for none of it.
+- Accessibility, app functions, device policy, sensor privacy, permissions and the statistics
+  puller ask as they are used, from their own threads or later phases, and find what they found
+  before.
+- The three ask nothing of each other. What two of them use, LocalManagerRegistry, has its own
+  lock.
+
+None of them waits for another thread as it starts.
+
+Both versions make the same change. Applies to frameworks/base at
+45034f0663f960d9ee5fb0a101a4732b71f6e2f4 (Android 16).
+
+---
+diff --git a/services/java/com/android/server/SystemServer.java b/services/java/com/android/server/SystemServer.java
+--- a/services/java/com/android/server/SystemServer.java
++++ b/services/java/com/android/server/SystemServer.java
+@@ -3285,13 +3285,14 @@ public final class SystemServer implements Dumpable {
+         mSystemServiceManager.startBootPhase(t, SystemService.PHASE_DEVICE_SPECIFIC_SERVICES_READY);
+         t.traceEnd();
+ 
+-        t.traceBegin("StartSafetyCenterService");
+-        mSystemServiceManager.startService(SAFETY_CENTER_SERVICE_CLASS);
+-        t.traceEnd();
++        // DSA: these three start beside the steps that follow here and beside each other. None of
++        // them, and no step until the wait below, asks for what one of the three brings.
++        mSystemServiceManager.startBeside("safety", "StartSafetyCenterService", () ->
++                mSystemServiceManager.startService(SAFETY_CENTER_SERVICE_CLASS));
+ 
+-        t.traceBegin("AppSearchModule");
+-        mSystemServiceManager.startService(APPSEARCH_MODULE_LIFECYCLE_CLASS);
+-        t.traceEnd();
++        mSystemServiceManager.startBeside("search", "AppSearchModule", () ->
++                mSystemServiceManager.startService(APPSEARCH_MODULE_LIFECYCLE_CLASS));
++        mSystemServiceManager.startThoseBeside();
+ 
+         if (SystemProperties.getBoolean("ro.config.isolated_compilation_enabled", false)) {
+             t.traceBegin("IsolatedCompilationService");
+@@ -3307,9 +3308,9 @@ public final class SystemServer implements Dumpable {
+         mSystemServiceManager.startService(AppCompatOverridesService.Lifecycle.class);
+         t.traceEnd();
+ 
+-        t.traceBegin("HealthConnectManagerService");
+-        mSystemServiceManager.startService(HEALTHCONNECT_MANAGER_SERVICE_CLASS);
+-        t.traceEnd();
++        mSystemServiceManager.startBeside("health", "HealthConnectManagerService", () ->
++                mSystemServiceManager.startService(HEALTHCONNECT_MANAGER_SERVICE_CLASS));
++        mSystemServiceManager.startThoseBeside();
+ 
+         if (mPackageManager.hasSystemFeature(PackageManager.FEATURE_DEVICE_LOCK)) {
+             t.traceBegin("DeviceLockService");
+@@ -3325,6 +3326,9 @@ public final class SystemServer implements Dumpable {
+             t.traceEnd();
+         }
+ 
++        // DSA: the next phase and everything the activity manager starts find them all.
++        mSystemServiceManager.waitForThoseBeside(t);
++
+         // These are needed to propagate to the runnable below.
+         final NetworkManagementService networkManagementF = networkManagement;
+         final NetworkPolicyManagerService networkPolicyF = networkPolicy;

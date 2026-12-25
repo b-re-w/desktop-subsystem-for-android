@@ -22,8 +22,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_SYSCOMMAND,
 };
 
-use super::system_menu::{self, MenuText, SystemMenuItem};
+use super::system_menu::{self, MenuCommand, MenuText, SystemMenuItem};
 use crate::compositor::fluent_menu::{MenuEntry, MenuItem};
+use crate::compositor::window_menu::TurnItem;
 use dsx_base::ui_language::UiLanguage;
 
 /// `SC_MOUSEMENU`: the system menu opened by the mouse, which windows-sys does not name.
@@ -379,6 +380,30 @@ pub fn entries(state: &WindowState, text: &WindowText, guest: &MenuText) -> Vec<
     entries
 }
 
+/// The whole window menu: [`entries`], then the item that turns a window that keeps its shape
+/// (`turn`), then the key map's editor.
+fn whole_menu(state: &WindowState, turn: Option<TurnItem>, language: UiLanguage) -> Vec<MenuEntry> {
+    let text = window_text(language);
+    let mut menu = entries(state, &text, &system_menu::menu_text(language));
+    // A window that keeps its shape turns between portrait and landscape.
+    if let Some(turn) = turn {
+        let words = dsx_base::ui_text::window_menu::menu_text(language);
+        menu.push(MenuEntry::Item(MenuItem::new(
+            MenuCommand::Turn.id(),
+            turn.label(&words),
+        )));
+    }
+    // The key map's editor, which opens over the game.
+    menu.push(MenuEntry::Item(
+        MenuItem::new(
+            MenuCommand::KeyMapping.id(),
+            crate::ui_text::key_map::key_map_text(language).menu_item,
+        )
+        .with_shortcut(crate::key_map::MapShortcut::Edit.keys()),
+    ));
+    menu
+}
+
 /// Whether the guest part of `hwnd`'s system menu has New window: the app supports several
 /// windows ([`system_menu::apply`] keeps it so).
 ///
@@ -433,7 +458,7 @@ pub unsafe fn show(
     opening: Opening,
     cell: (i32, i32, u32, u32),
     resizable: bool,
-    turn: Option<crate::compositor::window_menu::TurnItem>,
+    turn: Option<TurnItem>,
 ) {
     use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
@@ -457,30 +482,13 @@ pub unsafe fn show(
         new_window: has_new_window(hwnd),
     };
     let language = dsx_base::ui_language::host::user_language();
-    let text = window_text(language);
-    let mut menu = entries(&state, &text, &system_menu::menu_text(language));
-    // A window that keeps its shape turns between portrait and landscape.
-    if let Some(turn) = turn {
-        let words = dsx_base::ui_text::window_menu::menu_text(language);
-        menu.push(MenuEntry::Item(MenuItem::new(
-            system_menu::TURN_COMMAND,
-            turn.label(&words),
-        )));
-    }
-    // The key map's editor, which opens over the game.
-    menu.push(MenuEntry::Item(
-        MenuItem::new(
-            super::key_mapping::MENU_COMMAND,
-            crate::ui_text::key_map::key_map_text(language).menu_item,
-        )
-        .with_shortcut(crate::key_map::MapShortcut::Edit.keys()),
-    ));
+    let menu = whole_menu(&state, turn, language);
     let (x, y) = anchor_point(hwnd, opening, cell_bottom_left);
     let chosen = crate::compositor::fluent_menu::show(crate::compositor::fluent_menu::Request {
         owner: hwnd as isize,
         anchor: crate::compositor::fluent_menu::Anchor::Point { x, y },
         entries: &menu,
-        name: text.name,
+        name: window_text(language).name,
         keyboard: opening == Opening::Keyboard,
     });
     let command = match chosen {
@@ -748,6 +756,43 @@ mod tests {
         assert_eq!(korean[0].item().unwrap().label, "복원(R)");
         assert_eq!(korean[0].item().unwrap().access_key, Some('R'));
         assert_eq!(korean[6].item().unwrap().label, "닫기(C)");
+    }
+
+    #[test]
+    fn fr57_each_item_of_the_whole_menu_is_carried_out_as_itself() {
+        let state = WindowState {
+            resizable: true,
+            new_window: true,
+            ..WindowState::default()
+        };
+        let english = UiLanguage::English;
+        let menu = whole_menu(&state, Some(TurnItem::ToLandscape), english);
+        let items: Vec<&MenuItem> = menu.iter().filter_map(MenuEntry::item).collect();
+        for item in &items {
+            let same = items.iter().filter(|other| other.id == item.id).count();
+            assert_eq!(same, 1, "{} shares its command", item.label);
+            assert_eq!(item.id & 0xF, 0, "{}", item.label);
+            // What is not Windows' own is a command the window knows.
+            let known = MenuCommand::chosen(item.id as usize).is_some();
+            assert_eq!(known, item.id < 0xF000, "{}", item.label);
+        }
+        let command_of = |label: &str| {
+            let item = items.iter().find(|item| item.label == label);
+            MenuCommand::chosen(item.expect(label).id as usize)
+        };
+        let words = dsx_base::ui_text::window_menu::menu_text(english);
+        let turn = TurnItem::ToLandscape.label(&words);
+        assert_eq!(command_of(turn), Some(MenuCommand::Turn));
+        let editor = crate::ui_text::key_map::key_map_text(english).menu_item;
+        assert_eq!(command_of(editor), Some(MenuCommand::KeyMapping));
+        // A window that may be resized has no item to turn it.
+        let ids = whole_menu(&state, None, english);
+        let ids: Vec<u32> = ids
+            .iter()
+            .filter_map(MenuEntry::item)
+            .map(|i| i.id)
+            .collect();
+        assert!(!ids.contains(&MenuCommand::Turn.id()));
     }
 
     #[test]
