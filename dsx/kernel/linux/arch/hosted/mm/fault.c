@@ -57,16 +57,23 @@ int hosted_user_fault(unsigned long address, unsigned int access, bool own)
 		current->thread.touched = address & PAGE_MASK;
 		current->thread.touched_told = false;
 		/* A fault that reads a page of a file has the kernel map those around it as well. */
-		if (!(access & HOSTED_ACCESS_WRITE) && vma->vm_ops && vma->vm_ops->map_pages)
-			current->thread.mapped = &mapped;
+		mapped.around = !(access & HOSTED_ACCESS_WRITE) && vma->vm_ops &&
+				vma->vm_ops->map_pages;
+		current->thread.mapped = &mapped;
 		fault = handle_mm_fault(vma, address, flags, NULL);
 		current->thread.mapped = NULL;
 		/*
-		 * Without the lock nobody is told. A page that the host does not know of comes here as
-		 * the process touches it, which it does with the page of this fault next.
+		 * The host is told once the lock of the table is free, so that no other thread waits for the
+		 * host's call to touch a page near this one. What a fault entered that is tried again is told
+		 * of with the rest, and one that is over without the lock of the address space takes it.
 		 */
-		if (!(fault & (VM_FAULT_COMPLETED | VM_FAULT_RETRY)))
+		if (fault & VM_FAULT_COMPLETED && mapped.start < mapped.end) {
+			mmap_read_lock(mm);
 			hosted_space_mapped(mm, &mapped);
+			mmap_read_unlock(mm);
+		} else if (!(fault & (VM_FAULT_COMPLETED | VM_FAULT_RETRY))) {
+			hosted_space_mapped(mm, &mapped);
+		}
 		current->thread.touched = 0;
 		told = current->thread.touched_told;
 		current->thread.leaves_large = false;

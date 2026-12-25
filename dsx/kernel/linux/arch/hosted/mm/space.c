@@ -950,10 +950,15 @@ void update_mmu_cache_range(struct vm_fault *fault, struct vm_area_struct *vma,
 }
 
 /*
- * The kernel maps the pages around a fault one by one, as each is a folio of its own, and would tell
- * the host of each. The host is told once they are all in the tables. By then the lock of the table is
- * gone, so somebody may have taken one away again: who does tells of that after changing the entry, and
- * the entries are read here under the lock that both hold as they tell (hosted_space_sync()).
+ * The kernel enters a page in the tables with their lock held, which every thread that touches a page
+ * of the same 2 MiB needs, and it maps the pages around a fault one by one, as each is a folio of its
+ * own. The host is told once they are all there and the lock is free.
+ *
+ * By then somebody may have taken one away again, or put another in its place. Who does tells of that
+ * after changing the entry, and lets go of the page only after that. The entries are read here under the
+ * lock that both hold as they tell (hosted_space_sync()). So if this tells first, the other one's word
+ * comes after it, and if the other one does, this reads what the entry says since. Nobody else frees a
+ * table meanwhile, as the lock of the address space is held.
  */
 void hosted_space_mapped(struct mm_struct *mm, const struct hosted_mapped *mapped)
 {

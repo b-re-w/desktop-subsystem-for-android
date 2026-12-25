@@ -51,6 +51,8 @@ struct perf_event;
 /* From where to where a task mapped pages, and nothing while `start` is not before `end`. */
 struct hosted_mapped {
 	unsigned long start, end;
+	/* It reads a page of a file, and may enter those around it as well. */
+	bool around;
 };
 
 /*
@@ -97,8 +99,8 @@ struct thread_struct {
 	 */
 	bool leaves_large;
 	/*
-	 * The task handles a fault that may map several pages of a file, and the host is told of all
-	 * of them after the last (hosted_space_mapped()). NULL while it does not.
+	 * The task handles a fault, and the host is told of what it enters in the tables once their
+	 * lock is free, of all of it together (hosted_space_mapped()). NULL while it does not.
 	 */
 	struct hosted_mapped *mapped;
 	/* The run of pages that the task is bringing, NULL while it brings none. */
