@@ -515,15 +515,15 @@ mod tests {
             move |task: i32| said.iter().find(|(id, _)| *id == task).map(|(_, to)| *to)
         };
         let chain = said(&[(3, 2), (2, 1)]);
-        assert_eq!(owner_of(3, &chain), Some(2));
-        assert_eq!(owner_of(2, &chain), Some(1));
-        assert_eq!(owner_of(1, &chain), None);
+        assert_eq!(owner_of(3, chain), Some(2));
+        assert_eq!(owner_of(2, chain), Some(1));
+        assert_eq!(owner_of(1, chain), None);
         // 1 is its own dialog, and 2 and 3 are each other's; 4 is a dialog of 3 all the same.
         let ring = said(&[(1, 1), (2, 3), (3, 2), (4, 3)]);
         for task in 1..=3 {
-            assert_eq!(owner_of(task, &ring), None);
+            assert_eq!(owner_of(task, ring), None);
         }
-        assert_eq!(owner_of(4, &ring), Some(3));
+        assert_eq!(owner_of(4, ring), Some(3));
     }
 
     #[test]

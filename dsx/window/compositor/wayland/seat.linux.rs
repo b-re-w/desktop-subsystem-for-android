@@ -86,7 +86,7 @@ pub struct SeatState {
     pub(crate) on_menu: bool,
     menu_position: (f64, f64),
     /// Whether the window's app has the pointer's buttons, so the title bar keeps out.
-    pointer_in_app: bool,
+    pub(crate) pointer_in_app: bool,
     shape: Option<Shape>,
     pub(crate) enter_serial: u32,
     touches: HashMap<i32, (i32, (f64, f64))>,

@@ -8,7 +8,7 @@
 //! stays while the monitors are not plugged in again elsewhere.
 
 pub use crate::compositor::window_monitor::MonitorScreen;
-use crate::compositor::window_monitor::{opening_monitor, Area, DesktopMonitor};
+use crate::compositor::window_monitor::{opening_monitor, DesktopMonitor};
 use std::cell::Cell;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, TRUE, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
