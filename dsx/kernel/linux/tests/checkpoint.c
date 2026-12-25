@@ -1670,6 +1670,66 @@ static void check_longer(word how)
 	MUST(remove(longer[how]));
 }
 
+/* A file in a folder with a key of its own, which is written in memory just before the key goes. */
+#define LOCKED "/data/cp-locked"
+#define LOCKED_FILE "/data/cp-locked/file"
+#define ADD_KEY 0xc0506617	/* FS_IOC_ADD_ENCRYPTION_KEY */
+#define REMOVE_KEY 0xc0406618	/* FS_IOC_REMOVE_ENCRYPTION_KEY */
+#define SET_POLICY 0x800c6613	/* FS_IOC_SET_ENCRYPTION_POLICY */
+#define ONLY_FOLDERS 0x200	/* AT_REMOVEDIR */
+
+/* How the kernel names a key: by what it makes of its bytes, 16 of the 32 here. */
+struct key_name {
+	half kind, unused;
+	char identifier[32];
+};
+
+/* The folder, open, after its key was added. */
+static long unlock(struct key_name *name)
+{
+	static const char raw[65] = "the key of a folder that is locked while a file of it is mapped.";
+	struct { struct key_name name; half length, more[9]; char raw[64]; } key;
+	long folder = MUST(open_file(LOCKED, 0));
+
+	memset(&key, 0, sizeof(key));
+	key.name.kind = 2;
+	key.length = 64;
+	memcpy(key.raw, raw, 64);
+	MUST(call(IOCTL, folder, ADD_KEY, (long)&key, 0, 0, 0));
+	memcpy(name, &key.name, sizeof(*name));
+	return folder;
+}
+
+static void leave_locked(void)
+{
+	struct { unsigned char of[8]; char identifier[16]; } policy = { { 2, 1, 4 }, { 0 } };
+	struct { struct key_name name; half status, unused[5]; } gone;
+	struct key_name name;
+	long folder, file;
+
+	MUST(call(MKDIRAT, AT_CWD, (long)LOCKED, 0700, 0, 0, 0));
+	folder = unlock(&name);
+	memcpy(policy.identifier, name.identifier, sizeof(policy.identifier));
+	MUST(call(IOCTL, folder, SET_POLICY, (long)&policy, 0, 0, 0));
+	make_old(LOCKED_FILE);
+	file = MUST(open_file(LOCKED_FILE, READ_WRITE));
+	memset(map_file(file, OLD_SIZE), CHANGED, OLD_SIZE);
+	memset(&gone, 0, sizeof(gone));
+	memcpy(&gone.name, &name, sizeof(name));
+	MUST(call(IOCTL, folder, REMOVE_KEY, (long)&gone, 0, 0, 0));
+}
+
+/* fr51_what_was_written_before_a_key_goes_is_there_when_it_is_added_again */
+static void check_locked(void)
+{
+	struct key_name name;
+
+	close_file(unlock(&name));
+	CHECK(is_changed(LOCKED_FILE, OLD_SIZE));
+	MUST(remove(LOCKED_FILE));
+	MUST(call(UNLINKAT, AT_CWD, (long)LOCKED, ONLY_FOLDERS, 0, 0, 0));
+}
+
 /* The kernel writes no page and no length by itself from here on. */
 static void write_nothing_back(void)
 {
@@ -1699,6 +1759,7 @@ static void leave_unwritten(void)
 		leave_longer(how);
 	make_old(RENAMED);
 	rename_over();
+	leave_locked();
 	/* The ext4's disk has all of this once the first program synced a file of its own. */
 	CHECK(call(WRITE, ends[1], (long)&done, 1, 0, 0, 0) == 1);
 	/* It has both ends of another, so nothing ever comes. */
@@ -1716,6 +1777,7 @@ static void run_unwritten(void)
 	/* fr51_a_file_that_took_the_name_of_another_is_whole_after_a_crash */
 	CHECK(is_changed(RENAMED, NEW_SIZE));
 	MUST(remove(RENAMED));
+	check_locked();
 	say("init: what files of /data had as the host ended the kernel is what was written\n");
 }
 

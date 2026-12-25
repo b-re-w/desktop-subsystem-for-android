@@ -2749,14 +2749,21 @@ static long data_fallocate(struct file *file, int mode, loff_t offset, loff_t le
 /* What ext4 is asked through a file: the keys and rules of encryption, and its own labels. */
 static long data_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 {
+	struct super_block *sb = file_inode(file)->i_sb;
 	struct file *lower = file->private_data;
-	long err;
+	long err, synced = 0;
 
 	switch (cmd) {
 	case FS_IOC_REMOVE_ENCRYPTION_KEY:
 	case FS_IOC_REMOVE_ENCRYPTION_KEY_ALL_USERS:
-		/* Removed files whose host files are not empty yet would count as in use. */
-		flush_work(&FS(file_inode(file)->i_sb)->release_work);
+		/*
+		 * When this returns, what was written of the files is on the disk. ext4 sees to that for its own
+		 * inodes alone, which have no pages. This also waits for the host files of removed files to be
+		 * empty: they would count as in use. The key goes also when something could not be written.
+		 */
+		down_read(&sb->s_umount);
+		synced = sync_filesystem(sb);
+		up_read(&sb->s_umount);
 		break;
 	}
 	switch (cmd) {
@@ -2781,7 +2788,7 @@ static long data_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 			return -ENOTTY;
 		err = lower->f_op->unlocked_ioctl(lower, cmd, arg);
 		data_copy_attr(file_inode(file));
-		return err;
+		return err ?: synced;
 	}
 	return -ENOTTY;
 }
