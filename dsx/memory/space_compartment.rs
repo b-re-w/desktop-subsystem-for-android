@@ -304,6 +304,11 @@ impl AddressSpace {
         self.runs.pages()
     }
 
+    /// How many ranges the attached pages lie in: each is a record this process keeps.
+    pub fn ranges(&self) -> usize {
+        self.runs.count()
+    }
+
     /// How many views of files this process has.
     pub fn file_views(&self) -> usize {
         self.views.len()

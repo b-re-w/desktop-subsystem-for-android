@@ -210,6 +210,15 @@ fn part_of(start: u64, run: Run, from: u64, to: u64) -> (u64, Run) {
     (from, part)
 }
 
+/// Whether `next` at `after` goes on where `run` at `start` ends, at the guest's addresses and in
+/// what both come from.
+fn goes_on(start: u64, run: &Run, after: u64, next: &Run) -> bool {
+    let len = run.pages * PAGE;
+    start + len == after
+        && (run.from, run.access) == (next.from, next.access)
+        && run.at + len == next.at
+}
+
 impl<M: Ordered<Run>> Runs<M> {
     /// No runs, kept in `map`.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -219,8 +228,29 @@ impl<M: Ordered<Run>> Runs<M> {
 
     /// Writes down `run` as attached at `start`, where nothing is now. An error when the map
     /// has no room for it.
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    ///
+    /// It is one run with those beside it that it goes on from, or that go on from it. The kernel
+    /// maps most pages one touch at a time, and a run is memory of this process's own: with them
+    /// joined it has one for each piece of what is mapped, however many touches that took.
     pub(crate) fn insert(&mut self, start: u64, run: Run) -> Result<()> {
+        let (mut start, mut run) = (start, run);
+        if let Some((before, was)) = self.0.floor(start) {
+            if goes_on(before, &was, start, &run) {
+                run = Run {
+                    pages: was.pages + run.pages,
+                    ..was
+                };
+                // It takes the place of the one before in the map.
+                start = before;
+            }
+        }
+        let end = start + run.pages * PAGE;
+        if let Some((after, next)) = self.0.ceiling(end) {
+            if goes_on(start, &run, after, &next) {
+                self.0.remove(after);
+                run.pages += next.pages;
+            }
+        }
         self.0.insert(start, run)
     }
 
@@ -268,6 +298,12 @@ impl<M: Ordered<Run>> Runs<M> {
         let page = guest - guest % PAGE;
         let (start, run) = self.holding(page)?;
         Some((run.at + (page - start), run.access))
+    }
+
+    /// How many runs there are.
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
+    pub(crate) fn count(&self) -> usize {
+        self.all().count()
     }
 
     /// How many pages are attached.
@@ -393,7 +429,8 @@ impl Default for Runs {
 impl Runs {
     /// Writes down `run` as attached at `start`, where nothing is now.
     pub(crate) fn add(&mut self, start: u64, run: Run) {
-        self.0.insert(start, run);
+        // The host's own map always has room.
+        let _ = self.insert(start, run);
     }
 
     /// Takes every run, and leaves none.
