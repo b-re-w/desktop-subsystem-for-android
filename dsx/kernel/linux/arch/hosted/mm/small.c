@@ -17,6 +17,8 @@
  * The pass is part of the round of reports that follows, which comes two seconds after memory was
  * freed, so what ends together makes one pass. A block that was told is marked as reporting marks
  * its own, and is passed over until it was used.
+ *
+ * What sleeping threads do not use of their kernel stacks goes in the same pass (stacks.c).
  */
 
 #include <linux/atomic.h>
@@ -203,6 +205,7 @@ void hosted_small_give_back(unsigned int order)
 	atomic_long_set(&ended, 0);
 	xchg(&wanted, false);
 	start = ktime_get();
+	hosted_stacks_give_back();
 	/* What the processors keep joins the rest first. */
 	drain_all_pages(NULL);
 	for_each_populated_zone(zone)
@@ -233,10 +236,10 @@ void hosted_small_test(void)
 static int small_show(struct seq_file *out, void *unused)
 {
 	/* The host is asked once for each block. */
-	seq_printf(out, "passes %lu\nasked_by_ends %lu\nasked_by_rest %lu\nasked_by_host %lu\nblocks %lu\npages %lu\nlooked_at %lu\nlast_us %lu\nlongest_us %lu\n",
+	seq_printf(out, "passes %lu\nasked_by_ends %lu\nasked_by_rest %lu\nasked_by_host %lu\nblocks %lu\npages %lu\nlooked_at %lu\nlast_us %lu\nlongest_us %lu\nstack_pages %lu\n",
 		   done.passes, atomic_long_read(&asked_by_ends), atomic_long_read(&asked_by_rest),
 		   atomic_long_read(&asked_by_host), done.blocks, done.pages, done.looked,
-		   done.last_us, done.longest_us);
+		   done.last_us, done.longest_us, hosted_stacks_given());
 	return 0;
 }
 
