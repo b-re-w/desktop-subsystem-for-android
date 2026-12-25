@@ -19,26 +19,6 @@ on boot
 on property:persist.sys.zram_enabled=1 && property:ro.boot.fstab_suffix=dsa_hosted
     setprop persist.sys.zram_enabled 0
 
-# Which memory apps see as the device's. The VM starts small and grows, so its size says
-# nothing about what an app may use, and apps decide by it: a game refuses to start under its
-# requirement, and Google Play gives a device under 8 GB a Chrome whose browser is 32-bit, which
-# this 64-bit only guest cannot start. The host passes at each start the memory the VM may grow
-# to (kernel.dsa_host_memory.total_kb in the bootconfig) and the computer's memory
-# (kernel.dsa_host_memory.store_total_kb). The kernel shows every app process the first as
-# MemTotal in /proc/meminfo and in sysinfo(), with what the VM may still grow added to free and
-# available memory, and the framework answers apps' ActivityManager.getMemoryInfo the same way.
-# dsa-channeld names two lists from the package manager's list ("none" for no app), and init
-# hands them to the kernel: vendor.dsa.host_memory.uids, the Play Store and Play services, which
-# see the computer's memory as their total, and vendor.dsa.host_memory.real_uids, DSA's agent,
-# which reports the guest's memory to the host and so sees the VM's own size. Only init may write
-# the lists (sepolicy/memory.cil), so no app can name itself; Android's system processes see the
-# VM's memory, so lmkd is unchanged.
-on property:vendor.dsa.host_memory.uids=*
-    write /sys/module/dsa_host_memory/parameters/uids ${vendor.dsa.host_memory.uids}
-
-on property:vendor.dsa.host_memory.real_uids=*
-    write /sys/module/dsa_host_memory/parameters/real_uids ${vendor.dsa.host_memory.real_uids}
-
 # ueventd makes the kernel's devices root's alone. Every process that draws with the GPU maps its own
 # host-visible memory from the graphics memory device: SELinux opens it as it opens the GPU's, and
 # the kernel lets each file map only the memory of its own process. Each also makes the sync files

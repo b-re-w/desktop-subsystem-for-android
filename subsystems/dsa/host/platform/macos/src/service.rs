@@ -329,7 +329,6 @@ fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, S
                 Some(dir.as_path()),
                 &image.addons,
                 &MacFacts,
-                Some(u64::from(memory_mb)),
                 &crate::devices::settings::languages_at_start(),
             )
             + &dsa_host_core::adb_keys::bootconfig(&adb_key_files());

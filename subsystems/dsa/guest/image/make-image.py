@@ -47,8 +47,7 @@ The results go to subsystems/dsa/target/image/<version>/:
   start while the user has installed no package of their own.
 
 With --framework, the system partition carries the patched SurfaceFlinger, libhwui and libEGL
-that recover from a GPU device loss, and libandroid_runtime, which gives Google Play the
-computer's memory, in place of the build's own (FRAMEWORK_FILES), and
+that recover from a GPU device loss, in place of the build's own (FRAMEWORK_FILES), and
 image.json describes them under "framework". When the framework build has DSA's KeyMint
 (KEYMINT_FILES), whose root key of key blobs comes from the host, the vendor partition carries it
 in place of the KeyMint APEX, which the image then does not select. When it has services.jar
@@ -5334,91 +5333,6 @@ def addon_disk_problems(names, read):
     return problems
 
 
-# Apps see the memory the VM may grow to as the device's memory: the VM starts small and grows,
-# and apps decide by its size (a game refuses to start under its requirement). The host passes
-# that size and the computer's memory in the bootconfig (kernel.dsa_host_memory.total_kb and
-# store_total_kb); the kernel shows every app process the first in /proc/meminfo and sysinfo(),
-# and the framework's libandroid_runtime answers their ActivityManager.getMemoryInfo with it.
-# Google Play sees the computer's memory: it hands a device under 8 GB a Chrome whose browser is
-# 32-bit, which this 64-bit only guest cannot start. dsa-channeld names the Play Store's and Play
-# services' uids in HOST_MEMORY_PROPERTY and DSA's agent's, which must measure the VM's real
-# memory, in HOST_MEMORY_REAL_PROPERTY, and init writes them to the kernel's lists. Only init may
-# write the lists and only the daemon may set the properties, so no app can name itself.
-HOST_MEMORY_UIDS = "/sys/module/dsa_host_memory/parameters/uids"
-HOST_MEMORY_REAL_UIDS = "/sys/module/dsa_host_memory/parameters/real_uids"
-
-
-def host_memory_action():
-    """The init action that hands the daemon's list of Google Play's apps to the kernel."""
-    return (f"on property:{HOST_MEMORY_PROPERTY}=*\n"
-            f"    write {HOST_MEMORY_UIDS} ${{{HOST_MEMORY_PROPERTY}}}")
-
-
-def host_memory_real_action():
-    """The init action that hands the daemon's list of apps that see the VM's own memory to the
-    kernel."""
-    return (f"on property:{HOST_MEMORY_REAL_PROPERTY}=*\n"
-            f"    write {HOST_MEMORY_REAL_UIDS} ${{{HOST_MEMORY_REAL_PROPERTY}}}")
-
-
-HOST_MEMORY_RULES = {
-    '(genfscon sysfs "/module/dsa_host_memory" (u object_r dsa_sysfs_host_memory ((s0) (s0))))':
-        "the kernel's list of apps is plain sysfs, which init may not write",
-    "(allow vendor_init dsa_sysfs_host_memory (file (write open getattr)))":
-        "init cannot hand the kernel the apps the daemon names",
-    "(allow system_server dsa_sysfs_host_memory (file (read open getattr)))":
-        "system_server cannot read the memory apps see or the lists, so apps' totalMem stays the VM's",
-    "(allow dsa_channeld dsa_host_memory_prop (property_service (set)))":
-        "dsa-channeld cannot name the Play Store, Play services and the agent",
-}
-# The framework's JNI library carries the change that answers getMemoryInfo for the named apps.
-HOST_MEMORY_FRAMEWORK_FILE = "SYSTEM/lib64/libandroid_runtime.so"
-
-
-def host_memory_problems(manifest, names, read):
-    """The problems with how an image shows Google Play the computer's memory, given image.json,
-    the names in its target files and a function that reads one: init hands the daemon's list of
-    apps to the kernel, the property has its type, the policy lets only init write the list,
-    only the daemon set the property and system_server read both parameters, and the patched
-    libandroid_runtime is the framework build's."""
-    problems = []
-    rc = read(MEMORY_RC).decode(errors="replace") if MEMORY_RC in names else ""
-    if host_memory_action() not in rc.replace("\r\n", "\n"):
-        problems.append(f"{MEMORY_RC} does not hand {HOST_MEMORY_PROPERTY} to the kernel ({HOST_MEMORY_UIDS}), "
-                        "so Google Play sees the VM's memory and gets a 32-bit Chrome")
-    contexts = (read(VENDOR_PROPERTY_CONTEXTS).decode(errors="replace").splitlines()
-                if VENDOR_PROPERTY_CONTEXTS in names else [])
-    if host_memory_real_action() not in rc.replace("\r\n", "\n"):
-        problems.append(f"{MEMORY_RC} does not hand {HOST_MEMORY_REAL_PROPERTY} to the kernel "
-                        f"({HOST_MEMORY_REAL_UIDS}), so the agent reports the memory the VM may grow to "
-                        "as the guest's")
-    for prop, context in ((HOST_MEMORY_PROPERTY, HOST_MEMORY_PROPERTY_CONTEXT),
-                          (HOST_MEMORY_REAL_PROPERTY, HOST_MEMORY_REAL_PROPERTY_CONTEXT)):
-        if context not in contexts:
-            problems.append(f"{VENDOR_PROPERTY_CONTEXTS} does not give {prop} its type, so "
-                            "dsa-channeld cannot set it")
-    policy_name = "SYSTEM/etc/selinux/plat_sepolicy.cil"
-    policy = read(policy_name).decode(errors="replace") if policy_name in names else ""
-    for rule, why in HOST_MEMORY_RULES.items():
-        if rule not in policy:
-            problems.append(f"the SELinux policy lacks {rule}: {why}")
-    writers = re.findall(r"\(allow\s+(\S+)\s+dsa_sysfs_host_memory\s+\(\s*file\s+\([^)]*\b(?:write|append)\b",
-                         policy)
-    for subject in sorted(set(writers) - {"vendor_init"}):
-        problems.append(f"{subject} may write the kernel's list of apps that see the computer's memory, "
-                        "which only init may")
-    setters = re.findall(r"\(allow\s+(\S+)\s+dsa_host_memory_prop\s+\(\s*property_service\s+\([^)]*\bset\b",
-                         policy)
-    for subject in sorted(set(setters) - {"dsa_channeld"}):
-        problems.append(f"{subject} may name the apps that see the computer's memory, which only "
-                        "dsa-channeld may")
-    framework = (manifest.get("framework") or {}).get("files") or {}
-    if framework and HOST_MEMORY_FRAMEWORK_FILE not in framework:
-        problems.append(f"the framework build has no {HOST_MEMORY_FRAMEWORK_FILE}, so Google Play's "
-                        "ActivityManager totalMem stays the VM's")
-    return problems
-
-
 # Google Play, for a user who installs it (`dsa gapps install`). The host puts
 # androidboot.dsa.gapps=on in the boot's bootconfig only while the user has a Google apps image
 # installed. The init script then lays the image over /product and /system_ext before the
@@ -5762,15 +5676,6 @@ DEVICE_PORTS_PROPERTY_CONTEXT = f"{DEVICE_PORTS_PROPERTY} u:object_r:dsa_device_
 # files as root and set it to the ID or to "none" (channeld.cil).
 GOOGLE_DEVICE_ID_PROPERTY = "vendor.dsa.google_device_id"
 GOOGLE_DEVICE_ID_PROPERTY_CONTEXT = f"{GOOGLE_DEVICE_ID_PROPERTY} u:object_r:dsa_google_id_prop:s0 exact string"
-# dsa-channeld names the apps that see the computer's memory as the device's (Google Play) in
-# this, from the package manager's list, and dsa-memory.rc hands it to the kernel (memory.cil).
-HOST_MEMORY_PROPERTY = "vendor.dsa.host_memory.uids"
-HOST_MEMORY_PROPERTY_CONTEXT = f"{HOST_MEMORY_PROPERTY} u:object_r:dsa_host_memory_prop:s0 exact string"
-# dsa-channeld names the apps that see the VM's own memory (DSA's agent) in this, and
-# dsa-memory.rc hands it to the kernel. It shares the type above: only the daemon may set it.
-HOST_MEMORY_REAL_PROPERTY = "vendor.dsa.host_memory.real_uids"
-HOST_MEMORY_REAL_PROPERTY_CONTEXT = (f"{HOST_MEMORY_REAL_PROPERTY} u:object_r:dsa_host_memory_prop:s0 "
-                                     "exact string")
 # The kernel's graphics memory device, labelled as the GPU is: every process that draws with the GPU
 # maps its own host-visible memory from it.
 GRAPHICS_MEMORY_DEVICE_CONTEXT = "/dev/dsa_graphics_memory u:object_r:gpu_device:s0"
@@ -7144,10 +7049,6 @@ def update_vendor_property_contexts(text):
         lines.append(DEVICE_PORTS_PROPERTY_CONTEXT)
     if not any(line.split()[:1] == [GOOGLE_DEVICE_ID_PROPERTY] for line in lines):
         lines.append(GOOGLE_DEVICE_ID_PROPERTY_CONTEXT)
-    if not any(line.split()[:1] == [HOST_MEMORY_PROPERTY] for line in lines):
-        lines.append(HOST_MEMORY_PROPERTY_CONTEXT)
-    if not any(line.split()[:1] == [HOST_MEMORY_REAL_PROPERTY] for line in lines):
-        lines.append(HOST_MEMORY_REAL_PROPERTY_CONTEXT)
     for name, context in {**GAPPS_COMPILE_PROPERTY_CONTEXTS, **APP_MEMORY_PROPERTY_CONTEXTS,
                           **ADB_KEY_PROPERTY_CONTEXTS}.items():
         if not any(line.split()[:1] == [name] for line in lines):

@@ -205,7 +205,6 @@ pub(crate) fn create(
                     Some(dir.as_path()),
                     &image.addons,
                     &ProcFacts,
-                    Some(u64::from(memory_mb)),
                     &in_session,
                 )
                 + &with_rights(Some(&access), || {

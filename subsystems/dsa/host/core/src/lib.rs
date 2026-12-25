@@ -78,7 +78,7 @@
 //! - [`gapps`]: Google Play for a user who asks for it, downloaded and laid over the guest's
 //!   system as an erofs image.
 //! - [`memory`]: how much memory a user's Android takes, in the guest and on the host.
-//! - [`host_memory`]: the computer's physical memory, which Google Play sees as the device's.
+//! - [`host_memory`]: the memory the computer is installed with, which Android advertises.
 //! - [`hosted_boot`]: the disks and kernel command line Android boots with when its kernel is a
 //!   program of the host.
 //! - [`window_manager`]: keeping a user's window manager running while their Android runs.

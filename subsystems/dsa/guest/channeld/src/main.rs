@@ -586,85 +586,6 @@ mod daemon {
     #[cfg(not(target_os = "android"))]
     fn install_host_certificates(_certificates: &dsa_protocol::control::HostCertificates) {}
 
-    /// Names, from the package manager's list, the apps that see the computer's memory as the
-    /// device's (the Play Store and Google Play services) in `vendor.dsa.host_memory.uids`, and
-    /// the apps that see the VM's own size (DSA's agent) in `vendor.dsa.host_memory.real_uids`,
-    /// again whenever one is installed or removed. Every other app sees the memory the VM may
-    /// grow to. init hands the lists to the kernel (`dsa-memory.rc`), and the framework reads
-    /// the kernel's parameters itself.
-    ///
-    /// The list is read again only when it changes: an inotify watch on it wakes the thread
-    /// when the package manager writes a new one. A first boot writes the list while it boots,
-    /// so a list that is not there yet is looked for again once Android has booted. A watch
-    /// that cannot be made is an error: it is said, with what no longer happens.
-    #[cfg(target_os = "android")]
-    fn name_host_memory_apps() {
-        use dsa_guest_channeld::host_memory::{
-            HostMemoryApps, ListWatch, APPS, PROPERTY, REAL_SIZE_APPS, REAL_SIZE_PROPERTY,
-        };
-        use dsa_guest_channeld::su_relay::PACKAGES_LIST;
-        let mut lists = [
-            (
-                HostMemoryApps::for_apps(&APPS),
-                PROPERTY,
-                "apps that see the computer's memory",
-                "Google Play sees the memory the VM may grow to",
-            ),
-            (
-                HostMemoryApps::for_apps(&REAL_SIZE_APPS),
-                REAL_SIZE_PROPERTY,
-                "apps that see the VM's own memory",
-                "the agent reports the memory the VM may grow to as the guest's",
-            ),
-        ];
-        let path = std::path::Path::new(PACKAGES_LIST);
-        // The watch goes on before the list is read, so a change in between wakes it.
-        let made = match ListWatch::new(path) {
-            Err(why) if why.kind() == std::io::ErrorKind::NotFound => {
-                wait_for_property(c"vendor.dsa.boot_completed", |value| value == "1");
-                ListWatch::new(path)
-            }
-            made => made,
-        };
-        let mut watch = match made {
-            Ok(watch) => watch,
-            Err(why) => {
-                say!(
-                    "error: cannot watch {PACKAGES_LIST} ({why}): Google Play sees the memory \
-                     the VM may grow to, and the agent reports it as the guest's"
-                );
-                return;
-            }
-        };
-        loop {
-            let text = std::fs::read_to_string(PACKAGES_LIST).ok();
-            for (apps, property, what, otherwise) in &mut lists {
-                if let Some(value) = apps.look(text.as_deref()) {
-                    match set_property(property, &value) {
-                        Ok(()) => {
-                            say!("{what} (uids): {value}");
-                            apps.set(value);
-                        }
-                        Err(why) => say!("could not name the {what}, so {otherwise}: {why}"),
-                    }
-                }
-            }
-            if let Err(why) = watch.wait(None) {
-                say!(
-                    "error: the watch on {PACKAGES_LIST} ended ({why}): the {} and the {} stay \
-                     as they are until Android starts again",
-                    lists[0].2,
-                    lists[1].2
-                );
-                return;
-            }
-        }
-    }
-
-    /// A Linux system other than Android has no package list.
-    #[cfg(not(target_os = "android"))]
-    fn name_host_memory_apps() {}
-
     /// Tells the host how much memory the guest has, so it can add memory before the guest
     /// runs out and take it back once the guest no longer needs it (see `pressure`): woken by
     /// the kernel's stall trigger and by app processes exiting, and otherwise asleep. While the
@@ -1031,7 +952,6 @@ mod daemon {
             thread::spawn(move || watch_boot(router));
         }
         start_device_port_count();
-        thread::spawn(name_host_memory_apps);
         let (events, event_rx) = mpsc::channel();
         thread::spawn(move || {
             for event in event_rx {

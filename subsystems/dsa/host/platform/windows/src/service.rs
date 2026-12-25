@@ -408,7 +408,6 @@ pub fn create_user_android(
                 guest.initrd.as_deref().and_then(std::path::Path::parent),
                 &guest.addons,
                 &crate::power::ComputerFacts,
-                Some(u64::from(guest.memory_mb)),
                 &crate::compositor::system_settings::SignedInUser(key_owner.clone()),
             ) + &dsa_host_core::adb_keys::bootconfig(&crate::profile::adb_key_files(&key_owner))
         }),
