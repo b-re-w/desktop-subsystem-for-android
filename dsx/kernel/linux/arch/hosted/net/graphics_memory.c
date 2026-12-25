@@ -664,9 +664,10 @@ static u64 gfx_find(struct gfx_table *table, u64 key)
 	return U64_MAX;
 }
 
-static long gfx_bind(struct gfx_file *file, void __user *arg)
+/* The file holds the grant `asked` names once it shows its key, if no other file holds it. */
+static long gfx_bind(struct gfx_file *file, const struct dsa_graphics_memory_grant *asked)
 {
-	struct dsa_graphics_memory_grant grant;
+	const struct dsa_graphics_memory_grant grant = *asked;
 	struct gfx_table *table;
 	struct gfx_binding *binding;
 	struct gfx_part *part, *last;
@@ -675,8 +676,6 @@ static long gfx_bind(struct gfx_file *file, void __user *arg)
 	u64 *release;
 	long err = 0;
 
-	if (copy_from_user(&grant, arg, sizeof(grant)))
-		return -EFAULT;
 	if (!grant.key || !grant.length || grant.offset % DSA_GRAPHICS_GRANULE ||
 	    grant.length % DSA_GRAPHICS_GRANULE)
 		return -EINVAL;
@@ -758,14 +757,11 @@ out:
 	return err;
 }
 
-static long gfx_release_grant(struct gfx_file *file, u64 __user *arg)
+static long gfx_release_grant(struct gfx_file *file, u64 offset)
 {
 	struct gfx_binding *binding;
-	u64 offset;
 	long err = -EINVAL;
 
-	if (get_user(offset, arg))
-		return -EFAULT;
 	if (offset % DSA_GRAPHICS_GRANULE)
 		return -EINVAL;
 	mutex_lock(&gfx_lock);
@@ -782,6 +778,8 @@ static long gfx_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 {
 	struct gfx_file *file = filp->private_data;
 	struct dsa_graphics_memory_info info = { .granule = DSA_GRAPHICS_GRANULE };
+	struct dsa_graphics_memory_grant grant;
+	u64 offset;
 
 	switch (cmd) {
 	case DSA_GRAPHICS_MEMORY_INFO:
@@ -796,9 +794,13 @@ static long gfx_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 		mutex_unlock(&gfx_lock);
 		return copy_to_user((void __user *)arg, &info, sizeof(info)) ? -EFAULT : 0;
 	case DSA_GRAPHICS_MEMORY_BIND:
-		return gfx_bind(file, (void __user *)arg);
+		if (copy_from_user(&grant, (void __user *)arg, sizeof(grant)))
+			return -EFAULT;
+		return gfx_bind(file, &grant);
 	case DSA_GRAPHICS_MEMORY_RELEASE:
-		return gfx_release_grant(file, (u64 __user *)arg);
+		if (get_user(offset, (u64 __user *)arg))
+			return -EFAULT;
+		return gfx_release_grant(file, offset);
 	default:
 		return -ENOTTY;
 	}
