@@ -556,12 +556,18 @@ void arch_alloc_page(struct page *page, int order)
  * NULL when there is none. The host shows pages that lie side by side to the process with one call, and
  * the kernel reaches them with one. The allocator gives them one by one in any order, and mostly the
  * last one that came free first, so the run takes a block and splits it. It holds no more pages than
- * the run still wants, nobody waits for one, and what it does not use is free as the run ends.
+ * the run still wants and `vma` has from `address` on, nobody waits for one, and what it does not use is
+ * free as the run ends.
  */
-static struct page *page_of_run(struct hosted_run *run)
+static struct page *page_of_run(struct hosted_run *run, const struct vm_area_struct *vma,
+				unsigned long address)
 {
-	unsigned int order = ilog2(run->wanted);
+	unsigned long most = min3(run->wanted, HOSTED_RUN_BYTES >> PAGE_SHIFT,
+				  (vma->vm_end - address) >> PAGE_SHIFT);
+	unsigned int order = most > 1 ? ilog2(most) : 0;
 
+	if (run->wanted)
+		run->wanted--;
 	if (!run->left && order) {
 		run->pages = alloc_pages((GFP_TRANSHUGE_LIGHT | __GFP_CMA) & ~__GFP_COMP, order);
 		if (run->pages) {
@@ -588,7 +594,7 @@ struct folio *vma_alloc_zeroed_movable_folio(struct vm_area_struct *vma, unsigne
 	struct folio *folio;
 
 	current->thread.leaves_page = leaves;
-	page = run ? page_of_run(run) : NULL;
+	page = run ? page_of_run(run, vma, address) : NULL;
 	folio = page ? page_folio(page) :
 		       vma_alloc_folio(GFP_HIGHUSER_MOVABLE | __GFP_CMA, 0, vma, address);
 	current->thread.leaves_page = false;

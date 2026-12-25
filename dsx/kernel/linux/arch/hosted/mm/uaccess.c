@@ -386,7 +386,7 @@ static bool read_input(unsigned long address, void *bytes, unsigned long count)
 }
 
 /* As many bytes as one call of the host's copies. */
-#define RUN	(64UL << 10)
+#define RUN	HOSTED_RUN_BYTES
 
 /*
  * Holds the pages of the process's own memory from the one `page` holds, on which the kernel is to
@@ -472,7 +472,9 @@ static int fault_run(unsigned long address, unsigned long count)
 {
 	unsigned long first = address & PAGE_MASK;
 	unsigned long end = min(first + RUN, PAGE_ALIGN(address + count));
-	struct hosted_run run = { .mapped.start = ULONG_MAX };
+	struct hosted_run run = { .mapped.start = ULONG_MAX, .to = ULONG_MAX };
+	/* The call that writes may be one that asked for a range itself. */
+	struct hosted_run *outer = current->thread.run;
 	struct mm_struct *mm = current->mm;
 	unsigned long at;
 	int error;
@@ -493,7 +495,7 @@ static int fault_run(unsigned long address, unsigned long count)
 		if (hosted_user_fault(at, HOSTED_ACCESS_WRITE, false))
 			break;
 	}
-	current->thread.run = NULL;
+	current->thread.run = outer;
 	hosted_run_end(mm, &run);
 	return error;
 }

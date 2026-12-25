@@ -58,14 +58,20 @@ struct hosted_mapped {
 	bool around;
 };
 
+/* As many bytes as new pages of a run lie side by side, and one call of the host's copies. */
+#define HOSTED_RUN_BYTES	(64UL << 10)
+
 /*
  * Pages in a row that the kernel brings to a process in one go, as it is about to write all of them
- * (mm/uaccess.c). The host is told of them once, after the last.
+ * (mm/uaccess.c) or as the process asked for all of them (mm/ranges.c). The host is told of them once,
+ * after the last.
  */
 struct hosted_run {
 	/* What the host was not told of yet. */
 	struct hosted_mapped mapped;
-	/* How many pages the run has from the one that is being brought on. */
+	/* Where the run's pages are. The host is told at once of any other that the task enters. */
+	unsigned long from, to;
+	/* How many new pages the run may still want, the one that is being brought among them. */
 	unsigned long wanted;
 	/* New pages that lie side by side, for the next ones of the run, and how many are left of them. */
 	struct page *pages;

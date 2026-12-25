@@ -19,7 +19,9 @@
 
 #include <asm/host.h>
 #include <asm/processor.h>
+#include <asm/syscall.h>
 #include <asm/tlbflush.h>
+#include <asm/unistd.h>
 
 #define AT	(1UL << 32)
 #define PAGES	16UL
@@ -214,6 +216,54 @@ static const char *__init at_once(struct mm_struct *mm)
 	return wrong;
 }
 
+/*
+ * nfr1_the_pages_a_call_asks_for_come_to_the_host_together
+ *
+ * Each call asks for all pages of new memory. The host is told of them in few calls, and has them all.
+ */
+static const char *__init asked_for(struct mm_struct *mm)
+{
+	static const struct {
+		long number;
+		unsigned long arguments[6];
+		const char *wrong;
+	} calls[] __initconst = {
+		{ __NR_mmap,
+		  { AT, PAGES * PAGE_SIZE, PROT_READ | PROT_WRITE,
+		    MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MAP_POPULATE, -1UL, 0 },
+		  "MAP_POPULATE did not bring its pages together" },
+		{ __NR_madvise, { AT, PAGES * PAGE_SIZE, MADV_POPULATE_WRITE },
+		  "MADV_POPULATE_WRITE did not bring its pages together" },
+		{ __NR_mlock, { AT, PAGES * PAGE_SIZE },
+		  "mlock did not bring its pages together" },
+	};
+	unsigned int at;
+
+	for (at = 0; at < ARRAY_SIZE(calls); at++) {
+		unsigned long page;
+		long result;
+
+		if (vm_munmap(AT, PAGES * PAGE_SIZE))
+			return "the pages could not be unmapped";
+		if (calls[at].number != __NR_mmap &&
+		    vm_mmap(NULL, AT, PAGES * PAGE_SIZE, PROT_READ | PROT_WRITE,
+			    MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, 0) != AT)
+			return "no memory was mapped once more";
+		told = 0;
+		result = hosted_call_for_range(calls[at].number, calls[at].arguments);
+		if (result != (calls[at].number == __NR_mmap ? AT : 0))
+			return "a call for pages failed";
+		/* Pages that lie apart in the kernel's memory take a call each. */
+		if (!told || told > PAGES / 2)
+			return calls[at].wrong;
+		for (page = 0; page < PAGES; page++)
+			if (knows[page] == NOTHING ||
+			    knows[page] != entered(mm, AT + page * PAGE_SIZE))
+				return "the host lacks a page that a call asked for";
+	}
+	return NULL;
+}
+
 static const char *__init tells(struct mm_struct *mm)
 {
 	unsigned long page;
@@ -247,7 +297,7 @@ static const char *__init tells(struct mm_struct *mm)
 		    knows[page] == NOTHING || knows[page] != entered(mm, AT + page * PAGE_SIZE))
 			return "a touch does not give the host what the tables have";
 	}
-	return NULL;
+	return asked_for(mm);
 }
 
 static int __init entered_test(void)

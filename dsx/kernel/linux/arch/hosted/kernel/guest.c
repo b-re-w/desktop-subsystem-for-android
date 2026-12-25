@@ -44,10 +44,6 @@
 #include "../../../kernel/futex/futex.h"
 #include "../net/link.h"
 
-typedef long (*hosted_syscall_t)(unsigned long, unsigned long, unsigned long,
-				 unsigned long, unsigned long, unsigned long);
-extern const hosted_syscall_t hosted_syscalls[];
-
 void hosted_regs_whole(struct task_struct *task)
 {
 	struct thread_struct *thread = &task->thread;
@@ -146,6 +142,14 @@ static long carry_out(long number, const unsigned long *arguments)
 {
 	if (number == __NR_membarrier && hosted_host->passes)
 		return hosted_pass_barrier(arguments);
+	switch (number) {
+	case __NR_mmap:
+	case __NR_madvise:
+	case __NR_mlock:
+	case __NR_mlock2:
+	case __NR_ioctl:
+		return hosted_call_for_range(number, arguments);
+	}
 	return hosted_syscalls[number](arguments[0], arguments[1], arguments[2], arguments[3],
 				       arguments[4], arguments[5]);
 }

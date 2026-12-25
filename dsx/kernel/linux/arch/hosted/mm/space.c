@@ -650,7 +650,7 @@ static void tell(struct mm_struct *mm, unsigned long start, unsigned long end)
 {
 	struct hosted_run *run = current->thread.run;
 
-	if (!run || mm != current->mm) {
+	if (!run || mm != current->mm || start < run->from || end > run->to) {
 		sync(mm, start, end, HOSTED_SPENT_FAULT, false);
 		return;
 	}
