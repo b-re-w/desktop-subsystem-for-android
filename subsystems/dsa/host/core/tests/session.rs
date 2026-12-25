@@ -3331,6 +3331,7 @@ fn fr28_the_hosts_connection_reaches_the_guest_when_it_connects_and_when_it_chan
         carrier: Carrier::Wifi,
         ssid: Some("home".into()),
         bars: Some(bars),
+        link: Default::default(),
         metered: true,
         roaming: false,
         addresses: vec![Address {
@@ -3391,6 +3392,7 @@ fn fr28_the_network_shown_is_the_hosts_connection_and_its_dns_servers() {
         carrier,
         ssid: None,
         bars: None,
+        link: Default::default(),
         metered: false,
         roaming: false,
         addresses: Vec::new(),
@@ -3445,6 +3447,7 @@ fn fr28_the_listening_ports_shown_follow_the_kernel_and_end_with_it() {
         carrier: Carrier::Wired,
         ssid: None,
         bars: None,
+        link: Default::default(),
         metered: false,
         roaming: false,
         addresses: Vec::new(),
