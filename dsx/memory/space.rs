@@ -101,6 +101,10 @@ pub enum Change {
         at: u64,
         own: u64,
     },
+    /// The process's own page that the kernel has at `at`, which is new, holds what its own page at
+    /// `from` holds now. The process copies it itself, in its turn among the changes, and nobody
+    /// waits for that. The page is mapped by a change after this one, if at all.
+    Copy { at: u64, from: u64 },
     /// The process is given the piece of the pool that holds `at` ([`crate::Pool::piece`]):
     /// `handle` is its own handle of it, which it is to close. It comes before any change that has
     /// the process reach a page of that piece.
@@ -167,6 +171,7 @@ impl Change {
                 guest % PAGE == 0 && in_pool(at, pages) && in_pool(own, pages) && fits(guest, pages)
             }
             Change::Drop { pages, at, own } => in_pool(at, pages) && in_pool(own, pages),
+            Change::Copy { at, from } => in_pool(at, 1) && in_pool(from, 1) && at != from,
             Change::Give { at, .. } | Change::Take { at } => at % VIEW == 0 && at < pool_len,
             Change::Unmap { guest, pages } | Change::ReadOnly { guest, pages } => {
                 guest % PAGE == 0 && pages > 0 && fits(guest, pages)

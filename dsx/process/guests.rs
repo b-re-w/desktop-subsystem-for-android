@@ -118,6 +118,12 @@ pub trait Host: Send + Sync + 'static {
     /// writes a page only while no change waits that moves it ([`Guests::at_rest`]).
     const OWN_MOVES: bool = false;
 
+    /// Whether a process copies one of its own pages to another itself, in its turn among the
+    /// changes ([`Change::Copy`]). Where the kernel's process does not reach a page that no guest
+    /// address has ([`Host::OWN_UNPLACED`]), the copy would otherwise go through the kernel's memory,
+    /// and the kernel would wait for the process to take it from there.
+    const OWN_COPIES: bool = false;
+
     /// Whether a thread writes its extended state into the pool itself, and reads it there: on a
     /// host whose processes map the whole pool. Elsewhere it goes through the thread's channel. A
     /// process would have to be given the piece of the pool for each signal, and to let go of it
@@ -2242,6 +2248,17 @@ impl<H: Host> Guests<H> {
                 return false;
             }
         }
+        // Whatever either page is used for next is queued behind the copy, or waits for it
+        // ([`Space::moves_own`]).
+        if H::OWN_COPIES
+            && matches!(owners.of(from), Owner::Space { space: whose, .. } if whose == space)
+        {
+            locked(&its).change(Change::Copy { at: to, from });
+            owners.set(to, Owner::Space { space, guest: 0 });
+            self.leave(to, 1);
+            self.shut(to, 1, true);
+            return true;
+        }
         let Some(guest) = self.reachable(space) else {
             return false;
         };
@@ -2564,8 +2581,8 @@ impl<H: Host> Space<H> {
         !self.late.is_empty() || self.queue.as_ref().is_some_and(queued)
     }
 
-    /// Whether a change that the process may not have applied yet moves its own page at `at` of
-    /// the pool, or something to or from `placed`, where the kernel last mapped that page (0 for
+    /// Whether a change that the process may not have applied yet moves or copies its own page at
+    /// `at` of the pool, or something to or from `placed`, where the kernel last mapped that page (0 for
     /// nowhere). It has applied the first `known` changes of the queue, whatever it says itself.
     fn moves_own(&self, at: u64, placed: u64, known: Option<u64>) -> bool {
         // The process can write into the records, so no value of one is taken to be sound.
@@ -2597,6 +2614,8 @@ impl<H: Host> Space<H> {
             Change::Drop {
                 pages, at: first, ..
             } => has(first, pages, at),
+            // The page that is copied is not written before, either.
+            Change::Copy { at: to, from } => to == at || from == at,
             Change::ReadOnly { .. } | Change::Give { .. } | Change::Take { .. } => false,
         };
         (self.late.iter()).any(|&change| moves(change))
@@ -5943,6 +5962,8 @@ mod tests {
 
         const OWN_MOVES: bool = true;
 
+        const OWN_COPIES: bool = true;
+
         fn start(
             &self,
             _pool: &Arc<Pool>,
@@ -6051,6 +6072,61 @@ mod tests {
         assert_eq!(read(), Some([0x5A; 4]), "the page is on its way");
         assert_eq!(read(), Some([0x5A; 4]));
         assert_eq!(*locked(&guest.settled), 1, "it is there since");
+    }
+
+    /// A collector of garbage copies page after page of a process: nobody waits for the process, and
+    /// what is written into either page after is not in the copy too early.
+    #[test]
+    fn nfr4_a_page_of_a_process_is_copied_by_the_process_without_waiting_for_it() {
+        const AT: u64 = 0x7000_0000;
+        let pool = Arc::new(Pool::create(4 * VIEW).unwrap());
+        pool.commit(0, VIEW).unwrap();
+        let guests = Guests::with_host(ShiftHost);
+        guests.begin(&pool);
+        let guest = Arc::new(Shifter {
+            queue: Changes::new(pool.clone(), 0, 1),
+            there: Mutex::new(AT),
+            settled: Mutex::default(),
+        });
+        let mut space = Space::new(pool.clone(), 0, 1, None, Arc::default());
+        space.queue = Some(Changes::new(pool, 0, 1));
+        space.guest = Some(guest.clone());
+        (guests.held().spaces).insert(1, Arc::new(Mutex::new(space)));
+        let owners = guests.owners.get().unwrap();
+        assert!(owners.ready(VIEW));
+        owners.set(
+            VIEW,
+            Owner::Space {
+                space: 1,
+                guest: AT,
+            },
+        );
+        let copy = VIEW + PAGE;
+        assert!(guests.own_copy_for(copy, VIEW, 1));
+        assert_eq!(owners.of(copy), Owner::Space { space: 1, guest: 0 });
+        guests.map(1, AT + PAGE, 1, copy, Access::READ_WRITE);
+        assert_eq!(*locked(&guest.settled), 0, "nobody waited");
+        let queued: Vec<Change> = guest.queue.waiting(None).collect();
+        assert_eq!(
+            queued,
+            [
+                Change::Copy {
+                    at: copy,
+                    from: VIEW
+                },
+                Change::MapOwn {
+                    guest: AT + PAGE,
+                    pages: 1,
+                    at: copy,
+                    own: copy,
+                    access: Access::READ_WRITE,
+                }
+            ]
+        );
+        let mut byte = 0;
+        // SAFETY: the byte is there for the call.
+        unsafe { guests.own_bytes(VIEW, &mut byte, 1, true) };
+        assert_eq!(*locked(&guest.settled), 1, "the page is written after");
     }
 
     #[test]

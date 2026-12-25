@@ -483,6 +483,9 @@ impl AddressSpace {
                     #[cfg(windows)]
                     to.host(Step::Take, || self.pool.take(at))?;
                 }
+                Change::Copy { .. } => {
+                    panic!("the kernel's process copies pages into this host's processes itself")
+                }
                 Change::Unmap { guest, pages } => self.take(to, guest, pages)?,
                 Change::ReadOnly { guest, pages } => self.read_only(to, guest, pages)?,
             }

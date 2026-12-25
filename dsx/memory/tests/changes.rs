@@ -5,7 +5,12 @@ use dsx_memory::{Access, Change, Changes, Pool, PAGE};
 use std::sync::Arc;
 
 fn change(number: u64) -> Change {
-    if number % 3 == 0 {
+    if number % 23 == 0 {
+        Change::Copy {
+            at: number << 33,
+            from: (number + 1) * PAGE,
+        }
+    } else if number % 3 == 0 {
         Change::Unmap {
             guest: number * PAGE,
             pages: number + 1,

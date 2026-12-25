@@ -789,6 +789,25 @@ fn fr44_a_copy_for_one_process_is_in_its_own_memory() {
     guest.guests.close(space, false);
 }
 
+/// A process's page is copied to another of its own, as a collector of garbage moves what it keeps.
+/// The copy has what the page held then, and each is written alone after.
+#[test]
+fn fr44_a_copy_of_a_processs_own_page_is_in_its_memory_too() {
+    let Some(guest) = Adders::new() else { return };
+    let (space, thread) = guest.process(0);
+    guest.hand_out(space);
+    assert_eq!(guest.add(thread), Left::Syscall);
+    let copy = PAGE_AT + PAGE;
+    assert!(guest.guests.own_copy(copy, PAGE_AT, thread));
+    guest
+        .guests
+        .map(space, DATA_AT, 1, copy, Access::READ_WRITE);
+    assert_eq!(guest.add(thread), Left::Syscall);
+    assert_eq!(guest.own_word(copy), Some(2));
+    assert_eq!(guest.own_word(PAGE_AT), Some(1));
+    guest.guests.close(space, false);
+}
+
 /// The kernel filled a page for one process in its own memory, from a file the host cannot read
 /// for it, and then has the page be that process's: a copy of the page into itself. What the
 /// process finds is what the kernel wrote, and the kernel's memory for it is free again.
