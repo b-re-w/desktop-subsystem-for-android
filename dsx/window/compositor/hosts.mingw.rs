@@ -1247,7 +1247,7 @@ pub type WindowSized = Arc<dyn Fn(i32, (u32, u32), &[TaskRequest]) + Send + Sync
 pub struct ManagerSetup<A: HostedApp> {
     pub events: Receiver<ManagerEventOf<A>>,
     /// Where the requests to the guest go.
-    pub requests: Sender<TaskRequest>,
+    pub requests: dsx_protocol::queue::Sender<TaskRequest>,
     pub router: Arc<FrameRouter<RemoteWindow>>,
     /// The GPU the frames are on, or `None` when frames cannot be shown (the windows still
     /// open and close with their tasks).
@@ -1313,7 +1313,7 @@ pub struct ManagerSetup<A: HostedApp> {
 /// connections, each task window's frame target, the Direct3D device, the monitors, the
 /// desktop's other windows and the files that remember an app's last window.
 struct Desktop<A: HostedApp> {
-    requests: Sender<TaskRequest>,
+    requests: dsx_protocol::queue::Sender<TaskRequest>,
     router: Arc<FrameRouter<RemoteWindow>>,
     gpu: Option<Arc<Gpu>>,
     launcher: Box<dyn HostLauncher<A>>,

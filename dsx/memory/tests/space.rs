@@ -5,7 +5,7 @@
 use dsx_memory::{
     Access, AddressSpace, Attach, Change, Changes, FileMemory, Memory, Pool, PAGE, VIEW,
 };
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -725,6 +725,97 @@ fn nfr4_pages_of_a_file_that_lie_near_each_other_share_a_view() {
         .unwrap();
     assert_eq!(space.file_views(), 0);
 
+    drop((space, file, on_disk));
+    let _ = std::fs::remove_file(path);
+}
+
+/// A compartment that releases the views of files or refuses to, and writes down which it was
+/// asked for.
+#[derive(Default)]
+struct Refusing {
+    /// How many are refused before one is released.
+    refused: Cell<usize>,
+    asked: RefCell<Vec<*const u8>>,
+}
+
+impl Attach for Refusing {
+    type Error = std::io::Error;
+
+    unsafe fn attach(&self, _: u64, _: Memory, _: u64, _: u64, _: Access) -> std::io::Result<()> {
+        Ok(())
+    }
+
+    fn detach(&self, _: u64, _: u64) -> std::io::Result<()> {
+        Ok(())
+    }
+
+    fn settle(&self) -> std::io::Result<()> {
+        Ok(())
+    }
+
+    fn release(&self, memory: Memory) -> std::io::Result<()> {
+        self.asked.borrow_mut().push(memory.base.cast_const());
+        match self.refused.get() {
+            0 => Ok(()),
+            left => {
+                self.refused.set(left - 1);
+                Err(std::io::Error::other("refused"))
+            }
+        }
+    }
+}
+
+/// A view of a file is dropped only once the compartment released it, whether its pages are taken
+/// away or the whole address space is cleared. The others go, and the failure is told.
+#[test]
+fn x_nfr7_a_view_of_a_file_is_dropped_once_its_release_worked() {
+    use windows_sys::Win32::System::Memory::{
+        UnmapViewOfFile, VirtualQuery, MEMORY_BASIC_INFORMATION, MEMORY_MAPPED_VIEW_ADDRESS,
+        MEM_MAPPED,
+    };
+    const SHOWN: u64 = 4 * VIEW;
+    let path = std::env::temp_dir().join(format!("dsx-space-refused-{}", std::process::id()));
+    std::fs::write(&path, vec![7; 2 * SHOWN as usize]).unwrap();
+    let on_disk = std::fs::File::open(&path).unwrap();
+    let file = FileMemory::of(&on_disk, false).unwrap();
+    let (mut space, _) = space();
+    let pages = 2 * SHOWN / PAGE;
+    let show = Change::MapFile {
+        guest: AT,
+        pages,
+        file: file.handle(),
+        at: 0,
+        access: Access::READ,
+    };
+    let is_mapped = |base: *const u8| {
+        // SAFETY: the structure is plain data, and zero is a valid value of it.
+        let mut about: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+        // SAFETY: the call writes at most the size it is given to `about`.
+        let told = unsafe { VirtualQuery(base.cast(), &mut about, size_of_val(&about)) };
+        assert_ne!(told, 0);
+        about.Type == MEM_MAPPED && about.AllocationBase.cast_const() == base.cast()
+    };
+    for clear in [false, true] {
+        let compartment = Refusing::default();
+        space.apply(&compartment, [show]).unwrap();
+        assert_eq!(space.file_views(), 2);
+        compartment.refused.set(1);
+        let done = match clear {
+            true => space.clear(&compartment),
+            false => space.apply(&compartment, [Change::Unmap { guest: AT, pages }]),
+        };
+        assert_eq!(done.unwrap_err().to_string(), "refused");
+        let asked = compartment.asked.borrow();
+        assert_eq!(asked.len(), 2, "the other is released all the same");
+        assert!(is_mapped(asked[0]));
+        assert_eq!(space.file_views(), 0);
+        // It would keep the file from being deleted.
+        let left = MEMORY_MAPPED_VIEW_ADDRESS {
+            Value: asked[0].cast_mut().cast(),
+        };
+        // SAFETY: the view is mapped, and nothing is left that reads it.
+        assert_ne!(unsafe { UnmapViewOfFile(left) }, 0);
+    }
     drop((space, file, on_disk));
     let _ = std::fs::remove_file(path);
 }
