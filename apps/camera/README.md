@@ -19,3 +19,9 @@ code keeps its `org.lineageos.aperture` namespace.
   groups its preferences into cards, one per category.
 
 The viewfinder has no title area, so the large title rule does not apply there.
+
+`patches/0003-pin-the-generatebp-plugin.patch` asks for version 1.33 of upstream's
+`generatebp` Gradle plugin instead of any version, from the checkout `apps.py` makes of it.
+
+`patches/0004-take-camerax-from-a-checkout.patch` takes LineageOS' build of CameraX from the
+checkout `apps.py` makes of its repository, at the commit upstream names.
