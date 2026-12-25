@@ -60,7 +60,7 @@ pub struct MacPlatform<A, P> {
     /// The window hosts' connections, by host.
     links: HashMap<HostId, Arc<HostLink>>,
     presenter: Arc<Presenter>,
-    requests: Sender<TaskRequest>,
+    requests: dsx_protocol::queue::Sender<TaskRequest>,
     side: Box<dyn ManagerSide<A, P>>,
     /// Wakes the manager to look, when a watched window's frames turn one colour.
     look: Wakes<A, P>,
@@ -79,7 +79,7 @@ impl<A, P> MacPlatform<A, P> {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         presenter: Arc<Presenter>,
-        requests: Sender<TaskRequest>,
+        requests: dsx_protocol::queue::Sender<TaskRequest>,
         side: Box<dyn ManagerSide<A, P>>,
         look: Wakes<A, P>,
         covers_wake: Wakes<A, P>,
