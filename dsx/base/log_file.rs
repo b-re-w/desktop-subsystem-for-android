@@ -13,8 +13,11 @@
 //! no longer the one it writes) and opens the new one.
 
 use std::fs::{File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread;
 
 /// The size over which a host log moves aside. With the older copy, a log keeps up to twice
 /// this, which is what the diagnostics take of each file (64 MiB).
@@ -155,4 +158,103 @@ impl RotatingLog {
 
 fn append(path: &Path) -> io::Result<File> {
     OpenOptions::new().create(true).append(true).open(path)
+}
+
+/// The thread that takes what is written to a pipe to the service's log.
+pub struct LogThread {
+    ending: Arc<AtomicBool>,
+    thread: thread::JoinHandle<File>,
+}
+
+impl LogThread {
+    /// What [`LogThread::finish`] writes after the last line. No text in UTF-8 has this byte.
+    const END: u8 = 0xFF;
+
+    /// Hands `write` everything that comes out of `reader`.
+    pub fn start(
+        mut reader: File,
+        mut write: impl FnMut(&[u8]) + Send + 'static,
+    ) -> io::Result<Self> {
+        let ending = Arc::new(AtomicBool::new(false));
+        let ends = Arc::clone(&ending);
+        let copy = move || {
+            let mut buffer = vec![0u8; 64 * 1024];
+            loop {
+                let read = match reader.read(&mut buffer) {
+                    Ok(0) => return reader,
+                    Ok(read) => &buffer[..read],
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(_) => return reader,
+                };
+                let end = (ends.load(Ordering::SeqCst))
+                    .then(|| read.iter().rposition(|&byte| byte == Self::END))
+                    .flatten();
+                let Some(end) = end else {
+                    write(read);
+                    continue;
+                };
+                write(&read[..end]);
+                return reader;
+            }
+        };
+        let thread = thread::Builder::new()
+            .name("service log".into())
+            .spawn(copy)?;
+        Ok(Self { ending, thread })
+    }
+
+    /// Returns once everything written to the pipe before is in the log. `pipe` is the end
+    /// that is written to.
+    ///
+    /// The end is a byte of its own: Windows drops an empty write to a pipe of bytes, so
+    /// the thread would never hear of one, and closing the pipe could give its handle to
+    /// something else while another thread still writes a line to it.
+    pub fn finish(self, pipe: &mut impl Write) {
+        self.ending.store(true, Ordering::SeqCst);
+        if pipe.write_all(&[Self::END]).is_err() {
+            return;
+        }
+        // The end that is read stays open, for a thread that is writing a line right now.
+        if let Ok(reader) = self.thread.join() {
+            std::mem::forget(reader);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    #[cfg(windows)]
+    fn file(pipe: io::PipeReader) -> File {
+        std::os::windows::io::OwnedHandle::from(pipe).into()
+    }
+    #[cfg(unix)]
+    fn file(pipe: io::PipeReader) -> File {
+        std::os::fd::OwnedFd::from(pipe).into()
+    }
+
+    #[test]
+    fn nfr3_the_last_lines_of_the_service_are_in_its_log_when_it_has_stopped() {
+        let (reader, mut pipe) = std::io::pipe().unwrap();
+        let kept = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::clone(&kept);
+        let (busy, wait) = std::sync::mpsc::channel::<()>();
+        let thread = LogThread::start(file(reader), move |bytes| {
+            // The first line is still being written when the last is in the pipe.
+            let _ = wait.recv();
+            log.lock().unwrap().extend_from_slice(bytes);
+        })
+        .unwrap();
+        pipe.write_all(b"serving\n").unwrap();
+        pipe.write_all(b"stopping every user's Android\n").unwrap();
+        drop(busy);
+        thread.finish(&mut pipe);
+        let kept = kept.lock().unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&kept),
+            "serving\nstopping every user's Android\n"
+        );
+    }
 }
