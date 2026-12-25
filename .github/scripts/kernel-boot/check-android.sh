@@ -124,6 +124,10 @@ stop_android() {
     stop_programs
     sudo kill "$journal" 2> /dev/null || true
     cp ~/.local/share/dsa/logs/*.log* "$start_logs/" 2> /dev/null || true
+    # After this line the kernel's process ends the process it names, and Android may go on.
+    while IFS= read -r line; do
+        problems+=("a processor of the kernel stood still: $line")
+    done < <(grep -ahsF 'hosted: a processor stands still:' "$start_logs"/android-console*.log* | head -5)
 }
 
 # Developer mode is off as Android ships it, so nothing of adb's may have run by now.

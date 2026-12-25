@@ -169,8 +169,9 @@ says() {
   done
 }
 
-# no_errors <output>...: no ext4 of the guest had a write that failed.
+# no_errors <output>...: no ext4 of the guest had a write that failed, and no processor stood still.
 no_errors() {
+  bash "$here/stands-still.sh" "$@"
   if grep -E 'Aborting journal|EXT4-fs error|EXT4-fs warning.*error|JBD2: .*(error|Error)|I/O error|Remounting filesystem read-only' "$@"; then
     echo "an ext4 of the guest had an error" >&2
     exit 1
@@ -183,6 +184,7 @@ off)
   status=0
   timed "$kernel" --power-button "$out/vmlinux" "rdinit=/none rootwait root=/dev/none" < /dev/null > "$said" 2>&1 || status=$?
   tail -n 12 "$said"
+  bash "$here/stands-still.sh" "$said"
   if [ "$status" != 0 ] || ! grep -q "reboot: Power down" "$said"; then
     echo "the kernel did not power off when it was asked to (it ended with $status)" >&2
     exit 1
