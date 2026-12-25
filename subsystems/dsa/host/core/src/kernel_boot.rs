@@ -392,7 +392,18 @@ mod tests {
         let image_of = |version: &str, android_major: u32, build: u64| {
             let dir = root.join("images").join(version);
             fs::create_dir_all(&dir).unwrap();
-            fs::write(dir.join("image.json"), r#"{"files": {}}"#).unwrap();
+            // As make-image.py lays one out: a new image is only taken with the files it names.
+            fs::write(dir.join("system.vhdx"), b"vhdxfile and the rest").unwrap();
+            fs::write(dir.join("initrd.img"), b"a ramdisk").unwrap();
+            let manifest = serde_json::json!({
+                "version": version,
+                "arch": crate::update::store::guest_arch(),
+                "android_major": android_major,
+                "build": build,
+                "files": {"system.vhdx": {"size": 21}, "initrd.img": {"size": 9}},
+                "direct_mapped": {"verified_partitions": ["odm"], "hosted_fstab_suffix": "dsa_hosted"},
+            });
+            fs::write(dir.join("image.json"), manifest.to_string()).unwrap();
             InstalledImage {
                 version: version.into(),
                 android_major,
