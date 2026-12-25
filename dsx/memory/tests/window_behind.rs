@@ -134,7 +134,8 @@ fn x_fr33_a_table_behind_the_window_takes_what_is_in_use_of_it() {
     let len = 3 * VIEW;
     let (pool, window) = Pool::for_kernel_with_window(LEN, ROOM, 16 * VIEW, len, 1 << 20).unwrap();
     let from = BEHIND + 16 * VIEW;
-    assert_eq!(pool.inside_len(), from + len);
+    // Behind the table is one piece more, which says what is there of the pool.
+    assert_eq!(pool.inside_len(), from + len + VIEW);
     assert!(Table::beside(&pool, len as usize + 1).is_err());
     let table = Table::beside(&pool, len as usize).unwrap();
     assert_eq!(table.address(), pool.address(from));
@@ -205,6 +206,23 @@ fn x_fr33_a_table_behind_the_window_takes_what_is_in_use_of_it() {
     drop(window);
     // SAFETY: the page is there.
     unsafe { at(0).write_volatile(1) };
+}
+
+/// The kernel's code in another process asks which parts of the memory are there, as the kernel does.
+#[test]
+fn x_fr33_which_memory_is_there_is_told_behind_the_table() {
+    let (pool, _window) = Pool::for_kernel_with_window(LEN, ROOM, VIEW, VIEW, 1 << 20).unwrap();
+    let place = BEHIND + 2 * VIEW;
+    assert_eq!(pool.parts() as u64, pool.address(place) as u64);
+    let there = Pool::open_with_window(pool.len(), pool.inside_len()).unwrap();
+    give(&pool, &there, place);
+    // SAFETY: the piece was just given, and its first page is there.
+    let says = || unsafe { there.address(place).cast::<u64>().read_volatile() };
+    assert_eq!(says(), 0);
+    pool.commit(VIEW, PAGE).unwrap();
+    assert_eq!(says(), 2);
+    pool.discard(VIEW, VIEW).unwrap();
+    assert_eq!(says(), 0);
 }
 
 /// The maker takes a piece out of a process that has it, and the process goes on with its own books:

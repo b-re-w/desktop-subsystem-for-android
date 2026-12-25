@@ -176,11 +176,23 @@ static void clear_for_one(void *page)
 		clear_page(page);
 }
 
-#ifdef CONFIG_HOSTED_X86_64
-static bool fresh(const struct hosted_owner *owner, unsigned long said)
+/* Whether the host has memory behind the part of the kernel's that the page at `at` is in. */
+static bool part_ready(unsigned long at)
 {
-	return READ_ONCE(owner->space) == HOSTED_PAGE_NEW &&
-	       (said & (HOSTED_PAGE_EMPTY | HOSTED_PAGE_DOUBLE)) == HOSTED_PAGE_EMPTY;
+	const unsigned long *ready = hosted_host->memory_ready;
+
+	return !ready || test_bit(at >> HOSTED_READY_SHIFT, ready);
+}
+
+#ifdef CONFIG_HOSTED_X86_64
+/*
+ * Memory may come to be behind the part right after this looked, for a page beside this one. Nobody
+ * touches this one there, so it takes none then either.
+ */
+static bool fresh(const struct hosted_owner *owner, unsigned long at, unsigned long said)
+{
+	return READ_ONCE(owner->space) == HOSTED_PAGE_NEW && !(said & HOSTED_PAGE_DOUBLE) &&
+	       ((said & HOSTED_PAGE_EMPTY) || !part_ready(at));
 }
 
 /* The page is in a program's tables, so the entry is there for as long as those are held. */
@@ -188,7 +200,7 @@ bool hosted_page_fresh(unsigned long at)
 {
 	struct hosted_owner *owner = owner_of(at);
 
-	return owner && fresh(owner, READ_ONCE(owner->guest));
+	return owner && fresh(owner, at, READ_ONCE(owner->guest));
 }
 
 /*
@@ -203,7 +215,7 @@ bool hosted_page_goes(unsigned long at, unsigned long space, unsigned long guest
 	if (!owner)
 		return false;
 	said = READ_ONCE(owner->guest);
-	if (!fresh(owner, said))
+	if (!fresh(owner, at, said))
 		return false;
 	says = guest | (said & ~PAGE_MASK);
 	had_space = HOSTED_PAGE_NEW;
@@ -275,14 +287,6 @@ int hosted_page_again(const void *page)
 		return 0;
 	/* What a program had for itself is nowhere else. */
 	return PageAnon(virt_to_page(page)) ? -EIO : hosted_data_again(page);
-}
-
-/* Whether the host has memory behind the part of the kernel's that the page at `at` is in. */
-static bool part_ready(unsigned long at)
-{
-	const unsigned long *ready = hosted_host->memory_ready;
-
-	return !ready || test_bit(at >> HOSTED_READY_SHIFT, ready);
 }
 
 /*

@@ -25,7 +25,7 @@ use crate::{PAGE, VIEW};
 use std::collections::BTreeMap;
 use std::io::{Error, ErrorKind, Result};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_INVALID_ADDRESS, HANDLE, INVALID_HANDLE_VALUE,
 };
@@ -83,13 +83,39 @@ pub(crate) struct Section {
     code: bool,
     len: u64,
     // Which parts are committed, a bit each: those that have a piece. Only the maker knows.
-    ready: Option<Vec<AtomicU64>>,
+    ready: Option<Ready>,
     // The pieces this process has, by part. Held while one is made, mapped or taken away, and
     // while pages have another access for a moment.
     pieces: Mutex<BTreeMap<u64, Piece>>,
     // How many times each part is held mapped whatever is attached from it ([`Section::pin`]).
     pinned: Mutex<BTreeMap<u64, u64>>,
     room: Option<Room>,
+}
+
+/// The bits that say which parts are committed: this process's alone, or behind the window with the
+/// tables ([`Section::ready_behind`]), where whoever is given the pool's pieces can be given them too.
+enum Ready {
+    Alone(Vec<AtomicU64>),
+    Behind(Arc<Behind>, u64),
+}
+
+impl std::ops::Deref for Ready {
+    type Target = [AtomicU64];
+
+    fn deref(&self) -> &[AtomicU64] {
+        match self {
+            Ready::Alone(words) => words,
+            Ready::Behind(behind, len) => {
+                let tables = behind.tables().expect("the words are behind them");
+                // SAFETY: the words' pages are there as long as `behind` is, and everybody reads and
+                // writes them as atomic words.
+                unsafe {
+                    let at = tables.base().add(tables.room() as usize);
+                    std::slice::from_raw_parts(at.cast(), words_for(*len))
+                }
+            }
+        }
+    }
 }
 
 /// The addresses of the window that lies right behind a pool's own ([`crate::Window`]), which both of
@@ -117,18 +143,30 @@ struct Pages {
 /// piece goes, and the piece with it.
 pub(crate) struct Tables {
     pieces: Section,
+    // How much of it is the table's. What follows are the bits of the pool ([`Ready`]).
+    room: u64,
     pages: Mutex<BTreeMap<u64, Pages>>,
 }
 
 impl Tables {
-    /// The table in the last `tables` bytes of the placeholder at `base`, behind a window of
-    /// `window` bytes, which keeps a placeholder of its own. Both lengths are whole pieces. When
-    /// this fails, the placeholder at `base` is released.
+    /// How many bytes, whole pieces, follow a table for the bits of a pool of `len` bytes.
+    pub(crate) fn ready_len(len: u64) -> u64 {
+        (words_for(len) as u64 * 8).next_multiple_of(PART)
+    }
+
+    /// The table of `room` bytes and what follows it up to `tables` bytes, at the end of the
+    /// placeholder at `base`, behind a window of `window` bytes, which keeps a placeholder of its own.
+    /// All lengths are whole pieces. When this fails, the placeholder at `base` is released.
     ///
     /// # Safety
     ///
     /// `base` is a placeholder of `window` and `tables` bytes that nothing else uses.
-    pub(crate) unsafe fn behind(base: *mut u8, window: u64, tables: u64) -> Result<Self> {
+    pub(crate) unsafe fn behind(
+        base: *mut u8,
+        window: u64,
+        room: u64,
+        tables: u64,
+    ) -> Result<Self> {
         if let Err(error) = split(base, window as usize) {
             // SAFETY: the caller's contract, and it is still one placeholder.
             unsafe { VirtualFree(base.cast(), 0, MEM_RELEASE) };
@@ -138,6 +176,7 @@ impl Tables {
         let base = unsafe { base.add(window as usize) };
         Ok(Self {
             pieces: Section::without_code(base, tables),
+            room,
             pages: Mutex::default(),
         })
     }
@@ -150,17 +189,20 @@ impl Tables {
         self.pieces.len
     }
 
+    /// How long the table can be.
+    pub(crate) fn room(&self) -> u64 {
+        self.room
+    }
+
     /// Where each piece is that is there.
     pub(crate) fn shown(&self) -> Vec<u64> {
         self.pieces().keys().map(|part| part * PART).collect()
     }
 
-    /// How many bytes the host set aside.
+    /// How many bytes the host set aside for the table.
     pub(crate) fn promised(&self) -> u64 {
-        let pages = self
-            .pieces()
-            .values()
-            .map(|it| it.promised.count_ones())
+        let pages = (self.pieces().range(..self.room / PART))
+            .map(|(_, it)| it.promised.count_ones())
             .sum::<u32>();
         u64::from(pages) * PAGE
     }
@@ -392,7 +434,7 @@ impl Section {
             base,
             code: false,
             len,
-            ready: Some(no_parts(len)),
+            ready: Some(Ready::Alone(no_parts(len))),
             pieces: Mutex::default(),
             pinned: Mutex::default(),
             room: None,
@@ -422,11 +464,21 @@ impl Section {
             base,
             code: true,
             len,
-            ready: Some(no_parts(len)),
+            ready: Some(Ready::Alone(no_parts(len))),
             pieces: Mutex::default(),
             pinned: Mutex::default(),
             room,
         })
+    }
+
+    /// The bits of which parts are committed are behind the window from here on, with the tables that
+    /// are there. None is committed yet.
+    pub(crate) fn ready_behind(&mut self, behind: &Arc<Behind>) -> Result<()> {
+        let tables = behind.tables().expect("the maker has some");
+        let bytes = (words_for(self.len) as u64 * 8).next_multiple_of(PAGE);
+        tables.have(tables.room(), bytes)?;
+        self.ready = Some(Ready::Behind(behind.clone(), self.len));
+        Ok(())
     }
 
     pub(crate) fn len(&self) -> u64 {
@@ -929,8 +981,8 @@ impl Section {
 
     /// How many bytes are committed, for the maker.
     pub(crate) fn committed(&self) -> u64 {
-        let parts = self.ready.iter().flatten();
-        let parts: u32 = parts
+        let parts = self.ready.as_deref().unwrap_or_default();
+        let parts: u32 = (parts.iter())
             .map(|it| it.load(Ordering::Acquire).count_ones())
             .sum();
         (u64::from(parts) * PART).min(self.len)
@@ -1162,9 +1214,13 @@ fn protect(at: *mut u8, len: u64, access: u32) -> Result<u32> {
     Ok(before)
 }
 
+/// How many words the bits for the parts of `len` bytes are.
+fn words_for(len: u64) -> usize {
+    len.div_ceil(PART).div_ceil(64) as usize
+}
+
 fn no_parts(len: u64) -> Vec<AtomicU64> {
-    let words = len.div_ceil(PART).div_ceil(64);
-    (0..words).map(|_| AtomicU64::new(0)).collect()
+    (0..words_for(len)).map(|_| AtomicU64::new(0)).collect()
 }
 
 fn is_ready(ready: &[AtomicU64], part: u64) -> bool {

@@ -90,8 +90,9 @@ impl Pool {
     /// counted from the pool's first page ([`Pool::inside_len`]).
     ///
     /// Behind the window are `tables` bytes of addresses for a table of the kernel's process
-    /// ([`crate::table::Table::beside`]), whose pieces another process can be given as well. All four are
-    /// whole pieces, and `tables` may be 0.
+    /// ([`crate::table::Table::beside`]), whose pieces another process can be given as well, and behind
+    /// those which parts of the pool are there ([`Pool::parts`]). All four are whole pieces, and
+    /// `tables` may be 0: nothing follows the window then.
     #[cfg(windows)]
     pub fn for_kernel_with_window(
         len: u64,
@@ -107,15 +108,23 @@ impl Pool {
                 "a window behind a pool is whole pieces",
             ));
         }
-        let (host, base) = host::Section::create_with_behind(len, room, window + tables, block)?;
+        // Which memory is there is told behind the table, to whoever has the table.
+        let whole = match tables {
+            0 => 0,
+            tables => tables + Tables::ready_len(len),
+        };
+        let (mut host, base) = host::Section::create_with_behind(len, room, window + whole, block)?;
         let tables = match tables {
             0 => None,
-            // SAFETY: the placeholder that was made for both, which nothing else uses.
-            tables => Some(unsafe { Tables::behind(base, window, tables) }?),
+            // SAFETY: the placeholder that was made for all of them, which nothing else uses.
+            tables => Some(unsafe { Tables::behind(base, window, tables, whole) }?),
         };
         let behind = std::sync::Arc::new(Behind::new(window, tables));
         // SAFETY: the placeholder that was made for the window, which nothing else uses.
         let window = unsafe { crate::Window::behind(base, behind.clone()) };
+        if behind.tables().is_some() {
+            host.ready_behind(&behind)?;
+        }
         let pool = Self {
             behind: Some(behind),
             ..Self::over(host, len, room)

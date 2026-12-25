@@ -55,7 +55,7 @@ impl Table {
     pub fn beside(pool: &Pool, len: usize) -> Result<Self> {
         #[cfg(windows)]
         if let Some((behind, tables)) = pool.behind().and_then(|it| Some((it, it.tables()?))) {
-            if len as u64 > tables.len() {
+            if len as u64 > tables.room() {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::InvalidInput,
                     "the room behind the pool is too short for the table",
