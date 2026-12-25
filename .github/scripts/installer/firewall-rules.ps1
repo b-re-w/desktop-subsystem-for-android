@@ -7,6 +7,9 @@
 #   cancelled  an uninstall that fails at its end, and is rolled back, left them so too.
 #   removed    uninstalling left none, and left another program's rule of the same name.
 #
+# An app's own program, which the service makes as Android lists the app, and its rule are made
+# here before the uninstall that fails: they stay after it, and are gone after the one that works.
+#
 #   .github/scripts/installer/firewall-rules.ps1 made $env:PROGRAM_DIR <the program that listens>
 #
 # The program that listens is the test `reach` of dsx-process, built and not run. As itself it
@@ -28,6 +31,11 @@ $domain = 'Desktop Subsystem for Android apps (domain networks)'
 # Another program's rule, with the name of one of DSA's.
 $another = "$env:WINDIR\notepad.exe"
 $record = 'HKLM:\SOFTWARE\thisisthepy\DSA'
+# An app of a user who is not this one, so the service that runs here leaves it alone.
+$apps = Join-Path $ProgramFolder 'apps'
+$app = Join-Path $apps 'S-1-5-21-1-2-3-1001\org.example.chat'
+$appProgram = "$app\process\Chat.exe"
+$appRule = 'DSA: Chat (private networks)'
 # The firewall's own numbers.
 $in = 1; $block = 0; $allow = 1; $anyProtocol = 256
 $onDomain = 1; $onPrivate = 2; $onPublic = 4
@@ -194,7 +202,16 @@ function Invoke-FailingUninstall {
     if (-not (Test-Path $program)) { throw 'the uninstall that failed did not put the program back' }
 }
 
-if ($Point -eq 'cancelled') { Invoke-FailingUninstall }
+if ($Point -eq 'cancelled') {
+    New-Item -ItemType Directory -Force "$app\process\en-US" | Out-Null
+    New-Item -ItemType HardLink -Path $appProgram -Target $program | Out-Null
+    Set-Content "$app\process\en-US\Chat.exe.mui" 'its name and icon'
+    Set-Content "$app\made.json" '{"package":"org.example.chat","label":"Chat","name":"Chat","rules":true}'
+    New-NetFirewallRule -DisplayName $appRule -Program $appProgram -Direction Inbound -Action Allow -Profile Private | Out-Null
+    Invoke-FailingUninstall
+    if (-not (Test-Path $appProgram)) { throw "the uninstall that failed removed the app's program $appProgram" }
+    if (@(Get-Rules $appProgram).Count -ne 1) { throw "the uninstall that failed left $(@(Get-Rules $appProgram).Count) rules of the app's program, not 1" }
+}
 $rules = @(Get-Rules $program)
 Show-Rules $rules
 switch ($Point) {
@@ -233,6 +250,9 @@ switch ($Point) {
     }
     'removed' {
         if ($rules) { throw "uninstalling left $($rules.Count) rules" }
+        $ofApps = @(Get-Rules $appProgram)
+        if ($ofApps) { Show-Rules $ofApps; throw "uninstalling left the rule of an app's program" }
+        if (Test-Path $apps) { throw "uninstalling left the apps' programs: $((Get-ChildItem -Recurse $apps).FullName -join ', ')" }
         $theirs = @(Get-Rules $another)
         if ($theirs.Count -ne 1 -or $theirs[0].Name -cne $private) { Show-Rules $theirs; throw "uninstalling changed another program's rule" }
         Get-NetFirewallApplicationFilter -PolicyStore PersistentStore | Where-Object Program -EQ $another |

@@ -291,9 +291,6 @@ class Agent(
     /** The framework's pointer capture: which window holds it, and ending it for the host. */
     pointerCaptureWindows: io.github.thisisthepy.dsa.agent.input.PointerCaptureWindows =
         io.github.thisisthepy.dsa.agent.input.PointerCaptureWindows.NONE,
-    /** Where the framework's mouse pointer is, which the guest's mouse starts from. */
-    cursorPosition: io.github.thisisthepy.dsa.agent.input.CursorPosition =
-        io.github.thisisthepy.dsa.agent.input.CursorPosition { null },
     /** User 0's lock, which follows the host's sign-in ([HostLock]). */
     lockSettings: io.github.thisisthepy.dsa.agent.lock.LockCalls =
         io.github.thisisthepy.dsa.agent.lock.LockCalls.NONE,
@@ -375,7 +372,6 @@ class Agent(
     /** The control daemon's mouse, which the host's mouse moves, on the input thread. */
     private val guestMouse = io.github.thisisthepy.dsa.agent.input.GuestMouse(
         { kind, x, y, buttons, wheel, hwheel -> channel.mouse(kind, x, y, buttons, wheel, hwheel) },
-        cursorPosition,
         ::displaySizeForInput,
         log,
     )
@@ -863,10 +859,8 @@ class Agent(
     private fun listenToDisplay() {
         try {
             windowing.listenToDisplay {
-                // The mouse's display is read again, and the framework may have moved its
-                // pointer with the display: the daemon is told where it is now.
+                // The mouse's display is read again with its next event, which says its place.
                 inputDisplaySize = null
-                inputScheduler.post { guestMouse.displayChanged() }
                 scheduler.post {
                     requestRefresh()
                     // After the refresh, which reads the display's new size.
@@ -1052,9 +1046,10 @@ class Agent(
     private fun refreshApps(force: Boolean) {
         if (!channel.connected) return
         appsReading = true
+        val icons = installed.icons()
         val started = try {
             reads {
-                val read: Pair<AppList?, Map<String, List<LauncherShortcut>?>> =
+                val read: AppsRead? =
                     try {
                         val apps = launcherApps.list()
                         val shortcutsOf = apps?.apps.orEmpty()
@@ -1062,12 +1057,12 @@ class Agent(
                             .filter { it.isNotEmpty() && it != ownPackage }
                             .distinct()
                             .associateWith { packageName -> readShortcuts(packageName) }
-                        apps to shortcutsOf
+                        apps?.let { AppsRead(it, it.missingIcons(icons, ownPackage), shortcutsOf) }
                     } catch (e: Throwable) {
                         log.warn("reading the installed apps failed", e)
-                        null to emptyMap()
+                        null
                     }
-                scheduler.post { appsRead(read.first, read.second, force) }
+                scheduler.post { appsRead(read, force) }
             }
             true
         } catch (e: Exception) {
@@ -1077,17 +1072,21 @@ class Agent(
         if (!started) appsReading = false
     }
 
-    /** The apps and shortcuts [refreshApps] read, on the scheduler's thread. */
-    private fun appsRead(
-        apps: AppList?,
-        shortcutsOf: Map<String, List<LauncherShortcut>?>,
-        force: Boolean,
-    ) {
+    /** What [refreshApps] reads. */
+    private class AppsRead(
+        val apps: AppList,
+        /** The icons the host lacked, of the apps no launcher lists. */
+        val icons: Map<String, ByteArray>,
+        val shortcutsOf: Map<String, List<LauncherShortcut>?>,
+    )
+
+    /** What [refreshApps] read, on the scheduler's thread; null when it could not. */
+    private fun appsRead(read: AppsRead?, force: Boolean) {
         appsReading = false
-        if (apps != null && channel.connected) {
-            installed.update(apps, force)
-            listedPackages = apps.apps.map { it.packageName }
-            shortcutReporter.update(listedPackages) { packageName -> shortcutsOf[packageName] }
+        if (read != null && channel.connected) {
+            installed.update(read.apps, read.icons, force)
+            listedPackages = read.apps.apps.map { it.packageName }
+            shortcutReporter.update(listedPackages) { packageName -> read.shortcutsOf[packageName] }
         }
         if (appsAgain) {
             appsAgain = false

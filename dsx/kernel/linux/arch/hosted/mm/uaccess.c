@@ -3,6 +3,8 @@
  * Access to a guest process's memory, through the pages the kernel's tables record for it.
  */
 
+#include <linux/export.h>
+#include <linux/fault-inject-usercopy.h>
 #include <linux/futex.h>
 #include <linux/irqflags.h>
 #include <linux/mm.h>
@@ -23,7 +25,12 @@
 #include <asm/own.h>
 #include <asm/pass.h>
 #include <asm/refused.h>
+#include <asm/spent.h>
+#include <asm/syscall.h>
 #include <asm/tlbflush.h>
+#include <asm/unistd.h>
+
+#include <uapi/linux/android/binder.h>
 
 /* A page of the current process, held for the kernel to use: see hold_page(). */
 struct held {
@@ -264,9 +271,12 @@ static unsigned long copied_here(void *to, const void *from, size_t count)
 unsigned long hosted_copy_mc(void *to, const void *from, size_t count)
 {
 	bool whole = count == PAGE_SIZE;
+	u64 since = hosted_spent_now();
 	unsigned long left = 0;
 
-	if (!whole || !hosted_page_copied(to, from))
+	if (whole && hosted_page_copied(to, from))
+		hosted_spent_did(HOSTED_SPENT_COPIED, since);
+	else
 		left = copied_here(to, from, count);
 	if (whole)
 		hosted_page_copied_from(from);
@@ -295,9 +305,14 @@ static bool reached(struct held *page, unsigned long offset, void *kernel, unsig
 {
 	unsigned long at = __pa(page->at) + offset;
 	void *bytes = what == CLEAR_USER ? page_address(ZERO_PAGE(0)) : kernel;
+	u64 since = hosted_spent_now();
 
-	if (hosted_host->page_reach(at, bytes, count, what != FROM_USER))
+	if (what == FROM_USER && count == PAGE_SIZE && hosted_page_filled(kernel, page->at))
 		return true;
+	if (hosted_host->page_reach(at, bytes, count, what != FROM_USER)) {
+		hosted_spent_reached(count, what != FROM_USER, since);
+		return true;
+	}
 	if (!hosted_page_bring(page->at)) {
 		page->refused = true;
 		return false;
@@ -309,6 +324,65 @@ static bool reached(struct held *page, unsigned long offset, void *kernel, unsig
 	if (what == FROM_USER)
 		return copied(kernel, page->at + offset, count);
 	return copied(page->at + offset, bytes, count);
+}
+
+/* What the host says of a read of what a thread left (guest_input). */
+#define INPUT_READ	1UL
+#define INPUT_NOTHING	2UL
+
+/*
+ * The calling thread left for the call in `regs`. Of a few calls it is known what they read first, and
+ * where the host can have it, the thread leaves those bytes with the call, as it saw them when it made it
+ * (dsx/process/inputs.rs). They stand for a read of the page while nothing can have told the program that
+ * the call goes on, so that it could rely on the call to see what it writes then:
+ *
+ * - The task was not switched away from since. Until then no debugger and no other task that this one waits
+ *   for ran in between, and any write of another thread is one that the call may as well have come before.
+ * - The call wrote nothing to the process yet, which it would read again.
+ * - The host asked the thread for nothing (it says so itself).
+ *
+ * The page is looked up as for any read, so what may not be read is not.
+ */
+void hosted_inputs_begin(struct pt_regs *regs)
+{
+	struct thread_struct *thread = &current->thread;
+	unsigned long arguments[6];
+
+	switch (syscall_get_nr(current, regs)) {
+	case __NR_ioctl:
+		syscall_get_arguments(current, regs, arguments);
+		thread->inputs = (unsigned int)arguments[1] == BINDER_WRITE_READ;
+		break;
+	case __NR_readv:
+	case __NR_writev:
+	case __NR_preadv:
+	case __NR_pwritev:
+	case __NR_preadv2:
+	case __NR_pwritev2:
+		thread->inputs = true;
+		break;
+	default:
+		thread->inputs = false;
+	}
+	thread->inputs_since = current->nvcsw + current->nivcsw;
+}
+
+/* Whether the `count` bytes at `address`, of a page that may be read, were left with the call. */
+static bool read_input(unsigned long address, void *bytes, unsigned long count)
+{
+	struct thread_struct *thread = &current->thread;
+	unsigned long said;
+
+	if (likely(!thread->inputs) || count > PAGE_SIZE)
+		return false;
+	if (thread->inputs_since != current->nvcsw + current->nivcsw) {
+		thread->inputs = false;
+		return false;
+	}
+	said = hosted_host->guest_input(thread->guest, address, bytes, count);
+	if (said == INPUT_NOTHING)
+		thread->inputs = false;
+	return said == INPUT_READ;
 }
 
 /* As many bytes as one call of the host's copies. */
@@ -460,8 +534,13 @@ static unsigned long device_bytes(unsigned long address, void *kernel, unsigned 
 static unsigned long user_bytes(unsigned long address, void *kernel, unsigned long count,
 				int what)
 {
-	/* A call of the host's for one page takes longer than its bytes. Who may not wait asks for few. */
-	bool runs = what != CLEAR_USER && hosted_host->page_owners && !faulthandler_disabled();
+	bool waits = !faulthandler_disabled();
+	/*
+	 * A call of the host's for one page takes longer than its bytes. Who only may not wait for a page
+	 * (pagefault_disable(), as a write to a file does) asks for a run of those that are there as well,
+	 * and who may not be interrupted for a page at a time.
+	 */
+	bool runs = what != CLEAR_USER && hosted_host->page_owners && (waits || preemptible());
 	bool write = what != FROM_USER;
 	struct hosted_refusal refusal = {};
 	/* The host did not reach this page with others. */
@@ -470,6 +549,8 @@ static unsigned long user_bytes(unsigned long address, void *kernel, unsigned lo
 
 	/* A tag in the address (ARM64's top byte) is no part of where the memory is. */
 	address = untagged_addr(address);
+	if (write)
+		current->thread.inputs = false;
 	/* Inside the program's compartment its memory is there. What is not is done as from outside. */
 	direct = hosted_direct_bytes(address, kernel, count, what);
 	address += direct;
@@ -482,7 +563,7 @@ static unsigned long user_bytes(unsigned long address, void *kernel, unsigned lo
 		bool done, rest;
 
 		if (!hold_page(&page, address, write, false)) {
-			if (!(runs && write && now < count ?
+			if (!(runs && waits && write && now < count ?
 				      fault_run(address, count) :
 				      hosted_user_fault(address, write ? HOSTED_ACCESS_WRITE :
 									 HOSTED_ACCESS_READ, false)))
@@ -495,15 +576,24 @@ static unsigned long user_bytes(unsigned long address, void *kernel, unsigned lo
 			count -= now;
 			continue;
 		}
+		if (!write && page.elsewhere && read_input(address, kernel, now)) {
+			let_go(&page);
+			address += now;
+			kernel += now;
+			count -= now;
+			continue;
+		}
 		if (runs && !alone && page.elsewhere && page.lock && now < count) {
 			unsigned long pages = hold_run(&page, address, count, write);
 
 			if (pages > 1) {
 				unsigned long wanted = min(count, pages * PAGE_SIZE - offset);
+				u64 since = hosted_spent_now();
 
 				let_go(&page);
 				now = hosted_host->page_reach(__pa(page.at) + offset, kernel, wanted,
 							      write);
+				hosted_spent_reached(now, write, since);
 				let_run_go(page.at, pages, write);
 				/* What it left begins with a page to be looked at by itself. */
 				alone = now < wanted;
@@ -556,6 +646,84 @@ unsigned long __clear_user(void __user *to, unsigned long count)
 {
 	return user_bytes((unsigned long)to, NULL, count, CLEAR_USER);
 }
+
+/*
+ * How many of the `count` bytes from `address` can be a string's of the process: those before its
+ * addresses end. 0 when it has none there.
+ */
+static unsigned long string_room(const char __user *at, unsigned long count)
+{
+	unsigned long address = untagged_addr((unsigned long)at);
+
+	if (address >= TASK_SIZE_MAX)
+		return 0;
+	count = min(count, TASK_SIZE_MAX - address);
+	return access_ok(at, count) ? count : 0;
+}
+
+/*
+ * The process's string at `from`, as lib/strncpy_from_user.c copies it. That reads it a word at a time,
+ * and each read of a page in the process's own memory is a call of the host's. Here the rest of the page
+ * is read at once, and the next page only when the string did not end before it: there may be none.
+ * `to` has room for `count` bytes, and what comes after the string in those that were read is not the
+ * caller's: it becomes zeros.
+ */
+long strncpy_from_user(char *to, const char __user *from, long count)
+{
+	unsigned long room, done = 0;
+
+	might_fault();
+	if (should_fail_usercopy())
+		return -EFAULT;
+	if (unlikely(count <= 0))
+		return 0;
+	check_object_size(to, count, false);
+	room = string_room(from, count);
+	while (done < room) {
+		unsigned long address = (unsigned long)from + done;
+		unsigned long now = min(room - done, PAGE_SIZE - offset_in_page(address));
+		unsigned long got = now - user_bytes(address, to + done, now, FROM_USER);
+		unsigned long length = strnlen(to + done, got);
+
+		if (length < got) {
+			memset(to + done + length, 0, got - length);
+			return done + length;
+		}
+		if (!got)
+			return -EFAULT;
+		done += got;
+	}
+	/* As many as were asked for, or all there are before the addresses end. */
+	return done == count ? count : -EFAULT;
+}
+EXPORT_SYMBOL(strncpy_from_user);
+
+/* The length of the process's string at `at` with its end, as lib/strnlen_user.c says it. */
+long strnlen_user(const char __user *at, long count)
+{
+	unsigned long room, done = 0;
+	/* Most strings that are measured are a program's arguments, which are short. */
+	char bytes[256];
+
+	if (unlikely(count <= 0))
+		return 0;
+	room = string_room(at, count);
+	while (done < room) {
+		unsigned long address = (unsigned long)at + done;
+		unsigned long now = min3(room - done, PAGE_SIZE - offset_in_page(address),
+					 sizeof(bytes));
+		unsigned long got = now - user_bytes(address, bytes, now, FROM_USER);
+		unsigned long length = strnlen(bytes, got);
+
+		if (length < got)
+			return done + length + 1;
+		if (!got)
+			return 0;
+		done += got;
+	}
+	return done == count ? count + 1 : 0;
+}
+EXPORT_SYMBOL(strnlen_user);
 
 /*
  * Atomic against the process's own threads too: the kernel and the process reach the same

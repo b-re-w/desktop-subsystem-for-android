@@ -49,6 +49,9 @@ mod groups;
 #[cfg_attr(unix, path = "held.posix.rs")]
 mod held;
 pub mod host_facts;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+mod leaves;
 #[cfg(windows)]
 #[path = "lent.mingw.rs"]
 pub mod lent;

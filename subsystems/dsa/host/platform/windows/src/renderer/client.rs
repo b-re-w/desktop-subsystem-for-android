@@ -702,12 +702,13 @@ impl RendererClient {
     fn answer(&self, request: dsa_protocol::renderer::types::TargetRequest, link: &RendererLink) {
         let sink = self.lock().sink.clone();
         // The router makes the texture outside the client's lock: it may wait on the GPU.
-        let handle = sink.and_then(|sink| {
-            if request.exact {
+        let (handle, set) = sink.map_or((None, 0), |sink| {
+            let handle = if request.exact {
                 sink.target(request.display_id, request.width, request.height)
             } else {
                 sink.pixel_target(request.display_id, request.width, request.height)
-            }
+            };
+            (handle, sink.set(request.display_id))
         });
         let mut target = Target {
             request: request.request,
@@ -722,7 +723,7 @@ impl RendererClient {
             let mut state = self.lock();
             match state
                 .book
-                .give(request.display_id, handle, &request.held_textures)
+                .give_of_set(request.display_id, set, handle, &request.held_textures)
             {
                 Given::Drop => {}
                 Given::Same(texture_id) => {

@@ -99,7 +99,7 @@ fn ended(process: HANDLE) -> bool {
 }
 
 /// Whether this process has a class that another program's work can keep from every processor.
-fn low() -> bool {
+pub(crate) fn low() -> bool {
     // SAFETY: a plain call on this process's own handle.
     let class = unsafe { GetPriorityClass(GetCurrentProcess()) };
     class == BELOW_NORMAL_PRIORITY_CLASS || class == IDLE_PRIORITY_CLASS

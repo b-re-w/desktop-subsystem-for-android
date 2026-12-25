@@ -38,6 +38,7 @@
 #include <asm/host_table.h>
 #include <asm/hosted_link.h>
 #include <asm/report.h>
+#include <asm/spent.h>
 
 /* What census_done() gets, in its order (dsx/kernel/census.rs, Figures), in KiB. */
 enum {
@@ -230,6 +231,7 @@ static void census(struct work_struct *work)
 	struct hosted_free free;
 	char *name = kmalloc(NAME_ROOM, GFP_KERNEL);
 
+	hosted_spent_say();
 	hosted_host->census_begin();
 	if (name)
 		tell_processes(name);

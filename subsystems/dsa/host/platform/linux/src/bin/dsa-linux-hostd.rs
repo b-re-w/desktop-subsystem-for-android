@@ -4,10 +4,13 @@
 //!
 //! ```text
 //! dsa-linux-hostd [serve | --config] [<file>]
+//! dsa-linux-hostd ready-image <file>
 //! ```
 //!
 //! Serves the local API on the configured socket (`/run/dsa/host.sock`) until it is told to
 //! stop (SIGTERM or SIGINT, as systemd and a terminal send), then stops every user's Android.
+//! `ready-image` makes the system disk of the image the package brought and ends; the package's
+//! script runs it before it starts the service.
 //! The configuration file is `/etc/dsa/dsa-hostd.json` unless `--config` names another.
 
 use std::process::ExitCode;
@@ -33,12 +36,14 @@ fn main() -> ExitCode {
             );
         }
     }
+    let ready_image = matches!(args.as_slice(), [mode, _] if mode == "ready-image");
     let path = match args.as_slice() {
+        [mode, path] if mode == "ready-image" => path.clone(),
         [] => DEFAULT_CONFIG.to_string(),
         [serve] if serve == "serve" => DEFAULT_CONFIG.to_string(),
         [flag, path] if flag == "--config" || flag == "serve" => path.clone(),
         _ => {
-            eprintln!("usage: dsa-linux-hostd [serve | --config] [<file>]");
+            eprintln!("usage: dsa-linux-hostd [serve | --config] [<file>] | ready-image <file>");
             return ExitCode::from(2);
         }
     };
@@ -49,6 +54,16 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let build = format!("dsa-linux-hostd {}", dsa_host_linux::VERSION);
+    if ready_image {
+        return match dsa_host_linux::service::ready_image(&config, &build) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("dsa-linux-hostd: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     // SAFETY: ignoring a signal has no preconditions.
     unsafe {
         // A client that goes away mid-answer is an error to report, not a reason to die.
@@ -60,7 +75,6 @@ fn main() -> ExitCode {
         eprintln!("dsa-linux-hostd: the stop signals cannot be handled: {error}");
         return ExitCode::FAILURE;
     }
-    let build = format!("dsa-linux-hostd {}", dsa_host_linux::VERSION);
     match dsa_host_linux::service::serve(config, &build, stop) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {

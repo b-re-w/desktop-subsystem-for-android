@@ -34,7 +34,9 @@
 #include <asm/own.h>
 #include <asm/pass.h>
 #include <asm/processor.h>
+#include <asm/program.h>
 #include <asm/refused.h>
+#include <asm/spent.h>
 #include <asm/syscall.h>
 #include <asm/touched.h>
 #include <asm/unistd.h>
@@ -45,7 +47,6 @@
 typedef long (*hosted_syscall_t)(unsigned long, unsigned long, unsigned long,
 				 unsigned long, unsigned long, unsigned long);
 extern const hosted_syscall_t hosted_syscalls[];
-extern const unsigned long hosted_syscall_count;
 
 void hosted_regs_whole(struct task_struct *task)
 {
@@ -455,6 +456,8 @@ static bool open_thread(struct thread_struct *thread)
 	bool again = false;
 
 	for (;;) {
+		/* Also after a refusal: the host may want to be asked for the program again. */
+		hosted_program_tell(current->mm);
 		thread->guest = hosted_host->guest_open(current->mm->context.space);
 		if (thread->guest) {
 			thread->guest_mm = current->mm;
@@ -538,6 +541,7 @@ void hosted_guest(void)
 {
 	struct thread_struct *thread = &current->thread;
 	struct pt_regs *regs = &thread->regs;
+	struct hosted_spent_began began;
 	struct hosted_left left;
 	bool asked = false, runs_on = false;
 	unsigned long answered = 0;
@@ -689,14 +693,22 @@ run:
 			hosted_no_syscall(regs);
 		switch (left.reason) {
 		case HOSTED_LEFT_SYSCALL:
+			hosted_spent_begins(&began, syscall_get_nr(current, regs));
+			hosted_inputs_begin(regs);
 			hosted_guest_syscall(regs);
+			thread->inputs = false;
+			hosted_spent_ends(&began);
 			break;
 		case HOSTED_LEFT_MEMORY:
+			hosted_spent_begins(&began, HOSTED_SPENT_MEMORY);
 			guest_memory(regs, &left);
+			hosted_spent_ends(&began);
 			break;
 		case HOSTED_LEFT_FAULT:
+			hosted_spent_begins(&began, HOSTED_SPENT_REST);
 			hosted_regs_whole(current);
 			hosted_guest_fault(regs, &left);
+			hosted_spent_ends(&began);
 			break;
 		case HOSTED_LEFT_INTERRUPT:
 			break;

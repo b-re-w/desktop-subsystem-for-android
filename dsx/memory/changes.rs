@@ -46,6 +46,8 @@ const TAKE: u64 = 1 << 14;
 const HOME: u64 = 1 << 15;
 /// What is there is not written any more ([`Change::ReadOnly`]).
 const READ_ONLY: u64 = 1 << 16;
+/// A page is a copy of the one in the first field ([`Change::Copy`]).
+const COPY: u64 = 1 << 17;
 
 /// Where in the process's own memory pages are, in the upper half of the flags, in pages.
 fn slot(own: u64) -> u64 {
@@ -78,6 +80,9 @@ pub struct Changes {
     /// How many changes this side queued. The count in the queue is for the process, which can
     /// write there too, so the side that queues goes by this one.
     queued: AtomicU64,
+    /// How many changes hold for each thread of this process whose code begins to run now, whether or
+    /// not those that ran before are done with what went ([`Changes::apply_after`]).
+    hold: AtomicU64,
     /// How many of the pieces that the process named this side heard of, for the same reason.
     #[cfg(windows)]
     heard: AtomicU64,
@@ -131,6 +136,7 @@ impl Changes {
             pages,
             capacity: Self::capacity_of(pages),
             queued: AtomicU64::new(0),
+            hold: AtomicU64::new(0),
             #[cfg(windows)]
             heard: AtomicU64::new(0),
             keep: Keep::Pool(pool, at),
@@ -152,6 +158,7 @@ impl Changes {
             pages,
             capacity: Self::capacity_of(pages),
             queued: AtomicU64::new(0),
+            hold: AtomicU64::new(0),
             #[cfg(windows)]
             heard: AtomicU64::new(0),
             keep: Keep::Given,
@@ -197,6 +204,7 @@ impl Changes {
             pages,
             capacity: Self::capacity_of(pages),
             queued: AtomicU64::new(0),
+            hold: AtomicU64::new(0),
             #[cfg(windows)]
             heard: AtomicU64::new(0),
             keep: Keep::Mapped,
@@ -208,6 +216,7 @@ impl Changes {
     fn counted(self) -> Self {
         let queued = self.word(0).load(Ordering::Acquire);
         self.queued.store(queued, Ordering::Release);
+        self.hold.store(self.applied(), Ordering::Release);
         #[cfg(windows)]
         (self.heard).store(self.note(1).load(Ordering::Acquire), Ordering::Release);
         self
@@ -286,6 +295,7 @@ impl Changes {
                 at,
                 own,
             } => (guest, pages, at, HOME | slot(own)),
+            Change::Copy { at, from } => (from, 1, at, COPY),
         };
         for (field, value) in [guest, pages, at, flags].into_iter().enumerate() {
             self.record(written, field as u64)
@@ -311,6 +321,9 @@ impl Changes {
     pub fn tell_idle(&self, piece: u64) -> bool {
         let told = self.note(0).load(Ordering::Relaxed);
         if told.wrapping_sub(self.note(1).load(Ordering::Acquire)) >= NOTES {
+            // The next thread that would run comes by here again, and names it if there is room then.
+            let none = self.applied().wrapping_sub(1);
+            self.hold.store(none, Ordering::Release);
             return false;
         }
         let at = HEADER + (told % NOTES) * NOTE;
@@ -400,10 +413,20 @@ impl Changes {
     /// into no memory of their own: a guest process applies them from a signal handler, which
     /// may not ask the program's allocator for any.
     pub fn apply<R>(&self, apply: impl FnOnce(Taken<'_>) -> R) -> R {
+        self.apply_after(|taken, _| apply(taken))
+    }
+
+    /// As [`Changes::apply`], with a call for `apply` to make when the changes hold for each thread of
+    /// the process whose code begins to run from then on, while it goes on to wait for those that ran
+    /// before. [`Changes::hold`] says so from there on. The kernel's side still counts the changes as
+    /// queued until `apply` returns: what they took away may be in use until then.
+    pub fn apply_after<R>(&self, apply: impl FnOnce(Taken<'_>, &dyn Fn()) -> R) -> R {
         let taken = self.taken();
         let read = taken.end;
-        let applied = apply(taken);
+        let hold = || self.hold.store(read, Ordering::Release);
+        let applied = apply(taken, &hold);
         self.word(1).store(read, Ordering::Release);
+        hold();
         applied
     }
 
@@ -426,6 +449,13 @@ impl Changes {
             files(state)?;
             apply(state, taken)
         })
+    }
+
+    /// Whether every change queued so far holds for a thread of this process whose code begins to run
+    /// now. For the side that applies. A thread that sees this sees all that was done for it.
+    pub fn hold(&self) -> bool {
+        let written = self.word(0).load(Ordering::Acquire);
+        self.hold.load(Ordering::Acquire) == written
     }
 
     /// Takes every queued change, oldest first.
@@ -504,6 +534,8 @@ impl Changes {
             Change::Give { at, handle: guest }
         } else if flags & TAKE != 0 {
             Change::Take { at }
+        } else if flags & COPY != 0 {
+            Change::Copy { at, from: guest }
         } else if flags & READ_ONLY != 0 {
             Change::ReadOnly { guest, pages }
         } else {

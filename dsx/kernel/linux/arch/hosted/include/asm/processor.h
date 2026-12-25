@@ -92,6 +92,8 @@ struct thread_struct {
 	bool changed;
 	/* The page the task allocates is for the process alone, and stays out of the kernel's. */
 	bool leaves_page;
+	/* The task fills new pages of its process's with others of its (UFFDIO_COPY, mm/own.c). */
+	bool fills_pages;
 	/*
 	 * The task handles a fault of the process's own on an anonymous mapping: a large folio
 	 * of movable pages it allocates meanwhile is that process's memory (mm/own.c).
@@ -116,6 +118,12 @@ struct thread_struct {
 	struct hosted_door door;
 	/* The thread left for a system call and has not run on since. */
 	bool in_syscall;
+	/*
+	 * The thread may have left what its call reads first with the call (mm/uaccess.c), and how often
+	 * the task had been switched away from when the call began.
+	 */
+	bool inputs;
+	unsigned long inputs_since;
 	/* The task mounts an ext4 from a device that nobody can write (fs/queue.c). */
 	bool fills_read_only;
 	/* An interrupt broke the thread's own code off, and is being handled. */
@@ -193,6 +201,15 @@ struct thread_struct {
 	/* What the task touches of the kernel's memory in its visit (mm/touched.c). */
 	struct hosted_touched_visit touches;
 #endif
+	/*
+	 * How often the task had been switched away from when the host was given what is unused of its
+	 * kernel stack (mm/stacks.c).
+	 */
+	unsigned long stack_given;
+#ifdef CONFIG_HOSTED_TEST_SPENT
+	/* Whose time the kernel's calls of the host are counted as (kernel/spent.c), 0 for nobody's. */
+	unsigned int asks;
+#endif
 };
 
 /* What `away` is: also when the thread's time is waited for as it runs. */
@@ -223,6 +240,8 @@ void hosted_guest(void) __attribute__((noreturn));
 struct hosted_left;
 /* Whether a system call reads registers the host does not hand over with it. */
 bool hosted_syscall_needs_registers(long number);
+/* The thread may have left what the call in `regs` reads first with it (mm/uaccess.c). */
+void hosted_inputs_begin(struct pt_regs *regs);
 /* The thread left for a system call, whose number and arguments the host wrote. */
 void hosted_syscall_enter(struct pt_regs *regs);
 /* Writes to `regs` that the system call is made again, or restart_syscall in its place. */

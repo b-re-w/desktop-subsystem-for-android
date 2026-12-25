@@ -77,9 +77,25 @@ runs:
     - name: Install the packaging tools
       shell: bash
       run: |
+        sudo sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/ubuntu.sources
         bash "$GITHUB_WORKSPACE/.github/scripts/ci/apt-update.sh"
         sudo apt-get install -y rpm cpio desktop-file-utils gnupg dpkg-dev apt-utils createrepo-c appstream \
-          libgtk-4-dev libadwaita-1-dev gettext libxml2-utils
+          libgtk-4-dev libadwaita-1-dev gettext libxml2-utils libc6-dev
+
+    # dsa-process has the C library inside it, so the packages carry the library's licence, its own
+    # notices and its source. The library is Ubuntu's newest, installed above: the archive keeps
+    # the source of no older one.
+    - name: Get the C library's source and notices
+      shell: bash
+      run: |
+        rm -rf .scratch/glibc
+        mkdir -p .scratch/glibc/source-package
+        dpkg-query -W -f '${source:Package} ${source:Version}\n' libc6-dev > .scratch/glibc/source
+        cp /usr/share/doc/libc6-dev/copyright .scratch/glibc/copyright
+        cp /usr/share/common-licenses/LGPL-2.1 .scratch/glibc/LGPL-2.1
+        cd .scratch/glibc/source-package
+        apt-get source --download-only --only-source "glibc=$(dpkg-query -W -f '${source:Version}' libc6-dev)"
+        tar -cf ../glibc-source.tar -- *
 
     # The release build's dependencies come from this architecture's target folder of the last
     # develop run.
@@ -117,6 +133,7 @@ runs:
       run: |
         uv run subsystems/dsa/host/platform/windows/installer/generate-licenses.py --workspace subsystems/dsa \
           --out-dir .scratch/licenses --crosvm-crates .scratch/vm-programs/crosvm-crates.txt \
+          --glibc .scratch/glibc \
           --hosted-kernel "$PROCESSOR"
 
     - name: Build the packages

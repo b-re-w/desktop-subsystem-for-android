@@ -75,7 +75,13 @@ pub struct RemoteSink {
     held: Mutex<HeldTargets<isize>>,
     /// The sections read-back frames go into, by their handle, mapped once while held.
     views: Mutex<HashMap<isize, FrameView>>,
+    /// Told of each display's handle just before it is closed: what the renderer imported from
+    /// it goes then, and the handle's value may name another texture afterwards.
+    let_go: LetGo,
 }
+
+/// What [`RemoteSink`] tells the renderer of: a display, and the handle of a texture it held.
+pub type LetGo = Box<dyn Fn(u32, isize) + Send + Sync>;
 
 fn close(handle: isize) {
     // SAFETY: a handle the window manager duplicated into this process, closed once.
@@ -83,19 +89,21 @@ fn close(handle: isize) {
 }
 
 impl RemoteSink {
-    pub fn new(link: Arc<WindowManagerLink>) -> RemoteSink {
+    pub fn new(link: Arc<WindowManagerLink>, let_go: LetGo) -> RemoteSink {
         RemoteSink {
             link,
-            // The window manager gives each display one texture, and a new one only when the
-            // window outgrows it (`RemoteWindow::texture`), so the one it replaced is closed
-            // here as soon as the new one is open rather than kept with nothing to use it.
-            held: Mutex::new(HeldTargets::keeping(1)),
+            // Every texture the window has now, since its frames take turns between them. The
+            // first of a new set (a resize) closes those before it, once it is open.
+            held: Mutex::new(HeldTargets::new()),
             views: Mutex::new(HashMap::new()),
+            let_go,
         }
     }
 
-    /// Lets go of a texture's or a section's handle, and of this process's view of a section.
-    fn release(&self, handle: isize) {
+    /// Lets go of a texture's or a section's handle, of what the renderer imported from it for
+    /// `display_id`, and of this process's view of a section.
+    fn release(&self, display_id: u32, handle: isize) {
+        (self.let_go)(display_id, handle);
         self.views
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -136,7 +144,7 @@ impl RemoteSink {
             .unwrap_or_else(|e| e.into_inner())
             .forget(display_id);
         for handle in released {
-            self.release(handle);
+            self.release(display_id, handle);
         }
     }
 }
@@ -156,9 +164,16 @@ impl DisplaySink for RemoteSink {
             |target| (target.handle != 0).then_some(target.handle as usize as isize),
         );
         for old in release {
-            self.release(old);
+            self.release(display_id, old);
         }
         write
+    }
+
+    fn set(&self, display_id: u32) -> u32 {
+        self.held
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .set(display_id)
     }
 
     fn frame(&self, display_id: u32, content: (u32, u32)) {
@@ -193,7 +208,7 @@ impl DisplaySink for RemoteSink {
             |target| (target.handle != 0).then_some(target.handle as usize as isize),
         );
         for old in release {
-            self.release(old);
+            self.release(display_id, old);
         }
         let Some(section) = write else {
             return;
@@ -502,7 +517,15 @@ pub fn run(args: &[String], renderer: Option<&'static dsx_gfx_sys::EntryPoints>)
         )
     };
     report_vulkan_driver(&mut started, outcome, &reason);
-    let sink = Arc::new(RemoteSink::new(Arc::clone(&link)));
+    let renderer = Arc::downgrade(&adapter);
+    let sink = Arc::new(RemoteSink::new(
+        Arc::clone(&link),
+        Box::new(move |display_id, texture| {
+            if let Some(renderer) = renderer.upgrade() {
+                renderer.let_go_texture(display_id, texture);
+            }
+        }),
+    ));
     let frame_path = if adapter.is_available() {
         match adapter.present_displays(Some(Arc::clone(&sink) as Arc<dyn DisplaySink>)) {
             Ok(()) => FramePath::Gpu,

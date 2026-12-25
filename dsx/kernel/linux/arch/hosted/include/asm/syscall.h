@@ -9,4 +9,7 @@
 #include <asm/syscall_x86_64.h>
 #endif
 
+/* How many system calls there are, or numbers for them (kernel/syscall_table.c). */
+extern const unsigned long hosted_syscall_count;
+
 #endif

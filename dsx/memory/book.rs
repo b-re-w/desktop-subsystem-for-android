@@ -1,10 +1,10 @@
 //! Ordered maps from an address to a small value, for what an address space keeps of its runs.
 //!
-//! [`Ordered`] is what the bookkeeping asks of such a map. The host's own map
-//! ([`std::collections::BTreeMap`]) is one, and [`Book`] is another, which keeps its entries in
-//! memory its owner gives it and never asks the program's allocator for any: a host whose guest
-//! code reaches its address space from a signal handler keeps its books there, since the handler
-//! may not take anything from the allocator.
+//! [`Ordered`] is what the bookkeeping asks of such a map. [`crate::leaves::Leaves`] is one, for
+//! runs, and [`Book`] is another, which keeps its entries in memory its owner gives it and never
+//! asks the program's allocator for any: a host whose guest code reaches its address space from a
+//! signal handler keeps its books there, since the handler may not take anything from the
+//! allocator.
 //!
 //! A [`Book`] is a treap: a binary search tree by key whose nodes are also a heap by a priority
 //! that looks random (a hash of the node's place), so that it is balanced however the keys come.
@@ -12,7 +12,6 @@
 //! list of free ones that the next entry takes first: the memory touched is as much as the most
 //! entries it held at once.
 
-use std::collections::BTreeMap;
 use std::io::{ErrorKind, Result};
 
 /// What an address space asks of an ordered map from an address to a value.
@@ -27,29 +26,6 @@ pub(crate) trait Ordered<V: Copy> {
     fn remove(&mut self, key: u64) -> Option<V>;
     /// Takes away every entry.
     fn clear(&mut self);
-}
-
-impl<V: Copy> Ordered<V> for BTreeMap<u64, V> {
-    fn floor(&self, key: u64) -> Option<(u64, V)> {
-        (self.range(..=key).next_back()).map(|(&key, &value)| (key, value))
-    }
-
-    fn ceiling(&self, key: u64) -> Option<(u64, V)> {
-        self.range(key..).next().map(|(&key, &value)| (key, value))
-    }
-
-    fn insert(&mut self, key: u64, value: V) -> Result<()> {
-        BTreeMap::insert(self, key, value);
-        Ok(())
-    }
-
-    fn remove(&mut self, key: u64) -> Option<V> {
-        BTreeMap::remove(self, &key)
-    }
-
-    fn clear(&mut self) {
-        BTreeMap::clear(self)
-    }
 }
 
 /// No node.
@@ -279,6 +255,7 @@ impl<V: Copy> Ordered<V> for Book<V> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeMap;
 
     /// A book of `capacity` entries in memory of the test's.
     fn book(capacity: u32) -> (Vec<Node<u64>>, Book<u64>) {
@@ -299,13 +276,18 @@ mod tests {
             match (seed >> 20) % 3 {
                 0 | 1 if map.len() < 512 || map.contains_key(&key) => {
                     Ordered::insert(&mut book, key, seed).unwrap();
-                    Ordered::insert(&mut map, key, seed).unwrap();
+                    map.insert(key, seed);
                 }
                 _ => assert_eq!(Ordered::remove(&mut book, key), map.remove(&key)),
             }
             let probe = (seed >> 7) % 620;
-            assert_eq!(book.floor(probe), Ordered::floor(&map, probe));
-            assert_eq!(book.ceiling(probe), Ordered::ceiling(&map, probe));
+            let floor = map.range(..=probe).next_back();
+            assert_eq!(book.floor(probe), floor.map(|(&key, &value)| (key, value)));
+            let ceiling = map.range(probe..).next();
+            assert_eq!(
+                book.ceiling(probe),
+                ceiling.map(|(&at, &value)| (at, value))
+            );
         }
     }
 

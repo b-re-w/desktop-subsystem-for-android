@@ -347,6 +347,8 @@ pub fn run(setup: HostSetup) -> Result<(), String> {
             // The window shown while Android started fades out over the first task window,
             // in the same turn of the main thread that put it on screen.
             window_opened: super::starting_splash::dismiss,
+            guest_model: &dsa_host_core::GUEST_MODEL,
+            product_icon: include_bytes!("../../packaging/icon/DSA.icns"),
         },
         records,
         serve_input: serve,

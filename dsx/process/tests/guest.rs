@@ -432,6 +432,7 @@ fn nfr1_a_guest_process_loads_what_reaches_the_network_when_it_first_does() {
     let has = |library: &str| libraries_of(&guest).iter().any(|name| name == library);
     assert!(has("winhvplatform.dll"), "the process runs its code");
     assert!(!has("ws2_32.dll"), "it has asked for no socket");
+    assert!(!has("bcryptprimitives.dll"), "nothing in it is random");
     let kind = dsx_syscall::channel::Socket {
         ipv6: false,
         datagrams: false,

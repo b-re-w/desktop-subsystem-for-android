@@ -734,6 +734,11 @@ impl crate::guests::Process for Guest {
     }
 
     #[cfg(feature = "settle-dump")]
+    fn passes(&self) -> [u64; 3] {
+        self.control.passes()
+    }
+
+    #[cfg(feature = "settle-dump")]
     fn settle_noting(&self, long: std::time::Duration, note: &dyn Fn(&str)) -> bool {
         self.control.settle_noting(long, note)
     }

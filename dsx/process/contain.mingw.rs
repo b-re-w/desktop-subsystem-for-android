@@ -8,6 +8,8 @@ mod open;
 #[path = "contain/reach.mingw.rs"]
 mod reach;
 
+use crate::above::host::{Above, Handed};
+use crate::child::{pipe, Attributes, Child};
 use crate::tie::host::Tie;
 use dsx_base::user::{current_user_sid, text_of_sid, token_user_sid, user_token, OwnedHandle};
 use std::ffi::c_void;
@@ -21,7 +23,7 @@ use std::sync::{Mutex, PoisonError};
 use windows_sys::core::GUID;
 use windows_sys::Win32::Foundation::{
     CloseHandle, DuplicateHandle, LocalFree, DUPLICATE_SAME_ACCESS, ERROR_ALREADY_EXISTS,
-    ERROR_SUCCESS, HANDLE, INVALID_HANDLE_VALUE, WAIT_ABANDONED, WAIT_OBJECT_0,
+    ERROR_SUCCESS, HANDLE, WAIT_ABANDONED, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertStringSidToSidW, GetNamedSecurityInfoW, SetEntriesInAclW, SetNamedSecurityInfoW,
@@ -32,10 +34,12 @@ use windows_sys::Win32::Security::Isolation::{
     CreateAppContainerProfile, DeleteAppContainerProfile, DeriveAppContainerSidFromAppContainerName,
 };
 use windows_sys::Win32::Security::{
-    DeriveCapabilitySidsFromName, DuplicateTokenEx, FreeSid, ImpersonateLoggedOnUser, RevertToSelf,
-    SecurityImpersonation, SetTokenInformation, TokenPrimary, TokenSessionId, ACL,
-    DACL_SECURITY_INFORMATION, INHERIT_ONLY_ACE, PSID, SECURITY_CAPABILITIES, SID_AND_ATTRIBUTES,
-    SUB_CONTAINERS_AND_OBJECTS_INHERIT, TOKEN_ALL_ACCESS,
+    DeriveCapabilitySidsFromName, DuplicateTokenEx, FreeSid, GetTokenInformation,
+    ImpersonateLoggedOnUser, RevertToSelf, SecurityImpersonation, SetTokenInformation,
+    TokenAppContainerSid, TokenPrimary, TokenSessionId, ACL, DACL_SECURITY_INFORMATION,
+    INHERIT_ONLY_ACE, PSID, SECURITY_CAPABILITIES, SID_AND_ATTRIBUTES,
+    SUB_CONTAINERS_AND_OBJECTS_INHERIT, TOKEN_ALL_ACCESS, TOKEN_APPCONTAINER_INFORMATION,
+    TOKEN_QUERY,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     DELETE, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
@@ -46,12 +50,11 @@ use windows_sys::Win32::System::Console::{
 use windows_sys::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
 use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows_sys::Win32::System::Threading::{
-    CreateMutexW, CreateProcessAsUserW, CreateProcessW, DeleteProcThreadAttributeList,
-    GetCurrentProcess, GetCurrentProcessId, GetExitCodeProcess, GetProcessId,
-    InitializeProcThreadAttributeList, ReleaseMutex, ResumeThread, TerminateProcess,
-    UpdateProcThreadAttribute, WaitForSingleObject, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT,
-    DETACHED_PROCESS, EXTENDED_STARTUPINFO_PRESENT, INFINITE, LPPROC_THREAD_ATTRIBUTE_LIST,
-    PROCESS_INFORMATION, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+    CreateMutexW, CreateProcessAsUserW, CreateProcessW, GetCurrentProcess, GetCurrentProcessId,
+    GetExitCodeProcess, GetProcessId, OpenProcessToken, ReleaseMutex, TerminateProcess,
+    WaitForSingleObject, CREATE_UNICODE_ENVIRONMENT, DETACHED_PROCESS,
+    EXTENDED_STARTUPINFO_PRESENT, INFINITE, PROCESS_INFORMATION, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+    PROC_THREAD_ATTRIBUTE_JOB_LIST, PROC_THREAD_ATTRIBUTE_PARENT_PROCESS,
     PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, STARTF_USESTDHANDLES, STARTUPINFOEXW,
 };
 
@@ -528,6 +531,59 @@ impl Container {
         arguments: &[&str],
         told: Option<(&File, &File)>,
     ) -> Result<Contained> {
+        let streams = match told {
+            None => {
+                // SAFETY: the calls only answer which handles those are.
+                [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE]
+                    .map(|which| unsafe { GetStdHandle(which) })
+            }
+            Some((input, output)) => {
+                let output = output.as_raw_handle().cast();
+                [input.as_raw_handle().cast(), output, output]
+            }
+        };
+        // It runs nothing before it is tied, so that it cannot outlive this process.
+        let tie = Tie::new()?;
+        let (process, _) = self.begin(
+            program,
+            arguments,
+            streams,
+            told.is_some(),
+            None,
+            Some(&tie),
+        )?;
+        Ok(Contained {
+            process,
+            tie,
+            container: self.sid()?,
+        })
+    }
+
+    /// Starts `program`, which writes nowhere, as a child of `above`, if there is one, and returns
+    /// it with the end of a pipe that is its input. It is tied to nothing: it ends by itself, when
+    /// its input does.
+    pub(crate) fn start_loose(
+        &self,
+        program: &Path,
+        above: Option<&Above>,
+    ) -> Result<(Child, File)> {
+        let (input, ours) = pipe()?;
+        let streams = [input.as_raw_handle().cast(), null_mut(), null_mut()];
+        let (process, id) = self.begin(program, &[], streams, true, above, None)?;
+        Ok((Child::made(process, id), ours))
+    }
+
+    /// Starts `program` with `streams` as its input and outputs, and returns its process, with
+    /// every right, and its number. `quiet` says that it needs no console.
+    fn begin(
+        &self,
+        program: &Path,
+        arguments: &[&str],
+        streams: [HANDLE; 3],
+        quiet: bool,
+        above: Option<&Above>,
+        tie: Option<&Tie>,
+    ) -> Result<(OwnedHandle, u32)> {
         let user = match &self.user {
             Some(user) => Some((user, user.environment()?)),
             None => None,
@@ -545,64 +601,52 @@ impl Container {
             CapabilityCount: granted.len() as u32,
             Reserved: 0,
         };
-        let streams = match told {
-            None => [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE].map(Stream::of),
-            Some((input, output)) => {
-                let output = output.as_raw_handle().cast();
-                [
-                    Stream::copy(input.as_raw_handle().cast()),
-                    Stream::copy(output),
-                    Stream::copy(output),
-                ]
-            }
-        };
+        let mut handed = Vec::new();
+        for stream in streams {
+            handed.push(match Handed::of(stream, above) {
+                Ok(stream) => stream,
+                // What this process has may be closed already, and its program goes without.
+                Err(_) if !quiet => None,
+                Err(why) => return Err(why),
+            });
+        }
+        let given: Vec<HANDLE> = (handed.iter())
+            .map(|stream| stream.as_ref().map_or(null_mut(), Handed::at))
+            .collect();
         // Only handles that exist may be in the list, and an empty list is refused.
-        let handed: Vec<HANDLE> = streams
-            .iter()
-            .map(|stream| stream.0)
+        let named: Vec<HANDLE> = (given.iter().copied())
             .filter(|handle| !handle.is_null())
             .collect();
-        let count = if handed.is_empty() { 1 } else { 2 };
-        let mut size = 0;
-        // SAFETY: with no list the call only says how large a list of that many is.
-        unsafe { InitializeProcThreadAttributeList(null_mut(), count, 0, &mut size) };
-        // Words, so that the list is aligned as its pointers need.
-        let mut list = vec![0usize; size.div_ceil(size_of::<usize>())];
-        let attributes = list.as_mut_ptr() as LPPROC_THREAD_ATTRIBUTE_LIST;
-        // SAFETY: the buffer is at least `size` bytes, and `container`, what it points to and
-        // `handed` outlive the list.
-        let listed = unsafe {
-            InitializeProcThreadAttributeList(attributes, count, 0, &mut size) != 0
-                && UpdateProcThreadAttribute(
-                    attributes,
-                    0,
-                    PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES as usize,
-                    (&container as *const SECURITY_CAPABILITIES).cast(),
-                    size_of::<SECURITY_CAPABILITIES>(),
-                    null_mut(),
-                    null(),
-                ) != 0
-                && (handed.is_empty()
-                    || UpdateProcThreadAttribute(
-                        attributes,
-                        0,
-                        PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
-                        handed.as_ptr().cast(),
-                        size_of_val(handed.as_slice()),
-                        null_mut(),
-                        null(),
-                    ) != 0)
-        };
-        if !listed {
-            return Err(Error::last_os_error());
-        }
+        let container = [container];
+        let parent = above.map(|above| [above.handle()]);
+        let tie = tie.map(|tie| [tie.handle()]);
+        let mut told = vec![(
+            PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
+            words(&container),
+        )];
+        let handles = [
+            (PROC_THREAD_ATTRIBUTE_HANDLE_LIST, Some(&named[..])),
+            (
+                PROC_THREAD_ATTRIBUTE_PARENT_PROCESS,
+                parent.as_ref().map(|it| &it[..]),
+            ),
+            (
+                PROC_THREAD_ATTRIBUTE_JOB_LIST,
+                tie.as_ref().map(|it| &it[..]),
+            ),
+        ];
+        told.extend(
+            (handles.into_iter())
+                .filter_map(|(which, it)| it.filter(|it| !it.is_empty()).map(|it| (which, it))),
+        );
+        let attributes = Attributes::new(&told)?;
         let mut start = STARTUPINFOEXW::default();
         start.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
         start.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-        start.StartupInfo.hStdInput = streams[0].0;
-        start.StartupInfo.hStdOutput = streams[1].0;
-        start.StartupInfo.hStdError = streams[2].0;
-        start.lpAttributeList = attributes;
+        start.StartupInfo.hStdInput = given[0];
+        start.StartupInfo.hStdOutput = given[1];
+        start.StartupInfo.hStdError = given[2];
+        start.lpAttributeList = attributes.at();
         // A program started as a user from a service would get the service's window station,
         // which the user may not open: its user32 then fails to start (0xC0000142) before it
         // runs anything. The interactive desktop of the service's session (`winsta0`) is closed to
@@ -613,12 +657,12 @@ impl Container {
             start.StartupInfo.lpDesktop = desktop.as_mut_ptr();
         }
         let mut made = PROCESS_INFORMATION::default();
-        let hands = i32::from(!handed.is_empty());
-        let mut flags = EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED;
+        let hands = i32::from(!named.is_empty());
+        let mut flags = EXTENDED_STARTUPINFO_PRESENT;
         // A program told where its input and output are needs no console. Started from a
         // service, which has none, it would otherwise get a console host of its own, and every
         // program it starts would connect to that host.
-        if told.is_some() {
+        if quiet {
             flags |= DETACHED_PROCESS;
         }
         // SAFETY: the line ends with a zero and may be written to, the start information is
@@ -654,68 +698,15 @@ impl Container {
             };
             (started, Error::last_os_error())
         };
-        // SAFETY: the list was initialized above.
-        unsafe { DeleteProcThreadAttributeList(attributes) };
         if started == 0 {
             return Err(error);
         }
-        // It runs nothing before it is tied, so that it cannot outlive this process.
-        // SAFETY: both handles are this function's own, with every right, and open.
-        let tied = unsafe { Tie::of_process(made.hProcess) }.and_then(|tie| {
-            // SAFETY: as above.
-            match unsafe { ResumeThread(made.hThread) } {
-                u32::MAX => Err(Error::last_os_error()),
-                _ => Ok(tie),
-            }
-        });
-        // SAFETY: the thread's handle is not needed any more. A process that could not be tied
-        // or started has run nothing, and nothing else holds its handle.
-        unsafe {
+        // SAFETY: both handles are this function's own. Nothing asks for the thread's.
+        let process = unsafe {
             CloseHandle(made.hThread);
-            if tied.is_err() {
-                TerminateProcess(made.hProcess, 1);
-                CloseHandle(made.hProcess);
-            }
-        }
-        Ok(Contained {
-            process: made.hProcess,
-            tie: tied?,
-        })
-    }
-}
-
-/// A copy of one of this process's input and outputs that a new process may inherit, or null
-/// when this process has none.
-struct Stream(HANDLE);
-
-impl Stream {
-    fn of(which: u32) -> Self {
-        // SAFETY: the call only answers which handle that is.
-        Self::copy(unsafe { GetStdHandle(which) })
-    }
-
-    fn copy(own: HANDLE) -> Self {
-        let mut copy = null_mut();
-        if own.is_null() || own == INVALID_HANDLE_VALUE {
-            return Self(null_mut());
-        }
-        // SAFETY: the handle is this process's, and the copy is made into this process too.
-        unsafe {
-            let this = GetCurrentProcess();
-            if DuplicateHandle(this, own, this, &mut copy, 0, 1, DUPLICATE_SAME_ACCESS) == 0 {
-                return Self(null_mut());
-            }
-        }
-        Self(copy)
-    }
-}
-
-impl Drop for Stream {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            // SAFETY: the handle is this value's own.
-            unsafe { CloseHandle(self.0) };
-        }
+            OwnedHandle(made.hProcess)
+        };
+        Ok((process, made.dwProcessId))
     }
 }
 
@@ -724,6 +715,14 @@ impl Drop for Container {
         // SAFETY: the identifier is this value's own, freed the way its maker says.
         unsafe { FreeSid(self.this) };
     }
+}
+
+/// What a start is told of a container, as the words it is made of ([`Attributes::new`]).
+fn words(container: &[SECURITY_CAPABILITIES; 1]) -> &[HANDLE] {
+    const WORDS: usize = size_of::<SECURITY_CAPABILITIES>() / size_of::<HANDLE>();
+    const { assert!(size_of::<[HANDLE; WORDS]>() == size_of::<SECURITY_CAPABILITIES>()) };
+    // SAFETY: the same memory, aligned as its pointers are. Nobody here reads it as handles.
+    unsafe { std::slice::from_raw_parts(container.as_ptr().cast(), WORDS) }
 }
 
 /// The identifier of a capability, freed with `LocalFree`.
@@ -821,38 +820,38 @@ fn quoted(text: &str) -> Result<String> {
 }
 
 pub(crate) struct Contained {
-    process: HANDLE,
+    process: OwnedHandle,
+    /// Its processes end with this one.
+    #[allow(dead_code)]
     tie: Tie,
+    /// The identifier of the container it runs in.
+    container: String,
 }
-
-// SAFETY: the handle is of a kernel object any thread may use.
-unsafe impl Send for Contained {}
-// SAFETY: as above.
-unsafe impl Sync for Contained {}
 
 impl Contained {
     pub(crate) fn id(&self) -> u32 {
         // SAFETY: the handle is this value's own and open.
-        unsafe { GetProcessId(self.process) }
+        unsafe { GetProcessId(self.process.0) }
     }
 
     /// The process, open with every right for as long as this is kept.
     pub(crate) fn handle(&self) -> HANDLE {
-        self.process
+        self.process.0
     }
 
-    /// Whether the open `process` is this one or one that it started.
+    /// Whether the open `process` runs in the container this one does. Those it starts do, also as
+    /// children of another, and so does nothing else of the host's.
     pub(crate) fn holds(&self, process: HANDLE) -> Result<bool> {
-        self.tie.holds(process)
+        Ok(container_of(process)?.as_deref() == Some(&*self.container))
     }
 
     pub(crate) fn end(&self) -> Result<()> {
         // SAFETY: the handle is this value's own and open. Programs it started are tied to it.
-        if unsafe { TerminateProcess(self.process, 1) } == 0 {
+        if unsafe { TerminateProcess(self.process.0, 1) } == 0 {
             let refused = Error::last_os_error();
             // One that has ended already is refused too.
             // SAFETY: as above.
-            if unsafe { WaitForSingleObject(self.process, 0) } != WAIT_OBJECT_0 {
+            if unsafe { WaitForSingleObject(self.process.0, 0) } != WAIT_OBJECT_0 {
                 return Err(refused);
             }
         }
@@ -863,8 +862,8 @@ impl Contained {
         let mut code = 0;
         // SAFETY: the handle is this value's own and open.
         let ended = unsafe {
-            WaitForSingleObject(self.process, INFINITE) == WAIT_OBJECT_0
-                && GetExitCodeProcess(self.process, &mut code) != 0
+            WaitForSingleObject(self.process.0, INFINITE) == WAIT_OBJECT_0
+                && GetExitCodeProcess(self.process.0, &mut code) != 0
         };
         if ended {
             Ok(code)
@@ -874,10 +873,37 @@ impl Contained {
     }
 }
 
-impl Drop for Contained {
-    fn drop(&mut self) {
-        // SAFETY: the handle is this value's own.
-        unsafe { CloseHandle(self.process) };
+/// The identifier of the container that the open `process` runs in, if it is in one.
+fn container_of(process: HANDLE) -> Result<Option<String>> {
+    let mut token = null_mut();
+    // SAFETY: an open process and an out pointer.
+    if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) } == 0 {
+        return Err(Error::last_os_error());
+    }
+    let token = OwnedHandle(token);
+    // Room for the longest identifier after the structure, in words, so that it is aligned.
+    let mut room = [0u64; 16];
+    let mut length = 0;
+    // SAFETY: the room is this frame's, of the length that is given.
+    let told = unsafe {
+        GetTokenInformation(
+            token.0,
+            TokenAppContainerSid,
+            room.as_mut_ptr().cast(),
+            size_of_val(&room) as u32,
+            &mut length,
+        )
+    };
+    if told == 0 {
+        return Err(Error::last_os_error());
+    }
+    // SAFETY: the call wrote the structure there, and what it points to is in the room.
+    unsafe {
+        let container = (*room.as_ptr().cast::<TOKEN_APPCONTAINER_INFORMATION>()).TokenAppContainer;
+        match container.is_null() {
+            true => Ok(None),
+            false => text_of_sid(container).map(Some),
+        }
     }
 }
 

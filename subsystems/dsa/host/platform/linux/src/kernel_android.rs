@@ -368,7 +368,9 @@ pub(crate) fn create(
     if let Err(error) = std::thread::Builder::new()
         .name("dsa-guest-power".into())
         .spawn(move || {
-            dsa_host_core::power_hints::follow(hints, &hint_user, |wanted| orders.perform(wanted))
+            dsa_host_core::power_hints::follow(hints, &hint_user, |wanted| {
+                orders.work(wanted.into())
+            })
         })
     {
         eprintln!("{user}: power: cannot follow Android's power hints: {error}");

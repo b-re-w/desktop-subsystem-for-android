@@ -15,6 +15,7 @@
 //! its [`Format`].
 
 use crate::compartment::Pages;
+use crate::folded::Folded;
 use dsx_memory::Access;
 use std::marker::PhantomData;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -65,7 +66,7 @@ pub struct Tables<F> {
     fixed: Pages,
     chunks: Vec<Pages>,
     /// The entries that the chunks had, while they are folded, and where in them each was.
-    folded: Option<(Vec<u32>, Vec<u64>)>,
+    folded: Option<Folded>,
     /// How many entries each table has.
     live: Vec<u16>,
     /// Tables with no entry that no processor remembers.
@@ -150,25 +151,31 @@ impl<F: Format> Tables<F> {
         if self.folded.is_some() {
             return;
         }
-        let (mut places, mut entries) = (Vec::new(), Vec::new());
-        let words = self.chunks.iter().flat_map(|chunk| {
-            let words = chunk.bytes().chunks_exact(8);
-            words.map(|word| u64::from_ne_bytes(word.try_into().expect("eight bytes")))
+        let tables = (self.chunks.iter())
+            .flat_map(|chunk| chunk.bytes().chunks_exact(PAGE as usize))
+            .zip((0..).step_by(ENTRIES as usize))
+            .zip(&self.live);
+        // One that has none may never have been touched, and to look would have it take memory.
+        let entries = (tables.filter(|(_, &live)| live != 0)).flat_map(|((table, first), _)| {
+            let words = table.chunks_exact(8);
+            (first..)
+                .zip(words.map(|word| u64::from_ne_bytes(word.try_into().expect("eight bytes"))))
         });
-        for (place, entry) in (0..).zip(words).filter(|&(_, entry)| entry != 0) {
-            places.push(place);
-            entries.push(entry);
-        }
-        places.shrink_to_fit();
-        entries.shrink_to_fit();
+        self.folded = Some(Folded::of(entries.filter(|&(_, entry)| entry != 0)));
         self.chunks = Vec::new();
-        self.folded = Some((places, entries));
+    }
+
+    /// How many bytes of the host's memory the tables take below the top one, and those that are
+    /// folded.
+    pub fn bytes(&self) -> (usize, usize) {
+        let folded = self.folded.as_ref().map_or(0, Folded::bytes);
+        (self.chunks.iter().map(Pages::len).sum(), folded)
     }
 
     /// Has the tables be there again, if they are folded. `moved` is given where each piece of
     /// them is attached and the memory it has now.
     pub fn unfold(&mut self, mut moved: impl FnMut(u64, *mut u8)) {
-        let Some((places, entries)) = self.folded.take() else {
+        let Some(folded) = self.folded.take() else {
             return;
         };
         const LEN: usize = CHUNK * PAGE as usize;
@@ -180,7 +187,7 @@ impl<F: Format> Tables<F> {
             );
             self.chunks.push(chunk);
         }
-        for (place, entry) in places.into_iter().zip(entries) {
+        for (place, entry) in folded.entries() {
             let at = place as usize * 8;
             self.chunks[at / LEN].bytes_mut()[at % LEN..][..8]
                 .copy_from_slice(&entry.to_ne_bytes());
@@ -456,9 +463,14 @@ mod tests {
         }
         assert!(tables.chunks.len() > 1);
         let (pieces, top) = (tables.chunks.len(), tables.fixed.bytes().to_vec());
+        assert_eq!(tables.bytes(), (pieces * CHUNK * PAGE as usize, 0));
         tables.fold();
         assert!(tables.chunks.is_empty());
         tables.fold();
+        // A thousand pages that lie together are one step of a few bytes, and so is each of the
+        // others with the tables on the way there.
+        let (there, folded) = tables.bytes();
+        assert!(there == 0 && (1..1000).contains(&folded), "{folded} bytes");
         let mut moved = Vec::new();
         tables.unfold(|at, memory| moved.push((at, memory)));
         assert_eq!(moved.len(), pieces);

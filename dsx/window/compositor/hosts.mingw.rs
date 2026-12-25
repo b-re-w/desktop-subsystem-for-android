@@ -34,7 +34,7 @@ use crate::compositor::caption::CaptionBand;
 use crate::compositor::early_frames::EarlyFrames;
 use crate::compositor::frame_buffers::{pixel_texture_fits, texture_fits};
 use crate::compositor::frame_damage::{DamageRect, FrameDamage};
-use crate::compositor::frame_ring::{choose, RingChoice, RingSlot};
+use crate::compositor::frame_ring::{choose, next_set, RingChoice, RingSlot};
 use crate::compositor::frame_stall::Stall;
 use crate::compositor::idle_device::IdleDevice;
 use crate::compositor::program_exit::{describe_exit, ended_by_crash, EXIT_WAIT};
@@ -486,6 +486,8 @@ impl Drop for OwnedEvent {
 pub struct HostTexture {
     shared: Arc<SharedTexture>,
     id: u64,
+    /// The set it belongs to: that of the other textures in the window's ring.
+    set: u32,
 }
 
 struct RemoteState {
@@ -801,6 +803,8 @@ impl RemoteWindow {
         let texture = Arc::new(HostTexture {
             shared: Arc::new(shared),
             id,
+            // One more of those the window has, or the first of a new set.
+            set: state.ring.first().map_or_else(next_set, |first| first.set),
         });
         let now = state.early.texture_made();
         let announced = match (&link, now) {
@@ -883,6 +887,10 @@ impl FrameTarget for RemoteWindow {
 
     fn handle(texture: &HostTexture) -> isize {
         texture.shared.handle()
+    }
+
+    fn set(texture: &HostTexture) -> u32 {
+        texture.set
     }
 
     fn present(&self, texture: &HostTexture, size: (u32, u32)) {

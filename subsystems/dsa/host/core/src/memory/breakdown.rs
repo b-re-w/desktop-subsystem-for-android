@@ -449,7 +449,7 @@ pub fn breakdown(measured: &Measured, apps: &[AppName]) -> MemoryBreakdown {
             }
             HostRole::WindowManager => "window_manager",
             HostRole::Renderer => "renderer",
-            HostRole::AppWindow => "app_windows",
+            HostRole::AppWindow | HostRole::AppGroup => "app_windows",
             HostRole::Service => "service",
             HostRole::Settings => continue,
         };

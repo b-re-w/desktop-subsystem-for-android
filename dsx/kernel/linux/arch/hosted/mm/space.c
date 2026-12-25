@@ -19,6 +19,7 @@
 #include <linux/rmap.h>
 #include <linux/sched.h>
 #include <linux/sched/mm.h>
+#include <linux/sched/signal.h>
 #include <linux/ksm.h>
 #include <linux/slab.h>
 #include <linux/spinlock.h>
@@ -34,10 +35,51 @@
 #include <asm/pass.h>
 #include <asm/pgtable.h>
 #include <asm/processor.h>
+#include <asm/program.h>
 #include <asm/refused.h>
+#include <asm/spent.h>
 #include <asm/state.h>
 #include <asm/tlbflush.h>
 #include <asm/touched.h>
+
+/*
+ * Tells the host of a process that is to have one of its own there: a copy of its maker's, or a new
+ * program of a child that shares its maker's memory. The host makes that process while the kernel does
+ * the rest. Any other new program goes on in the process it has.
+ */
+static void space_begins(struct task_struct *task, struct mm_struct *mm)
+{
+	struct mm_struct *maker = current->mm;
+	unsigned long length;
+	const char *name;
+
+	if (!maker || maker == mm || !maker->context.space)
+		return;
+	if (task == current && (!current->vfork_done || atomic_read(&maker->mm_users) == 1))
+		return;
+	name = hosted_program_name(mm, &length);
+	WRITE_ONCE(maker->context.ahead,
+		   hosted_host->space_begins(mm->context.space, maker->context.space, name, length));
+}
+
+/*
+ * The processor goes on with another task than `from`, whose program the host has a process ready for
+ * the next child of. When the task waits for something and has no child, that is not what a program does
+ * that starts one after another. One that stops for less, such as a page of a file, cannot be woken
+ * by a signal meanwhile, and one that shares its maker's memory is no maker itself. Called with
+ * interrupts off.
+ */
+void hosted_space_waits(struct task_struct *from)
+{
+	struct mm_struct *mm = from->mm;
+
+	if (!(READ_ONCE(from->__state) & TASK_INTERRUPTIBLE) || from->vfork_done)
+		return;
+	if (!list_empty(&from->children) || !thread_group_empty(from))
+		return;
+	WRITE_ONCE(mm->context.ahead, false);
+	hosted_host->space_waits(mm->context.space);
+}
 
 int init_new_context(struct task_struct *task, struct mm_struct *mm)
 {
@@ -56,9 +98,13 @@ int init_new_context(struct task_struct *task, struct mm_struct *mm)
 #ifdef CONFIG_HOSTED_TOUCHED
 	mm->context.touched = NULL;
 #endif
+	mm->context.ahead = false;
+	hosted_program_begin(task, mm);
 	mm->context.queue = __get_free_pages(GFP_KERNEL | __GFP_ZERO, HOSTED_QUEUE_ORDER);
-	if (!mm->context.queue)
+	if (!mm->context.queue) {
+		hosted_program_end(mm);
 		return -ENOMEM;
+	}
 	mm->context.space = hosted_host->space_open(__pa(mm->context.queue),
 						    1UL << HOSTED_QUEUE_ORDER);
 	if (mm->context.space) {
@@ -71,10 +117,12 @@ int init_new_context(struct task_struct *task, struct mm_struct *mm)
 		if (mm->context.barriers)
 			hosted_host->space_barriers(mm->context.space, mm->context.barriers);
 		hosted_touched_begin(mm);
+		space_begins(task, mm);
 		return 0;
 	}
 	free_pages(mm->context.queue, HOSTED_QUEUE_ORDER);
 	mm->context.queue = 0;
+	hosted_program_end(mm);
 	return -ENOMEM;
 }
 
@@ -240,6 +288,7 @@ void destroy_context(struct mm_struct *mm)
 {
 	space_over(mm);
 	hosted_touched_end(mm);
+	hosted_program_end(mm);
 }
 
 /*
@@ -274,6 +323,10 @@ struct run {
 	unsigned long pages;
 	unsigned long at;
 	unsigned int access;
+	/* How many at its end the host knows already: they are there for one that may follow. */
+	unsigned long known;
+	/* For hosted_spent_told(): how often the host was told, of how many pages, and of how many not. */
+	unsigned long calls, told, passed;
 };
 
 /*
@@ -309,6 +362,11 @@ static void run_end(struct run *run)
 {
 	if (!run->pages)
 		return;
+	run->pages -= run->known;
+	run->passed += run->known;
+	run->known = 0;
+	run->calls++;
+	run->told += run->access ? run->pages : 0;
 	if (run->access)
 		hosted_host->space_map(run->space, run->guest, run->pages, run->at,
 				       run->access);
@@ -346,6 +404,26 @@ static unsigned int access_of(pte_t pte)
 	return access;
 }
 
+/* Whether the page is the one after those of the run, for the process and in the kernel's memory. */
+static bool run_goes_on(const struct run *run, unsigned long address, unsigned long at,
+			unsigned int access)
+{
+	return run->pages && run->access == access &&
+	       run->guest + (run->pages << PAGE_SHIFT) == address &&
+	       run->at + (run->pages << PAGE_SHIFT) == at;
+}
+
+/* A page that the host knows. It is told of again only where that saves a call: between two others. */
+static void run_known(struct run *run, unsigned long address, pte_t pte)
+{
+	if (run_goes_on(run, address, pte_pfn(pte) << PAGE_SHIFT, access_of(pte))) {
+		run->pages++;
+		run->known++;
+	} else {
+		run->passed++;
+	}
+}
+
 static void run_page(struct run *run, unsigned long address, pte_t pte)
 {
 	unsigned int access = access_of(pte);
@@ -372,10 +450,9 @@ static void run_page(struct run *run, unsigned long address, pte_t pte)
 					   MINOR(folio->mapping->host->i_sb->s_dev), address,
 					   task_tgid_nr(current));
 	}
-	if (run->pages && run->access == access &&
-	    run->guest + (run->pages << PAGE_SHIFT) == address &&
-	    run->at + (run->pages << PAGE_SHIFT) == at) {
+	if (run_goes_on(run, address, at, access)) {
 		run->pages++;
+		run->known = 0;
 		return;
 	}
 	run_end(run);
@@ -385,8 +462,39 @@ static void run_page(struct run *run, unsigned long address, pte_t pte)
 	run->access = access;
 }
 
-/* Whoever changed the tables calls this, and holds what keeps them in place meanwhile. */
-void hosted_space_sync(struct mm_struct *mm, unsigned long start, unsigned long end)
+/*
+ * The page of the entry at `pte`, of which the host is told unless it was told of just this entry last.
+ *
+ * Whoever changes an entry writes it with set_pte(), without the mark, and tells the host after. All who
+ * tell do so with mm->context.lock held, from reading the entry to the host's call. So an entry with
+ * the mark is what the host was told of last at this address: one that changed since has no mark, also
+ * when it was changed while the host was told of it, as the mark is put only on the entry that was read.
+ *
+ * The host may have less than it was told: a page whose bytes were lost it leaves out, a fork takes the
+ * right to write from all of a range (hosted_space_forked()), also where a page stays the process's,
+ * and a table that is taken away for a huge page comes back as it was when there is to be none after all.
+ * A process that finds a page missing for that comes with a fault, and what it touched is told of
+ * whatever the mark says (hosted_space_around()). The host never has more.
+ */
+static void run_entry(struct run *run, unsigned long address, pte_t *pte, bool all)
+{
+	pte_t entry = ptep_get(pte);
+
+	if (!all && (pte_val(entry) & _PAGE_PRESENT) && (pte_val(entry) & _PAGE_TOLD)) {
+		run_known(run, address, entry);
+		return;
+	}
+	run_page(run, address, entry);
+	if (access_of(entry))
+		cmpxchg_relaxed(&pte->pte, pte_val(entry), pte_val(entry) | _PAGE_TOLD);
+}
+
+/*
+ * Tells the host what the tables hold from `start` to `end` now, for the reason `why`: with `all`, also
+ * of what it knows.
+ */
+static void sync(struct mm_struct *mm, unsigned long start, unsigned long end,
+		 enum hosted_spent_why why, bool all)
 {
 	struct run run = { .mm = mm, .space = mm->context.space };
 	unsigned long address = max(start & PAGE_MASK, hosted_user_start);
@@ -429,7 +537,7 @@ void hosted_space_sync(struct mm_struct *mm, unsigned long start, unsigned long 
 					pte_t *pte = first;
 
 					for (; address < next; address += PAGE_SIZE, pte++)
-						run_page(&run, address, ptep_get(pte));
+						run_entry(&run, address, pte, all);
 					pte_unmap(first);
 				} else {
 					run_absent(&run, address, (next - address) >> PAGE_SHIFT);
@@ -449,6 +557,13 @@ void hosted_space_sync(struct mm_struct *mm, unsigned long start, unsigned long 
 		address = next;
 	}
 	run_end(&run);
+	hosted_spent_told(why, run.calls, run.told, run.passed);
+}
+
+/* Whoever changed the tables calls this, and holds what keeps them in place meanwhile. */
+void hosted_space_sync(struct mm_struct *mm, unsigned long start, unsigned long end)
+{
+	sync(mm, start, end, HOSTED_SPENT_OTHER, true);
 }
 
 /*
@@ -529,7 +644,7 @@ static void tell(struct mm_struct *mm, unsigned long start, unsigned long end)
 	struct hosted_run *run = current->thread.run;
 
 	if (!run || mm != current->mm) {
-		hosted_space_sync(mm, start, end);
+		sync(mm, start, end, HOSTED_SPENT_FAULT, false);
 		return;
 	}
 	run->mapped.start = min(run->mapped.start, start);
@@ -587,6 +702,9 @@ void hosted_space_around(struct vm_area_struct *vma, unsigned long address, bool
 		unsigned long at = start;
 
 		for (pte = first; at < end; at += PAGE_SIZE, pte++) {
+			/* The process touched it, so it does not have what the host was told of it. */
+			if (!told && at == (address & PAGE_MASK))
+				set_pte(pte, ptep_get(pte));
 			if (!unused(ptep_get(pte)))
 				continue;
 			set_pte(pte, pte_mkyoung(ptep_get(pte)));
@@ -717,7 +835,7 @@ bool hosted_space_shown(struct vm_area_struct *vma, unsigned long address)
 		if ((answer & VM_FAULT_ERROR) || !(answer & VM_FAULT_NOPAGE))
 			break;
 	}
-	hosted_space_sync(mm, start, end);
+	sync(mm, start, end, HOSTED_SPENT_FAULT, false);
 	return true;
 }
 
@@ -857,7 +975,7 @@ void hosted_run_end(struct mm_struct *mm, struct hosted_run *run)
 {
 	if (run->mapped.start < run->mapped.end) {
 		mmap_read_lock(mm);
-		hosted_space_sync(mm, run->mapped.start, run->mapped.end);
+		sync(mm, run->mapped.start, run->mapped.end, HOSTED_SPENT_FAULT, false);
 		mmap_read_unlock(mm);
 	}
 	while (run->left) {
@@ -866,15 +984,27 @@ void hosted_run_end(struct mm_struct *mm, struct hosted_run *run)
 	}
 }
 
+/* Waits until no thread of the process has what the host was told is gone, wherever it runs. */
+static void settle(struct mm_struct *mm)
+{
+	u64 since = hosted_spent_now();
+
+	if (!mm->context.space)
+		return;
+	hosted_host->space_settle(mm->context.space);
+	hosted_spent_did(HOSTED_SPENT_SETTLED, since);
+}
+
 /*
  * The tables hold less than before. The caller uses the pages for something else next, so no
- * thread of the process may still have them, wherever it runs.
+ * thread of the process may still have them.
  */
-static void take_away(struct mm_struct *mm, unsigned long start, unsigned long end)
+static void take_away(struct mm_struct *mm, unsigned long start, unsigned long end,
+		      enum hosted_spent_why why)
 {
-	hosted_space_sync(mm, start, end);
-	if (mm->context.space)
-		hosted_host->space_settle(mm->context.space);
+	sync(mm, start, end, why, false);
+	/* Also when nothing was left to say: another thread may have said it, and not waited yet. */
+	settle(mm);
 }
 
 void flush_tlb_all(void)
@@ -934,19 +1064,19 @@ void flush_tlb_mm(struct mm_struct *mm)
 	/* The host was told of what a fork changed: it only has to hold now. */
 	if (mm->context.forking == current) {
 		mm->context.forking = NULL;
-		hosted_host->space_settle(mm->context.space);
+		settle(mm);
 		return;
 	}
 	count_vm_tlb_event(NR_TLB_LOCAL_FLUSH_ALL);
-	take_away(mm, 0, TASK_SIZE);
+	take_away(mm, 0, TASK_SIZE, HOSTED_SPENT_FLUSH_ALL);
 }
 
 void flush_tlb_page(struct vm_area_struct *vma, unsigned long address)
 {
-	take_away(vma->vm_mm, address, address + PAGE_SIZE);
+	take_away(vma->vm_mm, address, address + PAGE_SIZE, HOSTED_SPENT_FLUSH_PAGE);
 }
 
 void flush_tlb_range(struct vm_area_struct *vma, unsigned long start, unsigned long end)
 {
-	take_away(vma->vm_mm, start, end);
+	take_away(vma->vm_mm, start, end, HOSTED_SPENT_FLUSH_RANGE);
 }

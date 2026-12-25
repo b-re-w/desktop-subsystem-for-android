@@ -99,6 +99,9 @@ int copy_thread(struct task_struct *task, const struct kernel_clone_args *args)
 		thread->in_syscall = false;
 		/* The maker may be in the kernel's code of a compartment: the new thread is not. */
 		memset(&thread->door, 0, sizeof(thread->door));
+#ifdef CONFIG_HOSTED_TEST_SPENT
+		thread->asks = 0;
+#endif
 		/* A new host thread has no breakpoint. */
 		memset(thread->debug_given, 0, sizeof(thread->debug_given));
 		/*
@@ -114,6 +117,7 @@ int copy_thread(struct task_struct *task, const struct kernel_clone_args *args)
 		hosted_pass_clone(task, args->flags);
 	}
 	thread->sp = (unsigned long)frame;
+	thread->stack_given = 0;
 	return args->fn ? 0 : copy_extended(thread);
 }
 
@@ -126,6 +130,8 @@ __sched struct task_struct *__switch_to(struct task_struct *from, struct task_st
 {
 	unsigned long *end = (unsigned long *)(task_stack_page(to) + THREAD_SIZE);
 
+	if (unlikely(from->mm && READ_ONCE(from->mm->context.ahead)))
+		hosted_space_waits(from);
 	/* A program's compartment runs its own thread alone. */
 	hosted_go_outside();
 	/* The scheduler put the task on this processor, which says so on the task's stack. */

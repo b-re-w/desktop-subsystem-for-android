@@ -21,6 +21,7 @@ use std::sync::OnceLock;
 use crate::compositor::caption::{BandSample, CaptionBand, CaptionTone};
 use crate::compositor::caption_names::back_name;
 use crate::compositor::frame_follow::{Arrival, FrameFollow};
+use crate::compositor::overlay_windows::stays_on_top;
 use crate::compositor::window_monitor::{opening_monitor, DesktopMonitor};
 use crate::compositor::window_sizing::{
     frame_rect, kept_frame_action, shown_frame_placement, to_task_size, to_window_size,
@@ -102,6 +103,16 @@ const LEVEL_NORMAL: isize = 0;
 /// meet at: AppKit's corner resize area reaches about this far along each edge.
 const CORNER_REACH: f64 = 16.0;
 const LEVEL_FLOATING: isize = 3;
+
+/// The level of an overlay's window: above the other windows when it stays there
+/// ([`stays_on_top`]), else among them.
+fn overlay_level(system_dialog: bool, owned: bool) -> isize {
+    if stays_on_top(system_dialog, owned) {
+        LEVEL_FLOATING
+    } else {
+        LEVEL_NORMAL
+    }
+}
 
 thread_local! {
     /// The shape each window that keeps one holds ([`TaskWindow::set_aspect`]), by the
@@ -1107,6 +1118,8 @@ pub struct TaskWindow {
     frame_scale: (u32, u32),
     /// Whether the window shows an app overlay window rather than a task.
     overlay: bool,
+    /// The level of an overlay's window ([`overlay_level`]).
+    overlay_level: isize,
     /// For the window of a dialog of the system about one task (an app not responding): that
     /// task, whose window owns this one ([`TaskWindow::own_dialog`]).
     dialog_owner: Option<i32>,
@@ -1294,6 +1307,7 @@ impl TaskWindow {
                 shown: None,
                 frame_scale: (1, 1),
                 overlay: false,
+                overlay_level: LEVEL_FLOATING,
                 dialog_owner: None,
                 follow: FrameFollow::new(task_pixels((rect.size.width, rect.size.height), scale)),
                 told_held: false,
@@ -1820,7 +1834,8 @@ impl TaskWindow {
                 if !parent.is_null() {
                     let _: () = msg_send![parent, removeChildWindow: &*self.window];
                 }
-                let _: () = msg_send![&*self.window, setLevel: LEVEL_NORMAL];
+                self.overlay_level = overlay_level(true, true);
+                let _: () = msg_send![&*self.window, setLevel: self.overlay_level];
                 let _: () = msg_send![&*self.window, setCollectionBehavior: 0usize];
                 let _: () = msg_send![owner, addChildWindow: &*self.window, ordered: WINDOW_ABOVE];
                 self.dialog_owner = Some(owner_task);
@@ -1855,6 +1870,64 @@ impl TaskWindow {
         }
     }
 
+    /// The window that owns the dialog's is going: the dialog's stands alone from now on, where
+    /// it is. `alone` is its overlay's top left corner on the guest's display when no other
+    /// overlay of the app is open: the app's plane then lies as the window has it.
+    pub fn disown_dialog(&mut self, alone: Option<(i32, i32)>) {
+        if self.dialog_owner.take().is_none() {
+            return;
+        }
+        unsafe {
+            let parent: *mut AnyObject = msg_send![&*self.window, parentWindow];
+            if !parent.is_null() {
+                let _: () = msg_send![parent, removeChildWindow: &*self.window];
+            }
+            let _: () =
+                msg_send![&*self.window, setCollectionBehavior: BEHAVIOR_CAN_JOIN_ALL_SPACES];
+            let screen: *mut AnyObject = msg_send![&*self.window, screen];
+            let Some(guest) = alone.filter(|_| !screen.is_null()) else {
+                return;
+            };
+            let visible: CGRect = msg_send![screen, visibleFrame];
+            let backing: f64 = msg_send![&*self.window, backingScaleFactor];
+            let frame: CGRect = msg_send![&*self.window, frame];
+            // In pixels from the visible frame's top left corner, as `place_overlay` counts.
+            let top = visible.origin.y + visible.size.height - frame.origin.y - frame.size.height;
+            let at = (
+                ((frame.origin.x - visible.origin.x) * backing).round() as i32,
+                (top * backing).round() as i32,
+            );
+            OVERLAY_PLANE.with(|plane| plane.borrow_mut().moved_to(guest, at));
+        }
+    }
+
+    /// Lists the window in the app's Window menu, which AppKit does by itself only for a window
+    /// with a title bar, or takes it out. Called again for a listed window, the menu takes its
+    /// title as it is now.
+    pub fn list_in_window_menu(&self, listed: bool) {
+        unsafe {
+            let _: () = msg_send![&*self.window, setExcludedFromWindowsMenu: !listed];
+            let Ok(app_class) = class(c"NSApplication") else {
+                return;
+            };
+            let app: *mut AnyObject = msg_send![app_class, sharedApplication];
+            if app.is_null() {
+                return;
+            }
+            if listed {
+                let title: *mut AnyObject = msg_send![&*self.window, title];
+                let _: () = msg_send![
+                    app,
+                    changeWindowsItem: &*self.window,
+                    title: title,
+                    filename: false
+                ];
+            } else {
+                let _: () = msg_send![app, removeWindowsItem: &*self.window];
+            }
+        }
+    }
+
     /// The task whose window owns this one, for the window of a dialog of the system.
     pub fn dialog_owner(&self) -> Option<i32> {
         self.dialog_owner
@@ -1870,11 +1943,25 @@ impl TaskWindow {
     /// left corner on the guest's display and `display` the display's size, in guest pixels.
     /// All of the app's overlays share one plane, first put where the overlay lies on the
     /// guest's display, and a move by the app moves the window the same distance at its
-    /// scale. The pointer passes through the window of an overlay that takes no input.
-    pub fn place_overlay(&mut self, guest: (i32, i32), display: (u32, u32), touchable: bool) {
+    /// scale. The pointer passes through the window of an overlay that takes no input. The
+    /// window of a dialog of the system (`system_dialog`) leaves the floating level once, in
+    /// front of the other windows, and they may cover it from then on.
+    pub fn place_overlay(
+        &mut self,
+        guest: (i32, i32),
+        display: (u32, u32),
+        touchable: bool,
+        system_dialog: bool,
+    ) {
         use crate::compositor::overlay_windows::{first_place, kept_on};
         unsafe {
             let _: () = msg_send![&*self.window, setIgnoresMouseEvents: !touchable];
+            let level = overlay_level(system_dialog, self.dialog_owner.is_some());
+            if std::mem::replace(&mut self.overlay_level, level) != level {
+                let _: () = msg_send![&*self.window, setLevel: level];
+                // In front of the active program's windows too, without becoming active.
+                let _: () = msg_send![&*self.window, orderFrontRegardless];
+            }
             let mut screen: *mut AnyObject = msg_send![&*self.window, screen];
             if screen.is_null() {
                 let Ok(screens) = class(c"NSScreen") else {
@@ -2131,5 +2218,18 @@ impl Drop for TaskWindow {
             let _: () = msg_send![&*self.window, setDelegate: std::ptr::null::<AnyObject>()];
             let _: () = msg_send![&*self.window, close];
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fr41_other_windows_may_cover_a_system_dialog_and_not_an_apps_overlay() {
+        // With a task's window that owns it and without.
+        assert_eq!(overlay_level(true, true), LEVEL_NORMAL);
+        assert_eq!(overlay_level(true, false), LEVEL_NORMAL);
+        assert_eq!(overlay_level(false, false), LEVEL_FLOATING);
     }
 }

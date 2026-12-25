@@ -61,6 +61,12 @@
 #define _PAGE_UFFD_WP		(_AC(1, UL) << 6)
 /* A page that is there and that the process may not touch at all. */
 #define _PAGE_PROTNONE		(_AC(1, UL) << 7)
+/*
+ * In the entry of a page that is there: the host was told of just this entry last, so that nothing is
+ * to be said of it again. Only who tells the host writes it (mm/space.c), beside whoever changes the
+ * entry, and every entry that is written anew comes without it. It is no part of what the entry says.
+ */
+#define _PAGE_TOLD		(_AC(1, UL) << 9)
 /* In an entry that is not present and not empty: the swap entry is held by one owner. */
 #define _PAGE_SWP_EXCLUSIVE	(_AC(1, UL) << 1)
 /* And what _PAGE_UFFD_WP says of a page that is there. */
@@ -203,9 +209,21 @@ static inline pte_t pte_modify(pte_t pte, pgprot_t prot)
 	return __pte((pte_val(pte) & _PAGE_CHG_MASK) | pgprot_val(prot));
 }
 
+/* The bit is a part of the place of an entry that is in swap. */
+static inline pte_t pte_untold(pte_t pte)
+{
+	return pte_val(pte) & _PAGE_PRESENT ? __pte(pte_val(pte) & ~_PAGE_TOLD) : pte;
+}
+
 static inline void set_pte(pte_t *ptep, pte_t pte)
 {
-	*ptep = pte;
+	WRITE_ONCE(*ptep, pte_untold(pte));
+}
+
+#define __HAVE_ARCH_PTE_SAME
+static inline int pte_same(pte_t one, pte_t other)
+{
+	return pte_val(pte_untold(one)) == pte_val(pte_untold(other));
 }
 
 static inline void pte_clear(struct mm_struct *mm, unsigned long address, pte_t *ptep)

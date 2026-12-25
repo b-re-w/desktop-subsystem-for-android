@@ -126,6 +126,14 @@ endif
 # the kernel's, in kernel/ptrace.c.
 LDFLAGS_vmlinux += --wrap=task_current_syscall
 
+# A kernel made to be measured counts what these are called for, in kernel/spent.c.
+ifdef CONFIG_HOSTED_TEST_SPENT
+LDFLAGS_vmlinux += --wrap=memcpy --wrap=memset --wrap=memmove
+endif
+
+# The pages of one folio go to and from a program in one copy, in mm/iter.c.
+LDFLAGS_vmlinux += --wrap=copy_page_to_iter --wrap=copy_page_from_iter
+
 # A page that a plain get_user_pages() brought goes home when the task that took it returns to its
 # program, in mm/own.c.
 LDFLAGS_vmlinux += --wrap=iov_iter_get_pages2 --wrap=iov_iter_get_pages_alloc2
@@ -133,6 +141,15 @@ LDFLAGS_vmlinux += --wrap=iov_iter_get_pages2 --wrap=iov_iter_get_pages_alloc2
 # A page the kernel filled for one process, as that process first maps it, goes into the process's
 # memory: its copy of a page of a file, or one userfaultfd brings it. In mm/own.c.
 LDFLAGS_vmlinux += --wrap=folio_add_new_anon_rmap
+
+# What userfaultfd copies from one page of a process to another stays in that process's memory, but
+# for shared memory's, in mm/own.c.
+ifdef CONFIG_USERFAULTFD
+LDFLAGS_vmlinux += --wrap=mfill_atomic_copy
+ifdef CONFIG_SHMEM
+LDFLAGS_vmlinux += --wrap=shmem_mfill_atomic_pte
+endif
+endif
 
 # The host's process ends as nobody uses its address space any more, not as the last hold on what the
 # kernel keeps of it goes, in mm/space.c.

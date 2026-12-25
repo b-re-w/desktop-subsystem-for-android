@@ -345,8 +345,15 @@
             <Component Id="ProcessExe" Guid="*">
                 <File Id="ProcessExe" Source="$(SourceDir)\dsa-process.exe" KeyPath="yes" />
             </Component>
-            <!-- The app window host. The window manager copies it for each Android app into
-                 the user's profile (%LOCALAPPDATA%\DSA\apps\<package>\<Label>.exe), named and drawn as the app. -->
+            <!-- What an Android app's window and processes are children of while it runs, so that
+                 Task Manager shows them in one row. -->
+            <Component Id="AppGroupExe" Guid="*">
+                <File Id="AppGroupExe" Source="$(SourceDir)\dsa-app.exe" KeyPath="yes" />
+            </Component>
+            <!-- The app window host. Each Android app runs it, and the two programs above, under the
+                 app's own name: further names of the same files, which the service makes in the
+                 apps folder here (apps\<user>\<package>\<Label>.exe), with the app's name and
+                 icon beside them. -->
             <Component Id="AppWindowExe" Guid="*">
                 <File Id="AppWindowExe" Source="$(SourceDir)\dsa-app-window.exe" KeyPath="yes" />
                 <!-- Android's files are only in Explorer's navigation pane, so Windows search
@@ -736,6 +743,16 @@
                       Execute="deferred"
                       Impersonate="no"
                       Return="ignore" />
+        <!-- An image comes with its system disk compressed, and Android runs from the uncompressed
+             one: it is made here, before the service starts, so no start of Android waits for it, and
+             the compressed one goes. After a repair, which brings the compressed one back, the disk
+             is checked, and made again when it is damaged. What fails here the service does. -->
+        <CustomAction Id="ReadyImage"
+                      FileRef="HostdExe"
+                      ExeCommand="ready-image &quot;[DATAFOLDER]dsa-hostd.json&quot;"
+                      Execute="deferred"
+                      Impersonate="no"
+                      Return="ignore" />
         <CustomAction Id="RemoveUpdates"
                       FileRef="HostdExe"
                       ExeCommand="remove-updates &quot;[DATAFOLDER]updates&quot;"
@@ -765,10 +782,11 @@
              names, which the user may change. Where the firewall's service does not answer, the
              installation goes on: nothing is recorded, and the next update tries again. If an
              installation that made the rules rolls back, UndoFirewallRules takes them back.
-             A real uninstall removes every rule of the program, as a commit action: only once it
-             can no longer be cancelled or fail, so one that is leaves the rules as the user has
-             them. With rollback disabled no commit action runs, and RemoveFirewallRulesNow does
-             it as a deferred action instead. -->
+             A real uninstall removes every rule of the program, and the apps' own programs, which
+             the service made in the apps folder, with theirs, as a commit action: only once it can
+             no longer be cancelled or fail, so one that is leaves the rules as the user has them.
+             With rollback disabled no commit action runs, and RemoveFirewallRulesNow does it as a
+             deferred action instead. -->
         <CustomAction Id="SetFirewallRules"
                       BinaryRef="StopProgramsHost"
                       ExeCommand="set-firewall-rules &quot;[INSTALLFOLDER]&quot;"
@@ -811,6 +829,13 @@
              already removed. Not on an upgrade or repair, whose data belongs to the version that
              stays. -->
         <CustomAction Id="RollbackMachineData"
+                      BinaryRef="StopProgramsHost"
+                      ExeCommand="remove-machine-data &quot;[DATAFOLDER]&quot;"
+                      Execute="rollback"
+                      Impersonate="no"
+                      Return="ignore" />
+        <!-- The same for the system disk ReadyImage makes, before RollbackMachineData is due. -->
+        <CustomAction Id="RollbackReadyImage"
                       BinaryRef="StopProgramsHost"
                       ExeCommand="remove-machine-data &quot;[DATAFOLDER]&quot;"
                       Execute="rollback"
@@ -1023,6 +1048,10 @@
                  installation ends with 3010 and setup.exe asks. -->
             <Custom Action="EnableVirtualization" After="WriteRegistryValues" Condition="DSA_ENABLE_VIRTUALIZATION AND DSA_ENABLE_VIRTUALIZATION &lt;&gt; &quot;0&quot; AND NOT UPGRADINGPRODUCTCODE AND $DsaExe=3 AND NOT RollbackDisabled" />
             <Custom Action="EnableVirtualizationNow" After="EnableVirtualization" Condition="DSA_ENABLE_VIRTUALIZATION AND DSA_ENABLE_VIRTUALIZATION &lt;&gt; &quot;0&quot; AND NOT UPGRADINGPRODUCTCODE AND $DsaExe=3 AND RollbackDisabled" />
+            <?ifdef ImageVersion ?>
+            <Custom Action="ReadyImage" Before="RollbackMachineData" Condition="$HostdExe=3" />
+            <Custom Action="RollbackReadyImage" Before="ReadyImage" Condition="NOT Installed AND NOT WIX_UPGRADE_DETECTED AND $HostdExe=3" />
+            <?endif?>
             <!-- A first installation that rolls back removes what the service it started wrote.
                  Scheduled just before StartServices, so in the rollback they run after the
                  service has been stopped and before it is removed. -->

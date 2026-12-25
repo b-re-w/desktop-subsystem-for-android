@@ -652,6 +652,64 @@ pub struct EndDrag {
 /// the host's latest text and gives it to the Android when it is next ready.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct WatchClipboard {}
+/// Asks for the program an app's window runs from (OpenedAppProgram). The window manager asks for
+/// each installed app, for its shortcuts, and before it opens a window of an app that has none.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct OpenAppProgram {
+    #[prost(string, tag = "1")]
+    pub package_name: ::prost::alloc::string::String,
+    /// A window opens now: the process it is to be a child of is wanted too, and stays while the
+    /// connection does.
+    #[prost(bool, tag = "2")]
+    pub for_window: bool,
+}
+/// The answer to OpenAppProgram.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct OpenedAppProgram {
+    /// The program's file. Empty when the app has none of its own: its window runs from the installed
+    /// window program.
+    #[prost(string, tag = "1")]
+    pub program: ::prost::alloc::string::String,
+    /// The process the window is to be a child of, by the host's number. It is there while the
+    /// connection is, and from then on while the app has a window or a process, unless somebody ends
+    /// it. 0 for none.
+    #[prost(uint64, tag = "2")]
+    pub parent: u64,
+    /// Why there is no program or no parent, for the log.
+    #[prost(string, tag = "3")]
+    pub why: ::prost::alloc::string::String,
+    /// Names the icon the program shows. The host's shell, which keeps icons by the program's file, is
+    /// told when it is another than before.
+    #[prost(string, tag = "4")]
+    pub icon: ::prost::alloc::string::String,
+}
+/// A window program that the user started says which app it is of, before it shows anything
+/// (JoinedApp). The window manager says it of one it started itself, on the connection that opened
+/// the app's program (OpenAppProgram).
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct JoinApp {
+    #[prost(string, tag = "1")]
+    pub package_name: ::prost::alloc::string::String,
+    /// The window program's process: the caller's own, or the one it started.
+    #[prost(uint32, tag = "2")]
+    pub process_id: u32,
+}
+/// The answer to JoinApp.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct JoinedApp {
+    /// Whether the app's other processes are shown with that one. False when they run under another
+    /// process already: the caller starts itself again under that one (OpenAppProgram, for_window),
+    /// says so on the same connection, and ends.
+    #[prost(bool, tag = "1")]
+    pub together: bool,
+}
+/// Every shortcut of the user's to the app runs the program of its present name. The service then
+/// removes those of its earlier names (Done).
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct AppShortcutsFollowed {
+    #[prost(string, tag = "1")]
+    pub package_name: ::prost::alloc::string::String,
+}
 /// Turns the connection into a shell in the caller's Android, for the host's terminal. The
 /// service starts the Android first when it is stopped, and wakes it when it is frozen. After
 /// the answer (Done), the client sends ShellInput, ShellResize and ShellInputEnd, and the
@@ -2097,6 +2155,10 @@ pub struct OverlayWindow {
     /// window owns the overlay's window, which is modal to it. 0 for any other.
     #[prost(int32, tag = "5")]
     pub owner_task_id: i32,
+    /// Whether the window is a dialog of the system rather than an app's overlay. Its window is an
+    /// ordinary one that others may cover, not one that stays above them.
+    #[prost(bool, tag = "6")]
+    pub system_dialog: bool,
 }
 /// The task ended.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
@@ -2568,6 +2630,41 @@ pub struct HostProcessMemory {
     pub private_working_set_kb: u64,
     #[prost(bool, tag = "7")]
     pub private_working_set_known: bool,
+}
+/// The kernel's process asks which program the guest's processes known by a name run from
+/// (GuestProgram). It asks as the first of them starts, and again for the next one once it said
+/// that they ended.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct GuestProgramQuery {
+    /// What whoever made the process called it.
+    #[prost(string, tag = "1")]
+    pub name: ::prost::alloc::string::String,
+}
+/// The service's answer to GuestProgramQuery, sent in every case.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct GuestProgram {
+    #[prost(string, tag = "1")]
+    pub name: ::prost::alloc::string::String,
+    /// The program's file. Empty when there is none of that name: the process runs from the program
+    /// every other process of the guest runs from.
+    #[prost(string, tag = "2")]
+    pub program: ::prost::alloc::string::String,
+    /// The process the others are to be children of, by the host's number. It is there until the last
+    /// of them ended, unless somebody ends it. 0 for none.
+    #[prost(uint64, tag = "3")]
+    pub parent: u64,
+    /// Names this answer in GuestProgramEnded.
+    #[prost(uint64, tag = "4")]
+    pub number: u64,
+    /// Why there is no program, or no parent, for the log. Empty when there are both.
+    #[prost(string, tag = "5")]
+    pub why: ::prost::alloc::string::String,
+}
+/// The kernel's process says that the last process that ran from an answer's program ended.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct GuestProgramEnded {
+    #[prost(uint64, tag = "1")]
+    pub number: u64,
 }
 /// Asks the guest's kernel's process what the guest's memory is (KernelMemory). The process
 /// connects to a channel of its own of the service and waits there; the service asks only when
@@ -4777,7 +4874,7 @@ pub struct Request {
     pub id: u64,
     #[prost(
         oneof = "request::Body",
-        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 49, 14, 15, 16, 17, 20, 47, 845, 846, 21, 25, 26, 22, 23, 24, 27, 29, 30, 31, 46, 32, 33, 34, 28, 35, 36, 39, 38, 45, 48, 822, 824, 716, 70, 71, 37, 120, 121, 122, 123, 200, 72, 73, 74, 80, 81, 41, 42, 43, 44, 300, 301, 302, 303, 90, 310, 320, 321, 322, 330, 331, 332, 400, 401, 402, 340, 341, 342, 343, 350, 351, 620, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 649, 650, 648, 660, 661, 680, 681, 700, 701, 702, 710, 715, 717, 740, 741, 760, 761, 762, 763, 764, 765, 766, 767, 768, 769, 800, 810, 820, 821, 840, 841, 842, 843, 844, 870, 880, 881"
+        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 49, 14, 15, 16, 17, 20, 47, 845, 846, 21, 25, 26, 22, 23, 24, 27, 29, 30, 31, 46, 32, 33, 34, 28, 35, 36, 39, 38, 45, 48, 822, 824, 716, 70, 71, 37, 120, 121, 122, 123, 200, 72, 73, 74, 80, 81, 41, 42, 43, 44, 300, 301, 302, 303, 90, 310, 320, 321, 322, 330, 331, 332, 400, 401, 402, 340, 341, 342, 343, 350, 351, 620, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 649, 650, 648, 660, 661, 680, 681, 700, 701, 702, 710, 715, 717, 740, 741, 760, 761, 762, 763, 764, 765, 766, 767, 768, 769, 800, 810, 820, 821, 840, 841, 842, 843, 844, 870, 880, 881, 890, 891, 892"
     )]
     pub body: ::core::option::Option<request::Body>,
 }
@@ -5051,6 +5148,12 @@ pub mod request {
         SetGuestPort(super::SetGuestPort),
         #[prost(message, tag = "881")]
         WatchGuestPorts(super::WatchGuestPorts),
+        #[prost(message, tag = "890")]
+        OpenAppProgram(super::OpenAppProgram),
+        #[prost(message, tag = "891")]
+        JoinApp(super::JoinApp),
+        #[prost(message, tag = "892")]
+        AppShortcutsFollowed(super::AppShortcutsFollowed),
     }
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -5059,7 +5162,7 @@ pub struct Response {
     pub id: u64,
     #[prost(
         oneof = "response::Body",
-        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 80, 17, 18, 300, 90, 320, 321, 330, 332, 400, 401, 340, 341, 620, 621, 622, 623, 660, 700, 740, 760, 763, 767, 840, 841"
+        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 80, 17, 18, 300, 90, 320, 321, 330, 332, 400, 401, 340, 341, 620, 621, 622, 623, 660, 700, 740, 760, 763, 767, 840, 841, 890, 891"
     )]
     pub body: ::core::option::Option<response::Body>,
 }
@@ -5147,6 +5250,10 @@ pub mod response {
         GraphicsMemoryGrowth(super::GraphicsMemoryGrowth),
         #[prost(message, tag = "841")]
         GraphicsMemoryPieces(super::GraphicsMemoryPieces),
+        #[prost(message, tag = "890")]
+        OpenedAppProgram(super::OpenedAppProgram),
+        #[prost(message, tag = "891")]
+        JoinedApp(super::JoinedApp),
     }
 }
 /// The one message type on the wire. Each frame carries exactly one.
@@ -5154,7 +5261,7 @@ pub mod response {
 pub struct Envelope {
     #[prost(
         oneof = "envelope::Body",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 333, 334, 335, 336, 337, 12, 13, 11, 24, 15, 16, 14, 17, 18, 19, 22, 23, 20, 50, 51, 120, 121, 122, 123, 124, 200, 201, 202, 21, 300, 301, 302, 620, 470, 471, 640, 641, 660, 800, 820, 821, 822, 823, 830, 831, 832, 833, 850, 851, 852, 853, 854, 870, 871, 872, 873, 874"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 333, 334, 335, 336, 337, 12, 13, 11, 24, 15, 16, 14, 17, 18, 19, 22, 23, 20, 50, 51, 120, 121, 122, 123, 124, 200, 201, 202, 21, 300, 301, 302, 620, 470, 471, 640, 641, 660, 800, 820, 821, 822, 823, 830, 831, 832, 833, 850, 851, 852, 853, 854, 855, 856, 857, 870, 871, 872, 873, 874"
     )]
     pub body: ::core::option::Option<envelope::Body>,
 }
@@ -5286,6 +5393,12 @@ pub mod envelope {
         LocalhostPorts(super::LocalhostPorts),
         #[prost(message, tag = "854")]
         GuestPorts(super::GuestPorts),
+        #[prost(message, tag = "855")]
+        GuestProgramQuery(super::GuestProgramQuery),
+        #[prost(message, tag = "856")]
+        GuestProgram(super::GuestProgram),
+        #[prost(message, tag = "857")]
+        GuestProgramEnded(super::GuestProgramEnded),
         #[prost(message, tag = "870")]
         ShellInput(super::ShellInput),
         #[prost(message, tag = "871")]

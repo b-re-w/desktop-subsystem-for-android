@@ -66,8 +66,7 @@ mkdir -p "$out"
 "$cxx" "${flags[@]}" -I"$here/tests" -I"$here/tests/fakes" -I"$here/../../../../dsx/hal/graphics/include" \
     "$here/src/task_composer.cpp" "$here/src/task_layout.cpp" "$here/src/compose_request.cpp" \
     "$here/src/frame_pipeline.cpp" "$here/src/resize_trace.cpp" "$here/src/cpu_upload_policy.cpp" \
-    "$here/src/renderer_watch.cpp" \
-    "$here/tests/task_composer_test.cpp" -pthread -o "$out/task_composer_test"
+    "$here/src/renderer_watch.cpp" "$here/tests/task_composer_test.cpp" -pthread -o "$out/task_composer_test"
 "$out/task_composer_test"
 
 # The generated codec is not ours to warn about.

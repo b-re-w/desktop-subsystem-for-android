@@ -686,6 +686,7 @@ mod tests {
                     format: dsa_host_vm::direct_mapped_disk::FORMAT,
                     bytes: 2304 << 20,
                     sha256: "ab".repeat(32),
+                    pieces_sha256: None,
                     super_bytes: 2048 << 20,
                 },
                 verified_partitions: vec!["odm".into()],

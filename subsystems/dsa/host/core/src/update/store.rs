@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -253,8 +253,10 @@ pub fn guest_arch() -> &'static str {
     }
 }
 
-/// Whether the image folder `dir` holds files an Android VM can boot from. An image with an
-/// `image.json` has every file it names, at the size it names, and its disks are VHDX files;
+/// Whether the image folder `dir` holds files Android can boot from. An image with an
+/// `image.json` has every file it names, at the size it names, and its disks are VHDX files (a
+/// system disk of which the host keeps only the uncompressed one is there with that,
+/// [`crate::direct_mapped_disk::is_elsewhere`]);
 /// when it names its `arch`, that is the host's ([`guest_arch`]). An image from before
 /// images named their architecture is taken as it is: each architecture reads its own
 /// image list, so it only ever downloaded images of its own architecture.
@@ -280,7 +282,8 @@ pub fn image_is_usable(dir: &Path) -> bool {
                 && files.iter().all(|(name, entry)| {
                     let path = dir.join(name);
                     let Ok(meta) = fs::metadata(&path) else {
-                        return false;
+                        return is_plain_name(name)
+                            && crate::direct_mapped_disk::is_elsewhere(dir, name);
                     };
                     is_plain_name(name)
                         && meta.is_file()
@@ -316,7 +319,16 @@ pub struct ImageStore {
     changed: Arc<crate::queue::Bells>,
     /// Hears what other programs write there ([`ImageStore::hearing_other_programs`]).
     others: Option<dsx_files::folder_watch::FolderWatch>,
+    /// What a downloaded image needs done before it is the current one
+    /// ([`ImageStore::before_current`]).
+    before_current: OnceLock<BeforeCurrent>,
+    /// The current image that was given up because its files were damaged, and why
+    /// ([`ImageStore::lose`]).
+    lost: Mutex<Option<(String, String)>>,
 }
+
+/// Readies a downloaded image, by its version and folder, before it is the current one.
+pub type BeforeCurrent = Box<dyn Fn(&str, &Path) + Send + Sync>;
 
 fn store_error(what: &str, path: &Path, error: impl std::fmt::Display) -> UpdateError {
     UpdateError::Store(format!("{what} {}: {error}", path.display()))
@@ -359,6 +371,8 @@ impl ImageStore {
             package_image: None,
             changed: Arc::default(),
             others: None,
+            before_current: OnceLock::new(),
+            lost: Mutex::default(),
         };
         if !store.state_path().exists() {
             if !is_plain_name(&installed.version) {
@@ -430,6 +444,54 @@ impl ImageStore {
     /// removes an image.
     fn own_image_dir(&self, version: &str) -> PathBuf {
         self.root.join("images").join(version)
+    }
+
+    /// Whether `dir` is the folder of an image in the store's own folder, where it may write and
+    /// remove.
+    pub fn is_own_folder(&self, dir: &Path) -> bool {
+        dir.parent()
+            .is_some_and(|images| images == self.root.join("images"))
+    }
+
+    /// Gives up the files of the image named `version`, which are damaged: they are removed. When
+    /// it is the current image, the state still names it, so the next check downloads the same
+    /// image again if nothing newer is offered, whatever the settings say of updates, as for a
+    /// computer without an image. `why` is what the user is told until then.
+    pub fn lose(&self, version: &str, why: &str) {
+        if self
+            .state()
+            .is_ok_and(|state| state.current.version == version)
+        {
+            *self.lost.lock().unwrap_or_else(|e| e.into_inner()) =
+                Some((version.to_string(), why.to_string()));
+        }
+        self.remove_image(version);
+    }
+
+    /// Why the current image has no files here, when they were given up as damaged
+    /// ([`lose`](Self::lose)) and it was not downloaded again yet.
+    pub fn lost_because(&self) -> Option<String> {
+        let current = self.state().ok()?.current.version;
+        let lost = self.lost.lock().unwrap_or_else(|e| e.into_inner());
+        lost.as_ref()
+            .filter(|(version, _)| *version == current && !self.has_image(version))
+            .map(|(_, why)| why.clone())
+    }
+
+    /// Whether `image` is the current image, whose files are not here (any more).
+    pub fn is_current_without_files(&self, state: &State, image: &ImageEntry) -> bool {
+        image.version == state.current.version
+            && image.android_major == state.current.android_major
+            && !self.has_image(&image.version)
+    }
+
+    /// Removes the store's own folder of the image named `version`, and rings the bells of
+    /// [`ring_on_change`](Self::ring_on_change): what else is kept for the image goes too.
+    fn remove_image(&self, version: &str) {
+        // A guest that still runs from it may hold its files; whatever stays is removed once an
+        // image is kept.
+        let _ = fs::remove_dir_all(self.own_image_dir(version));
+        self.changed.ring();
     }
 
     /// Whether the image named `version` has its files here. An installer that bundles no
@@ -570,6 +632,13 @@ impl ImageStore {
         self.changed.add(bell.clone());
     }
 
+    /// Has `ready` called for each image this store downloads, once its files are checked and in
+    /// place and before it is the current one, so the start that applies it finds everything made.
+    /// What it cannot do the start does. The first caller's stays.
+    pub fn before_current(&self, ready: BeforeCurrent) {
+        let _ = self.before_current.set(ready);
+    }
+
     /// Downloads `image`, checks every file, and makes it current on trial. Refuses an
     /// image the rules do not allow, with the rule's reason.
     pub fn stage(
@@ -614,14 +683,17 @@ impl ImageStore {
             return Err(UpdateError::Refused(why));
         }
         let failed_trial = state.failed_trial().map(str::to_string);
-        check_for(
-            &state.current,
-            image,
-            manifest,
-            &state.failed,
-            state.older_allowed,
-        )
-        .map_err(UpdateError::Refused)?;
+        let again = self.is_current_without_files(&state, image);
+        if !again {
+            check_for(
+                &state.current,
+                image,
+                manifest,
+                &state.failed,
+                state.older_allowed,
+            )
+            .map_err(UpdateError::Refused)?;
+        }
         let staging = self
             .root
             .join("images")
@@ -643,6 +715,14 @@ impl ImageStore {
         let target = self.own_image_dir(&image.version);
         let _ = fs::remove_dir_all(&target);
         fs::rename(&staging, &target).map_err(|e| store_error("placing", &target, e))?;
+        if let Some(ready) = self.before_current.get() {
+            ready(&image.version, &target);
+        }
+        if again {
+            // The image it was before, whose trial goes on or was passed already.
+            self.changed.ring();
+            return Ok(());
+        }
         let replaced = std::mem::replace(&mut state.current, InstalledImage::of(image));
         let given_up = match failed_trial {
             Some(reason) => {
@@ -1160,9 +1240,7 @@ impl ImageStore {
                 .as_ref()
                 .is_some_and(|p| p.version == version);
         if !in_use && !self.kept_for_retry(state, version) {
-            // A guest still stalled on it may hold its files; whatever stays is removed once
-            // an image is kept.
-            let _ = fs::remove_dir_all(self.own_image_dir(version));
+            self.remove_image(version);
         }
     }
 
@@ -1183,7 +1261,7 @@ impl ImageStore {
                     .as_ref()
                     .is_none_or(|p| p.version != image.version)
             {
-                let _ = fs::remove_dir_all(self.own_image_dir(&image.version));
+                self.remove_image(&image.version);
             }
         }
     }
@@ -1202,7 +1280,7 @@ impl ImageStore {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
             if !keep.contains(&name.as_str()) && !name.starts_with(".staging-") {
-                let _ = fs::remove_dir_all(entry.path());
+                self.remove_image(&name);
             }
         }
     }

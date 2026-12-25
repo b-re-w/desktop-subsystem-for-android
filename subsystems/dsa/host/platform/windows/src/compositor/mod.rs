@@ -102,6 +102,7 @@ use dsx_window::compositor::manager_start::{
 };
 /// The named mutex in the session namespace that keeps one DSA window manager per session.
 pub const DEFAULT_MUTEX_NAME: &str = r"Local\DSA_Compositor_SingleInstance";
+use crate::app_programs::window::{ProgramLauncher, ServicePrograms};
 use crate::guest_address::{self, GuestAddress};
 use crate::guest_listener::{BindFn, GuestBoundListener, GuestSlot};
 use crate::pipe::{current_user_only_sddl, NamedPipeConnector, NamedPipeListener};
@@ -303,6 +304,8 @@ impl Compositor {
             guest_address::listen(guest, device::GRAPHICS_PROCESS, guest_address::Form::Bytes)
         });
 
+        let programs = Arc::new(ServicePrograms::new(local_api_connector()));
+
         Compositor {
             renderer,
             tracker: Arc::new(StreamTracker::new()),
@@ -321,7 +324,7 @@ impl Compositor {
             windows_listed: Arc::new(dsa_host_core::queue::Bells::default()),
             gpu_resets_seen: Arc::new(dsa_host_core::queue::Bells::default()),
             window_sized: None,
-            start_menu: crate::start_menu::StartMenuSetup::default_for_user(),
+            start_menu: crate::start_menu::StartMenuSetup::default_for_user(programs),
             link_opener: Some(Box::new(links::ShellOpener)),
             share_clipboard: true,
             show_notifications: true,
@@ -1321,17 +1324,14 @@ impl Compositor {
         });
         let launcher: Box<dyn HostLauncher<AppInfo>> = match self.launcher.take() {
             Some(launcher) => launcher,
-            None => match (
-                crate::app_exe::default_template(),
-                crate::app_exe::default_apps_dir(),
-            ) {
-                (Some(template), Some(apps_dir)) => Box::new(crate::app_exe::ProgramLauncher::new(
-                    template,
-                    apps_dir,
-                    self.logger.clone(),
-                )),
-                _ => {
-                    log("cannot tell where the app window programs go; task windows cannot open");
+            None => match crate::app_programs::window::installed_window_host() {
+                Some(window_host) => Box::new(ProgramLauncher {
+                    programs: Arc::new(ServicePrograms::new((self.local_api_connector)())),
+                    window_host,
+                    logger: self.logger.clone(),
+                }),
+                None => {
+                    log("cannot tell where the app window program is; task windows cannot open");
                     return TaskWindowThreads::default();
                 }
             },

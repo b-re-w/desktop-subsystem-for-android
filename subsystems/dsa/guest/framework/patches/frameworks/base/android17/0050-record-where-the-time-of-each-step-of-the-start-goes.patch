@@ -1,0 +1,142 @@
+Subject: TimingsTraceLog: say where the time of each step of the start went, when asked
+
+A user build says which step system_server and the zygote begin, and not how long one took nor on
+what. With androidboot.hardware.dsa_boot_trace=1 on the kernel command line, each step now says
+under the tag BootRecord, as it ends, how long it took, how long its thread ran, how much of
+that in the kernel, and its page faults:
+
+  step tag=SystemServerTiming level=0 at=21300 ms=196.300 ran=120.400 kernel=40 faults=312 disk=2 X
+
+The rest of the time the thread waited. The kernel's part comes from /proc/thread-self/stat,
+in units of 10 ms; the others are exact. Steps inside a step are a level deeper and count in both.
+
+Without the word nothing is read, kept or logged.
+
+Both versions make the same change. Applies to frameworks/base at
+94b4c163b7dfe5ce3607f7bb8456f9573f7de57d (Android 17).
+
+---
+diff --git a/core/java/android/util/TimingsTraceLog.java b/core/java/android/util/TimingsTraceLog.java
+--- a/core/java/android/util/TimingsTraceLog.java
++++ b/core/java/android/util/TimingsTraceLog.java
+@@ -18,7 +18,9 @@ package android.util;
+ 
+ import android.annotation.NonNull;
+ import android.os.Build;
++import android.os.Process;
+ import android.os.SystemClock;
++import android.os.SystemProperties;
+ import android.os.Trace;
+ 
+ import com.android.internal.annotations.VisibleForTesting;
+@@ -26,6 +28,7 @@ import com.android.internal.annotations.VisibleForTesting;
+ import java.util.ArrayList;
+ import java.util.Collections;
+ import java.util.List;
++import java.util.Locale;
+ 
+ /**
+  * Helper class for reporting boot and shutdown timing metrics.
+@@ -42,6 +45,50 @@ public class TimingsTraceLog {
+     // Maximum number of nested calls that are stored
+     private static final int MAX_NESTED_CALLS = 10;
+ 
++    // DSA: with this word on the kernel command line, each step says where its time went.
++    private static final boolean RECORD =
++            "1".equals(SystemProperties.get("ro.boot.hardware.dsa_boot_trace"));
++    // DSA: the minor and major faults and the kernel's time in /proc/thread-self/stat.
++    private static final int[] RECORD_FORMAT = {
++            Process.PROC_SPACE_TERM,
++            Process.PROC_SPACE_TERM | Process.PROC_PARENS,
++            Process.PROC_SPACE_TERM,
++            Process.PROC_SPACE_TERM,
++            Process.PROC_SPACE_TERM,
++            Process.PROC_SPACE_TERM,
++            Process.PROC_SPACE_TERM,
++            Process.PROC_SPACE_TERM,
++            Process.PROC_SPACE_TERM,
++            Process.PROC_SPACE_TERM | Process.PROC_OUT_LONG,
++            Process.PROC_SPACE_TERM,
++            Process.PROC_SPACE_TERM | Process.PROC_OUT_LONG,
++            Process.PROC_SPACE_TERM,
++            Process.PROC_SPACE_TERM,
++            Process.PROC_SPACE_TERM | Process.PROC_OUT_LONG,
++    };
++
++    /** DSA: a step that has begun, and what its thread had run then. */
++    private static final class Begun {
++        final String name;
++        final long at = SystemClock.elapsedRealtimeNanos();
++        final long ran = SystemClock.currentThreadTimeMicro();
++        final long[] counts = counts();
++
++        Begun(String name) {
++            this.name = name;
++        }
++
++        static long[] counts() {
++            final long[] counts = new long[3];
++            Process.readProcFile("/proc/thread-self/stat", RECORD_FORMAT, null, counts, null);
++            return counts;
++        }
++    }
++
++    private final ArrayList<Begun> mBegun = RECORD ? new ArrayList<>() : null;
++    // DSA: how deep the steps of a copy are, which begin inside those of its original.
++    private final int mBegunLevel;
++
+     private final String[] mStartNames;
+     private final long[] mStartTimes;
+ 
+@@ -62,6 +109,7 @@ public class TimingsTraceLog {
+         mTraceTag = traceTag;
+         mThreadId = Thread.currentThread().getId();
+         mMaxNestedCalls = maxNestedCalls;
++        mBegunLevel = 0;
+         this.mStartNames = createAndGetStartNamesArray();
+         this.mStartTimes = createAndGetStartTimesArray();
+     }
+@@ -78,6 +126,7 @@ public class TimingsTraceLog {
+         this.mTraceTag = other.mTraceTag;
+         this.mThreadId = Thread.currentThread().getId();
+         this.mMaxNestedCalls = other.mMaxNestedCalls;
++        this.mBegunLevel = RECORD ? other.mBegunLevel + other.mBegun.size() : 0;
+         this.mStartNames = createAndGetStartNamesArray();
+         this.mStartTimes = createAndGetStartTimesArray();
+         this.mCurrentLevel = other.mCurrentLevel;
+@@ -98,6 +147,7 @@ public class TimingsTraceLog {
+     public void traceBegin(String name) {
+         assertSameThread();
+         Trace.traceBegin(mTraceTag, name);
++        if (RECORD) mBegun.add(new Begun(name));
+ 
+         if (!DEBUG_BOOT_TIME) return;
+ 
+@@ -120,6 +170,7 @@ public class TimingsTraceLog {
+     public void traceEnd() {
+         assertSameThread();
+         Trace.traceEnd(mTraceTag);
++        if (RECORD) record();
+ 
+         if (!DEBUG_BOOT_TIME) return;
+ 
+@@ -135,6 +186,19 @@ public class TimingsTraceLog {
+         logDuration(name, duration);
+     }
+ 
++    /** DSA: says where the time of the step that ends went. */
++    private void record() {
++        if (mBegun.isEmpty()) return;
++        final Begun begun = mBegun.remove(mBegun.size() - 1);
++        final Begun now = new Begun(begun.name);
++        Slog.i("BootRecord", String.format(Locale.ROOT,
++                "step tag=%s level=%d at=%d ms=%.3f ran=%.3f kernel=%d faults=%d disk=%d %s",
++                mTag, mBegunLevel + mBegun.size(), begun.at / 1_000_000,
++                (now.at - begun.at) / 1e6, (now.ran - begun.ran) / 1e3,
++                (now.counts[2] - begun.counts[2]) * 10, now.counts[0] - begun.counts[0],
++                now.counts[1] - begun.counts[1], begun.name));
++    }
++
+     private void assertSameThread() {
+         final Thread currentThread = Thread.currentThread();
+         if (currentThread.getId() != mThreadId) {

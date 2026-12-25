@@ -51,9 +51,24 @@ pub mod counter;
 #[path = "door_x86_64.rs"]
 pub mod door;
 pub mod extended;
+#[cfg(any(
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+mod folded;
 #[cfg(all(windows, target_arch = "x86_64"))]
 #[path = "inside_x86_64.rs"]
 pub mod inside;
+#[cfg(any(
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+mod packed;
+#[cfg(any(
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+mod pages;
 #[cfg(any(
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
     all(target_os = "macos", target_arch = "aarch64")
@@ -86,6 +101,12 @@ pub mod x86_64;
 
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub use channel::{Call, Channel, Frame, Reply, Request, DEBUG_PAIRS, KEYS};
+#[cfg(feature = "counts")]
+#[cfg(any(
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+pub use compartment::Settling;
 #[cfg(any(
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
     all(target_os = "macos", target_arch = "aarch64")
