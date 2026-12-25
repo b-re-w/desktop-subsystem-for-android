@@ -1551,6 +1551,8 @@ unsafe extern "system" fn task_window_proc(
             note_full_screen_off_monitor(hwnd, &*(lparam as *const WINDOWPOS));
             // The key map's hints and editor follow the window.
             super::key_mapping::window_moved(hwnd as isize);
+            // So do the menus the app has open over it.
+            super::overlay::owner_moved(hwnd);
             // A pointer held for a pointer capture stays inside the client area where it is now.
             if let Some(data) = window_data(hwnd) {
                 data.pointer.placed(hwnd);
@@ -2534,7 +2536,11 @@ unsafe fn window_work_area(hwnd: HWND) -> Option<RECT> {
 /// in WM_WINDOWPOSCHANGING and WM_WINDOWPOSCHANGED; windows-sys leaves it out.
 const SWP_STATECHANGED: u32 = 0x8000;
 
-/// `hwnd`'s window rectangle as position and size.
+/// How large the task window `hwnd` shows each of its task's pixels.
+pub(super) unsafe fn shown_scale(hwnd: HWND) -> crate::compositor::window_sizing::Scale {
+    window_data(hwnd).map_or((1, 1), |data| data.pointer.scale())
+}
+
 /// The client area of `hwnd`, `size` pixels, on the screen.
 unsafe fn client_on_screen(hwnd: HWND, size: (u32, u32)) -> ScreenRect {
     let mut origin = POINT { x: 0, y: 0 };
@@ -2545,6 +2551,7 @@ unsafe fn client_on_screen(hwnd: HWND, size: (u32, u32)) -> ScreenRect {
     }
 }
 
+/// `hwnd`'s window rectangle as position and size.
 unsafe fn window_rect(hwnd: HWND) -> ((i32, i32), (u32, u32)) {
     let mut rect: RECT = std::mem::zeroed();
     GetWindowRect(hwnd, &mut rect);
@@ -3559,6 +3566,8 @@ impl Ui {
                             if let Some(data) = window_data(*hwnd) {
                                 match word {
                                     WindowWord::Call(call) => call_window(*hwnd, data, call),
+                                    // Only an overlay is a popup.
+                                    WindowWord::PopupOf(_) => {}
                                     WindowWord::Pointer(look) => {
                                         data.pointer.set_look(*hwnd, &look)
                                     }

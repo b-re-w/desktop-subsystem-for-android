@@ -867,6 +867,11 @@ impl PointerWindow {
         self.scale.set(scale);
     }
 
+    /// The scale [`Self::set_scale`] was last given.
+    pub fn scale(&self) -> (u32, u32) {
+        self.scale.get()
+    }
+
     /// The window holds the size the desktop gave it (maximised, snapped, full screen), or
     /// takes the size of its frames again.
     pub fn set_held(&self, held: bool) {

@@ -952,12 +952,23 @@ pub struct SetPointerLook {
     #[prost(bytes = "vec", tag = "8")]
     pub rgba: ::prost::alloc::vec::Vec<u8>,
 }
+/// Window manager to window host: the window of the overlay `task_id` is a popup of the window
+/// `owner_id` (a task's or another popup's), such as a menu. SetOverlay then places it from the
+/// top left corner of that window's client area, and it moves with it. Sent before the overlay's
+/// first SetOverlay.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SetPopup {
+    #[prost(int32, tag = "1")]
+    pub task_id: i32,
+    #[prost(int32, tag = "2")]
+    pub owner_id: i32,
+}
 /// The one message type on the wire. Each frame carries exactly one.
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct Envelope {
     #[prost(
         oneof = "envelope::Body",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 30, 31, 32, 33, 34, 35, 36, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 30, 31, 32, 33, 34, 35, 36, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83"
     )]
     pub body: ::core::option::Option<envelope::Body>,
 }
@@ -1063,6 +1074,8 @@ pub mod envelope {
         SetOwnFrame(super::SetOwnFrame),
         #[prost(message, tag = "82")]
         SetPointerLook(super::SetPointerLook),
+        #[prost(message, tag = "83")]
+        SetPopup(super::SetPopup),
     }
 }
 /// The protocol version. CURRENT goes up when the meaning of existing messages changes.

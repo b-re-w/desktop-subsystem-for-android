@@ -1921,11 +1921,9 @@ impl<A: HostedApp, P> TaskWindows<A, P> {
     }
 
     /// The task's app said `word` of its window: it goes to the window, if the task has one.
-    /// What stays so is told again to a window of the task that opens later.
+    /// What stays so is told again to a window of the task that opens later, also of a task the
+    /// guest speaks of before it reports it: its window then opens as it is meant to be.
     pub fn word(&mut self, task_id: i32, word: WindowWord) -> Vec<WindowChange> {
-        if !self.tasks.contains_key(&task_id) && !self.overlays.contains_key(&task_id) {
-            return Vec::new();
-        }
         let tells = self.words.entry(task_id).or_default().take(&word);
         if tells && self.has_window(task_id) {
             vec![WindowChange::Word { task_id, word }]

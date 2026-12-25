@@ -1466,11 +1466,15 @@ mod tests {
         };
         let mut windows = TaskWindows::new();
         assert!(windows.word(1, own.clone()).is_empty(), "no such task yet");
+        // Said before the task is: its window opens with it.
         let opened = windows.apply(&updated(1, "Clock"));
-        assert!(!opened
+        let at = |wanted: &WindowChange| opened.iter().position(|change| change == wanted);
+        assert_eq!(at(&word(&own)), at(&opened[0]).map(|open| open + 1));
+        // Android says none of this: its windows open with nothing of it.
+        let others = windows.apply(&updated(2, "Notes"));
+        assert!(!others
             .iter()
-            .any(|c| matches!(c, WindowChange::Word { .. })));
-        assert_eq!(windows.word(1, own.clone()), vec![word(&own)]);
+            .any(|change| matches!(change, WindowChange::Word { .. })));
         assert!(windows.word(1, own.clone()).is_empty(), "said already");
         let call = WindowWord::Call(WindowCall::Minimize);
         assert_eq!(windows.word(1, call.clone()), vec![word(&call)]);

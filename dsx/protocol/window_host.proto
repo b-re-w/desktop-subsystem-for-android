@@ -844,6 +844,15 @@ message SetPointerLook {
   bytes rgba = 8;
 }
 
+// Window manager to window host: the window of the overlay `task_id` is a popup of the window
+// `owner_id` (a task's or another popup's), such as a menu. SetOverlay then places it from the
+// top left corner of that window's client area, and it moves with it. Sent before the overlay's
+// first SetOverlay.
+message SetPopup {
+  int32 task_id = 1;
+  int32 owner_id = 2;
+}
+
 // The one message type on the wire. Each frame carries exactly one.
 message Envelope {
   oneof body {
@@ -896,5 +905,6 @@ message Envelope {
     CallWindow call_window = 80;
     SetOwnFrame set_own_frame = 81;
     SetPointerLook set_pointer_look = 82;
+    SetPopup set_popup = 83;
   }
 }

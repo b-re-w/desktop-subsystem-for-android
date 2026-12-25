@@ -1931,6 +1931,10 @@ pub fn to_host_from_wire(body: &Body) -> Option<ToHost> {
             task_id: set.task_id,
             word: window_words::own_frame_from_wire(&set),
         },
+        Body::SetPopup(set) => ToHost::Word {
+            task_id: set.task_id,
+            word: window_words::WindowWord::PopupOf(set.owner_id),
+        },
         Body::SetPointerLook(set) => ToHost::Word {
             task_id: set.task_id,
             word: window_words::pointer_from_wire(set.clone())?,

@@ -56,6 +56,11 @@ pub enum WindowWord {
     OwnFrame(Option<OwnFrame>),
     /// How the pointer looks over the window. The arrow until the app says otherwise.
     Pointer(PointerLook),
+    /// The window, an overlay, is a popup of this window: a menu, a list or a tip. Its place is
+    /// then from the top left corner of that window's client area, in the pixels its app draws
+    /// at, and it goes with that window. It takes no focus and blocks nothing. Said before the
+    /// overlay itself is, and for good.
+    PopupOf(i32),
 }
 
 /// How an app has the pointer look over its window.
@@ -232,6 +237,7 @@ pub struct OwnFrame {
 pub(crate) struct TaskWords {
     own_frame: Option<OwnFrame>,
     pointer: PointerLook,
+    popup_of: Option<i32>,
 }
 
 impl TaskWords {
@@ -243,13 +249,14 @@ impl TaskWords {
             WindowWord::Pointer(look) => {
                 std::mem::replace(&mut self.pointer, look.clone()) != *look
             }
+            WindowWord::PopupOf(owner) => self.popup_of.replace(*owner) != Some(*owner),
         }
     }
 
     /// What a window that opens has to be told: whatever differs from a window of which
     /// nothing was said.
     pub fn told(&self) -> Vec<WindowWord> {
-        let mut told = Vec::new();
+        let mut told: Vec<_> = self.popup_of.map(WindowWord::PopupOf).into_iter().collect();
         if self.own_frame.is_some() {
             told.push(WindowWord::OwnFrame(self.own_frame));
         }
@@ -346,6 +353,7 @@ pub(crate) fn to_wire(task_id: i32, word: WindowWord) -> Body {
             }
             Body::SetPointerLook(wire)
         }
+        WindowWord::PopupOf(owner_id) => Body::SetPopup(types::SetPopup { task_id, owner_id }),
     }
 }
 
@@ -427,6 +435,24 @@ mod tests {
             assert_eq!(call_from_wire(&wire), Some(WindowWord::Call(call)));
         }
         assert_eq!(call_from_wire(&types::CallWindow::default()), None);
+    }
+
+    #[test]
+    fn l_fr4_a_popup_is_told_its_owner_before_anything_else() {
+        let popup = WindowWord::PopupOf(12);
+        assert_eq!(
+            to_wire(0x4000_0001, popup.clone()),
+            Body::SetPopup(types::SetPopup {
+                task_id: 0x4000_0001,
+                owner_id: 12,
+            })
+        );
+        let mut words = TaskWords::default();
+        let look = WindowWord::Pointer(PointerLook::Hidden);
+        assert!(words.take(&look));
+        assert!(words.take(&popup));
+        assert!(!words.take(&popup));
+        assert_eq!(words.told(), vec![popup, look]);
     }
 
     #[test]
