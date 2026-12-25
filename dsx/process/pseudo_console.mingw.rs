@@ -37,8 +37,9 @@ const IN_CONSOLE: &str = "--in-console";
 const CURSOR: (&[u8], &[u8]) = (b"\x1b[6n", b"\x1b[1;1R");
 const KIND: (&[u8], &[u8]) = (b"\x1b[c", b"\x1b[?61c");
 
-/// How long a terminal may take to say where its cursor is. A program that only passes for a
-/// terminal never does, and would keep the program from starting.
+/// How long a terminal may take to say where its cursor is. A terminal's report ends the wait, so
+/// this is only the bound for one that never reports. The console of some versions of Windows waits
+/// for it without an end, and starts no program meanwhile; that of later ones gives up after as long.
 const ANSWER: Duration = Duration::from_secs(1);
 
 /// What Ctrl+C types.
@@ -49,7 +50,7 @@ pub struct PseudoConsole {
     console: Mutex<Option<HPCON>>,
     keys: Mutex<File>,
     /// Whether the terminal said where its cursor is.
-    said: (Mutex<bool>, Condvar),
+    report: (Mutex<Report>, Condvar),
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -97,7 +98,7 @@ impl PseudoConsole {
         let console = PseudoConsole {
             console: Mutex::new(Some(console)),
             keys: Mutex::new(keys),
-            said: Default::default(),
+            report: (Mutex::new(Report::new(seen)), Condvar::new()),
         };
         Ok((console, screen))
     }
@@ -112,35 +113,33 @@ impl PseudoConsole {
 
     /// Types `bytes`. A console that is closed takes nothing.
     pub fn type_in(&self, bytes: &[u8]) {
-        // The end of `ESC [ row ; column R`.
-        if bytes.contains(&0x1b) && bytes.contains(&b'R') {
-            *lock(&self.said.0) = true;
-            self.said.1.notify_all();
-        }
-        self.write(bytes);
+        let mut report = lock(&self.report.0);
+        let bytes = report.pass(bytes);
+        self.write_after(report, &bytes);
+        self.report.1.notify_all();
     }
 
-    fn write(&self, bytes: &[u8]) {
-        let _ = lock(&self.keys).write_all(bytes);
+    /// Writes what `report` gave. The next bytes that it gives come after these.
+    fn write_after(&self, report: MutexGuard<'_, Report>, bytes: &[u8]) {
+        let mut keys = lock(&self.keys);
+        drop(report);
+        let _ = keys.write_all(bytes);
     }
 
     /// Types Ctrl+C.
     pub fn interrupt(&self) {
-        self.write(&[CONTROL_C]);
+        let _ = lock(&self.keys).write_all(&[CONTROL_C]);
     }
 
     /// Waits for the answer of a terminal that was asked where its cursor is, and answers for one
     /// that does not say.
     pub fn answer_for_the_terminal(&self) {
-        let said = lock(&self.said.0);
-        let (said, _) = (self.said.1)
-            .wait_timeout_while(said, ANSWER, |said| !*said)
+        let report = lock(&self.report.0);
+        let (mut report, _) = (self.report.1)
+            .wait_timeout_while(report, ANSWER, |report| report.is_awaited())
             .unwrap_or_else(PoisonError::into_inner);
-        let answered = *said;
-        drop(said);
-        if !answered {
-            self.write(CURSOR.1);
-        }
+        let answer = report.give_up();
+        self.write_after(report, &answer);
     }
 
     /// Closes it, which ends the programs in it as the closing of a terminal's window does. What
@@ -165,6 +164,122 @@ impl PseudoConsole {
             return start(&Start { console, ..*asked });
         }
         start_mixed(&Start { console, ..*asked })
+    }
+}
+
+/// What is known of the terminal's report of its cursor's place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reported {
+    Awaited,
+    /// It was answered for the terminal, whose own report may still come.
+    ForIt,
+    Done,
+}
+
+/// Finds the report of the cursor's place (`ESC [ row ; column R`) in what is typed, so that the
+/// console gets exactly one. Other keys and what is pasted have the same bytes in another order.
+/// One key is the same to the last byte (Shift+F3 on some terminals) and passes for the report
+/// while that is waited for, as it does for every program that asks.
+struct Report {
+    state: Reported,
+    /// The start of what may be the report, whose rest has not come.
+    kept: Vec<u8>,
+}
+
+/// How the beginning of some bytes is to be taken.
+#[derive(Debug, PartialEq, Eq)]
+enum Taken {
+    /// The report, of this length.
+    Report(usize),
+    /// It may be the report once more comes.
+    Start,
+    Other,
+}
+
+impl Report {
+    /// The longest report there is: two numbers of five digits.
+    const LONGEST: usize = 14;
+
+    fn new(awaited: bool) -> Report {
+        Report {
+            state: if awaited {
+                Reported::Awaited
+            } else {
+                Reported::Done
+            },
+            kept: Vec::new(),
+        }
+    }
+
+    fn is_awaited(&self) -> bool {
+        self.state == Reported::Awaited
+    }
+
+    fn take(bytes: &[u8]) -> Taken {
+        let digits = |bytes: &[u8]| {
+            bytes
+                .iter()
+                .take_while(|byte| byte.is_ascii_digit())
+                .count()
+        };
+        let whole = &bytes[..bytes.len().min(Report::LONGEST)];
+        let mut at = 0;
+        for (numbers, end) in [(false, 0x1b), (false, b'['), (true, b';'), (true, b'R')] {
+            let length = if numbers { digits(&whole[at..]) } else { 0 };
+            at += length;
+            match whole.get(at) {
+                None if whole.len() < Report::LONGEST => return Taken::Start,
+                Some(byte) if *byte == end && (length > 0 || !numbers) => at += 1,
+                _ => return Taken::Other,
+            }
+        }
+        Taken::Report(at)
+    }
+
+    /// What of `typed` goes to the console now.
+    fn pass(&mut self, typed: &[u8]) -> Vec<u8> {
+        let mut all = std::mem::take(&mut self.kept);
+        all.extend_from_slice(typed);
+        let mut passed = Vec::with_capacity(all.len());
+        let mut left = &all[..];
+        while self.state != Reported::Done {
+            let Some(at) = left.iter().position(|byte| *byte == 0x1b) else {
+                break;
+            };
+            passed.extend_from_slice(&left[..at]);
+            left = &left[at..];
+            match Report::take(left) {
+                Taken::Report(length) => {
+                    // One that comes too late was answered already.
+                    if self.is_awaited() {
+                        passed.extend_from_slice(&left[..length]);
+                    }
+                    self.state = Reported::Done;
+                    left = &left[length..];
+                }
+                // The Escape key alone is not kept from a program that runs.
+                Taken::Start if self.is_awaited() || left.len() > 1 => {
+                    self.kept = left.to_vec();
+                    left = &[];
+                }
+                Taken::Start | Taken::Other => {
+                    passed.push(left[0]);
+                    left = &left[1..];
+                }
+            }
+        }
+        passed.extend_from_slice(left);
+        passed
+    }
+
+    /// What the console is told for a terminal that did not report, and nothing for one that did.
+    fn give_up(&mut self) -> Vec<u8> {
+        if !self.is_awaited() {
+            return Vec::new();
+        }
+        self.state = Reported::ForIt;
+        let kept = std::mem::take(&mut self.kept);
+        [CURSOR.1, &self.pass(&kept)].concat()
     }
 }
 
@@ -348,6 +463,109 @@ mod tests {
         assert_eq!(answers.pass(b"6nb"), (b"b".to_vec(), CURSOR.1.to_vec()));
         assert_eq!(answers.pass(b"\x1b"), (Vec::new(), Vec::new()));
         assert_eq!(answers.rest(), b"\x1b");
+    }
+
+    #[test]
+    fn l_fr18_keys_and_a_paste_are_no_report_of_the_cursor() {
+        // F3, its older form, a color and text, numbers without an end, and an arrow.
+        for typed in [
+            &b"\x1bOR"[..],
+            b"\x1b[13~",
+            b"\x1b[31mRED\x1b[0m 1;1R",
+            b"\x1b[;R",
+            b"\x1b[1R",
+            b"\x1b[?1;1R",
+            b"\x1b[123456789012345;1R",
+            b"\x1b[A",
+        ] {
+            let mut report = Report::new(true);
+            assert_eq!(report.pass(typed), typed);
+            assert!(report.is_awaited(), "{typed:?}");
+            assert_eq!(report.give_up(), CURSOR.1);
+        }
+    }
+
+    #[test]
+    fn l_fr18_a_report_in_pieces_is_one() {
+        let whole = b"\x1b[12;345R";
+        for at in 1..whole.len() {
+            let mut report = Report::new(true);
+            assert_eq!(report.pass(&whole[..at]), b"");
+            assert!(report.is_awaited());
+            assert_eq!(report.pass(&whole[at..]), whole);
+            assert!(!report.is_awaited());
+        }
+        // Between other keys, and after one that began like it.
+        let mut report = Report::new(true);
+        assert_eq!(report.pass(b"a\x1b\x1b[1"), b"a\x1b");
+        assert_eq!(report.pass(b"2;5Rb\x1b"), b"\x1b[12;5Rb\x1b");
+    }
+
+    #[test]
+    fn l_fr18_the_console_is_answered_once() {
+        // The terminal reported.
+        let mut report = Report::new(true);
+        assert_eq!(report.pass(CURSOR.1), CURSOR.1);
+        assert_eq!(report.give_up(), b"");
+        // It reports too late: whole, in pieces, and in pieces on both sides of the answer.
+        let late: [[&[u8]; 3]; 3] = [
+            [b"", b"\x1b[12;5R", b""],
+            [b"", b"\x1b[12", b";5R"],
+            [b"\x1b[1", b"2;", b"5R"],
+        ];
+        for pieces in late {
+            let mut report = Report::new(true);
+            assert_eq!(report.pass(pieces[0]), b"");
+            assert_eq!(report.give_up(), CURSOR.1);
+            assert_eq!(report.pass(pieces[1]), b"");
+            assert_eq!(report.pass(pieces[2]), b"");
+            // What comes after is the user's.
+            assert_eq!(report.pass(CURSOR.1), CURSOR.1);
+        }
+    }
+
+    #[test]
+    fn l_fr18_the_escape_key_is_not_lost() {
+        let mut report = Report::new(true);
+        assert_eq!(report.pass(b"\x1b"), b"");
+        assert_eq!(report.give_up(), [CURSOR.1, b"\x1b"].concat());
+        assert_eq!(report.pass(b"\x1b"), b"\x1b");
+        assert_eq!(Report::new(false).pass(b"\x1b"), b"\x1b");
+    }
+
+    /// The bytes that a console is typed, in place of a console.
+    fn typed_into(seen: bool) -> (PseudoConsole, File) {
+        let (typed, keys) = pipe().unwrap();
+        let console = PseudoConsole {
+            console: Mutex::new(None),
+            keys: Mutex::new(keys),
+            report: (Mutex::new(Report::new(seen)), Condvar::new()),
+        };
+        (console, typed)
+    }
+
+    #[test]
+    fn l_fr18_a_terminals_report_ends_the_wait_and_f3_does_not() {
+        let (console, mut typed) = typed_into(true);
+        console.type_in(b"\x1bOR");
+        std::thread::scope(|threads| {
+            threads.spawn(|| console.answer_for_the_terminal());
+            console.type_in(b"\x1b[7;");
+            console.type_in(b"9R");
+        });
+        drop(console);
+        let mut all = Vec::new();
+        typed.read_to_end(&mut all).unwrap();
+        assert_eq!(all, b"\x1bOR\x1b[7;9R");
+
+        let (console, mut typed) = typed_into(true);
+        console.type_in(b"\x1bOR");
+        console.answer_for_the_terminal();
+        console.type_in(b"\x1b[7;9R");
+        drop(console);
+        let mut all = Vec::new();
+        typed.read_to_end(&mut all).unwrap();
+        assert_eq!(all, [&b"\x1bOR"[..], CURSOR.1].concat());
     }
 
     #[test]
