@@ -337,6 +337,21 @@ impl AddressSpace {
         true
     }
 
+    /// Whether a write to the page at `guest`, which it may not write, asks for more than a new page of
+    /// the process's own, as far as what is attached tells: the page is there to be read and is to be a
+    /// copy, or it is among pages that others have too, as those of a shared file, or of whoever this
+    /// process was forked from. A page among others of its own, or among none, is a new one as a rule.
+    pub fn shared_around(&self, guest: u64) -> bool {
+        /// As many pages as the kernel maps around one that is touched.
+        const AROUND: u64 = 16 * PAGE;
+        let from = guest - guest % AROUND;
+        if from.checked_add(AROUND).is_none() {
+            return false;
+        }
+        self.runs.holding(guest).is_some()
+            || (self.runs.attached(from, AROUND / PAGE)).any(|(_, run)| run.from != Source::Own)
+    }
+
     /// How many pages are attached.
     pub fn pages(&self) -> u64 {
         self.runs.pages()
