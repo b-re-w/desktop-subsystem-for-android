@@ -32,6 +32,7 @@ use std::time::{Duration, Instant};
 use dsa_host_core::android_api::AndroidService;
 use dsa_host_core::android_settings::AndroidOptionsOf;
 use dsa_host_core::device_identity::{BootIdentity, FileDeviceIdentities, ImageBuild};
+use dsa_host_core::device_names as device;
 use dsa_host_core::diagnostics::HostFile;
 use dsa_host_core::direct_mapped_disk::DirectMappedImages;
 use dsa_host_core::guest_display::{display_or_smallest, with_display_density, with_display_size};
@@ -53,7 +54,6 @@ use dsa_host_core::update::service::{
     UpdatingAndroid,
 };
 use dsa_host_core::update::store::ImageStore;
-use dsa_host_core::vsock_ports::device;
 use dsa_host_core::window_manager::WindowManagerKeeper;
 use dsa_transport::Stop;
 use dsx_files::guest_view::Guests as GuestFiles;
@@ -408,10 +408,8 @@ pub fn create_user_android(
                 guest.initrd.as_deref().and_then(std::path::Path::parent),
                 &guest.addons,
                 &crate::power::ComputerFacts,
-                Some(u64::from(guest.memory_mb)),
                 &crate::compositor::system_settings::SignedInUser(key_owner.clone()),
             ) + &dsa_host_core::adb_keys::bootconfig(&crate::profile::adb_key_files(&key_owner))
-                + dsa_host_core::adb_links::BOOTCONFIG
         }),
     )
     .with_records(Records::new(crashes, None))
@@ -582,7 +580,6 @@ fn serve_android(
     if let Err(why) = session.follow_host_connection(sid) {
         eprintln!("{sid}: Android cannot show this computer's connection: {why}");
     }
-    session.names_are_the_processes();
     // The kernel's process plays each app's sound as that app in the volume mixer, and hears
     // from here which app each output plays and where its icon is. It may not read the apps'
     // programs itself: the mixer does, as the user.

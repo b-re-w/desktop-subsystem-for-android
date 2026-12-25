@@ -1,11 +1,11 @@
 //! Stopping Android so that nothing it wrote is lost.
 //!
 //! A stop leaves the guest to power itself off, as an Android device does: that is what puts
-//! what it wrote on its disk and unmounts `/data`. The session asks, and waits for the VM's own
+//! what it wrote on its disk and unmounts `/data`. The session asks, and waits for the guest's own
 //! end. It asks in the way that loses least first:
 //!
 //! 1. The control channel's `PowerOff`, which has Android shut down: apps and the system's
-//!    services save what they hold, then init unmounts `/data` and powers the VM off. It has the
+//!    services save what they hold, then init unmounts `/data` and powers the guest off. It has the
 //!    first [`android_share`] of the time a stop may take.
 //! 2. Then `PowerOff` with `at_once`, and the launcher's own request
 //!    ([`GuestLauncher::ask_power_off`]): init alone, with no word to apps. This comes at once
@@ -139,7 +139,7 @@ pub(super) fn android_share(timeout: Duration) -> Duration {
 }
 
 /// How much of `timeout` passes before the kernel alone is asked to end: 40 of the default 45 s.
-/// The 5 left are what a VM's kernel was given for the same on Linux.
+/// The 5 left are for the kernel to write what it holds.
 pub(super) fn until_the_kernel_ends(timeout: Duration) -> Duration {
     timeout * 8 / 9
 }
@@ -147,9 +147,8 @@ pub(super) fn until_the_kernel_ends(timeout: Duration) -> Duration {
 /// How a stop ended, for the log.
 #[derive(Debug, PartialEq, Eq)]
 enum Outcome {
-    /// The VM ended by itself, and how, as the launcher tells it. Whether Android left `/data`
-    /// clean is another matter, which its kernel says as it ends ([`crate::kernel_record`]) or
-    /// its disk does (the VM structure's `disk::left_clean`).
+    /// The guest ended by itself, and how, as the launcher tells it. Whether Android left `/data`
+    /// clean is another matter, which its kernel says as it ends ([`crate::kernel_record`]).
     Ended(String),
     /// It did not within the time.
     TooLate,
@@ -168,7 +167,7 @@ impl Outcome {
         };
         match self {
             Outcome::Ended(how) => {
-                format!("Android's VM ended by itself after {after}: {how} (asked: {asked})")
+                format!("Android ended by itself after {after}: {how} (asked: {asked})")
             }
             Outcome::TooLate => format!(
                 "Android did not power itself off within {after}, so it is ended by force and \
@@ -214,7 +213,7 @@ impl Worker {
         ))
     }
 
-    /// Leaves the running guest to power itself off, and waits until its VM has ended or the
+    /// Leaves the running guest to power itself off, and waits until it has ended or the
     /// time a stop may take is up. Whatever is left of it then is the launcher's to end
     /// ([`super::GuestLauncher::stop`]). `runs` is false for a guest that could not be thawed,
     /// which can do nothing of it. `limit` bounds the wait for the sender, which another
@@ -236,7 +235,7 @@ impl Worker {
             let outcome = if runs {
                 self.ask_and_wait(began, &mut sender, limit, &mut asked)
             } else {
-                asked.push("the frozen VM did not resume".to_string());
+                asked.push("the frozen Android did not resume".to_string());
                 Outcome::NotAsked
             };
             let took = self.since(began);
@@ -382,16 +381,16 @@ impl Worker {
         outcome
     }
 
-    /// Asks the VM itself to power off. Returns whether it was asked.
+    /// Asks the guest itself to power off. Returns whether it was asked.
     fn ask_launcher(&mut self, deadline: Duration, asked: &mut Vec<String>) -> bool {
         let left = deadline.saturating_sub(self.launcher.awake_time());
         match self.launcher.ask_power_off(left) {
             Ok(()) => {
-                asked.push("the VM to power off".to_string());
+                asked.push("its kernel to shut it down".to_string());
                 true
             }
             Err(why) => {
-                asked.push(format!("the VM to power off, which failed ({why})"));
+                asked.push(format!("its kernel to shut it down, which failed ({why})"));
                 false
             }
         }
@@ -406,19 +405,19 @@ mod tests {
     fn fr2_the_log_says_how_a_stop_ended_how_long_it_took_and_what_was_asked() {
         let asked = [
             "Android to shut down".to_string(),
-            "the VM to power off".into(),
+            "its kernel to shut it down".into(),
         ];
         let ended = Outcome::Ended("the guest powered off".into());
         assert_eq!(
             ended.describe(Duration::from_millis(4210), &asked[..1]),
-            "Android's VM ended by itself after 4.2 s: the guest powered off (asked: Android to \
+            "Android ended by itself after 4.2 s: the guest powered off (asked: Android to \
              shut down)"
         );
         let forced = Outcome::TooLate.describe(Duration::from_secs(45), &asked);
         assert!(forced.contains("within 45.0 s"), "{forced}");
         assert!(forced.contains("by force"), "{forced}");
         assert!(
-            forced.contains("(asked: Android to shut down; the VM to power off)"),
+            forced.contains("(asked: Android to shut down; its kernel to shut it down)"),
             "{forced}"
         );
         let mute = Outcome::NotAsked.describe(Duration::ZERO, &[]);

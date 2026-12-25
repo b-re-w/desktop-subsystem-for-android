@@ -1,12 +1,11 @@
 ; Desktop Subsystem for Android (DSA)
-; /data's file system grown to its partition (dsa-channeld --data-fill, dsa-channeld.rc) on a
-; boot whose host gives no numbers for /data: after /data is mounted, init runs the daemon's
+; /data's file system grown to its partition (dsa-channeld --data-fill, dsa-channeld.rc):
+; after /data is mounted, init runs the daemon's
 ; binary as root in this domain, which reads the device the vendor's folder of /data's ext4 is on
 ; and the file system's size (statfs), reads its partition's device and size (BLKGETSIZE64,
 ; 0x1272) through the by-name link, and asks ext4 to grow (EXT4_IOC_RESIZE_FS, 0x6610) through
-; that folder, which ext4 takes any file of the file system for. The folder is /data/vendor, or,
-; where the kernel is a program of the host and /data is its hosted_data, the same folder on the
-; ext4 under it, at /mnt/vendor/dsa-data/vendor (fstab.dsa_hosted): the way there is /mnt (tmpfs)
+; that folder, which ext4 takes any file of the file system for. /data is the kernel's
+; hosted_data, so the folder is /data/vendor's on the ext4 under it, at /mnt/vendor/dsa-data/vendor (fstab.dsa_hosted): the way there is /mnt (tmpfs)
 ; and /mnt/vendor (mnt_vendor_file). The resize asks for SYS_RESOURCE, its one capability. It
 ; writes nothing itself and opens no other file of /data. The daemon's own domain grows nothing.
 (type dsa_data_fill)

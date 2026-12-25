@@ -1,0 +1,29 @@
+; Desktop Subsystem for Android (DSA)
+; Drawing on the host's GPU, for the domains the platform's policy does not open the GPU to. The
+; Vulkan driver reaches the host's renderer through devices labelled gpu_device (make-image.py,
+; HOST_PROGRAM_DEVICES), as the platform's policy already opens it to apps, SurfaceFlinger, the boot
+; animation and the graphics HALs.
+
+; system_server draws its own windows through HWUI (the pointer location overlay, the ANR and
+; crash dialogs, the shutdown dialog, drag shadows). EGL is ANGLE over the Vulkan driver, which
+; reaches the host renderer. Refused its device, eglInitialize fails, the
+; RenderThread aborts with EGL_NOT_INITIALIZED, and the whole framework restarts.
+(allow system_server gpu_device (dir (search)))
+(allow system_server gpu_device (chr_file (open read write ioctl getattr map)))
+
+; gpuservice answers `cmd gpu vkjson` (and the GPU stats a bug report collects) by loading the
+; Vulkan driver in its own process and listing the device: its memory types, heaps and limits.
+; The driver reaches the host renderer and maps the graphics memory the host shares, both by a
+; gpu_device. Refused, the driver finds no device and vkjson prints {}.
+(allow gpuservice gpu_device (dir (search)))
+(allow gpuservice gpu_device (chr_file (open read write ioctl getattr map)))
+
+; The allocator (minigbm) allocates buffers on the guest's DRM device, which is
+; vgem and labelled graphics_device, not the gpu_device the Cuttlefish policy grants it.
+(allow hal_graphics_allocator_server graphics_device (dir (search)))
+(allow hal_graphics_allocator_server graphics_device (chr_file (open read write ioctl getattr map)))
+
+; The DRM cards are relabelled gpu_device so every graphics client may open them. Cuttlefish's
+; init script waits for /dev/dri/card0 as vendor_init, which may check only graphics_device.
+; Refused, the wait times out after five seconds and holds up early boot.
+(allow vendor_init gpu_device (chr_file (getattr)))

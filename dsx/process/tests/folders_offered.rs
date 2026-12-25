@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use dsx_files::file_share::ninep::errno;
+use dsx_files::errno;
 use dsx_files::folder::{Connect, Folders, Offered, EVERY_DRIVE, FILE, FOLDER, READ, WRITE};
 use dsx_process::link_listener::{connect_passing, Carries, Keeper, LinkListener};
 

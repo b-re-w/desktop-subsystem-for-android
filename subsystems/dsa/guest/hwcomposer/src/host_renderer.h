@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // The hwcomposer's connection to the host renderer: renderControl over the gfxstream
-// stream (vsock port 5566), with the process pipe (port 5567) that tells the host which
+// stream (the host's "graphics"), with the process pipe ("graphics-process") that tells the host which
 // guest process owns what, so the host frees it all if the hwcomposer dies.
 //
 // Not thread safe: TaskComposer serialises every call. Connecting is the exception: open()

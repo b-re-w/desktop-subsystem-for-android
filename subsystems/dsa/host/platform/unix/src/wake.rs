@@ -2,8 +2,7 @@
 //! end of a socket pair that the listener's closer writes to.
 //!
 //! A blocked `accept` cannot be ended by shutting the listening socket down everywhere:
-//! Linux's vsock returns `ENOTCONN` for a listener and wakes nothing, and macOS refuses
-//! `shutdown` on a socket that is not connected. A byte on a socket pair wakes `poll` on
+//! macOS refuses `shutdown` on a socket that is not connected. A byte on a socket pair wakes `poll` on
 //! every Unix, and since nothing reads it, every later wait ends at once too.
 
 use std::io::{self, Write};

@@ -4,7 +4,7 @@
 // The memory types the guest Vulkan driver reports when it shares no memory with the host, and
 // how their indices map to the host's.
 //
-// A Hyper-V VM has no memory the guest and the host share, so the host takes HOST_COHERENT off
+// Where the guest and the host share no memory, the host takes HOST_COHERENT off
 // every memory type, and the guest driver keeps its own copy of host-visible memory: what the
 // app wrote goes to the host at every submit, and what the device wrote comes back when the
 // guest reads it back. Vulkan requires a type that is both host visible and coherent, and most

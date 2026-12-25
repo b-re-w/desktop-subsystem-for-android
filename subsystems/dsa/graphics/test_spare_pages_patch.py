@@ -60,7 +60,7 @@ class SparePagesTests(unittest.TestCase):
         self.assertIn("if (packed == mStaging.data()) {", hwc)
 
     def test_nfr1_the_hwcomposers_own_stream_hands_back_its_spare_pages_after_each_transfer(self):
-        # The hwcomposer's vsock stream to the renderer carries the pictures a CPU wrote, so it
+        # The hwcomposer's stream to the renderer carries the pictures a CPU wrote, so it
         # grew to the largest of them as the apps' streams did.
         stream = HWC_STREAM.read_text(encoding="utf-8")
         self.assertIn('#include "dsx_spare_pages.h"', stream)

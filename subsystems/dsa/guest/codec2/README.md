@@ -8,7 +8,7 @@ and AV1, each offered only when the host's GPU decodes it.
 
 1. An app creates a decoder (`MediaCodec`). The framework picks `c2.dsa.<format>.decoder`
    ahead of the guest's software decoder (rank 128 against 512), when the store lists it.
-2. The component opens a connection to the host's video port (vsock 5569). The host's
+2. The component opens a connection to the host's video port (`/dev/host-video`). The host's
    window manager answers: it decodes with Media Foundation on a Direct3D 11 device, so
    the GPU's video engine does the work (`subsystems/dsa/host/platform/windows/src/video_decoder.rs`).
 3. Each access unit the app queues is copied out of the framework's input buffer, sent as a
@@ -18,14 +18,13 @@ and AV1, each offered only when the host's GPU decodes it.
    buffer of the app's surface (through `IGraphicBufferAllocator`), or a buffer of its own when
    the app reads the pictures itself, and finishes the work the picture came from with the
    picture's rectangle as the block's crop.
-5. Where the host shares memory with the guest for decoded pictures (`src/picture_region.h`),
-   the `VideoFrame` carries no bytes, only the number and place of a slot of that memory,
-   which DSA's kernel maps for this HAL through `/dev/dsa_video_pictures`. The component copies
-   the picture from the slot instead, the one copy it makes either way, and the slot goes back
-   to the host (`VideoSlotReturned`) once the frame is gone, however its picture ended. A slot
-   cannot become the app's buffer: the app's buffers come from its surface, which allocates
-   them in the guest's own memory. Without that memory (an image without the driver, a host
-   that shares none), every picture comes in its message as before.
+5. The connection's own memory, which the HAL maps with the host (`device_ports/shared_frames.h`),
+   has a part for decoded pictures (`src/picture_region.h`): the `VideoFrame` carries no bytes,
+   only the number and place of a slot there. The component copies the picture from the slot, the
+   one copy it makes either way, and the slot goes back to the host (`VideoSlotReturned`) once the
+   frame is gone, however its picture ended. A slot cannot become the app's buffer: the app's
+   buffers come from its surface, which allocates them. Where the memory cannot be mapped, every
+   picture comes in its message.
 
 The buffers are YV12 (`src/output_buffer.h`), as the platform's software decoders allocate
 for a surface, at the picture's size rounded up to 2; samples past the picture repeat its

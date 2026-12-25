@@ -442,7 +442,7 @@
 //! translation package, which is used in place of the default one: a folder holding
 //! `arm-translation.json` and `system.img`, as `subsystems/dsa/guest/arm-translation/make-package.py`
 //! makes one. Its image goes on the user's add-on disk, a disk the service builds and attaches
-//! to the VM read only, so Android reads it once rather than through its encrypted data disk.
+//! to the guest read only, so Android reads it once rather than through its encrypted data disk.
 //! Android is started first when it is not running. `dsa arm-translation remove`
 //! removes it, and the default translator, if the image has one, is used again;
 //! `dsa arm-translation use-default` does the same, and refuses where there is no default
@@ -3857,7 +3857,6 @@ pub fn describe_network(report: &SettingsReport) -> String {
     };
     let mode = match network.mode.as_str() {
         NetworkStatus::HOST => "this computer's own",
-        NetworkStatus::NAT => "NAT (behind this computer)",
         NetworkStatus::OFF => "none (Android is not running)",
         other => other,
     };
@@ -3877,10 +3876,6 @@ pub fn describe_network(report: &SettingsReport) -> String {
         lines.push(format!("Addresses: {}", list(&network.addresses)));
         lines.push(match network.dns_resolver.as_str() {
             NetworkStatus::DNS_HOST => "DNS: answered by this computer's resolver".to_string(),
-            NetworkStatus::DNS_NETWORK => format!(
-                "DNS: this computer's resolver does not answer, so Android asks {}",
-                list(&network.dns_servers)
-            ),
             _ => format!("DNS servers: {}", list(&network.dns_servers)),
         });
         if !network.gateway.is_empty() {
@@ -5265,7 +5260,7 @@ pub fn describe_tasks(list: &TaskList) -> String {
 }
 
 /// What a start failure's first line means for the user, when it holds an error code or says
-/// that the host cannot run VMs. Other reasons are already plain and stay as they are. The codes
+/// that the computer cannot run Android. Other reasons are already plain and stay as they are. The codes
 /// arrive as text, so this names no host API. Virtualization being off is read by core
 /// ([`dsa_host_core::start_failure::virtualization_off`]), as every other surface reads it, and
 /// names only the causes the host found when the line carries its reading.

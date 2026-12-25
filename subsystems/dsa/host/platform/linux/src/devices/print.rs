@@ -8,12 +8,12 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use dsa_host_core::device_names as device;
 use dsa_host_core::print::{PrintDocument, PrintLayout, PrintOutcome, PrintRequest};
 use dsa_host_core::print_follower::{
-    follow_print_jobs, PrintConnect, PrintFollowing, PrintJobLink, PrintRegions, PrintRun,
+    follow_print_jobs, PrintConnect, PrintFollowing, PrintJobLink, PrintRun,
 };
 use dsa_host_core::print_link::PrintLinks;
-use dsa_host_core::vsock_ports::device;
 use dsa_transport::{Connector, Stop};
 
 pub use dsx_hal::print::host::*;
@@ -96,18 +96,6 @@ pub fn serve(
         &run,
         &stop,
         &log,
-        print_regions().with_links(documents),
+        &documents,
     );
-}
-
-/// This user's view of the memory the service made for print documents.
-fn print_regions() -> PrintRegions {
-    use dsa_host_unix::shared_region::{RegionPlace, SharedFileRegion};
-    PrintRegions::new(Arc::new(|| {
-        // SAFETY: no arguments.
-        let uid = unsafe { libc::geteuid() };
-        let region = SharedFileRegion::open(&RegionPlace::print_documents(uid))
-            .map_err(|e| format!("the service made no memory for print documents ({e})"))?;
-        Ok(Arc::new(region) as Arc<dyn dsa_host_core::video_slots::SharedRegion>)
-    }))
 }

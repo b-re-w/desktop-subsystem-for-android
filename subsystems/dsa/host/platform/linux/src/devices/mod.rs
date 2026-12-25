@@ -23,40 +23,31 @@
 //! spelling           Enchant
 //! ```
 //!
-//! The devices that need the user's desktop session (sound, cameras, location, sensors,
-//! printing, links, settings, address lookups and shares) run in a process of the user's:
-//! [`start_guest_ports`] serves
-//! the guest's device ports, which the service relays from the user's own VM to sockets in
-//! the user's runtime folder ([`relay`]), and [`start_followers`] follows the local API. In an
-//! X11 session without Wayland [`start_monitor_refresh`] records the monitors' refresh rate,
-//! as the window manager does in a Wayland session. The folders and the power belong to the service: [`file_share::UserFolders`] and
-//! [`power::follow`].
+//! The devices that need the user's desktop session (location, printing, links, settings,
+//! address lookups and shares) run in a process of the user's: [`start_followers`] follows the
+//! local API. The guest's sound, cameras, sensors and video are the kernel's process's own,
+//! which runs as the user too (`dsx_process::devices`). In an X11 session without Wayland
+//! [`start_monitor_refresh`] records the monitors' refresh rate, as the window manager does in a
+//! Wayland session. The folders and the power belong to the service:
+//! [`file_share::UserFolders`] and [`power::follow`].
 //!
 //! Nothing here takes the host down. A device the computer does not have, or a service that
 //! is not running, is logged; the guest sees no such device, and everything else goes on.
 
-pub mod audio;
 pub use dsx_base::dbus;
 pub use dsx_files::file_share::host as file_share;
-pub use dsx_hal::camera::host as camera;
-pub mod iio_buffer;
 pub mod language;
 pub mod links;
 pub mod location;
-pub use dsx_hal::camera::host::portal as portal_camera;
 pub mod power;
 pub mod print;
-pub use dsx_hal::audio::host::{pulse_layout, pulse_stream};
-pub mod relay;
-pub mod sensors;
 pub mod settings;
 pub mod share;
-pub use dsx_hal::camera::host::v4l2;
 
 use std::sync::Arc;
 use std::thread::JoinHandle;
 
-use dsa_transport::{Connector, Listener, Stop};
+use dsa_transport::{Connector, Stop};
 
 pub use dsa_host_core::follower::{spawn, Log};
 /// Makes a new connection to the local API for each follower.
@@ -68,120 +59,6 @@ fn starts(socket: &std::path::Path) -> Box<dyn dsa_host_core::follower::ServiceS
     Box::new(dsa_host_unix::socket_starts::SocketStarts::new(
         socket.to_path_buf(),
     ))
-}
-
-/// The build each device names itself by.
-fn build(device: &str) -> String {
-    format!("dsa-devices {} {device}", crate::VERSION)
-}
-
-/// Listens on vsock `port` for the guest, or logs why it cannot. Once it listens it tells the
-/// service through `connect`, so the guest's HAL for the port, which waits for that word rather
-/// than trying the port on a timer, connects now.
-fn listen(
-    connect: &ConnectorFactory,
-    port: u32,
-    what: &str,
-    log: &Log,
-) -> Option<Box<dyn Listener>> {
-    let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR")
-        .map(std::path::PathBuf::from)
-        .filter(|dir| dir.is_absolute())
-    else {
-        log(&format!(
-            "{what} is not lent to Android: this session has no XDG_RUNTIME_DIR"
-        ));
-        return None;
-    };
-    let path = relay::device_socket(&runtime, port);
-    match relay::DeviceSocketListener::bind(&path) {
-        Ok(listener) => {
-            let reported =
-                dsa_host_core::host_api::report_device_port(&mut *connect(), &build("ports"), port);
-            if let Err(why) = reported {
-                log(&why);
-            }
-            Some(Box::new(listener))
-        }
-        Err(error) => {
-            log(&format!(
-                "{what} is not lent to Android: {} cannot be opened ({error})",
-                path.display()
-            ));
-            None
-        }
-    }
-}
-
-/// Serves the guest's device ports (sound, cameras, sensors) on vsock until `stop`, each on
-/// a thread of its own. A port that cannot be opened is logged and left out. The sound plays
-/// each app's output as that app, at the volume Android gives it, which a thread of its own
-/// follows over the local API through `connect`, waiting for the service at `socket` while it
-/// is away; a volume the user sets in the desktop's mixer goes back to Android the same way.
-pub fn start_guest_ports(
-    connect: &ConnectorFactory,
-    socket: &std::path::Path,
-    stop: &Stop,
-    log: &Log,
-) -> Vec<JoinHandle<()>> {
-    let mut threads = Vec::new();
-
-    if let Some(mut listener) = listen(connect, dsa_host_core::audio::AUDIO_PORT, "sound", log) {
-        let volumes = dsa_host_core::app_audio::AppVolumes::new();
-        {
-            let (mut connector, stop, log) = (connect(), stop.clone(), Arc::clone(log));
-            let volumes = Arc::clone(&volumes);
-            let mut starts = starts(socket);
-            threads.extend(spawn("dsa-app-audio", &Arc::clone(&log), move || {
-                dsa_host_core::app_audio::follow(
-                    &mut *connector,
-                    &mut *starts,
-                    &build("app audio"),
-                    &volumes,
-                    &stop,
-                    &*log,
-                    &|_: &[dsa_host_core::app_audio::AppStream]| {},
-                )
-            }));
-        }
-        let (stop, log) = (stop.clone(), Arc::clone(log));
-        let device: Arc<dyn dsa_host_core::audio::AudioDevice> =
-            Arc::new(audio::PulseAudio::new(volumes, audio::mixer_names()));
-        threads.extend(spawn("dsa-audio", &Arc::clone(&log), move || {
-            dsa_host_core::audio::serve_port(&mut *listener, device, &build("audio"), &stop, log)
-        }));
-    }
-
-    if let Some(listener) = listen(
-        connect,
-        dsa_host_core::camera::CAMERA_PORT,
-        "the cameras",
-        log,
-    ) {
-        let (stop, log) = (stop.clone(), Arc::clone(log));
-        let cameras = Arc::new(portal_camera::HostCameras::new(
-            Arc::clone(&log),
-            dsa_host_core::IDENTITY,
-        ));
-        threads.extend(spawn("dsa-camera", &Arc::clone(&log), move || {
-            dsa_host_core::camera::serve(listener, cameras, build("camera"), stop, log)
-        }));
-    }
-
-    if let Some(listener) = listen(
-        connect,
-        dsa_host_core::sensors::SENSOR_PORT,
-        "the sensors",
-        log,
-    ) {
-        let (stop, log) = (stop.clone(), Arc::clone(log));
-        let sensors = Arc::new(sensors::linux_sensors());
-        threads.extend(spawn("dsa-sensors", &Arc::clone(&log), move || {
-            dsa_host_core::sensors::serve(listener, sensors, build("sensors"), stop, log)
-        }));
-    }
-
-    threads
 }
 
 /// Records the monitors' refresh rate from the X display until `stop`, in an X11 session

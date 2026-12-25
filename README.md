@@ -9,7 +9,7 @@
 [![Test](https://github.com/thisisthepy/desktop-subsystem-for-android/actions/workflows/test.yml/badge.svg?branch=develop)](https://github.com/thisisthepy/desktop-subsystem-for-android/actions/workflows/test.yml)
 [![Installer test](https://github.com/thisisthepy/desktop-subsystem-for-android/actions/workflows/test-installer.yml/badge.svg?branch=develop)](https://github.com/thisisthepy/desktop-subsystem-for-android/actions/workflows/test-installer.yml)
 [![Image test](https://github.com/thisisthepy/desktop-subsystem-for-android/actions/workflows/test-image.yml/badge.svg?branch=develop)](https://github.com/thisisthepy/desktop-subsystem-for-android/actions/workflows/test-image.yml)
-[![Kernel test](https://github.com/thisisthepy/desktop-subsystem-for-android/actions/workflows/test-kernel.yml/badge.svg?branch=develop)](https://github.com/thisisthepy/desktop-subsystem-for-android/actions/workflows/test-kernel.yml)
+[![Kernel test](https://github.com/thisisthepy/desktop-subsystem-for-android/actions/workflows/test-kernel-core.yml/badge.svg?branch=develop)](https://github.com/thisisthepy/desktop-subsystem-for-android/actions/workflows/test-kernel-core.yml)
 [![Release](https://img.shields.io/github/v/release/thisisthepy/desktop-subsystem-for-android?sort=semver)](https://github.com/thisisthepy/desktop-subsystem-for-android/releases/latest)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](https://github.com/thisisthepy/desktop-subsystem-for-android/blob/main/LICENSE)
 
@@ -87,7 +87,7 @@ Dates after today are expected dates, not releases.
 
 ## Install
 
-**You need** Windows 11 on an x64 or ARM64 PC, with the Windows feature **Virtual Machine
+**You need** Windows 11 on an x64 or ARM64 PC, with the Windows feature **Windows Hypervisor
 Platform** turned on. Setup checks for it.
 
 1. Download `DSA-v<version>-win-x64-setup.exe`, or `DSA-v<version>-win-arm64-setup.exe` on
@@ -112,7 +112,7 @@ Other parts have their own build, described next to them:
 
 - the installer: `subsystems/dsa/host/platform/windows/installer/README.md`
 - the Windows host: `subsystems/dsa/host/platform/windows/README.md`
-- the guest kernel: `dsa/kernel/`
+- the guest kernel: `dsx/kernel/`
 - the Android image and guest components: `subsystems/dsa/guest/`
 - the graphics path: `subsystems/dsa/graphics/` (the guest's driver) and `dsx/hal/graphics/` (the host renderer and the headers both share)
 
@@ -472,7 +472,7 @@ belong in the DSX repository.
 | `dsx/hal/graphics/` | The host side of Vulkan remoting, starting from gfxstream |
 | `subsystems/dsa/graphics/` | The guest's Vulkan driver build and its checks |
 | `subsystems/dsa/guest/` | The agent, hwcomposer, HAL services and the image configuration |
-| `dsa/kernel/` | The guest kernel configuration and build |
+| `dsx/kernel/` | The guest kernel configuration and build |
 | `scripts/tests/` | Repository checks |
 | `.github/` | CI workflows, release scripts and the README's assets |
 

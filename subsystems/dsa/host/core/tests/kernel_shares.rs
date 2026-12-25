@@ -6,10 +6,10 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
-use dsa_host_core::file_share::ninep::errno;
 use dsa_host_core::file_share::{PlainShareHost, Sharing};
 use dsa_host_core::hosted_boot::shared_folder;
 use dsa_host_core::kernel_shares::{KernelShares, KernelSharing};
+use dsx_files::errno;
 use dsx_files::folder::{Connect, Folders, READ, WRITE};
 use dsx_process::link_listener::{connect_passing, Carries, Keeper, LinkListener};
 
@@ -38,7 +38,6 @@ impl User {
             folders: ["Documents", "Pictures"]
                 .map(|name| (name.to_owned(), self.root.join(name)))
                 .into(),
-            location: "Host".into(),
         }
     }
 

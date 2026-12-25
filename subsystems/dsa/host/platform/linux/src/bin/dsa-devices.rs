@@ -1,12 +1,10 @@
 //! `dsa-devices`: lends the user's devices to their Android, from inside the user's desktop
 //! session.
 //!
-//! Sound, the cameras, the location, the sensors, printing, web links and the desktop's
-//! settings all need the session: its sound server, its portals, its location agent, its
-//! browser. The service runs outside it, so this program runs as the user, started with the
-//! session by the `dsa-devices.service` user unit, and serves the guest's device ports (which
-//! the service relays from the user's VM to sockets in `$XDG_RUNTIME_DIR/dsa/devices`) and
-//! follows the local API at `/run/dsa/host.sock` (or `--socket <path>`).
+//! The location, printing, web links and the desktop's settings all need the session: its
+//! portals, its location agent, its browser. The service runs outside it, so this program runs
+//! as the user, started with the session by the `dsa-devices.service` user unit, and follows the
+//! local API at `/run/dsa/host.sock` (or `--socket <path>`).
 //!
 //! It runs until it is stopped (SIGTERM or SIGINT), and logs to standard error, which the
 //! user's journal keeps.
@@ -22,7 +20,6 @@ fn main() {
 
     let mut socket = PathBuf::from("/run/dsa/host.sock");
     let mut which = Followers::default();
-    let mut ports = true;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -37,7 +34,6 @@ fn main() {
             "--no-language" => which.language = false,
             "--no-geocoding" => which.geocoding = false,
             "--no-share" => which.share = false,
-            "--no-device-ports" => ports = false,
             "--version" => {
                 println!("dsa-devices {}", dsa_host_linux::VERSION);
                 return;
@@ -64,16 +60,7 @@ fn main() {
         }) as Box<dyn dsa_transport::Connector>
     });
     let mut threads = Vec::new();
-    if ports {
-        threads.extend(devices::start_guest_ports(
-            &connect,
-            &api_socket,
-            &stop,
-            &log,
-        ));
-    }
-    // An Android whose kernel is a program of this host runs in a container that the service
-    // started, which has no way of its own to the desktop's proxy settings.
+    // Android runs in a container that the service started, which has no way of its own to the desktop's proxy settings.
     let _session =
         dsx_process::contain::share_session(dsa_host_unix::kernel_process::KERNEL_CONTAINER)
             .map_err(|why| {
@@ -95,8 +82,7 @@ fn main() {
 
 #[cfg(target_os = "linux")]
 const HELP: &str = "usage: dsa-devices [--socket <path>] [--no-location] [--no-print] \
-                    [--no-links] [--no-settings] [--no-language] [--no-geocoding] [--no-share] \
-                    [--no-device-ports]";
+                    [--no-links] [--no-settings] [--no-language] [--no-geocoding] [--no-share]";
 
 #[cfg(target_os = "linux")]
 fn usage(why: &str) -> ! {

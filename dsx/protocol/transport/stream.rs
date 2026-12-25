@@ -1,8 +1,8 @@
 //! Framing over a byte stream, shared by every socket transport.
 //!
 //! On the wire a frame is its length as a little-endian `u32`, then that many bytes. The
-//! socket transports (hvsocket on Windows, vsock in the guest, Unix sockets on Linux)
-//! differ only in how the socket is opened; once it is, they wrap it in
+//! socket transports (pipes on Windows, Unix sockets elsewhere, the links the guest's kernel
+//! gives) differ only in how the socket is opened; once it is, they wrap it in
 //! [`FramedConnection`] and behave the same.
 
 use std::io::{self, Read, Write};
@@ -23,9 +23,7 @@ const HEADER_LEN: usize = 4;
 /// before it reaches the write direction, so the peer never sees this end. Shutting the write
 /// direction by itself first sends the end whatever the read direction's state; the read
 /// direction follows, which wakes a blocked read. A direction that is already shut stays
-/// shut, so the errors are ignored. The hosts' Unix sockets, macOS's vsock connections and TCP
-/// sockets shut down through this. Linux's vsock sockets keep one call: Linux shuts both
-/// directions whatever the peer has done.
+/// shut, so the errors are ignored. Every socket shuts down through this.
 pub fn shut_down_both_ways(mut shutdown: impl FnMut(Shutdown) -> io::Result<()>) {
     let _ = shutdown(Shutdown::Write);
     let _ = shutdown(Shutdown::Read);
@@ -53,7 +51,7 @@ pub trait StreamSocket: Read + Write + Send {
     /// every later one, reports end of stream. A blocked `write` ends too, on any handle to
     /// the socket, with an error.
     ///
-    /// The default shuts a second handle on the socket down. On Unix sockets and vsock the
+    /// The default shuts a second handle on the socket down. On Unix sockets the
     /// kernel then wakes every thread blocked on the socket: a read returns end of stream,
     /// and a write fails. Winsock does not wake a blocked thread on `shutdown`, so a Windows
     /// socket overrides this with an event its reads and writes wait on.

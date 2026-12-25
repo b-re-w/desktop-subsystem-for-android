@@ -269,7 +269,7 @@ fn fr14_android_boots_the_image_folder_it_is_given_with_the_installed_kernel() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let files = config.image_files(&dir).unwrap();
-    assert_eq!(files.system_disk, Some(dir.join("system.vhdx")));
+    assert_eq!(files.system_disk, dir.join("system.vhdx"));
     assert_eq!(
         files.kernel,
         PathBuf::from(r"C:\Program Files\DSA\vm\bzImage")

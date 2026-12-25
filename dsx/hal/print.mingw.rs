@@ -141,9 +141,8 @@ pub mod vector {
         a: 1.0,
     };
 
-    /// Opens a PDF with Windows' PDF renderer, which reads it where it lies: in the memory the VM
-    /// shares for print documents, where the agent wrote it, or in this process's memory when it
-    /// came in pieces. No copy of it is made and no file is written. The stream holds the
+    /// Opens a PDF with Windows' PDF renderer, which reads it where it lies, in this process's
+    /// memory. No copy of it is made and no file is written. The stream holds the
     /// document, so it stays readable for as long as the renderer reads it.
     pub fn load_pdf(pdf: PrintPdf) -> Result<PdfDocument> {
         let stream: IStream = PdfStream {

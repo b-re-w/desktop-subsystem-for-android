@@ -192,18 +192,6 @@ class GuestPatchTests(unittest.TestCase):
         self.assertLess(opener.index('"the guest has no /dev/dsa_graphics_memory"'), opener.index("case ENODEV:"))
         self.assertIn("#include <cerrno>", device)
 
-    def test_pr7_the_kernel_takes_the_regions_at_the_page_numbers_hcs_reports(self):
-        # HCS reports where the regions are as page numbers (0x84000, 0x94000). Read as byte
-        # addresses they lie in the guest's low RAM, so the first try fails with EINVAL, not
-        # ENODEV: the driver must try the page numbers after any failure, as the picture
-        # region's does, or no app ever maps the graphics memory.
-        patch = read(HERE.parents[2] / "dsa" / "kernel" / "patches" / "dsa-shared-memory.patch")
-        body = patch[patch.index("+static int dsa_set_graphics_memory("):]
-        body = body[:body.index("+static int dsa_get_graphics_memory(")]
-        self.assertNotIn("err == -ENODEV", body)
-        self.assertIn("+\tif (err && grants < (1ULL << (63 - PAGE_SHIFT)) &&", body)
-        self.assertIn("(phys_addr_t)grants << PAGE_SHIFT", body)
-
     def test_pr7_gralloc_uploads_and_read_backs_go_through_staging(self):
         gralloc = added(MESA_PATCH, "src/gfxstream/guest/android/GrallocMinigbm.cpp")
         self.assertIn("rcEnc->rcReadColorBufferDMA(", gralloc)

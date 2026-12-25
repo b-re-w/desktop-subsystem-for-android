@@ -19,14 +19,6 @@ pub struct CurrentImage {
     pub android_major: Option<u32>,
 }
 
-impl CurrentImage {
-    /// The name a cache folder or a recorded disk version takes: the version, or `local`
-    /// for an image that names none.
-    pub fn cache_key(&self) -> &str {
-        self.version.as_deref().unwrap_or("local")
-    }
-}
-
 /// The image the next boot uses. With a `store` it is the store's current image, which an
 /// update changes while the service runs; without one it is the folder `configured_dir`.
 pub fn current_image(
@@ -51,16 +43,4 @@ pub fn current_image(
         version,
         android_major: None,
     })
-}
-
-/// Removes the copies of images other than `keep` from `cache_root`, the folder that holds
-/// one folder per image version.
-pub fn prune_image_cache(cache_root: &Path, keep: &str) {
-    if let Ok(entries) = fs::read_dir(cache_root) {
-        for entry in entries.flatten() {
-            if entry.file_name().to_string_lossy() != keep {
-                let _ = fs::remove_dir_all(entry.path());
-            }
-        }
-    }
 }

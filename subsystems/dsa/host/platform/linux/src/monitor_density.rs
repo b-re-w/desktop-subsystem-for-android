@@ -11,7 +11,7 @@
 //! scale from the Wayland compositor and records the main one's DPI in the user's `tmp` folder
 //! whenever it changes ([`DensityRecorder`]). Wayland names no main output, so the main one is
 //! the first the compositor announced, which is the primary one on the desktops that have one.
-//! The service reads the record when it starts the VM ([`boot_density`]). Without a record
+//! The service reads the record when it starts Android ([`boot_density`]). Without a record
 //! Android starts at the density of a 100% monitor.
 
 use std::path::{Path, PathBuf};

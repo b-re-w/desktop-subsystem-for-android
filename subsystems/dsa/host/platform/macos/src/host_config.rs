@@ -193,10 +193,9 @@ impl MacHostConfig {
     /// supplies. An image's own kernel is a VM's.
     pub fn image_rules(&self, process: &KernelProcess) -> ImageRulesOwned {
         ImageRulesOwned {
-            kernel_names: Vec::new(),
+            kernel: process.kernel.clone(),
             disk_extensions: vec!["vhdx".into()],
             arch: Some(GuestArch::HOST),
-            fallback_kernel: Some(process.kernel.clone()),
             extra_cmdline: self.kernel_cmdline.clone(),
         }
     }

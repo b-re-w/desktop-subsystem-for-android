@@ -535,10 +535,9 @@ impl HostConfig {
     /// always the configuration's: an image's own kernel is a VM's.
     pub fn image_rules(&self) -> ImageRulesOwned {
         ImageRulesOwned {
-            kernel_names: Vec::new(),
+            kernel: self.kernel.clone(),
             disk_extensions: vec!["vhdx".into()],
             arch: Some(GuestArch::HOST),
-            fallback_kernel: Some(self.kernel.clone()),
             extra_cmdline: self.kernel_cmdline.clone(),
         }
     }

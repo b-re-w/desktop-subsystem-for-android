@@ -409,7 +409,7 @@ pub fn check_alerting(
 
 /// At a service's start: tries the images again that failed here only because of the host
 /// ([`ImageStore::forget_host_failures`]), when `host_can_run_vms` says that cause is gone.
-/// While the computer still cannot run a VM they stay where they are: a start fails for the
+/// While the computer still cannot run Android they stay where they are: a start fails for the
 /// computer's sake either way, and is not blamed on any image. Returns the line for the
 /// service's log, when there is news.
 pub fn retry_host_failures(store: &ImageStore, host_can_run_vms: bool) -> Option<String> {
@@ -1284,26 +1284,12 @@ impl UserGuest for UpdatingAndroid {
         UserGuest::freeze_when_idle(&*self.session, on)
     }
 
-    fn graphics_memory(
-        &self,
-    ) -> Option<std::sync::Arc<dyn crate::graphics_memory::GraphicsMemoryHost>> {
-        UserGuest::graphics_memory(&*self.session)
-    }
-
-    fn graphics_memory_unavailable(&self) -> Option<String> {
-        UserGuest::graphics_memory_unavailable(&*self.session)
-    }
-
-    fn fixed_graphics_memory(&self) -> Option<crate::graphics_memory::DataWindow> {
-        UserGuest::fixed_graphics_memory(&*self.session)
+    fn graphics_window(&self) -> Option<crate::graphics_memory::DataWindow> {
+        UserGuest::graphics_window(&*self.session)
     }
 
     fn network(&self) -> Option<crate::host_api::NetworkStatus> {
         UserGuest::network(&*self.session)
-    }
-
-    fn dns_answered_by_host(&self) -> Option<bool> {
-        UserGuest::dns_answered_by_host(&*self.session)
     }
 
     fn watch_links(&self) -> Option<crate::queue::Receiver<String>> {
@@ -1510,10 +1496,6 @@ impl UserGuest for UpdatingAndroid {
         UserGuest::lay_out_print_job(&*self.session, job_id, layout_id, layout)
     }
 
-    fn release_print_document(&self, job_id: u32, layout_id: u32) {
-        UserGuest::release_print_document(&*self.session, job_id, layout_id)
-    }
-
     fn device_port_listening(&self, port: u32) {
         UserGuest::device_port_listening(&*self.session, port)
     }
@@ -1714,10 +1696,6 @@ impl UserAndroid for UpdatingAndroid {
         // The follower restarts it within a moment, so two restarts never run at once.
         self.image_restart.ask_restart_now(&version);
         Ok(Some(version))
-    }
-
-    fn watch_guest_idle(&self) -> Option<crate::session::GuestIdleWatch> {
-        UserAndroid::watch_guest_idle(&*self.session)
     }
 
     fn watch_log(&self, filter: crate::guest_log::LogFilter) -> Option<crate::guest_log::LogWatch> {
@@ -2303,7 +2281,7 @@ mod trial_blame_tests {
             },
             StopReason::Requested,
             StopReason::ListenerFailed("the port is taken".into()),
-            StopReason::StopFailed("the VM did not stop".into()),
+            StopReason::StopFailed("Android did not stop".into()),
             StopReason::PrerequisiteLost("the network service went away".into()),
         ] {
             assert!(!guest_failed(&reason), "{reason}");

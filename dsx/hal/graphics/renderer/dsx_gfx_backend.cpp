@@ -232,7 +232,7 @@ extern "C" DSX_GFX_EXPORT int dsx_gfx_init(uint32_t width, uint32_t height) {
     static uint64_t s_cookie = 0x534144; /* "DSA" */
     const uint64_t flags = STREAM_RENDERER_FLAGS_USE_VK_BIT | STREAM_RENDERER_FLAGS_USE_SURFACELESS_BIT;
 
-    // The guest reaches us over a Hyper-V socket, with no memory the two share, so the
+    // The guest reaches us over a stream. For memory the two do not share the
     // guest keeps a copy of host-visible memory and the stream carries its contents. The
     // decoder copies them only when neither GlDirectMem nor VirtioGpuNext is on, and the
     // guest decides from the same features.

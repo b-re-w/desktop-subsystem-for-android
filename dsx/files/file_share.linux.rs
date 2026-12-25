@@ -5,7 +5,7 @@
 //! that has another name in their language is shared where it is. A folder the user's
 //! settings turn off (it points at their home) is not shared.
 //!
-//! The service may run as root, which could read anything; each connection is then served
+//! The service may run as root, which could read anything; each use of a folder is then made
 //! with the user's own file system identity (`setfsuid`, `setfsgid` and the user's groups,
 //! for the serving thread alone), so the kernel checks every open against that user's
 //! rights, exactly as for a program the user runs. Root's file capabilities fall away with
@@ -236,25 +236,6 @@ impl ShareHost for UserFolders {
         drop(acting);
         Ok(())
     }
-
-    fn space(&self, path: &Path) -> Option<(u64, u64)> {
-        let path = CString::new(path.as_os_str().as_encoded_bytes()).ok()?;
-        // SAFETY: statvfs is plain data that the call fills in.
-        let mut stats: libc::statvfs = unsafe { std::mem::zeroed() };
-        // SAFETY: a NUL-terminated path and the structure.
-        if unsafe { libc::statvfs(path.as_ptr(), &mut stats) } != 0 {
-            return None;
-        }
-        let block = stats.f_frsize as u64;
-        Some((
-            (stats.f_blocks as u64).saturating_mul(block),
-            (stats.f_bavail as u64).saturating_mul(block),
-        ))
-    }
-
-    fn location(&self) -> String {
-        LOCATION.into()
-    }
 }
 
 #[cfg(test)]
@@ -297,7 +278,5 @@ XDG_VIDEOS_DIR="videos"
         let mut ran = false;
         folders.as_user(&mut || ran = true).unwrap();
         assert!(ran);
-        assert_eq!(folders.location(), "Host");
-        assert!(folders.space(Path::new("/")).is_some());
     }
 }

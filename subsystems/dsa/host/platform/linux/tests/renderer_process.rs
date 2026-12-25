@@ -27,11 +27,11 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use dsa_host_core::device_names as device;
 use dsa_host_core::queue::Bell;
 use dsa_host_core::renderer::{
     spawn_supervisor, DeviceWatch, RendererHandler, RendererLink, ADDRESS_VARIABLE,
 };
-use dsa_host_core::vsock_ports::device;
 use dsa_host_linux::compositor::frames::{LatestFrames, Shown};
 use dsa_host_linux::compositor::gfxstream::{FrameSink, GpuImages, Renderer};
 use dsa_host_linux::compositor::wayland::Wake;
@@ -161,11 +161,6 @@ impl Compositor {
         launcher
             .env
             .push((LINKS.into(), sockets.display().to_string()));
-        // Keeps the renderer off the vsock ports of a VM on the computer that runs this test.
-        launcher.env.push((
-            "DSA_GRAPHICS_SOCKET_DIR".into(),
-            sockets.display().to_string(),
-        ));
         let stop = dsa_transport::Stop::new();
         let supervisor = spawn_supervisor(
             Box::new(launcher),

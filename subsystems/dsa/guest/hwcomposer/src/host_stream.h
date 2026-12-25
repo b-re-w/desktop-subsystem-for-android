@@ -16,8 +16,8 @@ namespace dsa::hwc {
 
 class HostStream final : public gfxstream::guest::IOStream {
    public:
-    // `name` is what the guest calls the host's program, and `port` where it listens for a VM.
-    HostStream(size_t bufferSize, const char* name, uint32_t port);
+    // `name` is what the guest calls the host's program.
+    HostStream(size_t bufferSize, const char* name);
     ~HostStream() override;
 
     // Connects to the host. Returns false, with the reason logged, if it cannot.
@@ -35,7 +35,6 @@ class HostStream final : public gfxstream::guest::IOStream {
    private:
     int mFd = -1;
     const char* mName;
-    uint32_t mPort;
     size_t mBufferSize;
     unsigned char* mBuffer = nullptr;
     bool mFailed = false;

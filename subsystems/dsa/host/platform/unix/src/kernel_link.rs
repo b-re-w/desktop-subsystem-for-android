@@ -301,4 +301,22 @@ mod tests {
         drop(listener);
         let _ = fs::remove_dir_all(&folder);
     }
+
+    #[test]
+    fn fr48_a_devices_socket_and_its_folder_are_the_users_alone() {
+        let folder = std::env::temp_dir().join(format!("dsa-kernel-mode-{}", std::process::id()));
+        let path = place(&folder, "control");
+        let bind = || KernelLinkListener::bind(&path, Form::Messages, KernelProcess::default());
+        let listener = bind().unwrap();
+        let mode = |path: &Path| fs::symlink_metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&folder), 0o700);
+        assert_eq!(mode(&path), 0o600);
+        drop(listener);
+        assert!(!path.exists(), "the socket outlived its listener");
+        // A file that is no socket is somebody's: it is never replaced.
+        fs::write(&path, b"keep").unwrap();
+        assert!(bind().is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"keep");
+        let _ = fs::remove_dir_all(&folder);
+    }
 }

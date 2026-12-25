@@ -262,7 +262,7 @@ fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, S
         let configured = config.image_dir.clone();
         let log_build = build.clone();
         DirectMappedImages::start(
-            Store::raw(user.kernel_disks()),
+            Store::new(user.kernel_disks()),
             Box::new(move || {
                 let current = current_image(store.as_deref(), configured.as_deref()).ok()?;
                 let version =
@@ -329,11 +329,9 @@ fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, S
                 Some(dir.as_path()),
                 &image.addons,
                 &MacFacts,
-                Some(u64::from(memory_mb)),
                 &crate::devices::settings::languages_at_start(),
             )
-            + &dsa_host_core::adb_keys::bootconfig(&adb_key_files())
-            + dsa_host_core::adb_links::BOOTCONFIG;
+            + &dsa_host_core::adb_keys::bootconfig(&adb_key_files());
         Ok(KernelBoot {
             kernel: image.kernel,
             initrd,
@@ -407,24 +405,23 @@ fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, S
     let handshake = ControlHandshake::new(build, session_config.connect_timeout);
     let session = Session::new(
         launcher,
-        take(dsa_host_core::vsock_ports::device::CONTROL),
+        take(dsa_host_core::device_names::CONTROL),
         handshake,
         session_config,
     );
-    session.serve_log_port(take(dsa_host_core::vsock_ports::device::LOG), build);
+    session.serve_log_port(take(dsa_host_core::device_names::LOG), build);
     session.set_device_name_source(Arc::new(move || identity.device_name()));
     crate::host_services::serve(
         &session,
         &user_folders().home,
-        take(dsa_host_core::vsock_ports::device::KEYMINT),
+        take(dsa_host_core::device_names::KEYMINT),
         build,
         &config.settings_dir(user),
         name,
     );
     // adb's connections come from the guest, as the kernel opens them for developer mode.
-    let links =
-        dsa_host_core::adb_links::AdbLinks::start(take(dsa_host_core::vsock_ports::device::ADB))
-            .map_err(|why| format!("adb's connections cannot be taken: {why}"))?;
+    let links = dsa_host_core::adb_links::AdbLinks::start(take(dsa_host_core::device_names::ADB))
+        .map_err(|why| format!("adb's connections cannot be taken: {why}"))?;
     session.set_adb_connect(Arc::new(move |_| links.take(Duration::from_secs(5))));
     // The user's adb key as it is when adb connects: adb may have made it since Android started.
     session.set_adb_key(Arc::new(|| {
@@ -443,7 +440,6 @@ fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, S
     if let Err(why) = session.follow_host_connection(name) {
         eprintln!("{name}: Android cannot show this Mac's connection: {why}");
     }
-    session.names_are_the_processes();
     // The kernel's process plays each app's sound as that app, and hears from here which app
     // each output plays.
     session.serve_app_audio_player(take(APP_AUDIO), build);

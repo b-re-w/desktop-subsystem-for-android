@@ -2,21 +2,13 @@
 ; The guest's Codec 2.0 HAL for video decoding on the host's GPU (/vendor/bin/hw/dsa-codec2)
 ; runs in the vendor codec domain, mediacodec, labelled by vendor_file_contexts. It serves
 ; android.hardware.media.c2.IComponentStore/default (vendor_service_contexts labels it
-; hal_codec2_service, which the domain may register), reaches the host's video port over
-; vsock, and writes the pictures the host decodes into graphics buffers, which it maps through
-; the DRM card the allocator hands out (graphics-vsock.cil labels the cards gpu_device).
+; hal_codec2_service, which the domain may register), reaches the host's video port by its
+; device (memory.cil), and writes the pictures the host decodes into graphics buffers, which it maps through
+; the DRM card the allocator hands out (graphics.cil labels the cards gpu_device).
 
-(allow mediacodec self (vsock_socket (create connect read write getattr setopt getopt shutdown)))
-; The same where the kernel has a device for it (memory.cil).
 (allow mediacodec dsa_host_video_device (chr_file (open read write ioctl getattr)))
 ; The connection the device gives also has memory the HAL maps with the host, where sound
 ; and pictures go instead of through the connection.
 (allow mediacodec self (unix_stream_socket (map)))
 (allow mediacodec gpu_device (dir (search)))
 (allow mediacodec gpu_device (chr_file (open read write ioctl getattr map)))
-
-; The pictures the host decodes come in memory the host shares with the guest, which the HAL
-; maps read only through /dev/dsa_video_pictures (memory.cil declares its type): it asks the
-; region's size (the driver's one ioctl, 0x80084450) and maps it. No other domain may open it.
-(allow mediacodec dsa_video_pictures_device (chr_file (open read ioctl getattr map)))
-(allowx mediacodec dsa_video_pictures_device (ioctl chr_file (0x4450)))

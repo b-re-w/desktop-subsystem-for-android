@@ -117,7 +117,7 @@ if ($Version -match '^(\d+)\.(\d+)\.(\d+)-dev\.(\d+)$') {
 $rustTarget = if ($Arch -eq "arm64") { "aarch64-pc-windows-msvc" } else { "x86_64-pc-windows-msvc" }
 # The kernel's file in the package: the ELF image the kernel's build links, for either processor.
 $kernelName = "vmlinux"
-# The kernel an image of the package's processor carries for a VM, which a bundled image keeps
+# The kernel an image published with DSA 1.0 to 1.2 holds for a VM, which such a bundled image keeps
 # among its files (the service checks that every file image.json names is there).
 $imageKernelName = if ($Arch -eq "arm64") { "Image" } else { "bzImage" }
 

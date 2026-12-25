@@ -3,11 +3,11 @@
 //
 // Which parts of a guest's copy of host-visible memory changed since the host last had them.
 //
-// A Hyper-V VM has no memory the guest and the host share, so the guest driver keeps a copy of
+// Where the guest and the host share no memory, the guest driver keeps a copy of
 // host-visible memory and the stream carries it to the host before each submit. An app's
 // allocations add up to tens of megabytes, and a frame changes a few kilobytes of them.
-// Sending all of it for every submit makes every frame wait for tens of megabytes to cross a
-// Hyper-V socket, so only the blocks that changed are sent.
+// Sending all of it for every submit makes every frame wait for tens of megabytes to cross the
+// stream, so only the blocks that changed are sent.
 //
 // Each block's hash is kept, 8 bytes per 4 KiB block rather than a second copy of the memory,
 // and a block goes only when its hash changed, so a block written with what it held already

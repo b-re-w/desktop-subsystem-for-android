@@ -2,7 +2,6 @@ package io.github.thisisthepy.dsa.agent.power
 
 import io.github.thisisthepy.dsa.agent.Log
 import io.github.thisisthepy.dsa.control.v1.DeviceIdle
-import io.github.thisisthepy.dsa.control.v1.DozeWakeEnded
 import io.github.thisisthepy.dsa.control.v1.Envelope
 import io.github.thisisthepy.dsa.control.v1.HostMemory
 import io.github.thisisthepy.dsa.control.v1.HostSleep
@@ -29,9 +28,6 @@ import io.github.thisisthepy.dsa.control.v1.PowerState
  *
  * The agent tells the host whether the device is in deep idle whenever it changes, so the
  * host knows when the guest is dozing. The host takes it not to be when the agent connects.
- * It also tells the host each time a wake that began in deep idle (an alarm, a push) ends
- * there, as the guest's power manager says, so the host can take back the memory the wake
- * read again.
  *
  * Apps the user has closed stay as cached processes until the guest runs short of memory,
  * which an idle guest never does. So when it goes to sleep with no task open, the agent ends
@@ -39,11 +35,10 @@ import io.github.thisisthepy.dsa.control.v1.PowerState
  * keeps its state, so nothing is ended while any task is open.
  *
  * When the host says it is short of memory, the cached apps are ended whether tasks are open
- * or not, as a phone's low memory killer would end them first. The control daemon then has
- * the guest drop its caches, so the memory goes back to the host.
+ * or not, as a phone's low memory killer would end them first.
  *
  * When the host stops Android, the agent has Android shut itself down, so that apps and the
- * system's services save what they hold and /data is unmounted before the VM powers off.
+ * system's services save what they hold and /data is unmounted before the device powers off.
  *
  * Every method runs on the agent's one thread.
  */
@@ -73,11 +68,6 @@ class Lifecycle(
             power.listenIdle { post(::report) }
         } catch (e: Exception) {
             log.warn("cannot follow the device's idle state; the host hears of it only when the screen changes", e)
-        }
-        try {
-            power.listenDozeWakeEnded { post(::dozeWakeEnded) }
-        } catch (e: Exception) {
-            log.warn("cannot hear when a wake in Doze ends; the host does not hear of it", e)
         }
     }
 
@@ -219,15 +209,6 @@ class Lifecycle(
         if (idle == reported) return
         val frame = Envelope.newBuilder().setDeviceIdle(DeviceIdle.newBuilder().setIdle(idle)).build().toByteArray()
         if (send(frame)) reported = idle
-    }
-
-    /**
-     * A wake that began in deep idle ended there: an alarm or a push woke the guest, and the last
-     * wake lock is gone. The host, with no app window open, takes back the memory the wake read
-     * again. It is passed on as it comes, once per wake; nothing is sent while the guest sleeps.
-     */
-    private fun dozeWakeEnded() {
-        send(Envelope.newBuilder().setDozeWakeEnded(DozeWakeEnded.getDefaultInstance()).build().toByteArray())
     }
 
     private fun attempt(what: String, action: () -> Unit) {

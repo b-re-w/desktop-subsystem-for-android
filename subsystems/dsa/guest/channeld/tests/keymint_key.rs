@@ -323,7 +323,6 @@ fn fr36_keymint_key_file_text_is_read_strictly() {
         RootKey::None(String::new()).file_text(),
         "none the host gave no reason\n"
     );
-    assert_eq!(keymint_key::PORT, 5604);
 }
 
 #[test]

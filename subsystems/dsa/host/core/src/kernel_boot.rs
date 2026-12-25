@@ -19,7 +19,7 @@ use crate::hosted_boot::{
     DATA_SPARE_FILE, IMAGE_FOLDER, USER_FOLDER,
 };
 use crate::kernel_launch::KernelFolder;
-use crate::verified_boot::{BootImage, CheckedBoot, MappedCopy, VerifiedBoot, Verifier};
+use crate::verified_boot::{BootImage, MappedCopy, VerifiedBoot, Verifier};
 use dsx_files::folder::set_length;
 
 /// Makes the file at the path a sparse one, before it has a size: the host's own call.
@@ -84,10 +84,6 @@ impl HostedBoot {
             .ok_or_else(|| format!("the image in {} names no version", current.dir.display()))?;
         let files = self.rules.read(&current.dir)?;
         let (copy, support) = self.images.boot_disk_made(&version, &current.dir)?;
-        let system_disk = files
-            .system_disk
-            .clone()
-            .unwrap_or_else(|| current.dir.join("system.vhdx"));
         // The host is the guest's bootloader: it checks the image's first files and the copy of
         // its system disk it is about to boot, and tells the guest how it was booted. An image
         // that fails is not booted.
@@ -95,21 +91,14 @@ impl HostedBoot {
             image_dir: &current.dir,
             kernel: &files.kernel,
             initrd: files.initrd.as_deref(),
-            system_disk: &system_disk,
+            system_disk: &files.system_disk,
             mapped_copy: Some(MappedCopy {
                 path: &copy.path,
                 disk: &support.system_disk,
             }),
         };
         let remake = || self.images.remake(&version, &current.dir);
-        let verified = match self.verifier.verify_remaking(&image, &remake)? {
-            CheckedBoot::AsGiven(verified) => verified,
-            // The kernel reads nothing but the copy, so a copy that does not pass stops the start.
-            CheckedBoot::OwnDisk { copy_problem, .. } => {
-                self.images.give_up(&version, &copy_problem);
-                return Err(copy_problem);
-            }
-        };
+        let verified = self.verifier.verify_remaking(&image, &remake)?;
         eprintln!("{}: {}", self.id, verified.describe());
         let mut prepared = None;
         let mut prepare =

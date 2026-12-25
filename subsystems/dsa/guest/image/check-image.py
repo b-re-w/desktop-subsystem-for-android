@@ -77,16 +77,11 @@ if arch == "arm64" and "arm64_only" not in target:
 if arch == "x86_64" and "arm64" in target:
     problems.append(f"the x86_64 image is made from the arm64 target {target}")
 
-# The kernel, when the image has one, must be in its architecture's format and name.
-kernel = make_image.kernel_name(arch)
-for other in {a["kernel"] for a in make_image.ARCHES.values()} - {kernel}:
-    if other in manifest["files"]:
-        problems.append(f"the {arch} image carries {other}, a kernel name for another architecture")
-if kernel in manifest["files"]:
-    with open(image / kernel, "rb") as f:
-        found = make_image.kernel_format(f.read(0x1000))
-    if found != arch:
-        problems.append(f"{kernel} is not a kernel for {arch} (its header says {found or 'neither'})")
+# The program carries the kernel Android runs with. Nothing runs one in
+# the image, and the image's release would owe the kernel's source.
+for name in make_image.OLD_KERNEL_NAMES:
+    if name in manifest["files"]:
+        problems.append(f"the image carries a kernel ({name}), and the program has the one Android runs with")
 
 # An x86_64 image's release may carry the default ARM translation package; an arm64 one never.
 problems += make_image.check_default_arm_translation(manifest, image)
@@ -102,7 +97,7 @@ for name, expected in manifest["files"].items():
 with zipfile.ZipFile(image / "signed-target_files.zip") as z:
     names = z.namelist()
     # Mount tables, init scripts and shell scripts find disks by partition name or UUID; a
-    # kernel disk name (sda) points at whichever disk Hyper-V's SCSI controller probed first.
+    # kernel disk name (sda) points at whichever disk the kernel found first.
     for name in names:
         base = name.rsplit("/", 1)[-1]
         if base.startswith("fstab.") or base.endswith((".rc", ".sh", ".prop")):
@@ -139,7 +134,7 @@ with zipfile.ZipFile(image / "signed-target_files.zip") as z:
         problems.append("the system is still a debuggable build")
     # adb: present but stopped until the user turns developer mode on, authenticating each client
     # against the key the host gives the boot (there is no SystemUI to ask), and listening on
-    # vsock only, never on TCP.
+    # a socket inside Android only, never on TCP.
     lines = props.splitlines()
     if "ro.debuggable=0" not in lines:
         problems.append("SYSTEM/build.prop does not say ro.debuggable=0")
@@ -150,8 +145,8 @@ with zipfile.ZipFile(image / "signed-target_files.zip") as z:
     if make_image.LANGUAGE_RC not in names:
         problems.append(f"the image has no {make_image.LANGUAGE_RC}, so a new Android's first boot starts in "
                         "English whatever the host's language is")
-    if f"service.adb.listen_addrs=vsock:{make_image.ADB_VSOCK_PORT}" not in lines:
-        problems.append(f"adbd does not listen on vsock port {make_image.ADB_VSOCK_PORT} alone")
+    if f"service.adb.listen_addrs={make_image.ADB_LISTENS}" not in lines:
+        problems.append(f"adbd does not listen on {make_image.ADB_LISTENS} alone")
     if "persist.sys.usb.config=none" not in lines:
         problems.append("the USB configuration would start adbd without developer mode")
     for prop_file in make_image.PROP_FILES:
@@ -202,8 +197,8 @@ with zipfile.ZipFile(image / "signed-target_files.zip") as z:
             ).hex()
             if f'signature="{cert}"' not in mac_permissions:
                 problems.append(f"plat_mac_permissions.xml does not name our {role} certificate")
-    # lmkd attaches its memory event programs to tracepoints when boot completes, and on
-    # Hyper-V that waits behind every tracefs write made at the same time. Wi-Fi's trace
+    # lmkd attaches its memory event programs to tracepoints when boot completes, and
+    # that waits behind every tracefs write made at the same time. Wi-Fi's trace
     # instance setup made enough of them to hold lmkd's main loop past its watchdog, which
     # then killed the app just opened.
     if "SYSTEM/etc/init/wifi.rc" in names and re.search(
@@ -308,23 +303,22 @@ with zipfile.ZipFile(image / "signed-target_files.zip") as z:
     # throws them away and the framework and the apps run interpreted.
     problems += make_image.boot_image_problems(z)
     if "VENDOR/etc/fstab.dsa" not in names:
-        problems.append("the Hyper-V mount table is missing")
+        problems.append("the mount table fstab.dsa is missing")
     problems += make_image.direct_mapped_problems(names, z.read, manifest.get("direct_mapped"))
     if "SYSTEM/etc/selinux/plat_sepolicy.cil" not in names:
         problems.append("plat_sepolicy.cil is missing from the image")
     else:
         plat_sepolicy = z.read("SYSTEM/etc/selinux/plat_sepolicy.cil").decode()
-        if not re.search(r"\(allow\s+appdomain\s+self\s+\(\s*vsock_socket\s*\(.*connect", plat_sepolicy):
-            problems.append("the SELinux policy does not allow appdomain to connect vsock_socket")
         # system_server renders its own overlays and dialogs through the same ANGLE and Vulkan
-        # driver. Without the socket its RenderThread aborts and takes the framework down.
-        if not re.search(r"\(allow\s+system_server\s+self\s+\(\s*vsock_socket\s*\(.*connect", plat_sepolicy):
-            problems.append("the SELinux policy does not allow system_server to connect vsock_socket, "
+        # driver as apps. Without the renderer's device its RenderThread aborts and takes the
+        # framework down.
+        if not re.search(r"\(allow\s+system_server\s+gpu_device\s+\(\s*chr_file\s*\(.*ioctl", plat_sepolicy):
+            problems.append("the SELinux policy does not allow system_server to use the renderer's device, "
                             "so any window system_server draws aborts it")
-        # gpuservice loads the same driver for `cmd gpu vkjson`; without the socket the driver
-        # finds no device and the memory types an app sees cannot be read.
-        if not re.search(r"\(allow\s+gpuservice\s+self\s+\(\s*vsock_socket\s*\(.*connect", plat_sepolicy):
-            problems.append("the SELinux policy does not allow gpuservice to connect vsock_socket, "
+        # gpuservice loads the same driver for `cmd gpu vkjson`; without the device the driver
+        # finds no GPU and the memory types an app sees cannot be read.
+        if not re.search(r"\(allow\s+gpuservice\s+gpu_device\s+\(\s*chr_file\s*\(.*ioctl", plat_sepolicy):
+            problems.append("the SELinux policy does not allow gpuservice to use the renderer's device, "
                             "so `cmd gpu vkjson` finds no Vulkan device")
         # The guest kernel puts every wakeup source under /sys/devices/virtual/wakeup. The
         # suspend service may read them only there and through /sys/class/wakeup, as
@@ -394,8 +388,8 @@ with zipfile.ZipFile(image / "signed-target_files.zip") as z:
         problems += make_image.keymint_key_problems(names, z.read)
         # The host's root certificates among Android's system certificates.
         problems += make_image.cacerts_problems(names, z.read)
-        # The guest's DNS, answered by the host's resolver through the daemon's stub.
-        problems += make_image.dns_problems(names, z.read)
+        # A trigger of the daemon's script that init drops.
+        problems += make_image.vendor_trigger_problems(names, z.read)
 
     # The binder service the agent and the hwcomposer reach the daemon through.
     # servicemanager refuses it unless the vendor manifest declares it, and checks who may
@@ -557,8 +551,6 @@ with zipfile.ZipFile(image / "signed-target_files.zip") as z:
     # The add-on disk the Google apps and a user's ARM translation package are mounted from.
     problems += make_image.addon_disk_problems(names, z.read)
     problems += make_image.widevine_problems(names, z.read)
-    # Google Play sees the computer's memory, and only Google Play does.
-    problems += make_image.host_memory_problems(manifest, names, z.read)
     if "SYSTEM/etc/dsa/gapps-on.prop" in names:
         on = [line.strip() for line in
               z.read("SYSTEM/etc/dsa/gapps-on.prop").decode(errors="replace").splitlines()]
@@ -747,7 +739,6 @@ with zipfile.ZipFile(image / "signed-target_files.zip") as z:
     problems += make_image.graphics_memory_access_problems(
         read_text("SYSTEM/etc/selinux/plat_sepolicy.cil"),
         read_text("VENDOR/etc/selinux/vendor_file_contexts"),
-        read_text(make_image.VENDOR_PROPERTY_CONTEXTS),
         z.read("VENDOR/lib64/hw/vulkan.ranchu.so") if "VENDOR/lib64/hw/vulkan.ranchu.so" in names else None)
 
     vendor_props = z.read("VENDOR/build.prop").decode() if "VENDOR/build.prop" in names else ""
@@ -870,7 +861,7 @@ else:
     if "androidboot.boot_part_uuid=" not in manifest["kernel_cmdline"]:
         problems.append("the kernel command line does not name the disk")
 if f"blkdevparts={make_image.SYSTEM_DISK_GUID}:" not in manifest["kernel_cmdline"]:
-    problems.append("the kernel command line does not restore Hyper-V GPT partition names on the "
+    problems.append("the kernel command line does not name the partitions of the "
                     f"system disk by its GUID {make_image.SYSTEM_DISK_GUID}")
 for reference in make_image.kernel_disk_names(manifest["kernel_cmdline"]):
     problems.append(f"the kernel command line names a disk by its probe order ({reference}), "

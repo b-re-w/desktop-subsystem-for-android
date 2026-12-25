@@ -4,8 +4,7 @@
 // The word that the host has started listening on one of the guest's device ports (sound,
 // cameras, sensors, video decoding), for the HALs that reach those ports.
 //
-// A vsock port that starts listening tells nobody, so the host says it instead: its service
-// tells dsa-channeld, which counts each such word in the system property
+// The host says it: its service tells dsa-channeld, which counts each such word in the system property
 // vendor.dsa.device_ports. A HAL notes the count before it tries its port; when the try fails,
 // it waits for the count to change and tries again then. Nothing here wakes on a timer, so a
 // HAL whose host is away sleeps until the host is back.

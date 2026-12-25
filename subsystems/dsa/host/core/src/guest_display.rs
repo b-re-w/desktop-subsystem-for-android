@@ -1,4 +1,4 @@
-//! The size of the guest's one display, chosen from the user's monitors when the VM starts and
+//! The size of the guest's one display, chosen from the user's monitors when the guest starts and
 //! grown while it runs when a window opens and the monitors connected then need more.
 //!
 //! A task cannot be larger than the guest's display, so the display has to be at least as

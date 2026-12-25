@@ -43,7 +43,7 @@ void setTimeout(int fd, int seconds) {
 // Connects to the camera port and does the handshake. Returns the socket, with the host's
 // camera list next on it, or -1 with the reason in `error`.
 int connectAndGreet(std::string* error) {
-    const int fd = device_ports::connectToHost("camera", kCameraPort);
+    const int fd = device_ports::connectToHost("camera");
     if (fd < 0) {
         *error = "the host's camera port is not open (is the DSA window manager running?)";
         return -1;

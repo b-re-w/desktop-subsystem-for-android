@@ -103,8 +103,7 @@ impl PrintLinks {
             .map_err(|e| format!("the agent named no document: {e}"))?;
         let id = u64::from_le_bytes(said);
         let len = memory.len();
-        // The dialog reads the document as it reads the print documents' region, which is never
-        // smaller than this, so smaller memory is refused here rather than when it is read.
+        // The dialog refuses smaller memory, so it is refused here rather than when it is read.
         if (len as u64) < MIN_REGION_BYTES {
             return Err(format!(
                 "the agent's memory of {len} bytes is smaller than the {MIN_REGION_BYTES} a \

@@ -10,11 +10,12 @@
 //! the desktop go first.
 //!
 //! A boot uses a copy only once this run of the service has checked it
-//! ([`DirectMappedImages::boot_disk`]). Until then it starts with the image's own disk, as a
-//! boot outside the mode does, and Android is never kept waiting for the copy: at most for the
-//! end of a check already under way.
+//! ([`DirectMappedImages::boot_disk`]). It has nothing else to start from, so a copy that is not
+//! made yet is made as part of that start ([`DirectMappedImages::boot_disk_made`]). A copy that
+//! could not be made is not tried again by the thread, but by the next start: what kept it from
+//! being made (a full disk) may be gone by then.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -41,9 +42,17 @@ struct State {
     checked: HashSet<String>,
     /// The version whose copy is being checked now.
     checking: Option<String>,
-    /// Versions whose copy cannot be made here (another format, a disk this host cannot copy),
-    /// with the reason, so they are not tried again until the service restarts.
-    failed: HashSet<String>,
+    /// Versions whose copy could not be made, and why. The thread leaves them alone until the
+    /// service restarts.
+    failed: HashMap<String, Failed>,
+}
+
+/// Why the copy of an image could not be made.
+struct Failed {
+    why: String,
+    /// What the image's disk makes does not have the hash the image names: no start makes
+    /// another of it.
+    for_good: bool,
 }
 
 /// The maker of direct-mapped system disks; see the module.
@@ -106,8 +115,8 @@ impl DirectMappedImages {
             });
         if let Err(why) = spawned {
             (images.log)(&format!(
-                "direct-mapped: the disk maker could not start ({why}); Android boots with \
-                 the image's own disks"
+                "direct-mapped: the disk maker could not start ({why}); each start of \
+                 Android makes the copy it needs"
             ));
         }
         images
@@ -145,8 +154,7 @@ impl DirectMappedImages {
     }
 
     /// The checked copy of the image `version` in `dir` and the image's support for the mode,
-    /// for a boot; or why this boot starts with the image's own disk, in which case the
-    /// thread is told to make the copy.
+    /// for a boot; or why there is none, in which case the thread is told to make the copy.
     pub fn boot_disk(&self, version: &str, dir: &Path) -> Result<(Ready, ImageSupport), String> {
         let support = ImageSupport::from_image_dir(dir).ok_or_else(|| {
             "the image has no direct-mapped system disk this host makes (an image from before \
@@ -163,10 +171,10 @@ impl DirectMappedImages {
                 .unwrap_or_else(|e| e.into_inner())
                 .0;
         }
-        if state.failed.contains(version) {
+        if let Some(failed) = state.failed.get(version) {
             return Err(format!(
-                "the uncompressed copy of {version}'s system disk cannot be made here (the \
-                 service log says why)"
+                "the system disk copy of {version} could not be made: {}",
+                failed.why
             ));
         }
         let checked = state.checked.contains(version);
@@ -188,8 +196,8 @@ impl DirectMappedImages {
     /// the copy does not pass while the image's own disk does
     /// (`dsa_host_core::verified_boot::Verifier::verify_remaking`). It runs on the caller's thread,
     /// as part of that start, after whatever the background thread is doing with the store.
-    /// A copy that cannot be made is not tried again until the service restarts, so that start
-    /// and later ones boot the image's own disk.
+    /// A copy that cannot be made stops that start; the next one tries again
+    /// ([`DirectMappedImages::boot_disk_made`]).
     pub fn remake(&self, version: &str, dir: &Path) -> Result<(), String> {
         self.make_now(
             version,
@@ -200,8 +208,8 @@ impl DirectMappedImages {
 
     /// The checked copy of the image `version` in `dir` and the image's support for it, for a
     /// boot that has no other disk to start from: a kernel that is a program of the host reads
-    /// only the copy. A copy that is not made yet is made now, on the caller's thread, as part
-    /// of that start.
+    /// only the copy. A copy that is not made yet, or could not be made earlier, is made now, on
+    /// the caller's thread, as part of that start.
     pub fn boot_disk_made(
         &self,
         version: &str,
@@ -209,7 +217,7 @@ impl DirectMappedImages {
     ) -> Result<(Ready, ImageSupport), String> {
         match self.boot_disk(version, dir) {
             Ok(found) => return Ok(found),
-            Err(why) if self.has_failed(version) => return Err(why),
+            Err(why) if self.has_failed_for_good(version) => return Err(why),
             Err(_) => {}
         }
         self.make_missing(version, dir)?;
@@ -266,7 +274,7 @@ impl DirectMappedImages {
                 "the service stopped while the system disk copy of {version} was made"
             )),
             Err(why) => {
-                self.mark_failed(version);
+                self.mark_failed(version, &why);
                 Err(format!(
                     "the system disk copy of {version} cannot be made: {why}"
                 ))
@@ -279,9 +287,12 @@ impl DirectMappedImages {
         state.checked.contains(version)
     }
 
-    fn has_failed(&self, version: &str) -> bool {
+    fn has_failed_for_good(&self, version: &str) -> bool {
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        state.failed.contains(version)
+        state
+            .failed
+            .get(version)
+            .is_some_and(|failed| failed.for_good)
     }
 
     /// Makes the copy of the image `version` in `dir` now; `because` says why, for the log.
@@ -332,26 +343,12 @@ impl DirectMappedImages {
                 "the service stopped while the system disk copy of {version} was made again"
             )),
             Err(why) => {
-                self.mark_failed(version);
+                self.mark_failed(version, &why);
                 Err(format!(
-                    "the system disk copy of {version} cannot be made again: {why}; this start \
-                     and later ones use the image's own disk"
+                    "the system disk copy of {version} cannot be made again: {why}"
                 ))
             }
         }
-    }
-
-    /// Gives up the copy of the image `version` for this run of the service: a start found it
-    /// does not pass and could not make it sound again
-    /// (`dsa_host_core::verified_boot::CheckedBoot::OwnDisk`), and boots the image's own disk. Later
-    /// starts do the same at once, without making the copy again, until the service restarts.
-    /// `why` goes to the log.
-    pub fn give_up(&self, version: &str, why: &str) {
-        (self.log)(&format!(
-            "direct-mapped: {why}; the copy of {version} is not used again until the service \
-             restarts"
-        ));
-        self.mark_failed(version);
     }
 
     fn run(&self, current: &CurrentImage) {
@@ -378,7 +375,7 @@ impl DirectMappedImages {
         };
         {
             let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            if state.checked.contains(version) || state.failed.contains(version) {
+            if state.checked.contains(version) || state.failed.contains_key(version) {
                 return;
             }
         }
@@ -436,8 +433,8 @@ impl DirectMappedImages {
         log(&format!(
             "direct-mapped: making the uncompressed system disk of {version} from {}: {} to \
              write into {} (about {} more on this disk than the image), then checked against \
-             the image's hash; it runs in the background at low priority, and Android boots \
-             with the image's own disk until it is done",
+             the image's hash; it runs in the background at low priority, and a start of \
+             Android waits for it",
             source.display(),
             gigabytes(total),
             self.store.folder().display(),
@@ -468,19 +465,18 @@ impl DirectMappedImages {
                  next start of the service resumes it",
                 started.elapsed().as_secs_f64()
             )),
-            Err(Failure::Mismatch(why)) => {
-                log(&format!(
-                    "direct-mapped: the system disk made for {version} does not match the image's \
-                     hash, twice ({why}); Android boots with the image's own disk"
-                ));
-                self.mark_failed(version);
-            }
-            Err(Failure::Failed(why)) => {
-                log(&format!(
-                    "direct-mapped: the system disk of {version} cannot be made: {why}; Android \
-                     boots with the image's own disk"
-                ));
-                self.mark_failed(version);
+            Err(failure) => {
+                log(&match &failure {
+                    Failure::Mismatch(why) => format!(
+                        "direct-mapped: the system disk made for {version} does not match the \
+                         image's hash, twice ({why}); Android cannot start from this image"
+                    ),
+                    why => format!(
+                        "direct-mapped: the system disk of {version} cannot be made: {why}; the \
+                         next start of Android tries again"
+                    ),
+                });
+                self.mark_failed(version, &failure);
             }
         }
     }
@@ -520,12 +516,19 @@ impl DirectMappedImages {
     fn mark_checked(&self, version: &str) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.checked.insert(version.to_string());
+        state.failed.remove(version);
         self.changed.notify_all();
     }
 
-    fn mark_failed(&self, version: &str) {
+    fn mark_failed(&self, version: &str, failure: &Failure) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        state.failed.insert(version.to_string());
+        state.failed.insert(
+            version.to_string(),
+            Failed {
+                why: failure.to_string(),
+                for_good: matches!(failure, Failure::Mismatch(_)),
+            },
+        );
         self.changed.notify_all();
     }
 
@@ -538,7 +541,7 @@ impl DirectMappedImages {
             if state.checked.contains(version) {
                 return true;
             }
-            if state.failed.contains(version) || Instant::now() >= deadline {
+            if state.failed.contains_key(version) || Instant::now() >= deadline {
                 return false;
             }
             let left = deadline.saturating_duration_since(Instant::now());

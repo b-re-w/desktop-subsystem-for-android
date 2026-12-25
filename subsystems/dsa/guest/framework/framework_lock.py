@@ -1,9 +1,8 @@
 """Reads and checks framework-lock.json, the pins the patched framework build is made from.
 
-The build makes SurfaceFlinger, libhwui and libEGL with DSA's GPU device loss recovery,
-libandroid_runtime, whose Process.getTotalMemory gives Google Play the computer's memory, and
+The build makes SurfaceFlinger, libhwui and libEGL with DSA's GPU device loss recovery, and
 DSA's KeyMint, whose root key of key blobs comes from the DSA host (the patches in
-patches/<project>/<android>/). The image takes the first four in place of the published build's
+patches/<project>/<android>/). The image takes the first three in place of the published build's
 own, and installs the KeyMint in place of the build's KeyMint APEX (make-image.py --framework).
 Their neighbours in the image stay the published ones, so each must be built from the exact
 source of the build the image is made from.
@@ -48,8 +47,7 @@ a project fetched in part) and fetched by .github/scripts/translator/fetch-sourc
 
 services.jar, with DSA's window manager, package manager, WebView service, display manager
 (which shows Google Play a phone's density, so that Play delivers xxhdpi splits) and activity
-manager (which gives Google Play the computer's installed memory as advertisedMem), is built in a
-tree of its own (SERVICES_JAR): the Java framework needs most of the platform. framework.jar, whose
+manager, is built in a tree of its own (SERVICES_JAR): the Java framework needs most of the platform. framework.jar, whose
 views a task set to forced system scaling rebuilds at a new density, is built beside it
 (FRAMEWORK_JAR), and so is service-wifi.jar, which tells apps of the host's Wi-Fi (WIFI_JAR). The
 projects only that tree needs, and the patches change, are pinned as a version's
@@ -80,9 +78,6 @@ OUTPUTS = {
     "SYSTEM/bin/surfaceflinger": "system/bin/surfaceflinger",
     "SYSTEM/lib64/libhwui.so": "system/lib64/libhwui.so",
     "SYSTEM/lib64/libEGL.so": "system/lib64/libEGL.so",
-    # The framework's JNI library, whose Process.getTotalMemory gives the apps the guest names
-    # (Google Play) the computer's memory as ActivityManager's totalMem.
-    "SYSTEM/lib64/libandroid_runtime.so": "system/lib64/libandroid_runtime.so",
 }
 
 # DSA's KeyMint: the nonsecure KeyMint service whose TA takes the root key of key blobs from the
@@ -146,13 +141,9 @@ APEX_JAVA_OUTPUTS = {WIFI_JAR: "com.android.wifi"}
 JAVA_FILES = list(JAVA_OUTPUTS) + list(APEX_JAVA_OUTPUTS)
 # The folders of frameworks/base that each file the image takes from the build is built from. A
 # patch changes frameworks/base only there, as the image keeps the published build's copy of
-# everything else. libandroid_runtime and framework.jar come from one Framework build, but from
-# two of its jobs, so a native method libandroid_runtime registers for a Java method only the
-# patched framework.jar declares would make zygote abort on an image whose services build failed:
-# core/jni changes only what the published framework.jar declares.
+# everything else, libandroid_runtime (core/jni) among them.
 FRAMEWORKS_BASE_SOURCES = {
     "SYSTEM/lib64/libhwui.so": ["libs/hwui"],
-    "SYSTEM/lib64/libandroid_runtime.so": ["core/jni"],
     SERVICES_JAR: ["services"],
     FRAMEWORK_JAR: ["core/java", "graphics/java"],
 }

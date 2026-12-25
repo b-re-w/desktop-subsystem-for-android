@@ -561,6 +561,8 @@ class NinjaInputsTests(unittest.TestCase):
             self.assertNotIn("patterns", legacy)
 
     def test_fr32_what_libandroid_runtime_links_is_fetched(self):
+        # The image takes the published libandroid_runtime, but Soong's analysis reads every
+        # Android.bp in the tree, so what it links stays fetched as the builds that passed had it.
         # Framework build 43377022889 passed the analysis and the input check, then stopped in
         # ninja on libraries libandroid_runtime links: headers beside sources the cones left out
         # (libnetd_client's and libandroid_net's NetdClient.h, libmeminfo's include, perfetto's
@@ -805,8 +807,7 @@ def write_java_outputs(folder):
 class ServicesTests(unittest.TestCase):
     """services.jar, built from the published build's source with DSA's patches to the window
     manager (a dialog gets no caption bar inset), the package manager, the WebView service, the
-    display manager (Google Play is shown a phone's density) and the activity manager (Google
-    Play is given the computer's installed memory as advertisedMem)."""
+    display manager (Google Play is shown a phone's density) and the activity manager."""
 
     def test_fr32_google_play_is_shown_a_phones_density_by_the_display_manager(self):
         for android in ("android16", "android17"):
@@ -862,7 +863,7 @@ class ServicesTests(unittest.TestCase):
         java_names = {}
         for android in ("android16", "android17"):
             java = [p for _, p in framework_lock.patch_files(android) if framework_lock.java_only(p)]
-            self.assertEqual(len(java), 29, android)
+            self.assertEqual(len(java), 27, android)
             java_names[android] = [p.name for p in java]
             native = [p for _, p in framework_lock.patch_files(android) if not framework_lock.java_only(p)]
             self.assertTrue(native, android)
