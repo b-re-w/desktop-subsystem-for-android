@@ -64,6 +64,7 @@ use crate::compositor::grown_window::{in_place_fill, Area, InPlaceFrame, Reshape
 use crate::compositor::host_vsync::{period_between, Phase, PhaseWatch};
 use crate::compositor::present_watch::{FrameStatistics, PresentWatch};
 use crate::compositor::resize_latency::ResizeLatency;
+use crate::compositor::resize_split::{timed, Part};
 use crate::compositor::splash;
 use crate::compositor::surface_calls::{
     assemble_read, band_from_answer, SURFACE_OP_CAPTION, SURFACE_OP_FILL, SURFACE_OP_PRESENT_FRAME,
@@ -507,6 +508,15 @@ pub struct WindowLooks {
     pub model: &'static DisplayModel,
     /// Whether the user's theme is dark now, read only when a fill needs it.
     pub dark_mode: fn() -> bool,
+}
+
+/// What a window that took a size waits for, outside the state's lock.
+#[derive(Default)]
+struct SizeWaits {
+    /// The compositor to take the commit in, on this device.
+    commit: Option<IDCompositionDesktopDevice>,
+    /// The desktop to compose the frame the window took with its size.
+    compose: bool,
 }
 
 /// Shows one task's frames in its window.
@@ -1173,9 +1183,34 @@ impl WindowPresenter {
     }
 
     fn view_moved(&self, before: Option<ScreenRect>, view: (u32, u32), now: Option<ScreenRect>) {
+        let waits = timed(Part::Show, || self.show_at(before, view, now));
+        if let Some(device) = waits.commit {
+            // SAFETY: a plain COM call on the device.
+            timed(Part::CommitWait, || unsafe {
+                let _ = device.WaitForCommitCompletion();
+            });
+        }
+        if waits.compose {
+            // Waiting until the desktop has composed the new size and its frame keeps the next
+            // step of a drag from queueing a newer size before this one is on the screen.
+            // SAFETY: a plain call with no arguments.
+            timed(Part::ComposeWait, || unsafe {
+                let _ = windows_sys::Win32::Graphics::Dwm::DwmFlush();
+            });
+        }
+    }
+
+    /// Shows the window at its new client size, with the frame kept for it if there is one, and
+    /// says what the caller waits for before the window goes on.
+    fn show_at(
+        &self,
+        before: Option<ScreenRect>,
+        view: (u32, u32),
+        now: Option<ScreenRect>,
+    ) -> SizeWaits {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if state.closed {
-            return;
+            return SizeWaits::default();
         }
         if state.first_frame.is_none() && state.splash_image.is_some() {
             if let Err(why) = self.draw_splash(&mut state, view) {
@@ -1258,21 +1293,9 @@ impl WindowPresenter {
         self.unblocked(&mut state);
         drop(state);
         self.claim_released.notify_all();
-        if wait {
-            if let Some(device) = device {
-                // SAFETY: a plain COM call on the device.
-                unsafe {
-                    let _ = device.WaitForCommitCompletion();
-                }
-            }
-        }
-        if took_frame {
-            // Waiting until the desktop has composed the new size and its frame keeps the next
-            // step of a drag from queueing a newer size before this one is on the screen.
-            // SAFETY: a plain call with no arguments.
-            unsafe {
-                let _ = windows_sys::Win32::Graphics::Dwm::DwmFlush();
-            }
+        SizeWaits {
+            commit: device.filter(|_| wait),
+            compose: took_frame,
         }
     }
 
@@ -1534,7 +1557,7 @@ impl WindowPresenter {
             pixels: image.pixels.clone(),
             ..Default::default()
         };
-        self.ask(state, call, CALL_WAIT)?;
+        timed(Part::CaptionCall, || self.ask(state, call, CALL_WAIT))?;
         let (placement, behind) =
             state
                 .caption_follow

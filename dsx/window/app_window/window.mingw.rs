@@ -58,6 +58,7 @@ use std::time::{Duration, Instant};
 use crate::compositor::aspect::{corner_rect, fit_in_area, grab_resizes, Aspect, Grab};
 use crate::compositor::caption::BandSample;
 use crate::compositor::grown_window::ScreenRect;
+use crate::compositor::resize_split::{self, timed, Part, SPLIT_STAGE};
 use crate::compositor::task_windows::fit_within;
 use crate::compositor::window_hosts::{FromHost, MenuAction, ToHost};
 use crate::compositor::window_mode::{
@@ -117,6 +118,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use crate::compositor::log::{
     input_trace, input_trace_on, trace_detailed, trace_move_ended, trace_moving, trace_place,
+    trace_stage,
 };
 use crate::compositor::log::{note, CompositorLogger};
 use crate::compositor::present::{self, SurfaceLink, WindowPresenter};
@@ -1217,11 +1219,13 @@ unsafe extern "system" fn task_window_proc(
                     // drawn here as well, the title at the new scale and the call to the window
                     // manager held up the desktop's move of the window.
                     if titled(data) && !data.rescaling.get() {
-                        data.caption.paint(hwnd, data.presenter.borrow().as_deref());
+                        timed(Part::Caption, || {
+                            data.caption.paint(hwnd, data.presenter.borrow().as_deref())
+                        });
                     }
                     // The buttons move with the right edge, the middle one is Restore while
                     // the window is maximized, and a narrow window has no icon's cell.
-                    sync_caption_buttons(hwnd, data);
+                    timed(Part::Buttons, || sync_caption_buttons(hwnd, data));
                 }
             }
             0
@@ -2605,7 +2609,21 @@ unsafe fn set_pos_traced(
 ) {
     let traced = data.filter(|_| trace_detailed());
     let before = window_rect(hwnd);
+    let split = traced.map(|_| resize_split::begin());
     SetWindowPos(hwnd, after, rect.0, rect.1, rect.2, rect.3, flags);
+    if let (Some(data), Some(split)) = (traced, split) {
+        let detail = split.end();
+        let after = window_rect(hwnd).1;
+        if after != before.1 {
+            trace_stage(
+                data.logger.as_deref(),
+                data.task_id,
+                SPLIT_STAGE,
+                after,
+                &format!("why={why} {detail}"),
+            );
+        }
+    }
     // Every size the window host gives a window itself is logged with its reason, trace or no trace: a
     // window that changes size without the user is the first thing a report asks about.
     if let Some(data) = data {
