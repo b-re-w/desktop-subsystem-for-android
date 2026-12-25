@@ -270,7 +270,6 @@ grep -Fq 'fromJSON(needs.channel.outputs.linux_matrix)' <<<"$linux_job" || fail 
 grep -Fq '"asset_arch":"x64"' "$workflow" && grep -Fq '"asset_arch":"arm64"' "$workflow" \
     || fail "a release does not build Linux for x64 and arm64"
 grep -Fq 'take-image.sh' <<<"$linux_job" || fail "the Linux packages carry no image from the signed lists"
-grep -Fq 'kernel: ${{ env.KERNEL }}' <<<"$linux_job" || fail "the Linux packages carry no real kernel"
 grep -Fq 'secrets.DSA_REPO_GPG_KEY' <<<"$linux_job" || fail "the Linux packages never register the signed repository"
 grep -Fq -- '--no-repo' "$root/.github/actions/linux-packages/action.yml" \
     || fail "without the repository key the Linux packages are not built at all"

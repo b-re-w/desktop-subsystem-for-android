@@ -22,9 +22,6 @@ fi
 # 0. The licence rule for the components Cargo does not list (subsystems/dsa/third-party.toml)
 run_py scripts/tests/nfr7_components_test.py
 
-# 0b. The licence check of the crosvm the Linux packages ship
-run_py subsystems/dsa/host/platform/linux/crosvm/test_check_licenses.py
-
 # 1. Check licence policy against allow-list
 run_py subsystems/dsa/host/platform/windows/installer/generate-licenses.py \
     --workspace subsystems/dsa --check-only
@@ -37,6 +34,7 @@ mkdir -p "$out_dir"
 run_py subsystems/dsa/host/platform/windows/installer/generate-licenses.py \
     --workspace subsystems/dsa \
     --out-dir "$out_dir/licenses" \
+    --hosted-kernel x86_64 \
     --master-notice "$out_dir/NOTICE.txt"
 
 # 3. Verify required licence files

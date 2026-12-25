@@ -196,18 +196,6 @@ class RealManifest(unittest.TestCase):
     def test_nfr7_every_shipped_component_follows_the_licence_rule(self):
         self.assertEqual(gl.check_components(REPO / "subsystems" / "dsa"), [])
 
-    def test_nfr7_kernel_source_notice_names_the_release_asset(self):
-        tag = (REPO / "dsa/kernel/wsl-kernel.tag").read_text(encoding="utf-8").strip()
-        notice = gl.kernel_source_notice(REPO / "subsystems" / "dsa", "v1.2.3")
-        self.assertIn(tag, notice)
-        self.assertIn("/releases/download/v1.2.3/kernel-source.tar.gz", notice)
-        # The source goes with the binary; no time-limited promise stands in for it.
-        self.assertNotIn("three years", notice)
-        self.assertNotIn("written offer", notice)
-
-    def test_nfr7_kernel_source_notice_without_a_release_still_names_the_asset(self):
-        self.assertIn("kernel-source.tar.gz", gl.kernel_source_notice(REPO / "subsystems" / "dsa"))
-
     def test_nfr7_the_kernel_process_kernels_source_notice_names_its_own_asset(self):
         revision = [l for l in (REPO / "dsx/kernel/linux/revision").read_text(encoding="utf-8").splitlines()
                     if l.strip() and not l.startswith("#")][0].strip()
@@ -217,8 +205,11 @@ class RealManifest(unittest.TestCase):
             self.assertIn(revision, notice)
             self.assertIn(f"/releases/download/v1.2.3/{asset}", notice)
             self.assertIn("vmlinux", notice)
-            self.assertNotIn("bzImage", notice)
+            # The source goes with the binary; no time-limited promise stands in for it.
             self.assertNotIn("three years", notice)
+            self.assertNotIn("written offer", notice)
+            # A build that no release published still names the asset.
+            self.assertIn(asset, gl.hosted_kernel_source_notice(REPO / "subsystems" / "dsa", arch))
 
     def test_nfr7_the_linux_packages_name_the_source_of_the_kernel_they_install(self):
         for arch, asset in (("x86_64", "hosted-kernel-source.tar.gz"),

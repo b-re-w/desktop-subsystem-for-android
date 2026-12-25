@@ -66,9 +66,8 @@ static_program() {
 }
 
 bin="$scratch/bin"
-vm="$scratch/vm"
 geodata="$scratch/geodata"
-mkdir "$bin" "$vm" "$geodata"
+mkdir "$bin" "$geodata"
 # A program that loads the computer's libraries, as the others are.
 loading="$(readlink -f "$(type -P true)")"
 restore() {
@@ -77,7 +76,6 @@ restore() {
     chmod 0755 "$bin/dsa-process"
     static_program "$own" > "$scratch/vmlinux"
 }
-for file in crosvm passt passt-source.tar.gz crosvm-crates.txt; do echo stand-in > "$vm/$file"; done
 for file in address-boundaries.bin NOTICE.txt; do echo stand-in > "$geodata/$file"; done
 
 # The runner may have no gettext, and the translations are not what this checks.
@@ -89,7 +87,7 @@ PATH="$scratch/tools:$PATH"
 package() {
     rm -rf "$scratch/out"
     "$build" --bin-dir "$bin" --version 1.3.0 --out "$scratch/out" --arch "$arch" --no-rpm --no-repo \
-        --hosted-kernel "$scratch/vmlinux" --placeholder-kernel --vm-programs "$vm" \
+        --hosted-kernel "$scratch/vmlinux" \
         --geodata-dir "$geodata" --image-list-url https://example.invalid/images.json \
         --trusted-key "$(printf '0%.0s' {1..64})" > "$scratch/log" 2>&1
 }
@@ -109,6 +107,17 @@ grep -Fxq /etc/dsa/dsa-hostd.json "$scratch/conffiles" || fail "an upgrade repla
 if grep -Fq installed-package.json "$scratch/conffiles"; then
     fail "an upgrade would keep an older package's record"
 fi
+
+# fr15_an_upgrade_takes_the_vms_configuration_file_away
+# dpkg leaves a configuration file the new package no longer has, unless all three scripts ask its
+# helper. The upgrade itself is run in the Linux package test.
+if grep -Fxq /etc/apparmor.d/dsa-vm "$scratch/conffiles"; then fail "the package still has the VM's profile"; fi
+for script in preinst postinst postrm; do
+    dpkg-deb --ctrl-tarfile "$deb" | tar -xO "./$script" > "$scratch/$script"
+    sh -n "$scratch/$script" || fail "$script is not a script"
+    grep -Fxq 'dpkg-maintscript-helper rm_conffile /etc/apparmor.d/dsa-vm -- "$@"' "$scratch/$script" \
+        || fail "$script does not take the VM's profile away"
+done
 
 # fr48_no_package_is_made_without_one_of_them
 mapfile -t needed < "$packaging/programs"
