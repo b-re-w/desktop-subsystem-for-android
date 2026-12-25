@@ -69,7 +69,6 @@ pub mod page_cache_files;
 pub mod pressure;
 pub mod router;
 pub mod share_mount;
-pub mod shared_memory;
 pub mod smaps;
 pub mod su_args;
 #[cfg(any(target_os = "linux", target_os = "android"))]

@@ -741,7 +741,6 @@ with zipfile.ZipFile(image / "signed-target_files.zip") as z:
     problems += make_image.graphics_memory_access_problems(
         read_text("SYSTEM/etc/selinux/plat_sepolicy.cil"),
         read_text("VENDOR/etc/selinux/vendor_file_contexts"),
-        read_text(make_image.VENDOR_PROPERTY_CONTEXTS),
         z.read("VENDOR/lib64/hw/vulkan.ranchu.so") if "VENDOR/lib64/hw/vulkan.ranchu.so" in names else None)
 
     vendor_props = z.read("VENDOR/build.prop").decode() if "VENDOR/build.prop" in names else ""

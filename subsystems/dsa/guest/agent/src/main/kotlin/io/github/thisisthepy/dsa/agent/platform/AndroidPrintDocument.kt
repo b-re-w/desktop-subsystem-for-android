@@ -33,8 +33,8 @@ import java.io.FileDescriptor
  * spooler drives it: start, a layout for each set of choices, a write after each layout, and
  * finish. The adapter writes into a pipe, as it does for the spooler, which the main thread
  * reads whenever the pipe has data (the looper's file descriptor events), so no thread waits on
- * it. When the layout names a slot of the memory the host shares, each read lands in the slot
- * itself ([AndroidPrintRegion], [DocumentBuffer]): the document is written once, into memory the
+ * it. When the layout names memory for the document, each read lands in that memory itself
+ * ([AndroidPrintLink], [DocumentBuffer]): the document is written once, into memory the
  * host reads. [closed] runs once printing is over, with how it ended, and closes the job's screen.
  *
  * A layout's slot is written no more once its answer is given: a newer layout, or the end of the
@@ -187,14 +187,10 @@ class AndroidPrintDocument(
             return
         }
         val (source, sink) = pipe[0] to pipe[1]
-        // Where the kernel is a program of the host, the layout's slot names the document's own
-        // memory, which the agent makes through the host's `print` link.
+        // The layout's slot names the document's own memory, which the agent makes through the
+        // host's `print` link.
         val link = layout.slot?.takeIf { AndroidPrintLink.available() }?.let { AndroidPrintLink(it.regionId) }
-        val document = if (link != null) {
-            DocumentBuffer.into(link, HostPrinter.MAX_DOCUMENT_BYTES)
-        } else {
-            DocumentBuffer(layout.slot?.let { AndroidPrintRegion.view(it) }, HostPrinter.MAX_DOCUMENT_BYTES)
-        }
+        val document = DocumentBuffer(link, HostPrinter.MAX_DOCUMENT_BYTES)
         val newest = synchronized(lock) {
             val newest = number == sequence && !finished
             if (newest) this.reading = document

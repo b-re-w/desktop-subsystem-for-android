@@ -4363,9 +4363,6 @@ class GuestMemoryTests(unittest.TestCase):
             + make_image.GOOGLE_DEVICE_ID_PROPERTY_CONTEXT + "\n"
             + make_image.HOST_MEMORY_PROPERTY_CONTEXT + "\n"
             + make_image.HOST_MEMORY_REAL_PROPERTY_CONTEXT + "\n"
-            + make_image.VIDEO_PICTURES_PROPERTY_CONTEXT + "\n"
-            + make_image.GRAPHICS_MEMORY_PROPERTY_CONTEXT + "\n"
-            + make_image.PRINT_DOCUMENTS_PROPERTY_CONTEXT + "\n"
             + "".join(context + "\n" for context in make_image.GAPPS_COMPILE_PROPERTY_CONTEXTS.values())
             + "".join(context + "\n" for context in make_image.APP_MEMORY_PROPERTY_CONTEXTS.values())
             + "".join(context + "\n" for context in make_image.ADB_KEY_PROPERTY_CONTEXTS.values())
@@ -12374,78 +12371,28 @@ class SlimSystemServerTests(unittest.TestCase):
         self.assertIn("make_image.BOOT_RECEIVER_FREE_APKS", script)
 
 
-class SharedPictureMemoryTests(unittest.TestCase):
-    """The memory the host shares for decoded video pictures: dsa-channeld sets where it is, init
-    hands it to the kernel's driver, and only the codec HAL may map the driver's device."""
+class GraphicsMemoryDeviceTests(unittest.TestCase):
+    """The kernel's graphics memory device, which every process that draws with the GPU opens."""
 
-    HERE = Path(make_image.__file__).parent
-    MEMORY = (HERE / "sepolicy/memory.cil").read_text()
-    CHANNELD = (HERE / "sepolicy/channeld.cil").read_text()
-    CODEC2 = (HERE / "sepolicy/codec2.cil").read_text()
-    RC = (HERE / "dsa-memory.rc").read_text()
-
-    def test_pr7_init_hands_the_kernel_where_the_picture_memory_is(self):
-        self.assertIn(
-            "on property:vendor.dsa.video_pictures=*\n"
-            "    write /sys/module/dsa_shared_memory/parameters/video_pictures "
-            "${vendor.dsa.video_pictures}\n",
-            self.RC.replace("\r\n", "\n"),
-        )
-        self.assertIn(make_image.VIDEO_PICTURES_PROPERTY_CONTEXT,
-                      make_image.update_vendor_property_contexts("").splitlines())
-        self.assertEqual(make_image.VIDEO_PICTURES_PROPERTY, "vendor.dsa.video_pictures")
-
-    def test_pr7_only_the_daemon_sets_it_and_only_init_writes_the_driver(self):
-        self.assertIn('(genfscon sysfs "/module/dsa_shared_memory" (u object_r dsa_sysfs_shared_memory '
-                      '((s0) (s0))))', self.MEMORY)
-        policy = self.MEMORY + self.CHANNELD + self.CODEC2
-        writers = re.findall(r"\(allow\s+(\S+)\s+dsa_sysfs_shared_memory\s+\(\s*file\s+\([^)]*\bwrite\b", policy)
-        self.assertEqual(writers, ["vendor_init"])
-        setters = re.findall(r"\(allow\s+(\S+)\s+dsa_video_pictures_prop\s+\(\s*property_service\s+\([^)]*\bset\b",
-                             policy)
-        self.assertEqual(setters, ["dsa_channeld"])
-
-    def test_pr7_only_the_codec_hal_maps_the_pictures_and_only_for_reading(self):
-        policy = self.MEMORY + self.CHANNELD + self.CODEC2
-        openers = [(who, perms) for who, perms in
-                   re.findall(r"\(allow\s+(\S+)\s+dsa_video_pictures_device\s+\(\s*chr_file\s+\(([^)]*)\)", policy)
-                   if "open" in perms.split()]
-        self.assertEqual([who for who, _ in openers], ["mediacodec"])
-        self.assertNotIn("write", openers[0][1].split())
-        self.assertIn("map", openers[0][1].split())
-        self.assertIn("(allowx mediacodec dsa_video_pictures_device (ioctl chr_file (0x4450)))", self.CODEC2)
-        for codec2 in (False, True):
-            contexts = make_image.update_vendor_file_contexts("", codec2=codec2).splitlines()
-            self.assertIn(make_image.VIDEO_PICTURES_DEVICE_CONTEXT, contexts)
-
-    def test_pr7_init_hands_the_kernel_where_the_graphics_memory_is(self):
-        self.assertIn(
-            "on property:vendor.dsa.graphics_memory=*\n"
-            "    write /sys/module/dsa_graphics_memory/parameters/graphics_memory "
-            "${vendor.dsa.graphics_memory}\n",
-            self.RC.replace("\r\n", "\n"),
-        )
-        # Only the host's word sets it, so a boot whose kernel is a program of the host, which
-        # has no such parameter, never writes it.
-        self.assertEqual(self.RC.count("/sys/module/dsa_graphics_memory/"), 1)
-        self.assertIn(make_image.GRAPHICS_MEMORY_PROPERTY_CONTEXT,
-                      make_image.update_vendor_property_contexts("").splitlines())
-        self.assertEqual(make_image.GRAPHICS_MEMORY_PROPERTY, "vendor.dsa.graphics_memory")
-        self.assertIn('(genfscon sysfs "/module/dsa_graphics_memory" (u object_r dsa_sysfs_shared_memory '
-                      '((s0) (s0))))', self.MEMORY)
-        policy = self.MEMORY + self.CHANNELD + self.CODEC2
-        setters = re.findall(r"\(allow\s+(\S+)\s+dsa_graphics_memory_prop\s+\(\s*property_service\s+\([^)]*\bset\b",
-                             policy)
-        self.assertEqual(setters, ["dsa_channeld"])
+    RC = (Path(make_image.__file__).parent / "dsa-memory.rc").read_text()
 
     def test_pr7_every_gpu_user_opens_the_graphics_memory_device(self):
-        # Labelled as the GPU is: whoever may draw with the GPU maps its own grants; the driver
-        # keeps each to the keys the host gave it.
+        # Labelled as the GPU is: whoever may draw with the GPU maps its own memory there.
         self.assertEqual(make_image.GRAPHICS_MEMORY_DEVICE_CONTEXT,
                          "/dev/dsa_graphics_memory u:object_r:gpu_device:s0")
         self.assertIn(make_image.GRAPHICS_MEMORY_DEVICE_CONTEXT,
                       make_image.update_vendor_file_contexts("").splitlines())
         self.assertIn("    chmod 0666 /dev/dsa_graphics_memory\n", self.RC.replace("\r\n", "\n"))
+
+    def test_pr7_nothing_names_memory_by_its_address_to_the_kernel(self):
+        # Each program's memory is that of its own connection: the image has no device, property or
+        # kernel parameter for memory the host names by an address.
+        sepolicy = "".join(path.read_text() for path in
+                           sorted((Path(make_image.__file__).parent / "sepolicy").glob("*.cil")))
+        contexts = make_image.update_vendor_file_contexts("") + make_image.update_vendor_property_contexts("")
+        for name in ("video_pictures", "print_documents", "dsa_shared_memory", "vendor.dsa.graphics_memory"):
+            for text in (self.RC, sepolicy, contexts):
+                self.assertNotIn(name, text)
 
 
 class HostProgramDeviceTests(unittest.TestCase):
@@ -12508,59 +12455,6 @@ class HostProgramDeviceTests(unittest.TestCase):
         self.assertEqual(asked, set(make_image.HOST_PROGRAM_DEVICES))
 
 
-class SharedPrintDocumentMemoryTests(unittest.TestCase):
-    """The memory the host shares for the PDFs apps print: dsa-channeld sets where it is, init
-    hands it to the kernel's driver, and only the agent's domain may map the driver's device. Every
-    type the rules name is in Android 16's and 17's policy alike (platform_app, vendor_init,
-    mlstrustedobject, dev_type), and the rules are the same for both releases."""
-
-    HERE = Path(make_image.__file__).parent
-    MEMORY = (HERE / "sepolicy/memory.cil").read_text()
-    CHANNELD = (HERE / "sepolicy/channeld.cil").read_text()
-    RC = (HERE / "dsa-memory.rc").read_text()
-
-    def test_fr26_init_hands_the_kernel_where_the_print_document_memory_is(self):
-        self.assertIn(
-            "on property:vendor.dsa.print_documents=*\n"
-            "    write /sys/module/dsa_print_documents/parameters/print_documents "
-            "${vendor.dsa.print_documents}\n",
-            self.RC.replace("\r\n", "\n"),
-        )
-        self.assertIn(make_image.PRINT_DOCUMENTS_PROPERTY_CONTEXT,
-                      make_image.update_vendor_property_contexts("").splitlines())
-        self.assertIn('(genfscon sysfs "/module/dsa_print_documents" (u object_r dsa_sysfs_shared_memory '
-                      '((s0) (s0))))', self.MEMORY)
-        policy = self.MEMORY + self.CHANNELD
-        setters = re.findall(r"\(allow\s+(\S+)\s+dsa_print_documents_prop\s+\(\s*property_service\s+\([^)]*\bset\b",
-                             policy)
-        self.assertEqual(setters, ["dsa_channeld"])
-        writers = re.findall(r"\(allow\s+(\S+)\s+dsa_sysfs_shared_memory\s+\(\s*file\s+\([^)]*\bwrite\b", policy)
-        self.assertEqual(writers, ["vendor_init"])
-
-    def test_fr26_only_the_agent_maps_the_print_documents(self):
-        policy = self.MEMORY + self.CHANNELD
-        openers = [(who, perms.split()) for who, perms in
-                   re.findall(r"\(allow\s+(\S+)\s+dsa_print_documents_device\s+\(\s*chr_file\s+\(([^)]*)\)", policy)
-                   if "open" in perms.split()]
-        self.assertEqual([who for who, _ in openers], ["platform_app"])
-        self.assertTrue({"read", "write", "map"} <= set(openers[0][1]))
-        self.assertIn("(typeattributeset mlstrustedobject (dsa_print_documents_device))", self.MEMORY)
-        self.assertIn("    chmod 0666 /dev/dsa_print_documents\n", self.RC.replace("\r\n", "\n"))
-        for codec2 in (False, True):
-            contexts = make_image.update_vendor_file_contexts("", codec2=codec2).splitlines()
-            self.assertIn(make_image.PRINT_DOCUMENTS_DEVICE_CONTEXT, contexts)
-
-    def test_fr26_every_supported_release_gets_the_same_print_document_rules(self):
-        # Nothing the rules name is in one release's policy only: no type Android 17 alone
-        # declares and no folder only one release's system has.
-        supported = json.loads((Path(make_image.__file__).parents[2] / "android-versions.json").read_text())
-        self.assertTrue(supported)
-        names = set(re.findall(r"\((?:allow|typeattributeset)\s+(\S+)",
-                               "\n".join(line for line in self.MEMORY.splitlines() if "print_documents" in line)))
-        self.assertLessEqual(names, {"vendor_init", "platform_app", "property_type", "vendor_property_type",
-                                     "dev_type", "mlstrustedobject"})
-
-
 class AppGraphicsMemoryAccessTests(unittest.TestCase):
     """check-image.py refuses an image whose app processes cannot reach the kernel's write
     protection of their Vulkan copies or the graphics memory the host shares."""
@@ -12569,16 +12463,14 @@ class AppGraphicsMemoryAccessTests(unittest.TestCase):
     POLICY = ((HERE / "sepolicy/memory.cil").read_text() + "\n" +
               (HERE / "sepolicy/graphics-memory.cil").read_text())
     FILE_CONTEXTS = make_image.update_vendor_file_contexts("")
-    PROPERTY_CONTEXTS = make_image.update_vendor_property_contexts("")
     DRIVER = (b"\0host-visible memory\0" + make_image.VULKAN_DRIVER_PAGEMAP_TEXT + b"\0" +
               make_image.VULKAN_DRIVER_GRAPHICS_DEVICE_TEXT + b", errno 19)\0" +
               make_image.VULKAN_DRIVER_SYNC_DEVICE_TEXT + b" (%s): a fence cannot be exported\0")
 
-    def problems(self, policy=None, file_contexts=None, property_contexts=None, driver=DRIVER):
+    def problems(self, policy=None, file_contexts=None, driver=DRIVER):
         return make_image.graphics_memory_access_problems(
             self.POLICY if policy is None else policy,
             self.FILE_CONTEXTS if file_contexts is None else file_contexts,
-            self.PROPERTY_CONTEXTS if property_contexts is None else property_contexts,
             driver)
 
     def test_nfr2_pr3_pr7_an_image_with_every_piece_passes(self):
@@ -12605,10 +12497,6 @@ class AppGraphicsMemoryAccessTests(unittest.TestCase):
     def test_pr7_an_image_whose_apps_cannot_open_the_graphics_memory_is_refused(self):
         self.assertIn("graphics_memory", self.problems(
             file_contexts=self.FILE_CONTEXTS.replace(make_image.GRAPHICS_MEMORY_DEVICE_CONTEXT, ""))[0])
-        self.assertIn(make_image.GRAPHICS_MEMORY_PROPERTY, self.problems(
-            property_contexts=self.PROPERTY_CONTEXTS.replace(make_image.GRAPHICS_MEMORY_PROPERTY_CONTEXT, ""))[0])
-        self.assertIn("parameter", self.problems(
-            policy=self.POLICY.replace('(genfscon sysfs "/module/dsa_graphics_memory"', ""))[0])
         problems = self.problems(driver=self.DRIVER.replace(make_image.VULKAN_DRIVER_GRAPHICS_DEVICE_TEXT, b""))
         self.assertEqual(len(problems), 1)
         header = (self.HERE.parents[3] / "dsx/hal/graphics/include/dsx_graphics_memory_device.h").read_text(

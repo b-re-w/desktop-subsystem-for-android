@@ -5771,37 +5771,14 @@ HOST_MEMORY_PROPERTY_CONTEXT = f"{HOST_MEMORY_PROPERTY} u:object_r:dsa_host_memo
 HOST_MEMORY_REAL_PROPERTY = "vendor.dsa.host_memory.real_uids"
 HOST_MEMORY_REAL_PROPERTY_CONTEXT = (f"{HOST_MEMORY_REAL_PROPERTY} u:object_r:dsa_host_memory_prop:s0 "
                                      "exact string")
-# dsa-channeld sets this to where the memory the host shares for decoded video pictures is in the
-# VM ("<address>,<length>"), and dsa-memory.rc hands it to the kernel's driver (memory.cil).
-VIDEO_PICTURES_PROPERTY = "vendor.dsa.video_pictures"
-VIDEO_PICTURES_PROPERTY_CONTEXT = f"{VIDEO_PICTURES_PROPERTY} u:object_r:dsa_video_pictures_prop:s0 exact string"
-# The driver's device, which only the codec HAL may open (codec2.cil): it holds the pictures of
-# every app's video. Its type is in memory.cil, which every image carries, so the label is too.
-VIDEO_PICTURES_DEVICE_CONTEXT = "/dev/dsa_video_pictures u:object_r:dsa_video_pictures_device:s0"
-# dsa-channeld sets this to where the memory the host shares for the PDFs apps print is in the VM
-# ("<address>,<length>"), and dsa-memory.rc hands it to the kernel's driver (memory.cil).
-PRINT_DOCUMENTS_PROPERTY = "vendor.dsa.print_documents"
-PRINT_DOCUMENTS_PROPERTY_CONTEXT = (f"{PRINT_DOCUMENTS_PROPERTY} u:object_r:dsa_print_documents_prop:s0 "
-                                    "exact string")
-# The driver's device, which only the agent's domain may open (memory.cil): it holds every app's
-# printed documents. Its type is in memory.cil, which every image carries, so the label is too.
-PRINT_DOCUMENTS_DEVICE_CONTEXT = "/dev/dsa_print_documents u:object_r:dsa_print_documents_device:s0"
-# dsa-channeld sets this to where the two regions of the graphics memory the host shares are in
-# the VM, and dsa-memory.rc hands it to the kernel's driver (memory.cil).
-GRAPHICS_MEMORY_PROPERTY = "vendor.dsa.graphics_memory"
-GRAPHICS_MEMORY_PROPERTY_CONTEXT = f"{GRAPHICS_MEMORY_PROPERTY} u:object_r:dsa_graphics_memory_prop:s0 exact string"
-# The driver's device, labelled as the GPU is: every process that draws with the GPU maps its own
-# host-visible memory from it, and the driver keeps each to the grants the host gave it.
+# The kernel's graphics memory device, labelled as the GPU is: every process that draws with the GPU
+# maps its own host-visible memory from it.
 GRAPHICS_MEMORY_DEVICE_CONTEXT = "/dev/dsa_graphics_memory u:object_r:gpu_device:s0"
-# DSA's sync device (dsa_sync in DSA's kernel), labelled as the GPU is: every process that draws
-# with the GPU (apps, isolated and privileged apps, system_server, SurfaceFlinger, the composer)
-# exports its Vulkan fences as sync files it makes there. A type of its own would need rules for
-# each of those domains, and the platform's neverallows keep untrusted apps to the devices it
-# names, gpu_device among them, on Android 16 and 17 alike.
 # The kernel has a device for each of the host's programs the guest connects to (/dev/host-<name>;
 # device_ports/host_socket.h, dsx/protocol/transport/host_link.linux.rs). Each has the label of
-# those who may reach that program, and ueventd's rule with the same owner. Every process that draws reaches the renderer, as it opens the GPU. The
-# others' types are in memory.cil, which every image carries, so the labels are too.
+# those who may reach that program, and ueventd's rule with the same owner. Every process that draws
+# reaches the renderer, as it opens the GPU. The others' types are in memory.cil, which every image
+# carries, so the labels are too.
 HOST_PROGRAM_DEVICES = {
     "graphics": ("gpu_device", "0666 system graphics"),
     "graphics-process": ("gpu_device", "0666 system graphics"),
@@ -5823,6 +5800,11 @@ HOST_PROGRAM_DEVICES = {
 HOST_PROGRAM_CONTEXTS = [f"/dev/host-{name} u:object_r:{label}:s0"
                          for name, (label, _) in HOST_PROGRAM_DEVICES.items()]
 HOST_PROGRAM_UEVENTD_RULES = [f"/dev/host-{name} {who}" for name, (_, who) in HOST_PROGRAM_DEVICES.items()]
+# DSA's sync device (dsa_sync in DSA's kernel), labelled as the GPU is: every process that draws
+# with the GPU (apps, isolated and privileged apps, system_server, SurfaceFlinger, the composer)
+# exports its Vulkan fences as sync files it makes there. A type of its own would need rules for
+# each of those domains, and the platform's neverallows keep untrusted apps to the devices it
+# names, gpu_device among them, on Android 16 and 17 alike.
 SYNC_DEVICE_CONTEXT = "/dev/dsa_sync u:object_r:gpu_device:s0"
 # Text the guest Vulkan driver carries only when it has the two fixes app processes need: it
 # opens its own /proc/self/pagemap while the app is not dumpable (dsx_dirty_pages.h), and it says
@@ -5834,8 +5816,7 @@ VULKAN_DRIVER_GRAPHICS_DEVICE_TEXT = b"/dev/dsa_graphics_memory could not be ope
 VULKAN_DRIVER_SYNC_DEVICE_TEXT = b"cannot open /dev/dsa_sync"
 
 
-def graphics_memory_access_problems(plat_sepolicy, vendor_file_contexts, vendor_property_contexts,
-                                    vulkan_driver):
+def graphics_memory_access_problems(plat_sepolicy, vendor_file_contexts, vulkan_driver):
     """What keeps app processes from the two paths that take host-visible memory off the
     graphics stream's hashing: the kernel's write protection of the driver's copies, and the
     graphics memory the host shares. Each is a reason an app's driver would fall back."""
@@ -5848,19 +5829,12 @@ def graphics_memory_access_problems(plat_sepolicy, vendor_file_contexts, vendor_
             problems.append(f"the SELinux policy does not let {domain} ask PAGEMAP_SCAN of its own "
                             "/proc/self/pagemap, so its Vulkan driver hashes every mapped copy at each "
                             "submit")
-    if not re.search(r'\(genfscon\s+sysfs\s+"/module/dsa_graphics_memory"\s+\(u\s+object_r\s+'
-                     r"dsa_sysfs_shared_memory\b", plat_sepolicy):
-        problems.append("the SELinux policy does not label the graphics memory driver's parameter, so "
-                        "init may not tell the kernel where the host's graphics memory is")
     if GRAPHICS_MEMORY_DEVICE_CONTEXT not in vendor_file_contexts.splitlines():
         problems.append("vendor_file_contexts does not label /dev/dsa_graphics_memory gpu_device, so "
                         "apps may not open it and their host-visible memory is copied through the stream")
     if SYNC_DEVICE_CONTEXT not in vendor_file_contexts.splitlines():
         problems.append("vendor_file_contexts does not label /dev/dsa_sync gpu_device, so apps may not "
                         "open it and every Vulkan fence they export as a sync file fails")
-    if GRAPHICS_MEMORY_PROPERTY_CONTEXT not in vendor_property_contexts.splitlines():
-        problems.append(f"{GRAPHICS_MEMORY_PROPERTY} has no property context, so dsa-channeld cannot say "
-                        "where the host's graphics memory is")
     if vulkan_driver is not None:
         if VULKAN_DRIVER_PAGEMAP_TEXT not in vulkan_driver:
             problems.append("the Vulkan driver cannot open /proc/self/pagemap in an app that is not "
@@ -7121,14 +7095,10 @@ def update_vendor_file_contexts(fc_text, channeld=False, hwcomposer=False, power
         entries.append((r"/vendor/bin/hw/dsa-sensors", SENSORS_CONTEXT))
     if camera:
         entries.append((r"/vendor/bin/hw/dsa-camera", CAMERA_CONTEXT))
-    # The kernel's shared picture memory: the codec HAL alone may open it.
-    entries.append((r"/dev/dsa_video_pictures", VIDEO_PICTURES_DEVICE_CONTEXT))
     # The kernel's shared graphics memory: every GPU user may open it.
     entries.append((r"/dev/dsa_graphics_memory", GRAPHICS_MEMORY_DEVICE_CONTEXT))
     # The kernel's sync device: every GPU user makes its exported fences' sync files there.
     entries.append((r"/dev/dsa_sync", SYNC_DEVICE_CONTEXT))
-    # The kernel's shared print documents: the agent alone may open it.
-    entries.append((r"/dev/dsa_print_documents", PRINT_DOCUMENTS_DEVICE_CONTEXT))
     # The kernel's devices for the host's programs: each for those who may reach that program.
     entries += [(context.split()[0] + " ", context) for context in HOST_PROGRAM_CONTEXTS]
     if dxg:
@@ -7178,12 +7148,6 @@ def update_vendor_property_contexts(text):
         lines.append(HOST_MEMORY_PROPERTY_CONTEXT)
     if not any(line.split()[:1] == [HOST_MEMORY_REAL_PROPERTY] for line in lines):
         lines.append(HOST_MEMORY_REAL_PROPERTY_CONTEXT)
-    if not any(line.split()[:1] == [VIDEO_PICTURES_PROPERTY] for line in lines):
-        lines.append(VIDEO_PICTURES_PROPERTY_CONTEXT)
-    if not any(line.split()[:1] == [GRAPHICS_MEMORY_PROPERTY] for line in lines):
-        lines.append(GRAPHICS_MEMORY_PROPERTY_CONTEXT)
-    if not any(line.split()[:1] == [PRINT_DOCUMENTS_PROPERTY] for line in lines):
-        lines.append(PRINT_DOCUMENTS_PROPERTY_CONTEXT)
     for name, context in {**GAPPS_COMPILE_PROPERTY_CONTEXTS, **APP_MEMORY_PROPERTY_CONTEXTS,
                           **ADB_KEY_PROPERTY_CONTEXTS}.items():
         if not any(line.split()[:1] == [name] for line in lines):

@@ -586,66 +586,6 @@ mod daemon {
     #[cfg(not(target_os = "android"))]
     fn install_host_certificates(_certificates: &dsa_protocol::control::HostCertificates) {}
 
-    /// Has init hand the kernel where the memory the host shares for decoded video pictures is
-    /// (`dsa-memory.rc`): only init may write the driver's parameter.
-    #[cfg(target_os = "android")]
-    fn map_shared_memory(region: &dsa_protocol::control::GuestSharedMemory) {
-        use dsa_guest_channeld::shared_memory::{
-            print_property_value, property_value, GraphicsRegions, GRAPHICS_PROPERTY,
-            PRINT_PROPERTY, PROPERTY,
-        };
-        // The graphics memory comes as two regions, which the kernel takes in one value.
-        if GraphicsRegions::is_graphics(region) {
-            static GRAPHICS: std::sync::Mutex<Option<GraphicsRegions>> =
-                std::sync::Mutex::new(None);
-            let value = GRAPHICS
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .get_or_insert_with(GraphicsRegions::default)
-                .take(region);
-            if let Some(value) = value {
-                match set_property(GRAPHICS_PROPERTY, &value) {
-                    Ok(()) => say!("the host shares graphics memory: {value}"),
-                    Err(why) => {
-                        say!(
-                            "host-visible graphics memory comes through the graphics stream: {why}"
-                        )
-                    }
-                }
-            }
-            return;
-        }
-        if let Some(value) = print_property_value(region) {
-            match set_property(PRINT_PROPERTY, &value) {
-                Ok(()) => say!(
-                    "the host shares {} MiB for print documents at {:#x}",
-                    region.length >> 20,
-                    region.guest_physical_address
-                ),
-                Err(why) => say!("print documents come through the control channel: {why}"),
-            }
-            return;
-        }
-        let Some(value) = property_value(region) else {
-            say!(
-                "the host shares memory named {:?}, which this guest does not use",
-                region.name
-            );
-            return;
-        };
-        match set_property(PROPERTY, &value) {
-            Ok(()) => say!(
-                "the host shares {} MiB for decoded video pictures at {:#x}",
-                region.length >> 20,
-                region.guest_physical_address
-            ),
-            Err(why) => say!("decoded video pictures come through the video port: {why}"),
-        }
-    }
-
-    #[cfg(not(target_os = "android"))]
-    fn map_shared_memory(_region: &dsa_protocol::control::GuestSharedMemory) {}
-
     /// Names, from the package manager's list, the apps that see the computer's memory as the
     /// device's (the Play Store and Google Play services) in `vendor.dsa.host_memory.uids`, and
     /// the apps that see the VM's own size (DSA's agent) in `vendor.dsa.host_memory.real_uids`,
@@ -1015,7 +955,6 @@ mod daemon {
                 .on_power_off(power_off)
                 .on_file_sharing(switch_shares)
                 .on_host_certificates(install_host_certificates)
-                .on_shared_memory(map_shared_memory)
                 .on_arm_translation(Arc::new(ArmTranslation::new(
                     arm_translation::DIR,
                     BootFacts::of_system(|| read_property("ro.product.cpu.abilist")),
