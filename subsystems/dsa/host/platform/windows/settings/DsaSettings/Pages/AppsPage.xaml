@@ -48,7 +48,7 @@
                             IsOpen="{Binding AndroidNotRunning, Mode=OneWay}" />
 
                 <!-- Android's own list of apps, as WSA's "Manage apps" opened it. -->
-                <ui:CardAction Icon="{ui:SymbolIcon AppsList24}" Click="OnManage"
+                <l:SettingCard Icon="{ui:SymbolIcon AppsList24}" Click="OnManage"
                                IsEnabled="{Binding IsIdle, Mode=OneWay}"
                                AutomationProperties.Name="{l:Text AppsManageCard.Title}"
                                AutomationProperties.HelpText="{l:Text AppsManageCard.Description}">
@@ -56,7 +56,7 @@
                         <TextBlock Text="{l:Text AppsManageCard.Title}" Style="{StaticResource CardTitle}" />
                         <TextBlock Text="{l:Text AppsManageCard.Description}" Style="{StaticResource CardDescription}" />
                     </StackPanel>
-                </ui:CardAction>
+                </l:SettingCard>
 
                 <TextBlock Text="{l:Text AppsInstalledHeader.Text}" Style="{StaticResource SectionHeader}" />
                 <!-- Each app's root level is chosen below once root access is on for this PC. -->
