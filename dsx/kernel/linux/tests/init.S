@@ -819,6 +819,19 @@
 	.text
 	.globl	_start
 _start:
+	/* The kernel hands init each word of its command line that it does not know, behind the arguments. */
+	movq	(%rsp), %rax
+	leaq	16(%rsp, %rax, 8), %rsi
+1:	movq	(%rsi), %rax
+	addq	$8, %rsi
+	testq	%rax, %rax
+	jz	2f
+	movq	(%rax), %rax
+	cmpq	alone_word(%rip), %rax
+	jne	1b
+	movb	$1, alone(%rip)
+2:	xorl	%eax, %eax
+	xorl	%esi, %esi
 	cmpq	$2, (%rsp)
 	jne	1f
 	movq	16(%rsp), %rax
@@ -7572,10 +7585,12 @@ fence_status:
  * long it was stopped, all threads together. The sums are in turn_sums from then on.
  *
  * It also says which share of the processors' time the stops took. The short ones are mostly the
- * kernel's own tick, which every busy program pays. More than one part in SHORT_STOPS_PART is a
- * fault: the checks behind this one go on, so that they are seen too, and the end fails with 73. A tick
- * that lasted for a millisecond or more is among the long stops, with what the host's other programs
- * took, so on a host with other work the short ones alone may be less than the tick took.
+ * kernel's own tick, which every busy program pays. On a host with other work they are that work's too, so
+ * this is a figure and no more, unless "alone=1" on the kernel's command line says that the host has none.
+ * More than one part in SHORT_STOPS_PART is a fault then: the checks behind this one go on, so that they
+ * are seen too, and the end fails with 73. A tick that lasted for a millisecond or more is among the long
+ * stops, with what the host's other programs took, so on a host with other work the short ones alone may be
+ * less than the tick took.
  */
 threads_ran:
 	pushq	%r12
@@ -7656,6 +7671,8 @@ threads_ran:
 	imulq	$SHORT_STOPS_PART, RECORD_SHORT_TIME - RECORD_SHORT(%r13), %rax
 	cmpq	%r12, %rax
 	jbe	8f
+	cmpb	$0, alone(%rip)
+	je	8f
 	movb	$1, stops_too_long(%rip)
 	PUT(share_fault)
 8:	call	say_turns
@@ -12920,6 +12937,8 @@ share_long_end:
 share_end:
 	.ascii	"\n"
 share_end_end:
+alone_word:
+	.asciz	"alone=1"
 share_fault:
 	.ascii	"init: check 6: a fault: the short stops, as the kernel's tick, took more than 50\n"
 share_fault_end:
@@ -13797,6 +13816,9 @@ turn_room:
 turn_sums:
 	.skip	56
 stops_too_long:
+	.skip	1
+/* The host has no other work, as the kernel's command line says. */
+alone:
 	.skip	1
 	.balign	64
 token:

@@ -969,7 +969,7 @@ static void time_copies(char *own, word rounds)
 		took[at] = counter() - from;
 		must(call(MUNMAP, (long)pages, (long)(MUCH * PAGE), 0, 0, 0, 0), "munmap");
 	}
-	tell("... to pages that are not there yet", rounds, 200000);
+	tell("1 MiB read (/dev/zero), to pages not there yet", rounds, 200000);
 	say_calls(rounds);
 	call(CLOSE, zero, 0, 0, 0, 0, 0);
 	for (at = 0; at < rounds; at++) {
