@@ -263,7 +263,7 @@ fn is_for_ipv6_alone(socket: RawFd) -> bool {
 
 /// A socket of this process's own to ask the host with. No program this process starts gets it,
 /// which would keep the address.
-fn question(ipv6: bool, how: How) -> io::Result<OwnedFd> {
+pub(crate) fn question(ipv6: bool, how: How) -> io::Result<OwnedFd> {
     let family = if ipv6 { libc::AF_INET6 } else { libc::AF_INET };
     let kind = match how.datagrams {
         true => libc::SOCK_DGRAM,

@@ -91,7 +91,7 @@ pub(super) fn serve(
                 volumes,
                 build.clone(),
                 Arc::clone(&log),
-                connect_service,
+                Arc::new(connect_service),
             )
             .telling(Arc::new(move |changed: &[AppStream]| {
                 let set = (one.lock())
