@@ -1366,6 +1366,38 @@ mod tests {
         });
     }
 
+    /// What work that is over noted on the thread's stack is not there for the next: not for a call, and
+    /// not for a touch.
+    #[test]
+    fn x_fr33_the_kernels_work_begins_without_the_note_of_the_work_before() {
+        let note = (crate::door::REGISTERS_LEN + crate::door::NOTE) as u32;
+        // mov rax, [rdi + note]; mov [rdi + 80], rax; mov qword [rdi + note], 7; ret
+        let mut code = vec![0x48, 0x8B, 0x87];
+        code.extend(note.to_le_bytes());
+        code.extend([0x48, 0x89, 0x47, 0x50, 0x48, 0xC7, 0x87]);
+        code.extend(note.to_le_bytes());
+        code.extend([7, 0, 0, 0, 0xC3]);
+        let noted = (STACK + crate::door::NOTE) as usize;
+        with_door(&code, CALLS, |_, thread, _, data| {
+            let before = thread.frame().unwrap();
+            for _ in 0..2 {
+                thread.set_frame(&before).unwrap();
+                assert_eq!(thread.run().unwrap(), RETURNED);
+                assert_eq!(thread.frame().unwrap()[0], 0);
+                assert_eq!(word(data, noted), 7);
+            }
+        });
+        with_door(&code, TOUCHES, |_, thread, _, data| {
+            for _ in 0..2 {
+                touching(thread);
+                assert!(thread.touches(TOUCHED_AT + 8, true, false).unwrap());
+                assert_eq!(thread.run().unwrap(), Exit::Touched);
+                assert_eq!(thread.frame().unwrap()[0], 0);
+                assert_eq!(word(data, noted), 7);
+            }
+        });
+    }
+
     /// Notes the second argument and the third, and returns.
     fn notes_the_touch() -> Vec<u8> {
         // mov rax, there; mov [rax], rsi; mov [rax + 8], rdx; ret
