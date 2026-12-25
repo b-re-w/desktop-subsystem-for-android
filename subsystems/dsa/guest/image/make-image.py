@@ -4099,6 +4099,19 @@ def direct_mapped_entry(uncompressed_erofs):
 # What dsa-release direct-mapped adds to image.json's "direct_mapped": the host's copy of the
 # system disk, its format, size, SHA-256 and super partition size.
 SYSTEM_DISK_KEYS = {"format": int, "bytes": int, "sha256": str, "super_bytes": int}
+# And the SHA-256 made of the hashes of the disk's pieces, which images made before it lack.
+SYSTEM_DISK_OPTIONAL_KEYS = {"pieces_sha256": str}
+
+
+def is_system_disk(disk):
+    """Whether the host takes `disk` as the description of its copy of the system disk."""
+    if not isinstance(disk, dict) or not set(SYSTEM_DISK_KEYS) <= set(disk):
+        return False
+    kinds = {**SYSTEM_DISK_KEYS, **SYSTEM_DISK_OPTIONAL_KEYS}
+    if any(k not in kinds or not isinstance(v, kinds[k]) for k, v in disk.items()):
+        return False
+    return (all(re.fullmatch(r"[0-9a-fA-F]{64}", v) for k, v in disk.items() if k.endswith("sha256"))
+            and disk["bytes"] % SYSTEM_DISK_ALIGNMENT == 0 and 0 < disk["super_bytes"] < disk["bytes"])
 
 
 def direct_mapped_fstab(text):
@@ -4146,9 +4159,7 @@ def direct_mapped_problems(names, read, entry):
                 f"{DIRECT_MAPPED_FSTAB}, so the host cannot boot the image with its disks mapped"]
     problems = []
     disk = entry.get("system_disk")
-    if disk is not None and (not isinstance(disk, dict) or set(disk) != set(SYSTEM_DISK_KEYS)
-                             or any(not isinstance(disk[k], t) for k, t in SYSTEM_DISK_KEYS.items())
-                             or len(disk["sha256"]) != 64 or disk["bytes"] % SYSTEM_DISK_ALIGNMENT):
+    if disk is not None and not is_system_disk(disk):
         problems.append(f"image.json describes the host's copy of the system disk as {disk!r}, which the "
                         "host cannot check its copy against")
     for directory in FSTAB_DIRS:

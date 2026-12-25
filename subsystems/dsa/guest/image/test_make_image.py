@@ -4351,6 +4351,32 @@ class GuestMemoryTests(unittest.TestCase):
         entry["system_disk"]["bytes"] += 4096
         self.assertEqual(len(make_image.direct_mapped_problems(set(files), files.__getitem__, entry)), 1)
 
+    def test_nfr1_check_image_takes_the_system_disk_as_the_release_tool_writes_it(self):
+        fstab = (Path(make_image.__file__).with_name("fstab.dsa")).read_text()
+        files = {"VENDOR/etc/fstab.dsa": fstab.encode(),
+                 "VENDOR/etc/fstab.dsa_dax": make_image.direct_mapped_fstab(fstab).encode(),
+                 "VENDOR/etc/fstab.dsa_hosted": make_image.hosted_fstab(fstab).encode()}
+        # What dsa-release writes is this structure, each field by its name.
+        source = (Path(make_image.__file__).parents[2] / "host" / "core" / "src" / "direct_mapped_disk"
+                  / "mod.rs").read_text(encoding="utf-8")
+        body = source.split("pub struct SystemDisk {\n", 1)[1].split("\n}\n", 1)[0]
+        fields = dict(re.findall(r"^    pub (\w+): (.+),$", body, re.MULTILINE))
+        optional = {name for name, kind in fields.items() if kind.startswith("Option<")}
+        self.assertEqual(set(make_image.SYSTEM_DISK_KEYS), set(fields) - optional)
+        self.assertEqual(set(make_image.SYSTEM_DISK_OPTIONAL_KEYS), optional)
+        disk = {name: "ab" * 32 if "String" in kind else 1 for name, kind in fields.items()}
+        disk.update(bytes=2304 << 20, super_bytes=2048 << 20)
+
+        def problems(changed):
+            entry = {**make_image.direct_mapped_entry(False), "system_disk": changed}
+            return make_image.direct_mapped_problems(set(files), files.__getitem__, entry)
+
+        self.assertEqual(problems(disk), [])
+        self.assertEqual(problems({k: v for k, v in disk.items() if k not in optional}), [])
+        for wrong in ("ab", "zz" * 32, None, 1):
+            self.assertEqual(len(problems({**disk, "pieces_sha256": wrong})), 1, wrong)
+        self.assertEqual(len(problems({**disk, "another": 1})), 1)
+
     def test_nfr1_check_image_refuses_a_direct_mapped_table_that_still_verifies(self):
         fstab = (Path(make_image.__file__).with_name("fstab.dsa")).read_text().encode()
         files = {"VENDOR/etc/fstab.dsa": fstab, "VENDOR/etc/fstab.dsa_dax": fstab,
