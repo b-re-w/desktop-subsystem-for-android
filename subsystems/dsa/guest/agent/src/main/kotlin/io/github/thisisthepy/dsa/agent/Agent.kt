@@ -297,6 +297,9 @@ class Agent(
     /** User 0's lock, which follows the host's sign-in ([HostLock]). */
     lockSettings: io.github.thisisthepy.dsa.agent.lock.LockCalls =
         io.github.thisisthepy.dsa.agent.lock.LockCalls.NONE,
+    /** When Android has booted, and when the user's storage opens, which that lock keeps shut. */
+    private val userStorage: io.github.thisisthepy.dsa.agent.lock.UserStorage =
+        io.github.thisisthepy.dsa.agent.lock.UserStorage.OPEN,
 ) {
     private val network = NetworkSetup(privateDns, log)
     private val hostConnection = io.github.thisisthepy.dsa.agent.network.HostConnection(deviceNetwork, log)
@@ -850,6 +853,11 @@ class Agent(
             listenToUnhandledKeys()
             listenToOverlays()
             listenToDisplay()
+            try {
+                userStorage.whenBooted { scheduler.post { hostLock.booted() } }
+            } catch (e: Exception) {
+                log.warn("could not hear when Android has booted; the host is asked for Android's lock when it connects only", e)
+            }
             channel.start()
             requestRefresh()
         }
@@ -1162,8 +1170,7 @@ class Agent(
         printer.connected()
         hostCalls.connected()
         // Android's lock follows the host's sign-in, which opens the user's storage at boot.
-        // The host answers on this thread, so the wait for it runs on a thread of its own.
-        Thread({ hostLock.follow() }, "dsa-host-lock").apply { isDaemon = true }.start()
+        hostLock.follow()
         installVerification.connected()
         language.connected()
         networkLocation.connected()
@@ -1238,7 +1245,10 @@ class Agent(
         when (result) {
             is RequestResult.Launched ->
                 log.info(if (result.newWindow) "opened a new window of ${result.packageName}" else "launched ${result.packageName}")
-            is RequestResult.LaunchFailed -> log.warn("could not launch ${result.packageName}: ${result.reason}")
+            is RequestResult.LaunchFailed -> {
+                log.warn("could not launch ${result.packageName}: ${result.reason}")
+                hostLock.appDidNotStart()
+            }
             is RequestResult.ShortcutLaunched -> log.info(
                 if (result.appInstead) {
                     "the shortcut ${result.shortcutId} of ${result.packageName} did not start; launched the app instead"

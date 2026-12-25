@@ -70,6 +70,60 @@ class AgentTest {
     }
 
     @Test
+    fun fr36_the_agent_asks_for_androids_lock_again_when_android_has_booted_or_an_app_does_not_start() {
+        var booted: () -> Unit = {}
+        val storage = object : io.github.thisisthepy.dsa.agent.lock.UserStorage {
+            override fun whenBooted(done: () -> Unit) {
+                booted = done
+            }
+
+            override fun whenOpen(ready: () -> Unit) = Unit
+        }
+        val unlocked = java.util.concurrent.CountDownLatch(1)
+        val locked = object : io.github.thisisthepy.dsa.agent.lock.LockCalls {
+            override fun hasLock() = true
+            override fun set(credential: ByteArray) = false
+            override fun clear(credential: ByteArray) = false
+            override fun unlock(credential: ByteArray): Boolean {
+                unlocked.countDown()
+                return true
+            }
+            override fun attest(credential: ByteArray, operationId: Long): ByteArray? = null
+            override fun enrollFinger(credential: ByteArray) = true
+        }
+        locator.up = daemon
+        Agent(
+            AGENT, tasks, actions, locator, windowing, injector, scheduler, log,
+            lockSettings = locked, userStorage = storage,
+        ).start()
+        scheduler.runDue()
+        fun questions() = daemon.sentMessages().filter { it.hasHostLockRequest() }.map { it.hostLockRequest.requestId }
+        assertEquals(1, questions().size)
+
+        // The first answer was lost on the way.
+        booted()
+        scheduler.runDue()
+        assertEquals(2, questions().size)
+        daemon.deliver(
+            Envelope.newBuilder().setLaunchApp(LaunchApp.newBuilder().setPackageName("org.example.mail")).build().toByteArray(),
+        )
+        scheduler.runDue()
+        assertEquals(3, questions().size)
+
+        // The answer comes on the agent's thread, and Android's lock opens off it.
+        daemon.deliver(
+            Envelope.newBuilder().setHostLock(
+                io.github.thisisthepy.dsa.control.v1.HostLock.newBuilder()
+                    .setRequestId(questions().last())
+                    .setSecured(true)
+                    .setCredential(com.google.protobuf.ByteString.copyFrom(ByteArray(32))),
+            ).build().toByteArray(),
+        )
+        scheduler.runDue()
+        assertTrue(unlocked.await(10, java.util.concurrent.TimeUnit.SECONDS))
+    }
+
+    @Test
     fun fr3_at_boot_the_display_is_freeform_and_running_app_tasks_are_reported() {
         tasks.running = listOf(appTask(1), appTask(2, packageName = AGENT))
 
