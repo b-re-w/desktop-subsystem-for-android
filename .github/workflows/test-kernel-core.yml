@@ -1668,6 +1668,13 @@ jobs:
             tail -n 24 "$RUNNER_TEMP/tests.txt"
             exit 1
           fi
+          # A report of a processor that stands still says what its thread on the host is with.
+          if ! grep -a "hosted_doing: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "the host does not say what a processor's thread is with" >&2
+            grep -a "hosted_doing" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
           # A page table that became empty goes back while its process runs.
           if ! grep -a "hosted_table: PASSED" "$RUNNER_TEMP/tests.txt"; then
             echo "an empty page table stayed, or its memory did not go back" >&2

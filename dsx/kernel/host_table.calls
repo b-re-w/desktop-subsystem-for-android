@@ -854,3 +854,7 @@ call file_skip(open: u64, from: u64, at: u64, length: u64) -> i64
 /// at `queues`. How many; those left over come with the next call. The host sets HOSTED_IRQ_QUEUE in
 /// the first processor's word when there are any.
 call queues_free(queues: words_out, capacity: u64) -> u64
+/// Writes at `text` what the host's thread of `processor` is with and which interrupts wait for it, in
+/// words, for a report of a processor that does not take them. How many bytes, `capacity` at most. It
+/// waits for nothing that processor may hold.
+call processor_doing(processor: u64, text: text_out, capacity: u64) -> u64
