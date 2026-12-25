@@ -8405,8 +8405,27 @@ class Arm64GuestTests(unittest.TestCase):
             self.assertIn("--arch ${{ matrix.arch }}", text, name)
             self.assertIn("fetch.sh ${{ matrix.android }} ${{ matrix.arch }}", text, name)
         release = (workflows / "release-image.yml").read_text()
-        self.assertIn("name: kernel-arm64", release)
         self.assertIn("images-arm64.json", release)
+        # The kernel comes with each package: the release builds one for arm64, and one for a Mac,
+        # and the installer and the packages for arm64 take that one and carry it.
+        jobs = {}
+        for line in release[release.index("\njobs:\n"):].splitlines():
+            if named := re.fullmatch(r"  ([a-z0-9-]+):", line):
+                body = jobs.setdefault(named[1], [])
+            elif jobs and not line.lstrip().startswith("#"):
+                body.append(line.strip())
+        kernels = [line for line in jobs["hosted-kernel"] if line.startswith("- { name:")]
+        self.assertTrue(any("{ name: arm64, arch: arm64," in line for line in kernels), kernels)
+        self.assertTrue(any("{ name: arm64-macos, arch: arm64, host: macos," in line for line in kernels), kernels)
+        self.assertIn("name: hosted-kernel-${{ matrix.name }}", jobs["hosted-kernel"])
+        for job, artifact, carried in [
+                ("installer-arm64", "hosted-kernel-arm64", "-Kernel $env:KERNEL -GfxstreamBackend $env:GFXSTREAM_LIB_DIR"),
+                ("macos-package", "hosted-kernel-arm64-macos", "kernel: .scratch/hosted-kernel/vmlinux"),
+                ("linux-packages", "hosted-kernel-${{ matrix.image_arch }}",
+                 "hosted-kernel: .scratch/hosted-kernel/vmlinux")]:
+            self.assertIn(f"name: {artifact}", jobs[job], job)
+            self.assertIn(carried, jobs[job], job)
+        self.assertTrue(any('"image_arch":"arm64"' in line for line in jobs["channel"]), "no Linux package for arm64")
 
 
 class ArmTranslationImageTests(unittest.TestCase):
