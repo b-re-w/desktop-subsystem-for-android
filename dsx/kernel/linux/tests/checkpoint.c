@@ -101,6 +101,9 @@ typedef unsigned int half;
 #define ONCE_TOUCHED 1		/* MLOCK_ONFAULT */
 #define SIGBUS 7
 #define SIGKILL 9
+#define SIGSTOP 19
+/* Has a wait tell of a process that stopped as well (WUNTRACED). */
+#define OR_STOPPED 2
 #define SIGCHLD 17
 
 #if defined(__x86_64__)
@@ -3077,12 +3080,20 @@ static void have_all(long file, int go, int ready, int how)
 		call(READ, never[0], (long)&done, 1, 0, 0, 0);
 }
 
-/* Has the host end `process`. Nothing in the kernel is told: see calls_test.c. */
+/*
+ * Has the host end `process`, a child of this one. Nothing in the kernel is told: see calls_test.c. The child is
+ * stopped by then. One that still ran its own code would have the kernel hear of the end at once, let go of all it
+ * mapped, and drop the pages of its files from the cache while whoever calls this looks at them.
+ */
 static void end_on_host(long calls, long process)
 {
 	char what[24] = "e";
 	word length = 1;
+	int status;
 
+	MUST(call(KILL, process, SIGSTOP, 0, 0, 0, 0));
+	CHECK(call(WAIT, process, (long)&status, OR_STOPPED, 0, 0, 0) == process);
+	CHECK(status == (SIGSTOP << 8 | 0x7f));
 	put_number(what + 1, (word)process);
 	while (what[length])
 		length++;
