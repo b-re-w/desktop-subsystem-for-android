@@ -50,6 +50,9 @@ pub enum Reg {
     FsBase,
     /// The base address of GS.
     GsBase,
+    /// The base address `swapgs` puts in GS, and takes the other for: the process's own while a
+    /// thread is in the kernel's code of its compartment.
+    KernelGsBase,
     /// Which parts of the extended state the processor keeps: XCR0.
     Xcr0,
     /// The addresses of the four breakpoints the processor watches for.
@@ -338,6 +341,8 @@ pub(crate) enum Left {
     Exception {
         vector: u8,
         at: u64,
+        /// Whether the code was in ring 0.
+        ring0: bool,
         instruction: [u8; 2],
         code: u32,
         address: u64,

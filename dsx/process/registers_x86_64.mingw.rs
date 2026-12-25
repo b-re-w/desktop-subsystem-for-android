@@ -97,6 +97,9 @@ pub(crate) fn request(thread: &Thread, exit: Exit) -> Result<Request, Box<dyn st
         },
         Exit::Fault { vector } => Request::Fault { vector },
         Exit::Stopped => Request::Stopped,
+        exit @ (Exit::Outside | Exit::KernelMemory { .. } | Exit::KernelFault { .. }) => {
+            return Err(format!("no kernel's code runs in this compartment: {exit:?}").into())
+        }
         Exit::Broken { reason } => {
             return Err(format!("the hypervisor cannot run the thread (reason {reason})").into())
         }

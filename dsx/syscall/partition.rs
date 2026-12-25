@@ -522,6 +522,15 @@ impl<H: Hypervisor> Compartment<H> {
         }
     }
 
+    /// Where the regions are that are attached at `from` or behind it, in order, and how long each
+    /// is.
+    #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
+    pub fn attached_from(&self, from: u64) -> Vec<(u64, u64)> {
+        let regions = self.regions();
+        let regions = regions.range(from..);
+        regions.map(|(&at, region)| (at, region.len)).collect()
+    }
+
     /// Attaches the `len` bytes at `at` of `memory` at `guest`. What was attached there is not
     /// any more; a thread may reach it until [`Compartment::settle`].
     ///

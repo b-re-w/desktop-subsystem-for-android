@@ -10,12 +10,15 @@
 //! This is the compartment of x86-64 processors. What it attaches and how its threads take
 //! turns is the same on every processor ([`crate::partition`]).
 
+use crate::door::{self, Door, Doorway, Slot};
 use crate::extended::{self, Layout};
+use crate::inside::{self, Cost, Inside, Kernel, PIECE};
 pub use crate::partition::Error;
 use crate::partition::{Hypervisor, Ways};
 use crate::x86_64::{self, Left, Reg, Value, X64};
 pub use dsx_memory::{Access, Memory};
-use std::sync::{MutexGuard, OnceLock};
+use std::collections::{btree_map::Entry, BTreeMap};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 
 #[cfg(windows)]
 #[path = "compartment.mingw.rs"]
@@ -53,6 +56,16 @@ pub enum SyscallTrap {
     /// The instruction is left undefined, and the invalid opcode exception it raises leaves the
     /// compartment. The host steps over the instruction itself.
     Undefined,
+    /// As [`SyscallTrap::Target`], in a compartment with a place for the guest's kernel
+    /// ([`Compartment::resting_with`]): a thread there may be in the kernel's page tables.
+    Inside,
+}
+
+impl SyscallTrap {
+    /// Whether the processor takes the instruction, and enters ring 0.
+    fn enters(self) -> bool {
+        self != SyscallTrap::Undefined
+    }
 }
 
 /// Why a thread left its compartment.
@@ -74,6 +87,16 @@ pub enum Exit {
     Fault { vector: u8 },
     /// The host asked the thread to stop running, with [`Compartment::stop`].
     Stopped,
+    /// The kernel's code in the compartment left it in the middle of its work, by
+    /// [`Doorway::out`]: all that is left to do is in the kernel's memory. The thread's processor
+    /// has nothing more of it.
+    Outside,
+    /// The kernel's code reached for its memory from byte `from` on, and that piece
+    /// ([`inside::PIECE`]) is not attached. Once it is, the thread goes on by being run again.
+    KernelMemory { from: u64 },
+    /// The processor raised an exception in the kernel's code. The registers it had are
+    /// [`Thread::kernel_registers`].
+    KernelFault { vector: u8, code: u32, address: u64 },
     /// The compartment cannot run any further, for a reason the host's hypervisor gives as its
     /// own code: the processor's state is not one it can run, or the code did something a
     /// compartment has no answer to.
@@ -96,7 +119,20 @@ pub struct Compartment {
     // A thread's extended state with nothing in it, as the hypervisor lays it out: the same for
     // every thread. Its header has the parts the hypervisor keeps.
     blank: OnceLock<Vec<u8>>,
+    // Where the guest's kernel is, in a compartment that has a place for it.
+    inside: Option<Inside>,
+    // Its page tables. The hypervisor has them for as long as the compartment exists.
+    _kernel_tables: Option<Pages>,
+    // The slots of its threads, a page for as many as one holds, made when the first of them
+    // needs it.
+    slots: Mutex<BTreeMap<usize, Pages>>,
 }
+
+/// What attaching the kernel's memory fails with when the compartment has no place for it.
+const NO_PLACE: Error = Error {
+    call: "attaching the kernel's memory where it has no place",
+    code: 0,
+};
 
 impl Compartment {
     /// Whether this computer can make compartments at all: its hypervisor is on and gives
@@ -111,17 +147,35 @@ impl Compartment {
     /// of its own. Windows refuses memory for a second one in the same process (measured on
     /// Windows 11 build 26300: the first attach fails with 0xC0370008).
     pub fn new(trap: SyscallTrap) -> Result<Self, Error> {
-        Self::around(HostCompartment::new(trap, Ways::new(end()))?, trap)
+        Self::around(HostCompartment::new(trap, Ways::new(end()))?, trap, None)
     }
 
     /// As [`Compartment::new`], with the hypervisor's partition made only when a thread first
     /// needs it ([`Compartment::awake`]). Making one takes the host milliseconds, which another
     /// thread can spend while this one does what needs no partition.
     pub fn resting(trap: SyscallTrap) -> Result<Self, Error> {
-        Self::around(HostCompartment::resting(trap, Ways::new(end())), trap)
+        let host = HostCompartment::resting(trap, Ways::new(end()));
+        Self::around(host, trap, None)
     }
 
-    fn around(host: HostCompartment, trap: SyscallTrap) -> Result<Self, Error> {
+    /// A compartment that rests ([`Compartment::resting`]), with a place in it for the memory of
+    /// the guest's kernel and the page tables that lead there. None of that memory is attached yet, and the process's code
+    /// never reaches any of it. `None` where the processor has too few addresses for both: the
+    /// kernel's code then runs in the kernel's process alone.
+    pub fn resting_with(kernel: Kernel) -> Result<Option<Self>, Error> {
+        let Some(inside) = Inside::new(kernel, end()) else {
+            return Ok(None);
+        };
+        let trap = SyscallTrap::Inside;
+        let host = HostCompartment::resting(trap, Ways::new(inside.at()));
+        Self::around(host, trap, Some(inside)).map(Some)
+    }
+
+    fn around(
+        host: HostCompartment,
+        trap: SyscallTrap,
+        inside: Option<Inside>,
+    ) -> Result<Self, Error> {
         // SAFETY: the fixed pages live as long as `tables`, which the drop order of the fields
         // releases after the compartment.
         unsafe {
@@ -131,12 +185,93 @@ impl Compartment {
             let at = x86_64::ENTRY_PAGE;
             host.attach(at, tables.fixed(at), x86_64::PAGE as usize, false)?;
         }
+        let kernel_tables = match &inside {
+            Some(inside) => {
+                let bytes = inside.tables();
+                let mut pages = Pages::new(bytes.len());
+                pages.bytes_mut().copy_from_slice(&bytes);
+                // SAFETY: the compartment keeps the pages for longer than its host's part.
+                unsafe { host.attach(inside::TOP, pages.start, pages.len(), true)? };
+                let tables = &mut host.ways().tables;
+                let (at, code) = door::instructions();
+                let entry = Inside::slots_entry(bytes.len()).to_le_bytes();
+                for (to, what) in [
+                    (x86_64::ENTRY_PAGE + at as u64, code),
+                    (x86_64::RING0_TABLE + 8, &entry[..]),
+                ] {
+                    // SAFETY: both are within the fixed pages, which no thread uses yet.
+                    unsafe { tables.fixed(to).copy_from(what.as_ptr(), what.len()) };
+                }
+                Some(pages)
+            }
+            None => None,
+        };
         Ok(Compartment {
             host,
             trap,
             layout: Layout::of_this_processor(),
             blank: OnceLock::new(),
+            inside,
+            _kernel_tables: kernel_tables,
+            slots: Mutex::default(),
         })
+    }
+
+    /// Attaches `len` bytes at `memory` as the kernel's own from byte `from` of its memory on, in
+    /// whole pieces ([`inside::PIECE`]). They are the pages the kernel's process has, not a copy.
+    /// What holds code or read-only data is given for reading alone.
+    ///
+    /// # Safety
+    /// `memory` stays valid until it is detached ([`Compartment::detach_kernel`]) or the
+    /// compartment is dropped. Code in the compartment reads and writes it at any time meanwhile.
+    pub unsafe fn attach_kernel(
+        &self,
+        from: u64,
+        memory: *mut u8,
+        len: usize,
+    ) -> Result<(), Error> {
+        let inside = self.inside.as_ref().ok_or(NO_PLACE)?;
+        let at = inside.place(from, len as u64).ok_or(NO_PLACE)?;
+        let write = !inside.is_constant(from, len as u64);
+        // SAFETY: the caller's contract is this method's own.
+        unsafe { self.host.attach(at, memory, len, write) }
+    }
+
+    /// Takes away what one [`Compartment::attach_kernel`] attached from byte `from` on.
+    pub fn detach_kernel(&self, from: u64, len: usize) -> Result<(), Error> {
+        let inside = self.inside.as_ref().ok_or(NO_PLACE)?;
+        let at = inside.place(from, len as u64).ok_or(NO_PLACE)?;
+        self.host.detach(at, len as u64)
+    }
+
+    /// What the kernel's memory costs this compartment now. `None` without a kernel inside.
+    pub fn kernel_cost(&self) -> Option<Cost> {
+        let inside = self.inside.as_ref()?;
+        Some(inside.cost(self.host.attached_from(inside.at()).into_iter()))
+    }
+
+    /// Whether the kernel's memory has its place at `at` of the compartment.
+    fn is_kernels(&self, at: u64) -> bool {
+        (self.inside.as_ref()).is_some_and(|inside| inside.has(at))
+    }
+
+    /// The slot of the thread in `place`.
+    fn slot(&self, place: usize) -> Result<*mut Slot, Error> {
+        let mut slots = self.slots.lock().unwrap_or_else(|held| held.into_inner());
+        let page = place / door::SLOTS_IN_PAGE;
+        let pages = match slots.entry(page) {
+            Entry::Occupied(there) => there.into_mut(),
+            Entry::Vacant(room) => {
+                let pages = Pages::new(x86_64::PAGE as usize);
+                let at = door::SLOTS + page as u64 * x86_64::PAGE;
+                // SAFETY: the compartment keeps the page for longer than its host's part.
+                unsafe { self.host.attach(at, pages.start, pages.len(), true)? };
+                room.insert(pages)
+            }
+        };
+        let slot = pages.start.cast::<Slot>();
+        // SAFETY: the page holds that many slots.
+        Ok(unsafe { slot.add(place % door::SLOTS_IN_PAGE) })
     }
 
     /// Attaches `len` bytes of host memory at `guest`, for the code to use as `access` says.
@@ -285,6 +420,7 @@ impl Compartment {
             in_target: false,
             stop_owed: false,
             debug_status: 0,
+            slot: None,
         };
         thread.begin(entry, stack)?;
         Ok(thread)
@@ -336,6 +472,9 @@ pub struct Thread<'a> {
     stop_owed: bool,
     // What the processor said of the thread's last debug exception, as the bits of DR6.
     debug_status: u64,
+    // Its slot, once its calls go to the kernel's code in the compartment. The page it is in lives
+    // as long as the compartment, and code in the compartment writes to it too.
+    slot: Option<*mut Slot>,
 }
 
 impl Thread<'_> {
@@ -363,12 +502,7 @@ impl Thread<'_> {
                 extended::described(blank)
             );
         })?;
-        let start = x86_64::user_start(
-            entry,
-            stack,
-            self.trap == SyscallTrap::Target,
-            self.features,
-        );
+        let start = x86_64::user_start(entry, stack, self.trap.enters(), self.features);
         // No breakpoint either: whatever the processor held is another thread's.
         let cleared: Vec<(Reg, Value)> = x86_64::FRAME
             .iter()
@@ -384,7 +518,167 @@ impl Thread<'_> {
             })
             .collect();
         self.set(&start)?;
-        self.set(&cleared)
+        self.set(&cleared)?;
+        self.arm()
+    }
+
+    /// From here on a `syscall` of the thread's code enters the kernel's own code in the
+    /// compartment, as `door` says, and does not leave the compartment. The thread is in its own
+    /// code. Everything `door` names is in the kernel's memory.
+    ///
+    /// Panics when the kernel has no place in the compartment, or when the stack is not aligned as
+    /// its functions need.
+    pub fn open(&mut self, door: Door) -> Result<(), Error> {
+        assert!(self.compartment.inside.is_some(), "a kernel is inside");
+        assert_eq!(door.stack % 16, 8, "the kernel's functions need it");
+        let slot = self.compartment.slot(self.place())?;
+        let filled = Slot {
+            kernel_tables: inside::TOP,
+            user_tables: x86_64::TOP_TABLE,
+            stack: door.stack,
+            state: door.state,
+            enter: door.enter,
+            ..Slot::default()
+        };
+        // SAFETY: the slot is this thread's alone, and its code does not run.
+        unsafe { slot.write_volatile(filled) };
+        self.slot = Some(slot);
+        self.arm()
+    }
+
+    /// Gives the processor what the way into the kernel needs, if the thread has one.
+    fn arm(&self) -> Result<(), Error> {
+        if self.slot.is_none() {
+            return Ok(());
+        }
+        let cr4 = self.get(&[Reg::Cr4])?[0] | door::guards();
+        self.set(&[
+            (Reg::Lstar, Value::Word(Doorway::get().begin)),
+            (Reg::Sfmask, Value::Word(door::FLAGS_OFF)),
+            (Reg::Cr4, Value::Word(cr4)),
+            (Reg::KernelGsBase, Value::Word(self.slot_address())),
+        ])
+    }
+
+    /// Where the thread's slot is for ring 0.
+    fn slot_address(&self) -> u64 {
+        door::SLOTS_BASE + self.place() as u64 * door::SLOT
+    }
+
+    /// The registers the kernel's code had when it left the compartment for
+    /// [`Exit::KernelFault`], as the first words of what [`Doorway::out`] writes: in the order of
+    /// [`x86_64::FRAME`] up to the flags.
+    pub fn kernel_registers(&self) -> Result<Vec<u64>, Error> {
+        self.get(&x86_64::FRAME[..=x86_64::FRAME_RFLAGS])
+    }
+
+    /// As [`Thread::run`], for a thread whose calls go to the kernel's code in the compartment.
+    ///
+    /// A stop never ends the kernel's code in its middle: the thread is told in its slot, and leaves
+    /// where its own code would go on.
+    fn run_inside(&mut self, slot: *mut Slot) -> Result<Exit, Error> {
+        let way = Doorway::get();
+        // SAFETY: the slot is there as long as the compartment. The thread's code does not run
+        // while this looks.
+        let asked = unsafe { &raw mut (*slot).asked };
+        // SAFETY: as above.
+        let took_stop = || unsafe {
+            let was = asked.read_volatile() != 0;
+            asked.write_volatile(0);
+            was
+        };
+        loop {
+            match self.run_code()? {
+                Left::Halted { at } if at == way.left => {
+                    self.finish_leaving(slot)?;
+                    if took_stop() {
+                        return Ok(Exit::Stopped);
+                    }
+                }
+                Left::Halted { at } if at == way.gone => {
+                    self.stop_owed = took_stop();
+                    return Ok(Exit::Outside);
+                }
+                Left::Stopped { at } => {
+                    let table = self.get(&[Reg::Cr3])?[0];
+                    if at < x86_64::RING0_BASE && table != inside::TOP {
+                        return Ok(Exit::Stopped);
+                    }
+                    if at == way.last {
+                        // What `sysretq` would have done.
+                        let frame = self.get(&[Reg::Rcx, Reg::R11])?;
+                        self.set(&[
+                            (Reg::Rip, Value::Word(frame[0])),
+                            (Reg::Rflags, Value::Word(frame[1])),
+                        ])?;
+                        self.to_user_segments()?;
+                        return Ok(Exit::Stopped);
+                    }
+                    // SAFETY: as above.
+                    unsafe { asked.write_volatile(1) };
+                    if way.is_leaving(at) {
+                        // It may be past where it looks for that.
+                        // SAFETY: as above.
+                        let stack = unsafe { (&raw const (*slot).stack).read_volatile() };
+                        self.set(&[
+                            (Reg::Rip, Value::Word(way.leave)),
+                            (Reg::Rsp, Value::Word(stack - door::REGISTERS_LEN)),
+                            (Reg::Cr3, Value::Word(inside::TOP)),
+                        ])?;
+                    }
+                }
+                Left::Exception {
+                    vector,
+                    ring0: true,
+                    code,
+                    address,
+                    ..
+                } => {
+                    return Ok(Exit::KernelFault {
+                        vector,
+                        code,
+                        address,
+                    })
+                }
+                Left::Memory { at, .. } if self.compartment.is_kernels(at) => {
+                    let inside = self
+                        .compartment
+                        .inside
+                        .as_ref()
+                        .expect("it is the kernel's");
+                    let from = at - inside.at();
+                    return Ok(Exit::KernelMemory {
+                        from: from - from % PIECE,
+                    });
+                }
+                left => return self.told(left),
+            }
+        }
+    }
+
+    /// Takes the thread back to its own code as the way out of the kernel's left it in its slot.
+    fn finish_leaving(&mut self, slot: *mut Slot) -> Result<(), Error> {
+        // SAFETY: the slot is there as long as the compartment, and the code does not run.
+        let slot = unsafe { slot.read_volatile() };
+        let own = self.get(&[Reg::KernelGsBase])?[0];
+        self.set(&[
+            (Reg::Rip, Value::Word(slot.ip)),
+            (Reg::Rflags, Value::Word(slot.flags)),
+            (Reg::Rsp, Value::Word(slot.sp)),
+            (Reg::Cr3, Value::Word(x86_64::TOP_TABLE)),
+            (Reg::GsBase, Value::Word(own)),
+            (Reg::KernelGsBase, Value::Word(self.slot_address())),
+        ])?;
+        self.to_user_segments()
+    }
+
+    /// Has the thread in ring 3.
+    fn to_user_segments(&self) -> Result<(), Error> {
+        let segments: Vec<_> = x86_64::user_start(0, 0, self.trap.enters(), self.features)
+            .into_iter()
+            .filter(|(register, _)| matches!(register, Reg::Cs | Reg::Ss))
+            .collect();
+        self.set(&segments)
     }
 
     /// The code asked its kernel for the time. A program does that while the processor says nothing
@@ -411,10 +705,17 @@ impl Thread<'_> {
             return Ok(Exit::Stopped);
         }
         self.in_target = false;
-        match self.run_code()? {
-            Left::Halted { at }
-                if self.trap == SyscallTrap::Target && at == x86_64::SYSCALL_RETURN =>
-            {
+        if let Some(slot) = self.slot {
+            return self.run_inside(slot);
+        }
+        let left = self.run_code()?;
+        self.told(left)
+    }
+
+    /// What `left` is for the thread's kernel.
+    fn told(&mut self, left: Left) -> Result<Exit, Error> {
+        match left {
+            Left::Halted { at } if self.trap.enters() && at == x86_64::SYSCALL_RETURN => {
                 self.in_target = true;
                 Ok(Exit::Syscall)
             }
@@ -477,15 +778,11 @@ impl Thread<'_> {
                 Ok(Exit::Fault { vector: 1 })
             }
             Left::Exception { vector, .. } => Ok(Exit::Fault { vector }),
-            Left::Stopped { at }
-                if self.trap == SyscallTrap::Target && at == x86_64::SYSCALL_RETURN =>
-            {
+            Left::Stopped { at } if self.trap.enters() && at == x86_64::SYSCALL_RETURN => {
                 self.in_target = true;
                 Ok(Exit::Stopped)
             }
-            Left::Stopped { at }
-                if self.trap == SyscallTrap::Target && at == x86_64::SYSCALL_ENTRY =>
-            {
+            Left::Stopped { at } if self.trap.enters() && at == x86_64::SYSCALL_ENTRY => {
                 // What the `hlt` would have done: the thread stands behind it.
                 self.set(&[(Reg::Rip, Value::Word(x86_64::SYSCALL_RETURN))])?;
                 self.in_target = true;
@@ -508,7 +805,9 @@ impl Thread<'_> {
         let mut hid = false;
         let left = loop {
             match self.host.run() {
-                Ok(Left::Memory { at, .. }) if at >= x86_64::TABLES_END => {
+                Ok(Left::Memory { at, .. })
+                    if at >= x86_64::TABLES_END && !self.compartment.is_kernels(at) =>
+                {
                     let mut ways = self.compartment.ways();
                     let hidden = ways.tables.hide(at);
                     ways.hidden.extend(hidden);
@@ -657,10 +956,15 @@ impl Thread<'_> {
             .collect();
         // The thread may stand in the target, in ring 0: the user selectors take it out.
         registers.extend(
-            x86_64::user_start(0, 0, self.trap == SyscallTrap::Target, self.features)
+            x86_64::user_start(0, 0, self.trap.enters(), self.features)
                 .into_iter()
                 .filter(|(register, _)| matches!(register, Reg::Cs | Reg::Ss)),
         );
+        if self.slot.is_some() {
+            // It may stand in the kernel's code, in its page tables and with its GS.
+            registers.push((Reg::Cr3, Value::Word(x86_64::TOP_TABLE)));
+            registers.push((Reg::KernelGsBase, Value::Word(self.slot_address())));
+        }
         self.set(&registers)?;
         self.in_target = false;
         Ok(())
