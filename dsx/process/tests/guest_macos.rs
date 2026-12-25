@@ -184,6 +184,10 @@ fn fr48_a_guest_process_on_a_mac_has_4096_byte_pages_and_runs_4_kib_aligned_code
     let told = String::from_utf8_lossy(&told);
     println!("{said}\n{told}\nthe kernel's process ended: {status:?}");
     assert!(
+        !told.contains("hosted: a processor stands still:"),
+        "a processor of the kernel stood still"
+    );
+    assert!(
         said.contains("Run /init as init process"),
         "the kernel did not start its first program"
     );

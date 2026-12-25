@@ -19,7 +19,7 @@
 //! for as long as it uses the memory: the pipe's end is its word that it let go of it, and comes
 //! too when the program ends in any way.
 
-use super::{Carrier, Keeper, Link, Loan, Presence, Program};
+use super::{Carrier, Keeper, Link, Loan, PipeEnd, Presence, Program};
 use std::cell::UnsafeCell;
 use std::ffi::c_void;
 use std::io;
@@ -81,10 +81,11 @@ pub(super) fn carry(link: &Arc<Link>, program: &Program, _: Option<&Returns>) {
     }
 }
 
-/// What carries a connection over `pipe`, which it closes.
-pub(super) fn over(pipe: usize) -> io::Result<Box<dyn Carrier>> {
+/// What carries a connection over `pipe`, which it closes. A pipe of Windows goes both ways, so its
+/// end is one handle.
+pub(super) fn over(pipe: PipeEnd) -> io::Result<Box<dyn Carrier>> {
     // SAFETY: the caller gives the pipe away, which was opened to be used so.
-    let pipe = unsafe { Busy::new(pipe as HANDLE, close_pipe) }?;
+    let pipe = unsafe { Busy::new(pipe.reads as HANDLE, close_pipe) }?;
     Ok(Box::new(Over(pipe)))
 }
 

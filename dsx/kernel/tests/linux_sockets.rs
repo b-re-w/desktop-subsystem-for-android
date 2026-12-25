@@ -398,6 +398,38 @@ fn fr49_a_connection_nobody_answers_says_why() {
     guest.links.close(held);
 }
 
+/// As when a server is started again.
+#[test]
+fn fr49_a_port_is_taken_again_while_its_connections_last_and_not_from_the_hosts_programs() {
+    let guest = Guest::new(&[]);
+    let mut at = (Ipv4Addr::UNSPECIFIED, 0).into();
+    let mut connections = Vec::new();
+    for _ in 0..2 {
+        let place = guest.links.bind(socket(false), at, false).unwrap();
+        at = guest.links.here(place).unwrap();
+        guest.links.listen(place, None, 8).unwrap();
+        let other = TcpStream::connect((Ipv4Addr::LOCALHOST, at.port())).unwrap();
+        let mut accepted = None;
+        guest.until(|| {
+            accepted = guest.links.accept(place, None).ok();
+            accepted.is_some()
+        });
+        connections.push((accepted.unwrap().0, other));
+        guest.links.close(place);
+    }
+    for (link, _other) in connections {
+        guest.links.close(link);
+    }
+    // One socket for every address is refused beside a program at localhost. What the guest gets
+    // instead is in `apart.rs`.
+    let host = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let taken = (Ipv4Addr::UNSPECIFIED, host.local_addr().unwrap().port()).into();
+    assert_eq!(
+        guest.links.bind(socket(false), taken, false),
+        Err(libc::EADDRINUSE)
+    );
+}
+
 #[test]
 fn fr49_others_connect_to_a_place_where_the_guest_listens() {
     let guest = Guest::new(&[]);

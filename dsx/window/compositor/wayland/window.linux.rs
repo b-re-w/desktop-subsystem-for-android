@@ -30,7 +30,7 @@ use crate::compositor::drawn_title_bar::{
 };
 use crate::compositor::task_frames::Frame;
 use crate::compositor::text::Text;
-use crate::compositor::toplevel::{Reported, States, Toplevel};
+use crate::compositor::toplevel::{FrameLayout, Reported, States, Toplevel};
 use crate::input::text_input_v3::TextInputV3;
 
 /// How many buffers a window cycles through, so it can draw while the desktop reads one.
@@ -76,6 +76,8 @@ pub struct Window {
     pub(crate) viewport: Option<wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport>,
     /// The title bar's buttons over a GPU frame, which the CPU cannot draw into.
     pub(crate) caption_layer: Option<super::gpu::CaptionLayer>,
+    /// The frame over the window's fill, while a GPU frame does not cover the window.
+    pub(crate) frame_layer: Option<super::gpu::FrameLayer>,
     /// The GPU frame shown last, drawn again when the title bar changes.
     pub(crate) last_gpu: Option<(u32, crate::compositor::task_frames::GpuFrame)>,
     /// Where the GPU frames changed since the window last committed one (`frame_damage`).
@@ -227,6 +229,7 @@ impl State {
                 dpi_told: false,
                 viewport: None,
                 caption_layer: None,
+                frame_layer: None,
                 last_gpu: None,
                 damage: crate::compositor::frame_damage::FrameDamage::new(),
                 vsync: crate::compositor::host_vsync::PhaseWatch::new(),
@@ -305,6 +308,17 @@ impl State {
                     if window.last.is_none() {
                         window.model.frame_shown((*width, *height));
                     }
+                }
+                // The task keeps its size though its window was restored to another: the window
+                // stops waiting for a frame of that.
+                let restoring = |window: &Window| {
+                    window.model.restoring() && window.model.shown != (*width, *height)
+                };
+                if self.windows.get(task_id).is_some_and(restoring) {
+                    if let Some(window) = self.windows.get_mut(task_id) {
+                        window.model.let_go();
+                    }
+                    self.redraw(*task_id);
                 }
             }
             WindowChange::Turn {
@@ -536,6 +550,9 @@ impl State {
             if let Some(layer) = window.caption_layer {
                 layer.destroy();
             }
+            if let Some(layer) = window.frame_layer {
+                layer.destroy();
+            }
             if let Some(decoration) = &window.decoration {
                 decoration.destroy();
             }
@@ -574,7 +591,7 @@ impl State {
         let qh = self.qh.clone();
         if let Some(window) = self.windows.get_mut(&task_id) {
             window.waiting = Some(frame);
-            window.draw(&shm, &qh, self.text.as_ref());
+            window.draw(&shm, &qh, self.text.as_ref(), self.dark);
         }
         // The key map's overlay follows the window's size and scale.
         self.key_map_follow_window(task_id);
@@ -605,7 +622,7 @@ impl State {
             if window.waiting.is_none() {
                 window.waiting = window.last.clone();
             }
-            window.draw(&shm, &qh, self.text.as_ref());
+            window.draw(&shm, &qh, self.text.as_ref(), self.dark);
         }
     }
 
@@ -615,7 +632,7 @@ impl State {
         let qh = self.qh.clone();
         for window in self.windows.values_mut() {
             if window.waiting.is_some() {
-                window.draw(&shm, &qh, self.text.as_ref());
+                window.draw(&shm, &qh, self.text.as_ref(), self.dark);
             }
         }
     }
@@ -633,7 +650,7 @@ impl Window {
     fn limits(&self) {
         let model = &self.model;
         if !model.resizable && model.mode.effective() == WindowMode::Normal {
-            let (width, height) = model.to_logical(model.shown);
+            let (width, height) = model.to_logical(model.fixed_size());
             self.toplevel.set_min_size(width, height);
             self.toplevel.set_max_size(width, height);
             return;
@@ -697,6 +714,11 @@ impl Window {
         self.surface.commit();
         self.configured = false;
         self.buffers.clear();
+        self.model.unmapped();
+        // Its toplevel shows nothing of the frames until it comes back.
+        if let Some(layer) = self.frame_layer.take() {
+            layer.destroy();
+        }
     }
 
     /// Puts the toplevel back: a commit with no buffer asks for a new first configure.
@@ -824,6 +846,7 @@ impl Window {
         shm: &wayland_client::protocol::wl_shm::WlShm,
         qh: &QueueHandle<State>,
         text: Option<&Text>,
+        dark: bool,
     ) {
         if !self.is_configured() {
             return;
@@ -833,6 +856,9 @@ impl Window {
         }
         self.last_gpu = None;
         if let Some(layer) = &mut self.caption_layer {
+            layer.hide();
+        }
+        if let Some(layer) = &mut self.frame_layer {
             layer.hide();
         }
         if let Some(viewport) = &self.viewport {
@@ -850,10 +876,32 @@ impl Window {
         // A task that keeps its density on a monitor of another scale is drawn at the
         // window's scale; a blank is the window's size already.
         let scale = self.model.frame_scale;
-        let mut shown = if blank || scale == (1, 1) {
+        let task = (frame.width, frame.height);
+        let mut shown = if blank {
             frame.clone()
+        } else if self.pip.is_some() {
+            let size = self.model.frame_in_window(task);
+            self.model.frame_shown(size);
+            if scale == (1, 1) {
+                frame.clone()
+            } else {
+                frame.scaled(size)
+            }
         } else {
-            frame.scaled(self.model.frame_in_window((frame.width, frame.height)))
+            let layout = self.model.show_frame(task);
+            if layout.covers() && layout.placement.size == layout.view {
+                frame.scaled(layout.view)
+            } else {
+                let band = self.model.band_rows_in_frame();
+                let sample = frame_band_sample(&frame.pixels, frame.width, frame.height, band);
+                let fill = self.fill(layout, sample, dark);
+                frame.in_window(
+                    layout.view,
+                    layout.placement.origin,
+                    layout.placement.size,
+                    fill,
+                )
+            }
         };
         let size = (shown.width, shown.height);
         self.buffers
@@ -877,7 +925,6 @@ impl Window {
                 return;
             }
         };
-        self.model.frame_shown(size);
         if self.model.has_caption() {
             // The band takes the app's top color when the app leaves it empty.
             let band = self.model.caption_height();
@@ -904,6 +951,14 @@ impl Window {
         self.last = Some(frame);
         // A frame in memory replaced the GPU frame: the next one is drawn whole.
         self.damage.forget();
+    }
+
+    /// The colour of the window beside its frame, by the rule every host uses.
+    pub(crate) fn fill(&self, layout: FrameLayout, sample: BandSample, dark: bool) -> u32 {
+        let model = super::desktop_names().model;
+        layout.fill(sample, self.title_bar.filled, || {
+            crate::compositor::splash::background(model, dark)
+        })
     }
 
     /// Which caption button the pointer is over, if any, for the hover look.
@@ -964,7 +1019,10 @@ impl Dispatch<XdgSurface, i32> for State {
         xdg_surface.ack_configure(serial);
         let task_id = *task_id;
         let first = match state.windows.get_mut(&task_id) {
-            Some(window) => !std::mem::replace(&mut window.configured, true),
+            Some(window) => {
+                window.model.acknowledged();
+                !std::mem::replace(&mut window.configured, true)
+            }
             None => return,
         };
         if first {
@@ -997,6 +1055,12 @@ fn states(raw: &[u8]) -> States {
             Ok(xdg_toplevel::State::Resizing) => states.resizing = true,
             Ok(xdg_toplevel::State::Activated) => states.activated = true,
             Ok(xdg_toplevel::State::Suspended) => states.suspended = true,
+            Ok(
+                xdg_toplevel::State::TiledLeft
+                | xdg_toplevel::State::TiledRight
+                | xdg_toplevel::State::TiledTop
+                | xdg_toplevel::State::TiledBottom,
+            ) => states.tiled = true,
             _ => {}
         }
     }

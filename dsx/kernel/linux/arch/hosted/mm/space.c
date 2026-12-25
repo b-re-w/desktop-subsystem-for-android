@@ -17,15 +17,11 @@
 #include <linux/pagemap.h>
 #include <linux/pgtable.h>
 #include <linux/sched.h>
+#include <linux/slab.h>
 #include <linux/spinlock.h>
 #include <linux/string.h>
-#include <linux/init.h>
-#include <linux/overflow.h>
-#include <linux/slab.h>
-#include <linux/vmalloc.h>
 #include <linux/vmstat.h>
 #include <linux/workqueue.h>
-#include <linux/xarray.h>
 
 #include <asm/host.h>
 #include <asm/mmu_context.h>
@@ -36,9 +32,6 @@
 #include <asm/refused.h>
 #include <asm/state.h>
 #include <asm/tlbflush.h>
-
-static void views_open(struct mm_struct *mm);
-static void views_end(struct mm_struct *mm);
 
 int init_new_context(struct task_struct *task, struct mm_struct *mm)
 {
@@ -53,7 +46,6 @@ int init_new_context(struct task_struct *task, struct mm_struct *mm)
 	mm->context.host_at = 0;
 	mm->context.vdso = 0;
 	mm->context.state = HOSTED_STATE_FRONT;
-	views_open(mm);
 	mm->context.queue = __get_free_pages(GFP_KERNEL | __GFP_ZERO, HOSTED_QUEUE_ORDER);
 	if (!mm->context.queue)
 		return -ENOMEM;
@@ -177,7 +169,6 @@ void destroy_context(struct mm_struct *mm)
 	hosted_held_end(mm);
 	hosted_own_pieces_end(mm);
 	hosted_pass_end(mm);
-	views_end(mm);
 	ending = kmalloc(sizeof(*ending), GFP_NOWAIT | __GFP_NOWARN);
 	if (ending) {
 		INIT_WORK(&ending->work, space_ends);
@@ -233,130 +224,10 @@ struct run {
 	unsigned int access;
 };
 
-#ifdef CONFIG_HOSTED_TEST_MAPPED_APK
-/*
- * A test: how many spaces the host was last told show each page of the kernel's memory. A page
- * the kernel frees while one still does may be read through that space after it holds other
- * bytes, with no fault the kernel would see. NULL until the counts are made, before the first
- * program runs: a space made before keeps no record.
- */
-static atomic_t *view_counts;
-
-static int __init views_start(void)
-{
-	view_counts = vzalloc(array_size(hosted_host->memory_size >> PAGE_SHIFT,
-					 sizeof(*view_counts)));
-	if (!view_counts)
-		pr_err("hosted views: no memory to count which pages the spaces show\n");
-	return 0;
-}
-arch_initcall(views_start);
-
-static void view_drop(void *entry)
-{
-	if (xa_is_value(entry))
-		atomic_dec(&view_counts[xa_to_value(entry)]);
-}
-
-/* The space shows nothing from `guest` for `pages` pages any more. */
-static void views_unmap(struct mm_struct *mm, unsigned long guest, unsigned long pages)
-{
-	unsigned long first = guest >> PAGE_SHIFT;
-	unsigned long index;
-	void *entry;
-
-	if (!view_counts || !mm->context.views)
-		return;
-	xa_for_each_range(mm->context.views, index, entry, first, first + pages - 1) {
-		xa_erase(mm->context.views, index);
-		view_drop(entry);
-	}
-}
-
-static void views_map(struct mm_struct *mm, unsigned long guest, unsigned long pages,
-		      unsigned long at)
-{
-	unsigned long i;
-
-	if (!view_counts || !mm->context.views)
-		return;
-	for (i = 0; i < pages; i++) {
-		unsigned long pfn = (at >> PAGE_SHIFT) + i;
-		void *old;
-
-		/* Pages past the kernel's memory are the room's views of host files. */
-		if (pfn >= hosted_host->memory_size >> PAGE_SHIFT) {
-			views_unmap(mm, guest + (i << PAGE_SHIFT), 1);
-			continue;
-		}
-		old = xa_store(mm->context.views, (guest >> PAGE_SHIFT) + i, xa_mk_value(pfn),
-			       GFP_ATOMIC);
-		if (xa_is_err(old)) {
-			pr_err_ratelimited("hosted views: no memory to record a page of pid %d's space\n",
-					   task_tgid_nr(current));
-			continue;
-		}
-		atomic_inc(&view_counts[pfn]);
-		view_drop(old);
-	}
-}
-
-static void views_open(struct mm_struct *mm)
-{
-	mm->context.views = NULL;
-	if (!view_counts)
-		return;
-	mm->context.views = kmalloc(sizeof(*mm->context.views), GFP_KERNEL);
-	if (mm->context.views)
-		xa_init(mm->context.views);
-}
-
-static void views_end(struct mm_struct *mm)
-{
-	unsigned long index;
-	void *entry;
-
-	if (!mm->context.views)
-		return;
-	xa_for_each(mm->context.views, index, entry)
-		view_drop(entry);
-	xa_destroy(mm->context.views);
-	kfree(mm->context.views);
-	mm->context.views = NULL;
-}
-
-void hosted_views_freed(struct page *page, int order)
-{
-	unsigned long pfn = page_to_pfn(page);
-	unsigned long i;
-
-	if (!view_counts)
-		return;
-	for (i = 0; i < 1UL << order; i++) {
-		int shown = atomic_read(&view_counts[pfn + i]);
-
-		if (shown)
-			pr_err_ratelimited("hosted views: page %#lx is freed while %d space(s) still show it (freed by pid %d (%s))\n",
-					   (pfn + i) << PAGE_SHIFT, shown, task_tgid_nr(current),
-					   current->comm);
-	}
-}
-#else
-static inline void views_unmap(struct mm_struct *mm, unsigned long guest, unsigned long pages) {}
-static inline void views_map(struct mm_struct *mm, unsigned long guest, unsigned long pages,
-			     unsigned long at) {}
-static inline void views_open(struct mm_struct *mm) {}
-static inline void views_end(struct mm_struct *mm) {}
-#endif
-
 static void run_end(struct run *run)
 {
 	if (!run->pages)
 		return;
-	if (run->access)
-		views_map(run->mm, run->guest, run->pages, run->at);
-	else
-		views_unmap(run->mm, run->guest, run->pages);
 	if (run->access)
 		hosted_host->space_map(run->space, run->guest, run->pages, run->at,
 				       run->access);
@@ -878,57 +749,3 @@ void flush_tlb_range(struct vm_area_struct *vma, unsigned long start, unsigned l
 {
 	take_away(vma->vm_mm, start, end);
 }
-
-#ifdef CONFIG_HOSTED_TEST_MAPPED_APK
-/*
- * A test: does the process read the bytes of the kernel's page at a page of
- * PermissionController.apk it just faulted on? The faulting thread reads four words of it back
- * through its own memory, as the program's code would, and each is compared with the kernel's
- * page that the tables name. A word that differs is said with both values.
- */
-void hosted_space_check_back(struct vm_area_struct *vma, unsigned long address)
-{
-	static const unsigned int offsets[] = { 0, 1024, 2048, PAGE_SIZE - 4 };
-	static atomic_t checked = ATOMIC_INIT(0);
-	unsigned long thread = current->thread.guest;
-	unsigned long page_at = address & PAGE_MASK;
-	pmd_t *pmd;
-	pte_t pte;
-	unsigned int i;
-	u32 *kernel;
-
-	if (!thread || !vma->vm_file ||
-	    strncmp(vma->vm_file->f_path.dentry->d_name.name, "PermissionController", 20))
-		return;
-	pmd = table_of(vma->vm_mm, page_at);
-	if (!pmd)
-		return;
-	pte = entry_of(pmd, page_at);
-	if (!(pte_val(pte) & _PAGE_PRESENT) ||
-	    (pte_pfn(pte) << PAGE_SHIFT) >= hosted_host->memory_size)
-		return;
-	kernel = __va(pte_pfn(pte) << PAGE_SHIFT);
-	if (atomic_inc_return(&checked) == 1)
-		pr_err("hosted mapped apk: pid %d (%s) reads back the APK's pages through its own memory\n",
-		       task_tgid_nr(current), current->comm);
-	for (i = 0; i < ARRAY_SIZE(offsets); i++) {
-		unsigned long done = hosted_host->user_word(thread, page_at + offsets[i],
-							    HOSTED_WORD_LOAD, 0, 0);
-		u32 want = READ_ONCE(kernel[offsets[i] / 4]);
-
-		if (!(done >> 32)) {
-			pr_err_ratelimited("hosted mapped apk: pid %d (%s) could not read back %#lx of file %lu (page %lu)\n",
-					   task_tgid_nr(current), current->comm,
-					   page_at + offsets[i], file_inode(vma->vm_file)->i_ino,
-					   vma->vm_pgoff + ((page_at - vma->vm_start) >> PAGE_SHIFT));
-			return;
-		}
-		if ((u32)done != want)
-			pr_err_ratelimited("hosted mapped apk: pid %d (%s) reads %#x at %#lx of file %lu (page %lu, byte %u), the kernel's page holds %#x\n",
-					   task_tgid_nr(current), current->comm, (u32)done,
-					   page_at + offsets[i], file_inode(vma->vm_file)->i_ino,
-					   vma->vm_pgoff + ((page_at - vma->vm_start) >> PAGE_SHIFT),
-					   offsets[i], want);
-	}
-}
-#endif

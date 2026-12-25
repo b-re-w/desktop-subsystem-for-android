@@ -1,6 +1,7 @@
 //! A socket of Windows that others connect to, which a guest process made.
 
 use super::Place;
+use crate::apart::How;
 use crate::links::host::Busy;
 use crate::links::sockets::{self, last, number_of};
 use std::cell::UnsafeCell;
@@ -36,7 +37,8 @@ impl Socket {
         socket: usize,
         at: SocketAddr,
         ipv6_alone: bool,
-    ) -> Result<(Self, SocketAddr), i32> {
+        how: How,
+    ) -> Result<(Self, SocketAddr, bool), i32> {
         sockets::ready();
         // SAFETY: the caller gives the socket away.
         let busy = unsafe { Busy::new(socket as HANDLE, sockets::close_socket) };
@@ -44,7 +46,7 @@ impl Socket {
         if at.is_ipv6() {
             sockets::set(socket, IPPROTO_IPV6, IPV6_V6ONLY, &u32::from(ipv6_alone));
         }
-        sockets::have(socket, at)?;
+        let nobody_has_all = sockets::own(socket, at, how)?;
         let here = sockets::here(socket).ok_or_else(last)?;
         let this = Self {
             busy,
@@ -53,7 +55,7 @@ impl Socket {
             ipv6_alone,
             told: Told(UnsafeCell::new([0; 2 * ADDRESS])),
         };
-        Ok((this, here))
+        Ok((this, here, nobody_has_all))
     }
 
     pub(super) fn listen(&self, backlog: i32) -> Result<(), i32> {

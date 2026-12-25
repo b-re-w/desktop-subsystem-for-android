@@ -1,5 +1,5 @@
-//! The design of Android's own screens on the real image, end to end: the service boots the
-//! image under crosvm, the test opens Settings in task windows of a tall and a short height
+//! The design of Android's own screens on the real image, end to end: on the Android that runs
+//! ([`boot_check::host`]), the test opens Settings in task windows of a tall and a short height
 //! through the local API, and reads what Android drew through adb (developer mode): the view
 //! hierarchy (`uiautomator dump`) and the screen (`screencap`).
 //!
@@ -11,41 +11,33 @@
 //! has no navigation bar inset, so no band is left below it), and scrolled to its end it keeps
 //! the home page's 16 dp between its last row and that edge, as padding inside the list.
 //!
-//! It also checks that adbd runs only while the user's developer mode is on: not before it is
-//! turned on, stopped when it is turned off, and started again with it.
-//!
-//! adb gets in whether it had its key before Android started or makes it when the test connects,
-//! as the job has it.
+//! It also checks that adbd runs only while the user's developer mode is on: started once with
+//! it, stopped when it is turned off, and started again with it. The script that starts Android
+//! turns developer mode on after the start, and has looked by then that adbd did not run before.
+//! adb had no key before that start, so the boot carries none, and adb got in all the same.
 //!
 //! It also checks that `screencap` shows what the GPU drew: the guest driver copies a
 //! capture's drawing back from the host for the CPU that reads it, so no capture may come back
 //! blank. When one does, the screen is still read from screenrecord so the checks above run,
 //! and the test fails.
 //!
-//! Runs when CI gives it what it needs: `DSA_CROSVM` names the crosvm to run,
-//! `DSA_WIDGET_TEST_IMAGE` the image folder built from the commit under test,
-//! `DSA_WIDGET_TEST_KERNEL` the kernel to boot it with when the folder carries none, and
-//! `DSA_ADB` the adb to read the guest with (`adb` on the path when not set). It needs
-//! `/dev/kvm` and `/dev/vhost-vsock`. The pictures and hierarchies it read stay in its folder
-//! (`/tmp/screens-test-<pid>`) for the job to keep.
+//! The pictures and hierarchies it read stay in its folder for the job to keep.
 #![cfg(target_os = "linux")]
 
 mod boot_check;
 
-use std::cell::RefCell;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use boot_check::adb::{
     blank_picture, blank_screencaps_failure, empty_picture, newest_raw_frame, screenrecord_failure,
     Adb,
 };
-use boot_check::{lock, run_bounded, Process as Service, Watchdog};
+use boot_check::host::Booted;
+use boot_check::{client, lock, run_bounded};
 
 use dsa_host_core::android_settings::{AndroidOptions, AndroidOptionsOf};
-use dsa_host_core::guest_log::LogFilter;
 use dsa_host_core::host_api::HostApiClient;
 
 const SETTINGS: &str = "com.android.settings";
@@ -60,67 +52,10 @@ const WIDTH_DP: u32 = 480;
 /// The room a Settings page keeps between its last row and the window's bottom edge, in dp:
 /// the home page's.
 const LIST_END_DP: u32 = 16;
-/// The whole test, boot included, stays under twelve minutes.
-const BUDGET: Duration = Duration::from_secs(690);
-/// How long past its budget the test may run before it stops everything it started and
-/// ends: inside the job step's 14 minutes, so the step never kills it with its VM still
-/// running.
-const OVERRUN: Duration = Duration::from_secs(60);
-
-fn scratch() -> PathBuf {
-    // Short: the service's socket goes inside, and a socket's path has at most 107 bytes.
-    let dir = std::env::temp_dir().join(format!("screens-test-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
-
-/// Fails the test with what the service printed and the guest log's last lines.
-fn fail(why: String, service: &Service, log: &Mutex<Vec<String>>) -> ! {
-    // The lock is let go before the panic, so the thread that reads the guest log is not
-    // left with a poisoned lock and does not panic on top of this failure.
-    let tail = {
-        let log = lock(log);
-        let _ = std::fs::write(service.log.with_file_name("guest.log"), log.join("\n"));
-        log[log.len().saturating_sub(200)..].join("\n")
-    };
-    let compositor =
-        std::fs::read_to_string(service.log.with_file_name("compositor.log")).unwrap_or_default();
-    panic!(
-        "{why}\n--- the service's output ---\n{}\n--- the window manager's output ---\n{compositor}\n--- the guest log's last lines ---\n{tail}",
-        service.log(),
-    )
-}
-
-fn client(socket: &Path, wait: Duration) -> HostApiClient {
-    boot_check::client(socket, "screens-test", wait)
-}
-
-/// How often adbd has started, as the guest log says it.
-fn adbd_starts(log: &Mutex<Vec<String>>) -> usize {
-    lock(log)
-        .iter()
-        .filter(|line| line.contains("adbd started"))
-        .count()
-}
-
-/// Waits until what the guest log holds is what `held` looks for. False when `within` passes
-/// first. The log comes on another connection than adb's answers, so it may be a moment behind.
-fn log_shows(
-    log: &Mutex<Vec<String>>,
-    within: Duration,
-    held: impl Fn(&Mutex<Vec<String>>) -> bool,
-) -> bool {
-    let deadline = Instant::now() + within;
-    while !held(log) {
-        if Instant::now() >= deadline {
-            return false;
-        }
-        std::thread::sleep(Duration::from_millis(200));
-    }
-    true
-}
-
+/// The whole check stays under eight minutes.
+const BUDGET: Duration = Duration::from_secs(480);
+/// How long Android may take to follow developer mode.
+const SWITCH: Duration = Duration::from_secs(60);
 /// Turns developer mode on or off, and nothing else of the user's settings but auto-connect,
 /// which stays off so that only the test connects. Returns adb's port.
 fn switch_developer_mode(api: &mut HostApiClient, on: bool) -> Result<u16, String> {
@@ -143,61 +78,77 @@ fn switch_developer_mode(api: &mut HostApiClient, on: bool) -> Result<u16, Strin
 }
 
 /// adbd runs only while developer mode is on, and Android's own adb setting follows it. Called
-/// with developer mode on and `adb` connected; leaves it so.
-fn developer_mode_switches_adbd(
-    api: &mut HostApiClient,
-    adb: &Adb,
-    log: &Mutex<Vec<String>>,
-) -> Result<(), String> {
-    let wait = Duration::from_secs(30);
-    let setting_went = |on: bool| {
+/// with developer mode on and adb connected; leaves it so.
+fn developer_mode_switches_adbd(booted: &mut Booted) -> Result<(), String> {
+    let log = std::sync::Arc::clone(&booted.log);
+    let setting_went = |on: bool, from: usize| {
         // The framework's word as it takes the setting's change.
         let said = format!("setAdbEnabled({on}), mIsAdbUsbEnabled={}", !on);
-        log_shows(log, wait, |log| {
-            lock(log).iter().any(|line| line.contains(&said))
-        })
+        log.wait_for(from, SWITCH, |line| line.contains(&said).then_some(()))
+            .is_some()
     };
-    if !setting_went(true) {
+    let started = |from: usize| {
+        log.wait_for(from, SWITCH, |line| {
+            line.contains("adbd started").then_some(())
+        })
+        .is_some()
+    };
+    let starts = || {
+        lock(&log)
+            .iter()
+            .filter(|line| line.contains("adbd started"))
+            .count()
+    };
+    if !setting_went(true, 0) {
         return Err("developer mode is on, and Android's adb setting stayed off".into());
     }
-    let setting = adb.shell("settings get global adb_enabled")?;
+    let setting = booted.adb.shell("settings get global adb_enabled")?;
     if setting.trim() != "1" {
         return Err(format!(
             "with developer mode on, Android's adb setting is {:?}",
             setting.trim()
         ));
     }
-    log_shows(log, wait, |log| adbd_starts(log) >= 1);
-    let starts = adbd_starts(log);
-    if starts != 1 {
+    booted.log_is_complete()?;
+    if starts() != 1 {
         return Err(format!(
-            "adbd started {starts} times by the time adb was connected, not once"
+            "adbd started {} times by the time adb was connected, not once",
+            starts()
         ));
     }
-    if let Some(line) = lock(log)
+    if let Some(line) = lock(&log)
         .iter()
         .find(|line| line.contains("SettingsShellCmd") && line.contains("adb_enabled"))
     {
         return Err(format!("a command turned Android's adb setting on: {line}"));
     }
-    let port = switch_developer_mode(api, false)?;
-    if !setting_went(false) {
+    let from = log.now();
+    let port = switch_developer_mode(&mut booted.api, false)?;
+    if !setting_went(false, from) {
         return Err("developer mode went off, and Android's adb setting stayed on".into());
     }
     if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
         return Err("developer mode is off, and its port still answers".into());
     }
-    switch_developer_mode(api, true)?;
-    adb.connect(Duration::from_secs(60)).map_err(|why| {
+    booted.adb.disconnect()?;
+    let from = log.now();
+    switch_developer_mode(&mut booted.api, true)?;
+    // A second start is the proof that adbd had stopped.
+    if !started(from) {
+        return Err(
+            "adbd did not start as developer mode was turned on again, so it was not stopped \
+             with it"
+                .into(),
+        );
+    }
+    booted.adb.connect(SWITCH).map_err(|why| {
         format!("adb did not reach the guest once developer mode was on again: {why}")
     })?;
-    // A second start is the proof that adbd had stopped.
-    log_shows(log, wait, |log| adbd_starts(log) >= 2);
-    match adbd_starts(log) {
+    booted.log_is_complete()?;
+    match starts() {
         2 => Ok(()),
         starts => Err(format!(
-            "adbd started {starts} times over developer mode off and on, not twice, so it was \
-             not stopped with developer mode"
+            "adbd started {starts} times over developer mode off and on, not twice"
         )),
     }
 }
@@ -468,7 +419,9 @@ fn rounded_cards(nodes: &[Node], pixels: &[u8], width: usize) -> Result<(), Stri
 }
 
 impl Adb {
-    /// The view hierarchy of the focused window, kept in `dir` as `name.xml`.
+    /// The view hierarchy of the focused window, kept in `dir` as `name.xml`. The dump waits
+    /// by itself until Android's windows have said nothing new for a second, so a page that
+    /// is still being laid out, or a list that still scrolls, is dumped once it is done.
     fn dump(&self, dir: &Path, name: &str) -> Result<Vec<Node>, String> {
         self.shell("uiautomator dump /data/local/tmp/dsa-screens.xml")?;
         let xml = self.run(&["exec-out", "cat", "/data/local/tmp/dsa-screens.xml"])?;
@@ -496,7 +449,6 @@ impl Adb {
                 list.bounds.bottom - 20,
                 list.bounds.top + 20
             ))?;
-            std::thread::sleep(Duration::from_secs(2));
             let next = self.dump(dir, name)?;
             if list_rows(&next)? == list_rows(&nodes)? {
                 return Ok((next, scrolled));
@@ -613,7 +565,7 @@ fn open_settings_at(
 ) -> Result<u32, String> {
     let deadline = Instant::now() + wait;
     // Each change to the tasks wakes the loop below to look at them again.
-    let mut changes = client(socket, Duration::from_secs(10))
+    let mut changes = client(socket, "system-screens", Duration::from_secs(10))
         .watch_tasks()
         .map_err(|why| format!("listing tasks: {why}"))?;
     let mut next_change = || -> Result<(), String> {
@@ -685,8 +637,6 @@ fn open_settings_at(
                 adb.shell(&format!(
                     "am start -W --activity-clear-task -n {SETTINGS_HOME}"
                 ))?;
-                // The page lays out and draws its list.
-                std::thread::sleep(Duration::from_secs(5));
             }
             Step::Ready { height_dp } => return Ok(height_dp),
         }
@@ -968,144 +918,32 @@ fn fr34_a_screenrecord_that_sends_nothing_is_stopped_at_its_limit_with_a_reason(
 
 #[test]
 fn fr34_settings_opens_with_a_large_title_that_folds_and_lists_its_rows_in_rounded_cards() {
-    let (Some(crosvm), Some(image)) = (
-        std::env::var_os("DSA_CROSVM").map(PathBuf::from),
-        std::env::var_os("DSA_WIDGET_TEST_IMAGE").map(PathBuf::from),
-    ) else {
-        eprintln!("skipped: DSA_CROSVM and DSA_WIDGET_TEST_IMAGE name no crosvm and image");
+    let Some(mut booted) = Booted::attach("system-screens", BUDGET) else {
         return;
     };
-    let kernel = std::env::var_os("DSA_WIDGET_TEST_KERNEL").map(PathBuf::from);
-    let adb_program = std::env::var_os("DSA_ADB")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("adb"));
-    let started = Instant::now();
-    let deadline = started + BUDGET;
-    let _watchdog = Watchdog::start("the system screens check", BUDGET + OVERRUN);
-    let dir = scratch();
-    let socket = dir.join("host.sock");
-    let config = dir.join("dsa-hostd.json");
-    let settings = serde_json::json!({
-        "image_dir": image,
-        "kernel": kernel,
-        "crosvm": crosvm,
-        "socket": socket,
-        "machine_dir": dir.join("machine"),
-        "network": false,
-        "memory_mb": 4096,
-        "processors": 2,
-        "data_disk_size_gb": 8,
-    });
-    std::fs::write(&config, settings.to_string()).unwrap();
-    let key_before_start = std::env::var_os("HOME")
-        .is_some_and(|home| Path::new(&home).join(".android/adbkey.pub").exists());
-    eprintln!("adb has a key before Android starts: {key_before_start}");
-    let service = Service::spawn(
-        Command::new(env!("CARGO_BIN_EXE_dsa-linux-hostd"))
-            .arg("--config")
-            .arg(&config),
-        dir.join("hostd.log"),
-    );
-    // Android's renderer is started by the window manager, which shows Android's task windows
-    // in the desktop session the job runs (a headless Wayland compositor).
-    let _compositor = Service::spawn(
-        Command::new(env!("CARGO_BIN_EXE_dsa-compositor")).env("DSA_SOCKET", &socket),
-        dir.join("compositor.log"),
-    );
-    let _devices = Service::spawn(
-        Command::new(env!("CARGO_BIN_EXE_dsa-devices"))
-            .arg("--socket")
-            .arg(&socket),
-        dir.join("devices.log"),
-    );
-    let mut api = client(&socket, Duration::from_secs(30));
-    let log: Arc<Mutex<Vec<String>>> = Arc::default();
-    {
-        let reader = client(&socket, Duration::from_secs(10))
-            .watch_log(&LogFilter::default(), false)
-            .expect("reading the guest log");
-        let log = Arc::clone(&log);
-        std::thread::spawn(move || {
-            let mut reader = reader;
-            loop {
-                match reader.next(Duration::from_secs(5)) {
-                    Ok(Some(batch)) => {
-                        let mut log = lock(&log);
-                        for entry in batch.entries {
-                            log.push(entry.threadtime());
-                        }
-                    }
-                    Ok(None) => {}
-                    Err(_) => return,
-                }
-            }
-        });
-    }
-    let boot = deadline.saturating_duration_since(Instant::now()) - Duration::from_secs(240);
-    if let Err(why) = api.ensure_running(
-        boot,
-        || client(&socket, Duration::from_secs(10)).watch_status(),
-        |state| {
-            eprintln!("{} s: Android is {state:?}", started.elapsed().as_secs());
-        },
-    ) {
-        fail(
-            format!("Android did not become ready: {why}"),
-            &service,
-            &log,
-        );
-    }
-    eprintln!(
-        "Android was ready {} s after the start",
-        started.elapsed().as_secs()
-    );
-
-    // Developer mode is off on a new install, and adbd does not run.
-    if adbd_starts(&log) != 0 {
-        fail("adbd runs with developer mode off".into(), &service, &log);
-    }
-    // Developer mode, so adb reaches the guest through the service's loopback port.
-    let port = match switch_developer_mode(&mut api, true) {
-        Ok(port) => port,
-        Err(why) => fail(why, &service, &log),
-    };
-    let adb = Adb {
-        program: adb_program,
-        serial: format!("127.0.0.1:{port}"),
-        blank_screencaps: RefCell::default(),
-    };
-    if let Err(why) = adb.connect(Duration::from_secs(120)) {
-        fail(
-            format!("adb did not reach the guest: {why}"),
-            &service,
-            &log,
-        );
-    }
+    let started = booted.started;
+    let (socket, dir) = (booted.socket.clone(), booted.dir.clone());
 
     // Each check that fails is noted and the others still run, so one failure does not hide
     // the next; the test fails at the end with all of them.
     let mut failures: Vec<String> = Vec::new();
 
-    if let Err(why) = developer_mode_switches_adbd(&mut api, &adb, &log) {
+    if let Err(why) = developer_mode_switches_adbd(&mut booted) {
         failures.push(why);
         // The checks below need adb.
-        let again = switch_developer_mode(&mut api, true)
-            .and_then(|_| adb.connect(Duration::from_secs(60)));
+        let again =
+            switch_developer_mode(&mut booted.api, true).and_then(|_| booted.adb.connect(SWITCH));
         if let Err(why) = again {
             failures.push(why);
-            fail(failures.join("\n\n"), &service, &log);
+            booted.fail(failures.join("\n\n"));
         }
     }
 
     // Verified boot: adbd authenticates every client and the guest has no prompt to approve one,
     // so adb got in above with the key the service gave Android. The boot's state and its vbmeta
-    // digest are the service's: green and locked from a service built with DSA's key, orange and
-    // unlocked from one built without it, as here unless the build was given the key.
-    let state = if dsa_host_vm::verified_boot::BUILT_IN_KEY.is_some() {
-        "green locked"
-    } else {
-        "orange unlocked"
-    };
+    // digest are the service's, which is built with the key the image was signed with.
+    let state = "green locked";
+    let adb = &booted.adb;
     match adb.shell(
         "echo $(getprop ro.boot.verifiedbootstate) $(getprop ro.boot.vbmeta.device_state); \
          getprop ro.boot.vbmeta.digest; getprop ro.adb.secure; getprop ro.boot.dsa.adb_key; \
@@ -1128,13 +966,11 @@ fn fr34_settings_opens_with_a_large_title_that_folds_and_lists_its_rows_in_round
             if lines.get(2) != Some(&"1") {
                 failures.push(format!("ro.adb.secure is {:?}, not 1", lines.get(2)));
             }
-            // With a key before Android's start, the boot carries it. Without one, adb made it
-            // since, and got in above all the same.
-            let carried = lines.get(3).is_some_and(|key| !key.is_empty());
-            if carried != key_before_start {
+            // adb made its key since Android's start, and got in above all the same.
+            if lines.get(3).is_some_and(|key| !key.is_empty()) {
                 failures.push(format!(
-                    "adb had a key before Android started: {key_before_start}, and the boot \
-                     carries one from the service: {carried}"
+                    "adb had no key before Android started, and the boot carries {:?}",
+                    lines.get(3)
                 ));
             }
             // The link that has the key in front of adbd whenever it starts.
@@ -1148,22 +984,21 @@ fn fr34_settings_opens_with_a_large_title_that_folds_and_lists_its_rows_in_round
         Err(why) => failures.push(format!("reading the boot's verified boot state: {why}")),
     }
 
+    let mut api = booted.client();
     // A tall window: the home page opens with its large title, which folds as the list scrolls.
     let wait = Duration::from_secs(60);
-    let height = match open_settings_at(&socket, &mut api, &adb, TALL_DP, wait) {
+    let height = match open_settings_at(&socket, &mut api, adb, TALL_DP, wait) {
         Ok(height) => height,
-        Err(why) => fail(why, &service, &log),
+        Err(why) => booted.fail(why),
     };
     if height < 600 {
-        fail(
-            format!("Settings' window is {height} dp tall, not the {TALL_DP} dp asked for"),
-            &service,
-            &log,
-        );
+        booted.fail(format!(
+            "Settings' window is {height} dp tall, not the {TALL_DP} dp asked for"
+        ));
     }
     let tall = adb
         .dump(&dir, "home-tall")
-        .unwrap_or_else(|why| fail(why, &service, &log));
+        .unwrap_or_else(|why| booted.fail(why));
     let _ = adb.screen(&dir, "home-tall");
     match large_title(&tall) {
         Ok(Some(title)) => {
@@ -1183,10 +1018,9 @@ fn fr34_settings_opens_with_a_large_title_that_folds_and_lists_its_rows_in_round
                 scroll.top + 20
             )) {
                 Ok(_) => {
-                    std::thread::sleep(Duration::from_secs(2));
                     let scrolled = adb
                         .dump(&dir, "home-tall-scrolled")
-                        .unwrap_or_else(|why| fail(why, &service, &log));
+                        .unwrap_or_else(|why| booted.fail(why));
                     let _ = adb.screen(&dir, "home-tall-scrolled");
                     match large_title(&scrolled) {
                         Ok(None) => {}
@@ -1205,14 +1039,13 @@ fn fr34_settings_opens_with_a_large_title_that_folds_and_lists_its_rows_in_round
 
     // A Settings list, in the same window: its rows are grouped in rounded cards.
     if let Err(why) = adb.shell(&format!("am start -W -a {DISPLAY_SETTINGS}")) {
-        fail(why, &service, &log);
+        booted.fail(why);
     }
-    std::thread::sleep(Duration::from_secs(5));
     let overlays = adb.settings_overlays(&dir);
     eprintln!("the overlays on Settings:\n{}", overlays.trim_end());
     let page = adb
         .dump(&dir, "display")
-        .unwrap_or_else(|why| fail(why, &service, &log));
+        .unwrap_or_else(|why| booted.fail(why));
     match adb.screen(&dir, "display") {
         Ok((width, pixels)) => {
             if let Err(why) = rounded_cards(&page, &pixels, width) {
@@ -1266,9 +1099,9 @@ fn fr34_settings_opens_with_a_large_title_that_folds_and_lists_its_rows_in_round
     }
 
     // A short window: the home page opens folded.
-    let height = match open_settings_at(&socket, &mut api, &adb, SHORT_DP, wait) {
+    let height = match open_settings_at(&socket, &mut api, adb, SHORT_DP, wait) {
         Ok(height) => height,
-        Err(why) => fail(why, &service, &log),
+        Err(why) => booted.fail(why),
     };
     if height >= 600 {
         failures.push(format!(
@@ -1277,7 +1110,7 @@ fn fr34_settings_opens_with_a_large_title_that_folds_and_lists_its_rows_in_round
     } else {
         let short = adb
             .dump(&dir, "home-short")
-            .unwrap_or_else(|why| fail(why, &service, &log));
+            .unwrap_or_else(|why| booted.fail(why));
         let _ = adb.screen(&dir, "home-short");
         match large_title(&short) {
             Ok(None) => {}
@@ -1295,11 +1128,9 @@ fn fr34_settings_opens_with_a_large_title_that_folds_and_lists_its_rows_in_round
     }
 
     if !failures.is_empty() {
-        fail(failures.join("\n\n"), &service, &log);
+        booted.fail(failures.join("\n\n"));
     }
 
-    let _ = api.stop();
-    drop(service);
     eprintln!(
         "the system screen test took {} s; its pictures are in {}",
         started.elapsed().as_secs(),

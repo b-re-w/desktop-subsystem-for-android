@@ -375,6 +375,22 @@ impl Changes {
         self.word(1).load(Ordering::Acquire)
     }
 
+    /// The changes the process may not have applied yet, oldest first, for the side that queues,
+    /// which queues none meanwhile and knows that the first `known` are applied. The process can
+    /// write anything into the records and its count, so this is a full queue at most, and may
+    /// say something wrong of the process's own changes.
+    pub fn waiting(&self, known: Option<u64>) -> impl Iterator<Item = Change> + '_ {
+        let (written, applied) = (self.written(), self.applied());
+        let count = (written.wrapping_sub(applied))
+            .min(known.map_or(u64::MAX, |known| written.wrapping_sub(known)))
+            .min(self.capacity);
+        Taken {
+            queue: self,
+            next: written.wrapping_sub(count),
+            end: written,
+        }
+    }
+
     /// Has `apply` apply every queued change, oldest first, then says they are applied. One
     /// caller at a time. Until `apply` returns, the kernel's side still counts them as queued:
     /// it reads or writes a page of the process's own only once the change that gave back the

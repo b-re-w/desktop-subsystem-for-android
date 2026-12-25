@@ -4,7 +4,7 @@
 //! reach a program of the host that way.
 //!
 //! The rule that lets this through is the computer's, and only an administrator may add it, as
-//! the host's service is. The test is run on its own, as one.
+//! the host's service is. Each test is run on its own, as one.
 #![cfg(windows)]
 
 use dsx_process::contain::Container;
@@ -12,7 +12,7 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::os::windows::io::FromRawHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows_sys::Win32::System::Pipes::CreatePipe;
 
 const TEST: &str = "fr28_programs_of_the_host_reach_a_listener_in_the_container_over_loopback";
@@ -43,7 +43,7 @@ fn fr28_programs_of_the_host_reach_a_listener_in_the_container_over_loopback() {
     // must not reach.
     let host = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     host.set_nonblocking(true).unwrap();
-    // The only test of this program, so nothing else reads the environment meanwhile.
+    // The only test of this run, so nothing else reads the environment meanwhile.
     std::env::set_var(INSIDE, "1");
     std::env::set_var(HOST_PORT, host.local_addr().unwrap().port().to_string());
 
@@ -98,6 +98,154 @@ fn fr28_programs_of_the_host_reach_a_listener_in_the_container_over_loopback() {
         reached.is_err(),
         "{at} in the container was reached with no rule"
     );
+}
+
+const BESIDE: &str =
+    "fr28_a_port_the_host_has_at_localhost_is_the_containers_at_the_computers_address";
+
+/// The kernel's process runs in the container, and so do those that make its sockets.
+#[test]
+#[ignore = "only an administrator may add the rule; the kernel's Windows job runs it as one"]
+fn fr28_a_port_the_host_has_at_localhost_is_the_containers_at_the_computers_address() {
+    if std::env::var_os(INSIDE).is_some() {
+        return beside();
+    }
+    let name = format!("dsx.test.beside.{}", std::process::id());
+    let program = std::env::current_exe().unwrap();
+    let programs = program.parent().unwrap();
+    let container = Container::open(&name).unwrap();
+    container.admit(programs).unwrap();
+    // One port for both, which Windows may keep for itself in one of the two.
+    let (host, datagrams) = (0..1000)
+        .find_map(|_| {
+            let host = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            let datagrams = UdpSocket::bind(host.local_addr().unwrap()).ok()?;
+            Some((host, datagrams))
+        })
+        .expect("the host gives no port for both");
+    let port = host.local_addr().unwrap().port();
+    // Choosing the address sends nothing.
+    let own = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
+    own.connect("192.0.2.1:9").unwrap();
+    let own = own.local_addr().unwrap().ip();
+    // The only test of this run, so nothing else reads the environment meanwhile.
+    std::env::set_var(INSIDE, "1");
+    std::env::set_var(HOST_PORT, port.to_string());
+
+    let reachable = container.reachable_from_host().unwrap();
+    let (said, output) = pipe();
+    let input = File::open("NUL").unwrap();
+    let arguments = ["--exact", BESIDE, "--ignored", "--nocapture"];
+    let run = container
+        .start_into(&program, &arguments, &input, &output)
+        .unwrap();
+    drop(output);
+    let mut said = BufReader::new(said);
+    assert_eq!(ports(&mut said), (port, port));
+    let reached = TcpStream::connect_timeout(&(own, port).into(), DROPPED);
+    let to_host = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+    let (_, whose) = host.accept().unwrap();
+    // It ends by itself only when it was reached.
+    if reached.is_err() {
+        run.end().unwrap();
+    }
+    let ended = run.wait().unwrap();
+    let mut rest = String::new();
+    said.read_to_string(&mut rest).unwrap();
+    drop((reachable, datagrams));
+    container.dismiss(programs).unwrap();
+    Container::remove(&name).unwrap();
+    reached.unwrap_or_else(|why| panic!("{own}:{port} was not reached: {why}\n{rest}"));
+    assert_eq!(ended, 0, "the run inside the container failed:\n{rest}");
+    assert_eq!(whose, to_host.local_addr().unwrap());
+}
+
+/// What that test does inside: the guest's sockets for every address, at the port of the host's
+/// programs.
+fn beside() {
+    use dsx_kernel::apart::{Done, Make};
+    use dsx_kernel::datagrams::{Wanted, AGAIN};
+    use dsx_kernel::links::{Links, BYTES};
+    use std::sync::mpsc::channel;
+    use std::sync::{Arc, Mutex};
+    use windows_sys::Win32::Networking::WinSock as winsock;
+
+    fn socket(ipv6: bool, datagrams: bool) -> usize {
+        let family = if ipv6 {
+            winsock::AF_INET6
+        } else {
+            winsock::AF_INET
+        };
+        let kind = if datagrams {
+            winsock::SOCK_DGRAM
+        } else {
+            winsock::SOCK_STREAM
+        };
+        let how = winsock::WSA_FLAG_OVERLAPPED | winsock::WSA_FLAG_NO_HANDLE_INHERIT;
+        // SAFETY: the call takes values only.
+        let made = unsafe { winsock::WSASocketW(family.into(), kind, 0, std::ptr::null(), 0, how) };
+        assert_ne!(made, winsock::INVALID_SOCKET);
+        made
+    }
+    let make = |datagrams| -> Option<Make<'static>> {
+        let made = move |ipv6| Ok(socket(ipv6, datagrams));
+        Some(Make {
+            now: Box::new(made),
+            later: Arc::new(move |ipv6, done: Done| done(made(ipv6))),
+        })
+    };
+
+    // It has this process ready for sockets.
+    let sender = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
+    sender.connect("192.0.2.1:9").unwrap();
+    let own = sender.local_addr().unwrap().ip();
+    let port: u16 = std::env::var(HOST_PORT).unwrap().parse().unwrap();
+    let every = SocketAddr::from((Ipv4Addr::UNSPECIFIED, port));
+    let (raise, raised) = channel();
+    let raise = Mutex::new(raise);
+    let links = Links::new(&[], move || {
+        let _ = raise.lock().unwrap().send(());
+    });
+
+    let exact = Wanted {
+        exact: true,
+        ..Wanted::default()
+    };
+    let link = links
+        .datagrams_with(socket(false, true), every, exact, || make(true))
+        .unwrap();
+    let sender = UdpSocket::bind((own, 0)).unwrap();
+    sender.send_to(b"inside", (own, port)).unwrap();
+    let mut room = [0; 100];
+    let begun = Instant::now();
+    loop {
+        match links.receive(link, &mut room) {
+            Ok((count, _)) => break assert_eq!(&room[..count], b"inside"),
+            Err(error) => assert_eq!(error, AGAIN),
+        }
+        // It may be told of other things without end.
+        let left = DROPPED.saturating_sub(begun.elapsed());
+        let told = !left.is_zero() && raised.recv_timeout(left).is_ok();
+        assert!(told, "within {DROPPED:?} no datagram came");
+    }
+
+    let place = links
+        .bind_with(socket(false, false), every, false, || make(false))
+        .unwrap();
+    assert!(links.is_apart(place, || Some(make(false)?.later)));
+    links.listen(place, None, 8).unwrap();
+    println!("ports {port} {port}");
+    std::io::stdout().flush().unwrap();
+    // The test ends this process when it could not reach it, which it knows before this gives up.
+    let limit = 4 * DROPPED;
+    let begun = Instant::now();
+    while links.state(place) & BYTES == 0 {
+        let left = limit.saturating_sub(begun.elapsed());
+        let told = !left.is_zero() && raised.recv_timeout(left).is_ok();
+        assert!(told, "within {limit:?} nobody came to {every}");
+    }
+    let (_, whose) = links.accept(place, None).unwrap();
+    assert_eq!(whose.ip(), own);
 }
 
 /// The ports the run inside listens on, which it says before it waits for anyone.

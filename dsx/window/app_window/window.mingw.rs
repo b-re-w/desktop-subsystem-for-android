@@ -66,8 +66,8 @@ use crate::compositor::window_mode::{
 use crate::compositor::window_monitor::{placed_on, Area, DesktopMonitor};
 use crate::compositor::window_sizing::{
     edge_drag_proposal, frame_rect, is_edge_drag, kept_frame_action, maximized_outer,
-    maximized_position, rescaled_rect, size_is_held, to_task_position, to_task_size,
-    to_window_position, turned_rect, FrameRectRequest, KeptFrame, LoopKind, MoveLoop, SizeProposal,
+    maximized_position, rescaled_rect, size_is_held, to_task_size, turned_rect, FrameRectRequest,
+    KeptFrame, LoopKind, MoveLoop, SizeProposal,
 };
 use crate::compositor::window_tasks::WindowTasks;
 use crate::ime::{ImeCursor, ImeEditor};
@@ -2017,19 +2017,7 @@ unsafe fn place_ime_cursor(hwnd: HWND, data: &WindowData) {
         (client.bottom - client.top).max(0) as u32,
     );
     let placed = match data.pointer.placement(view) {
-        Some(placement) => {
-            let scale = data.scale.get();
-            let at = |value: i32, origin: u32| -> i32 {
-                let task = to_task_position(f64::from(value), scale);
-                (f64::from(origin) + to_window_position(task, placement.scale)).round() as i32
-            };
-            ImeCursor {
-                left: at(cursor.left, placement.origin.0),
-                top: at(cursor.top, placement.origin.1),
-                right: at(cursor.right, placement.origin.0),
-                bottom: at(cursor.bottom, placement.origin.1),
-            }
-        }
+        Some(placement) => placement.cursor(cursor, data.scale.get()),
         None => cursor,
     };
     data.ime.cursor_moved(placed);

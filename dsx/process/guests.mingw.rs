@@ -3,7 +3,7 @@
 //! time.
 
 use super::{Begins, Guests, Host};
-use crate::kernel::{Ends, Guest};
+use crate::kernel::{Asked, Ends, Guest};
 use dsx_memory::file::Held;
 use dsx_memory::Pool;
 use std::path::PathBuf;
@@ -15,6 +15,7 @@ pub struct ThisHost {
     program: PathBuf,
     /// How many of them the kernel let go of are still there.
     ends: Arc<Ends>,
+    asked: Asked,
 }
 
 impl Host for ThisHost {
@@ -29,7 +30,7 @@ impl Host for ThisHost {
         // kernel makes its barriers.
         _begins: Begins,
     ) -> std::io::Result<Guest> {
-        let guest = Guest::start(&self.program, pool, queue_at, queue_pages)?;
+        let guest = Guest::start(&self.program, pool, queue_at, queue_pages, &self.asked)?;
         Ok(guest.counted(&self.ends))
     }
 
@@ -39,6 +40,10 @@ impl Host for ThisHost {
 
     fn on_ended(&self, ended: Box<dyn Fn() + Send + Sync>) {
         self.ends.tell(ended);
+    }
+
+    fn on_asked(&self, asked: Box<dyn Fn() + Send + Sync>) {
+        let _ = self.asked.set(asked);
     }
 
     fn file_at(pool: &Pool, at: u64) -> Option<(u32, u64)> {
@@ -68,6 +73,7 @@ impl Guests<ThisHost> {
         Self::with_host(ThisHost {
             program,
             ends: Arc::default(),
+            asked: Asked::default(),
         })
     }
 }

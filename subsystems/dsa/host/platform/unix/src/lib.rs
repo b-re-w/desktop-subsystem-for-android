@@ -23,6 +23,8 @@
 //!
 //! [`fetch`] downloads the image updates through `curl`.
 //!
+//! [`programs`] finds the programs the service starts.
+//!
 //! [`https_get`] is the HTTPS fetch, through `curl`, that the passkey check reads a website's
 //! Digital Asset Links with: certificate checked, no redirect followed. [`backup_folder`]
 //! keeps the user's backup folder to its owner alone.
@@ -64,6 +66,7 @@ pub mod paths;
 pub mod print_documents_link;
 #[cfg(unix)]
 pub mod process;
+pub mod programs;
 pub use dsa_host_vm::raw_disk;
 #[cfg(unix)]
 pub mod renderer_launch;

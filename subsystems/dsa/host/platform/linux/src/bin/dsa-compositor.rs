@@ -146,7 +146,7 @@ fn install_autostart() -> Result<std::path::PathBuf, String> {
     let program = std::env::current_exe().map_err(|error| error.to_string())?;
     let path = dir.join("dsa-compositor.desktop");
     let entry = format!(
-        "[Desktop Entry]\nType=Application\nName=Desktop Subsystem for Android\n\
+        "[Desktop Entry]\nType=Application\nName=Desktop Subsystem for Android™\n\
          Exec=\"{}\"\nNoDisplay=true\nX-GNOME-Autostart-enabled=true\n",
         program.display()
     );

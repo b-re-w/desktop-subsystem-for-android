@@ -14,13 +14,14 @@
 //! only when no process maps it any more.
 
 use super::{end_with, live, word_op, Failure, FAILED};
-use crate::kernel::{receive, send, FILES_SOCKET, HAND_SOCKET};
+use crate::kernel::{receive, send_all, BELL, CONTROL_PLACE, FILES_SOCKET, HAND_SOCKET};
 use crate::registers;
 use crate::socket::HostSocket;
 use crate::Start;
 use crate::{names, proxy};
 use dsx_kernel::spaces::WORD_LOAD;
 use dsx_memory::{AddressSpace, Changes, OwnPages, Pool};
+use dsx_syscall::channel::Socket;
 use dsx_syscall::{Channel, Compartment, Reply, Request, Stops, SyscallTrap};
 use std::io::BufRead;
 use std::os::fd::{AsRawFd, IntoRawFd, OwnedFd};
@@ -117,6 +118,8 @@ fn run(start: Start) -> Result<i32, Failure> {
             Stops::open(start.stops)?,
         )
     };
+    // SAFETY: the descriptor the process was started with for this, which it never closes.
+    unsafe { channel.rings(BELL as usize) };
     // The process's own pages go into an entry that the kernel's process made and reaches too.
     let (entries, own) = dsx_memory::peer::meet()?;
     let own = OwnPages::of(own, start.pool_len)?;
@@ -164,13 +167,19 @@ fn run(start: Start) -> Result<i32, Failure> {
                 Some(Reply::Apply) => starts.apply().map(|()| {
                     control.request(Request::Applied);
                 }),
-                Some(Reply::Names(mut asked)) => handed().map(|pipe| {
-                    asked.pipe = pipe.into_raw_fd() as usize;
-                    names::answer(asked);
-                }),
-                Some(Reply::Proxy(_)) => handed().map(|pipe| {
-                    proxy::answer(pipe.into_raw_fd() as usize);
-                }),
+                Some(Reply::Names(asked)) => names::handed()
+                    .map(|pipe| names::answer(pipe, asked.datagrams))
+                    .map_err(Into::into),
+                Some(Reply::Proxy(number)) => proxy::answer_handed(number).map_err(Into::into),
+                Some(Reply::Socket(kind)) => {
+                    // It is closed before the control does what it is asked next.
+                    let made = send_socket(kind, CONTROL_PLACE);
+                    control.request(Request::Socket(match &made {
+                        Ok(_) => Ok(0),
+                        Err(error) => Err(error.raw_os_error().unwrap_or_default()),
+                    }));
+                    Ok(())
+                }
                 Some(other) => Err(format!("the kernel asked the control for {other:?}").into()),
                 // The kernel's process is gone: there is nothing this process can do alone.
                 None => std::process::exit(FAILED),
@@ -189,11 +198,22 @@ fn run(start: Start) -> Result<i32, Failure> {
     }
 }
 
+/// Makes a socket, which goes over the handing socket behind `place`, where the one is that was asked
+/// for it. The kernel's process takes it there once it hears that it was made.
+fn send_socket(kind: Socket, place: u32) -> std::io::Result<HostSocket> {
+    let socket = HostSocket::new(kind)?;
+    let handle = socket.handle() as i32;
+    send_all(HAND_SOCKET, &place.to_ne_bytes(), Some(handle))?;
+    Ok(socket)
+}
+
 /// Starts the guest thread whose channel the kernel's process handed over as d.
 fn spawn(process: &Arc<Process>, fd: OwnedFd) -> Result<(), Failure> {
     // SAFETY: the kernel's process handed the descriptor over for this process's new thread, and
     // nothing else here uses it.
     let channel = unsafe { Channel::open([fd.into_raw_fd() as usize, 0, 0], Channel::SPIN)? };
+    // SAFETY: the descriptor the process was started with for this, which it never closes.
+    unsafe { channel.rings(BELL as usize) };
     let process = process.clone();
     std::thread::Builder::new()
         .stack_size(HOST_STACK)
@@ -319,13 +339,7 @@ fn thread(process: &Process, channel: Channel) -> Result<Option<i32>, Failure> {
                 continue;
             }
             Reply::Socket(kind) => {
-                // The socket goes over the handing socket first, where the kernel's process takes
-                // it once it hears this request.
-                let made = HostSocket::new(kind).and_then(|socket| {
-                    send(HAND_SOCKET, &[0], Some(socket.handle() as i32))?;
-                    Ok(socket)
-                });
-                request = Request::Socket(match made {
+                request = Request::Socket(match send_socket(kind, thread.place() as u32) {
                     Ok(socket) => {
                         _made = Some(socket);
                         Ok(0)

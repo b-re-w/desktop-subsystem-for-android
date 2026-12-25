@@ -1,0 +1,16 @@
+required	androidboot.fstab_suffix=dsa_hosted	the boot did not name the mount table without swap (fstab.dsa_hosted)
+required	dsa_su: su guard ready	the kernel started without the su guard, so every app finds su
+required	Returning avb_handle with status: Success	first stage init did not open verified boot with the host's vbmeta digest
+forbidden	Failed to read vbmeta partitions	first stage init found no vbmeta to verify
+forbidden	Failed to open AvbHandle	verified boot did not open
+forbidden	Failed to setup verity for '/odm'	odm was not mounted with dm-verity
+forbidden	Failed to create bow device	the kernel has no dm-bow, so /data cannot keep a checkpoint
+forbidden	Failed to add bow target	the kernel has no dm-bow, so /data cannot keep a checkpoint
+forbidden	failed to create temporary tombstone	a program that hung or crashed left no trace, as /data refused the file
+forbidden	Unable to write to file '/sys/kernel/security/dsa_su/control'	the su guard was not told where su is, so every app finds it
+forbidden	controller cpuset is not found	the cpuset controller Android mounts is missing
+forbidden	swapon_all	init started a swap on the kernel process
+forbidden	zram0	init touched zram on the kernel process
+forbidden	cppreopts took	the first boot copied compiled apps to /data
+forbidden	--compilation-reason=first-boot	the first boot compiled an app of the image
+forbidden	is kOatContextOutOfDate	an app of the image is compiled for other shared libraries than Android loads it with

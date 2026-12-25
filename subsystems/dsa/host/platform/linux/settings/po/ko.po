@@ -534,8 +534,8 @@ msgstr "{0}이(가) Android에 전달되지 않았습니다. {1}"
 msgid "State"
 msgstr "상태"
 
-msgid "Desktop Subsystem for Android™ runs Android in its own lightweight virtual machine and shows each app in its own window."
-msgstr "Desktop Subsystem for Android™는 Android를 전용 경량 가상 머신에서 실행하고, 앱마다 자기 창으로 보여 줍니다."
+msgid "Desktop Subsystem for Android™ runs Android's kernel as a program of this computer and shows each app in its own window."
+msgstr "Desktop Subsystem for Android™는 Android의 커널을 이 컴퓨터의 프로그램으로 실행하고 앱마다 별도의 창으로 보여 줍니다."
 
 msgid "Android"
 msgstr "Android"

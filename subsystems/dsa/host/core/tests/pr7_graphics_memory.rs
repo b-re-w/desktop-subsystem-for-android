@@ -786,6 +786,7 @@ fn pr7_a_refused_device_still_runs_android_with_the_copy_path_and_records_no_fai
 /// through fixed regions made for `window` instead.
 struct FixedRegionsLauncher {
     window: DataWindow,
+    vm_id: Option<String>,
 }
 
 const FIXED_INSTEAD: &str = "Android did not start with the device it comes through (refused); \
@@ -800,7 +801,7 @@ impl dsa_host_core::test_guest::TestGuest for FixedRegionsLauncher {
         Ok(())
     }
     fn vm_id(&self) -> Option<String> {
-        Some("a3c1e2f0-0000-4000-8000-000000000002".into())
+        self.vm_id.clone()
     }
     fn graphics_memory_unavailable(&self) -> Option<String> {
         Some(FIXED_INSTEAD.into())
@@ -813,6 +814,14 @@ impl dsa_host_core::test_guest::TestGuest for FixedRegionsLauncher {
 /// What the renderer lists for a VM whose graphics memory goes through fixed regions made for
 /// `window`, once the VM runs.
 fn listed_with_fixed_regions(window: DataWindow) -> dsa_host_core::host_api::GraphicsMemoryList {
+    let vm_id = Some("a3c1e2f0-0000-4000-8000-000000000002".to_string());
+    listed_by_a_guest(FixedRegionsLauncher { window, vm_id })
+}
+
+/// What the renderer lists for the guest `launcher` runs, once it runs.
+fn listed_by_a_guest(
+    launcher: FixedRegionsLauncher,
+) -> dsa_host_core::host_api::GraphicsMemoryList {
     use dsa_host_core::android_api::conformance::RunningService;
     use dsa_host_core::handshake::ControlHandshake;
     use dsa_host_core::host_api::{HostApiClient, PerUser, UserAndroid};
@@ -820,9 +829,10 @@ fn listed_with_fixed_regions(window: DataWindow) -> dsa_host_core::host_api::Gra
     use std::time::{Duration, Instant};
     const WAIT: Duration = Duration::from_secs(10);
 
+    let window = launcher.window;
     let (control, _guest) = dsa_transport::memory::pair();
     let session = Arc::new(Session::new(
-        FixedRegionsLauncher { window },
+        launcher,
         Box::new(control),
         ControlHandshake::new("dsa-host test", WAIT),
         SessionConfig {
@@ -839,13 +849,13 @@ fn listed_with_fixed_regions(window: DataWindow) -> dsa_host_core::host_api::Gra
             Ok(android.clone() as Arc<dyn UserAndroid>)
         })),
     );
-    // The session rings at each change of its state, the VM's ID among them.
+    // The session rings at each change of its state, the start of a boot among them.
     let changed = dsa_host_core::queue::Bell::new();
     session.ring_on_change(&changed);
     session.start();
     let deadline = Instant::now() + WAIT;
     let mut seen = 0;
-    while session.vm_id().is_none() {
+    while session.running_boot().is_none() {
         assert!(Instant::now() < deadline, "the VM never ran");
         changed.wait_until(&mut seen, Some(deadline));
     }
@@ -856,6 +866,19 @@ fn listed_with_fixed_regions(window: DataWindow) -> dsa_host_core::host_api::Gra
     let list = client.list_graphics_memory().unwrap();
     session.stop();
     list
+}
+
+// A guest without a runtime ID runs all the same: what its launcher said of its graphics memory
+// stays until it ends.
+#[test]
+fn pr7_a_guest_without_a_runtime_id_keeps_its_graphics_memory() {
+    let window = data_window(Some(768), 32 * GIB).unwrap();
+    let list = listed_by_a_guest(FixedRegionsLauncher {
+        window,
+        vm_id: None,
+    });
+    assert_eq!(list.cap, 768 * MIB);
+    assert_eq!(list.unavailable.as_deref(), Some(FIXED_INSTEAD));
 }
 
 // With fixed regions the renderer hands the data region out itself, without asking the service,

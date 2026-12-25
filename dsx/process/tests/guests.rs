@@ -7,12 +7,14 @@
 
 use dsx_kernel::owners::Owner;
 use dsx_kernel::shown::Shown;
-use dsx_kernel::spaces::{Left, Registers, Spaces, State, Told, FLAGS, IP, REGISTERS};
+use dsx_kernel::spaces::{
+    Left, Registers, SocketKind, Spaces, State, Told, Waited, FLAGS, IP, REGISTERS,
+};
 use dsx_memory::{Access, Pool, PAGE, VIEW};
 use dsx_process::guests::{Guests, KernelMemory};
 use dsx_syscall::Compartment;
 use std::sync::atomic::AtomicU64;
-use std::sync::{mpsc, Arc};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const HOST: &str = env!("CARGO_BIN_EXE_dsx-process-host");
@@ -391,6 +393,97 @@ fn fr44_a_guest_process_has_the_priority_of_its_state() {
         (NORMAL_PRIORITY_CLASS, false, MEMORY_PRIORITY_NORMAL)
     );
     guest.guests.close(space, false);
+}
+
+#[link(name = "ntdll")]
+extern "system" {
+    /// Stops every thread of `process`.
+    fn NtSuspendProcess(process: windows_sys::Win32::Foundation::HANDLE) -> i32;
+    /// Has them go on.
+    fn NtResumeProcess(process: windows_sys::Win32::Foundation::HANDLE) -> i32;
+}
+
+/// One thread stands for a processor of the kernel's here. A process that is asked for a socket and
+/// says nothing, as every thread of it stands still, holds the task that waits for it. On the same
+/// processor another process makes its socket and runs, and the first is killed.
+#[test]
+fn nfr5_a_process_that_stands_still_when_asked_for_a_socket_holds_its_own_task_alone() {
+    use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, WaitForSingleObject, PROCESS_SUSPEND_RESUME, PROCESS_SYNCHRONIZE,
+    };
+    const KIND: SocketKind = SocketKind {
+        ipv6: false,
+        datagrams: false,
+        echoes: false,
+    };
+    let Some(guest) = Adders::new() else { return };
+    let (wake, wakes) = mpsc::channel();
+    let wake = Mutex::new(wake);
+    guest.guests.on_wake(Box::new(move || {
+        let _ = wake.lock().unwrap().send(());
+    }));
+    let (silent, other) = (guest.process(0), guest.process(1));
+    guest.hand_out(other.0);
+    let pid = guest.guests.host_ids()[&silent.0];
+    // SAFETY: a process of this test's own.
+    let process = unsafe { OpenProcess(PROCESS_SUSPEND_RESUME | PROCESS_SYNCHRONIZE, 0, pid) };
+    assert!(!process.is_null(), "{}", std::io::Error::last_os_error());
+    // SAFETY: as above.
+    assert!(unsafe { NtSuspendProcess(process) } >= 0);
+    let (tell, told) = mpsc::channel();
+    let went = std::thread::scope(|scope| {
+        let guest = &guest;
+        scope.spawn(move || {
+            let guests = &guest.guests;
+            assert!(!guests.make_socket(silent.1, KIND).unwrap());
+            assert_eq!(guests.wait(silent.1, 7), Waited::Kept);
+
+            // As many as a call takes, of both kinds, and no more.
+            let ipv6 = SocketKind { ipv6: true, ..KIND };
+            let both = || {
+                guests.make_several(other.1, KIND, 2).unwrap()
+                    && guests.make_several(other.1, ipv6, 1).unwrap()
+            };
+            while !both() {
+                while guests.wait(other.1, 8) != Waited::Asked {
+                    wakes.recv().unwrap();
+                    let mut woken = [0; 4];
+                    let count = guests.woken(&mut woken);
+                    assert!(woken[..count].iter().all(|&it| it == 8));
+                }
+            }
+            for kind in [KIND, ipv6, KIND] {
+                dsx_kernel::links::give_up(guests.socket(other.1, kind).unwrap(), false);
+            }
+            for kind in [KIND, ipv6] {
+                let none = guests.socket(other.1, kind).unwrap_err();
+                assert_eq!(none.kind(), std::io::ErrorKind::WouldBlock);
+            }
+            assert_eq!(guest.add(other.1), Left::Syscall);
+
+            assert!(guests.unwait(silent.1, 7));
+            assert!(!guests.thread_close(silent.1));
+            guests.close(silent.0, false);
+            tell.send(()).unwrap();
+        });
+        let went = told.recv_timeout(SOON);
+        if went.is_err() {
+            // For the test to end.
+            // SAFETY: as above.
+            unsafe { NtResumeProcess(process) };
+        }
+        went
+    });
+    went.expect("the processor waited for a process that stands still");
+    // SAFETY: as above, and the handle is closed once.
+    let ended = unsafe {
+        let ended = WaitForSingleObject(process, SOON.as_millis() as u32);
+        CloseHandle(process);
+        ended
+    };
+    assert_eq!(ended, WAIT_OBJECT_0, "the process was not ended");
+    guest.guests.close(other.0, false);
 }
 
 /// Windows hands a low class down to a child, so the kernel's process may have been started behind

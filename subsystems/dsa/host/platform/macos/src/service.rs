@@ -10,7 +10,6 @@
 //! (`dsa-devices`) listen on sockets of their own in the user's folder, which the kernel's process
 //! reaches itself: nothing goes through the agent.
 
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::Arc;
@@ -78,7 +77,7 @@ impl WindowManagerHost for ProgramWindowManager {
             }
             self.child = None;
         }
-        UnixStream::connect(&self.socket).is_ok()
+        dsa_transport::socket_path::connect(&self.socket).is_ok()
     }
 
     fn start(&mut self) -> Result<(), String> {
@@ -561,25 +560,7 @@ fn apply_settings(
 /// and for each that stays and why. The disk of that VM is not among them: it holds the user's
 /// data, and this version neither reads nor removes it.
 fn remove_vm_leftovers(user: &UserFolders) -> Vec<String> {
-    let mut notes = Vec::new();
-    for path in user.vm_leftovers() {
-        let removed = match path.is_dir() {
-            true => std::fs::remove_dir_all(&path),
-            false => std::fs::remove_file(&path),
-        };
-        match removed {
-            Ok(()) => notes.push(format!(
-                "removed {}, which only Android's VM used",
-                path.display()
-            )),
-            Err(why) if why.kind() == std::io::ErrorKind::NotFound => {}
-            Err(why) => notes.push(format!(
-                "{}, which only Android's VM used, stays until the next start: {why}",
-                path.display()
-            )),
-        }
-    }
-    notes
+    dsa_host_core::vm_leftovers::remove(user.vm_leftovers())
 }
 
 /// Serves the local API for the user whose home is `home` until `stop` is set, then stops
