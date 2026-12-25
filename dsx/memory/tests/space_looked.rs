@@ -212,6 +212,53 @@ fn nfr1_fresh_pages_come_without_the_process() {
     assert_eq!(g.read(second), Some([0; 8]));
 }
 
+/// A page that something else takes the place of, and one that goes for good, take one call to the host.
+#[test]
+fn nfr1_what_is_mapped_over_or_dropped_is_not_unmapped_first() {
+    let mut g = guest(false);
+    let at = g.page(3);
+    let unmap = |pages| Change::Unmap { guest: at, pages };
+    let drop = |pages, at| Change::Drop { pages, at, own: at };
+    let shared = Change::Map {
+        guest: at,
+        pages: 1,
+        at: 40 * PAGE,
+        access: Access::READ,
+    };
+    g.pool.write(40 * PAGE, &[4; 8]).unwrap();
+    assert_eq!(g.asks(&[shared]), 1);
+    assert_eq!(g.read(at), Some([4; 8]));
+    // The first write to a page that was only read.
+    assert_eq!(g.asks(&[unmap(1), own(at, 1, 0, BOTH)]), 1);
+    assert_eq!(g.read(at), Some([0; 8]));
+    assert!(g.write(at, [7; 8]));
+    assert_eq!(g.asks(&[unmap(1), drop(1, 0)]), 1);
+    assert_eq!(g.read(at), None);
+    assert_eq!(g.space.lookup(at), None);
+
+    // Several at once, and the same places come back empty.
+    assert_eq!(g.asks(&[own(at, 4, 0, BOTH)]), 1);
+    assert!(g.write(g.page(6), [7; 8]));
+    assert_eq!(g.asks(&[unmap(4), drop(4, 0)]), 1);
+    assert_eq!(g.read(g.page(6)), None);
+    g.space.apply([own(at, 4, 0, BOTH)]).unwrap();
+    assert_eq!(g.read(g.page(6)), Some([0; 8]));
+
+    // Not all of what is unmapped goes: the rest is kept for the kernel.
+    assert!(g.write(at, [1; 8]) && g.write(g.page(4), [2; 8]));
+    g.space.apply([unmap(4), drop(1, 0)]).unwrap();
+    for page in 3..7 {
+        assert_eq!(g.read(g.page(page)), None);
+    }
+    g.space.apply([own(g.page(4), 1, PAGE, BOTH)]).unwrap();
+    assert_eq!(g.read(g.page(4)), Some([2; 8]));
+
+    // Nor does another page's end take this one's bytes.
+    g.space.apply([unmap(4), drop(1, 2 * PAGE)]).unwrap();
+    g.space.apply([own(at, 1, PAGE, BOTH)]).unwrap();
+    assert_eq!(g.read(at), Some([2; 8]));
+}
+
 /// Something that the process maps itself stays, whatever comes beside it.
 #[test]
 fn fr49_what_the_process_mapped_itself_is_left_alone() {

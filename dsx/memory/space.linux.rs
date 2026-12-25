@@ -417,8 +417,10 @@ impl AddressSpace {
     /// Nor can it after any other error, as nobody knows which calls after the one that failed
     /// were made.
     pub fn apply(&mut self, changes: impl IntoIterator<Item = impl Borrow<Change>>) -> Result<()> {
-        for change in changes {
-            let change = *change.borrow();
+        let mut changes = (changes.into_iter())
+            .map(|change| *change.borrow())
+            .peekable();
+        while let Some(change) = changes.next() {
             if !change.valid(self.room.pool_len) {
                 return Err(Error::new(ErrorKind::InvalidData, format!("{change:?}")));
             }
@@ -444,7 +446,11 @@ impl AddressSpace {
                     access,
                     ..
                 } => self.put(guest, run(pages, Source::Own, at, access))?,
-                Change::Unmap { guest, pages } => self.take(guest, pages)?,
+                Change::Unmap { guest, pages } => match changes.peek() {
+                    // The next change does it on its own, in one call to the host.
+                    Some(next) if self.unmaps(next, guest, pages) => self.apart.cut(guest, pages),
+                    _ => self.take(guest, pages)?,
+                },
                 Change::ReadOnly { guest, pages } => self.read_only(guest, pages)?,
                 // The shelf has a place for each page of the pool, at the page's own byte: the
                 // kernel's process of this host says `own` is `at`.
@@ -706,6 +712,52 @@ impl AddressSpace {
         self.show_pool(self.room.shelf(at), len, Access::READ_WRITE, at)?;
         self.owned.put(at, pages, Place::Pool);
         Ok(())
+    }
+
+    /// Whether `next` leaves nothing of what is mapped in `pages` pages from `guest`: something else is
+    /// mapped at all of them, or what is mapped there is the process's own pages, all of them, which
+    /// go for good.
+    fn unmaps(&self, next: &Change, guest: u64, pages: u64) -> bool {
+        match *next {
+            Change::Map {
+                guest: to,
+                pages: count,
+                ..
+            }
+            | Change::MapFile {
+                guest: to,
+                pages: count,
+                ..
+            }
+            | Change::MapOwn {
+                guest: to,
+                pages: count,
+                ..
+            } => (to, count) == (guest, pages),
+            Change::Drop {
+                pages: count, at, ..
+            } => {
+                let mut runs = self.runs.attached(guest, pages);
+                let whole = matches!(
+                    (runs.next(), runs.next()),
+                    (Some((start, run)), None) if start == guest
+                        && (run.from, run.at, run.pages) == (Source::Own, at, count)
+                );
+                let mut next = at;
+                while let Some((part, len, place)) = self.owned.part_from(at, count, next) {
+                    next = part + len * PAGE;
+                    let there = Place::Guest {
+                        guest: guest + (part - at),
+                        parked: false,
+                    };
+                    if place != Some(there) {
+                        return false;
+                    }
+                }
+                whole && count == pages
+            }
+            _ => false,
+        }
     }
 
     /// Takes away what is mapped in `pages` pages from `guest`. The process's own pages stay
