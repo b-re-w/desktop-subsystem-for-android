@@ -394,10 +394,9 @@ pub(crate) fn create(
 /// the one the copies are made from.
 fn image_rules(config: &HostConfig, process: &KernelProcess) -> ImageRulesOwned {
     ImageRulesOwned {
-        kernel_names: Vec::new(),
+        kernel: process.kernel.clone(),
         disk_extensions: vec!["vhdx".into(), "img".into()],
         arch: Some(GuestArch::HOST),
-        fallback_kernel: Some(process.kernel.clone()),
         extra_cmdline: config.kernel_cmdline.clone(),
     }
 }
@@ -491,11 +490,7 @@ mod tests {
                  "kernel_process": { "program": "/p/dsa-kernel", "kernel": "/k/Image" } }"#,
         );
         let rules = image_rules(&config, config.kernel_process.as_ref().unwrap());
-        assert!(rules.kernel_names.is_empty());
-        assert_eq!(
-            rules.fallback_kernel.as_deref(),
-            Some(Path::new("/k/Image"))
-        );
+        assert_eq!(rules.kernel, Path::new("/k/Image"));
         assert_eq!(rules.extra_cmdline, "more=1");
     }
 }

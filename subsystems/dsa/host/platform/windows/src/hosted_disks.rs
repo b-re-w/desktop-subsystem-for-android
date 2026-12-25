@@ -43,7 +43,7 @@ pub fn start(
         log(&format!("kernel disks: {why}"));
     }
     DirectMappedImages::start(
-        Store::raw(folder),
+        Store::new(folder),
         current,
         Box::new(crate::background_thread::lower_this_thread),
         log,

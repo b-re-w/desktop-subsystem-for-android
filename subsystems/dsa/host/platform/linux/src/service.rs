@@ -247,7 +247,7 @@ fn start_direct_mapped(
     }
     let (config, updates, log_build) = (config.clone(), updates.cloned(), build.to_string());
     DirectMappedImages::start(
-        Store::raw(folder),
+        Store::new(folder),
         Box::new(move || {
             let CurrentImage { dir, version, .. } = current_image(
                 updates.as_ref().map(|u| u.store.as_ref()),

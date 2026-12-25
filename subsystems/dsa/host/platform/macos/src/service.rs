@@ -262,7 +262,7 @@ fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, S
         let configured = config.image_dir.clone();
         let log_build = build.clone();
         DirectMappedImages::start(
-            Store::raw(user.kernel_disks()),
+            Store::new(user.kernel_disks()),
             Box::new(move || {
                 let current = current_image(store.as_deref(), configured.as_deref()).ok()?;
                 let version =

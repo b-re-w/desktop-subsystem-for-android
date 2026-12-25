@@ -281,17 +281,6 @@ pub fn bootconfig(attached: &[Addon]) -> &'static str {
     }
 }
 
-/// The bootconfig line that tells the guest its read-only disks are persistent memory this
-/// boot (the host's direct-mapped mode).
-pub const DIRECT_MAPPED_BOOTCONFIG: &str = "androidboot.dsa.direct_mapped = \"on\"\n";
-
-/// A boot's bootconfig, `text`, for the host's direct-mapped mode: each add-on image the boot
-/// takes from the disk (`"disk"`) is mounted from its own partition on the persistent memory
-/// instead ([`mapped_bootconfig`]), and the guest is told the mode is on.
-pub fn direct_mapped_bootconfig(text: &str) -> String {
-    mapped_bootconfig(text) + DIRECT_MAPPED_BOOTCONFIG
-}
-
 /// A boot's bootconfig, `text`, for a boot that maps the disk's own bytes: each add-on image the
 /// boot takes from the disk (`"disk"`) is mounted from its own partition instead (`"dax"`), so
 /// its files are the host's pages and the guest caches none of them. An image still in `/data`
@@ -1197,7 +1186,7 @@ fn partition_table(sectors: u64, partition_sectors: u64, images: &[Entry]) -> Ve
 }
 
 /// The VHD disk geometry for `sectors`, by the algorithm of the VHD format.
-pub fn geometry(sectors: u64) -> (u16, u8, u8) {
+fn geometry(sectors: u64) -> (u16, u8, u8) {
     let total = sectors.min(65535 * 16 * 255);
     let (mut spt, mut heads, mut cth);
     if total >= 65535 * 16 * 63 {
@@ -2002,20 +1991,19 @@ mod tests {
     }
 
     #[test]
-    fn nfr1_a_direct_mapped_boot_mounts_each_image_from_its_partition() {
+    fn nfr1_a_boot_that_maps_the_disk_mounts_each_image_from_its_partition() {
         let normal = format!(
             "{BOOTCONFIG_ON}androidboot.dsa.gapps = \"on\"\n{}{}",
             image_bootconfig("gapps_image", true),
             image_bootconfig("arm_translation_image", false)
         );
         assert_eq!(
-            direct_mapped_bootconfig(&normal),
+            mapped_bootconfig(&normal),
             "androidboot.dsa.addon_disk = \"on\"\nandroidboot.dsa.gapps = \"on\"\n\
              androidboot.dsa.gapps_image = \"dax\"\n\
-             androidboot.dsa.arm_translation_image = \"data\"\n\
-             androidboot.dsa.direct_mapped = \"on\"\n"
+             androidboot.dsa.arm_translation_image = \"data\"\n"
         );
-        assert_eq!(direct_mapped_bootconfig(""), DIRECT_MAPPED_BOOTCONFIG);
+        assert_eq!(mapped_bootconfig(""), "");
     }
 
     #[test]

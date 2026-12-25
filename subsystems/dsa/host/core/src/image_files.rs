@@ -1,14 +1,14 @@
-//! What a VM boots from an image folder: the kernel, the initrd, the kernel command line and
-//! the disks, read from the folder's `image.json` and the files beside it.
+//! What a start reads from an image folder: the initrd, the kernel command line and the system
+//! disk, from the folder's `image.json` and the files beside it.
 //!
 //! Every host reads an image the same way. What differs is data a host passes in
-//! ([`ImageRules`]): the kernel names it boots, the disk formats it can attach and in which
-//! order it prefers them, the guest architecture it runs, and the kernel and command line
-//! its own configuration supplies.
+//! ([`ImageRules`]): its own kernel, the disk formats it can read and in which order it prefers
+//! them, the guest architecture it runs, and the words its own configuration adds to the command
+//! line.
 
 use std::path::{Path, PathBuf};
 
-/// The architecture of the guest. A VM runs a guest of its host's own architecture only.
+/// The architecture of the guest, which is its host's own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GuestArch {
     Arm64,
@@ -22,14 +22,6 @@ impl GuestArch {
     } else {
         GuestArch::X86_64
     };
-
-    /// The name of the kernel an image ships for this architecture.
-    pub fn kernel_name(self) -> &'static str {
-        match self {
-            GuestArch::Arm64 => "Image",
-            GuestArch::X86_64 => "bzImage",
-        }
-    }
 
     /// The name this architecture has in an image's `image.json` and in messages.
     pub fn name(self) -> &'static str {
@@ -49,32 +41,29 @@ impl GuestArch {
     }
 }
 
-/// What a VM boots from one image.
+/// What a start takes from one image.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImageFiles {
+    /// The host's own kernel, as the rules name it.
     pub kernel: PathBuf,
     pub initrd: Option<PathBuf>,
     pub kernel_cmdline: String,
-    /// The read-only system disk of an image of two disks; `None` for an image of one.
-    pub system_disk: Option<PathBuf>,
-    /// The template a user's disk is made from: `data` of an image of two disks, `disk` of one.
-    /// `None` for an older image that has only a system disk.
-    pub disk_template: Option<PathBuf>,
+    /// The read-only system disk, which the host's copy is made from.
+    pub system_disk: PathBuf,
 }
 
 /// What a host decides about reading an image.
 #[derive(Debug, Clone, Copy)]
 pub struct ImageRules<'a> {
-    /// The kernel file names the host boots, in order of preference.
-    pub kernel_names: &'a [&'a str],
-    /// The disk formats (file extensions) the host attaches, most preferred first. The last
+    /// The kernel the host runs, which is its own. One in an image is a VM's, for the versions
+    /// of DSA that ran Android in a VM, and is never run.
+    pub kernel: &'a Path,
+    /// The disk formats (file extensions) the host reads, most preferred first. The last
     /// is the published format, which names a disk that is not there yet.
     pub disk_extensions: &'a [&'a str],
     /// The guest architecture the host runs. An image whose `image.json` names another is
     /// refused before anything boots.
     pub arch: Option<GuestArch>,
-    /// The kernel to boot when the image carries none of its own.
-    pub fallback_kernel: Option<&'a Path>,
     /// Words that follow the image's own kernel command line.
     pub extra_cmdline: &'a str,
 }
@@ -82,25 +71,22 @@ pub struct ImageRules<'a> {
 /// [`ImageRules`] that a host keeps for its whole run.
 #[derive(Debug, Clone)]
 pub struct ImageRulesOwned {
-    pub kernel_names: Vec<String>,
+    pub kernel: PathBuf,
     pub disk_extensions: Vec<String>,
     pub arch: Option<GuestArch>,
-    pub fallback_kernel: Option<PathBuf>,
     pub extra_cmdline: String,
 }
 
 impl ImageRulesOwned {
     /// Reads the image in `dir` by these rules ([`read_image`]).
     pub fn read(&self, dir: &Path) -> Result<ImageFiles, String> {
-        let kernel_names: Vec<&str> = self.kernel_names.iter().map(String::as_str).collect();
         let disk_extensions: Vec<&str> = self.disk_extensions.iter().map(String::as_str).collect();
         read_image(
             dir,
             &ImageRules {
-                kernel_names: &kernel_names,
+                kernel: &self.kernel,
                 disk_extensions: &disk_extensions,
                 arch: self.arch,
-                fallback_kernel: self.fallback_kernel.as_deref(),
                 extra_cmdline: &self.extra_cmdline,
             },
         )
@@ -109,11 +95,10 @@ impl ImageRulesOwned {
 
 /// Reads the image in `dir`.
 ///
-/// An image made from the published builds carries `image.json`, `initrd.img` and either
-/// `system` and `data` disks or one `disk`; its command line comes from `image.json`. A disk
-/// the host can attach directly wins over the published one beside it. A folder without
-/// `image.json` is an older image: its disks are found by name, and one with none has a
-/// `system` disk that is attached beside a blank data disk.
+/// An image made from the published builds carries `image.json`, `initrd.img` and a `system`
+/// disk; its command line comes from `image.json`. A disk of a format the host prefers wins over
+/// the published one beside it. Any other disk and any kernel in the folder are for the versions
+/// of DSA that ran Android in a VM.
 pub fn read_image(dir: &Path, rules: &ImageRules<'_>) -> Result<ImageFiles, String> {
     let manifest = match std::fs::read_to_string(dir.join("image.json")) {
         Ok(text) => Some(
@@ -135,19 +120,6 @@ pub fn read_image(dir: &Path, rules: &ImageRules<'_>) -> Result<ImageFiles, Stri
             ));
         }
     }
-    let kernel = rules
-        .kernel_names
-        .iter()
-        .map(|name| dir.join(name))
-        .find(|own| own.exists())
-        .or_else(|| rules.fallback_kernel.map(Path::to_path_buf))
-        .ok_or_else(|| {
-            format!(
-                "the image in {} has no kernel (looked for {})",
-                dir.display(),
-                rules.kernel_names.join(" or ")
-            )
-        })?;
     let image_cmdline = manifest
         .as_ref()
         .and_then(|m| m["kernel_cmdline"].as_str())
@@ -159,45 +131,30 @@ pub fn read_image(dir: &Path, rules: &ImageRules<'_>) -> Result<ImageFiles, Stri
     let published = rules.disk_extensions.last().copied().unwrap_or("vhdx");
     // A disk is the first of its formats that is in the folder, else the first the image
     // lists, which is not extracted yet.
-    let find = |stem: &str| -> Option<PathBuf> {
-        let names: Vec<String> = rules
-            .disk_extensions
-            .iter()
-            .map(|ext| format!("{stem}.{ext}"))
-            .collect();
-        names
-            .iter()
-            .map(|name| dir.join(name))
-            .find(|path| path.exists())
-            .or_else(|| {
-                names
-                    .iter()
-                    .find(|name| {
-                        manifest
-                            .as_ref()
-                            .is_some_and(|m| m["files"].get(name.as_str()).is_some())
-                    })
-                    .map(|name| dir.join(name))
-            })
-    };
-    // An image with an `image.json` names its disks even when they are not there yet.
-    let named = |stem: &str| {
-        manifest
-            .is_some()
-            .then(|| dir.join(format!("{stem}.{published}")))
-    };
-    let (system_disk, disk_template) = match find("system") {
-        Some(system) => (Some(system), find("data").or_else(|| named("data"))),
-        None => match find("disk").or_else(|| named("disk")) {
-            Some(disk) => (None, Some(disk)),
-            None => (Some(dir.join(format!("system.{published}"))), None),
-        },
-    };
+    let names: Vec<String> = rules
+        .disk_extensions
+        .iter()
+        .map(|ext| format!("system.{ext}"))
+        .collect();
+    let system_disk = names
+        .iter()
+        .map(|name| dir.join(name))
+        .find(|path| path.exists())
+        .or_else(|| {
+            names
+                .iter()
+                .find(|name| {
+                    manifest
+                        .as_ref()
+                        .is_some_and(|m| m["files"].get(name.as_str()).is_some())
+                })
+                .map(|name| dir.join(name))
+        })
+        .unwrap_or_else(|| dir.join(format!("system.{published}")));
     Ok(ImageFiles {
-        kernel,
+        kernel: rules.kernel.to_path_buf(),
         initrd,
         kernel_cmdline,
         system_disk,
-        disk_template,
     })
 }

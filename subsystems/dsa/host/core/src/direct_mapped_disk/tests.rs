@@ -795,11 +795,7 @@ fn nfr1_the_produced_system_disk_matches_the_hash_the_image_names() {
     assert_eq!(ready.path, store.path("1"));
     assert_eq!(sha256_of(&ready.path, expected.bytes), expected.sha256);
     let file = fs::read(&ready.path).unwrap();
-    assert_eq!(file.len() as u64, expected.bytes + FOOTER_BYTES);
-    assert_eq!(
-        &file[expected.bytes as usize..],
-        &footer(expected.bytes, &expected.sha256)[..]
-    );
+    assert_eq!(file.len() as u64, expected.bytes, "the disk's bytes alone");
     assert_eq!(store.ready("1", &expected), Some(ready.clone()));
     // Another hash than the build's is not this copy.
     let mut other = expected.clone();
@@ -807,7 +803,7 @@ fn nfr1_the_produced_system_disk_matches_the_hash_the_image_names() {
     assert_eq!(store.ready("1", &other), None);
 
     // The copy's system_a holds the same tree, every inode mapped whole; odm_a is as it was.
-    let disk = file[..expected.bytes as usize].to_vec();
+    let disk = file;
     let mut dev = RawDisk::new(Cursor::new(disk.clone())).unwrap();
     let plan = disk::plan(&mut dev, &["system".into(), "odm".into()]).unwrap();
     assert_eq!(plan.super_bytes, expected.super_bytes);
@@ -1012,24 +1008,6 @@ fn nfr1_the_copys_super_partition_ends_after_its_last_partition() {
     assert_eq!(plan.disk_bytes, 6 << 20);
     let names: Vec<&str> = plan.partitions.iter().map(|p| p.name.as_str()).collect();
     assert_eq!(names, ["system_a", "odm_a"]);
-}
-
-#[test]
-fn nfr1_a_raw_store_keeps_the_disk_without_a_footer() {
-    let dir = scratch("raw");
-    let (source, expected) = image(&dir);
-    let store = Store::raw(dir.join("copies"));
-    let ready = store
-        .produce("1", &source, &expected, &keep(), &mut nothing, &|| false)
-        .unwrap();
-    assert_eq!(ready.path.extension().unwrap(), "img");
-    assert_eq!(fs::metadata(&ready.path).unwrap().len(), expected.bytes);
-    assert_eq!(sha256_of(&ready.path, expected.bytes), expected.sha256);
-    assert_eq!(
-        store.verify("1", &expected, &mut nothing, &|| false),
-        Ok(true)
-    );
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// An image folder as the store keeps it: its `image.json`, naming the copy of its system disk,

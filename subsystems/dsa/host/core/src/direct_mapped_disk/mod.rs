@@ -1,12 +1,11 @@
-//! The system disk of the host's direct-mapped mode, made on the host from the image's.
+//! The system disk a start mounts from, made on the host from the image's.
 //!
 //! The published image compresses its read-only partitions (erofs with LZ4), which keeps its
 //! download under GitHub's 2 GiB limit for one file, and a compressed file cannot be mapped
-//! with DAX. So the host makes the disk the mode maps itself, from the image's verified
+//! with DAX. So the host makes the disk the kernel maps itself, from the image's verified
 //! `system.vhdx`: the same disk with every erofs partition copied uncompressed
-//! ([`erofs_write`]) and the super partition laid out again around them ([`disk`]), as a
-//! fixed VHD (the disk's bytes and a 512-byte footer), which Hyper-V's virtual persistent
-//! memory maps as it is.
+//! ([`erofs_write`]) and the super partition laid out again around them ([`disk`]), as a file
+//! of the disk's bytes alone.
 //!
 //! The copy is made the same way everywhere, so the image build makes it once too and
 //! records its SHA-256 in `image.json` (`direct_mapped.system_disk`), which the signed release
@@ -40,17 +39,14 @@ pub use crate::vhdx::ReadAt;
 /// host makes only copies of its own format.
 pub const FORMAT: u32 = 1;
 
-/// The VHD footer after the disk's bytes.
-pub const FOOTER_BYTES: u64 = 512;
-
 /// What `image.json` says of the copy (`direct_mapped.system_disk`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SystemDisk {
     /// The [`FORMAT`] the build made it in.
     pub format: u32,
-    /// The disk's size, without the VHD footer: a whole number of 2 MiB.
+    /// The disk's size: a whole number of 2 MiB.
     pub bytes: u64,
-    /// The SHA-256 of the disk's bytes, without the footer, in hexadecimal.
+    /// The SHA-256 of the disk's bytes, in hexadecimal.
     pub sha256: String,
     /// The size of its super partition, which the kernel command line's partition list
     /// gives for it.
@@ -120,37 +116,11 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// The fixed VHD footer of a copy of `disk_bytes`, whose identifier comes from its hash so
-/// the same copy always has the same footer.
-pub fn footer(disk_bytes: u64, sha256: &str) -> [u8; FOOTER_BYTES as usize] {
-    let mut f = [0u8; FOOTER_BYTES as usize];
-    f[0..8].copy_from_slice(b"conectix");
-    f[8..12].copy_from_slice(&2u32.to_be_bytes());
-    f[12..16].copy_from_slice(&0x0001_0000u32.to_be_bytes());
-    f[16..24].copy_from_slice(&u64::MAX.to_be_bytes());
-    f[28..32].copy_from_slice(b"dsa ");
-    f[32..36].copy_from_slice(&0x0001_0000u32.to_be_bytes());
-    f[36..40].copy_from_slice(b"Wi2k");
-    f[40..48].copy_from_slice(&disk_bytes.to_be_bytes());
-    f[48..56].copy_from_slice(&disk_bytes.to_be_bytes());
-    let (cylinders, heads, spt) = crate::addon_disk::geometry(disk_bytes / 512);
-    f[56..58].copy_from_slice(&cylinders.to_be_bytes());
-    f[58] = heads;
-    f[59] = spt;
-    f[60..64].copy_from_slice(&2u32.to_be_bytes());
-    let id = Sha256::digest(format!("dsa direct-mapped system disk {sha256}"));
-    f[68..84].copy_from_slice(&id[..16]);
-    let sum: u32 = f.iter().map(|&b| u32::from(b)).sum();
-    f[64..68].copy_from_slice(&(!sum).to_be_bytes());
-    f
-}
-
 /// A copy that is ready to boot from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ready {
-    /// The fixed VHD.
+    /// The file of the disk's bytes.
     pub path: PathBuf,
-    /// The disk's size without the footer.
     pub disk_bytes: u64,
     pub super_bytes: u64,
 }
@@ -183,14 +153,12 @@ struct Resume {
 /// Only one run at a time touches a store's folder in this process, whoever starts it.
 static RUNS: Mutex<()> = Mutex::new(());
 
-/// The folder that keeps the copies, one per image version: `<version>.vhd` and its record
-/// `<version>.vhd.json` once checked, `<version>.part.vhd` and `<version>.part.json` while
-/// it is being made. A store for a host that attaches raw disks keeps `.img` files, the disk's
-/// bytes without the VHD footer.
+/// The folder that keeps the copies, one per image version: `<version>.img` and its record
+/// `<version>.img.json` once checked, `<version>.part.img` and `<version>.part.json` while
+/// it is being made.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Store {
     folder: PathBuf,
-    footer: bool,
 }
 
 fn modified_ns(meta: &fs::Metadata) -> u128 {
@@ -237,36 +205,10 @@ impl std::fmt::Display for Failure {
 }
 
 impl Store {
-    /// A store of fixed VHDs, which Hyper-V's virtual persistent memory maps.
+    /// The store in `folder`.
     pub fn new(folder: impl Into<PathBuf>) -> Store {
         Store {
             folder: folder.into(),
-            footer: true,
-        }
-    }
-
-    /// A store of raw disks, which virtio-pmem maps.
-    pub fn raw(folder: impl Into<PathBuf>) -> Store {
-        Store {
-            folder: folder.into(),
-            footer: false,
-        }
-    }
-
-    fn extension(&self) -> &'static str {
-        if self.footer {
-            "vhd"
-        } else {
-            "img"
-        }
-    }
-
-    /// The size of the copy's file for a disk of `bytes`.
-    fn file_bytes(&self, bytes: u64) -> u64 {
-        if self.footer {
-            bytes + FOOTER_BYTES
-        } else {
-            bytes
         }
     }
 
@@ -276,17 +218,15 @@ impl Store {
 
     /// The copy of the image `version`.
     pub fn path(&self, version: &str) -> PathBuf {
-        self.folder.join(format!("{version}.{}", self.extension()))
+        self.folder.join(format!("{version}.img"))
     }
 
     fn record_path(&self, version: &str) -> PathBuf {
-        self.folder
-            .join(format!("{version}.{}.json", self.extension()))
+        self.folder.join(format!("{version}.img.json"))
     }
 
     fn part_path(&self, version: &str) -> PathBuf {
-        self.folder
-            .join(format!("{version}.part.{}", self.extension()))
+        self.folder.join(format!("{version}.part.img"))
     }
 
     fn resume_path(&self, version: &str) -> PathBuf {
@@ -299,7 +239,7 @@ impl Store {
         let record: Record = read_json(&self.record_path(version))?;
         let meta = fs::metadata(self.path(version)).ok()?;
         (record.disk == *expected
-            && meta.len() == self.file_bytes(expected.bytes)
+            && meta.len() == expected.bytes
             && record.file_bytes == meta.len()
             && record.modified_ns == modified_ns(&meta))
         .then(|| Ready {
@@ -428,11 +368,7 @@ impl Store {
             let _ = fs::remove_file(self.record_path(version));
             return Ok(false);
         };
-        let footer_ok = meta.len() == self.file_bytes(expected.bytes)
-            && (!self.footer
-                || read_footer(&path, expected.bytes)
-                    .is_some_and(|f| f == footer(expected.bytes, &expected.sha256)));
-        let matches = footer_ok
+        let matches = meta.len() == expected.bytes
             && match Self::hash_file(&path, expected.bytes, progress, stop) {
                 Ok(actual) => actual.eq_ignore_ascii_case(&expected.sha256),
                 Err(Failure::Stopped) => return Err(Failure::Stopped),
@@ -676,11 +612,7 @@ impl Store {
             )
             .map_err(Failure::Failed)?;
         }
-        let footer_bytes = footer(plan.disk_bytes, &expected.sha256);
-        let tail: &[u8] = if self.footer { &footer_bytes } else { &[] };
-        file.seek(SeekFrom::Start(plan.disk_bytes))
-            .and_then(|_| file.write_all(tail))
-            .and_then(|()| file.set_len(self.file_bytes(plan.disk_bytes)))
+        file.set_len(plan.disk_bytes)
             .and_then(|()| file.sync_all())
             .map_err(|e| Failure::Failed(format!("writing {}: {e}", part.display())))?;
         drop(file);
@@ -714,14 +646,6 @@ impl Store {
             super_bytes: plan.super_bytes,
         })
     }
-}
-
-fn read_footer(path: &Path, at: u64) -> Option<[u8; FOOTER_BYTES as usize]> {
-    let mut file = fs::File::open(path).ok()?;
-    file.seek(SeekFrom::Start(at)).ok()?;
-    let mut f = [0u8; FOOTER_BYTES as usize];
-    file.read_exact(&mut f).ok()?;
-    Some(f)
 }
 
 /// Passes writes on and tells `progress` where the copy is, every 64 MiB.

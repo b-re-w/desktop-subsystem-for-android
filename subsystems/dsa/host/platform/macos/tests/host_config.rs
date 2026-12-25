@@ -123,11 +123,7 @@ fn fr48_android_runs_only_with_a_kernel_process() {
     assert_eq!(process.program, Path::new("/a/dsa-kernel"));
     // The image's own kernel is a VM's: the one this Mac runs comes with the program.
     let rules = with.image_rules(process);
-    assert!(rules.kernel_names.is_empty());
-    assert_eq!(
-        rules.fallback_kernel.as_deref(),
-        Some(Path::new("/a/vmlinux"))
-    );
+    assert_eq!(rules.kernel, Path::new("/a/vmlinux"));
 }
 
 #[test]

@@ -84,10 +84,6 @@ impl HostedBoot {
             .ok_or_else(|| format!("the image in {} names no version", current.dir.display()))?;
         let files = self.rules.read(&current.dir)?;
         let (copy, support) = self.images.boot_disk_made(&version, &current.dir)?;
-        let system_disk = files
-            .system_disk
-            .clone()
-            .unwrap_or_else(|| current.dir.join("system.vhdx"));
         // The host is the guest's bootloader: it checks the image's first files and the copy of
         // its system disk it is about to boot, and tells the guest how it was booted. An image
         // that fails is not booted.
@@ -95,7 +91,7 @@ impl HostedBoot {
             image_dir: &current.dir,
             kernel: &files.kernel,
             initrd: files.initrd.as_deref(),
-            system_disk: &system_disk,
+            system_disk: &files.system_disk,
             mapped_copy: Some(MappedCopy {
                 path: &copy.path,
                 disk: &support.system_disk,
