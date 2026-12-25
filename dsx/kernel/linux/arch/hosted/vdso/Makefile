@@ -20,7 +20,7 @@ targets += $(in-vdso) vdso.lds vdso.so.dbg vdso.so offsets.h
 not-in-vdso := $(CC_FLAGS_FTRACE) $(CC_FLAGS_LTO) $(CC_FLAGS_CFI) $(CC_FLAGS_SCS) \
 	       $(RANDSTRUCT_CFLAGS) $(KSTACK_ERASE_CFLAGS) $(GCC_PLUGINS_CFLAGS)
 
-CFLAGS_REMOVE_vgettimeofday.o := $(not-in-vdso) -Os
+CFLAGS_REMOVE_vgettimeofday.o := $(not-in-vdso) -Os -fsanitize=thread
 # A debugger or a program that throws an exception walks the stack through it by its unwind
 # tables.
 CFLAGS_vgettimeofday.o := -O2 -fPIC -fasynchronous-unwind-tables -fno-stack-protector \

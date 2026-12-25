@@ -1175,6 +1175,62 @@ struct hosted_host {
 	 * one, so that the kernel can call it while it holds a spinlock. 0 when the host kept them.
 	 */
 	unsigned long (*memory_empty)(unsigned long at, unsigned long length);
+	/*
+	 * Reads `length` bytes from `address` of the process of the guest thread `thread` into `bytes`, when the
+	 * thread left all of them with the call it is in, as they were when it made it: 1. 0 when they are not
+	 * among those it left, and 2 when it left nothing, or has had a word from the host since. It is for a
+	 * page that is the process's own (page_owners) and that the kernel knows may be read. It may be called
+	 * with any lock held.
+	 */
+	unsigned long (*guest_input)(unsigned long thread, unsigned long address, void *bytes, unsigned long length);
+	/*
+	 * 1 when the kernel's code may run in a program's compartment (guest_inside), with the kernel's
+	 * memory at the addresses it has here, and 0 otherwise.
+	 */
+	unsigned long inside;
+	/*
+	 * From here on the system calls of the guest thread `thread`, which waits for the calling task, enter
+	 * the kernel's code at `enter` in the thread's compartment, with its registers (struct pt_regs) right
+	 * below `stack`. `door` is its struct hosted_door. guest_run returns with HOSTED_LEFT_INSIDE when that
+	 * code leaves the compartment before it is through. 1, or 0 when the thread's calls go on leaving the
+	 * compartment.
+	 */
+	unsigned long (*guest_inside)(unsigned long thread, unsigned long stack, unsigned long door, unsigned long enter);
+	/*
+	 * The kernel's processor that calls sleeps for as long as the word at `word` has `value`: a lock that
+	 * the processor `holder`, plus 1, has, and 0 when it is not known which. It may return before, and does
+	 * for an interrupt, when `interrupts` says that the processor takes them. The host has a holder run
+	 * that is in a guest process and that the host keeps from it.
+	 */
+	void (*lock_wait)(const unsigned int *word, unsigned int value, unsigned long holder, unsigned long interrupts);
+	/*
+	 * Wakes who sleeps for the word at `word` (lock_wait), which was changed: the one that has slept longest
+	 * for `who` 0, all of them for ~0, and else the processor `who`, minus 1.
+	 */
+	void (*lock_kick)(const unsigned int *word, unsigned long who);
+	/*
+	 * The kernel's processor that calls waits awake for something, and cannot say of whom. The host has all
+	 * those run that are in guest processes and that the host keeps from it, and may run them first.
+	 */
+	void (*lock_spun)(void);
+	/*
+	 * Kernel code in a compartment finds the kernel's own mappings by the tables that begin at byte `tables`
+	 * of the kernel's memory: one page for each of the `count` GiB of addresses from `start` on, as the
+	 * processor reads tables of that level. Called once, before the first guest process. Where the kernel's
+	 * memory begins in every compartment, which the tables name it by, or 0 when no compartment has them.
+	 */
+	unsigned long (*inside_maps)(unsigned long start, unsigned long count, unsigned long tables);
+	/*
+	 * Where a processor asks for its timer's interrupt with a word, or NULL: processor n's is the eighth and
+	 * n further. It writes when, by the processor's counter (counter_frequency), or 1 for no interrupt, and
+	 * then reads the first word: with a time there that is no later it is done, and otherwise it calls
+	 * timer. The last thing it asked for, in either way, counts. Behind the processors' words are as many
+	 * again, where a processor writes before it asks, in either way, when the tick after that time is, or 0:
+	 * the host sleeps no longer than until then once the time found the processor's thread in a program. The
+	 * second word is how many counts a tick is. The words are pages of the kernel's memory that hold nothing
+	 * else.
+	 */
+	unsigned long *timer_asks;
 };
 
 #endif

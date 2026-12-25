@@ -3,6 +3,7 @@
 
 use dsx_kernel::owners::{Owner, Owners};
 use dsx_memory::PAGE;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 #[test]
 fn fr44_a_page_is_the_kernels_until_a_process_has_it_and_again_after() {
@@ -42,6 +43,72 @@ fn fr51_a_page_whose_bytes_are_lost_is_in_no_process_and_not_the_kernels_until_i
     assert_eq!(entry, !1, "HOSTED_PAGE_LOST of asm/host.h");
     owners.set(5 * PAGE, Owner::Kernel);
     assert_eq!(owners.of(5 * PAGE), Owner::Kernel);
+}
+
+/// The host is asked to let go of each page that may hold something, in as few runs as they lie, and
+/// of no page twice while nobody writes there.
+#[test]
+fn nfr4_only_pages_that_may_hold_something_are_let_go_of() {
+    let owners = Owners::new(2000 * PAGE);
+    assert!(owners.ready(100 * PAGE));
+    let asked = |takes: bool| {
+        let mut runs = Vec::new();
+        owners.empty(100 * PAGE, 8, |at, pages| {
+            runs.push((at / PAGE, pages));
+            takes
+        });
+        runs
+    };
+    assert_eq!(asked(false), [(100, 8)]);
+    assert_eq!(asked(true), [(100, 8)], "the host did not take them before");
+    assert_eq!(asked(true), []);
+    owners.written(100 * PAGE);
+    owners.written(103 * PAGE);
+    owners.written(104 * PAGE);
+    owners.written(107 * PAGE);
+    assert_eq!(asked(true), [(100, 1), (103, 2), (107, 1)]);
+    assert_eq!(asked(true), []);
+
+    // It is the page's place that holds nothing, whoever has the page.
+    let one = Owner::Space {
+        space: 7,
+        guest: 0x40_0000,
+    };
+    owners.set(101 * PAGE, one);
+    assert_eq!(owners.of(101 * PAGE), one);
+    owners.set(101 * PAGE, Owner::Kernel);
+    assert!(!owners.release(101 * PAGE));
+    assert_eq!(asked(true), []);
+    // A process with its page at two addresses has it in the kernel's memory.
+    owners.set(101 * PAGE, one);
+    owners.double(101 * PAGE);
+    assert_eq!(asked(true), [(101, 1)]);
+}
+
+/// The kernel writes in the entry that it took a page which held nothing, and the page then goes to a
+/// process with nothing written there.
+#[test]
+fn nfr4_a_page_the_kernel_did_not_write_is_not_let_go_of() {
+    let owners = Owners::new(8 * PAGE);
+    assert!(owners.ready(5 * PAGE));
+    let mut asked = 0;
+    let mut empty = || {
+        owners.empty(5 * PAGE, 1, |_, _| {
+            asked += 1;
+            true
+        });
+        asked
+    };
+    assert_eq!(empty(), 1);
+    // HOSTED_PAGE_EMPTY becomes HOSTED_PAGE_UNWRITTEN of asm/host.h.
+    // SAFETY: the second word of the entry, while `owners` lives and its part is there.
+    let word = unsafe { &*((owners.address() + 5 * 16 + 8) as *const AtomicU64) };
+    assert_eq!(word.swap(8, Ordering::Relaxed), 4);
+    owners.unwritten(5 * PAGE);
+    let told = u32::from(cfg!(target_os = "macos"));
+    assert_eq!(empty(), 1 + told);
+    word.store(8, Ordering::Relaxed);
+    assert_eq!(empty(), 2 + told, "it may have been written since");
 }
 
 #[test]
@@ -116,20 +183,20 @@ fn nfr1_the_table_takes_memory_for_the_pages_of_processes_alone() {
     // Free memory that is less than the part speaks of leaves it, and the whole takes it.
     let from = len - Owners::part();
     assert_eq!(owners.leave(from + PAGE, Owners::part() - PAGE), 0);
-    owners.let_go(from + PAGE, Owners::part() - PAGE);
+    assert!((owners.let_go(from + PAGE, Owners::part() - PAGE)).is_empty());
     assert_eq!(owners.of(last), one);
     owners.set(last, Owner::Kernel);
 
     // Not before it was said to be there no more. From then on nobody new looks at it, and who
     // did before still can.
-    owners.let_go(from, Owners::part());
+    assert!(owners.let_go(from, Owners::part()).is_empty());
     assert!(there(last));
     assert_eq!(owners.leave(from, Owners::part()), 1);
     assert_eq!(owners.leave(from, Owners::part()), 0);
     assert!(!there(last));
     assert_eq!(owners.of(last), Owner::Kernel);
     assert_eq!(owners.held_bytes(), part);
-    owners.let_go(from, Owners::part());
+    owners.free_pieces(&owners.let_go(from, Owners::part()));
     assert_eq!(owners.held_bytes(), 0);
     assert!(!there(last));
 
@@ -137,6 +204,48 @@ fn nfr1_the_table_takes_memory_for_the_pages_of_processes_alone() {
     assert!(owners.ready(last));
     assert_eq!(owners.of(last), Owner::Kernel);
     assert_eq!(owners.held_bytes(), part);
+}
+
+/// The kernel's code in a compartment gives a new page to its process with nothing claimed, while the
+/// kernel's process wants the page for something else. One of them has it, and the other sees that.
+#[test]
+fn x_fr33_a_new_page_goes_one_way_whoever_asks() {
+    let owners = Owners::new(8 * PAGE);
+    let at = 3 * PAGE;
+    let its = |space: u64| Owner::Space {
+        space,
+        guest: space << 20,
+    };
+    assert!(!owners.from_new(at, its(1)), "there is no entry");
+    assert!(owners.ready(at));
+    assert!(!owners.from_new(at, its(1)), "it is the kernel's");
+    for _ in 0..2000 {
+        owners.set(at, Owner::New);
+        let start = std::sync::Barrier::new(4);
+        let won: Vec<u64> = std::thread::scope(|scope| {
+            // One marks the page meanwhile, which is said in the same entry.
+            scope.spawn(|| {
+                start.wait();
+                owners.hold(at);
+            });
+            let threads = [1, 2, 3].map(|space| {
+                let (owners, start) = (&owners, &start);
+                scope.spawn(move || {
+                    start.wait();
+                    owners.from_new(at, its(space)).then_some(space)
+                })
+            });
+            (threads.into_iter())
+                .filter_map(|it| it.join().unwrap())
+                .collect()
+        });
+        assert_eq!(won.len(), 1);
+        assert_eq!(owners.of(at), its(won[0]));
+        assert!(owners.release(at), "the mark is lost");
+    }
+    owners.set(at, Owner::New);
+    assert!(owners.from_new(at, Owner::Kernel));
+    assert_eq!(owners.of(at), Owner::Kernel);
 }
 
 /// The kernel looks at the mark as it frees a page: it stays however the page comes and goes.

@@ -40,6 +40,13 @@ KBUILD_AFLAGS += -m64
 KBUILD_LDFLAGS += -m elf_x86_64
 endif
 
+# A kernel that counts what each process has it touch has the compiler call mm/touched.c for every
+# access. The calls for the entry and the end of each function say nothing more.
+ifdef CONFIG_HOSTED_TOUCHED
+KBUILD_CFLAGS += -fsanitize=thread -mllvm -tsan-instrument-func-entry-exit=0 \
+		 -mllvm -tsan-distinguish-volatile=1
+endif
+
 # The host shows the kernel's code and read-only data from the image file in pieces of 64 KiB,
 # so each part lies in the file where it lies in the image, counted in such pieces
 # (kernel/vmlinux.lds.S).
@@ -118,6 +125,14 @@ endif
 # What a task that waits in the kernel is doing is asked of the host where its registers are not all
 # the kernel's, in kernel/ptrace.c.
 LDFLAGS_vmlinux += --wrap=task_current_syscall
+
+# A kernel made to be measured counts what these are called for, in kernel/spent.c.
+ifdef CONFIG_HOSTED_TEST_SPENT
+LDFLAGS_vmlinux += --wrap=memcpy --wrap=memset --wrap=memmove
+endif
+
+# The pages of one folio go to and from a program in one copy, in mm/iter.c.
+LDFLAGS_vmlinux += --wrap=copy_page_to_iter --wrap=copy_page_from_iter
 
 # A page that a plain get_user_pages() brought goes home when the task that took it returns to its
 # program, in mm/own.c.

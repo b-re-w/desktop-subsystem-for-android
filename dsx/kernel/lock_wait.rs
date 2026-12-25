@@ -1,0 +1,880 @@
+//! How the kernel's processors sleep for each other's locks.
+//!
+//! The kernel's code may run in the process of the program that called it, and then the host's other
+//! programs and its user have a say in whether it runs: the process may be suspended, or have a priority
+//! that never comes to a processor on a busy computer. A processor that waits for a lock such a thread
+//! holds sleeps here, in the kernel's own process, and takes no time of the host's. The kernel names
+//! the holder, and the host is asked to run its thread whatever it was told of the process: it is
+//! resumed and goes before others ([`host::Driven`]). When the thread comes out of the kernel's code
+//! again, which it does as it lets go of a lock that somebody sleeps for, all of that is undone.
+//!
+//! What was asked for once may be undone by somebody else while the lock is held, such as by a user
+//! who suspends the process then. No host tells of that. So a waiter asks again at each interrupt that
+//! is raised for its processor meanwhile, such as the kernel's own tick: no clock ticks for it here. A
+//! waiter that takes no interrupts hears of no second tick, and is reached by the timer's thread as one
+//! that stands still is (`crate::time`).
+//!
+//! A process whose thread does not come out for twice [`LONG`] though all that was done, such as one a
+//! debugger holds, is ended. The kernel's work in it is then finished in the kernel's process.
+//!
+//! The kernel's process takes some of those locks for itself ([`Turn`]): what it shares with the kernel's
+//! code in a compartment. A thread that does so has a number of its own for as long as it lives, above
+//! those of all processors ([`Seats::other`]), so a lock never names a processor for it. It runs no code
+//! of a guest's, and nobody has to have it run.
+
+use std::cell::RefCell;
+use std::sync::atomic::{fence, AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock};
+use std::thread::Thread;
+use std::time::Duration;
+
+use crate::time::LONG;
+use crate::waits::{self, Wait};
+
+#[cfg_attr(windows, path = "lock_wait.mingw.rs")]
+#[cfg_attr(target_os = "linux", path = "lock_wait.linux.rs")]
+#[cfg_attr(target_os = "macos", path = "lock_wait.macos.rs")]
+mod host;
+
+/// Whom [`Seats::kick`] wakes, but for one processor's number, plus 1.
+const LONGEST: u64 = 0;
+const ALL: u64 = u64::MAX;
+
+/// The kernel's `processor` lets a thread of the host process `process` run the kernel's code, in a
+/// guest's compartment, until [`outside`]. `thread` is the host's number of that thread, as the process
+/// says it, or 0 on a host that needs none: whatever it says, only a thread of that process is reached.
+/// The process stays known to the host until then, so that its number is nobody else's.
+pub fn inside(processor: usize, process: u32, thread: u32) {
+    if let Some(seat) = crate::start::locks().and_then(|locks| locks.seat(processor)) {
+        seat.inside(process, thread);
+    }
+}
+
+/// The thread that [`inside`] said came out of the kernel's code and the guest's: it waits for the
+/// kernel's answer, or its process ended.
+pub fn outside(processor: usize) {
+    if let Some(seat) = crate::start::locks().and_then(|locks| locks.seat(processor)) {
+        seat.outside();
+    }
+}
+
+/// Puts `process`, 0 for the calling one, behind the others of the host or takes it from there, for good
+/// or as soon as nobody waits for it ([`inside`]). For a host that lets nobody say it of one thread.
+#[cfg(target_os = "macos")]
+pub fn put_behind(process: i32, behind: bool) -> std::io::Result<()> {
+    host::put_behind(process, behind)
+}
+
+/// A thread that the host was asked to run, and since when, of the time the computer was awake.
+struct Asked {
+    since: Duration,
+    /// `None` where the host lets nobody ask.
+    driven: Option<host::Driven>,
+}
+
+/// One processor's part, on a cache line of its own.
+#[derive(Default)]
+#[repr(align(64))]
+struct Seat {
+    /// The address of the word the processor sleeps for, or 0.
+    word: AtomicU64,
+    /// Its place among all that began to sleep.
+    turn: AtomicU64,
+    /// The process and the thread that run the kernel's code for the processor, or 0.
+    inside: AtomicU64,
+    /// Whether `asked` has something.
+    asks: AtomicBool,
+    asked: Mutex<Option<Asked>>,
+    /// The processor's own thread, or the thread that has the number now.
+    thread: Mutex<Option<Thread>>,
+}
+
+impl Seat {
+    fn inside(&self, process: u32, thread: u32) {
+        self.inside.store(
+            u64::from(process) << 32 | u64::from(thread),
+            Ordering::SeqCst,
+        );
+    }
+
+    fn outside(&self) {
+        self.inside.store(0, Ordering::SeqCst);
+        // Whoever asks says so before it looks whether the thread is still inside, so one of the two
+        // sees the other.
+        if self.asks.load(Ordering::SeqCst) {
+            self.forget();
+        }
+    }
+
+    fn asked(&self) -> MutexGuard<'_, Option<Asked>> {
+        self.asked.lock().unwrap_or_else(|held| held.into_inner())
+    }
+
+    /// Undoes what the host was asked for.
+    fn forget(&self) {
+        let mut asked = self.asked();
+        self.asks.store(false, Ordering::SeqCst);
+        *asked = None;
+    }
+
+    /// Has the host run the thread that is inside. The process, and whether it was asked for so long
+    /// that the process is to end. `None` when no thread is inside.
+    fn run(&self, now: Duration) -> Option<(u32, bool)> {
+        let inside = self.inside.load(Ordering::SeqCst);
+        if inside == 0 {
+            return None;
+        }
+        let process = (inside >> 32) as u32;
+        let mut asked = self.asked();
+        self.asks.store(true, Ordering::SeqCst);
+        if self.inside.load(Ordering::SeqCst) != inside {
+            // It came out since. Whatever came after asks for itself.
+            self.asks.store(false, Ordering::SeqCst);
+            *asked = None;
+            return None;
+        }
+        let asked = asked.get_or_insert_with(|| Asked {
+            since: now,
+            driven: host::Driven::new(process, inside as u32),
+        });
+        if let Some(driven) = &mut asked.driven {
+            driven.run();
+        }
+        Some((process, now.saturating_sub(asked.since) >= 2 * LONG))
+    }
+
+    /// The calling thread is the one that sleeps here.
+    fn is_mine(&self) {
+        let mut thread = self.thread.lock().unwrap_or_else(|held| held.into_inner());
+        thread.get_or_insert_with(std::thread::current);
+    }
+
+    fn wake(&self) {
+        let thread = self.thread.lock().unwrap_or_else(|held| held.into_inner());
+        if let Some(thread) = &*thread {
+            thread.unpark();
+        }
+    }
+}
+
+/// Of those that sleep for one word, the one that began first.
+fn longest<'a>(sleepers: impl Iterator<Item = &'a Seat>) -> Option<&'a Seat> {
+    sleepers.min_by_key(|seat| seat.turn.load(Ordering::Relaxed))
+}
+
+/// All processors' parts. Nothing is there before the first one is used: a kernel whose locks do not
+/// sleep has none.
+pub(crate) struct Seats {
+    processors: usize,
+    seats: OnceLock<Box<[Seat]>>,
+    /// Those of the threads that are no processor, by their numbers: `None` for one that is free.
+    others: RwLock<Vec<Option<Arc<Seat>>>>,
+    /// How many began to sleep.
+    turns: AtomicU64,
+    /// How long the computer was awake.
+    awake: fn() -> Duration,
+    /// Ends the host process of this number.
+    end: fn(u32),
+}
+
+impl Seats {
+    pub(crate) fn new(processors: usize, awake: fn() -> Duration, end: fn(u32)) -> Self {
+        Self {
+            processors,
+            seats: OnceLock::new(),
+            others: RwLock::default(),
+            turns: AtomicU64::new(1),
+            awake,
+            end,
+        }
+    }
+
+    fn seat(&self, processor: usize) -> Option<&Seat> {
+        self.seats
+            .get_or_init(|| (0..self.processors).map(|_| Seat::default()).collect())
+            .get(processor)
+    }
+
+    /// The calling thread, which is the kernel's `processor`, sleeps while `word` has `value`, which
+    /// the processor `holder`, plus 1, changes, or an unknown one for 0. It may come back before, and
+    /// does when an interrupt waits in `pending`, the word of a processor that takes interrupts.
+    pub(crate) fn wait(
+        &self,
+        processor: usize,
+        (word, value): (&AtomicU32, u32),
+        holder: u64,
+        pending: Option<&AtomicU64>,
+    ) {
+        if let Some(seat) = self.seat(processor) {
+            self.sleep(seat, processor, (word, value), holder, pending);
+        }
+    }
+
+    /// A number for the calling thread, which is no processor's and takes locks of the kernel's. The
+    /// thread has it until the value goes.
+    pub(crate) fn other(&self) -> Other<'_> {
+        let mut others = self.others.write().unwrap_or_else(|held| held.into_inner());
+        let free = others.iter().position(Option::is_none);
+        let index = free.unwrap_or_else(|| {
+            others.push(None);
+            others.len() - 1
+        });
+        let number = self.processors + index + 1;
+        assert!(
+            number <= OWNER as usize,
+            "more threads take the kernel's locks than a lock has numbers for"
+        );
+        let seat = Arc::new(Seat::default());
+        others[index] = Some(seat.clone());
+        Other {
+            seats: self,
+            seat,
+            number: number as u32,
+        }
+    }
+
+    /// As [`Seats::wait`], on `seat`, the calling thread's, whose number is `index`, plus 1.
+    fn sleep(
+        &self,
+        seat: &Seat,
+        index: usize,
+        (word, value): (&AtomicU32, u32),
+        holder: u64,
+        pending: Option<&AtomicU64>,
+    ) {
+        seat.is_mine();
+        seat.turn.store(
+            self.turns.fetch_add(1, Ordering::Relaxed),
+            Ordering::Relaxed,
+        );
+        // Said before the word is looked at, as whoever changes the word looks here after.
+        seat.word
+            .store(std::ptr::from_ref(word) as u64, Ordering::SeqCst);
+        fence(Ordering::SeqCst);
+        while word.load(Ordering::SeqCst) == value
+            && pending.is_none_or(|pending| pending.load(Ordering::SeqCst) == 0)
+        {
+            // The timer's thread says whom the processor waits for if it stands still, and ends it.
+            let _noted = self
+                .run(index, holder)
+                .map(|process| waits::noted(process, Wait::Lock));
+            // A wake that came since the seat was taken has this return at once.
+            std::thread::park();
+        }
+        seat.word.store(0, Ordering::SeqCst);
+    }
+
+    /// `word` was changed: wakes the one that has slept longest for it, all, or a processor's number,
+    /// minus 1.
+    pub(crate) fn kick(&self, word: *const AtomicU32, who: u64) {
+        fence(Ordering::SeqCst);
+        let processors = self.seats.get().map_or(&[][..], |seats| seats);
+        let others = self.others.read().unwrap_or_else(|held| held.into_inner());
+        let sleeps = |seat: &&Seat| seat.word.load(Ordering::SeqCst) == word as u64;
+        let all = || (processors.iter()).chain(others.iter().flatten().map(|seat| &**seat));
+        match who {
+            LONGEST => {
+                if let Some(seat) = longest(all().filter(sleeps)) {
+                    seat.wake();
+                }
+            }
+            ALL => all().filter(sleeps).for_each(Seat::wake),
+            one => {
+                let index = one as usize - 1;
+                let seat = match index.checked_sub(self.processors) {
+                    None => processors.get(index),
+                    Some(other) => others.get(other).and_then(Option::as_deref),
+                };
+                if let Some(seat) = seat.filter(sleeps) {
+                    seat.wake();
+                }
+            }
+        }
+    }
+
+    /// `processor` waits awake, and it is not known for whom.
+    pub(crate) fn spun(&self, processor: usize) {
+        self.run(processor, 0);
+        std::thread::yield_now();
+    }
+
+    /// An interrupt waits for `processor` now, or it is time to look again whether the one it sleeps for
+    /// runs. A processor that does not sleep here is left alone.
+    pub(crate) fn interrupted(&self, processor: usize) {
+        fence(Ordering::SeqCst);
+        let seat = self.seats.get().and_then(|seats| seats.get(processor));
+        if let Some(seat) = seat.filter(|seat| seat.word.load(Ordering::SeqCst) != 0) {
+            seat.wake();
+        }
+    }
+
+    /// Has the host run whom `processor` waits for: the thread inside for the processor `holder`, minus
+    /// 1, or all there are but its own for 0. One of their processes. A thread that is no processor runs
+    /// in the kernel's process, as whoever waits for it does, and needs nobody's help.
+    fn run(&self, processor: usize, holder: u64) -> Option<u32> {
+        let seats = self.seats.get()?;
+        let now = (self.awake)();
+        let mut one = None;
+        for (index, seat) in seats.iter().enumerate() {
+            if index == processor || holder != 0 && index as u64 != holder - 1 {
+                continue;
+            }
+            if let Some((process, too_long)) = seat.run(now) {
+                one = Some(process);
+                if too_long {
+                    (self.end)(process);
+                }
+            }
+        }
+        one
+    }
+}
+
+/// The bits of a lock's word, as the kernel has them (`asm/lock_wait.h`): who has it, whether somebody
+/// sleeps, and from which bit on who gets it next.
+const OWNER: u32 = 0x3fff;
+const SLEEPS: u32 = 0x8000;
+const NEXT: u32 = 16;
+
+/// How often a waiter looks before it sleeps, as in the kernel (`kernel/lock_wait.c`).
+const LOOKS: u32 = if cfg!(target_arch = "aarch64") {
+    1024
+} else {
+    128
+};
+
+/// The number of a thread that is no processor's ([`Seats::other`]).
+pub(crate) struct Other<'a> {
+    seats: &'a Seats,
+    seat: Arc<Seat>,
+    number: u32,
+}
+
+impl Other<'_> {
+    fn put(word: &AtomicU32, old: u32, new: u32) -> bool {
+        word.compare_exchange(old, new, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+    }
+
+    /// Takes the lock that `word` is, as the kernel's `hosted_spin_lock_slow()` does.
+    fn take(&self, word: &AtomicU32) {
+        let me = self.number;
+        let (mut next, mut slept, mut looks) = (false, false, 0);
+        loop {
+            let seen = word.load(Ordering::SeqCst);
+            let owner = seen & OWNER;
+            if next && owner == me {
+                return;
+            }
+            if owner == 0 {
+                if Self::put(word, seen, me | if slept { SLEEPS } else { 0 }) {
+                    return;
+                }
+                continue;
+            }
+            debug_assert!(owner != me, "the thread has the lock already");
+            if seen & SLEEPS == 0 && looks < LOOKS {
+                looks += 1;
+                std::hint::spin_loop();
+                continue;
+            }
+            let mut wants = seen | SLEEPS;
+            if slept && seen >> NEXT == 0 {
+                wants |= me << NEXT;
+            }
+            if wants != seen && !Self::put(word, seen, wants) {
+                continue;
+            }
+            next |= wants >> NEXT == me;
+            let index = me as usize - 1;
+            (self.seats).sleep(&self.seat, index, (word, wants), u64::from(owner), None);
+            slept = true;
+        }
+    }
+
+    /// Lets go of it, as `hosted_spin_unlock_slow()` does.
+    fn let_go(&self, word: &AtomicU32) {
+        loop {
+            let had = word.load(Ordering::SeqCst);
+            debug_assert_eq!(had & OWNER, self.number);
+            let next = had >> NEXT;
+            if Self::put(word, had, if next != 0 { next | SLEEPS } else { 0 }) {
+                if had & !OWNER != 0 {
+                    self.seats.kick(word, u64::from(next));
+                }
+                return;
+            }
+        }
+    }
+}
+
+impl Drop for Other<'_> {
+    fn drop(&mut self) {
+        let mut others = (self.seats.others.write()).unwrap_or_else(|held| held.into_inner());
+        others[self.number as usize - 1 - self.seats.processors] = None;
+        // The highest numbers that are free are forgotten.
+        while others.last().is_some_and(Option::is_none) {
+            others.pop();
+        }
+    }
+}
+
+/// A lock of the kernel's that a thread of the kernel's process has, for what both change, until the
+/// value goes. The thread calls nothing of the kernel's meanwhile and waits for no thread of a guest's
+/// process: the kernel's code there may wait for this lock.
+pub struct Turn {
+    word: *const AtomicU32,
+}
+
+thread_local! {
+    /// The calling thread's number, from the first lock it takes on until it ends.
+    static MINE: RefCell<Option<Other<'static>>> = const { RefCell::new(None) };
+}
+
+impl Turn {
+    /// Takes the lock that the word at `word` is.
+    ///
+    /// # Safety
+    ///
+    /// `word` is a lock of the kernel's (`arch_spinlock_t` of a kernel whose locks sleep), which stays
+    /// there until the value went, and which the calling thread does not have.
+    pub unsafe fn take(word: *const AtomicU32) -> Self {
+        // Without a kernel that runs, as in a test, there are no processors.
+        static ALONE: OnceLock<Seats> = OnceLock::new();
+        let seats = crate::start::locks()
+            .unwrap_or_else(|| ALONE.get_or_init(|| Seats::new(0, || Duration::ZERO, |_| {})));
+        MINE.with_borrow_mut(|mine| {
+            if mine
+                .as_ref()
+                .is_none_or(|it| !std::ptr::eq(it.seats, seats))
+            {
+                *mine = Some(seats.other());
+            }
+            if let Some(mine) = mine {
+                // SAFETY: the caller's contract.
+                mine.take(unsafe { &*word });
+            }
+        });
+        Self { word }
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        MINE.with_borrow(|mine| {
+            if let Some(mine) = mine {
+                // SAFETY: the word is there, as [`Turn::take`] was told.
+                mine.let_go(unsafe { &*self.word });
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[cfg(not(target_os = "linux"))]
+    use std::io::Write;
+    use std::io::{BufRead, BufReader};
+    use std::process::{Child, Command, Stdio};
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::mpsc::channel;
+    #[cfg(not(target_os = "linux"))]
+    use std::sync::mpsc::Receiver;
+
+    /// Longer than anything here takes on a busy computer. Only a test that fails waits for it.
+    const PATIENCE: Duration = Duration::from_secs(60);
+
+    fn seats(processors: usize) -> Seats {
+        Seats::new(processors, || Duration::from_secs(1000), |_| {})
+    }
+
+    /// Whether the seat's thread is about to sleep, or sleeps.
+    fn sleeps(seats: &Seats, processor: usize, word: &AtomicU32) {
+        while seats.seat(processor).unwrap().word.load(Ordering::SeqCst)
+            != std::ptr::from_ref(word) as u64
+        {
+            std::thread::yield_now();
+        }
+    }
+
+    /// The kernel's lock (asm/lock_wait.h, kernel/lock_wait.c) as it uses what is here.
+    struct Lock(AtomicU32);
+
+    impl Lock {
+        fn put(&self, old: u32, new: u32) -> bool {
+            (self.0)
+                .compare_exchange(old, new, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok()
+        }
+
+        fn take(&self, seats: &Seats, processor: usize) {
+            let me = processor as u32 + 1;
+            let (mut next, mut slept) = (false, false);
+            loop {
+                let seen = self.0.load(Ordering::SeqCst);
+                let owner = seen & OWNER;
+                if next && owner == me {
+                    return;
+                }
+                if owner == 0 {
+                    if self.put(seen, me | if slept { SLEEPS } else { 0 }) {
+                        return;
+                    }
+                    continue;
+                }
+                let mut wants = seen | SLEEPS;
+                if slept && seen >> 16 == 0 {
+                    wants |= me << 16;
+                }
+                if wants != seen && !self.put(seen, wants) {
+                    continue;
+                }
+                next |= wants >> 16 == me;
+                seats.wait(processor, (&self.0, wants), u64::from(owner), None);
+                slept = true;
+            }
+        }
+
+        fn let_go(&self, seats: &Seats) {
+            loop {
+                let had = self.0.load(Ordering::SeqCst);
+                let next = had >> 16;
+                if self.put(had, if next != 0 { next | SLEEPS } else { 0 }) {
+                    if had & !OWNER != 0 {
+                        seats.kick(&self.0, u64::from(next));
+                    }
+                    return;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn xfr33_more_waiters_than_processors_each_get_a_lock_that_others_take_without_a_pause() {
+        const ROUNDS: usize = 200;
+        let host = std::thread::available_parallelism().map_or(4, usize::from);
+        let (waiters, hogs) = (4 * host, 2);
+        let seats = seats(waiters + hogs);
+        let lock = Lock(AtomicU32::new(0));
+        let (inside, left) = (AtomicUsize::new(0), AtomicUsize::new(waiters));
+        let turn = |processor| {
+            lock.take(&seats, processor);
+            assert_eq!(inside.fetch_add(1, Ordering::SeqCst), 0);
+            inside.fetch_sub(1, Ordering::SeqCst);
+            lock.let_go(&seats);
+        };
+        std::thread::scope(|scope| {
+            for waiter in 0..waiters {
+                let (turn, left) = (&turn, &left);
+                scope.spawn(move || {
+                    (0..ROUNDS).for_each(|_| turn(waiter));
+                    left.fetch_sub(1, Ordering::SeqCst);
+                });
+            }
+            for hog in waiters..waiters + hogs {
+                let (turn, left) = (&turn, &left);
+                scope.spawn(move || {
+                    while left.load(Ordering::SeqCst) != 0 {
+                        turn(hog);
+                    }
+                });
+            }
+        });
+        assert_eq!(lock.0.load(Ordering::SeqCst) & OWNER, 0);
+    }
+
+    #[test]
+    fn xfr33_threads_that_are_no_processors_share_a_lock_with_those_that_are() {
+        const ROUNDS: usize = 2000;
+        let processors = 3;
+        let seats = seats(processors);
+        let lock = Lock(AtomicU32::new(0));
+        // Changed by two steps, which only who has the lock may take.
+        let counts = [AtomicUsize::new(0), AtomicUsize::new(0)];
+        let turn = || {
+            let count = counts[0].load(Ordering::Relaxed);
+            counts[0].store(count + 1, Ordering::Relaxed);
+            assert_eq!(counts[1].swap(count + 1, Ordering::Relaxed), count);
+        };
+        std::thread::scope(|scope| {
+            for processor in 0..processors {
+                let (seats, lock) = (&seats, &lock);
+                scope.spawn(move || {
+                    for _ in 0..ROUNDS {
+                        lock.take(seats, processor);
+                        turn();
+                        lock.let_go(seats);
+                    }
+                });
+            }
+            for _ in 0..processors {
+                scope.spawn(|| {
+                    let mine = seats.other();
+                    assert!(mine.number as usize > processors);
+                    for _ in 0..ROUNDS {
+                        mine.take(&lock.0);
+                        turn();
+                        mine.let_go(&lock.0);
+                    }
+                });
+            }
+        });
+        assert_eq!(lock.0.load(Ordering::SeqCst), 0);
+        assert_eq!(counts[1].load(Ordering::Relaxed), 2 * processors * ROUNDS);
+        assert!(
+            seats.others.read().unwrap().is_empty(),
+            "each gave its number back"
+        );
+    }
+
+    #[test]
+    fn xfr33_a_number_is_one_threads_until_it_gives_it_back() {
+        let seats = seats(4);
+        let (first, second) = (seats.other(), seats.other());
+        assert_eq!((first.number, second.number), (5, 6));
+        drop(first);
+        assert_eq!(seats.other().number, 5);
+        assert_eq!(second.number, 6);
+    }
+
+    #[test]
+    fn xfr33_the_one_that_slept_longest_is_woken_and_an_interrupt_wakes_its_own() {
+        const WAITERS: usize = 4;
+        let seats = seats(WAITERS);
+        let word = AtomicU32::new(7);
+        let pending = [const { AtomicU64::new(0) }; WAITERS];
+        let (said, came) = channel();
+        std::thread::scope(|scope| {
+            for (processor, pending) in pending.iter().enumerate() {
+                let (seats, word, said) = (&seats, &word, said.clone());
+                scope.spawn(move || {
+                    seats.wait(processor, (word, 7), 0, Some(pending));
+                    said.send(processor).unwrap();
+                });
+                sleeps(seats, processor, word);
+            }
+            // Whom a kick for the longest wakes. While the word has its value none comes back but for
+            // an interrupt of its own. Once it is changed, one that was about to sleep, or that looks
+            // again, comes back without a wake, so the order they come back in says nothing.
+            let chosen = || {
+                let all = seats.seats.get().unwrap();
+                let sleeps = |seat: &&Seat| seat.word.load(Ordering::SeqCst) != 0;
+                let one = longest(all.iter().filter(sleeps)).unwrap();
+                all.iter().position(|seat| std::ptr::eq(seat, one))
+            };
+            let interrupt = |processor: usize| {
+                pending[processor].store(1, Ordering::SeqCst);
+                (0..WAITERS).for_each(|each| seats.interrupted(each));
+                assert_eq!(came.recv_timeout(PATIENCE), Ok(processor));
+            };
+            assert_eq!(chosen(), Some(0));
+            interrupt(2);
+            assert_eq!(chosen(), Some(0));
+            interrupt(0);
+            assert_eq!(chosen(), Some(1));
+            // The two that are left come back for the kick of the longest and for the other's own.
+            word.store(8, Ordering::SeqCst);
+            seats.kick(&word, LONGEST);
+            seats.kick(&word, 4);
+            let mut last = [(); 2].map(|()| came.recv_timeout(PATIENCE).unwrap());
+            last.sort_unstable();
+            assert_eq!(last, [1, 3]);
+        });
+    }
+
+    #[test]
+    fn nfr2_a_kernel_whose_locks_do_not_sleep_has_no_seats() {
+        let seats = seats(4);
+        seats.interrupted(1);
+        seats.kick(&AtomicU32::new(0), ALL);
+        assert!(seats.seats.get().is_none());
+    }
+
+    /// A program of the host in place of a guest's process whose thread holds a lock.
+    struct Holder {
+        child: Child,
+        #[cfg(not(target_os = "linux"))]
+        says: Receiver<String>,
+        thread: u32,
+    }
+
+    const HOLDS: &str = "DSX_TEST_HOLDS_A_LOCK";
+
+    impl Holder {
+        /// This test's own program again, which runs the test `name` alone, and that is
+        /// [`Holder::holds`] there.
+        fn start(name: &str) -> Holder {
+            let mut child = Command::new(std::env::current_exe().unwrap())
+                .args([name, "--exact", "--nocapture"])
+                .env(HOLDS, "1")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let lines = BufReader::new(child.stdout.take().unwrap()).lines();
+            let (said, says) = channel();
+            std::thread::spawn(move || {
+                for line in lines.map_while(Result::ok) {
+                    // The test's name may be on the line before it.
+                    if let Some((_, line)) = line.split_once("holder: ") {
+                        let _ = said.send(line.to_owned());
+                    }
+                }
+            });
+            let thread = says.recv_timeout(PATIENCE).unwrap().parse().unwrap();
+            Holder {
+                child,
+                #[cfg(not(target_os = "linux"))]
+                says,
+                thread,
+            }
+        }
+
+        /// In that program: says its thread, and then answers each line. Whether this is that program.
+        fn holds() -> bool {
+            if std::env::var_os(HOLDS).is_none() {
+                return false;
+            }
+            println!("holder: {}", host::this_thread());
+            for line in std::io::stdin().lines().map_while(Result::ok) {
+                println!("holder: {line}");
+            }
+            true
+        }
+
+        #[cfg(not(target_os = "linux"))]
+        fn ask(&mut self, line: &str) {
+            writeln!(self.child.stdin.as_mut().unwrap(), "{line}").unwrap();
+        }
+    }
+
+    impl Drop for Holder {
+        fn drop(&mut self) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+
+    /// Processor 0 sleeps for a lock that `holder`'s thread has for processor 1, which `meanwhile` sees
+    /// to letting go of.
+    fn waits_for(holder: &mut Holder, meanwhile: impl FnOnce(&Seats, &mut Holder)) {
+        let seats = seats(2);
+        let word = AtomicU32::new(2 | SLEEPS);
+        seats
+            .seat(1)
+            .unwrap()
+            .inside(holder.child.id(), holder.thread);
+        let (said, came) = channel();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while word.load(Ordering::SeqCst) != 0 {
+                    seats.wait(0, (&word, 2 | SLEEPS), 2, None);
+                }
+                said.send(()).unwrap();
+            });
+            sleeps(&seats, 0, &word);
+            meanwhile(&seats, holder);
+            // The kernel's process lets go of the lock for the thread, which has come out for it.
+            word.store(0, Ordering::SeqCst);
+            seats.kick(&word, LONGEST);
+            came.recv_timeout(PATIENCE).unwrap();
+            seats.seat(1).unwrap().outside();
+        });
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn xfr33_a_holder_the_user_suspended_runs_until_it_lets_go_and_is_suspended_again() {
+        if Holder::holds() {
+            return;
+        }
+        let mut holder = Holder::start("lock_wait::tests::xfr33_a_holder_the_user_suspended_runs_until_it_lets_go_and_is_suspended_again");
+        host::suspend(holder.child.id(), holder.thread);
+        assert!(host::suspended(holder.child.id(), holder.thread));
+        waits_for(&mut holder, |seats, holder| {
+            holder.ask("goes on");
+            assert_eq!(holder.says.recv_timeout(PATIENCE).unwrap(), "goes on");
+            // The user suspends it once more while the lock is held. The next interrupt that is
+            // raised for the waiter has it go on.
+            host::suspend(holder.child.id(), holder.thread);
+            holder.ask("goes on again");
+            seats.interrupted(0);
+            assert_eq!(holder.says.recv_timeout(PATIENCE).unwrap(), "goes on again");
+        });
+        // Its process is told as the waiter's side lets go of it, and stops when it gets to that.
+        while !host::suspended(holder.child.id(), holder.thread) {
+            std::thread::yield_now();
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn xfr33_a_holder_behind_all_others_goes_before_them_until_it_lets_go() {
+        if Holder::holds() {
+            return;
+        }
+        let mut holder = Holder::start(
+            "lock_wait::tests::xfr33_a_holder_behind_all_others_goes_before_them_until_it_lets_go",
+        );
+        let ahead = |holder: &Holder| host::ahead(holder.child.id(), holder.thread);
+        host::put_all_behind(holder.child.id());
+        assert!(!ahead(&holder));
+        waits_for(&mut holder, |seats, holder| {
+            // The waiter says that it sleeps before it asks.
+            while !seats.seat(1).unwrap().asks.load(Ordering::SeqCst) {
+                std::thread::yield_now();
+            }
+            drop(seats.seat(1).unwrap().asked());
+            assert!(ahead(holder));
+        });
+        assert!(!ahead(&holder));
+    }
+
+    #[test]
+    fn xfr33_a_waiter_goes_on_when_the_work_of_a_holder_that_ended_is_finished() {
+        if Holder::holds() {
+            return;
+        }
+        let mut holder = Holder::start("lock_wait::tests::xfr33_a_waiter_goes_on_when_the_work_of_a_holder_that_ended_is_finished");
+        waits_for(&mut holder, |seats, holder| {
+            holder.child.kill().unwrap();
+            // Nobody is there to be run, and asking for it does no harm.
+            seats.interrupted(0);
+            holder.child.wait().unwrap();
+            seats.interrupted(0);
+        });
+    }
+
+    #[test]
+    fn xfr33_a_process_whose_thread_never_comes_out_is_ended() {
+        static NOW: AtomicU64 = AtomicU64::new(0);
+        static ENDED: AtomicU32 = AtomicU32::new(0);
+        let seats = Seats::new(
+            3,
+            || Duration::from_secs(NOW.load(Ordering::SeqCst)),
+            |process| ENDED.store(process, Ordering::SeqCst),
+        );
+        // No program has this number on any host: the number is all that is looked at here.
+        const NOBODY: u32 = u32::MAX;
+        seats.seat(1).unwrap().inside(NOBODY, 0);
+        let long = 2 * LONG.as_secs();
+        assert_eq!(seats.run(0, 2), Some(NOBODY));
+        NOW.store(long - 1, Ordering::SeqCst);
+        // It came out in between: that begins anew.
+        seats.seat(1).unwrap().outside();
+        assert_eq!(seats.run(0, 2), None);
+        seats.seat(1).unwrap().inside(NOBODY, 0);
+        seats.run(0, 2);
+        NOW.store(long, Ordering::SeqCst);
+        seats.run(0, 2);
+        assert_eq!(ENDED.load(Ordering::SeqCst), 0);
+        NOW.store(2 * long, Ordering::SeqCst);
+        // Not for the processor itself, nor for another holder.
+        seats.run(1, 0);
+        seats.run(0, 3);
+        assert_eq!(ENDED.load(Ordering::SeqCst), 0);
+        seats.run(0, 0);
+        assert_eq!(ENDED.load(Ordering::SeqCst), NOBODY);
+    }
+}

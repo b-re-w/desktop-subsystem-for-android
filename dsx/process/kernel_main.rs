@@ -5,7 +5,7 @@
 //! [--admissions <place>]
 //! [--offered <place> | --service-offered <place>] [--link <name>=<place>]...
 //! [--service-link <name>=<place>]... [--link-memory <name>=<read|write>]... [--memory <MiB>]
-//! [--power-button] [--orders] [--localhost] [--crash-watch] [--first-files <archive>] [<the devices' names>]...
+//! [--power-button] [--orders] [--localhost] [--kernel-inside] [--crash-watch] [--first-files <archive>] [<the devices' names>]...
 //! [--disk-key <disk>]... [--last-lines <file>] <kernel image> [command line]`. The process ends with the code the kernel
 //! halted with, or with another of [`code`]'s after saying why. Each subsystem ships this program under its
 //! own name ([`crate::programs::kernel`]).
@@ -78,6 +78,9 @@
 //! server is the guest's alone, and on Windows no server of the guest is reached there.
 //! With `--kernel-memory` the host's service says which servers those are ([`crate::localhost_ports`]):
 //! until it does, all are with `--localhost` and none is without it.
+//!
+//! With `--kernel-inside` the kernel's code also runs in the compartments of the guest's programs, for
+//! their own system calls. Without it every call leaves its compartment for this program.
 //!
 //! With `--orders` the input is not the console's: each line of it is an order of whoever started
 //! this program ([`crate::orders`]), to have the guest's programs rest and go on, to have them work
@@ -160,6 +163,8 @@ pub struct Command {
     pub orders: bool,
     /// The host's programs reach the guest's servers at the host's localhost.
     pub localhost: bool,
+    /// The kernel's code also runs in its programs' compartments.
+    pub kernel_inside: bool,
     /// The program that started this one keeps a record when it ends wrongly: the word it is to
     /// say comes first on the input ([`crate::crash`]).
     pub crash_watch: bool,
@@ -200,6 +205,7 @@ impl Command {
             power_button: false,
             orders: false,
             localhost: false,
+            kernel_inside: false,
             crash_watch: false,
             last_lines: None,
             first_files: None,
@@ -235,6 +241,10 @@ impl Command {
                 }
                 Some("--orders") => {
                     command.orders = true;
+                    Some(())
+                }
+                Some("--kernel-inside") => {
+                    command.kernel_inside = true;
                     Some(())
                 }
                 Some("--localhost") => {
@@ -377,7 +387,8 @@ pub fn usage(name: &str) -> String {
          [--offered <place> | --service-offered <place>] \
          [--link <name>=<place>]... \
          [--service-link <name>=<place>]... [--link-memory <name>=<read|write>]... \
-         [--memory <MiB>] [--memory-in <folder>] [--power-button] [--orders] [--localhost] [--crash-watch] \
+         [--memory <MiB>] [--memory-in <folder>] [--power-button] [--orders] [--localhost] [--kernel-inside] \
+         [--crash-watch] \
          [--first-files <archive>] {} [--disk-key <disk>]... [--last-lines <file>] <kernel image> [command line]",
         host::NAME_USAGE
     )
@@ -867,6 +878,7 @@ pub fn run(program: &Kernel<'_>, test_words: &str) -> u32 {
         power_button,
         orders,
         localhost,
+        kernel_inside,
         crash_watch,
         last_lines,
         first_files,
@@ -887,6 +899,9 @@ pub fn run(program: &Kernel<'_>, test_words: &str) -> u32 {
         }
         if orders {
             machine.push("--orders".to_owned());
+        }
+        if kernel_inside {
+            machine.push("--kernel-inside".to_owned());
         }
         machine.extend(host::name_arguments(&names));
         // The program in the container reads the keys from the input, which it is given.
@@ -986,6 +1001,7 @@ pub fn run(program: &Kernel<'_>, test_words: &str) -> u32 {
         // The kernel's records of so many pages take a quarter of the range above.
         file_room: 16 << 30,
         memory_in,
+        inside: kernel_inside,
         command_line,
         // As many processors as the host has, in all its groups, each a thread of this process.
         processors: dsx_kernel::processors::count(),
