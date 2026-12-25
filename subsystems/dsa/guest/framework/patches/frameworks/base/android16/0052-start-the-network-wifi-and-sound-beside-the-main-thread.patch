@@ -1,0 +1,313 @@
+Subject: SystemServer: start the network, Wi-Fi and sound beside the main thread
+
+On a PC's second start the network's services, those of Wi-Fi and AudioService take about 1.4 s
+of system_server's main thread, one after the other: network statistics, 196 ms, Wi-Fi, 589 ms,
+ConnectivityService, 225 ms, AudioService, 318 ms, by the times between their names in the log.
+Nothing the main thread starts in between uses them, apart from a few that ask for the sound.
+
+They now start in three groups beside it, each in its own order: the network (statistics, policy,
+proxy, connectivity, VPN, VCN), Wi-Fi (Wi-Fi, scanning, USD, RTT, Aware, Direct), and
+the sound. Who asks for one of them waits until it is there. The main thread waits for all three
+before the job scheduler, which asks for the network as it starts, so all are there, in their
+places, for every boot phase.
+
+Nothing starts later than it did or on another occasion, and no service is left out.
+
+Both versions make the same change; Android 17's VCN starts with
+connectivity. Applies to frameworks/base at
+45034f0663f960d9ee5fb0a101a4732b71f6e2f4 (Android 16).
+
+---
+diff --git a/services/java/com/android/server/SystemServer.java b/services/java/com/android/server/SystemServer.java
+--- a/services/java/com/android/server/SystemServer.java
++++ b/services/java/com/android/server/SystemServer.java
+@@ -58,6 +58,7 @@ import android.database.sqlite.SQLiteGlobal;
+ import android.graphics.GraphicsStatsService;
+ import android.graphics.Typeface;
+ import android.hardware.display.DisplayManagerInternal;
++import android.media.AudioManagerInternal;
+ import android.net.ConnectivityManager;
+ import android.net.ConnectivityModuleConnector;
+ import android.net.NetworkStackClient;
+@@ -203,6 +204,7 @@ import com.android.server.media.quality.MediaQualityService;
+ import com.android.server.midi.MidiService;
+ import com.android.server.musicrecognition.MusicRecognitionManagerService;
+ import com.android.server.net.NetworkManagementService;
++import com.android.server.net.NetworkPolicyManagerInternal;
+ import com.android.server.net.NetworkPolicyManagerService;
+ import com.android.server.net.watchlist.NetworkWatchlistService;
+ import com.android.server.notification.NotificationManagerService;
+@@ -1553,7 +1555,9 @@ public final class SystemServer implements Dumpable {
+         ConsumerIrService consumerIr = null;
+         MmsServiceBroker mmsService = null;
+         HardwarePropertiesManagerService hardwarePropertiesService = null;
+-        PacProxyService pacProxyService = null;
++        // DSA: made beside the main thread, which takes them once it has waited for that.
++        final NetworkPolicyManagerService[] networkPolicyMade = new NetworkPolicyManagerService[1];
++        final VpnManagerService[] vpnManagerMade = new VpnManagerService[1];
+ 
+         boolean disableSystemTextClassifier = SystemProperties.getBoolean(
+                 "config.disable_systemtextclassifier", false);
+@@ -2182,66 +2186,72 @@ public final class SystemServer implements Dumpable {
+             mSystemServiceManager.startService(NetworkScoreService.Lifecycle.class);
+             t.traceEnd();
+ 
+-            t.traceBegin("StartNetworkStatsService");
+-            // This has to be called before NetworkPolicyManager because NetworkPolicyManager
+-            // needs to take NetworkStatsService to initialize.
+-            mSystemServiceManager.startServiceFromJar(NETWORK_STATS_SERVICE_INITIALIZER_CLASS,
+-                    CONNECTIVITY_SERVICE_APEX_PATH);
+-            t.traceEnd();
+-
+-            t.traceBegin("StartNetworkPolicyManagerService");
+-            try {
+-                networkPolicy = new NetworkPolicyManagerService(context, mActivityManagerService,
+-                        networkManagement);
+-                ServiceManager.addService(Context.NETWORK_POLICY_SERVICE, networkPolicy);
+-            } catch (Throwable e) {
+-                reportWtf("starting NetworkPolicy Service", e);
+-            }
+-            t.traceEnd();
++            // DSA: the network's services, those of Wi-Fi and those of sound start in their order,
++            // each group on a thread of its own beside the steps that follow here. Who asks for
++            // one waits for it, and all of them are there before the job scheduler, which asks
++            // for the network as it starts.
++            final NetworkManagementService networkManagementMade = networkManagement;
++            mSystemServiceManager.startBeside("network", "StartNetworkStatsService", () ->
++                    // This has to be called before NetworkPolicyManager because
++                    // NetworkPolicyManager needs to take NetworkStatsService to initialize.
++                    mSystemServiceManager.startServiceFromJar(
++                            NETWORK_STATS_SERVICE_INITIALIZER_CLASS,
++                            CONNECTIVITY_SERVICE_APEX_PATH),
++                    Context.NETWORK_STATS_SERVICE);
++
++            mSystemServiceManager.startBeside("network", "StartNetworkPolicyManagerService", () -> {
++                try {
++                    networkPolicyMade[0] = new NetworkPolicyManagerService(context,
++                            mActivityManagerService, networkManagementMade);
++                    ServiceManager.addService(Context.NETWORK_POLICY_SERVICE, networkPolicyMade[0]);
++                } catch (Throwable e) {
++                    reportWtf("starting NetworkPolicy Service", e);
++                }
++            }, Context.NETWORK_POLICY_SERVICE, NetworkPolicyManagerInternal.class);
+ 
+             if (context.getPackageManager().hasSystemFeature(
+                     PackageManager.FEATURE_WIFI)) {
+                 // Wifi Service must be started first for wifi-related services.
+-                t.traceBegin("StartWifi");
+-                mSystemServiceManager.startServiceFromJar(
+-                        WIFI_SERVICE_CLASS, WIFI_APEX_SERVICE_JAR_PATH);
+-                t.traceEnd();
+-                t.traceBegin("StartWifiScanning");
+-                mSystemServiceManager.startServiceFromJar(
+-                        WIFI_SCANNING_SERVICE_CLASS, WIFI_APEX_SERVICE_JAR_PATH);
+-                t.traceEnd();
++                mSystemServiceManager.startBeside("wifi", "StartWifi", () ->
++                        mSystemServiceManager.startServiceFromJar(
++                                WIFI_SERVICE_CLASS, WIFI_APEX_SERVICE_JAR_PATH),
++                        Context.WIFI_SERVICE);
++                mSystemServiceManager.startBeside("wifi", "StartWifiScanning", () ->
++                        mSystemServiceManager.startServiceFromJar(
++                                WIFI_SCANNING_SERVICE_CLASS, WIFI_APEX_SERVICE_JAR_PATH),
++                        Context.WIFI_SCANNING_SERVICE);
+             }
+ 
+             if (android.net.wifi.flags.Flags.usd() && context.getResources().getBoolean(
+                     com.android.internal.R.bool.config_deviceSupportsWifiUsd)) {
+-                t.traceBegin("StartWifiUsd");
+-                mSystemServiceManager.startServiceFromJar(WIFI_USD_SERVICE_CLASS,
+-                        WIFI_APEX_SERVICE_JAR_PATH);
+-                t.traceEnd();
++                mSystemServiceManager.startBeside("wifi", "StartWifiUsd", () ->
++                        mSystemServiceManager.startServiceFromJar(
++                                WIFI_USD_SERVICE_CLASS, WIFI_APEX_SERVICE_JAR_PATH),
++                        Context.WIFI_USD_SERVICE);
+             }
+ 
+             if (context.getPackageManager().hasSystemFeature(
+                     PackageManager.FEATURE_WIFI_RTT)) {
+-                t.traceBegin("StartRttService");
+-                mSystemServiceManager.startServiceFromJar(
+-                        WIFI_RTT_SERVICE_CLASS, WIFI_APEX_SERVICE_JAR_PATH);
+-                t.traceEnd();
++                mSystemServiceManager.startBeside("wifi", "StartRttService", () ->
++                        mSystemServiceManager.startServiceFromJar(
++                                WIFI_RTT_SERVICE_CLASS, WIFI_APEX_SERVICE_JAR_PATH),
++                        Context.WIFI_RTT_RANGING_SERVICE);
+             }
+ 
+             if (context.getPackageManager().hasSystemFeature(
+                     PackageManager.FEATURE_WIFI_AWARE)) {
+-                t.traceBegin("StartWifiAware");
+-                mSystemServiceManager.startServiceFromJar(
+-                        WIFI_AWARE_SERVICE_CLASS, WIFI_APEX_SERVICE_JAR_PATH);
+-                t.traceEnd();
++                mSystemServiceManager.startBeside("wifi", "StartWifiAware", () ->
++                        mSystemServiceManager.startServiceFromJar(
++                                WIFI_AWARE_SERVICE_CLASS, WIFI_APEX_SERVICE_JAR_PATH),
++                        Context.WIFI_AWARE_SERVICE);
+             }
+ 
+             if (context.getPackageManager().hasSystemFeature(
+                     PackageManager.FEATURE_WIFI_DIRECT)) {
+-                t.traceBegin("StartWifiP2P");
+-                mSystemServiceManager.startServiceFromJar(
+-                        WIFI_P2P_SERVICE_CLASS, WIFI_APEX_SERVICE_JAR_PATH);
+-                t.traceEnd();
++                mSystemServiceManager.startBeside("wifi", "StartWifiP2P", () ->
++                        mSystemServiceManager.startServiceFromJar(
++                                WIFI_P2P_SERVICE_CLASS, WIFI_APEX_SERVICE_JAR_PATH),
++                        Context.WIFI_P2P_SERVICE);
+             }
+ 
+             if (context.getPackageManager().hasSystemFeature(
+@@ -2251,23 +2261,25 @@ public final class SystemServer implements Dumpable {
+                 t.traceEnd();
+             }
+ 
+-            t.traceBegin("StartPacProxyService");
+-            try {
+-                pacProxyService = new PacProxyService(context);
+-                ServiceManager.addService(Context.PAC_PROXY_SERVICE, pacProxyService);
+-            } catch (Throwable e) {
+-                reportWtf("starting PacProxyService", e);
+-            }
+-            t.traceEnd();
+-
+-            t.traceBegin("StartConnectivityService");
+-            // This has to be called after NetworkManagementService, NetworkStatsService
+-            // and NetworkPolicyManager because ConnectivityService needs to take these
+-            // services to initialize.
+-            mSystemServiceManager.startServiceFromJar(CONNECTIVITY_SERVICE_INITIALIZER_CLASS,
+-                    CONNECTIVITY_SERVICE_APEX_PATH);
+-            networkPolicy.bindConnectivityManager();
+-            t.traceEnd();
++            mSystemServiceManager.startBeside("network", "StartPacProxyService", () -> {
++                try {
++                    ServiceManager.addService(
++                            Context.PAC_PROXY_SERVICE, new PacProxyService(context));
++                } catch (Throwable e) {
++                    reportWtf("starting PacProxyService", e);
++                }
++            }, Context.PAC_PROXY_SERVICE);
++
++            mSystemServiceManager.startBeside("network", "StartConnectivityService", () -> {
++                // This has to be called after NetworkManagementService, NetworkStatsService
++                // and NetworkPolicyManager because ConnectivityService needs to take these
++                // services to initialize.
++                mSystemServiceManager.startServiceFromJar(CONNECTIVITY_SERVICE_INITIALIZER_CLASS,
++                        CONNECTIVITY_SERVICE_APEX_PATH);
++                networkPolicyMade[0].bindConnectivityManager();
++            }, Context.CONNECTIVITY_SERVICE, Context.ETHERNET_SERVICE, Context.IPSEC_SERVICE,
++                    Context.NSD_SERVICE, Context.NEARBY_SERVICE, Context.THREAD_NETWORK_SERVICE,
++                    "connectivity_native", Context.VCN_MANAGEMENT_SERVICE);
+ 
+             t.traceBegin("StartSecurityStateManagerService");
+             try {
+@@ -2279,14 +2291,15 @@ public final class SystemServer implements Dumpable {
+             t.traceEnd();
+ 
+             if (!isWatch || !android.server.Flags.allowRemovingVpnService()) {
+-                t.traceBegin("StartVpnManagerService");
+-                try {
+-                    vpnManager = VpnManagerService.create(context);
+-                    ServiceManager.addService(Context.VPN_MANAGEMENT_SERVICE, vpnManager);
+-                } catch (Throwable e) {
+-                    reportWtf("starting VPN Manager Service", e);
+-                }
+-                t.traceEnd();
++                mSystemServiceManager.startBeside("network", "StartVpnManagerService", () -> {
++                    try {
++                        vpnManagerMade[0] = VpnManagerService.create(context);
++                        ServiceManager.addService(
++                                Context.VPN_MANAGEMENT_SERVICE, vpnManagerMade[0]);
++                    } catch (Throwable e) {
++                        reportWtf("starting VPN Manager Service", e);
++                    }
++                }, Context.VPN_MANAGEMENT_SERVICE);
+             } else {
+                 // VPN management currently does not work in Wear, so skip starting the
+                 // VPN manager SystemService.
+@@ -2296,25 +2309,27 @@ public final class SystemServer implements Dumpable {
+             // TODO: b/374174952 In the end state, VCN registration will be moved to Tethering
+             // module. Thus the following code block should be removed after Baklava is released
+             if (!VcnLocation.IS_VCN_IN_MAINLINE || !SdkLevel.isAtLeastB()) {
+-                t.traceBegin("StartVcnManagementService");
+-
+-                try {
+-                    if (!VcnLocation.IS_VCN_IN_MAINLINE) {
+-                        mSystemServiceManager.startService(
+-                                CONNECTIVITY_SERVICE_INITIALIZER_B_CLASS);
+-                    } else {
+-                        // When VCN is in mainline but the SDK level is B-, start the service with
+-                        // the apex path. This path can only be hit on an unfinalized B platform
+-                        mSystemServiceManager.startServiceFromJar(
+-                                CONNECTIVITY_SERVICE_INITIALIZER_B_CLASS,
+-                                CONNECTIVITY_SERVICE_APEX_PATH);
++                mSystemServiceManager.startBeside("network", "StartVcnManagementService", () -> {
++                    try {
++                        if (!VcnLocation.IS_VCN_IN_MAINLINE) {
++                            mSystemServiceManager.startService(
++                                    CONNECTIVITY_SERVICE_INITIALIZER_B_CLASS);
++                        } else {
++                            // When VCN is in mainline but the SDK level is B-, start the service
++                            // with the apex path. This path can only be hit on an unfinalized
++                            // B platform
++                            mSystemServiceManager.startServiceFromJar(
++                                    CONNECTIVITY_SERVICE_INITIALIZER_B_CLASS,
++                                    CONNECTIVITY_SERVICE_APEX_PATH);
++                        }
++                    } catch (Throwable e) {
++                        reportWtf("starting VCN Management Service", e);
+                     }
+-                } catch (Throwable e) {
+-                    reportWtf("starting VCN Management Service", e);
+-                }
+-                t.traceEnd();
++                }, Context.VCN_MANAGEMENT_SERVICE);
+             }
+ 
++            mSystemServiceManager.startThoseBeside();
++
+             t.traceBegin("StartSystemUpdateManagerService");
+             try {
+                 ServiceManager.addService(Context.SYSTEM_UPDATE_SERVICE,
+@@ -2437,10 +2452,13 @@ public final class SystemServer implements Dumpable {
+                 t.traceEnd();
+             }
+ 
+-            t.traceBegin("StartAudioService");
+             if (!isArc) {
+-                mSystemServiceManager.startService(AudioService.Lifecycle.class);
++                mSystemServiceManager.startBeside("sound", "StartAudioService", () ->
++                        mSystemServiceManager.startService(AudioService.Lifecycle.class),
++                        Context.AUDIO_SERVICE, AudioManagerInternal.class);
++                mSystemServiceManager.startThoseBeside();
+             } else {
++                t.traceBegin("StartAudioService");
+                 String className = context.getResources()
+                         .getString(R.string.config_deviceSpecificAudioService);
+                 try {
+@@ -2448,8 +2466,8 @@ public final class SystemServer implements Dumpable {
+                 } catch (Throwable e) {
+                     reportWtf("starting " + className, e);
+                 }
++                t.traceEnd();
+             }
+-            t.traceEnd();
+ 
+             t.traceBegin("StartSoundTriggerMiddlewareService");
+             mSystemServiceManager.startService(SoundTriggerMiddlewareService.Lifecycle.class);
+@@ -2543,6 +2561,12 @@ public final class SystemServer implements Dumpable {
+             mSystemServiceManager.startService(ColorDisplayService.class);
+             t.traceEnd();
+ 
++            // DSA: the job scheduler asks for the network as it starts, and what follows for
++            // the sound.
++            mSystemServiceManager.waitForThoseBeside(t);
++            networkPolicy = networkPolicyMade[0];
++            vpnManager = vpnManagerMade[0];
++
+             // TODO(aml-jobscheduler): Think about how to do it properly.
+             t.traceBegin("StartJobScheduler");
+             mSystemServiceManager.startService(JobSchedulerService.class);
