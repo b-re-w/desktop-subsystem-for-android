@@ -35,6 +35,13 @@ struct hosted_free {
 };
 void hosted_free_count(struct hosted_free *free);
 
+/*
+ * Gives the host the pages of sleeping threads' kernel stacks that hold nothing (mm/stacks.c), and says
+ * how many it was given in all.
+ */
+void hosted_stacks_give_back(void);
+unsigned long hosted_stacks_given(void);
+
 /* Tells the host of the free blocks below 2^`order` pages, if that was asked for (mm/small.c). */
 void hosted_small_give_back(unsigned int order);
 #ifdef CONFIG_PAGE_REPORTING

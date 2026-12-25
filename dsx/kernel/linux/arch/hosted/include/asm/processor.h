@@ -167,6 +167,11 @@ struct thread_struct {
 	unsigned long absence;
 	u64 counted[2];
 	u64 looked;
+	/*
+	 * How often the task had been switched away from when the host was given what is unused of its
+	 * kernel stack (mm/stacks.c).
+	 */
+	unsigned long stack_given;
 };
 
 /* What `away` is: also when the thread's time is waited for as it runs. */
