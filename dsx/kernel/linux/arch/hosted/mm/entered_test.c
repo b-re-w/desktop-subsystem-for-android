@@ -10,7 +10,6 @@
 #include <linux/completion.h>
 #include <linux/fcntl.h>
 #include <linux/fdtable.h>
-#include <linux/huge_mm.h>
 #include <linux/init.h>
 #include <linux/kthread.h>
 #include <linux/mm.h>
