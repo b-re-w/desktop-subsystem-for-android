@@ -297,13 +297,11 @@ try {
     # Android's framework and every app.
     $renderer = Get-Process -Name 'dsa-gfx' -ErrorAction Stop | Select-Object -First 1
     $null = $renderer.Handle
-    # Each app's windows are those of its own copy of the window program.
-    $appFolder = Join-Path $env:LOCALAPPDATA "DSA\apps\$Package\"
-    $window = Get-Process | Where-Object {
-        $_.Path -and $_.Path.StartsWith($appFolder, [StringComparison]::OrdinalIgnoreCase) -and
-        $_.MainWindowHandle -ne 0
-    } | Select-Object -First 1
-    if (-not $window -or -not $window.CloseMainWindow()) { throw "no program in $appFolder has a window to close" }
+    # The app's windows are those of the program of its own name that shows them.
+    $window = Get-AppProcesses $Package |
+        ForEach-Object { Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue } |
+        Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+    if (-not $window -or -not $window.CloseMainWindow()) { throw "no program of $Package below $appPrograms has a window to close" }
     $closed = Get-Date
     if (-not $renderer.WaitForExit($RestTimeout * 1000)) {
         throw "the renderer still runs $RestTimeout s after the last window closed"
