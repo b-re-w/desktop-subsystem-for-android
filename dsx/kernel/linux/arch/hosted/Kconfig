@@ -251,6 +251,13 @@ config HOSTED_TEST_PRESSURE
 	  test program can check what the kernel says of its pressure. For a kernel that is made to
 	  be tested.
 
+config HOSTED_TEST_BYTES
+	bool "Test how the kernel copies and clears bytes"
+	help
+	  Checks, once as the kernel starts, that memcpy(), memmove() and memset() of the
+	  processor do what a loop does, whatever the length and wherever the bytes are. For a
+	  kernel that is made to be tested.
+
 config HOSTED_TEST_SPENT
 	bool "Count where the time of system calls goes"
 	select SCHED_INFO
