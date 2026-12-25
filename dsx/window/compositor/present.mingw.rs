@@ -360,6 +360,9 @@ struct State {
     /// Whether that image is on its way to the window manager or shown by it.
     caption_handed: bool,
     caption_turns: CaptionTurns,
+    /// Whether the thread that shows the frames has yet to wait for the desktop to compose the
+    /// size the window took last.
+    compose_owed: bool,
     /// Where its visuals are, and for which width and middle button ([`CaptionFollow`]).
     caption_follow: CaptionFollow,
     caption_hidden: bool,
@@ -645,6 +648,7 @@ impl WindowPresenter {
                 answered_call: 0,
                 caption_handed: false,
                 caption_turns: CaptionTurns::default(),
+                compose_owed: false,
                 caption_follow: CaptionFollow::new(),
                 caption_hidden: false,
                 caption_full_screen: false,
@@ -1153,9 +1157,10 @@ impl WindowPresenter {
         }
     }
 
+    /// The size of a frame the window may take now.
     pub fn kept_size(&self) -> Option<(u32, u32)> {
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        state.follow.kept()
+        state.follow.ready()
     }
 
     pub fn size_for(&self, proposed: (u32, u32)) -> Option<(u32, u32)> {
@@ -1359,14 +1364,23 @@ impl WindowPresenter {
         // Not while the window moves onto a monitor of another scale: this runs inside the
         // desktop's SetWindowPos of the suggested rectangle, which the wait held up.
         let wait = committed && state.follow.waits_for_commit();
+        // In a drag of the window's edge the thread that shows the frames waits instead, once,
+        // and announces no frame until then: this one goes on with the pointer.
+        let later = took_frame
+            && self.edge_drag.load(Ordering::Relaxed)
+            && self.link.leave_to_frame_thread(self.task_id);
+        if later {
+            state.follow.composes();
+            state.compose_owed = true;
+        }
         let device = state.tree.as_ref().map(|tree| tree.device.clone());
         // A frame kept for the new size may have been taken.
         self.unblocked(&mut state);
         drop(state);
         self.claim_released.notify_all();
         SizeWaits {
-            commit: device.filter(|_| wait),
-            compose: took_frame,
+            commit: device.filter(|_| wait && !later),
+            compose: took_frame && !later,
         }
     }
 
@@ -1663,17 +1677,67 @@ impl WindowPresenter {
     }
 
     /// The window's edge is dragged by the user from now on, or not any more. While it is, a
-    /// title bar drawn again never holds the window's thread up.
+    /// title bar drawn again never holds the window's thread up, nor does the wait for the
+    /// desktop to compose each size.
     pub fn set_edge_drag(&self, dragged: bool) {
-        self.edge_drag.store(dragged, Ordering::Relaxed);
+        let before = self.edge_drag.swap(dragged, Ordering::Relaxed);
+        if before && !dragged {
+            // The window waits for its sizes itself again, and may take a frame kept
+            // meanwhile at once.
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.compose_owed = false;
+            let announce = state.follow.composed();
+            drop(state);
+            if announce {
+                self.tell_frame_ready();
+            }
+        }
+    }
+
+    /// Does what the window's thread left to the thread that shows the frames, on that thread:
+    /// the wait for the desktop to compose the size the window took, which the next frame is
+    /// announced after, then the title bar of that size.
+    pub fn carry_out_left(&self) -> Result<(), String> {
+        self.wait_until_composed();
+        self.send_owed_caption()
+    }
+
+    fn wait_until_composed(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.closed || !std::mem::take(&mut state.compose_owed) {
+            return;
+        }
+        let view = state.follow.view();
+        drop(state);
+        let traced = trace_detailed().then(Instant::now);
+        // SAFETY: a plain call with no arguments.
+        let composed = unsafe { windows_sys::Win32::Graphics::Dwm::DwmFlush() };
+        if let Some(started) = traced {
+            trace_stage(
+                self.logger.as_deref(),
+                self.task_id,
+                "app.composed",
+                view,
+                &format!("wait_ms={} result={composed:#x}", millis(started.elapsed())),
+            );
+        }
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        // A size taken meanwhile, in another drag, has a wait of its own coming.
+        if state.closed || state.compose_owed {
+            return;
+        }
+        let announce = state.follow.composed();
+        drop(state);
+        if announce {
+            self.tell_frame_ready();
+        }
     }
 
     /// Sends the title bar that a drag of the window's edge left to the thread that shows the
-    /// frames, and commits where its visuals go. Called on that thread. The state's lock is
-    /// held while the call is sent, so title bars reach the window manager in the order they
-    /// were drawn, and not while the answer is waited for, so the window takes its next size
-    /// meanwhile.
-    pub fn send_owed_caption(&self) -> Result<(), String> {
+    /// frames, and commits where its visuals go. The state's lock is held while the call is
+    /// sent, so title bars reach the window manager in the order they were drawn, and not
+    /// while the answer is waited for, so the window takes its next size meanwhile.
+    fn send_owed_caption(&self) -> Result<(), String> {
         let traced = trace_detailed().then(Instant::now);
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if state.closed {
@@ -2059,9 +2123,10 @@ impl WindowPresenter {
                 started,
             );
         }
+        let ready = keep && state.follow.ready().is_some();
         drop(state);
         self.tell_band(band_changed);
-        if keep {
+        if ready {
             self.tell_frame_ready();
         }
         Ok(())
