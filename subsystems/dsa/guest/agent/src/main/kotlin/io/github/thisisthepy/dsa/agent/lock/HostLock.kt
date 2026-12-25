@@ -91,7 +91,10 @@ enum class LockOutcome {
  * it, with the credential only the host keeps, and confirms the user for apps through the
  * host's own check.
  *
- * At each connection the agent asks the host ([HostLockRequest]) and [apply]s the answer:
+ * At each connection the agent asks the host ([HostLockRequest]) and [apply]s the answer when
+ * it comes, however late. A question that got no answer, or one Android could not follow, is
+ * asked again when Android has finished booting ([booted]) and when an app does not start
+ * ([appDidNotStart]), since nearly every app is missing while the storage is locked:
  * - the host has a lock and Android none: Android's lock is set with the host's credential,
  *   so apps that need a secured device see one;
  * - Android has a lock: it is opened with the credential, which unlocks the user's credential
@@ -114,25 +117,83 @@ class HostLock(
     private val log: Log,
     private val waitMillis: Long = LOCK_WAIT_MILLIS,
     private val confirmWaitMillis: Long = CONFIRM_WAIT_MILLIS,
+    /**
+     * Runs [work] off the agent's thread, which the answer comes on: opening the storage takes
+     * Android seconds, and every request from the host waits for that thread.
+     */
+    private val background: (() -> Unit) -> Unit = { work ->
+        Thread(work, "dsa-host-lock").apply { isDaemon = true }.start()
+    },
 ) {
-    /** The host's answer now; null when it did not answer. */
+    /** The connection the question was last asked for: an earlier one's answer is not followed. */
+    @Volatile
+    private var connection = 0
+
+    /** What following the host's answer came to on this connection; null until one was followed. */
+    @Volatile
+    var outcome: LockOutcome? = null
+        private set
+
+    /** Held while an answer is followed, so that two never change Android's lock at once. */
+    private val following = Any()
+
+    private fun question(id: Long): Envelope =
+        Envelope.newBuilder().setHostLockRequest(HostLockRequest.newBuilder().setRequestId(id)).build()
+
+    private fun stateOf(envelope: Envelope): HostLockState? =
+        envelope.takeIf { it.hasHostLock() }?.hostLock
+            ?.let { HostLockState(it.secured, it.credential.toByteArray(), it.message) }
+
+    /** The host's answer now; null when it did not answer. Blocks. */
     fun ask(): HostLockState? {
         val id = calls.nextId()
-        val request = Envelope.newBuilder().setHostLockRequest(HostLockRequest.newBuilder().setRequestId(id)).build()
-        val answer = calls.call(id, request, waitMillis)?.takeIf { it.hasHostLock() }?.hostLock ?: return null
-        return HostLockState(answer.secured, answer.credential.toByteArray(), answer.message)
+        return calls.call(id, question(id), waitMillis)?.let(::stateOf)
     }
 
-    /** Asks the host and makes Android's lock follow its answer. */
-    fun follow(): LockOutcome {
+    /** The host connected: asks it, and makes Android's lock follow its answer when it comes. */
+    fun follow() {
         // No framework to set a lock in (a test's agent): nothing to ask the host either.
-        if (lock === LockCalls.NONE) return LockOutcome.NONE
-        val state = ask()
-        if (state == null) {
-            log.warn("the host did not say whether it has a sign-in lock; Android's lock stays as it is")
-            return LockOutcome.NO_CREDENTIAL
+        if (lock === LockCalls.NONE) return
+        connection++
+        outcome = null
+        request()
+    }
+
+    /** Android has finished booting: asks again unless its lock follows the host's already. */
+    fun booted() = askAgain("Android has finished booting", BOOT_AGAIN)
+
+    /**
+     * An app the user opened did not start: asks again when the storage may be locked for want
+     * of the host's answer.
+     */
+    fun appDidNotStart() = askAgain("an app did not start", APP_AGAIN)
+
+    private fun askAgain(why: String, unless: Set<LockOutcome>) {
+        // Not connected yet: the connection asks.
+        if (connection == 0 || outcome in unless) return
+        log.info("$why, and Android's lock does not follow the PC's sign-in yet; asking the host again")
+        request()
+    }
+
+    private fun request() {
+        val asked = connection
+        val id = calls.nextId()
+        val sent = calls.ask(id, question(id)) { envelope ->
+            stateOf(envelope)?.let { state -> background { followAnswer(asked, state) } }
         }
-        return apply(state)
+        if (!sent) log.warn("the host could not be asked whether it has a sign-in lock; Android's lock stays as it is until it is asked again")
+    }
+
+    private fun followAnswer(asked: Int, state: HostLockState) {
+        synchronized(following) {
+            // The host that said so is gone, or an answer to another question came first.
+            if (asked != connection || outcome in FOLLOWED) {
+                state.credential.fill(0)
+                return
+            }
+            val now = apply(state)
+            if (asked == connection) outcome = now
+        }
     }
 
     /** Makes Android's lock follow [state]. */
@@ -227,7 +288,20 @@ class HostLock(
     }
 
     companion object {
-        /** How long the host has to say how the lock is set. */
+        /** Android's lock is as the host's sign-in is: there is nothing to ask again. */
+        private val FOLLOWED =
+            setOf(LockOutcome.NONE, LockOutcome.SET, LockOutcome.UNLOCKED, LockOutcome.CLEARED)
+
+        /** With these the end of the boot asks nothing; a refusal may have come of the boot itself. */
+        private val BOOT_AGAIN = FOLLOWED
+
+        /**
+         * With these an app that does not start asks nothing. A lock set inside Android refuses
+         * the host's credential every time, and each wrong one makes Android's checks slower.
+         */
+        private val APP_AGAIN = FOLLOWED + LockOutcome.NOT_OURS
+
+        /** How long the host has to say how the lock is set, when a user's check waits for it. */
         const val LOCK_WAIT_MILLIS = 10_000L
 
         /**

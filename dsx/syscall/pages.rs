@@ -12,7 +12,8 @@ mod host;
 /// more for each to have it start on one, and write the zeros. A page takes memory once it is
 /// touched here, and the host has all of it back as soon as the value goes.
 pub struct Pages {
-    start: *mut u8,
+    /// Where it starts, for who attaches it and keeps no borrow of it meanwhile.
+    pub(crate) start: *mut u8,
     len: usize,
 }
 

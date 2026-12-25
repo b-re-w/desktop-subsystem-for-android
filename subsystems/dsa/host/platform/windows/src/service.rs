@@ -54,6 +54,7 @@ use dsa_host_core::update::service::{
     UpdatingAndroid,
 };
 use dsa_host_core::update::store::ImageStore;
+use dsa_host_core::update::web;
 use dsa_host_core::vsock_ports::device;
 use dsa_host_core::window_manager::WindowManagerKeeper;
 use dsa_transport::Stop;
@@ -65,7 +66,6 @@ use crate::guest_address;
 use crate::guest_listener::GuestBoundListener;
 use crate::host_config::{local_app_data, HostConfig, UserGuest};
 use crate::host_memory::WindowsHostMemory;
-use crate::https::{UrlFetch, WinHttpFetch};
 use crate::kernel_process::KernelGuest;
 use crate::monitors::{recorded_density, recorded_display};
 use crate::pipe::{NamedPipeListener, DEFAULT_PIPE_SDDL};
@@ -289,9 +289,7 @@ fn serve_host_services(
     session.serve_host_certificates(Arc::new(
         crate::host_certificates::WindowsRootStore::for_user(sid),
     ));
-    session.serve_passkeys(Arc::new(PasskeyService::new(Arc::new(
-        crate::https::WinHttpsGet::default(),
-    ))));
+    session.serve_passkeys(Arc::new(PasskeyService::new(Arc::new(web(crate::VERSION)))));
 }
 
 /// Work on files with the rights of the user `sid`, who must be signed in.
@@ -420,6 +418,14 @@ pub fn create_user_android(
     .with_data_disk_key(data_disk_key)
     .with_graphics_cap(config.graphics_shared_memory_mb)
     .with_shares(Arc::clone(&shares));
+    let launcher = match guest_files {
+        // The server of its files ends then, unless a program has one open.
+        Some(files) => {
+            let (files, owner) = (Arc::clone(files), sid.to_string());
+            launcher.with_rest(Box::new(move || files.at_rest(&owner)))
+        }
+        None => launcher,
+    };
     let launcher = if config.keep_window_manager {
         let mut keeper =
             WindowManagerKeeper::new(UserWindowManager::new(sid), dsa_host_core::IDENTITY);
@@ -1141,7 +1147,7 @@ fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result
         let stop = stop_signal.clone();
         if let Err(error) = thread::Builder::new()
             .name("dsa-updates".into())
-            .spawn(move || run_update_checks(check, &WinHttpFetch::default(), &stop))
+            .spawn(move || run_update_checks(check, &web(crate::VERSION), &stop))
         {
             eprintln!("{build}: starting the update check failed: {error}");
         }
@@ -1226,13 +1232,21 @@ fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result
     >::new());
     let guest_files = {
         let androids = Arc::clone(&running_androids);
-        GuestFiles::new(
+        let android_of = move |sid: &str| {
+            androids
+                .get()
+                .and_then(std::sync::Weak::upgrade)
+                .and_then(|androids| androids.guest(sid).ok())
+        };
+        let asked = android_of.clone();
+        GuestFiles::until_rest(
             Box::new(move |sid: &str| {
-                androids
-                    .get()
-                    .and_then(std::sync::Weak::upgrade)
-                    .and_then(|androids| androids.guest(sid).ok())
-                    .is_some_and(|android| android.state().running())
+                android_of(sid).is_some_and(|android| android.state().running())
+            }),
+            Box::new(move |sid: &str| {
+                if let Some(android) = asked(sid) {
+                    android.device_port_listening(dsx_files::guest_view::SERVER_PORT);
+                }
             }),
             dsx_files::guest_view::START_WAIT,
         )
@@ -1406,7 +1420,7 @@ fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result
     // as the service starts.
     service = service.with_gapps(
         dsa_host_core::gapps::Source::new(
-            Arc::new(UrlFetch::default()),
+            Arc::new(web(crate::VERSION)),
             config.machine_root().tmp().join("gapps"),
         )
         .with_old_package_dir(config.machine_root().gapps()),
@@ -1445,7 +1459,7 @@ fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result
         };
         let updates = ProgramUpdates::new(
             settings,
-            Box::new(UrlFetch::default()),
+            Box::new(web(crate::VERSION)),
             Box::new(installer),
             androids.clone(),
             program_status,

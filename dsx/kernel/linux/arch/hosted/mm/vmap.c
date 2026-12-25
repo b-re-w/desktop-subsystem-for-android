@@ -11,6 +11,9 @@
  * mapping away and that, its pages stay readable, as they would behind a processor's
  * translation cache.
  *
+ * The kernel's code in the compartments of its programs finds the same by tables of its own
+ * (shown_x86_64.c), which are written here as well.
+ *
  * On a host whose pages are larger than the kernel's (HOSTED_GRANULE_16K), every mapping here is
  * made of whole blocks of the host's page, so what is told to the host is too: the range told
  * is widened to whole host pages, which hold nothing else.
@@ -31,6 +34,7 @@
 #include <asm/host.h>
 #include <asm/records.h>
 #include <asm/pgtable.h>
+#include <asm/shown.h>
 #include <asm/tlbflush.h>
 
 /* Pages that follow one another in the range and are to be mapped together. */
@@ -98,6 +102,7 @@ static void hide(unsigned long address, unsigned long end, pte_t *ptep)
 		raw_spin_lock_irqsave(&hiding, flags);
 		for (; address < stop; address += PAGE_SIZE, ptep++) {
 			if (!(pte_val(ptep_get(ptep)) & _PAGE_PRESENT)) {
+				hosted_shown_clear(address);
 				pages++;
 				continue;
 			}
@@ -154,10 +159,12 @@ static void kernel_sync(unsigned long start, unsigned long end, bool present)
 		for (; address < next; address += PAGE_SIZE, ptep++) {
 			pte_t pte = ptep_get(ptep);
 
-			if (pte_val(pte) & _PAGE_PRESENT)
+			if (pte_val(pte) & _PAGE_PRESENT) {
 				span_page(&span, address, pte);
-			else
+				hosted_shown_set(address, pte);
+			} else {
 				span_end(&span);
+			}
 		}
 	}
 	span_end(&span);
@@ -228,4 +235,5 @@ void flush_cache_vmap(unsigned long start, unsigned long end)
 void flush_tlb_kernel_range(unsigned long start, unsigned long end)
 {
 	kernel_sync(start, end, false);
+	hosted_shown_flush();
 }

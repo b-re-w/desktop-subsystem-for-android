@@ -40,11 +40,11 @@ use dsa_host_core::update::service::{
     Updates, UpdatingAndroid,
 };
 use dsa_host_core::update::store::ImageStore;
+use dsa_host_core::update::web;
 use dsa_host_core::window_manager::{WindowManagerHost, WindowManagerKeeper};
 use dsa_host_unix::socket::UnixLocalListener;
 use dsa_transport::{Listener, Stop};
 
-use crate::fetch::CurlFetch;
 use crate::host_config::{MacHostConfig, UserFolders};
 use crate::host_memory::MacHostMemory;
 
@@ -653,7 +653,7 @@ pub fn serve(
         let stop = stop_signal.clone();
         if let Err(why) = thread::Builder::new()
             .name("dsa-updates".into())
-            .spawn(move || run_update_checks(check, &CurlFetch, &stop))
+            .spawn(move || run_update_checks(check, &web(crate::VERSION), &stop))
         {
             eprintln!("{build}: starting the update check failed: {why}");
         }
@@ -791,7 +791,7 @@ pub fn serve(
     // Google Play, for a user who asks: downloaded from LiteGapps and made ready in the
     // user's own folder.
     service = service.with_gapps(dsa_host_core::gapps::Source::new(
-        Arc::new(CurlFetch),
+        Arc::new(web(crate::VERSION)),
         config.settings_dir(&user).with_file_name("gapps"),
     ));
     // The user's add-ons, on the add-on disk in their folder. This agent serves its own user

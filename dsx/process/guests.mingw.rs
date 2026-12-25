@@ -6,11 +6,13 @@ use super::{Begins, Guests, Host, Ready};
 use crate::above::Above;
 use crate::kernel::{Asked, Ends, Guest, Waiting};
 use crate::named::{Program, Running};
+use crate::start::KERNEL;
 use dsx_base::heap;
+use dsx_kernel::spaces::{KernelMaps, KernelPlace};
 use dsx_memory::file::Held;
 use dsx_memory::Pool;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 /// The Windows host: guest processes that are each a run of `program`.
 pub struct ThisHost {
@@ -19,6 +21,20 @@ pub struct ThisHost {
     /// How many of them the kernel let go of are still there.
     ends: Arc<Ends>,
     asked: Asked,
+    /// Where the kernel's memory is, when its code runs in the processes' compartments too: what each
+    /// is told as it starts ([`crate::Start::kernel`]).
+    kernel: OnceLock<[u64; 6]>,
+    /// The kernel's own mappings, which it says once it runs.
+    maps: OnceLock<KernelMaps>,
+}
+
+impl ThisHost {
+    /// What a process is told as it starts of where the kernel's memory is.
+    fn place(&self) -> [u64; KERNEL] {
+        let [base, len, a, b, c, d] = self.kernel.get().copied().unwrap_or_default();
+        let maps = self.maps.get().copied().unwrap_or_default();
+        [base, len, a, b, c, d, maps.start, maps.count, maps.tables]
+    }
 }
 
 impl Host for ThisHost {
@@ -35,7 +51,8 @@ impl Host for ThisHost {
         program: Option<&Program>,
     ) -> std::io::Result<Guest> {
         let start = |file: &Path, above: Option<&Above>| {
-            Guest::start_under(above, file, pool, queue_at, queue_pages, &self.asked)
+            let changes = (queue_at, queue_pages);
+            Guest::start_under(above, file, pool, changes, self.place(), &self.asked)
         };
         // Without the process it is to be a child of it would be shown apart from the others. It
         // is for the caller to say whether there may be another.
@@ -62,6 +79,32 @@ impl Host for ThisHost {
         Ok(guest.counted(&self.ends))
     }
 
+    /// The way into the kernel is written for x86-64 alone.
+    fn kernel_inside(&self, place: &KernelPlace) -> bool {
+        let (code, constants) = (&place.code, &place.constants);
+        let ends = [code.start, code.end, constants.start, constants.end];
+        let [a, b, c, d] = ends;
+        cfg!(target_arch = "x86_64")
+            && (self.kernel.set([place.base, place.len, a, b, c, d])).is_ok()
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    fn kernel_maps(&self, maps: &KernelMaps) -> Option<u64> {
+        let &[base, len, a, b, c, d] = self.kernel.get()?;
+        let at = dsx_syscall::Compartment::place_for(dsx_syscall::inside::Kernel {
+            base,
+            len,
+            code: a..b,
+            constants: c..d,
+            maps: Some(dsx_syscall::inside::Maps {
+                start: maps.start,
+                count: maps.count,
+                tables: maps.tables,
+            }),
+        })?;
+        self.maps.set(*maps).is_ok().then_some(at)
+    }
+
     /// A process takes this host 17 ms from its creation to its first processor, measured on a desktop
     /// PC with Windows 11, and a thread less than 0.1 ms.
     const MAKES_AHEAD: bool = true;
@@ -71,10 +114,16 @@ impl Host for ThisHost {
         pool: &Arc<Pool>,
         running: Option<Arc<Running>>,
     ) -> std::io::Result<Ready<Guest>> {
+        // It gets its compartment ready at once, which leads to all that the kernel has.
+        if self.kernel.get().is_some() && self.maps.get().is_none() {
+            return Err(std::io::Error::other(
+                "the kernel did not say yet where its own mappings are",
+            ));
+        }
         let program = running.as_ref().map(|running| &running.program);
         let file = program.map_or(self.program.as_path(), |it| &it.file);
         let above = program.and_then(|it| it.above.as_deref());
-        let waiting = Waiting::start(above, file, pool, &self.asked, true)?;
+        let waiting = Waiting::start(above, file, pool, &self.asked, self.place(), true)?;
         // Also one that nobody takes runs from the program until it ended.
         waiting.keep(Box::new(running));
         let ends = self.ends.clone();
@@ -101,6 +150,8 @@ impl Host for ThisHost {
 
     const TELLS_HELD: bool = true;
 
+    const HOLDS_FILES_TO_ITS_END: bool = true;
+
     fn held(pool: &Pool) -> Vec<Held> {
         let mut held = pool.held_files();
         held.extend(pool.held_pieces());
@@ -118,6 +169,8 @@ impl Host for ThisHost {
             heap::committed() >> 10,
             before >> 10
         );
+        #[cfg(feature = "settle-dump")]
+        eprintln!("{}", crate::heap_sites::say());
     }
 
     fn pieces(pool: &Pool) -> Vec<u64> {
@@ -132,10 +185,15 @@ impl Host for ThisHost {
 impl Guests<ThisHost> {
     /// Guest processes that are each a run of `program`.
     pub fn new(program: PathBuf) -> Self {
+        // What the process has for its guest is asked for from here on.
+        #[cfg(feature = "settle-dump")]
+        crate::heap_sites::start();
         Self::with_host(ThisHost {
             program,
             ends: Arc::default(),
             asked: Asked::default(),
+            kernel: OnceLock::new(),
+            maps: OnceLock::new(),
         })
     }
 }

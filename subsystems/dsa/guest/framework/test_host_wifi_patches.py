@@ -57,6 +57,17 @@ class HostWifiPatchTests(unittest.TestCase):
             self.assertIn(f"Applies to packages/modules/Wifi at {commit}", patch(android).read_text(encoding="utf-8"))
             self.assertIn("new HostClientModeManager(mContext, mWifiHandler)", added(android, "WifiInjector.java"))
 
+    def test_nfr1_wifi_never_opens_a_wifi_hal(self):
+        # The image leaves the Wi-Fi HAL out for this: the state machine returns in the state of
+        # a device without a radio before the line of the published source that opens the HAL.
+        for android in VERSIONS:
+            lines = added(android, "ActiveModeWarden.java")
+            begun = lines.index("if (mDefaultClientModeManager instanceof HostClientModeManager) {")
+            branch = lines[begun:]
+            self.assertLess(branch.index("setInitialState(mHostState);"), branch.index("return;"))
+            self.assertNotIn("mWifiNative", lines)
+            self.assertNotIn("startHal", added(android, "HostClientModeManager.java"))
+
     def test_fr28_wifi_manager_answers_from_the_network_connectivity_service_has(self):
         for android in VERSIONS:
             host = added(android, "HostClientModeManager.java")

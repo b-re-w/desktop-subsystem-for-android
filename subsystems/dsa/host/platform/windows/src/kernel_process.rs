@@ -181,6 +181,8 @@ pub struct KernelLauncher {
     program: PathBuf,
     /// `dsa-process.exe`, the program of each of Android's processes.
     guest_program: PathBuf,
+    /// As [`KernelProcess::inside`].
+    inside: bool,
     console: ConsoleFile,
     boot_dir: PathBuf,
     slot: GuestSlot,
@@ -189,6 +191,8 @@ pub struct KernelLauncher {
     running: Option<Running>,
     /// What the boots showed, for a start that fails or is late.
     record: KernelRecord,
+    /// Told each time the guest comes to rest with no window shown.
+    at_rest: Option<Box<dyn Fn() + Send>>,
     /// Says whether this computer can run Android's programs now, before each start.
     hypervisor: fn() -> Result<(), Unusable>,
 }
@@ -427,12 +431,14 @@ impl KernelLauncher {
             graphics: graphics_window(None),
             program: process.program.clone(),
             guest_program: process.guest_program(),
+            inside: process.inside,
             console,
             boot_dir,
             slot: GuestSlot::default(),
             orders: KernelOrders::default(),
             running: None,
             record: KernelRecord::new(BOOT_WORDS),
+            at_rest: None,
             hypervisor: dsx_process::hypervisor::usable,
         }
     }
@@ -451,6 +457,13 @@ impl KernelLauncher {
     /// computer of another kind would.
     pub fn with_hypervisor(mut self, usable: fn() -> Result<(), Unusable>) -> KernelLauncher {
         self.hypervisor = usable;
+        self
+    }
+
+    /// Has `at_rest` told each time the guest comes to rest with no window shown, so that what
+    /// the host keeps running in it for nobody may end.
+    pub fn with_rest(mut self, at_rest: Box<dyn Fn() + Send>) -> KernelLauncher {
+        self.at_rest = Some(at_rest);
         self
     }
 
@@ -557,7 +570,7 @@ impl KernelLauncher {
             &first_files,
         )?);
         let last_lines = self.record.begin_lines(&self.console).is_some();
-        let arguments = arguments(
+        let mut arguments = arguments(
             &self.guest_program,
             &vm,
             id,
@@ -569,6 +582,9 @@ impl KernelLauncher {
             last_lines,
             self.graphics.is_some(),
         );
+        if self.inside {
+            arguments.insert(0, "--kernel-inside".to_owned());
+        }
 
         let mut admitted = Admitted::open(&kernel_container(&self.user), &self.user)?;
         // Each folder once: what is let in is taken back as often.
@@ -783,6 +799,10 @@ impl GuestLauncher for KernelLauncher {
 
     /// The kernel's process does it and tells each of Android's, which do it by themselves.
     fn let_go_of_unused(&mut self) {
+        // First, so that a process that ends is not asked.
+        if let Some(at_rest) = &self.at_rest {
+            at_rest();
+        }
         if let Err(why) = self.orders.let_go() {
             eprintln!("memory: Android's processes keep what they do not use: {why}");
         }
@@ -922,6 +942,7 @@ mod tests {
             "test",
             "S-1-5-21-1-2-3-1001",
             &KernelProcess {
+                inside: false,
                 program: "dsa-kernel.exe".into(),
             },
             ConsoleFile {

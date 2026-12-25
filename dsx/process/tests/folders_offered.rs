@@ -98,6 +98,48 @@ fn x_fr21_a_folder_comes_and_goes_while_the_kernel_runs() {
     assert_eq!(folders.look(shared, b"/a.txt"), Err(errno::EIO));
 }
 
+#[test]
+fn x_fr21_a_folder_the_kernel_opens_itself_comes_and_goes_too() {
+    let scratch = Scratch::new("lent");
+    let (work, moved) = (scratch.0.join("work"), scratch.0.join("moved"));
+    std::fs::create_dir(&work).unwrap();
+    std::fs::write(work.join("a.txt"), "the host's").unwrap();
+    let offered = Arc::new(Offered::new());
+    // One that was lent before the kernel started.
+    offered.lend("early", &work).unwrap();
+    let folders = followed(&offered, &scratch);
+    assert!(folders.find("early").is_ok());
+
+    offered.lend("work", &work).unwrap();
+    let busy = std::io::ErrorKind::ResourceBusy;
+    let known = offered.lend("work", &work).unwrap_err();
+    assert_eq!(known.kind(), std::io::ErrorKind::AlreadyExists);
+    let shared = folders.find("work").unwrap();
+    // This process has the file open itself, and a folder too: nothing asks the other program.
+    let (open, _) = folders.open(shared, b"/a.txt", READ | WRITE).unwrap();
+    assert!(folders.open(shared, b"/../a.txt", READ).is_err());
+    let (root, _) = folders.open(shared, b"/", READ).unwrap();
+    assert!(folders.with_file(root, |_| Ok(())).is_ok());
+
+    // It goes when nothing of it is open, and stays as it is before that.
+    assert_eq!(offered.take_back("work").unwrap_err().kind(), busy);
+    folders.close(root);
+    assert_eq!(offered.take_back("work").unwrap_err().kind(), busy);
+    assert_eq!(folders.write(open, 0, b"The"), Ok(3));
+    folders.close(open);
+    offered.take_back("early").unwrap();
+    offered.take_back("work").unwrap();
+    assert_eq!(folders.find("work"), Err(errno::ENOENT));
+    assert_eq!(folders.look(shared, b"/a.txt"), Err(errno::EIO));
+    // Nothing of it is held: the host moves it, and it comes back from there as another one.
+    std::fs::rename(&work, &moved).unwrap();
+    offered.lend("work", &moved).unwrap();
+    assert_ne!(folders.find("work"), Ok(shared));
+    // One that is not there is not lent, and its name stays free.
+    assert!(offered.lend("other", &work).is_err());
+    offered.lend("other", &moved).unwrap();
+}
+
 /// The names in the folder that `open` stands for, with what each is.
 fn names(folders: &Folders, open: u64) -> Vec<(String, u32)> {
     let mut found: Vec<(String, u32)> = Vec::new();

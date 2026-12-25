@@ -15,6 +15,7 @@
 //! - `com_apartment` (Windows): COM for as long as the process runs.
 //! - `dbus` (Linux): D-Bus proxies, the desktop portal's requests, and what a failed call means.
 //! - [`desktop_entry`]: the text of a freedesktop.org desktop entry.
+//! - `folder_access` (Windows): the access lists of folders.
 //! - `heap` (Windows, Linux, macOS): giving the host back what this process's heap keeps.
 //! - [`hex`]: bytes as lower-case hexadecimal text.
 //! - [`hour_format`]: whether the host's time format shows a 24-hour clock.
@@ -28,6 +29,7 @@
 //! - [`number`]: a number for a text that every build gives alike.
 //! - `objc` (macOS): the part of the Objective-C runtime, Foundation and libdispatch the
 //!   host calls.
+//! - [`own_folder`]: folders that nobody but this user looks into.
 //! - [`percent`]: percent-encoded text.
 //! - `permissions` (macOS): the user's permission for the camera and the microphone.
 //! - [`png`]: PNG images in and out.
@@ -55,6 +57,9 @@ pub mod crc32;
 #[path = "dbus.linux.rs"]
 pub mod dbus;
 pub mod desktop_entry;
+#[cfg(windows)]
+#[path = "folder_access.mingw.rs"]
+pub mod folder_access;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 #[cfg_attr(windows, path = "heap.mingw.rs")]
 #[cfg_attr(target_os = "linux", path = "heap.linux.rs")]
@@ -72,6 +77,7 @@ pub mod number;
 #[cfg(target_os = "macos")]
 #[path = "objc.macos.rs"]
 pub mod objc;
+pub mod own_folder;
 pub mod percent;
 #[cfg(target_os = "macos")]
 #[path = "permissions.macos.rs"]

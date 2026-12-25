@@ -44,7 +44,7 @@ use crate::compositor::drawn_window_menu::{
 };
 use crate::compositor::toplevel::Toplevel;
 use crate::input::seat_keys::{self as keymap, evdev_key, guest_key};
-use crate::input::seat_pen::Pen;
+use crate::input::seat_pen::{Pen, PenTool};
 use crate::input::seat_pointer::{
     evdev_button, kept_to_corners, mouse_button, window_hit, Scroll, WindowHit,
 };
@@ -1515,7 +1515,7 @@ impl Dispatch<ZwpTabletSeatV2, ()> for State {
 
     event_created_child!(State, ZwpTabletSeatV2, [
         zwp_tablet_seat_v2::EVT_TABLET_ADDED_OPCODE => (ZwpTabletV2, ()),
-        zwp_tablet_seat_v2::EVT_TOOL_ADDED_OPCODE => (ZwpTabletToolV2, ()),
+        zwp_tablet_seat_v2::EVT_TOOL_ADDED_OPCODE => (ZwpTabletToolV2, PenTool::default()),
         zwp_tablet_seat_v2::EVT_PAD_ADDED_OPCODE => (ZwpTabletPadV2, ()),
     ]);
 }
@@ -1557,24 +1557,24 @@ wayland_client::delegate_noop!(State: ignore ZwpTabletV2);
 wayland_client::delegate_noop!(State: ignore ZwpTabletPadRingV2);
 wayland_client::delegate_noop!(State: ignore ZwpTabletPadStripV2);
 
-impl Dispatch<ZwpTabletToolV2, ()> for State {
+impl Dispatch<ZwpTabletToolV2, PenTool> for State {
     fn event(
         state: &mut Self,
         _: &ZwpTabletToolV2,
         event: zwp_tablet_tool_v2::Event,
-        _: &(),
+        kind: &PenTool,
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
         let pen = &mut state.seat_state.pen;
         match event {
             zwp_tablet_tool_v2::Event::Type {
-                tool_type: WEnum::Value(kind),
-            } => pen.tool.eraser = kind == zwp_tablet_tool_v2::Type::Eraser,
+                tool_type: WEnum::Value(tool_type),
+            } => kind.is_eraser(tool_type == zwp_tablet_tool_v2::Type::Eraser),
             zwp_tablet_tool_v2::Event::ProximityIn { surface, .. } => {
                 pen.task = task_of(&surface);
                 pen.widget = surface.data::<WidgetSurface>().map(|widget| widget.0);
-                pen.tool.left = false;
+                pen.tool.comes_with(kind);
             }
             zwp_tablet_tool_v2::Event::ProximityOut => pen.tool.left = true,
             zwp_tablet_tool_v2::Event::Down { serial } => {

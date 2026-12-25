@@ -473,8 +473,9 @@ impl Processors {
     ) -> Result<u32, Error> {
         let mut looking = self.looking();
         let mut waits = false;
+        let mut refused = false;
         let found = loop {
-            let full = self.made() == self.most as usize;
+            let full = refused || self.made() == self.most as usize;
             let rest = if full { 0 } else { REST.as_nanos() as u64 };
             if let Some((index, processor, holder)) = self.resting(rest) {
                 match self.take_from(hypervisor, index, processor, holder, seats, seat) {
@@ -484,7 +485,14 @@ impl Processors {
                 }
             }
             if !full {
-                break self.make(hypervisor, seat);
+                match self.make(hypervisor, seat) {
+                    // The host has nothing left for one more. The threads share those there are.
+                    Err(_) if self.made() != 0 => {
+                        refused = true;
+                        continue;
+                    }
+                    made => break made,
+                }
             }
             if !waits {
                 // One that came to rest before this was seen is found by looking once more.
@@ -493,6 +501,8 @@ impl Processors {
                 continue;
             }
             looking = (self.rested.wait(looking)).unwrap_or_else(|held| held.into_inner());
+            // The host may have something again by now.
+            refused = false;
         };
         if waits {
             self.waiting.fetch_sub(1, Ordering::SeqCst);

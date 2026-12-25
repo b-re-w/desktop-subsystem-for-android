@@ -50,6 +50,9 @@ pub enum Reg {
     FsBase,
     /// The base address of GS.
     GsBase,
+    /// The base address `swapgs` puts in GS, and takes the other for: the process's own while a
+    /// thread is in the kernel's code of its compartment.
+    KernelGsBase,
     /// Which parts of the extended state the processor keeps: XCR0.
     Xcr0,
     /// The addresses of the four breakpoints the processor watches for.
@@ -184,8 +187,19 @@ const NO_EXECUTE: u64 = 1 << 63;
 const ADDRESS: u64 = 0x000F_FFFF_FFFF_F000;
 
 const SELECTOR_RING0_CODE: u16 = 0x08;
-const SELECTOR_USER_DATA: u16 = 0x1B;
-const SELECTOR_USER_CODE: u16 = 0x23;
+/// What `syscall` gives ring 0: its code of 64 bits, and the data segment behind it.
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(crate) const RING0_CODE: Segment = Segment {
+    selector: SELECTOR_RING0_CODE,
+    attributes: 0xA09B,
+};
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(crate) const RING0_DATA: Segment = Segment {
+    selector: SELECTOR_RING0_CODE + 8,
+    attributes: 0xC093,
+};
+pub(crate) const SELECTOR_USER_DATA: u16 = 0x1B;
+pub(crate) const SELECTOR_USER_CODE: u16 = 0x23;
 
 const EFER_SCE: u64 = 1;
 const EFER_LME: u64 = 1 << 8;
@@ -338,7 +352,10 @@ pub(crate) enum Left {
     Exception {
         vector: u8,
         at: u64,
-        instruction: [u8; 2],
+        flags: u64,
+        /// Whether the code was in ring 0.
+        ring0: bool,
+        instruction: [u8; 3],
         code: u32,
         address: u64,
     },
@@ -349,6 +366,7 @@ pub(crate) enum Left {
     },
     Stopped {
         at: u64,
+        flags: u64,
     },
     Broken {
         reason: i32,

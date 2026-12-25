@@ -1,7 +1,8 @@
 //! Windows: a subsystem's profiles in the computer's terminal program, as a JSON fragment
 //! extension. The terminal reads every file in
-//! `%ProgramData%\Microsoft\Windows Terminal\Fragments\<product>` for every user, so writing
-//! the file adds the profiles and removing the folder takes them away.
+//! `%ProgramData%\Microsoft\Windows Terminal\Fragments\<product>` for every user, and in the
+//! same folders of `%LOCALAPPDATA%` for that user alone, so writing the file adds the profiles
+//! and removing the folder takes them away.
 
 use std::path::{Path, PathBuf};
 
@@ -10,10 +11,10 @@ use super::{fragment_json, TerminalProfile};
 /// The fragment's file name in the product's folder.
 pub const FRAGMENT_FILE: &str = "profiles.json";
 
-/// Where the terminal reads `product`'s fragments, under `program_data`.
-pub fn fragment_folder_in(program_data: &Path, product: &str) -> PathBuf {
-    program_data
-        .join("Microsoft")
+/// Where the terminal reads `product`'s fragments, under `data`: the computer's ProgramData
+/// folder for every user, or one user's local application data.
+pub fn fragment_folder_in(data: &Path, product: &str) -> PathBuf {
+    data.join("Microsoft")
         .join("Windows Terminal")
         .join("Fragments")
         .join(product)
@@ -59,7 +60,7 @@ pub fn remove(product: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::terminal::profile;
+    use crate::terminal::{profile, NameBegins};
 
     #[test]
     fn fr46_the_fragment_goes_in_the_terminals_fragment_folder() {
@@ -74,6 +75,7 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("dsx-terminal-fr46-{}", std::process::id()));
         let _ = remove_in(&folder);
         let p = profile(
+            NameBegins::Product,
             "DSA",
             "Android 17",
             vec!["dsa".into(), "shell".into()],

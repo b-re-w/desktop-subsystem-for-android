@@ -144,18 +144,12 @@ pub fn check_setup_in_folder(
     let signature = fs::read_to_string(dir.join(format!("{PROGRAM_LIST}.sig")))
         .map_err(|e| ProgramError::BadSignature(format!("reading the signature: {e}")))?;
     let list = program::verify(&bytes, &signature, keys)?;
-    let name = list
-        .setup
-        .url
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or_default();
-    if !is_plain_name(name) {
+    let Some(name) = list.setup.file_name() else {
         return Err(ProgramError::BadList(format!(
             "the setup file's address {:?} does not end in a plain file name",
             list.setup.url
         )));
-    }
+    };
     let path = dir.join(name);
     let mut file = fs::File::open(&path)
         .map_err(|e| ProgramError::Download(format!("opening {}: {e}", path.display())))?;

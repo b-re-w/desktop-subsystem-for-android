@@ -43,7 +43,7 @@ pub fn prepare() {
     unsafe { libc::signal(ASKED, libc::SIG_IGN) };
     if let Err(why) = crate::contain::follow_starter() {
         eprintln!("this run does not end with the one that started it: {why}");
-        std::process::exit(2);
+        std::process::exit(crate::exit_code::NOT_RUN.into());
     }
 }
 

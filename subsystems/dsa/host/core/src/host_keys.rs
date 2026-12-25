@@ -396,8 +396,8 @@ fn remove_sealed(
 }
 
 /// Writes `data` to `path` through a file beside it, so a crash leaves the old file or the new
-/// one, never half of either. That file is always a new one: whatever is there under its name
-/// goes first.
+/// one, never half of either, and the new one is on the disk under its name when this returns. The
+/// file beside it is always a new one: whatever is there under that name goes first.
 pub fn write_replacing(path: &Path, data: &[u8]) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -415,7 +415,8 @@ pub fn write_replacing(path: &Path, data: &[u8]) -> std::io::Result<()> {
         file.write_all(data)?;
         file.sync_all()?;
     }
-    std::fs::rename(&temporary, path)
+    std::fs::rename(&temporary, path)?;
+    crate::file_write::sync_folder(path.parent().unwrap_or(Path::new("")))
 }
 
 /// A [`HostKeyStore`] for a host that has no credential store: every secret is unavailable,

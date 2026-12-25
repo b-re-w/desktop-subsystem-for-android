@@ -9,15 +9,18 @@
 //! that begins at one may go up and out of what is offered: what it is and its names are told. A
 //! folder that is taken away is closed on both sides at once, whatever the guest does.
 //!
+//! That program also says of a folder that the container is let into while it runs, whose files the
+//! kernel's process opens itself ([`Offered::lend`]), as it does those of the folders it was started
+//! with. Either is taken back only while no file of it is open ([`Offered::take_back`]).
+//!
 //! The kernel's process begins each connection. One of them [`FOLLOW`]s: over it the program says
 //! which folder came and which went, and each is answered once it is so. Over the others the
 //! kernel's process asks, a request and its answer at a time. All numbers are little-endian.
 
 use std::collections::HashMap;
-use std::convert::Infallible;
 use std::fs::File;
 use std::io::{Error, ErrorKind, Result};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
@@ -57,10 +60,14 @@ impl std::fmt::Debug for Connect {
 /// The first message of the connection the folders are told over.
 const FOLLOW: &[u8] = b"follow";
 
-/// What is told: a folder came, one went, and every one there was at the start was told.
+/// What is told: a folder came, one went, and every one there was at the start was told. Then those
+/// whose files the kernel's process opens itself: one came, and one is to go. An answer is what was
+/// told, and an [`Errno`] after it when it did not become so.
 const CAME: u8 = 1;
 const GONE: u8 = 2;
 const WHOLE: u8 = 3;
+const LENT: u8 = 4;
+const BACK: u8 = 5;
 
 const OPEN: u8 = 1;
 const LOOK: u8 = 2;
@@ -236,8 +243,8 @@ type Answer = std::result::Result<(Vec<u8>, Option<File>), Errno>;
 /// Something a follower is told.
 struct Told {
     bytes: Vec<u8>,
-    /// Dropped once it is so there, or the follower has gone.
-    _done: Sender<Infallible>,
+    /// Told why it did not become so there, and dropped once it is, or the follower has gone.
+    done: Sender<Errno>,
 }
 
 /// The folders a program offers the kernel's process, which it opens the files of.
@@ -247,6 +254,8 @@ pub struct Offered(Mutex<State>);
 #[derive(Default)]
 struct State {
     shares: Vec<Arc<Share>>,
+    /// The folders the kernel's process opens itself, by name, and where each is.
+    lent: Vec<(String, PathBuf)>,
     /// The number of the last one, which no other has afterwards.
     last: u32,
     /// The kernel's processes that are told of them: one, as a rule.
@@ -261,42 +270,58 @@ struct State {
 impl State {
     /// Has whoever follows told. They are waited for with what this gives, once the lock is let
     /// go of; whoever is told next hears of it after this.
-    fn tell(&mut self, what: u8, share: &Share) -> Receiver<Infallible> {
+    fn tell(&mut self, bytes: &[u8]) -> Receiver<Errno> {
         let (done, waits) = channel();
         self.followers.retain(|follower| {
-            let told = Told::new(what, Some(share), &done);
+            let told = Told {
+                bytes: bytes.to_vec(),
+                done: done.clone(),
+            };
             follower.send(told).is_ok()
         });
         waits
     }
 }
 
-/// Returns once every follower has it so, or has gone.
-fn wait(told: Receiver<Infallible>) {
-    // Nothing is ever sent: the wait ends with the last sender.
-    let _ = told.recv();
+/// Returns once every follower has it so, or has gone, or said why it is not so there.
+fn wait(told: Receiver<Errno>) -> Result<()> {
+    // The wait ends with the last sender.
+    match told.into_iter().last() {
+        None => Ok(()),
+        Some(errno::EBUSY) => Err(ErrorKind::ResourceBusy.into()),
+        Some(errno::EEXIST) => Err(ErrorKind::AlreadyExists.into()),
+        Some(why) => Err(Error::other(format!(
+            "the kernel's process says error {why}"
+        ))),
+    }
+}
+
+/// How `what` is told of a folder that is offered.
+fn of_share(what: u8, share: &Share) -> Vec<u8> {
+    [
+        &[what][..],
+        &share.number.to_le_bytes()[..],
+        share.name.as_bytes(),
+    ]
+    .concat()
+}
+
+/// How it is told that the kernel's process has the folder at `path` by `name`.
+fn of_lent(name: &str, path: &str) -> Vec<u8> {
+    let length = (name.len() as u32).to_le_bytes();
+    [&[LENT][..], &length[..], name.as_bytes(), path.as_bytes()].concat()
 }
 
 impl Told {
-    fn new(what: u8, share: Option<&Share>, done: &Sender<Infallible>) -> Told {
-        let mut bytes = vec![what];
-        if let Some(share) = share {
-            bytes.extend(share.number.to_le_bytes());
-            bytes.extend(share.name.as_bytes());
-        }
-        Told {
-            bytes,
-            _done: done.clone(),
-        }
-    }
-
-    /// Tells it, and waits until it is so there.
+    /// Tells it, and waits until it is so there, or cannot be.
     fn tell(self, follower: &mut Passing) -> Result<()> {
         follower.send(&self.bytes, None)?;
-        match follower.receive()? {
-            Some(_) => Ok(()),
-            None => Err(ErrorKind::UnexpectedEof.into()),
+        let (answer, _) = follower.receive()?.ok_or(ErrorKind::UnexpectedEof)?;
+        if let Some(why) = answer.get(1..).and_then(|why| why.first_chunk()) {
+            // Whoever told it may not wait for it any more.
+            let _ = self.done.send(Errno::from_le_bytes(*why));
         }
+        Ok(())
     }
 }
 
@@ -322,10 +347,9 @@ impl Offered {
                 own: RwLock::new(Some(own)),
             });
             state.shares.push(Arc::clone(&share));
-            state.tell(CAME, &share)
+            state.tell(&of_share(CAME, &share))
         };
-        wait(told);
-        Ok(())
+        wait(told)
     }
 
     /// Takes the folder `name` away. When this returns, no file of it is given any more, and a
@@ -341,9 +365,42 @@ impl Offered {
         };
         // What is being answered is sent first, so nothing is given after this.
         *share.own.write().unwrap_or_else(PoisonError::into_inner) = None;
-        let told = lock(&self.0).tell(GONE, &share);
-        wait(told);
+        let told = lock(&self.0).tell(&of_share(GONE, &share));
+        // No follower refuses this.
+        let _ = wait(told);
         true
+    }
+
+    /// Has the kernel's process open the files of the folder at `path` itself, by the name the guest
+    /// mounts it by. That process may do in it what the host lets it, so its container is let into
+    /// the folder before. A kernel that runs has it when this returns.
+    pub fn lend(&self, name: &str, path: &Path) -> Result<()> {
+        let path = std::path::absolute(path)?;
+        let text = path.to_str().ok_or(ErrorKind::InvalidInput)?;
+        let told = {
+            let mut state = lock(&self.0);
+            let known = state.lent.iter().map(|(name, _)| name);
+            let known = known.chain(state.shares.iter().map(|share| &share.name));
+            if known.into_iter().any(|known| known == name) {
+                return Err(ErrorKind::AlreadyExists.into());
+            }
+            let told = state.tell(&of_lent(name, text));
+            state.lent.push((name.to_owned(), path));
+            told
+        };
+        wait(told).inspect_err(|_| {
+            lock(&self.0).lent.retain(|(known, _)| known != name);
+        })
+    }
+
+    /// Has the kernel's process let go of the folder `name`, one it was lent or was started with.
+    /// When this returns it opens no file there any more. While a file of it is open nothing
+    /// changes, and the error is [`ErrorKind::ResourceBusy`].
+    pub fn take_back(&self, name: &str) -> Result<()> {
+        let told = lock(&self.0).tell(&[&[BACK][..], name.as_bytes()].concat());
+        wait(told)?;
+        lock(&self.0).lent.retain(|(known, _)| known != name);
+        Ok(())
     }
 
     /// Ends every connection, and serves none from now on: the kernel's process has ended, also
@@ -397,12 +454,14 @@ impl Offered {
             if state.over {
                 return Ok(());
             }
+            // Nobody waits for these.
             let (done, _) = channel();
-            let whole = std::iter::once(Told::new(WHOLE, None, &done));
-            let there = state.shares.iter();
-            let there = there.map(|share| Told::new(CAME, Some(share), &done));
-            for one in there.chain(whole) {
-                let _ = follower.send(one);
+            let shares = state.shares.iter().map(|share| of_share(CAME, share));
+            let lent =
+                (state.lent.iter()).filter_map(|(name, path)| Some(of_lent(name, path.to_str()?)));
+            for bytes in shares.chain(lent).chain([vec![WHOLE]]) {
+                let done = done.clone();
+                let _ = follower.send(Told { bytes, done });
             }
             state.followers.push(follower);
         }
@@ -524,23 +583,39 @@ pub(super) fn follow(connect: Connect, shelf: Arc<Shelf>) -> Result<()> {
 fn hear(connection: &mut Passing, asking: &Arc<Asking>, shelf: &Shelf) -> Result<u8> {
     let (told, _) = connection.receive()?.ok_or(ErrorKind::UnexpectedEof)?;
     let (&what, rest) = told.split_first().ok_or(ErrorKind::InvalidData)?;
-    if what != WHOLE {
-        let (number, name) = rest.split_first_chunk().ok_or(ErrorKind::InvalidData)?;
-        let number = u32::from_le_bytes(*number);
-        match what {
-            CAME => shelf.add(Shared {
-                name: String::from_utf8(name.to_vec()).map_err(|_| ErrorKind::InvalidData)?,
-                opener: Arc::new(Remote {
-                    asking: Arc::clone(asking),
-                    folder: number,
+    let text = |bytes: &[u8]| {
+        String::from_utf8(bytes.to_vec()).map_err(|_| Error::from(ErrorKind::InvalidData))
+    };
+    let mut done = Ok(());
+    match what {
+        WHOLE => {}
+        BACK => done = shelf.take_back(&text(rest)?),
+        CAME | GONE | LENT => {
+            let (number, rest) = rest.split_first_chunk().ok_or(ErrorKind::InvalidData)?;
+            let number = u32::from_le_bytes(*number);
+            match what {
+                CAME => shelf.add(Shared {
+                    name: text(rest)?,
+                    opener: Arc::new(Remote {
+                        asking: Arc::clone(asking),
+                        folder: number,
+                    }),
+                    offered: Some(number),
                 }),
-                offered: Some(number),
-            }),
-            GONE => shelf.remove(|known| known == number),
-            _ => return Err(ErrorKind::InvalidData.into()),
+                GONE => shelf.remove(|known| known == number),
+                _ => {
+                    let (name, path) =
+                        (rest.split_at_checked(number as usize)).ok_or(ErrorKind::InvalidData)?;
+                    done = shelf.lend(text(name)?, Path::new(&text(path)?));
+                }
+            }
         }
+        _ => return Err(ErrorKind::InvalidData.into()),
     }
-    connection.send(&[what], None)?;
+    match done {
+        Ok(()) => connection.send(&[what], None)?,
+        Err(why) => connection.send(&[&[what][..], &why.to_le_bytes()[..]].concat(), None)?,
+    }
     Ok(what)
 }
 

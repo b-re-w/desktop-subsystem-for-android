@@ -37,8 +37,9 @@ void dsx_gfx_name_thread(const char* name);
 /* The program's name dsx_gfx_set_program_name gave, or "dsx-gfx" (dsx_gfx_backend.cpp). */
 const char* dsx_gfx_program_name(void);
 
-/* The process's heaps (dsx_gfx_heap_trim.<host>.cpp): gives the free memory they keep committed back
- * to the system, as far as each allocator can without moving anything. */
+/* The process's heap (dsx_gfx_heap_trim.<host>.cpp): gives the free memory it keeps committed back
+ * to the system, as far as each allocator can without moving anything. A heap that a library or
+ * the GPU driver made for itself on Windows is left alone. */
 void dsx_gfx_compact_heaps(void);
 /* The process's private committed bytes, or 0 where the system does not say. */
 uint64_t dsx_gfx_private_bytes(void);

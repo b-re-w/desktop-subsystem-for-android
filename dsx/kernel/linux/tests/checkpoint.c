@@ -102,8 +102,8 @@ typedef unsigned int half;
 #define SIGBUS 7
 #define SIGKILL 9
 #define SIGSTOP 19
-/* Has a wait tell of a process that stopped as well (WUNTRACED). */
-#define OR_STOPPED 2
+/* wait4() also tells of a child that stopped. */
+#define STOPPED_TOO 2
 #define SIGCHLD 17
 
 #if defined(__x86_64__)
@@ -3053,6 +3053,16 @@ static void inherit(long file, char *pages, int go, int ready, int by_call)
 }
 
 /*
+ * The program does nothing from here on but wait for its end, in the kernel. It stops itself, and does not sleep in
+ * a call: whoever made it hears of a stop, and not of when a sleep begins.
+ */
+static void stay_stopped(void)
+{
+	for (;;)
+		MUST(call(KILL, MUST(call(GETPID, 0, 0, 0, 0, 0, 0)), SIGSTOP, 0, 0, 0, 0));
+}
+
+/*
  * Maps `file` and touches all of it, so that it is in this program's memory, and never comes back. The pages are
  * locked there: the kernel may let go of a page of a file that nobody wrote when it is short of memory, and whoever
  * comes to that one reads it as any page that is not in the cache. It went with no program.
@@ -3060,7 +3070,6 @@ static void inherit(long file, char *pages, int go, int ready, int by_call)
 static void have_all(long file, int go, int ready, int how)
 {
 	char *pages = (char *)MUST(call(MMAP, 0, BOTH_PAGES * PAGE, 3, 2, file, 0));
-	int never[2];
 	char done = 0;
 
 	/* Each as it is touched: to have them all now would write to them, and each would be a copy. */
@@ -3072,18 +3081,15 @@ static void have_all(long file, int go, int ready, int how)
 		if (!MUST(call(CLONE, SIGCHLD, 0, 0, 0, 0, 0)))
 			inherit(file, pages, go, ready, how == INHERITED_CALL);
 	}
-	MUST(call(PIPE, (long)never, 0, 0, 0, 0, 0));
 	CHECK(call(WRITE, ready, (long)&done, 1, 0, 0, 0) == 1);
 	/* The child alone has it from here, so whoever waits for the child hears when it failed. */
 	close_file(ready);
-	for (;;)
-		call(READ, never[0], (long)&done, 1, 0, 0, 0);
+	stay_stopped();
 }
 
 /*
- * Has the host end `process`, a child of this one. Nothing in the kernel is told: see calls_test.c. The child is
- * stopped by then. One that still ran its own code would have the kernel hear of the end at once, let go of all it
- * mapped, and drop the pages of its files from the cache while whoever calls this looks at them.
+ * Has the host end `process`, a child that is at stay_stopped(). Nothing in the kernel is told: see calls_test.c.
+ * One whose code still ran would have the kernel find that its process is gone, and what it had would go with it.
  */
 static void end_on_host(long calls, long process)
 {
@@ -3091,9 +3097,8 @@ static void end_on_host(long calls, long process)
 	word length = 1;
 	int status;
 
-	MUST(call(KILL, process, SIGSTOP, 0, 0, 0, 0));
-	CHECK(call(WAIT, process, (long)&status, OR_STOPPED, 0, 0, 0) == process);
-	CHECK(status == (SIGSTOP << 8 | 0x7f));
+	CHECK(call(WAIT, process, (long)&status, STOPPED_TOO, 0, 0, 0) == process &&
+	      status == (SIGSTOP << 8 | 0x7f));
 	put_number(what + 1, (word)process);
 	while (what[length])
 		length++;
@@ -3174,7 +3179,9 @@ static void run_ended(void)
 		say_number("init: a program that mapped a file of /data was ended by the host, way ", how);
 		say_number(" to its pages, read again: ", count);
 		say("\n");
-		/* It had them, and nobody else did. */
+		/* It had them, and nobody else did. When not, this says how else they came. */
+		if (count < BOTH_PAGES - 1)
+			say_counted(calls, "0:");
 		CHECK(count >= BOTH_PAGES - 1);
 		MUST(call(KILL, first, SIGKILL, 0, 0, 0, 0));
 		CHECK(call(WAIT, first, (long)&status, 0, 0, 0, 0) == first);
@@ -3277,19 +3284,16 @@ static void have_own(int go, int ready)
 {
 	char *pages = (char *)MUST(call(MMAP, 0, LOST_PAGES * PAGE, 3, 0x22, -1, 0));
 	char done = 0;
-	int never[2];
 	word at;
 
 	for (at = 0; at < LOST_PAGES * PAGE; at++)
 		pages[at] = before(MAPPED, at);
 	if (!MUST(call(CLONE, SIGCHLD, 0, 0, 0, 0, 0)))
 		miss(pages, go, ready);
-	MUST(call(PIPE, (long)never, 0, 0, 0, 0, 0));
 	CHECK(call(WRITE, ready, (long)&done, 1, 0, 0, 0) == 1);
 	/* As in have_all(). */
 	close_file(ready);
-	for (;;)
-		call(READ, never[0], (long)&done, 1, 0, 0, 0);
+	stay_stopped();
 }
 
 /*

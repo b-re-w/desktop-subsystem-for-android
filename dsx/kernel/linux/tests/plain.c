@@ -1,0 +1,609 @@
+// SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
+/*
+ * hosted_data with `plain` (arch/hosted/fs/plain.c): what files hold is in files of the host as it is.
+ *
+ * It is the first program of a kernel of its own (rdinit=/plain). It mounts the ext4 of the guest's data and
+ * hosted_data over a folder of it, and does with files what programs do with those of an ext4: it writes and
+ * reads them, has them in its memory, makes them longer and shorter, leaves holes in them and asks for
+ * room, finds them by their handles and lays an overlayfs over them. What write() put into a file is in
+ * the memory of whoever maps it at once, and the other way round.
+ *
+ * Then it makes more files than the small ext4 has places for: that has to grow. In the end it unmounts it all,
+ * mounts it again and finds everything as it was, and once more with a limit to what the files take. plain.sh
+ * looks at the host's files after that.
+ *
+ * It uses no library (cost.c says how it is built). It powers off when all is as it should be, and ends
+ * with status 1 otherwise, at which the kernel panics.
+ */
+
+typedef unsigned long word;
+typedef unsigned int half;
+
+#define PAGE 4096L
+#define PIECE 65536L
+#define MIB (1L << 20)
+#define AT_CWD (-100)
+#define READ_WRITE 2
+#define MADE 0100
+#define ENODATA 61
+#define ENXIO 6
+#define ENOSPC 28
+#define EOPNOTSUPP 95
+#define DISK 0060600
+#define DATA_DISK 0x10302	/* 259:2 */
+#define KEEP_SIZE 1
+#define PUNCH_HOLE 3		/* and FALLOC_FL_KEEP_SIZE */
+#define ZERO_RANGE 16
+#define COLLAPSE 8
+#define SEEK_DATA 3
+#define SEEK_HOLE 4
+#define SHARED 1
+#define PRIVATE 2
+#define FILES 20000
+
+#if defined(__x86_64__)
+
+enum { WRITE = 1, CLOSE = 3, FSTAT = 5, LSEEK = 8, MMAP = 9, MUNMAP = 11, PREAD = 17, PWRITE = 18,
+       FSYNC = 74, FTRUNCATE = 77, STATFS = 137, MOUNT = 165, UMOUNT = 166, REBOOT = 169,
+       SETXATTR = 188, GETXATTR = 191, EXIT_ALL = 231, OPENAT = 257, MKDIRAT = 258, MKNODAT = 259,
+       UNLINKAT = 263, UTIMENSAT = 280, FALLOCATE = 285, NAME_TO_HANDLE = 303, OPEN_BY_HANDLE = 304, RENAMEAT = 316 };
+
+/* struct stat */
+struct about {
+	word device, number, links;
+	half mode, uid, gid, unused;
+	word special;
+	long size, block_size, blocks, read[2], written[2], changed[2], rest[3];
+};
+
+static long call(long number, long a, long b, long c, long d, long e, long f)
+{
+	register long r10 __asm__("r10") = d;
+	register long r8 __asm__("r8") = e;
+	register long r9 __asm__("r9") = f;
+	long result;
+
+	__asm__ volatile("syscall" : "=a" (result)
+			 : "a" (number), "D" (a), "S" (b), "d" (c), "r" (r10), "r" (r8), "r" (r9)
+			 : "rcx", "r11", "memory");
+	return result;
+}
+
+__asm__(
+"	.text\n"
+"	.globl _start\n"
+"_start:	xorl %ebp, %ebp\n"
+"	andq $-16, %rsp\n"
+"	call begin\n"
+"	ud2\n");
+
+#elif defined(__aarch64__)
+
+enum { SETXATTR = 5, GETXATTR = 8, MKNODAT = 33, MKDIRAT = 34, UNLINKAT = 35, UMOUNT = 39, MOUNT = 40, STATFS = 43,
+       FTRUNCATE = 46, FALLOCATE = 47, OPENAT = 56, CLOSE = 57, LSEEK = 62, WRITE = 64, PREAD = 67,
+       PWRITE = 68, FSTAT = 80, FSYNC = 82, UTIMENSAT = 88, EXIT_ALL = 94, REBOOT = 142, MUNMAP = 215,
+       MMAP = 222, NAME_TO_HANDLE = 264, OPEN_BY_HANDLE = 265, RENAMEAT = 276 };
+
+struct about {
+	word device, number;
+	half mode, links, uid, gid;
+	word special, unused;
+	long size;
+	int block_size, padding;
+	long blocks, read[2], written[2], changed[2];
+	half rest[2];
+};
+
+static long call(long number, long a, long b, long c, long d, long e, long f)
+{
+	register long x8 __asm__("x8") = number;
+	register long x0 __asm__("x0") = a;
+	register long x1 __asm__("x1") = b;
+	register long x2 __asm__("x2") = c;
+	register long x3 __asm__("x3") = d;
+	register long x4 __asm__("x4") = e;
+	register long x5 __asm__("x5") = f;
+
+	__asm__ volatile("svc #0" : "+r" (x0)
+			 : "r" (x8), "r" (x1), "r" (x2), "r" (x3), "r" (x4), "r" (x5) : "memory");
+	return x0;
+}
+
+__asm__(
+"	.text\n"
+"	.globl _start\n"
+"_start:	mov x29, #0\n"
+"	bl begin\n"
+"	brk #1\n");
+
+#else
+#error "this processor has no calls here"
+#endif
+
+/* The compiler may make calls of these for loops and copies, library or not. */
+void *memset(void *to, int value, word length);
+void *memcpy(void *to, const void *from, word length);
+void *memset(void *to, int value, word length)
+{
+	volatile char *at = to;
+
+	while (length--)
+		*at++ = (char)value;
+	return to;
+}
+void *memcpy(void *to, const void *from, word length)
+{
+	volatile char *at = to;
+	const char *of = from;
+
+	while (length--)
+		*at++ = *of++;
+	return to;
+}
+
+/* -------- what is said -------- */
+
+static void say(const char *text)
+{
+	word length = 0;
+
+	while (text[length])
+		length++;
+	call(WRITE, 1, (long)text, (long)length, 0, 0, 0);
+}
+
+static void say_number(const char *before, long number)
+{
+	char digits[24];
+	word at = sizeof(digits), left = (word)(number < 0 ? -number : number);
+
+	digits[--at] = 0;
+	do
+		digits[--at] = (char)('0' + left % 10);
+	while (left /= 10);
+	if (number < 0)
+		digits[--at] = '-';
+	say(before);
+	say(digits + at);
+}
+
+static void gives(long result, long wanted, long line)
+{
+	if (result == wanted)
+		return;
+	say_number("plain: failed at line ", line);
+	say_number(", which gave ", result);
+	say_number(" and not ", wanted);
+	say("\n");
+	for (;;)
+		call(EXIT_ALL, 1, 0, 0, 0, 0, 0);
+}
+
+#define GIVES(result, wanted) gives((long)(result), (long)(wanted), __LINE__)
+#define CHECK(right) gives((right) ? 1 : 0, 1, __LINE__)
+
+static long must(long result, long line)
+{
+	if (result < 0 && result >= -4095)
+		gives(result, 0, line);
+	return result;
+}
+
+#define MUST(result) must((long)(result), __LINE__)
+
+/* -------- files -------- */
+
+static long open_file(const char *path, long flags)
+{
+	return call(OPENAT, AT_CWD, (long)path, flags, 0644, 0, 0);
+}
+
+static void close_file(long file)
+{
+	call(CLOSE, file, 0, 0, 0, 0, 0);
+}
+
+static void make_folder(const char *path)
+{
+	MUST(call(MKDIRAT, AT_CWD, (long)path, 0755, 0, 0, 0));
+}
+
+static char bytes[2 * PIECE] __attribute__((aligned(4096)));
+
+static void put(long file, long at, char value, long length)
+{
+	memset(bytes, value, (word)length);
+	GIVES(call(PWRITE, file, (long)bytes, length, at, 0, 0), length);
+}
+
+/* Whether the `length` bytes at `at` of the file are all `value`. */
+static int holds(long file, long at, char value, long length)
+{
+	while (length) {
+		long one = length < (long)sizeof(bytes) ? length : (long)sizeof(bytes), place;
+
+		if (call(PREAD, file, (long)bytes, one, at, 0, 0) != one)
+			return 0;
+		for (place = 0; place < one; place++)
+			if (bytes[place] != value)
+				return 0;
+		at += one;
+		length -= one;
+	}
+	return 1;
+}
+
+static struct about about(long file)
+{
+	struct about says;
+
+	MUST(call(FSTAT, file, (long)&says, 0, 0, 0, 0));
+	return says;
+}
+
+static char *map(long file, long length, long how)
+{
+	return (char *)MUST(call(MMAP, 0, length, 3, how, file, 0));
+}
+
+/* -------- what is checked -------- */
+
+static void mount_with(const char *options)
+{
+	MUST(call(MOUNT, (long)"/dev/plain-data", (long)"/lower", (long)"ext4", 0, 0, 0));
+	call(MKDIRAT, AT_CWD, (long)"/lower/files", 0755, 0, 0, 0);
+	MUST(call(MOUNT, (long)"/lower/files", (long)"/data", (long)"hosted_data", 0,
+		  (long)options, 0));
+}
+
+static void mount_it(void)
+{
+	mount_with("contents=shared/plain,plain");
+}
+
+static void unmount_it(void)
+{
+	MUST(call(UMOUNT, (long)"/data", 0, 0, 0, 0, 0));
+	MUST(call(UMOUNT, (long)"/lower", 0, 0, 0, 0, 0));
+}
+
+/* write() and the pages of a program are the same bytes, and a file is as long as it says. */
+static void check_one_copy(void)
+{
+	long file = MUST(open_file("/data/one", READ_WRITE | MADE)), at;
+	char *shown, *own;
+
+	put(file, 0, 'a', 3 * PAGE + 100);
+	GIVES(about(file).size, 3 * PAGE + 100);
+	GIVES(about(file).blocks, 4 * PAGE / 512);
+	shown = map(file, 4 * PAGE, SHARED);
+	CHECK(shown[0] == 'a' && shown[3 * PAGE + 99] == 'a' && !shown[3 * PAGE + 100]);
+	put(file, PAGE + 20, 'b', 10);
+	CHECK(shown[PAGE + 19] == 'a' && shown[PAGE + 20] == 'b' && shown[PAGE + 30] == 'a');
+	shown[2 * PAGE + 5] = 'c';
+	CHECK(holds(file, 2 * PAGE + 5, 'c', 1) && holds(file, 2 * PAGE + 6, 'a', 10));
+	/* What a program wrote after the end is not the file's, also once the file is longer. */
+	shown[3 * PAGE + 200] = 'x';
+	put(file, 3 * PAGE + 300, 'd', 1);
+	CHECK(holds(file, 3 * PAGE + 100, 0, 200) && holds(file, 3 * PAGE + 300, 'd', 1));
+	/* A sync takes the pages away, and the next touch brings them back. */
+	MUST(call(FSYNC, file, 0, 0, 0, 0, 0));
+	CHECK(shown[2 * PAGE + 5] == 'c');
+	shown[0] = 'e';
+	MUST(call(FSYNC, file, 0, 0, 0, 0, 0));
+	CHECK(holds(file, 0, 'e', 1));
+	/* A copy of its own is not the file's. */
+	own = map(file, PAGE, PRIVATE);
+	own[0] = 'z';
+	CHECK(shown[0] == 'e' && holds(file, 0, 'e', 1));
+	MUST(call(MUNMAP, (long)own, PAGE, 0, 0, 0, 0));
+	/* Cut while it is in memory, and longer again: what was cut off is gone. */
+	MUST(call(FTRUNCATE, file, PAGE + 10, 0, 0, 0, 0));
+	GIVES(about(file).size, PAGE + 10);
+	CHECK(shown[PAGE + 9] == 'a' && !shown[PAGE + 10]);
+	MUST(call(FTRUNCATE, file, 3 * PAGE, 0, 0, 0, 0));
+	CHECK(holds(file, PAGE + 10, 0, 2 * PAGE - 10));
+	for (at = PAGE + 10; at < 3 * PAGE; at++)
+		CHECK(!shown[at]);
+	MUST(call(MUNMAP, (long)shown, 4 * PAGE, 0, 0, 0, 0));
+	close_file(file);
+}
+
+static void check_times(void)
+{
+	long file = MUST(open_file("/data/times", READ_WRITE | MADE)), times[4] = { 1000, 5, 2000, 7 };
+	struct about before;
+
+	put(file, 0, 't', 100);
+	MUST(call(UTIMENSAT, file, 0, (long)times, 0, 0, 0));
+	before = about(file);
+	/* ext4 has the length only now, and that is no change of the file. */
+	MUST(call(FSYNC, file, 0, 0, 0, 0, 0));
+	GIVES(about(file).written[0], 2000);
+	GIVES(about(file).written[1], 7);
+	GIVES(about(file).changed[1], before.changed[1]);
+	close_file(file);
+}
+
+static void check_holes(void)
+{
+	long file = MUST(open_file("/data/holes", READ_WRITE | MADE)), at;
+	char *shown;
+
+	put(file, 0, 'h', PAGE);
+	put(file, 8 * MIB, 'i', PAGE);
+	GIVES(about(file).size, 8 * MIB + PAGE);
+	/* The host may count what is beside a hole in pieces of its own as no hole. */
+	CHECK(about(file).blocks <= 4 * PIECE / 512);
+	GIVES(call(LSEEK, file, 0, SEEK_DATA, 0, 0, 0), 0);
+	at = call(LSEEK, file, 0, SEEK_HOLE, 0, 0, 0);
+	CHECK(at >= PAGE && at <= PIECE);
+	at = call(LSEEK, file, at, SEEK_DATA, 0, 0, 0);
+	CHECK(at > 8 * MIB - PIECE && at <= 8 * MIB);
+	GIVES(call(LSEEK, file, 8 * MIB, SEEK_HOLE, 0, 0, 0), 8 * MIB + PAGE);
+	GIVES(call(LSEEK, file, 8 * MIB + PAGE, SEEK_DATA, 0, 0, 0), -ENXIO);
+	/* Written, and looked for before any disk has it. */
+	put(file, 4 * MIB + 10, 'j', 10);
+	at = call(LSEEK, file, 4 * MIB, SEEK_DATA, 0, 0, 0);
+	CHECK(at >= 4 * MIB && at <= 4 * MIB + 10);
+	/* A program writes into the hole in its memory, beside what write() put there. */
+	put(file, 6 * MIB + 10, 'j', 10);
+	shown = map(file, 8 * MIB, SHARED);
+	shown[6 * MIB + PAGE] = 'k';
+	shown[2 * MIB] = 'l';
+	CHECK(shown[6 * MIB + 10] == 'j' && !shown[6 * MIB + 9]);
+	CHECK(holds(file, 6 * MIB + 10, 'j', 10) && holds(file, 6 * MIB + PAGE, 'k', 1));
+	GIVES(call(LSEEK, file, 2 * MIB, SEEK_DATA, 0, 0, 0), 2 * MIB);
+	CHECK(shown[2 * MIB] == 'l');
+	/* A hole of any bytes, and what is around it stays. */
+	put(file, MIB, 'm', 2 * PIECE);
+	MUST(call(FALLOCATE, file, PUNCH_HOLE, MIB + 100, PIECE + PAGE, 0, 0));
+	CHECK(holds(file, MIB, 'm', 100) && holds(file, MIB + 100, 0, PIECE + PAGE));
+	CHECK(holds(file, MIB + 100 + PIECE + PAGE, 'm', PIECE - PAGE - 100));
+	MUST(call(FALLOCATE, file, ZERO_RANGE | KEEP_SIZE, MIB + 10, 50, 0, 0));
+	CHECK(holds(file, MIB, 'm', 10) && holds(file, MIB + 10, 0, 50) && holds(file, MIB + 60, 'm', 40));
+	GIVES(call(FALLOCATE, file, COLLAPSE, 0, PAGE, 0, 0), -EOPNOTSUPP);
+	MUST(call(MUNMAP, (long)shown, 8 * MIB, 0, 0, 0, 0));
+	/* Longer without a byte written takes no room. */
+	MUST(call(FTRUNCATE, file, 64 * MIB, 0, 0, 0, 0));
+	CHECK(about(file).blocks <= 16 * PIECE / 512);
+	CHECK(holds(file, 40 * MIB, 0, PAGE));
+	close_file(file);
+}
+
+static void check_room(void)
+{
+	long file = MUST(open_file("/data/room", READ_WRITE | MADE));
+
+	put(file, 0, 'r', 100);
+	MUST(call(FALLOCATE, file, KEEP_SIZE, 0, 4 * MIB, 0, 0));
+	GIVES(about(file).size, 100);
+	CHECK(about(file).blocks >= 4 * MIB / 512);
+	put(file, 100, 's', PAGE);
+	GIVES(about(file).size, 100 + PAGE);
+	CHECK(holds(file, 0, 'r', 100) && holds(file, 100, 's', PAGE));
+	MUST(call(FALLOCATE, file, 0, 0, MIB, 0, 0));
+	GIVES(about(file).size, MIB);
+	CHECK(holds(file, 100, 's', PAGE) && holds(file, 100 + PAGE, 0, MIB - 100 - PAGE));
+	/* A cut gives back what was kept past the end. */
+	MUST(call(FTRUNCATE, file, 100, 0, 0, 0, 0));
+	MUST(call(FTRUNCATE, file, MIB, 0, 0, 0, 0));
+	CHECK(holds(file, 0, 'r', 100) && holds(file, 100, 0, MIB - 100));
+	close_file(file);
+}
+
+/* struct statfs, of which the kernel fills 120 bytes. */
+struct space {
+	long kind, block, blocks, free, available, files, files_free, rest[9];
+};
+
+static struct space space_of(const char *path)
+{
+	struct space says;
+
+	MUST(call(STATFS, (long)path, (long)&says, 0, 0, 0, 0));
+	return says;
+}
+
+static void check_space(void)
+{
+	struct space data = space_of("/data"), lower = space_of("/lower");
+
+	/* The host's volume is larger than the ext4, and all of what is free there is the files'. */
+	CHECK(data.blocks > lower.blocks);
+	GIVES(data.available, data.free);
+	CHECK(data.files_free > lower.files_free);
+	say_number("plain: the volume has ", data.blocks / 256);
+	say_number(" MiB, of which are free ", data.free / 256);
+	say("\n");
+}
+
+static void check_handles(void)
+{
+	static struct {
+		half size;
+		int kind;
+		char bytes[128];
+	} handle = { 128, 0, { 0 } };
+	long folder = MUST(open_file("/data", 0)), file;
+	int mount = 0;
+
+	make_folder("/data/inner");
+	file = MUST(open_file("/data/inner/handle", READ_WRITE | MADE));
+	put(file, 0, 'q', 10);
+	close_file(file);
+	MUST(call(NAME_TO_HANDLE, AT_CWD, (long)"/data/inner/handle", (long)&handle, (long)&mount, 0, 0));
+	file = MUST(call(OPEN_BY_HANDLE, folder, (long)&handle, READ_WRITE, 0, 0, 0));
+	CHECK(holds(file, 0, 'q', 10));
+	put(file, 10, 'q', 10);
+	close_file(file);
+	handle.size = 128;
+	MUST(call(NAME_TO_HANDLE, AT_CWD, (long)"/data/inner", (long)&handle, (long)&mount, 0, 0));
+	close_file(MUST(call(OPEN_BY_HANDLE, folder, (long)&handle, 0, 0, 0, 0)));
+	close_file(folder);
+	file = MUST(open_file("/data/inner/handle", READ_WRITE));
+	GIVES(about(file).size, 20);
+	close_file(file);
+}
+
+/* As a container has its files: made, copied up from below, and renamed. */
+static void check_overlay(void)
+{
+	long file;
+	char value[8];
+
+	make_folder("/data/below");
+	make_folder("/data/upper");
+	make_folder("/data/work");
+	file = MUST(open_file("/data/below/old", READ_WRITE | MADE));
+	put(file, 0, 'o', 3 * PAGE + 1);
+	close_file(file);
+	MUST(call(MOUNT, (long)"overlay", (long)"/over", (long)"overlay", 0,
+		  (long)"lowerdir=/data/below,upperdir=/data/upper,workdir=/data/work", 0));
+	file = MUST(open_file("/over/old", READ_WRITE));
+	put(file, PAGE, 'p', 1);
+	CHECK(holds(file, 0, 'o', PAGE) && holds(file, PAGE, 'p', 1) && holds(file, PAGE + 1, 'o', 2 * PAGE));
+	close_file(file);
+	file = MUST(open_file("/over/new", READ_WRITE | MADE));
+	put(file, 0, 'n', 10);
+	close_file(file);
+	MUST(call(SETXATTR, (long)"/over/new", (long)"user.word", (long)"yes", 3, 0, 0));
+	MUST(call(RENAMEAT, AT_CWD, (long)"/over/new", AT_CWD, (long)"/over/old", 0, 0));
+	GIVES(call(GETXATTR, (long)"/data/upper/old", (long)"user.word", (long)value, 8, 0, 0), 3);
+	MUST(call(UMOUNT, (long)"/over", 0, 0, 0, 0, 0));
+	/* What is the file system's own is no program's. */
+	GIVES(call(GETXATTR, (long)"/data/holes", (long)"trusted.dsx.room", (long)value, 8, 0, 0), -ENODATA);
+}
+
+static void name_number(char *path, long number)
+{
+	word at;
+
+	for (at = 5; at--; number /= 10)
+		path[at] = (char)('0' + number % 10);
+}
+
+/* More files than the ext4 has places for. */
+static void check_growth(void)
+{
+	static char path[] = "/data/many/00000";
+	long before = space_of("/lower").files, number;
+
+	make_folder("/data/many");
+	CHECK(before < FILES);
+	for (number = 0; number < FILES; number++) {
+		name_number(path + 11, number);
+		close_file(MUST(open_file(path, READ_WRITE | MADE)));
+	}
+	CHECK(space_of("/lower").files > before);
+	say_number("plain: the ext4 had places for ", before);
+	say_number(" files and has for ", space_of("/lower").files);
+	say("\n");
+}
+
+static void check_again(void)
+{
+	long file = MUST(open_file("/data/one", READ_WRITE));
+
+	GIVES(about(file).size, 3 * PAGE);
+	CHECK(holds(file, 0, 'e', 1) && holds(file, 1, 'a', PAGE - 1) && holds(file, PAGE + 10, 0, 2 * PAGE - 10));
+	close_file(file);
+	file = MUST(open_file("/data/holes", READ_WRITE));
+	GIVES(about(file).size, 64 * MIB);
+	CHECK(about(file).blocks <= 16 * PIECE / 512);
+	CHECK(holds(file, 4 * MIB + 10, 'j', 10) && holds(file, 6 * MIB + PAGE, 'k', 1) &&
+	      holds(file, 2 * MIB, 'l', 1) && holds(file, 8 * MIB, 'i', PAGE));
+	close_file(file);
+	file = MUST(open_file("/data/upper/old", READ_WRITE));
+	CHECK(about(file).size == 10 && holds(file, 0, 'n', 10));
+	close_file(file);
+	close_file(MUST(open_file("/data/many/19999", READ_WRITE)));
+}
+
+/* How many pages the limit still leaves. */
+static long left(void)
+{
+	return space_of("/data").free;
+}
+
+/* Mounted with 8 MiB, of which 2 are said to be used. */
+static void check_limit(void)
+{
+	long first, second, sparse, before, at;
+
+	GIVES(space_of("/data").blocks, 8 * MIB / PAGE);
+	GIVES(left(), 6 * MIB / PAGE);
+	first = MUST(open_file("/data/first", READ_WRITE | MADE));
+	for (at = 0; at < 4 * MIB; at += 2 * PIECE)
+		put(first, at, 'r', 2 * PIECE);
+	GIVES(left(), 2 * MIB / PAGE);
+	second = MUST(open_file("/data/second", READ_WRITE | MADE));
+	GIVES(call(FALLOCATE, second, 0, 0, 3 * MIB, 0, 0), -ENOSPC);
+	GIVES(about(second).size, 0);
+	GIVES(left(), 2 * MIB / PAGE);
+	MUST(call(FALLOCATE, second, 0, 0, 2 * MIB, 0, 0));
+	GIVES(left(), 0);
+	GIVES(call(PWRITE, second, (long)bytes, 1, 2 * MIB, 0, 0), -ENOSPC);
+	/* What has its room is written still, and every byte that is given back is there at once. */
+	put(second, MIB, 's', PAGE);
+	MUST(call(FTRUNCATE, first, MIB + 1, 0, 0, 0, 0));
+	GIVES(left(), 3 * MIB / PAGE - 1);
+	MUST(call(UNLINKAT, AT_CWD, (long)"/data/first", 0, 0, 0, 0));
+	GIVES(left(), 3 * MIB / PAGE - 1);
+	close_file(first);
+	GIVES(left(), 4 * MIB / PAGE);
+	/* A hole does not count, and what is written into one does. */
+	sparse = MUST(open_file("/data/sparse", READ_WRITE | MADE));
+	MUST(call(FTRUNCATE, sparse, 1024 * MIB, 0, 0, 0, 0));
+	GIVES(left(), 4 * MIB / PAGE);
+	put(sparse, 512 * MIB, 't', PIECE);
+	put(sparse, 512 * MIB + 5, 't', 1);
+	GIVES(left(), (4 * MIB - PIECE) / PAGE);
+	for (at = 0; at < PIECE; at += PAGE)
+		MUST(call(FALLOCATE, sparse, PUNCH_HOLE, 512 * MIB + at, PAGE, 0, 0));
+	GIVES(left(), 4 * MIB / PAGE);
+	GIVES(call(FALLOCATE, sparse, KEEP_SIZE, 0, 5 * MIB, 0, 0), -ENOSPC);
+	put(sparse, 700 * MIB, 'u', PAGE);
+	close_file(sparse);
+	MUST(call(UNLINKAT, AT_CWD, (long)"/data/sparse", 0, 0, 0, 0));
+	GIVES(left(), 4 * MIB / PAGE);
+	/* One with holes that was there before: what it has room for is said by the host. */
+	before = left();
+	MUST(call(UNLINKAT, AT_CWD, (long)"/data/holes", 0, 0, 0, 0));
+	CHECK(left() > before && left() <= before + 16 * PIECE / PAGE);
+	close_file(second);
+}
+
+void begin(void);
+void begin(void)
+{
+	long file;
+
+	make_folder("/lower");
+	make_folder("/data");
+	make_folder("/over");
+	MUST(call(MKNODAT, AT_CWD, (long)"/dev/plain-data", DISK, DATA_DISK, 0, 0));
+	mount_it();
+	check_one_copy();
+	check_times();
+	check_holes();
+	check_room();
+	check_space();
+	check_handles();
+	check_overlay();
+	check_growth();
+	/* For plain.sh, which looks for it among the host's files. */
+	file = MUST(open_file("/data/word", READ_WRITE | MADE));
+	GIVES(call(WRITE, file, (long)"what a plain file holds is the host's to read\n", 46, 0, 0, 0), 46);
+	close_file(file);
+	unmount_it();
+	mount_it();
+	check_again();
+	unmount_it();
+	mount_with("contents=shared/plain,plain,limit=8388608,used=2097152");
+	check_limit();
+	unmount_it();
+	say("plain: files of the host held what plain files do\n");
+	call(REBOOT, (long)0xfee1dead, 672274793, 0x4321fedc, 0, 0, 0);
+	GIVES(0, 1);
+}

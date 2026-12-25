@@ -105,6 +105,11 @@ kernel's cache holds it in memory. When the host gives a key for the disk
 (`dsx-process-kernel --disk-key <name>`, the key's 32 bytes first on the process's input), every
 page of it is encrypted on the host's disk with AES-256-XTS, and nothing a file system keeps there,
 names and sizes included, is plain text. `tests/encrypt-disk.py` encrypts a disk the same way.
+With `hosted_disk_later` on the command line, disks also come and go while the kernel runs: a program
+with `CAP_SYS_ADMIN` outside every PID namespace writes `read`, `write` or `grow` and
+`<name>=<folder>/<path>` to `/sys/devices/platform/hosted/add`, and a disk's name to `remove` beside
+it. A disk that something still uses is not removed (`EBUSY`). Once one is, the host has its file
+closed and may move or delete it.
 
 The guest's data is the file system `hosted_data` (`fs/data.c`), laid over a folder of an ext4:
 `mount -t hosted_data -o contents=<folder>/<path> <the ext4's folder> /data`. Names, owners,

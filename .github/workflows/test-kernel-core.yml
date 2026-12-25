@@ -4,11 +4,12 @@
 # The architecture is being written. Its configuration must pass; the steps after it show how
 # far the build gets and do not fail the job until the kernel links.
 #
-# Four kernels are built, each in a job of its own with its own compiler cache, and each
+# Five kernels are built, each in a job of its own with its own compiler cache, and each
 # Windows job starts when the kernel it runs is built, not when all three are:
 #
 #   build (the kernel) -> linux, windows
 #   build-tests (the kernel that tests itself) -> windows-tests
+#   build-locks (the kernel whose waiters for a lock sleep, for both processors) -> windows-locks
 #   build-android (the kernel with Android's options) -> windows-binder
 #   build-arm64 (the kernel for ARM64 hosts) -> linux-arm64, windows-arm64-kernel
 #   build-macos (the ARM64 kernel for macOS, 16 KiB blocks for its own mappings): its image is
@@ -382,6 +383,11 @@ jobs:
         if: ${{ !cancelled() && steps.off.outcome == 'success' }}
         working-directory: dsx
         run: bash ../.github/scripts/kernel/linux-guest.sh mounts "$DSX_KERNEL_OUT"
+
+      - name: Use files that are the host's files as they are
+        if: ${{ !cancelled() && steps.off.outcome == 'success' }}
+        working-directory: dsx
+        run: bash ../.github/scripts/kernel/linux-guest.sh plain "$DSX_KERNEL_OUT"
 
       - name: Run the kernel's first program in the host's container
         if: ${{ !cancelled() && steps.first.outcome == 'success' }}
@@ -809,6 +815,11 @@ jobs:
         working-directory: dsx
         run: bash ../.github/scripts/kernel/linux-guest.sh mounts "$DSX_KERNEL_OUT"
 
+      - name: Use files that are the host's files as they are
+        if: ${{ !cancelled() && steps.off.outcome == 'success' }}
+        working-directory: dsx
+        run: bash ../.github/scripts/kernel/linux-guest.sh plain "$DSX_KERNEL_OUT"
+
       - name: Run the kernel's first program in the host's container
         if: ${{ !cancelled() && steps.first.outcome == 'success' }}
         working-directory: dsx
@@ -949,6 +960,8 @@ jobs:
           bash ../.github/scripts/kernel/clean-end.sh ../.scratch/kernel-core/out-arm64 "$RUNNER_TEMP/end" ../.github/scripts/kernel/timed.sh 120 target/debug/dsx-process-kernel.exe
           # And what mounts of an ext4 take, as Android has some sixty.
           bash ../.github/scripts/kernel/mounts.sh ../.scratch/kernel-core/out-arm64 "$RUNNER_TEMP/mounts" ../.github/scripts/kernel/timed.sh 120 target/debug/dsx-process-kernel.exe
+          # And files that are the host's files as they are.
+          bash ../.github/scripts/kernel/plain.sh ../.scratch/kernel-core/out-arm64 "$RUNNER_TEMP/plain" ../.github/scripts/kernel/timed.sh 120 target/debug/dsx-process-kernel.exe
           # Again, with the kernel's process and the guest processes in the host's container, as
           # on x86-64 below. The program of the host tells the kernel in this container that it
           # listens again.
@@ -1063,6 +1076,122 @@ jobs:
         with:
           path: .scratch/kernel-core/ccache
           key: ${{ steps.ccache.outputs.cache-primary-key }}
+
+  build-locks:
+    name: Build the kernel whose waiters for a lock sleep (${{ matrix.arch }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64, arm64]
+    env:
+      DSX_KERNEL_ARCH: ${{ matrix.arch }}
+      DSX_KERNEL_OUT: ${{ github.workspace }}/.scratch/kernel-core/out-locks
+      DSX_KERNEL_KEEP_GOING: ${{ inputs.keep_going && '1' || '' }}
+      DSX_KERNEL_CONFIG: ${{ github.workspace }}/dsx/kernel/linux/tests/lock-tests.config
+      CCACHE_DIR: ${{ github.workspace }}/.scratch/kernel-core/ccache
+      CCACHE_BASEDIR: ${{ github.workspace }}
+      CCACHE_NOHASHDIR: "1"
+      CCACHE_COMPILERCHECK: content
+      CCACHE_SLOPPINESS: time_macros,include_file_mtime,include_file_ctime
+      CCACHE_COMPRESS: "1"
+      CCACHE_MAXSIZE: 400M
+      KBUILD_BUILD_TIMESTAMP: "2000-01-01 00:00:00 UTC"
+      KBUILD_BUILD_USER: dsx
+      KBUILD_BUILD_HOST: ci
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the build tools
+        run: |
+          bash "$GITHUB_WORKSPACE/.github/scripts/ci/apt-update.sh" -q
+          sudo apt-get install -y -q clang lld llvm flex bison bc libelf-dev pahole ccache
+
+      - name: Take the kernel's source from the cache
+        uses: actions/cache@v4
+        with:
+          path: .scratch/kernel-core/src
+          key: core-kernel-source-${{ hashFiles('dsx/kernel/linux/revision') }}
+
+      # The objects of an earlier build of this kernel. The key changes with what is written for
+      # the kernel, and then the newest cache of the same kernel is the start: only the files
+      # that the change reaches are compiled again. A cache made on develop is read by
+      # develop and by the branches that GitHub lets read it, and by no other.
+      - name: Take the compiler's cache
+        id: ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: .scratch/kernel-core/ccache
+          key: core-kernel-ccache-build-locks-${{ matrix.arch }}-${{ hashFiles('dsx/kernel/linux/revision') }}-${{ hashFiles('dsx/kernel/linux/arch/**', 'dsx/kernel/linux/tests/**', 'dsx/kernel/linux/build.sh', 'dsa/kernel/**') }}
+          restore-keys: |
+            core-kernel-ccache-build-locks-${{ matrix.arch }}-${{ hashFiles('dsx/kernel/linux/revision') }}-
+            core-kernel-ccache-build-locks-${{ matrix.arch }}-
+
+      - name: Fetch the source if it is not there, and put the compiler cache to use
+        run: bash .github/scripts/kernel/core-build.sh setup
+
+      - name: Configure the kernel
+        run: dsx/kernel/linux/build.sh config
+
+      - name: Compile and link the kernel
+        run: bash .github/scripts/kernel/core-build.sh build
+
+      - name: Upload the kernel whose waiters for a lock sleep
+        uses: actions/upload-artifact@v4
+        with:
+          name: core-kernel-locks-${{ matrix.arch }}-image
+          path: .scratch/kernel-core/out-locks/vmlinux
+          if-no-files-found: error
+          retention-days: 3
+
+      - name: Keep the compiler's cache
+        if: ${{ !cancelled() && steps.ccache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: .scratch/kernel-core/ccache
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
+
+  # The order of memory that a lock gives is the processor's, so both processors run them.
+  windows-locks:
+    name: Test the locks whose waiters sleep (windows, ${{ matrix.name }})
+    needs: build-locks
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: x64, arch: x86_64, runner: windows-latest }
+          - { name: arm64, arch: arm64, runner: windows-11-arm }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      # The runner image has no Rust for Windows on ARM64 of its own.
+      - name: Install Rust
+        if: ${{ matrix.name == 'arm64' }}
+        shell: pwsh
+        run: |
+          if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
+            Invoke-WebRequest https://win.rustup.rs/aarch64 -OutFile "$env:RUNNER_TEMP\rustup-init.exe"
+            & "$env:RUNNER_TEMP\rustup-init.exe" -y --profile minimal
+            "$env:USERPROFILE\.cargo\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+          }
+
+      - name: Download the kernel
+        uses: actions/download-artifact@v4
+        with:
+          name: core-kernel-locks-${{ matrix.arch }}-image
+          path: .scratch/kernel-core/out-locks
+
+      - name: Run the tests of the kernel's locks
+        working-directory: dsx
+        run: |
+          cargo build -q -p dsx-process
+          bash ../.github/scripts/kernel/locks.sh ../.github/scripts/kernel/timed.sh target/debug/dsx-process-kernel.exe ../.scratch/kernel-core/out-locks/vmlinux "$RUNNER_TEMP"
 
   build-android:
     name: Build the kernel with Android's options (x86_64)
@@ -1464,6 +1593,10 @@ jobs:
         working-directory: dsx
         run: bash ../.github/scripts/kernel/mounts.sh ../.scratch/kernel-core/out "$RUNNER_TEMP/mounts" ../.github/scripts/kernel/timed.sh 120 target/debug/dsx-process-kernel.exe
 
+      - name: Use files that are the host's files as they are
+        working-directory: dsx
+        run: bash ../.github/scripts/kernel/plain.sh ../.scratch/kernel-core/out "$RUNNER_TEMP/plain" ../.github/scripts/kernel/timed.sh 120 target/debug/dsx-process-kernel.exe
+
       # The guest's data on a volume of the host that is full. The first kernel is ended at once
       # with its ext4's journal not written out yet, and then other files take the rest of the
       # volume. The next one finds the journal, is told that there is no room for more, and can take
@@ -1724,6 +1857,13 @@ jobs:
             tail -n 24 "$RUNNER_TEMP/tests.txt"
             exit 1
           fi
+          # What the kernel maps for itself, as its code in a compartment finds it.
+          if ! grep -a "hosted_shown: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "the kernel's own mappings are not shown as they are" >&2
+            grep -a "hosted_shown" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
           # A page the host refused memory for never leaves the allocator, and what may not fail
           # ends the program that is needed least.
           if ! grep -a "hosted_refused: PASSED" "$RUNNER_TEMP/tests.txt"; then
@@ -1743,6 +1883,27 @@ jobs:
           if ! grep -a "hosted_bpf_maps: PASSED" "$RUNNER_TEMP/tests.txt"; then
             echo "a map took memory for elements it does not have, or did not hold all it was made for" >&2
             grep -a "hosted_bpf_maps" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
+          # So does one with one value.
+          if ! grep -a "hosted_bpf_plain_maps: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "a map took memory for elements it does not have, or did not hold all it was made for" >&2
+            grep -a "hosted_bpf_plain_maps" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
+          # What each processor has of its own and nobody used takes no memory.
+          if ! grep -a "hosted_areas: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "the processors' areas have memory for what nobody used" >&2
+            grep -a "hosted_areas" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
+          # A firewall's rules take memory for the counters they have.
+          if ! grep -a "hosted_counters: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "the counters of a table took memory for rules it does not have, or were mixed up" >&2
+            grep -a "hosted_counters" "$RUNNER_TEMP/tests.txt" || true
             tail -n 24 "$RUNNER_TEMP/tests.txt"
             exit 1
           fi
@@ -1774,6 +1935,13 @@ jobs:
             tail -n 24 "$RUNNER_TEMP/tests.txt"
             exit 1
           fi
+          # And the blocks of its disks that say where files are.
+          if ! grep -a "hosted_let_go_blocks: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "blocks of a disk that nothing used stayed as nobody looked, or others went" >&2
+            grep -a "hosted_let_go_blocks" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
           # The pages that a journal wrote go with its commit.
           if ! grep -a "hosted_journal: PASSED" "$RUNNER_TEMP/tests.txt"; then
             echo "what a journal wrote stayed in memory, or something else went" >&2
@@ -1792,6 +1960,26 @@ jobs:
           if ! grep -a "hosted_away: PASSED" "$RUNNER_TEMP/tests.txt"; then
             echo "the host kept a piece ready that nothing was in, or the kernel lost what was in one" >&2
             grep -a "hosted_away" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
+          # The pages that a journal wrote go with its commit.
+          if ! grep -a "hosted_journal: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "what a journal wrote stayed in memory, or something else went" >&2
+            grep -a "hosted_journal" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
+          if ! grep -a "hosted_journal_own: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "a block that a journal got for itself stayed in memory after its commit" >&2
+            grep -a "hosted_journal" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
+          # Every loop device has the same queue.
+          if ! grep -a "hosted_queue: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "loop devices have a queue each, or the one they share does not work" >&2
+            grep -a "hosted_queue" "$RUNNER_TEMP/tests.txt" || true
             tail -n 24 "$RUNNER_TEMP/tests.txt"
             exit 1
           fi
@@ -1820,6 +2008,48 @@ jobs:
           if ! grep -a "hosted_table: PASSED" "$RUNNER_TEMP/tests.txt"; then
             echo "an empty page table stayed, or its memory did not go back" >&2
             grep -a "hosted_table" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
+          # The kernel's code inside a program uses the program's memory only there, and closes it.
+          if ! grep -a "hosted_direct: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "a program's memory is used where it is not, or stays open" >&2
+            grep -a "hosted_direct" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
+          # What the kernel's memory holds of a page is not forgotten as the page goes on.
+          if ! grep -a "hosted_marks: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "a page that was written is taken for one that holds nothing" >&2
+            grep -a "hosted_marks" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
+          # The pages of a folio go to a program in one copy, as they went one by one.
+          if ! grep -a "hosted_runs: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "a copy of a folio's pages is not what a copy of each is" >&2
+            grep -a "hosted_runs" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
+          # A flush tells the host of what changed, not of all the tables hold.
+          if ! grep -a "hosted_told: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "the host was told of pages it knew, or not of one that changed" >&2
+            grep -a "hosted_told" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
+          # A kernel made to be measured says of each request what it was made of.
+          if ! grep -a "hosted_spent: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "the kernel did not count what a request was made of" >&2
+            grep -a "hosted_spent" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
+          # The host is told of a new page once the lock of its table is free.
+          if ! grep -a "hosted_entered: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "the host is told of a page under the lock of its table, or of one that went" >&2
+            grep -a "hosted_entered" "$RUNNER_TEMP/tests.txt" || true
             tail -n 24 "$RUNNER_TEMP/tests.txt"
             exit 1
           fi

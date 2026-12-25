@@ -1,0 +1,263 @@
+//! The kernel's own code in a guest process's compartment, on an x86-64 processor: which
+//! compartment has a place for it, how a thread enters it, and what this process does when it
+//! leaves in the middle of its work.
+//!
+//! The kernel's memory is the pool, of which this process has the pieces it was given. A thread that
+//! reaches for another asks for it ([`Next::Piece`]). For everything else its registers go into
+//! the kernel's memory, and the kernel's process goes on with them ([`Next::Outside`]).
+//!
+//! A write to a page that the process does not have goes to the kernel's code in the compartment too.
+//! What that finds is a new page as a rule: it queues the change for the process, and the thread that
+//! touched the page takes it from the host itself, with nobody woken. A page that others have too is
+//! the kernel's process's from the start: it is copied, or a file is asked, and neither is done here.
+//!
+//! A thread that is stopped in its own code, for an interrupt of the kernel's processor that runs it,
+//! goes to the kernel's code there as well, which takes the interrupt.
+
+use super::spent::{self, Touch};
+use super::{Failure, Process};
+use dsx_memory::{Pool, VIEW};
+use dsx_syscall::channel::LEFT_WORDS;
+use dsx_syscall::door::{Door, OUTSIDE};
+use dsx_syscall::inside::{Kernel, Maps};
+use dsx_syscall::{Channel, Compartment, Exit, SyscallTrap, Thread};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+
+/// The words of the kernel's registers are this many bytes behind the one that says where the
+/// thread is.
+const WORDS_AT: u64 = 8;
+/// Behind them and one word of the kernel's own is what the kernel's code sets before it leaves only
+/// because the processor does not say how its counter goes with the host's.
+const CLOCK_AT: u64 = WORDS_AT + (LEFT_WORDS as u64 + 1) * 8;
+
+/// The process's compartment, with a place for the kernel's memory where `kernel` says that it is
+/// ([`crate::Start::kernel`]) and the processor has the addresses.
+pub(super) fn compartment(kernel: &[u64; crate::start::KERNEL]) -> Result<Compartment, Failure> {
+    let [base, len, code, code_end, constants, constants_end, start, count, tables] = *kernel;
+    if len != 0 {
+        let kernel = Kernel {
+            base,
+            len,
+            code: code..code_end,
+            constants: constants..constants_end,
+            maps: (count != 0).then_some(Maps {
+                start,
+                count,
+                tables,
+            }),
+        };
+        if let Some(compartment) = Compartment::resting_with(kernel)? {
+            return Ok(compartment);
+        }
+    }
+    Ok(Compartment::resting(SyscallTrap::Target)?)
+}
+
+/// The process's part of the kernel's memory, at `at` where that is not 0.
+///
+/// # Safety
+///
+/// `at` is [`crate::Start::pool_at`], which nothing else uses.
+pub(super) unsafe fn pool(
+    at: u64,
+    len: u64,
+    kernel: &[u64; crate::start::KERNEL],
+) -> std::io::Result<Pool> {
+    let reach = kernel[1].max(len);
+    match at {
+        0 => Pool::open_with_window(len, reach),
+        // SAFETY: the kernel's process reserved that much there for this pool.
+        at => unsafe { Pool::open_at(at, len, reach) },
+    }
+}
+
+/// Why a thread that left its compartment asks the kernel for something, or does not.
+pub(super) enum Next {
+    /// It left its own code.
+    Left(Exit),
+    /// It asks for the piece of the kernel's memory from this byte ([`dsx_syscall::Request::Piece`]).
+    Piece(u64),
+    /// The kernel's process goes on with what it was at ([`dsx_syscall::Request::Outside`]).
+    Outside,
+    /// It goes on where it is.
+    RunsOn,
+}
+
+/// One thread's way into the kernel's code.
+#[derive(Default)]
+pub(super) struct Inside {
+    /// The address of the kernel's memory in its own process, and of the thread's word there. None
+    /// until the thread's calls enter the kernel's code.
+    door: Option<(u64, u64)>,
+    /// The piece it asked for, and with it the fault that it leaves for once it has it, where that
+    /// piece is the one its registers go to.
+    wanted: Option<(u64, Option<(u64, u32)>)>,
+}
+
+impl Inside {
+    /// [`dsx_syscall::Reply::Enter`]: what the kernel hears of it, which is the host's number of
+    /// this thread, and 0 when its calls go on leaving the compartment.
+    pub(super) fn enter(
+        &mut self,
+        thread: &mut Thread,
+        kernel: &[u64; crate::start::KERNEL],
+        door: Door,
+        compartment: &Compartment,
+    ) -> Result<u64, Failure> {
+        if !compartment.has_place_for_kernel() {
+            return Ok(0);
+        }
+        thread.open(door)?;
+        *self = Self {
+            door: Some((kernel[0], door.state)),
+            ..Self::default()
+        };
+        // SAFETY: the function only reads what this thread's number is.
+        Ok(unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() }.into())
+    }
+
+    /// What comes of `exit`.
+    pub(super) fn left(
+        &mut self,
+        process: &Process,
+        channel: &Channel,
+        thread: &mut Thread,
+        exit: Exit,
+    ) -> Result<Next, Failure> {
+        match exit {
+            Exit::Memory {
+                address,
+                write,
+                execute,
+            } if self.door.is_some() => {
+                // The kernel's code queues what a call or a touch of any thread changed, and goes on
+                // without waiting until the process has it.
+                if !process.caught_up() {
+                    spent::touched(channel, Touch::Given);
+                    process.apply()?.tell(channel);
+                    return Ok(Next::RunsOn);
+                }
+                // All others end with what only the kernel's process has the host do: the pages of
+                // files, those that are shared, and the one page of zeros. So does one of a page that
+                // the host had no memory for, and a write to a page that others have. To hear of one here and
+                // leave in the middle of it costs an exit and all registers twice, and most writes after a
+                // fork are such. With the memory in another thread's hands nobody waits to look.
+                let there = write
+                    && !execute
+                    && !process.refused.load(Ordering::Acquire)
+                    && !(process.memory.free())
+                        .is_some_and(|memory| memory.0.shared_around(address));
+                if there && thread.touches(address, write, execute)? {
+                    spent::touched(channel, Touch::Heard);
+                    return Ok(Next::RunsOn);
+                }
+                Ok(Next::Left(exit))
+            }
+            Exit::Touched => {
+                spent::touched(channel, Touch::There);
+                process.apply()?.tell(channel);
+                Ok(Next::RunsOn)
+            }
+            // What a call took away, with no other thread of the process running: nobody is waited for,
+            // and the kernel's process hears nothing of it.
+            Exit::Changed => {
+                process.apply()?.tell(channel);
+                Ok(Next::RunsOn)
+            }
+            // An interrupt waits for the kernel's processor that runs the thread. The kernel's code takes
+            // it on this thread, and the kernel's process goes on with what that cannot do there:
+            // another task, a signal.
+            Exit::Stopped if self.door.is_some() => {
+                if !process.caught_up() {
+                    process.apply()?.tell(channel);
+                }
+                if !thread.takes_interrupts()? {
+                    return Ok(Next::Left(Exit::Stopped));
+                }
+                spent::touched(channel, Touch::Stopped);
+                Ok(Next::RunsOn)
+            }
+            Exit::KernelMemory { from } => {
+                // Also when it is attached: another thread may have got it meanwhile. The kernel says
+                // no to a thread that asks for the same again, which goes nowhere with it.
+                self.wanted = Some((from, None));
+                Ok(Next::Piece(from))
+            }
+            Exit::KernelFault { code, address, .. } => self.leave(process, thread, address, code),
+            Exit::KernelStopped => self.leave(process, thread, 0, 0),
+            exit => Ok(Next::Left(exit)),
+        }
+    }
+
+    /// The kernel answered [`Next::Piece`], and the process has the piece if it could be given.
+    /// With `go_on` the thread goes on with it in its compartment.
+    pub(super) fn answered(
+        &mut self,
+        process: &Process,
+        thread: &Thread,
+        go_on: bool,
+    ) -> Result<Next, Failure> {
+        let Some((from, left)) = self.wanted.take() else {
+            return Ok(Next::RunsOn);
+        };
+        if let Some((address, code)) = left {
+            if !go_on {
+                return Err("the kernel has no place for its own registers".into());
+            }
+            return self.leave(process, thread, address, code);
+        }
+        if !go_on {
+            return self.leave(process, thread, 0, 0);
+        }
+        // No change takes the piece away meanwhile. One that did before this has the thread ask again.
+        let _memory = process.memory.first();
+        let compartment = &process.compartment;
+        if process.pool.has_given(from) && !compartment.has_kernel(from) {
+            // SAFETY: the piece is there until a change takes it away, which detaches it first
+            // (`Compartment::release`).
+            unsafe { compartment.attach_kernel(from, process.pool.address(from), VIEW as usize) }?;
+        }
+        Ok(Next::RunsOn)
+    }
+
+    /// Leaves the kernel's code where it is: all of its registers go into the kernel's memory.
+    fn leave(
+        &mut self,
+        process: &Process,
+        thread: &Thread,
+        address: u64,
+        code: u32,
+    ) -> Result<Next, Failure> {
+        let (base, state) = self
+            .door
+            .ok_or("a thread is in the kernel's code with no way in")?;
+        let Some(words) = thread.left_words(address, code)? else {
+            return Err("a thread cannot leave on its way into the kernel's code or back".into());
+        };
+        let at = state - base;
+        // It is attached, unless a change took it away since the thread entered.
+        let _memory = process.memory.first();
+        if !process.pool.has_given(at) {
+            let from = at - at % VIEW;
+            self.wanted = Some((from, Some((address, code))));
+            return Ok(Next::Piece(from));
+        }
+        // SAFETY: the kernel keeps the words and those around them for this thread, side by side in
+        // one piece of its memory, which this process has while the lock is held.
+        unsafe {
+            let clock = process.pool.address(at + CLOCK_AT).cast::<AtomicU64>();
+            if (*clock).swap(0, Ordering::Relaxed) != 0 {
+                thread.misses_clock();
+            }
+            let to = process.pool.address(at + WORDS_AT).cast::<AtomicU64>();
+            for (index, word) in words.into_iter().enumerate() {
+                (*to.add(index)).store(word, Ordering::Relaxed);
+            }
+            // Whoever sees that it left finds the words.
+            (*process.pool.address(at).cast::<AtomicU32>()).store(OUTSIDE, Ordering::Release);
+        }
+        Ok(Next::Outside)
+    }
+}
+
+const _: () = assert!(CLOCK_AT + 8 <= 256);

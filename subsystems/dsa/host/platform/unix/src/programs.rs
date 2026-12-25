@@ -1,4 +1,4 @@
-//! Finding the programs the service starts: DSA's own, and the system's such as `curl`.
+//! Finding the programs the service starts: DSA's own, and the system's.
 
 use std::path::{Path, PathBuf};
 

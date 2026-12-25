@@ -1,5 +1,6 @@
-//! A connection over a Unix socket that carries open files beside bytes: the host puts a file
-//! that one process sends into the other.
+//! A connection over a Unix socket that carries open files beside bytes: the kernel puts a file
+//! that one process sends into the other. Each message is a frame of the transport
+//! ([`dsx_transport::stream`]), so the other end of one without a file may read frames alone.
 
 use std::fs::File;
 use std::io::{Error, ErrorKind, Read, Result, Write};
@@ -39,7 +40,7 @@ impl Passing {
     }
 
     /// Sends `bytes`, and `file` with them.
-    pub(super) fn send(&mut self, bytes: &[u8], file: Option<&File>) -> Result<()> {
+    pub fn send(&mut self, bytes: &[u8], file: Option<&File>) -> Result<()> {
         let mut frame = (bytes.len() as u32).to_le_bytes().to_vec();
         frame.extend_from_slice(bytes);
         let Some(file) = file else {
@@ -84,7 +85,7 @@ impl Passing {
     }
 
     /// What the other end sent next, and the file with it. `None` once it has gone.
-    pub(super) fn receive(&mut self) -> Result<Option<(Vec<u8>, Option<File>)>> {
+    pub fn receive(&mut self) -> Result<Option<(Vec<u8>, Option<File>)>> {
         let mut length = [0u8; 4];
         let mut part = libc::iovec {
             iov_base: length.as_mut_ptr().cast(),

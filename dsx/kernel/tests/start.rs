@@ -152,6 +152,7 @@ fn options() -> Options {
         map_range: 1 << 20,
         file_room: 0,
         memory_in: None,
+        inside: false,
         command_line: "quiet loglevel=0".into(),
         processors: 1,
         folders: Vec::new(),
@@ -787,9 +788,11 @@ fn nfr5_the_first_fault_is_kept_when_another_processor_faults_after_it() {
     const CHILD: &str = "DSX_TEST_TWO_FAULTS";
     const NAME: &str = "nfr5_the_first_fault_is_kept_when_another_processor_faults_after_it";
     let _alone = alone();
-    // The first processor starts the second at `second` and waits for an interrupt. The second's
-    // first instruction cannot run, and only who is told of that wakes the first, whose next
-    // instruction cannot run either.
+    // The first processor starts the second at `second` and waits for input. The second's
+    // first instruction cannot run, and only who is told of that gives the first its input. The
+    // instruction after the first's wait cannot run either. The host may wake the first for
+    // something else before, such as memory that runs low or another network: it waits on then.
+    const INPUT: u8 = 16;
     #[rustfmt::skip]
     let mut code: Vec<u8> = vec![
         0x53, // push rbx
@@ -797,7 +800,12 @@ fn nfr5_the_first_fault_is_kept_when_another_processor_faults_after_it() {
         0x48, 0x8d, 0x35, 0, 0, 0, 0, // lea rsi, [rip + second]
         0xbf, 1, 0, 0, 0, // mov edi, 1
         0xff, 0x93, low("processor_start"), high("processor_start"), 0, 0, // call [rbx + processor_start]
-        0xff, 0x93, low("idle"), high("idle"), 0, 0, // call [rbx + idle]
+        0xff, 0x93, low("idle"), high("idle"), 0, 0, // wait: call [rbx + idle]
+        0x48, 0x8b, 0x83, low("pending"), high("pending"), 0, 0, // mov rax, [rbx + pending]
+        0x31, 0xc9, // xor ecx, ecx
+        0x48, 0x87, 0x08, // xchg [rax], rcx
+        0xf6, 0xc1, INPUT, // test cl, INPUT
+        0x74, 0xe9, // jz wait
         0x0f, 0x0b, // ud2
     ];
     let second = code.len();
@@ -1044,6 +1052,31 @@ fn nfr1_memory_the_kernel_frees_goes_back_to_the_host() {
 }
 
 #[test]
+fn nfr1_pages_the_kernel_goes_on_using_lose_what_is_in_them() {
+    let _alone = alone();
+    // Writes 8 at 0x80000 of its memory and at 0x84000, has the host take the 16 KiB from the
+    // first, and halts with the answer, 1, and what it then reads at both: 1 + 0 + 8.
+    #[rustfmt::skip]
+    let code = [
+        0x48, 0x83, 0xec, 0x08, // sub rsp, 8
+        0x48, 0x89, 0xfb, // mov rbx, rdi
+        0x4c, 0x8b, 0x23, // mov r12, [rbx]: where its memory is
+        0x41, 0xc6, 0x84, 0x24, 0x00, 0x00, 0x08, 0x00, 8, // mov byte [r12 + 0x80000], 8
+        0x41, 0xc6, 0x84, 0x24, 0x00, 0x40, 0x08, 0x00, 8, // mov byte [r12 + 0x84000], 8
+        0xbf, 0x00, 0x00, 0x08, 0x00, // mov edi, 0x80000
+        0xbe, 0x00, 0x40, 0x00, 0x00, // mov esi, 0x4000
+        0xff, 0x93, low("memory_empty"), high("memory_empty"), 0, 0, // call [rbx + memory_empty]
+        0x41, 0x02, 0x84, 0x24, 0x00, 0x00, 0x08, 0x00, // add al, [r12 + 0x80000]
+        0x41, 0x02, 0x84, 0x24, 0x00, 0x40, 0x08, 0x00, // add al, [r12 + 0x84000]
+        0x0f, 0xb6, 0xf8, // movzx edi, al
+        0xff, 0x93, low("halt"), high("halt"), 0, 0, // call [rbx + halt]
+        0x0f, 0x0b, // ud2
+    ];
+    let ended = run(&image_of(&code), &options(), &mut |_| {}).unwrap();
+    assert_eq!(ended, Ended::Halted(9));
+}
+
+#[test]
 fn nfr1_memory_at_the_kernels_own_addresses_is_there_when_it_asks_and_goes_back() {
     let _alone = alone();
     // Has half of where its own mappings go be memory of the host's, has the page at 0x1000 in it
@@ -1081,8 +1114,15 @@ fn nfr1_memory_at_the_kernels_own_addresses_is_there_when_it_asks_and_goes_back(
         0xff, 0x93, low("halt"), high("halt"), 0, 0, // call [rbx + halt]
         0x0f, 0x0b, // ud2
     ];
-    let ended = run(&image_of(&code), &options(), &mut |_| {}).unwrap();
-    assert_eq!(ended, Ended::Halted(0b111 << 4 | 2));
+    // Also where that memory is in pieces that other processes can be given.
+    for inside in [false, true] {
+        let options = Options {
+            inside,
+            ..options()
+        };
+        let ended = run(&image_of(&code), &options, &mut |_| {}).unwrap();
+        assert_eq!(ended, Ended::Halted(0b111 << 4 | 2), "inside: {inside}");
+    }
 }
 
 #[test]

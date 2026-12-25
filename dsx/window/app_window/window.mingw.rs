@@ -139,7 +139,7 @@ use super::drop_target::{self, DropHandler};
 use super::ime::ImeWindow;
 use super::keys::{other_modifiers_held, AltTap, KeyWindow};
 use super::pointer::PointerWindow;
-use super::system_menu::{self, SystemMenuItem};
+use super::system_menu::{self, MenuCommand, SystemMenuItem};
 use super::tsf;
 use super::window_menu::{self, MenuMessage};
 use crate::app_window::AppWindowLooks;
@@ -1053,10 +1053,6 @@ unsafe extern "system" fn task_window_proc(
         }
         // The guest's items of the system menu; Windows' own commands go on below.
         if message == WM_SYSCOMMAND {
-            if (wparam & 0xfff0) as u32 == super::key_mapping::MENU_COMMAND {
-                super::key_mapping::toggle_editor(hwnd as isize);
-                return 0;
-            }
             // How the move or size loop that may follow starts: an edge drag is the size
             // command only, whatever WM_SIZING Windows sends inside a title bar move.
             let command = (wparam & 0xfff0) as u32;
@@ -1067,13 +1063,20 @@ unsafe extern "system" fn task_window_proc(
                 menu_chosen(hwnd, data, item);
                 return 0;
             }
-            // The window manager turns a window that keeps its shape.
-            if command == system_menu::TURN_COMMAND {
-                (data.report)(FromHost::MenuChosen {
-                    task_id: data.task_id,
-                    action: MenuAction::Turn,
-                });
-                return 0;
+            match MenuCommand::chosen(wparam) {
+                Some(MenuCommand::KeyMapping) => {
+                    super::key_mapping::toggle_editor(hwnd as isize);
+                    return 0;
+                }
+                // The window manager turns a window that keeps its shape.
+                Some(MenuCommand::Turn) => {
+                    (data.report)(FromHost::MenuChosen {
+                        task_id: data.task_id,
+                        action: MenuAction::Turn,
+                    });
+                    return 0;
+                }
+                _ => {}
             }
         }
         // While the pointer is locked for an app's pointer capture or the key map's mouse
