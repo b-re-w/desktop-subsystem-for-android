@@ -644,6 +644,61 @@ fn fr4_the_end_of_a_drag_that_resized_the_task_asks_once_more() {
 }
 
 #[test]
+fn fr4_the_first_frame_of_a_snapped_windows_size_reconfigures_its_task_without_waiting_for_a_look()
+{
+    use crate::compositor::resize_queue::DrawnFrames;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    let mut manager = with_window();
+    let drawn = DrawnFrames::new();
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&wakes);
+    manager.watch_frames(drawn.clone(), move || {
+        counted.fetch_add(1, Ordering::SeqCst);
+    });
+    let task = task(7);
+    let bounds = task.bounds;
+    drawn.frame_drawn(
+        7,
+        (
+            (bounds.right - bounds.left) as u32,
+            (bounds.bottom - bounds.top) as u32,
+        ),
+    );
+    let snapped = FromHost::Resized {
+        task_id: 7,
+        width: 800,
+        height: 500,
+    };
+    report(&mut manager, snapped);
+    let taken = Task {
+        bounds: Bounds {
+            right: bounds.left + 800,
+            bottom: bounds.top + 500,
+            ..bounds
+        },
+        ..task
+    };
+    task_event(&mut manager, TaskEvent::Updated(taken));
+    let end = TaskRequest::Resize {
+        task_id: 7,
+        width: 800,
+        height: 500,
+        live: false,
+    };
+    assert!(!asked(&manager, &end), "the app has not drawn the size yet");
+    assert_eq!(wakes.load(Ordering::SeqCst), 0);
+    // The frame wakes the loop, which the clock has not moved for.
+    drawn.frame_drawn(7, (800, 500));
+    assert_eq!(wakes.load(Ordering::SeqCst), 1);
+    step(&mut manager, ManagerEvent::Look);
+    assert_eq!(times_asked(&manager, &end), 1);
+    step(&mut manager, ManagerEvent::Look);
+    assert_eq!(times_asked(&manager, &end), 1);
+}
+
+#[test]
 fn fr4_a_held_window_says_so_in_the_log_both_ways() {
     let mut manager = with_window();
     report(

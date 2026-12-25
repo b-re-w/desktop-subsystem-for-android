@@ -100,16 +100,18 @@ const NO_CGROUP_PRESSURE: &str = "cgroup_disable=pressure";
 /// - `loop.hw_queue_depth=32`: a loop device takes the memory of all the requests it can have
 ///   under way when it is made, used or not, and Android makes one for each of its APEXes. 32
 ///   requests take 16 KiB of each, the kernel's own 128 take 64.
-/// - `nf_conntrack.hashsize=65536`: the tables the kernel finds a connection in, one for its
-///   netfilter and one for its NAT, as long as on a computer of 2 GiB, 512 KiB each. For a
-///   computer of more than 4 GiB they are 2 MiB each. How many connections may be there goes
-///   by the size that is given here, and is 524288, twice as many as without it.
+/// - `nf_conntrack.hashsize=16384`: the tables the kernel finds a connection in, one for its
+///   netfilter and one for its NAT, 128 KiB each. For a computer of more than 4 GiB they are
+///   2 MiB each. Each connection is in the first twice, so up to 8192 are found with one look or
+///   two. How many may be there goes by the size that is given here, and is 131072, twice as many
+///   as a computer of 2 GiB has room for.
 /// - `hosted_let_go=names`: each time the screen goes off with no window left, the kernel drops
-///   the names and inodes of files that nobody holds and nothing used since the last time.
+///   the names and inodes of files that nobody holds and nothing used since the last time, and
+///   the blocks of its disks that say where files are.
 const MEMORY_WORDS: [&str; 4] = [
     "slab_min_objects=1",
     "loop.hw_queue_depth=32",
-    "nf_conntrack.hashsize=65536",
+    "nf_conntrack.hashsize=16384",
     "hosted_let_go=names",
 ];
 
@@ -438,7 +440,7 @@ mod tests {
         let line = kernel_cmdline(IMAGE, &support(), "s.img", 8 << 30).unwrap();
         assert_eq!(
             value_of(&line, "nf_conntrack.hashsize").as_deref(),
-            Some("65536")
+            Some("16384")
         );
     }
 

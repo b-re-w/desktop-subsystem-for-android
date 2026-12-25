@@ -1,0 +1,350 @@
+Subject: LockSettings: let go of gatekeeperd when the device rests
+
+gatekeeperd ends when the device rests and nobody holds it (frameworks/native 0040). The system
+server held it all the time in two places:
+
+- The lock settings service keeps it between two calls. It lets go of it when the device rests and
+  takes it again, waiting for its start, when it needs it next. A call that is on its way holds it
+  for itself, so gatekeeperd does not end under it. The recipient of its death is one field now,
+  so that it can be taken back.
+- The biometric service took it as the system starts and kept it. It asks for it at each of the
+  few calls that need it.
+
+The kernel counts the system server until the proxy it let go of is collected and freed, so
+DsaOnCallServices collects and waits for that before it tells servicemanager. It does so on the
+background thread, and only when something was let go of.
+
+GateKeeper.getService, which an app's key generation uses, waits for gatekeeperd instead of
+throwing that there is none. On Android 17 one call of the lock settings service took the field
+as it is, and would find nothing there now; it asks like the others.
+
+The power manager says when the screen goes on as well, and both are told by DsaOnCallServices.
+
+Applies to frameworks/base of Android 16, after 0038 and 0032.
+---
+--- a/keystore/java/android/security/GateKeeper.java
++++ b/keystore/java/android/security/GateKeeper.java
+@@ -36,7 +36,7 @@ public final class GateKeeper {
+ 
+     public static IGateKeeperService getService() {
+         IGateKeeperService service = IGateKeeperService.Stub.asInterface(
+-                ServiceManager.getService(Context.GATEKEEPER_SERVICE));
++                ServiceManager.waitForService(Context.GATEKEEPER_SERVICE));
+         if (service == null) {
+             throw new IllegalStateException("Gatekeeper service not available");
+         }
+new file mode 100644
+--- /dev/null
++++ b/services/core/java/com/android/server/DsaOnCallServices.java
+@@ -0,0 +1,127 @@
++/*
++ * Copyright (C) 2026 The Desktop Subsystem for Android project
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *      http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++package com.android.server;
++
++import android.os.IBinder;
++import android.os.Parcel;
++import android.os.RemoteException;
++import android.util.Slog;
++
++import com.android.internal.os.BackgroundThread;
++import com.android.internal.os.BinderInternal;
++
++import java.lang.ref.PhantomReference;
++import java.lang.ref.Reference;
++import java.lang.ref.ReferenceQueue;
++import java.util.ArrayList;
++import java.util.List;
++import java.util.function.BooleanSupplier;
++
++/**
++ * DSA: the system server's side of the services that run only while they are used. servicemanager
++ * knows which they are (kOnCallServices) and has init end the ones that nobody holds when the
++ * device rests, and start some of them with the screen.
++ */
++public final class DsaOnCallServices {
++    private static final String TAG = "DsaOnCallServices";
++
++    // What servicemanager takes from the system server alone (ServiceManager::kDsaDeviceRests and
++    // kDsaScreenOn).
++    private static final int DEVICE_RESTS = 0x00445341;
++    private static final int SCREEN_ON = 0x00445342;
++
++    // A collection that takes longer than this is waited for no more. The services then end the
++    // next time the device rests.
++    private static final long REFERENCES_TIMEOUT_MILLIS = 10_000;
++
++    private static final List<BooleanSupplier> sHolders = new ArrayList<>();
++
++    private DsaOnCallServices() {}
++
++    /**
++     * Adds a part of the system server that keeps hold of such a service between two calls.
++     * {@code letGo} has it let go of the service, and says whether it held it. It takes the
++     * service again when it needs it next.
++     */
++    public static void addHolder(BooleanSupplier letGo) {
++        synchronized (sHolders) {
++            sHolders.add(letGo);
++        }
++    }
++
++    /** The device rests: the screen has gone off, or a wake in Doze has ended. */
++    public static void deviceRests() {
++        BackgroundThread.getHandler().post(() -> {
++            final List<BooleanSupplier> holders;
++            synchronized (sHolders) {
++                holders = new ArrayList<>(sHolders);
++            }
++            boolean letGo = false;
++            for (BooleanSupplier holder : holders) {
++                letGo |= holder.getAsBoolean();
++            }
++            if (letGo) {
++                waitForReferences();
++            }
++            tell(DEVICE_RESTS);
++        });
++    }
++
++    /** The screen has gone on. */
++    public static void screenOn() {
++        BackgroundThread.getHandler().post(() -> tell(SCREEN_ON));
++    }
++
++    /**
++     * Waits until the kernel no longer counts this process among those that hold what it has let
++     * go of. It does until the proxy is collected and the reference queue's daemon has freed its
++     * native part. The daemon takes the references of one collection after those of the one
++     * before, so once a mark of the second is through, all of the first are.
++     */
++    private static void waitForReferences() {
++        for (int i = 0; i < 2; i++) {
++            final ReferenceQueue<Object> queue = new ReferenceQueue<>();
++            final Reference<Object> mark = newMark(queue);
++            Runtime.getRuntime().gc();
++            try {
++                queue.remove(REFERENCES_TIMEOUT_MILLIS);
++            } catch (InterruptedException e) {
++                Thread.currentThread().interrupt();
++                return;
++            }
++            Reference.reachabilityFence(mark);
++        }
++    }
++
++    // Of its own, so that no register of the caller keeps the object.
++    private static Reference<Object> newMark(ReferenceQueue<Object> queue) {
++        return new PhantomReference<>(new Object(), queue);
++    }
++
++    private static void tell(int code) {
++        final Parcel data = Parcel.obtain();
++        try {
++            data.writeInterfaceToken("android.os.IServiceManager");
++            // One way: nobody here waits for the services to start or end.
++            BinderInternal.getContextObject().transact(code, data, null, IBinder.FLAG_ONEWAY);
++        } catch (RemoteException e) {
++            Slog.w(TAG, "servicemanager could not be told of the screen or the rest", e);
++        } finally {
++            data.recycle();
++        }
++    }
++}
+--- a/services/core/java/com/android/server/biometrics/BiometricService.java
++++ b/services/core/java/com/android/server/biometrics/BiometricService.java
+@@ -136,8 +136,6 @@ public class BiometricService extends SystemService {
+     ITrustManager mTrustManager;
+     @VisibleForTesting
+     KeyStoreAuthorization mKeyStoreAuthorization;
+-    @VisibleForTesting
+-    IGateKeeperService mGateKeeper;
+ 
+     //Initialized only after authenticate is called.
+     @VisibleForTesting
+@@ -1002,7 +1000,9 @@ public class BiometricService extends SystemService {
+ 
+             final long secureUserId;
+             try {
+-                secureUserId = mGateKeeper.getSecureUserId(userId);
++                // DSA: asked for each time. gatekeeperd runs only while it is used, and one that
++                // is kept from the start would keep it running, or be one that has ended.
++                secureUserId = mInjector.getGateKeeperService().getSecureUserId(userId);
+             } catch (RemoteException e) {
+                 Slogf.w(TAG, "Failed to get secure user id for " + userId, e);
+                 return BIOMETRIC_NO_AUTHENTICATION;
+@@ -1510,7 +1510,6 @@ public class BiometricService extends SystemService {
+         mUserManager = injector.getUserManager(context);
+         mBiometricCameraManager = injector.getBiometricCameraManager(context);
+         mKeyStoreAuthorization = injector.getKeyStoreAuthorization();
+-        mGateKeeper = injector.getGateKeeperService();
+         mBiometricNotificationLogger = injector.getNotificationLogger();
+ 
+         try {
+--- a/services/core/java/com/android/server/locksettings/LockSettingsService.java
++++ b/services/core/java/com/android/server/locksettings/LockSettingsService.java
+@@ -145,6 +145,7 @@ import com.android.internal.widget.IWeakEscrowTokenRemovedListener;
+ import com.android.internal.widget.LockPatternUtils;
+ import com.android.internal.widget.LockscreenCredential;
+ import com.android.internal.widget.VerifyCredentialResponse;
++import com.android.server.DsaOnCallServices;
+ import com.android.server.LocalServices;
+ import com.android.server.ServiceThread;
+ import com.android.server.StorageManagerInternal;
+@@ -352,6 +353,7 @@ public class LockSettingsService extends ILockSettings.Stub {
+             AndroidKeyStoreProvider.install();
+             mLockSettingsService = new LockSettingsService(getContext());
+             publishBinderService("lock_settings", mLockSettingsService);
++            DsaOnCallServices.addHolder(mLockSettingsService::dsaLetGoOfGateKeeperService);
+         }
+ 
+         @Override
+@@ -2940,9 +2942,29 @@ public class LockSettingsService extends ILockSettings.Stub {
+     private class GateKeeperDiedRecipient implements IBinder.DeathRecipient {
+         @Override
+         public void binderDied() {
+-            mGateKeeperService.asBinder().unlinkToDeath(this, 0);
+-            mGateKeeperService = null;
++            synchronized (LockSettingsService.this) {
++                if (mGateKeeperDiedRecipient != this) return;
++                mGateKeeperDiedRecipient = null;
++                mGateKeeperService = null;
++            }
++        }
++    }
++
++    // The one linked to mGateKeeperService.
++    private GateKeeperDiedRecipient mGateKeeperDiedRecipient;
++
++    /**
++     * DSA: lets go of gatekeeperd, which runs only while it is used. Returns whether it was held.
++     * A call that is on its way holds it for itself.
++     */
++    private synchronized boolean dsaLetGoOfGateKeeperService() {
++        if (mGateKeeperService == null) return false;
++        if (mGateKeeperDiedRecipient != null) {
++            mGateKeeperService.asBinder().unlinkToDeath(mGateKeeperDiedRecipient, 0);
++            mGateKeeperDiedRecipient = null;
+         }
++        mGateKeeperService = null;
++        return true;
+     }
+ 
+     private synchronized IGateKeeperService getGateKeeperService() {
+@@ -2953,7 +2975,9 @@ public class LockSettingsService extends ILockSettings.Stub {
+         final IBinder service = ServiceManager.waitForService(Context.GATEKEEPER_SERVICE);
+         if (service != null) {
+             try {
+-                service.linkToDeath(new GateKeeperDiedRecipient(), 0);
++                final GateKeeperDiedRecipient recipient = new GateKeeperDiedRecipient();
++                service.linkToDeath(recipient, 0);
++                mGateKeeperDiedRecipient = recipient;
+             } catch (RemoteException e) {
+                 Slog.w(TAG, " Unable to register death recipient", e);
+             }
+--- a/services/core/java/com/android/server/power/PowerManagerService.java
++++ b/services/core/java/com/android/server/power/PowerManagerService.java
+@@ -84,7 +84,7 @@ import android.os.IScreenTimeoutPolicyListener;
+ import android.os.IWakeLockCallback;
+ import android.os.Looper;
+ import android.os.Message;
+-import android.os.Parcel;
++
+ import android.os.ParcelDuration;
+ import android.os.PowerManager;
+ import android.os.PowerManager.FlagAmbientSuppression;
+@@ -127,11 +127,12 @@ import com.android.internal.annotations.VisibleForTesting;
+ import com.android.internal.app.IBatteryStats;
+ import com.android.internal.display.BrightnessSynchronizer;
+ import com.android.internal.os.BackgroundThread;
+-import com.android.internal.os.BinderInternal;
++
+ import com.android.internal.util.DumpUtils;
+ import com.android.internal.util.FrameworkStatsLog;
+ import com.android.internal.util.LatencyTracker;
+ import com.android.internal.util.Preconditions;
++import com.android.server.DsaOnCallServices;
+ import com.android.server.EventLogTags;
+ import com.android.server.LockGuard;
+ import com.android.server.PackageWatchdog;
+@@ -1395,7 +1396,7 @@ public final class PowerManagerService extends SystemService
+ 
+                 updatePowerStateLocked();
+                 if (!mHoldingDisplaySuspendBlocker) {
+-                    dsaTellThatTheDeviceRests();
++                    DsaOnCallServices.deviceRests();
+                 }
+                 if (sQuiescent) {
+                     sleepPowerGroupLocked(mPowerGroups.get(Display.DEFAULT_DISPLAY_GROUP),
+@@ -4137,6 +4138,9 @@ public final class PowerManagerService extends SystemService
+         if (needDisplaySuspendBlocker && !mHoldingDisplaySuspendBlocker) {
+             mDisplaySuspendBlocker.acquire(HOLDING_DISPLAY_SUSPEND_BLOCKER);
+             mHoldingDisplaySuspendBlocker = true;
++            if (mBootCompleted) {
++                DsaOnCallServices.screenOn();
++            }
+         }
+ 
+         // Inform the power HAL about interactive mode.
+@@ -4165,14 +4169,14 @@ public final class PowerManagerService extends SystemService
+             mHoldingWakeLockSuspendBlocker = false;
+             if (mDsaWakeBeganInDoze && mDeviceIdleMode) {
+                 dsaTellAgentDozeWakeEnded();
+-                dsaTellThatTheDeviceRests();
++                DsaOnCallServices.deviceRests();
+             }
+         }
+         if (!needDisplaySuspendBlocker && mHoldingDisplaySuspendBlocker) {
+             mDisplaySuspendBlocker.release(HOLDING_DISPLAY_SUSPEND_BLOCKER);
+             mHoldingDisplaySuspendBlocker = false;
+             if (mBootCompleted) {
+-                dsaTellThatTheDeviceRests();
++                DsaOnCallServices.deviceRests();
+             }
+         }
+ 
+@@ -4182,31 +4186,6 @@ public final class PowerManagerService extends SystemService
+         }
+     }
+ 
+-    // DSA: what tells servicemanager that the device rests (ServiceManager::kDsaDeviceRests).
+-    private static final int DSA_DEVICE_RESTS = 0x00445341;
+-
+-    /**
+-     * DSA: tells servicemanager that the device rests: the screen has gone off, or a wake in Doze
+-     * has ended. It then ends the services that run only while they are used, if nobody holds
+-     * one. Whoever asks for one later has it started.
+-     *
+-     * It is sent one way from this service's handler, so nobody waits for it. An app's work that
+-     * goes on with the screen off keeps what it holds, and what it held goes the next time.
+-     */
+-    private void dsaTellThatTheDeviceRests() {
+-        mHandler.post(() -> {
+-            final Parcel data = Parcel.obtain();
+-            try {
+-                data.writeInterfaceToken("android.os.IServiceManager");
+-                BinderInternal.getContextObject().transact(DSA_DEVICE_RESTS, data, null,
+-                        IBinder.FLAG_ONEWAY);
+-            } catch (RemoteException e) {
+-                Slog.w(TAG, "servicemanager did not hear that the device rests", e);
+-            } finally {
+-                data.recycle();
+-            }
+-        });
+-    }
+ 
+     // DSA: the guest's agent, which tells the host when a wake in Doze has ended.
+     private static final String DSA_AGENT_PACKAGE = "io.github.thisisthepy.dsa.agent";

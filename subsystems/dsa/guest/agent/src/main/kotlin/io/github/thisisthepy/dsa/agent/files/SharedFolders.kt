@@ -20,7 +20,9 @@ fun interface MediaScan {
  * folder the host shares under `<storage>/<location>/<folder>` (FileSharing); once a folder
  * shows there, the media scanner is asked to look at it, so the gallery shows the host's
  * pictures without the user opening the folder first. A folder that does not show at once is
- * looked for again a few times, since the mount follows the message by a moment.
+ * looked for again a few times, since the mount follows the message by a moment. While the
+ * user's storage is locked nothing is mounted and there is no media provider to ask, so the
+ * looks start once it opens.
  *
  * The listing of a folder runs on a thread of its own; everything else runs on the agent's scheduler thread.
  */
@@ -38,6 +40,8 @@ class SharedFolders(
      * host waits for, must not wait with it.
      */
     private val background: (() -> Unit) -> Unit = ::onThreadOfItsOwn,
+    /** Runs the work on the agent's thread once the user's storage is open: now when it is. */
+    private val whenStorageOpen: (() -> Unit) -> Unit = { work -> work() },
 ) {
     /** Bumped by each FileSharing, so the looks of an older one stop. */
     private var generation = 0
@@ -53,8 +57,10 @@ class SharedFolders(
         generation += 1
         if (!sharing.on || !isPlainName(sharing.location)) return
         val mine = generation
-        for (folder in sharing.foldersList.filter(::isPlainName)) {
-            look(mine, File(File(storage, sharing.location), folder), tries)
+        whenStorageOpen {
+            for (folder in sharing.foldersList.filter(::isPlainName)) {
+                look(mine, File(File(storage, sharing.location), folder), tries)
+            }
         }
     }
 

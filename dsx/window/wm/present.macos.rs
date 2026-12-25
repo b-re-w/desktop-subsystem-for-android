@@ -656,7 +656,7 @@ impl Presenter {
             // No window host yet: the frame stays in the surface until one connects, and is
             // shown then, so the window need not ask the guest for one.
             shown.slots.abandon();
-            self.drawn.frame_arrived(shown.drawing);
+            self.drawn.frame_arrived(shown.drawing, content);
             return false;
         }
         // The app has drawn this size: the next size of a drag may go to it.

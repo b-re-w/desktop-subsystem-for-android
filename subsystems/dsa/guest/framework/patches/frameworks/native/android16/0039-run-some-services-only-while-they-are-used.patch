@@ -1,0 +1,288 @@
+Subject: servicemanager: run some services only while they are used
+
+credstore, the identity HAL behind it and the boot HAL run from the start of Android to its end,
+each in a process of its own, and answer a call now and then: the first two when an app keeps an
+identity document, the last when vold asks it at the end of a boot. None of them keeps anything
+between two calls that is not on the disk.
+
+servicemanager now knows them by name (kOnCallServices). When the system server says that the
+device rests (kDsaDeviceRests: the screen has gone off, or a wake in Doze has ended), it asks the
+kernel how many hold each of them, and has init end the ones that only it holds itself. No timer
+is involved. It answers a request for one that has ended by having init start it, as it does for
+AOSP's lazy services, so a caller that waits (waitForService) gets it.
+
+From the moment init is asked to end one, servicemanager gives it to nobody: who asks then is
+served by the next one, which init starts once the old one is gone. A service that init does not
+end goes on as if nothing was asked.
+
+They are marked as lazy when they register, since a client's libbinder keeps the binder of any
+other service for good, and with it the service.
+
+AOSP's own way (LazyServiceRegistrar) needs each program built again and ends a service five
+seconds after its last call, whether or not the next one follows. Here a service stays as long as
+the device is used.
+
+Applies to frameworks/native at fcbde2bcff56ca1d7bec9cabf8bdca5e288bf103 (Android 16), after 0038.
+---
+--- a/cmds/servicemanager/ServiceManager.cpp
++++ b/cmds/servicemanager/ServiceManager.cpp
+@@ -22,10 +22,13 @@
+ #include <android-base/strings.h>
+ #include <binder/BpBinder.h>
+ #include <binder/IPCThreadState.h>
++#include <binder/Parcel.h>
+ #include <binder/ProcessState.h>
+ #include <binder/Stability.h>
+ #include <cutils/android_filesystem_config.h>
+ #include <cutils/multiuser.h>
++#include <algorithm>
++#include <string_view>
+ #include <thread>
+ 
+ #if !defined(VENDORSERVICEMANAGER) && !defined(__ANDROID_RECOVERY__)
+@@ -349,6 +352,33 @@ static bool meetsDeclarationRequirements(const Access::CallingContext& ctx,
+ }
+ #endif  // !VENDORSERVICEMANAGER
+ 
++// DSA: services that hold nothing between two calls, so they run only while somebody uses them.
++// init starts them with Android, as published. When the system server says that the device rests
++// (restOnCallServices), the ones nobody holds end, and whoever asks for one after that has it
++// started. The one that holds another comes first.
++struct OnCallService {
++    // What it registers.
++    const char* name;
++    // Its name in init's scripts.
++    const char* initName;
++    // The one service that holds this one for as long as it runs, and no other may, or none.
++    const char* heldBy;
++};
++
++static constexpr OnCallService kOnCallServices[] = {
++        {"android.security.identity", "credstore", nullptr},
++        {"android.hardware.identity.IIdentityCredentialStore/default", "vendor.identity-remote",
++         "android.security.identity"},
++        {"android.hardware.boot.IBootControl/default", "vendor.boot-default", nullptr},
++};
++
++static const OnCallService* findOnCallService(const std::string& name) {
++    for (const OnCallService& onCall : kOnCallServices) {
++        if (name == onCall.name) return &onCall;
++    }
++    return nullptr;
++}
++
+ ServiceManager::Service::~Service() {
+     if (hasClients) {
+         // only expected to happen on process death, we don't store the service
+@@ -455,7 +485,8 @@ os::ServiceWithMetadata ServiceManager::tryGetBinder(const std::string& name,
+ 
+     sp<IBinder> out;
+     Service* service = nullptr;
+-    if (auto it = mNameToService.find(name); it != mNameToService.end()) {
++    // One that is ending answers nobody any more: it is as if it were gone.
++    if (auto it = mNameToService.find(name); it != mNameToService.end() && !it->second.isEnding()) {
+         service = &(it->second);
+ 
+         if (!service->allowIsolated && is_multiuser_uid_isolated(ctx.uid)) {
+@@ -579,6 +610,13 @@ Status ServiceManager::addService(const std::string& name, const sp<IBinder>& bi
+               name.c_str(), existing.ctx.debugPid, ctx.debugPid);
+     }
+ 
++    if (findOnCallService(name) != nullptr) {
++        // Clients keep the binder of any other service for good (BackendUnifiedServiceManager),
++        // and it would look used for ever.
++        dumpPriority |= FLAG_IS_LAZY_SERVICE;
++        mStartOnceEnded.erase(name);
++    }
++
+     // Overwrite the old service if it exists
+     mNameToService[name] = Service{
+             .binder = binder,
+@@ -675,7 +713,7 @@ Status ServiceManager::registerForNotifications(
+ 
+     mNameToRegistrationCallback[name].push_back(callback);
+ 
+-    if (auto it = mNameToService.find(name); it != mNameToService.end()) {
++    if (auto it = mNameToService.find(name); it != mNameToService.end() && !it->second.isEnding()) {
+         const sp<IBinder>& binder = it->second.binder;
+ 
+         // never null if an entry exists
+@@ -853,6 +891,9 @@ void ServiceManager::removeRegistrationCallback(const wp<IBinder>& who,
+ void ServiceManager::binderDied(const wp<IBinder>& who) {
+     SM_PERFETTO_TRACE_FUNC();
+ 
++    // Asked for while it was ending: started now that it has.
++    std::vector<std::string> startNow;
++
+     for (auto it = mNameToService.begin(); it != mNameToService.end();) {
+         if (who == it->second.binder) {
+             // TODO: currently, this entry contains the state also
+@@ -863,12 +904,17 @@ void ServiceManager::binderDied(const wp<IBinder>& who) {
+             // because those callbacks are associated w/ particular binder
+             // objects, though they are indexed by name now, they may
+             // need to be indexed by binder at that point).
++            if (mStartOnceEnded.erase(it->first) > 0) startNow.push_back(it->first);
+             it = mNameToService.erase(it);
+         } else {
+             ++it;
+         }
+     }
+ 
++    for (const std::string& name : startNow) {
++        startOnCallService(name);
++    }
++
+     for (auto it = mNameToRegistrationCallback.begin(); it != mNameToRegistrationCallback.end();) {
+         removeRegistrationCallback(who, &it, nullptr /*found*/);
+     }
+@@ -878,7 +924,88 @@ void ServiceManager::binderDied(const wp<IBinder>& who) {
+     }
+ }
+ 
++status_t ServiceManager::onTransact(uint32_t code, const Parcel& data, Parcel* reply,
++                                    uint32_t flags) {
++    if (code != kDsaDeviceRests) return BnServiceManager::onTransact(code, data, reply, flags);
++    if (!data.checkInterface(this)) return PERMISSION_DENIED;
++    if (mAccess->getCallingContext().sid != "u:r:system_server:s0") return PERMISSION_DENIED;
++    restOnCallServices();
++    return OK;
++}
++
++void ServiceManager::restOnCallServices() {
++    struct Ended {
++        const OnCallService* onCall;
++        std::vector<std::shared_ptr<std::atomic<bool>>> marks;
++    };
++    std::vector<Ended> ended;
++
++    for (const OnCallService& onCall : kOnCallServices) {
++        auto it = mNameToService.find(onCall.name);
++        if (it == mNameToService.end() || it->second.isEnding()) continue;
++
++        // It may register more than one name, and ends with all of them.
++        std::vector<std::shared_ptr<std::atomic<bool>>> marks;
++        bool used = false;
++        for (auto& [name, service] : mNameToService) {
++            if (service.ctx.debugPid != it->second.ctx.debugPid) continue;
++            const OnCallService* other = findOnCallService(name);
++            const bool holderEnds = other != nullptr && other->heldBy != nullptr &&
++                    std::any_of(ended.begin(), ended.end(), [&](const Ended& one) {
++                        return std::string_view(one.onCall->name) == other->heldBy;
++                    });
++            // servicemanager itself holds one, and so does a holder that ends with it.
++            const ssize_t known = holderEnds ? 2 : 1;
++            const ssize_t count = service.getNodeStrongRefCount();
++            if (count < 0 || count > known) {
++                used = true;
++                break;
++            }
++            marks.push_back(service.ending);
++        }
++        if (!used) ended.push_back({&onCall, std::move(marks)});
++    }
++    if (ended.empty()) return;
++
++    // Nobody is given one from here on, so none gets a client that its end would cut off.
++    for (const Ended& one : ended) {
++        for (const auto& mark : one.marks) mark->store(true);
++    }
++
++    std::thread([ended = std::move(ended)] {
++        for (size_t i = 0; i < ended.size(); i++) {
++            if (base::SetProperty("ctl.stop", ended[i].onCall->initName)) continue;
++            // It runs on, and so does what it may hold.
++            ALOGW("init did not end %s", ended[i].onCall->initName);
++            for (; i < ended.size(); i++) {
++                for (const auto& mark : ended[i].marks) mark->store(false);
++            }
++        }
++    }).detach();
++}
++
++void ServiceManager::startOnCallService(const std::string& name) {
++    const OnCallService* onCall = findOnCallService(name);
++    if (onCall == nullptr) return;
++    // init cannot answer on this thread: it may ask servicemanager for something itself.
++    std::thread([initName = onCall->initName] {
++        if (!base::SetProperty("ctl.start", initName)) {
++            ALOGW("init did not start %s", initName);
++        }
++    }).detach();
++}
++
+ void ServiceManager::tryStartService(const Access::CallingContext& ctx, const std::string& name) {
++    if (findOnCallService(name) != nullptr) {
++        if (auto it = mNameToService.find(name); it != mNameToService.end()) {
++            // It is ending. Started now, init could still be about to end it.
++            mStartOnceEnded.insert(name);
++        } else {
++            startOnCallService(name);
++        }
++        return;
++    }
++
+     ALOGI("%s Since '%s' could not be found trying to start it as a lazy AIDL service. (if it's "
+           "not configured to be a lazy service, it may be stuck starting or still starting).",
+           ctx.toDebugString().c_str(), name.c_str());
+@@ -1252,6 +1379,7 @@ void ServiceManager::clear() {
+     mNameToService.clear();
+     mNameToRegistrationCallback.clear();
+     mNameToClientCallback.clear();
++    mStartOnceEnded.clear();
+ }
+ 
+ }  // namespace android
+--- a/cmds/servicemanager/ServiceManager.h
++++ b/cmds/servicemanager/ServiceManager.h
+@@ -16,6 +16,13 @@
+ 
+ #pragma once
+ 
++#include <atomic>
++#include <map>
++#include <memory>
++#include <set>
++#include <string>
++#include <vector>
++
+ #include <android/os/BnServiceManager.h>
+ #include <android/os/IClientCallback.h>
+ #include <android/os/IServiceCallback.h>
+@@ -76,6 +83,12 @@ public:
+     // Whether a service that asked to hear of its clients has one, so that its last may go.
+     bool hasClientsToWatch() const;
+ 
++    // DSA: the system server says with it that the device rests, one way, with nothing but the
++    // interface's token ("\0DSA").
++    static constexpr uint32_t kDsaDeviceRests = 0x00445341;
++    status_t onTransact(uint32_t code, const Parcel& data, Parcel* reply,
++                        uint32_t flags) override;
++
+     /**
+      *  This API is added for debug purposes. It clears members which hold service and callback
+      * information.
+@@ -93,6 +106,10 @@ private:
+         bool hasClients = false; // notifications sent on true -> false.
+         bool guaranteeClient = false; // forces the client check to true
+         Access::CallingContext ctx;   // process that originally registers this
++        // Whether init was asked to end it (restOnCallServices). The thread that asks takes it
++        // back when init does not.
++        std::shared_ptr<std::atomic<bool>> ending = std::make_shared<std::atomic<bool>>(false);
++        bool isEnding() const { return ending->load(); }
+ 
+         // the number of clients of the service, including servicemanager itself
+         ssize_t getNodeStrongRefCount();
+@@ -132,6 +149,13 @@ private:
+     ServiceCallbackMap mNameToRegistrationCallback;
+     ClientCallbackMap mNameToClientCallback;
+ 
++    // Ends each of kOnCallServices that nobody but servicemanager holds.
++    void restOnCallServices();
++    // Starts one of kOnCallServices.
++    void startOnCallService(const std::string& name);
++    // Those of kOnCallServices that somebody asked for while they were ending.
++    std::set<std::string> mStartOnceEnded;
++
+     std::unique_ptr<Access> mAccess;
+ };
+ 

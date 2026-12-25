@@ -143,10 +143,15 @@ LDFLAGS_vmlinux += --wrap=exit_mmap
 # Who a fault is for, for the copy of a page that it makes, in mm/own.c.
 LDFLAGS_vmlinux += --wrap=handle_mm_fault
 
-# A hash table of BPF's with a value for each processor takes memory for the elements it has, and who
-# asks for its flags is told those it was made with, in net/bpf_maps.c.
+# A hash table of BPF's takes memory for the elements it has, and who asks for its flags is told those
+# it was made with, in net/bpf_maps.c.
 ifdef CONFIG_BPF_SYSCALL
-LDFLAGS_vmlinux += --wrap=htab_percpu_map_ops --wrap=sys_bpf
+LDFLAGS_vmlinux += --wrap=htab_percpu_map_ops --wrap=htab_map_ops --wrap=sys_bpf
+endif
+
+# The counters of a firewall's rules take memory for the rules there are, in net/counters.c.
+ifdef CONFIG_NETFILTER_XTABLES
+LDFLAGS_vmlinux += --wrap=xt_percpu_counter_alloc --wrap=xt_percpu_counter_free
 endif
 
 # The trace of the graphics devices is made when its parameter is set, in kernel/drm_trace.c.
@@ -182,14 +187,16 @@ endif
 ifeq ($(CONFIG_BLK_DEV_LOOP)$(CONFIG_EROFS_FS)$(CONFIG_EXT4_FS),yyy)
 LDFLAGS_vmlinux += --wrap=get_tree_bdev --wrap=get_tree_bdev_flags --wrap=get_tree_nodev \
 		   --wrap=fs_dax_get_by_bdev --wrap=fs_put_dax
-# And one that nobody can write has no thread of its own for its writes, in fs/queue.c.
+# And one that nobody can write has no thread of its own for its writes, and all loop devices have
+# one queue, in fs/queue.c.
 LDFLAGS_vmlinux += --wrap=alloc_workqueue_noprof --wrap=destroy_workqueue
 endif
 endif
 
 # What ext4's journal wrote of its own is let go of as its commit is over, in fs/journal.c.
 ifeq ($(CONFIG_JBD2),y)
-LDFLAGS_vmlinux += --wrap=jbd2_journal_commit_transaction
+LDFLAGS_vmlinux += --wrap=jbd2_journal_commit_transaction \
+		   --wrap=jbd2_journal_get_descriptor_buffer
 endif
 
 # The tables whose size follows the memory are sized for what the kernel uses, in mm/init.c.
