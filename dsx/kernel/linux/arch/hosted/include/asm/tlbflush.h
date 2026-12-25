@@ -62,6 +62,12 @@ bool hosted_space_given(struct vm_area_struct *vma, unsigned long address);
  */
 bool hosted_space_shown(struct vm_area_struct *vma, unsigned long address);
 
+/*
+ * Whether the tables hold nothing from `start` to `end`. It is what they say at a moment, with nothing
+ * held: for whoever only chooses the better of two ways by it.
+ */
+bool hosted_space_empty(struct mm_struct *mm, unsigned long start, unsigned long end);
+
 void flush_tlb_all(void);
 void flush_tlb_mm(struct mm_struct *mm);
 void flush_tlb_page(struct vm_area_struct *vma, unsigned long address);

@@ -1050,6 +1050,55 @@ static void not_written(struct mm_struct *mm, unsigned long start, unsigned long
 	spin_unlock(&mm->context.lock);
 }
 
+/* Whether no table has an entry from `address` to `end`, or to where `next` is set to. */
+static bool empty(struct mm_struct *mm, unsigned long address, unsigned long end,
+		  unsigned long *next)
+{
+	p4d_t *p4d = p4d_offset(pgd_offset(mm, address), address);
+	pte_t *first, *pte;
+	bool none = true;
+	pmd_t table;
+	pud_t *pud;
+	pmd_t *pmd;
+
+	*next = pgd_addr_end(address, end);
+	if (p4d_none(READ_ONCE(*p4d)))
+		return true;
+	pud = pud_offset(p4d, address);
+	*next = pud_addr_end(address, end);
+	if (pud_none(READ_ONCE(*pud)))
+		return true;
+	pmd = pmd_offset(pud, address);
+	*next = pmd_addr_end(address, end);
+	table = pmdp_get_lockless(pmd);
+	if (pmd_none(table))
+		return true;
+	if (pmd_leaf(table))
+		return false;
+	first = pte_offset_map(pmd, address);
+	if (!first)
+		return true;
+	for (pte = first; none && address < *next; address += PAGE_SIZE, pte++)
+		none = pte_none(ptep_get(pte));
+	pte_unmap(first);
+	return none;
+}
+
+bool hosted_space_empty(struct mm_struct *mm, unsigned long start, unsigned long end)
+{
+	unsigned long address = max(start & PAGE_MASK, hosted_user_start);
+	unsigned long flags, next;
+	bool none = true;
+
+	for (end = min(end, TASK_SIZE); none && address < end; address = next) {
+		/* As whoever looks at a program's tables without a lock: none is freed meanwhile. */
+		local_irq_save(flags);
+		none = empty(mm, address, end, &next);
+		local_irq_restore(flags);
+	}
+	return none;
+}
+
 /*
  * A fork has taken from the tables of `mm` the right to write every page that is its child's too
  * now. That is all it changed there, so that is all the host hears: a range at a time, however many
