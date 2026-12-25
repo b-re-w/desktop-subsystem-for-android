@@ -227,6 +227,15 @@ impl KernelOrders {
         self.give(Order::LetGo)
     }
 
+    /// The user opened `app`: the kernel's process makes the app's process while Android hears of it.
+    /// An order is one line, so `app` is refused when it is no name of an app's.
+    pub fn opens(&self, app: &str) -> Result<(), String> {
+        if app.is_empty() || app.contains(|it: char| it.is_control() || it.is_whitespace()) {
+            return Err("that is no name of an app's".to_owned());
+        }
+        self.give(Order::Opens(Some(app.to_owned())))
+    }
+
     /// Has Android work as `performance` says, by the priority the host gives its processes.
     pub fn perform(&self, performance: Performance) -> Result<(), String> {
         self.give(Order::Work(match performance {
@@ -447,6 +456,11 @@ mod tests {
         orders.clone().thaw().unwrap();
         orders.let_go().unwrap();
         orders.perform(Performance::Efficient).unwrap();
+        orders.opens("com.example.app").unwrap();
+        assert!(
+            orders.opens("app\nend").is_err(),
+            "that would be two orders"
+        );
         let written = String::from_utf8(input.0.lock().unwrap().clone()).unwrap();
         let read: Vec<_> = written.lines().map(Order::parse).collect();
         assert_eq!(
@@ -455,7 +469,8 @@ mod tests {
                 Some(Order::Rest),
                 Some(Order::GoOn),
                 Some(Order::LetGo),
-                Some(Order::Work(Speed::Frugal))
+                Some(Order::Work(Speed::Frugal)),
+                Some(Order::Opens(Some("com.example.app".to_owned())))
             ]
         );
         assert!(orders.end());

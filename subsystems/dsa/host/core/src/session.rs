@@ -714,6 +714,11 @@ pub trait GuestLauncher: Send + 'static {
     /// back what it keeps for what ended. It returns before they did.
     /// The session calls it once for each time the screen goes off so.
     fn let_go_of_unused(&mut self);
+
+    /// The user opened the app `package`, and the running guest was just told so. A launcher that
+    /// makes a process of the host for each of the guest's begins the app's now, if none of it runs:
+    /// Android needs a while until it asks for one. It returns before that is done.
+    fn app_opens(&mut self, package: &str);
 }
 
 /// Checks a new control channel connection before the session trusts it.
@@ -893,8 +898,8 @@ enum Command {
     Stop,
     Send(Vec<u8>, Sender<Result<(), SessionError>>),
     /// Something that opens an app: the guest's screen comes on first, so the app opens on a
-    /// screen that is on, as for a notification's click.
-    Open(Vec<u8>, Sender<Result<(), SessionError>>),
+    /// screen that is on, as for a notification's click. The text is the app's package.
+    Open(Vec<u8>, String, Sender<Result<(), SessionError>>),
     Shutdown,
     /// Whether any task window is shown.
     WindowsShown(bool),
@@ -4602,10 +4607,10 @@ impl Session {
             TaskRequest::AnswerKeys { .. } => return Ok(()),
         };
         let frame = dsa_protocol::encode(&control::Envelope { body: Some(body) });
-        if launched.is_some() {
+        if let Some(package) = &launched {
             let (reply_tx, reply_rx) = mpsc::channel();
             self.commands
-                .send(Command::Open(frame, reply_tx))
+                .send(Command::Open(frame, package.clone(), reply_tx))
                 .map_err(|_| SessionError::Gone)?;
             reply_rx.recv().map_err(|_| SessionError::Gone)??;
         } else {
@@ -6465,7 +6470,7 @@ impl Worker {
     fn handle_not_running(&mut self, command: Command) {
         match command {
             Command::Send(_, reply)
-            | Command::Open(_, reply)
+            | Command::Open(_, _, reply)
             | Command::Freeze(reply)
             | Command::Notification(_, reply)
             | Command::Background(_, reply) => {
@@ -6584,7 +6589,7 @@ impl Worker {
                 self.stop(StopReason::Requested);
                 false
             }
-            Command::Open(frame, reply) => {
+            Command::Open(frame, package, reply) => {
                 // The app opens on a screen that is on: the guest leaves Doze (or thaws) before
                 // the launch, which it reads after the screen's word on the same channel. The
                 // screen stays on for the doze delay while the app's window comes.
@@ -6605,6 +6610,9 @@ impl Worker {
                     }
                     _ => Err(SessionError::NotActive(state)),
                 };
+                if result.is_ok() {
+                    self.launcher.app_opens(&package);
+                }
                 let _ = reply.send(result);
                 self.running()
             }
@@ -7118,9 +7126,10 @@ impl Worker {
                     return Err(SessionError::NotActive(self.state()));
                 }
                 self.send_body(Body::LaunchApp(control::LaunchApp {
-                    package_name: package,
+                    package_name: package.clone(),
                     new_window: false,
                 }));
+                self.launcher.app_opens(&package);
             }
             native_abi::Notice::NeedsErase
             | native_abi::Notice::Failed
@@ -9059,7 +9068,7 @@ impl Worker {
         match command {
             Command::Start(_) => true,
             Command::Send(_, reply)
-            | Command::Open(_, reply)
+            | Command::Open(_, _, reply)
             | Command::Freeze(reply)
             | Command::Notification(_, reply)
             | Command::Background(_, reply) => {

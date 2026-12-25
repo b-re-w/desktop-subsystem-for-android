@@ -792,6 +792,13 @@ impl GuestLauncher for KernelLauncher {
         }
     }
 
+    fn app_opens(&mut self, package: &str) {
+        // The app starts without it too, a little later.
+        if let Err(why) = self.orders.opens(package) {
+            eprintln!("Android's kernel was not told that {package} opens: {why}");
+        }
+    }
+
     #[cfg(target_os = "macos")]
     fn watch_disk_volume(&mut self, changed: dsa_host_core::host_volume::VolumeChanged) {
         let Some(running) = &mut self.running else {
