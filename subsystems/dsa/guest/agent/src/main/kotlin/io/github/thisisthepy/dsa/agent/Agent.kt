@@ -125,6 +125,7 @@ import io.github.thisisthepy.dsa.agent.windowing.WindowingControl
 import io.github.thisisthepy.dsa.agent.backup.BackupManagerPort
 import io.github.thisisthepy.dsa.agent.backup.BackupRuns
 import io.github.thisisthepy.dsa.agent.backup.HostBackup
+import io.github.thisisthepy.dsa.agent.channel.AnyThreadSend
 import io.github.thisisthepy.dsa.agent.channel.HostCalls
 import io.github.thisisthepy.dsa.agent.passkeys.HostPasskeys
 import io.github.thisisthepy.dsa.control.v1.AgentConnected
@@ -561,7 +562,15 @@ class Agent(
      * The backup transport's and the credential provider's requests to the host, which they
      * make on Android's binder threads and wait for ([HostCalls]).
      */
-    private val hostCalls = HostCalls(::sendFromAnyThread, log)
+    private val hostCalls = HostCalls(
+        AnyThreadSend(
+            onAgentThread = { Thread.currentThread() === agentThread },
+            post = { work -> scheduler.post(work) },
+            sendNow = { frame -> channel.send(frame) },
+            waitMillis = SEND_WAIT_MILLIS,
+        )::send,
+        log,
+    )
 
     /** The required package verifier's side of the agent: every install asks the host. */
     private val installVerification = io.github.thisisthepy.dsa.agent.install.InstallVerification(
@@ -1619,22 +1628,6 @@ class Agent(
      */
     fun share(drag: GuestDrag, title: String, packageName: String, appLabel: String) {
         dragOut.share(drag, title, packageName, appLabel) { channel.connected }
-    }
-
-    /**
-     * Sends a frame from any thread: on the agent's thread at once, from another through the
-     * scheduler, waiting for it to go. False when it did not go.
-     */
-    private fun sendFromAnyThread(frame: ByteArray): Boolean {
-        if (Thread.currentThread() === agentThread) return channel.send(frame)
-        val sent = java.util.concurrent.ArrayBlockingQueue<Boolean>(1)
-        scheduler.post { sent.offer(channel.send(frame)) }
-        return try {
-            sent.poll(SEND_WAIT_MILLIS, java.util.concurrent.TimeUnit.MILLISECONDS) ?: false
-        } catch (e: InterruptedException) {
-            Thread.currentThread().interrupt()
-            false
-        }
     }
 
     /** Reports the guest's memory if the frame asks for it. False for any other frame. */
