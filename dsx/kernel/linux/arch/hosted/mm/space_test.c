@@ -5,6 +5,8 @@
  * A flush of a part of an address space tells the host of what changed there, and not again of every page
  * the tables hold. What did change is told of whatever the host knew: a page that may not be written any
  * more, one that is somewhere else, and one whose entry was written with what it said before.
+ *
+ * Memory that nobody touched, or whose pages all went, is empty, and is not with a single page at its end.
  */
 
 #include <linux/init.h>
@@ -77,6 +79,13 @@ static const char *__init told(struct mm_struct *mm)
 	if (IS_ENABLED(CONFIG_TRANSPARENT_HUGEPAGE) &&
 	    do_madvise(mm, AT, PAGES * PAGE_SIZE, MADV_NOHUGEPAGE))
 		return "huge pages could not be turned off";
+	if (!hosted_space_empty(mm, AT, END) || !hosted_space_empty(mm, 0, TASK_SIZE))
+		return "memory that nobody touched is not empty";
+	if (put_user(1UL, (unsigned long __user *)(END - PAGE_SIZE)))
+		return "a page could not be written";
+	if (hosted_space_empty(mm, AT, END) || hosted_space_empty(mm, 0, TASK_SIZE) ||
+	    !hosted_space_empty(mm, AT, END - PAGE_SIZE) || !hosted_space_empty(mm, END, TASK_SIZE))
+		return "memory with one page is taken for empty, or that beside it is not";
 	for (at = AT; at < END; at += PAGE_SIZE)
 		if (put_user(at, (unsigned long __user *)at))
 			return "a page could not be written";
@@ -103,6 +112,8 @@ static const char *__init told(struct mm_struct *mm)
 	/* Pages that are not there any more are no pages the host is told of, or knows. */
 	if (do_madvise(mm, AT, 8 * PAGE_SIZE, MADV_DONTNEED))
 		return "the pages were not let go of";
+	if (!hosted_space_empty(mm, AT, AT + 8 * PAGE_SIZE) || hosted_space_empty(mm, AT, END))
+		return "pages that went are there, or those that stayed are not";
 	mmap_read_lock(mm);
 	said(why, 0, 0);
 	flush_tlb_range(vma_lookup(mm, AT), AT, END);

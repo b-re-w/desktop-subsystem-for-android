@@ -1053,6 +1053,9 @@ mod tests {
     thread_local! {
         static MEANWHILE: RefCell<Option<Meanwhile>> = const { RefCell::new(None) };
         static MADE: Cell<u32> = const { Cell::new(0) };
+        /// The most processors of a partition, and whether the host refuses to make one.
+        static MOST: Cell<u32> = const { Cell::new(1) };
+        static REFUSES: Cell<bool> = const { Cell::new(false) };
         /// How often the computer slept, and how often a processor's counter was looked at.
         static SLEPT: Cell<u32> = const { Cell::new(0) };
         static CLOCKS: Cell<u32> = const { Cell::new(0) };
@@ -1079,7 +1082,7 @@ mod tests {
             true
         }
         fn most() -> u32 {
-            1
+            MOST.get()
         }
         fn new(_: SyscallTrap) -> Result<Self, Error> {
             MADE.set(MADE.get() + 1);
@@ -1098,7 +1101,13 @@ mod tests {
             TAKEN_UP.with_borrow_mut(|calls| calls.push((ranges.to_vec(), write)));
         }
         fn make(&self, _: u32) -> Result<(), Error> {
-            Ok(())
+            match REFUSES.get() {
+                true => Err(Error {
+                    call: "making a processor",
+                    code: 0x8007_05AAu32 as i32,
+                }),
+                false => Ok(()),
+            }
         }
         fn unmake(&self, _: u32) -> Result<(), Error> {
             Ok(())
@@ -1187,6 +1196,26 @@ mod tests {
         made.release(memory).unwrap();
         made.settle().unwrap();
         assert!(TAKEN_UP.take().is_empty(), "nothing new, and nothing gone");
+    }
+
+    /// Threads that run one after another at once have a processor each, unless the host has nothing
+    /// left for one more: then they share, and the process goes on.
+    #[test]
+    fn nfr5_a_thread_that_the_host_makes_no_processor_for_shares_one() {
+        MOST.set(3);
+        let (compartment, _page) = with_a_page::<false>();
+        let mut threads = [(); 3].map(|()| compartment.thread().unwrap());
+        REFUSES.set(true);
+        assert!(threads[0].run().is_err(), "there is none to share");
+        REFUSES.set(false);
+        threads[0].run().unwrap();
+        REFUSES.set(true);
+        for _ in 0..3 {
+            for thread in &mut threads {
+                thread.run().unwrap();
+            }
+        }
+        assert_eq!(compartment.processors(), 1);
     }
 
     /// A thread that begins to run need not wait for one that runs already. Whoever took something

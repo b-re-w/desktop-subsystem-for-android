@@ -404,6 +404,41 @@ fn nfr1_words_are_read_only_from_pages_of_its_own_that_may_be_read() {
     }
 }
 
+/// A page that is there to be read, and one among pages that others have too, are told from a new one.
+#[test]
+fn x_fr33_a_write_to_a_page_that_others_have_is_told_from_one_to_a_new_page() {
+    const BLOCK: u64 = 16 * PAGE;
+    let (_pool, mut space, code) = space();
+    let at = AT + BLOCK - AT % BLOCK;
+    let of_pool = Change::Map {
+        guest: at + BLOCK + 3 * PAGE,
+        pages: 1,
+        at: 9 * PAGE,
+        access: Access::READ,
+    };
+    assert!(!space.shared_around(at));
+    space
+        .apply(
+            &code,
+            [
+                own(at, 1, 5, Access::READ),
+                own(at + PAGE, 1, 6, Access::READ_WRITE),
+                of_pool,
+            ],
+        )
+        .unwrap();
+    // It is to be a copy. Beside it is nothing but the process's own.
+    assert!(space.shared_around(at + 8));
+    assert!(!space.shared_around(at + 2 * PAGE));
+    // All of the pages around the one that others have, and none behind them.
+    for page in [0, 3, 15] {
+        assert!(space.shared_around(at + BLOCK + page * PAGE), "{page}");
+    }
+    assert!(!space.shared_around(at + 2 * BLOCK));
+    // No address of a program's, which a program may touch all the same.
+    assert!(!space.shared_around(u64::MAX));
+}
+
 /// The process copies a page of its own among the changes: the copy has what the page held then,
 /// whatever becomes of the page after, and no thread that could still write to either is left to.
 #[test]

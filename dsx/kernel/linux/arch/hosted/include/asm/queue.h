@@ -37,6 +37,8 @@ struct hosted_queue {
 /* They are the process's own, at this place of its own memory, in pages. */
 #define HOSTED_CHANGE_OWN	(1UL << 10)
 #define HOSTED_CHANGE_SLOT	32
+/* What is there is not written any more. */
+#define HOSTED_CHANGE_READ_ONLY	(1UL << 16)
 
 struct mm_struct;
 
@@ -48,12 +50,22 @@ struct mm_struct;
  */
 unsigned long hosted_queue_own(struct mm_struct *mm, unsigned long guest, unsigned long pages,
 			       unsigned long at, unsigned int access);
+/*
+ * In the compartment of `mm`: has its process write nothing in the `pages` pages from `guest` any more.
+ * False when the host is to be told. With mm->context.lock held.
+ */
+bool hosted_queue_read_only(struct mm_struct *mm, unsigned long guest, unsigned long pages);
 #else
 static inline unsigned long hosted_queue_own(struct mm_struct *mm, unsigned long guest,
 					     unsigned long pages, unsigned long at,
 					     unsigned int access)
 {
 	return 0;
+}
+static inline bool hosted_queue_read_only(struct mm_struct *mm, unsigned long guest,
+					  unsigned long pages)
+{
+	return false;
 }
 #endif
 

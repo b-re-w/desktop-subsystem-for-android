@@ -109,6 +109,9 @@ pub enum Exit {
     /// is at its own code again, and what the kernel wants changed in the process's memory for that
     /// is to be there before it is run.
     Touched,
+    /// The same at the end of a call that changed the process's memory: the thread is at its own code,
+    /// and the changes that the kernel queued are to hold before it is run.
+    Changed,
     /// The compartment cannot run any further, for a reason the host's hypervisor gives as its
     /// own code: the processor's state is not one it can run, or the code did something a
     /// compartment has no answer to.
@@ -487,6 +490,7 @@ impl Compartment {
             stop_owed: false,
             debug_status: 0,
             slot: None,
+            stands: Default::default(),
             #[cfg(feature = "counts")]
             repeats: Default::default(),
         };
@@ -543,6 +547,9 @@ pub struct Thread<'a> {
     // Its slot, once its calls go to the kernel's code in the compartment. The page it is in lives
     // as long as the compartment, and code in the compartment writes to it too.
     slot: Option<*mut Slot>,
+    // Where its own code left it last and with which flags, as the hypervisor said it with the exit,
+    // until something changes its registers: to ask for them costs a call of the hypervisor's.
+    stands: std::cell::Cell<Option<(u64, u64)>>,
     // What the instruction of its last touch repeats: see [`Thread::left_to_repeat`].
     #[cfg(feature = "counts")]
     repeats: std::cell::Cell<Option<Repeats>>,
@@ -687,29 +694,30 @@ impl Thread<'_> {
     /// registers, the `address` and the error `code` of a fault, and the bases of FS and GS of the
     /// thread's own code. `None` when the thread stands on the way in or out, which only it can go.
     pub fn left_words(&self, address: u64, code: u32) -> Result<Option<[u64; LEFT_WORDS]>, Error> {
+        const OWN: usize = x86_64::FRAME_RFLAGS + 1;
         let mut words = [0; LEFT_WORDS];
-        let registers = self.kernel_registers()?;
+        // One call of the hypervisor's for them all: every call that leaves in the middle comes here.
+        let mut wanted = x86_64::FRAME[..OWN].to_vec();
+        wanted.extend([Reg::FsBase, Reg::KernelGsBase]);
+        let registers = self.get(&wanted)?;
         if registers[x86_64::FRAME_RIP] >= x86_64::RING0_BASE {
             return Ok(None);
         }
         if let Some(slot) = self.slot {
-            // What it was at is the kernel's process's from here on, a touch too.
+            // What it was at is the kernel's process's from here on, a touch too, and so is what a call
+            // changed.
             // SAFETY: the slot is there as long as the compartment, and the code does not run.
             unsafe {
                 let asked = &raw mut (*slot).asked;
-                asked.write_volatile(asked.read_volatile() & !door::ASKED_TOUCH);
+                let over = door::ASKED_TOUCH | door::ASKED_CHANGES;
+                asked.write_volatile(asked.read_volatile() & !over);
             }
         }
-        words[..registers.len()].copy_from_slice(&registers);
-        (words[18], words[19]) = (address, code.into());
-        words[20..].copy_from_slice(&self.own_bases()?);
+        words[..OWN].copy_from_slice(&registers[..OWN]);
+        (words[OWN], words[OWN + 1]) = (address, code.into());
+        // The bases that the thread's own code has, while it is in the kernel's.
+        words[OWN + 2..].copy_from_slice(&registers[OWN..]);
         Ok(Some(words))
-    }
-
-    /// The bases of FS and GS that the thread's own code has, while it is in the kernel's.
-    pub fn own_bases(&self) -> Result<[u64; 2], Error> {
-        let bases = self.get(&[Reg::FsBase, Reg::KernelGsBase])?;
-        Ok([bases[0], bases[1]])
     }
 
     /// As [`Thread::run`], for a thread whose calls go to the kernel's code in the compartment.
@@ -736,7 +744,8 @@ impl Thread<'_> {
                     // A stop has the kernel's process look at everything, also at the touch.
                     match took() {
                         0 => {}
-                        door::ASKED_TOUCH => return Ok(Exit::Touched),
+                        door::ASKED_CHANGES => return Ok(Exit::Changed),
+                        asked if asked & door::ASKED_STOP == 0 => return Ok(Exit::Touched),
                         _ => return Ok(Exit::Stopped),
                     }
                 }
@@ -744,25 +753,36 @@ impl Thread<'_> {
                     self.stop_owed = took_stop();
                     return Ok(Exit::Outside);
                 }
-                Left::Stopped { at } => {
+                Left::Stopped { at, flags } => {
                     let table = self.get(&[Reg::Cr3])?[0];
                     if at < x86_64::RING0_BASE && table != inside::TOP {
+                        self.stands.set(Some((at, flags)));
                         return Ok(Exit::Stopped);
                     }
                     if at == way.last {
                         // What `sysretq` would have done.
                         let frame = self.get(&[Reg::Rcx, Reg::R11])?;
-                        self.set(&[
+                        let place = [
                             (Reg::Rip, Value::Word(frame[0])),
                             (Reg::Rflags, Value::Word(frame[1])),
-                        ])?;
-                        self.to_user_segments()?;
+                        ];
+                        let registers: Vec<_> =
+                            place.into_iter().chain(self.user_segments()).collect();
+                        self.set(&registers)?;
                         return Ok(Exit::Stopped);
                     }
                     if at == way.last_whole {
                         // What `iretq` would have done.
-                        self.go_on_as(slot)?;
-                        self.to_user_segments()?;
+                        let place = Self::own_place(slot).into_iter();
+                        let registers: Vec<_> = place.chain(self.user_segments()).collect();
+                        self.set(&registers)?;
+                        return Ok(Exit::Stopped);
+                    }
+                    if at == way.parting {
+                        // The `hlt` would have had this done. The stop has the kernel's process look
+                        // at everything, also at what the way back was asked for.
+                        self.finish_leaving(slot)?;
+                        took();
                         return Ok(Exit::Stopped);
                     }
                     if at < x86_64::RING0_BASE {
@@ -837,12 +857,18 @@ impl Thread<'_> {
         let Some(slot) = self.slot else {
             return Ok(false);
         };
-        let was = self.get(&[Reg::Rip, Reg::Rflags, Reg::Rsp])?;
+        // The first instructions of ring 0 put the stack pointer there themselves.
+        let (ip, flags) = match self.stands.take() {
+            Some(stands) => stands,
+            None => {
+                let was = self.get(&[Reg::Rip, Reg::Rflags])?;
+                (was[0], was[1])
+            }
+        };
         // SAFETY: the slot is there as long as the compartment, and the thread's code does not run.
         unsafe {
-            (&raw mut (*slot).ip).write_volatile(was[0]);
-            (&raw mut (*slot).flags).write_volatile(was[1]);
-            (&raw mut (*slot).sp).write_volatile(was[2]);
+            (&raw mut (*slot).ip).write_volatile(ip);
+            (&raw mut (*slot).flags).write_volatile(flags);
             (&raw mut (*slot).address).write_volatile(address);
             (&raw mut (*slot).code).write_volatile(code);
             // A stop may be owed from work that the kernel's process took over, and stays owed.
@@ -860,36 +886,33 @@ impl Thread<'_> {
 
     /// Takes the thread back to its own code as the way out of the kernel's left it in its slot.
     fn finish_leaving(&mut self, slot: *mut Slot) -> Result<(), Error> {
-        let own = self.get(&[Reg::KernelGsBase])?[0];
-        self.go_on_as(slot)?;
-        self.set(&[
-            (Reg::Cr3, Value::Word(x86_64::TOP_TABLE)),
-            (Reg::GsBase, Value::Word(own)),
-            (Reg::KernelGsBase, Value::Word(self.slot_address())),
-        ])?;
-        self.to_user_segments()
+        // One call of the hypervisor's for them all: each has a cost of its own, and a program's
+        // first touch of every new page ends here. GS is the thread's own again by then.
+        let mut registers = vec![(Reg::Cr3, Value::Word(x86_64::TOP_TABLE))];
+        registers.extend(Self::own_place(slot));
+        registers.extend(self.user_segments());
+        self.set(&registers)
     }
 
-    /// Has the thread where its slot says, with the flags and the stack that are there.
-    fn go_on_as(&self, slot: *mut Slot) -> Result<(), Error> {
+    /// Where the thread's slot says that its own code goes on, with the flags and the stack that are
+    /// there.
+    fn own_place(slot: *mut Slot) -> [(Reg, Value); 3] {
         // SAFETY: the slot is there as long as the compartment, and the code does not run.
         let slot = unsafe { slot.read_volatile() };
         // The code in the compartment may have written it since.
         let flags = slot.flags & door::USER_FLAGS | door::FLAGS_FIXED;
-        self.set(&[
+        [
             (Reg::Rip, Value::Word(slot.ip)),
             (Reg::Rflags, Value::Word(flags)),
             (Reg::Rsp, Value::Word(slot.sp)),
-        ])
+        ]
     }
 
-    /// Has the thread in ring 3.
-    fn to_user_segments(&self) -> Result<(), Error> {
-        let segments: Vec<_> = x86_64::user_start(0, 0, self.trap.enters(), self.features)
+    /// What has the thread in ring 3.
+    fn user_segments(&self) -> impl Iterator<Item = (Reg, Value)> {
+        x86_64::user_start(0, 0, self.trap.enters(), self.features)
             .into_iter()
             .filter(|(register, _)| matches!(register, Reg::Cs | Reg::Ss))
-            .collect();
-        self.set(&segments)
     }
 
     /// The code asked its kernel for the time. A program does that while the processor says nothing
@@ -923,6 +946,7 @@ impl Thread<'_> {
             return Ok(Exit::Stopped);
         }
         self.in_target = false;
+        self.stands.set(None);
         if let Some(slot) = self.slot {
             return self.run_inside(slot);
         }
@@ -963,12 +987,15 @@ impl Thread<'_> {
             // code was doing.
             Left::Exception {
                 vector: 14,
+                at,
+                flags,
                 code,
                 address,
                 #[cfg(feature = "counts")]
                 instruction,
                 ..
             } => {
+                self.stands.set(Some((at, flags)));
                 #[cfg(feature = "counts")]
                 self.repeats.set(repeats(instruction));
                 Ok(Exit::Memory {
@@ -1002,11 +1029,11 @@ impl Thread<'_> {
                 Ok(Exit::Fault { vector: 1 })
             }
             Left::Exception { vector, .. } => Ok(Exit::Fault { vector }),
-            Left::Stopped { at } if self.trap.enters() && at == x86_64::SYSCALL_RETURN => {
+            Left::Stopped { at, .. } if self.trap.enters() && at == x86_64::SYSCALL_RETURN => {
                 self.in_target = true;
                 Ok(Exit::Stopped)
             }
-            Left::Stopped { at } if self.trap.enters() && at == x86_64::SYSCALL_ENTRY => {
+            Left::Stopped { at, .. } if self.trap.enters() && at == x86_64::SYSCALL_ENTRY => {
                 // What the `hlt` would have done: the thread stands behind it.
                 self.set(&[(Reg::Rip, Value::Word(x86_64::SYSCALL_RETURN))])?;
                 self.in_target = true;
@@ -1061,6 +1088,7 @@ impl Thread<'_> {
 
     /// Sets each register to its value.
     pub fn set(&self, registers: &[(Reg, Value)]) -> Result<(), Error> {
+        self.stands.set(None);
         self.host.set(registers)
     }
 
