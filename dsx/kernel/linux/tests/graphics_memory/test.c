@@ -3,7 +3,7 @@
  * The hosted kernel's graphics memory device (arch/hosted/net/graphics_memory.c) while the
  * renderer comes and goes: the driver's own code, over kernel.h, with a renderer the test plays.
  *
- * graphics_memory.c is included by test.sh's copy of it, which has none of its #include lines.
+ * graphics_memory.c is included by prepare.sh's copy of it, which has none of its #include lines.
  */
 
 #include "kernel.h"
