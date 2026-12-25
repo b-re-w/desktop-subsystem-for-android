@@ -2200,9 +2200,13 @@ static int data_writepages_once(struct address_space *mapping, struct writeback_
 		error = checkpoint_gather(FS(inode->i_sb)->checkpoint, inode->i_ino, host, pos,
 					  PAGE_SIZE, true) ?:
 			data_write_pages(inode, host, pos, bytes, 1);
-		if (error == CHECKPOINT_FIRST)
+		/*
+		 * A volume of the host that is full now may have room later, as others write to it too. The page
+		 * stays to be written then, and a sync says until then that it is not.
+		 */
+		if (error == CHECKPOINT_FIRST || error == -ENOSPC)
 			folio_redirty_for_writepage(wbc, folio);
-		else if (error)
+		if (error && error != CHECKPOINT_FIRST)
 			mapping_set_error(mapping, error);
 		folio_end_writeback(folio);
 	}

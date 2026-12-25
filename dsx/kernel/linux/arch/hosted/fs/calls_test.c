@@ -6,7 +6,8 @@
  *
  * A program writes one digit to /proc/hosted_data_calls. What is asked from then on is counted for
  * that part, and anything else that it writes ends that. In the parts 2 and 3 a file that was cut and grows
- * again waits for ext4's journal first (data_test_waits()). Read, the file has a line for each part:
+ * again waits for ext4's journal first (data_test_waits()). After an "n" no write to a file of /data finds
+ * room on the host's volume, until the program writes anything else. Read, the file has a line for each part:
  *
  *   0: commits 12 of 60 blocks 9000 us, disk: write 70 of 300 KiB 4000 us (300), files: open 3 60 us (30)
  *
@@ -54,6 +55,8 @@ static struct part {
 
 /* The part that is counted, or a negative number. */
 static int counting = -1;
+/* The host's volume is said to be full. */
+static bool full;
 static const struct hosted_host *real;
 static struct hosted_host counter;
 /* The first number that the host gave a file since programs run. */
@@ -130,6 +133,8 @@ static long count_read(unsigned long open, unsigned long at, char *bytes, unsign
 
 static long count_write(unsigned long open, unsigned long at, const char *bytes, unsigned long length)
 {
+	if (READ_ONCE(full) && open >= READ_ONCE(first_file))
+		return -ENOSPC;
 	return COUNTED(WRITE_IT, open, length, file_write(open, at, bytes, length));
 }
 
@@ -216,6 +221,7 @@ static ssize_t calls_write(struct file *file, const char __user *from, size_t le
 
 	if (!length || get_user(digit, from))
 		return -EFAULT;
+	WRITE_ONCE(full, digit == 'n');
 	WRITE_ONCE(counting, digit >= '0' && digit < '0' + PARTS ? digit - '0' : -1);
 	return length;
 }

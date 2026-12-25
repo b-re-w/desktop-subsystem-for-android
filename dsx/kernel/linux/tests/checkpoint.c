@@ -1610,6 +1610,58 @@ static void run_renames(void)
 	say("\n");
 }
 
+/* `length` bytes of `file` in memory, the first of which was read there. */
+static char *map_file(long file, word length)
+{
+	char *pages = (char *)MUST(call(MMAP, 0, (long)length, 3, 1, file, 0));
+
+	(void)*(volatile char *)pages;
+	return pages;
+}
+
+/* -------- a page that finds no room on the host's volume -------- */
+
+static void tell_calls(long calls, const char *what)
+{
+	CHECK(call(WRITE, calls, (long)what, 1, 0, 0, 0) == 1);
+}
+
+/*
+ * nfr9_a_page_that_found_no_room_is_written_when_there_is: what a program wrote in memory while the host's
+ * volume had room is to be written when it has none. A sync says so, and nothing is lost: it is written
+ * once there is room again, also when the program had the file in memory no more by then.
+ */
+static void run_no_room(void)
+{
+	long calls = open_file(CALLS, READ_WRITE), file;
+	word unmapped;
+	char *pages;
+
+	if (calls == -ENOENT)
+		return;
+	MUST(calls);
+	for (unmapped = 0; unmapped < 2; unmapped++) {
+		make_old(AGAIN);
+		file = MUST(open_file(AGAIN, READ_WRITE));
+		pages = map_file(file, OLD_SIZE);
+		memset(pages, CHANGED, OLD_SIZE);
+		tell_calls(calls, "n");
+		if (unmapped)
+			MUST(call(MUNMAP, (long)pages, OLD_SIZE, 0, 0, 0, 0));
+		CHECK(call(FSYNC, file, 0, 0, 0, 0, 0) == -ENOSPC);
+		CHECK(all_changed(file, 0));
+		tell_calls(calls, "-");
+		MUST(call(FSYNC, file, 0, 0, 0, 0, 0));
+		if (!unmapped)
+			MUST(call(MUNMAP, (long)pages, OLD_SIZE, 0, 0, 0, 0));
+		close_file(file);
+		CHECK(is_changed(AGAIN, OLD_SIZE));
+		MUST(remove(AGAIN));
+	}
+	close_file(calls);
+	say("init: what found no room on the host's volume was written once there was some\n");
+}
+
 /* -------- what the kernel still had as the host ended it -------- */
 
 /*
@@ -1621,15 +1673,6 @@ static const char *const longer[LONGER] = {
 	"/data/cp-longer-msync", "/data/cp-longer-sync", "/data/cp-longer-length", "/data/cp-longer-room",
 };
 #define LONGER_FIRST 100
-
-/* `length` bytes of `file` in memory, the first of which was read there. */
-static char *map_file(long file, word length)
-{
-	char *pages = (char *)MUST(call(MMAP, 0, (long)length, 3, 1, file, 0));
-
-	(void)*(volatile char *)pages;
-	return pages;
-}
 
 static void leave_longer(word how)
 {
@@ -1820,6 +1863,7 @@ void begin(word *start)
 	}
 	run_rewrites();
 	run_renames();
+	run_no_room();
 	MUST(call(MKNODAT, AT_CWD, (long)"/cp-disk", DISK, DATA_DISK, 0, 0));
 	MUST(call(MKNODAT, AT_CWD, (long)"/cp-control", DEVICE, DM_CONTROL, 0, 0));
 	MUST(call(MKDIRAT, AT_CWD, (long)"/cp-sys", 0755, 0, 0, 0));
