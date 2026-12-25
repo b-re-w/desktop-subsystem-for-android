@@ -115,6 +115,9 @@ LDFLAGS_vmlinux += --wrap=iov_iter_get_pages2 --wrap=iov_iter_get_pages_alloc2
 # memory: its copy of a page of a file, or one userfaultfd brings it. In mm/own.c.
 LDFLAGS_vmlinux += --wrap=folio_add_new_anon_rmap
 
+# Who a fault is for, for the copy of a page that it makes, in mm/own.c.
+LDFLAGS_vmlinux += --wrap=handle_mm_fault
+
 # A hash table of BPF's with a value for each processor takes memory for the elements it has, and who
 # asks for its flags is told those it was made with, in net/bpf_maps.c.
 ifdef CONFIG_BPF_SYSCALL

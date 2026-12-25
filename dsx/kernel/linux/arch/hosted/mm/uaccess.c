@@ -242,14 +242,27 @@ void hosted_copy_for_other(void *to, const void *from, unsigned long count, bool
 		memset(to, 0, count);
 }
 
-/* What copy_mc_to_kernel() says: how many of the bytes, which are of one page, could not be read. */
-unsigned long hosted_copy_mc(void *to, const void *from, size_t count)
+/* Copies in the kernel's memory, and says how many of the bytes could not be read. */
+static unsigned long copied_here(void *to, const void *from, size_t count)
 {
 	hosted_page_here(from);
 	/* A page is copied whole. The caller may hold its lock, so it is not filled again here. */
 	if (hosted_page_lost(from))
 		return count != PAGE_SIZE || hosted_data_copy(to, from) ? count : 0;
 	return hosted_try_copy(to, from, count) ? count : 0;
+}
+
+/* What copy_mc_to_kernel() says: how many of the bytes, which are of one page, could not be read. */
+unsigned long hosted_copy_mc(void *to, const void *from, size_t count)
+{
+	bool whole = count == PAGE_SIZE;
+	unsigned long left = 0;
+
+	if (!whole || !hosted_page_copied(to, from))
+		left = copied_here(to, from, count);
+	if (whole)
+		hosted_page_copied_from(from);
+	return left;
 }
 
 /*

@@ -6,12 +6,12 @@
  * computer counts it as that process's and has it back as soon as it is free. The kernel hands
  * out, maps and frees such a page as any other, and the bytes stay where they are when it can:
  * its copies from and to a process (uaccess.c) are done by the host in that process's memory,
- * and a copy that a process gets of a page it writes to (copy_user_highpage) is put there.
+ * and a copy that a process gets of a page it writes to (hosted_page_copied()) is put there.
  * Where the kernel itself touches the bytes it has them brought into its memory first, and
  * they stay there: a page it takes hold of to read or write later (flush_anon_page). A copy of
- * a whole page that the kernel moves (copy_page) stays in the process's memory, and so does a
- * copy for a process that does not run (the child of a fork), which the host keeps for the
- * process until it starts when it has none yet. An atomic operation on a word of a process
+ * a whole page that the kernel moves stays in the process's memory, and so does a copy for
+ * another process than the one that runs, which the host keeps for the process until it starts
+ * when it has none yet. An atomic operation on a word of a process
  * (futexes) is done by the process's waiting thread, where the word is (uaccess.c), and so is
  * reading or writing another process's memory. A page the kernel pinned to use for longer
  * (process_vm_readv, a disk's transfer straight to a program, io_uring's buffers) goes back into
@@ -541,39 +541,73 @@ int hosted_space_held(void)
 }
 
 /*
- * A process wrote to a page it shares, or one it may only read, and gets a copy of its own. The
- * host puts the copy into that process's memory, where the process's own pages are, so the
- * kernel does not touch it: it would count twice and stay in the kernel's memory after the
- * process is gone. A copy for another process than the one that runs (as when a process forks)
- * is the kernel's to make.
+ * Who a page is copied for is known here and not where it is copied: the kernel copies with
+ * copy_mc_to_kernel() (hosted_copy_mc()), which is told of two addresses and nothing else. The
+ * linker sends every caller here (--wrap in the Makefile).
  */
-static void copy_for(struct page *to, struct page *from, struct vm_area_struct *vma)
-{
-	unsigned long thread = current->thread.guest;
-	unsigned long at = page_to_pfn(to) << PAGE_SHIFT;
-	unsigned long space = vma->vm_mm->context.space;
+vm_fault_t __real_handle_mm_fault(struct vm_area_struct *vma, unsigned long address,
+				  unsigned int flags, struct pt_regs *regs);
+vm_fault_t __wrap_handle_mm_fault(struct vm_area_struct *vma, unsigned long address,
+				  unsigned int flags, struct pt_regs *regs);
 
-	if (hosted_host->page_owners) {
-		if (thread && vma->vm_mm == current->mm &&
-		    hosted_host->page_copy(at, page_to_pfn(from) << PAGE_SHIFT, thread))
-			return;
-		if (vma->vm_mm != current->mm && space &&
-		    hosted_host->page_copy_for(at, page_to_pfn(from) << PAGE_SHIFT, space))
-			return;
-	}
-	hosted_copy_user_page(page_address(to), page_address(from));
-	/* A page of a host file, shown behind the memory: the host's cache has it without us. */
-	if (page_to_phys(from) >= hosted_host->memory_size)
-		hosted_host->file_rest(page_to_phys(from), PAGE_SIZE);
+vm_fault_t __wrap_handle_mm_fault(struct vm_area_struct *vma, unsigned long address,
+				  unsigned int flags, struct pt_regs *regs)
+{
+	struct vm_area_struct *before = current->thread.faulted;
+	vm_fault_t fault;
+
+	current->thread.faulted = vma;
+	fault = __real_handle_mm_fault(vma, address, flags, regs);
+	current->thread.faulted = before;
+	return fault;
 }
 
-void copy_user_highpage(struct page *to, struct page *from, unsigned long address,
-			struct vm_area_struct *vma)
+/*
+ * Has the host make the copy at `to` of the whole page at `from` in the memory of the process it is
+ * for, and leave what is copied where it is. False when it does not, and the kernel is to copy.
+ *
+ * A process that wrote to a page it shares, or to one it may only read, gets a copy of its own. The
+ * host puts it into that process's memory, where the process's own pages are, so the kernel does
+ * not touch it: it would count twice and stay in the kernel's memory after the process is gone. The
+ * page that is copied may be in a process's memory too, and is not brought from there for this. A
+ * page that the kernel moves is locked: a process's own stays in that process's memory, and the
+ * kernel only maps it. The copy of a large folio's page may be one that processes share, and is the
+ * kernel's to make, as is one that no fault is for (as when a process forks).
+ */
+bool hosted_page_copied(void *to, const void *from)
 {
-	copy_for(to, from, vma);
-	/* Whoever made the copy, the host or the kernel, read it here when it is shared. */
-	if (hosted_data_page(page_address(from)))
-		hosted_page_rest(page_address(from));
+	struct vm_area_struct *vma = current->thread.faulted;
+	unsigned long thread = current->thread.guest;
+	unsigned long at = __pa(to);
+	struct folio *folio;
+
+	/* The host has no way to read a page of its files where it shows one. */
+	if (!hosted_host->page_owners || max(at, __pa(from)) >= hosted_host->memory_size)
+		return false;
+	folio = virt_to_folio(to);
+	if (folio_test_locked(folio))
+		return hosted_page_elsewhere(from) && hosted_host->page_copy(at, __pa(from), 0);
+	if (!vma || folio_test_large(folio))
+		return false;
+	if (vma->vm_mm == current->mm)
+		return thread && hosted_host->page_copy(at, __pa(from), thread);
+	return vma->vm_mm->context.space &&
+	       hosted_host->page_copy_for(at, __pa(from), vma->vm_mm->context.space);
+}
+
+/*
+ * The page at `from` was copied for a process that writes to it. Whoever made the copy, the host or
+ * the kernel, read it here when it was not in a process's memory, and has no more use for it.
+ */
+void hosted_page_copied_from(const void *from)
+{
+	if (!current->thread.faulted)
+		return;
+	/* A page of a host file, shown behind the memory: the host's cache has it without us. */
+	if (__pa(from) >= hosted_host->memory_size)
+		hosted_host->file_rest(__pa(from), PAGE_SIZE);
+	else if (hosted_data_page(from))
+		hosted_page_rest(from);
 }
 
 /*

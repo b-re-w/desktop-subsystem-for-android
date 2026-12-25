@@ -61,10 +61,10 @@ static const char *const kinds[KINDS] = {
 	"open", "make", "close", "about", "read", "write", "resize", "clear", "skip", "hole", "sync", "cached",
 };
 
-enum { COPIED, SHOWN, HIDDEN, BROUGHT, RESTED, SETTLED, MEMORY };
+enum { COPIED, SHOWN, HIDDEN, BROUGHT, RESTED, SETTLED, LET_GO, MEMORY };
 
 static const char *const memory[MEMORY] = {
-	"copied", "shown", "hidden", "brought", "rested", "settled",
+	"copied", "shown", "hidden", "brought", "rested", "settled", "dropped",
 };
 
 static const char *const ways[WAYS] = {
@@ -285,6 +285,11 @@ static void count_brought(unsigned long at, unsigned long thread)
 static void count_rested(unsigned long at, unsigned long length)
 {
 	COUNTED_MEMORY(RESTED, length, real->page_rest(at, length));
+}
+
+static void count_let_go(unsigned long at, unsigned long length)
+{
+	COUNTED_MEMORY(LET_GO, length, real->file_rest(at, length));
 }
 
 static void count_settled(unsigned long space)
@@ -560,6 +565,7 @@ static int __init calls_init(void)
 	counter.space_unmap = count_hidden;
 	counter.page_bring = count_brought;
 	counter.page_rest = count_rested;
+	counter.file_rest = count_let_go;
 	counter.space_settle = count_settled;
 	counter.space_close = count_ends;
 	counter.guest_run = count_run;

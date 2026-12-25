@@ -22,6 +22,10 @@ bool hosted_page_lost(const void *page);
 /* The page at `page` holds what it is to hold again. */
 void hosted_page_found(const void *page);
 
+/* Copies of a whole page where the bytes are, for copy_mc_to_kernel(): see mm/own.c. */
+bool hosted_page_copied(void *to, const void *from);
+void hosted_page_copied_from(const void *from);
+
 struct mm_struct;
 struct page;
 struct scatterlist;

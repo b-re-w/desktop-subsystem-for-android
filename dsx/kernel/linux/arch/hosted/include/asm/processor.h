@@ -80,6 +80,8 @@ struct thread_struct {
 	 */
 	unsigned long touched;
 	bool touched_told;
+	/* What the task handles a fault in, its own process's or another's, NULL when it handles none. */
+	struct vm_area_struct *faulted;
 	/* The thread left for a system call and has not run on since. */
 	bool in_syscall;
 	/* An interrupt broke the thread's own code off, and is being handled. */

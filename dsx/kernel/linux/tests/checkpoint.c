@@ -2577,7 +2577,7 @@ static void say_cost(const char *what, word microseconds_all, word host, word ci
 
 /* What a program that touches its memory has the kernel ask of the host, as calls_test.c names it. */
 enum { FAULTS, READS, READ_TIME, COPIES, COPY_TIME, SHOWS, SHOWN_KIB, SHOW_TIME, HIDES, BRINGS, BRING_TIME, RESTS,
-       SETTLES, WANTED, FETCHED, ELSEWHERE, ABSENT, AROUND, LEAVES, LEAVE_TIME, HANDLED, HANDLE_TIME, TOUCHES };
+       SETTLES, DROPS, WANTED, FETCHED, ELSEWHERE, ABSENT, AROUND, LEAVES, LEAVE_TIME, HANDLED, HANDLE_TIME, TOUCHES };
 
 static void touch_counts(long calls, word *to)
 {
@@ -2594,6 +2594,7 @@ static void touch_counts(long calls, word *to)
 		[BRING_TIME] = { "0: ", "memory:", " brought ", "KiB ", 0 },
 		[RESTS] = { "0: ", "memory:", " rested ", 0 },
 		[SETTLES] = { "0: ", "memory:", " settled ", 0 },
+		[DROPS] = { "0: ", "memory:", " dropped ", 0 },
 		[WANTED] = { "0: ", "faults:", " wanted ", 0 },
 		[FETCHED] = { "0: ", "faults:", " fetched ", 0 },
 		[ELSEWHERE] = { "0: ", "faults:", " elsewhere ", 0 },
@@ -2624,9 +2625,13 @@ static word faults(void)
  * touched once in order, as a program reads the files it maps when it starts. Says what each asks of the
  * kernel and of the host, which is to show the program each page once, and with `together` many at once. With
  * BY_ANOTHER another program has the pages in its own memory: each is brought from there as it is touched, with a fault
- * for it alone. That is once for a page, whoever maps it after that.
+ * for it alone. That is once for a page, whoever maps it after that. With WRITTEN the program reads a word
+ * of each page and writes it, as the linker does with what a library has relocations in: it gets a page of its own
+ * for each, and the file's page is copied where it is. The kernel has none of them in its memory for that.
  */
 #define BY_ANOTHER 2
+#define WRITTEN 3
+#define IMAGE_WRITTEN 4
 static void touch(long calls, const char *what, long file, word pages, int together)
 {
 	static const char *const said[TOUCHES] = {
@@ -2634,14 +2639,14 @@ static void touch(long calls, const char *what, long file, word pages, int toget
 		", pages copied into the program's memory: ", ", microseconds of them: ",
 		", times pages were shown to it: ", ", KiB of them: ", ", microseconds of them: ",
 		", times pages were hidden: ", ", brought: ", ", microseconds of them: ", ", rested: ",
-		", settled: ", ", faults that read: ", ", that fetched a page: ",
+		", settled: ", ", let go of in the host's cache: ", ", faults that read: ", ", that fetched a page: ",
 		", looks around that found a page elsewhere: ", ", that did not find the page: ",
 		", that mapped it: ", ", times the program ran to a fault: ", ", microseconds of them: ",
 		", faults handled: ", ", microseconds of them: ",
 	};
 	word before[TOUCHES], after[TOUCHES], took, at, sum = 0;
-	/* PROT_READ and MAP_PRIVATE as for a library, or memory of the program's own. */
-	char *memory = (char *)MUST(call(MMAP, 0, (long)(pages * PAGE), file < 0 ? 3 : 1,
+	/* MAP_PRIVATE as for a library, or memory of the program's own. */
+	char *memory = (char *)MUST(call(MMAP, 0, (long)(pages * PAGE), file < 0 || together >= WRITTEN ? 3 : 1,
 					 file < 0 ? 0x22 : 2, file, 0));
 
 	tell_calls(calls, "0");
@@ -2653,6 +2658,8 @@ static void touch(long calls, const char *what, long file, word pages, int toget
 			*(volatile char *)(memory + at) = 1;
 		else
 			sum += *(volatile unsigned char *)(memory + at);
+		if (together >= WRITTEN)
+			*(volatile char *)(memory + at) = CHANGED;
 	}
 	took = microseconds() - took;
 	after[FAULTS] = faults();
@@ -2671,6 +2678,14 @@ static void touch(long calls, const char *what, long file, word pages, int toget
 	CHECK(sum);
 	if (together == BY_ANOTHER)
 		return;
+	if (together >= WRITTEN) {
+		CHECK(after[BRINGS] == before[BRINGS]);
+		CHECK(after[COPIES] - before[COPIES] >= pages);
+		/* A page of the image is in the host's cache, and the kernel has it only as it copies. */
+		if (together == IMAGE_WRITTEN)
+			CHECK(after[DROPS] - before[DROPS] >= pages);
+		return;
+	}
 	/* One for the first page of 32 and one for each 16, which may lie across the 16 that are read together. */
 	CHECK(after[FAULTS] - before[FAULTS] <= pages / 8 + 4);
 	CHECK(after[BRINGS] == before[BRINGS]);
@@ -2731,6 +2746,7 @@ static void run_touched(long calls, long locked)
 	write_all(file, 0, CIPHER_PAGES * PAGE);
 	MUST(call(FSYNC, file, 0, 0, 0, 0, 0));
 	touch(calls, "a file of /data", file, CIPHER_PAGES, 1);
+	touch(calls, "a file of /data that is written as a library is", file, CIPHER_PAGES, WRITTEN);
 	close_file(file);
 	MUST(remove(PLAIN_FILE));
 	/* Its pages were written one by one, and lie anywhere. */
@@ -2740,6 +2756,8 @@ static void run_touched(long calls, long locked)
 	close_file(file);
 	file = MUST(open_file(IMAGE_FILE, 0));
 	touch(calls, "a file of the system's image", file, IMAGE_PAGES, 0);
+	touch(calls, "a file of the system's image that is written as a library is", file, IMAGE_PAGES,
+	      IMAGE_WRITTEN);
 	close_file(file);
 	touch(calls, "memory of its own", -1, CIPHER_PAGES, 0);
 	say_asked(calls);
