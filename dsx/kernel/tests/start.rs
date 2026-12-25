@@ -1371,8 +1371,9 @@ impl Spaces for OneCall {
         self.saw(format!("open in {space}"));
         Some(0)
     }
-    fn thread_close(&self, thread: u64) {
+    fn thread_close(&self, thread: u64) -> bool {
         self.saw(format!("close {thread}"));
+        true
     }
     fn run(
         &self,

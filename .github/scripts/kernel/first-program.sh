@@ -35,6 +35,10 @@ if [ "$run" = first ] || [ "$run" = again ] || [ "$run" = inside ]; then
 fi
 
 case $run in
+first | again | left | inside) bash "$(dirname "$0")/stands-still.sh" "$said" ;;
+esac
+
+case $run in
 cut)
   shared=$3
   cut="$shared/contents/$(cat "$said/data.cut")"

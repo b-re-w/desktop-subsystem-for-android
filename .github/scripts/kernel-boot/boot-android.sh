@@ -227,6 +227,10 @@ else
             done
         fi
     done < "$here/kernel-lines.tsv"
+    # After this line the kernel's process ends the process it names, and Android may go on.
+    while IFS= read -r line; do
+        problems+=("a processor of the kernel stood still: $line")
+    done < <(grep -ahF 'hosted: a processor stands still:' "$logs"/android-console*.log* | head -5)
     for disk in /metadata /mnt/vendor/dsa-data; do
         grep -aEqs "Trimmed [1-9][0-9]* bytes on $disk " "$logs"/logcat{,-stream}.txt \
             || problems+=("Android's trim gave back nothing of $disk, so what is free there keeps its room on the host's disk")

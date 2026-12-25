@@ -28,6 +28,7 @@ run() {
   # What comes in is the key, and then an order a line.
   "${kernel[@]}" --orders --disk-key data --folder "shared=$shared" --memory 96 --first-files "$out/first.cpio" "$out/vmlinux" "rdinit=/end hosted_disk=system=shared/disk.erofs hosted_disk_writable=spare=shared/spare.img hosted_disk_writable=data=shared/data.img $2" > "$said" 2>&1 || status=$?
   cat "$said"
+  bash "$here/stands-still.sh" "$said"
   echo "the kernel's program ended with $status (124: it was still running when its time was up)"
   if [ "$status" -ne 0 ]; then
     echo "the kernel did not power off" >&2

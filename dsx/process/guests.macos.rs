@@ -5,7 +5,7 @@
 //! process chooses where each goes among the process's own.
 
 use super::{Begins, Guests, Host};
-use crate::kernel::Guest;
+use crate::kernel::{Asked, Guest};
 use dsx_memory::Pool;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -13,6 +13,7 @@ use std::sync::Arc;
 /// The macOS host: guest processes that are each a run of `program`.
 pub struct ThisHost {
     program: PathBuf,
+    asked: Asked,
 }
 
 impl Host for ThisHost {
@@ -32,7 +33,11 @@ impl Host for ThisHost {
         // kernel makes its barriers.
         _begins: Begins,
     ) -> std::io::Result<Guest> {
-        Guest::start(&self.program, pool, queue_at, queue_pages)
+        Guest::start(&self.program, pool, queue_at, queue_pages, &self.asked)
+    }
+
+    fn on_asked(&self, asked: Box<dyn Fn() + Send + Sync>) {
+        let _ = self.asked.set(asked);
     }
 
     fn file_at(pool: &Pool, at: u64) -> Option<(u32, u64)> {
@@ -49,6 +54,9 @@ impl Host for ThisHost {
 impl Guests<ThisHost> {
     /// Guest processes that are each a run of `program`.
     pub fn new(program: PathBuf) -> Self {
-        Self::with_host(ThisHost { program })
+        Self::with_host(ThisHost {
+            program,
+            asked: Asked::default(),
+        })
     }
 }

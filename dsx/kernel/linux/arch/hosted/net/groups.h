@@ -24,8 +24,11 @@ struct hosted_groups {
 int hosted_groups_set(struct sock *sk, struct hosted_groups *groups, unsigned long link, int level,
 		      int name, sockptr_t value, unsigned int length);
 
-/* The host has made its socket: it joins what the program joined before. */
-void hosted_groups_join(struct hosted_groups *groups, unsigned long link);
+/*
+ * The host has made its socket: it joins what the program joined before. Socket locked, but not all
+ * the time (hosted_socket_get).
+ */
+void hosted_groups_join(struct sock *sk, struct hosted_groups *groups, unsigned long link);
 
 /* What the program set since the host was told last. Before something is sent. */
 void hosted_groups_pass(struct sock *sk, struct hosted_groups *groups, unsigned long link);

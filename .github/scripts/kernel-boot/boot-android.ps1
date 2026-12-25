@@ -273,6 +273,11 @@ if (-not $console) {
             }
         }
     }
+    # After this line the kernel's process ends the process it names, and Android may go on.
+    $still = @(Select-String -Path (Join-Path $logs 'android-*.log*') -SimpleMatch -Pattern 'hosted: a processor stands still:')
+    foreach ($line in ($still | Select-Object -First 5)) {
+        $problems.Add("a processor of the kernel stood still: $($line.Line)")
+    }
     foreach ($disk in '/metadata', '/mnt/vendor/dsa-data') {
         if ($logcat -notmatch "Trimmed [1-9][0-9]* bytes on $([regex]::Escape($disk)) ") {
             $problems.Add("Android's trim gave back nothing of $disk, so what is free there keeps its room on the host's disk")

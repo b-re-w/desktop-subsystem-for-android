@@ -19,6 +19,7 @@ head -c 4194304 /dev/zero > "$shared/spare.img"
 status=0
 printf '%s' "$DATA_KEY" | "$@" --orders --disk-key data --folder "shared=$shared" --memory 96 --first-files "$out/first.cpio" "$out/vmlinux" "rdinit=/mounts hosted_disk=system=shared/disk.erofs hosted_disk_writable=spare=shared/spare.img hosted_disk_writable=data=shared/data.img" > "$shared.txt" 2>&1 || status=$?
 cat "$shared.txt"
+bash "$(dirname "$0")/stands-still.sh" "$shared.txt"
 echo "the kernel's program ended with $status (124: it was still running when its time was up)"
 if [ "$status" -ne 0 ] || ! grep -qaF "mounts: an ext4 that nobody can write has no thread of its own" "$shared.txt"; then
   echo "an ext4 that nobody can write has a thread of its own, or could not be used" >&2
