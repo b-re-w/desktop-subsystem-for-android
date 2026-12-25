@@ -4,7 +4,7 @@
 //! The name of a Wi-Fi network, its signal and what the connection costs are not told: the
 //! desktop's own services know them, and they are none of these.
 
-use super::{Address, Carrier, Connection, Wake};
+use super::{Address, Carrier, Connection, Link, Wake};
 use dsx_kernel::networks::{Kind, Network, Networks};
 
 /// Has the host call when an address, a way, the proxy settings or a DNS server changes.
@@ -55,6 +55,7 @@ fn of_networks(networks: &[Network]) -> Option<Connection> {
         },
         ssid: None,
         bars: None,
+        link: Link::default(),
         metered: false,
         roaming: false,
         addresses: (networks.iter())
