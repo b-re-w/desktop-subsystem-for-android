@@ -34,8 +34,9 @@ public interface InstalledAppsOrBuilder extends
 
   /**
    * <pre>
-   * The apps the user installed that no launcher lists and that may use the network, by
-   * package name. The host shows them only where it names whose a port of the guest is.
+   * The installed apps that no launcher lists and that may use the network, by package name: a
+   * turned off app, a keyboard, a part of the system that runs as an app does. The host shows
+   * them only where it names whose a port of the guest is.
    * </pre>
    *
    * <code>repeated .dsa.control.v1.UnlistedApp unlisted_apps = 2;</code>
@@ -44,8 +45,9 @@ public interface InstalledAppsOrBuilder extends
       getUnlistedAppsList();
   /**
    * <pre>
-   * The apps the user installed that no launcher lists and that may use the network, by
-   * package name. The host shows them only where it names whose a port of the guest is.
+   * The installed apps that no launcher lists and that may use the network, by package name: a
+   * turned off app, a keyboard, a part of the system that runs as an app does. The host shows
+   * them only where it names whose a port of the guest is.
    * </pre>
    *
    * <code>repeated .dsa.control.v1.UnlistedApp unlisted_apps = 2;</code>
@@ -53,8 +55,9 @@ public interface InstalledAppsOrBuilder extends
   io.github.thisisthepy.dsa.control.v1.UnlistedApp getUnlistedApps(int index);
   /**
    * <pre>
-   * The apps the user installed that no launcher lists and that may use the network, by
-   * package name. The host shows them only where it names whose a port of the guest is.
+   * The installed apps that no launcher lists and that may use the network, by package name: a
+   * turned off app, a keyboard, a part of the system that runs as an app does. The host shows
+   * them only where it names whose a port of the guest is.
    * </pre>
    *
    * <code>repeated .dsa.control.v1.UnlistedApp unlisted_apps = 2;</code>

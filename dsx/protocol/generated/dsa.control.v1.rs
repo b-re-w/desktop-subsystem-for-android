@@ -806,8 +806,9 @@ pub struct UninstallResult {
 pub struct InstalledApps {
     #[prost(string, repeated, tag = "1")]
     pub package_names: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
-    /// The apps the user installed that no launcher lists and that may use the network, by
-    /// package name. The host shows them only where it names whose a port of the guest is.
+    /// The installed apps that no launcher lists and that may use the network, by package name: a
+    /// turned off app, a keyboard, a part of the system that runs as an app does. The host shows
+    /// them only where it names whose a port of the guest is.
     #[prost(message, repeated, tag = "2")]
     pub unlisted_apps: ::prost::alloc::vec::Vec<UnlistedApp>,
     /// Whether that is every app: false while the user's storage is locked, when only the apps
