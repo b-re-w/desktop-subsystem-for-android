@@ -354,8 +354,8 @@ These bind the agent and whoever dispatches it equally.
    (approved on 2026-12-19) its `kernel-c` kind, which compiles the kernel C and assembly
    files you changed under `dsx/kernel/linux/` in the build environment that
    `scripts/kernel-toolchain.ps1` makes inside `.scratch/`. The script runs them on four
-   cores at the lowest priority and one at a time across all worktrees, so the owner's work
-   keeps the rest of the machine; never run those commands any other way. Running tests,
+   cores each at the lowest priority and at most two at a time across all worktrees (approved on
+   2026-12-25; of the kernel's kind one), so the owner's work keeps the rest of the machine; never run those commands any other way. Running tests,
    `cargo build` of binaries for use, Gradle, Swift, the Android image, a link of the guest
    kernel and gfxstream stay forbidden. A clean check is not a test result: CI still decides.
 8. **No avoidable cost, and none hidden.** Take the event the OS, the framework or the guest
