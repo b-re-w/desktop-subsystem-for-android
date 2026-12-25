@@ -2603,7 +2603,8 @@ fn mirror_litegapps(mirror: &Path, arch: &str, sdk: u32) -> Result<String, Strin
         "arm64-v8a"
     };
     let target = Target::for_guest(sdk, abi)?;
-    let build = listing::newest(&dsa_host_linux::fetch::CurlFetch, listing::PROJECT, &target)?;
+    let web = dsa_host_core::update::web(dsa_host_linux::VERSION);
+    let build = listing::newest(&web, listing::PROJECT, &target)?;
     let folder = format!("/litegapps/{}/{}/core", target.arch, target.sdk);
     let path = format!("{folder}/{}/{}", build.folder, build.file);
     let download = mirror.join(format!("files{path}/download"));

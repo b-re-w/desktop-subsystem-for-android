@@ -78,8 +78,7 @@ fn main() -> std::process::ExitCode {
 
 #[cfg(windows)]
 mod windows_host {
-    use std::io::{BufRead, Read, Write};
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::io::BufRead;
     use std::sync::{Arc, OnceLock};
     use std::thread;
     use std::time::Duration;
@@ -315,7 +314,7 @@ mod windows_host {
             std::path::Path::new(folder),
             &keys,
         )
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| e.text(dsa_host_core::update::program::PRODUCT))?;
         println!("{} {}", list.version, path.display());
         Ok(())
     }
@@ -517,67 +516,6 @@ mod windows_host {
         }))
     }
 
-    /// The thread that takes what is written to a pipe to the service's log.
-    struct LogThread {
-        ending: Arc<AtomicBool>,
-        thread: thread::JoinHandle<std::fs::File>,
-    }
-
-    impl LogThread {
-        /// What [`LogThread::finish`] writes after the last line. No text in UTF-8 has this byte.
-        const END: u8 = 0xFF;
-
-        /// Hands `write` everything that comes out of `reader`.
-        fn start(
-            mut reader: std::fs::File,
-            mut write: impl FnMut(&[u8]) + Send + 'static,
-        ) -> std::io::Result<Self> {
-            let ending = Arc::new(AtomicBool::new(false));
-            let ends = Arc::clone(&ending);
-            let copy = move || {
-                let mut buffer = vec![0u8; 64 * 1024];
-                loop {
-                    let read = match reader.read(&mut buffer) {
-                        Ok(0) => return reader,
-                        Ok(read) => &buffer[..read],
-                        Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-                        Err(_) => return reader,
-                    };
-                    let end = (ends.load(Ordering::SeqCst))
-                        .then(|| read.iter().rposition(|&byte| byte == Self::END))
-                        .flatten();
-                    let Some(end) = end else {
-                        write(read);
-                        continue;
-                    };
-                    write(&read[..end]);
-                    return reader;
-                }
-            };
-            let thread = thread::Builder::new()
-                .name("service log".into())
-                .spawn(copy)?;
-            Ok(Self { ending, thread })
-        }
-
-        /// Returns once everything written to the pipe before is in the log. `pipe` is the end
-        /// that is written to.
-        ///
-        /// The end is a byte of its own: Windows drops an empty write to a pipe of bytes, so
-        /// the thread would never hear of one, and closing the pipe could give its handle to
-        /// something else while another thread still writes a line to it.
-        fn finish(self, pipe: &mut impl Write) {
-            self.ending.store(true, Ordering::SeqCst);
-            if pipe.write_all(&[Self::END]).is_err() {
-                return;
-            }
-            // The end that is read stays open, for a thread that is writing a line right now.
-            if let Ok(reader) = self.thread.join() {
-                std::mem::forget(reader);
-            }
-        }
-    }
-
     /// Sends everything written to standard error to the end of `path`, and keeps the file
     /// bounded as every host log is (`dsa_host_core::log_file`): standard error becomes a pipe
     /// that a thread reads and writes through a `RotatingLog`, which moves the file aside when
@@ -586,7 +524,7 @@ mod windows_host {
     fn redirect_stderr(path: &std::path::Path) -> Result<(), String> {
         use std::os::windows::io::FromRawHandle;
 
-        use dsa_host_core::log_file::RotatingLog;
+        use dsa_host_core::log_file::{LogThread, RotatingLog};
         use windows_sys::Win32::System::Pipes::CreatePipe;
 
         let mut log = RotatingLog::open(path)
@@ -723,34 +661,5 @@ mod windows_host {
         }
         changed.close();
         Ok(())
-    }
-
-    #[cfg(test)]
-    mod tests {
-        use super::*;
-        use std::os::windows::io::OwnedHandle;
-
-        #[test]
-        fn nfr3_the_last_lines_of_the_service_are_in_its_log_when_it_has_stopped() {
-            let (reader, mut pipe) = std::io::pipe().unwrap();
-            let kept = Arc::new(std::sync::Mutex::new(Vec::new()));
-            let log = Arc::clone(&kept);
-            let (busy, wait) = std::sync::mpsc::channel::<()>();
-            let thread = LogThread::start(OwnedHandle::from(reader).into(), move |bytes| {
-                // The first line is still being written when the last is in the pipe.
-                let _ = wait.recv();
-                log.lock().unwrap().extend_from_slice(bytes);
-            })
-            .unwrap();
-            pipe.write_all(b"serving\n").unwrap();
-            pipe.write_all(b"stopping every user's Android\n").unwrap();
-            drop(busy);
-            thread.finish(&mut pipe);
-            let kept = kept.lock().unwrap();
-            assert_eq!(
-                String::from_utf8_lossy(&kept),
-                "serving\nstopping every user's Android\n"
-            );
-        }
     }
 }

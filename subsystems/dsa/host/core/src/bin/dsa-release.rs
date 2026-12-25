@@ -348,7 +348,8 @@ fn run(args: &[String]) -> Result<String, String> {
         [command, public, list] if command == "verify-program" => {
             let (bytes, signature) = read_signed(list)?;
             let key = manifest::parse_key(public).map_err(|e| e.to_string())?;
-            let list = program::verify(&bytes, &signature, &[key]).map_err(|e| e.to_string())?;
+            let list = program::verify(&bytes, &signature, &[key])
+                .map_err(|e| e.text(program::PRODUCT))?;
             Ok(format!(
                 "signed and valid: DSA {}, setup {} ({} bytes)",
                 list.version, list.setup.url, list.setup.size

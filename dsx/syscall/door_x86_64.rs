@@ -46,10 +46,13 @@ pub const OUTSIDE_WORDS: usize = 20;
 /// The length of the kernel's `struct pt_regs`.
 pub const REGISTERS_LEN: u64 = 21 * 8;
 
+/// The kernel's own words of what the two have in common.
+const KERNELS_DOOR: &str = include_str!("../kernel/linux/arch/hosted/include/asm/door.h");
+
 /// Where the kernel's code notes how far it is with its work, from [`Door::stack`]: a word near the end
 /// of the kernel stack. The kernel says where both are.
 pub(crate) const NOTE: u64 = {
-    let door = include_str!("../kernel/linux/arch/hosted/include/asm/door.h");
+    let door = KERNELS_DOOR;
     let stack = include_str!("../kernel/linux/arch/hosted/include/asm/stack.h");
     let from_end = said(stack, "HOSTED_STACK_NOTE");
     assert!(
@@ -163,6 +166,9 @@ pub(crate) const INTERRUPTED: u64 = 1 << 63;
 /// and the host has something to do in the thread's process before its code goes on.
 pub(crate) const ASKED_STOP: u64 = 1;
 pub(crate) const ASKED_TOUCH: u64 = 2;
+/// The kernel's code set it (`inside_x86_64.S`): a call took something of the process's memory away,
+/// and no other thread's code runs, so the thread does it itself before its own code goes on.
+pub(crate) const ASKED_CHANGES: u64 = said(KERNELS_DOOR, "HOSTED_ASKED_CHANGES");
 
 /// The length of a slot, and where the slots are: in the compartment, and for ring 0.
 pub(crate) const SLOT: u64 = size_of::<Slot>() as u64;
@@ -173,6 +179,12 @@ pub(crate) const SLOT_COUNT: usize = ((crate::inside::TOP - SLOTS) / SLOT) as us
 pub(crate) const SLOTS_IN_PAGE: usize = (PAGE / SLOT) as usize;
 
 const _: () = assert!(crate::stop::PLACES <= SLOT_COUNT);
+// The kernel's code writes it there.
+const _: () = assert!(
+    std::mem::offset_of!(Slot, asked) as u64 == said(KERNELS_DOOR, "HOSTED_SLOT_ASKED"),
+    "the kernel writes elsewhere that a thread is to leave"
+);
+const _: () = assert!(ASKED_CHANGES & (ASKED_STOP | ASKED_TOUCH) == 0);
 // What `iretq` takes begins where `here` says.
 const _: () = assert!(std::mem::offset_of!(Slot, ip) == 0);
 
@@ -196,6 +208,7 @@ core::arch::global_asm!(
     ".globl dsx_door_leave",
     ".globl dsx_door_last",
     ".globl dsx_door_last_whole",
+    ".globl dsx_door_parting",
     ".globl dsx_door_left",
     ".globl dsx_door_out",
     ".globl dsx_door_gone",
@@ -346,8 +359,11 @@ core::arch::global_asm!(
     "swapgs",
     "dsx_door_last_whole:",
     "iretq",
-    // The host takes the thread back to its code.
+    // The host takes the thread back to its code. GS is the thread's own from here on, so that the
+    // host need not ask for it.
     "5:",
+    "swapgs",
+    "dsx_door_parting:",
     "hlt",
     "dsx_door_left:",
     "ud2",
@@ -382,10 +398,11 @@ core::arch::global_asm!(
     "dsx_door_gone:",
     "ud2",
     // The registers are those of the thread's own code but for the instruction, the flags and the
-    // segments, and for the stack, which is not used before it is the kernel's.
+    // segments. The stack is not used before it is the kernel's.
     ".balign 16",
     "dsx_door_touch:",
     "swapgs",
+    "mov gs:[{sp}], rsp",
     "mov rsp, gs:[{kernel_tables}]",
     "mov cr3, rsp",
     "mov rsp, gs:[{stack}]",
@@ -469,6 +486,7 @@ extern "C" {
     static dsx_door_leave: u8;
     static dsx_door_last: u8;
     static dsx_door_last_whole: u8;
+    static dsx_door_parting: u8;
     static dsx_door_left: u8;
     static dsx_door_out: u8;
     static dsx_door_gone: u8;
@@ -488,7 +506,10 @@ pub struct Doorway {
     /// The last one of the way for every other thread: `iretq`, with the general registers as the
     /// thread has them and the rest in its slot.
     pub(crate) last_whole: u64,
-    /// Behind the `hlt` with which the host takes over the rest of the way back.
+    /// The `hlt` with which the host takes over the rest of the way back, with the general registers
+    /// and GS as the thread has them.
+    pub(crate) parting: u64,
+    /// Behind it.
     pub(crate) left: u64,
     /// A function of the kernel's code in a compartment: it leaves the compartment, with every
     /// register written where its argument says, [`OUTSIDE_WORDS`] words of the kernel's memory.
@@ -512,6 +533,7 @@ impl Doorway {
                 leave: at(&raw const dsx_door_leave),
                 last: at(&raw const dsx_door_last),
                 last_whole: at(&raw const dsx_door_last_whole),
+                parting: at(&raw const dsx_door_parting),
                 left: at(&raw const dsx_door_left),
                 out: at(&raw const dsx_door_out),
                 gone: at(&raw const dsx_door_gone),
@@ -522,7 +544,8 @@ impl Doorway {
 
     /// Whether `at` is on the way back, where it can begin again.
     pub(crate) fn is_leaving(&self, at: u64) -> bool {
-        (self.leave..self.left).contains(&at) && ![self.last, self.last_whole].contains(&at)
+        (self.leave..self.left).contains(&at)
+            && ![self.last, self.last_whole, self.parting].contains(&at)
     }
 }
 
@@ -590,6 +613,7 @@ mod tests {
             way.leave,
             way.last,
             way.last_whole,
+            way.parting,
             way.left,
             way.out,
             way.gone,
@@ -604,6 +628,10 @@ mod tests {
         assert_eq!([0, 1, 2].map(|n| byte(way.last + n)), [0x48, 0x0F, 0x07]);
         assert_eq!([0, 1].map(|n| byte(way.last_whole + n)), [0x48, 0xCF]);
         assert_eq!([way.left, way.gone].map(|at| byte(at - 1)), [0xF4; 2]);
+        assert_eq!(way.parting, way.left - 1);
+        // GS is the thread's own again before the first of them.
+        let own = [3, 2, 1].map(|n| byte(way.parting - n));
+        assert_eq!(own, [0x0F, 0x01, 0xF8]);
     }
 
     /// `iretq` gives the thread the segments that `sysretq` and the host give it.
@@ -625,11 +653,12 @@ mod tests {
     fn x_fr2_only_the_last_instruction_of_either_way_back_cannot_begin_again() {
         let way = Doorway::get();
         assert!(way.is_leaving(way.leave) && way.is_leaving(way.last - 1));
-        assert!(way.is_leaving(way.last_whole - 1) && way.is_leaving(way.left - 1));
+        assert!(way.is_leaving(way.last_whole - 1) && way.is_leaving(way.parting - 3));
         for at in [
             way.begin,
             way.last,
             way.last_whole,
+            way.parting,
             way.left,
             way.out,
             way.touch,

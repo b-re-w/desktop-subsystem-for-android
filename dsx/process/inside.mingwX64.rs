@@ -8,7 +8,8 @@
 //!
 //! A write to a page that the process does not have goes to the kernel's code in the compartment too.
 //! What that finds is a new page as a rule: it queues the change for the process, and the thread that
-//! touched the page takes it from the host itself, with nobody woken.
+//! touched the page takes it from the host itself, with nobody woken. A page that others have too is
+//! the kernel's process's from the start: it is copied, or a file is asked, and neither is done here.
 //!
 //! A thread that is stopped in its own code, for an interrupt of the kernel's processor that runs it,
 //! goes to the kernel's code there as well, which takes the interrupt.
@@ -138,8 +139,14 @@ impl Inside {
                 }
                 // All others end with what only the kernel's process has the host do: the pages of
                 // files, those that are shared, and the one page of zeros. So does one of a page that
-                // the host had no memory for.
-                let there = write && !execute && !process.refused.load(Ordering::Acquire);
+                // the host had no memory for, and a write to a page that others have. To hear of one here and
+                // leave in the middle of it costs an exit and all registers twice, and most writes after a
+                // fork are such. With the memory in another thread's hands nobody waits to look.
+                let there = write
+                    && !execute
+                    && !process.refused.load(Ordering::Acquire)
+                    && !(process.memory.free())
+                        .is_some_and(|memory| memory.0.shared_around(address));
                 if there && thread.touches(address, write, execute)? {
                     spent::touched(channel, Touch::Heard);
                     return Ok(Next::RunsOn);
@@ -148,6 +155,12 @@ impl Inside {
             }
             Exit::Touched => {
                 spent::touched(channel, Touch::There);
+                process.apply()?.tell(channel);
+                Ok(Next::RunsOn)
+            }
+            // What a call took away, with no other thread of the process running: nobody is waited for,
+            // and the kernel's process hears nothing of it.
+            Exit::Changed => {
                 process.apply()?.tell(channel);
                 Ok(Next::RunsOn)
             }

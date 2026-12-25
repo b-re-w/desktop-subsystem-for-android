@@ -33,7 +33,10 @@
 use std::cmp::Ordering;
 use std::fmt;
 
+use ed25519_dalek::VerifyingKey;
 use serde::{Deserialize, Serialize};
+
+use super::{check_signature, from_hex, is_plain_name};
 
 /// The program list format this build reads.
 pub const FORMAT: u32 = 1;
@@ -123,6 +126,16 @@ pub struct SetupFile {
     pub size: u64,
     /// SHA-256 of the file, in hexadecimal.
     pub sha256: String,
+}
+
+impl SetupFile {
+    /// The name the URL gives the file, when that is a plain file name.
+    pub fn file_name(&self) -> Option<&str> {
+        self.url
+            .rsplit(['/', '\\'])
+            .next()
+            .filter(|name| is_plain_name(name))
+    }
 }
 
 /// A release version: dot-separated numbers, compared as numbers. Missing trailing parts
@@ -256,4 +269,105 @@ pub fn choose<'a>(
         }
         (stable, prerelease) => stable.or(prerelease),
     }
+}
+
+/// Why the program was not updated.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProgramError {
+    /// Program updates are turned off, or no program list is configured.
+    Off(String),
+    /// The program list's signature is missing or does not match a trusted key.
+    BadSignature(String),
+    /// The program list is not one this build can read.
+    BadList(String),
+    /// The offered version breaks a rule; the text says which and why.
+    Refused(String),
+    /// The setup file could not be downloaded, or did not match its hash or size.
+    Download(String),
+    /// Reading or writing the update folder failed.
+    Store(String),
+    /// Setup could not be started.
+    Install(String),
+}
+
+impl ProgramError {
+    /// The error in words. `product` is the subsystem's short name.
+    pub fn text(&self, product: &str) -> String {
+        match self {
+            ProgramError::Off(why) => format!("{product} does not update itself here: {why}"),
+            ProgramError::BadSignature(why) => {
+                format!("the program list is not signed by the project: {why}")
+            }
+            ProgramError::BadList(why) => format!("the program list is not usable: {why}"),
+            ProgramError::Refused(why) => format!("{product} was not updated: {why}"),
+            ProgramError::Download(why) => {
+                format!("downloading the new version of {product} failed: {why}")
+            }
+            ProgramError::Store(why) => format!("the program update folder: {why}"),
+            ProgramError::Install(why) => format!("starting setup failed: {why}"),
+        }
+    }
+}
+
+/// Checks `signature_hex` over `bytes` against `keys`, then parses and checks the list.
+/// Nothing is parsed before the signature has been verified.
+pub fn verify(
+    product: &str,
+    bytes: &[u8],
+    signature_hex: &str,
+    keys: &[VerifyingKey],
+) -> Result<ProgramManifest, ProgramError> {
+    check_signature(bytes, signature_hex, keys).map_err(ProgramError::BadSignature)?;
+    let list: ProgramManifest =
+        serde_json::from_slice(bytes).map_err(|e| ProgramError::BadList(e.to_string()))?;
+    if list.format != FORMAT {
+        return Err(ProgramError::BadList(format!(
+            "format {} (this build reads format {FORMAT}); install the new version of {product} by \
+             hand",
+            list.format
+        )));
+    }
+    Version::parse(&list.version).map_err(ProgramError::BadList)?;
+    if from_hex::<32>(&list.setup.sha256).is_none() {
+        return Err(ProgramError::BadList(format!(
+            "the hash of the setup file of {} is not SHA-256 in hexadecimal",
+            list.version
+        )));
+    }
+    Ok(list)
+}
+
+/// What to do with the version a list offers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProgramDecision {
+    /// Install it: it is newer than the running version.
+    Install(Version),
+    /// Nothing to do; the text says what was offered and why it is not installed.
+    NotNewer(String),
+}
+
+/// Decides whether to move from `running` to what `list` offers. Only a newer version is
+/// ever installed; an equal or lower one is not, and the reason says so. `product`
+/// is the subsystem's short name.
+pub fn decide(
+    product: &str,
+    running: &str,
+    list: &ProgramManifest,
+) -> Result<ProgramDecision, ProgramError> {
+    let running = Version::parse(running).map_err(|why| {
+        ProgramError::Refused(format!(
+            "the running version cannot be compared with the list's: {why}"
+        ))
+    })?;
+    let offered = Version::parse(&list.version).map_err(ProgramError::BadList)?;
+    Ok(match offered.cmp(&running) {
+        Ordering::Greater => ProgramDecision::Install(offered),
+        Ordering::Equal => ProgramDecision::NotNewer(format!(
+            "the program list offers {product} {offered}, which is the version installed"
+        )),
+        Ordering::Less => ProgramDecision::NotNewer(format!(
+            "the program list offers {product} {offered}, which is older than the installed \
+             {running}; {product} is never moved to a lower version"
+        )),
+    })
 }

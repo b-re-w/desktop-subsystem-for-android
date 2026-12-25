@@ -588,7 +588,7 @@ unsafe impl partition::Hypervisor for Partition {
             })
         })?;
         self.steps.say();
-        let at = context.VpContext.Rip;
+        let (at, flags) = (context.VpContext.Rip, context.VpContext.Rflags);
         // SAFETY: each arm reads the member of the union its exit reason fills.
         Ok(unsafe {
             match context.ExitReason {
@@ -609,7 +609,7 @@ unsafe impl partition::Hypervisor for Partition {
                     }
                 }
                 WHvRunVpExitReasonCanceled => Ran::Canceled {
-                    stopped: Left::Stopped { at },
+                    stopped: Left::Stopped { at, flags },
                 },
                 WHvRunVpExitReasonX64Halt => Ran::Left(Left::Halted { at }),
                 WHvRunVpExitReasonException => {
@@ -617,6 +617,7 @@ unsafe impl partition::Hypervisor for Partition {
                     Ran::Left(Left::Exception {
                         vector: exception.ExceptionType,
                         at,
+                        flags,
                         ring0: context.VpContext.Cs.Selector & 3 == 0,
                         instruction: std::array::from_fn(|at| exception.InstructionBytes[at]),
                         code: exception.ErrorCode,
@@ -640,8 +641,11 @@ unsafe impl partition::Hypervisor for Partition {
     }
 
     fn stopped(&self, index: u32) -> Result<Left, Error> {
-        let at = partition::Hypervisor::get(self, index, &[Reg::Rip])?[0];
-        Ok(Left::Stopped { at })
+        let stands = partition::Hypervisor::get(self, index, &[Reg::Rip, Reg::Rflags])?;
+        Ok(Left::Stopped {
+            at: stands[0],
+            flags: stands[1],
+        })
     }
 
     /// A page fault on an entry that is there.
@@ -1398,6 +1402,41 @@ mod tests {
         });
     }
 
+    #[test]
+    fn x_fr33_a_call_that_changed_the_memory_leaves_once_before_the_program_goes_on() {
+        // or qword ptr gs:[88], 4; ret
+        const ASKS: &[u8] = &[
+            0x65, 0x48, 0x83, 0x0C, 0x25, 0x58, 0x00, 0x00, 0x00, 0x04, 0xC3,
+        ];
+        with_door(ASKS, CALLS, |compartment, thread, _, data| {
+            let before = thread.frame().unwrap();
+            assert_eq!(thread.run().unwrap(), Exit::Changed);
+            // It is behind the call, with its own registers.
+            let after = thread.frame().unwrap();
+            assert_eq!(
+                (after[16], after[4], after[3]),
+                (before[16] + 2, before[4], before[3])
+            );
+            assert_eq!(word(data, STATE as usize) as u32, crate::door::USER);
+            assert_eq!(thread.run().unwrap(), RETURNED);
+
+            // With a stop it leaves behind the call as well, once for each at most.
+            thread.set_frame(&before).unwrap();
+            compartment.stop(thread.place()).unwrap();
+            let mut left = Vec::new();
+            loop {
+                match thread.run().unwrap() {
+                    // It goes on where it was.
+                    Exit::KernelStopped => {}
+                    RETURNED => break,
+                    exit => left.push((exit, thread.frame().unwrap()[16])),
+                }
+            }
+            assert!((1..=2).contains(&left.len()), "{left:x?}");
+            assert_eq!(left[left.len() - 1].1, before[16] + 2, "{left:x?}");
+        });
+    }
+
     /// Notes the second argument and the third, and returns.
     fn notes_the_touch() -> Vec<u8> {
         // mov rax, there; mov [rax], rsi; mov [rax + 8], rdx; ret
@@ -1427,6 +1466,27 @@ mod tests {
         thread.set_frame(&frame).unwrap();
         assert_eq!(thread.run().unwrap(), TOUCH);
         thread.frame().unwrap()
+    }
+
+    /// Where the thread stood as it left is only good until somebody has it go on elsewhere.
+    #[test]
+    fn x_fr33_a_thread_whose_registers_changed_after_a_touch_goes_on_with_those() {
+        with_door(&notes_the_touch(), TOUCHES, |_, thread, _, data| {
+            let mut frame = touching(thread);
+            // Behind the instruction that touched, on another stack.
+            (frame[4], frame[16]) = (0x5F_0000, frame[16] + 3);
+            thread.set_frame(&frame).unwrap();
+            assert!(thread.touches(TOUCHED_AT + 8, true, false).unwrap());
+            assert_eq!(thread.run().unwrap(), Exit::Touched);
+            assert_eq!(word(data, STACK as usize - 5 * 8), frame[16]);
+            assert_eq!(word(data, STACK as usize - 2 * 8), frame[4]);
+            assert_eq!(thread.run().unwrap(), RETURNED);
+            let after = thread.frame().unwrap();
+            assert_eq!(
+                (after[4], after[16], after[18], after[19]),
+                (frame[4], frame[16], frame[18], frame[19])
+            );
+        });
     }
 
     #[test]

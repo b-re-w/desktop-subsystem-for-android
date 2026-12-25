@@ -20,6 +20,9 @@
 #include <linux/irqflags.h>
 #include <linux/kallsyms.h>
 #include <linux/kernel.h>
+#include <linux/mm.h>
+#include <linux/mman.h>
+#include <linux/overflow.h>
 #include <linux/printk.h>
 #include <linux/sched.h>
 #include <linux/string.h>
@@ -35,6 +38,7 @@
 #include <asm/sections.h>
 #include <asm/stack.h>
 #include <asm/syscall.h>
+#include <asm/tlbflush.h>
 #include <asm/unistd.h>
 
 /* The host's table is in its own memory, which no compartment has. The kernel reads a copy. */
@@ -112,13 +116,72 @@ void hosted_door_open(void)
 				  (unsigned long)hosted_inside);
 }
 
-/*
- * The calls that leave the compartment first, since each does most of its work outside of it: it
- * changes the program's memory or its threads, waits for a time or for another process, or makes code.
- */
-static bool begins_outside(long number)
+/* Whether the program has nothing in the `length` bytes from `start`, now. */
+static bool nothing_in(unsigned long start, unsigned long length)
 {
-	switch (number) {
+	unsigned long end;
+
+	/* The call refuses a range that has no end. */
+	return check_add_overflow(start, length, &end) || hosted_space_empty(current->mm, start, end);
+}
+
+/*
+ * The calls that change the program's memory, as far as their arguments tell what each comes to. The host
+ * is needed for pages that the program loses. Without any it is the kernel's own work: to note a new
+ * mapping, or what one that nobody touched may be used for.
+ *
+ * It is what is likely, and decides nothing but the way. A call that needs the host after all leaves in the
+ * middle, as any other does, but holds the lock of the program's memory as it does.
+ */
+static bool changes_outside(const struct pt_regs *regs)
+{
+	unsigned long start = regs->di, length = regs->si, brk;
+
+	switch (regs->orig_ax) {
+	case __NR_mmap:
+		return (regs->r10 & MAP_FIXED) && !nothing_in(start, length);
+	case __NR_brk:
+		brk = READ_ONCE(current->mm->brk);
+		return start && start < brk &&
+		       !nothing_in(PAGE_ALIGN(start), PAGE_ALIGN(brk) - PAGE_ALIGN(start));
+	case __NR_mprotect:
+	case __NR_pkey_mprotect:
+		/* What stays there to be read is changed in the compartment (mm/space.c). */
+		return !(regs->dx & PROT_READ) && !nothing_in(start, length);
+	case __NR_mremap:
+		return (regs->r10 & MREMAP_FIXED) || !nothing_in(start, length);
+	case __NR_madvise:
+		switch ((int)regs->dx) {
+		case MADV_NORMAL:
+		case MADV_RANDOM:
+		case MADV_SEQUENTIAL:
+		case MADV_DONTFORK:
+		case MADV_DOFORK:
+		case MADV_HUGEPAGE:
+		case MADV_NOHUGEPAGE:
+		case MADV_DONTDUMP:
+		case MADV_DODUMP:
+		case MADV_WIPEONFORK:
+		case MADV_KEEPONFORK:
+			return false;
+		case MADV_DONTNEED:
+		case MADV_FREE:
+			return !nothing_in(start, length);
+		}
+		return true;
+	}
+	/* munmap */
+	return !nothing_in(start, length);
+}
+
+/*
+ * The calls that leave the compartment first, since each does most of its work outside of it: it takes
+ * some of the program's memory away, changes its threads, waits for a time or for another process, or
+ * makes code.
+ */
+static bool begins_outside(const struct pt_regs *regs)
+{
+	switch (regs->orig_ax) {
 	case __NR_mmap:
 	case __NR_munmap:
 	case __NR_mremap:
@@ -126,6 +189,7 @@ static bool begins_outside(long number)
 	case __NR_pkey_mprotect:
 	case __NR_brk:
 	case __NR_madvise:
+		return changes_outside(regs);
 	case __NR_process_madvise:
 	case __NR_mlock:
 	case __NR_mlock2:
@@ -196,14 +260,27 @@ static struct hosted_door *ends(struct pt_regs *at)
 	return &thread->door;
 }
 
+/* The start of it: nothing changed yet. */
+static void begins(bool changes_only)
+{
+	struct hosted_door *door = &current->thread.door;
+
+	door->owes = 0;
+	door->changes_only = changes_only;
+	door->lost = 0;
+	door->gained = 0;
+}
+
 /* One call. */
 asmlinkage __visible struct hosted_door *hosted_inside_work(struct pt_regs *at)
 {
 	struct pt_regs *regs = &current->thread.regs;
+	long number = at->orig_ax;
 
 	*regs = *at;
+	begins(number == __NR_mprotect || number == __NR_pkey_mprotect);
 	local_irq_enable();
-	if (begins_outside(regs->orig_ax) || (read_thread_flags() & WATCHED))
+	if (begins_outside(regs) || (read_thread_flags() & WATCHED))
 		hosted_go_outside();
 	hosted_guest_syscall(regs);
 	return ends(at);
@@ -236,6 +313,7 @@ asmlinkage __visible struct hosted_door *hosted_inside_touch(struct pt_regs *at,
 	struct pt_regs *regs = &current->thread.regs;
 
 	*regs = *at;
+	begins(false);
 	if (code == HOSTED_INSIDE_INTERRUPT) {
 		take_interrupts(&current->thread);
 		return ends(at);

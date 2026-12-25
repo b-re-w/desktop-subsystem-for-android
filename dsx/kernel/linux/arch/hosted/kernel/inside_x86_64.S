@@ -18,7 +18,8 @@
  * touched `address`, and `code` is the processor's error code of that. It returns there, or, when the kernel's process
  * took the call over meanwhile, to whoever called hosted_take_over(): the code is the same, and only
  * its last instructions tell the two apart. Between hosted_inside_tail and its end the call is over
- * and nothing is taken over any more.
+ * and nothing is taken over any more. So only the thread itself, in its compartment, gets to where it
+ * asks the host to have its process do what the call changed (`owes` in asm/door.h).
  */
 SYM_FUNC_START(hosted_inside)
 	subq	$8, %rsp
@@ -30,6 +31,10 @@ SYM_FUNC_START(hosted_inside)
 SYM_INNER_LABEL(hosted_inside_tail, SYM_L_GLOBAL)
 	cmpl	$0, HOSTED_DOOR_TAKEN(%rax)
 	jne	3f
+	cmpl	$0, HOSTED_DOOR_OWES(%rax)
+	je	4f
+	orq	$HOSTED_ASKS_CHANGES, %gs:HOSTED_ASKS_AT
+4:
 	ret
 SYM_INNER_LABEL(hosted_inside_tail_end, SYM_L_GLOBAL)
 2:
