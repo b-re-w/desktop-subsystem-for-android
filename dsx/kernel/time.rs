@@ -100,6 +100,9 @@ struct Asked {
     went_off: Box<[WentOff]>,
     /// The kernel is gone and the timer's thread ends.
     over: bool,
+    /// The processors the kernel started, and those of them that wait for an interrupt.
+    works: usize,
+    idle: usize,
 }
 
 impl Asked {
@@ -134,6 +137,8 @@ impl Shared {
                 looks: None,
                 went_off: vec![WentOff::Followed; processors].into(),
                 over: false,
+                works: 1,
+                idle: 0,
             }),
             changed: host::Alarm::new()?,
             raised: (0..processors).map(|_| Condvar::new()).collect(),
@@ -203,15 +208,36 @@ impl Shared {
         }
     }
 
-    /// Returns when an interrupt waits for the calling thread's processor.
-    pub(crate) fn idle(&self) {
+    /// The kernel starts one more processor, or could not after all. The first works from the start.
+    pub(crate) fn works(&self, more: bool) {
+        let mut asked = self.asked();
+        match more {
+            true => asked.works += 1,
+            false => asked.works -= 1,
+        }
+    }
+
+    /// Returns when an interrupt waits for the calling thread's processor. `rests` is called first when
+    /// no other processor has anything to do either, not even an interrupt it has not taken yet.
+    pub(crate) fn idle(&self, rests: impl FnOnce()) {
         let processor = processor();
         let mut asked = self.asked();
+        if self.pending[processor].load(Ordering::Acquire) != 0 {
+            return;
+        }
+        asked.idle += 1;
+        let none = || (self.pending.iter()).all(|it| it.load(Ordering::Acquire) == 0);
+        if asked.idle == asked.works && none() {
+            drop(asked);
+            rests();
+            asked = self.asked();
+        }
         while self.pending[processor].load(Ordering::Acquire) == 0 {
             asked = self.raised[processor]
                 .wait(asked)
                 .unwrap_or_else(|held| held.into_inner());
         }
+        asked.idle -= 1;
     }
 
     /// Raises the timer's interrupt for each processor whose time came, and says what is next. `now` is
@@ -343,6 +369,8 @@ mod tests {
             looks: None,
             went_off: vec![WentOff::Followed; 2].into(),
             over: false,
+            works: 2,
+            idle: 0,
         };
         // It sleeps for good: any time is news, and none is not.
         assert!(!asked.ask(0, None));
@@ -507,11 +535,61 @@ mod tests {
 
     /// Waits until the calling thread's processor has its interrupt, and takes it.
     fn interrupted(time: &Time) {
-        time.shared().idle();
+        time.shared().idle(|| {});
         assert_eq!(
             time.shared().waiting().swap(0, Ordering::AcqRel),
             INTERRUPT_TIMER
         );
+    }
+
+    /// A processor that waits with nobody else at work says so, once, and not while another works or
+    /// has an interrupt to take.
+    #[test]
+    fn x_fr23_the_last_processor_that_runs_out_of_work_says_that_the_guest_rests() {
+        let time = Time::new(2).unwrap();
+        let shared = time.shared();
+        let waits = |processor: usize| {
+            set_processor(processor);
+            let mut said = false;
+            shared.idle(|| {
+                said = true;
+                shared.raise(processor, 1);
+            });
+            shared.waiting().store(0, Ordering::Release);
+            said
+        };
+        assert!(waits(0), "the kernel started no other processor");
+        shared.works(true);
+        // The second one works: only its interrupt ends the first one's wait.
+        std::thread::scope(|scope| {
+            let first = scope.spawn(|| {
+                set_processor(0);
+                let mut said = false;
+                shared.idle(|| said = true);
+                said
+            });
+            while shared.asked().idle == 0 {
+                std::thread::yield_now();
+            }
+            // One that has an interrupt to take works too, whoever waits.
+            shared.pending[0].store(2, Ordering::Release);
+            set_processor(1);
+            let raises = scope.spawn(|| {
+                while shared.asked().idle != 2 {
+                    std::thread::yield_now();
+                }
+                shared.raise(1, 1);
+                shared.raise(0, 1);
+            });
+            let mut said = false;
+            shared.idle(|| said = true);
+            assert!(!said, "the first one is about to go on");
+            assert!(!first.join().unwrap());
+            raises.join().unwrap();
+        });
+        shared.pending[0].store(0, Ordering::Release);
+        shared.pending[1].store(0, Ordering::Release);
+        assert_eq!(shared.asked().idle, 0);
     }
 
     #[test]

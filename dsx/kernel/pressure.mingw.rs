@@ -330,6 +330,7 @@ unsafe fn next(context: *mut c_void, what: For) {
     if let Some(ran) = ran {
         unregister(ran, false);
     }
+    crate::start::memory_low(what == For::Low);
     shared.wake(now);
 }
 

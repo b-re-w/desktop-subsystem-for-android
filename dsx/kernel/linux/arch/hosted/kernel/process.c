@@ -123,6 +123,8 @@ __sched struct task_struct *__switch_to(struct task_struct *from, struct task_st
 {
 	unsigned long *end = (unsigned long *)(task_stack_page(to) + THREAD_SIZE);
 
+	if (unlikely(from->mm && READ_ONCE(from->mm->context.ahead)))
+		hosted_space_waits(from);
 	/* The scheduler put the task on this processor, which says so on the task's stack. */
 	end[-HOSTED_STACK_CPU] = task_thread_info(to)->cpu;
 	return hosted_switch_stack(&from->thread.sp, to->thread.sp, from);

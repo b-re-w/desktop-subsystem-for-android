@@ -94,6 +94,14 @@ void hosted_program_end(struct mm_struct *mm)
 	mm->context.child_name = NULL;
 }
 
+const char *hosted_program_name(const struct mm_struct *mm, unsigned long *length)
+{
+	const struct hosted_program_name *name = mm->context.name;
+
+	*length = name ? name->length : 0;
+	return name ? name->text : "";
+}
+
 /* Those whose host process waits for the host to know which program it is of. */
 static DECLARE_WAIT_QUEUE_HEAD(asked);
 

@@ -14,6 +14,8 @@ void hosted_program_end(struct mm_struct *mm);
 void hosted_program_tell(struct mm_struct *mm);
 /* The host knows more of them (HOSTED_IRQ_PROGRAM). */
 void hosted_program_interrupt(void);
+/* The name of the process of `mm`, and its length, which is 0 for one without. */
+const char *hosted_program_name(const struct mm_struct *mm, unsigned long *length);
 #else
 static inline void hosted_program_begin(struct task_struct *task, struct mm_struct *mm)
 {
@@ -29,6 +31,12 @@ static inline void hosted_program_tell(struct mm_struct *mm)
 
 static inline void hosted_program_interrupt(void)
 {
+}
+
+static inline const char *hosted_program_name(const struct mm_struct *mm, unsigned long *length)
+{
+	*length = 0;
+	return "";
 }
 #endif
 

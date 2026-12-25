@@ -267,6 +267,7 @@ extern "C" fn pressure_changed(context: *mut c_void) {
     let now = Instant::now();
     // SAFETY: the source this handler belongs to.
     let data = unsafe { dispatch_source_get_data(shared.pressure) };
+    crate::start::memory_low(level_of(data) != Level::Normal);
     shared.wake(now, |tracker| {
         tracker.level(level_of(data), now);
         tracker.met(None, now)

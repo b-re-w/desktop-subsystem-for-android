@@ -418,6 +418,27 @@ pub trait Spaces: Sync {
     /// starts.
     fn on_named(&self, _told: Box<dyn Fn() + Send + Sync>) {}
 
+    /// The process of the new `space` is to have a process of its own on the host, which
+    /// [`Spaces::thread_open`] asks for once its first thread is there. The program of the space
+    /// `maker` makes it, and it goes by `name`. The host may start one while the kernel copies the
+    /// maker. Whether one waits for the next that `maker` makes too: the kernel says then when that
+    /// one waits ([`Spaces::waits`]).
+    fn begins(&self, _space: u64, _maker: u64, _name: Option<&str>) -> bool {
+        false
+    }
+
+    /// The program of the space `maker` waits for something, and has no child that could end. Called
+    /// from inside the kernel's scheduler.
+    fn waits(&self, _maker: u64) {}
+
+    /// None of the kernel's processors has anything to do. Called from the last of them that ran out
+    /// of it.
+    fn rests(&self) {}
+
+    /// The host's memory runs `low`, or does no more. Called when that changes, on a host that says
+    /// so by itself.
+    fn memory_low(&self, _low: bool) {}
+
     /// Writes all the thread's registers: every one but [`ORIG_AX`], [`CS`] and [`SS`], which
     /// are the kernel's to say. Of a thread that was let go ([`Left::Away`]), which nobody can
     /// ask, it writes what [`Told::Waits`] says.
