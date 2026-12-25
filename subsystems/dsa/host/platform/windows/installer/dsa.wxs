@@ -769,8 +769,9 @@
              installation that made the rules rolls back, UndoFirewallRules takes them back.
              A real uninstall removes every rule of the program, and the apps' own programs, which
              the service made in the apps folder, with theirs, as a commit action: only once it can
-             no longer be cancelled or fail, so one that is leaves the rules as the user has them. With rollback disabled no commit action runs, and RemoveFirewallRulesNow does
-             it as a deferred action instead. -->
+             no longer be cancelled or fail, so one that is leaves the rules as the user has them.
+             With rollback disabled no commit action runs, and RemoveFirewallRulesNow does it as a
+             deferred action instead. -->
         <CustomAction Id="SetFirewallRules"
                       BinaryRef="StopProgramsHost"
                       ExeCommand="set-firewall-rules &quot;[INSTALLFOLDER]&quot;"
