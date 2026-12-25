@@ -56,6 +56,10 @@ const LIST_END_DP: u32 = 16;
 const BUDGET: Duration = Duration::from_secs(480);
 /// How long Android may take to follow developer mode.
 const SWITCH: Duration = Duration::from_secs(60);
+/// How long Android's first boot may take to end once adb is in. The end of the wait is
+/// Android's word, and this only bounds a word that never comes.
+const BOOT_WAIT: Duration = Duration::from_secs(120);
+
 /// Turns developer mode on or off, and nothing else of the user's settings but auto-connect,
 /// which stays off so that only the test connects. Returns adb's port.
 fn switch_developer_mode(api: &mut HostApiClient, on: bool) -> Result<u16, String> {
@@ -1005,6 +1009,14 @@ fn fr34_settings_opens_with_a_large_title_that_folds_and_lists_its_rows_in_round
             }
         }
         Err(why) => failures.push(format!("reading the boot's verified boot state: {why}")),
+    }
+
+    // The screens are read once the first boot is over. `uiautomator dump` turns accessibility on
+    // and takes the focused window's views when it has heard nothing for a second. While the boot
+    // still works, that second can pass before accessibility is on everywhere, and the dump finds
+    // no window although the page is on the screen.
+    if let Err(why) = booted.boot_is_over(BOOT_WAIT) {
+        booted.fail(why);
     }
 
     let mut api = booted.client();

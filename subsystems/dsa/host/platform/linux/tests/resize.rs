@@ -69,8 +69,6 @@ const TREE_WAIT: Duration = Duration::from_secs(60);
 /// How long the app may take to settle after its first tree before the check fails: the end of
 /// the wait is the guest's word, and this only bounds a word that never comes.
 const SETTLE_WAIT: Duration = Duration::from_secs(120);
-/// What Android's user controller says once every receiver of the boot's broadcast has run.
-const BOOT_DONE: &str = "Finished processing BOOT_COMPLETED";
 /// The time between two resizes, as the owner's measurement on a PC used.
 const STEP: Duration = Duration::from_millis(1500);
 /// How long a resize's frame may take before the resize counts as never shown.
@@ -593,11 +591,8 @@ fn fr4_resizing_a_real_app_watched_by_an_accessibility_client_shows_each_size_in
         ));
     }
     let left = SETTLE_WAIT.saturating_sub(settling.elapsed());
-    if log
-        .wait_for(0, left, |line| line.contains(BOOT_DONE).then_some(()))
-        .is_none()
-    {
-        booted.fail("Android never finished processing its boot".into());
+    if let Err(why) = booted.boot_is_over(left) {
+        booted.fail(why);
     }
     eprintln!(
         "{APP} settled {} ms after its first tree",

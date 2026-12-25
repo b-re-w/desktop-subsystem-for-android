@@ -30,6 +30,9 @@ use super::{lock, FileWrites, Watchdog};
 /// How long Android's shell may take to answer adb, and an earlier check's window to go.
 const SETTLE: Duration = Duration::from_secs(120);
 
+/// What Android's user controller says once every receiver of the boot's broadcast has run.
+const BOOT_DONE: &str = "Finished processing BOOT_COMPLETED";
+
 /// The lines of a file another program writes, from its first on, and each new one as it is
 /// written.
 #[derive(Default)]
@@ -268,6 +271,20 @@ impl Booted {
                 limit,
             )
             .map(drop)
+    }
+
+    /// Returns once the boot's own work is over: the last receiver of the boot's broadcast has
+    /// run. The service calls Android up well before that, and until then system_server and the
+    /// apps that start for the broadcast keep the processors, so an app may answer seconds late.
+    pub fn boot_is_over(&self, limit: Duration) -> Result<(), String> {
+        self.log
+            .wait_for(0, limit, |line| line.contains(BOOT_DONE).then_some(()))
+            .ok_or_else(|| {
+                format!(
+                    "Android did not finish processing its boot within {} s",
+                    limit.as_secs()
+                )
+            })
     }
 
     /// What the kernel, Android's init and the devices in the kernel's process print, from the
