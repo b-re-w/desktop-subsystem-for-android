@@ -17,6 +17,7 @@ use std::time::Duration;
 
 use dsa_host_core::portable::{PortableAccount, PortableFile, PortableLayout};
 use dsa_host_core::ui_language::UiLanguage;
+use dsx_api::web::Policy;
 
 use crate::scm;
 
@@ -130,14 +131,13 @@ pub fn download_setup(file: &mut PortableFile, root: &Path, needed: &str) -> Res
         .update
         .clone()
         .ok_or("this folder names no program list to download a newer DSA from")?;
-    let policy = crate::https::Policy {
-        timeout: Duration::from_secs(60),
+    let web = dsa_host_core::update::web(crate::VERSION);
+    let policy = Policy {
         https_only: true,
-        follow_redirects: true,
-        limit: None,
+        ..Policy::DOWNLOAD
     };
     let fetch = |url: &str, out: &mut Vec<u8>| -> Result<(), String> {
-        crate::https::get(url, &policy, out).map(|_| ())
+        web.get(url, &policy, out).map(|_| ())
     };
     let (name, version) = dsa_host_core::portable::download_setup(&source, needed, root, &fetch)?;
     let old = root.join(&file.setup);

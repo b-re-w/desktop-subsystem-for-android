@@ -1,5 +1,6 @@
 //! Downloading what a signed list names: a file is taken only when its size and its SHA-256 are
-//! the ones the list gives. Who fetches is behind [`Fetch`]; the platform supplies HTTPS.
+//! the ones the list gives. Who fetches is behind [`Fetch`]; [`crate::web::Web`] fetches what is
+//! on the web.
 
 use std::fs;
 use std::io::{self, Write};

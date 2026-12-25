@@ -374,7 +374,7 @@ fn fr15_a_file_is_taken_only_as_the_list_describes_it() {
     let path = std::env::temp_dir().join(format!("dsx-download-{}", std::process::id()));
     let mut server = Server::default();
     server.0.insert(SETUP_URL.into(), b"setup".to_vec());
-    let mut take = |size, sha256: &str| {
+    let take = |size, sha256: &str| {
         let expected = Expected {
             name: "setup.exe",
             url: SETUP_URL,

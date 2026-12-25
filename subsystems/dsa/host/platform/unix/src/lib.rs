@@ -21,13 +21,9 @@
 //! [`shared_region`] is memory the host shares with its Android VM and its window manager, the
 //! region printed documents go through.
 //!
-//! [`fetch`] downloads the image updates through `curl`.
-//!
 //! [`programs`] finds the programs the service starts.
 //!
-//! [`https_get`] is the HTTPS fetch, through `curl`, that the passkey check reads a website's
-//! Digital Asset Links with: certificate checked, no redirect followed. [`backup_folder`]
-//! keeps the user's backup folder to its owner alone.
+//! [`backup_folder`] keeps the user's backup folder to its owner alone.
 //!
 //! [`dns_resolver`] is the system's resolver (`getaddrinfo` and `res_query`), which answers
 //! the guest's DNS queries.
@@ -53,10 +49,8 @@ pub mod device_socket;
 pub use dsx_hal::dns::host as dns_resolver;
 #[cfg(unix)]
 pub mod fd_frames;
-pub mod fetch;
 #[cfg(unix)]
 pub mod graphics_memory_link;
-pub mod https_get;
 #[cfg(unix)]
 pub mod kernel_link;
 #[cfg(any(target_os = "linux", target_os = "macos"))]

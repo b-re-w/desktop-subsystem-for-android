@@ -15,6 +15,8 @@ path = "lib.rs"
 dsx-base.workspace = true
 # The devices whose requests the client carries: graphics, location, addresses, print, sound.
 dsx-hal.workspace = true
+# The host's word on the way to each address that is read.
+dsx-proxy.workspace = true
 # The settings store keeps which host folders a guest shows, and each app's window settings.
 dsx-files.workspace = true
 dsx-window.workspace = true

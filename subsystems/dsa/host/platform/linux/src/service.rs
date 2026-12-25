@@ -44,6 +44,7 @@ use dsa_host_core::update::service::{
     follow_waiting_image, open_updates_or_disable, run_update_checks, StoreVersions, UpdateCheck,
     Updates, UpdatingAndroid,
 };
+use dsa_host_core::update::web;
 use dsa_host_core::window_manager::WindowManagerKeeper;
 use dsa_host_unix::paths::{Layout, UnixHostPaths};
 use dsa_host_unix::socket::UnixLocalListener;
@@ -916,7 +917,7 @@ pub fn serve(config: HostConfig, build: &str, stop_signal: Stop) -> Result<(), S
         let stop = stop_signal.clone();
         if let Err(error) = thread::Builder::new()
             .name("dsa-updates".into())
-            .spawn(move || run_update_checks(check, &crate::fetch::CurlFetch, &stop))
+            .spawn(move || run_update_checks(check, &web(crate::VERSION), &stop))
         {
             eprintln!("{build}: starting the update check failed: {error}");
         }
@@ -1150,7 +1151,7 @@ pub fn serve(config: HostConfig, build: &str, stop_signal: Stop) -> Result<(), S
     // Google Play, for a user who asks: downloaded from LiteGapps, or the mirror the
     // configuration names, and made ready in the service's own folder.
     let mut gapps = dsa_host_core::gapps::Source::new(
-        Arc::new(crate::fetch::CurlFetch),
+        Arc::new(web(crate::VERSION)),
         config.settings_dir().with_file_name("gapps"),
     );
     if let Some(project) = config.gapps_project.as_deref().filter(|p| !p.is_empty()) {
