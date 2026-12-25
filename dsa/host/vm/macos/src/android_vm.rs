@@ -515,6 +515,9 @@ impl GuestLauncher for MacVmLauncher {
     /// the virtual machine's, and the guest gives back what it frees by itself.
     fn let_go_of_unused(&mut self) {}
 
+    /// Its processes are the machine's own: the host makes none for them.
+    fn app_opens(&mut self, _package: &str) {}
+
     /// The VM's kernel was given the volume's numbers at its start and asks the host nothing.
     fn watch_disk_volume(&mut self, _changed: dsa_host_core::host_volume::VolumeChanged) {}
 
