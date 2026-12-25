@@ -19,14 +19,17 @@ use std::os::windows::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::above::host::{Above, Handed};
+use crate::contain::host::guests::token;
+use crate::limits;
 use crate::tie::host::Tie;
 use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE};
 use windows_sys::Win32::System::Pipes::CreatePipe;
 use windows_sys::Win32::System::Threading::{
-    CreateProcessW, DeleteProcThreadAttributeList, GetExitCodeProcess,
+    CreateProcessAsUserW, CreateProcessW, DeleteProcThreadAttributeList, GetExitCodeProcess,
     InitializeProcThreadAttributeList, TerminateProcess, UpdateProcThreadAttribute,
     WaitForSingleObject, CREATE_UNICODE_ENVIRONMENT, DETACHED_PROCESS,
     EXTENDED_STARTUPINFO_PRESENT, INFINITE, LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION,
@@ -167,7 +170,10 @@ impl AsRawHandle for Child {
 /// Starts `program`, and returns the process and the end of a pipe that is its input. Its output
 /// and its errors go where this process's go, and it has this process's folder and variables, and
 /// the one that `also` names with its value. It is tied with `tie` from its very start, and a child
-/// of `above` rather than this process's where there is one, whose token it then has.
+/// of `above` rather than this process's where there is one.
+///
+/// In a container it has the token this process was given for guest processes, which has less than
+/// this one's. Without that it has the token of whom it is a child of.
 ///
 /// It has no console. With one, each guest process connects to the console host of the kernel's
 /// process in its start, before any of its own code runs, and that one host serves the
@@ -206,7 +212,7 @@ pub(crate) fn start(
     let mut about = vec![(PROC_THREAD_ATTRIBUTE_JOB_LIST, &tie[..])];
     about.extend((!handed.is_empty()).then_some((PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &handed[..])));
     about.extend((parent.as_ref()).map(|it| (PROC_THREAD_ATTRIBUTE_PARENT_PROCESS, &it[..])));
-    let list = Attributes::new(&about)?;
+    let list = Attributes::of_guest(&about)?;
     let mut start = STARTUPINFOEXW::default();
     start.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
     start.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
@@ -216,27 +222,67 @@ pub(crate) fn start(
         start.StartupInfo.hStdError,
     ] = given;
     start.lpAttributeList = list.at();
-    let mut made = PROCESS_INFORMATION::default();
-    // SAFETY: the path and the line end with a zero, and the line may be written to. The variables
-    // are UTF-16, as the flag says, and end with an empty one. The start information is the
-    // extended one the flag announces, and what it names outlives the call.
-    let started = unsafe {
-        CreateProcessW(
-            path.as_ptr(),
-            line.as_mut_ptr(),
-            null(),
-            null(),
-            1,
-            DETACHED_PROCESS | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT,
-            (variables.as_ref()).map_or(null(), |variables| variables.as_ptr().cast()),
-            null(),
-            &start.StartupInfo,
-            &mut made,
-        )
+    let variables = (variables.as_ref()).map_or(null(), |variables| variables.as_ptr().cast());
+    let mut run = |token: Option<HANDLE>| {
+        let mut made = PROCESS_INFORMATION::default();
+        let flags = DETACHED_PROCESS | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT;
+        let (path, line, start) = (path.as_ptr(), line.as_mut_ptr(), &start.StartupInfo);
+        // SAFETY: the path and the line end with a zero, and the line may be written to. The
+        // variables are UTF-16, as the flag says, and end with an empty one. The start
+        // information is the extended one the flag announces, and what it names outlives the
+        // call. The token is one this process was given and never closes.
+        let started = unsafe {
+            match token {
+                None => CreateProcessW(
+                    path,
+                    line,
+                    null(),
+                    null(),
+                    1,
+                    flags,
+                    variables,
+                    null(),
+                    start,
+                    &mut made,
+                ),
+                Some(token) => CreateProcessAsUserW(
+                    token,
+                    path,
+                    line,
+                    null(),
+                    null(),
+                    1,
+                    flags,
+                    variables,
+                    null(),
+                    start,
+                    &mut made,
+                ),
+            }
+        };
+        match started {
+            0 => Err(Error::last_os_error()),
+            _ => Ok(made),
+        }
     };
-    if started == 0 {
-        return Err(Error::last_os_error());
-    }
+    static REFUSED: AtomicBool = AtomicBool::new(false);
+    let made = match token().filter(|_| !REFUSED.load(Ordering::Relaxed)) {
+        None => run(None)?,
+        Some(token) => match run(Some(token)) {
+            Ok(made) => made,
+            Err(why) => {
+                // What is wrong with the program is wrong with either token, and is said.
+                let made = run(None)?;
+                if !REFUSED.swap(true, Ordering::Relaxed) {
+                    eprintln!(
+                        "Windows starts no guest process with the token made for them ({why}): \
+                         they have the kernel's process's"
+                    );
+                }
+                made
+            }
+        },
+    };
     // SAFETY: the call made both handles for this function.
     Ok((unsafe { Child::taken(&made) }, input))
 }
@@ -251,7 +297,7 @@ pub(crate) fn command(program: &Path, arguments: &[&str]) -> (Vec<u16>, Vec<u16>
 
 /// This process's variables, with `name` as `value`, as Windows takes them for a new process: each
 /// ends with a zero, in the order of their names in capitals, and an empty one is the last.
-fn with_variable(name: &str, value: &str) -> Vec<u16> {
+pub(crate) fn with_variable(name: &str, value: &str) -> Vec<u16> {
     let capitals = |name: &OsStr| name.to_string_lossy().to_uppercase();
     let mut all: Vec<_> = (std::env::vars_os())
         .filter(|(had, _)| !had.eq_ignore_ascii_case(name))
@@ -343,14 +389,27 @@ pub(crate) struct Attributes<'a> {
 
 impl<'a> Attributes<'a> {
     pub(crate) fn new(about: &[(u32, &'a [HANDLE])]) -> Result<Self> {
-        let count = about.len() as u32;
+        Self::with_room(about, 0)
+    }
+
+    /// Those of a guest process, which is refused what it has no use for ([`limits`]).
+    fn of_guest(about: &[(u32, &'a [HANDLE])]) -> Result<Self> {
+        let made = Self::with_room(about, limits::ENTRIES)?;
+        // SAFETY: the list was made with room for these.
+        unsafe { limits::add(made.at()) }?;
+        Ok(made)
+    }
+
+    /// With room for `more` entries.
+    fn with_room(about: &[(u32, &'a [HANDLE])], more: u32) -> Result<Self> {
         let mut size = 0;
+        let entries = about.len() as u32 + more;
         // SAFETY: with no list the call only says how large one for that many entries is.
-        unsafe { InitializeProcThreadAttributeList(null_mut(), count, 0, &mut size) };
+        unsafe { InitializeProcThreadAttributeList(null_mut(), entries, 0, &mut size) };
         let mut list = vec![0usize; size.div_ceil(size_of::<usize>())];
         let at = list.as_mut_ptr().cast();
         // SAFETY: the list is at least `size` bytes.
-        if unsafe { InitializeProcThreadAttributeList(at, count, 0, &mut size) } == 0 {
+        if unsafe { InitializeProcThreadAttributeList(at, entries, 0, &mut size) } == 0 {
             return Err(Error::last_os_error());
         }
         // From here on it is ended when it goes. Its words stay where they are.
@@ -397,7 +456,11 @@ mod tests {
     use windows_sys::Win32::Foundation::{
         CompareObjectHandles, DuplicateHandle, DUPLICATE_SAME_ACCESS,
     };
-    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcess, GetProcessMitigationPolicy, ProcessChildProcessPolicy,
+        ProcessDynamicCodePolicy, ProcessExtensionPointDisablePolicy, ProcessImageLoadPolicy,
+        ProcessStrictHandleCheckPolicy, ProcessSystemCallDisablePolicy, PROCESS_MITIGATION_POLICY,
+    };
 
     /// A program of the system's that reads its input to the end, and says nothing of an empty one.
     fn reader() -> PathBuf {
@@ -431,6 +494,47 @@ mod tests {
         drop(input);
         assert_eq!(child.wait().unwrap().code(), Some(40));
         assert!(std::env::var_os("DSX_CHILD_TEST").is_none());
+    }
+
+    #[test]
+    fn x_fr2_a_process_starts_no_program() {
+        let shell = std::env::var_os("ComSpec").unwrap();
+        let (mut child, mut input) = alone(Path::new(&shell), None).unwrap();
+        // A command of the shell's own runs, and a program does not.
+        input
+            .write_all(b"ver >nul || exit 1\r\nsort.exe <nul >nul 2>nul && exit 2\r\nexit 40\r\n")
+            .unwrap();
+        drop(input);
+        assert_eq!(child.wait().unwrap().code(), Some(40));
+    }
+
+    /// The word that says what `child` keeps to of `policy`.
+    fn policy(child: &Child, policy: PROCESS_MITIGATION_POLICY) -> u32 {
+        let mut word = 0u32;
+        // SAFETY: each policy asked for is one word of flags, and the process is open.
+        let told =
+            unsafe { GetProcessMitigationPolicy(child.raw(), policy, (&raw mut word).cast(), 4) };
+        assert_ne!(told, 0, "{policy}: {}", Error::last_os_error());
+        word
+    }
+
+    #[test]
+    fn x_fr2_a_process_is_refused_from_its_start_what_it_has_no_use_for() {
+        let (mut child, input) = alone(&reader(), None).unwrap();
+        for (name, which, flags) in [
+            ("programs of its own", ProcessChildProcessPolicy, 1),
+            // Raised at once, and for good.
+            ("wrong handles", ProcessStrictHandleCheckPolicy, 3),
+            ("win32k", ProcessSystemCallDisablePolicy, 1),
+            ("extension points", ProcessExtensionPointDisablePolicy, 1),
+            ("code made while it runs", ProcessDynamicCodePolicy, 1),
+            ("libraries from elsewhere", ProcessImageLoadPolicy, 3),
+        ] {
+            let set = policy(&child, which);
+            assert_eq!(set & flags, flags, "{name}: {set:#x}");
+        }
+        drop(input);
+        assert!(child.wait().unwrap().success());
     }
 
     #[test]
@@ -477,7 +581,14 @@ mod tests {
 
     #[test]
     fn fr37_a_process_is_a_child_of_the_one_it_is_put_under_and_not_tied_to_it() {
-        let (mut parent, _parents_input) = alone(&reader(), None).unwrap();
+        // Without the limits of a guest process, as the one above an app's processes: Windows starts
+        // nothing under a process that may start no program.
+        let starts = (crate::crash::tests::STARTS.lock()).unwrap_or_else(|held| held.into_inner());
+        let mut parent = std::process::Command::new(reader())
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        drop(starts);
         let above = Above::open(parent.id()).unwrap();
         assert!(above.runs());
         let under = |tie: &Tie| start(&reader(), None, Some(&above), tie);

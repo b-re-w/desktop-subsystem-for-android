@@ -24,7 +24,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use super::system_menu::{self, MenuCommand, MenuText, SystemMenuItem};
 use crate::compositor::fluent_menu::{MenuEntry, MenuItem};
-use crate::compositor::window_menu::TurnItem;
+use crate::compositor::window_menu::{GuestMenu, TurnItem};
 use dsx_base::ui_language::UiLanguage;
 
 /// `SC_MOUSEMENU`: the system menu opened by the mouse, which windows-sys does not name.
@@ -125,7 +125,7 @@ pub fn menu_message(
 }
 
 /// What the window is like, for which items are enabled.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WindowState {
     pub maximized: bool,
     pub minimized: bool,
@@ -133,6 +133,20 @@ pub struct WindowState {
     pub resizable: bool,
     /// Whether the app supports several windows, for New window.
     pub new_window: bool,
+    /// What the guest offers in its windows' menu.
+    pub menu: GuestMenu,
+}
+
+impl Default for WindowState {
+    fn default() -> Self {
+        WindowState {
+            maximized: false,
+            minimized: false,
+            resizable: false,
+            new_window: false,
+            menu: GuestMenu::WHOLE,
+        }
+    }
 }
 
 /// The words of Windows' own items in one language, each with its access key marked by `&`,
@@ -368,7 +382,7 @@ pub fn entries(state: &WindowState, text: &WindowText, guest: &MenuText) -> Vec<
                 .with_shortcut(text.close_shortcut),
         ),
     ];
-    for guest_item in system_menu::items(state.new_window) {
+    for guest_item in system_menu::items(&state.menu, state.new_window) {
         match system_menu::label(guest, guest_item) {
             None => entries.push(MenuEntry::Separator),
             Some(marked) => entries.push(MenuEntry::Item(item(
@@ -394,13 +408,15 @@ fn whole_menu(state: &WindowState, turn: Option<TurnItem>, language: UiLanguage)
         )));
     }
     // The key map's editor, which opens over the game.
-    menu.push(MenuEntry::Item(
-        MenuItem::new(
-            MenuCommand::KeyMapping.id(),
-            crate::ui_text::key_map::key_map_text(language).menu_item,
-        )
-        .with_shortcut(crate::key_map::MapShortcut::Edit.keys()),
-    ));
+    if state.menu.key_map {
+        menu.push(MenuEntry::Item(
+            MenuItem::new(
+                MenuCommand::KeyMapping.id(),
+                crate::ui_text::key_map::key_map_text(language).menu_item,
+            )
+            .with_shortcut(crate::key_map::MapShortcut::Edit.keys()),
+        ));
+    }
     menu
 }
 
@@ -480,6 +496,7 @@ pub unsafe fn show(
         minimized: IsIconic(hwnd) != 0,
         resizable,
         new_window: has_new_window(hwnd),
+        menu: super::window::looks().guest.menu,
     };
     let language = dsx_base::ui_language::host::user_language();
     let menu = whole_menu(&state, turn, language);

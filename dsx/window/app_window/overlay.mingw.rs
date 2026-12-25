@@ -51,6 +51,12 @@
 //!   the window of the task it is about opens or closes meanwhile, that window owns it or no
 //!   longer does from then on ([`follow_tasks`]), and it leaves the taskbar or comes to it.
 //!
+//! - **A popup** of one of the app's windows, a menu or a list ([`WindowWord::PopupOf`]), is
+//!   owned by that window too, but it is not modal and not centred: it is where its app has it
+//!   on that window's client area ([`popup_place`]), at that window's scale, and moves with it.
+//!   Its popups may have popups of their own. It has no part in the app's plane, and a press on
+//!   it is its app's, never a drag.
+//!
 //! Such a window is an ordinary window of the user's desktop: Windows shows none of them on
 //! the lock screen or the secure desktop, and it takes no input outside its own rectangle.
 
@@ -60,7 +66,8 @@ use std::sync::Arc;
 
 use crate::compositor::overlay_windows::{
     click_activates, first_place, in_window_lists, kept_on, owned_dialog_place, owner_takes_input,
-    shown_size, stays_on_top, Area, InputRemap, OverlayDrag, OverlayPlane, PUSH_SLOP_DIP,
+    popup_place, shown_size, stays_on_top, Area, InputRemap, OverlayDrag, OverlayPlane,
+    PUSH_SLOP_DIP,
 };
 use crate::compositor::window_hosts::{FromHost, ToHost};
 use crate::compositor::window_sizing::{dip_to_px, to_window_size, Scale};
@@ -86,15 +93,16 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_SHOWNOACTIVATE, WM_ACTIVATE, WM_CAPTURECHANGED,
     WM_CLOSE, WM_DPICHANGED, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE,
     WM_MOUSEMOVE, WM_NCCREATE, WM_NCDESTROY, WM_NCHITTEST, WM_PAINT, WM_POINTERCAPTURECHANGED,
-    WM_POINTERDOWN, WM_POINTERUP, WM_POINTERUPDATE, WM_SIZE, WM_SYSCOMMAND, WNDCLASSEXW,
-    WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    WM_POINTERDOWN, WM_POINTERUP, WM_POINTERUPDATE, WM_SIZE, WM_SYSCOMMAND, WM_WINDOWPOSCHANGED,
+    WNDCLASSEXW, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 use crate::compositor::log::note;
 use crate::compositor::present::WindowPresenter;
 use crate::records::AppPlaces;
 use crate::window_names::WindowNames;
+use crate::window_words::WindowWord;
 
 use super::ime::ImeWindow;
 use super::keys::KeyWindow;
@@ -154,6 +162,9 @@ struct OverlayData {
     listed: Cell<bool>,
     /// The icons the window was given for there, kept while it shows them.
     icons: RefCell<Option<WindowIcons>>,
+    /// For a popup: the window it is a popup of, by its ID, and that window while there is one.
+    popup_of: Cell<Option<i32>>,
+    popup_owner: Cell<isize>,
 }
 
 /// A press on an overlay's window: the mouse's left button (`pointer_id` `None`) or one touch
@@ -360,6 +371,26 @@ pub unsafe fn command(setup: &UiSetup, tasks: &HashMap<i32, HWND>, command: ToHo
             close(setup, task_id);
             refresh_owners(tasks);
         }
+        ToHost::Word {
+            task_id,
+            word: WindowWord::Pointer(look),
+        } => {
+            if let Some((hwnd, data)) = window(task_id).and_then(|h| Some((h, data_of(h)?))) {
+                data.pointer.set_look(hwnd, &look);
+            }
+        }
+        ToHost::Word {
+            task_id,
+            word: WindowWord::PopupOf(owner_id),
+        } => {
+            if let Some((hwnd, data)) = window(task_id).and_then(|h| Some((h, data_of(h)?))) {
+                data.popup_of.set(Some(owner_id));
+                if data.guest.get().is_some() {
+                    follow_owner(hwnd, data, tasks, true, true);
+                    place(hwnd);
+                }
+            }
+        }
         // An overlay's window has one mode, no title bar and no editor of its own to describe.
         _ => {}
     }
@@ -380,7 +411,8 @@ pub unsafe fn follow_tasks(tasks: &HashMap<i32, HWND>) {
         let Some(data) = data_of(hwnd) else {
             continue;
         };
-        // One that is not shown yet takes its owner when it is.
+        // One that is not shown yet takes its owner when it is. A popup's window that owns
+        // others keeps them.
         if data.guest.get().is_some() && follow_owner(hwnd, data, tasks, false, true) {
             place(hwnd);
         }
@@ -399,6 +431,9 @@ unsafe fn follow_owner(
     restyled: bool,
     shown: bool,
 ) -> bool {
+    if let Some(owner_id) = data.popup_of.get() {
+        return follow_popup_owner(hwnd, data, tasks, owner_id, restyled);
+    }
     // The window of the task a dialog of the system is about owns the dialog's.
     let about = data.about.get();
     let owner = tasks
@@ -437,6 +472,61 @@ unsafe fn follow_owner(
     owner_changed
 }
 
+/// [`follow_owner`] for a popup: the window it is a popup of owns its own, whether that is a
+/// task's or another popup's.
+unsafe fn follow_popup_owner(
+    hwnd: HWND,
+    data: &OverlayData,
+    tasks: &HashMap<i32, HWND>,
+    owner_id: i32,
+    restyled: bool,
+) -> bool {
+    let owner = tasks
+        .get(&owner_id)
+        .map(|owner| *owner as isize)
+        .or_else(|| APP.with(|app| app.borrow().windows.get(&owner_id).copied()))
+        .filter(|owner| *owner != hwnd as isize)
+        .unwrap_or(0);
+    let changed = data.popup_owner.replace(owner) != owner;
+    if changed {
+        SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, owner);
+    }
+    data.on_top.set(false);
+    if restyled || changed {
+        restyle(
+            hwnd,
+            data.focusable.get(),
+            data.touchable.get(),
+            false,
+            false,
+        );
+    }
+    changed
+}
+
+/// The app's window `owner` moved: its popups go with it.
+///
+/// # Safety
+///
+/// Called on the windows' thread.
+pub unsafe fn owner_moved(owner: HWND) {
+    for hwnd in popups_of(owner) {
+        place(hwnd);
+    }
+}
+
+/// The popups of the app's window `owner`.
+unsafe fn popups_of(owner: HWND) -> Vec<HWND> {
+    APP.with(|app| {
+        let app = app.borrow();
+        let open = app.windows.values().map(|hwnd| *hwnd as HWND);
+        open.filter(|hwnd| {
+            data_of(*hwnd).is_some_and(|data| data.popup_owner.get() == owner as isize)
+        })
+        .collect()
+    })
+}
+
 /// The window that owned the dialog's is going: the dialog stays where it was over it, when no
 /// other overlay of the app shares its plane.
 unsafe fn stay_in_place(hwnd: HWND, data: &OverlayData) {
@@ -454,7 +544,7 @@ unsafe fn stay_in_place(hwnd: HWND, data: &OverlayData) {
 
 /// Puts the window just above the one that owns it now. Windows keeps the two in order only once
 /// one of them is moved in it, and until then the owner, which takes no input, could cover it.
-unsafe fn above_owner(hwnd: HWND, owner: HWND) {
+pub(super) unsafe fn above_owner(hwnd: HWND, owner: HWND) {
     let before = GetWindow(owner, GW_HWNDPREV);
     if before == hwnd {
         return;
@@ -575,6 +665,14 @@ fn close(setup: &UiSetup, task_id: i32) {
         let hwnd = hwnd as HWND;
         // SAFETY: a window of this thread.
         unsafe {
+            // Its popups close when their app closes them, and not with it: each has frames
+            // that end first.
+            for popup in popups_of(hwnd) {
+                if let Some(data) = data_of(popup) {
+                    data.popup_owner.set(0);
+                    SetWindowLongPtrW(popup, GWLP_HWNDPARENT, 0);
+                }
+            }
             if let Some(data) = data_of(hwnd).filter(|data| data.listed.replace(false)) {
                 dress(hwnd, data);
             }
@@ -636,6 +734,8 @@ unsafe fn open(setup: &UiSetup, beside: Option<HWND>, task_id: i32, title: &str,
         on_top: Cell::new(true),
         listed: Cell::new(false),
         icons: RefCell::new(None),
+        popup_of: Cell::new(None),
+        popup_owner: Cell::new(0),
     }));
     // On the monitor it will first be placed on, so the DPI it reports is that monitor's: where
     // the app's plane was left on the desktop, or else the monitor of the app's window.
@@ -793,6 +893,10 @@ unsafe fn place(hwnd: HWND) {
     let Some(guest) = data.guest.get() else {
         return;
     };
+    if data.popup_of.get().is_some() {
+        place_popup(hwnd, data, guest);
+        return;
+    }
     let Some(work) = work_of(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)) else {
         return;
     };
@@ -866,6 +970,42 @@ unsafe fn place(hwnd: HWND) {
         flags,
     );
     remap_input(hwnd, data);
+}
+
+/// Puts a popup's window at `at` on its owner's client area, at its owner's scale. One whose
+/// owner is gone stays where it was.
+unsafe fn place_popup(hwnd: HWND, data: &OverlayData, at: (i32, i32)) {
+    let owner = data.popup_owner.get() as HWND;
+    if owner.is_null() {
+        return;
+    }
+    let scale = match data_of_popup(owner) {
+        Some(owner) => owner.shown_scale.get(),
+        None => super::window::shown_scale(owner),
+    };
+    data.shown_scale.set(scale);
+    data.pointer.set_scale(scale);
+    if let Some(presenter) = data.presenter.borrow().as_deref() {
+        presenter.set_scale(scale);
+    }
+    let (x, y) = popup_place(client_origin(owner), at, scale);
+    let size = to_window_size(data.guest_size.get(), scale);
+    let (after, flags) = place_order(false);
+    SetWindowPos(hwnd, after, x, y, size.0 as i32, size.1 as i32, flags);
+}
+
+/// What an overlay's window keeps, when `hwnd` is one of the app's.
+unsafe fn data_of_popup<'a>(hwnd: HWND) -> Option<&'a OverlayData> {
+    let ours = APP.with(|app| {
+        let app = app.borrow();
+        let mut open = app.windows.values();
+        open.any(|open| *open == hwnd as isize)
+    });
+    if ours {
+        data_of(hwnd)
+    } else {
+        None
+    }
 }
 
 /// `at` moved as little as it takes to keep a window of `size` there on the work area of the
@@ -942,7 +1082,7 @@ unsafe fn contact_of(
 unsafe fn begin_press(hwnd: HWND, data: &OverlayData, pointer_id: Option<u32>, at: (i32, i32)) {
     // A second finger is the app's like the first, and moves nothing. A dialog of the system
     // stays over its task's window: a press on it is the dialog's, never a drag.
-    if data.press.get().is_some() || data.owner.get().is_some() {
+    if data.press.get().is_some() || data.owner.get().is_some() || data.popup_of.get().is_some() {
         return;
     }
     let Some(guest) = data.guest.get() else {
@@ -1091,6 +1231,11 @@ unsafe extern "system" fn overlay_proc(
                 }
             }
             return 0;
+        }
+        WM_WINDOWPOSCHANGED => {
+            let result = DefWindowProcW(hwnd, message, wparam, lparam);
+            owner_moved(hwnd);
+            return result;
         }
         WM_DPICHANGED => {
             // The window manager answers with the overlay's size on this monitor; the size

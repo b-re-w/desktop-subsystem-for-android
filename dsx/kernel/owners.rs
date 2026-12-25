@@ -71,6 +71,83 @@ pub enum Owner {
     Lost,
 }
 
+/// Writes `space`, and `guest` with what `stays` leaves of the second word, into the entry at `entry`
+/// in one, if it is of a new page still. A mark that somebody sets meanwhile is not lost.
+///
+/// # Safety
+///
+/// `entry` is two words that can be written, at a multiple of 16, and the processor has
+/// `cmpxchg16b`.
+#[cfg(target_arch = "x86_64")]
+unsafe fn exchange_new(entry: *mut u64, space: u64, guest: u64, stays: u64) -> bool {
+    // SAFETY: the caller's contract.
+    let mut said = unsafe { AtomicU64::from_ptr(entry.add(1)) }.load(Ordering::Relaxed);
+    loop {
+        let (had, had_guest): (u64, u64);
+        // SAFETY: the caller's contract. The compiler keeps `rbx` for itself, so it has its value
+        // again at the end.
+        unsafe {
+            std::arch::asm!(
+                "xchg {low}, rbx",
+                "lock cmpxchg16b xmmword ptr [rdi]",
+                "mov rbx, {low}",
+                low = inout(reg) space => _,
+                in("rdi") entry,
+                in("rcx") guest | said & stays,
+                inout("rax") NEW => had,
+                inout("rdx") said => had_guest,
+                options(nostack),
+            );
+        }
+        if had != NEW {
+            return false;
+        }
+        if had_guest == said {
+            return true;
+        }
+        // A mark of the page changed meanwhile.
+        said = had_guest;
+    }
+}
+
+/// As the other, whose instruction every processor of this kind has.
+///
+/// # Safety
+///
+/// `entry` is two words that can be written, at a multiple of 16.
+#[cfg(target_arch = "aarch64")]
+unsafe fn exchange_new(entry: *mut u64, space: u64, guest: u64, stays: u64) -> bool {
+    let had: u64;
+    // SAFETY: the caller's contract. The write is done only if nobody wrote either word since the
+    // read.
+    unsafe {
+        std::arch::asm!(
+            "2:",
+            "ldaxp {had}, {said}, [{entry}]",
+            "cmp {had}, {new}",
+            "b.ne 3f",
+            "and {said}, {said}, {stays}",
+            "orr {said}, {said}, {guest}",
+            "stlxp {failed:w}, {space}, {said}, [{entry}]",
+            "cbnz {failed:w}, 2b",
+            "b 4f",
+            "3:",
+            "clrex",
+            "4:",
+            entry = in(reg) entry,
+            new = in(reg) NEW,
+            stays = in(reg) stays,
+            guest = in(reg) guest,
+            space = in(reg) space,
+            had = out(reg) had,
+            said = out(reg) _,
+            failed = out(reg) _,
+            options(nostack),
+        );
+    }
+    had == NEW
+}
+
 /// The entries of all pages of a kernel's memory.
 pub struct Owners {
     /// A byte for each part of the entries, [`THERE`] for each that is, and behind those bytes, from
@@ -331,58 +408,27 @@ impl Owners {
     /// process, which claims nothing, gave it to that process meanwhile (`hosted_page_goes()`). Both
     /// change the entry's two words at once, so one of them is first and the other sees it.
     pub fn from_new(&self, at: u64, owner: Owner) -> bool {
-        let new = self.is_there(at) && self.word(at, 0).load(Ordering::Acquire) == NEW;
+        if !self.is_there(at) || self.word(at, 0).load(Ordering::Acquire) != NEW {
+            return false;
+        }
+        // The new address, and what stays of the second word.
+        let (space, guest, stays) = match owner {
+            Owner::New => return true,
+            Owner::Kernel => (0, 0, u64::MAX),
+            Owner::Lost => (LOST, 0, u64::MAX),
+            Owner::Space { space, guest } => {
+                assert!(space != 0 && space < LOST);
+                (space, guest, MARKS)
+            }
+        };
         #[cfg(target_arch = "x86_64")]
-        if new && std::arch::is_x86_feature_detected!("cmpxchg16b") {
-            // SAFETY: the processor has the instruction, and the entry is there.
-            return unsafe { self.exchange_new(at, owner) };
-        }
-        if new {
+        if !std::arch::is_x86_feature_detected!("cmpxchg16b") {
             self.set(at, owner);
+            return true;
         }
-        new
-    }
-
-    /// # Safety
-    ///
-    /// The part of the page at `at` is there.
-    #[cfg(target_arch = "x86_64")]
-    #[target_feature(enable = "cmpxchg16b")]
-    unsafe fn exchange_new(&self, at: u64, owner: Owner) -> bool {
-        let whole = |space: u64, guest: u64| u128::from(guest) << 64 | u128::from(space);
-        let entry = std::ptr::from_ref(self.word(at, 0))
-            .cast::<u128>()
-            .cast_mut();
-        loop {
-            let said = self.word(at, 1).load(Ordering::Relaxed);
-            let says = match owner {
-                Owner::Kernel => whole(0, said),
-                Owner::New => return true,
-                Owner::Lost => whole(LOST, said),
-                Owner::Space { space, guest } => {
-                    assert!(space != 0 && space < LOST);
-                    whole(space, guest | said & MARKS)
-                }
-            };
-            // SAFETY: the entry is there, and begins at a multiple of its 16 bytes: the entries
-            // begin at a page. Everybody else changes its words as atomics.
-            let had = unsafe {
-                std::arch::x86_64::cmpxchg16b(
-                    entry,
-                    whole(NEW, said),
-                    says,
-                    Ordering::AcqRel,
-                    Ordering::Acquire,
-                )
-            };
-            if had == whole(NEW, said) {
-                return true;
-            }
-            if had as u64 != NEW {
-                return false;
-            }
-            // A mark of the page changed meanwhile.
-        }
+        // SAFETY: the entry is there, and begins at a multiple of its 16 bytes: the entries begin at
+        // a page. The processor has the instruction. Everybody else changes the words as atomics.
+        unsafe { exchange_new(self.word(at, 0).as_ptr(), space, guest, stays) }
     }
 
     /// Says that a driver of the host's may hold the page at `at` of the kernel's memory, whatever

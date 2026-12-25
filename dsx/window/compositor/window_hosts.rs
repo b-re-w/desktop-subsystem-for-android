@@ -31,6 +31,7 @@ use crate::guest_model::{AppModel, GuestModel};
 use crate::keys::{KeysOutcome, PressedKeys};
 use crate::media::{MediaCommand, MediaLook, Playback};
 use crate::tasks::{is_valid_shortcut_id, AppLook, AppSettingsPage, Bounds, TaskRequest};
+use crate::window_words::{self, WindowPlace, WindowWord};
 
 /// The argument that names the package a window host shows, for a program started by hand or by
 /// a test; the host's own launch passes it too.
@@ -127,6 +128,11 @@ pub enum ToHost {
     PointerCapture {
         task_id: i32,
         captured: bool,
+    },
+    /// What the task's app says of its window, or asks of it, beyond what a task says.
+    Word {
+        task_id: i32,
+        word: WindowWord,
     },
     /// Keys the subsystem's command line presses in the window (`down`), or releases, which the
     /// window runs through its app's key map as the keyboard's keys, without activating itself.
@@ -309,6 +315,7 @@ impl ToHost {
             | ToHost::ImeCursor { task_id, .. }
             | ToHost::ImeEditor { task_id, .. }
             | ToHost::PointerCapture { task_id, .. }
+            | ToHost::Word { task_id, .. }
             | ToHost::Keys { task_id, .. }
             | ToHost::Pad { task_id, .. }
             | ToHost::CaptionTone { task_id, .. }
@@ -423,6 +430,10 @@ pub enum FromHost {
         since_vblank: Duration,
         period: Option<Duration>,
     },
+    /// Where the window is on the desktop and how it is shown, from a window whose guest follows
+    /// it ([`GuestModel::follows_windows`]). Sent when it opens and on each change, before the
+    /// size that comes with it.
+    Placed { task_id: i32, place: WindowPlace },
     /// How the window took the keys of the command line's press `press_id` ([`ToHost::Keys`]),
     /// or that it has none for the task.
     KeysAnswered {
@@ -444,6 +455,7 @@ impl FromHost {
             | FromHost::Shown { task_id, .. }
             | FromHost::Held { task_id, .. }
             | FromHost::Room { task_id, .. }
+            | FromHost::Placed { task_id, .. }
             | FromHost::Caption { task_id, .. }
             | FromHost::MenuChosen { task_id, .. }
             | FromHost::Presented { task_id, .. }
@@ -893,6 +905,10 @@ impl<A: HostedApp> WindowHosts<A> {
             WindowChange::ImeEditor { task_id, editor } => self.forward(ToHost::ImeEditor {
                 task_id: *task_id,
                 editor: editor.clone(),
+            }),
+            WindowChange::Word { task_id, word } => self.forward(ToHost::Word {
+                task_id: *task_id,
+                word: word.clone(),
             }),
             WindowChange::PointerCapture { task_id, captured } => {
                 self.forward(ToHost::PointerCapture {
@@ -1469,6 +1485,7 @@ pub fn window_change(message: &ToHost, package: &str) -> Option<WindowChange> {
         },
         ToHost::ImeCursor { task_id, cursor } => WindowChange::ImeCursor { task_id, cursor },
         ToHost::ImeEditor { task_id, editor } => WindowChange::ImeEditor { task_id, editor },
+        ToHost::Word { task_id, word } => WindowChange::Word { task_id, word },
         ToHost::PointerCapture { task_id, captured } => {
             WindowChange::PointerCapture { task_id, captured }
         }
@@ -1699,6 +1716,7 @@ pub fn to_wire(message: &ToHost) -> Body {
         ToHost::AppColor { task_id, color } => {
             Body::SetAppColor(dsx_protocol::window_host::types::SetAppColor { task_id, color })
         }
+        ToHost::Word { task_id, word } => window_words::to_wire(task_id, word),
         ToHost::PointerCapture { task_id, captured } => {
             Body::SetPointerCapture(dsx_protocol::window_host::types::SetPointerCapture {
                 task_id,
@@ -1909,6 +1927,26 @@ pub fn to_host_from_wire(body: &Body) -> Option<ToHost> {
             task_id: set.task_id,
             color: set.color,
         },
+        Body::SetOwnFrame(set) => ToHost::Word {
+            task_id: set.task_id,
+            word: window_words::own_frame_from_wire(&set),
+        },
+        Body::SetPopup(set) => ToHost::Word {
+            task_id: set.task_id,
+            word: window_words::WindowWord::PopupOf(set.owner_id),
+        },
+        Body::SetOwner(set) => ToHost::Word {
+            task_id: set.task_id,
+            word: window_words::owner_from_wire(&set),
+        },
+        Body::SetPointerLook(set) => ToHost::Word {
+            task_id: set.task_id,
+            word: window_words::pointer_from_wire(set.clone())?,
+        },
+        Body::CallWindow(call) => ToHost::Word {
+            task_id: call.task_id,
+            word: window_words::call_from_wire(&call)?,
+        },
         Body::SetPointerCapture(set) => ToHost::PointerCapture {
             task_id: set.task_id,
             captured: set.captured,
@@ -1996,6 +2034,19 @@ pub fn report_to_wire(report: &FromHost) -> Body {
             width,
             height,
         }),
+        FromHost::Placed { task_id, place } => {
+            Body::WindowPlaced(dsx_protocol::window_host::types::WindowPlaced {
+                task_id,
+                left: place.left,
+                top: place.top,
+                width: place.width,
+                height: place.height,
+                maximized: place.maximized,
+                snapped: place.snapped,
+                full_screen: place.full_screen,
+                resizing: place.resizing,
+            })
+        }
         FromHost::Caption { task_id, band } => {
             Body::WindowCaption(dsx_protocol::window_host::types::WindowCaption {
                 task_id,
@@ -2095,6 +2146,19 @@ pub fn report_from_wire(body: &Body) -> Option<FromHost> {
         Body::WindowHeld(ref held) => FromHost::Held {
             task_id: held.task_id,
             held: held.held,
+        },
+        Body::WindowPlaced(ref placed) => FromHost::Placed {
+            task_id: placed.task_id,
+            place: WindowPlace {
+                left: placed.left,
+                top: placed.top,
+                width: placed.width,
+                height: placed.height,
+                maximized: placed.maximized,
+                snapped: placed.snapped,
+                full_screen: placed.full_screen,
+                resizing: placed.resizing,
+            },
         },
         Body::WindowRoom(ref room) => FromHost::Room {
             task_id: room.task_id,

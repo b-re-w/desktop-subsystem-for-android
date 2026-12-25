@@ -140,7 +140,8 @@ impl Changes {
     /// The queue in `pages` committed pages of `pool` from `at`. They are zeroed when the
     /// kernel first hands them out, which is an empty queue.
     pub fn new(pool: Arc<Pool>, at: u64, pages: u64) -> Self {
-        assert!(at % PAGE == 0 && pages > 0 && at + pages * PAGE <= pool.len());
+        let end = (pages.checked_mul(PAGE)).and_then(|len| at.checked_add(len));
+        assert!(at % PAGE == 0 && pages > 0 && end.is_some_and(|end| end <= pool.len()));
         // The queue is read where it is whatever the process has attached.
         #[cfg(windows)]
         pool.pin(at, pages * PAGE)

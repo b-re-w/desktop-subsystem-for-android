@@ -455,6 +455,18 @@ pub fn owned_dialog_place(owner: Area, size: (u32, u32), work: Area) -> (i32, i3
     )
 }
 
+/// Where a popup's window goes on the desktop: at `at` in its owner's client area, which starts
+/// at `owner` there and shows its app's pixels at `scale`. Its app chose the place for the
+/// monitor already, so it is not moved.
+pub fn popup_place(owner: (i32, i32), at: (i32, i32), scale: Scale) -> (i32, i32) {
+    let along = |from: i32, by: i32| {
+        let (window, task) = (i64::from(scale.0.max(1)), i64::from(scale.1.max(1)));
+        let by = (i64::from(by) * window + task / 2).div_euclid(task);
+        from.saturating_add(by.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32)
+    };
+    (along(owner.0, at.0), along(owner.1, at.1))
+}
+
 /// Whether an overlay's window stays above every other window: an app's overlay does, as on a
 /// phone. A dialog of the system (`system_dialog`), which the user may leave for later, does
 /// not: it appears in front, and other windows may then cover it. Nor does one a task's window
@@ -513,6 +525,15 @@ mod tests {
 
     const WORK: Area = (0, 0, 2560, 1400);
     const DISPLAY: (u32, u32) = (3840, 3840);
+
+    #[test]
+    fn l_fr4_a_popup_opens_where_its_app_has_it_on_its_windows_client_area() {
+        assert_eq!(popup_place((400, 232), (12, 30), (1, 1)), (412, 262));
+        // Beside the window, and shown at another scale with it.
+        assert_eq!(popup_place((400, 232), (-10, 5), (5, 4)), (388, 238));
+        let far = popup_place((400, 232), (i32::MAX, i32::MIN), (3, 1));
+        assert_eq!(far, (i32::MAX, i32::MIN + 232));
+    }
 
     #[test]
     fn fr41_a_system_anr_dialog_opens_a_host_window_over_its_apps_window() {

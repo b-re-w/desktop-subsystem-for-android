@@ -321,7 +321,7 @@ fn memory_by_owner(
 /// back, when the backend can.
 fn give_back(adapter: &GfxstreamAdapter) -> Option<String> {
     let spare = adapter.give_back_spare();
-    crate::compositor::committed::compact_heaps();
+    dsx_base::heap::compact();
     // SAFETY: our own process's pseudo handle.
     unsafe {
         K32EmptyWorkingSet(GetCurrentProcess());
@@ -570,7 +570,7 @@ pub fn run(args: &[String], renderer: Option<&'static dsx_gfx_sys::EntryPoints>)
     // drivers, which it unloaded, and what gfxstream and the driver used while they made the
     // device and compiled its pipelines. It goes back now, rather than at the window manager's
     // first idle give-back, and the log says what the renderer holds at rest, by owner.
-    crate::compositor::committed::compact_heaps();
+    dsx_base::heap::compact();
     link.note(&format!(
         "started in {} ms (its window manager answered after {} ms, the Vulkan drivers were \
          looked at after {} ms, gfxstream had its device after {} ms); {}",
@@ -745,7 +745,7 @@ fn serve_window_manager(
                     // committed after a freed allocation goes: the window manager asks at its
                     // spare give-backs (a few seconds after a video's decoder closed, and every
                     // five minutes), and a video's uploads left their buffers' worth there.
-                    crate::compositor::committed::compact_heaps();
+                    dsx_base::heap::compact();
                 }
                 let held = memory(adapter);
                 link.send(Body::MemoryReport(held.to_report(asked.request)));

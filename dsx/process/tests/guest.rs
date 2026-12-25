@@ -746,7 +746,7 @@ fn nfr1_a_guest_process_says_which_pages_of_files_it_holds_and_lets_go_of_them()
         files
     };
     assert_eq!(held(), []);
-    let theirs = (files.each_ref()).map(|file| guest.give_file(file.handle()).unwrap());
+    let theirs = (files.each_ref()).map(|file| guest.give_file(file.handle(), false).unwrap());
     assert!(guest.changes.push(Change::MapFile {
         guest: 0x80_0000,
         pages: 16,

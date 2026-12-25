@@ -40,6 +40,7 @@ use crate::compositor::drawn_window_menu::{
     choice_serial, desktop_menu_point, items, label, menu_text, moveresize_direction, paint_menu,
     with_turn, work, ChosenBy, MenuItem, MenuLayout, MoveSize, WindowWork, TEXT_AT_100,
 };
+use crate::compositor::toplevel::Toplevel;
 use crate::compositor::x11_pip::MenuInput;
 use crate::key_map::{MapEnd, MapShortcut};
 use crate::key_map_windows::{EditorMenu, EditorMenuEntry};
@@ -110,6 +111,12 @@ impl Menu {
     }
 }
 
+/// The DPI a window's menu is drawn at: the desktop scales it down to a scale between two whole
+/// ones.
+fn menu_dpi(model: &Toplevel) -> u32 {
+    crate::compositor::window_sizing::BASE_DPI * model.whole_scale()
+}
+
 /// A screenshot on its way to the clipboard and the Screenshots folder.
 pub struct Shot {
     image: Rgba,
@@ -173,7 +180,7 @@ impl State {
         if window.pip.is_some() || !window.model.has_caption() {
             return false;
         }
-        let dpi = window.model.dpi();
+        let dpi = menu_dpi(&window.model);
         let Some((layout, labels)) = self.menu_entries(task_id, dpi) else {
             return false;
         };
@@ -196,7 +203,7 @@ impl State {
         let Some(window) = self.windows.get(&task_id) else {
             return false;
         };
-        let dpi = window.model.dpi();
+        let dpi = menu_dpi(&window.model);
         let px = f64::from(crate::compositor::caption::scaled(TEXT_AT_100, dpi));
         let mut entries = Vec::new();
         let mut labels = Vec::new();
@@ -252,7 +259,7 @@ impl State {
         let Some(window) = self.windows.get(&task_id) else {
             return false;
         };
-        let scale = window.model.scale.max(1);
+        let scale = window.model.whole_scale();
         let (width, height) = (
             layout.width.div_ceil(scale) as i32,
             layout.height.div_ceil(scale) as i32,

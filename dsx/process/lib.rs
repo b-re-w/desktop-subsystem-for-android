@@ -131,11 +131,6 @@ pub mod guest;
     all(target_os = "macos", target_arch = "aarch64")
 ))]
 pub mod guests;
-#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-#[cfg_attr(windows, path = "heap.mingw.rs")]
-#[cfg_attr(target_os = "linux", path = "heap.linux.rs")]
-#[cfg_attr(target_os = "macos", path = "heap.macos.rs")]
-mod heap;
 #[cfg(all(windows, feature = "settle-dump"))]
 #[path = "heap_sites.mingw.rs"]
 mod heap_sites;
@@ -173,6 +168,9 @@ pub mod keys;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod last_lines;
 pub mod layout;
+#[cfg(windows)]
+#[path = "limits.mingw.rs"]
+mod limits;
 #[cfg(any(
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
     target_os = "linux",

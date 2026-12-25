@@ -16,7 +16,7 @@
 //! the pipe carries those of that one socket, until either side closes it: whoever asks opens a pipe for
 //! each.
 
-use crate::beside::{self, Beside, Pipe};
+use crate::beside::{self, Beside, Pipe, Whose};
 use crate::contain::Container;
 use crate::relay;
 use crate::socket::HostSocket;
@@ -77,7 +77,7 @@ impl Listeners {
             let _ = serve(pipe);
         });
         Ok(Self {
-            _beside: Beside::start(container, SERVICE, STACK, serve)?,
+            _beside: Beside::start(container, SERVICE, Whose::Kernels, STACK, serve)?,
         })
     }
 }

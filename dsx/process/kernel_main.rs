@@ -562,7 +562,11 @@ fn inside(
     let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
     let ended = programs
         .clone()
-        .try_for_each(|folder| container.admit(folder))
+        .try_for_each(|folder| match Some(folder) == guest_program.parent() {
+            true => container.admit(folder),
+            // Of what is here the guest processes read nothing.
+            false => container.admit_kernel(folder),
+        })
         .and_then(|()| {
             shared_paths
                 .clone()

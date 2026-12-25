@@ -5,7 +5,7 @@ use super::Marks;
 use std::io::{Error, Result};
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::System::Memory::{
-    CreateFileMappingW, MapViewOfFile, UnmapViewOfFile, FILE_MAP_ALL_ACCESS,
+    CreateFileMappingW, MapViewOfFile, UnmapViewOfFile, FILE_MAP_READ, FILE_MAP_WRITE,
     MEMORY_MAPPED_VIEW_ADDRESS, PAGE_READWRITE,
 };
 use windows_sys::Win32::System::Threading::{
@@ -66,7 +66,7 @@ impl Shared {
     pub(crate) unsafe fn open(handles: [usize; 2]) -> Result<Self> {
         let [section, asked] = handles.map(|handle| handle as HANDLE);
         // SAFETY: `section` is a section handle by the caller's contract.
-        let view = unsafe { MapViewOfFile(section, FILE_MAP_ALL_ACCESS, 0, 0, LEN) };
+        let view = unsafe { MapViewOfFile(section, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, LEN) };
         if view.Value.is_null() {
             return Err(Error::last_os_error());
         }
@@ -77,6 +77,7 @@ impl Shared {
         })
     }
 
+    /// The section, which each side reads and writes, and the event the process sleeps on.
     pub(crate) fn handles(&self) -> [usize; 2] {
         [self.section, self.asked].map(|handle| handle as usize)
     }

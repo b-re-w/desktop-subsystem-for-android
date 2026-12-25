@@ -44,6 +44,7 @@ fn main() {
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod windows {
     use super::ran::{cycles, cycles_a_nanosecond};
+    use dsx_memory::peer::Right;
     use dsx_memory::Peer;
     use dsx_syscall::x86_64::{Reg, Value};
     use dsx_syscall::{
@@ -363,7 +364,13 @@ mod windows {
         // The process inherits nothing: it is given handles of its own once it is there, and is
         // told their values on its input.
         let peer = Peer::of(&other).expect("the other process");
-        let handles = (channel.handles()).map(|handle| peer.give(handle).expect("a handle for it"));
+        let [slot, kernel, caller] = channel.handles();
+        let handles = [
+            (slot, Right::MapWrite),
+            (kernel, Right::Set),
+            (caller, Right::Wait),
+        ]
+        .map(|(handle, right)| peer.give(handle, right).expect("a handle for it"));
         let mut input = other.stdin.take().expect("its input");
         writeln!(input, "{} {} {}", handles[0], handles[1], handles[2]).expect("told");
         // A call to a process that is gone has no answer: when it ends, the channel is closed.

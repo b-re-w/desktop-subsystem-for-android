@@ -99,8 +99,11 @@ fn nfr5_a_kernel_that_ends_is_told_with_what_it_printed() {
     // The kernel stays let into the user's disk folder: letting it in and out writes to each of
     // Android's files, which are many, at every start and every stop.
     let user = dsa_host_windows::pipe::current_user_sid().unwrap();
-    let kernel = Container::identity(&kernel_container(&user)).unwrap();
+    let container = Container::identity(&kernel_container(&user)).unwrap();
+    let kernel = Container::kernel_of(&container).unwrap();
     assert!(lists[0].contains(&kernel), "{}", lists[0]);
+    // Android's own processes are not.
+    assert!(!lists[0].contains(&container), "{}", lists[0]);
     assert_eq!(lists[0], lists[1]);
     assert_ne!(addresses[0], addresses[1]);
     let console = std::fs::read_to_string(console).unwrap();

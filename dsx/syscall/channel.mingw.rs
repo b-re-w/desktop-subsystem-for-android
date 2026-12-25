@@ -9,7 +9,7 @@ use windows_sys::Win32::Foundation::{
     CloseHandle, FILETIME, HANDLE, INVALID_HANDLE_VALUE, WAIT_FAILED, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::System::Memory::{
-    CreateFileMappingW, MapViewOfFile, UnmapViewOfFile, FILE_MAP_ALL_ACCESS,
+    CreateFileMappingW, MapViewOfFile, UnmapViewOfFile, FILE_MAP_READ, FILE_MAP_WRITE,
     MEMORY_MAPPED_VIEW_ADDRESS, PAGE_READWRITE,
 };
 use windows_sys::Win32::System::Threading::{
@@ -143,7 +143,7 @@ impl Shared {
     pub(crate) unsafe fn open(handles: [usize; 3]) -> Result<Self> {
         let [section, kernel, caller] = handles.map(|handle| handle as HANDLE);
         // SAFETY: `section` is a section handle by the caller's contract.
-        let view = unsafe { MapViewOfFile(section, FILE_MAP_ALL_ACCESS, 0, 0, LEN) };
+        let view = unsafe { MapViewOfFile(section, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, LEN) };
         if view.Value.is_null() {
             return Err(Error::last_os_error());
         }
@@ -156,6 +156,8 @@ impl Shared {
         })
     }
 
+    /// The section, which each side reads and writes, the event the kernel sleeps on, which the
+    /// other process only sets, and the one that process sleeps on.
     pub(crate) fn handles(&self) -> [usize; 3] {
         [self.section, self.kernel, self.caller].map(|handle| handle as usize)
     }

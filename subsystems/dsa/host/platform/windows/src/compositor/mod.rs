@@ -853,7 +853,11 @@ impl Compositor {
         thread::Builder::new()
             .name("dsa-wm-clipboard".into())
             .spawn(move || {
-                let (window, changes) = match clipboard::ClipboardWindow::open() {
+                let opened = clipboard::ClipboardWindow::open(
+                    clipboard::WINDOW_CLASS,
+                    clipboard::WINDOW_THREAD,
+                );
+                let (window, changes) = match opened {
                     Ok(opened) => opened,
                     Err(why) => {
                         note(
@@ -1411,7 +1415,7 @@ impl Compositor {
             names: &crate::window_names::DSA_WINDOW_NAMES,
             // Beside the apps' window programs, in the user's own DSA folder.
             places: crate::paths::UserRoot::current().map(|root| {
-                Arc::new(crate::app_window::PlacesIn(root.apps()))
+                Arc::new(crate::app_window::places_in(root.apps()))
                     as Arc<dyn dsx_window::records::AppPlaces>
             }),
             open_app_page: hosts::open_app_page,

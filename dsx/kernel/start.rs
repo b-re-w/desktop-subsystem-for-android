@@ -2570,6 +2570,13 @@ fn fault_continue(from: u64, to: u64, at: u64) {
 }
 
 kernel_abi! {
+fn fault_entry(at: u64) {
+    crate::interrupt::take_touches();
+    crate::fault::ask_at(at);
+}
+}
+
+kernel_abi! {
 fn interrupt_entry(entry: u64, on: u64, out: u64, flags: u64, ret: u64) {
     crate::interrupt::told(entry, on, out, flags, ret);
 }

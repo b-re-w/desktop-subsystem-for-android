@@ -23,6 +23,7 @@ use windows_sys::Win32::System::Threading::{
 };
 
 use crate::compositor::frame_buffers::image_bytes;
+use crate::compositor::memory_frames::MemoryFrame;
 
 use super::frame_ring::next_set;
 use super::frame_section::FrameSection;
@@ -164,6 +165,18 @@ pub trait FrameTarget: Send + Sync {
     }
 }
 
+/// A window that takes frames whose pixels are in memory this process reads
+/// ([`memory_frames`](crate::compositor::memory_frames)).
+pub trait MemoryTarget: FrameTarget {
+    /// Writes `frame` into one of the window's textures and shows it. False when it could not;
+    /// the frame's memory is not read any more once this returns.
+    ///
+    /// # Safety
+    ///
+    /// The memory of the frame's layers is readable for the call.
+    unsafe fn draw(&self, frame: &MemoryFrame) -> bool;
+}
+
 /// Where the frame whose callback runs on this thread differs from the frame before it, as the
 /// renderer says; set once by whoever starts the renderer in this process.
 static FRAME_DAMAGE: std::sync::OnceLock<
@@ -277,6 +290,28 @@ impl<T: FrameTarget> FrameRouter<T> {
         self.still.get().is_some()
     }
 
+    /// A frame came for some display: the quiet is over.
+    fn frame_came(&self) {
+        // Only the first frame after the alarm rang arms its timer; the others note their time.
+        if self.clock.still.frame(self.clock.now_ms()) {
+            if let Some(alarm) = self.still.get() {
+                set_timer(alarm.timer, self.clock.still.after());
+            }
+        }
+        if self.next_frame_wanted.load(Ordering::Relaxed)
+            && self.next_frame_wanted.swap(false, Ordering::SeqCst)
+        {
+            if let Some(bell) = self
+                .next_frame
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take()
+            {
+                bell.ring();
+            }
+        }
+    }
+
     /// How many frames have been shown in a window so far.
     pub fn frames_shown(&self) -> u64 {
         self.frames_shown.load(Ordering::Relaxed)
@@ -377,6 +412,30 @@ impl<T: FrameTarget> FrameRouter<T> {
     }
 }
 
+impl<T: MemoryTarget> FrameRouter<T> {
+    /// The display's new frame, whose pixels are in memory this process reads. False when its
+    /// window did not show it, or it has none.
+    ///
+    /// # Safety
+    ///
+    /// The memory of the frame's layers is readable for the call.
+    pub unsafe fn draw(&self, display_id: u32, frame: &MemoryFrame) -> bool {
+        self.frame_came();
+        let window = self
+            .routes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&display_id)
+            .cloned();
+        // SAFETY: as the caller keeps it.
+        let shown = window.is_some_and(|window| unsafe { window.draw(frame) });
+        if shown {
+            self.frames_shown.fetch_add(1, Ordering::Relaxed);
+        }
+        shown
+    }
+}
+
 /// Where each display's frames go.
 ///
 /// Both calls come from the renderer's presentation thread, one display at a time: first
@@ -460,24 +519,7 @@ impl<T: FrameTarget + 'static> DisplaySink for FrameRouter<T> {
     }
 
     fn frame(&self, display_id: u32, content: (u32, u32)) {
-        // Only the first frame after the alarm rang arms its timer; the others note their time.
-        if self.clock.still.frame(self.clock.now_ms()) {
-            if let Some(alarm) = self.still.get() {
-                set_timer(alarm.timer, self.clock.still.after());
-            }
-        }
-        if self.next_frame_wanted.load(Ordering::Relaxed)
-            && self.next_frame_wanted.swap(false, Ordering::SeqCst)
-        {
-            if let Some(bell) = self
-                .next_frame
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .take()
-            {
-                bell.ring();
-            }
-        }
+        self.frame_came();
         let given = self
             .given
             .lock()
@@ -654,6 +696,32 @@ mod tests {
                 .unwrap()
                 .push((texture.handle, texture.size, content));
         }
+    }
+
+    impl MemoryTarget for Window {
+        unsafe fn draw(&self, frame: &MemoryFrame) -> bool {
+            (self.shown.lock().unwrap()).push((0, frame.size, frame.size));
+            !frame.layers.is_empty()
+        }
+    }
+
+    #[test]
+    fn l_fr4_a_frame_in_memory_goes_to_the_window_of_its_display() {
+        let router = FrameRouter::new(QUIET);
+        let editor = Window::new(1000);
+        router.set_routes([(3, Arc::clone(&editor))]);
+        let frame = MemoryFrame {
+            size: (10, 20),
+            background: 0,
+            layers: &[],
+            changed: None,
+        };
+        // SAFETY: the frame names no memory.
+        let (told, dropped) = unsafe { (router.draw(3, &frame), router.draw(4, &frame)) };
+        assert!(!told, "the window said that it did not show it");
+        assert!(!dropped, "no window has the display");
+        assert_eq!(*editor.shown.lock().unwrap(), [(0, (10, 20), (10, 20))]);
+        assert_eq!(router.frames_shown(), 0);
     }
 
     #[test]

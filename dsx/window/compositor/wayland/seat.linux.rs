@@ -42,6 +42,7 @@ use super::{task_of, Event, State};
 use crate::compositor::drawn_window_menu::{
     desktop_menu_point, opens_window_menu, size_edge, MoveSize,
 };
+use crate::compositor::toplevel::Toplevel;
 use crate::input::seat_keys::{self as keymap, evdev_key, guest_key};
 use crate::input::seat_pen::{Pen, PenTool};
 use crate::input::seat_pointer::{
@@ -85,7 +86,7 @@ pub struct SeatState {
     pub(crate) on_menu: bool,
     menu_position: (f64, f64),
     /// Whether the window's app has the pointer's buttons, so the title bar keeps out.
-    pointer_in_app: bool,
+    pub(crate) pointer_in_app: bool,
     shape: Option<Shape>,
     pub(crate) enter_serial: u32,
     touches: HashMap<i32, (i32, (f64, f64))>,
@@ -428,15 +429,7 @@ impl State {
             }
             // The icon's cell opens the window menu below itself, as a caption icon does.
             WindowHit::WindowMenu if left && down => {
-                let layout = window.model.caption_layout();
-                let scale = window.model.scale.max(1) as i32;
-                if let Some((cell_left, top, width, height)) = layout.icon_cell() {
-                    let place = MenuPlace::Below(
-                        cell_left / scale,
-                        top / scale,
-                        width.div_ceil(scale as u32) as i32,
-                        height.div_ceil(scale as u32) as i32,
-                    );
+                if let Some(place) = below_icon(&window.model) {
                     if !self.open_menu(task_id, place, serial) {
                         self.desktop_window_menu(task_id, serial);
                     }
@@ -559,19 +552,9 @@ impl State {
         let Some(window) = self.windows.get(&task_id) else {
             return;
         };
-        let layout = window.model.caption_layout();
-        let scale = window.model.scale.max(1) as i32;
-        let place = match layout.icon_cell() {
-            Some((cell_left, top, width, height)) if window.model.has_caption() => {
-                MenuPlace::Below(
-                    cell_left / scale,
-                    top / scale,
-                    width.div_ceil(scale as u32) as i32,
-                    height.div_ceil(scale as u32) as i32,
-                )
-            }
-            _ => MenuPlace::At(0, 0),
-        };
+        let place = below_icon(&window.model)
+            .filter(|_| window.model.has_caption())
+            .unwrap_or(MenuPlace::At(0, 0));
         if !self.open_menu(task_id, place, serial) {
             self.desktop_window_menu_at(task_id, serial, desktop_menu_point(place));
         }
@@ -881,13 +864,11 @@ impl State {
         let Some(cursor) = caret.unwrap_or(editor) else {
             return;
         };
-        let scale = window.model.scale.max(1) as i32;
-        text_input.set_cursor_rectangle(
-            cursor.left / scale,
-            cursor.top / scale,
-            ((cursor.right - cursor.left) / scale).max(1),
-            ((cursor.bottom - cursor.top) / scale).max(1),
-        );
+        let model = &window.model;
+        let (left, top) = model.place_to_logical((cursor.left, cursor.top));
+        let size = (cursor.right - cursor.left, cursor.bottom - cursor.top);
+        let (width, height) = model.place_to_logical(size);
+        text_input.set_cursor_rectangle(left, top, width.max(1), height.max(1));
         text_input.commit();
     }
 
@@ -970,6 +951,14 @@ fn arrow_pixels() -> Vec<u8> {
         }
     }
     pixels
+}
+
+/// Below the icon's cell of the title bar, where a window's menu opens; `None` without one.
+fn below_icon(model: &Toplevel) -> Option<MenuPlace> {
+    let (left, top, width, height) = model.caption_layout().icon_cell()?;
+    let (left, top) = model.place_to_logical((left, top));
+    let (width, height) = model.to_logical((width, height));
+    Some(MenuPlace::Below(left, top, width, height))
 }
 
 /// The cursor for resizing by `edge` (`xdg_toplevel` numbering).

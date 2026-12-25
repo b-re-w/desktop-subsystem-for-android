@@ -3,6 +3,8 @@
 //! without the others the guest's programs would reach nobody. Who of the guest may use the
 //! network is for the guest's kernel to say.
 
+#[path = "contain/guests.mingw.rs"]
+pub(crate) mod guests;
 #[path = "contain/open.mingw.rs"]
 mod open;
 #[path = "contain/reach.mingw.rs"]
@@ -28,8 +30,7 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertStringSidToSidW, GetNamedSecurityInfoW, SetEntriesInAclW, SetNamedSecurityInfoW,
-    EXPLICIT_ACCESS_W, GRANT_ACCESS, NO_MULTIPLE_TRUSTEE, REVOKE_ACCESS, SE_FILE_OBJECT,
-    TRUSTEE_IS_SID, TRUSTEE_IS_WELL_KNOWN_GROUP, TRUSTEE_W,
+    GRANT_ACCESS, REVOKE_ACCESS, SE_FILE_OBJECT,
 };
 use windows_sys::Win32::Security::Isolation::{
     CreateAppContainerProfile, DeleteAppContainerProfile, DeriveAppContainerSidFromAppContainerName,
@@ -60,7 +61,7 @@ use windows_sys::Win32::System::Threading::{
     STARTF_TITLEISAPPID, STARTF_USESTDHANDLES, STARTUPINFOEXW,
 };
 
-/// What a guest's kernel and its processes may use. With the microphone and the cameras, Windows asks
+/// What a guest's kernel may use. With the microphone and the cameras, Windows asks
 /// its own privacy settings each time a device is opened, as for any other program: a device the
 /// user turned off for desktop apps stays off, and Windows shows that the device is in use.
 /// The guest's sound, its video codecs and its sensors need no leave.
@@ -70,6 +71,9 @@ const OF_A_KERNEL: [Use; 4] = [
     Use::Microphone,
     Use::Cameras,
 ];
+/// What the guest's processes may use of that: they make their compartments and the sockets, and
+/// the kernel's process opens the devices.
+const OF_ITS_GUESTS: [Use; 2] = [Use::Compartments, Use::Network];
 
 /// The kinds of devices, by the numbers drivers know them by: cameras (`KSCATEGORY_VIDEO_CAMERA`),
 /// and devices on USB (`GUID_DEVINTERFACE_USB_DEVICE`, and the class of WinUSB's).
@@ -110,6 +114,9 @@ const ENABLED: u32 = 4;
 pub(crate) enum Right {
     None,
     Read,
+    /// Read, for the kernel's process alone.
+    ReadAlone,
+    /// For the kernel's process alone too.
     Write,
 }
 
@@ -118,7 +125,11 @@ pub(crate) use reach::Reachable;
 pub(crate) struct Container {
     /// The container's identifier, freed with `FreeSid`.
     this: PSID,
+    /// What programs inside may use.
     granted: Vec<Capability>,
+    /// What sets the kernel's process apart, where the container is one of a guest's kernel. In any
+    /// other, every program is as the next.
+    kernel: Option<guests::Kernel>,
     /// Who programs inside run as, where that is not this process's user.
     user: Option<User>,
 }
@@ -267,22 +278,40 @@ fn first_of(granted: &mut [SID_AND_ATTRIBUTES]) -> *mut SID_AND_ATTRIBUTES {
     }
 }
 
+/// The capabilities that `uses` take.
+fn capabilities(uses: &[Use]) -> Result<Vec<Capability>> {
+    (uses.iter())
+        .map(|each| each.capabilities())
+        .flat_map(|(names, devices)| {
+            let names = names.iter().map(|name| Capability::named(name));
+            names.chain(devices.iter().map(Capability::of_devices))
+        })
+        .collect()
+}
+
+/// `capabilities` as the host is told them.
+fn listed<'a>(capabilities: impl IntoIterator<Item = &'a Capability>) -> Vec<SID_AND_ATTRIBUTES> {
+    (capabilities.into_iter())
+        .map(|capability| SID_AND_ATTRIBUTES {
+            Sid: capability.0,
+            Attributes: ENABLED,
+        })
+        .collect()
+}
+
 impl Container {
     pub(crate) fn open(name: &str) -> Result<Self> {
-        Self::open_with(name, &OF_A_KERNEL)
+        let mut container = Self::open_with(name, &OF_A_KERNEL)?;
+        container.kernel = Some(guests::Kernel::of(container.this)?);
+        Ok(container)
     }
 
     pub(crate) fn open_with(name: &str, uses: &[Use]) -> Result<Self> {
-        let granted = (uses.iter())
-            .map(|each| each.capabilities())
-            .flat_map(|(names, devices)| {
-                let names = names.iter().map(|name| Capability::named(name));
-                names.chain(devices.iter().map(Capability::of_devices))
-            })
-            .collect::<Result<_>>()?;
+        let granted = capabilities(uses)?;
         Ok(Self {
             this: Self::profile(name)?,
             granted,
+            kernel: None,
             user: None,
         })
     }
@@ -405,45 +434,64 @@ impl Container {
         }
     }
 
-    /// The capabilities programs inside have, as the host is told them.
-    fn capabilities(&self) -> Vec<SID_AND_ATTRIBUTES> {
-        (self.granted.iter())
-            .map(|capability| SID_AND_ATTRIBUTES {
-                Sid: capability.0,
-                Attributes: ENABLED,
-            })
-            .collect()
+    /// The capabilities of a program that [`Container::start`] starts.
+    fn own(&self) -> Vec<SID_AND_ATTRIBUTES> {
+        listed((self.granted.iter()).chain(self.kernel.as_ref().map(|kernel| &kernel.own)))
     }
 
-    /// The token programs inside run with, to ask the host what it lets them do.
-    fn token(&self) -> Result<OwnedHandle> {
+    /// Those of the guest processes, and of every program where there is no guest.
+    fn of_guests(&self) -> Vec<SID_AND_ATTRIBUTES> {
+        match &self.kernel {
+            Some(kernel) => listed(&kernel.guests),
+            None => self.own(),
+        }
+    }
+
+    /// Whom what is for the kernel's process alone is open to: its own capability, and the container
+    /// where there is no kernel.
+    fn kernels(&self) -> PSID {
+        self.kernel.as_ref().map_or(self.this, |it| it.own.0)
+    }
+
+    /// A token of the container with the capabilities `granted`.
+    fn made(&self, mut granted: Vec<SID_AND_ATTRIBUTES>) -> Result<OwnedHandle> {
         let user = match &self.user {
             Some(user) => user.0 .0,
             None => null_mut(),
         };
-        let mut granted = self.capabilities();
         let inside = SECURITY_CAPABILITIES {
             AppContainerSid: self.this,
             Capabilities: first_of(&mut granted),
             CapabilityCount: granted.len() as u32,
             Reserved: 0,
         };
-        open::token(user, &inside)
+        open::made(user, &inside)
     }
 
     pub(crate) fn admit(&self, folder: &Path, right: Right) -> Result<()> {
         // Programs installed for every user are where only an administrator changes who may read,
         // and the host lets containers read there from the start: such a folder is left alone. A
         // question that finds no answer is no reason to stop, since the entry below then decides.
+        // The guest processes start from a folder that all may read, with the fewest capabilities.
         let refused = match right {
-            Right::Read => match self.token().and_then(|token| open::reads(&token, folder)) {
-                Ok(None) => return Ok(()),
-                Ok(Some(refused)) => format!("{} is closed to them", refused.display()),
-                Err(why) => format!("what they may read there is not known ({why})"),
-            },
+            Right::Read | Right::ReadAlone => {
+                let readers = match right {
+                    Right::Read => self.of_guests(),
+                    _ => self.own(),
+                };
+                match (self.made(readers))
+                    .and_then(|token| open::reads(&open::to_ask(&token)?, folder))
+                {
+                    Ok(None) => return Ok(()),
+                    Ok(Some(refused)) => format!("{} is closed to them", refused.display()),
+                    Err(why) => format!("what they may read there is not known ({why})"),
+                }
+            }
             Right::Write => "they may not write there yet".to_owned(),
             Right::None => {
-                if !open::names(folder, self.this)? {
+                if !open::names(folder, self.this, false)?
+                    && !open::names(folder, self.kernels(), false)?
+                {
                     return Ok(());
                 }
                 "they are still let in there".to_owned()
@@ -477,10 +525,15 @@ impl Container {
         Ok(())
     }
 
-    /// Writes the access list of `folder` with `right` for the container.
+    /// Writes the access list of `folder` with `right` for the container, or for its kernel's
+    /// process alone, where it has one, when that is to write.
     fn change(&self, folder: &Path, right: Right) -> Result<()> {
-        let folder = wide(folder.as_os_str());
         let _turn = Turn::take()?;
+        // Before the kernel's process had a capability of its own, every program inside was let
+        // write there.
+        let as_before =
+            right == Right::Write && self.kernel.is_some() && open::names(folder, self.this, true)?;
+        let folder = wide(folder.as_os_str());
         let mut list: *mut ACL = null_mut();
         let mut descriptor: *mut c_void = null_mut();
         // SAFETY: the path ends with a zero, and only the access list is asked for.
@@ -504,32 +557,23 @@ impl Container {
         // is below), so the list read back never equals the one asked for and every start would
         // write it again.
         let reads = FILE_GENERIC_READ | FILE_GENERIC_EXECUTE;
-        let entry = |rights, inheritance| EXPLICIT_ACCESS_W {
-            grfAccessPermissions: rights,
-            grfAccessMode: if right == Right::None {
-                REVOKE_ACCESS
-            } else {
-                GRANT_ACCESS
-            },
-            grfInheritance: inheritance,
-            Trustee: TRUSTEE_W {
-                pMultipleTrustee: null_mut(),
-                MultipleTrusteeOperation: NO_MULTIPLE_TRUSTEE,
-                TrusteeForm: TRUSTEE_IS_SID,
-                TrusteeType: TRUSTEE_IS_WELL_KNOWN_GROUP,
-                ptstrName: self.this.cast(),
-            },
-        };
         let below = SUB_CONTAINERS_AND_OBJECTS_INHERIT;
+        let (all, kernel) = (self.this, self.kernels());
+        let none = |who| guests::entry(who, reads, REVOKE_ACCESS, below);
+        let let_in =
+            |who, rights, inheritance| guests::entry(who, rights, GRANT_ACCESS, inheritance);
         // What is below the folder may be removed, and the folder itself not. The host asks for
         // a right both of the user and of the container, and a user who may change a folder may
         // remove what is in it by a right to each file, not by one to the folder.
         let entries = match right {
             Right::Write => &[
-                entry(reads | FILE_GENERIC_WRITE, below),
-                entry(DELETE, below | INHERIT_ONLY_ACE),
-            ][..],
-            _ => &[entry(reads, below)],
+                none(all),
+                let_in(kernel, reads | FILE_GENERIC_WRITE, below),
+                let_in(kernel, DELETE, below | INHERIT_ONLY_ACE),
+            ][usize::from(!as_before)..],
+            Right::Read => &[let_in(all, reads, below)],
+            Right::ReadAlone => &[let_in(kernel, reads, below)],
+            Right::None => &[none(all), none(kernel)],
         };
         let mut changed: *mut ACL = null_mut();
         // SAFETY: as many entries are given as said, and `list` is the folder's list read above.
@@ -609,14 +653,7 @@ impl Container {
         };
         // It runs nothing before it is tied, so that it cannot outlive this process.
         let tie = Tie::new()?;
-        let (process, _) = self.begin(
-            program,
-            how,
-            streams,
-            how.streams.is_some(),
-            None,
-            Some(&tie),
-        )?;
+        let (process, _) = self.begin(program, how, streams, None, Some(&tie))?;
         Ok(Contained {
             process,
             tie,
@@ -627,6 +664,9 @@ impl Container {
     /// Starts `program`, which writes nowhere, as a child of `above`, if there is one, and returns
     /// it with the end of a pipe that is its input. It is tied to nothing: it ends by itself, when
     /// its input does.
+    ///
+    /// It has the capabilities of a guest process, which is what a child of it has that is given no
+    /// token, and is closed to the guest processes itself.
     pub(crate) fn start_loose(
         &self,
         program: &Path,
@@ -634,23 +674,31 @@ impl Container {
     ) -> Result<(Child, File)> {
         let (input, ours) = pipe()?;
         let streams = [input.as_raw_handle().cast(), null_mut(), null_mut()];
-        let (process, id) = self.begin(program, &Start::default(), streams, true, above, None)?;
+        let (process, id) = self.begin(program, &Start::default(), streams, above, None)?;
         Ok((Child::made(process, id), ours))
     }
 
     /// Starts `program` with `streams` as its input and outputs, and returns its process, with
-    /// every right, and its number. `quiet` says that it needs no console, and `streams` stand in
-    /// place of those of `how`.
+    /// every right, and its number. `streams` stand in place of those of `how`. Without a `tie` it
+    /// is a program of [`Container::start_loose`], and else the kernel's process where the container
+    /// has one.
     fn begin(
         &self,
         program: &Path,
         how: &Start,
         streams: [HANDLE; 3],
-        quiet: bool,
         above: Option<&Above>,
         tie: Option<&Tie>,
     ) -> Result<(OwnedHandle, u32)> {
-        let own = how.environment.map(block).transpose()?;
+        // It needs no console.
+        let quiet = tie.is_none() || how.streams.is_some();
+        let guests = (self.kernel.as_ref().filter(|_| tie.is_some()))
+            .map(|kernel| self.for_guests(kernel))
+            .transpose()?;
+        let own = how
+            .environment
+            .map(|given| block(&startable(given)))
+            .transpose()?;
         // Another user's variables, where none are given.
         let theirs = match &self.user {
             Some(user) if own.is_none() => Some(user.environment()?),
@@ -661,6 +709,11 @@ impl Container {
             (None, Some(theirs)) => theirs.0,
             (None, None) => null(),
         };
+        // SAFETY: the variables above, which are kept while they are used.
+        let told = guests
+            .as_ref()
+            .map(|guests| unsafe { guests::told(variables.cast(), guests.0) });
+        let variables = told.as_ref().map_or(variables, |told| told.as_ptr().cast());
         // The program is the first word of its line, unless it is told another.
         let mut place = None;
         let line = match how.line {
@@ -679,7 +732,10 @@ impl Container {
         };
         let mut line = wide(line.as_ref());
         let folder = how.folder.map(|folder| wide(folder.as_os_str()));
-        let mut granted = self.capabilities();
+        let mut granted = match tie {
+            Some(_) => self.own(),
+            None => self.of_guests(),
+        };
         let container = SECURITY_CAPABILITIES {
             AppContainerSid: self.this,
             Capabilities: first_of(&mut granted),
@@ -701,6 +757,7 @@ impl Container {
         // Only handles that exist may be in the list, and an empty list is refused.
         let named: Vec<HANDLE> = (given.iter().copied())
             .filter(|handle| !handle.is_null())
+            .chain(guests.as_ref().map(|guests| guests.0))
             .collect();
         let container = [container];
         let parent = above.map(|above| [above.handle()]);
@@ -709,7 +766,7 @@ impl Container {
             .map(|job| job.as_raw_handle().cast())
             .chain(tie.map(Tie::handle))
             .collect();
-        let mut told = vec![(
+        let mut about = vec![(
             PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
             words(&container),
         )];
@@ -721,11 +778,11 @@ impl Container {
             ),
             (PROC_THREAD_ATTRIBUTE_JOB_LIST, Some(&jobs[..])),
         ];
-        told.extend(
+        about.extend(
             (handles.into_iter())
                 .filter_map(|(which, it)| it.filter(|it| !it.is_empty()).map(|it| (which, it))),
         );
-        let attributes = Attributes::new(&told)?;
+        let attributes = Attributes::new(&about)?;
         let mut start = STARTUPINFOEXW::default();
         start.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
         start.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
@@ -756,7 +813,7 @@ impl Container {
         if quiet {
             flags |= DETACHED_PROCESS;
         }
-        if how.before.is_some() {
+        if how.before.is_some() || self.kernel.is_some() {
             flags |= CREATE_SUSPENDED;
         }
         if !variables.is_null() {
@@ -766,7 +823,7 @@ impl Container {
         let folder = folder.as_ref().map_or(null(), |folder| folder.as_ptr());
         // SAFETY: the line ends with a zero and may be written to, the start information is
         // the extended one the flag announces, and only the handles in its list are inherited.
-        // A user's token and variables are open while they are used.
+        // The variables end with an empty one, and a user's token is open while it is used.
         let (started, error) = unsafe {
             let started = match &self.user {
                 None => CreateProcessW(
@@ -800,19 +857,23 @@ impl Container {
         if started == 0 {
             return Err(error);
         }
-        let begun = match how.before {
+        // SAFETY: both handles are this function's own and stay open until after this.
+        let [process, thread] = [made.hProcess, made.hThread]
+            .map(|handle| unsafe { BorrowedHandle::borrow_raw(handle.cast()) });
+        let closed = match &self.kernel {
+            Some(kernel) => self.close_to_guests(kernel, made.hProcess, made.hThread),
             None => Ok(()),
-            Some(before) => {
-                // SAFETY: both handles are this function's own and stay open until after this.
-                let [process, thread] = [made.hProcess, made.hThread]
-                    .map(|handle| unsafe { BorrowedHandle::borrow_raw(handle.cast()) });
+        };
+        let begun = closed
+            .and_then(|()| how.before.map_or(Ok(()), |before| before(process, thread)))
+            .and_then(|()| match flags & CREATE_SUSPENDED {
+                0 => Ok(()),
                 // SAFETY: as above, with every right.
-                before(process, thread).and_then(|()| match unsafe { ResumeThread(made.hThread) } {
+                _ => match unsafe { ResumeThread(made.hThread) } {
                     u32::MAX => Err(Error::last_os_error()),
                     _ => Ok(()),
-                })
-            }
-        };
+                },
+            });
         // SAFETY: both handles are this function's own. Nothing asks for the thread's. A process
         // that could not be made ready has run nothing.
         let process = unsafe {
@@ -921,6 +982,21 @@ impl Drop for Capability {
         // SAFETY: the identifier is this value's own.
         unsafe { LocalFree(self.0) };
     }
+}
+
+/// `given` with the one variable without which the host starts no program in a container, where it is
+/// not among them. What the program inside reads there is the container's own folder, which the host
+/// writes in its place.
+fn startable(given: &[(OsString, OsString)]) -> Vec<(OsString, OsString)> {
+    const NEEDED: &str = "LOCALAPPDATA";
+    let mut all = given.to_vec();
+    if !given
+        .iter()
+        .any(|(name, _)| name.eq_ignore_ascii_case(NEEDED))
+    {
+        all.extend(std::env::var_os(NEEDED).map(|own| (NEEDED.into(), own)));
+    }
+    all
 }
 
 /// `variables` as the host takes them: sorted by their names, whose case does not count, each
@@ -1092,7 +1168,7 @@ mod tests {
 
     /// The capabilities that the host says programs inside have.
     fn told_by_the_host(container: &Container) -> Vec<String> {
-        let token = container.token().unwrap();
+        let token = container.made(container.own()).unwrap();
         let mut needed = 0;
         // SAFETY: a size query, and then a read into room of that size, aligned for the structure,
         // whose list is as long as it says.
@@ -1120,7 +1196,8 @@ mod tests {
     }
 
     /// A guest's kernel has what it had before a container could be opened with less: these, each
-    /// written out, and no other.
+    /// written out, and no other that Windows knows. The one beside them is named after the container
+    /// and opens only what this program says that it does.
     #[test]
     fn x_nfr3_a_guests_kernel_has_the_same_capabilities_as_ever() {
         let named = |name: &str| {
@@ -1146,6 +1223,9 @@ mod tests {
         let of_user =
             Container::open_for(&name, &user).map(|container| told_by_the_host(&container));
         Container::remove(&name).unwrap();
+        let container = Container::identity(&name).unwrap();
+        expected.push(guests::kernel_of(&container).unwrap());
+        expected.sort();
         assert_eq!(own.unwrap(), expected);
         assert_eq!(of_user.unwrap(), expected);
     }

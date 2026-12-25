@@ -714,7 +714,9 @@ impl Process {
         if let Some(changes) = &held.changes {
             use dsx_syscall::channel::counts::Work;
             // SAFETY: the control's channel is there for as long as the process runs.
-            if let Some(control) = unsafe { CONTROL.load(Ordering::Acquire).as_ref() } {
+            if let Some(control) =
+                unsafe { CONTROL.load(std::sync::atomic::Ordering::Acquire).as_ref() }
+            {
                 control.did(Work::Passes, 1);
                 control.did(Work::Changes, changes.applied().wrapping_sub(before));
                 control.did(Work::Applied, began.elapsed().as_nanos() as u64);
@@ -974,7 +976,10 @@ fn run(start: Start) -> std::result::Result<Infallible, Failure> {
     };
     // It is given up only as the process ends.
     #[cfg(feature = "settle-dump")]
-    CONTROL.store((&raw const control).cast_mut(), Ordering::Release);
+    CONTROL.store(
+        (&raw const control).cast_mut(),
+        std::sync::atomic::Ordering::Release,
+    );
     trap::prepare(Setup {
         list: List::first(),
         // Not the host's function for the time, which the guest's code runs.

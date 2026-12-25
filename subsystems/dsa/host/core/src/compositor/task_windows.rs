@@ -1456,6 +1456,52 @@ mod tests {
         (windows, notes)
     }
 
+    #[test]
+    fn l_fr4_a_window_that_opens_is_told_the_frame_its_app_draws() {
+        use dsx_window::window_words::{OwnFrame, WindowCall, WindowWord};
+        let own = WindowWord::OwnFrame(Some(OwnFrame::default()));
+        let word = |word: &WindowWord| WindowChange::Word {
+            task_id: 1,
+            word: word.clone(),
+        };
+        let mut windows = TaskWindows::new();
+        assert!(windows.word(1, own.clone()).is_empty(), "no such task yet");
+        // Said before the task is: its window opens with it.
+        let opened = windows.apply(&updated(1, "Clock"));
+        let at = |wanted: &WindowChange| opened.iter().position(|change| change == wanted);
+        assert_eq!(at(&word(&own)), at(&opened[0]).map(|open| open + 1));
+        // Android says none of this: its windows open with nothing of it.
+        let others = windows.apply(&updated(2, "Notes"));
+        assert!(!others
+            .iter()
+            .any(|change| matches!(change, WindowChange::Word { .. })));
+        assert!(windows.word(1, own.clone()).is_empty(), "said already");
+        let call = WindowWord::Call(WindowCall::Minimize);
+        assert_eq!(windows.word(1, call.clone()), vec![word(&call)]);
+        // Its window program crashed: the new window hears the frame, not the call.
+        let again = windows.reopen(1);
+        let words: Vec<_> = again
+            .iter()
+            .filter(|change| matches!(change, WindowChange::Word { .. }))
+            .collect();
+        assert_eq!(words, vec![&word(&own)]);
+    }
+
+    #[test]
+    fn l_fr4_an_app_that_decides_keeps_its_window_until_it_closes_it() {
+        let mut windows = TaskWindows::new();
+        assert_eq!(windows.close_asked(1), None);
+        windows.apply(&updated(1, "Editor"));
+        // Asked twice while the app shows its question: its window is there each time.
+        for _ in 0..2 {
+            let close = TaskRequest::Close { task_id: 1 };
+            assert_eq!(windows.close_asked(1), Some(close));
+            assert!(windows.has_window(1));
+        }
+        let closed = windows.apply(&TaskEvent::Removed { task_id: 1 });
+        assert!(closed.contains(&WindowChange::Close { task_id: 1 }));
+    }
+
     fn asks_for_density(requests: &[TaskRequest]) -> bool {
         requests
             .iter()

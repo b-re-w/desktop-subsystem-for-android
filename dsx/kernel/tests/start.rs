@@ -935,6 +935,174 @@ fn nfr5_a_kernel_does_not_go_on_when_the_hosts_report_went_past_its_stack() {
     assert_eq!(ended([0xf0, 0xbf]), Ended::Halted(8));
 }
 
+/// A kernel that writes to an address of its mappings that has nothing, on a stack of its own `stack`
+/// bytes into its memory. It says where it brings such an address when it is `asked`, and takes interrupts
+/// when they are `on`. Its entry looks at what the host gives it, has the instruction write into the
+/// kernel's memory instead, and goes back as from an interrupt. The kernel halts with [`BROUGHT`] when the
+/// instruction ran again and all else is as it was, and with 3 when the entry was given something else.
+fn touches(asked: bool, on: bool, stack: u16) -> Vec<u8> {
+    /// Where the last word of the stack that says whether its processor takes interrupts is.
+    const ON: [u8; 2] = 0xbff0_u16.to_le_bytes();
+    let stack = stack.to_le_bytes();
+    let start = [low("vmalloc_start"), high("vmalloc_start")];
+    #[rustfmt::skip]
+    let mut entry = vec![
+        // Each `jne` goes to the end, which is written behind it below.
+        0x48, 0x39, 0xe7, 0x75, 0, // cmp rdi, rsp
+        0x48, 0x2b, 0xb3, start[0], start[1], 0, 0, // sub rsi, [rbx + vmalloc_start]
+        0x48, 0x81, 0xfe, 0x00, 0x10, 0, 0, 0x75, 0, // cmp rsi, 0x1000
+        0x48, 0x83, 0xfa, 1, 0x75, 0, // cmp rdx, 1
+        0x48, 0x8b, 0x03, // mov rax, [rbx]
+        0x48, 0x83, 0xb8, ON[0], ON[1], 0, 0, 0, 0x75, 0, // cmp qword [rax + on], 0
+        0x48, 0xc7, 0x80, ON[0], ON[1], 0, 0, 1, 0, 0, 0, // mov qword [rax + on], 1
+        0x48, 0x05, 0x00, 0xc0, 0, 0, // add rax, 0xc000
+        0x48, 0x89, 0xc6, // mov rsi, rax: where the instruction writes now
+        0x48, 0x8b, 0x44, 0x24, 0x50, // mov rax, [rsp + ax]
+        0x48, 0x8b, 0x4c, 0x24, 0x58, // mov rcx, [rsp + cx]
+        0x48, 0x8b, 0x54, 0x24, 0x60, // mov rdx, [rsp + dx]
+        0x48, 0x8b, 0x7c, 0x24, 0x70, // mov rdi, [rsp + di]
+        0x4c, 0x8b, 0x44, 0x24, 0x48, // mov r8, [rsp + r8]
+        0x4c, 0x8b, 0x4c, 0x24, 0x40, // mov r9, [rsp + r9]
+        0x4c, 0x8b, 0x54, 0x24, 0x38, // mov r10, [rsp + r10]
+        0x4c, 0x8b, 0x5c, 0x24, 0x30, // mov r11, [rsp + r11]
+        0x48, 0x8b, 0xa4, 0x24, 0x98, 0, 0, 0, // mov rsp, [rsp + sp]
+        0x48, 0x8d, 0x64, 0x24, 0xf0, // lea rsp, [rsp - 16]
+        0x9d, // popfq
+        0xc3, // ret
+    ];
+    let end = entry.len();
+    for at in [4, 20, 26, 39] {
+        assert_eq!(entry[at - 1..=at], [0x75, 0]);
+        entry[at] = (end - at - 1) as u8;
+    }
+    #[rustfmt::skip]
+    let wrong = [
+        0xbf, 3, 0, 0, 0, // mov edi, 3
+        0xff, 0x93, low("halt"), high("halt"), 0, 0, // call [rbx + halt]
+        0x0f, 0x0b, // ud2
+    ];
+    entry.extend(wrong);
+
+    #[rustfmt::skip]
+    let mut code = vec![
+        0x48, 0x83, 0xec, 0x08, // sub rsp, 8
+        0x48, 0x89, 0xfb, // mov rbx, rdi
+    ];
+    if asked {
+        #[rustfmt::skip]
+        let says = [
+            0x48, 0x8d, 0x3d, AFTER, 0, 0, 0, // lea rdi, [rip + entry]
+            0xff, 0x93, low("fault_entry"), high("fault_entry"), 0, 0, // call [rbx + fault_entry]
+        ];
+        code.extend(says);
+    }
+    #[rustfmt::skip]
+    let main = [
+        0x48, 0x8b, 0x03, // mov rax, [rbx]: where its memory is
+        0x48, 0xc7, 0x80, ON[0], ON[1], 0, 0, u8::from(on), 0, 0, 0, // mov qword [rax + on], on
+        0x48, 0x8d, 0xa0, stack[0], stack[1], 0, 0, // lea rsp, [rax + stack]
+        0x48, 0x8b, 0xb3, start[0], start[1], 0, 0, // mov rsi, [rbx + vmalloc_start]
+        0xb8, 0x00, 1, 0, 0, // mov eax, 0x100
+        0xb9, 0x01, 0, 0, 0, // mov ecx, 0x1
+        0xba, 0x02, 0, 0, 0, // mov edx, 0x2
+        0xbf, 0x04, 0, 0, 0, // mov edi, 0x4
+        0x41, 0xb8, 0x08, 0, 0, 0, // mov r8d, 0x8
+        0x41, 0xb9, 0x10, 0, 0, 0, // mov r9d, 0x10
+        0x41, 0xba, 0x20, 0, 0, 0, // mov r10d, 0x20
+        0x41, 0xbb, 0x40, 0, 0, 0, // mov r11d, 0x40
+        0xfd, // std
+        0x89, 0x8e, 0x00, 0x10, 0, 0, // mov [rsi + 0x1000], ecx
+        0x01, 0xc7, // add edi, eax
+        0x01, 0xcf, // add edi, ecx
+        0x01, 0xd7, // add edi, edx
+        0x44, 0x01, 0xc7, // add edi, r8d
+        0x44, 0x01, 0xcf, // add edi, r9d
+        0x44, 0x01, 0xd7, // add edi, r10d
+        0x44, 0x01, 0xdf, // add edi, r11d
+        0x9c, // pushfq
+        0x58, // pop rax
+        0xfc, // cld
+        0x25, 0x00, 0x04, 0, 0, // and eax, 0x400: the direction flag
+        0x01, 0xc7, // add edi, eax
+        0xc1, 0xa6, 0x00, 0x10, 0, 0, 9, // shl dword [rsi + 0x1000], 9
+        0x03, 0xbe, 0x00, 0x10, 0, 0, // add edi, [rsi + 0x1000]
+        0xff, 0x93, low("halt"), high("halt"), 0, 0, // call [rbx + halt]
+        0x0f, 0x0b, // ud2
+    ];
+    /// From behind the instruction that names the entry to the entry.
+    const AFTER: u8 = 134;
+    assert_eq!(main.len() + 6, usize::from(AFTER));
+    code.extend(main);
+    code.extend(entry);
+    code.resize(OWN_STACK, 0);
+    image_of(&code)
+}
+
+/// The registers' values, the direction flag, and what was written, each in bits of its own.
+const BROUGHT: i32 = 0x17f + 0x400 + 0x200;
+
+#[test]
+fn nfr5_a_kernel_brings_what_its_touch_found_missing_and_the_touch_is_done_again() {
+    let _alone = alone();
+    // What the host writes on the stack itself differs from one processor to the next (Windows, all of
+    // its registers), so how deep a touch may be is looked for: from there on up each one goes on.
+    let mut deepest = None;
+    for stack in (0x8000_u16 + 1024..0xbf00).step_by(1024) {
+        let ended = run(&touches(true, true, stack), &options(), &mut |_| {}).unwrap();
+        match ended {
+            Ended::Halted(BROUGHT) => {
+                deepest.get_or_insert(stack - 0x8000);
+            }
+            Ended::Faulted(fault) if fault.kind == FaultKind::Stack => {
+                assert_eq!(
+                    deepest, None,
+                    "a deeper touch went on, and not one at {stack:#x}"
+                );
+            }
+            other => panic!("{other:?} for a stack pointer at {stack:#x}"),
+        }
+    }
+    let deepest = deepest.expect("one goes on");
+    println!("a touch goes on with {deepest} bytes of its stack free");
+    // The handler of a signal has a stack of its own, and the record is all the kernel's one has to hold.
+    let wanted = if cfg!(windows) { 12 << 10 } else { 1 << 10 };
+    assert!(deepest <= wanted, "{deepest} bytes are too many");
+}
+
+#[test]
+fn nfr5_a_touch_that_no_entry_is_for_ends_the_kernel_as_before() {
+    let _alone = alone();
+    // One that named no entry, and one whose processor takes no interrupts.
+    for (asked, on) in [(false, true), (true, false)] {
+        let ended = run(&touches(asked, on, 0xbf00), &options(), &mut |_| {}).unwrap();
+        let Ended::Faulted(fault) = ended else {
+            panic!("the kernel went on: {ended:?}");
+        };
+        assert_eq!(fault.kind, FaultKind::Access);
+        assert_eq!(
+            fault.address.map(|address| address % 0x1_0000),
+            Some(0x1000)
+        );
+    }
+}
+
+/// The record goes on the stack the touch was made on, or nowhere.
+#[cfg(target_os = "linux")]
+#[test]
+fn nfr5_a_touch_goes_on_down_to_where_the_record_just_fits() {
+    let _alone = alone();
+    // The address, the flags and 21 registers, which begin at a multiple of 16 bytes.
+    let ended = |free: u16| {
+        let image = touches(true, true, 0x8000 + free);
+        run(&image, &options(), &mut |_| {}).unwrap()
+    };
+    assert_eq!(ended(184 + 8), Ended::Halted(BROUGHT));
+    let Ended::Faulted(fault) = ended(184 - 8) else {
+        panic!("the kernel went on");
+    };
+    assert_eq!(fault.kind, FaultKind::Stack);
+}
+
 /// What a kernel allocates it has made ready, and its touch then is no fault at all.
 #[cfg(windows)]
 #[test]

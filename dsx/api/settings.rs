@@ -57,6 +57,7 @@
 //! ([`FileSettings::keep_first_channel`]), so an upgrade, whichever installer it comes from,
 //! keeps what the computer had.
 
+use dsx_window::compositor::{overlay_windows, window_monitor};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -1187,6 +1188,48 @@ impl dsx_window::records::RecordStore for RecordsIn<'_> {
         let text = serde_json::to_string_pretty(value).expect("a record serialises");
         file_write::replace_in_new_folder(&path, text.as_bytes(), "json.partial")
             .map_err(|e| format!("writing {}: {e}", path.display()))
+    }
+}
+
+/// What a window program remembers of its app's windows, as files in `dir` (a folder of the
+/// user's folder of the subsystem), for every host's window code.
+pub struct PlacesIn {
+    pub dir: PathBuf,
+    /// What the guest says about its apps: its rule for their names.
+    pub apps: &'static dsx_window::guest_model::AppModel,
+}
+
+impl dsx_window::records::AppPlaces for PlacesIn {
+    fn closed_size(&self, package: &str) -> Option<window_monitor::ClosedSize> {
+        window_monitor::remembered_closed_size(&RecordsIn(&self.dir), self.apps, package)
+    }
+
+    fn remember_closed_size(
+        &self,
+        package: &str,
+        closed: window_monitor::ClosedSize,
+    ) -> Result<(), String> {
+        window_monitor::remember_closed_size(&RecordsIn(&self.dir), self.apps, package, closed)
+    }
+
+    fn monitor(&self, package: &str) -> Option<String> {
+        window_monitor::remembered_monitor(&RecordsIn(&self.dir), self.apps, package)
+    }
+
+    fn remember_monitor(&self, package: &str, id: &str) -> Result<(), String> {
+        window_monitor::remember_monitor(&RecordsIn(&self.dir), self.apps, package, id)
+    }
+
+    fn overlay_plane(&self, package: &str) -> Option<overlay_windows::Anchor> {
+        overlay_windows::remembered(&RecordsIn(&self.dir), self.apps, package)
+    }
+
+    fn remember_overlay_plane(
+        &self,
+        package: &str,
+        anchor: overlay_windows::Anchor,
+    ) -> Result<(), String> {
+        overlay_windows::remember(&RecordsIn(&self.dir), self.apps, package, anchor)
     }
 }
 
