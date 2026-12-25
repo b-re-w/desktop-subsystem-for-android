@@ -75,12 +75,11 @@ pub fn table_units_max(window: &DataWindow) -> u64 {
     window.window_bytes / GRANULE / UNIT_SLOTS + 1
 }
 
-/// The header's fields, as little-endian u64s at these offsets after the magic.
+/// The header's fields, as little-endian u64s at these offsets after the magic. The one at 32 is
+/// 0 and nobody reads it.
 pub const GRANTS_REGION_ID_AT: usize = 8;
 pub const GRANTS_DATA_LENGTH_AT: usize = 16;
 pub const GRANTS_GRANULE_AT: usize = 24;
-/// Where the data window starts after the release slots: 0, since they lie apart from it.
-pub const GRANTS_ACK_BYTES_AT: usize = 32;
 pub const GRANTS_GENERATION_AT: usize = 40;
 pub const GRANTS_NEXT_SEQ_AT: usize = 48;
 /// How many entries the table holds now ([`table_slots`] of the units backed): the renderer
@@ -204,14 +203,13 @@ pub fn data_window(mb: Option<u64>, host_memory_bytes: u64) -> Option<DataWindow
 }
 
 /// Writes the grants table's header into `table` (the start of the first unit, zero after the
-/// header) for a data window of `data_len` whose release slots take its first `ack_bytes`,
-/// with the id `id`, and the entries of one unit. False when `table` is too short.
-pub fn write_grants_header(table: &mut [u8], id: u64, data_len: u64, ack_bytes: u64) -> bool {
+/// header) for a data window of `data_len`, with the id `id`, and the entries of one unit. False when `table` is too short.
+pub fn write_grants_header(table: &mut [u8], id: u64, data_len: u64) -> bool {
     if (table.len() as u64) < GRANTS_HEADER_BYTES {
         return false;
     }
     table[..8].copy_from_slice(&GRANTS_MAGIC);
-    let fields = [id, data_len, GRANULE, ack_bytes, 0, 1, table_slots(1)];
+    let fields = [id, data_len, GRANULE, 0, 0, 1, table_slots(1)];
     for (i, value) in fields.iter().enumerate() {
         let at = 8 + i * 8;
         table[at..at + 8].copy_from_slice(&value.to_le_bytes());

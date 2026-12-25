@@ -172,7 +172,7 @@ fn pr7_the_grants_header_is_the_one_the_renderer_and_the_kernel_read() {
     assert_eq!(table_unit_of(8190), 0);
     assert_eq!(table_unit_of(8191), 1);
     let mut table = vec![0xFFu8; 128];
-    assert!(write_grants_header(&mut table, 0x1234, 32 * GIB, 0));
+    assert!(write_grants_header(&mut table, 0x1234, 32 * GIB));
     assert_eq!(&table[..8], &GRANTS_MAGIC);
     let field = |at: usize| u64::from_le_bytes(table[at..at + 8].try_into().unwrap());
     assert_eq!(field(8), 0x1234);
@@ -183,7 +183,7 @@ fn pr7_the_grants_header_is_the_one_the_renderer_and_the_kernel_read() {
     assert_eq!(field(40), 0);
     assert_eq!(field(48), 1);
     assert_eq!(field(56), table_slots(1));
-    assert!(!write_grants_header(&mut [0u8; 16], 1, 32 * GIB, 0));
+    assert!(!write_grants_header(&mut [0u8; 16], 1, 32 * GIB));
     // The renderer's and the guest kernel's layout.
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let header =
@@ -196,7 +196,6 @@ fn pr7_the_grants_header_is_the_one_the_renderer_and_the_kernel_read() {
         "inline constexpr uint64_t kGrantsRegionIdAt = 8;",
         "inline constexpr uint64_t kGrantsDataLengthAt = 16;",
         "inline constexpr uint64_t kGrantsGranuleAt = 24;",
-        "inline constexpr uint64_t kGrantsAckBytesAt = 32;",
         "inline constexpr uint64_t kGrantsGenerationAt = 40;",
         "inline constexpr uint64_t kGrantsNextSeqAt = 48;",
         "inline constexpr uint64_t kGrantsSlotsAt = 56;",
