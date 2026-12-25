@@ -856,7 +856,7 @@ static ssize_t remove_store(struct device *device, struct device_attribute *attr
 }
 static DEVICE_ATTR_WO(remove);
 
-static struct attribute *later_attributes[] = {
+static struct attribute *later_attrs[] = {
 	&dev_attr_add.attr,
 	&dev_attr_remove.attr,
 	NULL,
