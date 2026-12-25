@@ -343,7 +343,9 @@ struct hosted_host {
 	 * The process makes the socket before (socket_get). While the thread has none of the kind that
 	 * the call takes, the call does nothing and returns -(HOSTED_SOCKET_WANTED + the kind), which
 	 * is no error number. So do datagram_open, socket_bind, socket_listen, socket_accept, echo_open
-	 * and echo_send, which take one as well.
+	 * and echo_send, which take one as well, and datagram_send, datagram_peer and datagram_group, which
+	 * do where the guest's socket is one of the host's at each address. Such a one takes several in one
+	 * call, and says how many.
 	 */
 	long (*socket_connect)(unsigned long thread, const struct hosted_address *from, const struct hosted_address *to);
 	long (*socket_here)(unsigned long link, struct hosted_address *here);
@@ -353,7 +355,8 @@ struct hosted_host {
 	void (*link_set)(unsigned long link, unsigned long which, unsigned long value);
 	/*
 	 * Has the process of the guest thread `thread`, which waits for the calling task, make a socket of
-	 * this kind (HOSTED_SOCKET_IPV6 and those after it) for the thread's next call that takes one. 0
+	 * this kind (HOSTED_SOCKET_IPV6 and those after it), or as many as the kind says, for the thread's
+	 * next call that takes them. 0
 	 * once it is there. 1 when the thread is let go to make it: the kernel's task waits for it with
 	 * guest_wait, and calls this again then, as often as it says 1. The process is the program's own,
 	 * and may never answer. A negative error number when there is none. One that no call took is closed
