@@ -31,17 +31,18 @@ static unsigned long given;
 
 /*
  * The task neither starts nor stops running meanwhile (task_call_func()). One that is on a processor
- * uses its stack. One that is not left its stack pointer in thread.sp, before on_cpu said so.
+ * uses its stack. One that is not left its stack pointer in thread.sp before on_cpu said so, so that
+ * is read first: a stack pointer from before the switch may be above what is in use.
  */
 static int give_unused(struct task_struct *task, void *unused)
 {
 	unsigned long switches = task->nvcsw + task->nivcsw;
 	unsigned long low = (unsigned long)task_stack_page(task);
-	unsigned long sp = task->thread.sp;
-	unsigned long end;
+	unsigned long sp, end;
 
-	if (READ_ONCE(task->on_cpu) || task->thread.stack_given == switches)
+	if (smp_load_acquire(&task->on_cpu) || task->thread.stack_given == switches)
 		return 0;
+	sp = task->thread.sp;
 	if (sp < low || sp >= low + THREAD_SIZE)
 		return 0;
 	/* The kernel looks for a mark in the last word of a stack only with this option. */
