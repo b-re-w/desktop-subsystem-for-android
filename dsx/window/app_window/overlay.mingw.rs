@@ -544,7 +544,7 @@ unsafe fn stay_in_place(hwnd: HWND, data: &OverlayData) {
 
 /// Puts the window just above the one that owns it now. Windows keeps the two in order only once
 /// one of them is moved in it, and until then the owner, which takes no input, could cover it.
-unsafe fn above_owner(hwnd: HWND, owner: HWND) {
+pub(super) unsafe fn above_owner(hwnd: HWND, owner: HWND) {
     let before = GetWindow(owner, GW_HWNDPREV);
     if before == hwnd {
         return;

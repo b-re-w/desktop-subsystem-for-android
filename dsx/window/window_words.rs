@@ -9,6 +9,7 @@
 
 use crate::tasks::Bounds;
 use dsx_protocol::window_host::types::{self, envelope::Body};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 /// Where a window is on the host's desktop and how it is shown, for a guest that follows it
@@ -61,6 +62,27 @@ pub enum WindowWord {
     /// at, and it goes with that window. It takes no focus and blocks nothing. Said before the
     /// overlay itself is, and for good.
     PopupOf(i32),
+    /// The window, a task's, is a dialog of this other task's window, or (`None`) of none. It
+    /// stays above that window and is out of the desktop's list of windows, as the desktop has
+    /// a dialog of its own. Both take input: an app that wants its window blocked blocks it.
+    OwnedBy(Option<i32>),
+}
+
+/// The window that owns the dialog `task_id`, of the windows that are open. `said` gives the one
+/// an app said a window is a dialog of, when that one is open. Windows that own each other in a
+/// ring own nothing: no desktop can put each of them above the next.
+pub fn owner_of(task_id: i32, said: impl Fn(i32) -> Option<i32>) -> Option<i32> {
+    let owner = said(task_id)?;
+    let mut seen = BTreeSet::new();
+    let mut at = owner;
+    while at != task_id {
+        match said(at) {
+            Some(next) if seen.insert(at) => at = next,
+            // The top of them, or a ring this window is not in.
+            _ => return Some(owner),
+        }
+    }
+    None
 }
 
 /// How an app has the pointer look over its window.
@@ -238,6 +260,7 @@ pub(crate) struct TaskWords {
     own_frame: Option<OwnFrame>,
     pointer: PointerLook,
     popup_of: Option<i32>,
+    owned_by: Option<i32>,
 }
 
 impl TaskWords {
@@ -250,6 +273,7 @@ impl TaskWords {
                 std::mem::replace(&mut self.pointer, look.clone()) != *look
             }
             WindowWord::PopupOf(owner) => self.popup_of.replace(*owner) != Some(*owner),
+            WindowWord::OwnedBy(owner) => std::mem::replace(&mut self.owned_by, *owner) != *owner,
         }
     }
 
@@ -257,6 +281,9 @@ impl TaskWords {
     /// nothing was said.
     pub fn told(&self) -> Vec<WindowWord> {
         let mut told: Vec<_> = self.popup_of.map(WindowWord::PopupOf).into_iter().collect();
+        if self.owned_by.is_some() {
+            told.push(WindowWord::OwnedBy(self.owned_by));
+        }
         if self.own_frame.is_some() {
             told.push(WindowWord::OwnFrame(self.own_frame));
         }
@@ -354,7 +381,16 @@ pub(crate) fn to_wire(task_id: i32, word: WindowWord) -> Body {
             Body::SetPointerLook(wire)
         }
         WindowWord::PopupOf(owner_id) => Body::SetPopup(types::SetPopup { task_id, owner_id }),
+        WindowWord::OwnedBy(owner) => Body::SetOwner(types::SetOwner {
+            task_id,
+            owner_id: owner.unwrap_or(0),
+        }),
     }
+}
+
+/// The owner the channel said a window has.
+pub(crate) fn owner_from_wire(wire: &types::SetOwner) -> WindowWord {
+    WindowWord::OwnedBy((wire.owner_id != 0).then_some(wire.owner_id))
 }
 
 /// The pointer's look the channel carried; `None` for one that makes no sense.
@@ -453,6 +489,41 @@ mod tests {
         assert!(words.take(&popup));
         assert!(!words.take(&popup));
         assert_eq!(words.told(), vec![popup, look]);
+    }
+
+    #[test]
+    fn l_fr4_a_dialogs_owner_reaches_its_window_and_the_one_that_opens_after_it() {
+        let mut words = TaskWords::default();
+        assert!(!words.take(&WindowWord::OwnedBy(None)), "no window has one");
+        for owner in [Some(12), None] {
+            let word = WindowWord::OwnedBy(owner);
+            let Body::SetOwner(wire) = to_wire(3, word.clone()) else {
+                panic!("an owner goes as an owner");
+            };
+            assert_eq!(wire.task_id, 3);
+            assert_eq!(owner_from_wire(&wire), word);
+            assert!(words.take(&word));
+            assert!(!words.take(&word));
+            let told: Vec<_> = owner.map(|_| word).into_iter().collect();
+            assert_eq!(words.told(), told);
+        }
+    }
+
+    #[test]
+    fn l_fr4_windows_that_say_they_own_each_other_own_nothing() {
+        let said = |said: &'static [(i32, i32)]| {
+            move |task: i32| said.iter().find(|(id, _)| *id == task).map(|(_, to)| *to)
+        };
+        let chain = said(&[(3, 2), (2, 1)]);
+        assert_eq!(owner_of(3, &chain), Some(2));
+        assert_eq!(owner_of(2, &chain), Some(1));
+        assert_eq!(owner_of(1, &chain), None);
+        // 1 is its own dialog, and 2 and 3 are each other's; 4 is a dialog of 3 all the same.
+        let ring = said(&[(1, 1), (2, 3), (3, 2), (4, 3)]);
+        for task in 1..=3 {
+            assert_eq!(owner_of(task, &ring), None);
+        }
+        assert_eq!(owner_of(4, &ring), Some(3));
     }
 
     #[test]

@@ -16,7 +16,8 @@
 //! `system_menu` and `window_menu` are the window's menu, Windows' items and the guest's.
 //! `window` is the window host's UI thread, which opens, sizes and closes the task windows as
 //! the window manager says, and `overlay` the windows of an app's overlays over other apps.
-//! `taskbar` puts an open window in the taskbar or takes it out.
+//! `taskbar` puts an open window in the taskbar or takes it out, and `window_owner` keeps an app's
+//! dialogs above the windows they belong to.
 
 #[path = "app_window/accessibility.mingw.rs"]
 pub mod accessibility;
@@ -64,6 +65,8 @@ pub mod tsf;
 pub mod window;
 #[path = "app_window/window_menu.mingw.rs"]
 pub mod window_menu;
+#[path = "app_window/window_owner.mingw.rs"]
+pub mod window_owner;
 
 /// What a subsystem's app windows look like and are called: the window code's names, the
 /// display model and the theme ([`crate::compositor::present::WindowLooks`]), the guest their

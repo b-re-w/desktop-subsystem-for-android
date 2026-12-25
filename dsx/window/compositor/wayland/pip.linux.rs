@@ -27,6 +27,7 @@ use crate::compositor::overlay_windows::{
 };
 use crate::compositor::window_hosts::FromHost;
 use crate::compositor::window_mode::WindowMode;
+use crate::window_words::owner_of;
 
 /// The margin from the screen's corner, in logical units.
 pub const MARGIN: i32 = 16;
@@ -167,6 +168,8 @@ impl State {
             window.unmap();
             window.pip = Some(pip);
         }
+        // Its dialogs have no window on the screen to be over.
+        self.follow_owners();
         true
     }
 
@@ -240,6 +243,8 @@ impl State {
             window.unmap();
             window.pip = Some(pip);
         }
+        // Its dialogs have no window on the screen to be over.
+        self.follow_owners();
         true
     }
 
@@ -352,6 +357,42 @@ impl State {
         if let Some(window) = self.windows.get_mut(&task_id) {
             window.toplevel.set_parent(Some(&parent));
             window.dialog_owner = Some(owner);
+        }
+    }
+
+    /// Makes each window its app said is a dialog of another a transient window of that one while
+    /// that one is on the screen, so the desktop keeps it above. Neither is blocked. The desktop
+    /// ends a program whose windows are each other's parents, so an app that says so is not
+    /// followed ([`owner_of`]).
+    pub(crate) fn follow_owners(&mut self) {
+        let windows = &self.windows;
+        let said = |task_id: i32| {
+            let owner = windows.get(&task_id)?.owned_by?;
+            windows.get(&owner)?.configured.then_some(owner)
+        };
+        let news: Vec<_> = (windows.iter())
+            .filter(|(_, window)| window.overlay.is_none() && window.pip.is_none())
+            .map(|(task_id, window)| (*task_id, window.parent, owner_of(*task_id, said)))
+            .filter(|(_, before, now)| before != now)
+            .collect();
+        // Every old parent goes before a new one comes, so no two are each other's in between.
+        for (task_id, before, _) in &news {
+            if let Some(window) = self.windows.get_mut(task_id) {
+                window.parent = None;
+                if before.is_some() {
+                    window.toplevel.set_parent(None);
+                }
+            }
+        }
+        for (task_id, _, now) in news {
+            let Some(owner) = now else {
+                continue;
+            };
+            let toplevel = self.windows.get(&owner).map(|w| w.toplevel.clone());
+            if let Some(window) = self.windows.get_mut(&task_id) {
+                window.toplevel.set_parent(toplevel.as_ref());
+                window.parent = Some(owner);
+            }
         }
     }
 

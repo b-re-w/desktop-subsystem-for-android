@@ -853,6 +853,14 @@ message SetPopup {
   int32 owner_id = 2;
 }
 
+// Window manager to window host: the window of the task `task_id` is a dialog of the window of the
+// task `owner_id`, or (0) of no window. It stays above that window while both are open, and is out
+// of the taskbar.
+message SetOwner {
+  int32 task_id = 1;
+  int32 owner_id = 2;
+}
+
 // The one message type on the wire. Each frame carries exactly one.
 message Envelope {
   oneof body {
@@ -906,5 +914,6 @@ message Envelope {
     SetOwnFrame set_own_frame = 81;
     SetPointerLook set_pointer_look = 82;
     SetPopup set_popup = 83;
+    SetOwner set_owner = 84;
   }
 }

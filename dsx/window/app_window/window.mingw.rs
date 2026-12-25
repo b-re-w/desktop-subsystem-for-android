@@ -558,6 +558,8 @@ struct WindowData {
     /// as the window manager last said: 1:1 unless the task keeps its density on a monitor of
     /// another scale.
     scale: Cell<(u32, u32)>,
+    /// The task whose window this one is a dialog of, as its app said, open or not.
+    owned_by: Cell<Option<i32>>,
     /// Whether the window reports its size: not until it has been given the task's.
     reporting: Cell<bool>,
     /// The largest client area the window can have within its monitor's work area, as the
@@ -3561,6 +3563,17 @@ impl Ui {
                             }
                         }
                     }
+                    ToHost::Word {
+                        task_id,
+                        word: WindowWord::OwnedBy(owner),
+                    } => {
+                        if let Some(hwnd) = self.open.get(&task_id) {
+                            if let Some(data) = window_data(*hwnd) {
+                                data.owned_by.set(owner);
+                            }
+                        }
+                        self.follow_owners();
+                    }
                     ToHost::Word { task_id, word } => {
                         if let Some(hwnd) = self.open.get(&task_id) {
                             if let Some(data) = window_data(*hwnd) {
@@ -3568,6 +3581,8 @@ impl Ui {
                                     WindowWord::Call(call) => call_window(*hwnd, data, call),
                                     // Only an overlay is a popup.
                                     WindowWord::PopupOf(_) => {}
+                                    // Answered above, for all the app's windows.
+                                    WindowWord::OwnedBy(_) => {}
                                     WindowWord::Pointer(look) => {
                                         data.pointer.set_look(*hwnd, &look)
                                     }
@@ -3776,7 +3791,10 @@ impl Ui {
             super::key_mapping::window_closed(hwnd as isize);
             // A dialog of the system about the task outlives its window.
             // SAFETY: on the windows' thread, before the window goes.
-            unsafe { super::overlay::follow_tasks(&self.open) };
+            unsafe {
+                super::overlay::follow_tasks(&self.open);
+                self.follow_owners();
+            }
         }
         close_whole(&mut ClosingTask { presenter, hwnd });
     }
@@ -3815,6 +3833,7 @@ impl Ui {
             max_client: Cell::new(None),
             min_client: Cell::new(None),
             scale: Cell::new((1, 1)),
+            owned_by: Cell::new(None),
             reporting: Cell::new(false),
             reported_room: Cell::new((0, 0)),
             minimized: Cell::new(false),
@@ -4017,6 +4036,19 @@ impl Ui {
         self.open.insert(task_id, hwnd);
         // A dialog of the system about the task that was there first is this window's now.
         super::overlay::follow_tasks(&self.open);
+        // So is a dialog of its app's that was.
+        self.follow_owners();
+    }
+
+    /// Each window its app said is a dialog of another is owned by that one while it is open.
+    unsafe fn follow_owners(&self) {
+        let said = |task_id: i32| {
+            let hwnd = self.open.get(&task_id)?;
+            window_data(*hwnd)?.owned_by.get()
+        };
+        if let Err(why) = super::window_owner::follow(&self.open, said) {
+            self.log(&why);
+        }
     }
 }
 

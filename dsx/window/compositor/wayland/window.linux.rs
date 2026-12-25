@@ -15,6 +15,7 @@ use crate::ime::ImeCursor;
 use crate::input::PointerMapper;
 use crate::keys::KeyMapper;
 use crate::tasks::AppLook as App;
+use crate::window_words::WindowWord;
 use wayland_client::protocol::wl_surface::{self, WlSurface};
 use wayland_client::{Connection, Dispatch, QueueHandle};
 use wayland_protocols::xdg::decoration::zv1::client::zxdg_toplevel_decoration_v1::{
@@ -99,6 +100,10 @@ pub struct Window {
     /// For the window of a dialog of the system about one task (an app not responding): that
     /// task, whose toplevel is this one's parent ([`State::own_dialog`]).
     pub(crate) dialog_owner: Option<i32>,
+    /// The task whose window this one is a dialog of, as its app said, open or not, and the one
+    /// whose toplevel is this one's parent for it ([`State::follow_owners`]).
+    pub(crate) owned_by: Option<i32>,
+    pub(crate) parent: Option<i32>,
     /// For an overlay's window: what the window rules last said of it.
     pub(crate) overlay: Option<super::pip::OverlayAt>,
     /// Whether the app draws its own title bar, and whether the icon's cell shows the back
@@ -241,6 +246,8 @@ impl State {
                 armed: None,
                 pip: None,
                 dialog_owner: None,
+                owned_by: None,
+                parent: None,
                 overlay: None,
                 title_bar: TitleBar::default(),
                 key_map_caption: None,
@@ -490,6 +497,15 @@ impl State {
             WindowChange::PointerCapture { task_id, captured } => {
                 self.pointer_capture(*task_id, *captured)
             }
+            WindowChange::Word {
+                task_id,
+                word: WindowWord::OwnedBy(owner),
+            } => {
+                if let Some(window) = self.windows.get_mut(task_id) {
+                    window.owned_by = *owner;
+                }
+                self.follow_owners();
+            }
             // The guests that say these show their windows by a desktop of their own here.
             WindowChange::Word { task_id, word } => crate::program_names::names().log(&format!(
                 "task {task_id}'s window does not carry out {word:?} on this host"
@@ -564,6 +580,7 @@ impl State {
         let closed = self.windows.remove(&task_id);
         // A dialog of the system about the task stands alone before its parent goes.
         self.follow_dialogs(task_id);
+        self.follow_owners();
         if let Some(window) = closed {
             if let Some(viewport) = &window.viewport {
                 viewport.destroy();
@@ -734,6 +751,8 @@ impl Window {
         self.surface.attach(None, 0, 0);
         self.surface.commit();
         self.configured = false;
+        // A toplevel that leaves the screen forgets its parent.
+        self.parent = None;
         self.buffers.clear();
         self.model.unmapped();
         // Its toplevel shows nothing of the frames until it comes back.
@@ -1065,6 +1084,7 @@ impl Dispatch<XdgSurface, i32> for State {
         if first {
             // The window is on the screen, so it can be the parent of a dialog that was first.
             state.follow_dialogs(task_id);
+            state.follow_owners();
         }
     }
 }
