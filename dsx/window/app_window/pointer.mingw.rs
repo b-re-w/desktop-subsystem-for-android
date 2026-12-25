@@ -61,6 +61,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use super::drag_source::DragStarter;
 use super::pointer_lock::RawDecoder;
+use super::pointer_look::{look_again, ShownPointer};
+use crate::window_words::PointerLook;
 
 /// The mouse left the window (`TrackMouseEvent`). windows-sys keeps it with the common
 /// controls, which this crate does not otherwise need.
@@ -423,6 +425,8 @@ pub struct PointerWindow {
     swiped: Cell<bool>,
     /// The touch or pen contact that is down on the window, the first of several.
     contact: Cell<Option<Contact>>,
+    /// How the app has the pointer look; `None` until it said, when it is the window's arrow.
+    look: RefCell<Option<ShownPointer>>,
 }
 
 /// A touch or pen contact on the window.
@@ -463,7 +467,32 @@ impl PointerWindow {
             edge_swipe: Cell::new(EdgeSwipe::new()),
             swiped: Cell::new(false),
             contact: Cell::new(None),
+            look: RefCell::new(None),
         }
+    }
+
+    /// The pointer looks like this over the app's part of the window from now on.
+    ///
+    /// # Safety
+    ///
+    /// `hwnd` is this window, on this thread.
+    pub unsafe fn set_look(&self, hwnd: HWND, look: &PointerLook) {
+        // The one shown until now goes only once another is shown.
+        let before = self.look.replace(Some(ShownPointer::new(look)));
+        let locked = self.lock.try_borrow().is_ok_and(|lock| lock.locked());
+        if !locked && look_again(hwnd) {
+            self.show_look();
+        }
+        drop(before);
+    }
+
+    /// Shows the pointer as the app asked. Whether it asked.
+    pub fn show_look(&self) -> bool {
+        let look = self.look.borrow();
+        if let Some(look) = look.as_ref() {
+            look.show();
+        }
+        look.is_some()
     }
 
     /// Whether a touch or pen dragged down from the top edge brings the title bar out: while
@@ -915,6 +944,7 @@ impl PointerWindow {
         lparam: LPARAM,
     ) -> Option<LRESULT> {
         match message {
+            WM_SETCURSOR if (lparam as u32 & 0xffff) == HTCLIENT && self.show_look() => Some(1),
             WM_MOUSEMOVE => {
                 if made_from_touch_or_pen(GetMessageExtraInfo()) {
                     return Some(0);

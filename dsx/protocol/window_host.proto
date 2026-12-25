@@ -826,6 +826,24 @@ message SetOwnFrame {
   int32 bottom = 7;
 }
 
+// Window manager to window host: how the pointer looks over the task's window, as its app asks.
+// One of the three: a shape, none at all, or a picture. Sent when it changes, and after
+// ShowWindow for a window whose pointer is not the arrow.
+message SetPointerLook {
+  int32 task_id = 1;
+  // The desktop's own pointer of this meaning, numbered from 1 as cursor-shape-v1 does: 1 is
+  // the arrow, 4 the hand, 9 the text bar. 0 when it is not a shape.
+  uint32 shape = 2;
+  bool hidden = 3;
+  // The app's picture, the pixel that points, and its pixels: premultiplied RGBA, 4 bytes a
+  // pixel, row by row.
+  uint32 width = 4;
+  uint32 height = 5;
+  uint32 hot_x = 6;
+  uint32 hot_y = 7;
+  bytes rgba = 8;
+}
+
 // The one message type on the wire. Each frame carries exactly one.
 message Envelope {
   oneof body {
@@ -877,5 +895,6 @@ message Envelope {
     WindowPlaced window_placed = 79;
     CallWindow call_window = 80;
     SetOwnFrame set_own_frame = 81;
+    SetPointerLook set_pointer_look = 82;
   }
 }

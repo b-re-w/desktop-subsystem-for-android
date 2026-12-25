@@ -111,7 +111,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, HTCAPTION, HTMAXBUTTON, HTNOWHERE, SC_RESTORE, WM_MOUSEMOVE, WM_NCCALCSIZE,
-    WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WS_SYSMENU,
+    WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_SETCURSOR, WS_SYSMENU,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_CAPTURECHANGED, WM_ENTERMENULOOP, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_MBUTTONDOWN,
@@ -1124,6 +1124,13 @@ unsafe extern "system" fn task_window_proc(
             } else {
                 0
             };
+        }
+        if data.caption.is_the_apps()
+            && message == WM_SETCURSOR
+            && lparam as u32 & 0xffff == HTMAXBUTTON
+            && data.pointer.show_look()
+        {
+            return 1;
         }
         // The title bar first: what lies in it is the window's, never the app's. A window that
         // fills its monitor has one only while it is revealed, and lays out no frame for it.
@@ -3552,6 +3559,9 @@ impl Ui {
                             if let Some(data) = window_data(*hwnd) {
                                 match word {
                                     WindowWord::Call(call) => call_window(*hwnd, data, call),
+                                    WindowWord::Pointer(look) => {
+                                        data.pointer.set_look(*hwnd, &look)
+                                    }
                                     WindowWord::OwnFrame(own) => {
                                         let presenter = data.presenter.borrow().clone();
                                         if own.is_some() {

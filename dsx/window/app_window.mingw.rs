@@ -44,6 +44,8 @@ pub mod overlay;
 pub mod pointer;
 #[path = "app_window/pointer_lock.mingw.rs"]
 pub mod pointer_lock;
+#[path = "app_window/pointer_look.mingw.rs"]
+pub mod pointer_look;
 #[path = "app_window/screenshot.mingw.rs"]
 pub mod screenshot;
 #[path = "app_window/splash.mingw.rs"]

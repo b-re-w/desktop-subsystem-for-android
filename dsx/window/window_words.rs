@@ -9,6 +9,7 @@
 
 use crate::tasks::Bounds;
 use dsx_protocol::window_host::types::{self, envelope::Body};
+use std::sync::Arc;
 
 /// Where a window is on the host's desktop and how it is shown, for a guest that follows it
 /// ([`GuestModel::follows_windows`](crate::guest_model::GuestModel::follows_windows)).
@@ -53,6 +54,166 @@ pub enum WindowWord {
     /// The app draws the whole of its window, title bar and buttons, or (`None`) leaves its
     /// title bar to the host.
     OwnFrame(Option<OwnFrame>),
+    /// How the pointer looks over the window. The arrow until the app says otherwise.
+    Pointer(PointerLook),
+}
+
+/// How an app has the pointer look over its window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PointerLook {
+    /// The desktop's own pointer of this meaning, at the size and in the colours the user chose.
+    Shape(PointerShape),
+    /// None is shown over the window.
+    Hidden,
+    /// A picture of the app's.
+    Image(Arc<PointerImage>),
+}
+
+impl Default for PointerLook {
+    fn default() -> Self {
+        PointerLook::Shape(PointerShape::Default)
+    }
+}
+
+/// The picture an app draws the pointer as.
+#[derive(Clone, PartialEq, Eq)]
+pub struct PointerImage {
+    pub width: u32,
+    pub height: u32,
+    /// The pixel that points.
+    pub hot: (u32, u32),
+    /// Premultiplied RGBA, row by row from the top.
+    rgba: Vec<u8>,
+}
+
+impl PointerImage {
+    /// The most pixels a side has: a pointer larger than this is a mistake or worse.
+    pub const MAX_SIDE: u32 = 512;
+
+    /// The picture, or `None` for one whose size makes no sense or is not that of its pixels.
+    /// A point outside it is taken to its nearest pixel.
+    pub fn new(width: u32, height: u32, hot: (i32, i32), rgba: Vec<u8>) -> Option<PointerImage> {
+        let sides = 1..=Self::MAX_SIDE;
+        let fits = sides.contains(&width) && sides.contains(&height);
+        (fits && rgba.len() == (width * height * 4) as usize).then(|| PointerImage {
+            width,
+            height,
+            hot: (
+                hot.0.clamp(0, width as i32 - 1) as u32,
+                hot.1.clamp(0, height as i32 - 1) as u32,
+            ),
+            rgba,
+        })
+    }
+
+    /// Its pixels as blue, green, red and alpha, the colours not multiplied by the alpha.
+    pub fn straight_bgra(&self) -> Vec<u8> {
+        let straight = |value: u8, alpha: u8| match alpha {
+            0 => 0,
+            alpha => ((u32::from(value) * 255 + u32::from(alpha) / 2) / u32::from(alpha)).min(255),
+        };
+        self.rgba
+            .chunks_exact(4)
+            .flat_map(|p| {
+                let to = |at: usize| straight(p[at], p[3]) as u8;
+                [to(2), to(1), to(0), p[3]]
+            })
+            .collect()
+    }
+}
+
+impl std::fmt::Debug for PointerImage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (width, height) = (self.width, self.height);
+        write!(f, "PointerImage({width}x{height}, {:?})", self.hot)
+    }
+}
+
+/// The meanings a desktop has pointers for, numbered as the desktops of Linux number them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[repr(u32)]
+pub enum PointerShape {
+    #[default]
+    Default = 1,
+    ContextMenu = 2,
+    Help = 3,
+    Pointer = 4,
+    Progress = 5,
+    Wait = 6,
+    Cell = 7,
+    Crosshair = 8,
+    Text = 9,
+    VerticalText = 10,
+    Alias = 11,
+    Copy = 12,
+    Move = 13,
+    NoDrop = 14,
+    NotAllowed = 15,
+    Grab = 16,
+    Grabbing = 17,
+    EResize = 18,
+    NResize = 19,
+    NeResize = 20,
+    NwResize = 21,
+    SResize = 22,
+    SeResize = 23,
+    SwResize = 24,
+    WResize = 25,
+    EwResize = 26,
+    NsResize = 27,
+    NeswResize = 28,
+    NwseResize = 29,
+    ColResize = 30,
+    RowResize = 31,
+    AllScroll = 32,
+    ZoomIn = 33,
+    ZoomOut = 34,
+}
+
+impl PointerShape {
+    /// Every shape, in the order of its number, from 1.
+    pub const ALL: [PointerShape; 34] = [
+        PointerShape::Default,
+        PointerShape::ContextMenu,
+        PointerShape::Help,
+        PointerShape::Pointer,
+        PointerShape::Progress,
+        PointerShape::Wait,
+        PointerShape::Cell,
+        PointerShape::Crosshair,
+        PointerShape::Text,
+        PointerShape::VerticalText,
+        PointerShape::Alias,
+        PointerShape::Copy,
+        PointerShape::Move,
+        PointerShape::NoDrop,
+        PointerShape::NotAllowed,
+        PointerShape::Grab,
+        PointerShape::Grabbing,
+        PointerShape::EResize,
+        PointerShape::NResize,
+        PointerShape::NeResize,
+        PointerShape::NwResize,
+        PointerShape::SResize,
+        PointerShape::SeResize,
+        PointerShape::SwResize,
+        PointerShape::WResize,
+        PointerShape::EwResize,
+        PointerShape::NsResize,
+        PointerShape::NeswResize,
+        PointerShape::NwseResize,
+        PointerShape::ColResize,
+        PointerShape::RowResize,
+        PointerShape::AllScroll,
+        PointerShape::ZoomIn,
+        PointerShape::ZoomOut,
+    ];
+
+    /// The shape with this number; `None` for a number that names none.
+    pub fn from_number(number: u32) -> Option<PointerShape> {
+        let at = number.checked_sub(1)?;
+        Self::ALL.get(at as usize).copied()
+    }
 }
 
 /// The frame an app draws around its own window: the host draws no title bar over it, and keeps
@@ -70,6 +231,7 @@ pub struct OwnFrame {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct TaskWords {
     own_frame: Option<OwnFrame>,
+    pointer: PointerLook,
 }
 
 impl TaskWords {
@@ -78,6 +240,9 @@ impl TaskWords {
         match word {
             WindowWord::Call(_) => true,
             WindowWord::OwnFrame(own) => std::mem::replace(&mut self.own_frame, *own) != *own,
+            WindowWord::Pointer(look) => {
+                std::mem::replace(&mut self.pointer, look.clone()) != *look
+            }
         }
     }
 
@@ -87,6 +252,9 @@ impl TaskWords {
         let mut told = Vec::new();
         if self.own_frame.is_some() {
             told.push(WindowWord::OwnFrame(self.own_frame));
+        }
+        if self.pointer != PointerLook::default() {
+            told.push(WindowWord::Pointer(self.pointer.clone()));
         }
         told
     }
@@ -162,7 +330,40 @@ pub(crate) fn to_wire(task_id: i32, word: WindowWord) -> Body {
                 bottom: button.bottom,
             })
         }
+        WindowWord::Pointer(look) => {
+            let mut wire = types::SetPointerLook {
+                task_id,
+                ..Default::default()
+            };
+            match look {
+                PointerLook::Shape(shape) => wire.shape = shape as u32,
+                PointerLook::Hidden => wire.hidden = true,
+                PointerLook::Image(image) => {
+                    (wire.width, wire.height) = (image.width, image.height);
+                    (wire.hot_x, wire.hot_y) = image.hot;
+                    wire.rgba = image.rgba.clone();
+                }
+            }
+            Body::SetPointerLook(wire)
+        }
     }
+}
+
+/// The pointer's look the channel carried; `None` for one that makes no sense.
+pub(crate) fn pointer_from_wire(wire: types::SetPointerLook) -> Option<WindowWord> {
+    let look = if wire.hidden {
+        PointerLook::Hidden
+    } else if wire.shape != 0 {
+        PointerLook::Shape(PointerShape::from_number(wire.shape)?)
+    } else {
+        let hot = (
+            i32::try_from(wire.hot_x).ok()?,
+            i32::try_from(wire.hot_y).ok()?,
+        );
+        let image = PointerImage::new(wire.width, wire.height, hot, wire.rgba)?;
+        PointerLook::Image(Arc::new(image))
+    };
+    Some(WindowWord::Pointer(look))
 }
 
 /// The frame the channel said the app draws.
@@ -226,6 +427,45 @@ mod tests {
             assert_eq!(call_from_wire(&wire), Some(WindowWord::Call(call)));
         }
         assert_eq!(call_from_wire(&types::CallWindow::default()), None);
+    }
+
+    #[test]
+    fn l_fr5_the_pointer_an_app_asks_for_reaches_its_window() {
+        let image = PointerImage::new(2, 1, (5, -1), vec![64, 0, 32, 128, 9, 9, 9, 0]).unwrap();
+        assert_eq!(image.hot, (1, 0), "the point stays in the picture");
+        // Half see-through: its colours come back to what they were; clear pixels have none.
+        assert_eq!(image.straight_bgra(), vec![64, 0, 128, 128, 0, 0, 0, 0]);
+        let looks = [
+            PointerLook::Hidden,
+            PointerLook::Shape(PointerShape::Text),
+            PointerLook::Image(Arc::new(image)),
+        ];
+        let mut words = TaskWords::default();
+        for look in looks {
+            let word = WindowWord::Pointer(look);
+            let Body::SetPointerLook(wire) = to_wire(3, word.clone()) else {
+                panic!("a look goes as a look");
+            };
+            assert_eq!(pointer_from_wire(wire), Some(word.clone()));
+            assert!(words.take(&word));
+            assert!(!words.take(&word));
+            assert_eq!(words.told(), vec![word]);
+        }
+        assert!(words.take(&WindowWord::Pointer(PointerLook::default())));
+        assert!(words.told().is_empty(), "a window opens with the arrow");
+    }
+
+    #[test]
+    fn l_fr5_a_pointers_picture_is_no_larger_than_it_says() {
+        assert!(PointerImage::new(2, 2, (0, 0), vec![0; 15]).is_none());
+        assert!(PointerImage::new(0, 2, (0, 0), Vec::new()).is_none());
+        assert!(PointerImage::new(u32::MAX, 2, (0, 0), vec![0; 8]).is_none());
+        for (at, shape) in PointerShape::ALL.into_iter().enumerate() {
+            assert_eq!(shape as usize, at + 1);
+            assert_eq!(PointerShape::from_number(shape as u32), Some(shape));
+        }
+        assert_eq!(PointerShape::from_number(0), None);
+        assert_eq!(PointerShape::from_number(35), None);
     }
 
     #[test]

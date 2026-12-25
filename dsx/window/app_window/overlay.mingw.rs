@@ -95,6 +95,7 @@ use crate::compositor::log::note;
 use crate::compositor::present::WindowPresenter;
 use crate::records::AppPlaces;
 use crate::window_names::WindowNames;
+use crate::window_words::WindowWord;
 
 use super::ime::ImeWindow;
 use super::keys::KeyWindow;
@@ -359,6 +360,14 @@ pub unsafe fn command(setup: &UiSetup, tasks: &HashMap<i32, HWND>, command: ToHo
         ToHost::Close { task_id } => {
             close(setup, task_id);
             refresh_owners(tasks);
+        }
+        ToHost::Word {
+            task_id,
+            word: WindowWord::Pointer(look),
+        } => {
+            if let Some((hwnd, data)) = window(task_id).and_then(|h| Some((h, data_of(h)?))) {
+                data.pointer.set_look(hwnd, &look);
+            }
         }
         // An overlay's window has one mode, no title bar and no editor of its own to describe.
         _ => {}

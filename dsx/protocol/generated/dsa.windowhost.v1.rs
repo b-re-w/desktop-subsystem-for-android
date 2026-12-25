@@ -926,12 +926,38 @@ pub struct SetOwnFrame {
     #[prost(int32, tag = "7")]
     pub bottom: i32,
 }
+/// Window manager to window host: how the pointer looks over the task's window, as its app asks.
+/// One of the three: a shape, none at all, or a picture. Sent when it changes, and after
+/// ShowWindow for a window whose pointer is not the arrow.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SetPointerLook {
+    #[prost(int32, tag = "1")]
+    pub task_id: i32,
+    /// The desktop's own pointer of this meaning, numbered from 1 as cursor-shape-v1 does: 1 is
+    /// the arrow, 4 the hand, 9 the text bar. 0 when it is not a shape.
+    #[prost(uint32, tag = "2")]
+    pub shape: u32,
+    #[prost(bool, tag = "3")]
+    pub hidden: bool,
+    /// The app's picture, the pixel that points, and its pixels: premultiplied RGBA, 4 bytes a
+    /// pixel, row by row.
+    #[prost(uint32, tag = "4")]
+    pub width: u32,
+    #[prost(uint32, tag = "5")]
+    pub height: u32,
+    #[prost(uint32, tag = "6")]
+    pub hot_x: u32,
+    #[prost(uint32, tag = "7")]
+    pub hot_y: u32,
+    #[prost(bytes = "vec", tag = "8")]
+    pub rgba: ::prost::alloc::vec::Vec<u8>,
+}
 /// The one message type on the wire. Each frame carries exactly one.
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct Envelope {
     #[prost(
         oneof = "envelope::Body",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 30, 31, 32, 33, 34, 35, 36, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 30, 31, 32, 33, 34, 35, 36, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82"
     )]
     pub body: ::core::option::Option<envelope::Body>,
 }
@@ -1035,6 +1061,8 @@ pub mod envelope {
         CallWindow(super::CallWindow),
         #[prost(message, tag = "81")]
         SetOwnFrame(super::SetOwnFrame),
+        #[prost(message, tag = "82")]
+        SetPointerLook(super::SetPointerLook),
     }
 }
 /// The protocol version. CURRENT goes up when the meaning of existing messages changes.
