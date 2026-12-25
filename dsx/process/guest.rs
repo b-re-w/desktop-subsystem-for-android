@@ -193,6 +193,7 @@ mod tests {
             changes_pages: 1,
             own_at: 0,
             barriers: 0,
+            pool_at: 0,
             kernel: [0; crate::start::KERNEL],
             platform: vec![5, 6],
         };

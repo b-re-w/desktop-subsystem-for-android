@@ -188,10 +188,12 @@ const ADDRESS: u64 = 0x000F_FFFF_FFFF_F000;
 
 const SELECTOR_RING0_CODE: u16 = 0x08;
 /// What `syscall` gives ring 0: its code of 64 bits, and the data segment behind it.
+#[cfg(all(windows, target_arch = "x86_64"))]
 pub(crate) const RING0_CODE: Segment = Segment {
     selector: SELECTOR_RING0_CODE,
     attributes: 0xA09B,
 };
+#[cfg(all(windows, target_arch = "x86_64"))]
 pub(crate) const RING0_DATA: Segment = Segment {
     selector: SELECTOR_RING0_CODE + 8,
     attributes: 0xC093,

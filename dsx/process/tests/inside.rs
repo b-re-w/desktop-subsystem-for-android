@@ -393,7 +393,7 @@ fn x_fr33_a_page_that_was_queued_for_a_touch_comes_without_the_kernels_process()
         0x48, 0x85, 0xF6, 0x74, 0x08, 0x48, 0x89, 0x50, 0x08, 0x48, 0xFF, 0x00, 0xC3, 0x0F, 0x0B,
     ]);
     pool.write(VIEW, &kernel_code).unwrap();
-    let kernel = [base, pool.len(), VIEW, VIEW + PAGE, 0, 0];
+    let kernel = [base, pool.len(), VIEW, VIEW + PAGE, 0, 0, 0, 0, 0];
     let guest = Guest::start(Path::new(HOST), &pool, 0, 2, kernel, &Asked::default()).unwrap();
     let channel = guest.channel.clone();
     assert!(matches!(channel.next(), Some(Request::Start { .. })));

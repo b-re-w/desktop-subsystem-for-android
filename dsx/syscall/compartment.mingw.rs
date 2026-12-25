@@ -930,6 +930,7 @@ impl crate::compartment::Compartment {
 mod tests {
     use super::*;
     use crate::partition::Hypervisor;
+    use crate::x86_64::PAGE;
     use crate::{Access, Exit, Pages};
 
     /// The hypervisor's turn, for one test at a time: a process holds one partition at a time, and

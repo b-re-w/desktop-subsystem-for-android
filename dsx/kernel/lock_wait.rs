@@ -470,10 +470,14 @@ impl Drop for Turn {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{BufRead, BufReader, Write};
-    use std::process::{Child, ChildStdin, Command, Stdio};
+    #[cfg(not(target_os = "linux"))]
+    use std::io::Write;
+    use std::io::{BufRead, BufReader};
+    use std::process::{Child, Command, Stdio};
     use std::sync::atomic::AtomicUsize;
-    use std::sync::mpsc::{channel, Receiver};
+    use std::sync::mpsc::channel;
+    #[cfg(not(target_os = "linux"))]
+    use std::sync::mpsc::Receiver;
 
     /// Longer than anything here takes on a busy computer. Only a test that fails waits for it.
     const PATIENCE: Duration = Duration::from_secs(60);
@@ -670,7 +674,7 @@ mod tests {
     /// A program of the host in place of a guest's process whose thread holds a lock.
     struct Holder {
         child: Child,
-        asks: ChildStdin,
+        #[cfg(not(target_os = "linux"))]
         says: Receiver<String>,
         thread: u32,
     }
@@ -688,7 +692,6 @@ mod tests {
                 .stdout(Stdio::piped())
                 .spawn()
                 .unwrap();
-            let asks = child.stdin.take().unwrap();
             let lines = BufReader::new(child.stdout.take().unwrap()).lines();
             let (said, says) = channel();
             std::thread::spawn(move || {
@@ -702,7 +705,7 @@ mod tests {
             let thread = says.recv_timeout(PATIENCE).unwrap().parse().unwrap();
             Holder {
                 child,
-                asks,
+                #[cfg(not(target_os = "linux"))]
                 says,
                 thread,
             }
@@ -720,8 +723,9 @@ mod tests {
             true
         }
 
+        #[cfg(not(target_os = "linux"))]
         fn ask(&mut self, line: &str) {
-            writeln!(self.asks, "{line}").unwrap();
+            writeln!(self.child.stdin.as_mut().unwrap(), "{line}").unwrap();
         }
     }
 
