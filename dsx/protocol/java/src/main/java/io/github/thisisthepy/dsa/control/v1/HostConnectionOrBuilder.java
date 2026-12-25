@@ -126,4 +126,62 @@ public interface HostConnectionOrBuilder extends
    * @return The proxied.
    */
   boolean getProxied();
+
+  /**
+   * <pre>
+   * The address of the Wi-Fi's access point, six bytes in lower case hexadecimal with colons
+   * between them; empty when there is none or the host does not tell it.
+   * </pre>
+   *
+   * <code>string bssid = 10;</code>
+   * @return The bssid.
+   */
+  java.lang.String getBssid();
+  /**
+   * <pre>
+   * The address of the Wi-Fi's access point, six bytes in lower case hexadecimal with colons
+   * between them; empty when there is none or the host does not tell it.
+   * </pre>
+   *
+   * <code>string bssid = 10;</code>
+   * @return The bytes for bssid.
+   */
+  com.google.protobuf.ByteString
+      getBssidBytes();
+
+  /**
+   * <pre>
+   * How strong the Wi-Fi's signal is, in dBm; 0 when the host does not tell it.
+   * </pre>
+   *
+   * <code>sint32 rssi_dbm = 11;</code>
+   * @return The rssiDbm.
+   */
+  int getRssiDbm();
+
+  /**
+   * <pre>
+   * The middle of the Wi-Fi's channel, in MHz; 0 when the host does not tell it.
+   * </pre>
+   *
+   * <code>uint32 frequency_mhz = 12;</code>
+   * @return The frequencyMhz.
+   */
+  int getFrequencyMhz();
+
+  /**
+   * <pre>
+   * How fast the Wi-Fi's link sends and receives, in Mbit/s; 0 when the host does not tell it.
+   * </pre>
+   *
+   * <code>uint32 tx_mbps = 13;</code>
+   * @return The txMbps.
+   */
+  int getTxMbps();
+
+  /**
+   * <code>uint32 rx_mbps = 14;</code>
+   * @return The rxMbps.
+   */
+  int getRxMbps();
 }
