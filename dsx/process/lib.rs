@@ -105,6 +105,7 @@ pub mod devices;
 pub mod echoes;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod ended;
+pub mod exit_code;
 pub mod follower;
 #[cfg(any(
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),

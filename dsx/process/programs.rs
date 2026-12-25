@@ -60,7 +60,7 @@ pub fn kernel_with(program: &Kernel<'_>, test_words: &str) -> ! {
     {
         let _ = (program, test_words);
         eprintln!("this host has no compartments to run a guest's processes in yet");
-        std::process::exit(2)
+        std::process::exit(crate::exit_code::NOT_RUN.into())
     }
 }
 
