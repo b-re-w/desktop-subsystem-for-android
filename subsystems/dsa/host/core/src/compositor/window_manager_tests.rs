@@ -792,6 +792,13 @@ fn fr4_androids_windows_never_say_where_they_are() {
     assert!(!std::hint::black_box(FOLLOWS));
 }
 
+/// Android takes characters and key events, and F11 is the window's, as in 1.0.0.
+#[test]
+fn fr16_androids_windows_send_characters_and_key_events_not_places() {
+    const BY_PLACE: bool = crate::GUEST_MODEL.types_itself;
+    assert!(!std::hint::black_box(BY_PLACE));
+}
+
 #[test]
 fn fr10_a_minimized_window_lets_android_sleep_and_keeps_its_frames_where_the_platform_wants_them() {
     let mut manager = with_window();

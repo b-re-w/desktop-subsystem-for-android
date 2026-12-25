@@ -3,8 +3,21 @@
 #![cfg(windows)]
 
 use dsa_host_core::keys::keycode;
-use dsa_host_windows::app_window::keys::{guest_key, scan_and_extended};
+use dsa_host_windows::app_window::keys::{guest_key, place_of, scan_and_extended};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
+
+#[test]
+fn l_fr5_a_key_message_names_the_place_of_its_key() {
+    // The key where a US keyboard has Q is A on a French one; its place is the same.
+    assert_eq!(place_of(VK_A, 0x10, false), Some(16));
+    assert_eq!(place_of(VK_MENU, 0x38, true), Some(100), "the right Alt");
+    assert_eq!(place_of(VK_NUMLOCK, 0x45, true), Some(69));
+    assert_eq!(place_of(VK_PAUSE, 0x45, false), Some(119));
+    // The input method's keys, and a character no key typed, are not the guest's.
+    for vk in [VK_PROCESSKEY, VK_HANGUL, VK_HANJA, VK_PACKET] {
+        assert_eq!(place_of(vk, 0x1e, false), None, "virtual key {vk:#x}");
+    }
+}
 
 #[test]
 fn fr16_letters_digits_and_punctuation_type_through_their_key_codes() {

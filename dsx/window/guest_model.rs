@@ -54,6 +54,12 @@ pub struct GuestModel {
     /// Whether the guest follows where its windows are on the host's desktop and how they are
     /// shown ([`crate::window_words::WindowPlace`]): its windows report it then, and only then.
     pub follows_windows: bool,
+    /// Whether the guest types with the keyboard itself: it is told which key is down by its
+    /// place and what the user's layout types, and only an input method's text comes as text.
+    /// Its apps have every key then, F11 among them, which a desktop app takes for full screen
+    /// itself. Otherwise a key that types comes as its character, any other as a key event, and
+    /// F11 is the window's.
+    pub types_itself: bool,
 }
 
 impl GuestModel {
@@ -81,6 +87,7 @@ pub(crate) const TEST_GUEST: GuestModel = GuestModel {
         forced_density: true,
     },
     follows_windows: false,
+    types_itself: false,
 };
 
 /// A test guest's rule for an app's name: two or more dot-separated parts, each an ASCII letter

@@ -1712,6 +1712,10 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
                         U::Subsystem::IDENTITY.guest
                     )
                 }),
+                // The channel has no message for one: the guest's windows send key events.
+                InputEvent::Seat(_) => {
+                    Err("a key by its place came to a guest that takes key events".into())
+                }
                 InputEvent::Capture(event) => android.captured(&event).map_err(|why| {
                     format!(
                         "pointer capture input did not reach {}: {why}",

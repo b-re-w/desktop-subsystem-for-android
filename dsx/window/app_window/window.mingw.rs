@@ -2781,7 +2781,7 @@ unsafe fn mode_message(
     lparam: LPARAM,
 ) -> Option<LRESULT> {
     match message {
-        WM_KEYDOWN | WM_SYSKEYDOWN if wparam as u16 == VK_F11 => {
+        WM_KEYDOWN | WM_SYSKEYDOWN if wparam as u16 == VK_F11 && !looks().guest.types_itself => {
             // Held down, the key repeats; only the press counts.
             let repeat = (lparam >> 30) & 1 != 0;
             if !repeat {
@@ -2798,7 +2798,7 @@ unsafe fn mode_message(
             toggle_full_screen(hwnd, data, "SC_MAXIMIZE or SC_RESTORE (the revealed title bar's middle button, or Restore or Maximize from its menu)");
             Some(0)
         }
-        WM_KEYUP | WM_SYSKEYUP if wparam as u16 == VK_F11 => Some(0),
+        WM_KEYUP | WM_SYSKEYUP if wparam as u16 == VK_F11 && !looks().guest.types_itself => Some(0),
         WM_SYSCOMMAND if !data.resizable.get() => {
             let command = (wparam & 0xfff0) as u32;
             (command == SC_MAXIMIZE || command == SC_SIZE).then_some(0)
