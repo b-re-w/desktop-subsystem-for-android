@@ -193,7 +193,7 @@ mod tests {
             changes_pages: 1,
             own_at: 0,
             barriers: 0,
-            kernel: [0; 6],
+            kernel: [0; crate::start::KERNEL],
             platform: vec![5, 6],
         };
         let line = start.to_line();

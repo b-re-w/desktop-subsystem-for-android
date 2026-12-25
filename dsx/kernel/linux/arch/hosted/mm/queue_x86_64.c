@@ -28,6 +28,8 @@
 #include <asm/processor.h>
 #include <asm/queue.h>
 
+#ifdef CONFIG_HOSTED_LOCK_WAIT
+
 unsigned long hosted_queue_own(struct mm_struct *mm, unsigned long guest, unsigned long pages,
 			       unsigned long at, unsigned int access)
 {
@@ -70,3 +72,5 @@ unsigned long hosted_queue_own(struct mm_struct *mm, unsigned long guest, unsign
 	local_irq_restore(flags);
 	return done;
 }
+
+#endif
