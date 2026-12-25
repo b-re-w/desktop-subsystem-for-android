@@ -37,6 +37,7 @@ uv run subsystems/dsa/guest/framework/test_caption_band_patches.py
 uv run subsystems/dsa/guest/framework/test_lost_renderer_patches.py
 uv run subsystems/dsa/guest/framework/test_computers_memory_patches.py
 uv run subsystems/dsa/guest/framework/test_client_target_patches.py
+uv run subsystems/dsa/guest/framework/test_image_apps_code_patches.py
 
 out="$(mktemp -d)"
 trap 'rm -rf "$out"' EXIT
