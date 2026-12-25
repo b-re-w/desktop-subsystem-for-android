@@ -29,8 +29,8 @@ use windows_sys::Win32::Storage::FileSystem::{
     SECURITY_ANONYMOUS, SECURITY_SQOS_PRESENT,
 };
 use windows_sys::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE,
-    PIPE_UNLIMITED_INSTANCES,
+    ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId, PIPE_REJECT_REMOTE_CLIENTS,
+    PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES,
 };
 use windows_sys::Win32::System::Threading::{
     CreateEventW, GetCurrentProcess, GetCurrentThread, OpenProcessToken, OpenThreadToken, SetEvent,
@@ -275,6 +275,16 @@ impl Pipe {
         // SAFETY: just made.
         let done = unsafe { OwnedHandle::from_raw_handle(done) };
         Ok(Self { handle, done })
+    }
+
+    /// The number of the process that opened it.
+    pub(crate) fn client(&self) -> Result<u32> {
+        let mut client = 0;
+        // SAFETY: an open pipe, and a word of this function's.
+        match unsafe { GetNamedPipeClientProcessId(raw(&self.handle), &mut client) } {
+            0 => Err(Error::last_os_error()),
+            _ => Ok(client),
+        }
     }
 
     fn overlapped(&self) -> OVERLAPPED {

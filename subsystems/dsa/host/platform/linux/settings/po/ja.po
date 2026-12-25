@@ -1065,6 +1065,42 @@ msgstr "DNS"
 msgid "Ports apps are listening on"
 msgstr "アプリが待ち受けているポート"
 
+msgid "Programs outside Android reach an open port at localhost. Each port is closed until you open it, and your choice is kept until the app is uninstalled. Closing a port refuses new connections; connections that are already open go on."
+msgstr "開いているポートには、Android の外のプログラムが localhost で接続できます。ポートは自分で開くまで閉じていて、選択はアプリをアンインストールするまで保存されます。ポートを閉じると新しい接続は拒否され、すでに開いている接続は続きます。"
+
+msgid "No app listens on a port now."
+msgstr "現在、ポートで待ち受けているアプリはありません。"
+
+msgid "{0}, port {1}"
+msgstr "{0}、ポート {1}"
+
+msgid "Unknown Android program"
+msgstr "不明な Android プログラム"
+
+msgid "Open at {0}"
+msgstr "{0} で開いています"
+
+msgid "Closed"
+msgstr "閉じています"
+
+msgid "Not open: something else uses {0}. Choose another port."
+msgstr "開いていません。{0} はほかで使用中です。別のポートを選んでください。"
+
+msgid "Opens at {0} when the app listens again"
+msgstr "アプリが再び待ち受けると {0} で開きます"
+
+msgid "The app does not listen at localhost, so this port cannot be opened."
+msgstr "アプリが localhost で待ち受けていないため、このポートは開けません。"
+
+msgid "It is not known which app this is, so its port cannot be opened."
+msgstr "どのアプリか分からないため、このポートは開けません。"
+
+msgid "The switch is for all of these apps, as they share one Android user."
+msgstr "これらのアプリは 1 つの Android ユーザーを共有しているため、スイッチはすべてのアプリに適用されます。"
+
+msgid "Port at localhost"
+msgstr "localhost のポート"
+
 msgid "Restart Android to apply"
 msgstr "適用するには Android を再起動してください"
 

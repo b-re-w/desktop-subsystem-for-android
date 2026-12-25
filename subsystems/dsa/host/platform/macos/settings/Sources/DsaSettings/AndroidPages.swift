@@ -577,6 +577,39 @@ struct ImportedCertificateRow: View {
     }
 }
 
+/// One port of an Android app: a switch that opens it at this Mac's localhost, and while it is open
+/// the port of this Mac it is reached at.
+struct AppPortRow: View {
+    @ObservedObject var vm: SettingsViewModel
+    let port: PortInfo
+    @State private var typed = ""
+
+    var body: some View {
+        SwitchRow(title: vm.portTitle(port), detail: vm.portState(port), isOn: port.open,
+                  enabled: vm.canChange && port.changeable, set: { await vm.setPortOpen(port, $0) })
+        if port.open {
+            LabeledContent(T("NetworkPortField.Text")) {
+                TextField("", text: $typed)
+                    .textFieldStyle(.roundedBorder)
+                    .accessibilityLabel(T("NetworkPortField.Text"))
+                    .accessibilityHint(vm.portTitle(port))
+                    .frame(width: 90)
+                    .onSubmit { Task { await submit() } }
+                    .disabled(!vm.canChange)
+            }
+            .onAppear { typed = String(port.hostPort) }
+            .onChange(of: port.hostPort) { now in typed = String(now) }
+        }
+    }
+
+    /// Changes the port, and puts the field back to what the service has when that was refused or
+    /// the text is no port.
+    private func submit() async {
+        await vm.setHostPort(port, typed)
+        typed = String(vm.networkPorts.first { $0.id == port.id }?.hostPort ?? port.hostPort)
+    }
+}
+
 /// Network: what connects this Mac, its DNS servers and the ports apps listen on, the root
 /// certificates Android trusts from this Mac, and developer mode, through which adb on this
 /// Mac reaches Android.
@@ -592,7 +625,15 @@ struct NetworkPage: View {
                 LabeledContent(T("NetworkConnectionLabel.Text")) { Text(vm.networkConnectionText) }
                 if vm.hasNetworkDetails {
                     LabeledContent(T("NetworkDnsLabel.Text")) { Text(vm.networkDns).textSelection(.enabled) }
-                    LabeledContent(T("NetworkPortsLabel.Text")) { Text(vm.networkPorts).textSelection(.enabled) }
+                }
+            }
+            if vm.showsNetworkPorts {
+                Section(heading: T("NetworkPortsLabel.Text")) {
+                    Note(text: T("NetworkPortsNote.Text"))
+                    if vm.networkPorts.isEmpty {
+                        Note(text: T("NetworkPortsEmpty.Text"))
+                    }
+                    ForEach(vm.networkPorts) { AppPortRow(vm: vm, port: $0) }
                 }
             }
             Section(heading: T("HostCertificatesHeader.Text")) {

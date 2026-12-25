@@ -228,7 +228,7 @@ fn fr28_a_connection_given_up_before_it_is_made_goes() {
 mod listens {
     use super::{own_address, socket, socket_of, Done, Guest, Make, AF_INET, AF_INET6, SOON};
     use dsx_kernel::links::{BROKEN, BYTES, ENDED, MADE};
-    use dsx_kernel::listens::{Listening, Told, AGAIN, WENT};
+    use dsx_kernel::listens::{AtLocalhost, Listening, Program, Told, AGAIN, WENT};
     use std::io::{Read, Write};
     use std::net::{SocketAddr, TcpListener, TcpStream};
 
@@ -310,6 +310,9 @@ mod listens {
         let at = |place, user| Listening {
             port: guest.links.here(place).unwrap().port(),
             user,
+            for_localhost: true,
+            localhost: AtLocalhost::Not,
+            program: Program::default(),
         };
         let (first, second) = (bind(), bind());
         guest.links.listens_for(first, 10_123);
@@ -317,12 +320,12 @@ mod listens {
         assert!(told.try_recv().is_err(), "a taken port is not listened on");
         listen(first, 8);
         let one = at(first, 10_123);
-        assert_eq!(told.try_recv().unwrap(), [one]);
+        assert_eq!(told.try_recv().unwrap(), std::slice::from_ref(&one));
         listen(first, 16);
         assert!(told.try_recv().is_err(), "nothing changed");
         listen(second, 8);
         let two = at(second, 1000);
-        assert_eq!(told.try_recv().unwrap(), [one, two]);
+        assert_eq!(told.try_recv().unwrap(), [one, two.clone()]);
         guest.links.close(first);
         assert_eq!(told.try_recv().unwrap(), [two]);
         // A place given up before anyone could connect to it is no news.
@@ -330,6 +333,32 @@ mod listens {
         assert!(told.try_recv().is_err());
         guest.links.close(second);
         assert_eq!(told.try_recv().unwrap(), []);
+    }
+
+    /// Two distributions have the same users, and each is in a control group of its own.
+    #[test]
+    fn l_fr20_a_listening_program_is_told_with_its_distribution_and_its_name() {
+        let mut guest = Guest::new();
+        let (tell, told) = std::sync::mpsc::channel();
+        guest.links = guest.links.with_listening(Told::new(move |ports| {
+            tell.send(ports).unwrap();
+        }));
+        let mut last = Vec::new();
+        for (group, name) in [("ubuntu-24.04", "python3"), ("zorin-18-core", "node")] {
+            let here = "127.0.0.1:0".parse().unwrap();
+            let place = guest.links.bind(socket(), here, false).unwrap();
+            guest.links.listens_for(place, 0);
+            guest.links.listens_as(place, group, name);
+            guest.links.listen(place, Some(socket()), 8).unwrap();
+            last = told.try_recv().unwrap();
+        }
+        let whose: Vec<_> = (last.iter())
+            .map(|one| (one.user, &*one.program.group, &*one.program.name))
+            .collect();
+        assert_eq!(
+            whose,
+            [(0, "ubuntu-24.04", "python3"), (0, "zorin-18-core", "node")]
+        );
     }
 
     /// Every address of `port`, with a socket for it: of IPv4, and of both kinds.

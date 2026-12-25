@@ -71,6 +71,22 @@ fn fr29_the_kernel_is_told_who_offers_the_folders() {
         .is_none());
 }
 
+/// Unless it is told whose program the service is, that is the host's own.
+#[cfg(windows)]
+#[test]
+fn l_fr20_the_kernel_is_told_which_users_program_the_service_is() {
+    let user = |words: &[&str]| {
+        let command = Command::parse(given(words)).unwrap();
+        command.names.service_user
+    };
+    assert_eq!(user(&["vmlinux"]), None);
+    assert_eq!(
+        user(&["--service-user", "S-1-5-21-1", "vmlinux"]).as_deref(),
+        Some("S-1-5-21-1")
+    );
+    assert!(Command::parse(given(&["--service-user", "", "vmlinux"])).is_none());
+}
+
 #[test]
 fn fr48_without_a_guest_program_the_kernel_takes_the_subsystems_one_beside_itself() {
     let command = Command::parse(given(&["vmlinux"])).unwrap();

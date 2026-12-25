@@ -170,7 +170,7 @@ pub(super) fn serve(
                 volumes,
                 build.clone(),
                 Arc::clone(&log),
-                connect_service,
+                Arc::new(connect_service),
             );
             let listener: &mut dyn Listener = &mut listener;
             dsx_hal::audio::serve_port(listener, device, &build, &stop, log);

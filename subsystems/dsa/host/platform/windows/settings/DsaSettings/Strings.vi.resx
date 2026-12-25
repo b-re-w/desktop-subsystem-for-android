@@ -2028,6 +2028,42 @@ Với ứng dụng không cho biết tự xử lý việc này, Android tạo l�
   <data name="NetworkPortsCard.Header" xml:space="preserve">
     <value>Các cổng mà ứng dụng đang lắng nghe</value>
   </data>
+  <data name="NetworkPortsNote.Text" xml:space="preserve">
+    <value>Các chương trình bên ngoài Android truy cập cổng đang mở tại localhost. Mỗi cổng đều đóng cho đến khi bạn mở, và lựa chọn của bạn được giữ cho đến khi gỡ cài đặt ứng dụng. Khi đóng cổng, các kết nối mới bị từ chối; những kết nối đang mở vẫn tiếp tục.</value>
+  </data>
+  <data name="NetworkPortsEmpty.Text" xml:space="preserve">
+    <value>Hiện không có ứng dụng nào lắng nghe trên cổng.</value>
+  </data>
+  <data name="Network_PortTitle" xml:space="preserve">
+    <value>{0}, cổng {1}</value>
+  </data>
+  <data name="Network_PortUnknownApp" xml:space="preserve">
+    <value>Chương trình Android không xác định</value>
+  </data>
+  <data name="Network_PortOpen" xml:space="preserve">
+    <value>Đang mở tại {0}</value>
+  </data>
+  <data name="Network_PortClosed" xml:space="preserve">
+    <value>Đã đóng</value>
+  </data>
+  <data name="Network_PortTaken" xml:space="preserve">
+    <value>Chưa mở: {0} đang được sử dụng. Hãy chọn cổng khác.</value>
+  </data>
+  <data name="Network_PortWaiting" xml:space="preserve">
+    <value>Sẽ mở tại {0} khi ứng dụng lắng nghe trở lại</value>
+  </data>
+  <data name="Network_PortElsewhere" xml:space="preserve">
+    <value>Ứng dụng không lắng nghe tại localhost nên không thể mở cổng này.</value>
+  </data>
+  <data name="Network_PortNoApp" xml:space="preserve">
+    <value>Không xác định được đây là ứng dụng nào nên không thể mở cổng của nó.</value>
+  </data>
+  <data name="Network_PortShared" xml:space="preserve">
+    <value>Công tắc áp dụng cho tất cả các ứng dụng này vì chúng dùng chung một người dùng Android.</value>
+  </data>
+  <data name="NetworkPortField.Text" xml:space="preserve">
+    <value>Cổng tại localhost</value>
+  </data>
   <data name="Network_None" xml:space="preserve">
     <value>Không có</value>
   </data>
