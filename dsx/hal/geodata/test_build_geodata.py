@@ -9,9 +9,13 @@ writer's, so the two sides cannot drift apart. After changing the format, write 
 """
 
 import importlib.util
+import io
 import sys
+import tempfile
 import unittest
+import urllib.error
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 FIXTURE = HERE.parent / "tests" / "data" / "address-boundaries-fixture.bin"
@@ -134,6 +138,40 @@ class FormatTests(unittest.TestCase):
             self.assertRegex(source["sha256"], r"^[0-9a-f]{64}$", name)
             # A commit, not a branch.
             self.assertRegex(source["url"], r"/[0-9a-f]{40}/", name)
+
+
+class DownloadTests(unittest.TestCase):
+    URL = "https://example.org/data.geojson"
+
+    def failed(self, code):
+        return urllib.error.HTTPError(self.URL, code, "no", {}, io.BytesIO())
+
+    def download(self, *answers):
+        """What a download from a server with these answers wrote, and how long it waited."""
+        with tempfile.TemporaryDirectory() as folder, \
+                mock.patch.object(geodata.urllib.request, "urlopen", side_effect=answers), \
+                mock.patch.object(geodata.time, "sleep") as sleep, mock.patch("sys.stderr", io.StringIO()):
+            to = Path(folder) / "part"
+            try:
+                geodata.download(self.URL, to)
+                wrote = to.read_bytes()
+            except OSError as error:
+                wrote = error
+        return wrote, tuple(call.args[0] for call in sleep.call_args_list)
+
+    def test_fr36_a_busy_server_is_asked_again(self):
+        cut = ConnectionResetError("cut")
+        wrote, waited = self.download(self.failed(503), cut, self.failed(429), io.BytesIO(b"data"))
+        self.assertEqual((wrote, waited), (b"data", geodata.DOWNLOAD_WAITS[:3]))
+
+    def test_fr36_a_server_that_stays_busy_ends_the_build(self):
+        last = self.failed(503)
+        wrote, waited = self.download(*[self.failed(503)] * len(geodata.DOWNLOAD_WAITS), last)
+        self.assertEqual((wrote, waited), (last, geodata.DOWNLOAD_WAITS))
+
+    def test_fr36_a_wrong_address_is_not_asked_twice(self):
+        missing = self.failed(404)
+        self.assertEqual(self.download(missing), (missing, ()))
 
 
 if __name__ == "__main__":
