@@ -97,6 +97,7 @@
 //! - [`ui_language`]: the fourteen languages DSA's own user interface is shown in, and how the
 //!   system's display language picks one (the shared core's).
 //! - [`ui_text`]: the words the host shows itself, kept with the policy they belong to.
+//! - [`vm_leftovers`]: removing what only Android's VM of earlier releases used.
 //! - [`vsock_ports`]: every vsock port of the guest's VM, and whether the service, the user's
 //!   session or the guest listens on it and dials it.
 //! - [`accept_wait`]: what an accept loop waits for after its listener failed for itself: what
@@ -341,6 +342,7 @@ pub mod update;
 pub mod verified_boot;
 pub mod vhdx;
 pub mod virtualization_fix;
+pub mod vm_leftovers;
 pub mod vsock_ports;
 pub mod widevine;
 pub mod widget_stacks;

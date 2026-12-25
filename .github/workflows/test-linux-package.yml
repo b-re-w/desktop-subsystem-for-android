@@ -22,6 +22,7 @@ on:
   #     - ".github/workflows/test-linux-package.yml"
   #     - ".github/scripts/release/build-linux-repo.sh"
   #     - ".github/scripts/linux-vm/**"
+  #     - ".github/scripts/graphics/build-linux-renderer.sh"
   #     - ".github/actions/linux-packages/**"
   workflow_dispatch:
   # Checks (checks.yml) runs it as one of its jobs, with every other test, in one run.

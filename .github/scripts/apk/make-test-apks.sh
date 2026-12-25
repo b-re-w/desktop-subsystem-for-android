@@ -14,6 +14,8 @@
 #                      the guest runs no 32-bit code, so a 32-bit ABI would be refused, not
 #                      warned about), an icon with transparent corners and a colour profile
 #
+# None has code of its own, and each says so: Android refuses to install one that does not.
+#
 # and beside each, <name>.sha256: the signer's SHA-256 digest as apksigner prints it.
 #
 #   .github/scripts/apk/make-test-apks.sh <out-dir>
@@ -61,7 +63,7 @@ app() {
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="$package">
 $(for permission in ${permissions:-CAMERA INTERNET}; do echo "    <uses-permission android:name=\"android.permission.$permission\" />"; done)
-    <application android:label="@string/app_name" android:icon="@mipmap/ic_launcher" />
+    <application android:label="@string/app_name" android:icon="@mipmap/ic_launcher" android:hasCode="false" />
 </manifest>
 EOF
   rm -rf "$work/$name-compiled"

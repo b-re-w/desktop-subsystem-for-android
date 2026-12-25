@@ -60,8 +60,8 @@
 //! disks yet.
 //!
 //! With `--orders` the input is not the console's: each line of it is an order of whoever started
-//! this program ([`crate::orders`]), to have the guest's programs rest and go on, and to have them
-//! work faster or save power.
+//! this program ([`crate::orders`]), to have the guest's programs rest and go on, to have them
+//! work faster or save power, and to have the guest, or the kernel alone, write everything and end.
 //!
 //! The guest's sound, microphone, video codecs, cameras and sensors are this program's own: the
 //! guest reaches them as `audio`, `video`, `camera` and `sensors`, and this program uses the
@@ -627,6 +627,8 @@ fn take_orders(guests: &'static crate::guests::Guests) {
                 guests.rest();
             }
             Some(Order::Work(speed)) => guests.work(speed),
+            Some(Order::PowerOff) => dsx_kernel::start::ask_power_off(),
+            Some(Order::End) => dsx_kernel::start::ask_end(),
             None => eprintln!("an order this program does not know: {}", line.trim_end()),
         }
     }

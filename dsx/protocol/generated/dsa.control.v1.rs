@@ -1201,6 +1201,21 @@ pub struct HostConnection {
     /// each destination as the host's settings have it.
     #[prost(bool, tag = "9")]
     pub proxied: bool,
+    /// The address of the Wi-Fi's access point, six bytes in lower case hexadecimal with colons
+    /// between them; empty when there is none or the host does not tell it.
+    #[prost(string, tag = "10")]
+    pub bssid: ::prost::alloc::string::String,
+    /// How strong the Wi-Fi's signal is, in dBm; 0 when the host does not tell it.
+    #[prost(sint32, tag = "11")]
+    pub rssi_dbm: i32,
+    /// The middle of the Wi-Fi's channel, in MHz; 0 when the host does not tell it.
+    #[prost(uint32, tag = "12")]
+    pub frequency_mhz: u32,
+    /// How fast the Wi-Fi's link sends and receives, in Mbit/s; 0 when the host does not tell it.
+    #[prost(uint32, tag = "13")]
+    pub tx_mbps: u32,
+    #[prost(uint32, tag = "14")]
+    pub rx_mbps: u32,
 }
 /// Host to guest: the refresh rate the guest's display runs at, in hertz. It is the user's
 /// fastest monitor, lowered to one of the rates the guest's display offers, and at most 60

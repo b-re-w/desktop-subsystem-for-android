@@ -115,15 +115,49 @@ trim_through_adb() {
         || problems+=("Android did not end the trim it was asked for within two minutes")
 }
 
-# nfr5_the_crash_of_a_process_with_many_threads_leaves_a_whole_tombstone: crash_dump ends itself 30
-# seconds after its start, so a slower one loses the crash report of system_server. The shell user may
+# Writes down where the time went until now, to be compared from one call to the next (`$1` says when):
+# in host-times.txt what this computer's kernel counted for Android's processes and for each thread of
+# Android's kernel, how long it ran and how long it was ready and had no processor, and, given a second
+# argument, what Android counts at the same moment. In the console log Android's kernel itself says what
+# each thread of Android did since it was asked before (the lines "spent:").
+say_times() {
+    local pid
+    {
+        echo "== $1"
+        for pid in $(pgrep -x dsa-kernel); do
+            sudo sh -c 'cd "/proc/$1/task" && for one in *; do
+                echo "kernel thread $(cat "$one/comm"): $(cat "$one/schedstat") (ns it ran, ns it waited, turns)"
+            done' sh "$pid" || true
+        done
+        # Fields 14 and 15 of stat, counted after the name, which may have spaces.
+        for pid in $(pgrep -x dsa-kernel) $(pgrep -x dsa-process); do
+            echo "$(cat "/proc/$pid/comm") $(sed 's/.*) //' "/proc/$pid/stat")"
+        done | awk '{ user[$1] += $13; kernel[$1] += $14; count[$1]++ }
+            END { for (name in count)
+                print count[name], name, "used", user[name], "ticks of user time and", kernel[name], "of kernel time" }'
+        head -1 /proc/stat
+        if [[ -n "${2-}" ]]; then
+            echo "Android's own count, in its /proc/stat and /proc/pressure/cpu:"
+            timeout 60 "$adb" -s "$address" shell 'head -1 /proc/stat; cat /proc/pressure/cpu'
+        fi
+    } >> "$logs/host-times.txt" 2>&1 || true
+    # Only the process that hears the signal is sent it: any other of the name would end of it.
+    for pid in $(pgrep -x dsa-kernel); do
+        if (( 0x$(sed -n 's/^SigBlk:[[:space:]]*//p' "/proc/$pid/status") & 0x200 )); then
+            sudo kill -USR1 "$pid" || true
+        fi
+    done
+}
+
+# nfr5_the_crash_of_a_process_with_many_threads_leaves_a_whole_tombstone: tombstoned waits 10
+# seconds for a tombstone, so a slower crash_dump loses the crash report of system_server. The shell user may
 # not make system_server crash, so a program as large does it by itself (dsa-crash-probe). What
 # crash_dump did meanwhile is in crash-dump.txt.
 crash_with_many_threads() {
     timeout 60 "$adb" -s "$address" push "$crash_probe/dsa-crash-probe" "$crash_probe/tombstone.sh" \
         /data/local/tmp/ || { problems+=("the program that crashes was not copied to Android"); return; }
     timeout 180 "$adb" -s "$address" shell sh /data/local/tmp/tombstone.sh 2>&1 | tee "$logs/crash-dump.txt" \
-        || problems+=("Android wrote no whole tombstone of a process with 161 threads in crash_dump's 30 seconds")
+        || problems+=("Android wrote no whole tombstone of a process with 161 threads in tombstoned's 10 seconds, or the look at it broke off (adb shell ended with ${PIPESTATUS[0]})")
 }
 
 boot() {
@@ -133,13 +167,16 @@ boot() {
     dsa start --wait --timeout "$start_timeout" || { problems+=("Android did not start"); return; }
     android_runs=1
     echo "Android was Active $((SECONDS - from)) s after the start"
+    say_times "Android is Active"
     dsa status || problems+=("dsa status failed")
     follow_shown_frames
     dsa launch "$package" || problems+=("$package did not open")
     drew_a_window
     picture_of_the_window window
     trim_through_adb
+    say_times "before the crash" too
     crash_with_many_threads
+    say_times "after the crash" too
     dsa logcat -d -b all > "$logs/logcat.txt" || problems+=("dsa logcat failed")
 }
 
@@ -190,6 +227,10 @@ else
             done
         fi
     done < "$here/kernel-lines.tsv"
+    # After this line the kernel's process ends the process it names, and Android may go on.
+    while IFS= read -r line; do
+        problems+=("a processor of the kernel stood still: $line")
+    done < <(grep -ahF 'hosted: a processor stands still:' "$logs"/android-console*.log* | head -5)
     for disk in /metadata /mnt/vendor/dsa-data; do
         grep -aEqs "Trimmed [1-9][0-9]* bytes on $disk " "$logs"/logcat{,-stream}.txt \
             || problems+=("Android's trim gave back nothing of $disk, so what is free there keeps its room on the host's disk")

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Builds services.jar with DSA's patches (the window manager, package manager and WebView
 # service changes in subsystems/dsa/guest/framework/patches/frameworks/base), and framework.jar with the
-# change that rebuilds the views of a task set to forced system scaling at its new density, in a
+# change that rebuilds the views of a task set to forced system scaling at its new density, and
+# service-wifi.jar with the change that follows the host's Wi-Fi (packages/modules/Wifi), in a
 # tree fetch-source.py made from the services lock (framework_lock.py services-lock): every
 # project the published build's manifest syncs by default, each at the manifest's commit.
 # framework.jar is built as the build installs a boot jar, with the hidden API flags encoded in
@@ -26,7 +27,9 @@
 # the module requires (its JNI libraries, and through them native and Rust code), which is
 # thousands of compile steps and more disk than a standard runner has. So the build analyses the
 # tree first (the goal `nothing`), asks ninja which file the install rule copies, and builds that
-# file alone: the javac, R8 and d8 steps and the host tools they run. The jar goes to <out folder>
+# file alone: the javac, R8 and d8 steps and the host tools they run. service-wifi.jar is in the
+# Wi-Fi APEX and has no install path, so for it ninja is asked which file that APEX is packed with,
+# and the APEX itself is not built. The jar goes to <out folder>
 # under its target_files name (framework_lock.py java-outputs says where the build installs it).
 #
 # The swap Soong's analysis of the whole tree needs (DSA_ANALYSIS_SWAP, a swap file the workflow
@@ -334,19 +337,41 @@ while read -r name installed; do
   jars+=("$jar")
 done <<< "$outputs"
 
+# The jars inside an APEX: the file its rule packs under that name.
+targets_file=""
+list_targets() {
+  [[ -z "$targets_file" ]] || return 0
+  targets_file="$(mktemp)"
+  "$ninja" -f "$ninja_file" -t targets all > "$targets_file"
+}
+apex_outputs=""
+[[ "$tree_part" == screens ]] || apex_outputs="$(uv run "$repo/subsystems/dsa/guest/framework/framework_lock.py" apex-java-outputs)"
+while read -r name apex; do
+  [[ -n "$name" ]] || continue
+  list_targets
+  packed="$(uv run "$repo/subsystems/dsa/guest/framework/framework_lock.py" apex-target "$apex" < "$targets_file")" \
+    || { echo "::error::the build packs no single $apex"; exit 1; }
+  query="$("$ninja" -f "$ninja_file" -t query "$packed")" \
+    || { echo "::error::ninja knows no rule for $packed"; exit 1; }
+  if ! jar="$(uv run "$repo/subsystems/dsa/guest/framework/framework_lock.py" apex-source "$(basename "$name")" <<< "$query")"; then
+    grep -F "$(basename "$name" .jar)" <<< "$query" | head -40 || true
+    echo "::error::$apex: the build cannot make $(basename "$name") without the APEX"
+    exit 1
+  fi
+  echo "$apex is packed with $jar"
+  names+=("$name")
+  jars+=("$jar")
+done <<< "$apex_outputs"
+
 # Each tree app's APK, which its install path is a copy of, the same way: the module's own APK,
 # signed with the tree's platform test key (make-image.py signs it again with the image's). An
 # app inside an APEX (PermissionController) has no install path of its own, so its APK is the
 # one ninja target its apk_pattern in apps.json names.
 tree_apks=()
-targets_file=""
 for app in "${tree_apps[@]}"; do
   installed="$(jq -r --arg a "$app" '.apps[] | select(.name == $a) | .build.installed // empty' "$repo/apps/apps.json")"
   if [[ -z "$installed" ]]; then
-    if [[ -z "$targets_file" ]]; then
-      targets_file="$(mktemp)"
-      "$ninja" -f "$ninja_file" -t targets all > "$targets_file"
-    fi
+    list_targets
     apk="$(uv run "$repo/apps/apps.py" apk-target "$app" < "$targets_file")" \
       || { echo "::error::$app: the build has no APK target its apk_pattern names"; exit 1; }
     echo "$app is built as $apk"

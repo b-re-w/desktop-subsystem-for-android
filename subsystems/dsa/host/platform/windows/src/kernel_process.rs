@@ -744,12 +744,11 @@ impl GuestLauncher for KernelLauncher {
 
     /// The kernel has the image shut Android down, as a VM's shutdown driver does.
     fn ask_power_off(&mut self, _within: Duration) -> Result<(), String> {
-        match self.orders.end() {
-            true => Ok(()),
-            // It was asked already.
-            false if self.running.is_some() => Ok(()),
-            false => Err("no kernel runs".into()),
-        }
+        self.orders.power_off()
+    }
+
+    fn ask_kernel_to_end(&mut self) -> Result<(), String> {
+        self.orders.write_and_end()
     }
 
     /// The guest's kernel freezes each group of Android's programs, as it does for Android's own

@@ -103,6 +103,8 @@ pub mod shell;
 pub mod tpm2;
 #[cfg(target_os = "linux")]
 pub use dsa_host_unix::users;
+#[cfg(target_os = "linux")]
+pub mod vm_leftovers;
 pub use dsa_host_vm_linux::vm_working_set;
 #[cfg(target_os = "linux")]
 pub use dsa_host_vm_linux::vsock;

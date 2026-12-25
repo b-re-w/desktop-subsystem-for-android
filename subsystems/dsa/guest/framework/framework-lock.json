@@ -1490,6 +1490,13 @@
             "sampling"
           ]
         }
+      ],
+      "services_projects": [
+        {
+          "path": "packages/modules/Wifi",
+          "url": "https://android.googlesource.com/platform/packages/modules/Wifi",
+          "commit": "e3f09203409da7a91d2c5cf9f0109da6d5243319"
+        }
       ]
     },
     {
@@ -3050,6 +3057,13 @@
           "cone": [
             "sampling"
           ]
+        }
+      ],
+      "services_projects": [
+        {
+          "path": "packages/modules/Wifi",
+          "url": "https://android.googlesource.com/platform/packages/modules/Wifi",
+          "commit": "67beff9acf0e91046d2a9a36a68cb06ef263d1f1"
         }
       ]
     }

@@ -7,6 +7,8 @@
 #   linux-guest.sh first <kernel out>: a whole run
 #   linux-guest.sh ended <kernel out>: the host ends the kernel at once after a sync, and starts it
 #     again
+#   linux-guest.sh end <kernel out>: the host has the kernel write what it holds and end (clean-end.sh)
+#   linux-guest.sh mounts <kernel out>: what mounts of an ext4 take (mounts.sh)
 #   linux-guest.sh inside <kernel out>: a run in the host's container, after `first`
 #   linux-guest.sh full <kernel out>: the guest's data on a volume of the host that is full
 #   linux-guest.sh near <kernel out>: the last of the host's volume is left to the host
@@ -116,16 +118,20 @@ with_programs() {
 
 # killed_after_sync <folder> <output>: the run, whose kernel the host ends at once after a sync.
 killed_after_sync() {
-  local synced="init: a file of /data was written and synced"
+  killed_at "$1" "$2" "init: a file of /data was written and synced"
+}
+
+# killed_at <folder> <output> <line>: the run, whose kernel the host ends as soon as it says the line.
+killed_at() {
   # What the kernel prints is read as it comes. At the line, its process is killed: nothing of it
   # runs after.
   with_programs "$1" 2>&1 | tee "$2" | {
-    grep -q -m 1 -F "$synced" && pkill -KILL -x "$(basename "$kernel" | cut -c1-15)"
+    grep -q -m 1 -F "$3" && pkill -KILL -x "$(basename "$kernel" | cut -c1-15)"
     cat > /dev/null
   } || true
   cat "$2"
-  if ! grep -q -F "$synced" "$2"; then
-    echo "the guest did not get to syncing its file before it was ended" >&2
+  if ! grep -q -F "$3" "$2"; then
+    echo "the guest did not get to where it was to be ended: $3" >&2
     exit 1
   fi
   if grep -q "Attempted to kill init" "$2"; then
@@ -163,8 +169,9 @@ says() {
   done
 }
 
-# no_errors <output>...: no ext4 of the guest had a write that failed.
+# no_errors <output>...: no ext4 of the guest had a write that failed, and no processor stood still.
 no_errors() {
+  bash "$here/stands-still.sh" "$@"
   if grep -E 'Aborting journal|EXT4-fs error|EXT4-fs warning.*error|JBD2: .*(error|Error)|I/O error|Remounting filesystem read-only' "$@"; then
     echo "an ext4 of the guest had an error" >&2
     exit 1
@@ -177,6 +184,7 @@ off)
   status=0
   timed "$kernel" --power-button "$out/vmlinux" "rdinit=/none rootwait root=/dev/none" < /dev/null > "$said" 2>&1 || status=$?
   tail -n 12 "$said"
+  bash "$here/stands-still.sh" "$said"
   if [ "$status" != 0 ] || ! grep -q "reboot: Power down" "$said"; then
     echo "the kernel did not power off when it was asked to (it ended with $status)" >&2
     exit 1
@@ -203,6 +211,12 @@ ended)
   with_programs "$shared" > "$said" 2>&1 || status=$?
   shown "$said" "$status"
   bash "$here/first-program.sh" again "$said" "$shared"
+  ;;
+end)
+  bash "$here/clean-end.sh" "$out" "$RUNNER_TEMP/end" timeout 120 "$kernel"
+  ;;
+mounts)
+  bash "$here/mounts.sh" "$out" "$RUNNER_TEMP/mounts" timeout 120 "$kernel"
   ;;
 inside)
   said=$RUNNER_TEMP/inside.txt shared=$RUNNER_TEMP/shared status=0
@@ -274,7 +288,8 @@ full)
   ;;
 near)
   # The volume has 32 MiB more than the host's 512 MiB when the second kernel starts: a file of the
-  # guest's takes them, and is then told that there is no room.
+  # guest's takes them, and is then told that there is no room. That kernel is ended just after
+  # files were given room, which its guest changes until then, and the third one finds it theirs.
   near=$RUNNER_TEMP/near said=$RUNNER_TEMP/near- keeps=$((512 << 20))
   volume near 1400M
   shared=$near/near
@@ -290,15 +305,20 @@ near)
   fallocate -l $(($(free) - keeps - (32 << 20))) "$near/filler"
   echo "the volume has $(free) bytes free"
   disks="$plain near"
+  killed_at "$shared" "${said}2.txt" \
+    "init: files of /data were given room, and the host ends the kernel"
   status=0
-  with_programs "$shared" > "${said}2.txt" 2>&1 || status=$?
-  shown "${said}2.txt" "$status"
-  says "the guest did not stop before the host's part of the volume" "${said}2.txt" \
+  with_programs "$shared" > "${said}3.txt" 2>&1 || status=$?
+  shown "${said}3.txt" "$status"
+  says "the guest did not stop before the host's part of the volume" "${said}3.txt" \
     "init: what a file on the disk of /data let go of in small parts is the host's again" \
     "init: what a file of /data let go of in small parts is the host's again" \
     "init: what files of /data let go of before and after a cut is the host's again" \
+    "init: what files of /data were given was theirs after the host ended the kernel" \
     "init: what a file of /data was cut off before it was synced counts for it no more" \
     "init: what files of /data let go of was written again at once on a full volume" \
+    "init: what a file of /data was given room for was its own, and what is kept was the system's" \
+    "init: what a file of /data was given was its own after a mount and a checkpoint" \
     "init: what /data was before a checkpoint is there after one on a full volume" \
     "init: a file took what the host's volume had for the guest, and was refused the rest" \
     "Attempted to kill init! exitcode=0x00000900"
@@ -309,11 +329,11 @@ near)
     echo "the guest left the host another part of the volume than it says" >&2
     exit 1
   fi
-  no_errors "$said"[12].txt
+  no_errors "$said"[123].txt
   sudo umount "$near"
   ;;
 *)
-  echo "usage: linux-guest.sh off|first|ended|inside|full|near <kernel out>" >&2
+  echo "usage: linux-guest.sh off|first|ended|end|mounts|inside|full|near <kernel out>" >&2
   exit 2
   ;;
 esac

@@ -13,7 +13,7 @@
 mod host;
 #[cfg(target_os = "linux")]
 pub use host::{
-    enter, kick_signal, own_descriptors, prepare, Memory, Process, Setup, SIGNAL_STACK,
+    enter, host_socket, kick_signal, own_descriptors, prepare, Memory, Process, Setup, SIGNAL_STACK,
 };
 
 use crate::channel::{Call, Channel, Frame, Reply, Request, Socket};

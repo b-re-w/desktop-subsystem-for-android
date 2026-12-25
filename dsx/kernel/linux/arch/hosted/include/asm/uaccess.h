@@ -32,6 +32,12 @@ int hosted_user_fault(unsigned long address, unsigned int access, bool own);
 
 /* Whether the page at `address`, which the process has in its tables, can be read. */
 bool hosted_page_readable(unsigned long address);
+/*
+ * Has the page at `address`, if the process has it in its tables and its bytes are lost
+ * (hosted_page_lost()), hold them again: 1 when it does now, 0 when there was nothing to do, or
+ * an error. The caller holds the lock of the address space.
+ */
+int hosted_user_page_again(unsigned long address);
 
 /* Copies memory of the kernel that may not be there: 0, or -EFAULT (mm/maccess_<cpu>.S). */
 int hosted_try_copy(void *to, const void *from, unsigned long count);
@@ -44,11 +50,11 @@ extern const char hosted_try_begin[], hosted_try_end[], hosted_try_failed[];
  * memory of another process, or of this one (mm/own.c). It may be a host file's, which the host
  * reads from the disk then, and cannot when the disk is gone.
  */
+unsigned long __must_check hosted_copy_mc(void *to, const void *from, size_t count);
 static inline unsigned long __must_check copy_mc_to_kernel(void *to, const void *from,
 							   size_t count)
 {
-	hosted_page_here(from);
-	return hosted_try_copy(to, from, count) ? count : 0;
+	return hosted_copy_mc(to, from, count);
 }
 #define copy_mc_to_kernel copy_mc_to_kernel
 

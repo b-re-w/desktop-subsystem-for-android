@@ -5,10 +5,10 @@
  * The kernel's own way (mm/process_vm_access.c) pins the pages of the other process, which brings
  * each that is a process's own into the kernel's memory, and has it go home when the pin ends, or
  * stay for good when processes share it (own.c). Who reads a crashed process does that for
- * thousands of pages. Here the host copies the bytes of such a page in the process's memory, by way
- * of a buffer of a page at most that lives as long as the call. Every other page goes the kernel's
- * way, one at a time: one in the kernel's memory (a file's, one of shared memory), one that is not
- * there yet, and one that a write has to copy first.
+ * thousands of pages. Here the bytes of a page that is there are copied where they are, by the host in
+ * the process's memory and by the kernel in its own (hosted_remote_bytes()), by way of a buffer of a
+ * page at most that lives as long as the call. Every other page goes the kernel's way, one at a time:
+ * one that is not there yet, one that a write has to copy first, and code that is written.
  *
  * All else is as the kernel's own calls have it: who may, the order of the checks, how much is done
  * before a part that cannot be read or written, and what the call says then.

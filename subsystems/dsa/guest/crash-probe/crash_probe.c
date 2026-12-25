@@ -1,7 +1,7 @@
 /*
  * A program as large as Android's largest process where its crash is written down: many threads,
  * each some calls deep, and many mappings, of files and of memory. It then crashes by itself, and
- * Android's crash_dump has 30 seconds to write its tombstone (tombstone.sh). A test program only:
+ * Android's crash_dump has 10 seconds to write its tombstone (tombstone.sh). A test program only:
  * nothing ships it.
  */
 #include <dirent.h>

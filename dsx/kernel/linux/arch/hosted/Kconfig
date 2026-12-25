@@ -58,6 +58,7 @@ config HOSTED
 	select MODULES_USE_ELF_RELA
 	select NO_IOPORT_MAP
 	select THREAD_INFO_IN_TASK
+	select TRACEPOINTS
 	select TRACE_IRQFLAGS_SUPPORT
 
 # Whether the compiler makes ARM64 code: then the kernel is ARM64's, and otherwise x86-64's.
@@ -246,6 +247,16 @@ config HOSTED_TEST_PRESSURE
 	  Who writes to /proc/hosted_stall waits a second, counted as a wait for memory, so that a
 	  test program can check what the kernel says of its pressure. For a kernel that is made to
 	  be tested.
+
+config HOSTED_TEST_DATA_CALLS
+	bool "Count what files of /data cost the host"
+	depends on HOSTED_DATA && PROC_FS && TRACEPOINTS
+	help
+	  /proc/hosted_data_calls says how often the host was asked for each kind of thing
+	  for ext4's disk and for the files of /data, how long that took, and what ext4's journal
+	  wrote. A program can also have a file that was cut and grows again wait for the journal,
+	  as it once did, to compare the two on one computer. For a kernel that is made to be
+	  tested.
 
 config HOSTED_TEST_SU_GUARD
 	bool "Test that su is there only for the users the host allows"

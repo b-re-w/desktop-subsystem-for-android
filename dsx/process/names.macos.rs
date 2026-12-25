@@ -1,51 +1,104 @@
-//! The pipes names and proxies go over on macOS: a pair of connected Unix sockets, one end the
-//! kernel's process keeps and the other the guest process is given over its control's socket.
+//! The pipes names and proxies go over on macOS: two of the host's, each of which goes one way. The
+//! kernel's process keeps one end of each, and the guest process is given the others over its
+//! control's socket.
+//!
+//! Not a pair of connected sockets: whoever has one end of those may send descriptors over it, and
+//! macOS opens them in the process that reads, whatever call it reads with. A pipe carries bytes
+//! alone.
 
+use crate::kernel::{receive, HAND_SOCKET};
 /// The host's resolver, which the guest's names are asked of.
 pub(crate) use dsx_names::host::SystemResolver as Resolver;
 use std::fs::File;
-use std::io::{Error, Result};
+use std::io::{Error, Read, Result, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 
-/// Both ends of a pipe that nobody else has. The kernel's end, the first, is read and written
+/// macOS's `fcntl` command that has a write to a descriptor raise no `SIGPIPE`
+/// (`<sys/fcntl.h>`).
+const F_SETNOSIGPIPE: libc::c_int = 73;
+
+/// One side of two pipes, one to read from and one to write to.
+pub struct Ends {
+    reads: File,
+    writes: File,
+}
+
+impl Ends {
+    pub(crate) fn new(reads: OwnedFd, writes: OwnedFd) -> Self {
+        Self {
+            reads: reads.into(),
+            writes: writes.into(),
+        }
+    }
+
+    /// The descriptors, in the order [`Ends::new`] takes them.
+    pub(crate) fn numbers(&self) -> [RawFd; 2] {
+        [self.reads.as_raw_fd(), self.writes.as_raw_fd()]
+    }
+
+    /// The descriptors, in the order [`Ends::new`] takes them.
+    pub(crate) fn into_parts(self) -> (OwnedFd, OwnedFd) {
+        (self.reads.into(), self.writes.into())
+    }
+}
+
+impl Read for Ends {
+    fn read(&mut self, into: &mut [u8]) -> Result<usize> {
+        self.reads.read(into)
+    }
+}
+
+impl Write for Ends {
+    fn write(&mut self, from: &[u8]) -> Result<usize> {
+        self.writes.write(from)
+    }
+
+    fn flush(&mut self) -> Result<()> {
+        self.writes.flush()
+    }
+}
+
+/// The process's end of a pipe that the kernel's process handed over just before its request: what
+/// is read from, then what is written to.
+pub(crate) fn handed() -> Result<Ends> {
+    let one = || match receive::<1>(HAND_SOCKET, false) {
+        Some((_, Some(fd))) => Ok(fd),
+        _ => Err(Error::other("the kernel's process handed nothing over")),
+    };
+    Ok(Ends::new(one()?, one()?))
+}
+
+/// Both sides of two pipes that nobody else has. The kernel's side, the first, is read and written
 /// while others are.
-pub(crate) fn pair() -> Result<(OwnedFd, OwnedFd)> {
+pub(crate) fn pair() -> Result<(Ends, Ends)> {
+    let (ours_reads, theirs_writes) = one_way()?;
+    let (theirs_reads, ours_writes) = one_way()?;
+    Ok((
+        Ends::new(ours_reads, ours_writes),
+        Ends::new(theirs_reads, theirs_writes),
+    ))
+}
+
+/// The end of a new pipe that is read from, and the one that is written to.
+pub(crate) fn one_way() -> Result<(OwnedFd, OwnedFd)> {
     let mut ends = [0; 2];
     // SAFETY: `ends` has room for the two descriptors.
-    let made = unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM, 0, ends.as_mut_ptr()) };
-    if made != 0 {
+    if unsafe { libc::pipe(ends.as_mut_ptr()) } != 0 {
         return Err(Error::last_os_error());
     }
     // SAFETY: made just now, and this function's own.
     let ends = unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) };
-    // The host makes no socket that a started program does not get: each end is kept from them.
+    // The host makes no pipe that a started program does not get: each end is kept from them.
     for end in [&ends.0, &ends.1] {
         // SAFETY: a descriptor of this function's own.
         if unsafe { libc::fcntl(end.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) } != 0 {
             return Err(Error::last_os_error());
         }
-        // A write to an end whose other is gone fails, and does not end the process.
-        let on: libc::c_int = 1;
-        // SAFETY: an option of the size said.
-        unsafe {
-            libc::setsockopt(
-                end.as_raw_fd(),
-                libc::SOL_SOCKET,
-                libc::SO_NOSIGPIPE,
-                std::ptr::from_ref(&on).cast(),
-                size_of::<libc::c_int>() as libc::socklen_t,
-            )
-        };
+    }
+    // A write once nobody reads any more fails, and does not end the process.
+    // SAFETY: as above.
+    if unsafe { libc::fcntl(ends.1.as_raw_fd(), F_SETNOSIGPIPE, 1) } != 0 {
+        return Err(Error::last_os_error());
     }
     Ok(ends)
-}
-
-/// The process's end of a pipe, by the descriptor of it that it was given.
-///
-/// # Safety
-///
-/// `handle` is this process's, open, and nobody else here has it.
-pub(crate) unsafe fn open(handle: usize) -> File {
-    // SAFETY: the caller's contract.
-    unsafe { File::from_raw_fd(handle as RawFd) }
 }

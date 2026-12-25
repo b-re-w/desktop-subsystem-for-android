@@ -584,6 +584,11 @@ impl GuestLauncher for MacVmLauncher {
         self.slot.get().ok_or("no VM runs")?.request_stop()
     }
 
+    /// The Virtualization framework has the power button alone.
+    fn ask_kernel_to_end(&mut self) -> Result<(), String> {
+        Err("a VM of the Virtualization framework has only its power button".into())
+    }
+
     fn stop(&mut self, _timeout: Duration) -> Result<(), String> {
         let Some(vm) = self.slot.get() else {
             return Ok(());

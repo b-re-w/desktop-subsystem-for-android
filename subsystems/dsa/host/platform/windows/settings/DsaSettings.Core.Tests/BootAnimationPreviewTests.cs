@@ -10,6 +10,7 @@ namespace Dsa.Settings.Core.Tests;
 public class BootAnimationPreviewTests
 {
     private static readonly XNamespace Ui = "http://schemas.lepo.co/wpfui/2022/xaml";
+    private static readonly XNamespace Local = "clr-namespace:Dsa.Settings";
 
     /// <summary>The file at <paramref name="relative"/> under the repository's dsa folder.</summary>
     private static string DsaFile(string relative)
@@ -49,13 +50,13 @@ public class BootAnimationPreviewTests
     public void Fr17_the_about_page_has_the_boot_animation_card()
     {
         var page = XDocument.Load(DsaFile(Path.Combine("host", "platform", "windows", "settings", "DsaSettings", "Pages", "AboutPage.xaml")));
-        var card = page.Descendants(Ui + "CardAction")
+        var card = page.Descendants(Local + "SettingCard")
             .SingleOrDefault(c => (string?)c.Attribute("Click") == "OnPlayBootAnimation");
         Assert.NotNull(card);
         Assert.Equal("{l:Text AboutBootAnimationCard.Header}", (string?)card!.Attribute("AutomationProperties.Name"));
         Assert.Equal("{l:Text AboutBootAnimationCard.Description}", (string?)card.Attribute("AutomationProperties.HelpText"));
         // It stands with the page's other cards, before the licences.
-        var cards = page.Descendants(Ui + "CardAction").Select(c => (string?)c.Attribute("Click")).ToList();
+        var cards = page.Descendants(Local + "SettingCard").Select(c => (string?)c.Attribute("Click")).ToList();
         Assert.True(cards.IndexOf("OnPlayBootAnimation") < cards.IndexOf("OnOpenLicenses"));
     }
 

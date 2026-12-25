@@ -16,7 +16,7 @@
 #   first-program.sh torn <kernel out> <shared folder>: puts the superblock of the data's disk where it
 #     belongs, as if the kernel ended as it wrote the journal of a growth out
 #   first-program.sh left <output> <shared folder>: the kernel ended with files that were removed and
-#     still open, whose host files are full
+#     still open, whose host files are full, and with some whose removal or cut the ext4's disk has
 set -eu
 run=$1
 said=$2
@@ -26,6 +26,12 @@ removed() {
   find "$1/contents" -type f -size 28672c | wc -l
 }
 
+# How many host files hold what each file did that checkpoint.c lets go of just before the kernel ends
+# (LET_GO_SIZE). No other file is as long.
+let_go() {
+  find "$1/contents" -type f -size 53248c | wc -l
+}
+
 # Whatever else a run did: no thread of a guest went on with registers of an earlier time.
 if [ "$run" = first ] || [ "$run" = again ] || [ "$run" = inside ]; then
   if grep "is given registers that are not whole" "$said"; then
@@ -33,6 +39,10 @@ if [ "$run" = first ] || [ "$run" = again ] || [ "$run" = inside ]; then
     exit 1
   fi
 fi
+
+case $run in
+first | again | left | inside) bash "$(dirname "$0")/stands-still.sh" "$said" ;;
+esac
 
 case $run in
 cut)
@@ -64,6 +74,11 @@ left)
     exit 1
   fi
   echo "$(removed "$shared") host files of removed files were left full"
+  # The ext4's disk had what became of these four, and the host's files had not let go of it yet.
+  if [ "$(let_go "$shared")" -ne 4 ]; then
+    echo "$(let_go "$shared") host files wait for what the ext4 let go of after the host ended the kernel, not 4" >&2
+    exit 1
+  fi
   ;;
 first)
   shared=$3
@@ -212,6 +227,11 @@ first)
     echo "the first program did not say what an app's memory took" >&2
     exit 1
   fi
+  # What the cipher of /data costs for a page by itself, and what part of a read of a file it is.
+  if ! grep -a "init: cipher " "$said" || ! grep -a "init: an encrypted file of /data" "$said"; then
+    echo "the first program did not say what the cipher of /data costs" >&2
+    exit 1
+  fi
   # The file it made in the host's folder is the host's: a word and a half.
   if [ "$(cat "$shared/inner/moved.txt")" != "$(printf 'from the host\nfrom th')" ]; then
     echo "the file the program made is not in the host's folder as it wrote it" >&2
@@ -234,7 +254,7 @@ first)
     exit 1
   fi
   # The guest's data: what it wrote, synced, read back and removed.
-  for line in "init: a file of /data was written and synced" "init: /data read 8 MiB and the kernel kept none of it" "init: a mapped file of /data was read from the host many pages at a time" "init: /data's host files hold only cipher text" "init: a file of /data that was removed left its host file for the next" "init: a page far past the end of a file of /data was written, with nothing before it" "init: what a removed file had on the disk of /data is the host's again" "init: file systems in files of /data have the host's pages" "init: a file system behind dm-verity in a file of /data has the host's pages, and a changed page is an error" "init: a file of /data can be passed on by FUSE, as those of the shared storage are" "init: what /data was before a checkpoint is there after it went back" "init: what a committed checkpoint changed in /data stays"; do
+  for line in "init: a file of /data was written and synced" "init: /data read 8 MiB and the kernel kept none of it" "init: a mapped file of /data was read from the host many pages at a time" "init: /data's host files hold only cipher text" "init: a file of /data that was removed left its host file for the next" "init: a page far past the end of a file of /data was written, with nothing before it" "init: what a removed file had on the disk of /data is the host's again" "init: file systems in files of /data have the host's pages" "init: a file system behind dm-verity in a file of /data has the host's pages, and a changed page is an error" "init: a file of /data can be passed on by FUSE, as those of the shared storage are" "init: what /data was before a checkpoint is there after it went back" "init: what a committed checkpoint changed in /data stays" "init: what found no room on the host's volume was written once there was some" "init: files of /data were locked as their key was removed" "init: what files of /data let go of was the host's after a sync, and after they were unmounted" "init: parts of pages of /data were read, bounded and written as they should be"; do
     if ! grep -q "$line" "$said"; then
       echo "the guest's data did not do what it should: $line" >&2
       exit 1
@@ -273,7 +293,12 @@ again)
     echo "$(removed "$shared") files that were removed when the host ended the kernel kept their room on the host's disk" >&2
     exit 1
   fi
-  for line in "init: what /data synced was there after the kernel ended" "Attempted to kill init! exitcode=0x00000700"; do
+  # nfr9_what_waited_for_the_journal_as_the_kernel_ended_is_let_go_of_by_the_next_mount
+  if [ "$(let_go "$shared")" -ne 0 ]; then
+    echo "$(let_go "$shared") files that were removed, replaced or cut just before the host ended the kernel kept their room on the host's disk" >&2
+    exit 1
+  fi
+  for line in "init: what /data synced was there after the kernel ended" "init: what files of /data had as the host ended the kernel is what was written" "Attempted to kill init! exitcode=0x00000700"; do
     if ! grep -q "$line" "$said"; then
       echo "what the guest synced before the host ended its kernel is not as it was: $line" >&2
       exit 1

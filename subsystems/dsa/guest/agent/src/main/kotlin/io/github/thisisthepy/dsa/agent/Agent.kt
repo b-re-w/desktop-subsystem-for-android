@@ -70,7 +70,6 @@ import io.github.thisisthepy.dsa.agent.memory.MemoryReporter
 import io.github.thisisthepy.dsa.agent.memory.MemorySource
 import io.github.thisisthepy.dsa.agent.network.NetworkSetup
 import io.github.thisisthepy.dsa.agent.network.PrivateDnsPort
-import io.github.thisisthepy.dsa.agent.network.WifiPort
 import io.github.thisisthepy.dsa.agent.background.AppStopper
 import io.github.thisisthepy.dsa.agent.background.BackgroundApps
 import io.github.thisisthepy.dsa.agent.background.MediaSource
@@ -254,7 +253,6 @@ class Agent(
     systemSettings: SystemSettingsPort = SystemSettingsPort.NONE,
     deviceName: DeviceNamePort = DeviceNamePort.NONE,
     adbSetting: AdbSettingPort = AdbSettingPort.NONE,
-    wifi: WifiPort = WifiPort.NONE,
     /** Where the host's connection becomes the device's, for a guest without a network of its own. */
     deviceNetwork: io.github.thisisthepy.dsa.agent.network.DeviceNetworkPort =
         io.github.thisisthepy.dsa.agent.network.DeviceNetworkPort.NONE,
@@ -300,7 +298,7 @@ class Agent(
     lockSettings: io.github.thisisthepy.dsa.agent.lock.LockCalls =
         io.github.thisisthepy.dsa.agent.lock.LockCalls.NONE,
 ) {
-    private val network = NetworkSetup(wifi, log, privateDns)
+    private val network = NetworkSetup(privateDns, log)
     private val hostConnection = io.github.thisisthepy.dsa.agent.network.HostConnection(deviceNetwork, log)
     private val channel = ChannelClient(
         locator = locator,
@@ -822,11 +820,7 @@ class Agent(
             } catch (e: Exception) {
                 log.warn("could not make the agent's input method the guest's; typed text may not reach editors", e)
             }
-            try {
-                network.joinHostNetwork()
-            } catch (e: Exception) {
-                log.warn("could not join the host's network; apps have no network until Wi-Fi joins it", e)
-            }
+            network.useHostResolver()
             try {
                 languageSetup.useHostServices()
             } catch (e: Exception) {

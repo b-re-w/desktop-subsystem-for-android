@@ -22,6 +22,7 @@
 #include <asm/host_pages.h>
 #include <asm/current.h>
 #include <asm/exec.h>
+#include <asm/mmu_context.h>
 #include <asm/own.h>
 #include <asm/pass.h>
 #include <asm/processor.h>
@@ -106,6 +107,7 @@ int copy_thread(struct task_struct *task, const struct kernel_clone_args *args)
 		/* The new host thread's own pages are set aside when it first runs (mm/host.c). */
 		thread->host_pages = 0;
 		thread->host_mm = NULL;
+		thread->guest_mm = NULL;
 		hosted_pass_clone(task, args->flags);
 	}
 	thread->sp = (unsigned long)frame;
@@ -137,16 +139,21 @@ void flush_thread(void)
 /* The host's thread goes with the program it ran: with the task, or with what it ran before. */
 void exit_thread(struct task_struct *task)
 {
+	bool gone = true;
+
 	if (task == current && (task->flags & PF_EXITING))
 		hosted_look_home_end();
 	/* With a new program, or with the last thread. */
 	if (task == current && (!(task->flags & PF_EXITING) || !atomic_read(&task->signal->live)))
 		hosted_limits_end();
-	if (task->thread.guest)
-		hosted_host->guest_close(task->thread.guest);
-	task->thread.guest = 0;
 	/* Its pages go once the host thread is gone from them. */
-	hosted_host_thread_pages_gone(task);
+	if (task->thread.guest)
+		gone = hosted_host->guest_close(task->thread.guest);
+	task->thread.guest = 0;
+	hosted_host_thread_pages_gone(task, gone);
+	if (task->thread.guest_mm)
+		hosted_space_let_go(task->thread.guest_mm);
+	task->thread.guest_mm = NULL;
 	/* The next host thread starts with no breakpoint. */
 	memset(task->thread.debug_given, 0, sizeof(task->thread.debug_given));
 	/* A task that ends before it ran still has what it was to start with. */

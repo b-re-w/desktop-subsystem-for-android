@@ -47,21 +47,25 @@ pub use host::*;
 mod moves;
 
 use self::moves::{Claim, Moves};
+use crate::kernel::wait_of;
 use crate::priority::{Level, Speed};
 use crate::registers::{self, from_frame, to_frame};
+use dsx_kernel::apart::{Done, Later};
+use dsx_kernel::links::{Fetch, PipeEnd};
 use dsx_kernel::owners::{Owner, Owners};
 use dsx_kernel::spaces::{
     self, Left, Registers, Spaces, State, Told, DEBUG_WORDS, KEY_WORDS, NARROWED_WORDS,
 };
+use dsx_kernel::waits::{noted, Wait};
 use dsx_memory::file;
 use dsx_memory::slots::Places;
 use dsx_memory::{Access, Change, Changes, Pool, PAGE, VIEW};
-use dsx_syscall::channel::{Socket, STATE};
+use dsx_syscall::channel::{Socket, Stayed, STATE};
 use dsx_syscall::{Channel, Frame, Reply, Request};
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{mpsc, Arc, Mutex, MutexGuard, OnceLock, TryLockError};
+use std::sync::{mpsc, Arc, Mutex, MutexGuard, OnceLock, TryLockError, Weak};
 use std::time::Duration;
 
 /// EOPNOTSUPP negated: what a call the host does not make returns.
@@ -212,8 +216,8 @@ pub trait Host: Send + Sync + 'static {
     }
 
     /// What the host calls whenever a process rings its bell: a thread that was let go asked
-    /// for something, or a process ended. Called once, before any process starts, on a host
-    /// whose threads run free.
+    /// for something or said what it was asked for, or a process ended. Called once, before any
+    /// process starts.
     fn on_asked(&self, _asked: Box<dyn Fn() + Send + Sync>) {}
 
     /// As [`Spaces::leaving`].
@@ -223,6 +227,14 @@ pub trait Host: Send + Sync + 'static {
 
     /// As [`Spaces::on_ended`].
     fn on_ended(&self, _ended: Box<dyn Fn() + Send + Sync>) {}
+}
+
+/// How far a thread is that was asked for a socket of its process's ([`Process::socket_said`]).
+pub enum Handing {
+    /// The socket is this handle of the kernel's process.
+    Made(usize),
+    /// The thread is to let go of its own of it ([`Reply::Apply`]) and says something once more.
+    Shared,
 }
 
 /// One guest process, as the kernel's process reaches it.
@@ -403,26 +415,44 @@ pub trait Process: Send + Sync + 'static {
         Vec::new()
     }
 
-    /// Asks for a socket of the process's on `channel`, whose thread waits for the kernel's
-    /// answer, and returns a handle of the kernel's process to it ([`Spaces::socket`]).
-    fn socket(&self, _channel: &Channel, _kind: Socket) -> std::io::Result<usize> {
+    /// The thread at `place` is about to be asked for a socket of the process's
+    /// ([`Reply::Socket`]). What it says to that goes to [`Process::socket_said`].
+    fn asks_socket(&self, _place: u32) {}
+
+    /// The thread at `place` `said` this to the last thing it was asked for its socket, or `None`
+    /// when it is gone. A process that says anything else than what there is to say is ended. This
+    /// waits for nothing.
+    fn socket_said(&self, _place: u32, _said: Option<Request>) -> std::io::Result<Handing> {
         Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    /// What to do once the thread at `place`, which was asked for a socket that the kernel wants no
+    /// more, says something or is gone. It does not hold the process.
+    fn forgets_socket(&self, _place: u32) -> Box<dyn FnOnce() + Send> {
+        Box::new(|| {})
+    }
+
+    /// Has the process make a socket on its control channel, whatever its threads do, and gives
+    /// `done` a handle of the kernel's process to it once it did ([`Spaces::sockets`]). This waits
+    /// for neither, and what waits does not keep the process.
+    fn make_socket(&self, _kind: Socket, done: Done) {
+        done(Err(std::io::ErrorKind::Unsupported.into()));
+    }
+
+    /// Whether the process may still be asked for something. `false` once it is known to be gone.
+    fn is_there(&self) -> bool {
+        true
     }
 
     /// Has the process answer names, and returns the kernel's end of the pipe they go over
     /// ([`Spaces::names`]).
-    fn names(&self, _datagrams: bool) -> std::io::Result<usize> {
+    fn names(&self, _datagrams: bool) -> std::io::Result<PipeEnd> {
         Err(std::io::ErrorKind::Unsupported.into())
     }
 
-    /// Has the process find the way for the requests to a proxy, and returns the kernel's end of
-    /// the pipe they go over ([`Spaces::proxy`]).
-    fn proxy(&self) -> std::io::Result<usize> {
-        Err(std::io::ErrorKind::Unsupported.into())
-    }
-
-    /// A handle of the kernel's process to what the process has as `handle`.
-    fn fetch(&self, _handle: usize) -> std::io::Result<usize> {
+    /// Has the process find the way for a request to a proxy, and returns the kernel's end of the
+    /// pipe it goes over, and what has the socket found be the kernel's ([`Spaces::proxy`]).
+    fn proxy(self: Arc<Self>) -> std::io::Result<(PipeEnd, Fetch)> {
         Err(std::io::ErrorKind::Unsupported.into())
     }
 
@@ -673,6 +703,9 @@ struct Space<H: Host> {
     copied: BTreeSet<u64>,
     /// Where the host's own pages of the process are ([`Spaces::place_host`]).
     host_at: Option<u64>,
+    /// A thread of the process was left before it said what it was asked for, and may still use its
+    /// pages of the host's ([`Aways::end`]): the process goes on with no other program.
+    keeps_thread: bool,
     /// What the process is to the user of the guest ([`Spaces::state`]).
     state: State,
     /// What the host was last asked to give the process, if that is known.
@@ -697,6 +730,8 @@ struct Space<H: Host> {
 struct Thread<P> {
     guest: Arc<P>,
     channel: Arc<Channel>,
+    /// Its process starts with it. How long that takes is the host's, and no word of the process's.
+    begins: bool,
     /// Where in its process the thread runs, from its [`Request::Start`]: `None` until it said
     /// it, on a host that starts a thread's code once it has its pages of the host's.
     place: Option<u32>,
@@ -705,22 +740,69 @@ struct Thread<P> {
     owed: Owed,
     /// The debug registers the thread has, when any is on.
     debug: Option<Box<[u64; DEBUG_WORDS]>>,
+    /// The socket that the thread was let go to make ([`Spaces::make_several`]).
+    making: Option<Socket>,
+    /// Those it made for the call it is in, in that order.
+    made: Vec<Made>,
+}
+
+/// A socket, for the kernel to take. One that it does not take is closed.
+struct Made {
+    kind: Socket,
+    handle: usize,
+}
+
+impl Made {
+    fn take(self) -> usize {
+        std::mem::ManuallyDrop::new(self).handle
+    }
+}
+
+impl Drop for Made {
+    fn drop(&mut self) {
+        dsx_kernel::links::give_up(self.handle, self.kind.echoes);
+    }
 }
 
 impl<P: Process> Thread<P> {
     /// What the thread left its code for. Of a breakpoint it met, all the host knows.
     fn next(&self) -> Option<Request> {
-        let request = self.channel.next()?;
-        Some(match (&self.debug, self.place) {
+        self.channel.next().map(|request| self.met(request))
+    }
+
+    fn met(&self, request: Request) -> Request {
+        match (&self.debug, self.place) {
             (Some(words), Some(place)) => self.guest.met(place, words, request),
             _ => request,
-        })
+        }
+    }
+
+    /// What the thread, which was let go, asked. `None` when it is gone. A process that takes back
+    /// what a thread of it said is ended: nobody waits for it to say it again.
+    fn said(&self) -> Option<Request> {
+        let said = self.channel.next_asked();
+        if said.is_none() && !self.channel.closed() {
+            self.guest.end("a thread took back what it said");
+        }
+        said
     }
 
     /// Why the thread left its code, as [`left`] tells it, from its next request. A request that
     /// no code makes ends the process.
     fn came_back(&mut self, registers: &mut Registers) -> Left {
+        let waits = noted(self.guest.host_id(), Wait::Code);
         let request = self.next();
+        drop(waits);
+        self.left_with(request, registers)
+    }
+
+    /// As [`Thread::came_back`], of a thread that was let go and asked: nothing is waited for.
+    fn came_back_away(&mut self, registers: &mut Registers) -> Left {
+        let request = self.said().map(|request| self.met(request));
+        self.left_with(request, registers)
+    }
+
+    fn left_with(&mut self, request: Option<Request>, registers: &mut Registers) -> Left {
         let why = left(request.as_ref(), registers, &mut self.owed);
         if let (Left::Gone, Some(said)) = (&why, &request) {
             let said = said.told();
@@ -733,14 +815,39 @@ impl<P: Process> Thread<P> {
     /// when the thread is gone. One that says something else runs what is no host process of a
     /// guest any more, which ends it.
     fn ask<T>(&self, reply: Reply, take: impl FnOnce(&Request) -> Option<T>) -> Option<T> {
-        let asked = reply.name();
+        let (wait, asked) = (wait_of(&reply), reply.name());
         self.channel.reply(reply);
-        self.answer(asked, take)
+        self.answer(wait, asked, take)
     }
 
-    /// As [`Thread::ask`], when the thread was told `asked` already.
-    fn answer<T>(&self, asked: &str, take: impl FnOnce(&Request) -> Option<T>) -> Option<T> {
-        let said = self.channel.next()?;
+    /// As [`Thread::ask`], when the thread was told `asked` already, to do what `wait` says.
+    fn answer<T>(
+        &self,
+        wait: Wait,
+        asked: &str,
+        take: impl FnOnce(&Request) -> Option<T>,
+    ) -> Option<T> {
+        let waits = noted(self.guest.host_id(), wait);
+        let said = self.channel.next();
+        drop(waits);
+        self.taken(asked, said?, take)
+    }
+
+    /// Where the thread runs, which is the first that it says.
+    fn starts(&self) -> Option<u32> {
+        if self.begins {
+            return self.taken("to start", self.channel.next()?, started);
+        }
+        self.answer(Wait::Thread, "to start", started)
+    }
+
+    /// As [`Thread::ask`], when the thread was told `asked` already and `said` its answer.
+    fn taken<T>(
+        &self,
+        asked: &str,
+        said: Request,
+        take: impl FnOnce(&Request) -> Option<T>,
+    ) -> Option<T> {
         let taken = take(&said);
         if taken.is_none() {
             let said = said.told();
@@ -759,11 +866,20 @@ impl<P: Process> Thread<P> {
 /// A thread, with the space it is of.
 type Known<P> = (u64, Arc<Mutex<Thread<P>>>);
 
-/// The thread whose code runs on each of the kernel's processors: its process, and where in it
-/// the thread runs.
-type Running<P> = BTreeMap<usize, (Arc<P>, u32)>;
+fn socket_of(kind: spaces::SocketKind) -> Socket {
+    Socket {
+        ipv6: kind.ipv6,
+        datagrams: kind.datagrams,
+        echoes: kind.echoes,
+    }
+}
 
-/// A thread that was let go ([`Left::Away`]): its code runs on the host until it asks.
+/// The thread whose code runs on each of the kernel's processors: its process, where in it the
+/// thread runs, and its channel.
+type Running<P> = BTreeMap<usize, (Arc<P>, u32, Arc<Channel>)>;
+
+/// A thread that was let go ([`Left::Away`]): its code runs on the host until it asks, or it does
+/// what its process is wanted for.
 struct Away<P> {
     channel: Arc<Channel>,
     guest: Arc<P>,
@@ -772,8 +888,29 @@ struct Away<P> {
     task: Option<u64>,
     /// It asked: the kernel's task waits no more, or does not begin to.
     asked: bool,
+    /// A processor of the kernel's is still near it ([`Spaces::run_near`]), or was until it had an
+    /// interrupt: no bell is rung for the thread.
+    near: bool,
     /// When it was let go, or its time was last asked ([`Spaces::ran`]).
     since: std::time::Instant,
+    /// What the kernel counted of its time itself since its last answer, while a processor was near.
+    counted: std::time::Duration,
+    /// Its code runs meanwhile, or is in a call that the host's kernel carries out for it.
+    runs: bool,
+}
+
+/// A thread that the kernel has no use for any more, but that has not said what it was asked for
+/// yet. It hears that it ends once it does.
+struct Leaving {
+    channel: Arc<Channel>,
+    /// What to do before it hears it.
+    first: Box<dyn FnOnce() + Send>,
+}
+
+/// Tells the thread on `channel` that it ends, which waits, or just said something that nobody took.
+fn end_told(channel: &Channel) {
+    let _ = channel.next_asked();
+    channel.reply(Reply::End);
 }
 
 /// The threads that were let go, and the kernel's tasks to wake. Shared with what the host calls
@@ -789,6 +926,7 @@ struct AwaysHeld<P> {
     woken: VecDeque<u64>,
     /// Owners whose time came, for [`Spaces::rung`].
     rung: VecDeque<u64>,
+    leaving: Vec<Leaving>,
 }
 
 impl<P: Process> Aways<P> {
@@ -798,14 +936,82 @@ impl<P: Process> Aways<P> {
                 threads: BTreeMap::new(),
                 woken: VecDeque::new(),
                 rung: VecDeque::new(),
+                leaving: Vec::new(),
             }),
             wake: OnceLock::new(),
         }
     }
 
+    /// Lets `thread`, which is `known` and runs at `place`, go with `reply`. `runs` is whether its
+    /// code does ([`Away::runs`]).
+    fn let_it_go(&self, thread: u64, known: &Thread<P>, place: u32, reply: Reply, runs: bool) {
+        self.keep(thread, known, place, (runs, false));
+        known.channel.let_go(reply);
+    }
+
+    /// Keeps `thread` among those that run free, before it has the answer it runs on with: it may ask
+    /// at once then, and its bell finds it here. `runs` and `near` are as in [`Away`].
+    fn keep(&self, thread: u64, known: &Thread<P>, place: u32, (runs, near): (bool, bool)) {
+        locked(&self.held).threads.insert(
+            thread,
+            Away {
+                channel: known.channel.clone(),
+                guest: known.guest.clone(),
+                place,
+                task: None,
+                asked: false,
+                near,
+                since: std::time::Instant::now(),
+                counted: std::time::Duration::ZERO,
+                runs,
+            },
+        );
+    }
+
+    /// The kernel has no use for `thread` any more, which waits for what it is told: it ends now.
+    /// `false` when it has not said yet what it was asked for: it ends once it does, or with its
+    /// process.
+    fn end(&self, thread: u64, known: &Thread<P>) -> bool {
+        let mut held = locked(&self.held);
+        let away = held.threads.remove(&thread);
+        let first = (known.place)
+            .filter(|_| known.making.is_some())
+            .map(|place| known.guest.forgets_socket(place));
+        // It may say it just now: its bell finds it here then, once this is let go of. One that a
+        // processor was near rings only from here on.
+        let silent = away.filter(|it| !it.asked).is_some_and(|it| match it.near {
+            true => known.channel.go(),
+            false => !known.channel.asked(),
+        });
+        if silent {
+            held.leaving.push(Leaving {
+                channel: known.channel.clone(),
+                first: first.unwrap_or_else(|| Box::new(|| {})),
+            });
+            return false;
+        }
+        drop(held);
+        if let Some(first) = first {
+            first();
+        }
+        end_told(&known.channel);
+        true
+    }
+
     /// A process rang its bell: each thread of it that was let go and has asked since has its
     /// task woken. A process that ended has its channels closed, which counts as asking.
     fn rung(&self) {
+        let gone = {
+            let mut held = locked(&self.held);
+            let (gone, left) = (std::mem::take(&mut held.leaving).into_iter())
+                .partition::<Vec<_>, _>(|it| it.channel.asked());
+            held.leaving = left;
+            gone
+        };
+        for leaving in gone {
+            (leaving.first)();
+            end_told(&leaving.channel);
+        }
         let woke = {
             let mut held = locked(&self.held);
             let AwaysHeld { threads, woken, .. } = &mut *held;
@@ -833,9 +1039,10 @@ impl<P: Process> Aways<P> {
         locked(&self.held).threads.contains_key(&thread)
     }
 
-    /// Whether a thread of `guest` was let go.
+    /// Whether the code of a thread of `guest` runs that was let go.
     fn has(&self, guest: &Arc<P>) -> bool {
-        (locked(&self.held).threads.values()).any(|away| Arc::ptr_eq(&away.guest, guest))
+        (locked(&self.held).threads.values())
+            .any(|away| away.runs && Arc::ptr_eq(&away.guest, guest))
     }
 }
 
@@ -901,6 +1108,13 @@ fn possible([own, host]: [u64; 2], passed: std::time::Duration) -> [u64; 2] {
     [own, host.min(passed - own)]
 }
 
+/// What is left of the times one thread ran, once `counted` of it was counted before.
+fn rest([own, host]: [u64; 2], counted: std::time::Duration) -> [u64; 2] {
+    let counted = u64::try_from(counted.as_nanos()).unwrap_or(u64::MAX);
+    let left = counted.saturating_sub(own);
+    [own.saturating_sub(counted), host.saturating_sub(left)]
+}
+
 /// The spaces and the threads there are. It is never locked while a process is waited for, and
 /// nothing else is locked under it.
 struct Held<H: Host> {
@@ -908,6 +1122,8 @@ struct Held<H: Host> {
     /// Each with the space it is of.
     threads: BTreeMap<u64, Known<H::Process>>,
     made: u64,
+    /// The processes whose space is closed and that somebody waited for then.
+    closed: Vec<Weak<H::Process>>,
 }
 
 impl<H: Host> Default for Held<H> {
@@ -916,6 +1132,7 @@ impl<H: Host> Default for Held<H> {
             spaces: BTreeMap::new(),
             threads: BTreeMap::new(),
             made: 0,
+            closed: Vec::new(),
         }
     }
 }
@@ -1436,19 +1653,7 @@ impl<H: Host> Guests<H> {
             return GONE;
         };
         if self.host.runs_free() {
-            // Kept before the thread can ask, so its bell finds it.
-            locked(&self.aways.held).threads.insert(
-                thread,
-                Away {
-                    channel: known.channel.clone(),
-                    guest: known.guest.clone(),
-                    place,
-                    task: None,
-                    asked: false,
-                    since: std::time::Instant::now(),
-                },
-            );
-            known.channel.let_go(reply);
+            self.aways.let_it_go(thread, &known, place, reply, true);
             1
         } else {
             known.channel.reply(reply);
@@ -1461,6 +1666,144 @@ impl<H: Host> Guests<H> {
         let space = self.space(space)?;
         let space = locked(&space);
         space.guest.clone()
+    }
+
+    /// [`Spaces::run`], or [`Spaces::run_near`] with `near`.
+    fn run_thread(
+        &self,
+        processor: usize,
+        thread: u64,
+        registers: &mut Registers,
+        (set, near): (bool, bool),
+        waiting: &AtomicU64,
+    ) -> Left {
+        let Some((space, whose)) = self.thread(thread) else {
+            return Left::Gone;
+        };
+        // The thread is this processor's until it is back: nobody else has a word for it.
+        let mut known = locked(&whose);
+        // A thread that never started has no code to run: the host was not told where its
+        // pages of the host's are.
+        let Some(place) = known.place else {
+            return Left::Gone;
+        };
+        // The kernel's newest word about the registers replaces an answer not yet had.
+        if set {
+            known.owed = Owed::Frame(to_frame(registers));
+        } else if matches!(known.owed, Owed::Result) {
+            known.owed = Owed::Returned(registers[registers::RESULT]);
+        }
+        // A thread that was let go and asked: what it asked is taken first, and nothing is
+        // answered before.
+        let near_it = (locked(&self.aways.held).threads.get(&thread)).map(|away| away.near);
+        match near_it {
+            // It runs on, and had its answer when the processor was near it before.
+            Some(true) if near => {
+                (self.running()).insert(
+                    processor,
+                    (known.guest.clone(), place, known.channel.clone()),
+                );
+                drop(known);
+                return self.stay(processor, thread, &whose, registers, waiting);
+            }
+            Some(true) => return self.go(thread, &mut known, registers),
+            Some(false) => {
+                locked(&self.aways.held).threads.remove(&thread);
+                return known.came_back_away(registers);
+            }
+            None => {}
+        }
+        // The sockets that the kernel wanted for its last call and did not take are closed.
+        known.making = None;
+        known.made = Vec::new();
+        // Before it looks for changes, for `settle`. From here an interrupt takes the
+        // thread out of its code, too.
+        (self.running()).insert(
+            processor,
+            (known.guest.clone(), place, known.channel.clone()),
+        );
+        let caught_up = (self.space(space))
+            .is_some_and(|space| follow(&space, false, |_| true, |_| known.apply()));
+        if !caught_up {
+            self.running().remove(&processor);
+            return Left::Gone;
+        }
+        // An interrupt that waits already is seen now, and the thread keeps what it is owed
+        // for its next run.
+        if waiting.load(Ordering::Acquire) != 0 {
+            self.running().remove(&processor);
+            return Left::Interrupt;
+        }
+        // Nor does a thread go on that stands at a breakpoint where its process would run past it.
+        let met = match (&known.debug, &known.owed) {
+            (Some(words), Owed::Frame(frame)) => known.guest.stands_at(words, frame),
+            _ => None,
+        };
+        if met.is_some() {
+            self.running().remove(&processor);
+            return left(met.as_ref(), registers, &mut known.owed);
+        }
+        let owed = std::mem::replace(&mut known.owed, Owed::Nothing);
+        let reply = match owed {
+            Owed::Frame(frame) => Reply::SetFrame(*frame),
+            Owed::Returned(result) => Reply::Return(result),
+            Owed::Nothing | Owed::Result => Reply::Resume,
+        };
+        if self.host.runs_free() {
+            if near {
+                self.aways.keep(thread, &known, place, (true, true));
+                known.channel.reply_near(reply);
+                drop(known);
+                return self.stay(processor, thread, &whose, registers, waiting);
+            }
+            self.aways.let_it_go(thread, &known, place, reply, true);
+            self.running().remove(&processor);
+            return Left::Away;
+        }
+        known.channel.reply(reply);
+        let why = known.came_back(registers);
+        self.running().remove(&processor);
+        why
+    }
+
+    /// Stays near `thread`, which runs on after its answer and is `whose`, until it asks. It is kept
+    /// among those that were let go all the while, and not held, for whoever asks about it: nobody
+    /// says a word to it that it would not hear.
+    fn stay(
+        &self,
+        processor: usize,
+        thread: u64,
+        whose: &Mutex<Thread<H::Process>>,
+        registers: &mut Registers,
+        waiting: &AtomicU64,
+    ) -> Left {
+        let channel = locked(whose).channel.clone();
+        let stayed = channel.stay(|| waiting.load(Ordering::SeqCst) != 0);
+        self.running().remove(&processor);
+        let mut known = locked(whose);
+        match stayed {
+            Stayed::Asked => {
+                locked(&self.aways.held).threads.remove(&thread);
+                known.came_back_away(registers)
+            }
+            Stayed::Broken => Left::RunsOn,
+            Stayed::Waits => self.go(thread, &mut known, registers),
+        }
+    }
+
+    /// Lets `thread` go, which a processor was near until now. What it asked meanwhile is taken.
+    fn go(&self, thread: u64, known: &mut Thread<H::Process>, registers: &mut Registers) -> Left {
+        if let Some(away) = locked(&self.aways.held).threads.get_mut(&thread) {
+            // The processor's time until now is counted as the thread's, whatever it did.
+            away.counted = away.since.elapsed();
+            away.since += away.counted;
+            away.near = false;
+        }
+        if known.channel.go() {
+            return Left::Away;
+        }
+        locked(&self.aways.held).threads.remove(&thread);
+        known.came_back_away(registers)
     }
 
     fn running(&self) -> MutexGuard<'_, Running<H::Process>> {
@@ -1490,8 +1833,9 @@ impl<H: Host> Guests<H> {
     }
 
     /// The pages from `at` for `pages` pages as `space` is to have them at `guest`: each run
-    /// with where it begins, how many pages it has, and whether they are the process's own. The
-    /// caller has claimed the pages.
+    /// with where it begins, how many pages it has, and whether they are the process's own. A page
+    /// whose bytes are lost is in none: the kernel has yet to fill it. The caller has claimed the
+    /// pages.
     fn placed(&self, space: u64, guest: u64, pages: u64, at: u64) -> Placed {
         let Some(owners) = self.owners.get() else {
             return (vec![(at, pages, false)], Vec::new());
@@ -1507,6 +1851,7 @@ impl<H: Host> Guests<H> {
             .filter(|&at| match owners.of(at) {
                 Owner::Kernel => false,
                 Owner::New => !has_process,
+                Owner::Lost => false,
                 Owner::Space { space: whose, .. } => whose != space,
             })
             .collect();
@@ -1533,6 +1878,9 @@ impl<H: Host> Guests<H> {
         for page in 0..pages {
             let at = at + page * PAGE;
             let owner = owners.of(at);
+            if owner == Owner::Lost {
+                continue;
+            }
             if owner == Owner::New {
                 self.shut(at, 1, true);
             }
@@ -1550,7 +1898,9 @@ impl<H: Host> Guests<H> {
                 owners.hold(at);
             }
             match runs.last_mut() {
-                Some((_, pages, last)) if *last == own => *pages += 1,
+                Some((first, pages, last)) if *last == own && *first + *pages * PAGE == at => {
+                    *pages += 1
+                }
                 _ => runs.push((at, 1, own)),
             }
         }
@@ -1697,8 +2047,9 @@ impl<H: Host> Guests<H> {
         }
     }
 
-    /// Has the bytes of the pages at `pages` be in the kernel's memory. The caller has claimed
-    /// them. `thread` waits in the kernel, if any, and is asked first.
+    /// Has the bytes of the pages at `pages` be in the kernel's memory. Those that went with their
+    /// process are [`Owner::Lost`] after it. The caller has claimed the pages. `thread` waits in the
+    /// kernel, if any, and is asked first.
     fn bring_pages(&self, owners: &Owners, pages: &[u64], thread: Option<u64>) {
         let mut coming: Vec<(u64, u64)> = Vec::new();
         // Pages that lie together for both sides, with the space that has them: they come in one
@@ -1706,7 +2057,7 @@ impl<H: Host> Guests<H> {
         let mut runs: Vec<(u64, u64, u64, u64)> = Vec::new();
         for &at in pages {
             match owners.of(at) {
-                Owner::Kernel => {}
+                Owner::Kernel | Owner::Lost => {}
                 Owner::New => {
                     self.zero(at);
                     owners.set(at, Owner::Kernel);
@@ -1752,11 +2103,13 @@ impl<H: Host> Guests<H> {
             })
             .collect();
         for (at, space) in coming {
-            // What was in the memory of a process that ended by itself went with it.
-            if gone.contains(&space) {
+            // What was in the memory of a process that ended by itself went with it. The kernel
+            // fills the page before anybody has it again.
+            let lost = gone.contains(&space);
+            if lost {
                 self.zero(at);
             }
-            owners.set(at, Owner::Kernel);
+            owners.set(at, if lost { Owner::Lost } else { Owner::Kernel });
         }
     }
 
@@ -1896,6 +2249,7 @@ impl<H: Host> Guests<H> {
         let mut page = vec![0u8; PAGE as usize];
         let read = match owners.of(from) {
             Owner::New => true,
+            Owner::Lost => false,
             Owner::Kernel => {
                 self.ready(from, PAGE);
                 // SAFETY: the page is the kernel's, committed, and held by the kernel for the
@@ -2154,6 +2508,7 @@ impl<H: Host> Space<H> {
             files: BTreeMap::new(),
             files_full: false,
             host_at: None,
+            keeps_thread: false,
             state: State::Front,
             level: None,
             barriers: 0,
@@ -2664,29 +3019,83 @@ impl<H: Host> Spaces for Guests<H> {
         }
     }
 
-    fn socket(&self, thread: u64, ipv6: bool, datagrams: bool) -> std::io::Result<usize> {
-        let (_, known) = (self.thread(thread)).ok_or(std::io::ErrorKind::NotFound)?;
-        let known = locked(&known);
-        let kind = Socket {
-            ipv6,
-            datagrams,
-            echoes: false,
+    fn make_several(
+        &self,
+        thread: u64,
+        kind: spaces::SocketKind,
+        count: usize,
+    ) -> std::io::Result<bool> {
+        let gone = std::io::ErrorKind::NotFound;
+        let kind = socket_of(kind);
+        let (_, known) = (self.thread(thread)).ok_or(gone)?;
+        let mut known = locked(&known);
+        let place = known.place.ok_or(gone)?;
+        let asked = {
+            let mut held = locked(&self.aways.held);
+            let asked = (held.threads.get(&thread)).map(|it| it.asked || it.channel.asked());
+            if asked == Some(true) {
+                held.threads.remove(&thread);
+            }
+            asked
         };
-        known.guest.socket(&known.channel, kind)
+        let mut next = (kind, Reply::Socket(kind));
+        match asked {
+            // It has said nothing yet.
+            Some(false) => return Ok(false),
+            Some(true) => {
+                // Without one it was let go for something else, which nobody asked about.
+                let kind = known.making.take().ok_or(gone)?;
+                let said = known.said();
+                match known.guest.socket_said(place, said)? {
+                    Handing::Made(handle) => known.made.push(Made { kind, handle }),
+                    Handing::Shared => next = (kind, Reply::Apply),
+                }
+            }
+            None => {}
+        }
+        let (kind, reply) = next;
+        if let Reply::Socket(_) = reply {
+            if known.made.iter().filter(|it| it.kind == kind).count() >= count {
+                return Ok(true);
+            }
+            known.guest.asks_socket(place);
+        }
+        known.making = Some(kind);
+        (self.aways).let_it_go(thread, &known, place, reply, false);
+        Ok(false)
     }
 
-    fn echoes(&self, thread: u64, ipv6: bool) -> std::io::Result<usize> {
-        let (_, known) = (self.thread(thread)).ok_or(std::io::ErrorKind::NotFound)?;
-        let known = locked(&known);
-        let kind = Socket {
-            ipv6,
-            datagrams: false,
-            echoes: true,
-        };
-        known.guest.socket(&known.channel, kind)
+    fn sockets(&self, thread: u64, datagrams: bool) -> std::io::Result<Later> {
+        let gone = std::io::ErrorKind::NotFound;
+        let space = self.held().threads.get(&thread).map(|(space, _)| *space);
+        let space = space.and_then(|space| self.space(space)).ok_or(gone)?;
+        let guest = locked(&space).guest.clone();
+        let guest = guest.filter(|it| it.is_there()).ok_or(gone)?;
+        // What makes them outlives the process where another has the socket too.
+        let guest = Arc::downgrade(&guest);
+        Ok(Arc::new(move |ipv6, done| {
+            let kind = Socket {
+                ipv6,
+                datagrams,
+                echoes: false,
+            };
+            match guest.upgrade() {
+                Some(guest) => guest.make_socket(kind, done),
+                None => done(Err(gone.into())),
+            }
+        }))
     }
 
-    fn names(&self, thread: u64, datagrams: bool) -> std::io::Result<usize> {
+    fn socket(&self, thread: u64, kind: spaces::SocketKind) -> std::io::Result<usize> {
+        let (_, known) = (self.thread(thread)).ok_or(std::io::ErrorKind::NotFound)?;
+        let mut known = locked(&known);
+        let kind = socket_of(kind);
+        let next = known.made.iter().position(|it| it.kind == kind);
+        let next = next.ok_or(std::io::ErrorKind::WouldBlock)?;
+        Ok(known.made.remove(next).take())
+    }
+
+    fn names(&self, thread: u64, datagrams: bool) -> std::io::Result<PipeEnd> {
         let gone = std::io::ErrorKind::NotFound;
         let space = self.held().threads.get(&thread).map(|(space, _)| *space);
         let space = space.and_then(|space| self.space(space)).ok_or(gone)?;
@@ -2695,15 +3104,13 @@ impl<H: Host> Spaces for Guests<H> {
         guest.names(datagrams)
     }
 
-    fn proxy(&self, thread: u64) -> std::io::Result<(usize, dsx_kernel::links::Fetch)> {
+    fn proxy(&self, thread: u64) -> std::io::Result<(PipeEnd, Fetch)> {
         let gone = std::io::ErrorKind::NotFound;
         let space = self.held().threads.get(&thread).map(|(space, _)| *space);
         let space = space.and_then(|space| self.space(space)).ok_or(gone)?;
         // The thread may be one that runs now, so it is not asked.
         let guest = locked(&space).guest.clone().ok_or(gone)?;
-        let pipe = guest.proxy()?;
-        let fetch = Box::new(move |socket| guest.fetch(socket));
-        Ok((pipe, fetch))
+        guest.proxy()
     }
 
     unsafe fn own_bytes(&self, at: u64, bytes: *mut u8, len: u64, write: bool) -> bool {
@@ -2973,7 +3380,7 @@ impl<H: Host> Spaces for Guests<H> {
                 Owner::Kernel => owners.hold(at),
                 // In its own memory, which goes back to the host alone.
                 Owner::Space { .. } if owners.is_double(at) => owners.hold(at),
-                Owner::Space { .. } | Owner::New => {}
+                Owner::Space { .. } | Owner::New | Owner::Lost => {}
             }
         }
     }
@@ -3023,7 +3430,14 @@ impl<H: Host> Spaces for Guests<H> {
         if let Some(guest) = &guest {
             guest.over();
         }
+        // Until the host has ended it, it may go through its queue, also when nobody holds it.
+        let process = guest.as_ref().map(Arc::downgrade);
         drop((threads, guest, reads));
+        if let Some(waited) = process.filter(|it| it.strong_count() != 0) {
+            let mut held = self.held();
+            held.closed.retain(|it| it.strong_count() != 0);
+            held.closed.push(waited);
+        }
         // The space's own hold is one that others may keep for a moment longer.
         drop(its);
         queue.close()
@@ -3099,7 +3513,14 @@ impl<H: Host> Spaces for Guests<H> {
                     .collect(),
                 false => Vec::new(),
             };
+            // A page that is in no run is lost. What the process had there before goes: it comes
+            // back to the kernel for the page as it touches it, and the kernel fills it.
+            let (all, mut next) = (pages, at);
             for (from, pages, own) in runs {
+                if next < from {
+                    space.unmap(guest + (next - at), (from - next) / PAGE);
+                }
+                next = from + pages * PAGE;
                 let guest = guest + (from - at);
                 space.change(if own {
                     Change::MapOwn {
@@ -3117,6 +3538,10 @@ impl<H: Host> Spaces for Guests<H> {
                         access,
                     }
                 });
+            }
+            let end = at + all * PAGE;
+            if next < end {
+                space.unmap(guest + (next - at), (end - next) / PAGE);
             }
             // After the changes, which forget what they replace.
             space.early.extend(early);
@@ -3163,14 +3588,14 @@ impl<H: Host> Spaces for Guests<H> {
         // with one that runs is asked. A thread that starts to run meanwhile is put in `running`
         // before it looks for changes: either it is seen here, or it sees the changes.
         let runs = |guest: &Arc<H::Process>| {
-            (self.running().values()).any(|(running, _)| Arc::ptr_eq(running, guest))
+            (self.running().values()).any(|(running, ..)| Arc::ptr_eq(running, guest))
                 || self.aways.has(guest)
         };
         #[cfg(feature = "settle-dump")]
         let ask = |guest: &H::Process| {
             let its = |other: &Arc<H::Process>| std::ptr::eq(Arc::as_ptr(other), guest);
             let counted = (self.running().values())
-                .filter(|(running, _)| its(running))
+                .filter(|(running, ..)| its(running))
                 .count();
             let away = (locked(&self.aways.held).threads.values()).any(|away| its(&away.guest));
             let process = guest.host_id();
@@ -3236,6 +3661,10 @@ impl<H: Host> Spaces for Guests<H> {
         };
         {
             let mut old = locked(&old);
+            // A thread of the old program may still be there: it ends with the process.
+            if old.keeps_thread {
+                return;
+            }
             // The process has the new queue's piece through the old queue, before it reads the
             // new one.
             old.wants(changes_at - changes_at % VIEW);
@@ -3382,14 +3811,17 @@ impl<H: Host> Spaces for Guests<H> {
         let mut made = Thread {
             guest,
             channel,
+            begins: starts.is_some(),
             place: None,
             host_at: None,
             owed: Owed::Nothing,
             debug: None,
+            making: None,
+            made: Vec::new(),
         };
         if self.host.host_thread_pages() == 0 {
             let asked = std::time::Instant::now();
-            made.place = Some(made.answer("to start", started)?);
+            made.place = Some(made.starts()?);
             if let Some(starting) = starts {
                 let now = std::time::Instant::now();
                 lives::started(space, now - starting);
@@ -3411,7 +3843,7 @@ impl<H: Host> Spaces for Guests<H> {
         Some(thread)
     }
 
-    fn thread_close(&self, thread: u64) {
+    fn thread_close(&self, thread: u64) -> bool {
         // The kernel's task closes its thread itself, so it does not wait for it meanwhile.
         let gone = self.held().threads.remove(&thread);
         if let Some((space, known)) = gone {
@@ -3419,14 +3851,20 @@ impl<H: Host> Spaces for Guests<H> {
             self.spent_by(&known);
             let known = locked(&known);
             // Not before the thread is held: whoever holds it asks one that was not let go.
-            locked(&self.aways.held).threads.remove(&thread);
-            known.channel.reply(Reply::End);
+            if !self.aways.end(thread, &known) {
+                // It uses its pages until it says something, and nobody waits for that.
+                if let Some(space) = self.space(space) {
+                    locked(&space).keeps_thread = true;
+                }
+                return false;
+            }
             known.guest.thread_ended(&known.channel, known.host_at);
             // The host's thread is gone from its pages: the addresses are the kernel's again.
             if let (Some(at), Some(space)) = (known.host_at, self.space(space)) {
                 locked(&space).kept.remove(&at);
             }
         }
+        true
     }
 
     fn run(
@@ -3437,86 +3875,88 @@ impl<H: Host> Spaces for Guests<H> {
         set: bool,
         waiting: &AtomicU64,
     ) -> Left {
-        let Some((space, known)) = self.thread(thread) else {
-            return Left::Gone;
-        };
-        // The thread is this processor's until it is back: nobody else has a word for it.
-        let mut known = locked(&known);
-        // A thread that never started has no code to run: the host was not told where its
-        // pages of the host's are.
-        let Some(place) = known.place else {
-            return Left::Gone;
-        };
-        // The kernel's newest word about the registers replaces an answer not yet had.
-        if set {
-            known.owed = Owed::Frame(to_frame(registers));
-        } else if matches!(known.owed, Owed::Result) {
-            known.owed = Owed::Returned(registers[registers::RESULT]);
-        }
-        // A thread that was let go and asked: what it asked is taken first, and nothing is
-        // answered before.
-        let away = locked(&self.aways.held).threads.remove(&thread);
-        if away.is_some() {
-            return known.came_back(registers);
-        }
-        // Before it looks for changes, for `settle`. From here an interrupt takes the
-        // thread out of its code, too.
-        self.running()
-            .insert(processor, (known.guest.clone(), place));
-        let caught_up = (self.space(space))
-            .is_some_and(|space| follow(&space, false, |_| true, |_| known.apply()));
-        if !caught_up {
-            self.running().remove(&processor);
-            return Left::Gone;
-        }
-        // An interrupt that waits already is seen now, and the thread keeps what it is owed
-        // for its next run.
-        if waiting.load(Ordering::Acquire) != 0 {
-            self.running().remove(&processor);
-            return Left::Interrupt;
-        }
-        // Nor does a thread go on that stands at a breakpoint where its process would run past it.
-        let met = match (&known.debug, &known.owed) {
-            (Some(words), Owed::Frame(frame)) => known.guest.stands_at(words, frame),
-            _ => None,
-        };
-        if met.is_some() {
-            self.running().remove(&processor);
-            return left(met.as_ref(), registers, &mut known.owed);
-        }
-        let owed = std::mem::replace(&mut known.owed, Owed::Nothing);
-        let reply = match owed {
-            Owed::Frame(frame) => Reply::SetFrame(*frame),
-            Owed::Returned(result) => Reply::Return(result),
-            Owed::Nothing | Owed::Result => Reply::Resume,
-        };
-        if self.host.runs_free() {
-            // Kept before the thread can ask, so its bell finds it.
-            locked(&self.aways.held).threads.insert(
-                thread,
-                Away {
-                    channel: known.channel.clone(),
-                    guest: known.guest.clone(),
-                    place,
-                    task: None,
-                    asked: false,
-                    since: std::time::Instant::now(),
-                },
-            );
-            known.channel.let_go(reply);
-            self.running().remove(&processor);
-            return Left::Away;
-        }
-        known.channel.reply(reply);
-        let why = known.came_back(registers);
-        self.running().remove(&processor);
-        why
+        self.run_thread(processor, thread, registers, (set, false), waiting)
+    }
+
+    fn run_near(
+        &self,
+        processor: usize,
+        thread: u64,
+        registers: &mut Registers,
+        set: bool,
+        waiting: &AtomicU64,
+    ) -> Left {
+        self.run_thread(processor, thread, registers, (set, true), waiting)
     }
 
     fn interrupt(&self, processor: usize) {
-        if let Some((guest, place)) = self.running().get(&processor) {
-            guest.stop(*place);
+        if let Some((guest, place, channel)) = self.running().get(&processor) {
+            if self.host.runs_free() {
+                // The thread is not disturbed: the processor that is near it leaves.
+                channel.break_off();
+            } else {
+                guest.stop(*place);
+            }
         }
+    }
+
+    fn doing(&self, processor: usize) -> String {
+        // Whoever stands still may hold any of these locks.
+        fn tried<T>(lock: &Mutex<T>) -> Option<MutexGuard<'_, T>> {
+            match lock.try_lock() {
+                Ok(held) => Some(held),
+                Err(TryLockError::Poisoned(held)) => Some(held.into_inner()),
+                Err(TryLockError::WouldBlock) => None,
+            }
+        }
+        let Some(running) = tried(&self.running) else {
+            return "somebody holds the list of the threads that run".into();
+        };
+        if let Some((guest, place, channel)) = running.get(&processor) {
+            return format!(
+                "it runs thread {place} of host process {}: the channel is {}, and the kernel's side \
+                 {}",
+                guest.host_id(),
+                channel.stage(),
+                channel.kernel_side()
+            );
+        }
+        drop(running);
+        let mut says = String::from("it runs no guest thread");
+        let Some(held) = tried(&self.held) else {
+            return says + ", and somebody holds the list of all";
+        };
+        // It may ask a thread for something all the same, and holds that thread then.
+        for (space, known) in held.threads.values() {
+            if tried(known).is_some() {
+                continue;
+            }
+            let guest = (held.spaces.get(space)).and_then(|space| tried(space)?.guest.clone());
+            says += &match guest {
+                Some(guest) => {
+                    format!(", and a thread of host process {} is held", guest.host_id())
+                }
+                None => format!(", and a thread of space {space} is held"),
+            };
+        }
+        says
+    }
+
+    fn end_silent(&self, process: u32) -> bool {
+        let (spaces, closed): (Vec<_>, Vec<_>) = {
+            let held = self.held();
+            let closed = held.closed.iter().filter_map(Weak::upgrade).collect();
+            (held.spaces.values().cloned().collect(), closed)
+        };
+        // No space is locked while anybody waits for its process.
+        let found = (spaces.into_iter())
+            .filter_map(|space| locked(&space).guest.clone())
+            .chain(closed)
+            .find(|guest| guest.host_id() == process);
+        if let Some(guest) = &found {
+            guest.end("a processor of the kernel waited for it too long");
+        }
+        found.is_some()
     }
 
     fn wait(&self, thread: u64, task: u64) -> spaces::Waited {
@@ -3542,6 +3982,12 @@ impl<H: Host> Spaces for Guests<H> {
         spaces::Waited::Kept
     }
 
+    fn unwait(&self, thread: u64, task: u64) -> bool {
+        let mut held = locked(&self.aways.held);
+        let away = (held.threads.get_mut(&thread)).filter(|away| away.task == Some(task));
+        away.is_some_and(|away| away.task.take().is_some())
+    }
+
     fn ran(&self, thread: u64) -> [u64; 2] {
         let mut held = locked(&self.aways.held);
         let Some(away) = held.threads.get_mut(&thread) else {
@@ -3549,22 +3995,25 @@ impl<H: Host> Spaces for Guests<H> {
         };
         let passed = away.since.elapsed();
         away.since += passed;
-        possible(away.channel.ran(), passed)
+        let counted = std::mem::take(&mut away.counted);
+        possible(rest(away.channel.ran(), counted), passed)
     }
 
     fn runs(&self, thread: u64) -> [u64; 2] {
-        let (channel, guest, place, since) = match locked(&self.aways.held).threads.get(&thread) {
-            Some(away) => (
-                away.channel.clone(),
-                away.guest.clone(),
-                away.place,
-                away.since,
-            ),
-            None => return [0; 2],
-        };
+        let (channel, guest, place, since, counted) =
+            match locked(&self.aways.held).threads.get(&thread) {
+                Some(away) => (
+                    away.channel.clone(),
+                    away.guest.clone(),
+                    away.place,
+                    away.since,
+                    away.counted,
+                ),
+                None => return [0; 2],
+            };
         // The host is asked with nothing held: whoever wants a thread that asked need not wait.
         let ran = channel.runs(|| guest.thread_clock(place));
-        possible(ran, since.elapsed())
+        possible(rest(ran, counted), since.elapsed())
     }
 
     fn take(&self, thread: u64) {
@@ -3617,7 +4066,7 @@ impl<H: Host> Spaces for Guests<H> {
     }
 
     fn on_wake(&self, wake: Box<dyn Fn() + Send + Sync>) {
-        if !self.host.runs_free() || self.aways.wake.set(wake).is_err() {
+        if self.aways.wake.set(wake).is_err() {
             return;
         }
         let aways = self.aways.clone();
@@ -3730,7 +4179,7 @@ impl<H: Host> Spaces for Guests<H> {
     }
 
     fn set_debug(&self, thread: u64, words: [u64; DEBUG_WORDS]) -> bool {
-        let Some((_, known)) = self.thread(thread) else {
+        let Some(known) = self.asked(thread) else {
             return false;
         };
         let mut known = locked(&known);
@@ -3752,7 +4201,7 @@ impl<H: Host> Spaces for Guests<H> {
         let Some(reply) = registers::keys_reply(keys, enabled) else {
             return false;
         };
-        let Some((_, known)) = self.thread(thread) else {
+        let Some(known) = self.asked(thread) else {
             return false;
         };
         let known = locked(&known);
@@ -3775,7 +4224,7 @@ impl<H: Host> Spaces for Guests<H> {
         let Some(call) = registers::tagged_call(on) else {
             return false;
         };
-        let Some((_, known)) = self.thread(thread) else {
+        let Some(known) = self.asked(thread) else {
             return false;
         };
         let known = locked(&known);
@@ -3787,7 +4236,7 @@ impl<H: Host> Spaces for Guests<H> {
     }
 
     fn pass_file(&self, thread: u64, fd: u64, file: &std::fs::File, rights: u8) -> i64 {
-        let Some((_, known)) = self.thread(thread) else {
+        let Some(known) = self.asked(thread) else {
             return GONE;
         };
         let known = locked(&known);
@@ -3803,7 +4252,8 @@ impl<H: Host> Spaces for Guests<H> {
         offset: u64,
         access: u64,
     ) -> i64 {
-        let Some((number, known)) = self.thread(thread) else {
+        let known = self.thread(thread).filter(|_| !self.aways.let_go(thread));
+        let Some((number, known)) = known else {
             return GONE;
         };
         let Some(space) = self.space(number) else {
@@ -3862,7 +4312,7 @@ impl<H: Host> Spaces for Guests<H> {
     }
 
     fn give_file(&self, thread: u64, file: &std::fs::File) -> i64 {
-        let Some((_, known)) = self.thread(thread) else {
+        let Some(known) = self.asked(thread) else {
             return GONE;
         };
         let known = locked(&known);
@@ -3900,14 +4350,17 @@ impl<H: Host> Spaces for Guests<H> {
         };
         // Held before it counts as back: until its answer is taken, nobody else asks it anything.
         let known = locked(&known);
-        locked(&self.aways.held).threads.remove(&thread);
-        known
-            .answer("to make a call of the host's", done)
-            .map_or(GONE, |result| result as i64)
+        const CALL: &str = "to make a call of the host's";
+        let away = locked(&self.aways.held).threads.remove(&thread);
+        let result = match away {
+            Some(_) => known.said().and_then(|said| known.taken(CALL, said, done)),
+            None => known.answer(Wait::Call, CALL, done),
+        };
+        result.map_or(GONE, |result| result as i64)
     }
 
     fn drop_own(&self, thread: u64, own: u64) {
-        if let Some((_, known)) = self.thread(thread) {
+        if let Some(known) = self.asked(thread) {
             let known = locked(&known);
             known.guest.drop_own(&known.channel, own);
         }
@@ -3928,7 +4381,7 @@ impl<H: Host> Spaces for Guests<H> {
     }
 
     fn pass_close(&self, thread: u64, fd: u64) {
-        if let Some((_, known)) = self.thread(thread) {
+        if let Some(known) = self.asked(thread) {
             let known = locked(&known);
             known.guest.pass_close(&known.channel, fd);
         }
@@ -3950,7 +4403,7 @@ impl<H: Host> Spaces for Guests<H> {
         monotonic: bool,
         all_threads: bool,
     ) {
-        if let Some((_, known)) = self.thread(thread) {
+        if let Some(known) = self.asked(thread) {
             let known = locked(&known);
             let threads = all_threads;
             (known.guest).pass_narrow(&known.channel, narrowed, all, monotonic, threads);
@@ -4044,7 +4497,7 @@ impl<H: Host> Spaces for Guests<H> {
         }
         known.guest.place_thread_host(&known.channel, address);
         if known.place.is_none() {
-            known.place = known.answer("to start", started);
+            known.place = known.starts();
         }
     }
 }
@@ -4204,7 +4657,10 @@ mod tests {
                 place: 1,
                 task: None,
                 asked: false,
+                near: false,
                 since: began,
+                counted: std::time::Duration::ZERO,
+                runs: true,
             },
         );
         assert_eq!(guests.runs(3), [0, 0]);
@@ -4221,6 +4677,53 @@ mod tests {
         assert!(own <= began.elapsed().as_nanos() as u64, "{own}");
         assert_eq!(host, 0);
         assert_eq!((guests.runs(4), guests.clock(4)), ([0, 0], 0));
+    }
+
+    /// A processor that stands still is told of by another, whatever it holds.
+    #[test]
+    fn nfr5_what_a_processor_waits_for_is_told_without_waiting_for_it() {
+        let guests = Guests::with_host(NoHost);
+        assert_eq!(guests.doing(1), "it runs no guest thread");
+        let guest = Arc::new(NoProcess::default());
+        let channel = Arc::new(Channel::create(std::time::Duration::ZERO).unwrap());
+        guests
+            .running()
+            .insert(1, (guest.clone(), 70, channel.clone()));
+        let kernel = std::thread::spawn({
+            let channel = channel.clone();
+            move || channel.next()
+        });
+        while channel.kernel_side() != "asleep" {
+            std::thread::yield_now();
+        }
+        let says = guests.doing(1);
+        assert!(says.contains("thread 70 of host process 0"), "{says}");
+        assert!(says.contains("idle"), "{says}");
+        assert!(says.ends_with("asleep"), "{says}");
+        channel.close();
+        assert_eq!(kernel.join().unwrap(), None);
+        guests.running().remove(&1);
+
+        let known = Arc::new(Mutex::new(Thread {
+            guest,
+            channel,
+            begins: false,
+            place: None,
+            host_at: None,
+            owed: Owed::Nothing,
+            debug: None,
+            making: None,
+            made: Vec::new(),
+        }));
+        guests.held().threads.insert(5, (9, known.clone()));
+        assert_eq!(guests.doing(1), "it runs no guest thread");
+        let asked = locked(&known);
+        let says = guests.doing(1);
+        assert!(says.ends_with("a thread of space 9 is held"), "{says}");
+        drop(asked);
+        let running = guests.running();
+        assert!(!guests.doing(1).is_empty());
+        drop(running);
     }
 
     #[test]
