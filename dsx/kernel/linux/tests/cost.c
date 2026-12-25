@@ -74,7 +74,7 @@ typedef unsigned int half;
 
 #if defined(__x86_64__)
 
-enum { READ = 0, WRITE = 1, MMAP = 9, MPROTECT = 10, MUNMAP = 11, GETPPID = 110, CLONE = 56,
+enum { READ = 0, WRITE = 1, MREMAP = 25, MMAP = 9, MPROTECT = 10, MUNMAP = 11, GETPPID = 110, CLONE = 56,
        EXECVE = 59, EXIT = 60, WAIT4 = 61, FUTEX = 202, SETAFFINITY = 203, GETAFFINITY = 204,
        SOCKETPAIR = 53, CLOCK = 228, EXIT_ALL = 231, OPENAT = 257, GETPID = 39, KILL = 62, SIGACTION = 13,
        PIPE = 293, GETRUSAGE = 98, MKNODAT = 259, UNLINKAT = 263, MKDIRAT = 258,
@@ -171,7 +171,7 @@ __asm__(
 
 #elif defined(__aarch64__)
 
-enum { READ = 63, WRITE = 64, MMAP = 222, MPROTECT = 226, MUNMAP = 215, GETPPID = 173, CLONE = 220,
+enum { READ = 63, WRITE = 64, MREMAP = 216, MMAP = 222, MPROTECT = 226, MUNMAP = 215, GETPPID = 173, CLONE = 220,
        EXECVE = 221, EXIT = 93, WAIT4 = 260, FUTEX = 98, SETAFFINITY = 122, GETAFFINITY = 123,
        SOCKETPAIR = 199, CLOCK = 113, EXIT_ALL = 94, OPENAT = 56, GETPID = 172, KILL = 129, SIGACTION = 134,
        PIPE = 59, GETRUSAGE = 165, MKNODAT = 33, UNLINKAT = 35, MKDIRAT = 34,
@@ -1487,6 +1487,11 @@ static void check_runs(void)
 	call(CLOSE, file, 0, 0, 0, 0, 0);
 }
 
+static void does_nothing(void)
+{
+	leave(ANSWER);
+}
+
 /*
  * nfr4_a_page_handed_out_as_zeros_is_zeros
  *
@@ -1531,6 +1536,82 @@ static void check_zeros(void)
 				must(-1, "a page has what another program wrote to its copy");
 		must(call(MUNMAP, (long)pages, COPIED * PAGE, 0, 0, 0, 0), "munmap");
 		call(CLOSE, file, 0, 0, 0, 0, 0);
+	}
+}
+
+/*
+ * nfr4_a_change_of_a_few_pages_is_told_whatever_the_host_knows
+ *
+ * What the host was told of a page before does not keep a later change from it: a page may be written
+ * or not as the program asked last, whether the pages around it changed or not, and one that was moved
+ * is where it was moved to and nowhere else.
+ */
+#define KNOWN 48UL
+#define SIGSEGV 11
+#define MOVED_THERE 3		/* MREMAP_MAYMOVE | MREMAP_FIXED */
+/* The page that is written, or read, in vain. */
+static word forbidden;
+
+static void protect(char *pages, word count, long how)
+{
+	must(call(MPROTECT, (long)pages, count * PAGE, how, 0, 0, 0), "mprotect");
+}
+
+static char *known_pages(void)
+{
+	char *pages = map(KNOWN, READ_WRITE);
+	word at, turn_of;
+
+	for (turn_of = 0; turn_of < 3; turn_of++) {
+		for (at = 0; at < KNOWN; at++)
+			*(volatile word *)(pages + at * PAGE) = at + turn_of;
+		protect(pages, KNOWN, READ_ONLY);
+		for (at = 0; at < KNOWN; at++)
+			if (*(volatile word *)(pages + at * PAGE) != at + turn_of)
+				leave(2);
+		protect(pages, KNOWN, READ_WRITE);
+		/* A child is made and ends, and the pages are the program's alone again. */
+		if (child_that(does_nothing) != ANSWER << 8)
+			leave(3);
+	}
+	for (at = 0; at < KNOWN; at++)
+		*(volatile word *)(pages + at * PAGE) = at;
+	return pages;
+}
+
+static void writes_one_of_many(void)
+{
+	char *pages = known_pages();
+	word at;
+
+	protect(pages + forbidden * PAGE, 1, READ_ONLY);
+	for (at = 0; at < KNOWN; at++)
+		if (at != forbidden)
+			*(volatile word *)(pages + at * PAGE) = at + 1;
+	*(volatile word *)(pages + forbidden * PAGE) = 1;
+	leave(1);
+}
+
+static void reads_where_it_was(void)
+{
+	char *pages = known_pages(), *to = map(KNOWN, READ_WRITE);
+	word at;
+
+	*(volatile word *)(to + forbidden * PAGE) = 1;
+	must(call(MREMAP, (long)pages, KNOWN * PAGE, KNOWN * PAGE, MOVED_THERE, (long)to, 0), "mremap");
+	for (at = 0; at < KNOWN; at++)
+		if (*(volatile word *)(to + at * PAGE) != at)
+			leave(1);
+	leave(*(volatile word *)(pages + forbidden * PAGE) ? 4 : 5);
+}
+
+static void check_known(void)
+{
+	for (forbidden = 0; forbidden < KNOWN; forbidden += 11) {
+		ends_with(child_that(writes_one_of_many) & 0x7f, SIGSEGV,
+			  "a write to the one page that may not be written");
+		ends_with(child_that(reads_where_it_was) & 0x7f, SIGSEGV,
+			  "a read where moved pages were");
 	}
 }
 
@@ -2608,6 +2689,7 @@ void begin(word *start)
 	time_after_fork(512 / part);
 	check_strings(arguments[0]);
 	check_zeros();
+	check_known();
 	check_shared();
 	check_neighbours();
 	check_alone();

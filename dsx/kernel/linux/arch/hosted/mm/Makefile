@@ -4,6 +4,9 @@ obj-$(CONFIG_HOSTED_X86_64) += maccess_x86_64.o places_x86_64.o
 obj-$(CONFIG_HOSTED_ARM64) += maccess_arm64.o code_arm64.o
 obj-$(CONFIG_HOSTED_TEST_MEMORY) += lists_test.o records_test.o report_test.o refused_test.o
 obj-$(CONFIG_HOSTED_TEST_MEMORY) += small_test.o table_test.o end_test.o own_test.o
+ifdef CONFIG_HOSTED_TEST_SPENT
+obj-$(CONFIG_HOSTED_TEST_MEMORY) += space_test.o
+endif
 obj-$(CONFIG_CROSS_MEMORY_ATTACH) += process_vm.o
 obj-$(CONFIG_PAGE_REPORTING) += lists.o report.o small.o
 obj-$(CONFIG_HOSTED_PROCESS_STATES) += state.o

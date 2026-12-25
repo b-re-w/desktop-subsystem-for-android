@@ -1764,6 +1764,13 @@ jobs:
             tail -n 24 "$RUNNER_TEMP/tests.txt"
             exit 1
           fi
+          # A flush tells the host of what changed, not of all the tables hold.
+          if ! grep -a "hosted_told: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "the host was told of pages it knew, or not of one that changed" >&2
+            grep -a "hosted_told" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
           # A kernel made to be measured says of each request what it was made of.
           if ! grep -a "hosted_spent: PASSED" "$RUNNER_TEMP/tests.txt"; then
             echo "the kernel did not count what a request was made of" >&2

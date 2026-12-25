@@ -269,8 +269,10 @@ struct run {
 	unsigned long pages;
 	unsigned long at;
 	unsigned int access;
-	/* For hosted_spent_told(). */
-	unsigned long calls, told;
+	/* How many at its end the host knows already: they are there for one that may follow. */
+	unsigned long known;
+	/* For hosted_spent_told(): how often the host was told, of how many pages, and of how many not. */
+	unsigned long calls, told, passed;
 };
 
 /*
@@ -306,6 +308,9 @@ static void run_end(struct run *run)
 {
 	if (!run->pages)
 		return;
+	run->pages -= run->known;
+	run->passed += run->known;
+	run->known = 0;
 	run->calls++;
 	run->told += run->access ? run->pages : 0;
 	if (run->access)
@@ -345,6 +350,26 @@ static unsigned int access_of(pte_t pte)
 	return access;
 }
 
+/* Whether the page is the one after those of the run, for the process and in the kernel's memory. */
+static bool run_goes_on(const struct run *run, unsigned long address, unsigned long at,
+			unsigned int access)
+{
+	return run->pages && run->access == access &&
+	       run->guest + (run->pages << PAGE_SHIFT) == address &&
+	       run->at + (run->pages << PAGE_SHIFT) == at;
+}
+
+/* A page that the host knows. It is told of again only where that saves a call: between two others. */
+static void run_known(struct run *run, unsigned long address, pte_t pte)
+{
+	if (run_goes_on(run, address, pte_pfn(pte) << PAGE_SHIFT, access_of(pte))) {
+		run->pages++;
+		run->known++;
+	} else {
+		run->passed++;
+	}
+}
+
 static void run_page(struct run *run, unsigned long address, pte_t pte)
 {
 	unsigned int access = access_of(pte);
@@ -371,10 +396,9 @@ static void run_page(struct run *run, unsigned long address, pte_t pte)
 					   MINOR(folio->mapping->host->i_sb->s_dev), address,
 					   task_tgid_nr(current));
 	}
-	if (run->pages && run->access == access &&
-	    run->guest + (run->pages << PAGE_SHIFT) == address &&
-	    run->at + (run->pages << PAGE_SHIFT) == at) {
+	if (run_goes_on(run, address, at, access)) {
 		run->pages++;
+		run->known = 0;
 		return;
 	}
 	run_end(run);
@@ -384,9 +408,39 @@ static void run_page(struct run *run, unsigned long address, pte_t pte)
 	run->access = access;
 }
 
-/* Tells the host what the tables hold from `start` to `end` now, for the reason `why`. */
+/*
+ * The page of the entry at `pte`, of which the host is told unless it was told of just this entry last.
+ *
+ * Whoever changes an entry writes it with set_pte(), without the mark, and tells the host after. All who
+ * tell do so with mm->context.lock held, from reading the entry to the host's call. So an entry with
+ * the mark is what the host was told of last at this address: one that changed since has no mark, also
+ * when it was changed while the host was told of it, as the mark is put only on the entry that was read.
+ *
+ * The host may have less than it was told: a page whose bytes were lost it leaves out, a fork takes the
+ * right to write from all of a range (hosted_space_forked()), also where a page stays the process's,
+ * and a table that is taken away for a huge page comes back as it was when there is to be none after all.
+ * A process that finds a page missing for that comes with a fault, and what it touched is told of
+ * whatever the mark says (hosted_space_around()). The host never has more.
+ */
+static void run_entry(struct run *run, unsigned long address, pte_t *pte, bool all)
+{
+	pte_t entry = ptep_get(pte);
+
+	if (!all && (pte_val(entry) & _PAGE_PRESENT) && (pte_val(entry) & _PAGE_TOLD)) {
+		run_known(run, address, entry);
+		return;
+	}
+	run_page(run, address, entry);
+	if (access_of(entry))
+		cmpxchg_relaxed(&pte->pte, pte_val(entry), pte_val(entry) | _PAGE_TOLD);
+}
+
+/*
+ * Tells the host what the tables hold from `start` to `end` now, for the reason `why`: with `all`, also
+ * of what it knows.
+ */
 static void sync(struct mm_struct *mm, unsigned long start, unsigned long end,
-		 enum hosted_spent_why why)
+		 enum hosted_spent_why why, bool all)
 {
 	struct run run = { .mm = mm, .space = mm->context.space };
 	unsigned long address = max(start & PAGE_MASK, hosted_user_start);
@@ -429,7 +483,7 @@ static void sync(struct mm_struct *mm, unsigned long start, unsigned long end,
 					pte_t *pte = first;
 
 					for (; address < next; address += PAGE_SIZE, pte++)
-						run_page(&run, address, ptep_get(pte));
+						run_entry(&run, address, pte, all);
 					pte_unmap(first);
 				} else {
 					run_absent(&run, address, (next - address) >> PAGE_SHIFT);
@@ -449,13 +503,13 @@ static void sync(struct mm_struct *mm, unsigned long start, unsigned long end,
 		address = next;
 	}
 	run_end(&run);
-	hosted_spent_told(why, run.calls, run.told, 0);
+	hosted_spent_told(why, run.calls, run.told, run.passed);
 }
 
 /* Whoever changed the tables calls this, and holds what keeps them in place meanwhile. */
 void hosted_space_sync(struct mm_struct *mm, unsigned long start, unsigned long end)
 {
-	sync(mm, start, end, HOSTED_SPENT_OTHER);
+	sync(mm, start, end, HOSTED_SPENT_OTHER, true);
 }
 
 /*
@@ -536,7 +590,7 @@ static void tell(struct mm_struct *mm, unsigned long start, unsigned long end)
 	struct hosted_run *run = current->thread.run;
 
 	if (!run || mm != current->mm) {
-		sync(mm, start, end, HOSTED_SPENT_FAULT);
+		sync(mm, start, end, HOSTED_SPENT_FAULT, false);
 		return;
 	}
 	run->mapped.start = min(run->mapped.start, start);
@@ -594,6 +648,9 @@ void hosted_space_around(struct vm_area_struct *vma, unsigned long address, bool
 		unsigned long at = start;
 
 		for (pte = first; at < end; at += PAGE_SIZE, pte++) {
+			/* The process touched it, so it does not have what the host was told of it. */
+			if (!told && at == (address & PAGE_MASK))
+				set_pte(pte, ptep_get(pte));
 			if (!unused(ptep_get(pte)))
 				continue;
 			set_pte(pte, pte_mkyoung(ptep_get(pte)));
@@ -724,7 +781,7 @@ bool hosted_space_shown(struct vm_area_struct *vma, unsigned long address)
 		if ((answer & VM_FAULT_ERROR) || !(answer & VM_FAULT_NOPAGE))
 			break;
 	}
-	sync(mm, start, end, HOSTED_SPENT_FAULT);
+	sync(mm, start, end, HOSTED_SPENT_FAULT, false);
 	return true;
 }
 
@@ -864,7 +921,7 @@ void hosted_run_end(struct mm_struct *mm, struct hosted_run *run)
 {
 	if (run->mapped.start < run->mapped.end) {
 		mmap_read_lock(mm);
-		hosted_space_sync(mm, run->mapped.start, run->mapped.end);
+		sync(mm, run->mapped.start, run->mapped.end, HOSTED_SPENT_FAULT, false);
 		mmap_read_unlock(mm);
 	}
 	while (run->left) {
@@ -891,7 +948,8 @@ static void settle(struct mm_struct *mm)
 static void take_away(struct mm_struct *mm, unsigned long start, unsigned long end,
 		      enum hosted_spent_why why)
 {
-	sync(mm, start, end, why);
+	sync(mm, start, end, why, false);
+	/* Also when nothing was left to say: another thread may have said it, and not waited yet. */
 	settle(mm);
 }
 

@@ -187,6 +187,29 @@ void hosted_spent_told(enum hosted_spent_why why, unsigned long runs, unsigned l
 	local_irq_restore(flags);
 }
 
+static struct told told_of(enum hosted_spent_why why)
+{
+	struct told all = {};
+	unsigned int cpu;
+
+	for_each_possible_cpu(cpu) {
+		const struct told *theirs = &per_cpu(told[why], cpu);
+
+		all.runs += READ_ONCE(theirs->runs);
+		all.pages += READ_ONCE(theirs->pages);
+		all.known += READ_ONCE(theirs->known);
+	}
+	return all;
+}
+
+void hosted_spent_told_of(enum hosted_spent_why why, u64 *pages, u64 *known)
+{
+	struct told all = told_of(why);
+
+	*pages = all.pages;
+	*known = all.known;
+}
+
 /*
  * What memcpy(), memset() and memmove() were called for (--wrap in the Makefile). The kernel calls
  * them before it has a processor's own memory, and from everywhere, so the sums are in slots by where
@@ -311,7 +334,7 @@ static void say_row(unsigned int number, char *line)
 void hosted_spent_say(void)
 {
 	char *line = kmalloc(LINE, GFP_KERNEL);
-	unsigned int number, cpu, why;
+	unsigned int number, why;
 
 	if (!line)
 		return;
@@ -319,15 +342,8 @@ void hosted_spent_say(void)
 		say_row(number, line);
 	kfree(line);
 	for (why = 0; why < HOSTED_SPENT_WHYS; why++) {
-		struct told all = {};
+		struct told all = told_of(why);
 
-		for_each_possible_cpu(cpu) {
-			const struct told *theirs = &per_cpu(told[why], cpu);
-
-			all.runs += READ_ONCE(theirs->runs);
-			all.pages += READ_ONCE(theirs->pages);
-			all.known += READ_ONCE(theirs->known);
-		}
 		pr_info("hosted_spent: told of %s: %llu calls, %llu pages, %llu known\n",
 			why_names[why], all.runs, all.pages, all.known);
 	}

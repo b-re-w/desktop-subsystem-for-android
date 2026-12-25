@@ -71,6 +71,8 @@ void hosted_spent_reached(unsigned long count, bool write, u64 since);
  */
 void hosted_spent_told(enum hosted_spent_why why, unsigned long runs, unsigned long pages,
 		       unsigned long known);
+/* How many pages the host was told of for `why` since the start, and how many it was known to know. */
+void hosted_spent_told_of(enum hosted_spent_why why, u64 *pages, u64 *known);
 
 /* Says all of it in the kernel's log, since the start. */
 void hosted_spent_say(void);
@@ -107,6 +109,12 @@ static inline void hosted_spent_told(enum hosted_spent_why why, unsigned long ru
 static inline void hosted_spent_say(void)
 {
 }
+static inline void hosted_spent_told_of(enum hosted_spent_why why, u64 *pages, u64 *known)
+{
+	*pages = 0;
+	*known = 0;
+}
+
 #endif
 
 #endif
