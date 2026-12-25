@@ -77,7 +77,7 @@ grep -Fq -- '-Addon "$scratch\addon"' <<<"$boot"
 grep -Fq 'Invoke-Dsa arm-translation install $Addon' "$script"
 grep -Fq '(device (addons\d+)\): mounted' "$script"
 # The services that start beside system_server's main thread are looked for after both starts, each
-# by the name the framework patch says it brings.
+# by its name in the service manager.
 services="$root/.github/scripts/kernel-boot/services.sh"
 [[ "$(grep -c "^    Test-Services '" "$script")" -eq 2 ]]
 [[ "$(grep -c '^    services_are_there "' "$linux_script")" -eq 2 ]]
