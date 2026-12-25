@@ -82,10 +82,10 @@ use std::cell::{Cell, RefCell};
 use std::sync::mpsc::Sender;
 
 use crate::compositor::caption::{
-    below_title_bar_sample, scaled, shown_band_fill, shown_tone, title_bar_hit, tone_reason,
-    window_band, AppTitleBar, BackButton, BandSample, CaptionBand, CaptionButton, CaptionHit,
-    CaptionLayout, CaptionPalette, CaptionState, CaptionTone, TitleBarContent, TitleBarHit,
-    TitleBarMode, TITLE_TEXT_AT_100,
+    below_title_bar_sample, own_frame_hit, scaled, shown_band_fill, shown_tone, title_bar_hit,
+    tone_reason, window_band, AppTitleBar, BackButton, BandSample, CaptionBand, CaptionButton,
+    CaptionHit, CaptionLayout, CaptionPalette, CaptionState, CaptionTone, TitleBarContent,
+    TitleBarHit, TitleBarMode, TITLE_TEXT_AT_100,
 };
 use crate::compositor::caption_icon::{self, IconLook, TitleIcon};
 use crate::compositor::caption_pieces::{buttons_slot, paint_caption_image};
@@ -125,6 +125,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use crate::app_window::splash::ProgramIcons;
 use crate::app_window::AppWindowLooks;
 use crate::compositor::present::WindowPresenter;
+use crate::window_words::OwnFrame;
 
 /// The borders Windows gives a window of `style` at `dpi`: how far its frame reaches past
 /// its client area on the left, at the top (the caption with the top border), on the right
@@ -694,6 +695,8 @@ pub struct CaptionWindow {
     /// The width of the slot the buttons are drawn in, 0 before the first paint; it never
     /// narrows ([`buttons_slot`]).
     slot: Cell<u32>,
+    /// The frame the app draws around its window itself, which then has no title bar here.
+    own_frame: Cell<Option<OwnFrame>>,
 }
 
 impl CaptionWindow {
@@ -740,6 +743,7 @@ impl CaptionWindow {
             log: RefCell::new(None),
             highest_dpi: Cell::new(None),
             slot: Cell::new(0),
+            own_frame: Cell::new(None),
         }
     }
 
@@ -783,6 +787,41 @@ impl CaptionWindow {
         }
         self.retone(hwnd);
         self.paint(hwnd, presenter);
+    }
+
+    /// The app draws the whole of its window from now on, or leaves the title bar to this one
+    /// again (`None`). The band the task was told of goes, or comes back.
+    ///
+    /// # Safety
+    ///
+    /// `hwnd` is this window, a live window of the calling thread.
+    pub unsafe fn set_own_frame(
+        &self,
+        hwnd: HWND,
+        own_frame: Option<OwnFrame>,
+        presenter: Option<&WindowPresenter>,
+        report: &dyn Fn(FromHost),
+    ) {
+        let had = self.own_frame.replace(own_frame).is_some();
+        if had == own_frame.is_some() {
+            return;
+        }
+        if had {
+            self.repaint(hwnd, presenter);
+        } else {
+            self.hide(presenter);
+            if let Some(presenter) = presenter {
+                presenter.set_title_bar_colour(None);
+            }
+        }
+        if !self.full_screen.get() {
+            self.report_height(hwnd, report);
+        }
+    }
+
+    /// Whether the app draws the whole of its window, so there is no title bar here.
+    pub fn is_the_apps(&self) -> bool {
+        self.own_frame.get().is_some()
     }
 
     /// What the app does with the band, as the layout needs it.
@@ -1129,6 +1168,9 @@ impl CaptionWindow {
     ///
     /// `hwnd` is this window, a live window of the calling thread.
     pub unsafe fn report_height(&self, hwnd: HWND, report: &dyn Fn(FromHost)) {
+        if self.is_the_apps() {
+            return self.report_none(report);
+        }
         let dpi = GetDpiForWindow(hwnd).max(96);
         let height = title_bar_height(self.style, self.ex_style, dpi);
         self.report_band(
@@ -1161,7 +1203,7 @@ impl CaptionWindow {
     ///
     /// `hwnd` is this window, a live window of the calling thread.
     pub unsafe fn paint(&self, hwnd: HWND, presenter: Option<&WindowPresenter>) {
-        let Some(presenter) = presenter else {
+        let Some(presenter) = presenter.filter(|_| !self.is_the_apps()) else {
             return;
         };
         let layout = self.layout(hwnd);
@@ -1293,6 +1335,28 @@ impl CaptionWindow {
         self.paint(hwnd, presenter);
     }
 
+    /// Has Windows say when the pointer leaves the part of the window it knows as the title
+    /// bar, after `message` found it there.
+    ///
+    /// # Safety
+    ///
+    /// `hwnd` is this window, a live window of the calling thread.
+    pub unsafe fn follow_leave(&self, hwnd: HWND, message: u32) {
+        if message == WM_NCMOUSELEAVE {
+            self.tracking.set(false);
+        } else if message == WM_NCMOUSEMOVE && !self.tracking.get() {
+            let mut track = TRACKMOUSEEVENT {
+                cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: TME_LEAVE | TME_NONCLIENT,
+                hwndTrack: hwnd,
+                dwHoverTime: 0,
+            };
+            if TrackMouseEvent(&mut track) != 0 {
+                self.tracking.set(true);
+            }
+        }
+    }
+
     fn hover(&self, button: Option<CaptionButton>) -> bool {
         self.hovered.replace(button) != button
     }
@@ -1342,6 +1406,10 @@ impl CaptionWindow {
                 };
                 ScreenToClient(hwnd, &mut point);
                 let layout = self.layout(hwnd);
+                if let Some(own) = self.own_frame.get() {
+                    let hit = own_frame_hit(&layout, own.maximize, point.x, point.y);
+                    return Some(code_of(hit) as LRESULT);
+                }
                 let dpi = GetDpiForWindow(hwnd).max(96);
                 if !self.app_drawn.get()
                     && super::key_mapping::caption_cell_at(
@@ -1360,17 +1428,7 @@ impl CaptionWindow {
                 Some(hit_code(&layout, point.x, point.y, &mode) as LRESULT)
             }
             WM_NCMOUSEMOVE => {
-                if !self.tracking.get() {
-                    let mut track = TRACKMOUSEEVENT {
-                        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
-                        dwFlags: TME_LEAVE | TME_NONCLIENT,
-                        hwndTrack: hwnd,
-                        dwHoverTime: 0,
-                    };
-                    if TrackMouseEvent(&mut track) != 0 {
-                        self.tracking.set(true);
-                    }
-                }
+                self.follow_leave(hwnd, message);
                 let button = button_of(wparam as u32);
                 let on_back = wparam as u32 == HT_BACK;
                 let back_changed = self.back_hovered.replace(on_back) != on_back;

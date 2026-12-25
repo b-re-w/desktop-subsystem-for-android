@@ -110,8 +110,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_KEYUP, WM_NCHITTEST, WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_SYSKEYUP, WS_POPUP,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, HTCAPTION, HTNOWHERE, SC_RESTORE, WM_MOUSEMOVE, WM_NCCALCSIZE, WM_NCMOUSELEAVE,
-    WM_NCMOUSEMOVE, WS_SYSMENU,
+    GetCursorPos, HTCAPTION, HTMAXBUTTON, HTNOWHERE, SC_RESTORE, WM_MOUSEMOVE, WM_NCCALCSIZE,
+    WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WS_SYSMENU,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_CAPTURECHANGED, WM_ENTERMENULOOP, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_MBUTTONDOWN,
@@ -1111,6 +1111,19 @@ unsafe extern "system" fn task_window_proc(
                 MenuMessage::Swallow => {}
             }
             return 0;
+        }
+        // The maximise button an app draws itself is the app's, and the desktop's too.
+        if data.caption.is_the_apps()
+            && (wparam as u32 == HTMAXBUTTON || message == WM_NCMOUSELEAVE)
+            && data.pointer.over_app_button(hwnd, message, lparam)
+        {
+            data.caption.follow_leave(hwnd, message);
+            // The desktop opens its layouts from the hover, and would act on a press itself.
+            return if matches!(message, WM_NCMOUSEMOVE | WM_NCMOUSELEAVE) {
+                DefWindowProcW(hwnd, message, wparam, lparam)
+            } else {
+                0
+            };
         }
         // The title bar first: what lies in it is the window's, never the app's. A window that
         // fills its monitor has one only while it is revealed, and lays out no frame for it.
@@ -2239,7 +2252,8 @@ unsafe fn follow_reveal(
     presenter: Option<&WindowPresenter>,
 ) {
     // A title bar the keyboard brought out stays until the keyboard or a press takes it away.
-    if data.revealed_by_keys.get() {
+    // A window whose app draws its own has none to bring out.
+    if data.revealed_by_keys.get() || data.caption.is_the_apps() {
         return;
     }
     let pointer_y = match message {
@@ -2373,7 +2387,7 @@ unsafe fn reveal_message(
     };
     data.alt_tap.set(tap);
     let input = input?;
-    if titled(data) {
+    if titled(data) || data.caption.is_the_apps() {
         return None;
     }
     let (revealed, by_keys) =
@@ -2391,7 +2405,7 @@ unsafe fn reveal_message(
 ///
 /// `hwnd` is a live task window of the calling thread, and `data` its data.
 unsafe fn edge_swipe_reveal(hwnd: HWND, data: &WindowData) {
-    if titled(data) {
+    if titled(data) || data.caption.is_the_apps() {
         return;
     }
     let Some((revealed, by_keys)) = keyboard_reveal(
@@ -2410,8 +2424,11 @@ unsafe fn edge_swipe_reveal(hwnd: HWND, data: &WindowData) {
 /// window fills its monitor with the bar hidden, and nowhere else: in an ordinary window, or
 /// with the bar out, a drag from the top is the app's or the bar's.
 fn arm_edge_swipe(data: &WindowData) {
-    data.pointer
-        .set_edge_swipe(data.shown_mode.get() == WindowMode::Fullscreen && !data.revealed.get());
+    data.pointer.set_edge_swipe(
+        data.shown_mode.get() == WindowMode::Fullscreen
+            && !data.revealed.get()
+            && !data.caption.is_the_apps(),
+    );
 }
 
 /// Readies a new task window for touch and pen: contacts come at once, and while the window
@@ -2479,6 +2496,12 @@ unsafe fn sync_caption_buttons(hwnd: HWND, data: &WindowData) {
         full_screen && !data.revealed.get(),
     )
     .with_key_map(&key_map);
+    // The app's own title bar is in the app's own tree.
+    let cells = if data.caption.is_the_apps() {
+        CaptionCells::default()
+    } else {
+        cells
+    };
     if let Ok(mut tree) = data.accessibility.try_borrow_mut() {
         tree.set_caption(hwnd as isize, cells);
     }
@@ -3529,6 +3552,21 @@ impl Ui {
                             if let Some(data) = window_data(*hwnd) {
                                 match word {
                                     WindowWord::Call(call) => call_window(*hwnd, data, call),
+                                    WindowWord::OwnFrame(own) => {
+                                        let presenter = data.presenter.borrow().clone();
+                                        if own.is_some() {
+                                            data.revealed.set(false);
+                                            data.revealed_by_keys.set(false);
+                                        }
+                                        data.caption.set_own_frame(
+                                            *hwnd,
+                                            own,
+                                            presenter.as_deref(),
+                                            &*data.report,
+                                        );
+                                        arm_edge_swipe(data);
+                                        sync_caption_buttons(*hwnd, data);
+                                    }
                                 }
                             }
                         }

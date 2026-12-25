@@ -7,6 +7,7 @@
 //!
 //! [`GuestModel`]: crate::guest_model::GuestModel
 
+use crate::tasks::Bounds;
 use dsx_protocol::window_host::types::{self, envelope::Body};
 
 /// Where a window is on the host's desktop and how it is shown, for a guest that follows it
@@ -49,6 +50,46 @@ pub enum WindowWord {
     /// The app asks this of its window now. It is asked once: a window that is not open has
     /// nothing to do for it, and one that opens later is not asked again.
     Call(WindowCall),
+    /// The app draws the whole of its window, title bar and buttons, or (`None`) leaves its
+    /// title bar to the host.
+    OwnFrame(Option<OwnFrame>),
+}
+
+/// The frame an app draws around its own window: the host draws no title bar over it, and keeps
+/// the edges the user sizes the window by.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct OwnFrame {
+    /// Where the app has its maximise button, in the client area's pixels: the desktop offers
+    /// what it offers over a window's maximise button there. `None` when the app has none or
+    /// did not say.
+    pub maximize: Option<Bounds>,
+}
+
+/// What a guest last said of a window that stays so until it says otherwise, told again to a
+/// window that opens later.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct TaskWords {
+    own_frame: Option<OwnFrame>,
+}
+
+impl TaskWords {
+    /// Notes `word`. Whether an open window is to be told: it is news, or asked once.
+    pub fn take(&mut self, word: &WindowWord) -> bool {
+        match word {
+            WindowWord::Call(_) => true,
+            WindowWord::OwnFrame(own) => std::mem::replace(&mut self.own_frame, *own) != *own,
+        }
+    }
+
+    /// What a window that opens has to be told: whatever differs from a window of which
+    /// nothing was said.
+    pub fn told(&self) -> Vec<WindowWord> {
+        let mut told = Vec::new();
+        if self.own_frame.is_some() {
+            told.push(WindowWord::OwnFrame(self.own_frame));
+        }
+        told
+    }
 }
 
 /// What an app asks of its window, as its own title bar, menu or edges let the user.
@@ -108,7 +149,32 @@ pub(crate) fn to_wire(task_id: i32, word: WindowWord) -> Body {
             wire.call = kind as i32;
             Body::CallWindow(wire)
         }
+        WindowWord::OwnFrame(own) => {
+            let at = own.and_then(|own| own.maximize);
+            let button = at.unwrap_or_default();
+            Body::SetOwnFrame(types::SetOwnFrame {
+                task_id,
+                own: own.is_some(),
+                has_maximize: at.is_some(),
+                left: button.left,
+                top: button.top,
+                right: button.right,
+                bottom: button.bottom,
+            })
+        }
     }
+}
+
+/// The frame the channel said the app draws.
+pub(crate) fn own_frame_from_wire(wire: &types::SetOwnFrame) -> WindowWord {
+    WindowWord::OwnFrame(wire.own.then(|| OwnFrame {
+        maximize: wire.has_maximize.then_some(Bounds {
+            left: wire.left,
+            top: wire.top,
+            right: wire.right,
+            bottom: wire.bottom,
+        }),
+    }))
 }
 
 /// The call the channel carried; `None` for one this side does not know.
@@ -160,6 +226,40 @@ mod tests {
             assert_eq!(call_from_wire(&wire), Some(WindowWord::Call(call)));
         }
         assert_eq!(call_from_wire(&types::CallWindow::default()), None);
+    }
+
+    #[test]
+    fn l_fr4_the_frame_an_app_draws_is_kept_for_its_next_window() {
+        let button = Bounds {
+            left: 700,
+            top: 0,
+            right: 746,
+            bottom: 32,
+        };
+        let frames = [
+            None,
+            Some(OwnFrame { maximize: None }),
+            Some(OwnFrame {
+                maximize: Some(button),
+            }),
+        ];
+        for own in frames {
+            let Body::SetOwnFrame(wire) = to_wire(3, WindowWord::OwnFrame(own)) else {
+                panic!("a frame goes as a frame");
+            };
+            assert_eq!(own_frame_from_wire(&wire), WindowWord::OwnFrame(own));
+        }
+        let mut words = TaskWords::default();
+        // Nothing is said of a window whose guest says nothing.
+        assert!(words.told().is_empty());
+        assert!(!words.take(&WindowWord::OwnFrame(None)));
+        let own = WindowWord::OwnFrame(frames[2]);
+        assert!(words.take(&own));
+        assert!(!words.take(&own));
+        assert_eq!(words.told(), vec![own]);
+        // A call is asked each time, and never of a window that opens later.
+        assert!(words.take(&WindowWord::Call(WindowCall::Move)));
+        assert_eq!(words.told().len(), 1);
     }
 
     #[test]

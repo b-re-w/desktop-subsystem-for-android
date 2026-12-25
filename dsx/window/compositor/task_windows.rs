@@ -508,7 +508,7 @@ fn open_at(task: &Task, (width, height): (u32, u32)) -> WindowChange {
 
 /// A task's size in the guest, and the largest client area its window may have.
 use super::window_sizing::TaskSize;
-use crate::window_words::WindowWord;
+use crate::window_words::{TaskWords, WindowWord};
 
 /// What a window that opened on a monitor does: the client size it takes, the requests for
 /// its task, and what else it must hear.
@@ -666,6 +666,8 @@ pub struct TaskWindows<A, P> {
     cursors: BTreeMap<i32, crate::ime::ImeCursor>,
     /// The tasks a view of whose app holds pointer capture, as the guest last said.
     captures: BTreeSet<i32>,
+    /// What the guest last said of each window beyond its task ([`Self::word`]).
+    words: BTreeMap<i32, TaskWords>,
     /// The title bar band each window last reported, in its pixels, with the scale its
     /// caption inset was given to the task at: given again at a window's new scale, since the
     /// task has it in its own pixels. With them, whether the band was last given as none,
@@ -768,6 +770,7 @@ impl<A: HostedApp, P> Default for TaskWindows<A, P> {
             told_aspects: BTreeMap::new(),
             cursors: BTreeMap::new(),
             captures: BTreeSet::new(),
+            words: BTreeMap::new(),
             bands: BTreeMap::new(),
             notes: Vec::new(),
             key_answers: Vec::new(),
@@ -1475,6 +1478,13 @@ impl<A: HostedApp, P> TaskWindows<A, P> {
             match change {
                 WindowChange::Open { task_id, .. } => {
                     self.frame_requests.opened(*task_id);
+                    let words = self.words.get(task_id).map(TaskWords::told);
+                    tracked.extend(words.unwrap_or_default().into_iter().map(|word| {
+                        WindowChange::Word {
+                            task_id: *task_id,
+                            word,
+                        }
+                    }));
                     if self.captures.contains(task_id) {
                         tracked.push(WindowChange::PointerCapture {
                             task_id: *task_id,
@@ -1574,6 +1584,7 @@ impl<A: HostedApp, P> TaskWindows<A, P> {
                 self.displays.remove(task_id);
                 self.cursors.remove(task_id);
                 self.captures.remove(task_id);
+                self.words.remove(task_id);
                 match self.overlays.remove(task_id) {
                     Some(overlay) if overlay.window => {
                         vec![WindowChange::Close { task_id: *task_id }]
@@ -1747,6 +1758,7 @@ impl<A: HostedApp, P> TaskWindows<A, P> {
                 self.told_aspects.remove(task_id);
                 self.cursors.remove(task_id);
                 self.captures.remove(task_id);
+                self.words.remove(task_id);
                 self.bands.remove(task_id);
                 self.told_full_screen.remove(task_id);
                 self.returns.remove(task_id);
@@ -1909,8 +1921,13 @@ impl<A: HostedApp, P> TaskWindows<A, P> {
     }
 
     /// The task's app said `word` of its window: it goes to the window, if the task has one.
+    /// What stays so is told again to a window of the task that opens later.
     pub fn word(&mut self, task_id: i32, word: WindowWord) -> Vec<WindowChange> {
-        if self.has_window(task_id) {
+        if !self.tasks.contains_key(&task_id) && !self.overlays.contains_key(&task_id) {
+            return Vec::new();
+        }
+        let tells = self.words.entry(task_id).or_default().take(&word);
+        if tells && self.has_window(task_id) {
             vec![WindowChange::Word { task_id, word }]
         } else {
             Vec::new()
@@ -2744,6 +2761,7 @@ impl<A: HostedApp, P> TaskWindows<A, P> {
         self.told_aspects.clear();
         self.cursors.clear();
         self.captures.clear();
+        self.words.clear();
         self.bands.clear();
         self.told_full_screen.clear();
         self.returns.clear();
@@ -2786,6 +2804,7 @@ impl<A: HostedApp, P> TaskWindows<A, P> {
         self.told_aspects
             .retain(|task_id, _| present.contains(task_id));
         self.cursors.retain(|task_id, _| present.contains(task_id));
+        self.words.retain(|task_id, _| present.contains(task_id));
         // A new watch says again which tasks hold pointer capture, right after its tasks: until
         // it does, no window holds the pointer for one.
         let released: Vec<i32> = std::mem::take(&mut self.captures)

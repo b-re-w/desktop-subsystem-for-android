@@ -1297,6 +1297,26 @@ impl CaptionLayout {
     }
 }
 
+/// What the point (`x`, `y`) of the client area is in a window whose app draws the whole of it:
+/// the edge at the top the window is sized by, as in every window (`layout`), the app's maximise
+/// button at `maximize`, which the desktop is told of, and otherwise the app's.
+pub fn own_frame_hit(
+    layout: &CaptionLayout,
+    maximize: Option<Bounds>,
+    x: i32,
+    y: i32,
+) -> CaptionHit {
+    let on_button =
+        maximize.is_some_and(|at| x >= at.left && x < at.right && y >= at.top && y < at.bottom);
+    if on_button && y >= layout.resize_border.min(1) as i32 {
+        return CaptionHit::Button(CaptionButton::Maximize);
+    }
+    match layout.hit(x, y) {
+        edge @ (CaptionHit::Top | CaptionHit::TopLeft | CaptionHit::TopRight) => edge,
+        _ => CaptionHit::Client,
+    }
+}
+
 /// `length` at 100%, at `dpi`, rounded to the nearest pixel.
 pub fn scaled(length: u32, dpi: u32) -> u32 {
     let dpi = if dpi == 0 { 96 } else { dpi };
@@ -2743,6 +2763,27 @@ mod tests {
             CaptionHit::Button(CaptionButton::Minimize)
         );
         assert_eq!(layout.hit(661, 20), CaptionHit::Caption);
+    }
+
+    #[test]
+    fn l_fr4_a_window_its_app_draws_keeps_its_top_edge_and_the_apps_maximize_button() {
+        let layout = CaptionLayout::new(800, 32, 96, 8);
+        let button = Bounds {
+            left: 700,
+            top: 0,
+            right: 746,
+            bottom: 40,
+        };
+        let hit = |x, y| own_frame_hit(&layout, Some(button), x, y);
+        assert_eq!(hit(2, 2), CaptionHit::TopLeft);
+        assert_eq!(hit(400, 7), CaptionHit::Top);
+        assert_eq!(hit(400, 8), CaptionHit::Client, "the app's title bar");
+        assert_eq!(hit(720, 0), CaptionHit::Top, "one row, as over any buttons");
+        assert_eq!(hit(720, 1), CaptionHit::Button(CaptionButton::Maximize));
+        assert_eq!(hit(720, 39), CaptionHit::Button(CaptionButton::Maximize));
+        // Where the host would have its own buttons there are none.
+        assert_eq!(hit(790, 16), CaptionHit::Client);
+        assert_eq!(own_frame_hit(&layout, None, 720, 16), CaptionHit::Client);
     }
 
     #[test]

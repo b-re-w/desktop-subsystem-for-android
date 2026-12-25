@@ -1927,6 +1927,10 @@ pub fn to_host_from_wire(body: &Body) -> Option<ToHost> {
             task_id: set.task_id,
             color: set.color,
         },
+        Body::SetOwnFrame(set) => ToHost::Word {
+            task_id: set.task_id,
+            word: window_words::own_frame_from_wire(&set),
+        },
         Body::CallWindow(call) => ToHost::Word {
             task_id: call.task_id,
             word: window_words::call_from_wire(&call)?,

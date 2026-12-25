@@ -1456,6 +1456,33 @@ mod tests {
         (windows, notes)
     }
 
+    #[test]
+    fn l_fr4_a_window_that_opens_is_told_the_frame_its_app_draws() {
+        use dsx_window::window_words::{OwnFrame, WindowCall, WindowWord};
+        let own = WindowWord::OwnFrame(Some(OwnFrame::default()));
+        let word = |word: &WindowWord| WindowChange::Word {
+            task_id: 1,
+            word: word.clone(),
+        };
+        let mut windows = TaskWindows::new();
+        assert!(windows.word(1, own.clone()).is_empty(), "no such task yet");
+        let opened = windows.apply(&updated(1, "Clock"));
+        assert!(!opened
+            .iter()
+            .any(|c| matches!(c, WindowChange::Word { .. })));
+        assert_eq!(windows.word(1, own.clone()), vec![word(&own)]);
+        assert!(windows.word(1, own.clone()).is_empty(), "said already");
+        let call = WindowWord::Call(WindowCall::Minimize);
+        assert_eq!(windows.word(1, call.clone()), vec![word(&call)]);
+        // Its window program crashed: the new window hears the frame, not the call.
+        let again = windows.reopen(1);
+        let words: Vec<_> = again
+            .iter()
+            .filter(|change| matches!(change, WindowChange::Word { .. }))
+            .collect();
+        assert_eq!(words, vec![&word(&own)]);
+    }
+
     fn asks_for_density(requests: &[TaskRequest]) -> bool {
         requests
             .iter()

@@ -904,12 +904,34 @@ pub struct CallWindow {
     #[prost(int32, tag = "8")]
     pub y: i32,
 }
+/// Window manager to window host: whether the task's app draws the whole of its window, title bar
+/// and buttons (`own`). The window host then draws no title bar over it and keeps the edges the
+/// window is sized by. Sent when it changes, and after ShowWindow for a window that has it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SetOwnFrame {
+    #[prost(int32, tag = "1")]
+    pub task_id: i32,
+    #[prost(bool, tag = "2")]
+    pub own: bool,
+    /// Where the app has its maximise button in the client area, in its pixels, when it said so:
+    /// the desktop offers its window layouts there, as over any window's maximise button.
+    #[prost(bool, tag = "3")]
+    pub has_maximize: bool,
+    #[prost(int32, tag = "4")]
+    pub left: i32,
+    #[prost(int32, tag = "5")]
+    pub top: i32,
+    #[prost(int32, tag = "6")]
+    pub right: i32,
+    #[prost(int32, tag = "7")]
+    pub bottom: i32,
+}
 /// The one message type on the wire. Each frame carries exactly one.
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct Envelope {
     #[prost(
         oneof = "envelope::Body",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 30, 31, 32, 33, 34, 35, 36, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 30, 31, 32, 33, 34, 35, 36, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81"
     )]
     pub body: ::core::option::Option<envelope::Body>,
 }
@@ -1011,6 +1033,8 @@ pub mod envelope {
         WindowPlaced(super::WindowPlaced),
         #[prost(message, tag = "80")]
         CallWindow(super::CallWindow),
+        #[prost(message, tag = "81")]
+        SetOwnFrame(super::SetOwnFrame),
     }
 }
 /// The protocol version. CURRENT goes up when the meaning of existing messages changes.

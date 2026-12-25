@@ -811,6 +811,21 @@ message CallWindow {
   int32 y = 8;
 }
 
+// Window manager to window host: whether the task's app draws the whole of its window, title bar
+// and buttons (`own`). The window host then draws no title bar over it and keeps the edges the
+// window is sized by. Sent when it changes, and after ShowWindow for a window that has it.
+message SetOwnFrame {
+  int32 task_id = 1;
+  bool own = 2;
+  // Where the app has its maximise button in the client area, in its pixels, when it said so:
+  // the desktop offers its window layouts there, as over any window's maximise button.
+  bool has_maximize = 3;
+  int32 left = 4;
+  int32 top = 5;
+  int32 right = 6;
+  int32 bottom = 7;
+}
+
 // The one message type on the wire. Each frame carries exactly one.
 message Envelope {
   oneof body {
@@ -861,5 +876,6 @@ message Envelope {
     WindowPresented window_presented = 78;
     WindowPlaced window_placed = 79;
     CallWindow call_window = 80;
+    SetOwnFrame set_own_frame = 81;
   }
 }

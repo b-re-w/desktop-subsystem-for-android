@@ -53,9 +53,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     PEN_MASK_TILT_X, PEN_MASK_TILT_Y, POINTER_INPUT_TYPE, PT_PEN, PT_TOUCH, SWP_NOACTIVATE,
     SWP_NOSIZE, SWP_NOZORDER, TOUCH_MASK_PRESSURE, WHEEL_DELTA, WM_CAPTURECHANGED, WM_INPUT,
     WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEFIRST, WM_MOUSEHWHEEL,
-    WM_MOUSELAST, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_NCMOUSEMOVE, WM_NCXBUTTONDBLCLK,
-    WM_POINTERCAPTURECHANGED, WM_POINTERDOWN, WM_POINTERLEAVE, WM_POINTERUP, WM_POINTERUPDATE,
-    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_XBUTTONDOWN, WM_XBUTTONUP, XBUTTON1, XBUTTON2,
+    WM_MOUSELAST, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN,
+    WM_NCLBUTTONUP, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_NCXBUTTONDBLCLK, WM_POINTERCAPTURECHANGED,
+    WM_POINTERDOWN, WM_POINTERLEAVE, WM_POINTERUP, WM_POINTERUPDATE, WM_RBUTTONDOWN, WM_RBUTTONUP,
+    WM_SETCURSOR, WM_XBUTTONDOWN, WM_XBUTTONUP, XBUTTON1, XBUTTON2,
 };
 
 use super::drag_source::DragStarter;
@@ -694,6 +695,42 @@ impl PointerWindow {
                 pointer_id: 0,
             },
         );
+    }
+
+    /// The mouse over a button the app draws in its own title bar, which the window answers as
+    /// its maximise button so the desktop offers its layouts there: the app sees and presses it
+    /// as any other part of its window. Whether `message` was the app's.
+    ///
+    /// # Safety
+    ///
+    /// `hwnd` is the window `message` is for, on this thread.
+    pub unsafe fn over_app_button(&self, hwnd: HWND, message: u32, lparam: LPARAM) -> bool {
+        let input = |make: &dyn Fn((f64, f64)) -> WindowInput| {
+            let (x, y) = message_point(lparam);
+            let mut point = POINT {
+                x: x as i32,
+                y: y as i32,
+            };
+            ScreenToClient(hwnd, &mut point);
+            self.deliver(hwnd, make((f64::from(point.x), f64::from(point.y))));
+        };
+        match message {
+            WM_NCMOUSEMOVE => input(&|position| WindowInput::MouseMove { position }),
+            // The press takes the mouse, so its release comes as the window's own.
+            WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK => input(&|position| WindowInput::MouseButton {
+                button: MouseButton::Left,
+                down: true,
+                position,
+            }),
+            WM_NCLBUTTONUP => input(&|position| WindowInput::MouseButton {
+                button: MouseButton::Left,
+                down: false,
+                position,
+            }),
+            WM_NCMOUSELEAVE => self.deliver(hwnd, WindowInput::MouseLeave),
+            _ => return false,
+        }
+        true
     }
 
     /// Whether a touch or pen contact is down on the window.
