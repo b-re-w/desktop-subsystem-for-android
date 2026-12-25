@@ -17,9 +17,11 @@
 //! the processor than the sleep and the wake it saves.
 //!
 //! Then this side works as well before it asks, longer than the other waits awake, as a guest's code
-//! and what its process does for it mostly do. The other side sleeps by then, and is woken as now; or
-//! it is handed the call, by one call of the host's that wakes it and sleeps; or each side hands over
-//! to the other so. What is said is what each way takes beside the work of both.
+//! and what its process does for it mostly do. The other side sleeps by then. The call goes through a
+//! channel, whose sides hand over to each other when that is less than to wait awake. Beside that the
+//! other side is handed the call with two events, by one call of the host's that wakes it and sleeps, and
+//! answers with a wake alone; or each side hands over to the other so. What is said is what each way
+//! takes beside the work of both.
 //!
 //! Last comes work that leaves for nothing, as this program's own code and in a compartment:
 //! integer steps, and reads of one word in each page of more and more memory. The difference is
@@ -44,7 +46,9 @@ mod windows {
     use super::ran::{cycles, cycles_a_nanosecond};
     use dsx_memory::Peer;
     use dsx_syscall::x86_64::{Reg, Value};
-    use dsx_syscall::{Access, Call, Channel, Compartment, Exit, Pages, Request, SyscallTrap};
+    use dsx_syscall::{
+        Access, Call, Channel, Compartment, Exit, Pages, Reply, Request, SyscallTrap,
+    };
     use std::io::Write;
     use std::os::windows::io::AsRawHandle;
     use std::process::{Command, Stdio};
@@ -124,7 +128,7 @@ mod windows {
             );
         }
         println!("ns a call beside the work, and on a processor for it:");
-        println!("  this side, the other      woken as now    handed the call     both hand over");
+        println!("  this side, the other    by the channel    handed the call     both hand over");
         for works in [(60, 0), (60, 10), (60, 30), (60, 60), (200, 30), (1000, 30)] {
             let ways = [
                 channel(Channel::SPIN, None, works),
@@ -409,9 +413,10 @@ mod windows {
         let spin = Duration::from_micros(spin.parse().expect("a number"));
         // SAFETY: the process that made the channel gave this one the handles, for it alone.
         let channel = unsafe { Channel::open(handles, spin) }.expect("the channel");
-        while let Some(Request::Syscall(call)) = channel.next() {
+        let mut asked = channel.next();
+        while let Some(Request::Syscall(call)) = asked {
             work(call.arguments[0]);
-            channel.answer(cycles());
+            asked = channel.reply_and_next(Reply::Return(cycles()));
         }
     }
 

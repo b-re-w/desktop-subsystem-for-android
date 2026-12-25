@@ -1202,3 +1202,41 @@ fn fr48_a_stop_asked_of_a_thread_that_waits_in_the_kernel_is_not_lost() {
     channel.reply(Reply::Exit(0));
     assert_eq!(guest.wait().unwrap().code(), Some(0));
 }
+
+/// The kernel's side hands the thread its answer and sleeps with the same call. An interrupt stops the
+/// thread all the same, whether it comes while that call is made, or while the code runs.
+#[test]
+fn nfr4_an_interrupt_reaches_a_thread_that_was_handed_its_answer() {
+    if !hypervisor() {
+        return;
+    }
+    // jmp to itself
+    let code = [0xEB, 0xFE];
+    let pool = Arc::new(Pool::create(8 * PAGE).unwrap());
+    pool.commit(0, 3 * PAGE).unwrap();
+    pool.write(2 * PAGE, &code).unwrap();
+    let guest = Guest::start(Path::new(HOST), &pool, 0, 2, &Asked::default()).unwrap();
+    let channel = guest.channel.clone();
+    let place = started(channel.next());
+    assert!(guest
+        .changes
+        .push(map(CODE_AT, 2 * PAGE, Access::READ_EXECUTE)));
+    let mut reply = Reply::SetFrame(entry());
+    for round in 0..200u64 {
+        // Each stop comes a little later than the one before.
+        let stopped = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let from = std::time::Instant::now();
+                while from.elapsed().as_micros() < u128::from(round) {
+                    std::hint::spin_loop();
+                }
+                guest.stop(place);
+            });
+            let next = std::mem::replace(&mut reply, Reply::Resume);
+            channel.reply_and_next(next)
+        });
+        assert_eq!(stopped, Some(Request::Stopped));
+    }
+    channel.reply(Reply::Exit(0));
+    assert_eq!(guest.wait().unwrap().code(), Some(0));
+}

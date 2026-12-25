@@ -753,10 +753,6 @@ impl Drop for Made {
 
 impl<P: Process> Thread<P> {
     /// What the thread left its code for. Of a breakpoint it met, all the host knows.
-    fn next(&self) -> Option<Request> {
-        self.channel.next().map(|request| self.met(request))
-    }
-
     fn met(&self, request: Request) -> Request {
         match (&self.debug, self.place) {
             (Some(words), Some(place)) => self.guest.met(place, words, request),
@@ -774,16 +770,16 @@ impl<P: Process> Thread<P> {
         said
     }
 
-    /// Why the thread left its code, as [`left`] tells it, from its next request. A request that
-    /// no code makes ends the process.
-    fn came_back(&mut self, registers: &mut Registers) -> Left {
+    /// Has the thread run on with `reply`, and says why it left its code, as [`left`] tells it, from its
+    /// next request. A request that no code makes ends the process.
+    fn runs(&mut self, reply: Reply, registers: &mut Registers) -> Left {
         let waits = noted(self.guest.host_id(), Wait::Code);
-        let request = self.next();
+        let request = (self.channel.reply_and_next(reply)).map(|request| self.met(request));
         drop(waits);
         self.left_with(request, registers)
     }
 
-    /// As [`Thread::came_back`], of a thread that was let go and asked: nothing is waited for.
+    /// As [`Thread::runs`], of a thread that was let go and asked: nothing is waited for.
     fn came_back_away(&mut self, registers: &mut Registers) -> Left {
         let request = self.said().map(|request| self.met(request));
         self.left_with(request, registers)
@@ -802,9 +798,11 @@ impl<P: Process> Thread<P> {
     /// when the thread is gone. One that says something else runs what is no host process of a
     /// guest any more, which ends it.
     fn ask<T>(&self, reply: Reply, take: impl FnOnce(&Request) -> Option<T>) -> Option<T> {
-        let (wait, asked) = (wait_of(&reply), reply.name());
-        self.channel.reply(reply);
-        self.answer(wait, asked, take)
+        let asked = reply.name();
+        let waits = noted(self.guest.host_id(), wait_of(&reply));
+        let said = self.channel.reply_and_next(reply);
+        drop(waits);
+        self.taken(asked, said?, take)
     }
 
     /// As [`Thread::ask`], when the thread was told `asked` already, to do what `wait` says.
@@ -1663,8 +1661,7 @@ impl<H: Host> Guests<H> {
             self.running().remove(&processor);
             return Left::Away;
         }
-        known.channel.reply(reply);
-        let why = known.came_back(registers);
+        let why = known.runs(reply, registers);
         self.running().remove(&processor);
         why
     }
