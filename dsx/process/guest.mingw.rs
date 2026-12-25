@@ -623,7 +623,7 @@ fn control_loop(starts: &Arc<Process>, control: &Channel) -> ! {
             }
             Some(Reply::Proxy(pipe)) => {
                 // SAFETY: as above.
-                proxy::answer(unsafe { names::open(pipe) });
+                proxy::answer(unsafe { names::open(pipe) }, proxy::Hand);
                 Ok(())
             }
             Some(Reply::Files(pipe)) => {

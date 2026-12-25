@@ -11,7 +11,7 @@ use crate::pieces::Pieces;
 use crate::priority::Level;
 use crate::tie::Tie;
 use crate::Start;
-use dsx_kernel::links::PipeEnd;
+use dsx_kernel::links::{Fetch, Fetched, PipeEnd};
 use dsx_memory::file::Held;
 use dsx_memory::{Changes, Peer, Pool, PAGE, VIEW};
 use dsx_syscall::channel::Names;
@@ -763,12 +763,10 @@ impl crate::guests::Process for Guest {
         Ok((Guest::names(self, datagrams)?.into_raw_handle() as usize).into())
     }
 
-    fn proxy(&self) -> Result<PipeEnd> {
-        Ok((Guest::proxy(self)?.into_raw_handle() as usize).into())
-    }
-
-    fn fetch(&self, handle: usize) -> Result<usize> {
-        Guest::fetch(self, handle)
+    fn proxy(self: Arc<Self>) -> Result<(PipeEnd, Fetch)> {
+        let pipe = Guest::proxy(&self)?.into_raw_handle() as usize;
+        let fetch = Box::new(move |socket| Guest::fetch(&self, socket).map(Fetched::Own));
+        Ok((pipe.into(), fetch))
     }
 }
 

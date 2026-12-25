@@ -6,8 +6,8 @@
 //!   are at fixed numbers when it starts ([`start_line`]). Those that come later go over the
 //!   sockets: the files the kernel's changes name over the files' socket, which the process reads
 //!   when it applies them, and the rest (a new thread's channel, the pipes of names or of a
-//!   proxy, a socket
-//!   that a thread of the process made, behind that thread's place) over the handing socket.
+//!   proxy, a socket that a thread of the process made, behind that thread's place, or one of the
+//!   way that a proxy's request goes, behind that request's number) over the handing socket.
 //! - Memory entries are Mach ports, which the process is answered with when it meets the kernel's
 //!   process ([`dsx_memory::Peer::meet`]): the pool's entries, and the one for its own pages.
 
@@ -21,10 +21,11 @@ pub use crate::names::Ends;
 use crate::priority::Level;
 use crate::tie::Tie;
 use crate::Start;
-use dsx_kernel::links::{hear, Hearing, PipeEnd};
+use dsx_kernel::links::{hear, Fetch, Fetched, Hearing, PipeEnd};
 use dsx_memory::{Changes, Peer, Pool};
 use dsx_syscall::channel::Names;
 use dsx_syscall::{Channel, Reply, Request, Stops};
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{Error, Result, Write};
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
@@ -250,9 +251,9 @@ pub(crate) fn send(socket: RawFd, bytes: &[u8], fd: Option<RawFd>) -> Result<()>
 }
 
 /// As [`send`], and waits until there is room.
-pub(crate) fn send_all(socket: RawFd, bytes: &[u8], fd: RawFd) -> Result<()> {
+pub(crate) fn send_all(socket: RawFd, bytes: &[u8], fd: Option<RawFd>) -> Result<()> {
     loop {
-        match send_as(socket, bytes, Some(fd), 0) {
+        match send_as(socket, bytes, fd, 0) {
             Err(broken) if broken.kind() == std::io::ErrorKind::Interrupted => {}
             sent => return sent,
         }
@@ -374,11 +375,10 @@ struct FileNumbers {
     sent: u64,
 }
 
-/// The sockets that the process's threads hand over, each behind the place of the thread that was
-/// asked for it. Nothing here waits for the process.
+/// The sockets that the process hands over, each behind the place of the thread that was asked for
+/// it or the number of a proxy's request. Nothing here waits for the process.
 struct Hands {
     line: Arc<Line>,
-    /// The threads that are asked for one, by their places, with what came of each.
     asked: Mutex<Asks>,
     /// What nobody wants and the process may still have ([`Hands::leave`]). Whatever is here is let
     /// go of once the process ended.
@@ -386,13 +386,38 @@ struct Hands {
     child: Arc<Mutex<Child>>,
 }
 
-type Asks = BTreeMap<u32, Option<Theirs>>;
+#[derive(Default)]
+struct Asks {
+    /// The threads that are asked for one, by their places, with what came of each.
+    threads: BTreeMap<u32, Option<Theirs>>,
+    /// The requests to a proxy whose one message is not used yet, by their numbers.
+    ways: BTreeMap<u32, Hand>,
+    /// The number the last request had.
+    last: u32,
+}
+
+/// The bit that the numbers of requests have and no thread's place does.
+const REQUEST: u32 = 1 << 31;
+
+/// How many sockets that nobody wants a process may still have ([`Hands::left`]). One that does as it
+/// is asked has them for moments, for a request or a thread that ended meanwhile. Each is a
+/// descriptor of this process's.
+const KEEPS_MOST: usize = 256;
+
+/// The one message of a request to a proxy.
+enum Hand {
+    Waits,
+    /// What it had, which is none where the process found no way.
+    Came(Option<Theirs>),
+    /// It is let go of as it comes: the guest's program is gone.
+    Unwanted,
+}
 
 impl Hands {
     /// The thread at `place` is to hand one over.
     fn expect(&self, place: u32) {
         // Two threads that say they are at one place.
-        if let Some(came) = locked(&self.asked).insert(place, None) {
+        if let Some(came) = locked(&self.asked).threads.insert(place, None) {
             self.refuse(came);
         }
     }
@@ -417,9 +442,45 @@ impl Hands {
     fn take_in(&self, asked: &mut Asks) {
         self.leave(None);
         while let Some((from, mut sent)) = Theirs::receive(self.line.as_raw_fd()) {
-            match from.and_then(|from| asked.get_mut(&from)) {
-                Some(came) if came.is_none() && sent.len() == 1 => *came = sent.pop(),
+            let Some(from) = from else {
+                return self.refuse(sent);
+            };
+            if from & REQUEST == 0 {
+                match asked.threads.get_mut(&from) {
+                    Some(came) if came.is_none() && sent.len() == 1 => *came = sent.pop(),
+                    _ => return self.refuse(sent),
+                }
+                continue;
+            }
+            match asked.ways.get_mut(&from) {
+                Some(way @ Hand::Waits) if sent.len() <= 1 => *way = Hand::Came(sent.pop()),
+                Some(Hand::Unwanted) if sent.len() <= 1 => {
+                    asked.ways.remove(&from);
+                    self.leave(sent);
+                }
                 _ => return self.refuse(sent),
+            }
+        }
+    }
+
+    /// The process is asked for the way of a request.
+    fn wants(self: &Arc<Self>) -> Wanted {
+        let mut asked = locked(&self.asked);
+        // What came for those that nobody wants is let go of no later than here, so what the
+        // process sends has room.
+        self.take_in(&mut asked);
+        if locked(&self.left).len() > KEEPS_MOST {
+            super::end(&self.child);
+        }
+        loop {
+            asked.last = asked.last.wrapping_add(1) | REQUEST;
+            let number = asked.last;
+            if let Entry::Vacant(free) = asked.ways.entry(number) {
+                free.insert(Hand::Waits);
+                return Wanted {
+                    hands: self.clone(),
+                    number,
+                };
             }
         }
     }
@@ -429,7 +490,59 @@ impl Hands {
         let mut asked = locked(&self.asked);
         self.take_in(&mut asked);
         // The thread still has its own, until it hears the answer.
-        self.leave(asked.remove(&place).flatten());
+        self.leave(asked.threads.remove(&place).flatten());
+    }
+}
+
+/// The socket of a request to a proxy. Dropped, it is not wanted, whether it came yet or not.
+struct Wanted {
+    hands: Arc<Hands>,
+    number: u32,
+}
+
+impl Wanted {
+    /// The process says that it handed over the socket it calls `number`.
+    fn came(&self, number: usize) -> Result<()> {
+        let mut asked = locked(&self.hands.asked);
+        self.hands.take_in(&mut asked);
+        let came = matches!(asked.ways.get(&self.number), Some(Hand::Came(Some(_))));
+        if came && number == self.number as usize {
+            return Ok(());
+        }
+        self.hands.refuse(None);
+        Err(Error::other("the guest process handed over no socket"))
+    }
+
+    /// The descriptor, once the process says that it let go of its own.
+    fn alone(self) -> Result<OwnedFd> {
+        let came = locked(&self.hands.asked).ways.remove(&self.number);
+        let shared = match came {
+            Some(Hand::Came(Some(socket))) => match socket.alone() {
+                Ok(socket) => return Ok(socket),
+                Err(shared) => Some(shared),
+            },
+            _ => None,
+        };
+        self.hands.refuse(shared);
+        Err(Error::other(
+            "the guest process kept a socket that is to be the kernel's alone",
+        ))
+    }
+}
+
+impl Drop for Wanted {
+    fn drop(&mut self) {
+        let mut asked = locked(&self.hands.asked);
+        self.hands.take_in(&mut asked);
+        match asked.ways.get_mut(&self.number) {
+            Some(way @ Hand::Waits) => *way = Hand::Unwanted,
+            Some(Hand::Came(_)) => {
+                if let Some(Hand::Came(came)) = asked.ways.remove(&self.number) {
+                    self.hands.leave(came);
+                }
+            }
+            _ => {}
+        }
     }
 }
 
@@ -695,14 +808,21 @@ impl Guest {
         Ok(ours)
     }
 
-    /// Has the process find the way for the requests to a proxy, and returns the kernel's end of
-    /// the pipe they go over.
-    pub fn proxy(&self) -> Result<Ends> {
+    /// Has the process find the way for a request to a proxy, and returns the kernel's end of the
+    /// pipe it goes over, and what has the socket found be the kernel's alone.
+    pub fn proxy(&self) -> Result<(PipeEnd, Fetch)> {
         let (ours, theirs) = crate::names::pair()?;
-        if !self.hand_and_ask(&theirs.numbers(), Reply::Proxy(0)) {
+        let wanted = self.hands.wants();
+        if !self.hand_and_ask(&theirs.numbers(), Reply::Proxy(wanted.number as usize)) {
             return Err(std::io::ErrorKind::BrokenPipe.into());
         }
-        Ok(ours)
+        let fetch = Box::new(move |socket| {
+            wanted.came(socket)?;
+            Ok(Fetched::Shared(Box::new(move || {
+                Ok(wanted.alone()?.into_raw_fd() as usize)
+            })))
+        });
+        Ok((end_of(ours), fetch))
     }
 
     /// Waits for the process to end and returns how it ended.
@@ -799,10 +919,10 @@ impl crate::guests::Process for Guest {
         }
         let mut asked = locked(&hands.asked);
         hands.take_in(&mut asked);
-        if !closed && matches!(asked.get(&place), Some(Some(_))) {
+        if !closed && matches!(asked.threads.get(&place), Some(Some(_))) {
             return Ok(Handing::Shared);
         }
-        let shared = match asked.remove(&place).flatten().map(Theirs::alone) {
+        let shared = match (asked.threads.remove(&place).flatten()).map(Theirs::alone) {
             Some(Ok(socket)) => return Ok(Handing::Made(socket.into_raw_fd() as usize)),
             shared => shared.and_then(std::result::Result::err),
         };
@@ -821,8 +941,8 @@ impl crate::guests::Process for Guest {
         Guest::names(self, datagrams).map(end_of)
     }
 
-    fn proxy(&self) -> Result<PipeEnd> {
-        Guest::proxy(self).map(end_of)
+    fn proxy(self: Arc<Self>) -> Result<(PipeEnd, Fetch)> {
+        Guest::proxy(&self)
     }
 }
 

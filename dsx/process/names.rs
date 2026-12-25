@@ -13,11 +13,11 @@
 #[cfg_attr(target_os = "macos", path = "names.macos.rs")]
 mod host;
 
-#[cfg(target_os = "macos")]
-pub(crate) use host::one_way;
 pub(crate) use host::pair;
 #[cfg(target_os = "macos")]
 pub use host::Ends;
+#[cfg(target_os = "macos")]
+pub(crate) use host::{handed, one_way};
 #[cfg(not(target_os = "macos"))]
 pub(crate) use host::{open, value};
 

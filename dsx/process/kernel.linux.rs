@@ -24,7 +24,7 @@ use crate::guests::Handing;
 use crate::layout::{Layout, NO_SEQUENCES, PAGE};
 use crate::priority::Level;
 use crate::Start;
-use dsx_kernel::links::{hear, Hearing, PipeEnd};
+use dsx_kernel::links::{hear, Fetch, Fetched, Hearing, PipeEnd};
 use dsx_memory::{Peer, Pool, Room, FILE_NUMBERS};
 use dsx_syscall::channel::{Frame, Names, OWN_DESCRIPTOR};
 use dsx_syscall::pass::{Descriptors, DESCRIPTORS_LEN};
@@ -770,12 +770,10 @@ impl crate::guests::Process for Guest {
         Ok((Guest::names(self, datagrams)?.into_raw_fd() as usize).into())
     }
 
-    fn proxy(&self) -> Result<PipeEnd> {
-        Ok((Guest::proxy(self)?.into_raw_fd() as usize).into())
-    }
-
-    fn fetch(&self, handle: usize) -> Result<usize> {
-        self.peer.fetch(handle)
+    fn proxy(self: Arc<Self>) -> Result<(PipeEnd, Fetch)> {
+        let pipe = Guest::proxy(&self)?.into_raw_fd() as usize;
+        let fetch = Box::new(move |socket| self.peer.fetch(socket).map(Fetched::Own));
+        Ok((pipe.into(), fetch))
     }
 
     fn place_host(&self, address: u64) {

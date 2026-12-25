@@ -1009,7 +1009,7 @@ fn run(start: Start) -> std::result::Result<Infallible, Failure> {
             }),
             Some(Reply::Proxy(_)) => threads.handed().map(|pipe| {
                 // SAFETY: as above.
-                crate::proxy::answer(unsafe { crate::names::open(pipe) })
+                crate::proxy::answer(unsafe { crate::names::open(pipe) }, crate::proxy::Hand)
             }),
             Some(Reply::Release(at)) => {
                 threads.release(at);

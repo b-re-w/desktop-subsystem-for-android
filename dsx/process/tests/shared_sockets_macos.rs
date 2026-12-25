@@ -71,9 +71,17 @@ enum Manner {
     Mute,
     /// It hands it over, and says nothing when it is to close its own.
     MuteLater,
+    /// It finds the ways of a proxy's requests as it is written to.
+    Finds,
+    /// It says that it let go of the socket of a way, and has it still.
+    KeepsWay,
+    /// It says nothing when it is to let go of the first one's.
+    MuteWay,
+    /// It hands the first one's over once nobody wants it any more.
+    LateWay,
 }
 
-const MANNERS: [Manner; 10] = [
+const MANNERS: [Manner; 14] = [
     Manner::Honest,
     Manner::Lingers,
     Manner::Keeps,
@@ -84,6 +92,10 @@ const MANNERS: [Manner; 10] = [
     Manner::Misplaces,
     Manner::Mute,
     Manner::MuteLater,
+    Manner::Finds,
+    Manner::KeepsWay,
+    Manner::MuteWay,
+    Manner::LateWay,
 ];
 
 /// The place that the guest process's one thread says it is at.
@@ -185,6 +197,52 @@ fn answers(closed: Sender<()>) {
     }
 }
 
+/// The control's thread of a guest process that finds ways. All but the first of them, and all of
+/// [`Manner::Finds`], as a guest process does.
+fn finds(manner: Manner) {
+    // SAFETY: the descriptor the process was started with for this.
+    let control = unsafe { Channel::open([CONTROL as usize, 0, 0], Channel::SPIN) }.unwrap();
+    let mut honest = manner == Manner::Finds;
+    while let Some(Reply::Proxy(number)) = control.request(Request::Spawned) {
+        if std::mem::replace(&mut honest, true) {
+            dsx_process::answer_handed(number).unwrap();
+        } else {
+            let reads = File::from(receive(HAND_SOCKET));
+            let writes = File::from(receive(HAND_SOCKET));
+            std::thread::spawn(move || finds_badly(manner, number, reads, writes));
+        }
+    }
+}
+
+fn finds_badly(manner: Manner, number: usize, mut reads: File, mut writes: File) {
+    if manner == Manner::LateWay {
+        // The end: nobody waits for the way any more.
+        reads.read_to_end(&mut Vec::new()).unwrap();
+    } else {
+        let mut length = [0; 4];
+        reads.read_exact(&mut length).unwrap();
+        let mut head = vec![0; u32::from_le_bytes(length) as usize];
+        reads.read_exact(&mut head).unwrap();
+    }
+    let to: SocketAddr = std::env::var(TO).unwrap().parse().unwrap();
+    let stream = TcpStream::connect(to).unwrap();
+    let behind = (number as u32).to_ne_bytes();
+    send_with(HAND_SOCKET, &behind, &[stream.as_raw_fd()]).unwrap();
+    if manner == Manner::LateWay {
+        return;
+    }
+    let length = (TOLD.len() as u32).to_le_bytes();
+    let said = [&(number as u64).to_le_bytes()[..], &length, TOLD].concat();
+    writes.write_all(&said).unwrap();
+    reads.read_exact(&mut [0]).unwrap();
+    if manner == Manner::KeepsWay {
+        drop((reads, writes));
+    }
+    loop {
+        std::thread::park();
+    }
+}
+
 /// Has the calls of `socket` wait, and its last close until the other side took everything.
 fn has_it_wait(socket: RawFd) {
     let long = libc::linger {
@@ -252,6 +310,16 @@ fn acts(manner: Manner) -> ! {
     let (closed, pipes) = mpsc::channel();
     if manner == Manner::Litters {
         std::thread::spawn(move || answers(closed));
+    }
+    if [
+        Manner::Finds,
+        Manner::KeepsWay,
+        Manner::MuteWay,
+        Manner::LateWay,
+    ]
+    .contains(&manner)
+    {
+        std::thread::spawn(move || finds(manner));
     }
     let mut request = Request::Start { place: PLACE };
     while let Some(reply) = channel.request(request) {
@@ -489,9 +557,8 @@ fn asks(guest: &Guest, program: &Program) {
     assert_eq!(program.receive(link, ANSWER.len()), ANSWER);
     program.links.close(link);
 
-    let proxy: PipeEnd = Process::proxy(guest).unwrap();
-    let nothing = Box::new(|_| Err(ErrorKind::Unsupported.into()));
-    let link = program.links.through(proxy, nothing).unwrap();
+    let (proxy, fetch) = guest.proxy().unwrap();
+    let link = program.links.through(proxy, fetch).unwrap();
     program.send(link, b"GET http://nowhere/ HTTP/1.1\r\n\r\n");
     assert_eq!(program.receive(link, TOLD.len()), TOLD);
     program.links.close(link);
@@ -515,6 +582,81 @@ fn takes_none() {
     );
     guest.channel.reply(Reply::End);
     assert!(guest.wait().unwrap().success());
+}
+
+/// Connections through the host's proxy, or past it as the host's settings say: the guest process
+/// finds the way, and the kernel's process has its socket once that let go of it.
+fn goes_through() {
+    const MADE: &[u8] = b"HTTP/1.1 200 Connection established\r\n\r\n";
+    let other = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let to = other.local_addr().unwrap();
+    std::env::set_var(TO, to.to_string());
+    let program = Program::new();
+    let asks = |guest: &Guest| {
+        let (pipe, fetch) = guest.proxy().unwrap();
+        let link = program.links.through(pipe, fetch).unwrap();
+        let head = format!("CONNECT {to} HTTP/1.1\r\nHost: {to}\r\n\r\nhello");
+        program.send(link, head.as_bytes());
+        link
+    };
+    // What goes over a connection whose way the guest process finds as it is written to.
+    let goes = |guest: &Guest, says_end: Duration| {
+        let link = asks(guest);
+        let mut ended = true;
+        assert_eq!(program.receive(link, MADE.len()), MADE);
+        // Those of the others come here too, and end with their processes or say nothing.
+        let mut there = loop {
+            let (mut there, _) = other.accept().unwrap();
+            there.set_read_timeout(Some(says_end)).unwrap();
+            let mut five = [0; 5];
+            match there.read_exact(&mut five) {
+                Ok(()) => {
+                    assert_eq!(&five, b"hello");
+                    break there;
+                }
+                Err(error) => ended &= error.kind() != ErrorKind::WouldBlock,
+            }
+        };
+        there.write_all(b"there").unwrap();
+        assert_eq!(program.receive(link, 5), b"there");
+        program.links.close(link);
+        ended
+    };
+    let soon = Duration::from_millis(500);
+    let ends = |guest: Guest| {
+        guest.channel.reply(Reply::End);
+        assert!(guest.wait().unwrap().success());
+    };
+
+    let finds = guest(Manner::Finds);
+    goes(&finds, soon);
+    // What nobody wants any more ends, whether the process has its socket already or not.
+    for _ in 0..20 {
+        program.links.close(asks(&finds));
+        assert!(goes(&finds, Duration::from_secs(20)), "one stays");
+    }
+    ends(finds);
+
+    let keeps = guest(Manner::KeepsWay);
+    let link = asks(&keeps);
+    assert_eq!(program.receive(link, TOLD.len() + 1), TOLD);
+    assert!(!keeps.wait().unwrap().success(), "it goes on");
+    program.links.close(link);
+
+    let mute = guest(Manner::MuteWay);
+    let waits = asks(&mute);
+    goes(&mute, soon);
+    assert_eq!(program.links.state(waits) & (BYTES | ENDED), 0);
+    program.links.close(waits);
+    goes(&mute, soon);
+    ends(mute);
+
+    let late = guest(Manner::LateWay);
+    program.links.close(asks(&late));
+    goes(&late, soon);
+    goes(&late, soon);
+    ends(late);
+    std::env::remove_var(TO);
 }
 
 /// Closes that would wait.
@@ -608,6 +750,7 @@ fn nfr5_a_guest_process_cannot_have_the_kernel_wait_on_a_socket_on_macos() {
     holds_its_own_task_alone();
     if std::env::var_os(INSIDE).is_none() {
         lets_go();
+        goes_through();
         in_the_sandbox();
     }
 }

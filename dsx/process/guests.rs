@@ -412,14 +412,9 @@ pub trait Process: Send + Sync + 'static {
         Err(std::io::ErrorKind::Unsupported.into())
     }
 
-    /// Has the process find the way for the requests to a proxy, and returns the kernel's end of
-    /// the pipe they go over ([`Spaces::proxy`]).
-    fn proxy(&self) -> std::io::Result<PipeEnd> {
-        Err(std::io::ErrorKind::Unsupported.into())
-    }
-
-    /// A handle of the kernel's process to what the process has as `handle`.
-    fn fetch(&self, _handle: usize) -> std::io::Result<usize> {
+    /// Has the process find the way for a request to a proxy, and returns the kernel's end of the
+    /// pipe it goes over, and what has the socket found be the kernel's ([`Spaces::proxy`]).
+    fn proxy(self: Arc<Self>) -> std::io::Result<(PipeEnd, Fetch)> {
         Err(std::io::ErrorKind::Unsupported.into())
     }
 
@@ -2672,9 +2667,7 @@ impl<H: Host> Spaces for Guests<H> {
         let space = space.and_then(|space| self.space(space)).ok_or(gone)?;
         // The thread may be one that runs now, so it is not asked.
         let guest = locked(&space).guest.clone().ok_or(gone)?;
-        let pipe = guest.proxy()?;
-        let fetch = Box::new(move |socket| guest.fetch(socket));
-        Ok((pipe, fetch))
+        guest.proxy()
     }
 
     unsafe fn own_bytes(&self, at: u64, bytes: *mut u8, len: u64, write: bool) -> bool {

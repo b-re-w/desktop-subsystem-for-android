@@ -1,7 +1,9 @@
 //! A connection that leaves the computer, over a socket of the host's.
 #![cfg(windows)]
 
-use dsx_kernel::links::{KeepAlive, Links, Setting, BROKEN, BYTES, ENDED, MADE, SPACE};
+use dsx_kernel::links::{
+    Fetch, Fetched, KeepAlive, Links, Setting, BROKEN, BYTES, ENDED, MADE, SPACE,
+};
 use std::io::{Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::mpsc::{channel, Receiver};
@@ -623,8 +625,20 @@ mod through {
         }
     }
 
+    /// The program is this one, whose sockets are the kernel's own already.
+    fn own() -> Fetch {
+        Box::new(|socket| Ok(Fetched::Own(socket)))
+    }
+
     /// Reads the request's beginning, and says the socket and what the guest's program is told.
     fn answer(program: &mut File, socket: u64, told: &[u8]) -> Vec<u8> {
+        let head = says(program, socket, told);
+        // The kernel's side lets go of the pipe once it has the socket.
+        assert_eq!(program.read(&mut [0]).unwrap_or(0), 0);
+        head
+    }
+
+    fn says(program: &mut File, socket: u64, told: &[u8]) -> Vec<u8> {
         let mut length = [0; 4];
         program.read_exact(&mut length).unwrap();
         let mut head = vec![0; u32::from_le_bytes(length) as usize];
@@ -632,8 +646,6 @@ mod through {
         let length = (told.len() as u32).to_le_bytes();
         let said = [&socket.to_le_bytes()[..], &length, told].concat();
         program.write_all(&said).unwrap();
-        // The kernel's side lets go of the pipe once it has the socket.
-        assert_eq!(program.read(&mut [0]).unwrap_or(0), 0);
         head
     }
 
@@ -643,7 +655,7 @@ mod through {
         let other = TcpListener::bind("127.0.0.1:0").unwrap();
         let to = other.local_addr().unwrap();
         let (pipe, mut program) = pipe("found");
-        let link = (guest.links).through(pipe, Box::new(Ok)).unwrap();
+        let link = (guest.links).through(pipe, own()).unwrap();
         assert_eq!(guest.wait(link, MADE | ENDED) & (MADE | ENDED), MADE);
         let told = b"HTTP/1.1 200 Connection established\r\n\r\n";
         let host = std::thread::spawn(move || {
@@ -668,11 +680,46 @@ mod through {
         guest.links.close(link);
     }
 
+    /// A socket that the program has too: it hears that it is to let go, and the kernel does nothing
+    /// with the socket before it did.
+    #[test]
+    fn nfr5_a_socket_of_the_way_is_used_once_the_program_let_go_of_it() {
+        let guest = Guest::new();
+        let other = TcpListener::bind("127.0.0.1:0").unwrap();
+        let to = other.local_addr().unwrap();
+        let (pipe, mut program) = pipe("shared");
+        let (let_go, lets_go) = std::sync::mpsc::channel();
+        let fetch: Fetch = Box::new(move |socket| {
+            Ok(Fetched::Shared(Box::new(move || {
+                lets_go.try_recv().map_err(std::io::Error::other)?;
+                Ok(socket)
+            })))
+        });
+        let link = guest.links.through(pipe, fetch).unwrap();
+        let told = b"HTTP/1.1 200 Connection established\r\n\r\n";
+        let host = std::thread::spawn(move || {
+            let socket = TcpStream::connect(to).unwrap().into_raw_socket();
+            says(&mut program, socket, told);
+            assert_eq!(program.read(&mut [0]).unwrap(), 1);
+            let_go.send(()).unwrap();
+            drop(program);
+        });
+        guest.send(link, &[HEAD, b"hello"].concat());
+        assert_eq!(guest.receive(link, told.len()), told);
+        host.join().unwrap();
+        let (mut there, _) = other.accept().unwrap();
+        there.set_read_timeout(Some(SOON)).unwrap();
+        let mut five = [0; 5];
+        there.read_exact(&mut five).unwrap();
+        assert_eq!(&five, b"hello");
+        guest.links.close(link);
+    }
+
     #[test]
     fn fr28_where_the_host_finds_no_way_the_program_is_told_why_and_the_connection_ends() {
         let guest = Guest::new();
         let (pipe, mut program) = pipe("none");
-        let link = (guest.links).through(pipe, Box::new(Ok)).unwrap();
+        let link = (guest.links).through(pipe, own()).unwrap();
         let told = b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n";
         let host = std::thread::spawn(move || answer(&mut program, 0, told));
         guest.send(link, HEAD);
@@ -686,7 +733,7 @@ mod through {
     fn fr28_a_program_that_goes_before_the_way_is_found_holds_up_nobody() {
         let guest = Guest::new();
         let (pipe, mut program) = pipe("gone");
-        let link = (guest.links).through(pipe, Box::new(Ok)).unwrap();
+        let link = (guest.links).through(pipe, own()).unwrap();
         guest.send(link, &HEAD[..10]);
         guest.links.close(link);
         // The host's program sees the end of the pipe.
