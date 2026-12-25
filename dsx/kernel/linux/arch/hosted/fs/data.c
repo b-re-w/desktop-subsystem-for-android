@@ -117,6 +117,7 @@
 #include "given.h"
 #include "grow.h"
 #include "left.h"
+#include "locked.h"
 #include "order.h"
 #include "room.h"
 #include "taken.h"
@@ -175,6 +176,8 @@ struct data_fs {
 	/* What has the host's disk have a file before ext4's has what is said of it, and how many it had so. */
 	struct order *order;
 	atomic_long_t ordered;
+	/* What is let go of as a key goes. */
+	struct locked locked;
 	/* How large the host's disk was as the ext4 last grew to it, and what grows it. */
 	unsigned long volume;
 	struct work_struct grow_work;
@@ -343,6 +346,12 @@ static int data_has_tree(struct dentry *dentry, struct inode *lower)
 	pr_err_ratelimited("hosted_data: where the fs-verity tree of the file %lu is cannot be read, so the file is left alone: %d\n",
 			   lower->i_ino, got);
 	return got;
+}
+
+/* This file system's inode for ext4's `lower`, held, or NULL when it has none. */
+static struct inode *data_over(struct super_block *sb, struct inode *lower)
+{
+	return ilookup5(sb, lower->i_ino, data_test, lower);
 }
 
 /* This file system's inode for ext4's at `lower`, held. */
@@ -2780,7 +2789,8 @@ static long data_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		down_read(&sb->s_umount);
 		synced = sync_filesystem(sb);
 		up_read(&sb->s_umount);
-		break;
+		err = locked_remove(&FS(sb)->locked, sb, lower, cmd, arg);
+		return err ?: synced;
 	}
 	switch (cmd) {
 	case FS_IOC_ENABLE_VERITY:
@@ -2794,8 +2804,6 @@ static long data_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	case FS_IOC_GET_ENCRYPTION_POLICY_EX:
 	case FS_IOC_GET_ENCRYPTION_PWSALT:
 	case FS_IOC_ADD_ENCRYPTION_KEY:
-	case FS_IOC_REMOVE_ENCRYPTION_KEY:
-	case FS_IOC_REMOVE_ENCRYPTION_KEY_ALL_USERS:
 	case FS_IOC_GET_ENCRYPTION_KEY_STATUS:
 	case FS_IOC_GET_ENCRYPTION_NONCE:
 	case FS_IOC_GETVERSION:
@@ -2804,7 +2812,7 @@ static long data_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 			return -ENOTTY;
 		err = lower->f_op->unlocked_ioctl(lower, cmd, arg);
 		data_copy_attr(file_inode(file));
-		return err ?: synced;
+		return err;
 	}
 	return -ENOTTY;
 }
@@ -3966,6 +3974,17 @@ static int data_write_inode(struct inode *inode, struct writeback_control *wbc)
 	return err;
 }
 
+/*
+ * Whether an inode that nobody uses any more is let go of now. As ext4's own (fscrypt_drop_inode()), one whose
+ * key is gone is, with the pages that the file has here. One with something to be written stays until it is.
+ */
+static int data_drop_inode(struct inode *inode)
+{
+	if (inode_generic_drop(inode))
+		return 1;
+	return !(inode->i_state & I_DIRTY_ALL) && locked_drops(&FS(inode->i_sb)->locked, DI(inode)->lower);
+}
+
 static void data_evict_inode(struct inode *inode)
 {
 	struct data_inode *di = DI(inode);
@@ -4247,6 +4266,7 @@ static const struct super_operations data_super_ops = {
 	.alloc_inode	= data_alloc_inode,
 	.free_inode	= data_free_inode,
 	.write_inode	= data_write_inode,
+	.drop_inode	= data_drop_inode,
 	.evict_inode	= data_evict_inode,
 	.sync_fs	= data_sync_fs,
 	.put_super	= data_put_super,
@@ -4542,6 +4562,7 @@ static int data_init_context(struct fs_context *fc)
 	INIT_WORK(&fs->release_work, data_release_work);
 	INIT_WORK(&fs->grow_work, data_grow_work);
 	fs->as_one = -1;
+	locked_begin(&fs->locked, data_over);
 	given_begin(&fs->given);
 	fc->s_fs_info = fs;
 	fc->ops = &data_context_operations;

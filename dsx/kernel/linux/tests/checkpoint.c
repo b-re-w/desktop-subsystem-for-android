@@ -61,6 +61,7 @@ typedef unsigned int half;
 #define EBUSY 16
 #define EINVAL 22
 #define ENOSPC 28
+#define ENOKEY 126
 #define DISK 0060600
 #define DEVICE 0020600
 #define DATA_DISK 0x10302	/* 259:2 */
@@ -86,7 +87,7 @@ enum { READ = 0, WRITE = 1, CLOSE = 3, LSEEK = 8, MMAP = 9, MUNMAP = 11, IOCTL =
        PWRITE = 18, MSYNC = 26, FSYNC = 74, FTRUNCATE = 77, FSTAT = 5, SYNC = 162, MOUNT = 165, UMOUNT = 166,
        EXIT_ALL = 231, OPENAT = 257, MKDIRAT = 258, MKNODAT = 259, UNLINKAT = 263, FALLOCATE = 285,
        RENAMEAT = 316, STATFS = 137, CLONE = 56, WAIT = 61, KILL = 62, SETRESUID = 117, CLOCK_GETTIME = 228,
-       YIELD = 24, PIPE = 293 };
+       YIELD = 24, PIPE = 293, GETDENTS = 217 };
 
 static long call(long number, long a, long b, long c, long d, long e, long f)
 {
@@ -116,7 +117,7 @@ enum { MKNODAT = 33, MKDIRAT = 34, UNLINKAT = 35, IOCTL = 29, UMOUNT = 39, MOUNT
        FALLOCATE = 47, OPENAT = 56, CLOSE = 57, LSEEK = 62, READ = 63, WRITE = 64, PREAD = 67,
        PWRITE = 68, SYNC = 81, FSYNC = 82, FSTAT = 80, EXIT_ALL = 94, MUNMAP = 215, MMAP = 222, MSYNC = 227,
        RENAMEAT = 276, STATFS = 43, CLONE = 220, WAIT = 260, KILL = 129,
-       SETRESUID = 147, CLOCK_GETTIME = 113, YIELD = 124, PIPE = 59 };
+       SETRESUID = 147, CLOCK_GETTIME = 113, YIELD = 124, PIPE = 59, GETDENTS = 61 };
 
 static long call(long number, long a, long b, long c, long d, long e, long f)
 {
@@ -1662,6 +1663,149 @@ static void run_no_room(void)
 	say("init: what found no room on the host's volume was written once there was some\n");
 }
 
+/* -------- files whose key goes -------- */
+
+/* A folder with a key of its own, and a file in it. */
+#define LOCKED "/data/cp-locked"
+#define LOCKED_FILE "/data/cp-locked/file"
+#define ADD_KEY 0xc0506617	/* FS_IOC_ADD_ENCRYPTION_KEY */
+#define REMOVE_KEY 0xc0406618	/* FS_IOC_REMOVE_ENCRYPTION_KEY */
+#define SET_POLICY 0x800c6613	/* FS_IOC_SET_ENCRYPTION_POLICY */
+#define ONLY_FOLDERS 0x200	/* AT_REMOVEDIR */
+#define FILES_BUSY 1		/* FSCRYPT_KEY_REMOVAL_STATUS_FLAG_FILES_BUSY */
+
+/* How the kernel names a key: by what it makes of its bytes, 16 of the 32 here. */
+struct key_name {
+	half kind, unused;
+	char identifier[32];
+};
+
+/* The folder, open, after its key was added. */
+static long unlock(struct key_name *name)
+{
+	static const char raw[65] = "the key of a folder that is locked while a file of it is mapped.";
+	struct { struct key_name name; half length, more[9]; char raw[64]; } key;
+	long folder = MUST(open_file(LOCKED, 0));
+
+	memset(&key, 0, sizeof(key));
+	key.name.kind = 2;
+	key.length = 64;
+	memcpy(key.raw, raw, 64);
+	MUST(call(IOCTL, folder, ADD_KEY, (long)&key, 0, 0, 0));
+	memcpy(name, &key.name, sizeof(*name));
+	return folder;
+}
+
+/* Makes the folder and its key, and leaves the folder open. */
+static long make_locked(struct key_name *name)
+{
+	struct { unsigned char of[8]; char identifier[16]; } policy = { { 2, 1, 4 }, { 0 } };
+	long folder;
+
+	MUST(call(MKDIRAT, AT_CWD, (long)LOCKED, 0700, 0, 0, 0));
+	folder = unlock(name);
+	memcpy(policy.identifier, name->identifier, sizeof(policy.identifier));
+	MUST(call(IOCTL, folder, SET_POLICY, (long)&policy, 0, 0, 0));
+	return folder;
+}
+
+/* Removes the key, asked for on the folder /data as Android does. What the kernel says is in `status`. */
+static long lock(const struct key_name *name, half *status)
+{
+	struct { struct key_name name; half status, unused[5]; } gone;
+	long data = MUST(open_file("/data", 0)), answer;
+
+	memset(&gone, 0, sizeof(gone));
+	memcpy(&gone.name, name, sizeof(*name));
+	answer = call(IOCTL, data, REMOVE_KEY, (long)&gone, 0, 0, 0);
+	close_file(data);
+	*status = gone.status;
+	return answer;
+}
+
+#define OTHER_FILE LOCKED "/other"
+#define INNER LOCKED "/inner"
+#define INNER_FILE INNER "/file"
+
+/*
+ * What the folder of the key has while it is locked: names that are not the files' own, and no file that can
+ * be opened by one.
+ */
+static void check_encoded(void)
+{
+	long folder = MUST(open_file(LOCKED, 0)), got, at;
+	word names = 0;
+
+	while ((got = MUST(call(GETDENTS, folder, (long)bytes, 4 * PAGE, 0, 0, 0))) > 0)
+		for (at = 0; at < got; at += *(unsigned short *)(bytes + at + 16)) {
+			const char *name = bytes + at + 19;
+			char path[300] = LOCKED "/";
+			word length = 0;
+
+			if (name[0] == '.')
+				continue;
+			for (; name[length]; length++)
+				path[sizeof(LOCKED) + length] = name[length];
+			/* Sixteen bytes of cipher at least, in letters. */
+			CHECK(length > 20);
+			if (bytes[at + 18] == 8)	/* a regular file */
+				CHECK(open_file(path, 0) == -ENOKEY);
+			names++;
+		}
+	CHECK(names == 3);
+	close_file(folder);
+	CHECK(open_file(LOCKED_FILE, 0) == -ENOENT);
+}
+
+/*
+ * fr51_files_are_locked_as_their_key_goes: files that were read and that nobody has open any more are locked
+ * when the call that removes the key returns, and it says that none is in use. One that somebody has open
+ * stays readable to them, and the call says so. Once it is closed, the next call ends it.
+ */
+static void run_locked(void)
+{
+	struct key_name name;
+	long folder = make_locked(&name), file;
+	half status;
+	char *pages;
+
+	make_old(LOCKED_FILE);
+	make_old(OTHER_FILE);
+	MUST(call(MKDIRAT, AT_CWD, (long)INNER, 0700, 0, 0, 0));
+	make_old(INNER_FILE);
+	close_file(folder);
+	file = MUST(open_file(LOCKED_FILE, READ_WRITE));
+	pages = map_file(file, OLD_SIZE);
+	memset(pages, CHANGED, OLD_SIZE);
+	CHECK(all_changed(file, 0));
+
+	CHECK(lock(&name, &status) == 0 && status == FILES_BUSY);
+	CHECK(all_changed(file, 0) && pages[PAGE] == CHANGED);
+	CHECK(open_file(OTHER_FILE, 0) == -ENOKEY);
+	MUST(call(MUNMAP, (long)pages, OLD_SIZE, 0, 0, 0, 0));
+	close_file(file);
+	CHECK(lock(&name, &status) == 0 && status == 0);
+	check_encoded();
+	CHECK(lock(&name, &status) == -ENOKEY);
+
+	close_file(unlock(&name));
+	CHECK(is_changed(LOCKED_FILE, OLD_SIZE));
+	close_file(MUST(open_file(OTHER_FILE, 0)));
+	close_file(MUST(open_file(INNER_FILE, 0)));
+	/* As a user's storage is locked: everything was used, and nothing is any more. */
+	CHECK(lock(&name, &status) == 0 && status == 0);
+	check_encoded();
+
+	close_file(unlock(&name));
+	MUST(remove(LOCKED_FILE));
+	MUST(remove(OTHER_FILE));
+	MUST(remove(INNER_FILE));
+	MUST(call(UNLINKAT, AT_CWD, (long)INNER, ONLY_FOLDERS, 0, 0, 0));
+	MUST(call(UNLINKAT, AT_CWD, (long)LOCKED, ONLY_FOLDERS, 0, 0, 0));
+	CHECK(lock(&name, &status) == 0 && status == 0);
+	say("init: files of /data were locked as their key was removed\n");
+}
+
 /* -------- what the kernel still had as the host ended it -------- */
 
 /*
@@ -1726,53 +1870,18 @@ static void leave_cleared(void)
 	close_file(file);
 }
 
-/* A file in a folder with a key of its own, which is written in memory just before the key goes. */
-#define LOCKED "/data/cp-locked"
-#define LOCKED_FILE "/data/cp-locked/file"
-#define ADD_KEY 0xc0506617	/* FS_IOC_ADD_ENCRYPTION_KEY */
-#define REMOVE_KEY 0xc0406618	/* FS_IOC_REMOVE_ENCRYPTION_KEY */
-#define SET_POLICY 0x800c6613	/* FS_IOC_SET_ENCRYPTION_POLICY */
-#define ONLY_FOLDERS 0x200	/* AT_REMOVEDIR */
-
-/* How the kernel names a key: by what it makes of its bytes, 16 of the 32 here. */
-struct key_name {
-	half kind, unused;
-	char identifier[32];
-};
-
-/* The folder, open, after its key was added. */
-static long unlock(struct key_name *name)
-{
-	static const char raw[65] = "the key of a folder that is locked while a file of it is mapped.";
-	struct { struct key_name name; half length, more[9]; char raw[64]; } key;
-	long folder = MUST(open_file(LOCKED, 0));
-
-	memset(&key, 0, sizeof(key));
-	key.name.kind = 2;
-	key.length = 64;
-	memcpy(key.raw, raw, 64);
-	MUST(call(IOCTL, folder, ADD_KEY, (long)&key, 0, 0, 0));
-	memcpy(name, &key.name, sizeof(*name));
-	return folder;
-}
-
+/* The file is written in memory just before the key goes. */
 static void leave_locked(void)
 {
-	struct { unsigned char of[8]; char identifier[16]; } policy = { { 2, 1, 4 }, { 0 } };
-	struct { struct key_name name; half status, unused[5]; } gone;
 	struct key_name name;
-	long folder, file;
+	half status;
+	long file;
 
-	MUST(call(MKDIRAT, AT_CWD, (long)LOCKED, 0700, 0, 0, 0));
-	folder = unlock(&name);
-	memcpy(policy.identifier, name.identifier, sizeof(policy.identifier));
-	MUST(call(IOCTL, folder, SET_POLICY, (long)&policy, 0, 0, 0));
+	make_locked(&name);
 	make_old(LOCKED_FILE);
 	file = MUST(open_file(LOCKED_FILE, READ_WRITE));
 	memset(map_file(file, OLD_SIZE), CHANGED, OLD_SIZE);
-	memset(&gone, 0, sizeof(gone));
-	memcpy(&gone.name, &name, sizeof(name));
-	MUST(call(IOCTL, folder, REMOVE_KEY, (long)&gone, 0, 0, 0));
+	MUST(lock(&name, &status));
 }
 
 /* fr51_what_was_written_before_a_key_goes_is_there_when_it_is_added_again */
@@ -1864,6 +1973,7 @@ void begin(word *start)
 	run_rewrites();
 	run_renames();
 	run_no_room();
+	run_locked();
 	MUST(call(MKNODAT, AT_CWD, (long)"/cp-disk", DISK, DATA_DISK, 0, 0));
 	MUST(call(MKNODAT, AT_CWD, (long)"/cp-control", DEVICE, DM_CONTROL, 0, 0));
 	MUST(call(MKDIRAT, AT_CWD, (long)"/cp-sys", 0755, 0, 0, 0));
