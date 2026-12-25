@@ -133,7 +133,6 @@ class AgentApplication : Application() {
                 HandlerThread("dsa-accessibility-focus", Process.THREAD_PRIORITY_DISPLAY).apply { start() }.looper,
             ),
             diagnostics = AndroidDiagnostics(this),
-            wifi = AndroidWifi(this),
             deviceNetwork = AndroidDeviceNetwork(this, mainLooper),
             privateDns = AndroidPrivateDns(this),
             dragCatcher = dragCatcher,
