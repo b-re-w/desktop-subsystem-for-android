@@ -4,7 +4,8 @@
 //! thing: [`Receiver::closer`], which wakes the thread waiting in [`Receiver::recv`] at once.
 //! A stream to a client waits on such a queue for what to send while another thread waits on
 //! the connection for what the client sends; when the client goes away, that thread ends the
-//! wait with the closer, so nothing has to wake on a timer to notice.
+//! wait with the closer, so nothing has to wake on a timer to notice. [`Receiver::waker`] ends
+//! one wait of a reader that has something else to look at, and leaves the queue as it is.
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -69,6 +70,7 @@ pub fn channel<T>() -> (Sender<T>, Receiver<T>) {
             items: VecDeque::new(),
             senders: 1,
             closed: false,
+            woken: false,
             bells: Vec::new(),
         }),
         changed: Condvar::new(),
@@ -95,6 +97,8 @@ struct State<T> {
     /// Set by the receiver's closer or when it is dropped: what is queued is dropped, every
     /// wait ends and every later send fails.
     closed: bool,
+    /// Set by the receiver's waker until a [`Receiver::recv_or_woken`] returns for it.
+    woken: bool,
     /// Rung on every item and when the last sender goes ([`Receiver::ring`]).
     bells: Vec<Bell>,
 }
@@ -212,6 +216,61 @@ impl<T> Receiver<T> {
             Some(deadline) => self.wait(Some(deadline)),
             None => self.wait(None),
         }
+    }
+
+    /// Waits at most `timeout` for the next item or for [`Receiver::waker`]: `None` when that
+    /// was called, now or since the last wait, or the time ran out.
+    pub fn recv_or_woken(&self, timeout: Duration) -> Result<Option<T>, RecvError> {
+        let deadline = Instant::now().checked_add(timeout);
+        let mut state = self.shared.lock();
+        loop {
+            if state.closed {
+                return Err(RecvError);
+            }
+            if let Some(item) = state.items.pop_front() {
+                return Ok(Some(item));
+            }
+            if state.senders == 0 {
+                return Err(RecvError);
+            }
+            if std::mem::take(&mut state.woken) {
+                return Ok(None);
+            }
+            state = match deadline {
+                None => self
+                    .shared
+                    .changed
+                    .wait(state)
+                    .unwrap_or_else(|e| e.into_inner()),
+                Some(deadline) => {
+                    let left = deadline.saturating_duration_since(Instant::now());
+                    if left.is_zero() {
+                        return Ok(None);
+                    }
+                    self.shared
+                        .changed
+                        .wait_timeout(state, left)
+                        .unwrap_or_else(|e| e.into_inner())
+                        .0
+                }
+            };
+        }
+    }
+
+    /// What ends one [`Receiver::recv_or_woken`] from another thread: the one waiting now, or
+    /// the next. It keeps neither the queue nor its reader: once the receiver is gone, it does
+    /// nothing.
+    pub fn waker(&self) -> Arc<dyn Fn() + Send + Sync>
+    where
+        T: Send + 'static,
+    {
+        let shared = Arc::downgrade(&self.shared);
+        Arc::new(move || {
+            if let Some(shared) = shared.upgrade() {
+                shared.lock().woken = true;
+                shared.changed.notify_all();
+            }
+        })
     }
 
     /// The next item if there is one now.
@@ -489,6 +548,39 @@ mod tests {
         assert_eq!(rx.recv(), Ok(1));
         assert_eq!(rx.try_recv(), Ok(2));
         assert_eq!(rx.recv(), Err(RecvError));
+    }
+
+    #[test]
+    fn nfr3_a_waker_ends_one_wait_and_leaves_the_queue_open() {
+        let (tx, rx) = channel::<u32>();
+        let wake = rx.waker();
+        // Called before the wait, it ends the next one, once.
+        wake();
+        assert_eq!(rx.recv_or_woken(Duration::from_secs(60)), Ok(None));
+        assert_eq!(rx.recv_or_woken(Duration::ZERO), Ok(None));
+        let waiter = thread::spawn(move || {
+            let started = Instant::now();
+            let woken = rx.recv_or_woken(Duration::from_secs(60));
+            (woken, started.elapsed(), rx)
+        });
+        thread::sleep(Duration::from_millis(50));
+        wake();
+        let (woken, waited, rx) = waiter.join().unwrap();
+        assert_eq!(woken, Ok(None));
+        assert!(
+            waited < Duration::from_secs(30),
+            "it was woken, not timed out"
+        );
+        // An item comes first, and the end of the senders ends the wait.
+        wake();
+        tx.send(5).unwrap();
+        assert_eq!(rx.recv_or_woken(Duration::from_secs(60)), Ok(Some(5)));
+        assert_eq!(rx.recv_or_woken(Duration::from_secs(60)), Ok(None));
+        drop(tx);
+        assert_eq!(rx.recv_or_woken(Duration::from_secs(60)), Err(RecvError));
+        // The waker does not keep a queue whose reader is gone.
+        drop(rx);
+        wake();
     }
 
     #[test]
