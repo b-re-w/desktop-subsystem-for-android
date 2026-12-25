@@ -973,6 +973,60 @@ static void check_neighbours(void)
 }
 
 /*
+ * Once a child of a fork has ended, the pages it had with its maker are the maker's alone again. The
+ * maker writes to one, and may write to those around it. What a next child has stays as it was.
+ */
+#define ALONE 128
+static void check_alone(void)
+{
+	char *pages = map(ALONE, READ_WRITE);
+	half pipe[2], status = 0;
+	word at, asked;
+	char byte = 0;
+	long child;
+
+	for (at = 0; at < ALONE; at++)
+		*(volatile word *)(pages + at * PAGE) = at + 1;
+	child = must(call(CLONE, SIGCHLD, 0, 0, 0, 0, 0), "fork");
+	if (!child)
+		leave(ANSWER);
+	must(call(WAIT4, child, (long)&status, 0, 0, 0, 0), "wait4");
+	asked = faults();
+	for (at = 0; at < ALONE; at++)
+		*(volatile word *)(pages + at * PAGE) = at + 1000;
+	asked = faults() - asked;
+	/* Another processor may still hold the last of the new ones, up to 31. */
+	if (asked > ALONE / 2) {
+		put("cost: pages asked for:");
+		put_number(asked, 6);
+		say();
+		must(-1, "a page that is a process's alone again did not bring those around it");
+	}
+
+	must(call(PIPE, (long)pipe, 0, 0, 0, 0, 0), "pipe2");
+	child = must(call(CLONE, SIGCHLD, 0, 0, 0, 0, 0), "fork");
+	if (!child) {
+		must(call(READ, pipe[0], (long)&byte, 1, 0, 0, 0), "a byte of the maker's");
+		for (at = 0; at < ALONE; at++)
+			if (*(volatile word *)(pages + at * PAGE) != at + 1000)
+				leave(1);
+		leave(ANSWER);
+	}
+	/* While both have them, one that is written brings none. */
+	for (at = 0; at < ALONE; at += 3)
+		*(volatile word *)(pages + at * PAGE) = 1;
+	must(call(WRITE, pipe[1], (long)&byte, 1, 0, 0, 0), "a byte for the child");
+	must(call(WAIT4, child, (long)&status, 0, 0, 0, 0), "wait4");
+	ends_with(status, ANSWER << 8, "a child whose maker wrote to pages of both");
+	for (at = 0; at < ALONE; at++)
+		if (*(volatile word *)(pages + at * PAGE) != (at % 3 ? at + 1000 : 1))
+			must(-1, "a page that was a process's alone again lost what it held");
+	call(CLOSE, pipe[0], 0, 0, 0, 0, 0);
+	call(CLOSE, pipe[1], 0, 0, 0, 0, 0);
+	must(call(MUNMAP, (long)pages, ALONE * PAGE, 0, 0, 0, 0), "munmap");
+}
+
+/*
  * A message of some pages, which the kernel copies in one go, is the same at the other end, whether
  * its pages were there or not, and one that a child has too keeps for the child what it held. With a
  * page gone in the middle the call fails, and the bytes before that page are there.
@@ -2067,6 +2121,7 @@ void begin(word *start)
 	time_after_fork(512 / part);
 	check_shared();
 	check_neighbours();
+	check_alone();
 	check_copies();
 	check_short_runs();
 	/* The kernel's first program made this one, or a shell did. */

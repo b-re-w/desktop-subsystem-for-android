@@ -36,6 +36,8 @@ bool hosted_page_attached(struct mm_struct *mm, unsigned long address, unsigned 
  * itself already, and hears of it again only with others.
  */
 void hosted_space_around(struct vm_area_struct *vma, unsigned long address, bool told);
+/* The process wrote to the page at `address`, and may write to those around it that are its alone. */
+void hosted_space_alone(struct vm_area_struct *vma, unsigned long address);
 
 /*
  * The task entered pages of a file in the tables of `mm` that the host was not told of yet

@@ -16,11 +16,15 @@
 #include <linux/mm_types.h>
 #include <linux/pagemap.h>
 #include <linux/pgtable.h>
+#include <linux/rmap.h>
 #include <linux/sched.h>
 #include <linux/sched/mm.h>
+#include <linux/ksm.h>
 #include <linux/slab.h>
 #include <linux/spinlock.h>
 #include <linux/string.h>
+#include <linux/swap.h>
+#include <linux/userfaultfd_k.h>
 #include <linux/vmstat.h>
 #include <linux/workqueue.h>
 
@@ -575,6 +579,73 @@ void hosted_space_around(struct vm_area_struct *vma, unsigned long address, bool
 	if (told && to - from == PAGE_SIZE)
 		return;
 	hosted_space_sync(mm, from, to);
+}
+
+/*
+ * A process that starts others writes to the pages it has when it forks once more after each child
+ * has ended: they are its alone again, with nothing to copy, and each came to the kernel as a fault of its
+ * own only to be told so. The process wrote to the page at `address` now, so those around it that are
+ * its alone too may be written as well. That is what do_wp_page() finds of each at its own fault. No
+ * page comes to be by it, and none that another process has, or that anybody else holds, is changed.
+ */
+void hosted_space_alone(struct vm_area_struct *vma, unsigned long address)
+{
+	unsigned long start = max(ALIGN_DOWN(address, AROUND), vma->vm_start);
+	unsigned long end = min(ALIGN_DOWN(address, AROUND) + AROUND, vma->vm_end);
+	unsigned long from = ULONG_MAX, to = 0, at;
+	struct mm_struct *mm = vma->vm_mm;
+	pmd_t *pmd = table_of(mm, address);
+	pte_t *first, *pte;
+	bool drained = false;
+	spinlock_t *lock;
+
+	/* Code goes the way that has the processor see what was written to it. */
+	if ((vma->vm_flags & (VM_WRITE | VM_SHARED | VM_EXEC)) != VM_WRITE || !vma->anon_vma)
+		return;
+	/* Somebody asks which pages the process writes. */
+	if (userfaultfd_wp(vma) ||
+	    (IS_ENABLED(CONFIG_MEM_SOFT_DIRTY) && !(vma->vm_flags & VM_SOFTDIRTY)))
+		return;
+	first = pmd ? pte_offset_map_lock(mm, pmd, start, &lock) : NULL;
+	if (!first)
+		return;
+	for (pte = first, at = start; at < end; at += PAGE_SIZE, pte++) {
+		pte_t entry = ptep_get(pte);
+		struct folio *folio;
+		struct page *page;
+
+		if (!(pte_val(entry) & _PAGE_PRESENT) || !pte_young(entry) || pte_write(entry))
+			continue;
+		page = vm_normal_page(vma, at, entry);
+		if (!page)
+			continue;
+		folio = page_folio(page);
+		if (!folio_test_anon(folio) || folio_test_ksm(folio) || folio_test_large(folio))
+			continue;
+		if (!PageAnonExclusive(page)) {
+			/* A new page is held until its processor puts it into the lists with others. */
+			if (!drained && folio_ref_count(folio) > 1 && !folio_test_lru(folio)) {
+				lru_add_drain();
+				drained = true;
+			}
+			if (folio_ref_count(folio) != 1 || !folio_trylock(folio))
+				continue;
+			/* As wp_can_reuse_anon_folio(): asked again with the lock. */
+			if (folio_ref_count(folio) == 1) {
+				folio_move_anon_rmap(folio, vma);
+				SetPageAnonExclusive(page);
+			}
+			folio_unlock(folio);
+			if (!PageAnonExclusive(page))
+				continue;
+		}
+		set_pte(pte, pte_mkwrite(pte_mkdirty(entry), vma));
+		from = min(from, at);
+		to = at + PAGE_SIZE;
+	}
+	pte_unmap_unlock(first, lock);
+	if (from < to)
+		hosted_space_sync(mm, from, to);
 }
 
 /*
