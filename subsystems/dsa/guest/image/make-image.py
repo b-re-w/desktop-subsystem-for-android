@@ -217,6 +217,20 @@ REMOVED_APEXES = [
     "com.android.hardware.security.secretkeeper",
 ]
 
+# The Wi-Fi HAL (vendor.wifi_hal_legacy), an example that has no radio. Android's Wi-Fi follows the
+# host's (service-wifi.jar of the framework build, WIFI_JAR) and its state machine returns before it
+# would start the HAL; Wi-Fi Aware and ranging, the other two that open it, are withdrawn features
+# (unavailable-features.xml). So nothing ever calls it, and it ran from boot to shutdown. An image
+# without that jar keeps it: the published Wi-Fi service waits for it at boot.
+#
+# The APEX also carries the HAL's declaration, which stays (WIFI_HAL_MANIFEST): Wi-Fi asks whether a
+# HAL is declared to tell what the device can do, and without one takes another path, through
+# wificond, and logs an error at each question.
+WIFI_HAL_APEXES = ["com.android.hardware.wifi"]
+WIFI_HAL_INSTANCE = ("aidl", "android.hardware.wifi", "IWifi", "default")
+WIFI_HAL_MANIFEST = "VENDOR/etc/vintf/manifest/dsa-wifi.xml"
+WIFI_HAL_MANIFEST_FS_CONFIG = "vendor/etc/vintf/manifest/dsa-wifi.xml 0 0 644 capabilities=0x0"
+
 # The virtual face and fingerprint HALs, installed as plain vendor files. They fake a sensor
 # no PC has, so Settings offered face and fingerprint unlock that nothing could complete,
 # and system_server started both HALs for it. With them go the features that make
@@ -560,8 +574,14 @@ REMOVED_INIT_SCRIPTS = ["VENDOR/etc/init/seriallogging.rc", "SYSTEM/etc/init/kcm
 # on (settings put global adb_enabled 1), and the framework then starts adbd, whatever the user's
 # developer mode is. The agent makes that setting follow developer mode, and nothing else sets it.
 ADB_SWITCHED_ON_AT_BOOT = ["SYSTEM_EXT/etc/init/set_adb.rc", "SYSTEM_EXT/bin/set_adb.sh"]
+# media.metrics: it gathers what the media libraries say of each playback and recording, to send
+# it to the device maker's statistics. Nothing in Android reads it back (an app's own playback
+# metrics come from its player object, not from here), and it ran from boot to shutdown. The media
+# libraries look for it only while MEDIA_METRICS_PROPS does not say it is off, so without it they
+# wait for nothing.
+MEDIA_METRICS_SERVICE = ["SYSTEM/etc/init/mediametrics.rc", "SYSTEM/bin/mediametrics"]
 REMOVED_SYSTEM_FILES = ["SYSTEM/etc/init/update_engine.rc", "SYSTEM/bin/update_engine",
-                        *ADB_SWITCHED_ON_AT_BOOT]
+                        *ADB_SWITCHED_ON_AT_BOOT, *MEDIA_METRICS_SERVICE]
 
 # Programs of the published build that ran from every boot to its end and that nothing in the
 # guest or on the host uses, by the Android release whose build has them:
@@ -921,6 +941,19 @@ SERVICE_PROPS = {
     "ro.config.isolated_compilation_enabled": "false",
 }
 
+# Tells the media libraries that no service takes their metrics (MEDIA_METRICS_SERVICE). Each reads
+# it before it looks for the service; without it every program that plays or records a sound would
+# wait for a service that never comes, for seconds each time.
+MEDIA_METRICS_PROPS = {
+    "persist.media.metrics.enabled": "0",
+}
+# The platform gives the property no type of its own, and then only its own programs may read it:
+# a vendor program with a media library would take it as not set, and wait. So it gets the type of
+# the settings every program may read.
+MEDIA_METRICS_PROPERTY_CONTEXTS = {
+    name: f"{name} u:object_r:exported_config_prop:s0 exact bool" for name in MEDIA_METRICS_PROPS
+}
+
 # What a first boot does for each app's code before Android has started. The published build has
 # it compile every app that has no odex yet (verify). In this image each app has one, made for its
 # dex, its shared libraries and this boot image, and the build fails when one is missing or made
@@ -1230,19 +1263,20 @@ OTHER_SLOT_IMAGE = "IMAGES/system_other.img"
 
 
 def removed_apexes(hwcomposer=False, power=False, gnss=False, sensors=False,
-                   camera=False):
+                   camera=False, host_wifi=False):
     """The vendor APEXes the guest must not have; Cuttlefish's composers too when DSA's
     composer replaces them, its power and health HALs when DSA's replace them, its GNSS HAL
-    when DSA's replaces it, its sensors HAL when DSA's replaces it, and its emulated cameras
-    when DSA's camera HAL lends the host's."""
+    when DSA's replaces it, its sensors HAL when DSA's replaces it, its emulated cameras
+    when DSA's camera HAL lends the host's, and the Wi-Fi HAL when Wi-Fi follows the host's."""
     return (REMOVED_APEXES + (CUTTLEFISH_COMPOSER_APEXES if hwcomposer else [])
             + (CUTTLEFISH_POWER_APEXES if power else [])
             + (CUTTLEFISH_GNSS_APEXES if gnss else [])
             + (CUTTLEFISH_SENSORS_APEXES if sensors else [])
-            + (CUTTLEFISH_CAMERA_APEXES if camera else []))
+            + (CUTTLEFISH_CAMERA_APEXES if camera else [])
+            + (WIFI_HAL_APEXES if host_wifi else []))
 
 
-def removed(name, hwcomposer=False, power=False, gnss=False, sensors=False, camera=False):
+def removed(name, hwcomposer=False, power=False, gnss=False, sensors=False, camera=False, host_wifi=False):
     """Whether a target_files member belongs to an app, a HAL or a service the guest must not have."""
     return (
         name.startswith(OTHER_SLOT_FOLDER)
@@ -1253,7 +1287,7 @@ def removed(name, hwcomposer=False, power=False, gnss=False, sensors=False, came
         or any(f"/{app}/" in name for app in REMOVED_APPS)
         or any(
             name in (f"VENDOR/apex/{apex}.apex", f"VENDOR/apex/{apex}.capex")
-            for apex in removed_apexes(hwcomposer, power, gnss, sensors, camera)
+            for apex in removed_apexes(hwcomposer, power, gnss, sensors, camera, host_wifi)
         )
         or (gnss and cuttlefish_gnss_file(name))
         or (sensors and cuttlefish_sensors_file(name))
@@ -1475,6 +1509,10 @@ def vendor_vintf_problems(names, read, cmdline):
         if binary in names and instance not in declared:
             problems.append(f"no vendor manifest declares {instance[1]}.{instance[2]}/{instance[3]}, so "
                             f"servicemanager refuses {binary.rsplit('/', 1)[-1]} and it exits")
+    # A build with a Wi-Fi HAL declares one in its APEX; the image that leaves the APEX out does.
+    if WIFI_HAL_MANIFEST in names and WIFI_HAL_INSTANCE not in declared:
+        problems.append(f"{WIFI_HAL_MANIFEST} does not declare the Wi-Fi HAL, so Android's Wi-Fi asks wificond "
+                        "what the device can do and logs an error at each question")
     return problems
 
 
@@ -3584,7 +3622,7 @@ def permission_controller_edits():
 # product one too for the key attestation property, which only init and a few system services
 # may set. adbd's listening address and the USB configuration are the system's to set too.
 VENDOR_FORBIDDEN_PROPS = {*USER_PROPS, *ADB_PROPS, "sys.use_memfd", *SERVICE_PROPS,
-                          *FIRST_BOOT_PROPS, *KEY_ATTESTATION_PROPS}
+                          *MEDIA_METRICS_PROPS, *FIRST_BOOT_PROPS, *KEY_ATTESTATION_PROPS}
 VENDOR_PROP_FILES = {"VENDOR/build.prop", "ODM/etc/build.prop"}
 
 # The build's own fingerprint is AOSP's, and it stays the same however often DSA's image
@@ -3741,7 +3779,7 @@ def edit_props(text, codec2=False, vendor=False, build_tag=None, product=False, 
     with the imports of the identity the user chose. With `network`, it is the vendor build.prop
     that chooses how the VM's network adapter reaches Android (NETWORK_PROPS)."""
     props_to_apply = {**USER_PROPS, **ADB_PROPS, **GRAPHICS_PROPS, **MEMORY_PROPS, **SERVICE_PROPS,
-                      **FIRST_BOOT_PROPS, **BOOT_ANIMATION_PROPS, **LOADER_PROPS, **FRP_PROPS,
+                      **MEDIA_METRICS_PROPS, **FIRST_BOOT_PROPS, **BOOT_ANIMATION_PROPS, **LOADER_PROPS, **FRP_PROPS,
                       **KEY_ATTESTATION_PROPS, **LOG_PROPS, **(CODEC2_PROPS if codec2 else {}), **(NETWORK_PROPS if network else {})}
     if vendor:
         props_to_apply = {k: v for k, v in props_to_apply.items() if k not in VENDOR_FORBIDDEN_PROPS}
@@ -7720,7 +7758,7 @@ def update_vendor_property_contexts(text):
     if not any(line.split()[:1] == [PRINT_DOCUMENTS_PROPERTY] for line in lines):
         lines.append(PRINT_DOCUMENTS_PROPERTY_CONTEXT)
     for name, context in {**GAPPS_COMPILE_PROPERTY_CONTEXTS, **APP_MEMORY_PROPERTY_CONTEXTS,
-                          **ADB_KEY_PROPERTY_CONTEXTS,
+                          **ADB_KEY_PROPERTY_CONTEXTS, **MEDIA_METRICS_PROPERTY_CONTEXTS,
                           NETWORK_PROGRAMS_PROPERTY: NETWORK_PROGRAMS_PROPERTY_CONTEXT}.items():
         if not any(line.split()[:1] == [name] for line in lines):
             lines.append(context)
@@ -8578,6 +8616,8 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
     has_camera = camera_payloads is not None
     # DSA's KeyMint, when the framework build has it, in place of the KeyMint APEX.
     has_keymint = framework is not None and framework_has_keymint(framework)
+    # Whether Android's Wi-Fi follows the host's, and so never opens a Wi-Fi HAL.
+    host_wifi = framework is not None and WIFI_JAR in framework
     build_tag = image_build_tag([
         graphics_payload, vulkan_payload, channeld_payload, agent_payload, hwcomposer_payload,
         overlay_payload, settings_overlay_payload, *design_payloads.values(),
@@ -8783,7 +8823,8 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
 
         # Every other variant of a module whose APEX goes: apexd would activate it instead.
         removed_variants = set(replaced_apex_variants(
-            names, zin.read, removed_apexes(has_hwcomposer, has_power, has_gnss, has_sensors, has_camera)))
+            names, zin.read,
+            removed_apexes(has_hwcomposer, has_power, has_gnss, has_sensors, has_camera, host_wifi)))
         removed_variant_stems = {apex_file_stem(name) for name in removed_variants}
         # What the published build compiled, for the apps the image keeps: compile_apps
         # compiles an app again once its dex no longer matches, and the checks hold the image
@@ -8791,7 +8832,7 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
         # ZipInfo and points it into the new archive, so a member read from zin after it is
         # copied would be looked for at the wrong place.
         prebuilt = {apk: entry for apk, entry in prebuilt_oat(names, zin.read).items()
-                    if not removed(apk, has_hwcomposer, has_power, has_gnss, has_sensors, has_camera)}
+                    if not removed(apk, has_hwcomposer, has_power, has_gnss, has_sensors, has_camera, host_wifi)}
         for info in zin.infolist():
             name = info.filename
             if name == SU_CLIENT_BINARY and su_payload is not None:
@@ -8801,7 +8842,7 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
                 continue
             if name == AOSP_XBIN_SU_BINARY and channeld_payload is not None:
                 continue
-            if (removed(name, has_hwcomposer, has_power, has_gnss, has_sensors, has_camera)
+            if (removed(name, has_hwcomposer, has_power, has_gnss, has_sensors, has_camera, host_wifi)
                     or name in removed_variants
                     or (default_apps_payloads is not None and replaced_by_default_apps(name))):
                 if name.endswith((".apk", ".apex", ".capex")):
@@ -8913,7 +8954,8 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
                     data = b"".join(
                         line + b"\n" for line in data.splitlines()
                         if not any(f'name="{a}.apex"' in line.decode()
-                                   for a in removed_apexes(has_hwcomposer, has_power, has_gnss, has_sensors, has_camera)
+                                   for a in removed_apexes(has_hwcomposer, has_power, has_gnss, has_sensors,
+                                                           has_camera, host_wifi)
                                    + sorted(removed_variant_stems))
                     )
                 elif name == "META/apkcerts.txt":
@@ -8991,6 +9033,8 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
                         if dxg_payloads is not None:
                             text = add_filesystem_config(text, dxg_vendor_fs_config(dxg_payloads))
                         text = add_filesystem_config(text, [VENDOR_UEVENTD_FS_CONFIG])
+                        if host_wifi:
+                            text = add_filesystem_config(text, [WIFI_HAL_MANIFEST_FS_CONFIG])
                         if otatools is not None and channeld_payload is not None:
                             text = add_filesystem_config(text, [DATA_TEMPLATE_FS_CONFIG])
                     data = text.encode()
@@ -9043,6 +9087,8 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
             zout.writestr(DATA_TEMPLATE, data_template)
         zout.writestr(DISPLAY_RC, (HERE / "dsa-display.rc").read_bytes())
         zout.writestr(DISPLAY_SETTINGS, display_settings_xml())
+        if host_wifi:
+            zout.writestr(WIFI_HAL_MANIFEST, (HERE / "dsa-wifi.xml").read_bytes())
         zout.writestr(TRACE_RC, (HERE / "dsa-trace.rc").read_bytes())
         zout.writestr(BOOT_RECORD, (HERE / "boot-record.sh").read_bytes())
         zout.writestr(CONSOLE_RC, (HERE / "dsa-console.rc").read_bytes())
