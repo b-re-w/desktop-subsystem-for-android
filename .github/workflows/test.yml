@@ -993,6 +993,11 @@ jobs:
         if: ${{ !cancelled() && needs.changes.outputs.hwcomposer == 'true' }}
         run: subsystems/dsa/guest/hwcomposer/test.sh
 
+      # The driver's own code over a renderer that comes and goes, without a kernel.
+      - name: Test the hosted kernel's graphics memory device
+        if: ${{ !cancelled() }}
+        run: dsx/kernel/linux/tests/graphics_memory/test.sh "$RUNNER_TEMP"
+
       # On every run, as when it had a job of its own.
       - name: Test the guest audio module
         if: ${{ !cancelled() }}

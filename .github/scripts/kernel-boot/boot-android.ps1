@@ -22,6 +22,10 @@
 # A program as large as Android's largest process crashes then, and Android has to write its whole
 # tombstone.
 #
+# Then the window is closed and the graphics renderer rests, as on a PC left alone for a minute or
+# two, and the app's window opens again on the renderer that starts for it: Android's framework has
+# to live through that.
+#
 # It also installs an add-on (an ARM translation package) and starts Android again: the user's
 # add-on disk is then one of the kernel's disks, and Android mounts it and the image on it from
 # their partitions.
@@ -41,7 +45,9 @@ param(
     [Parameter(Mandatory = $true)][string]$App,
     [Parameter(Mandatory = $true)][string]$CrashProbe,
     [string]$Package = 'com.android.settings',
-    [int]$StartTimeout = 1200
+    [int]$StartTimeout = 1200,
+    # How long the renderer may take to rest once no window is open.
+    [int]$RestTimeout = 600
 )
 $ErrorActionPreference = 'Stop'
 
@@ -286,6 +292,27 @@ try {
     & $dsa logcat -d -b all > (Join-Path $logs 'logcat.txt')
     if ($LASTEXITCODE -ne 0) { $problems.Add("dsa logcat ended with $LASTEXITCODE") }
 
+    # A window, closed, the renderer stops, a window. SurfaceFlinger learns that its renderer went
+    # only when it next draws, and one that does not build its context again ends there, with
+    # Android's framework and every app.
+    $renderer = Get-Process -Name 'dsa-gfx' -ErrorAction Stop | Select-Object -First 1
+    $null = $renderer.Handle
+    # Each app's windows are those of its own copy of the window program.
+    $appFolder = Join-Path $env:LOCALAPPDATA "DSA\apps\$Package\"
+    $window = Get-Process | Where-Object {
+        $_.Path -and $_.Path.StartsWith($appFolder, [StringComparison]::OrdinalIgnoreCase) -and
+        $_.MainWindowHandle -ne 0
+    } | Select-Object -First 1
+    if (-not $window -or -not $window.CloseMainWindow()) { throw "no program in $appFolder has a window to close" }
+    $closed = Get-Date
+    if (-not $renderer.WaitForExit($RestTimeout * 1000)) {
+        throw "the renderer still runs $RestTimeout s after the last window closed"
+    }
+    Write-Host "the renderer rested $([int]((Get-Date) - $closed).TotalSeconds) s after the last window closed"
+    Invoke-Dsa launch $Package --wait-first-frame
+    & $dsa logcat -d -b all > (Join-Path $logs 'logcat-after-rest.txt')
+    if ($LASTEXITCODE -ne 0) { $problems.Add("dsa logcat ended with $LASTEXITCODE after the rest") }
+
     # The add-on goes on the user's add-on disk, which the next start attaches.
     Invoke-Dsa arm-translation install $Addon
     Stop-Android
@@ -307,6 +334,15 @@ finally {
     Stop-Service -Name DsaHost -ErrorAction SilentlyContinue
     & sc.exe delete DsaHost | Out-Null
     if ($wmProcess -and -not $wmProcess.HasExited) { Stop-Process -Id $wmProcess.Id -Force }
+}
+
+# Android's framework started once in the first boot: it lived through the renderer's rest.
+$firstBoot = Join-Path $logs 'logcat-stream.txt'
+if (Test-Path -LiteralPath $firstBoot) {
+    $starts = @(Select-String -LiteralPath $firstBoot -SimpleMatch -Pattern 'Entered the Android system server!')
+    if ($starts.Count -ne 1) {
+        $problems.Add("Android's framework started $($starts.Count) times in the first boot, not once")
+    }
 }
 
 # What the image's mount table, init scripts and cgroups need of the kernel, read from what the
@@ -375,4 +411,4 @@ if ($problems.Count -gt 0) {
     foreach ($problem in $problems) { Write-Host "::error::$problem" }
     exit 1
 }
-Write-Host 'Android booted on the kernel process with its own mount table, verified, and opened a window'
+Write-Host 'Android booted on the kernel process with its own mount table, verified, and opened a window, also after the renderer rested'

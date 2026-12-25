@@ -62,6 +62,14 @@ if grep -Eiq 'Start-Sleep|sleep [0-9]' "$script"; then
   echo "the boot script sleeps instead of waiting for an event"
   exit 1
 fi
+# A window, closed, the renderer stops, a window: in that order, and the framework started once.
+order="$(grep -nF -e 'Invoke-Dsa launch $Package --wait-first-frame' -e '$window.CloseMainWindow()' \
+  -e '$renderer.WaitForExit($RestTimeout * 1000)' "$script" | sed -n '1,4p' | cut -d: -f2- | sed 's/^ *//' | cut -c1-24)"
+[[ "$order" == 'Invoke-Dsa launch $Packa
+if (-not $window -or -no
+if (-not $renderer.WaitF
+Invoke-Dsa launch $Packa' ]] || { echo "the boot does not open a window again after the renderer rested: $order"; exit 1; }
+grep -Fq "'Entered the Android system server!'" "$script"
 # What the image needs of the kernel, read from the console log.
 for line in 'androidboot.fstab_suffix=dsa_hosted' 'Returning avb_handle with status: Success' \
     "Failed to setup verity for '/odm'" 'Failed to create bow device' 'controller cpuset is not found' \
