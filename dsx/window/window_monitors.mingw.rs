@@ -7,12 +7,12 @@
 //! monitor whose path cannot be read is named by its display device (`\\.\DISPLAY2`), which
 //! stays while the monitors are not plugged in again elsewhere.
 
-use crate::compositor::window_monitor::{opening_monitor, DesktopMonitor};
+use crate::compositor::window_monitor::{opening_monitor, Area, DesktopMonitor};
 use std::cell::Cell;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, TRUE, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
-    EnumDisplayDevicesW, EnumDisplayMonitors, GetMonitorInfoW, MonitorFromRect, MonitorFromWindow,
-    DISPLAY_DEVICEW, HDC, HMONITOR, MONITORINFO, MONITORINFOEXW, MONITOR_DEFAULTTONEAREST,
+    EnumDisplayDevicesW, EnumDisplayMonitors, EnumDisplaySettingsW, GetMonitorInfoW,
+    MonitorFromRect, MonitorFromWindow, DEVMODEW, DISPLAY_DEVICEW, ENUM_CURRENT_SETTINGS, HDC, HMONITOR, MONITORINFO, MONITORINFOEXW, MONITOR_DEFAULTTONEAREST,
 };
 use windows_sys::Win32::UI::HiDpi::{
     GetDpiForMonitor, SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
@@ -29,9 +29,22 @@ fn text_of(buffer: &[u16]) -> String {
     String::from_utf16_lossy(&buffer[..end])
 }
 
+/// A monitor with the whole of its screen, for a guest whose apps are told of the monitors.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MonitorScreen {
+    pub monitor: DesktopMonitor,
+    pub area: Area,
+    /// How often it draws, in thousandths of a hertz; 0 when Windows does not say.
+    pub refresh_mhz: u32,
+}
+
 /// `monitor` as the core describes it. Called on a thread that is per-monitor aware, so the
 /// work area is in physical pixels and the DPI the monitor's own.
 unsafe fn describe(monitor: HMONITOR) -> Option<DesktopMonitor> {
+    describe_screen(monitor).map(|screen| screen.monitor)
+}
+
+unsafe fn describe_screen(monitor: HMONITOR) -> Option<MonitorScreen> {
     let mut info: MONITORINFOEXW = std::mem::zeroed();
     info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
     if GetMonitorInfoW(
@@ -58,12 +71,25 @@ unsafe fn describe(monitor: HMONITOR) -> Option<DesktopMonitor> {
     } else {
         96
     };
-    let work = info.monitorInfo.rcWork;
-    Some(DesktopMonitor {
-        id: path.unwrap_or(device),
-        dpi,
-        main: info.monitorInfo.dwFlags & MONITORINFOF_PRIMARY != 0,
-        work: (work.left, work.top, work.right, work.bottom),
+    let mut mode: DEVMODEW = std::mem::zeroed();
+    mode.dmSize = std::mem::size_of::<DEVMODEW>() as u16;
+    let read = EnumDisplaySettingsW(info.szDevice.as_ptr(), ENUM_CURRENT_SETTINGS, &mut mode) != 0;
+    // 1 is the hardware's own rate, whatever that is.
+    let refresh_mhz = if read && mode.dmDisplayFrequency > 1 {
+        mode.dmDisplayFrequency.saturating_mul(1000)
+    } else {
+        0
+    };
+    let area = |at: RECT| (at.left, at.top, at.right, at.bottom);
+    Some(MonitorScreen {
+        monitor: DesktopMonitor {
+            id: path.unwrap_or(device),
+            dpi,
+            main: info.monitorInfo.dwFlags & MONITORINFOF_PRIMARY != 0,
+            work: area(info.monitorInfo.rcWork),
+        },
+        area: area(info.monitorInfo.rcMonitor),
+        refresh_mhz,
     })
 }
 
@@ -73,8 +99,8 @@ unsafe extern "system" fn add_monitor(
     _: *mut RECT,
     list: LPARAM,
 ) -> windows_sys::core::BOOL {
-    let list = &mut *(list as *mut Vec<DesktopMonitor>);
-    if let Some(described) = describe(monitor) {
+    let list = &mut *(list as *mut Vec<MonitorScreen>);
+    if let Some(described) = describe_screen(monitor) {
         list.push(described);
     }
     TRUE
@@ -82,7 +108,13 @@ unsafe extern "system" fn add_monitor(
 
 /// The monitors of this session, in the order Windows lists them.
 pub fn desktop_monitors() -> Vec<DesktopMonitor> {
-    let mut monitors: Vec<DesktopMonitor> = Vec::new();
+    let screens = desktop_screens().into_iter();
+    screens.map(|screen| screen.monitor).collect()
+}
+
+/// [`desktop_monitors`], each with the whole of its screen.
+pub fn desktop_screens() -> Vec<MonitorScreen> {
+    let mut monitors: Vec<MonitorScreen> = Vec::new();
     // SAFETY: the callback only runs during the call, while `monitors` lives. A thread that is
     // not per-monitor aware would see every monitor at 96 DPI.
     unsafe {
@@ -91,7 +123,7 @@ pub fn desktop_monitors() -> Vec<DesktopMonitor> {
             std::ptr::null_mut(),
             std::ptr::null(),
             Some(add_monitor),
-            &mut monitors as *mut Vec<DesktopMonitor> as LPARAM,
+            &mut monitors as *mut Vec<MonitorScreen> as LPARAM,
         );
         SetThreadDpiAwarenessContext(previous);
     }
@@ -299,6 +331,18 @@ impl Drop for MonitorWindows {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn l_fr4_a_monitor_is_the_same_one_with_and_without_its_whole_screen() {
+        let screens = desktop_screens();
+        let monitors: Vec<_> = screens.iter().map(|screen| &screen.monitor).collect();
+        assert_eq!(monitors, desktop_monitors().iter().collect::<Vec<_>>());
+        for screen in screens {
+            let (area, work) = (screen.area, screen.monitor.work);
+            assert!(area.0 <= work.0 && area.1 <= work.1, "{screen:?}");
+            assert!(area.2 >= work.2 && area.3 >= work.3, "{screen:?}");
+        }
+    }
 
     #[test]
     fn fr4_a_display_change_puts_a_hidden_window_on_each_monitor_again_and_nothing_else_does() {
