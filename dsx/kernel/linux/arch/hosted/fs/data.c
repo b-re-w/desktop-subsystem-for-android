@@ -1304,6 +1304,27 @@ static int data_here(struct folio *folio)
 	return data_refill(folio);
 }
 
+/*
+ * What is before or after `at` in its page is to be made zeros in the cache, which the kernel does in its own
+ * memory: the page is there first, and not a program's. The caller holds the mapping's invalidate lock.
+ */
+static int data_edge(struct address_space *mapping, loff_t at)
+{
+	struct folio *folio;
+	int err = 0;
+
+	if (!(at & ~PAGE_MASK))
+		return 0;
+	folio = filemap_lock_folio(mapping, at >> PAGE_SHIFT);
+	if (IS_ERR(folio))
+		return 0;
+	if (folio_test_uptodate(folio))
+		err = data_here(folio);
+	folio_unlock(folio);
+	folio_put(folio);
+	return err;
+}
+
 int hosted_data_again(const void *page)
 {
 	return hosted_page_lost(page) ? data_found(virt_to_folio(page)) : 0;
@@ -3139,7 +3160,8 @@ again:
 	inode_lock(inode);
 	if (mode & (FALLOC_FL_PUNCH_HOLE | FALLOC_FL_ZERO_RANGE)) {
 		filemap_invalidate_lock(mapping);
-		err = data_flush(mapping, offset, end - 1);
+		err = data_flush(mapping, offset, end - 1) ?:
+		      data_edge(mapping, offset) ?: data_edge(mapping, end);
 		if (!err) {
 			loff_t size = i_size_read(inode);
 			loff_t inner = round_up(offset, PAGE_SIZE);
@@ -3937,6 +3959,8 @@ static int data_setattr_once(struct mnt_idmap *idmap, struct dentry *dentry, str
 			err = data_flush(mapping, di->durable, LLONG_MAX);
 		else if (new < old && min(new, di->durable) < round_up(new, PAGE_SIZE))
 			err = data_flush(mapping, min(new, di->durable), round_up(new, PAGE_SIZE) - 1);
+		if (!err && new < old)
+			err = data_edge(mapping, new);
 		if (!err && new < old && new & ~PAGE_MASK) {
 			/* What the cut leaves of the last page holds nothing after the end. */
 			truncate_pagecache_range(inode, new, round_up(new, PAGE_SIZE) - 1);

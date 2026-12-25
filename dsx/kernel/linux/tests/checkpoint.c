@@ -3002,6 +3002,49 @@ static void run_ended(void)
 	say("init: a file of /data has its bytes after the host ended a program that mapped it\n");
 }
 
+/* Whether `pages` has zeros from `from` to `to`, and what the file was written with elsewhere. */
+static int has_hole(const char *pages, word from, word to)
+{
+	word at;
+
+	for (at = 0; at < BOTH_PAGES * PAGE; at++)
+		if (((const volatile char *)pages)[at] != (at >= from && at < to ? 0 : before(MAPPED, at)))
+			return 0;
+	return 1;
+}
+
+/*
+ * fr51_a_part_of_a_mapped_page_that_was_let_go_of_is_zeros: the pages of a file are in the memory of the
+ * program that maps it. A hole, or a cut, begins or ends within one: there are zeros in that part, for the
+ * program and for who reads the file, and the rest is as it was.
+ */
+static void run_edges(void)
+{
+	const word all = BOTH_PAGES * PAGE, from[] = { 3 * PAGE + 100, 30 * PAGE + 50 }, to[] = { 7 * PAGE + 9, all };
+	const char *pages;
+	word cut;
+	long file;
+
+	for (cut = 0; cut < 2; cut++) {
+		file = make_both();
+		pages = (const char *)MUST(call(MMAP, 0, (long)all, 1, 1, file, 0));
+		CHECK(is_both(pages, 0, 0));
+		if (cut) {
+			MUST(call(FTRUNCATE, file, (long)from[cut], 0, 0, 0, 0));
+			MUST(call(FTRUNCATE, file, (long)all, 0, 0, 0, 0));
+		} else {
+			MUST(call(FALLOCATE, file, PUNCH_HOLE, (long)from[cut], (long)(to[cut] - from[cut]), 0, 0));
+		}
+		CHECK(has_hole(pages, from[cut], to[cut]));
+		CHECK(call(PREAD, file, (long)bytes, (long)all, 0, 0, 0) == (long)all);
+		CHECK(has_hole(bytes, from[cut], to[cut]));
+		MUST(call(MUNMAP, (long)pages, (long)all, 0, 0, 0, 0));
+		close_file(file);
+		MUST(remove(BOTH_FILE));
+	}
+	say("init: a part of a mapped page of /data that was let go of is zeros\n");
+}
+
 /*
  * Says what the cipher alone costs for a page, and what part that is of a page of an encrypted file that is
  * read: with read(), 64 KiB and one page at a time, and as a program touches it in memory. Nothing of it is in
@@ -3334,6 +3377,7 @@ void begin(word *start)
 	run_both(0);
 	run_both(1);
 	run_ended();
+	run_edges();
 	say("init: two programs that map a file of /data have the same bytes\n");
 	run_cipher();
 	MUST(call(MKNODAT, AT_CWD, (long)"/cp-disk", DISK, DATA_DISK, 0, 0));
