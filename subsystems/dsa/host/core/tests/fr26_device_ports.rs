@@ -145,8 +145,14 @@ fn nfr1_the_file_view_waiting_for_the_guests_server_is_said_once_and_not_repeate
         ports_heard(&mut guest, Duration::from_secs(2)),
         vec![SERVER_PORT]
     );
-    // A daemon that connects later is not told of a wait that is over.
+    // The daemon of the next boot is not told of a wait that is over. A boot whose daemon goes
+    // ends with it, so there is no later one in the same boot.
     drop(guest);
+    launcher
+        .secret
+        .wait_for(WAIT, |secret| secret.is_none().then_some(()))
+        .expect("the boot ends with its daemon");
+    session.start();
     let mut guest = daemon(&mut connector, &launcher);
     assert!(ports_heard(&mut guest, Duration::from_millis(300)).is_empty());
     session.stop();

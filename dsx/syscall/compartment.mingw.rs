@@ -936,6 +936,8 @@ mod tests {
     use crate::partition::Hypervisor;
     use crate::x86_64::PAGE;
     use crate::{Access, Exit, Pages};
+    use std::sync::atomic::AtomicU64;
+    use std::sync::mpsc::TryRecvError;
 
     /// The hypervisor's turn, for one test at a time: a process holds one partition at a time, and
     /// what is asked of a second one fails. `None` where the hypervisor is off.
@@ -1988,6 +1990,10 @@ mod tests {
     }
 
     /// Stops a thread again and again whose calls run `first` and then the two halves of a work.
+    ///
+    /// A stop that is asked for at once may come before the thread's code runs at all, and does so each
+    /// time on a computer that is slow to begin a run. So half of the first stops wait for a half of the
+    /// work. The later ones are all asked for at once: many of those come on the way back.
     fn stopped_in_work(first: &[u8]) {
         // mov rbx, there; inc qword [rbx]; mov ecx, 2000; again: pause; loop again;
         // inc qword [rbx]; ret
@@ -1999,36 +2005,64 @@ mod tests {
             0x48, 0xFF, 0x03, 0xB9, 0xD0, 0x07, 0, 0, 0xF3, 0x90, 0xE2, 0xFC, 0x48, 0xFF, 0x03,
             0xC3,
         ]);
-        // again: syscall; jmp again
-        const AGAIN: &[u8] = &[0x0F, 0x05, 0xEB, 0xFC];
+        // again: syscall; mov ecx, 2000; own: pause; loop own; jmp again; then
+        // short: syscall; jmp short
+        const AGAIN: &[u8] = &[
+            0x0F, 0x05, 0xB9, 0xD0, 0x07, 0, 0, 0xF3, 0x90, 0xE2, 0xFC, 0xEB, 0xF3, 0x0F, 0x05,
+            0xEB, 0xFC,
+        ];
+        const SHORT: u64 = 0x40_000D;
         with_door(&works, AGAIN, |compartment, thread, _, data| {
             let place = thread.place();
+            let halves = data.bytes()[LEFT as usize..].as_ptr().cast::<AtomicU64>();
+            // SAFETY: the word is aligned, and is there for as long as the thread's code may run.
+            let halves = unsafe { &*halves };
+            let whole = |frame: &[u64], own: std::ops::RangeInclusive<u64>| {
+                assert!(own.contains(&frame[16]), "{frame:x?}");
+                assert_eq!(frame[4], 0x60_0000);
+                // Both halves of the work, or neither.
+                assert_eq!(word(data, LEFT as usize) % 2, 0);
+                assert_eq!(word(data, STATE as usize) as u32, crate::door::USER);
+            };
             let (sender, receiver) = std::sync::mpsc::channel();
             std::thread::scope(|threads| {
                 threads.spawn(move || {
-                    while receiver.recv().is_ok() {
+                    while let Ok(half) = receiver.recv() {
+                        // Nobody waits for the stop any more once the sender is gone.
+                        while halves.load(Ordering::SeqCst) < half
+                            && receiver.try_recv() != Err(TryRecvError::Disconnected)
+                        {
+                            std::thread::yield_now();
+                        }
                         compartment.stop(place).unwrap();
                     }
                 });
-                for _ in 0..500 {
+                for mut more in [0, 1, 0, 2].into_iter().cycle().take(500) {
                     loop {
-                        sender.send(()).unwrap();
+                        sender.send(halves.load(Ordering::SeqCst) + more).unwrap();
                         match thread.run().unwrap() {
                             Exit::Stopped => break,
-                            // It goes on where it was, up to the next stop.
+                            // It goes on where it was. The next stop follows the work's next half.
                             exit => assert_eq!(exit, Exit::KernelStopped),
                         }
+                        more = 1;
                     }
-                    let frame = thread.frame().unwrap();
-                    assert!((0x40_0000..=0x40_0002).contains(&frame[16]), "{frame:x?}");
-                    assert_eq!(frame[4], 0x60_0000);
-                    // Both halves of the work, or neither.
-                    assert_eq!(word(data, LEFT as usize) % 2, 0);
-                    assert_eq!(word(data, STATE as usize) as u32, crate::door::USER);
+                    whole(&thread.frame().unwrap(), 0x40_0000..=SHORT - 2);
+                }
+                assert_ne!(halves.load(Ordering::SeqCst), 0);
+                let mut frame = thread.frame().unwrap();
+                frame[16] = SHORT;
+                thread.set_frame(&frame).unwrap();
+                for _ in 0..20000 {
+                    sender.send(0).unwrap();
+                    match thread.run().unwrap() {
+                        Exit::Stopped => whole(&thread.frame().unwrap(), SHORT..=SHORT + 2),
+                        // It goes on where it was, up to the next stop.
+                        exit => assert_eq!(exit, Exit::KernelStopped),
+                    }
                 }
                 drop(sender);
             });
-            assert_ne!(word(data, LEFT as usize), 0);
         });
     }
 }
