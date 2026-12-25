@@ -2703,25 +2703,9 @@ unsafe fn pieces_away(pieces: *mut u64, count: u64) -> u64 {
         let (Some(mapped), Some(spaces)) = (mapped(), spaces()) else {
             return 0;
         };
-        let (mut gone, mut went) = (Vec::new(), 0);
-        for [at, away] in pieces {
-            let mut taken = false;
-            spaces.piece_away(*at, *away, &mut || {
-                if let Ok(piece) = mapped.memory.give_back(*at, dsx_memory::VIEW) {
-                    gone.extend(piece);
-                    taken = true;
-                }
-            });
-            if taken {
-                *away = 0;
-                went += 1;
-            }
-        }
-        // The processes that have one of those pieces let go of it too, once for all of them.
-        if !gone.is_empty() {
-            spaces.pieces_gone(&gone);
-        }
-        went
+        spaces.pieces_away(pieces, &mut |at| {
+            mapped.memory.give_back(at, dsx_memory::VIEW).ok()
+        })
     }
     // Other hosts set nothing aside for a page that nothing is in.
     #[cfg(not(windows))]

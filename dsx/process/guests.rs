@@ -3870,7 +3870,7 @@ impl<H: Host> Spaces for Guests<H> {
     fn bring(&self, at: u64, thread: Option<u64>) {
         if let Some(owners) = self.owners.get() {
             let _claim = self.moves.claim(at - at % PAGE, PAGE);
-            // The piece may have gone since the kernel had it made ready ([`Spaces::piece_away`]).
+            // The piece may have gone since the kernel had it made ready ([`Spaces::pieces_away`]).
             // The kernel sees that the page did not come, and has room made for it.
             if owners.of(at) != Owner::Kernel
                 && (self.memory.get()).is_some_and(|it| at < it.len() && it.commit(at, 1).is_err())
@@ -4229,18 +4229,33 @@ impl<H: Host> Spaces for Guests<H> {
         }
     }
 
-    fn piece_away(&self, at: u64, away: u64, close: &mut dyn FnMut()) -> bool {
+    fn pieces_away(
+        &self,
+        pieces: &mut [[u64; 2]],
+        close: &mut dyn FnMut(u64) -> Option<Vec<(u64, u64)>>,
+    ) -> u64 {
         let Some(owners) = self.owners.get() else {
-            return false;
+            return 0;
         };
-        // Whoever brings one of its pages, or says that the kernel's memory has it, waits for this,
-        // and finds the piece gone then.
-        let _claim = self.moves.claim(at, VIEW);
-        let goes = owners.are_away(at, away);
-        if goes {
-            close();
+        // Whoever brings one of their pages, or says that the kernel's memory has it, waits for this,
+        // and finds the piece gone then, from every process too.
+        let _claim = (self.moves).claim_all(pieces.iter().map(|&[at, _]| at), VIEW);
+        let (mut gone, mut went) = (Vec::new(), 0);
+        for [at, away] in pieces {
+            if !owners.are_away(*at, *away) {
+                continue;
+            }
+            if let Some(piece) = close(*at) {
+                gone.extend(piece);
+                *away = 0;
+                went += 1;
+            }
         }
-        goes
+        // Once for all of them, as each process may have to apply it.
+        if !gone.is_empty() {
+            self.pieces_gone(&gone);
+        }
+        went
     }
 
     fn drop_pages(&self, at: u64, pages: u64) {
@@ -6122,6 +6137,8 @@ mod tests {
         taken: Mutex<Vec<u32>>,
         /// What it says when a piece is taken out of it.
         shut: Mutex<Option<bool>>,
+        /// What happens as that is done.
+        shuts: Mutex<Option<Box<dyn Fn() + Send>>>,
         asked: Mutex<u32>,
         /// Whether it applied its changes when it was asked to.
         applies: Mutex<bool>,
@@ -6172,6 +6189,9 @@ mod tests {
         }
 
         fn piece_shut(&self, _piece: u64) -> Option<bool> {
+            if let Some(shuts) = &*locked(&self.shuts) {
+                shuts();
+            }
             *locked(&self.shut)
         }
 
@@ -6850,7 +6870,16 @@ mod tests {
         let owners = guests.owners.get().unwrap();
         assert!(owners.ready(VIEW));
         let mut closed = 0;
-        let mut goes = |away| guests.piece_away(VIEW, away, &mut || closed += 1);
+        let mut goes = |away| {
+            let mut pieces = [[VIEW, away]];
+            let went = guests.pieces_away(&mut pieces, &mut |at| {
+                assert_eq!(at, VIEW);
+                closed += 1;
+                Some(Vec::new())
+            });
+            assert_eq!(pieces, [[VIEW, if went == 0 { away } else { 0 }]]);
+            went == 1
+        };
         owners.set(VIEW, Owner::New);
         let own = Owner::Space {
             space: 1,
@@ -6918,6 +6947,55 @@ mod tests {
         assert!(!holds(), "a page of zeros holds other bytes");
         write();
         assert!(!has(), "what was written after the zeros is held");
+    }
+
+    /// The kernel's code in a process reaches the piece until it is taken out of it, and would find
+    /// there what the memory was before.
+    #[test]
+    fn x_fr33_no_page_comes_back_to_a_piece_that_went_before_every_process_let_go_of_it() {
+        let pool = Arc::new(Pool::create(4 * VIEW).unwrap());
+        pool.commit(0, 2 * VIEW).unwrap();
+        let guests = Arc::new(Guests::with_host(PieceHost));
+        guests.begin(&pool);
+        let owners = guests.owners.get().unwrap();
+        assert!(owners.ready(VIEW));
+        owners.set(VIEW, Owner::New);
+        let brought = Arc::new(AtomicBool::new(false));
+        let brings = Arc::new(Mutex::new(None));
+        let waited = Arc::new(Mutex::new(Vec::new()));
+        let holders = [1, 2].map(|number| {
+            let (mut space, holder) = space_with_pieces();
+            space.change(pools(VIEW));
+            *locked(&holder.shut) = Some(true);
+            let (of, brought) = (guests.clone(), brought.clone());
+            let (brings, waited) = (brings.clone(), waited.clone());
+            *locked(&holder.shuts) = Some(Box::new(move || {
+                locked(&brings).get_or_insert_with(|| {
+                    let (of, brought) = (of.clone(), brought.clone());
+                    std::thread::spawn(move || {
+                        of.bring(VIEW, None);
+                        of.moves.says(&brought);
+                    })
+                });
+                locked(&waited).push(of.moves.waits_unless(&brought));
+            }));
+            (guests.held().spaces).insert(number, Arc::new(Mutex::new(space)));
+            holder
+        });
+        let mut pieces = [[VIEW, 1]];
+        let went = guests.pieces_away(&mut pieces, &mut |at| {
+            pool.discard(at, VIEW).unwrap();
+            Some(vec![(at, 7)])
+        });
+        assert_eq!((went, pieces), (1, [[VIEW, 0]]));
+        assert_eq!(*locked(&waited), [true, true], "the page was there before");
+        locked(&brings).take().unwrap().join().unwrap();
+        assert_eq!(owners.of(VIEW), Owner::Kernel);
+        for holder in holders {
+            assert!(!holder.has_any_piece(VIEW));
+            // It holds the guests, which hold it.
+            *locked(&holder.shuts) = None;
+        }
     }
 
     #[test]
