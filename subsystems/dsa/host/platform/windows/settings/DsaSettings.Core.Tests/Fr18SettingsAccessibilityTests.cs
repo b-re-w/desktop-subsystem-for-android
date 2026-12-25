@@ -173,9 +173,26 @@ public class Fr18SettingsAccessibilityTests
     [Fact]
     public void Fr18_card_actions_have_names()
     {
-        var offenders = Unnamed(Ui + "CardAction");
+        var offenders = Unnamed(Local + "SettingCard");
         Assert.True(offenders.Count == 0,
             "these clickable cards hold their title in a panel, which is not their name: " + string.Join("; ", offenders));
+    }
+
+    /// <summary>WPF UI's own card has no automation peer, so its name is on nothing that a screen
+    /// reader finds, and there is nothing to press.</summary>
+    [Fact]
+    public void Fr18_a_screen_reader_can_press_every_card_that_does_something()
+    {
+        var plain = AllXaml()
+            .SelectMany(x => x.Xaml.Descendants(Ui + "CardAction").Select(e => Where(x.File, e)))
+            .ToList();
+        Assert.True(plain.Count == 0,
+            "a screen reader finds neither a name nor a press on these cards; use SettingCard: " + string.Join("; ", plain));
+
+        Assert.NotEmpty(AllXaml().SelectMany(x => x.Xaml.Descendants(Local + "SettingCard")));
+        var code = Code("Switches.cs");
+        Assert.Contains("OnCreateAutomationPeer() => new SettingCardAutomationPeer(this, OnClick)", code);
+        Assert.Contains("void IInvokeProvider.Invoke() => AutomationPress.Start((ButtonBase)Owner, _click);", code);
     }
 
     private static bool NamesItsItem(XElement e) =>
