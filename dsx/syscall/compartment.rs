@@ -377,6 +377,14 @@ impl Thread<'_> {
         self.host.place()
     }
 
+    /// The code asked its kernel for the time. A program does that while the processor says nothing
+    /// of its counter, as [`crate::counter`] describes: from its next run on it says it, if the
+    /// host can tell. It is found out only now since it takes the host longer than most other parts
+    /// of a process's start, and many programs never ask.
+    pub fn wants_clock(&self) {
+        self.host.wants_clock();
+    }
+
     /// Runs the thread until it leaves the compartment, and says why it left.
     ///
     /// After [`Exit::Syscall`] the thread stands just behind the call: running it again

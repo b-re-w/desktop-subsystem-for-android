@@ -814,6 +814,10 @@ fn fr49_every_processor_of_every_compartment_counts_with_the_host() {
                     .expect("a thread")
             })
             .collect();
+        // A processor says nothing of its counter before the code asked for the time.
+        assert_eq!(threads[0].run().unwrap(), Exit::Syscall);
+        assert_eq!(threads[0].get(&[Reg::Rbx]).unwrap(), [0]);
+        threads[0].wants_clock();
         for _ in 0..1000 {
             for thread in &mut threads {
                 let before = (counter.now)();

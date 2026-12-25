@@ -79,6 +79,10 @@ pub(crate) fn wanted_whole(request: &Request) -> bool {
     matches!(request, Request::Syscall(call) if CALLS.contains(&call.number))
 }
 
+/// The processor says nothing beside its counter that would have to be found out.
+#[cfg(windows)]
+pub(crate) fn look_at_clock(_thread: &Thread, _request: &Request) {}
+
 /// What the thread tells the kernel for why it left its compartment. An error when the
 /// hypervisor cannot run the thread any more.
 pub(crate) fn request(thread: &Thread, exit: Exit) -> Result<Request, Box<dyn std::error::Error>> {
