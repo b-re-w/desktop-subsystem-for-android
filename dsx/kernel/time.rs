@@ -27,10 +27,13 @@
 
 use std::cell::Cell;
 use std::io;
+use std::ops::{Deref, Range};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+
+use dsx_memory::{Pool, PAGE};
 
 #[cfg_attr(windows, path = "time.mingw.rs")]
 #[cfg_attr(unix, path = "time.posix.rs")]
@@ -111,11 +114,63 @@ impl Asked {
     }
 }
 
+/// The processors' words of waiting interrupts, side by side in whole pages of the kernel's memory
+/// that hold nothing else, so that the kernel's code reads its processor's own wherever its memory is.
+pub(crate) struct Words {
+    first: *const AtomicU64,
+    processors: usize,
+    /// The words are in it, and outlive nothing of it.
+    _memory: Arc<Pool>,
+}
+
+// SAFETY: the words are atomic, and the memory they are in is kept with them.
+unsafe impl Send for Words {}
+// SAFETY: as above.
+unsafe impl Sync for Words {}
+
+impl Words {
+    /// The words of `processors` processors, with nothing waiting, in the first pages of `free` that
+    /// share none of the host's with what is before them: `free` is memory of the kernel's that
+    /// nothing has used, and that the kernel leaves to the words.
+    pub(crate) fn first_in(
+        memory: &Arc<Pool>,
+        free: Range<u64>,
+        processors: usize,
+    ) -> io::Result<Words> {
+        // Where the host never lets memory be written and run, the code before them has whole pages
+        // of the host's.
+        let at = (free.start).next_multiple_of(memory.code_grain().unwrap_or(PAGE));
+        let len = (size_of::<AtomicU64>() * processors) as u64;
+        if at + len > free.end {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the kernel's memory has no room for its processors' words",
+            ));
+        }
+        memory.commit(at, len)?;
+        Ok(Words {
+            first: memory.address(at).cast(),
+            processors,
+            _memory: Arc::clone(memory),
+        })
+    }
+}
+
+impl Deref for Words {
+    type Target = [AtomicU64];
+
+    fn deref(&self) -> &[AtomicU64] {
+        // SAFETY: that many words are committed there, at a multiple of a page, for as long as
+        // `_memory` is; zeros are words, and all that is written there is written atomically.
+        unsafe { std::slice::from_raw_parts(self.first, self.processors) }
+    }
+}
+
 pub(crate) struct Shared {
     /// The interrupts that wait for each processor, one word each, side by side for the
     /// kernel to find its own by number. Set under `asked`, so that a waiting processor
     /// never misses one; taken by the kernel without it.
-    pending: Box<[AtomicU64]>,
+    pending: Words,
     asked: Mutex<Asked>,
     /// What the timer's thread sleeps on: rung when a processor asked for a time before the one it
     /// sleeps until, or the kernel is gone.
@@ -126,9 +181,10 @@ pub(crate) struct Shared {
 }
 
 impl Shared {
-    fn new(processors: usize) -> io::Result<Shared> {
+    fn new(pending: Words) -> io::Result<Shared> {
+        let processors = pending.len();
         Ok(Shared {
-            pending: (0..processors).map(|_| AtomicU64::new(0)).collect(),
+            pending,
             asked: Mutex::new(Asked {
                 due: vec![None; processors].into(),
                 looks: None,
@@ -295,9 +351,9 @@ pub(crate) struct Time {
 }
 
 impl Time {
-    /// The time of a kernel with that many processors.
-    pub(crate) fn new(processors: usize) -> io::Result<Time> {
-        let shared = Arc::new(Shared::new(processors)?);
+    /// The time of a kernel whose processors have these words.
+    pub(crate) fn new(pending: Words) -> io::Result<Time> {
+        let shared = Arc::new(Shared::new(pending)?);
         let keeper = std::thread::Builder::new()
             .name("kernel timer".into())
             .spawn({
@@ -334,6 +390,39 @@ impl Drop for Time {
 mod tests {
     use super::*;
 
+    /// The words of that many processors, in memory of their own.
+    fn words(processors: usize) -> Words {
+        let memory = Arc::new(Pool::create(dsx_memory::VIEW).unwrap());
+        Words::first_in(&memory, 0..memory.len(), processors).unwrap()
+    }
+
+    #[test]
+    fn x_fr33_the_words_of_waiting_interrupts_are_in_the_kernels_memory() {
+        let memory = Arc::new(Pool::create(4 * dsx_memory::VIEW).unwrap());
+        let free = dsx_memory::VIEW - 8..2 * dsx_memory::VIEW;
+        let shared = Shared::new(Words::first_in(&memory, free, 3).unwrap()).unwrap();
+        assert_eq!(shared.processors(), 3);
+        // They begin with the first whole page, where nothing else is.
+        assert_eq!(
+            shared.pending().cast(),
+            memory.address(dsx_memory::VIEW).cast_const()
+        );
+        shared.raise(1, 6);
+        shared.raise(3, 1);
+        let mut read = [0; 32];
+        memory.read(dsx_memory::VIEW, &mut read).unwrap();
+        assert_eq!(read[8..16], 6u64.to_le_bytes());
+        assert!(read[..8].iter().chain(&read[16..]).all(|&byte| byte == 0));
+        // The memory is there for as long as the words are.
+        drop(memory);
+        shared.raise(1, 1);
+        assert_eq!(shared.pending[1].load(Ordering::Acquire), 7);
+
+        // One page less than the words take is no room.
+        let memory = Arc::new(Pool::create(dsx_memory::VIEW).unwrap());
+        assert!(Words::first_in(&memory, memory.len() - 8..memory.len(), 2).is_err());
+    }
+
     #[test]
     fn nfr4_the_timers_thread_is_rung_only_for_a_time_before_the_one_it_looks_at() {
         let now = Instant::now();
@@ -367,7 +456,7 @@ mod tests {
     impl Moved {
         fn new() -> Self {
             Self {
-                shared: Shared::new(3).unwrap(),
+                shared: Shared::new(words(3)).unwrap(),
                 now: Instant::now(),
                 awake: Duration::from_secs(1000),
             }
@@ -516,7 +605,7 @@ mod tests {
 
     #[test]
     fn nfr4_a_time_goes_off_whatever_was_asked_or_taken_back_before_it() {
-        let time = Time::new(2).unwrap();
+        let time = Time::new(words(2)).unwrap();
         // The other processor's time keeps the timer's thread asleep for long.
         set_processor(0);
         time.shared().timer(60_000_000_000);

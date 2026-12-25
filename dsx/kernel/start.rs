@@ -37,7 +37,7 @@ use crate::spaces::{
     Left, NoSpaces, Registers, SocketKind, Spaces, State, Told, Waited, DEBUG_WORDS, KEY_WORDS,
     NARROWED_WORDS,
 };
-use crate::time::{processor, set_processor, Shared, Time};
+use crate::time::{processor, set_processor, Shared, Time, Words};
 use dsx_files::folder::{About, Errno, Folders};
 pub use dsx_files::folder::{Connect, EVERY_DRIVE};
 use dsx_memory::{Access, CodeFile, Pool, Window};
@@ -4084,7 +4084,9 @@ fn run_from(
     }
     let map_start = mapped.window.address() as u64;
     // The kernel's first processor is this thread; it starts the others itself.
-    let started = Time::new(options.processors.max(1)).and_then(|time| {
+    let free = span as u64..first_files_at;
+    let pending = Words::first_in(&memory, free, options.processors.max(1));
+    let started = pending.and_then(Time::new).and_then(|time| {
         Watch::new(
             address..address + span as u64,
             map_start..map_start + mapped.window.len(),
