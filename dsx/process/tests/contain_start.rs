@@ -75,6 +75,9 @@ fn x_nfr3_a_program_inside_gets_the_variables_and_the_folder_it_is_given() {
     // This program has it, and says nothing of it to the one inside.
     assert!(std::env::var_os("USERPROFILE").is_some());
     assert!(!told.iter().any(|line| line.starts_with("USERPROFILE=")));
+    // Nor where the user's own folder is: Windows needs the name, and gives the container's.
+    let own = format!("LOCALAPPDATA={}", std::env::var("LOCALAPPDATA").unwrap());
+    assert!(!told.contains(&own), "{told:?}");
     let folder = told.last().map(PathBuf::from);
     assert_eq!(folder, Some(system()), "{told:?}");
 }

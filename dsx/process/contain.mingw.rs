@@ -695,7 +695,10 @@ impl Container {
         let guests = (self.kernel.as_ref().filter(|_| tie.is_some()))
             .map(|kernel| self.for_guests(kernel))
             .transpose()?;
-        let own = how.environment.map(block).transpose()?;
+        let own = how
+            .environment
+            .map(|given| block(&startable(given)))
+            .transpose()?;
         // Another user's variables, where none are given.
         let theirs = match &self.user {
             Some(user) if own.is_none() => Some(user.environment()?),
@@ -979,6 +982,21 @@ impl Drop for Capability {
         // SAFETY: the identifier is this value's own.
         unsafe { LocalFree(self.0) };
     }
+}
+
+/// `given` with the one variable without which the host starts no program in a container, where it is
+/// not among them. What the program inside reads there is the container's own folder, which the host
+/// writes in its place.
+fn startable(given: &[(OsString, OsString)]) -> Vec<(OsString, OsString)> {
+    const NEEDED: &str = "LOCALAPPDATA";
+    let mut all = given.to_vec();
+    if !given
+        .iter()
+        .any(|(name, _)| name.eq_ignore_ascii_case(NEEDED))
+    {
+        all.extend(std::env::var_os(NEEDED).map(|own| (NEEDED.into(), own)));
+    }
+    all
 }
 
 /// `variables` as the host takes them: sorted by their names, whose case does not count, each
