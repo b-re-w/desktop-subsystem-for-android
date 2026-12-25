@@ -8,6 +8,7 @@
 #include <linux/uaccess.h>
 
 #include <asm/host.h>
+#include <asm/spent.h>
 #include <asm/tlbflush.h>
 
 int hosted_user_fault(unsigned long address, unsigned int access, bool own)
@@ -20,6 +21,8 @@ int hosted_user_fault(unsigned long address, unsigned int access, bool own)
 	bool unused, attached, told;
 	vm_fault_t fault;
 	int error = -EFAULT, again;
+	vm_fault_t major = 0;
+	pte_t before;
 
 	if (!mm || faulthandler_disabled())
 		return -EFAULT;
@@ -52,6 +55,7 @@ int hosted_user_fault(unsigned long address, unsigned int access, bool own)
 			break;
 		unused = hosted_page_unused(mm, address);
 		attached = hosted_page_attached(mm, address, access);
+		before = hosted_page_entry(mm, address);
 		current->thread.leaves_large = own && vma_is_anonymous(vma) &&
 					      hosted_host->page_owners;
 		current->thread.touched = address & PAGE_MASK;
@@ -70,8 +74,13 @@ int hosted_user_fault(unsigned long address, unsigned int access, bool own)
 		current->thread.touched = 0;
 		told = current->thread.touched_told;
 		current->thread.leaves_large = false;
-		if (fault & VM_FAULT_COMPLETED)
+		/* What had to be read may be there as the page is asked for once more. */
+		major |= fault & VM_FAULT_MAJOR;
+		if (fault & VM_FAULT_COMPLETED) {
+			if (own)
+				hosted_spent_touched(before, before, false, false, fault);
 			return 0;
+		}
 		if (fault & VM_FAULT_RETRY) {
 			/* The lock is gone; the page is asked for once more. */
 			if (fatal_signal_pending(current))
@@ -91,6 +100,10 @@ int hosted_user_fault(unsigned long address, unsigned int access, bool own)
 				error = -EIO;
 			break;
 		}
+		if (own)
+			hosted_spent_touched(before, hosted_page_entry(mm, address),
+					     vma_is_anonymous(vma), access & HOSTED_ACCESS_WRITE,
+					     fault | major);
 		/*
 		 * The kernel does nothing more for a page its tables already held, so what is
 		 * attached is brought in step here whatever it did. Pages around it that the tables

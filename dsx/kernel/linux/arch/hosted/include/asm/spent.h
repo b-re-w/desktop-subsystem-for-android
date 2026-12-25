@@ -9,6 +9,7 @@
  * host for. In every other kernel each of these is nothing.
  */
 
+#include <linux/mm_types.h>
 #include <linux/types.h>
 
 /* What the kernel asks the host for on behalf of a request. */
@@ -44,6 +45,24 @@ enum hosted_spent_why {
 	HOSTED_SPENT_WHYS,
 };
 
+/* What became of the page that a program touched, by which its touches are told apart (mm/fault.c). */
+enum hosted_spent_touch {
+	/* A new page, and one that was only read so far, so that it was the one page of zeros. */
+	HOSTED_SPENT_TOUCH_NEW,
+	HOSTED_SPENT_TOUCH_ZERO,
+	/* Written to while others may have it: it was copied, or nobody had it any more. */
+	HOSTED_SPENT_TOUCH_COPIED,
+	HOSTED_SPENT_TOUCH_ALONE,
+	/* It was in the tables, as fork leaves it, but the program had not used it. */
+	HOSTED_SPENT_TOUCH_UNUSED,
+	/* A page of a file, or of memory that is shared: it was there, or had to be read first. */
+	HOSTED_SPENT_TOUCH_FILE,
+	HOSTED_SPENT_TOUCH_FILE_READ,
+	/* All else, as a page that another thread touched just before. */
+	HOSTED_SPENT_TOUCH_REST,
+	HOSTED_SPENT_TOUCHES,
+};
+
 /* What a thread left for that is no system call. */
 #define HOSTED_SPENT_MEMORY	(-1L)
 #define HOSTED_SPENT_REST	(-2L)
@@ -71,6 +90,14 @@ void hosted_spent_reached(unsigned long count, bool write, u64 since);
  */
 void hosted_spent_told(enum hosted_spent_why why, unsigned long runs, unsigned long pages,
 		       unsigned long known);
+/*
+ * A program's touch is over, which found `before` in the tables for its page and left `after`.
+ * `anonymous` is whether the page is of no file, `write` whether it was a write, and `fault` what the
+ * kernel said to it, with VM_FAULT_MAJOR also when that was before it was asked once more.
+ */
+void hosted_spent_touched(pte_t before, pte_t after, bool anonymous, bool write, vm_fault_t fault);
+/* What the tables hold for the page at `address`, with the lock of the address space (mm/space.c). */
+pte_t hosted_page_entry(struct mm_struct *mm, unsigned long address);
 /* How many pages the host was told of for `why` since the start, and how many it was known to know. */
 void hosted_spent_told_of(enum hosted_spent_why why, u64 *pages, u64 *known);
 
@@ -106,9 +133,20 @@ static inline void hosted_spent_told(enum hosted_spent_why why, unsigned long ru
 {
 }
 
+static inline void hosted_spent_touched(pte_t before, pte_t after, bool anonymous, bool write,
+					vm_fault_t fault)
+{
+}
+
+static inline pte_t hosted_page_entry(struct mm_struct *mm, unsigned long address)
+{
+	return __pte(0);
+}
+
 static inline void hosted_spent_say(void)
 {
 }
+
 static inline void hosted_spent_told_of(enum hosted_spent_why why, u64 *pages, u64 *known)
 {
 	*pages = 0;

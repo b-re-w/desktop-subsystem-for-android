@@ -10,6 +10,7 @@
  *   hosted_spent: call 257: 68925 times, ran 1500000 us, waited 90000 us for a processor, slept 700000 us in 9000 of them
  *   hosted_spent: call 257 had the host: read up to 8 bytes 400000 in 900000 us, copied a page ...
  *   hosted_spent: told of a fault: 300000 calls, 900000 pages, 0 known
+ *   hosted_spent: touched: new pages 50000, copied 9000, there but not used before 400 ...
  *   hosted_spent: memcpy: 5000000 times up to 64 bytes, 200000 less than a page, 90000 pages, 600 MiB
  */
 
@@ -18,7 +19,9 @@
 #include <linux/irqflags.h>
 #include <linux/kernel.h>
 #include <linux/math64.h>
+#include <linux/mm.h>
 #include <linux/percpu.h>
+#include <linux/pgtable.h>
 #include <linux/printk.h>
 #include <linux/sched.h>
 #include <linux/sched/clock.h>
@@ -33,6 +36,9 @@
 
 /* So that a check that compiles every file has nothing to compile in this one. */
 #ifdef CONFIG_HOSTED_TEST_SPENT
+/* The longest line of the kernel's log holds this many bytes, and every sum of a row fits. */
+#define LINE	960
+
 struct did {
 	u64 times;
 	u64 took;
@@ -60,6 +66,18 @@ enum { ROW_MEMORY, ROW_REST, ROW_NONE, ROWS };
 
 static DEFINE_PER_CPU(struct row *, rows);
 static DEFINE_PER_CPU(struct told, told[HOSTED_SPENT_WHYS]);
+static DEFINE_PER_CPU(u64, touched[HOSTED_SPENT_TOUCHES]);
+
+static const char *const touch_names[HOSTED_SPENT_TOUCHES] = {
+	[HOSTED_SPENT_TOUCH_NEW]	= "new pages",
+	[HOSTED_SPENT_TOUCH_ZERO]	= "new pages to read",
+	[HOSTED_SPENT_TOUCH_COPIED]	= "copied",
+	[HOSTED_SPENT_TOUCH_ALONE]	= "nobody else's any more",
+	[HOSTED_SPENT_TOUCH_UNUSED]	= "there but not used before",
+	[HOSTED_SPENT_TOUCH_FILE]	= "of a file in memory",
+	[HOSTED_SPENT_TOUCH_FILE_READ]	= "of a file that was read",
+	[HOSTED_SPENT_TOUCH_REST]	= "others",
+};
 
 static const char *const what_names[HOSTED_SPENT_WHATS] = {
 	[HOSTED_SPENT_READ_WORD]	= "read up to 8 bytes",
@@ -83,6 +101,50 @@ static const char *const why_names[HOSTED_SPENT_WHYS] = {
 	[HOSTED_SPENT_FLUSH_PAGE]	= "a flush of a page",
 	[HOSTED_SPENT_OTHER]		= "something else",
 };
+
+static enum hosted_spent_touch touch_of(pte_t before, pte_t after, bool anonymous, bool write,
+					vm_fault_t fault)
+{
+	/* One that ended with the lock gone says nothing of its page. */
+	if (fault & VM_FAULT_COMPLETED)
+		return HOSTED_SPENT_TOUCH_REST;
+	if (pte_none(before)) {
+		if (!anonymous)
+			return fault & VM_FAULT_MAJOR ? HOSTED_SPENT_TOUCH_FILE_READ :
+							HOSTED_SPENT_TOUCH_FILE;
+		return write ? HOSTED_SPENT_TOUCH_NEW : HOSTED_SPENT_TOUCH_ZERO;
+	}
+	if (!pte_present(before) || !pte_present(after))
+		return HOSTED_SPENT_TOUCH_REST;
+	if (write && !pte_write(before)) {
+		if (is_zero_pfn(pte_pfn(before)))
+			return HOSTED_SPENT_TOUCH_NEW;
+		return pte_pfn(before) == pte_pfn(after) ? HOSTED_SPENT_TOUCH_ALONE :
+							   HOSTED_SPENT_TOUCH_COPIED;
+	}
+	return pte_young(before) ? HOSTED_SPENT_TOUCH_REST : HOSTED_SPENT_TOUCH_UNUSED;
+}
+
+void hosted_spent_touched(pte_t before, pte_t after, bool anonymous, bool write, vm_fault_t fault)
+{
+	this_cpu_inc(touched[touch_of(before, after, anonymous, write, fault)]);
+}
+
+static void say_touched(char *line)
+{
+	unsigned int which, cpu;
+	int length = 0;
+
+	for (which = 0; which < HOSTED_SPENT_TOUCHES; which++) {
+		u64 all = 0;
+
+		for_each_possible_cpu(cpu)
+			all += READ_ONCE(per_cpu(touched[which], cpu));
+		length += scnprintf(line + length, LINE - length, "%s%s %llu", length ? ", " : "",
+				    touch_names[which], all);
+	}
+	pr_info("hosted_spent: touched: %s\n", line);
+}
 
 static unsigned int row_of(long number)
 {
@@ -287,9 +349,6 @@ static unsigned long long us(u64 ns)
 	return div_u64(ns, 1000);
 }
 
-/* The longest line of the kernel's log holds this many bytes, and every sum of a row fits. */
-#define LINE	960
-
 static void say_row(unsigned int number, char *line)
 {
 	struct row all = {};
@@ -340,6 +399,7 @@ void hosted_spent_say(void)
 		return;
 	for (number = 0; number < hosted_syscall_count + ROWS; number++)
 		say_row(number, line);
+	say_touched(line);
 	kfree(line);
 	for (why = 0; why < HOSTED_SPENT_WHYS; why++) {
 		struct told all = told_of(why);
@@ -412,4 +472,39 @@ static int __init spent_test(void)
 	return 0;
 }
 late_initcall_sync(spent_test);
+
+/*
+ * nfr4_a_touch_is_told_by_what_became_of_its_page
+ */
+static int __init touch_test(void)
+{
+	pgprot_t to_read = PAGE_READONLY;
+	pte_t none = __pte(0);
+	pte_t zero = pte_mkspecial(pfn_pte(my_zero_pfn(0), to_read));
+	/* Two pages that are there, whatever is in them. */
+	unsigned long pfn = virt_to_pfn(current), other = page_to_pfn(ZERO_PAGE(0)) + 1;
+	pte_t shared = pte_mkyoung(pfn_pte(pfn, to_read));
+	pte_t alone = pte_mkyoung(pte_mkwrite_novma(pfn_pte(pfn, PAGE_SHARED)));
+	pte_t copy = pte_mkyoung(pte_mkwrite_novma(pfn_pte(other, PAGE_SHARED)));
+	const char *wrong = NULL;
+
+	if (touch_of(none, alone, true, true, 0) != HOSTED_SPENT_TOUCH_NEW ||
+	    touch_of(zero, alone, true, true, 0) != HOSTED_SPENT_TOUCH_NEW ||
+	    touch_of(none, zero, true, false, 0) != HOSTED_SPENT_TOUCH_ZERO)
+		wrong = "a new page is not told as one";
+	else if (touch_of(shared, copy, true, true, 0) != HOSTED_SPENT_TOUCH_COPIED ||
+		 touch_of(shared, alone, true, true, 0) != HOSTED_SPENT_TOUCH_ALONE)
+		wrong = "a copy is not told from a page that nobody else has";
+	else if (touch_of(pte_mkold(shared), shared, true, false, 0) != HOSTED_SPENT_TOUCH_UNUSED ||
+		 touch_of(shared, shared, true, false, 0) != HOSTED_SPENT_TOUCH_REST)
+		wrong = "a page not used before is not told from one that was";
+	else if (touch_of(none, shared, false, false, 0) != HOSTED_SPENT_TOUCH_FILE ||
+		 touch_of(none, shared, false, false, VM_FAULT_MAJOR) !=
+			 HOSTED_SPENT_TOUCH_FILE_READ)
+		wrong = "a file's page that was read is not told from one in memory";
+	pr_info("hosted_spent: %s: %s\n", wrong ? "FAILED" : "PASSED",
+		wrong ?: "a touch is told by what became of its page");
+	return 0;
+}
+late_initcall_sync(touch_test);
 #endif
