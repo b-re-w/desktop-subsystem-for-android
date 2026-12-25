@@ -157,6 +157,11 @@ impl Seat {
     }
 }
 
+/// Of those that sleep for one word, the one that began first.
+fn longest<'a>(sleepers: impl Iterator<Item = &'a Seat>) -> Option<&'a Seat> {
+    sleepers.min_by_key(|seat| seat.turn.load(Ordering::Relaxed))
+}
+
 /// All processors' parts. Nothing is there before the first one is used: a kernel whose locks do not
 /// sleep has none.
 pub(crate) struct Seats {
@@ -269,9 +274,7 @@ impl Seats {
         let all = || (processors.iter()).chain(others.iter().flatten().map(|seat| &**seat));
         match who {
             LONGEST => {
-                let longest =
-                    (all().filter(sleeps)).min_by_key(|seat| seat.turn.load(Ordering::Relaxed));
-                if let Some(seat) = longest {
+                if let Some(seat) = longest(all().filter(sleeps)) {
                     seat.wake();
                 }
             }
@@ -637,29 +640,46 @@ mod tests {
 
     #[test]
     fn xfr33_the_one_that_slept_longest_is_woken_and_an_interrupt_wakes_its_own() {
-        let seats = seats(3);
+        const WAITERS: usize = 4;
+        let seats = seats(WAITERS);
         let word = AtomicU32::new(7);
-        let pending = AtomicU64::new(0);
+        let pending = [const { AtomicU64::new(0) }; WAITERS];
         let (said, came) = channel();
         std::thread::scope(|scope| {
-            for processor in 0..3 {
-                let (seats, word, pending, said) = (&seats, &word, &pending, said.clone());
+            for (processor, pending) in pending.iter().enumerate() {
+                let (seats, word, said) = (&seats, &word, said.clone());
                 scope.spawn(move || {
-                    let takes = (processor == 2).then_some(pending);
-                    seats.wait(processor, (word, 7), 0, takes);
+                    seats.wait(processor, (word, 7), 0, Some(pending));
                     said.send(processor).unwrap();
                 });
                 sleeps(seats, processor, word);
             }
-            // One that takes interrupts comes back for one, and the others stay.
-            pending.store(1, Ordering::SeqCst);
-            (0..3).for_each(|processor| seats.interrupted(processor));
-            assert_eq!(came.recv_timeout(PATIENCE), Ok(2));
+            // Whom a kick for the longest wakes. While the word has its value none comes back but for
+            // an interrupt of its own. Once it is changed, one that was about to sleep, or that looks
+            // again, comes back without a wake, so the order they come back in says nothing.
+            let chosen = || {
+                let all = seats.seats.get().unwrap();
+                let sleeps = |seat: &&Seat| seat.word.load(Ordering::SeqCst) != 0;
+                let one = longest(all.iter().filter(sleeps)).unwrap();
+                all.iter().position(|seat| std::ptr::eq(seat, one))
+            };
+            let interrupt = |processor: usize| {
+                pending[processor].store(1, Ordering::SeqCst);
+                (0..WAITERS).for_each(|each| seats.interrupted(each));
+                assert_eq!(came.recv_timeout(PATIENCE), Ok(processor));
+            };
+            assert_eq!(chosen(), Some(0));
+            interrupt(2);
+            assert_eq!(chosen(), Some(0));
+            interrupt(0);
+            assert_eq!(chosen(), Some(1));
+            // The two that are left come back for the kick of the longest and for the other's own.
             word.store(8, Ordering::SeqCst);
             seats.kick(&word, LONGEST);
-            assert_eq!(came.recv_timeout(PATIENCE), Ok(0));
-            seats.kick(&word, 2);
-            assert_eq!(came.recv_timeout(PATIENCE), Ok(1));
+            seats.kick(&word, 4);
+            let mut last = [(); 2].map(|()| came.recv_timeout(PATIENCE).unwrap());
+            last.sort_unstable();
+            assert_eq!(last, [1, 3]);
         });
     }
 
