@@ -54,6 +54,7 @@ use dsa_host_core::update::service::{
     UpdatingAndroid,
 };
 use dsa_host_core::update::store::ImageStore;
+use dsa_host_core::update::web;
 use dsa_host_core::vsock_ports::device;
 use dsa_host_core::window_manager::WindowManagerKeeper;
 use dsa_transport::Stop;
@@ -65,7 +66,6 @@ use crate::guest_address;
 use crate::guest_listener::GuestBoundListener;
 use crate::host_config::{local_app_data, HostConfig, UserGuest};
 use crate::host_memory::WindowsHostMemory;
-use crate::https::{UrlFetch, WinHttpFetch};
 use crate::kernel_process::KernelGuest;
 use crate::monitors::{recorded_density, recorded_display};
 use crate::pipe::{NamedPipeListener, DEFAULT_PIPE_SDDL};
@@ -289,9 +289,7 @@ fn serve_host_services(
     session.serve_host_certificates(Arc::new(
         crate::host_certificates::WindowsRootStore::for_user(sid),
     ));
-    session.serve_passkeys(Arc::new(PasskeyService::new(Arc::new(
-        crate::https::WinHttpsGet::default(),
-    ))));
+    session.serve_passkeys(Arc::new(PasskeyService::new(Arc::new(web(crate::VERSION)))));
 }
 
 /// Work on files with the rights of the user `sid`, who must be signed in.
@@ -1149,7 +1147,7 @@ fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result
         let stop = stop_signal.clone();
         if let Err(error) = thread::Builder::new()
             .name("dsa-updates".into())
-            .spawn(move || run_update_checks(check, &WinHttpFetch::default(), &stop))
+            .spawn(move || run_update_checks(check, &web(crate::VERSION), &stop))
         {
             eprintln!("{build}: starting the update check failed: {error}");
         }
@@ -1422,7 +1420,7 @@ fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result
     // as the service starts.
     service = service.with_gapps(
         dsa_host_core::gapps::Source::new(
-            Arc::new(UrlFetch::default()),
+            Arc::new(web(crate::VERSION)),
             config.machine_root().tmp().join("gapps"),
         )
         .with_old_package_dir(config.machine_root().gapps()),
@@ -1461,7 +1459,7 @@ fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result
         };
         let updates = ProgramUpdates::new(
             settings,
-            Box::new(UrlFetch::default()),
+            Box::new(web(crate::VERSION)),
             Box::new(installer),
             androids.clone(),
             program_status,

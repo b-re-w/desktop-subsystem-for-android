@@ -15,6 +15,8 @@ path = "lib.rs"
 dsx-base.workspace = true
 # The devices whose requests the client carries: graphics, location, addresses, print, sound.
 dsx-hal.workspace = true
+# The host's word on the way to each address that is read.
+dsx-proxy.workspace = true
 # The settings store keeps which host folders a guest shows, and each app's window settings.
 dsx-files.workspace = true
 dsx-window.workspace = true
@@ -30,7 +32,5 @@ ed25519-dalek = "2"
 # The program list and the settings files are JSON.
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-
-[dev-dependencies]
-# The setup files in the tests' program lists are named by their SHA-256.
+# What a list names is known by its SHA-256.
 sha2 = "0.11"

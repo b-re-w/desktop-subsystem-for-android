@@ -314,7 +314,7 @@ mod windows_host {
             std::path::Path::new(folder),
             &keys,
         )
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| e.text(dsa_host_core::update::program::PRODUCT))?;
         println!("{} {}", list.version, path.display());
         Ok(())
     }
