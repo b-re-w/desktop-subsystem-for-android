@@ -352,6 +352,7 @@ pub(crate) enum Left {
     Exception {
         vector: u8,
         at: u64,
+        flags: u64,
         /// Whether the code was in ring 0.
         ring0: bool,
         instruction: [u8; 3],
@@ -365,6 +366,7 @@ pub(crate) enum Left {
     },
     Stopped {
         at: u64,
+        flags: u64,
     },
     Broken {
         reason: i32,

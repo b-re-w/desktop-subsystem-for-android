@@ -588,7 +588,7 @@ unsafe impl partition::Hypervisor for Partition {
             })
         })?;
         self.steps.say();
-        let at = context.VpContext.Rip;
+        let (at, flags) = (context.VpContext.Rip, context.VpContext.Rflags);
         // SAFETY: each arm reads the member of the union its exit reason fills.
         Ok(unsafe {
             match context.ExitReason {
@@ -609,7 +609,7 @@ unsafe impl partition::Hypervisor for Partition {
                     }
                 }
                 WHvRunVpExitReasonCanceled => Ran::Canceled {
-                    stopped: Left::Stopped { at },
+                    stopped: Left::Stopped { at, flags },
                 },
                 WHvRunVpExitReasonX64Halt => Ran::Left(Left::Halted { at }),
                 WHvRunVpExitReasonException => {
@@ -617,6 +617,7 @@ unsafe impl partition::Hypervisor for Partition {
                     Ran::Left(Left::Exception {
                         vector: exception.ExceptionType,
                         at,
+                        flags,
                         ring0: context.VpContext.Cs.Selector & 3 == 0,
                         instruction: std::array::from_fn(|at| exception.InstructionBytes[at]),
                         code: exception.ErrorCode,
@@ -640,8 +641,11 @@ unsafe impl partition::Hypervisor for Partition {
     }
 
     fn stopped(&self, index: u32) -> Result<Left, Error> {
-        let at = partition::Hypervisor::get(self, index, &[Reg::Rip])?[0];
-        Ok(Left::Stopped { at })
+        let stands = partition::Hypervisor::get(self, index, &[Reg::Rip, Reg::Rflags])?;
+        Ok(Left::Stopped {
+            at: stands[0],
+            flags: stands[1],
+        })
     }
 
     /// A page fault on an entry that is there.
@@ -1462,6 +1466,27 @@ mod tests {
         thread.set_frame(&frame).unwrap();
         assert_eq!(thread.run().unwrap(), TOUCH);
         thread.frame().unwrap()
+    }
+
+    /// Where the thread stood as it left is only good until somebody has it go on elsewhere.
+    #[test]
+    fn x_fr33_a_thread_whose_registers_changed_after_a_touch_goes_on_with_those() {
+        with_door(&notes_the_touch(), TOUCHES, |_, thread, _, data| {
+            let mut frame = touching(thread);
+            // Behind the instruction that touched, on another stack.
+            (frame[4], frame[16]) = (0x5F_0000, frame[16] + 3);
+            thread.set_frame(&frame).unwrap();
+            assert!(thread.touches(TOUCHED_AT + 8, true, false).unwrap());
+            assert_eq!(thread.run().unwrap(), Exit::Touched);
+            assert_eq!(word(data, STACK as usize - 5 * 8), frame[16]);
+            assert_eq!(word(data, STACK as usize - 2 * 8), frame[4]);
+            assert_eq!(thread.run().unwrap(), RETURNED);
+            let after = thread.frame().unwrap();
+            assert_eq!(
+                (after[4], after[16], after[18], after[19]),
+                (frame[4], frame[16], frame[18], frame[19])
+            );
+        });
     }
 
     #[test]

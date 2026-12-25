@@ -490,6 +490,7 @@ impl Compartment {
             stop_owed: false,
             debug_status: 0,
             slot: None,
+            stands: Default::default(),
             #[cfg(feature = "counts")]
             repeats: Default::default(),
         };
@@ -546,6 +547,9 @@ pub struct Thread<'a> {
     // Its slot, once its calls go to the kernel's code in the compartment. The page it is in lives
     // as long as the compartment, and code in the compartment writes to it too.
     slot: Option<*mut Slot>,
+    // Where its own code left it last and with which flags, as the hypervisor said it with the exit,
+    // until something changes its registers: to ask for them costs a call of the hypervisor's.
+    stands: std::cell::Cell<Option<(u64, u64)>>,
     // What the instruction of its last touch repeats: see [`Thread::left_to_repeat`].
     #[cfg(feature = "counts")]
     repeats: std::cell::Cell<Option<Repeats>>,
@@ -749,9 +753,10 @@ impl Thread<'_> {
                     self.stop_owed = took_stop();
                     return Ok(Exit::Outside);
                 }
-                Left::Stopped { at } => {
+                Left::Stopped { at, flags } => {
                     let table = self.get(&[Reg::Cr3])?[0];
                     if at < x86_64::RING0_BASE && table != inside::TOP {
+                        self.stands.set(Some((at, flags)));
                         return Ok(Exit::Stopped);
                     }
                     if at == way.last {
@@ -771,6 +776,13 @@ impl Thread<'_> {
                         let place = Self::own_place(slot).into_iter();
                         let registers: Vec<_> = place.chain(self.user_segments()).collect();
                         self.set(&registers)?;
+                        return Ok(Exit::Stopped);
+                    }
+                    if at == way.parting {
+                        // The `hlt` would have had this done. The stop has the kernel's process look
+                        // at everything, also at what the way back was asked for.
+                        self.finish_leaving(slot)?;
+                        took();
                         return Ok(Exit::Stopped);
                     }
                     if at < x86_64::RING0_BASE {
@@ -845,12 +857,18 @@ impl Thread<'_> {
         let Some(slot) = self.slot else {
             return Ok(false);
         };
-        let was = self.get(&[Reg::Rip, Reg::Rflags, Reg::Rsp])?;
+        // The first instructions of ring 0 put the stack pointer there themselves.
+        let (ip, flags) = match self.stands.take() {
+            Some(stands) => stands,
+            None => {
+                let was = self.get(&[Reg::Rip, Reg::Rflags])?;
+                (was[0], was[1])
+            }
+        };
         // SAFETY: the slot is there as long as the compartment, and the thread's code does not run.
         unsafe {
-            (&raw mut (*slot).ip).write_volatile(was[0]);
-            (&raw mut (*slot).flags).write_volatile(was[1]);
-            (&raw mut (*slot).sp).write_volatile(was[2]);
+            (&raw mut (*slot).ip).write_volatile(ip);
+            (&raw mut (*slot).flags).write_volatile(flags);
             (&raw mut (*slot).address).write_volatile(address);
             (&raw mut (*slot).code).write_volatile(code);
             // A stop may be owed from work that the kernel's process took over, and stays owed.
@@ -868,14 +886,9 @@ impl Thread<'_> {
 
     /// Takes the thread back to its own code as the way out of the kernel's left it in its slot.
     fn finish_leaving(&mut self, slot: *mut Slot) -> Result<(), Error> {
-        let own = self.get(&[Reg::KernelGsBase])?[0];
         // One call of the hypervisor's for them all: each has a cost of its own, and a program's
-        // first touch of every new page ends here.
-        let mut registers = vec![
-            (Reg::Cr3, Value::Word(x86_64::TOP_TABLE)),
-            (Reg::GsBase, Value::Word(own)),
-            (Reg::KernelGsBase, Value::Word(self.slot_address())),
-        ];
+        // first touch of every new page ends here. GS is the thread's own again by then.
+        let mut registers = vec![(Reg::Cr3, Value::Word(x86_64::TOP_TABLE))];
         registers.extend(Self::own_place(slot));
         registers.extend(self.user_segments());
         self.set(&registers)
@@ -933,6 +946,7 @@ impl Thread<'_> {
             return Ok(Exit::Stopped);
         }
         self.in_target = false;
+        self.stands.set(None);
         if let Some(slot) = self.slot {
             return self.run_inside(slot);
         }
@@ -973,12 +987,15 @@ impl Thread<'_> {
             // code was doing.
             Left::Exception {
                 vector: 14,
+                at,
+                flags,
                 code,
                 address,
                 #[cfg(feature = "counts")]
                 instruction,
                 ..
             } => {
+                self.stands.set(Some((at, flags)));
                 #[cfg(feature = "counts")]
                 self.repeats.set(repeats(instruction));
                 Ok(Exit::Memory {
@@ -1012,11 +1029,11 @@ impl Thread<'_> {
                 Ok(Exit::Fault { vector: 1 })
             }
             Left::Exception { vector, .. } => Ok(Exit::Fault { vector }),
-            Left::Stopped { at } if self.trap.enters() && at == x86_64::SYSCALL_RETURN => {
+            Left::Stopped { at, .. } if self.trap.enters() && at == x86_64::SYSCALL_RETURN => {
                 self.in_target = true;
                 Ok(Exit::Stopped)
             }
-            Left::Stopped { at } if self.trap.enters() && at == x86_64::SYSCALL_ENTRY => {
+            Left::Stopped { at, .. } if self.trap.enters() && at == x86_64::SYSCALL_ENTRY => {
                 // What the `hlt` would have done: the thread stands behind it.
                 self.set(&[(Reg::Rip, Value::Word(x86_64::SYSCALL_RETURN))])?;
                 self.in_target = true;
@@ -1071,6 +1088,7 @@ impl Thread<'_> {
 
     /// Sets each register to its value.
     pub fn set(&self, registers: &[(Reg, Value)]) -> Result<(), Error> {
+        self.stands.set(None);
         self.host.set(registers)
     }
 
