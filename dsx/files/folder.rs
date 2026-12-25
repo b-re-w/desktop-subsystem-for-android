@@ -18,6 +18,7 @@
 use std::collections::HashMap;
 use std::fs::File;
 use std::io;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
@@ -767,6 +768,22 @@ impl Folders {
         host::fill(open.file()?, at, length).map_err(number_of)
     }
 
+    /// The first part of the `length` bytes from `at` on that has no room on the disk: a hole, or
+    /// what is past the end of the file. It is empty, at the end of them, when there is none. A
+    /// file system without holes has room for all of a file.
+    pub fn hole(&self, open: u64, at: u64, length: u64) -> Result<Range<u64>, Errno> {
+        let open = self.known(open)?;
+        let file = open.file()?;
+        let end = at.checked_add(length).ok_or(errno::EINVAL)?;
+        let size = file.metadata().map_err(number_of)?.len();
+        let hole = match host::hole(file, at..end.min(size)).map_err(number_of)? {
+            Some(hole) if hole.end < size => hole,
+            Some(hole) => hole.start..end,
+            None => at.max(size).min(end)..end,
+        };
+        Ok(hole)
+    }
+
     /// Makes the `length` bytes from `at` on zeros and gives the host the room on its disk back.
     /// The file is as long as before. How much comes back at a time is the host's to say: what
     /// is left of it at either end is written over. Returns how much that is on a host that keeps
@@ -933,11 +950,26 @@ pub fn set_length(file: &File, size: u64) -> io::Result<()> {
     host::keep_holes(file, before)
 }
 
+/// Has `write` write zeros to what of `range`, which is within the file, is a hole.
+#[cfg(not(target_os = "linux"))]
+fn fill_holes(
+    file: &File,
+    range: Range<u64>,
+    mut write: impl FnMut(u64, &[u8]) -> io::Result<()>,
+) -> io::Result<()> {
+    let mut at = range.start;
+    while let Some(hole) = host::hole(file, at..range.end)? {
+        at = hole.end;
+        write_zeros(hole, &mut write)?;
+    }
+    Ok(())
+}
+
 /// Has `write` write zeros to all of `range`, at most 64 KiB at a time, from memory that begins at
 /// a page: a file opened direct takes no other.
 #[cfg(not(target_os = "linux"))]
 fn write_zeros(
-    range: std::ops::Range<u64>,
+    range: Range<u64>,
     mut write: impl FnMut(u64, &[u8]) -> io::Result<()>,
 ) -> io::Result<()> {
     #[repr(align(4096))]

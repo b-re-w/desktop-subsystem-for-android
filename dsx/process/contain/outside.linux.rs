@@ -26,6 +26,8 @@
 //!   database, which the container does not hold. This program follows them and keeps them in a
 //!   file of a folder the container is shown, read only, which the guest's processes read for
 //!   each connection a program asks them for (`dsx_proxy::host::Published`).
+//! - **The user's session**, where the container is another user's than this program's: what of it
+//!   the container is shown, as the user signs out and in again (`session.linux.rs`).
 //! - **The host's own addresses**, which the container's guard keeps its programs from
 //!   (`guard.linux.rs`): the host tells of each address it gains or loses, and the guard's
 //!   table follows.
@@ -118,7 +120,9 @@ pub(super) fn publish_proxy() -> Option<dsx_proxy::host::Published> {
 /// Follows the container whose first process is `process` (a pidfd): the host's devices told of
 /// by `devices`, and the pressure files the kernel's process asks for over `opener`, of its
 /// control group `group` where it has one, and the host's addresses its `guard` keeps the
-/// container from, where it has one.
+/// container from, where it has one. `guests_run` is the program of its guest processes, whose
+/// threads alone are given breakpoints.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn follow(
     process: &OwnedFd,
     user: User,
@@ -127,6 +131,8 @@ pub(super) fn follow(
     group: Option<PathBuf>,
     guard: Option<super::keeper::Kept>,
     proxy: Option<dsx_proxy::host::Published>,
+    session: Option<super::session::Followed>,
+    guests_run: Option<PathBuf>,
 ) -> Outside {
     let mut heard = Vec::new();
     let guard = guard.and_then(|guard| {
@@ -144,10 +150,21 @@ pub(super) fn follow(
             Err(why) => eprintln!("cameras the host gains are not shown to the guest: {why}"),
         }
     }
+    if let Some(session) = session {
+        match process
+            .try_clone()
+            .and_then(|process| session.hear(process))
+        {
+            Ok(hearing) => heard.push(hearing),
+            Err(why) => {
+                eprintln!("a session the user begins anew is not shown to the guest: {why}")
+            }
+        }
+    }
     if let Some(opener) = opener {
         match process
             .try_clone()
-            .and_then(|process| serve_pressure(opener, process, user, group))
+            .and_then(|process| serve_pressure(opener, process, user, group, guests_run))
         {
             Ok(hearing) => heard.push(hearing),
             Err(why) => eprintln!("the guest's pressure files cannot be opened for it: {why}"),
@@ -216,7 +233,7 @@ fn inotify_names(buffer: &[u8]) -> Vec<&[u8]> {
 }
 
 /// The waiting of this program for a joining process it made: what it ended with.
-fn joined(pid: libc::pid_t) -> Result<()> {
+pub(super) fn joined(pid: libc::pid_t) -> Result<()> {
     let mut status = 0;
     loop {
         // SAFETY: `status` is this frame's own; the process is this program's child.
@@ -331,6 +348,7 @@ fn serve_pressure(
     process: OwnedFd,
     user: User,
     group: Option<PathBuf>,
+    guests_run: Option<PathBuf>,
 ) -> Result<Hearing> {
     let group = group
         .map(|group| CString::new(group.join("memory.pressure").as_os_str().as_bytes()))
@@ -362,10 +380,17 @@ fn serve_pressure(
             // Only that question comes with a descriptor; one that came with another goes.
             drop(given);
             if which == dsx_kernel::pressure::DEBUG {
-                let done = match Ask::of(&question[..got as usize]) {
-                    Some((_, Ask::Count)) => crate::debug::counted().and_then(|it| answer(fd, it)),
-                    Some((thread, ask)) => debug(fd, &process, user, &numbers, thread, &ask),
-                    None => Err(Error::from_raw_os_error(libc::EINVAL)),
+                let done = match (Ask::of(&question[..got as usize]), &guests_run) {
+                    (None, _) => Err(Error::from_raw_os_error(libc::EINVAL)),
+                    // No thread here is known to be a guest's.
+                    (Some(_), None) => Err(Error::from_raw_os_error(libc::EPERM)),
+                    (Some((_, Ask::Count)), _) => {
+                        crate::debug::counted().and_then(|it| answer(fd, it))
+                    }
+                    (Some((thread, ask)), Some(program)) => {
+                        let program = program.as_os_str().as_bytes();
+                        debug(fd, &process, user, &numbers, (thread, &ask), program)
+                    }
                 };
                 if let Err(why) = done {
                     // SAFETY: as above.
@@ -489,15 +514,15 @@ fn answer(socket: RawFd, number: u64) -> Result<()> {
 
 /// Asks `ask` of the container's thread `thread`, as the container numbers it, and answers over
 /// `socket`: in a process made for it, whose own child is in the container's PID namespace, which
-/// is at `numbers`, sees its `/proc`, and takes nothing but a thread of one of its guest processes
-/// ([`crate::debug::inside`]).
+/// is at `numbers`, sees its `/proc`, and takes nothing but a thread of one of its guest processes,
+/// which run `program` ([`crate::debug::inside`]).
 fn debug(
     socket: RawFd,
     process: &OwnedFd,
     user: User,
     numbers: &CString,
-    thread: u32,
-    ask: &Ask,
+    (thread, ask): (u32, &Ask),
+    program: &[u8],
 ) -> Result<()> {
     // SAFETY: the child runs only the plain calls below on what was made before, and ends.
     let pid = unsafe { libc::fork() };
@@ -527,7 +552,7 @@ fn debug(
                 Err(why) => why.raw_os_error().unwrap_or(libc::EIO),
             });
         }
-        let done = crate::debug::inside(thread, ask).and_then(|it| answer(socket, it));
+        let done = crate::debug::inside(thread, ask, program).and_then(|it| answer(socket, it));
         libc::_exit(match done {
             Ok(()) => 0,
             Err(why) => why.raw_os_error().unwrap_or(libc::EIO),
@@ -691,6 +716,48 @@ mod tests {
             unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) }
         };
         assert!(!peer_is_root(reading.as_raw_fd()));
+    }
+
+    #[test]
+    fn fr49_no_thread_is_traced_in_a_container_whose_guest_program_nobody_named() {
+        let (kernel, starter) = pair(libc::SOCK_SEQPACKET);
+        // This process stands for the container's first one. It would be found, so what refuses is
+        // that nobody said which program the guest processes run.
+        // SAFETY: a plain call about this process; the result is checked.
+        let pidfd = unsafe { libc::syscall(libc::SYS_pidfd_open, libc::getpid(), 0) } as RawFd;
+        assert!(pidfd >= 0);
+        // SAFETY: made just now, and this test's own.
+        let process = unsafe { OwnedFd::from_raw_fd(pidfd) };
+        let _serving = serve_pressure(starter, process, User::this(), None, None).unwrap();
+        // SAFETY: a plain call.
+        let thread = unsafe { libc::gettid() } as u32;
+        let question = |asked: u8, thread: u32, registers: usize| {
+            let mut bytes = vec![dsx_kernel::pressure::DEBUG, asked];
+            bytes.extend_from_slice(&thread.to_le_bytes());
+            bytes.resize(bytes.len() + registers, 0);
+            bytes
+        };
+        // How many there are, which one was met, and new ones: nothing is answered.
+        for question in [
+            question(0, 0, 0),
+            question(1, thread, 0),
+            question(2, thread, QUESTION_MOST - 6),
+        ] {
+            assert!(Ask::of(&question).is_some(), "{question:?} is no question");
+            let mut answer = [0u8; 12];
+            // SAFETY: the bytes are this frame's own, with room for an answer.
+            let got = unsafe {
+                let fd = kernel.as_raw_fd();
+                assert_eq!(
+                    libc::send(fd, question.as_ptr().cast(), question.len(), 0),
+                    question.len() as isize
+                );
+                libc::recv(fd, answer.as_mut_ptr().cast(), answer.len(), 0)
+            };
+            // The host's error alone, with no number after it.
+            assert_eq!(got, 4);
+            assert_eq!(answer[..4], libc::EPERM.to_ne_bytes());
+        }
     }
 
     #[test]
@@ -860,8 +927,8 @@ mod tests {
     );
     /// Set for the program that stands for a guest process.
     const WATCHED: &str = "DSX_TEST_WATCHED";
-    /// The name of the program that stands for a guest process, which a subsystem chooses.
-    const GUEST: &str = "a-subsystems-guest";
+    /// The file name of that program, a name of its subsystem's.
+    const GUESTS: &str = "guests-program";
 
     /// The arguments that run [`REGISTERS`] alone in this program.
     fn registers_alone() -> [&'static str; 4] {
@@ -886,15 +953,17 @@ mod tests {
         // The kernel's program, and the one of its guest processes beside it.
         let kernel = folder.join("kernel");
         std::fs::copy(&own, &kernel).unwrap();
-        let guest = folder.join(GUEST);
-        std::fs::copy(&own, &guest).unwrap();
-        crate::debug::guests_run(&guest);
+        let guests = folder.join(GUESTS);
+        std::fs::copy(&own, &guests).unwrap();
         let container = match std::env::var("SUDO_USER") {
             Ok(user) => crate::contain::Container::open_for("dsx-test-registers", &user),
             Err(_) => crate::contain::Container::open("dsx-test-registers"),
         };
         let ended = container
-            .and_then(|it| it.start(&kernel, &registers_alone()))
+            .and_then(|it| {
+                it.guests_run(&guests)?;
+                it.start(&kernel, &registers_alone())
+            })
             .and_then(|it| it.wait());
         let _ = std::fs::remove_dir_all(&folder);
         assert_eq!(ended.unwrap(), 0, "the run inside failed");
@@ -927,7 +996,7 @@ mod tests {
             return;
         }
         let program = std::env::current_exe().unwrap();
-        let program = program.with_file_name(GUEST);
+        let program = program.with_file_name(GUESTS);
         for kept in [true, false] {
             let mut guest = Command::new(&program)
                 .args(registers_alone())

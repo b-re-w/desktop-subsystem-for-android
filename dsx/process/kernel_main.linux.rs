@@ -135,11 +135,6 @@ pub fn connect_service(place: &str) -> std::io::Result<Box<dyn dsx_transport::Co
     crate::devices::connect_service(place)
 }
 
-/// The program of a guest process, whose threads alone are traced from outside the container.
-pub fn guests_run(program: &Path) {
-    crate::debug::guests_run(program);
-}
-
 /// The names before any option.
 pub fn names() -> Names {
     Names::default()

@@ -52,9 +52,6 @@ pub fn connect_service(place: &str) -> std::io::Result<Box<dyn dsx_transport::Co
     crate::devices::connect_service(place)
 }
 
-/// The program of a guest process: nobody outside the container asks for it on this host.
-pub fn guests_run(_program: &Path) {}
-
 /// The names before any option.
 pub fn names() -> Names {
     Names::default()

@@ -10,7 +10,9 @@ check="$scripts/kernel/stands-still.sh"
 line="hosted: a processor stands still:"
 
 grep -Fq "\"$line " "$root/dsx/kernel/start.rs" || { echo "the kernel's process says something else"; exit 1; }
-grep -Fq "'$line'" "$scripts/kernel-boot/boot-android.ps1" || { echo "the boot of the image does not look for the line"; exit 1; }
+for boot in boot-android.ps1 boot-android.sh check-android.sh; do
+  grep -Fq "'$line'" "$scripts/kernel-boot/$boot" || { echo "$boot does not look for the line"; exit 1; }
+done
 for test in guest_linux exec_linux guest_macos; do
   grep -Fq "\"$line\"" "$root/dsx/process/tests/$test.rs" || { echo "$test does not look for the line"; exit 1; }
 done
@@ -29,9 +31,11 @@ fi
 workflow="$root/.github/workflows/test-kernel-core.yml"
 said() { grep -oE '"\$RUNNER_TEMP/(kernel|init|off|tests|binder|full-[0-9]|near-[0-9])\.txt" 2>&1|tee "\$RUNNER_TEMP/(full|near)-[0-9]\.txt"' "$workflow" | wc -l; }
 looked="$(grep -oE 'stands-still\.sh.*' "$workflow" | grep -oE '\.txt"|\[[0-9]+\]' | wc -l)"
-[ "$(said)" -eq 14 ] || { echo "the workflow runs the kernel $(said) times by itself and not 14: look at each"; exit 1; }
+[ "$(said)" -eq 15 ] || { echo "the workflow runs the kernel $(said) times by itself and not 15: look at each"; exit 1; }
 [ "$looked" -eq 11 ] || { echo "the workflow looks at $looked outputs and not at 11"; exit 1; }
 [ "$(grep -c 'stands-still.sh' "$scripts/kernel/enter.sh")" -eq 3 ]
 [ "$(grep -c 'stands-still.sh' "$scripts/kernel/first-program.sh")" -eq 1 ]
-[ "$(grep -c 'stands-still.sh' "$scripts/kernel/linux-guest.sh")" -eq 1 ]
+[ "$(grep -c 'stands-still.sh' "$scripts/kernel/linux-guest.sh")" -eq 2 ]
+[ "$(grep -c 'stands-still.sh' "$scripts/kernel/clean-end.sh")" -eq 1 ]
+[ "$(grep -c 'stands-still.sh' "$scripts/kernel/mounts.sh")" -eq 1 ]
 echo "a processor that stands still fails each check: ok"

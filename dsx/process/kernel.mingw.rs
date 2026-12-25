@@ -660,8 +660,8 @@ impl crate::guests::Process for Guest {
         self.pid
     }
 
-    fn end(&self) {
-        super::end(self.watch.child())
+    fn end(&self, why: &str) {
+        super::end(self.watch.child(), why)
     }
 
     fn stop(&self, place: u32) {

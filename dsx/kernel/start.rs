@@ -57,6 +57,11 @@ const LEFT_INTERRUPT: u64 = 4;
 const LEFT_GONE: u64 = 5;
 const LEFT_BROKEN: u64 = 6;
 const LEFT_AWAY: u64 = 7;
+const LEFT_RUNS_ON: u64 = 8;
+/// The bits of the kernel's `guest_run`: the thread runs on with the registers given, and the
+/// processor stays near it ([`Spaces::run_near`]).
+const RUN_SET: u64 = 1;
+const RUN_NEAR: u64 = 2;
 
 /// The bits of `access` in `space_map`, as the kernel's `asm/host.h` names them.
 const ACCESS_READ: u32 = 1;
@@ -370,6 +375,24 @@ pub fn ask_power_off() {
     POWER.store(true, Ordering::Release);
     if let Some(time) = time.as_ref() {
         time.raise(0, IRQ_POWER);
+    }
+}
+
+/// The interrupt that has the kernel write what it holds and end. Its first processor takes it.
+const IRQ_END: u64 = 262144;
+
+/// Whether the kernel of this process is to end at once, for one that has not started yet.
+static END: AtomicBool = AtomicBool::new(false);
+
+/// Has the kernel write what it holds to its disks, make every file system read-only and power off,
+/// with nothing of the guest's programs: for a guest that did not shut itself down when it was
+/// asked to ([`ask_power_off`]). [`run`] returns once it has. One that has not started yet is asked
+/// when it starts. Any thread may call it.
+pub fn ask_end() {
+    let time = INPUT_TIME.lock().unwrap_or_else(|held| held.into_inner());
+    END.store(true, Ordering::Release);
+    if let Some(time) = time.as_ref() {
+        time.raise(0, IRQ_END);
     }
 }
 
@@ -2387,6 +2410,17 @@ fn file_skip(open: u64, from: u64, at: u64, length: u64) -> i64 {
 }
 }
 
+kernel_abi! {
+fn file_hole(open: u64, at: u64, length: u64, past: *mut u64) -> i64 {
+    with_folders(|folders| {
+        let hole = folders.hole(open, at, length)?;
+        // SAFETY: the kernel passes a word of its own to be written.
+        unsafe { *past = hole.end };
+        Ok(hole.start)
+    })
+}
+}
+
 /// The pages of files the kernel in this process has, found the same way as its output.
 static SHOWN: AtomicPtr<Shown> = AtomicPtr::new(std::ptr::null_mut());
 
@@ -2735,6 +2769,25 @@ fn queues_free(queues: *mut u64, capacity: u64) -> u64 {
 }
 
 kernel_abi! {
+fn processor_doing(processor: u64, text: *mut u8, capacity: u64) -> u64 {
+    let index = processor as usize;
+    let waiting = time()
+        .filter(|time| index < time.processors())
+        .map_or(0, |time| {
+            // SAFETY: the words of all the processors lie side by side, and stay while the kernel runs.
+            unsafe { &*time.pending().add(index) }.load(Ordering::SeqCst)
+        });
+    let doing = spaces().map_or_else(String::new, |spaces| spaces.doing(index));
+    let mut says = format!("interrupts {waiting:#x} wait; {doing}");
+    // The kernel shows letters, and as many as it has room for.
+    says.retain(|letter| letter.is_ascii());
+    says.truncate(capacity as usize);
+    // SAFETY: the kernel passes room of its own.
+    unsafe { told(&says, text, capacity) as u64 }
+}
+}
+
+kernel_abi! {
 fn space_state(space: u64, state: u64) {
     if let (Some(spaces), Some(space)) = (spaces(), space.checked_sub(1)) {
         spaces.state(space, State::of(state));
@@ -2941,14 +2994,19 @@ kernel_abi! {
 unsafe fn guest_run(
     thread: u64,
     registers: *mut Registers,
-    set: u64,
+    how: u64,
     left: *mut LeftWords,
 ) {
     let why = match (spaces(), thread.checked_sub(1), time()) {
         (Some(spaces), Some(thread), Some(time)) => {
             // SAFETY: the kernel keeps the registers until this returns.
             let registers = unsafe { &mut *registers };
-            spaces.run(processor(), thread, registers, set != 0, time.waiting())
+            let set = how & RUN_SET != 0;
+            if how & RUN_NEAR != 0 {
+                spaces.run_near(processor(), thread, registers, set, time.waiting())
+            } else {
+                spaces.run(processor(), thread, registers, set, time.waiting())
+            }
         }
         _ => Left::Gone,
     };
@@ -3016,6 +3074,12 @@ unsafe fn guest_run(
         },
         Left::Away => LeftWords {
             reason: LEFT_AWAY,
+            address: 0,
+            detail: 0,
+            until: 0,
+        },
+        Left::RunsOn => LeftWords {
+            reason: LEFT_RUNS_ON,
             address: 0,
             detail: 0,
             until: 0,
@@ -4130,6 +4194,9 @@ fn run_from(
         if POWER.load(Ordering::Acquire) {
             time.shared().raise(0, IRQ_POWER);
         }
+        if END.load(Ordering::Acquire) {
+            time.shared().raise(0, IRQ_END);
+        }
         if FROZEN.load(Ordering::Acquire) {
             time.shared().raise(0, IRQ_FREEZE);
         }
@@ -4162,6 +4229,7 @@ fn run_from(
     *INPUT_TIME.lock().unwrap_or_else(|held| held.into_inner()) = None;
     // What was typed for this kernel, or asked of it, is not for one that starts later.
     POWER.store(false, Ordering::Release);
+    END.store(false, Ordering::Release);
     FROZEN.store(false, Ordering::Release);
     INPUT
         .lock()

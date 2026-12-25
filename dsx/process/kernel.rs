@@ -74,15 +74,15 @@ pub(crate) fn wait_of(reply: &Reply) -> Wait {
 }
 
 /// Ends the guest process `child`, which did what no host process of a guest does, or gave no word for
-/// long, and says so.
-/// Its channels close then, as they do when it ends by itself. This waits for nothing.
-pub(crate) fn end(child: &Mutex<Child>) {
+/// long, and says so with `why`: what it was asked, and what came. Its channels close then, as they do
+/// when it ends by itself. This waits for nothing.
+pub(crate) fn end(child: &Mutex<Child>, why: &str) {
     let mut child = locked(child);
     let number = child.id();
     // It fails, or does nothing, for a process that has ended.
     let _ = child.kill();
     eprintln!(
-        "the host process {number} of a guest process did not do as it was asked, and is ended"
+        "the host process {number} of a guest process did not do as it was asked, and is ended: {why}"
     );
 }
 
@@ -201,8 +201,12 @@ impl Control {
     fn said(&self, said: Option<Request>, wanted: Request) -> bool {
         match said {
             Some(said) if said == wanted => true,
-            Some(_) => {
-                end(&self.child);
+            Some(said) => {
+                let (wanted, said) = (wanted.told(), said.told());
+                end(
+                    &self.child,
+                    &format!("its control was to say {wanted}, and said {said}"),
+                );
                 false
             }
             None => false,
@@ -312,8 +316,12 @@ pub fn socket_in(said: Option<Request>, child: &Mutex<Child>) -> Result<usize> {
 fn made_socket(said: Option<Request>, child: &Mutex<Child>) -> Option<Result<usize>> {
     match said? {
         Request::Socket(made) => Some(made.map_err(Error::from_raw_os_error)),
-        _ => {
-            end(child);
+        said => {
+            let said = said.told();
+            end(
+                child,
+                &format!("it was asked for a socket, and said {said}"),
+            );
             None
         }
     }

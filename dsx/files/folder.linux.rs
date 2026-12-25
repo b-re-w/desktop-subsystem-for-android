@@ -11,9 +11,12 @@ use std::sync::atomic::AtomicBool;
 
 use super::{About, Errno, FILE, FOLDER};
 
+#[path = "folder_holes.posix.rs"]
+mod holes;
 /// The names in a folder.
 #[path = "folder_names.posix.rs"]
 mod names;
+pub(super) use holes::hole;
 pub(super) use names::{names, Found};
 
 /// What a file is opened for.

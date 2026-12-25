@@ -717,7 +717,7 @@ fn lets_go() {
     std::env::set_var(TO, to.to_string());
     let leaves = guest(Manner::Leaves);
     std::env::remove_var(TO);
-    Process::end(&leaves);
+    Process::end(&leaves, "the test ends it");
     let began = Instant::now();
     // Everything of the process is let go of before this returns.
     leaves.wait().unwrap();

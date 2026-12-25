@@ -1,0 +1,23 @@
+Take the generatebp plugin, version 1.21, from the checkout apps.py makes of it in
+.dsa/gradle-generatebp. Upstream asks for version "+", so Gradle asks every plugin repository
+for a list, and takes the only version there is from raw.githubusercontent.com. When one of
+them keeps answering with an error, Gradle says the plugin does not exist and the build ends.
+
+diff --git a/build.gradle.kts b/build.gradle.kts
+index b3f8ef2..c4e482a 100644
+--- a/build.gradle.kts
++++ b/build.gradle.kts
+@@ -9,3 +9,3 @@ plugins {
+     id("org.jetbrains.kotlin.android") version "2.2.0" apply false
+-    id("org.lineageos.generatebp") version "+" apply false
++    id("org.lineageos.generatebp") version "1.21" apply false
+ }
+diff --git a/settings.gradle.kts b/settings.gradle.kts
+index 141e8a8..af5be39 100644
+--- a/settings.gradle.kts
++++ b/settings.gradle.kts
+@@ -10,3 +10,3 @@ pluginManagement {
+         mavenCentral()
+-        maven("https://raw.githubusercontent.com/lineage-next/gradle-generatebp/v1.21/.m2")
++        maven("./.dsa/gradle-generatebp/.m2")
+     }

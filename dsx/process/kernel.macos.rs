@@ -412,6 +412,9 @@ pub(crate) const CONTROL_PLACE: u32 = REQUEST - 1;
 /// descriptor of this process's.
 const KEEPS_MOST: usize = 256;
 
+/// Why a process is ended that did not let go of what it handed over.
+const KEPT: &str = "it kept a socket that is to be the kernel's alone";
+
 /// The one message of a request to a proxy.
 enum Hand {
     Waits,
@@ -426,13 +429,13 @@ impl Hands {
     fn expect(&self, place: u32) {
         // Two threads that say they are at one place.
         if let Some(came) = locked(&self.asked).threads.insert(place, None) {
-            self.refuse(came);
+            self.refuse("two threads of it say that they are at one place", came);
         }
     }
 
-    /// The process did what it was not asked, and `sent` this.
-    fn refuse(&self, sent: impl IntoIterator<Item = Theirs>) {
-        super::end(&self.child);
+    /// The process did what it was not asked, as `why` says, and `sent` this.
+    fn refuse(&self, why: &str, sent: impl IntoIterator<Item = Theirs>) {
+        super::end(&self.child, why);
         self.leave(sent);
     }
 
@@ -449,14 +452,15 @@ impl Hands {
     /// first message that nobody asked for ends the process, and no more is read.
     fn take_in(&self, asked: &mut Asks) {
         self.leave(None);
+        let unasked = "it handed over what nobody asked for";
         while let Some((from, mut sent)) = Theirs::receive(self.line.as_raw_fd()) {
             let Some(from) = from else {
-                return self.refuse(sent);
+                return self.refuse(unasked, sent);
             };
             if from & REQUEST == 0 {
                 match asked.threads.get_mut(&from) {
                     Some(came) if came.is_none() && sent.len() == 1 => *came = sent.pop(),
-                    _ => return self.refuse(sent),
+                    _ => return self.refuse(unasked, sent),
                 }
                 continue;
             }
@@ -466,7 +470,7 @@ impl Hands {
                     asked.ways.remove(&from);
                     self.leave(sent);
                 }
-                _ => return self.refuse(sent),
+                _ => return self.refuse(unasked, sent),
             }
         }
     }
@@ -478,7 +482,7 @@ impl Hands {
         // process sends has room.
         self.take_in(&mut asked);
         if locked(&self.left).len() > KEEPS_MOST {
-            super::end(&self.child);
+            super::end(&self.child, "it keeps too many sockets that nobody wants");
         }
         loop {
             asked.last = asked.last.wrapping_add(1) | REQUEST;
@@ -503,7 +507,10 @@ impl Hands {
             return Ok(());
         }
         let kept = asked.threads.remove(&place).flatten();
-        self.refuse(kept);
+        self.refuse(
+            "a thread said that it handed over a socket, and did not",
+            kept,
+        );
         Err(no_socket_alone())
     }
 
@@ -516,7 +523,7 @@ impl Hands {
             Some(Ok(socket)) => return Ok(socket.into_raw_fd() as usize),
             shared => shared.and_then(std::result::Result::err),
         };
-        self.refuse(shared);
+        self.refuse(KEPT, shared);
         Err(no_socket_alone())
     }
 
@@ -567,7 +574,7 @@ impl Wanted {
         if came && number == self.number as usize {
             return Ok(());
         }
-        self.hands.refuse(None);
+        (self.hands).refuse("it said that it handed over a socket, and did not", None);
         Err(Error::other("the guest process handed over no socket"))
     }
 
@@ -581,7 +588,7 @@ impl Wanted {
             },
             _ => None,
         };
-        self.hands.refuse(shared);
+        self.hands.refuse(KEPT, shared);
         Err(Error::other(
             "the guest process kept a socket that is to be the kernel's alone",
         ))
@@ -784,7 +791,10 @@ impl Guest {
         if let Err(error) = sent {
             // The process took those before when it answered for them.
             if error.kind() == std::io::ErrorKind::WouldBlock {
-                super::end(self.watch.child());
+                super::end(
+                    self.watch.child(),
+                    "it was handed a descriptor, and did not take the one before",
+                );
             }
             return false;
         }
@@ -927,8 +937,8 @@ impl crate::guests::Process for Guest {
         self.pid
     }
 
-    fn end(&self) {
-        super::end(self.watch.child())
+    fn end(&self, why: &str) {
+        super::end(self.watch.child(), why)
     }
 
     fn files_sent(&self) -> u64 {

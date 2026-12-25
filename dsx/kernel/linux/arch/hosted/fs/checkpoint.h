@@ -43,10 +43,20 @@ void checkpoint_end(struct checkpoint *now);
 
 /*
  * Whether a checkpoint lasts: 1, or 0 for none, or an error when one does and what was cannot be
- * kept, so that nothing may change. The first that asks after dm-bow began has it begin here. Not
- * with a lock of an inode of the ext4 held.
+ * kept, so that nothing may change. The first that asks after dm-bow began has it begin here, which
+ * waits for the host's disk and for ext4's journal. So not with a lock held that who only reads a file
+ * takes, or one of an inode of the ext4.
  */
 int checkpoint_lasts(struct checkpoint *now);
+
+/*
+ * dm-bow began, and the checkpoint has yet to begin here. Those below say it, and did nothing. Their caller
+ * lets go of the file, asks checkpoint_lasts(), and does all of it again.
+ */
+#define CHECKPOINT_FIRST (-ESTALE)
+
+/* As checkpoint_lasts(), but it waits for nothing: it says CHECKPOINT_FIRST. */
+int checkpoint_look(struct checkpoint *now);
 
 /*
  * The `length` bytes from `pos` of the host's file `open`, of the inode number `ino`, are about to
@@ -66,7 +76,10 @@ int checkpoint_take(struct checkpoint *now, unsigned long ino, loff_t pos);
 
 /* The number `ino` was given to a file just now: a checkpoint lasts, and as it began there was none. */
 void checkpoint_made(struct checkpoint *now, unsigned long ino);
-/* Whether the end of the host's file of `ino`, or all of it, may go: nothing would need it again. */
+/*
+ * Whether the end of the host's file of `ino`, or all of it, may go: nothing would need it again. Not while
+ * a checkpoint has yet to begin.
+ */
 bool checkpoint_may_cut(struct checkpoint *now, unsigned long ino);
 
 /* The changes stay: what was kept is given back to the host. -EBUSY while dm-bow could go back. */

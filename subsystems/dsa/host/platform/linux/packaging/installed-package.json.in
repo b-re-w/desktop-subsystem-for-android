@@ -1,0 +1,7 @@
+{
+  "first_image": { "version": "@IMAGE_VERSION@", "android_major": @ANDROID_MAJOR@, "build": @BUILD@ },
+  "kernel_process": {
+    "program": "/usr/lib/dsa/bin/dsa-kernel",
+    "kernel": "/usr/lib/dsa/kernel/vmlinux"
+  }
+}
