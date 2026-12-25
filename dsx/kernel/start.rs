@@ -1343,8 +1343,8 @@ fn device_fetch(thread: u64, fd: u64) -> i64 {
         Ok(file) => file,
         Err(error) => return errno_of(&error),
     };
-    // Only a fence or a buffer leaves the process: a descriptor another thread put at that number since is
-    // the guest's own, and stays.
+    // Only a fence or a buffer leaves the process: the number is what the program's memory says, and
+    // what is there may be anything else of the process's, which stays.
     match gpu.adopt_made(file) {
         Ok(object) => {
             spaces.drop_own(thread, fd);
