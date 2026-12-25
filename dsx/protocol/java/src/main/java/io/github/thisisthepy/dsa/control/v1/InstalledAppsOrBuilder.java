@@ -31,4 +31,45 @@ public interface InstalledAppsOrBuilder extends
    */
   com.google.protobuf.ByteString
       getPackageNamesBytes(int index);
+
+  /**
+   * <pre>
+   * The apps the user installed that no launcher lists and that may use the network, by
+   * package name. The host shows them only where it names whose a port of the guest is.
+   * </pre>
+   *
+   * <code>repeated .dsa.control.v1.UnlistedApp unlisted_apps = 2;</code>
+   */
+  java.util.List<io.github.thisisthepy.dsa.control.v1.UnlistedApp> 
+      getUnlistedAppsList();
+  /**
+   * <pre>
+   * The apps the user installed that no launcher lists and that may use the network, by
+   * package name. The host shows them only where it names whose a port of the guest is.
+   * </pre>
+   *
+   * <code>repeated .dsa.control.v1.UnlistedApp unlisted_apps = 2;</code>
+   */
+  io.github.thisisthepy.dsa.control.v1.UnlistedApp getUnlistedApps(int index);
+  /**
+   * <pre>
+   * The apps the user installed that no launcher lists and that may use the network, by
+   * package name. The host shows them only where it names whose a port of the guest is.
+   * </pre>
+   *
+   * <code>repeated .dsa.control.v1.UnlistedApp unlisted_apps = 2;</code>
+   */
+  int getUnlistedAppsCount();
+
+  /**
+   * <pre>
+   * Whether that is every app: false while the user's storage is locked, when only the apps
+   * that run that early can be read. An app that a complete list lacks is not installed any
+   * more, and the host forgets what the user chose for it.
+   * </pre>
+   *
+   * <code>bool complete = 3;</code>
+   * @return The complete.
+   */
+  boolean getComplete();
 }

@@ -820,6 +820,50 @@ public  final class InstalledApp extends
     game_ = false;
   }
 
+  public static final int UID_FIELD_NUMBER = 16;
+  private int uid_;
+  /**
+   * <pre>
+   * The Linux user ID the app runs as (ApplicationInfo.uid), the user's part included. The
+   * host tells by it which app a port of the guest is, as an app may name its processes as it
+   * likes. 0 when the agent cannot read it.
+   * </pre>
+   *
+   * <code>uint32 uid = 16;</code>
+   * @return The uid.
+   */
+  @java.lang.Override
+  public int getUid() {
+    return uid_;
+  }
+  /**
+   * <pre>
+   * The Linux user ID the app runs as (ApplicationInfo.uid), the user's part included. The
+   * host tells by it which app a port of the guest is, as an app may name its processes as it
+   * likes. 0 when the agent cannot read it.
+   * </pre>
+   *
+   * <code>uint32 uid = 16;</code>
+   * @param value The uid to set.
+   */
+  private void setUid(int value) {
+    
+    uid_ = value;
+  }
+  /**
+   * <pre>
+   * The Linux user ID the app runs as (ApplicationInfo.uid), the user's part included. The
+   * host tells by it which app a port of the guest is, as an app may name its processes as it
+   * likes. 0 when the agent cannot read it.
+   * </pre>
+   *
+   * <code>uint32 uid = 16;</code>
+   */
+  private void clearUid() {
+    
+    uid_ = 0;
+  }
+
   public static io.github.thisisthepy.dsa.control.v1.InstalledApp parseFrom(
       java.nio.ByteBuffer data)
       throws com.google.protobuf.InvalidProtocolBufferException {
@@ -1755,6 +1799,52 @@ public  final class InstalledApp extends
       return this;
     }
 
+    /**
+     * <pre>
+     * The Linux user ID the app runs as (ApplicationInfo.uid), the user's part included. The
+     * host tells by it which app a port of the guest is, as an app may name its processes as it
+     * likes. 0 when the agent cannot read it.
+     * </pre>
+     *
+     * <code>uint32 uid = 16;</code>
+     * @return The uid.
+     */
+    @java.lang.Override
+    public int getUid() {
+      return instance.getUid();
+    }
+    /**
+     * <pre>
+     * The Linux user ID the app runs as (ApplicationInfo.uid), the user's part included. The
+     * host tells by it which app a port of the guest is, as an app may name its processes as it
+     * likes. 0 when the agent cannot read it.
+     * </pre>
+     *
+     * <code>uint32 uid = 16;</code>
+     * @param value The uid to set.
+     * @return This builder for chaining.
+     */
+    public Builder setUid(int value) {
+      copyOnWrite();
+      instance.setUid(value);
+      return this;
+    }
+    /**
+     * <pre>
+     * The Linux user ID the app runs as (ApplicationInfo.uid), the user's part included. The
+     * host tells by it which app a port of the guest is, as an app may name its processes as it
+     * likes. 0 when the agent cannot read it.
+     * </pre>
+     *
+     * <code>uint32 uid = 16;</code>
+     * @return This builder for chaining.
+     */
+    public Builder clearUid() {
+      copyOnWrite();
+      instance.clearUid();
+      return this;
+    }
+
     // @@protoc_insertion_point(builder_scope:dsa.control.v1.InstalledApp)
   }
   @java.lang.Override
@@ -1787,11 +1877,12 @@ public  final class InstalledApp extends
             io.github.thisisthepy.dsa.control.v1.NativeLibraries.class,
             "sharedUserId_",
             "game_",
+            "uid_",
           };
           java.lang.String info =
-              "\u0000\u000f\u0000\u0000\u0001\u000f\u000f\u0000\u0001\u0000\u0001\u0208\u0002\u0208" +
+              "\u0000\u0010\u0000\u0000\u0001\u0010\u0010\u0000\u0001\u0000\u0001\u0208\u0002\u0208" +
               "\u0003\n\u0004\u0208\u0005\u0002\u0006\u0003\u0007\u0003\b\u0007\t\u0003\n\u0003" +
-              "\u000b\u0003\f\u0208\r\u001b\u000e\u0208\u000f\u0007";
+              "\u000b\u0003\f\u0208\r\u001b\u000e\u0208\u000f\u0007\u0010\u000b";
           return newMessageInfo(DEFAULT_INSTANCE, info, objects);
       }
       // fall through

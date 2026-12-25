@@ -213,4 +213,16 @@ public interface InstalledAppOrBuilder extends
    * @return The game.
    */
   boolean getGame();
+
+  /**
+   * <pre>
+   * The Linux user ID the app runs as (ApplicationInfo.uid), the user's part included. The
+   * host tells by it which app a port of the guest is, as an app may name its processes as it
+   * likes. 0 when the agent cannot read it.
+   * </pre>
+   *
+   * <code>uint32 uid = 16;</code>
+   * @return The uid.
+   */
+  int getUid();
 }
