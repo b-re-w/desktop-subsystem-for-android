@@ -1148,6 +1148,7 @@ struct hosted_host {
 	 * compartment.
 	 */
 	unsigned long (*guest_inside)(unsigned long thread, unsigned long stack, unsigned long door, unsigned long enter);
+	/*
 	 * The kernel's processor that calls sleeps for as long as the word at `word` has `value`: a lock that
 	 * the processor `holder`, plus 1, has, and 0 when it is not known which. It may return before, and does
 	 * for an interrupt, when `interrupts` says that the processor takes them. The host has a holder run
