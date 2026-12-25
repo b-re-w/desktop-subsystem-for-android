@@ -96,6 +96,13 @@ impl ResizePacer {
         (go, held)
     }
 
+    /// The sizes the tasks were sent and have not drawn yet.
+    pub fn waited_for(&self) -> impl Iterator<Item = (i32, (u32, u32))> + '_ {
+        self.in_flight
+            .iter()
+            .map(|(task_id, (size, _))| (*task_id, *size))
+    }
+
     /// How long until a held size of `task_id` may go anyway, if one is being waited for.
     pub fn wait_left(&self, task_id: i32, now: Instant) -> Option<Duration> {
         self.in_flight

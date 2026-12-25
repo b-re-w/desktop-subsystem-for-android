@@ -43,6 +43,8 @@ grep -Fq 'compile-check.lock' <<<"$code" && grep -Fq "'None')" <<<"$code" ||
     fail 'the exclusive lock across worktrees is gone'
 grep -Fq '[System.Threading.Mutex]::new(' <<<"$code" ||
     fail 'checks that wait no longer take turns in the order they came'
+grep -Fq '$turns[$place].ReleaseMutex()' <<<"$code" ||
+    fail 'a script that runs several checks keeps the turn of one that ended'
 test "$(grep -o 'compile-check[-0-9]*\.lock' <<<"$code" | sort -u | wc -l)" -eq 2 ||
     fail 'more or fewer than two checks may run at a time'
 grep -Fq "if (\$Kind -ne 'kernel-c')" <<<"$code" ||

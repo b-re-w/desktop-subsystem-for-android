@@ -157,6 +157,7 @@ pub mod read_back_frames;
 pub mod resize_latency;
 pub mod resize_pacing;
 pub mod resize_queue;
+pub mod resize_split;
 pub mod screenshot;
 pub mod shown_windows;
 pub mod sizing;

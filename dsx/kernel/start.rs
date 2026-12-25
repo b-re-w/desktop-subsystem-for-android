@@ -1343,8 +1343,8 @@ fn device_fetch(thread: u64, fd: u64) -> i64 {
         Ok(file) => file,
         Err(error) => return errno_of(&error),
     };
-    // Only a fence or a buffer leaves the process: a descriptor another thread put at that number since is
-    // the guest's own, and stays.
+    // Only a fence or a buffer leaves the process: the number is what the program's memory says, and
+    // what is there may be anything else of the process's, which stays.
     match gpu.adopt_made(file) {
         Ok(object) => {
             spaces.drop_own(thread, fd);
@@ -2606,6 +2606,50 @@ fn memory_free(at: u64, len: u64) -> u64 {
     }
     #[cfg(not(windows))]
     u64::from(mapped.memory.discard(at, len).is_ok())
+}
+}
+
+kernel_abi! {
+/// Takes the pieces away that hold nothing, each a pair of words: where it is, and which of its pages
+/// are elsewhere. The second word of each that went is 0 then. How many went.
+///
+/// # Safety
+///
+/// `pieces` is `count` pairs of words of the kernel's own, valid until this returns.
+unsafe fn pieces_away(pieces: *mut u64, count: u64) -> u64 {
+    // SAFETY: the caller's contract.
+    let pieces = unsafe { std::slice::from_raw_parts_mut(pieces.cast::<[u64; 2]>(), count as usize) };
+    #[cfg(windows)]
+    {
+        let (Some(mapped), Some(spaces)) = (mapped(), spaces()) else {
+            return 0;
+        };
+        let (mut gone, mut went) = (Vec::new(), 0);
+        for [at, away] in pieces {
+            let mut taken = false;
+            spaces.piece_away(*at, *away, &mut || {
+                if let Ok(piece) = mapped.memory.give_back(*at, dsx_memory::VIEW) {
+                    gone.extend(piece);
+                    taken = true;
+                }
+            });
+            if taken {
+                *away = 0;
+                went += 1;
+            }
+        }
+        // The processes that have one of those pieces let go of it too, once for all of them.
+        if !gone.is_empty() {
+            spaces.pieces_gone(&gone);
+        }
+        went
+    }
+    // Other hosts set nothing aside for a page that nothing is in.
+    #[cfg(not(windows))]
+    {
+        let _ = pieces;
+        0
+    }
 }
 }
 

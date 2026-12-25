@@ -4,7 +4,6 @@
 //!
 //! None of these parts names a window, so all run against the in-memory transport in tests.
 
-use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -73,16 +72,16 @@ pub fn watch(
 /// it has drawn the last; the size that ends the drag is never held back.
 pub fn serve_requests(
     mut connector: Box<dyn Connector>,
-    requests: Receiver<TaskRequest>,
+    requests: dsa_host_core::queue::Receiver<TaskRequest>,
     mut deliver: impl FnMut(ManagerEvent) -> bool,
     drawn: DrawnFrames,
     logger: Option<Arc<CompositorLogger>>,
 ) {
     let mut client: Option<HostApiClient> = None;
-    let mut queue = ResizeQueue::new(drawn);
+    let mut queue = ResizeQueue::new(drawn).woken_through(&requests);
     loop {
         let before = queue.held().to_vec();
-        let Some(incoming) = next_batch(&requests, !before.is_empty()) else {
+        let Some(incoming) = next_batch(&requests, queue.patience_left(Instant::now())) else {
             break;
         };
         let go = queue.step(incoming, Instant::now());
@@ -165,7 +164,7 @@ pub fn serve_requests(
 /// after a short wait; a connection that breaks is made again at once, for the same event.
 pub fn serve_input(
     connector: Box<dyn Connector>,
-    events: Receiver<InputEvent>,
+    events: std::sync::mpsc::Receiver<InputEvent>,
     logger: Option<Arc<CompositorLogger>>,
 ) {
     serve_window_input(connector, events, WindowTasks::new(), logger)
@@ -176,7 +175,7 @@ pub fn serve_input(
 /// once one took the window over after a GPU reset.
 pub fn serve_window_input(
     mut connector: Box<dyn Connector>,
-    events: Receiver<InputEvent>,
+    events: std::sync::mpsc::Receiver<InputEvent>,
     tasks: WindowTasks,
     logger: Option<Arc<CompositorLogger>>,
 ) {
