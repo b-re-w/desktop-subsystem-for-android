@@ -108,7 +108,7 @@ use crate::notifications::{
 };
 use crate::print::{PrintEvent, PrintLayout, PrintOutcome};
 use crate::resize_trace;
-use crate::session::{BackgroundRequest, GuestIdleWatch, Session, SessionError, SessionState};
+use crate::session::{BackgroundRequest, Session, SessionError, SessionState};
 use crate::share::{ShareOutcome, ShareRequest};
 use crate::system_settings::SystemSettings;
 use crate::tasks::{AppInfo, AppSettingsPage, TaskEvent, TaskRequest, TaskRequestError, TaskWatch};
@@ -162,12 +162,6 @@ pub trait UserAndroid: UserGuest<Subsystem = Dsa> {
     /// answer. An error says why it cannot.
     fn restart_for_update(&self) -> Result<Option<String>, String> {
         Ok(None)
-    }
-    /// Whether this Android's device is in deep idle (Doze) now, and from now on each change of
-    /// that and each report of its memory: what the idle VM trim waits on. `None` when this
-    /// Android does not tell.
-    fn watch_guest_idle(&self) -> Option<GuestIdleWatch> {
-        None
     }
     /// Hands keys `dsa key` presses (or releases) to the window of their task, which runs them
     /// through its app's key map as the keyboard's keys: through the watches of the tasks, as
@@ -700,10 +694,6 @@ impl UserGuest for Session {
 }
 
 impl UserAndroid for Session {
-    fn watch_guest_idle(&self) -> Option<GuestIdleWatch> {
-        Some(Session::watch_guest_idle(self))
-    }
-
     fn watch_log(&self, filter: LogFilter) -> Option<LogWatch> {
         Some(Session::watch_log(self, filter))
     }

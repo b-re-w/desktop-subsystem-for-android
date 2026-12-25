@@ -10,7 +10,7 @@ use std::time::Duration;
 use dsa_protocol::auth::BootSecret;
 use dsa_protocol::control;
 
-use crate::session::{GuestExit, GuestLauncher, GuestStall, MemoryResizer, PrerequisiteChange};
+use crate::session::{GuestExit, GuestLauncher, GuestStall, PrerequisiteChange};
 
 /// A [`GuestLauncher`] for a test, which only has to start and stop.
 pub trait TestGuest: Send + 'static {
@@ -120,22 +120,6 @@ pub trait TestGuest: Send + 'static {
 
     fn thaw(&mut self) -> Result<(), String> {
         Ok(())
-    }
-
-    fn memory_growth(&self) -> Option<Box<dyn crate::memory::GuestMemoryGrowth>> {
-        None
-    }
-
-    fn set_memory_mb(&mut self, mb: u64) -> Result<(), String> {
-        Err(format!("this kind of guest cannot be resized to {mb} MiB"))
-    }
-
-    fn memory_resizer(&mut self) -> Option<Box<dyn MemoryResizer>> {
-        None
-    }
-
-    fn memory_growth_failed(&mut self, why: &str) {
-        let _ = why;
     }
 
     fn watch_disk_volume(&mut self, changed: crate::host_volume::VolumeChanged) {
@@ -250,22 +234,6 @@ impl<T: TestGuest> GuestLauncher for T {
 
     fn thaw(&mut self) -> Result<(), String> {
         TestGuest::thaw(self)
-    }
-
-    fn memory_growth(&self) -> Option<Box<dyn crate::memory::GuestMemoryGrowth>> {
-        TestGuest::memory_growth(self)
-    }
-
-    fn set_memory_mb(&mut self, mb: u64) -> Result<(), String> {
-        TestGuest::set_memory_mb(self, mb)
-    }
-
-    fn memory_resizer(&mut self) -> Option<Box<dyn MemoryResizer>> {
-        TestGuest::memory_resizer(self)
-    }
-
-    fn memory_growth_failed(&mut self, why: &str) {
-        TestGuest::memory_growth_failed(self, why)
     }
 
     fn watch_disk_volume(&mut self, changed: crate::host_volume::VolumeChanged) {

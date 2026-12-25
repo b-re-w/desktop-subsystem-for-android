@@ -10,7 +10,6 @@ publish.workspace = true
 [dependencies]
 dsa-transport.workspace = true
 dsa-host-core.workspace = true
-dsa-host-vm.workspace = true
 dsx-hal.workspace = true
 
 [target.'cfg(unix)'.dependencies]

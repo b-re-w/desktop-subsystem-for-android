@@ -138,10 +138,10 @@ jobs:
               echo "$2=false" >> "$GITHUB_OUTPUT"
             fi
           }
-          part 'dsx/|dsa/host/|subsystems/dsa/(Cargo\.(toml|lock)|deny\.toml|host/|guest/(transport|channeld|ext4)/)' rust
-          part 'dsx/|dsa/host/|subsystems/dsa/(Cargo\.(toml|lock)|host/(core|platform/unix|platform/linux|cli)/|guest/ext4/)' unix
-          part 'dsx/|dsa/(kernel|host)/|subsystems/dsa/(Cargo\.(toml|lock)|host/(core|platform/(unix|macos)|cli)/|guest/ext4/)' macos
-          part 'dsx/|dsa/host/|subsystems/dsa/(Cargo\.(toml|lock)|host/(core|platform/unix|platform/linux)/|guest/ext4/)' linux
+          part 'dsx/|subsystems/dsa/(Cargo\.(toml|lock)|deny\.toml|host/|guest/(transport|channeld|ext4)/)' rust
+          part 'dsx/|subsystems/dsa/(Cargo\.(toml|lock)|host/(core|platform/unix|platform/linux|cli)/|guest/ext4/)' unix
+          part 'dsx/|dsa/kernel/|subsystems/dsa/(Cargo\.(toml|lock)|host/(core|platform/(unix|macos)|cli)/|guest/ext4/)' macos
+          part 'dsx/|subsystems/dsa/(Cargo\.(toml|lock)|host/(core|platform/unix|platform/linux)/|guest/ext4/)' linux
           part 'dsx/protocol/|subsystems/dsa/guest/agent/|\.github/scripts/gradle/' agent
           part 'dsx/|subsystems/dsa/(Cargo\.(toml|lock)|host/(core|cli)/|guest/ext4/)|\.github/scripts/apk/' apk
           part 'dsx/protocol/' protocol
@@ -447,7 +447,7 @@ jobs:
           done
 
       - name: Run the Linux host's tests
-        run: cargo test --no-fail-fast -p dsa-host-linux -p dsa-host-vm-linux
+        run: cargo test --no-fail-fast -p dsa-host-linux
 
       # A screen reader's view of a task window: a client on a private session bus reads the
       # window's AT-SPI tree and activates its nodes and title bar buttons.
@@ -619,7 +619,7 @@ jobs:
 
       - name: Run the local API and dsa tests over Unix sockets
         if: needs.changes.outputs.unix == 'true'
-        run: cargo test --no-fail-fast -p dsa-host-unix -p dsa-cli -p dsa-host-linux -p dsa-host-vm-linux -p dsa-host-vm
+        run: cargo test --no-fail-fast -p dsa-host-unix -p dsa-cli -p dsa-host-linux
 
       # The transport is in the shared core, whose workspace is not this one.
       - name: Run the transport tests
@@ -651,11 +651,11 @@ jobs:
 
       - name: Lint
         if: ${{ !cancelled() && needs.changes.outputs.macos == 'true' }}
-        run: cargo clippy -p dsa-host-macos -p dsa-host-vm-macos -p dsa-host-kernel -p dsa-cli --all-targets -- -D warnings
+        run: cargo clippy -p dsa-host-macos -p dsa-host-kernel -p dsa-cli --all-targets -- -D warnings
 
       - name: Run the tests
         if: ${{ !cancelled() && needs.changes.outputs.macos == 'true' }}
-        run: cargo test --no-fail-fast -p dsa-host-macos -p dsa-host-vm-macos -p dsa-cli
+        run: cargo test --no-fail-fast -p dsa-host-macos -p dsa-cli
 
       # The lock file as cargo resolved it here, for a change that adds dependencies on
       # a machine that cannot build the macOS host.

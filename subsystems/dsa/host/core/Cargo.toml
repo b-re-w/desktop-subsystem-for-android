@@ -40,6 +40,3 @@ png = "0.17"
 
 [dev-dependencies]
 dsa-host-core = { path = ".", features = ["conformance", "test-images"] }
-# The session's tests drive it with the VM structure's own memory growth. Only the tests: the
-# host core never depends on it.
-dsa-host-vm = { workspace = true, features = ["test-images"] }

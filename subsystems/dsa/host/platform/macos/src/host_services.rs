@@ -17,8 +17,6 @@
 //!   lender (`dsa-devices`), which performs it with the Mac's passkeys
 //!   (`crate::devices::passkeys`). With no device lender running, it is unavailable.
 //! - The KeyMint root key is given once per boot on a connection of its own.
-//! - The guest's DNS queries come on connections of their own, and are answered by the system's resolver ([`dsa_host_unix::dns_resolver`]): mDNSResponder,
-//!   with the hosts file, a VPN's scoped resolvers and encrypted DNS.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

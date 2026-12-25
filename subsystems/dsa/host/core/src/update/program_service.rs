@@ -1596,10 +1596,6 @@ impl UserAndroid for WithProgramStatus {
         self.android.restart_for_update()
     }
 
-    fn watch_guest_idle(&self) -> Option<crate::session::GuestIdleWatch> {
-        self.android.watch_guest_idle()
-    }
-
     fn watch_log(&self, filter: crate::guest_log::LogFilter) -> Option<crate::guest_log::LogWatch> {
         self.android.watch_log(filter)
     }

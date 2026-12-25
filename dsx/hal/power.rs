@@ -336,10 +336,6 @@ pub enum MemoryMoment {
     WindowOpened,
     /// An app's window closed: its app ends and its memory goes back.
     WindowClosed,
-    /// The guest was given more memory.
-    GuestGrew,
-    /// The guest gave memory back.
-    GuestShrank,
     /// The guest reported how much memory it has.
     GuestMemoryReport,
     /// The guest went into Doze.

@@ -170,9 +170,7 @@ use crate::keys::{KeyEvent, WindowKeys};
 use crate::language;
 use crate::links::{self, LinkGate};
 use crate::location::{LocationEvent, LocationHub, Wanted};
-use crate::memory::{
-    GivenBack, GrowthAction, GuestMemory, GuestMemoryGrowth, GuestMemoryReport, GuestPressure,
-};
+use crate::memory::{GuestMemory, GuestMemoryReport};
 use crate::native_abi::{self, NativeLibraries, RunAsArmOutcome, RunAsArmStatus};
 use crate::notifications::{self, Notification, NotificationAction, NotificationEvent, RateLimit};
 use crate::power::PowerState;
@@ -204,46 +202,6 @@ use dsx_process::session::{Act, BootCheck, Lifecycle, Overdue, Timing};
 /// core's; this session interprets the guest's messages for them and carries out what they
 /// say.
 pub use dsx_process::session::{GuestStall, SessionState};
-
-/// What the guest says that tells whether it has settled after touching its memory, for
-/// whoever empties an idle VM's working set ([`Session::watch_guest_idle`]).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum GuestIdleEvent {
-    /// Whether the guest's device is in deep idle (Doze), as its agent says. It goes into it
-    /// once its screen is off, leaves it for each maintenance window while it dozes (deferred
-    /// jobs and syncs run then) and goes back into it when the window ends. It is out of it
-    /// once the screen comes on, the agent goes, or the guest starts again.
-    DeepIdle(bool),
-    /// The guest's control daemon reported its memory. It does so after each thing that gave
-    /// memory back (its reclaims and trims, an app's processes ending, an app woken in the
-    /// background paged back out, a zram writeback run), and when tasks begin or cease to wait
-    /// on memory. `stalled` is whether they wait on it now, in which case a report that says
-    /// they no longer do follows, and `given_back` what the report says came free: nothing for
-    /// most reports.
-    MemoryReported {
-        stalled: bool,
-        given_back: GivenBack,
-    },
-    /// A wake that began while the guest's device was in deep idle (an alarm, a push) ended
-    /// there: its power manager let go of the last wake lock, as its agent says. Said once per
-    /// such wake, at its end; not for a wake that began outside deep idle or ended in a
-    /// maintenance window, whose end is a `DeepIdle(true)`.
-    DozeWakeEnded,
-}
-
-/// Whether the guest's device is in deep idle now, and what the guest says from now on
-/// ([`Session::watch_guest_idle`]).
-pub struct GuestIdleWatch {
-    pub deep_idle: bool,
-    pub events: crate::queue::Receiver<GuestIdleEvent>,
-}
-
-/// Who hears what the guest says about its idleness, and whether its device is in deep idle.
-#[derive(Default)]
-struct GuestIdleHub {
-    deep_idle: bool,
-    watchers: Vec<crate::queue::Sender<GuestIdleEvent>>,
-}
 
 /// Why a session is not running, or why stopping it went wrong.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -678,25 +636,6 @@ pub trait GuestLauncher: Send + 'static {
     /// Lets a frozen guest's processes run again.
     fn thaw(&mut self) -> Result<(), String>;
 
-    /// The rules the running guest's memory grows and shrinks by, from the memory it started
-    /// with, when the launcher can change it while the guest runs; `None` when its memory is
-    /// fixed.
-    fn memory_growth(&self) -> Option<Box<dyn crate::memory::GuestMemoryGrowth>>;
-
-    /// Sets the running guest's memory to `mb` MiB: more is added to it, less is taken back.
-    fn set_memory_mb(&mut self, mb: u64) -> Result<(), String>;
-
-    /// A handle that resizes the running guest's memory from a thread of its own, for a
-    /// platform whose resize can take long (Hyper-V answered one after 45 s). The session's
-    /// thread then keeps serving windows, input and requests meanwhile. `None`
-    /// has the session call [`GuestLauncher::set_memory_mb`] on its own thread, for a resize
-    /// that returns at once.
-    fn memory_resizer(&mut self) -> Option<Box<dyn MemoryResizer>>;
-
-    /// Growing the guest's memory did not work, for the reason given. The launcher starts the
-    /// next guest at a fixed size instead.
-    fn memory_growth_failed(&mut self, why: &str);
-
     /// Calls `changed` each time the host's system says the volume that holds the running guest's
     /// data changed by enough to matter ([`crate::host_volume::volume_moved`]), until the guest
     /// stops; the session calls this once Android has booted. The watch waits for the system's
@@ -932,8 +871,6 @@ enum Command {
     HostWoke(SystemTime),
     /// The host's clock was set while it was awake, with its wall clock then.
     HostClockSet(SystemTime),
-    /// A resize of the guest's memory, run on a thread of its own, finished.
-    MemoryResized(ResizeOutcome),
     /// The guest's control daemon connected; the handshake is still to come.
     GuestConnected(Box<dyn Connection>),
     /// The control channel's listener failed; it accepts again at the next start.
@@ -951,28 +888,6 @@ enum Command {
     /// Something a deadline of the session depends on changed on another thread, so the
     /// session works out when it next has to wake.
     Recheck,
-}
-
-/// How a resize of the guest's memory went, for the session to take in.
-struct ResizeOutcome {
-    /// Which boot of the guest asked for it.
-    generation: u64,
-    before: u64,
-    mb: u64,
-    /// The guest's memory when it was asked for, for the log.
-    available_mb: u64,
-    stall_percent: f64,
-    /// Why a growth was asked for, for the log; `None` for a shrink.
-    reason: Option<String>,
-    result: Result<(), String>,
-}
-
-/// Resizes the running guest's memory from a thread other than the session's
-/// ([`GuestLauncher::memory_resizer`]).
-pub trait MemoryResizer: Send + 'static {
-    /// Sets the guest's memory to `mb` MiB, as [`GuestLauncher::set_memory_mb`] does. It may
-    /// take as long as the platform takes; the session goes on meanwhile.
-    fn set_memory_mb(&mut self, mb: u64) -> Result<(), String>;
 }
 
 /// Keeps the list of installed Android apps, so the next start of the host can show it before
@@ -1040,9 +955,6 @@ struct Shared {
     memory_moments: Mutex<Option<crate::power::MemoryMomentHook>>,
     /// The guest's last memory report, and when it arrived. Cleared when the guest stops.
     guest_memory: Mutex<Option<(GuestMemory, Instant)>>,
-    /// The VM's memory as the host last set it, in MiB, while the platform resizes it (see
-    /// [`GuestMemoryGrowth`]); `None` when it does not, and while the guest is stopped.
-    vm_memory_mb: Mutex<Option<u64>>,
     /// What keeps the guest from being ready, while something does, and since when the time it
     /// counts runs: the time is worked out when it is read, so the session need not wake to
     /// keep it current.
@@ -1071,8 +983,6 @@ struct Shared {
     clip_watchers: Mutex<Vec<crate::queue::Sender<clipboard::Clip>>>,
     /// Who plays the rumble effects the guest's apps play on the host's controllers.
     rumble_watchers: Mutex<Vec<crate::queue::Sender<GamepadRumble>>>,
-    /// Who hears whether the guest dozes and what it reports of its memory.
-    guest_idle: Mutex<GuestIdleHub>,
     /// Who hears of the guest's notifications.
     notification_watchers: Mutex<Vec<crate::queue::Sender<NotificationEvent>>>,
     /// Who prints the documents the guest prints.
@@ -1593,16 +1503,6 @@ impl Shared {
         self.memory_bells.ring();
     }
 
-    fn set_vm_memory_mb(&self, mb: Option<u64>) {
-        let mut kept = self.vm_memory_mb.lock().unwrap_or_else(|e| e.into_inner());
-        let changed = *kept != mb;
-        *kept = mb;
-        drop(kept);
-        if changed {
-            self.memory_bells.ring();
-        }
-    }
-
     /// Records a task message and hands it to the watchers, unless it changes nothing.
     /// Whether the guest has reported the task `task_id` and not ended it.
     fn has_task(&self, task_id: i32) -> bool {
@@ -1930,16 +1830,6 @@ impl Shared {
             .retain(|watcher| watcher.send(rumble).is_ok());
     }
 
-    /// Hands what the guest said about its idleness to every watcher still listening, and keeps
-    /// whether its device is in deep idle for the watches that begin later.
-    fn publish_guest_idle(&self, event: GuestIdleEvent) {
-        let mut hub = self.guest_idle.lock().unwrap_or_else(|e| e.into_inner());
-        if let GuestIdleEvent::DeepIdle(idle) = event {
-            hub.deep_idle = idle;
-        }
-        hub.watchers.retain(|watcher| watcher.send(event).is_ok());
-    }
-
     /// Hands what the guest copied to every clipboard watcher still listening: text to the
     /// watchers of text and of clips, an image to the watchers of clips.
     fn publish_clipboard(&self, clip: &clipboard::Clip) {
@@ -2166,7 +2056,6 @@ impl Session {
             stops_asked: Mutex::new(Vec::new()),
             memory_moments: Mutex::new(None),
             guest_memory: Mutex::new(None),
-            vm_memory_mb: Mutex::new(None),
             problem: Mutex::new(None),
             left_out: Mutex::new(None),
             start_failed: AtomicBool::new(false),
@@ -2179,7 +2068,6 @@ impl Session {
             clipboard_watchers: Mutex::new(Vec::new()),
             clip_watchers: Mutex::new(Vec::new()),
             rumble_watchers: Mutex::new(Vec::new()),
-            guest_idle: Mutex::new(GuestIdleHub::default()),
             notification_watchers: Mutex::new(Vec::new()),
             print_watchers: Mutex::new(Vec::new()),
             print_owners: Mutex::new(HashMap::new()),
@@ -2256,7 +2144,6 @@ impl Session {
             .expect("spawning the session's accept thread");
         let worker = Worker {
             own_commands: commands.clone(),
-            memory_generation: 0,
             launcher: Box::new(launcher),
             listener_closer,
             accept_retry,
@@ -2300,7 +2187,6 @@ impl Session {
             system_settings: None,
             gamepads: GamepadTable::new(),
             system_pending: false,
-            memory_growth: None,
             next_prerequisite_check: Instant::now(),
             prerequisite_notified: false,
             prerequisite_told: false,
@@ -2934,26 +2820,14 @@ impl Session {
 
     /// The guest's last memory report and how old it is. `None` until the agent has sent one
     /// since the guest started.
-    ///
-    /// The memory the guest was given is the VM's size as the host last set it, when the
-    /// platform resizes the VM. The guest counts its online memory blocks, and memory that was
-    /// hot-added and then ballooned back to the host stays online in the guest, so its count
-    /// alone takes that memory for the kernel's own: on the owner's PC, a VM grown to 3840 MiB
-    /// and shrunk back to 2560 MiB showed 1357 MiB "reserved by the kernel at boot", where the
-    /// kernel had kept 77 MiB and the host had the other 1280 MiB back.
     pub fn guest_memory(&self) -> Option<GuestMemoryReport> {
-        let vm_mb = *self
-            .shared
-            .vm_memory_mb
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
         self.shared
             .guest_memory
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .as_ref()
             .map(|(memory, at)| GuestMemoryReport {
-                memory: memory.given(vm_mb),
+                memory: memory.clone(),
                 age: at.elapsed(),
             })
     }
@@ -3719,24 +3593,6 @@ impl Session {
             .unwrap_or_else(|e| e.into_inner())
             .push(tx);
         rx
-    }
-
-    /// Whether the guest's device is in deep idle now, and from now on each change of that, each
-    /// report of the guest's memory and each wake in deep idle that ended
-    /// ([`GuestIdleEvent`]). The watch lasts across restarts
-    /// of the guest; a guest that starts again is out of deep idle until its agent says.
-    pub fn watch_guest_idle(&self) -> GuestIdleWatch {
-        let (tx, events) = crate::queue::channel();
-        let mut hub = self
-            .shared
-            .guest_idle
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        hub.watchers.push(tx);
-        GuestIdleWatch {
-            deep_idle: hub.deep_idle,
-            events,
-        }
     }
 
     /// Says that the host is about to sleep (sleep, hibernate or modern standby). A running
@@ -6197,8 +6053,6 @@ fn read_channel(
 struct Worker {
     /// Where work the session hands to other threads posts its outcome.
     own_commands: Sender<Command>,
-    /// Counts the guest's boots, so a resize from an earlier one is not taken for this one's.
-    memory_generation: u64,
     launcher: Box<dyn GuestLauncher>,
     /// Ends the thread that accepts the control channel ([`accept_guests`]).
     listener_closer: Closer,
@@ -6289,8 +6143,6 @@ struct Worker {
     /// Set when the system settings or a controller changed while the guest was frozen, so
     /// it is given them all after the thaw.
     system_pending: bool,
-    /// Grows and shrinks the guest's memory while it runs, when the launcher can.
-    memory_growth: Option<Box<dyn GuestMemoryGrowth>>,
     /// When the launcher is next asked on the clock, which it is only while
     /// [`Worker::prerequisite_on_clock`] says so.
     next_prerequisite_check: Instant,
@@ -6367,9 +6219,6 @@ impl Worker {
                 Act::Screen(on) => {
                     self.send_body(Body::ScreenState(control::ScreenState { on }));
                 }
-                Act::DeepIdle(idle) => self
-                    .shared
-                    .publish_guest_idle(GuestIdleEvent::DeepIdle(idle)),
             }
         }
     }
@@ -6469,7 +6318,6 @@ impl Worker {
             // A stopped guest's clock is set when it next boots.
             Command::HostWoke(_) => self.lifecycle.forget_sleep(),
             Command::HostClockSet(_) => {}
-            Command::MemoryResized(outcome) => self.memory_resized(outcome),
             command => self.not_running(command),
         }
     }
@@ -6702,10 +6550,6 @@ impl Worker {
             Command::HostClockSet(wall_clock) => {
                 self.host_clock_set(wall_clock);
                 true
-            }
-            Command::MemoryResized(outcome) => {
-                self.memory_resized(outcome);
-                self.running()
             }
             Command::Frame(generation, frame) => {
                 if generation != self.channel_generation {
@@ -8273,132 +8117,11 @@ impl Worker {
         }
     }
 
-    /// The guest's control daemon says how much memory it has: the VM grows when the guest is
-    /// short and gives memory back once it is not (see [`GuestMemoryGrowth`]). A resize the
-    /// launcher refuses or that times out is tried again in smaller steps; only memory that
-    /// was added and never reached the guest stops the growing.
-    ///
-    /// The resize itself runs on a thread of its own when the launcher gives a
-    /// [`MemoryResizer`]: Hyper-V took 45 s to answer one, and the session's thread, which
-    /// serves windows, input and the apps' requests, must not wait for it. Its outcome comes
-    /// back as a command ([`Worker::memory_resized`]). [`GuestMemoryGrowth`] asks for no other
-    /// resize while one is in flight.
-    fn guest_memory_pressure(&mut self, pressure: GuestPressure) {
-        let Some(growth) = self.memory_growth.as_mut() else {
-            return;
-        };
-        let before = growth.current_mb();
-        let mb = match growth.on_pressure(&pressure, Instant::now()) {
-            None => return,
-            Some(GrowthAction::GiveUp(why)) => {
-                eprintln!("memory: Android's memory no longer grows: {why}");
-                self.launcher.memory_growth_failed(&why);
-                return;
-            }
-            Some(GrowthAction::Wait(line)) => {
-                eprintln!("{line}");
-                return;
-            }
-            Some(GrowthAction::Resize(mb)) => mb,
-        };
-        // A growth says why it was asked for; a shrink needs no reason.
-        let reason = (mb > before).then(|| growth.last_reason()).flatten();
-        let outcome = |result| ResizeOutcome {
-            generation: 0,
-            before,
-            mb,
-            available_mb: pressure.mem_available_kb / 1024,
-            stall_percent: pressure.stall_percent,
-            reason: reason.clone(),
-            result,
-        };
-        let generation = self.memory_generation;
-        let Some(mut resizer) = self.launcher.memory_resizer() else {
-            let result = self.launcher.set_memory_mb(mb);
-            self.memory_resized(ResizeOutcome {
-                generation,
-                ..outcome(result)
-            });
-            return;
-        };
-        let commands = self.own_commands.clone();
-        let mut done = ResizeOutcome {
-            generation,
-            ..outcome(Ok(()))
-        };
-        let spawned = thread::Builder::new()
-            .name("dsa-memory-resize".into())
-            .spawn(move || {
-                done.result = resizer.set_memory_mb(done.mb);
-                let _ = commands.send(Command::MemoryResized(done));
-            });
-        if let Err(error) = spawned {
-            self.memory_resized(ResizeOutcome {
-                generation,
-                ..outcome(Err(format!("the resize could not be started: {error}")))
-            });
-        }
-    }
-
-    /// A resize asked for by [`Worker::guest_memory_pressure`] finished. One from an earlier
-    /// boot of the guest says nothing about this one and is dropped.
-    fn memory_resized(&mut self, outcome: ResizeOutcome) {
-        if outcome.generation != self.memory_generation {
-            return;
-        }
-        let Some(growth) = self.memory_growth.as_mut() else {
-            return;
-        };
-        let ResizeOutcome {
-            before,
-            mb,
-            result,
-            reason,
-            ..
-        } = outcome;
-        match result {
-            Ok(()) => {
-                growth.applied();
-                self.shared.set_vm_memory_mb(Some(mb));
-                self.shared.memory_moment(if mb > before {
-                    crate::power::MemoryMoment::GuestGrew
-                } else {
-                    crate::power::MemoryMoment::GuestShrank
-                });
-                // The growth's reason after a colon, so a line that starts as before still
-                // reads as before.
-                let reason = reason.map(|why| format!(": {why}")).unwrap_or_default();
-                eprintln!(
-                    "memory: Android's memory {} from {before} to {mb} MiB ({} MiB available, \
-                     {:.1}% stalled){reason}",
-                    if mb > before { "grows" } else { "shrinks" },
-                    outcome.available_mb,
-                    outcome.stall_percent
-                )
-            }
-            Err(why) => {
-                // A refused or timed-out resize is tried again in a smaller step; it never
-                // stops later ones (see GuestMemoryGrowth::refused).
-                let now = Instant::now();
-                growth.refused(now);
-                let wait = growth.retry_in(now).unwrap_or_default().as_secs();
-                eprintln!(
-                    "memory: Android's memory could not be set from {before} to {mb} MiB \
-                     ({why}); it stays at {before} MiB and is resized again in smaller steps \
-                     in {wait} s"
-                );
-            }
-        }
-    }
-
     /// The agent says whether the guest is in Doze. The session becomes `Dozing` once the
     /// guest is in Doze with its screen off. The guest leaves deep idle for short maintenance
     /// windows while it dozes; the session stays `Dozing` through them, and leaves it only
     /// when the screen comes on.
-    /// Each change of whether the guest's device is in deep idle goes to the watchers of
-    /// [`Session::watch_guest_idle`].
     fn guest_idle(&mut self, idle: bool) {
-        // The state first, so a watcher that hears of deep idle finds the session dozing.
         self.lifecycle.guest_idle(idle, Instant::now());
         self.apply_acts();
     }
@@ -8787,19 +8510,6 @@ impl Worker {
             fixed: self.launcher.fixed_graphics_memory(),
         };
         self.shared.boot_runs(self.launcher.vm_id());
-        self.memory_generation = self.memory_generation.wrapping_add(1);
-        self.memory_growth = self.launcher.memory_growth().inspect(|growth| {
-            eprintln!(
-                "memory: Android starts with {} MiB and may grow to {} MiB",
-                growth.current_mb(),
-                growth.max_mb()
-            );
-        });
-        self.shared.set_vm_memory_mb(
-            self.memory_growth
-                .as_ref()
-                .map(|growth| growth.current_mb()),
-        );
         let started = Instant::now();
         self.lifecycle.launched(started);
         // A new boot of Android: the root policy is read again and no app keeps a grace.
@@ -9118,10 +8828,6 @@ impl Worker {
             }
             Command::HostClockSet(wall_clock) => {
                 self.clock_pending = Some((wall_clock, Instant::now()));
-                true
-            }
-            Command::MemoryResized(outcome) => {
-                self.memory_resized(outcome);
                 true
             }
             Command::Stop => {
@@ -9543,20 +9249,7 @@ impl Worker {
                 self.shared
                     .memory_moment(crate::power::MemoryMoment::GuestMemoryReport);
             }
-            Some(Body::GuestMemoryPressure(pressure)) => {
-                let (stalled, given_back) = (pressure.stalled, GivenBack::from_control(&pressure));
-                let pressure = GuestPressure::from_control(&pressure);
-                self.shared
-                    .publish_guest_idle(GuestIdleEvent::MemoryReported {
-                        stalled,
-                        given_back,
-                    });
-                self.guest_memory_pressure(pressure)
-            }
             Some(Body::DeviceIdle(idle)) => self.guest_idle(idle.idle),
-            Some(Body::DozeWakeEnded(_)) => self
-                .shared
-                .publish_guest_idle(GuestIdleEvent::DozeWakeEnded),
             Some(Body::GuestSleepReady(_)) => self.guest_sleep_ready(),
             Some(Body::OpenLink(link)) => self.guest_link(link.url),
             Some(Body::FileProgress(progress)) => self.shared.file_progress(progress),
@@ -9829,6 +9522,10 @@ impl Worker {
             | Some(Body::DevicePortListening(_))
             | Some(Body::PowerOff(_))
             | Some(Body::GuestDiskSpaceQuery(_))
+            // What a guest told a host that gave it memory of a fixed size: Android's memory is
+            // that of its processes, which the host's system gives and takes itself.
+            | Some(Body::GuestMemoryPressure(_))
+            | Some(Body::DozeWakeEnded(_))
             // What a guest answers whose kernel does not ask the host itself.
             | Some(Body::GuestDiskSpace(_))
             | Some(Body::GuestDiskRoom(_))
@@ -10152,7 +9849,6 @@ impl Worker {
         // And its Bluetooth, so the host lets go of what it ran for it.
         self.shared.bluetooth().guest_gone();
         self.shared.set_guest_memory(None);
-        self.shared.set_vm_memory_mb(None);
         // A dump or diagnostics under way gets no more from this guest.
         self.shared
             .logs

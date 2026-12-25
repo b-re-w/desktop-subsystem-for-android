@@ -24,8 +24,8 @@ use dsa_host_core::power::{PowerHub, PowerState};
 use dsa_host_core::power_hints::{mode, PowerHint};
 use dsa_host_core::print::{Duplex, PrintEvent, PrintLayout, PrintOutcome, PrintRequest};
 use dsa_host_core::session::{
-    BackgroundRequest, BootProblem, GuestExit, GuestIdleEvent, GuestPower, GuestStall,
-    MemoryResizer, Session, SessionConfig, SessionError, SessionEvent, SessionState, StopReason,
+    BackgroundRequest, BootProblem, GuestExit, GuestPower, GuestStall, Session, SessionConfig,
+    SessionError, SessionEvent, SessionState, StopReason,
 };
 use dsa_host_core::tasks::{Bounds, StatusBarAppearance, Task, TaskEvent, TaskRequest};
 use dsa_host_core::test_guest::TestGuest;
@@ -79,16 +79,6 @@ struct Guest {
     missing: Option<String>,
     /// How many times the session looked for what is missing.
     prerequisite_looks: usize,
-    /// The memory range the launcher offers, and each size the session set.
-    memory_range: Option<(u64, u64)>,
-    memory_sizes: Vec<u64>,
-    /// Sizes the platform fails to set once each, as Hyper-V timed out taking 1.5 GiB back,
-    /// and how many times the session told the launcher growing failed for good.
-    refuse_memory: Vec<u64>,
-    growth_failed: usize,
-    /// Set to resize on a thread of the launcher's own that waits until this is opened, as
-    /// Hyper-V took 45 s over one resize.
-    resize_gate: Option<Arc<(Mutex<bool>, std::sync::Condvar)>>,
     /// What the launcher tells about a guest that is late.
     stall: Option<String>,
     /// The memory the guest shares for print documents, as the service maps it; none by
@@ -328,43 +318,6 @@ impl TestGuest for FakeLauncher {
         missing
     }
 
-    fn memory_growth(&self) -> Option<Box<dyn dsa_host_core::memory::GuestMemoryGrowth>> {
-        let (base, max) = self.0.lock().unwrap().memory_range?;
-        Some(Box::new(dsa_host_vm::vm_memory::MemoryGrowth::new(
-            base, max,
-        )))
-    }
-
-    fn set_memory_mb(&mut self, mb: u64) -> Result<(), String> {
-        let mut guest = self.0.lock().unwrap();
-        guest.memory_sizes.push(mb);
-        let refused = guest.refuse_memory.iter().position(|&size| size == mb);
-        if let Some(at) = refused {
-            guest.refuse_memory.remove(at);
-        }
-        drop(guest);
-        changed().ring();
-        match refused {
-            Some(_) => Err(format!(
-                "HcsModifyComputeSystem failed (HRESULT 0x800705b4) setting {mb} MiB"
-            )),
-            None => Ok(()),
-        }
-    }
-
-    fn memory_growth_failed(&mut self, _why: &str) {
-        self.0.lock().unwrap().growth_failed += 1;
-        changed().ring();
-    }
-
-    fn memory_resizer(&mut self) -> Option<Box<dyn MemoryResizer>> {
-        let gate = self.0.lock().unwrap().resize_gate.clone()?;
-        Some(Box::new(BlockingResizer {
-            launcher: self.clone(),
-            gate,
-        }))
-    }
-
     fn watch_disk_volume(&mut self, volume_changed: VolumeChanged) {
         self.0.lock().unwrap().volume_watch = Some(volume_changed);
         changed().ring();
@@ -393,24 +346,6 @@ impl TestGuest for FakeLauncher {
         drop(guest);
         changed().ring();
         Ok(())
-    }
-}
-
-/// A resize that waits until its gate opens, then records the size as the launcher does.
-struct BlockingResizer {
-    launcher: FakeLauncher,
-    gate: Arc<(Mutex<bool>, std::sync::Condvar)>,
-}
-
-impl MemoryResizer for BlockingResizer {
-    fn set_memory_mb(&mut self, mb: u64) -> Result<(), String> {
-        let (open, changed) = &*self.gate;
-        let mut open = open.lock().unwrap();
-        while !*open {
-            open = changed.wait(open).unwrap();
-        }
-        drop(open);
-        self.launcher.set_memory_mb(mb)
     }
 }
 
@@ -2183,197 +2118,6 @@ fn fr45_a_new_agent_hears_whether_installs_are_restricted() {
 }
 
 #[test]
-fn nfr2_the_guest_memory_grows_when_its_daemon_says_it_is_short() {
-    let launcher = FakeLauncher::default();
-    launcher.0.lock().unwrap().memory_range = Some((3072, 16384));
-    let (session, mut connector) = session_with(launcher.clone(), WAIT);
-    session.start();
-    let mut agent = connect_agent(&mut connector, &launcher);
-    assert!(session.wait_for(SessionState::Active, WAIT));
-    // Short, with its tasks waiting on memory 12% of the time.
-    send_body(
-        &mut agent,
-        Body::GuestMemoryPressure(dsa_protocol::control::GuestMemoryPressure {
-            mem_total_kb: 2900 * 1024,
-            mem_available_kb: 200 * 1024,
-            stall_centipercent: 1200,
-            ..Default::default()
-        }),
-    );
-    wait_until("the memory is grown", || {
-        launcher.0.lock().unwrap().memory_sizes == vec![3712]
-    });
-}
-
-#[test]
-fn nfr2_a_guest_short_without_stalls_keeps_the_vm_at_its_size() {
-    let launcher = FakeLauncher::default();
-    launcher.0.lock().unwrap().memory_range = Some((1536, 29042));
-    let (session, mut connector) = session_with(launcher.clone(), WAIT);
-    session.start();
-    let mut agent = connect_agent(&mut connector, &launcher);
-    assert!(session.wait_for(SessionState::Active, WAIT));
-    // dev.39's first growth at boot: 435 MiB available of 1474 MiB, nothing stalled.
-    let short = |stall_centipercent| {
-        Body::GuestMemoryPressure(dsa_protocol::control::GuestMemoryPressure {
-            mem_total_kb: 1474 * 1024,
-            mem_available_kb: 435 * 1024,
-            stall_centipercent,
-            ..Default::default()
-        })
-    };
-    send_body(&mut agent, short(0));
-    send_body(&mut agent, short(340));
-    thread::sleep(Duration::from_millis(300));
-    assert_eq!(launcher.0.lock().unwrap().memory_sizes, Vec::<u64>::new());
-    // Once its tasks wait on memory, it grows.
-    send_body(&mut agent, short(1200));
-    wait_until("the memory is grown", || {
-        launcher.0.lock().unwrap().memory_sizes == vec![2048]
-    });
-}
-
-#[test]
-fn nfr2_memory_ballooned_back_to_the_host_is_not_counted_as_reserved_by_the_kernel() {
-    let launcher = FakeLauncher::default();
-    launcher.0.lock().unwrap().memory_range = Some((2048, 16384));
-    let (session, mut connector) = session_with(launcher.clone(), WAIT);
-    session.start();
-    let mut agent = connect_agent(&mut connector, &launcher);
-    assert!(session.wait_for(SessionState::Active, WAIT));
-    let pressure = |total_mb: u64, available_mb: u64, stall_centipercent: u32| {
-        Body::GuestMemoryPressure(dsa_protocol::control::GuestMemoryPressure {
-            mem_total_kb: total_mb * 1024,
-            mem_available_kb: available_mb * 1024,
-            stall_centipercent,
-            ..Default::default()
-        })
-    };
-    // Short and stalling: the VM grows by hot-add, to what the guest uses plus 768 MiB of
-    // headroom.
-    send_body(&mut agent, pressure(1950, 300, 1200));
-    wait_until("the memory is grown", || {
-        launcher.0.lock().unwrap().memory_sizes == vec![2560]
-    });
-    // Calm again after the cooldown: it is ballooned back to the base.
-    thread::sleep(Duration::from_millis(5100));
-    send_body(&mut agent, pressure(2600, 2200, 0));
-    wait_until("the memory is given back", || {
-        launcher.0.lock().unwrap().memory_sizes == vec![2560, 2048]
-    });
-    // The hot-added blocks stay online in the guest, which counts 2560 MiB; the kernel kept
-    // 98 MiB of the 2048 MiB the VM has now, and the host has the rest back.
-    send_body(
-        &mut agent,
-        Body::GuestMemory(dsa_protocol::control::GuestMemory {
-            mem_total_kb: 1950 * 1024,
-            mem_free_kb: 1000 * 1024,
-            mem_available_kb: 1500 * 1024,
-            mem_online_kb: 2560 * 1024,
-            ..Default::default()
-        }),
-    );
-    wait_until("the report arrives", || session.guest_memory().is_some());
-    let memory = session.guest_memory().unwrap().memory;
-    assert_eq!(memory.kernel.mem_online_kb, 2048 * 1024);
-    assert_eq!(memory.reserved_at_boot_kb(), Some(98 * 1024));
-}
-
-#[test]
-fn nfr2_a_resize_that_times_out_is_tried_again_smaller_and_later_resizes_still_happen() {
-    let launcher = FakeLauncher::default();
-    {
-        let mut guest = launcher.0.lock().unwrap();
-        guest.memory_range = Some((3072, 16384));
-        guest.refuse_memory = vec![3712];
-    }
-    let (session, mut connector) = session_with(launcher.clone(), WAIT);
-    session.start();
-    let mut agent = connect_agent(&mut connector, &launcher);
-    assert!(session.wait_for(SessionState::Active, WAIT));
-    let short = || {
-        Body::GuestMemoryPressure(dsa_protocol::control::GuestMemoryPressure {
-            mem_total_kb: 2900 * 1024,
-            mem_available_kb: 200 * 1024,
-            stall_centipercent: 1200,
-            ..Default::default()
-        })
-    };
-    send_body(&mut agent, short());
-    wait_until("the growth is asked for", || {
-        launcher.0.lock().unwrap().memory_sizes == vec![3712]
-    });
-    // Within the retry wait nothing more is asked.
-    send_body(&mut agent, short());
-    thread::sleep(Duration::from_millis(200));
-    assert_eq!(launcher.0.lock().unwrap().memory_sizes, vec![3712]);
-    // After it, the growth is tried again in a step half the size of the one that failed.
-    thread::sleep(Duration::from_millis(5100));
-    send_body(&mut agent, short());
-    wait_until("the growth is tried again, smaller", || {
-        launcher.0.lock().unwrap().memory_sizes == vec![3712, 3456]
-    });
-    // The failure never told the launcher to stop growing.
-    assert_eq!(launcher.0.lock().unwrap().growth_failed, 0);
-}
-
-#[test]
-fn nfr2_a_slow_resize_runs_beside_the_session_which_keeps_serving_and_asks_for_no_second() {
-    let launcher = FakeLauncher::default();
-    let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
-    {
-        let mut guest = launcher.0.lock().unwrap();
-        guest.memory_range = Some((3072, 16384));
-        guest.resize_gate = Some(Arc::clone(&gate));
-    }
-    let (session, mut connector) = session_with(launcher.clone(), WAIT);
-    let session = Arc::new(session);
-    session.start();
-    let mut agent = connect_agent(&mut connector, &launcher);
-    assert!(session.wait_for(SessionState::Active, WAIT));
-    let short = || {
-        Body::GuestMemoryPressure(dsa_protocol::control::GuestMemoryPressure {
-            mem_total_kb: 2900 * 1024,
-            mem_available_kb: 200 * 1024,
-            stall_centipercent: 1200,
-            ..Default::default()
-        })
-    };
-    send_body(&mut agent, short());
-    // The resize waits on its gate. Meanwhile the session's own thread still answers a press
-    // in a widget's window, as it does input and the apps' requests.
-    let asking = Arc::clone(&session);
-    let (answered, answer) = std::sync::mpsc::channel();
-    thread::spawn(move || {
-        let _ = answered.send(asking.widget_pointer(dsa_protocol::control::WidgetPointer {
-            action: dsa_protocol::control::PointerAction::Down as i32,
-            ..Default::default()
-        }));
-    });
-    answer
-        .recv_timeout(Duration::from_secs(2))
-        .expect("the session answers while a resize is in flight")
-        .expect("the press reaches the guest");
-    assert_eq!(launcher.0.lock().unwrap().memory_sizes, Vec::<u64>::new());
-    // Still short, past the cooldown: no second resize while the first is in flight.
-    thread::sleep(Duration::from_millis(5100));
-    send_body(&mut agent, short());
-    thread::sleep(Duration::from_millis(200));
-    // The platform answers: the size is set once.
-    {
-        let (open, changed) = &*gate;
-        *open.lock().unwrap() = true;
-        changed.notify_all();
-    }
-    wait_until("the resize lands", || {
-        launcher.0.lock().unwrap().memory_sizes == vec![3712]
-    });
-    thread::sleep(Duration::from_millis(200));
-    assert_eq!(launcher.0.lock().unwrap().memory_sizes, vec![3712]);
-    assert_eq!(launcher.0.lock().unwrap().growth_failed, 0);
-}
-
-#[test]
 fn fr3_task_messages_from_the_guest_reach_a_watcher() {
     let (session, mut agent, _launcher) = active_session();
     let watch = session.watch_tasks();
@@ -3163,95 +2907,6 @@ fn fr10_with_every_window_closed_the_session_dozes_once_the_guest_is_idle() {
     assert_eq!(session.state(), SessionState::Active);
     send_body(&mut agent, device_idle(true));
     assert!(session.wait_for(SessionState::Dozing, WAIT));
-}
-
-#[test]
-fn nfr1_the_session_tells_the_idle_vm_trim_when_the_guest_settles() {
-    use dsa_host_core::memory::GivenBack;
-    use dsa_protocol::control::MemoryReportReason;
-    let (session, mut agent, _launcher) = lifecycle_session(None);
-    let watch = session.watch_guest_idle();
-    assert!(!watch.deep_idle);
-    let next = |watch: &dsa_host_core::session::GuestIdleWatch| {
-        watch
-            .events
-            .recv_timeout(WAIT)
-            .expect("the guest's word on its idleness")
-    };
-
-    // The guest dozes; the session is Dozing by the time the watch hears of it.
-    dozing(&session, &mut agent);
-    assert_eq!(next(&watch), GuestIdleEvent::DeepIdle(true));
-    assert_eq!(session.state(), SessionState::Dozing);
-
-    // A maintenance window, and its end.
-    send_body(&mut agent, device_idle(false));
-    assert_eq!(next(&watch), GuestIdleEvent::DeepIdle(false));
-    send_body(&mut agent, device_idle(true));
-    assert_eq!(next(&watch), GuestIdleEvent::DeepIdle(true));
-    // A watch that begins now finds the device in deep idle.
-    assert!(session.watch_guest_idle().deep_idle);
-
-    // The control daemon reports its memory, as it does after an app's processes ended.
-    send_body(
-        &mut agent,
-        Body::GuestMemoryPressure(dsa_protocol::control::GuestMemoryPressure {
-            mem_total_kb: 1_572_864,
-            mem_available_kb: 1_048_576,
-            stall_centipercent: 50,
-            reason: MemoryReportReason::AppExit as i32,
-            given_back_kb: 40 * 1024,
-            stalled: true,
-        }),
-    );
-    assert_eq!(
-        next(&watch),
-        GuestIdleEvent::MemoryReported {
-            stalled: true,
-            given_back: GivenBack {
-                app_exit_kb: 40 * 1024,
-            },
-        }
-    );
-    // And as it does once tasks no longer wait on memory, with nothing given back. How much
-    // they waited lately is not whether they do: only the guest knows that a report follows.
-    send_body(
-        &mut agent,
-        Body::GuestMemoryPressure(dsa_protocol::control::GuestMemoryPressure {
-            mem_total_kb: 1_572_864,
-            mem_available_kb: 1_048_576,
-            stall_centipercent: 300,
-            reason: MemoryReportReason::StallEnded as i32,
-            given_back_kb: 0,
-            stalled: false,
-        }),
-    );
-    assert_eq!(
-        next(&watch),
-        GuestIdleEvent::MemoryReported {
-            stalled: false,
-            given_back: GivenBack::default(),
-        }
-    );
-
-    // An alarm woke the guest in deep idle, and the agent says the wake ended there: once per
-    // message, and the session stays Dozing.
-    send_body(
-        &mut agent,
-        Body::DozeWakeEnded(dsa_protocol::control::DozeWakeEnded {}),
-    );
-    assert_eq!(next(&watch), GuestIdleEvent::DozeWakeEnded);
-    assert_eq!(session.state(), SessionState::Dozing);
-
-    // A window is shown: the screen comes on, and the device is out of deep idle at once.
-    session
-        .request(TaskRequest::WindowsShown { shown: true })
-        .expect("the word is taken");
-    assert_eq!(next(&watch), GuestIdleEvent::DeepIdle(false));
-    assert!(session.wait_for(SessionState::Active, WAIT));
-    // The agent's own word that it left deep idle changes nothing more.
-    send_body(&mut agent, device_idle(false));
-    assert!(watch.events.recv_timeout(DOZE_DELAY).is_err());
 }
 
 #[test]

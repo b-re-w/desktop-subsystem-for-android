@@ -49,7 +49,7 @@ use dsa_host_core::host_virtualization::HostVirtualization;
 use dsa_host_core::kernel_launch::{KernelLink, KernelOffers, KernelOrders, KernelStart};
 use dsa_host_core::kernel_record::KernelRecord;
 use dsa_host_core::kernel_shares::{KernelShares, KernelSharing};
-use dsa_host_core::session::{GuestExit, GuestLauncher, GuestStall, MemoryResizer};
+use dsa_host_core::session::{GuestExit, GuestLauncher, GuestStall};
 use dsa_host_core::start_failure::{cannot_run_programs, FailureSide};
 use dsa_host_core::vsock_ports::device;
 use dsa_protocol::auth::BootSecret;
@@ -851,23 +851,6 @@ impl GuestLauncher for KernelLauncher {
     fn left_out(&self) -> Option<String> {
         None
     }
-
-    /// Android's memory is the ordinary memory of its processes: it has no size to set, grows as
-    /// they ask for it and goes back as they let go of it.
-    fn memory_growth(&self) -> Option<Box<dyn dsa_host_core::memory::GuestMemoryGrowth>> {
-        None
-    }
-
-    /// Never asked, as no growth is given ([`Self::memory_growth`]).
-    fn set_memory_mb(&mut self, _mb: u64) -> Result<(), String> {
-        Err("Android's memory is that of its processes and has no size to set".into())
-    }
-
-    fn memory_resizer(&mut self) -> Option<Box<dyn MemoryResizer>> {
-        None
-    }
-
-    fn memory_growth_failed(&mut self, _why: &str) {}
 }
 
 #[cfg(test)]
