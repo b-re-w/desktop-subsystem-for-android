@@ -125,6 +125,43 @@ fn fr44_changes_count_as_applied_once_the_process_is_done_with_them() {
     assert_eq!(queue.apply(|taken| taken.len()), 0);
 }
 
+/// A thread of the process need not wait for the lock once the changes hold for it, and the kernel's side
+/// hears nothing of that: what went may be in use until the changes are applied.
+#[test]
+fn nfr1_changes_hold_for_who_begins_to_run_before_the_kernel_counts_them_as_applied() {
+    let pool = Arc::new(Pool::create(16 * PAGE).unwrap());
+    pool.commit(4 * PAGE, PAGE).unwrap();
+    let kernel = Changes::new(pool.clone(), 4 * PAGE, 1);
+    let process = Changes::new(Arc::new(opened(&pool)), 4 * PAGE, 1);
+    assert!(process.hold(), "there are none");
+    assert!(kernel.push(change(1)));
+    assert!(!process.hold());
+    process.apply_after(|taken, asked| {
+        assert_eq!(taken.count(), 1);
+        assert!(!process.hold(), "they are read, and hold for nobody");
+        asked();
+        assert!(process.hold());
+        assert_eq!(kernel.applied(), 0);
+        // One that comes meanwhile is not among them.
+        assert!(kernel.push(change(2)));
+        assert!(!process.hold());
+    });
+    assert_eq!(kernel.applied(), 1);
+    assert!(!process.hold());
+    assert_eq!(process.take(), [change(2)]);
+    assert!(process.hold());
+    // The next program's queue has none, however many the pages counted.
+    assert!(Changes::new(pool, 4 * PAGE, 1).hold());
+
+    // A piece there is no room to name is named by the next thread that comes by.
+    while process.tell_idle(0) {}
+    assert!(!process.hold());
+    while kernel.idle().is_some() {}
+    process.apply(|taken| assert_eq!(taken.count(), 0));
+    assert!(process.tell_idle(0));
+    assert!(process.hold());
+}
+
 /// Another view of `pool` in this process, as a guest process has it: given each piece of it
 /// that is committed now, through a handle of its own.
 fn opened(pool: &dsx_memory::Pool) -> dsx_memory::Pool {

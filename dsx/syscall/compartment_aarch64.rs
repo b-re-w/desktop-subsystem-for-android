@@ -647,6 +647,10 @@ impl dsx_memory::Attach for Compartment {
         self.host.settle()
     }
 
+    fn settle_after(&self, asked: &dyn Fn()) -> Result<(), Error> {
+        self.host.settle_after(asked)
+    }
+
     fn release(&self, memory: Memory) -> Result<(), Error> {
         Compartment::release(self, memory)
     }

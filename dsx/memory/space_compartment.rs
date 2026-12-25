@@ -431,6 +431,18 @@ impl AddressSpace {
         to: &T,
         changes: impl IntoIterator<Item = impl Borrow<Change>>,
     ) -> Result<(), T::Error> {
+        self.apply_after(to, changes, &|| ())
+    }
+
+    /// As [`AddressSpace::apply`], and calls `asked` as soon as all of the changes hold for each thread
+    /// whose code begins to run from then on. Those that ran already are waited for after that. It is
+    /// not called when the host had no memory for a page: the threads hear of that first.
+    pub fn apply_after<T: Attach>(
+        &mut self,
+        to: &T,
+        changes: impl IntoIterator<Item = impl Borrow<Change>>,
+        asked: &dyn Fn(),
+    ) -> Result<(), T::Error> {
         // Pages of its own the kernel let go of, one after the other: they leave together.
         let mut gone: Vec<(u64, u64)> = Vec::new();
         for change in changes {
@@ -546,7 +558,14 @@ impl AddressSpace {
             }
         }
         self.drop_own(to, &mut gone)?;
-        self.settle(to)
+        self.dropped = false;
+        self.left = false;
+        let refused = self.refused;
+        to.settle_after(&|| {
+            if !refused {
+                asked();
+            }
+        })
     }
 
     /// Gives the host back the process's own pages at `gone`, each run by where it begins and

@@ -59,6 +59,14 @@ pub trait Attach {
     /// then one that runs its code may.
     fn settle(&self) -> Result<(), Self::Error>;
 
+    /// As [`Attach::settle`], and calls `asked` once no thread whose code begins to run from then on
+    /// reaches what was detached or replaced before. One whose code runs already may until this returns.
+    fn settle_after(&self, asked: &dyn Fn()) -> Result<(), Self::Error> {
+        self.settle()?;
+        asked();
+        Ok(())
+    }
+
     /// `memory`, which nothing is attached from any more, is about to go.
     fn release(&self, memory: Memory) -> Result<(), Self::Error>;
 

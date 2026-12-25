@@ -18,6 +18,10 @@
  * thread's write has the page copied. A copy of the process has the pages as they were, whatever is
  * written meanwhile.
  *
+ * Then threads write to a page all the time, some of them with calls in between, while the first
+ * thread puts another page in its place or has nobody write to it. Once its call returned, no thread
+ * writes to the page that was there, and none finds what it held.
+ *
  * Then a process reads and writes the memory of another (process_vm_readv and process_vm_writev):
  * pages both have, pages the other has alone, one nobody touched yet, shared memory, pages that may
  * not be read or written, and parts of which some are not there. What is done and what is said are
@@ -45,6 +49,7 @@ typedef unsigned int half;
 #define TOUCHERS 6		/* the threads from this one on touch address 0 */
 #define STACK 32768
 #define COUNTERS 4
+#define TAKES 2000
 #define COPIES 100
 #define MANY 160
 #define SMALL_STACK 8192
@@ -135,7 +140,7 @@ static long call(long number, long a, long b, long c, long d)
 enum { READ = 0, WRITE = 1, SIGACTION = 13, NUMBER = 39, FORK = 57, EXIT = 60, WAIT4 = 61,
        PTRACE = 101, USAGE = 98, READ_AT = 17, FUTEX = 202, CLOCK = 228, EXIT_ALL = 231, PIPE = 293,
        READ_OTHER = 310, WRITE_OTHER = 311, OPEN = 257, CLOSE = 3, MAP = 9,
-       PROTECT = 10, UNMAP = 11, KILL = 62, READ_LIST = 19, WRITE_LIST = 20 };
+       PROTECT = 10, UNMAP = 11, MEMORY_FILE = 319, TRUNCATE = 77, KILL = 62, READ_LIST = 19, WRITE_LIST = 20 };
 
 static long call_with(long number, long a, long b, long c, long d, long e, long f)
 {
@@ -279,7 +284,7 @@ WITH_REGISTERS("touch", "	xorl %eax, %eax\n	movq (%rax), %rax\n"));
 enum { READ = 63, WRITE = 64, SIGACTION = 134, NUMBER = 172, EXIT = 93, WAIT4 = 260,
        PTRACE = 117, USAGE = 165, READ_AT = 67, FUTEX = 98, EXIT_ALL = 94, PIPE = 59, CLONE = 220, CLOCK = 113,
        READ_OTHER = 270, WRITE_OTHER = 271, OPEN = 56, CLOSE = 57, MAP = 222,
-       PROTECT = 226, UNMAP = 215, KILL = 129, READ_LIST = 65, WRITE_LIST = 66 };
+       PROTECT = 226, UNMAP = 215, MEMORY_FILE = 279, TRUNCATE = 46, KILL = 129, READ_LIST = 65, WRITE_LIST = 66 };
 
 static long call_with(long number, long a, long b, long c, long d, long e, long f)
 {
@@ -441,7 +446,15 @@ static volatile half done;
 
 /* The threads that count, and the page they share, a word each. */
 static struct own counting[COUNTERS];
+/* Those that write to a page that is taken from them, how often it was, and whether they are to end. */
+static struct own taken[COUNTERS];
+static volatile word *taken_page;
+/* A page of the process alone that they write to as well. */
+static volatile word *taken_own;
+static word takes;
+static half took_all;
 static char counting_stacks[COUNTERS][STACK] __attribute__((aligned(PAGE)));
+static char taken_stacks[COUNTERS][STACK] __attribute__((aligned(PAGE)));
 static volatile word together[PAGE / sizeof(word)] __attribute__((aligned(PAGE)));
 static volatile half counted;
 
@@ -522,6 +535,13 @@ static void on_fault(int signal, char *info, char *context)
 	word bad;
 
 	(void)signal;
+	/* A page that may not be written for now. The thread writes again until it may. */
+	if (own >= taken && own < taken + COUNTERS &&
+	    (address - (word)taken_page < PAGE || address - (word)taken_own < PAGE)) {
+		own->touched++;
+		call(NUMBER, 0, 0, 0, 0);
+		return;
+	}
 	/* The process's first thread has no pointer of its own, and touches nothing. */
 	if (own < owns || own >= owns + THREADS || !own->touching)
 		wrong("a thread touched, at address and code:", address, frame[FRAME_PC]);
@@ -668,11 +688,36 @@ static void count_on(struct own *own, word side)
 	}
 }
 
+/*
+ * Writes to the page how often it was taken, as far as the thread knows, on its own word, and reads the
+ * first, which says so of the page that is there now.
+ */
+static void write_taken(struct own *own, word side)
+{
+	while (!__atomic_load_n(&took_all, __ATOMIC_ACQUIRE)) {
+		word known = __atomic_load_n(&takes, __ATOMIC_ACQUIRE);
+		word has;
+
+		__atomic_store_n(&taken_page[side + 1], known, __ATOMIC_RELEASE);
+		__atomic_store_n(&taken_own[side + 1], known, __ATOMIC_RELEASE);
+		has = __atomic_load_n(&taken_page[0], __ATOMIC_ACQUIRE);
+		if (has < known)
+			wrong("a thread read a page that was taken before, its number and the one after:",
+			      has, known);
+		own->count++;
+		if (side & 1)
+			call(NUMBER, 0, 0, 0, 0);
+	}
+}
+
 void work(struct own *own)
 {
 	half number = (half)(own - owns);
 
-	if (own >= counting && own < counting + COUNTERS) {
+	if (own >= taken && own < taken + COUNTERS) {
+		write_taken(own, own - taken);
+		number = ~0U;
+	} else if (own >= counting && own < counting + COUNTERS) {
 		count_on(own, own - counting);
 		number = ~0U;
 	} else if (own >= many && own < many + MANY) {
@@ -912,6 +957,70 @@ static void count_while_copied(void)
 	for (at = 0; at < COUNTERS; at++)
 		if (!counting[at].count)
 			wrong("a thread did not count:", at, 0);
+}
+
+static void take_pages(void)
+{
+	static const char name[] = "taken";
+	long file = must(call(MEMORY_FILE, (long)name, 0, 0, 0), "a file of memory failed:");
+	volatile word *seen;
+	word at, side;
+
+	must(call(TRUNCATE, file, 2 * PAGE, 0, 0), "a file's length failed:");
+	/* Both pages, where no thread writes: MAP_SHARED, to be read and written. */
+	seen = (word *)must(call_with(MAP, 0, 2 * PAGE, 3, 1, file, 0), "mapping a file failed:");
+	taken_page = (word *)must(call_with(MAP, 0, PAGE, 3, 1, file, 0), "mapping a file failed:");
+	/* MAP_PRIVATE | MAP_ANONYMOUS */
+	taken_own = (word *)must(call(MAP, 0, PAGE, 3, 0x22), "mapping memory failed:");
+	for (side = 0; side < COUNTERS; side++) {
+		taken[side].self = (word)&taken[side];
+		must(start_thread((word)taken_stacks[side] + STACK, &taken[side]),
+		     "starting a thread that writes failed:");
+	}
+	for (at = 1; at <= TAKES; at++) {
+		volatile word *old = seen + (at - 1) % 2 * (PAGE / sizeof(word));
+		volatile word *new = seen + at % 2 * (PAGE / sizeof(word));
+		word was[COUNTERS], own_was[COUNTERS];
+
+		/* In place of the other one, in one step: MAP_SHARED | MAP_FIXED. */
+		new[0] = 2 * at;
+		must(call_with(MAP, (long)taken_page, PAGE, 3, 0x11, file, at % 2 * PAGE),
+		     "taking a page failed:");
+		__atomic_store_n(&takes, 2 * at, __ATOMIC_RELEASE);
+		call(NUMBER, 0, 0, 0, 0);
+		for (side = 0; side < COUNTERS; side++)
+			if (old[side + 1] >= 2 * at)
+				wrong("a thread wrote to a page after it was taken, thread and number:",
+				      side, at);
+		if (at % 8)
+			continue;
+		/* Nobody writes to it once the call returned, however long that is. */
+		must(call(PROTECT, (long)taken_page, PAGE, 1, 0), "closing a page failed:");
+		for (side = 0; side < COUNTERS; side++)
+			was[side] = new[side + 1];
+		must(call(PROTECT, (long)taken_own, PAGE, 1, 0), "closing a page failed:");
+		for (side = 0; side < COUNTERS; side++)
+			own_was[side] = taken_own[side + 1];
+		__atomic_store_n(&takes, 2 * at + 1, __ATOMIC_RELEASE);
+		for (side = 0; side < 64; side++)
+			call(NUMBER, 0, 0, 0, 0);
+		for (side = 0; side < COUNTERS; side++)
+			if (new[side + 1] != was[side] || taken_own[side + 1] != own_was[side])
+				wrong("a thread wrote to a page that was closed, thread and number:",
+				      side, at);
+		new[0] = 2 * at + 1;
+		must(call(PROTECT, (long)taken_own, PAGE, 3, 0), "opening a page failed:");
+		must(call(PROTECT, (long)taken_page, PAGE, 3, 0), "opening a page failed:");
+	}
+	__atomic_store_n(&took_all, 1, __ATOMIC_RELEASE);
+	all_gone(taken, COUNTERS);
+	for (side = 0; side < COUNTERS; side++)
+		if (!taken[side].count)
+			wrong("a thread did not write:", side, 0);
+	must(call(UNMAP, (long)taken_page, PAGE, 0, 0), "unmapping a page failed:");
+	must(call(UNMAP, (long)taken_own, PAGE, 0, 0), "unmapping a page failed:");
+	must(call(UNMAP, (long)seen, 2 * PAGE, 0, 0), "unmapping pages failed:");
+	must(call(CLOSE, file, 0, 0, 0), "closing a file failed:");
 }
 
 /* The pages that one process reads and writes in another, by their number in `area`. */
@@ -1592,6 +1701,7 @@ void begin(void)
 		if (!owns[at].count)
 			wrong("a thread did nothing:", at, 0);
 	count_while_copied();
+	take_pages();
 	reach_another(call(NUMBER, 0, 0, 0, 0));
 	read_lists();
 	read_while_waiting(call(NUMBER, 0, 0, 0, 0));

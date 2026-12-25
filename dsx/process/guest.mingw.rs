@@ -25,7 +25,7 @@ use std::collections::BTreeMap;
 use std::io::BufRead;
 use std::os::windows::io::{AsHandle, BorrowedHandle, OwnedHandle};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// A host thread runs a guest thread's code in the compartment and waits; what it needs of
@@ -273,7 +273,9 @@ struct Process {
     /// takes the queued changes and applies them under the one lock, so they are applied in
     /// the order the kernel made them.
     /// Threads that the kernel or the guest waits for have it first.
-    memory: Aside<(AddressSpace, Changes)>,
+    memory: Aside<(AddressSpace, Arc<Changes>)>,
+    /// The same queue, for a thread that only asks whether there is anything to apply.
+    queue: RwLock<Arc<Changes>>,
     /// The threads that run the guest's code, by their places in the compartment.
     seated: Mutex<BTreeMap<usize, Seated>>,
     /// The kernel's memory, which holds the queue of a next program.
@@ -458,6 +460,18 @@ impl Process {
         }
     }
 
+    /// Whether every change that the kernel queued holds for a thread that is about to run its code. It
+    /// need not have the lock then: whoever has it may still wait for threads that ran before, and says
+    /// to the kernel only after that wait that the changes are applied.
+    fn caught_up(&self) -> bool {
+        (self.queue.read().unwrap_or_else(|held| held.into_inner())).hold()
+    }
+
+    /// The queue of the next program is `changes`, for which the lock is held.
+    fn next_queue(&self, changes: &Arc<Changes>) {
+        *(self.queue.write()).unwrap_or_else(|held| held.into_inner()) = changes.clone();
+    }
+
     /// Applies the changes the kernel queued, for code that runs or is about to.
     fn apply(&self) -> Result<Passed, Failure> {
         let began = clock();
@@ -476,8 +490,12 @@ impl Process {
             .then(Ahead::now)
             .flatten();
         if !cfg!(feature = "settle-dump") {
-            let applied = changes.apply(|taken| space.apply(&*self.compartment, taken));
-            self.note_refused(space);
+            let applied = changes.apply_after(|taken, asked| {
+                let applied = space.apply_after(&*self.compartment, taken, asked);
+                // Before a thread that has no need of the lock may touch such a page.
+                self.note_refused(space);
+                applied
+            });
             space.tell_idle(changes);
             applied?;
             return Ok(Passed::default());
@@ -486,7 +504,7 @@ impl Process {
         let timed = Timed::new(&self.compartment);
         let (mut count, mut let_go, mut last) = (0, 0, None);
         let mut own = spent::Given::default();
-        let applied = changes.apply(|taken| {
+        let applied = changes.apply_after(|taken, asked| {
             let counted = taken.inspect(|change| {
                 count += 1;
                 let_go += u64::from(matches!(change, Change::Take { .. }));
@@ -495,9 +513,10 @@ impl Process {
                 }
                 last = Some(*change);
             });
-            space.apply(&timed, counted)
+            let applied = space.apply_after(&timed, counted, asked);
+            self.note_refused(space);
+            applied
         });
-        self.note_refused(space);
         let named = space.tell_idle(changes);
         if let Some(began) = began.filter(|began| began.elapsed() >= Duration::from_secs(1)) {
             let (what, took) = timed.longest();
@@ -603,12 +622,14 @@ fn run(
     let channels = step.elapsed();
     let step = Instant::now();
     let changes = Changes::new(pool.clone(), start.changes_at, start.changes_pages);
+    let changes = Arc::new(changes);
     let process = Arc::new(Process {
         compartment,
         memory: Aside::new((
             AddressSpace::with_own(pool.clone(), (start.own_at != 0).then_some(start.own_at)),
-            changes,
+            changes.clone(),
         )),
+        queue: RwLock::new(changes),
         seated: Mutex::default(),
         pool,
         bell: start.bell,
@@ -845,9 +866,11 @@ fn thread(
         }
         // Whatever comes next, the code must not run on an address space the kernel has
         // already changed.
-        let applying = clock();
-        process.apply()?.tell(&channel);
-        spent.applied(applying);
+        if matches!(reply, Reply::Apply) || !process.caught_up() {
+            let applying = clock();
+            process.apply()?.tell(&channel);
+            spent.applied(applying);
+        }
         place.over();
         match reply {
             Reply::Return(result) => registers::set_result(thread, result)?,
@@ -910,7 +933,9 @@ fn thread(
                 let mut memory = process.memory.first();
                 memory.0.clear(compartment)?;
                 // The old queue's pages are the kernel's again once this is answered.
-                memory.1 = Changes::new(process.pool.clone(), changes_at, changes_pages);
+                let changes = Changes::new(process.pool.clone(), changes_at, changes_pages);
+                memory.1 = Arc::new(changes);
+                process.next_queue(&memory.1);
                 let (space, changes) = &mut *memory;
                 space.tell_idle(changes);
                 request = Request::Renewed;

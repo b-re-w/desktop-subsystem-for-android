@@ -384,6 +384,10 @@ impl Attach for Timed<'_> {
         self.count(2, || Attach::settle(self.to))
     }
 
+    fn settle_after(&self, asked: &dyn Fn()) -> Result<(), Self::Error> {
+        self.count(2, || Attach::settle_after(self.to, asked))
+    }
+
     fn release(&self, memory: Memory) -> Result<(), Self::Error> {
         self.count(3, || Attach::release(self.to, memory))
     }

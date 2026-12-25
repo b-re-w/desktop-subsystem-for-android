@@ -724,12 +724,21 @@ impl<H: Hypervisor> Compartment<H> {
     /// Returns once no thread reaches what was detached or replaced before. One that runs its
     /// code is taken out for it, and goes on. What was attached before is taken up by now.
     pub fn settle(&self) -> Result<(), Error> {
+        self.settle_after(&|| ())
+    }
+
+    /// As [`Compartment::settle`], and calls `asked` once no thread that begins to run its code from
+    /// then on reaches what was detached or replaced: its processor forgets the old ways first
+    /// ([`Thread::follow`]). What went is not used again before this returns.
+    pub fn settle_after(&self, asked: &dyn Fn()) -> Result<(), Error> {
         let mut ways = self.ways();
         self.take_up(&mut ways.given);
         if std::mem::take(&mut ways.stale) {
-            self.forget_ways()?;
+            self.forget_ways_after(asked)?;
             ways.tables.forgotten();
             ways.blocks.forgotten();
+        } else {
+            asked();
         }
         Ok(())
     }
@@ -779,7 +788,14 @@ impl<H: Hypervisor> Compartment<H> {
     /// Returns once no processor of the compartment remembers where its page tables led
     /// before this call. A thread that runs its code leaves for it and goes on by itself.
     pub fn forget_ways(&self) -> Result<(), Error> {
+        self.forget_ways_after(&|| ())
+    }
+
+    /// As [`Compartment::forget_ways`], and calls `asked` once each processor is told. One that a
+    /// thread's code begins to run on after that has forgotten.
+    fn forget_ways_after(&self, asked: &dyn Fn()) -> Result<(), Error> {
         let told = self.forgets.fetch_add(1, Ordering::SeqCst) + 1;
+        asked();
         let partition = self.partition();
         // The processors that a resting compartment gets next have nothing to forget.
         let Some(partition) = &*partition else {
@@ -1142,6 +1158,56 @@ mod tests {
         made.release(memory).unwrap();
         made.settle().unwrap();
         assert!(TAKEN_UP.take().is_empty(), "nothing new, and nothing gone");
+    }
+
+    /// A thread that begins to run need not wait for one that runs already. Whoever took something
+    /// away does.
+    #[test]
+    fn nfr1_only_who_took_something_away_waits_for_the_threads_that_ran_before() {
+        let (compartment, _page) = with_a_page::<false>();
+        let mut thread = compartment.thread().unwrap();
+        thread.run().unwrap();
+        let ran = |told| {
+            let partition = compartment.partition();
+            let processors = &partition.as_ref().unwrap().processors;
+            let one = processors.all().next().unwrap();
+            one.forgot.load(Ordering::SeqCst) == told
+        };
+        // The thread is in its code, as its processor says, and has not heard of anything.
+        let inside = |is: bool| {
+            let partition = compartment.partition();
+            let one = partition.as_ref().unwrap().processors.all().next();
+            one.unwrap().inside.store(is, Ordering::SeqCst);
+        };
+        let told = compartment.forgets.load(Ordering::SeqCst);
+        inside(true);
+        compartment.detach_part(1 << 30, PAGE);
+        let (asked, is_asked) = std::sync::mpsc::channel();
+        let settled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let settles = std::thread::spawn({
+            let (compartment, settled) = (compartment.clone(), settled.clone());
+            move || {
+                let sent = compartment.settle_after(&|| asked.send(()).unwrap());
+                settled.store(true, Ordering::SeqCst);
+                sent
+            }
+        });
+        is_asked.recv_timeout(Duration::from_secs(20)).unwrap();
+        assert_eq!(compartment.forgets.load(Ordering::SeqCst), told + 1);
+        assert!(!ran(told + 1));
+        assert!(!settled.load(Ordering::SeqCst), "a thread is in its code");
+        // One that begins to run forgets first, and that is what the other waits for.
+        inside(false);
+        thread.run().unwrap();
+        settles.join().unwrap().unwrap();
+        assert!(ran(told + 1));
+        // With nothing gone there is nobody to wait for.
+        inside(true);
+        let calls = std::cell::Cell::new(0);
+        (compartment.settle_after(&|| calls.set(calls.get() + 1))).unwrap();
+        inside(false);
+        assert_eq!(calls.get(), 1);
+        assert_eq!(compartment.forgets.load(Ordering::SeqCst), told + 1);
     }
 
     /// Has the tables be there if they are folded. Returns whether they were.

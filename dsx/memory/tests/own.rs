@@ -299,6 +299,65 @@ fn fr48_a_page_is_there_again_only_once_no_thread_knows_the_one_before() {
     assert_eq!(code.2.get() - before, 1);
 }
 
+/// Those that begin to run are told as soon as everything is in place, and not before: also what is
+/// attached last, and never when a page was left out.
+#[test]
+fn nfr1_changes_are_said_to_hold_once_all_of_them_are_there() {
+    struct Early<'a>(&'a Pages, &'a Cell<bool>);
+    impl Attach for Early<'_> {
+        type Error = Error;
+        unsafe fn attach(&self, to: u64, of: Memory, at: u64, len: u64, how: Access) -> Result<()> {
+            assert!(!self.1.get());
+            // SAFETY: the caller's contract.
+            unsafe { self.0.attach(to, of, at, len, how) }
+        }
+        fn detach(&self, guest: u64, len: u64) -> Result<()> {
+            assert!(!self.1.get());
+            self.0.detach(guest, len)
+        }
+        fn settle(&self) -> Result<()> {
+            assert!(!self.1.get());
+            self.0.settle()
+        }
+        fn settle_after(&self, asked: &dyn Fn()) -> Result<()> {
+            asked();
+            self.0.settle()
+        }
+        fn release(&self, memory: Memory) -> Result<()> {
+            self.0.release(memory)
+        }
+    }
+    let (_pool, mut space, code) = space();
+    let said = Cell::new(false);
+    let early = Early(&code, &said);
+    let changes = [
+        own(AT, 1, 5, Access::READ_WRITE),
+        Change::Unmap {
+            guest: AT,
+            pages: 1,
+        },
+        Change::Drop {
+            pages: 1,
+            at: 5 * PAGE,
+            own: 5 * PAGE,
+        },
+        own(AT + PAGE, 1, 5, Access::READ_WRITE),
+        own(AT + 2 * PAGE, 1, 6, Access::READ),
+    ];
+    space
+        .apply_after(&early, changes, &|| {
+            assert_eq!(space_has(&code), [AT + PAGE, AT + 2 * PAGE]);
+            assert!(!said.replace(true));
+        })
+        .unwrap();
+    assert!(said.get());
+}
+
+/// The addresses of the pages that a thread that begins to run finds.
+fn space_has(code: &Pages) -> Vec<u64> {
+    code.0.borrow().keys().copied().collect()
+}
+
 /// A thread reads what its call names in its own pages alone, and in none it may not read.
 #[test]
 fn nfr1_words_are_read_only_from_pages_of_its_own_that_may_be_read() {
