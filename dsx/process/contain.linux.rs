@@ -2494,6 +2494,30 @@ const ALLOWED: &[libc::c_long] = &[
 mod tests {
     use super::*;
 
+    /// Nothing asks the host beforehand whether it allows user namespaces, so what a start that
+    /// was refused says is all its user hears of it.
+    #[test]
+    fn fr2_a_host_that_refuses_user_namespaces_is_named_with_what_allows_them() {
+        for (step, refusal) in [
+            (Step::Maps, libc::EACCES),
+            (Step::Maps, libc::EPERM),
+            (Step::Root, libc::EPERM),
+        ] {
+            let why = step_failed(step as i32, Error::from_raw_os_error(refusal));
+            assert_eq!(why.kind(), ErrorKind::PermissionDenied);
+            let text = why.to_string();
+            assert!(text.contains(STEPS[step as usize]), "{text}");
+            assert!(text.contains("making user namespaces"), "{text}");
+            assert!(
+                text.contains("the profile DSA's package installs"),
+                "{text}"
+            );
+        }
+        // Another failure is not said to be the host's refusal.
+        let full = step_failed(Step::Maps as i32, Error::from_raw_os_error(libc::ENOSPC));
+        assert!(!full.to_string().contains("AppArmor"), "{full}");
+    }
+
     /// What a container's process that did not run its program yet has of the starter's.
     #[test]
     fn fr49_a_containers_process_keeps_none_of_the_starters_other_descriptors() {
