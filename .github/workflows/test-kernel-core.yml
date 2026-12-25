@@ -1834,6 +1834,10 @@ jobs:
           ../.github/scripts/kernel/timed.sh 240 target/debug/dsx-process-kernel.exe --memory 4096 ../.scratch/kernel-core/out-tests/vmlinux "rdinit=/none test_vmalloc.nr_threads=4 test_vmalloc.test_loop_count=1000 test_vmalloc.run_test_mask=1977" < /dev/null > "$RUNNER_TEMP/tests.txt" 2>&1 || status=$?
           grep -a "FAIL\|jited:0\|bpf_test:.*Summary\|Summary:.*failed: [^0]" "$RUNNER_TEMP/tests.txt" | head -n 60 || true
           echo "the host process ended with $status (124: it was still running after four minutes)"
+          # What each thread did then is only in there, and a hang may not come again for days.
+          if [ "$status" = 124 ]; then
+            cat "$RUNNER_TEMP/tests.txt"
+          fi
           bash ../.github/scripts/kernel/stands-still.sh "$RUNNER_TEMP/tests.txt"
           for tests in "bpf_test: Summary" "test_tail_calls: Summary"; do
             if ! grep -aE "$tests: [0-9]+ PASSED, 0 FAILED, \[([0-9]+)/\1 JIT'ed\]" "$RUNNER_TEMP/tests.txt"; then

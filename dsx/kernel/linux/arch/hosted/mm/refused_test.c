@@ -145,7 +145,8 @@ static void __init zeroes_without_a_touch(void)
  */
 static void __init change_the_order(void)
 {
-	struct zone *zone = page_zone(pfn_to_page(ALIGN_DOWN(max_pfn - 1, MAX_ORDER_NR_PAGES)));
+	/* All memory is of this one. No page can be asked: one that nobody used has no record. */
+	struct zone *zone = &NODE_DATA(0)->node_zones[ZONE_NORMAL];
 	struct page *blocks[4], *page, *next;
 	unsigned int count = 0;
 	unsigned long flags;
