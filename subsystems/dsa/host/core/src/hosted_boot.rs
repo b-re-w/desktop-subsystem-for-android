@@ -107,17 +107,11 @@ const NO_CGROUP_PRESSURE: &str = "cgroup_disable=pressure";
 /// - `hosted_let_go=names`: each time the screen goes off with no window left, the kernel drops
 ///   the names and inodes of files that nobody holds and nothing used since the last time, and
 ///   the blocks of its disks that say where files are.
-/// - `cgroup_disable=memory`: the kernel does not count each cgroup's memory. Android makes a
-///   cgroup for each app and each process, and the counts of one take about 1.4 KiB for each
-///   processor and 5 KiB more, used or not. They are for limits on a cgroup's memory, which
-///   Android sets on computers with little memory alone: what it acts on is the whole system's
-///   (`/proc/meminfo`, `/proc/pressure`) and each process's own (`/proc/<pid>`).
-const MEMORY_WORDS: [&str; 5] = [
+const MEMORY_WORDS: [&str; 4] = [
     "slab_min_objects=1",
     "loop.hw_queue_depth=32",
     "nf_conntrack.hashsize=65536",
     "hosted_let_go=names",
-    "cgroup_disable=memory",
 ];
 
 /// The partitions of the user's disk of `bytes` bytes, as the command line's partition list
@@ -465,16 +459,6 @@ mod tests {
         );
         // Android's low memory killer reads the whole system's, which another word turns off.
         assert!(!line.contains("psi=0"), "{line}");
-    }
-
-    #[test]
-    fn nfr1_a_hosted_boot_keeps_no_count_of_each_cgroups_memory() {
-        let line = kernel_cmdline(IMAGE, &support(), "s.img", 8 << 30).unwrap();
-        assert!(
-            line.split_whitespace()
-                .any(|word| word == "cgroup_disable=memory"),
-            "{line}"
-        );
     }
 
     #[test]
