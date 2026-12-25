@@ -69,14 +69,24 @@ mod network {
         copy(&mut &*stream, &mut &*stream)
     }
 
-    fn call(mut who: TcpStream) -> Result<u64> {
+    /// The guest sees only that nobody comes, so why is said here. `own` are the ports this program
+    /// listens at.
+    fn call(mut who: TcpStream, own: [u16; 2]) -> Result<u64> {
         let mut ports = [0; 4];
         who.read_exact(&mut ports)?;
         let [a, b, c, d] = ports;
         let ip = who.peer_addr()?.ip();
         let datagrams = UdpSocket::bind((who.local_addr()?.ip(), 0))?;
         datagrams.send_to(b"calling\n", (ip, u16::from_be_bytes([c, d])))?;
-        let mut there = TcpStream::connect((ip, u16::from_be_bytes([a, b])))?;
+        let port = u16::from_be_bytes([a, b]);
+        if own.contains(&port) {
+            eprintln!(
+                "the guest listens at port {port}, and so does this program: it hears itself"
+            );
+        }
+        let mut there = TcpStream::connect((ip, port)).inspect_err(|error| {
+            eprintln!("the guest was not called back at {ip}:{port}: {error}");
+        })?;
         there.write_all(b"calling\n")?;
         back(&there)
     }
@@ -200,6 +210,7 @@ mod network {
         let (listener, datagrams) = both(here)?;
         let place = listener.local_addr()?;
         let caller = TcpListener::bind((here, 0))?;
+        let own = [place.port(), caller.local_addr()?.port()];
         let places = [
             bytes(place),
             bytes(nobody.local_addr()?),
@@ -208,7 +219,7 @@ mod network {
         std::fs::write(file, places.concat())?;
         std::thread::spawn(move || {
             for who in caller.incoming().flatten() {
-                std::thread::spawn(move || call(who));
+                std::thread::spawn(move || call(who, own));
             }
         });
         std::thread::spawn(move || {

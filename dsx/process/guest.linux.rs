@@ -38,7 +38,6 @@ use crate::layout::{self, Layout, CLOCK, HEAP, NO_SEQUENCES, PAGE, STACK};
 use crate::Start;
 use dsx_kernel::spaces::WORD_LOAD;
 use dsx_memory::{AddressSpace, Changes, PoolFile, Room};
-use dsx_syscall::channel::Names;
 use dsx_syscall::pass::{List, DESCRIPTORS_LEN};
 use dsx_syscall::trap::{self, After, Memory, Setup};
 use dsx_syscall::{Channel, Reply, Request};
@@ -976,12 +975,22 @@ fn run(start: Start) -> std::result::Result<Infallible, Failure> {
             }
             // The pipe came over the control's socket just before.
             Some(Reply::Names(asked)) => threads.handed().map(|pipe| {
-                crate::names::answer(Names {
-                    pipe,
-                    datagrams: asked.datagrams,
-                })
+                // SAFETY: the kernel's process gave this process the descriptor, for this alone.
+                crate::names::answer(unsafe { crate::names::open(pipe) }, asked.datagrams)
             }),
-            Some(Reply::Proxy(_)) => threads.handed().map(crate::proxy::answer),
+            Some(Reply::Proxy(_)) => threads.handed().map(|pipe| {
+                // SAFETY: as above.
+                crate::proxy::answer(unsafe { crate::names::open(pipe) }, crate::proxy::Hand)
+            }),
+            Some(Reply::Socket(kind)) => {
+                let made = trap::host_socket(kind, own_from);
+                control.request(Request::Socket(made.map(|socket| socket as usize)));
+                if let Ok(socket) = made {
+                    // SAFETY: this process's own, and the kernel's process has taken its own.
+                    unsafe { libc::close(socket) };
+                }
+                Ok(())
+            }
             Some(Reply::Release(at)) => {
                 threads.release(at);
                 control.request(Request::Applied);

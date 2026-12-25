@@ -25,6 +25,12 @@ void hosted_link_leave(unsigned long link);
  */
 struct sock *hosted_link_after(unsigned long *link);
 
+/*
+ * Has the host ask the processes of each socket that lacks one of the host's (sockets_wanted). It waits
+ * for none of them.
+ */
+void hosted_links_seek(void);
+
 /* What state TCP would have a connection of the host's in, or 0 for a socket that has none. */
 int hosted_connection_state(struct sock *sk);
 
@@ -109,6 +115,35 @@ void hosted_link_unshare(struct link_shared *shared);
  * itself. 0, or -ENOMEM when the host has no memory for it.
  */
 int hosted_link_ready(struct page *page);
+
+/* Whether `said`, what a call of the host's returned, is that it wants a socket first. */
+static inline bool hosted_socket_wanted(long said)
+{
+	return said <= -HOSTED_SOCKET_WANTED;
+}
+
+/*
+ * Has the program's process make the socket that `wanted` says, for the same call of the host's
+ * made again. The process may take as long as it likes, or for ever: only this task waits, until it
+ * is killed. `sk`, if any, is locked, and is let go of meanwhile: what it was may be otherwise once
+ * this returns.
+ */
+int hosted_socket_get(struct sock *sk, long wanted);
+
+/*
+ * As hosted_socket_get(), for a call that goes on without what its process does not give: `thread`,
+ * the guest thread the call is made for, is none then, and a process makes the sockets once it can.
+ */
+static inline int hosted_socket_try(struct sock *sk, long wanted, unsigned long *thread)
+{
+	int error = hosted_socket_get(sk, wanted);
+
+	if (error == -EINTR)
+		return error;
+	if (error)
+		*thread = 0;
+	return 0;
+}
 
 /* The program of the host that backs the guest's graphics memory: the renderer. */
 #define HOSTED_GRAPHICS_MEMORY_LINK	"graphics-memory"

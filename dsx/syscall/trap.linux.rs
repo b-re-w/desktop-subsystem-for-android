@@ -764,58 +764,58 @@ impl Thread for Trapped<'_> {
     }
 
     fn socket(&mut self, socket: Socket) -> std::result::Result<usize, i32> {
-        let family = if socket.ipv6 {
-            libc::AF_INET6
-        } else {
-            libc::AF_INET
-        };
-        let (kind, protocol) = match (socket.echoes, socket.datagrams, socket.ipv6) {
-            (true, _, false) => (libc::SOCK_DGRAM, libc::IPPROTO_ICMP),
-            (true, _, true) => (libc::SOCK_DGRAM, libc::IPPROTO_ICMPV6),
-            (false, true, _) => (libc::SOCK_DGRAM, 0),
-            (false, false, _) => (libc::SOCK_STREAM, 0),
-        };
-        // SAFETY: plain values.
-        let made = unsafe {
-            raw(
-                libc::SYS_socket as u64,
-                [
-                    family as u64,
-                    (kind | libc::SOCK_CLOEXEC) as u64,
-                    protocol as u64,
-                    0,
-                    0,
-                    0,
-                ],
-            )
-        } as i64;
-        if made < 0 {
-            return Err(-made as i32);
-        }
-        // The descriptor sits among the host process's own, where none passes, until the
-        // kernel's process took its own, and is closed then.
-        // SAFETY: plain values; `made` is this process's own.
-        let moved = unsafe {
-            raw(
-                libc::SYS_fcntl as u64,
-                [
-                    made as u64,
-                    libc::F_DUPFD_CLOEXEC as u64,
-                    self.process.own_from,
-                    0,
-                    0,
-                    0,
-                ],
-            )
-        } as i64;
-        // SAFETY: as above.
-        unsafe { raw(libc::SYS_close as u64, [made as u64, 0, 0, 0, 0, 0]) };
-        if moved < 0 {
-            return Err(-moved as i32);
-        }
-        self.state.made = Some(moved as i32);
+        let moved = host_socket(socket, self.process.own_from)?;
+        self.state.made = Some(moved);
         Ok(moved as usize)
     }
+}
+
+/// Makes a socket of the host's, a descriptor at `own_from` or above, where none passes, and the
+/// caller's to close. The host's error number when there is none.
+pub fn host_socket(socket: Socket, own_from: u64) -> std::result::Result<i32, i32> {
+    let family = if socket.ipv6 {
+        libc::AF_INET6
+    } else {
+        libc::AF_INET
+    };
+    let (kind, protocol) = match (socket.echoes, socket.datagrams, socket.ipv6) {
+        (true, _, false) => (libc::SOCK_DGRAM, libc::IPPROTO_ICMP),
+        (true, _, true) => (libc::SOCK_DGRAM, libc::IPPROTO_ICMPV6),
+        (false, true, _) => (libc::SOCK_DGRAM, 0),
+        (false, false, _) => (libc::SOCK_STREAM, 0),
+    };
+    // SAFETY: plain values.
+    let made = unsafe {
+        raw(
+            libc::SYS_socket as u64,
+            [
+                family as u64,
+                (kind | libc::SOCK_CLOEXEC) as u64,
+                protocol as u64,
+                0,
+                0,
+                0,
+            ],
+        )
+    } as i64;
+    if made < 0 {
+        return Err(-made as i32);
+    }
+    // The descriptor sits among the host process's own, where none passes, until the
+    // kernel's process took its own, and is closed then.
+    // SAFETY: plain values; `made` is this process's own.
+    let moved = unsafe {
+        raw(
+            libc::SYS_fcntl as u64,
+            [made as u64, libc::F_DUPFD_CLOEXEC as u64, own_from, 0, 0, 0],
+        )
+    } as i64;
+    // SAFETY: as above.
+    unsafe { raw(libc::SYS_close as u64, [made as u64, 0, 0, 0, 0, 0]) };
+    if moved < 0 {
+        return Err(-moved as i32);
+    }
+    Ok(moved as i32)
 }
 
 /// Takes one descriptor from `socket`, sent with SCM_RIGHTS, as a new descriptor of this process

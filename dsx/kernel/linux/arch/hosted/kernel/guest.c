@@ -38,6 +38,7 @@
 #include <asm/unistd.h>
 
 #include "../../../kernel/futex/futex.h"
+#include "../net/link.h"
 
 typedef long (*hosted_syscall_t)(unsigned long, unsigned long, unsigned long,
 				 unsigned long, unsigned long, unsigned long);
@@ -331,6 +332,57 @@ static void guest_away(struct thread_struct *thread, unsigned long wanted,
 	__set_current_state(TASK_RUNNING);
 	hosted_host->guest_ran(thread->guest, ran);
 	hosted_ran_away(ran[0], ran[1]);
+}
+
+/*
+ * The host let the thread go to do something for the kernel, which holds no processor meanwhile.
+ * False when the task is killed before the thread says that it did: its process may never say so.
+ */
+static bool guest_says(struct thread_struct *thread)
+{
+	unsigned long ran[2], waited;
+	bool said = true;
+
+	hosted_going_away();
+	for (;;) {
+		set_current_state(TASK_KILLABLE | TASK_FREEZABLE);
+		/* As in guest_away(). */
+		get_task_struct(current);
+		waited = hosted_host->guest_wait(thread->guest, (unsigned long)current);
+		if (waited != HOSTED_WAIT_KEPT)
+			put_task_struct(current);
+		if (waited == HOSTED_WAIT_ASKED)
+			break;
+		if (fatal_signal_pending(current)) {
+			/* Otherwise the interrupt has the hold already. */
+			if (hosted_host->guest_unwait(thread->guest, (unsigned long)current))
+				put_task_struct(current);
+			said = false;
+			break;
+		}
+		schedule();
+	}
+	__set_current_state(TASK_RUNNING);
+	hosted_host->guest_ran(thread->guest, ran);
+	hosted_ran_away(ran[0], ran[1]);
+	return said;
+}
+
+int hosted_socket_get(struct sock *sk, long wanted)
+{
+	struct thread_struct *thread = &current->thread;
+	long got;
+
+	if (sk)
+		release_sock(sk);
+	do {
+		got = hosted_host->socket_get(thread->guest, -wanted - HOSTED_SOCKET_WANTED);
+		if (got > 0 && !guest_says(thread))
+			got = -EINTR;
+	} while (got > 0);
+	if (sk)
+		lock_sock(sk);
+	return got;
 }
 
 #define AWAY_SIGNALS	(_TIF_SIGPENDING | _TIF_NOTIFY_SIGNAL)

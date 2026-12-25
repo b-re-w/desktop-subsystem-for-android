@@ -239,6 +239,21 @@ struct hosted_network {
 #define HOSTED_DATAGRAM_SHARED	2	/* others that want it so too may have the same */
 #define HOSTED_DATAGRAM_V6ONLY	4	/* one for IPv6 is not for IPv4 as well */
 
+/*
+ * A call that takes a socket of the program's process says -(HOSTED_SOCKET_WANTED + its kind) while
+ * there is none (socket_get). It is no error number: those end at 4095.
+ */
+#define HOSTED_SOCKET_WANTED	8192L
+#define HOSTED_SOCKET_IPV6	1UL
+#define HOSTED_SOCKET_DATAGRAMS	2UL
+#define HOSTED_SOCKET_ECHOES	4UL	/* for echo requests, and neither UDP nor TCP */
+/*
+ * Where a call takes several, from these bits on: how many for IPv4 and how many for IPv6, 12 bits
+ * each. HOSTED_SOCKET_IPV6 says nothing then. The kernel hands them back as they are.
+ */
+#define HOSTED_SOCKET_COUNT4	4
+#define HOSTED_SOCKET_COUNT6	16
+
 /* What can be set of a connection that leaves the computer. */
 #define HOSTED_SOCKET_NODELAY	1UL	/* 1 sends small pieces at once */
 #define HOSTED_SOCKET_KEEPALIVE	2UL	/* HOSTED_KEEPALIVE(), or 0 for never */
@@ -285,7 +300,10 @@ struct hosted_network {
 #define HOSTED_IRQ_POWER	128UL
 /* The kernel is to write what it holds and end by itself. Only the first processor gets it. */
 #define HOSTED_IRQ_END		262144UL
-/* The host has other addresses (networks). Only the first processor gets it. */
+/*
+ * The host has other addresses (networks), or sockets wait for a process to be found
+ * (sockets_wanted). Only the first processor gets it.
+ */
 #define HOSTED_IRQ_NETWORK	256UL
 /* A watch of the host's memory pressure fired (pressure_news). Only the first processor gets it. */
 #define HOSTED_IRQ_PRESSURE	512UL
@@ -374,7 +392,7 @@ static inline void hosted_link_interrupt(void)
 }
 #endif
 
-/* Has the host asked for its addresses again (HOSTED_IRQ_NETWORK). */
+/* Has the host asked again for its addresses and for sockets that lack one (HOSTED_IRQ_NETWORK). */
 #ifdef CONFIG_INET
 void hosted_network_interrupt(void);
 #else

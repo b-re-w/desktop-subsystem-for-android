@@ -467,6 +467,36 @@ fn fr48_a_thread_let_go_says_how_long_it_ran() {
     assert!(ran[3][1] > ran[3][0], "{ran:?}");
 }
 
+/// On every host, also where a thread is let go only to do something for the kernel: what it ran
+/// before is not counted as what it ran since.
+#[test]
+fn fr48_a_thread_let_go_counts_nothing_of_what_it_ran_before() {
+    const BEFORE: Duration = Duration::from_millis(400);
+    let channel = Arc::new(Channel::create(Channel::SPIN).unwrap());
+    let caller = std::thread::spawn({
+        let channel = channel.clone();
+        move || {
+            let began = std::time::Instant::now();
+            while began.elapsed() < BEFORE {
+                std::hint::spin_loop();
+            }
+            assert!(channel.call(call(1)).is_some());
+            assert!(channel.call(call(2)).is_some());
+        }
+    });
+    assert!(matches!(channel.next(), Some(Request::Syscall(_))));
+    channel.let_go(Reply::Return(0));
+    while !channel.asked() {
+        std::thread::yield_now();
+    }
+    assert!(matches!(channel.next_asked(), Some(Request::Syscall(_))));
+    let ran = Duration::from_nanos(channel.ran().iter().sum());
+    channel.reply(Reply::Return(0));
+    caller.join().unwrap();
+    // It only asked again. Windows counts by its ticks, of 16 ms.
+    assert!(ran < BEFORE / 4, "{ran:?}");
+}
+
 /// What a thread that was let go ran can be asked while it runs on and asks for nothing. Asking
 /// takes nothing: the whole of it comes once the thread asks.
 #[cfg(target_os = "linux")]
