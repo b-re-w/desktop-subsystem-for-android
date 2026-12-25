@@ -194,6 +194,11 @@ REMOVED_APEXES = [
     # - secure_element: the HAL behind the SecureElement app, which is removed above.
     # - usb: a phone's USB-C port roles; USB devices the host lends need no port HAL.
     # - vibrator: a phone's vibration motor; Android then reports no vibrator.
+    # - security.authgraph and security.secretkeeper: samples Cuttlefish carries for compliance.
+    #   The first makes the key exchange the second needs, and the second keeps the secrets of
+    #   protected virtual machines in its own memory. The guest runs no virtual machine, and
+    #   both users of secretkeeper (the virtualization service's upkeep and a factory reset's
+    #   removal of the secrets) ask whether one is declared first.
     "com.android.hardware.authsecret",
     "com.android.hardware.rebootescrow",
     "com.android.hardware.cas",
@@ -207,6 +212,8 @@ REMOVED_APEXES = [
     "com.android.hardware.secure_element",
     "com.android.hardware.usb",
     "com.android.hardware.vibrator",
+    "com.android.hardware.security.authgraph",
+    "com.android.hardware.security.secretkeeper",
 ]
 
 # The virtual face and fingerprint HALs, installed as plain vendor files. They fake a sensor
@@ -555,6 +562,145 @@ ADB_SWITCHED_ON_AT_BOOT = ["SYSTEM_EXT/etc/init/set_adb.rc", "SYSTEM_EXT/bin/set
 REMOVED_SYSTEM_FILES = ["SYSTEM/etc/init/update_engine.rc", "SYSTEM/bin/update_engine",
                         *ADB_SWITCHED_ON_AT_BOOT]
 
+# Programs of the published build that ran from every boot to its end and that nothing in the
+# guest or on the host uses, by the Android release whose build has them:
+# - socket_vsock_proxy: carried Cuttlefish's adb from vsock port 6520 to adbd's TCP port. adbd
+#   listens on vsock itself (ADB_PROPS), and never on TCP.
+# - tombstone_transmit: sent each crash record to Cuttlefish's host, on a port only that host
+#   names. Without one it woke every second for nothing. DSA's diagnostics read Android's own
+#   crash records, which tombstoned keeps writing. tombstone_producer is its test program.
+# - rpmb_dev.test.system: a pretended storage chip for a test virtual machine of Trusty. The
+#   services that would read it are in the same script and never start.
+# - suspend_blocker: held a wake lock for as long as it ran. STAY_AWAKE_RC holds it instead.
+# - motioncontext: a sample HAL no service of the framework asks for.
+# - pmgd: records memory profiles into a folder of its own, which nothing collects.
+# - the audio parameter parser: a sample of what a phone's maker adds to turn its own audio
+#   parameters into the HAL's. It answers every call of audioserver's with nothing, except
+#   whether a module can pass from one clip to the next. Only streams that play compressed or
+#   non-blocking output use that answer, and only the primary module has such streams: dsa-audio
+#   serves it and has no such parameter, with the parser or without. audioserver waits for the
+#   parser without end while AUDIO_EXTENSION_PROPERTY is true, so that goes with it, and
+#   audioserver then gives the same empty answers itself.
+EXAMPLE_FILES_OF_EVERY_RELEASE = [
+    "VENDOR/bin/socket_vsock_proxy",
+    "VENDOR/bin/suspend_blocker",
+    "PRODUCT/bin/tombstone_transmit",
+    "PRODUCT/bin/tombstone_producer",
+    "SYSTEM_EXT/bin/rpmb_dev.test.system",
+    "SYSTEM_EXT/etc/init/rpmb_dev.test.system.rc",
+    "SYSTEM_EXT/bin/hw/android.hardware.audio.parameter_parser.example_service",
+    "SYSTEM_EXT/etc/init/android.hardware.audio.parameter_parser.example_service.rc",
+]
+EXAMPLE_FILES = {
+    16: EXAMPLE_FILES_OF_EVERY_RELEASE,
+    17: EXAMPLE_FILES_OF_EVERY_RELEASE + [
+        "VENDOR/bin/hw/android.hardware.motioncontext-service.default",
+        "VENDOR/etc/init/motioncontext-service-default.rc",
+        "VENDOR/etc/vintf/manifest/motioncontext-service-default.xml",
+        "VENDOR/lib64/android.hardware.motioncontext-V1-ndk.so",
+        "SYSTEM/bin/pmgd",
+        "SYSTEM/etc/init/pmgd.rc",
+        "SYSTEM/lib64/libpmgd_flags_rust.dylib.so",
+        "SYSTEM/lib64/libpmgd_statslog.dylib.so",
+    ],
+}
+REMOVED_EXAMPLE_FILES = {name for files in EXAMPLE_FILES.values() for name in files}
+EXAMPLE_APEXES = ["com.android.hardware.security.authgraph", "com.android.hardware.security.secretkeeper"]
+# The services of those programs in scripts that hold other parts too: only they go
+# (without_services). A script with nothing else in it goes whole.
+EXAMPLE_SERVICES = {
+    "VENDOR/etc/init/init.cutf_cvm.rc": ["socket_vsock_proxy", "suspend_blocker"],
+    "PRODUCT/etc/init/init.rc": ["tombstone_transmit"],
+}
+# While this is true, audioserver waits without end for the vendor's parser of audio parameters.
+# The published build sets it in SYSTEM_EXT/etc/build.prop; without it, audioserver asks nobody.
+AUDIO_EXTENSION_PROPERTY = "ro.audio.ihaladaptervendorextension_enabled"
+
+
+def without_services(text, services):
+    """An init script without `services`: each one's section with the comment right above it, and
+    the commands that start, stop or restart it. Returns "" when no section is left."""
+    out = []
+    skipping = False
+    for line in text.splitlines(keepends=True):
+        words = line.split()
+        if line[:1] not in ("", " ", "\t", "\r", "\n", "#"):  # A section starts at column 0.
+            skipping = len(words) > 1 and words[0] == "service" and words[1] in services
+            if skipping:
+                while out and out[-1].startswith("#"):
+                    out.pop()
+        elif skipping and line.startswith("#"):
+            skipping = False  # A comment at column 0 belongs to what comes next.
+        if skipping:
+            continue
+        command = words[1:] if words[:1] == ["onrestart"] else words
+        if len(command) == 2 and command[0] in ("start", "stop", "restart") and command[1] in services:
+            continue
+        out.append(line)
+    if not any(line[:1] not in (" ", "\t", "\r", "\n", "#") for line in out):
+        return ""
+    return "".join(out)
+
+
+def rc_services(text):
+    """The names of the services an init script defines."""
+    return {words[1] for words in (line.split() for line in text.splitlines() if line.startswith("service "))
+            if len(words) > 1}
+
+
+def missing_example_parts(names, read, android):
+    """What the published build of an Android release should carry of the programs taken out of
+    the image and does not. A renamed or moved part would otherwise stay in the image unseen."""
+    if android not in EXAMPLE_FILES:
+        return [f"EXAMPLE_FILES does not say which example programs Android {android}'s build has"]
+    names = set(names)
+    problems = [f"the published build has no {name}" for name in EXAMPLE_FILES[android] if name not in names]
+    problems += [f"the published build has no VENDOR/apex/{apex}.apex" for apex in EXAMPLE_APEXES
+                 if not names & {f"VENDOR/apex/{apex}.apex", f"VENDOR/apex/{apex}.capex"}]
+    for name, services in EXAMPLE_SERVICES.items():
+        defined = rc_services(read(name).decode()) if name in names else set()
+        problems += [f"the published build's {name} has no service {service}"
+                     for service in services if service not in defined]
+    return [f"{problem}; find where Android {android} has it now, and take it out there" for problem in problems]
+
+
+def example_service_problems(names, read):
+    """What is left in an image of the programs taken out of it, or was lost with them, as lines
+    for check-image.py."""
+    names = set(names)
+    problems = [f"{name} is still in the image" for name in sorted(names & REMOVED_EXAMPLE_FILES)]
+    problems += [f"{name} is still in the image" for apex in EXAMPLE_APEXES
+                 for name in (f"VENDOR/apex/{apex}.apex", f"VENDOR/apex/{apex}.capex") if name in names]
+    gone = {service for services in EXAMPLE_SERVICES.values() for service in services}
+    programs = {"/" + name.split("/", 1)[0].lower() + "/" + name.split("/", 1)[1]
+                for name in REMOVED_EXAMPLE_FILES if "/bin/" in name}
+    for name in sorted(names):
+        if not (name.endswith(".rc") and "/etc/init/" in name):
+            continue
+        for line in read(name).decode(errors="replace").splitlines():
+            words = line.split()
+            if not words or words[0].startswith("#"):
+                continue
+            if programs & set(words) or (words[0] in ("service", "start") and gone & set(words[1:2])):
+                problems.append(f"{name} still names a program the image does not have: {line.strip()}")
+    # A library that went with its program must have had no other user, or that one cannot start.
+    libraries = {name.rsplit("/", 1)[1] for name in REMOVED_EXAMPLE_FILES if name.endswith(".so")}
+    for name in sorted(names):
+        if ("/bin/" in name or "/lib64/" in name) and not name.endswith("/"):
+            lost = libraries & set(elf_needed(read(name)) or [])
+            if lost:
+                problems.append(f"{name} needs {', '.join(sorted(lost))}, which the image does not have")
+    # What kept the guest from suspending went with suspend_blocker.
+    if STAY_AWAKE_RC not in names or STAY_AWAKE_COMMAND not in read(STAY_AWAKE_RC).decode():
+        problems.append(f"{STAY_AWAKE_RC} does not take the wake lock that keeps the guest from suspending")
+    # audioserver must not wait for the audio parameter parser that went.
+    for name in sorted(names):
+        if name.endswith((".prop", "/prop.default")) and re.search(
+                rf"^\s*{re.escape(AUDIO_EXTENSION_PROPERTY)}\s*=", read(name).decode(errors="replace"), re.M):
+            problems.append(f"{name} sets {AUDIO_EXTENSION_PROPERTY}, so audioserver waits without end for a "
+                            "parameter parser the image does not have, and no app has sound")
+    return problems
+
 # The user's disk. The super partition's UUID is how first-stage init finds the disk, so it
 # is fixed and passed on the kernel command line.
 SUPER_UUID = "6b1ad5ad-0d5a-4dd3-9a6b-5a0a1d5a5a17"
@@ -627,8 +773,10 @@ ADB_PROPS = {
 # With ro.cp_system_other_odex PackageManager has the compiled apps of the other slot's system
 # partition copied to /data on a first boot, and waits for it. The image has them where Android
 # looks for them (verified_apps).
+#
+# AUDIO_EXTENSION_PROPERTY names a program the image leaves out (EXAMPLE_FILES).
 DROPPED_PROPS = {"persist.adb.tcp.port", "service.adb.tcp.port", "traced.relay_producer_port",
-                 "ro.cp_system_other_odex"}
+                 "ro.cp_system_other_odex", AUDIO_EXTENSION_PROPERTY}
 
 # Shared memory goes through memfd: libcutils falls back to /dev/ashmem unless this is
 # set, and DSA's kernel has no ashmem driver (its memfds answer the ashmem ioctls).
@@ -1100,6 +1248,7 @@ def removed(name, hwcomposer=False, power=False, gnss=False, sensors=False, came
         or name in REMOVED_INIT_SCRIPTS
         or name in REMOVED_SYSTEM_FILES
         or name in REMOVED_VENDOR_FILES
+        or name in REMOVED_EXAMPLE_FILES
         or any(f"/{app}/" in name for app in REMOVED_APPS)
         or any(
             name in (f"VENDOR/apex/{apex}.apex", f"VENDOR/apex/{apex}.capex")
@@ -4383,6 +4532,10 @@ SU_GUARD_RC = "SYSTEM/etc/init/dsa-su-guard.rc"
 # Has the kernel shut Android down when it is asked to power the VM off. A system script, because
 # only init itself may write what the kernel runs.
 POWER_OFF_RC = "SYSTEM/etc/init/dsa-power-off.rc"
+# Holds a wake lock of the kernel's from boot, so Android never suspends the guest. A system
+# script, because only init itself may write it.
+STAY_AWAKE_RC = "SYSTEM/etc/init/dsa-stay-awake.rc"
+STAY_AWAKE_COMMAND = "write /sys/power/wake_lock dsa_stay_awake"
 # Writes the user's adb public key, which the host passes at each boot, into a file of its own
 # before adbd can start. A system script, because only init itself may write /data/misc/adb.
 ADB_RC = "SYSTEM/etc/init/dsa-adb.rc"
@@ -4435,6 +4588,7 @@ TRACE_FS_CONFIG = [
     "system/etc/init/dsa-trace.rc 0 0 644 capabilities=0x0",
     "system/etc/init/dsa-console.rc 0 0 644 capabilities=0x0",
     "system/etc/init/dsa-power-off.rc 0 0 644 capabilities=0x0",
+    "system/etc/init/dsa-stay-awake.rc 0 0 644 capabilities=0x0",
     "system/etc/init/dsa-adb.rc 0 0 644 capabilities=0x0",
     "system/etc/init/dsa-language.rc 0 0 644 capabilities=0x0",
 ]
@@ -8678,6 +8832,13 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
                     data = edit_wifi_rc(data.decode()).encode()
                 elif name == CUTTLEFISH_RC:
                     data = edit_cuttlefish_rc(data.decode()).encode()
+                    # Its script holds services of example programs as well.
+                    data = without_services(data.decode(), EXAMPLE_SERVICES[name]).encode()
+                elif name in EXAMPLE_SERVICES:
+                    data = without_services(data.decode(), EXAMPLE_SERVICES[name]).encode()
+                    if not data:
+                        print(f"removing {name}, which held nothing else", flush=True)
+                        continue
                 elif name == PRELOADED_CLASSES:
                     stock = data.decode()
                     data = edit_preloaded_classes(stock).encode()
@@ -8842,6 +9003,7 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
         zout.writestr(TRACE_RC, (HERE / "dsa-trace.rc").read_bytes())
         zout.writestr(CONSOLE_RC, (HERE / "dsa-console.rc").read_bytes())
         zout.writestr(POWER_OFF_RC, (HERE / "dsa-power-off.rc").read_bytes())
+        zout.writestr(STAY_AWAKE_RC, (HERE / "dsa-stay-awake.rc").read_bytes())
         zout.writestr(ADB_RC, (HERE / "dsa-adb.rc").read_bytes())
         zout.writestr(link_entry(ADB_KEYS_LINK), ADB_KEYS_FILE)
         zout.writestr(LANGUAGE_RC, (HERE / "dsa-language.rc").read_bytes())
@@ -11692,6 +11854,11 @@ def main():
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir(parents=True)
     out.mkdir(parents=True, exist_ok=True)
+
+    with zipfile.ZipFile(target_files) as z:
+        problems = missing_example_parts(z.namelist(), z.read, spec["android_major"])
+    if problems:
+        raise ValueError("; ".join(problems))
 
     otatools = work / "otatools"
     with zipfile.ZipFile(inputs / spec["files"]["otatools"]["name"]) as z:

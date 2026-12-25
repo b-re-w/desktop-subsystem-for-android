@@ -1523,9 +1523,11 @@ class ImageLayoutTests(unittest.TestCase):
                 "com.android.hardware.tetheroffload", "com.android.hardware.neuralnetworks",
                 "com.android.hardware.secure_element", "com.android.hardware.usb",
                 "com.android.hardware.vibrator",
+                # Their users ask whether a manifest declares one first, and none does then.
+                "com.android.hardware.security.authgraph", "com.android.hardware.security.secretkeeper",
             ]
             kept = ["com.android.hardware.boot", "com.android.hardware.wifi", "com.android.hardware.thermal",
-                    "com.android.hardware.security.secretkeeper", "com.android.hardware.drm.clearkey"]
+                    "com.android.hardware.drm.clearkey"]
             with zipfile.ZipFile(source, "w") as archive:
                 for apex in removed + kept:
                     archive.writestr(f"VENDOR/apex/{apex}.apex", b"apex")
@@ -1535,7 +1537,6 @@ class ImageLayoutTests(unittest.TestCase):
                 ))
                 for name in make_image.REMOVED_VENDOR_FILES:
                     archive.writestr(name, b"file")
-                archive.writestr("VENDOR/etc/init/motioncontext-service-default.rc", b"service")
             modified = root / "modified.zip"
             make_image.modify(source, modified)
             with zipfile.ZipFile(modified) as archive:
@@ -1547,12 +1548,181 @@ class ImageLayoutTests(unittest.TestCase):
                 self.assertIn(f"VENDOR/apex/{apex}.apex", names)
             for name in make_image.REMOVED_VENDOR_FILES:
                 self.assertNotIn(name, names)
-            self.assertIn("VENDOR/etc/init/motioncontext-service-default.rc", names)
             # Without these, system_server does not start the services that would wait for the
             # removed HALs, and the consumer IR service does not refuse to start.
             for feature in ["android.hardware.biometrics.face", "android.hardware.fingerprint",
                             "android.hardware.consumerir", "android.hardware.context_hub"]:
                 self.assertIn(f'<unavailable-feature name="{feature}" />', xml)
+
+    # The two scripts of the published build that hold an example program's service, as Android 16
+    # and 17 have them on both processors (their other sections shortened).
+    EXAMPLES_RC = """on early-init
+    start metrics_helper
+
+on boot
+    chmod 0770 /dev/cpuctl
+    start socket_vsock_proxy
+    setprop ro.hardware.audio.primary goldfish
+
+on sys-boot-completed-set && property:persist.sys.zram_enabled=1
+    swapon_all
+
+service metrics_helper /vendor/bin/metrics_helper
+    group system
+    user root
+
+service socket_vsock_proxy /vendor/bin/socket_vsock_proxy -server_type=vsock -server_vsock_port=6520 -client_type=tcp -client_tcp_host=0.0.0.0 -client_tcp_port=5555
+    user root
+
+service bugreport /system/bin/dumpstate -d -p -z
+    class main
+    user root
+    disabled
+    oneshot
+    keycodes 30 48
+
+# TODO: disable this service once cuttlefish implements system suspend
+service suspend_blocker /vendor/bin/suspend_blocker
+    class early_hal # Start together with system_suspend HAL
+    group system
+    user root
+
+on early-init
+    setprop ro.setupwizard.mode ${ro.boot.setupwizard_mode}
+"""
+    TOMBSTONE_RC = """service tombstone_transmit /product/bin/tombstone_transmit
+    # Start tombstone_transmit after /data is mounted.
+    class late_start
+    group system
+    user root
+"""
+    AUDIO_PROPS = "ro.audio.usb.period_us=1000\nro.audio.ihaladaptervendorextension_enabled=true\n"
+
+    def published_examples(self, android):
+        """The members of an Android release's published build that hold its example programs, and
+        their neighbours that stay."""
+        members = {name: b"file" for name in make_image.EXAMPLE_FILES[android]}
+        members |= {f"VENDOR/apex/{apex}.apex": b"apex" for apex in make_image.EXAMPLE_APEXES}
+        members |= {
+            "VENDOR/etc/init/init.cutf_cvm.rc": (self.CUTTLEFISH_RC + "\n" + self.EXAMPLES_RC).encode(),
+            "PRODUCT/etc/init/init.rc": self.TOMBSTONE_RC.encode(),
+            "SYSTEM/bin/tombstoned": b"file",
+            "SYSTEM_EXT/bin/rpmb_dev.system": b"file",
+            "SYSTEM_EXT/etc/init/rpmb_dev.system.rc": b"service rpmb_dev /system_ext/bin/rpmb_dev.system\n",
+            "SYSTEM_EXT/etc/build.prop": self.AUDIO_PROPS.encode(),
+        }
+        return members
+
+    def test_nfr1_example_programs_nothing_uses_are_not_in_the_image_of_any_android_release(self):
+        supported = json.loads((Path(make_image.__file__).parents[2] / "android-versions.json").read_text())
+        self.assertEqual(sorted(make_image.EXAMPLE_FILES), sorted(supported["supported_majors"]),
+                         "say which example programs every supported Android release has")
+        for android in make_image.EXAMPLE_FILES:
+            with self.subTest(android=android), tempfile.TemporaryDirectory() as tmp:
+                members = self.published_examples(android)
+                source, modified = Path(tmp) / "target-files.zip", Path(tmp) / "modified.zip"
+                with zipfile.ZipFile(source, "w") as archive:
+                    for name, data in members.items():
+                        archive.writestr(name, data)
+                    archive.writestr("META/filesystem_config.txt", "system/etc 0 0 755 capabilities=0x0\n")
+                    archive.writestr("META/apexkeys.txt", "".join(
+                        f'name="{apex}.apex" partition="vendor"\n' for apex in make_image.EXAMPLE_APEXES))
+                make_image.modify(source, modified)
+                with zipfile.ZipFile(modified) as archive:
+                    names = archive.namelist()
+                    self.assertEqual(make_image.example_service_problems(names, archive.read), [])
+                    for name in make_image.EXAMPLE_FILES[android]:
+                        self.assertNotIn(name, names)
+                    for apex in make_image.EXAMPLE_APEXES:
+                        self.assertNotIn(f"VENDOR/apex/{apex}.apex", names)
+                        self.assertNotIn(apex, archive.read("META/apexkeys.txt").decode())
+                    # Its only service went, so the script did.
+                    self.assertNotIn("PRODUCT/etc/init/init.rc", names)
+                    for name in ["SYSTEM/bin/tombstoned", "SYSTEM_EXT/bin/rpmb_dev.system",
+                                 "SYSTEM_EXT/etc/init/rpmb_dev.system.rc"]:
+                        self.assertIn(name, names)
+                    # audioserver would wait for the parser that went while this is set.
+                    props = archive.read("SYSTEM_EXT/etc/build.prop").decode()
+                    self.assertNotIn("ihaladaptervendorextension", props)
+                    self.assertIn("ro.audio.usb.period_us=1000\n", props)
+
+    def test_nfr1_a_script_shared_with_an_example_program_loses_only_its_service(self):
+        services = make_image.EXAMPLE_SERVICES["VENDOR/etc/init/init.cutf_cvm.rc"]
+        expected = self.EXAMPLES_RC.replace("    start socket_vsock_proxy\n", "")
+        start = expected.index("service socket_vsock_proxy")
+        expected = expected[:start] + expected[expected.index("service bugreport"):]
+        start = expected.index("# TODO: disable this service")
+        expected = expected[:start] + expected[expected.index("on early-init\n    setprop ro.setupwizard"):]
+        self.assertEqual(make_image.without_services(self.EXAMPLES_RC, services), expected)
+        self.assertEqual(make_image.without_services(expected, services), expected)
+        # A comment that belongs to the section after the service stays with it.
+        self.assertEqual(make_image.without_services(
+            "service a /a\n    user root\n# About b.\nservice b /b\n    onrestart restart a\n    user root\n", ["a"]),
+            "# About b.\nservice b /b\n    user root\n")
+        self.assertEqual(make_image.without_services(self.TOMBSTONE_RC, ["tombstone_transmit"]), "")
+
+    def test_nfr1_an_example_program_a_release_should_have_and_lacks_stops_the_image(self):
+        for android in make_image.EXAMPLE_FILES:
+            members = self.published_examples(android)
+            self.assertEqual(make_image.missing_example_parts(members, members.get, android), [])
+            for name in [*make_image.EXAMPLE_FILES[android], *make_image.EXAMPLE_SERVICES,
+                         *(f"VENDOR/apex/{apex}.apex" for apex in make_image.EXAMPLE_APEXES)]:
+                with self.subTest(android=android, name=name):
+                    fewer = {n: data for n, data in members.items() if n != name}
+                    problems = make_image.missing_example_parts(fewer, fewer.get, android)
+                    self.assertTrue(problems)
+                    self.assertTrue(all(name in problem for problem in problems), problems)
+        # Android 16 never had pmgd or the motion context HAL, which is no fault of its build.
+        self.assertFalse([name for name in make_image.EXAMPLE_FILES[16] if "pmgd" in name or "motioncontext" in name])
+        self.assertIn("SYSTEM/bin/pmgd", make_image.EXAMPLE_FILES[17])
+        self.assertTrue(make_image.missing_example_parts([], None, 99))
+
+    def test_nfr1_what_is_left_of_an_example_program_is_found_in_the_image(self):
+        image = {
+            make_image.STAY_AWAKE_RC: make_image.STAY_AWAKE_COMMAND.encode(),
+        }
+
+        def problems(change):
+            files = {name: data for name, data in {**image, **change}.items() if data is not None}
+            return make_image.example_service_problems(files, files.get)
+
+        self.assertEqual(problems({}), [])
+        for name in [*make_image.REMOVED_EXAMPLE_FILES,
+                     *(f"VENDOR/apex/{apex}.capex" for apex in make_image.EXAMPLE_APEXES)]:
+            self.assertEqual(len(problems({name: b""})), 1, name)
+        self.assertEqual(len(problems({"VENDOR/etc/init/init.cutf_cvm.rc": self.EXAMPLES_RC.encode()})), 3)
+        with unittest.mock.patch.object(make_image, "elf_needed", lambda data: data.decode().split()):
+            found = problems({"VENDOR/bin/other": b"libc.so android.hardware.motioncontext-V1-ndk.so"})
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("VENDOR/bin/other needs android.hardware.motioncontext-V1-ndk.so", found[0])
+
+    def test_fr10_the_guest_is_kept_from_suspending_by_a_wake_lock_with_no_program(self):
+        # suspend_blocker held it before. Both kernels must have the file it is written to.
+        rc = (Path(__file__).parent / "dsa-stay-awake.rc").read_text()
+        commands = [line for line in rc.splitlines() if line.strip() and not line.startswith("#")]
+        self.assertEqual(commands, ["on init", "    write /sys/power/wake_lock dsa_stay_awake"])
+        self.assertTrue(make_image.STAY_AWAKE_RC.startswith("SYSTEM/"))
+        self.assertIn("system/etc/init/dsa-stay-awake.rc 0 0 644 capabilities=0x0", make_image.TRACE_FS_CONFIG)
+        kernel = Path(__file__).resolve().parents[4] / "dsa" / "kernel"
+        for config in ["android.config", "hosted.config"]:
+            self.assertIn("CONFIG_PM_WAKELOCKS=y", (kernel / config).read_text().splitlines(), config)
+        for lost in [{}, {make_image.STAY_AWAKE_RC: b"on init\n"}]:
+            found = make_image.example_service_problems(lost, lost.get)
+            self.assertEqual(len(found), 1, found)
+            self.assertIn("keeps the guest from suspending", found[0])
+
+    def test_fr5_audioserver_never_waits_for_a_parameter_parser_the_image_lacks(self):
+        # It waits without end while the property is true, and no app has sound meanwhile.
+        self.assertIn(make_image.AUDIO_EXTENSION_PROPERTY, make_image.DROPPED_PROPS)
+        self.assertEqual(make_image.AUDIO_EXTENSION_PROPERTY, "ro.audio.ihaladaptervendorextension_enabled")
+        for prop_file in make_image.PROP_FILES:
+            image = {make_image.STAY_AWAKE_RC: make_image.STAY_AWAKE_COMMAND.encode(),
+                     prop_file: self.AUDIO_PROPS.encode()}
+            found = make_image.example_service_problems(image, image.get)
+            self.assertEqual(len(found), 1, found)
+            self.assertIn(prop_file, found[0])
+            image[prop_file] = make_image.edit_props(self.AUDIO_PROPS).encode()
+            self.assertEqual(make_image.example_service_problems(image, image.get), [])
 
     def test_nfr1_the_biometric_hals_go_with_their_init_scripts_manifests_and_features(self):
         for name in ["VENDOR/bin/hw/android.hardware.biometrics.fingerprint-service.default",

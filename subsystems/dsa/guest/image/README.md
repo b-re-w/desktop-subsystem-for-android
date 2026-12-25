@@ -409,6 +409,16 @@ aapt2 from the Android SDK's build-tools for the system screen overlays.
 - Nothing loads kernel modules: `kcmdlinemodprobe.rc` is removed, and Cuttlefish's
   `init.cutf_cvm.rc` keeps everything but its module loads. The guest's kernel has everything built
   in and takes none, and init waited for each of them at every start.
+- Nine more programs of the published build are left out, because each ran from boot to the
+  end and nothing in the guest or on the host uses it: `pmgd` and the motion context HAL (Android
+  17 only), the authgraph and secretkeeper HAL APEXes, `rpmb_dev.test.system`,
+  `tombstone_transmit`, `socket_vsock_proxy`, `suspend_blocker` and the audio parameter parser
+  example. `EXAMPLE_FILES` in
+  `make-image.py` says why for each and which release has it, and a build that lacks one it
+  should have stops the image. `suspend_blocker` kept the guest from suspending;
+  `dsa-stay-awake.rc` now holds a kernel wake lock for that, which needs no program. audioserver
+  waited for the audio parser, which gave it nothing DSA's sound uses, so the property that makes
+  it wait (`ro.audio.ihaladaptervendorextension_enabled`) is dropped with it.
 - `sepolicy/memory.cil` lets the audio HAL and the software codecs share memory through
   memfds. Refused, each falls back to an ashmem device the kernel does not have, and audio
   policy never starts. It also lets the media services' memfds reach apps and each other: an audio
