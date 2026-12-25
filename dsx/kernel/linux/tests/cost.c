@@ -1488,6 +1488,53 @@ static void check_runs(void)
 }
 
 /*
+ * nfr4_a_page_handed_out_as_zeros_is_zeros
+ *
+ * The same pages go around between programs that write them, the kernel that fills them with a file's
+ * bytes, and copies that a fork makes, and whoever has one as new memory finds zeros in all of it.
+ */
+#define COPIED 64UL
+static char *around;
+
+static void writes_its_copies(void)
+{
+	word page;
+
+	for (page = 0; page < COPIED; page++) {
+		if (around[page * PAGE] != 1)
+			leave(1);
+		around[page * PAGE + 8] = 3;
+	}
+	leave(ANSWER);
+}
+
+static void check_zeros(void)
+{
+	word turn_of, at;
+	char *pages;
+	long file;
+
+	for (turn_of = 0; turn_of < 16; turn_of++) {
+		around = pages = map(COPIED, READ_WRITE);
+		for (at = 0; at < COPIED * PAGE / sizeof(word); at++) {
+			if (((word *)pages)[at])
+				must(-1, "new memory holds what somebody wrote");
+		}
+		for (at = 0; at < COPIED; at++)
+			pages[at * PAGE] = 1;
+		file = must(call(MEMFD, (long)"around", 0, 0, 0, 0, 0), "memfd_create");
+		if (must(call(WRITE, file, (long)pages, COPIED * PAGE, 0, 0, 0), "write") != COPIED * PAGE)
+			must(-1, "a file took less than was written");
+		ends_with(child_that(writes_its_copies), ANSWER << 8, "a program that writes copies");
+		for (at = 0; at < COPIED; at++)
+			if (pages[at * PAGE] != 1 || pages[at * PAGE + 8])
+				must(-1, "a page has what another program wrote to its copy");
+		must(call(MUNMAP, (long)pages, COPIED * PAGE, 0, 0, 0, 0), "munmap");
+		call(CLOSE, file, 0, 0, 0, 0, 0);
+	}
+}
+
+/*
  * Much of a file read at once: to where the program's pages begin, and 32 bytes after, where each of
  * the file's pages is in two of the program's.
  */
@@ -2560,6 +2607,7 @@ void begin(word *start)
 	time_much(200 / part);
 	time_after_fork(512 / part);
 	check_strings(arguments[0]);
+	check_zeros();
 	check_shared();
 	check_neighbours();
 	check_alone();

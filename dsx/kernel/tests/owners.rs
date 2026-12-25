@@ -3,6 +3,7 @@
 
 use dsx_kernel::owners::{Owner, Owners};
 use dsx_memory::PAGE;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 #[test]
 fn fr44_a_page_is_the_kernels_until_a_process_has_it_and_again_after() {
@@ -42,6 +43,72 @@ fn fr51_a_page_whose_bytes_are_lost_is_in_no_process_and_not_the_kernels_until_i
     assert_eq!(entry, !1, "HOSTED_PAGE_LOST of asm/host.h");
     owners.set(5 * PAGE, Owner::Kernel);
     assert_eq!(owners.of(5 * PAGE), Owner::Kernel);
+}
+
+/// The host is asked to let go of each page that may hold something, in as few runs as they lie, and
+/// of no page twice while nobody writes there.
+#[test]
+fn nfr4_only_pages_that_may_hold_something_are_let_go_of() {
+    let owners = Owners::new(2000 * PAGE);
+    assert!(owners.ready(100 * PAGE));
+    let asked = |takes: bool| {
+        let mut runs = Vec::new();
+        owners.empty(100 * PAGE, 8, |at, pages| {
+            runs.push((at / PAGE, pages));
+            takes
+        });
+        runs
+    };
+    assert_eq!(asked(false), [(100, 8)]);
+    assert_eq!(asked(true), [(100, 8)], "the host did not take them before");
+    assert_eq!(asked(true), []);
+    owners.written(100 * PAGE);
+    owners.written(103 * PAGE);
+    owners.written(104 * PAGE);
+    owners.written(107 * PAGE);
+    assert_eq!(asked(true), [(100, 1), (103, 2), (107, 1)]);
+    assert_eq!(asked(true), []);
+
+    // It is the page's place that holds nothing, whoever has the page.
+    let one = Owner::Space {
+        space: 7,
+        guest: 0x40_0000,
+    };
+    owners.set(101 * PAGE, one);
+    assert_eq!(owners.of(101 * PAGE), one);
+    owners.set(101 * PAGE, Owner::Kernel);
+    assert!(!owners.release(101 * PAGE));
+    assert_eq!(asked(true), []);
+    // A process with its page at two addresses has it in the kernel's memory.
+    owners.set(101 * PAGE, one);
+    owners.double(101 * PAGE);
+    assert_eq!(asked(true), [(101, 1)]);
+}
+
+/// The kernel writes in the entry that it took a page which held nothing, and the page then goes to a
+/// process with nothing written there.
+#[test]
+fn nfr4_a_page_the_kernel_did_not_write_is_not_let_go_of() {
+    let owners = Owners::new(8 * PAGE);
+    assert!(owners.ready(5 * PAGE));
+    let mut asked = 0;
+    let mut empty = || {
+        owners.empty(5 * PAGE, 1, |_, _| {
+            asked += 1;
+            true
+        });
+        asked
+    };
+    assert_eq!(empty(), 1);
+    // HOSTED_PAGE_EMPTY becomes HOSTED_PAGE_UNWRITTEN of asm/host.h.
+    // SAFETY: the second word of the entry, while `owners` lives and its part is there.
+    let word = unsafe { &*((owners.address() + 5 * 16 + 8) as *const AtomicU64) };
+    assert_eq!(word.swap(8, Ordering::Relaxed), 4);
+    owners.unwritten(5 * PAGE);
+    let told = u32::from(cfg!(target_os = "macos"));
+    assert_eq!(empty(), 1 + told);
+    word.store(8, Ordering::Relaxed);
+    assert_eq!(empty(), 2 + told, "it may have been written since");
 }
 
 #[test]

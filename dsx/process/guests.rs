@@ -1967,6 +1967,7 @@ impl<H: Host> Guests<H> {
                 Owner::Space { space, guest } => {
                     self.ready(at, PAGE);
                     self.shut(at, 1, false);
+                    owners.written(at);
                     match runs.last_mut() {
                         Some((whose, from, pages, first))
                             if *whose == space
@@ -2201,6 +2202,10 @@ impl<H: Host> Guests<H> {
         }
         // Where the process has it is said when the kernel maps it ([`Guests::placed`]).
         owners.set(to, Owner::Space { space, guest: 0 });
+        // The kernel took it for this copy, unless it is the page itself that moves.
+        if to != from {
+            owners.unwritten(to);
+        }
         self.leave(to, 1);
         self.shut(to, 1, true);
         true
@@ -2209,23 +2214,29 @@ impl<H: Host> Guests<H> {
     /// Gives the host back what the `pages` pages from `at` hold in the kernel's memory, as their
     /// bytes are in a process's from now on. The kernel may have used them for something else before,
     /// and a page it frees goes to the host only with a large free block around it: what it wrote there
-    /// would be held beside the process's page for as long as the process has it.
+    /// would be held beside the process's page for as long as the process has it. The host is asked
+    /// for those that were written there since it was last.
     fn leave(&self, at: u64, pages: u64) {
-        if let Some(memory) = self.memory.get() {
-            #[cfg(feature = "settle-dump")]
-            {
-                let mut held = vec![0; pages as usize];
-                memory.pages_held(at, &mut held);
-                crate::spent_since::emptied(&held);
-            }
-            // A host that does not take them back holds them until they are the kernel's again.
-            let _ = memory.empty(at, pages * PAGE);
+        if let (Some(memory), Some(owners)) = (self.memory.get(), self.owners.get()) {
+            owners.empty(at, pages, |at, pages| {
+                #[cfg(feature = "settle-dump")]
+                {
+                    let mut held = vec![0; pages as usize];
+                    memory.pages_held(at, &mut held);
+                    crate::spent_since::emptied(&held);
+                }
+                // A host that does not take them back holds them until they are the kernel's again.
+                memory.empty(at, pages * PAGE).is_ok()
+            });
         }
     }
 
     /// Writes zeros to the page at `at` in the kernel's memory.
     fn zero(&self, at: u64) {
         self.ready(at, PAGE);
+        if let Some(owners) = self.owners.get() {
+            owners.written(at);
+        }
         if let Some(memory) = self.memory.get() {
             // SAFETY: the page is one of the kernel's, was just committed, and nobody has its
             // bytes yet.
@@ -5365,6 +5376,54 @@ mod tests {
             pool.read(at, &mut byte).unwrap();
             assert_eq!(byte, [0xEE], "a page beside them is as it was");
         }
+    }
+
+    /// A page goes from one process to the next, and the kernel writes there in between or does
+    /// not. What the host is asked to let go of shows in what is written behind the kernel's back.
+    #[test]
+    fn nfr4_a_page_that_holds_nothing_is_let_go_of_once() {
+        let pool = Arc::new(Pool::create(4 * VIEW).unwrap());
+        pool.commit(0, 3 * VIEW).unwrap();
+        let guests = Guests::with_host(PieceHost);
+        guests.begin(&pool);
+        let (space, _) = space_with_pieces();
+        (guests.held().spaces).insert(1, Arc::new(Mutex::new(space)));
+        let owners = guests.owners.get().unwrap();
+        let at = VIEW;
+        let write = || pool.write(at, &[0xEE; PAGE as usize]).unwrap();
+        let holds = || {
+            let mut byte = [0];
+            pool.read(at, &mut byte).unwrap();
+            byte == [0xEE]
+        };
+        // The kernel hands the page out as zeros, a process has it, and it is free again.
+        let has = || {
+            owners.set(at, Owner::New);
+            guests.placed(1, 0x10_0000, 1, at);
+            pool.shut(at, PAGE, false).unwrap();
+            let held = holds();
+            guests.drop_pages(at, 1);
+            held
+        };
+        assert!(owners.ready(at));
+        write();
+        assert!(!has(), "nobody knew what it held");
+        write();
+        assert!(has(), "the host was asked for a page that held nothing");
+        owners.written(at);
+        assert!(
+            !has(),
+            "what the kernel wrote is held beside the process's page"
+        );
+
+        // The kernel fills one with the zeros itself, and it is the kernel's then.
+        write();
+        owners.set(at, Owner::New);
+        guests.bring_pages(owners, &[at], None);
+        assert_eq!(owners.of(at), Owner::Kernel);
+        assert!(!holds(), "a page of zeros holds other bytes");
+        write();
+        assert!(!has(), "what was written after the zeros is held");
     }
 
     #[test]

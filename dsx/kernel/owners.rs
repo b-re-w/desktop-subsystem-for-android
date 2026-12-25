@@ -50,7 +50,13 @@ const HELD_PART: u8 = 3;
 // ([`Owners::double`]).
 const HELD: u64 = 1;
 const DOUBLE: u64 = 2;
-const MARKS: u64 = HELD | DOUBLE;
+// Two that a page keeps as it goes from one use to the next, since they speak of the kernel's memory
+// at its place and of nobody's page: it holds nothing ([`Owners::empty`]), as `HOSTED_PAGE_EMPTY`; and
+// it held nothing when the kernel took it for something ([`Owners::unwritten`]), as
+// `HOSTED_PAGE_UNWRITTEN`. The kernel turns the first into the second as it takes a page it may write.
+const EMPTY: u64 = 4;
+const UNWRITTEN: u64 = 8;
+const MARKS: u64 = HELD | DOUBLE | EMPTY | UNWRITTEN;
 
 /// Where the bytes of one page are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -283,6 +289,7 @@ impl Owners {
     /// has at two addresses. [`Owners::ready`] said before that the entry can be written.
     pub fn double(&self, at: u64) {
         self.word(at, 1).fetch_or(DOUBLE, Ordering::Relaxed);
+        self.written(at);
     }
 
     /// Whether [`Owners::double`] was said of the page at `at`.
@@ -300,8 +307,52 @@ impl Owners {
         }
         let word = self.word(at, 1);
         // Most pages have no mark, and their entries are not written.
-        word.load(Ordering::Acquire) & MARKS != 0
-            && word.fetch_and(!MARKS, Ordering::AcqRel) & HELD != 0
+        word.load(Ordering::Acquire) & (HELD | DOUBLE) != 0
+            && word.fetch_and(!(HELD | DOUBLE), Ordering::AcqRel) & HELD != 0
+    }
+
+    /// Has `let_go` give the host back what the kernel's memory holds of the `pages` pages from
+    /// `at`, whose bytes are elsewhere from now on. It is called for each run of those that may hold
+    /// something, by where the run begins and how many pages it has, and says whether the host took
+    /// it. Until a page is written there ([`Owners::written`], or by the kernel, which says so
+    /// itself) it holds nothing, and is not let go of again. The entries are there.
+    pub fn empty(&self, at: u64, pages: u64, mut let_go: impl FnMut(u64, u64) -> bool) {
+        let holds =
+            |page: &u64| self.word(at + page * PAGE, 1).load(Ordering::Relaxed) & EMPTY == 0;
+        let mut page = 0;
+        while let Some(first) = (page..pages).find(holds) {
+            page = (first..pages).find(|page| !holds(page)).unwrap_or(pages);
+            if !let_go(at + first * PAGE, page - first) {
+                continue;
+            }
+            for page in first..page {
+                let word = self.word(at + page * PAGE, 1);
+                word.fetch_or(EMPTY, Ordering::Relaxed);
+                word.fetch_and(!UNWRITTEN, Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// The kernel took the page at `at` for something and has not written there. Where it held nothing
+    /// until then, it holds nothing now, and is not let go of ([`Owners::empty`]).
+    ///
+    /// A host that counts a page as held from when it is made ready (macOS) is told of each.
+    pub fn unwritten(&self, at: u64) {
+        let word = self.word(at, 1);
+        if cfg!(not(target_os = "macos")) && word.load(Ordering::Relaxed) & UNWRITTEN != 0 {
+            word.fetch_or(EMPTY, Ordering::Relaxed);
+            word.fetch_and(!UNWRITTEN, Ordering::Relaxed);
+        }
+    }
+
+    /// Something is written to the page at `at` of the kernel's memory.
+    pub fn written(&self, at: u64) {
+        if self.is_there(at) {
+            let word = self.word(at, 1);
+            if word.load(Ordering::Relaxed) & (EMPTY | UNWRITTEN) != 0 {
+                word.fetch_and(!(EMPTY | UNWRITTEN), Ordering::Relaxed);
+            }
+        }
     }
 
     /// The pages that are in the memory of the process of `space`.

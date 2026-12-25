@@ -416,6 +416,61 @@ static bool entries_ready(unsigned long at, unsigned long length)
 }
 
 /*
+ * The pages from `at` are taken from the allocator. Those that hold nothing in the kernel's memory do so
+ * still when a process alone is to have them (`left`), and the host does not let go of them once more
+ * as it puts them there. Any other may be written by its address from here on, and says only that it
+ * held nothing until now. A kernel that writes to each page as it is taken or freed knows of none.
+ */
+static void taken(unsigned long at, unsigned long length, bool left)
+{
+	bool written = want_init_on_alloc(0) || want_init_on_free() || page_poisoning_enabled_static();
+	unsigned long part = 1UL << hosted_host->page_owners_shift;
+	unsigned long end = at + length;
+
+	if (!hosted_host->page_owners || end > hosted_host->memory_size)
+		return;
+	while (at < end) {
+		unsigned long next = min(end, round_down(at, part) + part);
+		struct hosted_owner *owner = owner_of(at);
+
+		for (; owner && at < next; at += PAGE_SIZE, owner++) {
+			unsigned long said = READ_ONCE(owner->guest);
+			unsigned long says;
+
+			/* Most have neither mark, and nothing is written then. */
+			if (!(said & (HOSTED_PAGE_EMPTY | HOSTED_PAGE_UNWRITTEN)) || (left && !written))
+				continue;
+			do {
+				says = said & ~(HOSTED_PAGE_EMPTY | HOSTED_PAGE_UNWRITTEN);
+				if ((said & HOSTED_PAGE_EMPTY) && !written)
+					says |= HOSTED_PAGE_UNWRITTEN;
+			} while (!try_cmpxchg(&owner->guest, &said, says));
+		}
+		at = next;
+	}
+}
+
+/*
+ * Whether the new pages from `at` are for a process alone, so that the kernel is not to touch them.
+ */
+static bool left_alone(struct page *page, int order, unsigned long at, unsigned long length)
+{
+	/* What the allocation itself allocates, as it finds memory to free, is the kernel's. */
+	if (!in_task() || (current->flags & PF_MEMALLOC))
+		return false;
+	/*
+	 * Or a large folio for an anonymous mapping, which clear_user_highpage() leaves to the
+	 * process. What else a fault allocates (tables, the records of slab) is not movable, and
+	 * the kernel's.
+	 */
+	if (!current->thread.leaves_page &&
+	    !(order && current->thread.leaves_large &&
+	      is_migrate_movable(get_pageblock_migratetype(page))))
+		return false;
+	return entries_ready(at, length);
+}
+
+/*
  * Has the records of the pages say they are newly allocated, as their pages may have been given
  * back to the host while they were free (records.c), and has the host make the pages ready before
  * the kernel touches them. The host would do it on the touch as well, but it reports that on the
@@ -430,22 +485,12 @@ void arch_alloc_page(struct page *page, int order)
 	unsigned long at = page_to_pfn(page) << PAGE_SHIFT;
 	unsigned long length = PAGE_SIZE << order;
 	unsigned long part;
+	bool left;
 
 	hosted_records_ready(page, order);
-	if (!ready)
-		return;
-	/* What the allocation itself allocates, as it finds memory to free, is the kernel's. */
-	if (in_task() && current->thread.leaves_page && !(current->flags & PF_MEMALLOC) &&
-	    entries_ready(at, length))
-		return;
-	/*
-	 * A large folio for an anonymous mapping, which clear_user_highpage() leaves to the
-	 * process. What else a fault allocates (tables, the records of slab) is not movable, and
-	 * the kernel's.
-	 */
-	if (in_task() && order && current->thread.leaves_large &&
-	    !(current->flags & PF_MEMALLOC) &&
-	    is_migrate_movable(get_pageblock_migratetype(page)) && entries_ready(at, length))
+	left = left_alone(page, order, at, length);
+	taken(at, length, left);
+	if (!ready || left)
 		return;
 	for (part = at >> HOSTED_READY_SHIFT; part <= (at + length - 1) >> HOSTED_READY_SHIFT;
 	     part++) {
@@ -1416,6 +1461,7 @@ static void own_piece_page_back(struct folio *folio)
 	clear_bit(PG_arch_1, &folio->flags.f);
 	/* A move may have copied into it before it failed; nobody else has it yet. */
 	untouched(pfn, 1);
+	taken(pfn << PAGE_SHIFT, PAGE_SIZE, false);
 	rcu_read_lock();
 	spin_lock_irqsave(&own_pieces_lock, flags);
 	piece = xa_load(&own_pieces, pfn >> PIECE_ORDER);

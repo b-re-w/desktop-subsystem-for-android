@@ -1757,6 +1757,13 @@ jobs:
             tail -n 24 "$RUNNER_TEMP/tests.txt"
             exit 1
           fi
+          # What the kernel's memory holds of a page is not forgotten as the page goes on.
+          if ! grep -a "hosted_marks: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "a page that was written is taken for one that holds nothing" >&2
+            grep -a "hosted_marks" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
           # A kernel made to be measured says of each request what it was made of.
           if ! grep -a "hosted_spent: PASSED" "$RUNNER_TEMP/tests.txt"; then
             echo "the kernel did not count what a request was made of" >&2
