@@ -5525,8 +5525,12 @@ WIDEVINE_OFF_TRIGGER = "on post-fs-data && property:ro.boot.dsa.widevine=off"
 # Started, not waited for: the host says "off" at every boot without the module.
 WIDEVINE_RESET = "service dsa_widevine_reset /vendor/bin/toybox_vendor rm -rf /data/vendor/mediadrm"
 WIDEVINE_RESET_OPTIONS = ["user root", "group root", "seclabel u:r:dsa_widevine_reset:s0", "disabled", "oneshot"]
-WIDEVINE_RESET_START = "start dsa_widevine_reset"
-WIDEVINE_RESET_DONE = "on property:init.svc.dsa_widevine_reset=stopped"
+WIDEVINE_RESET_START = ["setprop init.svc.dsa_widevine_reset stopped", "start dsa_widevine_reset"]
+# Before class hal, whose DRM services are the first that could want the folder.
+WIDEVINE_FOLDER_TRIGGER = "on early-boot && property:ro.boot.dsa.widevine=off"
+WIDEVINE_FOLDER = ["wait_for_prop init.svc.dsa_widevine_reset stopped",
+                   "mkdir /data/vendor/mediadrm 0770 media mediadrm",
+                   "restorecon_recursive /data/vendor/mediadrm"]
 # What the vendor policy must label for the module's service, and the lines that label them
 # where it has none.
 WIDEVINE_HAL_TYPES = ["hal_drm_widevine", "hal_drm_widevine_exec", "mediadrm_vendor_data_file"]
@@ -5672,7 +5676,10 @@ def widevine_problems(names, read):
     if any(c.startswith("mount ") for _, commands in sections for c in commands):
         problems.append("dsa-widevine.rc mounts something after apexd-bootstrap, where apexd no longer "
                         "activates what appears in /vendor/apex")
-    if (WIDEVINE_RESET_START not in dict(sections).get(WIDEVINE_OFF_TRIGGER, [])
+    problems += endless_waits(WIDEVINE_RC, sections)
+    if dict(sections).get(WIDEVINE_FOLDER_TRIGGER) != WIDEVINE_FOLDER:
+        problems.append("dsa-widevine.rc does not make the DRM modules' folder again before class hal")
+    if (dict(sections).get(WIDEVINE_OFF_TRIGGER) != WIDEVINE_RESET_START
             or dict(sections).get(WIDEVINE_RESET) != WIDEVINE_RESET_OPTIONS):
         problems.append("dsa-widevine.rc does not remove the certificates a removed module kept")
     if VENDOR_SERVICE_CONTEXTS in names:
@@ -6033,6 +6040,7 @@ CACERTS_CONTEXT = f"{CACERTS_DIR}(/.*)? u:object_r:dsa_cacerts_file:s0"
 CACERTS_SCRIPT = [
     "on post-fs-data",
     f"    mkdir {CACERTS_DIR} 0755 system system",
+    "    setprop init.svc.dsa_cacerts_setup stopped",
     "    start dsa_cacerts_setup",
     "on load-bpf-programs",
     "    wait_for_prop init.svc.dsa_cacerts_setup stopped",
@@ -7631,6 +7639,24 @@ def keymint_key_problems(names, read):
     return problems
 
 
+def endless_waits(name, sections):
+    """Returns the waits for a service of our own, in the sections of the script `name`, that would
+    never end if init could not start the service: init then says nothing of it, so the script
+    must have said "stopped" itself before the start."""
+    commands = [command for _, section in sections for command in section]
+    problems = []
+    for at, command in enumerate(commands):
+        waited = re.fullmatch(r"wait_for_prop (init\.svc\.(dsa_\w+)) stopped", command)
+        if not waited:
+            continue
+        said = f"setprop {waited[1]} stopped"
+        start = f"start {waited[2]}"
+        if not (said in commands[:at] and start in commands[:at] and commands.index(said) < commands.index(start)):
+            problems.append(f"{name} waits for {waited[2]} without \"{said}\" before its start, so a service init "
+                            "cannot start holds the boot for ever")
+    return problems
+
+
 def cacerts_problems(names, read):
     """Returns what an image with the daemon lacks for the host's root certificates among
     Android's system certificates: the setup service, the system script that makes the tmpfs
@@ -7656,6 +7682,7 @@ def cacerts_problems(names, read):
             if line not in script:
                 problems.append(f"{CACERTS_RC} lacks \"{line.strip()}\", so the host's root certificates do not "
                                 "reach Android's system certificates before the zygote starts")
+        problems += endless_waits(CACERTS_RC, rc_sections("\n".join(script)))
         if INIT_RC in names:
             late = dict(rc_sections(read(INIT_RC).decode(errors="replace"))).get("on late-init", [])
             order = [f"trigger {name}" for name in ("post-fs-data", "load-bpf-programs", "zygote-start")]

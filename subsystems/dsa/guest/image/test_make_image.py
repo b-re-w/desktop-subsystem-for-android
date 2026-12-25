@@ -9527,14 +9527,14 @@ on post-fs-data
         # /vendor/apex. A boot after removal removes the certificates.
         late = self._sections((Path(make_image.__file__).with_name("dsa-widevine.rc")).read_text())
         self.assertFalse([c for _, commands in late for c in commands if c.startswith("mount ")])
-        # The host says "off" at every boot without the module, so init does not wait for the
-        # removal; the folder is made again, labelled, once it has ended.
-        self.assertEqual(dict(late)[make_image.WIDEVINE_OFF_TRIGGER][0], make_image.WIDEVINE_RESET_START)
+        # The host says "off" at every boot without the module, so the removal runs beside the
+        # rest of the start; the folder is there again, labelled, before class hal.
         script = make_image.rc_sections((Path(make_image.__file__).with_name("dsa-widevine.rc")).read_text())
-        self.assertEqual(dict(script)[make_image.WIDEVINE_OFF_TRIGGER], [make_image.WIDEVINE_RESET_START])
+        self.assertEqual(dict(script)[make_image.WIDEVINE_OFF_TRIGGER], make_image.WIDEVINE_RESET_START)
         self.assertEqual(dict(script)[make_image.WIDEVINE_RESET], make_image.WIDEVINE_RESET_OPTIONS)
-        self.assertEqual(dict(script)[make_image.WIDEVINE_RESET_DONE],
-                         ["mkdir /data/vendor/mediadrm 0770 media mediadrm",
+        self.assertEqual(dict(script)["on early-boot && property:ro.boot.dsa.widevine=off"],
+                         ["wait_for_prop init.svc.dsa_widevine_reset stopped",
+                          "mkdir /data/vendor/mediadrm 0770 media mediadrm",
                           "restorecon_recursive /data/vendor/mediadrm"])
         self.assertFalse([c for _, commands in script for c in commands if c.startswith("exec")])
 
@@ -11970,6 +11970,23 @@ class HostCertificatesImageTests(KeyMintKeyImageTests):
                 files[make_image.INIT_RC] = late_init.replace("    trigger load-bpf-programs\n", "").encode()
                 self.assertTrue(any("in that order" in p for p in
                                     make_image.cacerts_problems(list(files), files.__getitem__)))
+
+    def test_nfr5_a_service_init_cannot_start_holds_no_boot(self):
+        # init says "running" and "stopped" of a service it started and nothing of one it could
+        # not, so each wait for a service of ours follows a "stopped" the script said itself.
+        folder = Path(make_image.__file__).parent
+        waits = 0
+        for script in sorted(folder.glob("*.rc")):
+            sections = make_image.rc_sections(script.read_text())
+            waits += sum(c.startswith("wait_for_prop init.svc.dsa_") for _, commands in sections for c in commands)
+            self.assertEqual(make_image.endless_waits(script.name, sections), [])
+        self.assertEqual(waits, 2)
+        for text in ["on a\n    start dsa_x\non b\n    wait_for_prop init.svc.dsa_x stopped\n",
+                     "on a\n    start dsa_x\n    setprop init.svc.dsa_x stopped\n"
+                     "on b\n    wait_for_prop init.svc.dsa_x stopped\n"]:
+            problems = make_image.endless_waits("x.rc", make_image.rc_sections(text))
+            self.assertEqual(len(problems), 1, problems)
+            self.assertIn("for ever", problems[0])
 
     def test_fr28_apps_read_the_certificate_folder_android_chooses(self):
         # The bind under /apex reaches the zygote's mount namespace, so apps read the copy there
