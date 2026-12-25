@@ -17,6 +17,7 @@
 #include <linux/uaccess.h>
 
 #include <asm/cacheflush.h>
+#include <asm/direct.h>
 #include <asm/futex.h>
 #include <asm/host.h>
 #include <asm/own.h>
@@ -160,8 +161,6 @@ static bool no_room(struct hosted_refusal *refusal)
 	/* The caller may hold what writing files out needs. */
 	return hosted_refusal_step(GFP_NOIO, 0, refusal);
 }
-
-enum { FROM_USER, TO_USER, CLEAR_USER };
 
 /*
  * The kernel reads an address it is not sure of only in the memory it has: anything else in
@@ -467,9 +466,15 @@ static unsigned long user_bytes(unsigned long address, void *kernel, unsigned lo
 	struct hosted_refusal refusal = {};
 	/* The host did not reach this page with others. */
 	bool alone = false;
+	unsigned long direct;
 
 	/* A tag in the address (ARM64's top byte) is no part of where the memory is. */
 	address = untagged_addr(address);
+	/* Inside the program's compartment its memory is there. What is not is done as from outside. */
+	direct = hosted_direct_bytes(address, kernel, count, what);
+	address += direct;
+	kernel += direct;
+	count -= direct;
 	while (count) {
 		unsigned long offset = offset_in_page(address);
 		unsigned long now = min(count, PAGE_SIZE - offset);
@@ -592,9 +597,15 @@ int futex_atomic_cmpxchg_inatomic(u32 *uval, u32 __user *uaddr, u32 oldval, u32 
 	unsigned long address = untagged_addr((unsigned long)uaddr);
 	struct held page;
 	int error = 0;
-	u32 old;
+	u32 old = oldval;
 
-	if (!access_ok(uaddr, sizeof(u32)) || !hold_page(&page, address, true, false))
+	if (!access_ok(uaddr, sizeof(u32)))
+		return -EFAULT;
+	if (hosted_direct_cmpxchg(address, &old, newval)) {
+		*uval = old;
+		return 0;
+	}
+	if (!hold_page(&page, address, true, false))
 		return -EFAULT;
 	if (word_there(&page, address, HOSTED_WORD_CMPXCHG, newval, oldval, &old)) {
 		let_go(&page);
@@ -666,6 +677,22 @@ static int futex_result(int op, u32 old, u32 oparg, u32 *new)
 	return -ENOSYS;
 }
 
+/* The operation on a word of the program's, in the program's compartment. False when it was not done. */
+static bool word_inside(unsigned long address, int op, u32 oparg, int *oval)
+{
+	u32 held = 0, expected, new;
+
+	/* The first try is right only for a word of 0, and says what the word holds. */
+	do {
+		expected = held;
+		if (futex_result(op, expected, oparg, &new) ||
+		    !hosted_direct_cmpxchg(address, &held, new))
+			return false;
+	} while (held != expected);
+	*oval = held;
+	return true;
+}
+
 int arch_futex_atomic_op_inuser(int op, u32 oparg, int *oval, u32 __user *uaddr)
 {
 	unsigned long address = untagged_addr((unsigned long)uaddr);
@@ -673,7 +700,11 @@ int arch_futex_atomic_op_inuser(int op, u32 oparg, int *oval, u32 __user *uaddr)
 	struct held page;
 	int error;
 
-	if (!access_ok(uaddr, sizeof(u32)) || !hold_page(&page, address, true, false))
+	if (!access_ok(uaddr, sizeof(u32)))
+		return -EFAULT;
+	if (word_inside(address, op, oparg, oval))
+		return 0;
+	if (!hold_page(&page, address, true, false))
 		return -EFAULT;
 	if (futex_result(op, 0, oparg, &new))
 		goto unknown;
