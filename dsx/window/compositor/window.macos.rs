@@ -1870,6 +1870,64 @@ impl TaskWindow {
         }
     }
 
+    /// The window that owns the dialog's is going: the dialog's stands alone from now on, where
+    /// it is. `alone` is its overlay's top left corner on the guest's display when no other
+    /// overlay of the app is open: the app's plane then lies as the window has it.
+    pub fn disown_dialog(&mut self, alone: Option<(i32, i32)>) {
+        if self.dialog_owner.take().is_none() {
+            return;
+        }
+        unsafe {
+            let parent: *mut AnyObject = msg_send![&*self.window, parentWindow];
+            if !parent.is_null() {
+                let _: () = msg_send![parent, removeChildWindow: &*self.window];
+            }
+            let _: () =
+                msg_send![&*self.window, setCollectionBehavior: BEHAVIOR_CAN_JOIN_ALL_SPACES];
+            let screen: *mut AnyObject = msg_send![&*self.window, screen];
+            let Some(guest) = alone.filter(|_| !screen.is_null()) else {
+                return;
+            };
+            let visible: CGRect = msg_send![screen, visibleFrame];
+            let backing: f64 = msg_send![&*self.window, backingScaleFactor];
+            let frame: CGRect = msg_send![&*self.window, frame];
+            // In pixels from the visible frame's top left corner, as `place_overlay` counts.
+            let top = visible.origin.y + visible.size.height - frame.origin.y - frame.size.height;
+            let at = (
+                ((frame.origin.x - visible.origin.x) * backing).round() as i32,
+                (top * backing).round() as i32,
+            );
+            OVERLAY_PLANE.with(|plane| plane.borrow_mut().moved_to(guest, at));
+        }
+    }
+
+    /// Lists the window in the app's Window menu, which AppKit does by itself only for a window
+    /// with a title bar, or takes it out. Called again for a listed window, the menu takes its
+    /// title as it is now.
+    pub fn list_in_window_menu(&self, listed: bool) {
+        unsafe {
+            let _: () = msg_send![&*self.window, setExcludedFromWindowsMenu: !listed];
+            let Ok(app_class) = class(c"NSApplication") else {
+                return;
+            };
+            let app: *mut AnyObject = msg_send![app_class, sharedApplication];
+            if app.is_null() {
+                return;
+            }
+            if listed {
+                let title: *mut AnyObject = msg_send![&*self.window, title];
+                let _: () = msg_send![
+                    app,
+                    changeWindowsItem: &*self.window,
+                    title: title,
+                    filename: false
+                ];
+            } else {
+                let _: () = msg_send![app, removeWindowsItem: &*self.window];
+            }
+        }
+    }
+
     /// The task whose window owns this one, for the window of a dialog of the system.
     pub fn dialog_owner(&self) -> Option<i32> {
         self.dialog_owner
