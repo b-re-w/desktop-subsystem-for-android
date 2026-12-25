@@ -99,8 +99,10 @@ impl Window {
     /// Shows the `len` bytes of `pool` from `from` at `at` in the window, for what
     /// `access` says. All three are whole pages. Whatever those addresses
     /// showed before, they show these pages now. One that already showed its page that way is
-    /// left as it is, so a thread may go on using it meanwhile. The pool's pages are committed ones, and the
-    /// pool outlives what is shown of it.
+    /// left as it is, so a thread may go on using it meanwhile. One that showed the same page for less
+    /// or more changes in place: a thread may go on with what both let it do. Only a page that is to be
+    /// run, or no longer, may go for a moment. The pool's pages are committed ones, and the pool
+    /// outlives what is shown of it.
     pub fn show(&self, at: u64, pool: &Pool, from: u64, len: u64, access: Access) -> Result<()> {
         self.check_shown(at, len)?;
         match from.checked_add(len) {

@@ -20,7 +20,7 @@ mod host;
 #[cfg(target_os = "linux")]
 pub use host::PoolFile;
 #[cfg(windows)]
-pub(crate) use host::{Behind, Section, Tables};
+pub(crate) use host::{protect, Behind, Section, Tables};
 
 /// One process's view of a pool.
 pub struct Pool {
