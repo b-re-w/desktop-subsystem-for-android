@@ -1149,6 +1149,7 @@ struct hosted_host {
 	 * for later. The program of the space `maker` makes it, and it goes by `name`, `length` bytes, none
 	 * for one without a name. The host may start that process from now on, while the kernel does the
 	 * rest. 1 when it also has one for the next that `maker` makes: the kernel calls space_waits then.
+	 * `maker` is 0 for a new program of a process that is there already and cannot go on in the host's.
 	 */
 	unsigned long (*space_begins)(unsigned long space, unsigned long maker, const char *name, unsigned long length);
 	/*
