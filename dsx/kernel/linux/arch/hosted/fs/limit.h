@@ -9,7 +9,7 @@
 #include <linux/atomic.h>
 #include <linux/fs.h>
 #include <linux/idr.h>
-#include <linux/kstatfs.h>
+#include <linux/statfs.h>
 
 struct limit {
 	/* The most, in bytes: 0 when only the host's disk says how much. */
