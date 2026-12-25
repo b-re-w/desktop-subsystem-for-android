@@ -52,6 +52,10 @@ grep -q 'installer-majors.sh' "$workflow" || fail "the release does not take the
 if grep -q "newest_major=\$(jq '.supported_majors | max'" "$workflow"; then
     fail "the release still names the newest supported major rather than the newest image's"
 fi
+# A list without an image names no Android: the installer leaves it out rather than naming one that
+# nothing can download, and build.ps1 is not handed an empty number.
+grep -q 'echo "newest_major=" >> "$GITHUB_OUTPUT"' "$workflow" || fail "a Development build before the first image does not leave the Android out"
+grep -qF 'if ($env:ANDROID_MAJOR) { $named.AndroidMajor = [int]$env:ANDROID_MAJOR }' "$action" || fail "the installer action hands build.ps1 an Android major it does not have"
 grep -q 'preset-majors:' "$action" || fail "the installer action builds no presets"
 grep -q 'PresetMajors' "$build" || fail "build.ps1 builds no presets"
 

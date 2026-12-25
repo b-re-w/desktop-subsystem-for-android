@@ -1628,9 +1628,9 @@ jobs:
           if [[ -n "$majors_list" ]]; then
             ../../.github/scripts/release/installer-majors.sh "$majors_list" >> "$GITHUB_OUTPUT"
           elif [[ "$DEV_BUILD" == true ]]; then
-            # A Development build comes before the first release: its installer names the newest
-            # Android DSA supports, and builds no preset.
-            echo "newest_major=$(jq '.supported_majors | max' android-versions.json)" >> "$GITHUB_OUTPUT"
+            # A Development build can come before the first release of an image. The list its
+            # installer reads then has no Android to name, so it names none and builds no preset.
+            echo "newest_major=" >> "$GITHUB_OUTPUT"
             echo "preset_majors=" >> "$GITHUB_OUTPUT"
           else
             echo "::error::no image for this DSA is published yet, so a release without its images would install a DSA with no Android to start; release with rebuild_images on" >&2
@@ -2156,7 +2156,13 @@ jobs:
           optional=()
           if [[ "${{ inputs.dev_build }}" == true ]]; then optional=(--if-published); fi
           images=.scratch/macos-images
-          for major in $(printf '%s\n' "$NEWEST_MAJOR" $PRESET_MAJORS | sort -urn); do
+          majors="$(printf '%s\n' $NEWEST_MAJOR $PRESET_MAJORS | sort -urn)"
+          if [[ -z "$majors" ]]; then
+            [[ "${{ inputs.dev_build }}" == true ]] || { echo "::error::a release's package carries an Android image, and none was named" >&2; exit 1; }
+            echo "::warning::no image for this DSA is published yet, so the package carries none"
+            images=""
+          fi
+          for major in $majors; do
             version="$(.github/scripts/release/take-image.sh --lists .scratch/image-lists \
               --channel "$CHANNEL" --major "$major" --arch arm64 --out "$images/a$major" \
               ${optional[@]+"${optional[@]}"})"
@@ -2302,9 +2308,14 @@ jobs:
         run: |
           optional=()
           if [[ "${{ inputs.dev_build }}" == true ]]; then optional=(--if-published); fi
-          version="$(.github/scripts/release/take-image.sh --lists .scratch/image-lists --channel "$CHANNEL" \
-            --major "$NEWEST_MAJOR" --arch "${{ matrix.image_arch }}" --out .scratch/linux-image \
-            --local .scratch/development-image "${optional[@]}")"
+          version=""
+          # Without a major neither this run nor a published list has an image, which only a
+          # Development build may come before: take-image.sh refuses it for a release.
+          if [[ -n "$NEWEST_MAJOR" || "${{ inputs.dev_build }}" != true ]]; then
+            version="$(.github/scripts/release/take-image.sh --lists .scratch/image-lists --channel "$CHANNEL" \
+              --major "$NEWEST_MAJOR" --arch "${{ matrix.image_arch }}" --out .scratch/linux-image \
+              --local .scratch/development-image "${optional[@]}")"
+          fi
           if [[ -n "$version" ]]; then
             echo "the packages carry Android image $version"
             echo "IMAGE_DIR=.scratch/linux-image" >> "$GITHUB_ENV"
