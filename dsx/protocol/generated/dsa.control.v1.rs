@@ -678,6 +678,23 @@ pub struct InstalledApp {
     /// games.
     #[prost(bool, tag = "15")]
     pub game: bool,
+    /// The Linux user ID the app runs as (ApplicationInfo.uid), the user's part included. The
+    /// host tells by it which app a port of the guest is, as an app may name its processes as it
+    /// likes. 0 when the agent cannot read it.
+    #[prost(uint32, tag = "16")]
+    pub uid: u32,
+}
+/// An installed app that no launcher lists.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct UnlistedApp {
+    #[prost(string, tag = "1")]
+    pub package_name: ::prost::alloc::string::String,
+    /// The app's own name; its package name when it has none.
+    #[prost(string, tag = "2")]
+    pub label: ::prost::alloc::string::String,
+    /// As InstalledApp's.
+    #[prost(uint32, tag = "3")]
+    pub uid: u32,
 }
 /// The native libraries of one ABI: the file names under `lib/<abi>/` of an APK, or of an APK
 /// and its splits together.
@@ -785,10 +802,20 @@ pub struct UninstallResult {
 /// this connection. The agent sends it on each connection and whenever an app is installed,
 /// updated or removed; an app it no longer names has been removed. Each app goes in a message
 /// of its own, so no message has to carry every icon at once.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+#[derive(Clone, PartialEq, ::prost::Message)]
 pub struct InstalledApps {
     #[prost(string, repeated, tag = "1")]
     pub package_names: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    /// The installed apps that no launcher lists and that may use the network, by package name: a
+    /// turned off app, a keyboard, a part of the system that runs as an app does. The host shows
+    /// them only where it names whose a port of the guest is.
+    #[prost(message, repeated, tag = "2")]
+    pub unlisted_apps: ::prost::alloc::vec::Vec<UnlistedApp>,
+    /// Whether that is every app: false while the user's storage is locked, when only the apps
+    /// that run that early can be read. An app that a complete list lacks is not installed any
+    /// more, and the host forgets what the user chose for it.
+    #[prost(bool, tag = "3")]
+    pub complete: bool,
 }
 /// One of an app's launcher shortcuts, as Android's ShortcutManager keeps them: a static one
 /// from the app's manifest, a dynamic one the app published, or one pinned at the app's

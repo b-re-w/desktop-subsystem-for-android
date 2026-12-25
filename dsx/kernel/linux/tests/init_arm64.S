@@ -55,7 +55,8 @@
  *
  * Then it says what four things cost: 16. a system call that does next to nothing, a page of
  * memory that is mapped, written once and taken away again, a process that is made, ends and
- * is waited for, and one that runs this program from its file before it ends.
+ * is waited for, and one that runs this program from its file before it ends. A program that is
+ * run with an argument longer than the pages the kernel attaches together finds the one behind it.
  *
  * Then it checks that a process finds its maker's memory without asking for each page: 17. a
  * child reads many pages the program wrote, finds what was written in each, takes far fewer
@@ -675,6 +676,13 @@
 #define PROCESSES	50
 /* The one letter that tells this program it was run again. */
 #define AGAIN		'='
+/*
+ * The sixteenth check's long argument, of one sign, with which no word that the kernel hands on
+ * begins (given_word). It is longer than the 64 KiB of pages that
+ * the kernel attaches together, and shorter than the longest a program may be given (128 KiB).
+ */
+#define LONG_ARGUMENT	(72 << 10)
+#define LONG_LETTER	'+'
 /* And for saying where its memory is, to an open file of this number. */
 #define PLACES		'?'
 #define PLACES_FILE	100
@@ -978,6 +986,18 @@ _start:
 	cmp	w9, #AGAIN
 	b.ne	1f
 	mov	x0, #7
+	call_kernel exit_group
+	udf	#0
+1:
+	/* The same, but its argument is a part of the long one before it. */
+	ldr	x9, [sp]
+	cmp	x9, #2
+	b.ne	1f
+	ldr	x9, [sp, #16]
+	ldrb	w9, [x9]
+	cmp	w9, #LONG_LETTER
+	b.ne	1f
+	mov	x0, #8
 	call_kernel exit_group
 	udf	#0
 1:
@@ -2184,6 +2204,40 @@ checks_12:
 	mov	x2, #(exec_cost_end - exec_cost)
 	addr	x7, exec_digits_end
 	bl	say_cost
+	/*
+	 * The kernel moves the arguments to their place on the new program's stack, and reads each
+	 * there to find where the next begins. One that it reads as zeros ends early, and the next
+	 * begins among the long one's letters.
+	 */
+	mov	x0, #SIGCHLD		/* fork */
+	mov	x1, #0
+	mov	x2, #0
+	mov	x3, #0
+	mov	x4, #0
+	call_kernel clone
+	mov	w19, #216
+	cmp	x0, #0
+	b.mi	failed
+	b.ne	8f
+	addr	x9, long_argument
+	str_at	x9, own_arguments
+	mov	w10, #LONG_LETTER
+	ldr	x11, =LONG_ARGUMENT
+7:	strb	w10, [x9], #1
+	subs	x11, x11, #1
+	b.ne	7b
+	addr	x0, own_path
+	addr	x1, own_arguments
+	mov	x2, #0
+	call_kernel execve
+	mov	w19, #217
+	b	failed
+8:	mov	x24, x0
+	str_at	wzr, child_status
+	bl	await
+	mov	w19, #218
+	cmp	w0, #0x700
+	b.ne	failed
 
 	/* 17. Each page holds its number, counted down to 1. */
 	mov	x0, #0
@@ -13594,6 +13648,10 @@ token:
 	.balign	16
 stacks:
 	.skip	MOST_THREADS * THREAD_STACK
+/* The sixteenth check's long argument. The byte behind its letters stays zero. */
+long_argument:
+	.skip	LONG_ARGUMENT + 1
+	.balign	16		/* its end is odd, and code is put at text */
 /* What the seventh check read, and other files read whole. */
 text:
 	.skip	TEXT_SIZE

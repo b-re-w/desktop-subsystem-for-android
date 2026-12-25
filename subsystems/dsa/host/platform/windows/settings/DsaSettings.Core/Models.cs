@@ -329,6 +329,14 @@ public enum NetworkConnection
 }
 
 /// <summary>The network Android's apps are on as the service reports it: what connects this PC,
-/// the DNS servers it asks, and the ports the apps listen on. Off while Android does not run.</summary>
+/// the DNS servers it asks, and the ports of the apps. Off while Android does not run.</summary>
 public sealed record NetworkInfo(bool Off, NetworkConnection Connection, IReadOnlyList<string> DnsServers,
-    IReadOnlyList<int> ListeningPorts);
+    IReadOnlyList<PortInfo> Ports);
+
+/// <summary>A port of an Android app, and whether programs of this PC reach it at localhost: whose
+/// it is (a package; empty when that is not known), the name to show, whether the app listens
+/// there now, whether the user opened it, the port of this PC it is reached at, whether that one is
+/// another's, whether the user can open and close it, and whether several apps, all named, have it
+/// together.</summary>
+public sealed record PortInfo(int Port, string Owner, string Name, bool Listening, bool Open, int HostPort,
+    bool Taken, bool Changeable, bool Shared);

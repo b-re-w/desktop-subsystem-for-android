@@ -1065,6 +1065,42 @@ msgstr "DNS"
 msgid "Ports apps are listening on"
 msgstr "Uygulamaların dinlediği bağlantı noktaları"
 
+msgid "Programs outside Android reach an open port at localhost. Each port is closed until you open it, and your choice is kept until the app is uninstalled. Closing a port refuses new connections; connections that are already open go on."
+msgstr "Android dışındaki programlar açık bir bağlantı noktasına localhost üzerinden ulaşır. Her bağlantı noktası siz açana kadar kapalıdır ve seçiminiz uygulama kaldırılana kadar saklanır. Bir bağlantı noktasını kapatmak yeni bağlantıları reddeder; zaten açık olan bağlantılar sürer."
+
+msgid "No app listens on a port now."
+msgstr "Şu anda bağlantı noktası dinleyen uygulama yok."
+
+msgid "{0}, port {1}"
+msgstr "{0}, bağlantı noktası {1}"
+
+msgid "Unknown Android program"
+msgstr "Bilinmeyen Android programı"
+
+msgid "Open at {0}"
+msgstr "{0} adresinde açık"
+
+msgid "Closed"
+msgstr "Kapalı"
+
+msgid "Not open: something else uses {0}. Choose another port."
+msgstr "Açık değil: {0} zaten kullanılıyor. Başka bir bağlantı noktası seçin."
+
+msgid "Opens at {0} when the app listens again"
+msgstr "Uygulama yeniden dinlediğinde {0} adresinde açılır"
+
+msgid "The app does not listen at localhost, so this port cannot be opened."
+msgstr "Uygulama localhost üzerinde dinlemiyor, bu yüzden bu bağlantı noktası açılamaz."
+
+msgid "It is not known which app this is, so its port cannot be opened."
+msgstr "Hangi uygulama olduğu bilinmiyor, bu yüzden bağlantı noktası açılamaz."
+
+msgid "The switch is for all of these apps, as they share one Android user."
+msgstr "Bu uygulamalar tek bir Android kullanıcısını paylaştığından anahtar hepsi için geçerlidir."
+
+msgid "Port at localhost"
+msgstr "localhost bağlantı noktası"
+
 msgid "Restart Android to apply"
 msgstr "Uygulamak için Android'i yeniden başlatın"
 

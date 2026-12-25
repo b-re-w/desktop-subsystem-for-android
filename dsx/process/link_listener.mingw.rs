@@ -237,3 +237,76 @@ pub fn connect_passing(place: &str, keeper: Keeper) -> io::Result<Passing> {
     let pipe = open_own(place, keeper)?;
     Ok(Passing::connected(ServicePipe::served(pipe)?))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::service_pipe::{connect as connect_service, connect_to_users};
+    use windows_sys::Win32::Foundation::ERROR_INVALID_OWNER;
+
+    fn place(what: &str) -> String {
+        format!(r"\\.\pipe\dsx-keeper-{what}-{}", std::process::id())
+    }
+
+    fn refused(connected: io::Result<Box<dyn Connection>>) {
+        let why = connected
+            .err()
+            .expect("the pipe was taken for the service's");
+        assert_eq!(why.kind(), io::ErrorKind::PermissionDenied);
+    }
+
+    #[test]
+    fn l_fr20_a_service_of_the_users_is_reached_by_who_the_user_is() {
+        let place = place("user");
+        let mut listener = LinkListener::bind(&place, Carries::Frames, None).unwrap();
+        let mut ours = connect_to_users(&place, &current_user_sid().unwrap()).unwrap();
+        ours.send(b"ports").unwrap();
+        let mut theirs = listener.accept(None).unwrap();
+        assert_eq!(theirs.recv(None).unwrap(), b"ports");
+    }
+
+    /// Whoever takes the name first has the pipe: it is not the service's for that.
+    #[test]
+    fn l_fr20_a_pipe_another_user_made_is_not_the_services() {
+        let place = place("other");
+        let user = current_user_sid().unwrap();
+        // The administrators' pipe, which lets this user in. Windows lets a program with the
+        // administrator's rights alone make them an owner.
+        let who = wide(&format!("O:BAD:P(A;;GA;;;{user})"));
+        let _pipe = match instance(&wide(&place), &who, true) {
+            Err(why) if why.raw_os_error() == Some(ERROR_INVALID_OWNER as i32) => {
+                eprintln!("skipped: this user can make no pipe that another owns");
+                return;
+            }
+            made => made.unwrap(),
+        };
+        refused(connect_to_users(&place, &user));
+    }
+
+    /// Each has a pipe of its own: one instance is there for one that connects.
+    #[test]
+    fn l_fr20_this_users_pipe_is_not_the_service_of_another_user() {
+        for (what, other) in [("guest", "S-1-5-21-1-2-3-501"), ("nobody", "nobody")] {
+            let place = place(what);
+            let _listener = LinkListener::bind(&place, Carries::Frames, None).unwrap();
+            refused(connect_to_users(&place, other));
+        }
+    }
+
+    #[test]
+    fn l_fr20_a_pipe_a_program_with_lower_rights_made_is_not_the_services() {
+        let place = place("low");
+        let user = current_user_sid().unwrap();
+        // As Windows labels what a program of low integrity makes.
+        let who = wide(&format!("O:{user}D:P(A;;GA;;;{user})S:(ML;;NW;;;LW)"));
+        let _pipe = instance(&wide(&place), &who, true).unwrap();
+        refused(connect_to_users(&place, &user));
+    }
+
+    #[test]
+    fn pr1_a_users_pipe_is_not_the_hosts_own_services() {
+        let place = place("host");
+        let _listener = LinkListener::bind(&place, Carries::Frames, None).unwrap();
+        refused(connect_service(&place));
+    }
+}

@@ -178,6 +178,11 @@ LDFLAGS_vmlinux += --wrap=alloc_workqueue_noprof --wrap=destroy_workqueue
 endif
 endif
 
+# What ext4's journal wrote of its own is let go of as its commit is over, in fs/journal.c.
+ifeq ($(CONFIG_JBD2),y)
+LDFLAGS_vmlinux += --wrap=jbd2_journal_commit_transaction
+endif
+
 # The tables whose size follows the memory are sized for what the kernel uses, in mm/init.c.
 LDFLAGS_vmlinux += --wrap=alloc_large_system_hash
 

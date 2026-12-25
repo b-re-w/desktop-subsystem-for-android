@@ -52,6 +52,13 @@
 //!   for its size and free space each time a program asks for `/data`'s; when the volume changed
 //!   by enough to matter (see [`crate::host_volume`]), the agent has Android look at them at
 //!   once, or when the guest thaws. Nothing looks at the volume on a timer.
+//! - Each time the guest's screen goes off because no window is shown, also once it has started
+//!   with none, the session has the launcher let go of what is not used, such as the files' pages
+//!   that the guest's processes only read ([`GuestLauncher::let_go_of_unused`]). It does so again
+//!   each time the guest is done with work that it woke for while it dozes with no window shown:
+//!   when an alarm's or a push's last wake lock goes, and when a maintenance window ends. The
+//!   processes that did the work read their files again, and nothing else would take those back
+//!   before the next window is closed.
 //! - When the host is about to sleep ([`Session::host_sleeping`]), the guest's screen goes off
 //!   and its daemon puts its pending data on disk and says so. When the host wakes
 //!   ([`Session::host_woke`]), the guest's clock is set to the host's, and its screen comes back
@@ -703,6 +710,15 @@ pub trait GuestLauncher: Send + 'static {
     /// word and wakes for nothing else. On a host whose system says nothing of it, Android finds
     /// a change at its own look, once a minute.
     fn watch_disk_volume(&mut self, changed: crate::host_volume::VolumeChanged);
+
+    /// The guest's screen went off as no window is shown: what it started with, or its last
+    /// window, is over. Or it has dozed since then, and what it woke for is done. A launcher whose
+    /// guest's processes hold pages of files that they only read, as the host counts them, has
+    /// them let go of those now, and what runs the guest gives back what it keeps for what ended.
+    /// It returns before they did.
+    /// The session calls it once for each time the screen goes off so, and once for each wake
+    /// and each maintenance window that ends while the guest dozes.
+    fn let_go_of_unused(&mut self);
 }
 
 /// Checks a new control channel connection before the session trusts it.
@@ -1018,6 +1034,9 @@ struct Shared {
     state_bells: crate::queue::Bells,
     /// The host's network as the guest is on it ([`Session::network`]).
     network_now: Mutex<network_now::NetworkNow>,
+    /// The way to the kernel's process that opens the guest's ports at the host's localhost.
+    /// Taken before `network_now` where both are.
+    ports_link: Mutex<network_now::PortsLink>,
     /// Rung at each change the memory report shows besides the state: a new report of the
     /// guest's memory, the VM's memory set anew, a task opening or ending
     /// ([`Session::ring_on_memory_change`]).
@@ -2158,6 +2177,7 @@ impl Session {
             subscribers: Mutex::new(Vec::new()),
             state_bells: crate::queue::Bells::default(),
             network_now: Mutex::default(),
+            ports_link: Mutex::default(),
             memory_bells: crate::queue::Bells::default(),
             tasks: Mutex::new(TaskHub::default()),
             installed_keeper: Mutex::new(None),
@@ -5521,10 +5541,12 @@ impl Session {
 impl Session {
     /// Takes the kernel's process's connection on `listener`, over which it says what the
     /// guest's memory is, and keeps it once it passed the handshake: whoever counts the memory
-    /// of `user`'s Android asks over it then ([`crate::memory::KERNELS`]). The kernel connects
+    /// of `user`'s Android asks over it then ([`crate::memory::KERNELS`]), and it is told which
+    /// ports of the apps to open ([`Session::set_localhost_ports`]). The kernel connects
     /// again when it starts again.
     pub fn serve_kernel_memory(&self, mut listener: Box<dyn Listener>, build: &str, user: &str) {
-        let stop = self.shared.log_port_stop.clone();
+        let shared = Arc::clone(&self.shared);
+        let stop = shared.log_port_stop.clone();
         let user = user.to_owned();
         let build = build.to_owned();
         let spawned = thread::Builder::new()
@@ -5539,6 +5561,7 @@ impl Session {
                         &build,
                     ) {
                         Ok(()) => {
+                            shared.ports_link_is(&*connection);
                             let connection = Box::new(HeldConnection {
                                 connection,
                                 _hold: hold,
@@ -6366,6 +6389,10 @@ impl Worker {
                 Act::State(state) => self.shared.set(state, reason.take()),
                 Act::Screen(on) => {
                     self.send_body(Body::ScreenState(control::ScreenState { on }));
+                    // While the host sleeps, a window that is shown goes on where it was.
+                    if !on && !self.lifecycle.shown() && !self.lifecycle.host_asleep() {
+                        self.launcher.let_go_of_unused();
+                    }
                 }
                 Act::DeepIdle(idle) => self
                     .shared
@@ -8398,9 +8425,24 @@ impl Worker {
     /// Each change of whether the guest's device is in deep idle goes to the watchers of
     /// [`Session::watch_guest_idle`].
     fn guest_idle(&mut self, idle: bool) {
+        // It dozed before this, so it goes back into deep idle from a maintenance window.
+        let window_ended =
+            idle && self.state() == SessionState::Dozing && !self.lifecycle.deep_idle();
         // The state first, so a watcher that hears of deep idle finds the session dozing.
         self.lifecycle.guest_idle(idle, Instant::now());
         self.apply_acts();
+        if window_ended {
+            self.done_in_doze();
+        }
+    }
+
+    /// The guest woke while it dozes, and what it woke for is done. What the processes read for it
+    /// goes as it did when the screen went off, unless a window is shown meanwhile or was when the
+    /// host went to sleep: its app goes on where it was.
+    fn done_in_doze(&mut self) {
+        if self.state() == SessionState::Dozing && !self.lifecycle.shown() {
+            self.launcher.let_go_of_unused();
+        }
     }
 
     /// The guest says how far it has got. An agent that comes takes the screen to be on and
@@ -9441,6 +9483,7 @@ impl Worker {
                 }));
             }
             Some(Body::InstalledApp(app)) => {
+                self.shared.app_runs_as(&app);
                 self.shared.describe_installed(AppInfo {
                     package_name: app.package_name,
                     label: app.label,
@@ -9462,6 +9505,7 @@ impl Worker {
             }
             Some(Body::InstalledApps(apps)) => {
                 self.shared.publish_installed(&apps.package_names);
+                self.shared.apps_with_ports_are(&apps);
                 self.shared.apps_refreshed();
             }
             Some(Body::AppShortcuts(shortcuts)) => {
@@ -9554,9 +9598,11 @@ impl Worker {
                 self.guest_memory_pressure(pressure)
             }
             Some(Body::DeviceIdle(idle)) => self.guest_idle(idle.idle),
-            Some(Body::DozeWakeEnded(_)) => self
-                .shared
-                .publish_guest_idle(GuestIdleEvent::DozeWakeEnded),
+            Some(Body::DozeWakeEnded(_)) => {
+                self.shared
+                    .publish_guest_idle(GuestIdleEvent::DozeWakeEnded);
+                self.done_in_doze();
+            }
             Some(Body::GuestSleepReady(_)) => self.guest_sleep_ready(),
             Some(Body::OpenLink(link)) => self.guest_link(link.url),
             Some(Body::FileProgress(progress)) => self.shared.file_progress(progress),

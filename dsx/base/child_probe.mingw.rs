@@ -7,8 +7,9 @@ use super::ChildOutput;
 use crate::background_process::{spawn, Background, Output};
 
 /// Runs this program with `args`, waits at most `timeout` for it to end, and returns what
-/// it printed. A child that takes longer is ended, and nothing it printed is used. The
-/// child starts in the background ([`crate::background_process`]), so the pointer does
+/// it printed. A child that takes longer is ended, and nothing it printed is used, and neither
+/// is what one printed that ended with another code than 0: a driver may have ended it. The child
+/// starts in the background ([`crate::background_process`]), so the pointer does
 /// not turn busy while it runs.
 pub fn run_self(args: &[String], timeout: Duration) -> Result<ChildOutput, String> {
     let exe = std::env::current_exe().map_err(|e| format!("cannot find this program: {e}"))?;
@@ -33,8 +34,8 @@ pub fn run_self(args: &[String], timeout: Duration) -> Result<ChildOutput, Strin
         text
     });
     // The wait is on the process handle, which Windows signals when the child ends.
-    match child.wait_for(Some(timeout)) {
-        Ok(Some(_)) => {}
+    let code = match child.wait_for(Some(timeout)) {
+        Ok(Some(code)) => code,
         _ => {
             let _ = child.kill();
             let _ = child.wait_for(None);
@@ -43,10 +44,17 @@ pub fn run_self(args: &[String], timeout: Duration) -> Result<ChildOutput, Strin
                 timeout.as_secs()
             ));
         }
-    }
+    };
     let stdout = out
         .join()
         .map_err(|_| "the child process's output was lost".to_string())?;
     let stderr = err.join().unwrap_or_default();
+    if code != 0 {
+        let said = stderr.trim().replace(['\r', '\n'], " ");
+        return Err(format!(
+            "the child process ended with {code:#x}{}{said}",
+            if said.is_empty() { "" } else { ": " }
+        ));
+    }
     Ok(ChildOutput { stdout, stderr })
 }

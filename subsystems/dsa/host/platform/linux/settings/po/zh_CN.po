@@ -1065,6 +1065,42 @@ msgstr "DNS"
 msgid "Ports apps are listening on"
 msgstr "应用正在监听的端口"
 
+msgid "Programs outside Android reach an open port at localhost. Each port is closed until you open it, and your choice is kept until the app is uninstalled. Closing a port refuses new connections; connections that are already open go on."
+msgstr "Android 之外的程序可以通过 localhost 访问已打开的端口。每个端口在您打开之前都是关闭的，您的选择会保留到卸载该应用为止。关闭端口后会拒绝新连接，已建立的连接会继续。"
+
+msgid "No app listens on a port now."
+msgstr "目前没有应用在监听端口。"
+
+msgid "{0}, port {1}"
+msgstr "{0}，端口 {1}"
+
+msgid "Unknown Android program"
+msgstr "未知的 Android 程序"
+
+msgid "Open at {0}"
+msgstr "已在 {0} 打开"
+
+msgid "Closed"
+msgstr "已关闭"
+
+msgid "Not open: something else uses {0}. Choose another port."
+msgstr "未打开：{0} 已被占用。请选择其他端口。"
+
+msgid "Opens at {0} when the app listens again"
+msgstr "应用再次监听时将在 {0} 打开"
+
+msgid "The app does not listen at localhost, so this port cannot be opened."
+msgstr "该应用没有在 localhost 上监听，因此无法打开此端口。"
+
+msgid "It is not known which app this is, so its port cannot be opened."
+msgstr "无法确定这是哪个应用，因此无法打开其端口。"
+
+msgid "The switch is for all of these apps, as they share one Android user."
+msgstr "这些应用共用一个 Android 用户，因此开关对所有这些应用生效。"
+
+msgid "Port at localhost"
+msgstr "localhost 上的端口"
+
 msgid "Restart Android to apply"
 msgstr "重启 Android 以应用"
 
