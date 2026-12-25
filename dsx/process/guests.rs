@@ -2184,7 +2184,8 @@ impl<H: Host> Guests<H> {
             self.shut(to, 1, true);
             return true;
         }
-        if guest.own_write(to, 0, &page).is_err() {
+        // A new page is not there yet. Asked for first, as a write that finds none is lost.
+        if guest.own_have(to).is_err() || guest.own_write(to, 0, &page).is_err() {
             return false;
         }
         // Where the process has it is said when the kernel maps it ([`Guests::placed`]).

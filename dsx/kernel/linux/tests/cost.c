@@ -788,6 +788,11 @@ static void time_after_fork(word count)
 	long child;
 	word at;
 
+	/* What a program maps to share with its children, as Python does unless told otherwise. */
+	char *both = (char *)must(call(MMAP, 0, (long)(count * PAGE), READ_WRITE, MAP_BOTH, -1, 0), "mmap");
+
+	time_touches("the first touch of a page to share", both, count, 1);
+	must(call(MUNMAP, (long)both, (long)(count * PAGE), 0, 0, 0, 0), "munmap");
 	for (at = 0; at < count; at++)
 		*(volatile word *)(pages + at * PAGE) = at + 1;
 	child = must(call(CLONE, SIGCHLD, 0, 0, 0, 0, 0), "fork");

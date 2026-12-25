@@ -840,6 +840,98 @@ fn fr44_a_copy_for_one_process_is_in_its_own_memory() {
     guest.guests.close(space, false);
 }
 
+/// What each part of a write to a page that a process shares takes: the test prints the times, and
+/// checks only that each copy is right.
+#[test]
+fn nfr4_the_parts_of_a_write_to_a_shared_page_are_timed() {
+    const ROUNDS: usize = 500;
+    const STATE_AT: u64 = 24 * PAGE;
+    let Some(guest) = Adders::new() else { return };
+    let (space, thread) = guest.process(0);
+    let (from, to) = (PAGE_AT + PAGE, PAGE_AT);
+    guest.pool.commit(from, PAGE).unwrap();
+    guest.pool.write(from, &7u64.to_le_bytes()).unwrap();
+    let mut took: Vec<(&str, Vec<Duration>)> = Vec::new();
+    for _ in 0..ROUNDS {
+        let mut part = 0;
+        let mut timed = |what, act: &mut dyn FnMut()| {
+            let began = Instant::now();
+            act();
+            let one = began.elapsed();
+            if took.len() == part {
+                took.push((what, Vec::new()));
+            }
+            took[part].1.push(one);
+            part += 1;
+        };
+        guest
+            .guests
+            .map(space, DATA_AT, 1, from, Access::READ_EXECUTE);
+        timed("the shared page attached, and a write refused", &mut || {
+            assert!(matches!(guest.add(thread), Left::Memory { .. }));
+        });
+        timed("a write refused again", &mut || {
+            assert!(matches!(guest.add(thread), Left::Memory { .. }));
+        });
+        timed("the copy", &mut || {
+            assert!(guest.guests.own_copy(to, from, thread));
+        });
+        timed("the shared page taken away, and the copy said", &mut || {
+            guest.guests.unmap(space, DATA_AT, 1);
+            guest.guests.settle(space);
+            guest.guests.map(space, DATA_AT, 1, to, Access::READ_WRITE);
+        });
+        timed("both done by the process, and its write", &mut || {
+            assert_eq!(guest.add(thread), Left::Syscall);
+        });
+        timed("a write to the page once more, and a call", &mut || {
+            assert_eq!(guest.add(thread), Left::Syscall);
+        });
+        // What a signal's handler takes besides two calls and the copies of its frame.
+        let mut registers: Registers = [0; REGISTERS];
+        timed("all registers asked for", &mut || {
+            guest.guests.registers(thread, &mut registers);
+        });
+        let mut state = (0, 0);
+        timed("the extended state taken", &mut || {
+            state = (guest.guests.extended(thread, STATE_AT, 4 * PAGE)).unwrap();
+        });
+        timed("the extended state given back", &mut || {
+            assert!(guest.guests.set_extended(thread, STATE_AT, state.0));
+        });
+        let mut bytes = [0u8; 960];
+        timed("960 bytes read from the page", &mut || {
+            // SAFETY: the bytes are this test's own.
+            assert!(unsafe { (guest.guests).own_bytes(to, bytes.as_mut_ptr(), 960, false) });
+        });
+        timed("960 bytes written to the page", &mut || {
+            // SAFETY: as above.
+            assert!(unsafe { (guest.guests).own_bytes(to, bytes.as_mut_ptr(), 960, true) });
+        });
+        assert_eq!(guest.own_word(to), Some(9));
+        guest.guests.unmap(space, DATA_AT, 1);
+        guest.guests.drop_pages(to, 1);
+        timed("the copy given back, and a page not there", &mut || {
+            assert!(matches!(guest.add(thread), Left::Memory { .. }));
+        });
+        // A new page of its own beside it, which nothing is copied into.
+        guest.hand_out(space);
+        timed("a new page attached and written", &mut || {
+            assert_eq!(guest.add(thread), Left::Syscall);
+        });
+        guest.guests.unmap(space, DATA_AT, 1);
+        guest.guests.drop_pages(to, 1);
+        assert!(matches!(guest.add(thread), Left::Memory { .. }));
+    }
+    println!("nanoseconds, 10th/100, median, 90th/100:");
+    for (what, times) in &mut took {
+        times.sort();
+        let at = |hundredths: usize| times[ROUNDS * hundredths / 100].as_nanos();
+        println!("{:>9}{:>9}{:>9}  {what}", at(10), at(50), at(90));
+    }
+    guest.guests.close(space, false);
+}
+
 /// The kernel filled a page for one process in its own memory, from a file the host cannot read
 /// for it, and then has the page be that process's: a copy of the page into itself. What the
 /// process finds is what the kernel wrote, and the kernel's memory for it is free again.
