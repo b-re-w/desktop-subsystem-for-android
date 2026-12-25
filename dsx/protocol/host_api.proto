@@ -2900,6 +2900,9 @@ message GuestPort {
   // Whether the user can open and close it: not when it has no owner to remember that for, or
   // listens at an address that localhost is not among.
   bool changeable = 8;
+  // Whether several owners have it together, as Android apps that share one user do: `name`
+  // names them all, and what is chosen for `owner` holds for each.
+  bool shared = 9;
 }
 
 // Opens or closes a port of the guest at the host's localhost, at once and from then on. The
