@@ -172,7 +172,7 @@ pub(crate) fn create(
         let (identity, store) = (Arc::clone(&identity), Arc::clone(&store));
         let (traced, access) = (Arc::clone(&trace_on), Arc::clone(&access));
         let (owner, home) = (user.to_owned(), account.home.clone());
-        let (run_dir, data_space) = (files.run_dir.clone(), config.test_data_space);
+        let run_dir = files.run_dir.clone();
         let in_session = crate::devices::settings::languages_of(account.clone());
         // What the kernel looks into has to be there when its container is made.
         let theirs = [user_links.clone(), programs.clone()];
@@ -210,10 +210,7 @@ pub(crate) fn create(
                 + &with_rights(Some(&access), || {
                     let files = dsa_host_core::adb_keys::key_files(&home, None);
                     Ok(dsa_host_core::adb_keys::bootconfig(&files))
-                })?
-                + &data_space
-                    .map(|space| space.bootconfig())
-                    .unwrap_or_default();
+                })?;
             Ok(KernelBoot {
                 kernel: image.kernel,
                 initrd,

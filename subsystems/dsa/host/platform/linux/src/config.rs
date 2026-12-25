@@ -126,13 +126,6 @@ pub struct HostConfig {
     /// service's own user that no one else may write. A package never sets it.
     #[serde(default, deserialize_with = "optional_path")]
     pub test_root_approver: Option<PathBuf>,
-    /// For the image's boot checks only: the host volume's size and room this service hands
-    /// each boot's `/data` ([`TestDataSpace`]), so the checks can see the guest's kernel show
-    /// them, hold `/data` to the room and grow it. The Linux host does not follow its volume
-    /// yet, so without it Android formats `/data` at its partition's size and shows its own
-    /// size and free space. A package never sets it.
-    #[serde(default)]
-    pub test_data_space: Option<TestDataSpace>,
     /// For the image's boot checks only: the file that is the user's Android disk in place of
     /// the one in their data folder, so a check starts on a new one and leaves theirs alone.
     /// A package never sets it.
@@ -147,28 +140,6 @@ pub struct HostConfig {
     /// the file.
     #[serde(skip)]
     pub notes: Vec<String>,
-}
-
-/// What a boot check hands the guest for `/data` (`test_data_space`), as the Windows host hands
-/// it from its volume: bytes, each as [`dsa_host_core::bootconfig::data_space`] has it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-pub struct TestDataSpace {
-    pub volume_bytes: u64,
-    pub room_bytes: u64,
-    pub grow_below_bytes: u64,
-    pub grow_step_bytes: u64,
-}
-
-impl TestDataSpace {
-    /// The bootconfig line that carries it.
-    pub fn bootconfig(&self) -> String {
-        dsa_host_core::bootconfig::data_space(
-            self.volume_bytes,
-            self.room_bytes,
-            self.grow_below_bytes,
-            self.grow_step_bytes,
-        )
-    }
 }
 
 /// Whether `dir` is a folder of the service's own user that no one else may write, as a
@@ -673,23 +644,6 @@ mod tests {
         assert_eq!(
             config.gapps_project.as_deref(),
             Some("file:///srv/litegapps")
-        );
-    }
-
-    #[test]
-    fn nfr9_a_boot_check_can_hand_data_its_host_space() {
-        // Without it the Linux host hands /data nothing, as a package has it.
-        let none = HostConfig::parse(r#"{ "image_dir": "/a" }"#).unwrap();
-        assert!(none.test_data_space.is_none());
-        let config = HostConfig::parse(
-            r#"{ "image_dir": "/a", "test_data_space": { "volume_bytes": 1099511627776,
-                 "room_bytes": 21474836480, "grow_below_bytes": 4294967296,
-                 "grow_step_bytes": 8589934592 } }"#,
-        )
-        .unwrap();
-        assert_eq!(
-            config.test_data_space.unwrap().bootconfig(),
-            "androidboot.dsa.data_space = \"1099511627776 21474836480 4294967296 8589934592\"\n"
         );
     }
 

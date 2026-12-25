@@ -18,9 +18,7 @@
 //! [`gamepad`] makes the host's game controllers gamepad devices of the guest.
 //! [`pressure`] tells the host how much memory the guest has and when it runs short, and
 //! [`app_cgroups`] when an app's processes exit.
-//! [`data_disk`] hands `/data`'s ext4 the host volume's size and the room it has, as the host
-//! says, and [`data_template`] lays a small ext4 on a new `/data`, which the kernel grows as it
-//! fills.
+//! [`data_template`] lays a small ext4 on a new `/data`, and [`data_fill`] grows it to its partition.
 //! [`logbridge`] sends the guest's log on the log port, only while the host asks for it, and
 //! the guest's diagnostics; [`logd`] reads logd for it.
 //! [`keymint_key`] fetches KeyMint's root key from the host once each boot, for KeyMint alone.
@@ -43,7 +41,6 @@ pub mod arm_translation;
 #[cfg(target_os = "android")]
 pub mod binder;
 pub mod cacerts;
-pub mod data_disk;
 pub mod data_fill;
 pub mod data_template;
 pub mod device_ports;

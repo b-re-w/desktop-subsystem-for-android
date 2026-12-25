@@ -211,81 +211,6 @@ class ImageLayoutTests(unittest.TestCase):
         main = (here.parent / "channeld" / "src" / "main.rs").read_text()
         self.assertIn("Device::open_unmounted(ext4_groups::system::USERDATA)", main)
 
-    # The types /data's ext4 files are named with, in each supported release's platform policy.
-    EXT4_FILE_TYPES_BY_ANDROID = {
-        "16": {"sysfs", "fs_type", "sysfs_type"},
-        "17": {"sysfs", "fs_type", "sysfs_type"},
-    }
-
-    def test_nfr9_channeld_reaches_only_the_ext4_files_of_sysfs(self):
-        # The boot's step writes the host's numbers to /sys/fs/ext4/<device>/. Its folder has a
-        # type of its own, so the daemon writes no other sysfs file,
-        # and no other release labels /sys/fs/ext4 itself (features keeps its longer path).
-        here = Path(__file__).parent
-        supported = json.loads((Path(make_image.__file__).parents[2] / "android-versions.json").read_text())
-        self.assertEqual(sorted(self.EXT4_FILE_TYPES_BY_ANDROID), sorted(str(m) for m in supported["supported_majors"]),
-                         "give every supported Android release its types here")
-        cil = (here / "sepolicy" / "channeld.cil").read_text()
-        for rule in [
-            '(genfscon sysfs "/fs/ext4" (u object_r dsa_sysfs_ext4 ((s0) (s0))))',
-            "(typeattributeset sysfs_type (dsa_sysfs_ext4))",
-            "(allow dsa_channeld sysfs (lnk_file (read getattr)))",
-            "(allow dsa_channeld dsa_sysfs_ext4 (dir (search)))",
-            "(allow dsa_channeld dsa_sysfs_ext4 (file (read write open getattr)))",
-        ]:
-            self.assertIn(rule, cil)
-        policy = re.sub(r";[^\n]*", "", cil)
-        self.assertFalse(re.search(r"\(allow dsa_channeld sysfs \(file \([^)]*\bwrite\b", policy))
-        self.assertEqual(make_image.genfs_label(cil, "sysfs", "/fs/ext4/sdb5/use_limit_bytes"), "dsa_sysfs_ext4")
-        named = {"sysfs", "fs_type", "sysfs_type"}
-        for android, types in self.EXT4_FILE_TYPES_BY_ANDROID.items():
-            with self.subTest(android=android):
-                self.assertEqual(named - types, set(), f"Android {android} does not declare them")
-        source = (here.parent / "channeld" / "src" / "data_disk.rs").read_text()
-        self.assertIn('pub const SYSFS_EXT4: &str = "/sys/fs/ext4";', source)
-        self.assertIn('format!("/sys/dev/block/{major}:{minor}")', source)
-
-    def test_nfr9_channeld_hands_data_the_hosts_space(self):
-        # The daemon hands the host's numbers to /data's ext4 through the files DSA's kernel adds
-        # to /sys/fs/ext4/<device>/: at boot, before Android starts (dsa-channeld --data-space,
-        # in the daemon's domain as the system user). The
-        # files are root's, mode 0600, so it opens them with DAC_OVERRIDE. A reserve file an
-        # older build left in /data/vendor/dsa/disk goes once the limit is set; the daemon grows
-        # nothing (EXT4_IOC_RESIZE_FS is only the --data-fill helper's, in its own domain and
-        # policy file, for a boot whose host gives no numbers).
-        here = Path(__file__).parent
-        cil = (here / "sepolicy" / "channeld.cil").read_text()
-        policy = re.sub(r";[^\n]*", "", cil)
-        self.assertRegex(policy, r"\(allow dsa_channeld self \(capability \([^)]*\bdac_override\b")
-        self.assertIn("(allow dsa_channeld dsa_sysfs_ext4 (file (read write open getattr)))", policy)
-        self.assertNotIn("0x6610", policy)
-        rc = (here / "dsa-channeld.rc").read_text()
-        self.assertIn("    mkdir /data/vendor/dsa 0770 system system\n", rc)
-        self.assertIn("    mkdir /data/vendor/dsa/disk 0700 system system\n", rc)
-        # After the folder is made, before the zygote starts, and only when the host gave numbers.
-        self.assertLess(rc.index("    mkdir /data/vendor/dsa/disk 0700 system system\n"),
-                        rc.index("on post-fs-data && property:ro.boot.dsa.data_space=*\n"
-                                 "    exec_start dsa_data_space\n"))
-        helper = rc[rc.index("service dsa_data_space"):]
-        helper = helper[:helper.index("\n\n")]
-        self.assertIn("/vendor/bin/dsa-channeld --data-space ${ro.boot.dsa.data_space}", helper)
-        self.assertIn("user system", helper)
-        self.assertIn("capabilities DAC_OVERRIDE", helper)
-        self.assertNotIn("seclabel", helper, "the daemon's own domain, by its executable's type")
-        source = (here.parent / "channeld" / "src" / "data_disk.rs").read_text()
-        self.assertNotIn("EXT4_IOC_RESIZE_FS", source)
-        self.assertIn('pub const DIR: &str = "/data/vendor/dsa/disk";', source)
-        self.assertIn('pub const DATA_SPACE_MODE: &str = "--data-space";', source)
-        self.assertIn("CAP_DAC_OVERRIDE", source)
-        kernel = "".join((here.parents[3] / "dsa" / "kernel" / "patches" / name).read_text()
-                         for name in ("ext4-host-space.patch", "ext4-on-demand-grow.patch"))
-        for name, mode in [("host_volume_bytes", "0600"), ("use_limit_bytes", "0600"),
-                           ("grow_below_bytes", "0600"), ("grow_step_bytes", "0600"),
-                           ("used_bytes", "0444"), ("fs_free_bytes", "0444")]:
-            with self.subTest(file=name):
-                self.assertIn(f'"{name}"', source)
-                self.assertIn(f"+EXT4_ATTR_FUNC({name}, {mode});", kernel)
-
     # The types the /data template names, in each supported release's platform policy.
     TEMPLATE_TYPES_BY_ANDROID = {
         "16": {"vendor_file", "vendor_configs_file", "userdata_block_device"},
@@ -323,19 +248,21 @@ class ImageLayoutTests(unittest.TestCase):
         self.assertIn('pub const TEMPLATE: &str = "/vendor/etc/dsa/userdata-8g.img";', source)
 
     def test_nfr9_the_data_template_is_laid_before_data_is_mounted(self):
-        # Only with the host's numbers, before the journal replay and the inode table helper, in
-        # that helper's domain, which may open the partition, read its size and the template.
+        # Before the journal replay and the inode table helper, in that helper's domain, which may
+        # open the partition, read its size and the template. /data's ext4 holds only names and
+        # attributes, so a wiped /data gets the template's 128 MiB journal, not one mke2fs sizes
+        # after the volume.
         here = Path(__file__).parent
         supported = json.loads((Path(make_image.__file__).parents[2] / "android-versions.json").read_text())
         self.assertEqual(sorted(self.TEMPLATE_TYPES_BY_ANDROID), sorted(str(m) for m in supported["supported_majors"]),
                          "give every supported Android release its types here")
         rc = (here / "dsa-channeld.rc").read_text()
-        action = "on post-fs && property:ro.boot.dsa.data_space=*\n    exec_start dsa_data_template\n"
+        action = "on post-fs\n    exec_start dsa_data_template\n"
         self.assertIn(action, rc)
         self.assertLess(rc.index(action), rc.index("on post-fs\n    exec u:r:fsck:s0"))
         helper = rc[rc.index("service dsa_data_template"):]
         helper = helper[:helper.index("\n\n")]
-        self.assertIn("/vendor/bin/dsa-channeld --data-template ${ro.boot.dsa.data_space}", helper)
+        self.assertIn("/vendor/bin/dsa-channeld --data-template\n", helper)
         self.assertIn("seclabel u:r:dsa_data_itable:s0", helper)
         self.assertIn("user root", helper)
         cil = (here / "sepolicy" / "channeld.cil").read_text()
@@ -356,6 +283,7 @@ class ImageLayoutTests(unittest.TestCase):
         self.assertIn('pub const MODE: &str = "--data-template";', source)
         main = (here.parent / "channeld" / "src" / "main.rs").read_text()
         self.assertIn("Device::open_unmounted(USERDATA)", main)
+        self.assertEqual(make_image.DATA_TEMPLATE_JOURNAL_MIB, 128)
 
     FILL_TYPES_BY_ANDROID = {
         "16": {"block_device", "userdata_block_device", "system_data_root_file", "vendor_data_file", "labeledfs",
@@ -364,30 +292,10 @@ class ImageLayoutTests(unittest.TestCase):
                "tmpfs", "mnt_vendor_file"},
     }
 
-    def test_nfr9_a_new_data_on_the_kernel_is_the_template_with_its_journal(self):
-        # A boot on the kernel process has no host numbers, and its ext4 holds only names and
-        # attributes: a wiped /data gets the template's 128 MiB journal there too, not one
-        # mke2fs sizes after the volume, before the journal replay, in the same domain.
-        here = Path(__file__).parent
-        rc = (here / "dsa-channeld.rc").read_text()
-        action = "on post-fs && property:ro.boot.fstab_suffix=dsa_hosted\n    exec_start dsa_data_template_kernel\n"
-        self.assertIn(action, rc)
-        self.assertLess(rc.index(action), rc.index("on post-fs\n    exec u:r:fsck:s0"))
-        helper = rc[rc.index("service dsa_data_template_kernel "):]
-        helper = helper[:helper.index("\n\n")]
-        self.assertIn("/vendor/bin/dsa-channeld --data-template kernel\n", helper)
-        self.assertIn("seclabel u:r:dsa_data_itable:s0", helper)
-        self.assertIn("user root", helper)
-        source = (here.parent / "channeld" / "src" / "data_template.rs").read_text()
-        self.assertIn('pub const ON_THE_KERNEL: &str = "kernel";', source)
-        self.assertEqual(make_image.DATA_TEMPLATE_JOURNAL_MIB, 128)
-
     def test_nfr9_data_is_grown_to_its_partition_after_it_is_mounted(self):
         # A new /data is a template smaller than its partition, a user's disk grows with its volume,
         # and fs_mgr grows no file system. Once /data is mounted, a helper asks ext4 to grow
-        # online to the partition's end: with the host's numbers in the bootconfig, which it is
-        # given (empty when there are none), it leaves /data to the kernel, which grows it as it
-        # fills. It is started, not waited for, in a domain of its own whose one capability is
+        # online to the partition's end. It is started, not waited for, in a domain of its own whose one capability is
         # the one the resize asks for.
         here = Path(__file__).parent
         supported = json.loads((Path(make_image.__file__).parents[2] / "android-versions.json").read_text())
@@ -397,7 +305,7 @@ class ImageLayoutTests(unittest.TestCase):
         self.assertIn("on post-fs-data\n    start dsa_data_fill\n", rc)
         helper = rc[rc.index("service dsa_data_fill"):]
         helper = [line.strip() for line in helper[:helper.index("\n\n")].splitlines()]
-        for option in ["service dsa_data_fill /vendor/bin/dsa-channeld --data-fill ${ro.boot.dsa.data_space:-}",
+        for option in ["service dsa_data_fill /vendor/bin/dsa-channeld --data-fill",
                        "user root", "capabilities SYS_RESOURCE", "seclabel u:r:dsa_data_fill:s0", "oneshot",
                        "disabled"]:
             self.assertIn(option, helper)
@@ -436,7 +344,7 @@ class ImageLayoutTests(unittest.TestCase):
         # mounts it (HOSTED_DATA_LOWER in make-image.py).
         self.assertIn('pub const HOSTED_DATA_FOLDER: &str = "/mnt/vendor/dsa-data/vendor";', source)
         main = (here.parent / "channeld" / "src" / "main.rs").read_text()
-        self.assertIn("data_fill::run(&numbers, &mut SystemData, &say_line)", main)
+        self.assertIn("data_fill::run(&mut SystemData, &say_line)", main)
         # /data's entry keeps minixdf, so statfs gives every block of the file system.
         fstab = Path(__file__).with_name("fstab.dsa").read_text()
         data = next(line.split() for line in fstab.splitlines() if " /data " in line and not line.startswith("#"))
@@ -536,13 +444,6 @@ class ImageLayoutTests(unittest.TestCase):
             ("sysfs_devices_block", "dir", "read"),
             ("sysfs_loop", "dir"),
             ("sysfs_loop", "file"),
-        ],
-        # /data's ext4 folder, named after its block device: the files for the host's space the
-        # boot's step reads and writes (data_disk.rs).
-        "/sys/fs/ext4": [
-            ("dsa_sysfs_ext4", "dir"),
-            ("dsa_sysfs_ext4", "file"),
-            ("dsa_sysfs_ext4", "file", "write"),
         ],
         # The kernel's su guard on securityfs, which only the elevation helper writes.
         "/sys/kernel/security/dsa_su/control": [
@@ -705,8 +606,6 @@ class ImageLayoutTests(unittest.TestCase):
         "/data/media/0": ["system_data_root_file", "media_userdir_file", "media_rw_data_file"],
         "/data/vendor/dsa/arm-translation": ["system_data_root_file", "vendor_data_file"],
         "/data/vendor/dsa/gapps": ["system_data_root_file", "vendor_data_file"],
-        # /data's space: the reserve file an older build left.
-        "/data/vendor/dsa/disk": ["system_data_root_file", "vendor_data_file"],
         # The package manager's list, where root elevation finds each named app's uid.
         "/data/system/packages.list": ["system_data_root_file", "system_data_file"],
         # The user's adb key as init put it in place, which the daemon reads back.

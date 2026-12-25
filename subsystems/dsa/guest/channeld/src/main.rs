@@ -6,9 +6,8 @@
 //!     dsa-channeld --memory-report
 //!     dsa-channeld --page-cache-files
 //!     dsa-channeld --data-itable
-//!     dsa-channeld --data-template <host numbers>
-//!     dsa-channeld --data-space <host numbers>
-//!     dsa-channeld --data-fill <host numbers>
+//!     dsa-channeld --data-template
+//!     dsa-channeld --data-fill
 //!
 //! It reads the boot's secret from the kernel's bootconfig, connects to the host through the
 //! kernel's device for it, and keeps the connection, connecting again whenever it is lost. While
@@ -24,11 +23,9 @@
 //! exits. With `--data-itable` (as root, before `/data` is mounted) it only gives back the
 //! zeroed, unused part of `/data`'s inode tables (`ext4_groups`) and exits. With
 //! `--data-template` (as root, before `/data` is mounted) it only lays the small ext4 the image
-//! carries on a wiped `/data` partition, when the host gave its numbers for `/data`
-//! (`data_template`), and exits. With `--data-space` (at `post-fs-data`) it only hands the
-//! host's numbers for `/data` to its ext4 (`data_disk::data_space`) and exits.
+//! carries on a wiped `/data` partition (`data_template`), and exits.
 //! With `--data-fill` (as root, after `/data` is mounted) it only grows `/data`'s file system to
-//! its partition when the host gave no numbers for `/data` (`data_fill`), and exits.
+//! its partition (`data_fill`), and exits.
 //! Messages go to standard error, which init sends to the kernel log.
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -750,9 +747,7 @@ mod daemon {
             use dsa_guest_channeld::data_template;
             use dsa_guest_channeld::ext4_groups::system::{Device, USERDATA};
             // Runs before /data is mounted (dsa-channeld.rc); the open fails while it is.
-            let numbers = std::env::args().nth(2).unwrap_or_default();
             return data_template::run(
-                &numbers,
                 || std::fs::File::open(data_template::TEMPLATE),
                 || Device::open_unmounted(USERDATA),
                 &say_line,
@@ -761,15 +756,7 @@ mod daemon {
         if std::env::args().nth(1).as_deref() == Some(dsa_guest_channeld::data_fill::MODE) {
             use dsa_guest_channeld::data_fill::{self, system::SystemData};
             // Runs after /data is mounted (dsa-channeld.rc).
-            let numbers = std::env::args().nth(2).unwrap_or_default();
-            return data_fill::run(&numbers, &mut SystemData, &say_line);
-        }
-        if std::env::args().nth(1).as_deref()
-            == Some(dsa_guest_channeld::data_disk::DATA_SPACE_MODE)
-        {
-            use dsa_guest_channeld::data_disk::{self, system::SystemVolume};
-            let numbers = std::env::args().nth(2).unwrap_or_default();
-            return data_disk::data_space(&mut SystemVolume::of_system(), &numbers, &say_line);
+            return data_fill::run(&mut SystemData, &say_line);
         }
         if std::env::args().nth(1).as_deref() == Some("--memory-report") {
             return dsa_guest_channeld::memory_report::run(&say_line);
