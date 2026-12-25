@@ -10,7 +10,7 @@
 //! makes none with fewer capabilities itself. Windows starts a program with it for the kernel's
 //! process without a privilege, since both tokens were made from the same one.
 
-use super::{wide, Capability, Container};
+use super::{capabilities, wide, Capability, Container, OF_ITS_GUESTS};
 use dsx_base::user::{text_of_sid, OwnedHandle};
 use std::ffi::c_void;
 use std::io::{Error, Result};
@@ -37,17 +37,27 @@ use windows_sys::Win32::System::Threading::{
 /// processes. In a guest process, which inherits the variable and not the handle, it means nothing.
 const TOKEN: &str = "DSX_GUESTS_TOKEN";
 
-/// How many of [`super::CAPABILITIES`], from the first, a guest process has: those for its
-/// compartment and for its connections.
-pub(super) const CAPABILITIES: usize = 4;
-
-/// The capability that only the kernel's process of the container `container` has, which is named
-/// after the container, so that no other container's has it.
-pub(super) fn capability(container: PSID) -> Result<Capability> {
-    // SAFETY: the caller's own identifier.
-    named(&unsafe { text_of_sid(container) }?)
+/// What a container of a guest's kernel has beside what its programs may use.
+pub(super) struct Kernel {
+    /// The capability that only the kernel's process has.
+    pub(super) own: Capability,
+    /// Those that the guest processes have.
+    pub(super) guests: Vec<Capability>,
 }
 
+impl Kernel {
+    /// That of the container `container`.
+    pub(super) fn of(container: PSID) -> Result<Self> {
+        Ok(Self {
+            // SAFETY: the caller's own identifier.
+            own: named(&unsafe { text_of_sid(container) }?)?,
+            guests: capabilities(&OF_ITS_GUESTS)?,
+        })
+    }
+}
+
+/// The capability of the kernel's process of the container `container`, which is named after the
+/// container, so that no other container's has it.
 fn named(container: &str) -> Result<Capability> {
     Capability::named(&format!("dsxKernel.{container}"))
 }
@@ -194,18 +204,16 @@ fn token_of(process: HANDLE, access: u32) -> Result<OwnedHandle> {
 impl Container {
     /// The token that the kernel's process starts guest processes with, which a new process may
     /// inherit.
-    pub(super) fn for_guests(&self) -> Result<OwnedHandle> {
-        let token = self.made(CAPABILITIES)?;
+    pub(super) fn for_guests(&self, kernel: &Kernel) -> Result<OwnedHandle> {
+        let token = self.made(self.of_guests())?;
         // Another guest process may wait for what one makes and change nothing of it, its threads
-        // among it.
+        // among it. The kernel's process has a thread that holds one of the kernel's locks run.
         by_default(
             token.0,
-            &[entry(
-                self.this,
-                GENERIC_EXECUTE,
-                SET_ACCESS,
-                NO_INHERITANCE,
-            )],
+            &[
+                entry(self.this, GENERIC_EXECUTE, SET_ACCESS, NO_INHERITANCE),
+                entry(kernel.own.0, GENERIC_ALL, SET_ACCESS, NO_INHERITANCE),
+            ],
         )?;
         let mut given = null_mut();
         // SAFETY: an open token of this process, and the copy is owned by what is returned.
@@ -220,10 +228,15 @@ impl Container {
         }
     }
 
-    /// Closes the kernel's process, which runs nothing yet, its first `thread` and what it will
-    /// make to the container's other programs. They are open to its own capability instead.
-    pub(super) fn close_to_guests(&self, process: HANDLE, thread: HANDLE) -> Result<()> {
-        let kernel = self.kernel().0;
+    /// Closes `process`, which runs nothing yet, its first `thread` and what it will make to the
+    /// container's other programs. They are open to the capability of `kernel` instead.
+    pub(super) fn close_to_guests(
+        &self,
+        kernel: &Kernel,
+        process: HANDLE,
+        thread: HANDLE,
+    ) -> Result<()> {
+        let kernel = kernel.own.0;
         let instead = |rights| {
             [
                 entry(self.this, 0, REVOKE_ACCESS, NO_INHERITANCE),
@@ -290,8 +303,8 @@ mod tests {
     use super::super::open;
     use super::*;
     use std::io::Write;
-    use std::os::windows::io::FromRawHandle;
-    use std::path::Path;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle};
+    use std::path::{Path, PathBuf};
     use windows_sys::Win32::Security::{
         EqualSid, TokenAppContainerSid, TokenCapabilities, GENERIC_MAPPING, PSECURITY_DESCRIPTOR,
         SID_AND_ATTRIBUTES, TOKEN_APPCONTAINER_INFORMATION, TOKEN_GROUPS,
@@ -299,8 +312,16 @@ mod tests {
     use windows_sys::Win32::Storage::FileSystem::{FILE_GENERIC_READ, FILE_GENERIC_WRITE};
     use windows_sys::Win32::System::Pipes::CreatePipe;
     use windows_sys::Win32::System::Threading::{
-        PROCESS_DUP_HANDLE, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ,
+        CreateProcessAsUserW, TerminateProcess, CREATE_SUSPENDED, DETACHED_PROCESS,
+        PROCESS_CREATE_PROCESS, PROCESS_DUP_HANDLE, PROCESS_INFORMATION,
+        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ, STARTUPINFOW, THREAD_QUERY_INFORMATION,
+        THREAD_SET_INFORMATION, THREAD_SUSPEND_RESUME,
     };
+
+    /// A program of the system's that reads its input to the end.
+    fn reader() -> PathBuf {
+        Path::new(&std::env::var_os("SystemRoot").unwrap()).join(r"System32\sort.exe")
+    }
 
     /// A container that is gone when the test ends, also when it fails.
     struct Made(String, Container);
@@ -314,8 +335,48 @@ mod tests {
 
         /// The tokens of the kernel's process and of a guest process, to ask with.
         fn asking(&self) -> [OwnedHandle; 2] {
-            let all = self.1.granted.len();
-            [all, CAPABILITIES].map(|count| open::to_ask(&self.1.made(count).unwrap()).unwrap())
+            [self.1.own(), self.1.of_guests()]
+                .map(|granted| open::to_ask(&self.1.made(granted).unwrap()).unwrap())
+        }
+
+        fn for_guests(&self) -> OwnedHandle {
+            self.1.for_guests(self.1.kernel.as_ref().unwrap()).unwrap()
+        }
+
+        /// Whether the kernel's process and a guest process may open the process or thread `object`
+        /// with each of `rights`.
+        fn may<const COUNT: usize>(
+            &self,
+            object: HANDLE,
+            rights: [u32; COUNT],
+        ) -> [[bool; 2]; COUNT] {
+            let asking = self.asking();
+            let mut descriptor: PSECURITY_DESCRIPTOR = null_mut();
+            // SAFETY: an open handle, and a place of this test's.
+            let read = unsafe {
+                GetSecurityInfo(
+                    object,
+                    SE_KERNEL_OBJECT,
+                    open::ASKED,
+                    null_mut(),
+                    null_mut(),
+                    null_mut(),
+                    null_mut(),
+                    &mut descriptor,
+                )
+            };
+            assert_eq!(read, ERROR_SUCCESS);
+            // Only rights of its own are asked for, so nothing generic is looked up.
+            let none = GENERIC_MAPPING::default();
+            // SAFETY: the descriptor read above, freed once after its last use.
+            unsafe {
+                let may = rights.map(|right| {
+                    (asking.each_ref())
+                        .map(|token| open::allows(token, descriptor, right, &none).unwrap())
+                });
+                LocalFree(descriptor);
+                may
+            }
         }
     }
 
@@ -328,7 +389,7 @@ mod tests {
     #[test]
     fn x_fr2_a_guest_process_has_the_capabilities_it_uses_and_no_other() {
         let made = Made::new("few");
-        let token = made.1.for_guests().unwrap();
+        let token = made.for_guests();
         let mut told = [0usize; 256];
         let mut length = 0;
         let mut ask = |what| {
@@ -354,8 +415,15 @@ mod tests {
                 (&raw const (*groups).Groups).cast::<SID_AND_ATTRIBUTES>(),
                 (*groups).GroupCount as usize,
             );
-            assert_eq!(has.len(), CAPABILITIES);
-            for wanted in &made.1.granted[..CAPABILITIES] {
+            let uses = [
+                "hypervisorPlatform",
+                "internetClient",
+                "internetClientServer",
+                "privateNetworkClientServer",
+            ];
+            assert_eq!(has.len(), uses.len());
+            for name in uses {
+                let wanted = Capability::named(name).unwrap();
                 assert!(has.iter().any(|one| EqualSid(one.Sid, wanted.0) != 0));
             }
         }
@@ -391,8 +459,6 @@ mod tests {
     #[test]
     fn x_fr2_the_kernels_process_is_closed_to_its_guest_processes() {
         let made = Made::new("process");
-        let [kernel, guests] = made.asking();
-        let reader = Path::new(&std::env::var_os("SystemRoot").unwrap()).join(r"System32\sort.exe");
         let (mut read, mut write) = (null_mut(), null_mut());
         // SAFETY: both ends are made for this test, which owns them.
         let (input, mut kept) = unsafe {
@@ -406,40 +472,100 @@ mod tests {
         // It reads its input to the end, which is not there yet.
         let started = made
             .1
-            .start(&reader, &[], Some((&input, &nowhere)))
+            .start(&reader(), &[], Some((&input, &nowhere)))
             .unwrap();
-        let mut descriptor: PSECURITY_DESCRIPTOR = null_mut();
-        // SAFETY: an open process, and a place of this test's.
-        let read = unsafe {
-            GetSecurityInfo(
-                started.handle(),
-                SE_KERNEL_OBJECT,
-                open::ASKED,
-                null_mut(),
-                null_mut(),
-                null_mut(),
-                null_mut(),
-                &mut descriptor,
-            )
-        };
-        assert_eq!(read, ERROR_SUCCESS);
-        // Only rights of its own are asked for, so nothing generic is looked up.
-        let none = GENERIC_MAPPING::default();
-        // SAFETY: the descriptor read above, freed once after its last use.
-        unsafe {
-            for right in [
-                PROCESS_QUERY_LIMITED_INFORMATION,
-                PROCESS_VM_READ,
-                PROCESS_DUP_HANDLE,
-            ] {
-                assert!(open::allows(&kernel, descriptor, right, &none).unwrap());
-                assert!(!open::allows(&guests, descriptor, right, &none).unwrap());
-            }
-            LocalFree(descriptor);
-        }
+        let rights = [
+            PROCESS_QUERY_LIMITED_INFORMATION,
+            PROCESS_VM_READ,
+            PROCESS_DUP_HANDLE,
+        ];
+        assert_eq!(made.may(started.handle(), rights), [[true, false]; 3]);
         let _ = kept.write_all(b"a\r\n");
         drop((input, kept));
         assert_eq!(started.wait().unwrap(), 0);
+    }
+
+    /// The capabilities in the token `token`.
+    fn count(token: &OwnedHandle) -> u32 {
+        let mut told = [0usize; 256];
+        let mut length = 0;
+        // SAFETY: room of the size given, aligned for what is asked.
+        unsafe {
+            let room = size_of_val(&told) as u32;
+            let into = told.as_mut_ptr().cast();
+            let done = GetTokenInformation(token.0, TokenCapabilities, into, room, &mut length);
+            assert_ne!(done, 0, "{}", Error::last_os_error());
+            (*told.as_ptr().cast::<TOKEN_GROUPS>()).GroupCount
+        }
+    }
+
+    #[test]
+    fn x_fr2_the_process_above_guest_processes_is_closed_to_them_and_has_no_more_than_they() {
+        let made = Made::new("above");
+        let (mut above, _input) = made.1.start_loose(&reader(), None).unwrap();
+        let process: HANDLE = above.as_raw_handle().cast();
+        let rights = [PROCESS_CREATE_PROCESS, PROCESS_DUP_HANDLE];
+        let may = made.may(process, rights);
+        let has = count(&token_of(process, TOKEN_QUERY).unwrap());
+        above.kill().unwrap();
+        above.wait().unwrap();
+        assert_eq!(may, [[true, false]; 2]);
+        assert_eq!(has, count(&made.for_guests()));
+    }
+
+    /// One that holds a lock of the kernel's, and that Windows does not run, is what others wait for.
+    #[test]
+    fn x_fr33_the_kernels_process_may_have_a_thread_of_a_guest_process_run_and_no_other_may() {
+        let made = Made::new("thread");
+        let token = made.for_guests();
+        let program = wide(reader().as_os_str());
+        let start = STARTUPINFOW {
+            cb: size_of::<STARTUPINFOW>() as u32,
+            ..Default::default()
+        };
+        let mut started = PROCESS_INFORMATION::default();
+        // SAFETY: the path ends with a zero, and both handles made are this test's.
+        let (process, thread) = unsafe {
+            let done = CreateProcessAsUserW(
+                token.0,
+                program.as_ptr(),
+                null_mut(),
+                null(),
+                null(),
+                0,
+                CREATE_SUSPENDED | DETACHED_PROCESS,
+                null(),
+                null(),
+                &start,
+                &mut started,
+            );
+            assert_ne!(done, 0, "{}", Error::last_os_error());
+            (OwnedHandle(started.hProcess), OwnedHandle(started.hThread))
+        };
+        let rights = THREAD_SUSPEND_RESUME | THREAD_SET_INFORMATION | THREAD_QUERY_INFORMATION;
+        let may = made.may(thread.0, [rights]);
+        // SAFETY: the process is this test's own, and has run nothing.
+        unsafe { TerminateProcess(process.0, 1) };
+        assert_eq!(may, [[true, false]]);
+    }
+
+    #[test]
+    fn x_fr2_a_container_without_a_kernel_is_as_open_to_each_program_as_it_was() {
+        let name = format!("dsx.test.no-kernel.{}", std::process::id());
+        let made = Made(name.clone(), Container::open_with(&name, &[]).unwrap());
+        let token = open::to_ask(&made.1.made(made.1.own()).unwrap()).unwrap();
+        let folder = std::env::temp_dir().join(&name);
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("file"), "file").unwrap();
+        made.1.admit(&folder, super::super::Right::Write).unwrap();
+        let writes = FILE_GENERIC_READ | FILE_GENERIC_WRITE;
+        let may = || open::may(&token, &folder.join("file"), writes).unwrap();
+        let admitted = may();
+        made.1.admit(&folder, super::super::Right::None).unwrap();
+        let dismissed = !may();
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert!(admitted && dismissed);
+        assert_eq!(count(&token), 0);
     }
 
     #[test]

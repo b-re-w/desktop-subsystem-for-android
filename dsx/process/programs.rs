@@ -34,6 +34,12 @@ impl Kernel<'_> {
 /// The kernel's process, as `program` names it. It ends the process, with all of the code that
 /// the host keeps.
 pub fn kernel(program: &Kernel<'_>) -> ! {
+    kernel_with(program, "")
+}
+
+/// [`kernel`], which adds `test_words` to the kernel's command line when it was made to be tested
+/// (the feature `settle-dump`), and to no other: what has the guest say how far its start is.
+pub fn kernel_with(program: &Kernel<'_>, test_words: &str) -> ! {
     #[cfg(any(
         all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
         all(
@@ -42,7 +48,7 @@ pub fn kernel(program: &Kernel<'_>) -> ! {
         ),
         all(target_os = "macos", target_arch = "aarch64")
     ))]
-    crate::ended::end(crate::kernel_main::run(program));
+    crate::ended::end(crate::kernel_main::run(program, test_words));
     #[cfg(not(any(
         all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
         all(
@@ -52,9 +58,9 @@ pub fn kernel(program: &Kernel<'_>) -> ! {
         all(target_os = "macos", target_arch = "aarch64")
     )))]
     {
-        let _ = program;
+        let _ = (program, test_words);
         eprintln!("this host has no compartments to run a guest's processes in yet");
-        std::process::exit(2)
+        std::process::exit(crate::exit_code::NOT_RUN.into())
     }
 }
 
@@ -72,7 +78,12 @@ pub fn guest() -> i32 {
         ),
         all(target_os = "macos", target_arch = "aarch64")
     ))]
-    return crate::guest::main(std::io::stdin().lock());
+    {
+        // Not `std::io::stdin`: it keeps 8 KiB for as long as the process runs, and all that ever
+        // comes is one line.
+        let input = crate::input::standard();
+        crate::guest::main(std::io::BufReader::with_capacity(512, &*input))
+    }
     #[cfg(not(any(
         all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
         all(

@@ -28,16 +28,19 @@
 #include <linux/uaccess.h>
 
 #include <asm/archrandom.h>
+#include <asm/door.h>
 #include <asm/host.h>
 #include <asm/pgtable.h>
 #include <asm/records.h>
 #include <asm/sections.h>
 #include <asm/setup.h>
+#include <asm/shown.h>
 
 const struct hosted_host *hosted_host;
 
 unsigned long hosted_memory_base;
 unsigned long hosted_vmemmap_start;
+unsigned long hosted_vmemmap_end;
 unsigned long hosted_vmalloc_start;
 unsigned long hosted_vmalloc_end;
 unsigned long hosted_user_start;
@@ -185,6 +188,14 @@ void __init setup_arch(char **command_line)
 	 */
 	memblock_reserve(0, PAGE_ALIGN((unsigned long)_end - hosted_memory_base));
 
+	/* So are the words of waiting interrupts, in pages that the host took for nothing else. */
+	memblock_reserve((unsigned long)hosted_host->pending - hosted_memory_base,
+			 PAGE_ALIGN(hosted_host->processors * sizeof(*hosted_host->pending)));
+	if (hosted_host->timer_asks)
+		memblock_reserve((unsigned long)hosted_host->timer_asks - hosted_memory_base,
+				 PAGE_ALIGN((HOSTED_ASKS_FIRST + hosted_host->processors) *
+					    sizeof(*hosted_host->timer_asks)));
+
 	/* The guest's first files are in memory as well, until the kernel has unpacked them. */
 	phys_initrd_start = hosted_host->first_files;
 	phys_initrd_size = hosted_host->first_files_size;
@@ -231,6 +242,8 @@ void __init setup_arch(char **command_line)
 	if (hosted_records_start(max_pfn))
 		panic("hosted: the host has no room for the records of the kernel's pages");
 	sparse_init();
+	if (hosted_shown_start())
+		panic("hosted: no memory for the tables of the kernel's own mappings\n");
 
 	/* One zone: no device here needs its memory below some address. */
 	max_zone_pfn[ZONE_NORMAL] = max_low_pfn;
@@ -264,15 +277,23 @@ asmlinkage __visible void __init hosted_begin(const struct hosted_host *host)
 		"hosted: the kernel's memory does not begin at a multiple of its largest block\n";
 
 	hosted_host = host;
+	hosted_inside_begins(host);
 	hosted_clock_begins();
 	hosted_memory_base = host->memory_base;
 	hosted_vmemmap_start = host->vmalloc_start;
 	/* Records for all of physical memory and for the pages of files that follow it. */
-	hosted_vmalloc_start = host->vmalloc_start +
-			       ALIGN(PHYS_PFN(ALIGN(host->memory_size + host->file_room,
-						    1UL << SECTION_SIZE_BITS)) *
-				     sizeof(struct page), PMD_SIZE);
-	hosted_vmalloc_end = host->vmalloc_end;
+	hosted_vmemmap_end = host->vmalloc_start +
+			     ALIGN(PHYS_PFN(ALIGN(host->memory_size + host->file_room,
+						  1UL << SECTION_SIZE_BITS)) *
+				   sizeof(struct page), PMD_SIZE);
+	/*
+	 * The compartments share the tables of whole GiB (mm/shown_x86_64.c). What is before and behind
+	 * them there, the records and the host's tables, each has by its own.
+	 */
+	hosted_vmalloc_start = hosted_host->inside ? ALIGN(hosted_vmemmap_end, PUD_SIZE) :
+						     hosted_vmemmap_end;
+	hosted_vmalloc_end = hosted_host->inside ? ALIGN_DOWN(host->vmalloc_end, PUD_SIZE) :
+						   host->vmalloc_end;
 	hosted_irq_pending = host->pending;
 	hosted_user_start = host->user_start;
 	hosted_user_end = host->user_end;
@@ -283,7 +304,10 @@ asmlinkage __visible void __init hosted_begin(const struct hosted_host *host)
 	/* A host that does not read the note must not get as far as a disk. */
 	if (!IS_ALIGNED(host->memory_base, HOSTED_BLOCK)) {
 		host->print(astray, sizeof(astray) - 1);
-		host->halt(1);
+		/* The kernel that tests its memory shows what goes wrong there (mm/folio_test.c). */
+		if (!IS_ENABLED(CONFIG_HOSTED_TEST_MEMORY) ||
+		    !strstr(host->command_line, "hosted_folio.astray"))
+			host->halt(1);
 	}
 
 	host->fault_continue((unsigned long)hosted_try_begin, (unsigned long)hosted_try_end,

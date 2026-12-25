@@ -8,7 +8,7 @@
 //! open ([`signer`]). Nothing else crosses: the token for one connection to one proxy, which says
 //! nothing that the proxy may not hear.
 
-use crate::beside::{self, Beside};
+use crate::beside::{self, Beside, Whose};
 use crate::contain::Container;
 use std::io::Result;
 use std::sync::Arc;
@@ -33,7 +33,7 @@ impl Signing {
             let _ = dsx_proxy::sign::serve(pipe, &dsx_proxy::sign::User);
         });
         Ok(Self {
-            _beside: Beside::start(container, SERVICE, false, STACK, serve)?,
+            _beside: Beside::start(container, SERVICE, Whose::Guests, STACK, serve)?,
         })
     }
 }

@@ -40,11 +40,11 @@ use dsa_host_core::update::service::{
     Updates, UpdatingAndroid,
 };
 use dsa_host_core::update::store::ImageStore;
+use dsa_host_core::update::web;
 use dsa_host_core::window_manager::{WindowManagerHost, WindowManagerKeeper};
 use dsa_host_unix::socket::UnixLocalListener;
 use dsa_transport::{Listener, Stop};
 
-use crate::fetch::CurlFetch;
 use crate::host_config::{MacHostConfig, UserFolders};
 use crate::host_memory::MacHostMemory;
 
@@ -274,7 +274,7 @@ fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, S
         )
     };
     if let Some(updates) = &shared.updates {
-        images.follow(&updates.store);
+        images.keep_only_copies(&updates.store);
     }
     let next_boot = dsa_host_core::kernel_boot::HostedBoot {
         id: name.to_string(),
@@ -458,7 +458,9 @@ fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, S
     if let Err(error) = std::thread::Builder::new()
         .name("dsa-guest-power".into())
         .spawn(move || {
-            dsa_host_core::power_hints::follow(hints, &user_name, |wanted| orders.perform(wanted))
+            dsa_host_core::power_hints::follow(hints, &user_name, |wanted| {
+                orders.work(wanted.into())
+            })
         })
     {
         eprintln!("{name}: power: cannot follow Android's power hints: {error}");
@@ -651,7 +653,7 @@ pub fn serve(
         let stop = stop_signal.clone();
         if let Err(why) = thread::Builder::new()
             .name("dsa-updates".into())
-            .spawn(move || run_update_checks(check, &CurlFetch, &stop))
+            .spawn(move || run_update_checks(check, &web(crate::VERSION), &stop))
         {
             eprintln!("{build}: starting the update check failed: {why}");
         }
@@ -741,11 +743,7 @@ pub fn serve(
             let logs = dsa_host_core::console_log::diagnostic_files(&console_log);
             (logs.into_iter())
                 .chain([("host/dsa-hostd.log", logs_user.agent_log())])
-                .map(|(name, path)| HostFile {
-                    name: name.into(),
-                    path,
-                    only_user: None,
-                })
+                .map(|(name, path)| HostFile::open(name, &path, None))
                 // What is kept of the boots that ended, and macOS' own reports of the programs
                 // that ended wrongly.
                 .chain(dsa_host_unix::kernel_process::records(&console_log, None).files())
@@ -793,7 +791,7 @@ pub fn serve(
     // Google Play, for a user who asks: downloaded from LiteGapps and made ready in the
     // user's own folder.
     service = service.with_gapps(dsa_host_core::gapps::Source::new(
-        Arc::new(CurlFetch),
+        Arc::new(web(crate::VERSION)),
         config.settings_dir(&user).with_file_name("gapps"),
     ));
     // The user's add-ons, on the add-on disk in their folder. This agent serves its own user

@@ -14,13 +14,17 @@
 #define THREAD_SIZE		(PAGE_SIZE << THREAD_SIZE_ORDER)
 
 /*
- * The words below a stack's end: the task it is for, whether interrupts are taken, and the
- * processor the task runs on. A new stack's first frame is below them.
+ * The words below a stack's end: the task it is for, whether interrupts are taken, the processor
+ * the task runs on, how often it waited awake (asm/vdso/processor.h), and where the code last noted
+ * what whoever finishes its work needs (dsx/kernel/kept). A new stack's first frame is below them,
+ * at a multiple of 16.
  */
 #define HOSTED_STACK_TASK	1
 #define HOSTED_STACK_IRQS_ON	2
 #define HOSTED_STACK_CPU	3
-#define HOSTED_STACK_WORDS	4
+#define HOSTED_STACK_RELAXES	4
+#define HOSTED_STACK_NOTE	5
+#define HOSTED_STACK_WORDS	6
 
 #ifndef __ASSEMBLY__
 

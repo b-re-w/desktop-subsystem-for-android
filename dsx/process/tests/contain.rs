@@ -181,7 +181,7 @@ fn inside() {
     let pool = Arc::new(Pool::create(16 * PAGE).unwrap());
     pool.commit(0, 3 * PAGE).unwrap();
     pool.write(text, &code).unwrap();
-    let guest = Guest::start(Path::new(HOST), &pool, 0, 2, &Asked::default()).unwrap();
+    let guest = Guest::start(Path::new(HOST), &pool, 0, 2, [0; 9], &Asked::default()).unwrap();
     // The run outside looks at both, and ends this one's input then.
     let (own, its) = (std::process::id(), guest.host_id());
     let mut said = std::io::stdout();

@@ -2,7 +2,9 @@
 //! `dsa-process` as the shared core links the program of a guest process
 //! (link_guest_program.rs).
 
-use dsa_exe_resources::{embed, names};
+use dsa_exe_resources::{
+    build_version, embed, embed_with, mui, names, PROCESS_BY_APP, PROCESS_KEPT,
+};
 
 const ICON: &str = "../platform/windows/installer/setup-ui/assets/logo.ico";
 
@@ -17,10 +19,18 @@ fn main() {
         Some(&names::KERNEL_NAMES),
         ICON,
     );
-    embed(
+    // The processes of an app run from a name of their own for this file, and show the name and the
+    // icon in a file of resources beside it.
+    embed_with(
         "dsa-process",
         names::PROCESS,
         Some(&names::PROCESS_NAMES),
         ICON,
+        vec![mui::program_config(
+            "dsa-process",
+            &build_version(),
+            &PROCESS_BY_APP,
+            &PROCESS_KEPT,
+        )],
     );
 }

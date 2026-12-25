@@ -72,6 +72,17 @@ pub(crate) fn set_debug_pairs(thread: &Thread, pairs: &[u64; 64]) -> bool {
     thread.set_debug_pairs(pairs).unwrap_or(false)
 }
 
+/// Whether the kernel reads all of the thread's registers for `request`, and not a call's alone:
+/// `clone`, `clone3`, `rt_sigreturn` and `sigaltstack`.
+pub(crate) fn wanted_whole(request: &Request) -> bool {
+    const CALLS: [u64; 4] = [220, 435, 139, 132];
+    matches!(request, Request::Syscall(call) if CALLS.contains(&call.number))
+}
+
+/// The processor says nothing beside its counter that would have to be found out.
+#[cfg(windows)]
+pub(crate) fn look_at_clock(_thread: &Thread, _request: &Request) {}
+
 /// What the thread tells the kernel for why it left its compartment. An error when the
 /// hypervisor cannot run the thread any more.
 pub(crate) fn request(thread: &Thread, exit: Exit) -> Result<Request, Box<dyn std::error::Error>> {

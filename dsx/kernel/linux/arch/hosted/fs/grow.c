@@ -127,6 +127,22 @@ bool hosted_ext4_having(struct inode *inode, loff_t *at, loff_t end, loff_t *pas
 	return blocks_find(inode, at, end, past, true);
 }
 
+int hosted_ext4_lengthen(struct inode *inode, loff_t size)
+{
+	handle_t *handle = ext4_journal_start(inode, EXT4_HT_INODE, 3);
+	int error, second;
+
+	if (IS_ERR(handle))
+		return PTR_ERR(handle);
+	down_write(&EXT4_I(inode)->i_data_sem);
+	i_size_write(inode, size);
+	EXT4_I(inode)->i_disksize = size;
+	up_write(&EXT4_I(inode)->i_data_sem);
+	error = ext4_mark_inode_dirty(handle, inode);
+	second = ext4_journal_stop(handle);
+	return error ?: second;
+}
+
 int hosted_ext4_commit(struct super_block *sb)
 {
 	/* Without a journal there is no order in which its disk gets anything. */

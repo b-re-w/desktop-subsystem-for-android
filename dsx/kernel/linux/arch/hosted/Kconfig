@@ -24,6 +24,9 @@ config HOSTED
 	# Where a program's memory goes is x86-64's own rule there (mm/places_x86_64.c).
 	select ARCH_HAS_ELF_RANDOMIZE
 	select ARCH_HAS_PTE_SPECIAL
+	# A string is asked of the host once a page, not once a word (mm/uaccess.c).
+	select ARCH_HAS_STRNCPY_FROM_USER
+	select ARCH_HAS_STRNLEN_USER
 	select ARCH_HAS_VDSO_TIME_DATA
 	select ARCH_STACKWALK
 	select ARCH_USES_PG_ARCH_2 if HOSTED_ARM64
@@ -130,11 +133,28 @@ config PGTABLE_LEVELS
 
 config SMP
 	bool "More than one processor"
-	select ARCH_USE_QUEUED_RWLOCKS
+	select ARCH_USE_QUEUED_RWLOCKS if !HOSTED_LOCK_WAIT
 	select GENERIC_SMP_IDLE_THREAD
 	help
 	  Each processor of the kernel is one thread of the host process, so the kernel can run
 	  as many tasks at once as the host has processors.
+
+config HOSTED_LOCK_WAIT
+	bool "Sleep on the host while a lock is another processor's"
+	depends on SMP
+	help
+	  For a kernel whose code runs in the processes of its programs, where the host may keep the
+	  holder of a lock from running. A lock says which processor has it. Who waits for it has the
+	  host run that processor and sleeps until the lock is let go of. Without it a waiter spins,
+	  as on a machine whose processors always run.
+
+config HOSTED_TEST_LOCK_WAIT
+	bool "Test the locks whose waiters sleep"
+	depends on HOSTED_LOCK_WAIT
+	help
+	  Checks, once as the kernel starts, that a lock keeps all but one out, that nobody waits for
+	  one for ever, and says what a lock costs that nobody else wants, beside the generic one.
+	  For a kernel that is made to be tested.
 
 config NR_CPUS
 	int "The most processors the kernel runs"
@@ -214,6 +234,15 @@ config HOSTED_PROCESS_STATES
 	  changes, and gives the process's host process the priority that goes with it. Leave it
 	  out for a guest that writes oom_score_adj for other reasons.
 
+config HOSTED_PROGRAM_NAMES
+	bool "Let the guest say by which names the host is to run processes"
+	depends on SECURITYFS
+	help
+	  A file of securityfs, dsx_program/child, in which root names the next process it makes. The
+	  host is told the name before it starts a process of its own for that one, and may have a
+	  program of that name, which its user then sees. For a guest that knows what its processes
+	  are to its user, as Android does of its apps.
+
 config HOSTED_LAST_LINES
 	bool "Keep the programs' last lines past the kernel's end, for the next boot"
 	depends on PSTORE=y && PSTORE_PMSG
@@ -231,14 +260,17 @@ config HOSTED_TEST_BPF
 	  kernel that is made to be tested.
 
 config HOSTED_TEST_MEMORY
-	bool "Test that the records of free memory go back to the host"
-	depends on PAGE_REPORTING
+	bool "Test the kernel's memory as it starts"
+	depends on PAGE_REPORTING && BUFFER_HEAD
 	help
 	  Checks, once as the kernel starts, that it has all its memory from the start, that
-	  the records of a free block go back to the host, and that an allocation which needs the
+	  the records of a free block go back to the host, that each block of a disk read into a
+	  folio of any size is in the page it belongs to, and that an allocation which needs the
 	  free blocks the host is being told of waits for them and gets them. Has the host refuse
 	  memory, and checks that no refused page leaves the allocator and that the program which
-	  is needed least is ended when nothing else helps. For a kernel that is made to be tested.
+	  is needed least is ended when nothing else helps. A kernel with this can be told to start
+	  in memory that begins at a wrong place (hosted_folio.astray), where the read into a folio
+	  has to fail. For a kernel that is made to be tested.
 
 config HOSTED_TEST_PRESSURE
 	bool "Let a program wait as for memory"
@@ -247,6 +279,23 @@ config HOSTED_TEST_PRESSURE
 	  Who writes to /proc/hosted_stall waits a second, counted as a wait for memory, so that a
 	  test program can check what the kernel says of its pressure. For a kernel that is made to
 	  be tested.
+
+config HOSTED_TEST_BYTES
+	bool "Test how the kernel copies and clears bytes"
+	help
+	  Checks, once as the kernel starts, that memcpy(), memmove() and memset() of the
+	  processor do what a loop does, whatever the length and wherever the bytes are. For a
+	  kernel that is made to be tested.
+
+config HOSTED_TEST_SPENT
+	bool "Count where the time of system calls goes"
+	select SCHED_INFO
+	help
+	  For each system call, how long its tasks ran, waited for a processor and slept, and how often
+	  and for how long they had the host reach, copy or move memory of a process, and why the host
+	  was told of changes to a process's memory. The kernel says it in its log as the host asks
+	  what the guest's memory is. It takes about 130 KiB for each processor and adds to the time of
+	  every call. For a kernel that is made to be measured.
 
 config HOSTED_TEST_DATA_CALLS
 	bool "Count what files of /data cost the host"
@@ -265,6 +314,24 @@ config HOSTED_TEST_SU_GUARD
 	  Checks, once as the kernel starts, that a user who is not allowed finds no su in any way
 	  a program looks for a file, and that one who found it has it no more when the guard is
 	  turned off. For a kernel that is made to be tested.
+
+config HOSTED_TOUCHED
+	bool "Count which of the kernel's memory each process has it touch"
+	depends on PROC_FS && MMU
+	select CONSTRUCTORS
+	help
+	  /proc/hosted_touched says for every process how many pages, pieces of 64 KiB and ranges
+	  of 2 MiB of the kernel's memory its system calls and faults touched, what they are used
+	  for, and how many page tables they would take in the process's compartment. Writing to
+	  it begins the count again. The kernel is several times slower with it. For a kernel
+	  that is made to be measured.
+
+config HOSTED_TEST_PROGRAM_NAMES
+	bool "Test that a process goes by the name its maker gave"
+	depends on HOSTED_PROGRAM_NAMES
+	help
+	  Checks, once as the kernel starts, to whom a name goes on, and that nobody gives one but
+	  root and whom root let. For a kernel that is made to be tested.
 
 source "kernel/Kconfig.hz"
 

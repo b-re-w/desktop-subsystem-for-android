@@ -13,7 +13,8 @@ import java.util.concurrent.atomic.AtomicLong
  * Android's lock and the checks of the user ([io.github.thisisthepy.dsa.agent.lock.HostLock]). The
  * backup manager and the credential manager call the agent's services on their binder threads
  * and expect an answer from the call, so each request blocks its caller until the host's
- * answer (matched by its request number) comes, or the wait runs out.
+ * answer (matched by its request number) comes, or the wait runs out. A request whose answer
+ * matters whenever it comes is [ask]ed instead, which holds no thread and has no time limit.
  *
  * The answers come on the agent's thread, through [handle]. A new connection ends every wait:
  * the host that was to answer is gone. [send] may be called on any thread.
@@ -23,7 +24,9 @@ class HostCalls(
     private val log: Log,
 ) {
     private val next = AtomicLong(1)
-    private val waiting = ConcurrentHashMap<Long, LinkedBlockingQueue<Any>>()
+
+    /** Who hears the answer to each request under way; null says the host went away. */
+    private val waiting = ConcurrentHashMap<Long, (Envelope?) -> Unit>()
 
     /** A request number of its own, unique while the agent runs. */
     fun nextId(): Long = next.getAndIncrement()
@@ -34,7 +37,8 @@ class HostCalls(
      */
     fun call(id: Long, request: Envelope, timeoutMillis: Long): Envelope? {
         val queue = LinkedBlockingQueue<Any>()
-        waiting[id] = queue
+        val waiter: (Envelope?) -> Unit = { queue.offer(it ?: GONE) }
+        waiting[id] = waiter
         try {
             if (!send(request.toByteArray())) return null
             val answer = try {
@@ -45,8 +49,20 @@ class HostCalls(
             }
             return answer as? Envelope
         } finally {
-            waiting.remove(id)
+            waiting.remove(id, waiter)
         }
+    }
+
+    /**
+     * Sends [request] and returns at once. The host's answer to request [id] goes to
+     * [answered] on the agent's thread whenever it comes, however late; a host that goes away
+     * takes the request with it, and [answered] hears nothing. False when it could not be sent.
+     */
+    fun ask(id: Long, request: Envelope, answered: (Envelope) -> Unit): Boolean {
+        waiting[id] = { envelope -> if (envelope != null) answered(envelope) }
+        if (send(request.toByteArray())) return true
+        waiting.remove(id)
+        return false
     }
 
     /** Sends a message the host does not answer. */
@@ -63,18 +79,18 @@ class HostCalls(
             Envelope.BodyCase.USER_AUTH_RESULT -> envelope.userAuthResult.requestId
             else -> return false
         }
-        val queue = waiting[id]
-        if (queue == null) {
+        val waiter = waiting.remove(id)
+        if (waiter == null) {
             log.info("the host answered request $id, which nothing waits for any more")
         } else {
-            queue.offer(envelope)
+            waiter(envelope)
         }
         return true
     }
 
     /** A new connection: the host that had the requests under way is gone. */
     fun connected() {
-        for (queue in waiting.values) queue.offer(GONE)
+        for (id in waiting.keys.toList()) waiting.remove(id)?.invoke(null)
     }
 
     /** How many requests wait for an answer; for tests. */

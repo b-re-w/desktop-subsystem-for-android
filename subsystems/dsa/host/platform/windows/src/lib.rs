@@ -4,8 +4,6 @@
 //!   (Windows only).
 //! - [`console_log`]: the kernel's console, kept in a log per user, and the end of it that a
 //!   failed start reports.
-//! - [`https`]: downloads for image updates and the documents a passkey check reads, through
-//!   WinHTTP (Windows only).
 //! - [`credential_store`]: each user's backup key and KeyMint root key, sealed by DPAPI and the
 //!   computer's TPM (the sealing part on Windows only).
 //! - [`pipe`]: the local API over a named pipe (Windows only).
@@ -44,8 +42,7 @@
 //! - [`app_window`]: the app window host, the program that owns an app's task windows
 //!   (Windows only), and its UI Automation tree of each task ([`ui_automation`] says what
 //!   each node is in it).
-//! - [`app_exe`]: each app's own copy of the window host, named and drawn as the app
-//!   (Windows only).
+//! - [`app_programs`]: each app's own programs, named and drawn as the app (Windows only).
 //! - [`background_process`]: starting DSA's own helper programs without the busy pointer
 //!   (the starting part on Windows only).
 //! - [`com_apartment`]: COM for as long as the process runs (Windows only).
@@ -66,7 +63,7 @@ pub use dsa_host_windows_base::account;
 pub mod adb_discovery;
 pub mod android_files;
 #[cfg(windows)]
-pub mod app_exe;
+pub mod app_programs;
 #[cfg(windows)]
 pub mod app_window;
 pub use dsa_host_windows_base::background_thread;
@@ -106,8 +103,6 @@ pub mod host_memory;
 pub mod host_virtualization;
 #[cfg(windows)]
 pub mod hosted_disks;
-#[cfg(windows)]
-pub mod https;
 #[cfg(windows)]
 pub mod installed_apps;
 pub mod installer_actions;

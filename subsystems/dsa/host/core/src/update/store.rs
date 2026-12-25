@@ -16,44 +16,17 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 
+use dsx_api::update::download::{download_checked, DownloadFailure, Expected};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use super::manifest::{is_plain_name, ImageEntry, Manifest};
 use super::policy::{check_for, InstalledImage};
 use super::versions::{self, Channel, ChooseError, VersionReport};
-use super::{from_hex, to_hex, UpdateError};
+use super::UpdateError;
 
-/// Downloads a URL.
-pub trait Fetch {
-    /// Writes the body of `url` to `out`, returning how many bytes were written.
-    fn fetch(&self, url: &str, out: &mut dyn Write) -> Result<u64, String>;
-
-    /// As [`Fetch::fetch`], asking with `user_agent` when one is given, for a server that
-    /// serves a file to some browsers only. A fetcher that cannot set one fetches as usual.
-    fn fetch_as(
-        &self,
-        url: &str,
-        user_agent: Option<&str>,
-        out: &mut dyn Write,
-    ) -> Result<u64, String> {
-        let _ = user_agent;
-        self.fetch(url, out)
-    }
-}
-
-/// Fetches `file:` URLs and plain paths, for a local mirror and for tests.
-pub struct FileFetch;
-
-impl Fetch for FileFetch {
-    fn fetch(&self, url: &str, out: &mut dyn Write) -> Result<u64, String> {
-        let path = url.strip_prefix("file://").unwrap_or(url);
-        let mut file = fs::File::open(path).map_err(|e| format!("opening {path}: {e}"))?;
-        io::copy(&mut file, out).map_err(|e| format!("reading {path}: {e}"))
-    }
-}
+pub use dsx_api::update::download::{Fetch, FileFetch};
 
 /// The file beside `state.json` that records which control protocol each image's Android
 /// talked to a host with ([`ImageStore::record_schema`]).
@@ -253,8 +226,10 @@ pub fn guest_arch() -> &'static str {
     }
 }
 
-/// Whether the image folder `dir` holds files an Android VM can boot from. An image with an
-/// `image.json` has every file it names, at the size it names, and its disks are VHDX files;
+/// Whether the image folder `dir` holds files Android can boot from. An image with an
+/// `image.json` has every file it names, at the size it names, and its disks are VHDX files (a
+/// system disk of which the host keeps only the uncompressed one is there with that,
+/// [`crate::direct_mapped_disk::is_elsewhere`]);
 /// when it names its `arch`, that is the host's ([`guest_arch`]). An image from before
 /// images named their architecture is taken as it is: each architecture reads its own
 /// image list, so it only ever downloaded images of its own architecture.
@@ -280,7 +255,8 @@ pub fn image_is_usable(dir: &Path) -> bool {
                 && files.iter().all(|(name, entry)| {
                     let path = dir.join(name);
                     let Ok(meta) = fs::metadata(&path) else {
-                        return false;
+                        return is_plain_name(name)
+                            && crate::direct_mapped_disk::is_elsewhere(dir, name);
                     };
                     is_plain_name(name)
                         && meta.is_file()
@@ -316,7 +292,16 @@ pub struct ImageStore {
     changed: Arc<crate::queue::Bells>,
     /// Hears what other programs write there ([`ImageStore::hearing_other_programs`]).
     others: Option<dsx_files::folder_watch::FolderWatch>,
+    /// What a downloaded image needs done before it is the current one
+    /// ([`ImageStore::before_current`]).
+    before_current: OnceLock<BeforeCurrent>,
+    /// The current image that was given up because its files were damaged, and why
+    /// ([`ImageStore::lose`]).
+    lost: Mutex<Option<(String, String)>>,
 }
+
+/// Readies a downloaded image, by its version and folder, before it is the current one.
+pub type BeforeCurrent = Box<dyn Fn(&str, &Path) + Send + Sync>;
 
 fn store_error(what: &str, path: &Path, error: impl std::fmt::Display) -> UpdateError {
     UpdateError::Store(format!("{what} {}: {error}", path.display()))
@@ -359,6 +344,8 @@ impl ImageStore {
             package_image: None,
             changed: Arc::default(),
             others: None,
+            before_current: OnceLock::new(),
+            lost: Mutex::default(),
         };
         if !store.state_path().exists() {
             if !is_plain_name(&installed.version) {
@@ -430,6 +417,54 @@ impl ImageStore {
     /// removes an image.
     fn own_image_dir(&self, version: &str) -> PathBuf {
         self.root.join("images").join(version)
+    }
+
+    /// Whether `dir` is the folder of an image in the store's own folder, where it may write and
+    /// remove.
+    pub fn is_own_folder(&self, dir: &Path) -> bool {
+        dir.parent()
+            .is_some_and(|images| images == self.root.join("images"))
+    }
+
+    /// Gives up the files of the image named `version`, which are damaged: they are removed. When
+    /// it is the current image, the state still names it, so the next check downloads the same
+    /// image again if nothing newer is offered, whatever the settings say of updates, as for a
+    /// computer without an image. `why` is what the user is told until then.
+    pub fn lose(&self, version: &str, why: &str) {
+        if self
+            .state()
+            .is_ok_and(|state| state.current.version == version)
+        {
+            *self.lost.lock().unwrap_or_else(|e| e.into_inner()) =
+                Some((version.to_string(), why.to_string()));
+        }
+        self.remove_image(version);
+    }
+
+    /// Why the current image has no files here, when they were given up as damaged
+    /// ([`lose`](Self::lose)) and it was not downloaded again yet.
+    pub fn lost_because(&self) -> Option<String> {
+        let current = self.state().ok()?.current.version;
+        let lost = self.lost.lock().unwrap_or_else(|e| e.into_inner());
+        lost.as_ref()
+            .filter(|(version, _)| *version == current && !self.has_image(version))
+            .map(|(_, why)| why.clone())
+    }
+
+    /// Whether `image` is the current image, whose files are not here (any more).
+    pub fn is_current_without_files(&self, state: &State, image: &ImageEntry) -> bool {
+        image.version == state.current.version
+            && image.android_major == state.current.android_major
+            && !self.has_image(&image.version)
+    }
+
+    /// Removes the store's own folder of the image named `version`, and rings the bells of
+    /// [`ring_on_change`](Self::ring_on_change): what else is kept for the image goes too.
+    fn remove_image(&self, version: &str) {
+        // A guest that still runs from it may hold its files; whatever stays is removed once an
+        // image is kept.
+        let _ = fs::remove_dir_all(self.own_image_dir(version));
+        self.changed.ring();
     }
 
     /// Whether the image named `version` has its files here. An installer that bundles no
@@ -534,17 +569,11 @@ impl ImageStore {
     }
 
     fn write_state(&self, state: &State) -> Result<(), UpdateError> {
-        fs::create_dir_all(&self.root).map_err(|e| store_error("creating", &self.root, e))?;
         let path = self.state_path();
-        let temporary = self.root.join("state.json.new");
         let text = serde_json::to_vec_pretty(state).expect("the state serialises");
-        let mut file =
-            fs::File::create(&temporary).map_err(|e| store_error("writing", &temporary, e))?;
-        file.write_all(&text)
-            .and_then(|()| file.sync_all())
-            .map_err(|e| store_error("writing", &temporary, e))?;
-        drop(file);
-        fs::rename(&temporary, &path).map_err(|e| store_error("replacing", &path, e))?;
+        // On the disk before the files of an image it no longer names go.
+        dsx_files::file_write::replace_on_disk(&path, &text, "json.new")
+            .map_err(|e| store_error("replacing", &path, e))?;
         self.changed.ring();
         Ok(())
     }
@@ -568,6 +597,13 @@ impl ImageStore {
     /// Rings `bell` each time what the store holds, or which image is current, changed.
     pub fn ring_on_change(&self, bell: &crate::queue::Bell) {
         self.changed.add(bell.clone());
+    }
+
+    /// Has `ready` called for each image this store downloads, once its files are checked and in
+    /// place and before it is the current one, so the start that applies it finds everything made.
+    /// What it cannot do the start does. The first caller's stays.
+    pub fn before_current(&self, ready: BeforeCurrent) {
+        let _ = self.before_current.set(ready);
     }
 
     /// Downloads `image`, checks every file, and makes it current on trial. Refuses an
@@ -614,14 +650,17 @@ impl ImageStore {
             return Err(UpdateError::Refused(why));
         }
         let failed_trial = state.failed_trial().map(str::to_string);
-        check_for(
-            &state.current,
-            image,
-            manifest,
-            &state.failed,
-            state.older_allowed,
-        )
-        .map_err(UpdateError::Refused)?;
+        let again = self.is_current_without_files(&state, image);
+        if !again {
+            check_for(
+                &state.current,
+                image,
+                manifest,
+                &state.failed,
+                state.older_allowed,
+            )
+            .map_err(UpdateError::Refused)?;
+        }
         let staging = self
             .root
             .join("images")
@@ -643,6 +682,14 @@ impl ImageStore {
         let target = self.own_image_dir(&image.version);
         let _ = fs::remove_dir_all(&target);
         fs::rename(&staging, &target).map_err(|e| store_error("placing", &target, e))?;
+        if let Some(ready) = self.before_current.get() {
+            ready(&image.version, &target);
+        }
+        if again {
+            // The image it was before, whose trial goes on or was passed already.
+            self.changed.ring();
+            return Ok(());
+        }
         let replaced = std::mem::replace(&mut state.current, InstalledImage::of(image));
         let given_up = match failed_trial {
             Some(reason) => {
@@ -1160,9 +1207,7 @@ impl ImageStore {
                 .as_ref()
                 .is_some_and(|p| p.version == version);
         if !in_use && !self.kept_for_retry(state, version) {
-            // A guest still stalled on it may hold its files; whatever stays is removed once
-            // an image is kept.
-            let _ = fs::remove_dir_all(self.own_image_dir(version));
+            self.remove_image(version);
         }
     }
 
@@ -1183,7 +1228,7 @@ impl ImageStore {
                     .as_ref()
                     .is_none_or(|p| p.version != image.version)
             {
-                let _ = fs::remove_dir_all(self.own_image_dir(&image.version));
+                self.remove_image(&image.version);
             }
         }
     }
@@ -1202,112 +1247,10 @@ impl ImageStore {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
             if !keep.contains(&name.as_str()) && !name.starts_with(".staging-") {
-                let _ = fs::remove_dir_all(entry.path());
+                self.remove_image(&name);
             }
         }
     }
-}
-
-/// A writer that hashes and counts what passes through it.
-struct Hashing<'a, W> {
-    inner: W,
-    hash: Sha256,
-    written: u64,
-    limit: u64,
-    /// The list the expected size comes from, for the error.
-    list: &'a str,
-    /// Told the bytes written so far, after every write.
-    progress: &'a mut dyn FnMut(u64),
-}
-
-impl<W: Write> Write for Hashing<'_, W> {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        if self.written + buf.len() as u64 > self.limit {
-            return Err(io::Error::other(format!(
-                "longer than the {} says",
-                self.list
-            )));
-        }
-        let n = self.inner.write(buf)?;
-        self.hash.update(&buf[..n]);
-        self.written += n as u64;
-        (self.progress)(self.written);
-        Ok(n)
-    }
-    fn flush(&mut self) -> io::Result<()> {
-        self.inner.flush()
-    }
-}
-
-/// Why [`download_checked`] failed.
-pub(crate) enum DownloadFailure {
-    /// The download failed, or what arrived is not what the list describes.
-    Download(String),
-    /// Writing the file failed.
-    Store(String),
-}
-
-/// What a signed list says about one file: where it is, its size and its SHA-256.
-pub(crate) struct Expected<'a> {
-    /// The file's name in messages.
-    pub name: &'a str,
-    pub url: &'a str,
-    pub size: u64,
-    /// SHA-256 in hexadecimal, already checked to be well formed.
-    pub sha256: &'a str,
-    /// The list that describes the file, for messages: "release list", "program list".
-    pub list: &'a str,
-}
-
-/// Downloads `file` to `path`, refusing it as soon as it is longer than the list says and
-/// at the end when its size or SHA-256 differs. The file is left behind on failure; the
-/// caller removes it.
-pub(crate) fn download_checked(
-    file: &Expected,
-    path: &Path,
-    fetch: &dyn Fetch,
-    progress: &mut dyn FnMut(u64),
-) -> Result<(), DownloadFailure> {
-    let stored = |what: &str, e: &dyn std::fmt::Display| {
-        DownloadFailure::Store(format!("{what} {}: {e}", path.display()))
-    };
-    let out = fs::File::create(path).map_err(|e| stored("creating", &e))?;
-    let mut writer = Hashing {
-        inner: io::BufWriter::new(out),
-        hash: Sha256::new(),
-        written: 0,
-        limit: file.size,
-        list: file.list,
-        progress,
-    };
-    fetch
-        .fetch(file.url, &mut writer)
-        .map_err(|e| DownloadFailure::Download(format!("{}: {e}", file.name)))?;
-    writer.flush().map_err(|e| stored("writing", &e))?;
-    let written = writer.written;
-    let actual: [u8; 32] = writer.hash.finalize().into();
-    let file_handle = writer
-        .inner
-        .into_inner()
-        .map_err(|e| stored("writing", &e.into_error()))?;
-    file_handle.sync_all().map_err(|e| stored("writing", &e))?;
-    if written != file.size {
-        return Err(DownloadFailure::Download(format!(
-            "{} is {written} bytes; the {} says {}",
-            file.name, file.list, file.size
-        )));
-    }
-    let expected = from_hex::<32>(file.sha256).expect("checked when the list was verified");
-    if actual != expected {
-        return Err(DownloadFailure::Download(format!(
-            "{} has SHA-256 {}; the {} says {}",
-            file.name,
-            to_hex(&actual),
-            file.list,
-            file.sha256
-        )));
-    }
-    Ok(())
 }
 
 fn download(

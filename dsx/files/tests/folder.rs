@@ -2,7 +2,7 @@
 #![cfg(any(windows, target_os = "linux", target_os = "macos"))]
 
 use dsx_files::file_share::ninep::errno;
-use dsx_files::folder::{Folders, DIRECT, END, FILE, FOLDER, READ, WRITE};
+use dsx_files::folder::{Folders, DIRECT, END, FILE, FOLDER, OWN, READ, WRITE};
 use std::path::{Path, PathBuf};
 use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 
@@ -557,6 +557,51 @@ fn nfr9_the_holes_of_a_file_are_told() {
     // What is past the end of the file has none either.
     assert_eq!(folders.hole(open, 0, 5 * MIB), Ok(4 * MIB..5 * MIB));
     assert_eq!(folders.hole(open, 5 * MIB, MIB), Ok(5 * MIB..6 * MIB));
+}
+
+/// A file of the guest that is the host's as it is goes through the host's cache. What is there alone so far
+/// is no hole to be filled with zeros, and a cut gives its room back while the file is open.
+#[test]
+fn x_fr6_what_only_the_cache_has_of_a_file_stays_as_its_holes_are_filled() {
+    const MIB: u64 = 1 << 20;
+    let scratch = Scratch::new("cached");
+    let folders = scratch.folders();
+    let how = READ | WRITE | OWN;
+    let (open, _) = folders.open(0, b"/word.txt", how).unwrap();
+    folders.resize(open, 0).unwrap();
+    // As the kernel writes far past the end: any bytes, at any place.
+    folders.skip(open, 0, 4 * MIB, 3).unwrap();
+    assert_eq!(folders.write(open, 4 * MIB, b"end"), Ok(3));
+    assert_eq!(folders.about(open).unwrap().size, 4 * MIB + 3);
+    assert_eq!(folders.write(open, MIB + 10, b"word"), Ok(4));
+    folders.fill(open, MIB, 64 << 10).unwrap();
+    folders.fill(open, 4 * MIB, 3).unwrap();
+    let mut bytes = [1; 16];
+    assert_eq!(folders.read(open, MIB, &mut bytes), Ok(16));
+    assert_eq!(&bytes, b"\0\0\0\0\0\0\0\0\0\0word\0\0");
+    assert_eq!(folders.read(open, 4 * MIB, &mut bytes), Ok(3));
+    assert_eq!(&bytes[..3], b"end");
+    folders.sync(open).unwrap();
+    let path = scratch.0.join("shared/word.txt");
+    assert!(on_disk(&path) <= 512 << 10, "{}", on_disk(&path));
+    // The host has what was asked for, and nothing else: a program of it reads the file as it is.
+    assert_eq!(
+        std::fs::read(&path).unwrap()[MIB as usize + 10..][..4],
+        *b"word"
+    );
+    folders.resize(open, 0).unwrap();
+    let whole = vec![7; 4 * MIB as usize];
+    assert_eq!(folders.write(open, 0, &whole), Ok(whole.len()));
+    folders.sync(open).unwrap();
+    assert!(room_of(&path) >= 4 * MIB);
+    folders.resize(open, 5).unwrap();
+    folders.sync(open).unwrap();
+    assert!(room_of(&path) <= 64 << 10, "{}", room_of(&path));
+    assert_eq!(std::fs::read(&path).unwrap(), [7; 5]);
+    assert_eq!(
+        folders.open(0, b"/word.txt", READ | OWN),
+        Err(errno::EINVAL)
+    );
 }
 
 /// A page that begins where a direct write asks for it.

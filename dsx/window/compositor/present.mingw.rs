@@ -1224,8 +1224,19 @@ impl WindowPresenter {
                 return;
             }
         }
-        if let Err(why) = self.present_locked(&mut state, texture, region, false, false) {
-            note(self.logger.as_deref(), &why);
+        let started = Instant::now();
+        match self.present_locked(&mut state, texture, region, false, false) {
+            // The frame the window waited for may have come before the scale it is measured
+            // at: it is of the window's size only now, and the wait ends here. The app may
+            // draw no other one.
+            Ok(done) => self.frame_shown(
+                &mut state,
+                shown,
+                done.new_size,
+                done.resize_buffers,
+                started,
+            ),
+            Err(why) => note(self.logger.as_deref(), &why),
         }
     }
 

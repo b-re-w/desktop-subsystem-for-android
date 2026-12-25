@@ -125,7 +125,7 @@ impl Opened {
             true => Ok(opened),
             false => Err(Error::new(
                 ErrorKind::PermissionDenied,
-                "the process is not one the kernel's process started",
+                "the process does not run in the container of the kernel's",
             )),
         }
     }

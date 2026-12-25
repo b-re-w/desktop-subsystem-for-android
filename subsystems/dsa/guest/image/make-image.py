@@ -46,8 +46,9 @@ The results go to subsystems/dsa/target/image/<version>/:
   start while the user has installed no package of their own.
 
 With --framework, the system partition carries the patched SurfaceFlinger, libhwui and libEGL
-that recover from a GPU device loss, and libandroid_runtime, which gives Google Play the
-computer's memory, in place of the build's own (FRAMEWORK_FILES), and
+that recover from a GPU device loss, libandroid_runtime, which gives Google Play the
+computer's memory, libinputflinger, which puts the mouse pointer where the host says it is, and
+servicemanager, which sleeps while Android does, in place of the build's own (FRAMEWORK_FILES), and
 image.json describes them under "framework". When the framework build has DSA's KeyMint
 (KEYMINT_FILES), whose root key of key blobs comes from the host, the vendor partition carries it
 in place of the KeyMint APEX, which the image then does not select. When it has services.jar
@@ -194,6 +195,11 @@ REMOVED_APEXES = [
     # - secure_element: the HAL behind the SecureElement app, which is removed above.
     # - usb: a phone's USB-C port roles; USB devices the host lends need no port HAL.
     # - vibrator: a phone's vibration motor; Android then reports no vibrator.
+    # - security.authgraph and security.secretkeeper: samples Cuttlefish carries for compliance.
+    #   The first makes the key exchange the second needs, and the second keeps the secrets of
+    #   protected virtual machines in its own memory. The guest runs no virtual machine, and
+    #   both users of secretkeeper (the virtualization service's upkeep and a factory reset's
+    #   removal of the secrets) ask whether one is declared first.
     "com.android.hardware.authsecret",
     "com.android.hardware.rebootescrow",
     "com.android.hardware.cas",
@@ -207,7 +213,23 @@ REMOVED_APEXES = [
     "com.android.hardware.secure_element",
     "com.android.hardware.usb",
     "com.android.hardware.vibrator",
+    "com.android.hardware.security.authgraph",
+    "com.android.hardware.security.secretkeeper",
 ]
+
+# The Wi-Fi HAL (vendor.wifi_hal_legacy), an example that has no radio. Android's Wi-Fi follows the
+# host's (service-wifi.jar of the framework build, WIFI_JAR) and its state machine returns before it
+# would start the HAL; Wi-Fi Aware and ranging, the other two that open it, are withdrawn features
+# (unavailable-features.xml). So nothing ever calls it, and it ran from boot to shutdown. An image
+# without that jar keeps it: the published Wi-Fi service waits for it at boot.
+#
+# The APEX also carries the HAL's declaration, which stays (WIFI_HAL_MANIFEST): Wi-Fi asks whether a
+# HAL is declared to tell what the device can do, and without one takes another path, through
+# wificond, and logs an error at each question.
+WIFI_HAL_APEXES = ["com.android.hardware.wifi"]
+WIFI_HAL_INSTANCE = ("aidl", "android.hardware.wifi", "IWifi", "default")
+WIFI_HAL_MANIFEST = "VENDOR/etc/vintf/manifest/dsa-wifi.xml"
+WIFI_HAL_MANIFEST_FS_CONFIG = "vendor/etc/vintf/manifest/dsa-wifi.xml 0 0 644 capabilities=0x0"
 
 # The virtual face and fingerprint HALs, installed as plain vendor files. They fake a sensor
 # no PC has, so Settings offered face and fingerprint unlock that nothing could complete,
@@ -536,7 +558,12 @@ SERVICES_PROFILE_INPUT = "services_profile"
 # it starts. init starts it again every five seconds, and each exit runs flags_health_check.
 # Nothing takes its place: Android's log stays in logd's memory, and the control daemon sends
 # it to the host only while someone reads it (`dsa logcat`).
-REMOVED_INIT_SCRIPTS = ["VENDOR/etc/init/seriallogging.rc"]
+#
+# kcmdlinemodprobe loads the kernel modules that the kernel's command line names, and init waits
+# for it before anything else of early-init. The guest's kernel is a program of the host with
+# everything built in: it takes no module, so the step only ever started a process to find
+# nothing.
+REMOVED_INIT_SCRIPTS = ["VENDOR/etc/init/seriallogging.rc", "SYSTEM/etc/init/kcmdlinemodprobe.rc"]
 
 # update_engine, the A/B update daemon: the host updates Android by replacing the whole image
 # (its image store downloads, checks and trial-boots each one), and the system disk is read
@@ -547,8 +574,153 @@ REMOVED_INIT_SCRIPTS = ["VENDOR/etc/init/seriallogging.rc"]
 # on (settings put global adb_enabled 1), and the framework then starts adbd, whatever the user's
 # developer mode is. The agent makes that setting follow developer mode, and nothing else sets it.
 ADB_SWITCHED_ON_AT_BOOT = ["SYSTEM_EXT/etc/init/set_adb.rc", "SYSTEM_EXT/bin/set_adb.sh"]
+# media.metrics: it gathers what the media libraries say of each playback and recording, to send
+# it to the device maker's statistics. Nothing in Android reads it back (an app's own playback
+# metrics come from its player object, not from here), and it ran from boot to shutdown. The media
+# libraries look for it only while MEDIA_METRICS_PROPS does not say it is off, so without it they
+# wait for nothing.
+MEDIA_METRICS_SERVICE = ["SYSTEM/etc/init/mediametrics.rc", "SYSTEM/bin/mediametrics"]
 REMOVED_SYSTEM_FILES = ["SYSTEM/etc/init/update_engine.rc", "SYSTEM/bin/update_engine",
-                        *ADB_SWITCHED_ON_AT_BOOT]
+                        *ADB_SWITCHED_ON_AT_BOOT, *MEDIA_METRICS_SERVICE]
+
+# Programs of the published build that ran from every boot to its end and that nothing in the
+# guest or on the host uses, by the Android release whose build has them:
+# - socket_vsock_proxy: carried Cuttlefish's adb from vsock port 6520 to adbd's TCP port. adbd
+#   listens on vsock itself (ADB_PROPS), and never on TCP.
+# - tombstone_transmit: sent each crash record to Cuttlefish's host, on a port only that host
+#   names. Without one it woke every second for nothing. DSA's diagnostics read Android's own
+#   crash records, which tombstoned keeps writing. tombstone_producer is its test program.
+# - rpmb_dev.test.system: a pretended storage chip for a test virtual machine of Trusty. The
+#   services that would read it are in the same script and never start.
+# - suspend_blocker: held a wake lock for as long as it ran. STAY_AWAKE_RC holds it instead.
+# - motioncontext: a sample HAL no service of the framework asks for.
+# - pmgd: records memory profiles into a folder of its own, which nothing collects.
+# - the audio parameter parser: a sample of what a phone's maker adds to turn its own audio
+#   parameters into the HAL's. It answers every call of audioserver's with nothing, except
+#   whether a module can pass from one clip to the next. Only streams that play compressed or
+#   non-blocking output use that answer, and only the primary module has such streams: dsa-audio
+#   serves it and has no such parameter, with the parser or without. audioserver waits for the
+#   parser without end while AUDIO_EXTENSION_PROPERTY is true, so that goes with it, and
+#   audioserver then gives the same empty answers itself.
+EXAMPLE_FILES_OF_EVERY_RELEASE = [
+    "VENDOR/bin/socket_vsock_proxy",
+    "VENDOR/bin/suspend_blocker",
+    "PRODUCT/bin/tombstone_transmit",
+    "PRODUCT/bin/tombstone_producer",
+    "SYSTEM_EXT/bin/rpmb_dev.test.system",
+    "SYSTEM_EXT/etc/init/rpmb_dev.test.system.rc",
+    "SYSTEM_EXT/bin/hw/android.hardware.audio.parameter_parser.example_service",
+    "SYSTEM_EXT/etc/init/android.hardware.audio.parameter_parser.example_service.rc",
+]
+EXAMPLE_FILES = {
+    16: EXAMPLE_FILES_OF_EVERY_RELEASE,
+    17: EXAMPLE_FILES_OF_EVERY_RELEASE + [
+        "VENDOR/bin/hw/android.hardware.motioncontext-service.default",
+        "VENDOR/etc/init/motioncontext-service-default.rc",
+        "VENDOR/etc/vintf/manifest/motioncontext-service-default.xml",
+        "VENDOR/lib64/android.hardware.motioncontext-V1-ndk.so",
+        "SYSTEM/bin/pmgd",
+        "SYSTEM/etc/init/pmgd.rc",
+        "SYSTEM/lib64/libpmgd_flags_rust.dylib.so",
+        "SYSTEM/lib64/libpmgd_statslog.dylib.so",
+    ],
+}
+REMOVED_EXAMPLE_FILES = {name for files in EXAMPLE_FILES.values() for name in files}
+EXAMPLE_APEXES = ["com.android.hardware.security.authgraph", "com.android.hardware.security.secretkeeper"]
+# The services of those programs in scripts that hold other parts too: only they go
+# (without_services). A script with nothing else in it goes whole.
+EXAMPLE_SERVICES = {
+    "VENDOR/etc/init/init.cutf_cvm.rc": ["socket_vsock_proxy", "suspend_blocker"],
+    "PRODUCT/etc/init/init.rc": ["tombstone_transmit"],
+}
+# While this is true, audioserver waits without end for the vendor's parser of audio parameters.
+# The published build sets it in SYSTEM_EXT/etc/build.prop; without it, audioserver asks nobody.
+AUDIO_EXTENSION_PROPERTY = "ro.audio.ihaladaptervendorextension_enabled"
+
+
+def without_services(text, services):
+    """An init script without `services`: each one's section with the comment right above it, and
+    the commands that start, stop or restart it. Returns "" when no section is left."""
+    out = []
+    skipping = False
+    for line in text.splitlines(keepends=True):
+        words = line.split()
+        if line[:1] not in ("", " ", "\t", "\r", "\n", "#"):  # A section starts at column 0.
+            skipping = len(words) > 1 and words[0] == "service" and words[1] in services
+            if skipping:
+                while out and out[-1].startswith("#"):
+                    out.pop()
+        elif skipping and line.startswith("#"):
+            skipping = False  # A comment at column 0 belongs to what comes next.
+        if skipping:
+            continue
+        command = words[1:] if words[:1] == ["onrestart"] else words
+        if len(command) == 2 and command[0] in ("start", "stop", "restart") and command[1] in services:
+            continue
+        out.append(line)
+    if not any(line[:1] not in (" ", "\t", "\r", "\n", "#") for line in out):
+        return ""
+    return "".join(out)
+
+
+def rc_services(text):
+    """The names of the services an init script defines."""
+    return {words[1] for words in (line.split() for line in text.splitlines() if line.startswith("service "))
+            if len(words) > 1}
+
+
+def missing_example_parts(names, read, android):
+    """What the published build of an Android release should carry of the programs taken out of
+    the image and does not. A renamed or moved part would otherwise stay in the image unseen."""
+    if android not in EXAMPLE_FILES:
+        return [f"EXAMPLE_FILES does not say which example programs Android {android}'s build has"]
+    names = set(names)
+    problems = [f"the published build has no {name}" for name in EXAMPLE_FILES[android] if name not in names]
+    problems += [f"the published build has no VENDOR/apex/{apex}.apex" for apex in EXAMPLE_APEXES
+                 if not names & {f"VENDOR/apex/{apex}.apex", f"VENDOR/apex/{apex}.capex"}]
+    for name, services in EXAMPLE_SERVICES.items():
+        defined = rc_services(read(name).decode()) if name in names else set()
+        problems += [f"the published build's {name} has no service {service}"
+                     for service in services if service not in defined]
+    return [f"{problem}; find where Android {android} has it now, and take it out there" for problem in problems]
+
+
+def example_service_problems(names, read):
+    """What is left in an image of the programs taken out of it, or was lost with them, as lines
+    for check-image.py."""
+    names = set(names)
+    problems = [f"{name} is still in the image" for name in sorted(names & REMOVED_EXAMPLE_FILES)]
+    problems += [f"{name} is still in the image" for apex in EXAMPLE_APEXES
+                 for name in (f"VENDOR/apex/{apex}.apex", f"VENDOR/apex/{apex}.capex") if name in names]
+    gone = {service for services in EXAMPLE_SERVICES.values() for service in services}
+    programs = {"/" + name.split("/", 1)[0].lower() + "/" + name.split("/", 1)[1]
+                for name in REMOVED_EXAMPLE_FILES if "/bin/" in name}
+    for name in sorted(names):
+        if not (name.endswith(".rc") and "/etc/init/" in name):
+            continue
+        for line in read(name).decode(errors="replace").splitlines():
+            words = line.split()
+            if not words or words[0].startswith("#"):
+                continue
+            if programs & set(words) or (words[0] in ("service", "start") and gone & set(words[1:2])):
+                problems.append(f"{name} still names a program the image does not have: {line.strip()}")
+    # A library that went with its program must have had no other user, or that one cannot start.
+    libraries = {name.rsplit("/", 1)[1] for name in REMOVED_EXAMPLE_FILES if name.endswith(".so")}
+    for name in sorted(names):
+        if ("/bin/" in name or "/lib64/" in name) and not name.endswith("/"):
+            lost = libraries & set(elf_needed(read(name)) or [])
+            if lost:
+                problems.append(f"{name} needs {', '.join(sorted(lost))}, which the image does not have")
+    # What kept the guest from suspending went with suspend_blocker.
+    if STAY_AWAKE_RC not in names or STAY_AWAKE_COMMAND not in read(STAY_AWAKE_RC).decode():
+        problems.append(f"{STAY_AWAKE_RC} does not take the wake lock that keeps the guest from suspending")
+    # audioserver must not wait for the audio parameter parser that went.
+    for name in sorted(names):
+        if name.endswith((".prop", "/prop.default")) and re.search(
+                rf"^\s*{re.escape(AUDIO_EXTENSION_PROPERTY)}\s*=", read(name).decode(errors="replace"), re.M):
+            problems.append(f"{name} sets {AUDIO_EXTENSION_PROPERTY}, so audioserver waits without end for a "
+                            "parameter parser the image does not have, and no app has sound")
+    return problems
 
 # The user's disk. The super partition's UUID is how first-stage init finds the disk, so it
 # is fixed and passed on the kernel command line.
@@ -622,8 +794,10 @@ ADB_PROPS = {
 # With ro.cp_system_other_odex PackageManager has the compiled apps of the other slot's system
 # partition copied to /data on a first boot, and waits for it. The image has them where Android
 # looks for them (verified_apps).
+#
+# AUDIO_EXTENSION_PROPERTY names a program the image leaves out (EXAMPLE_FILES).
 DROPPED_PROPS = {"persist.adb.tcp.port", "service.adb.tcp.port", "traced.relay_producer_port",
-                 "ro.cp_system_other_odex"}
+                 "ro.cp_system_other_odex", AUDIO_EXTENSION_PROPERTY}
 
 # Shared memory goes through memfd: libcutils falls back to /dev/ashmem unless this is
 # set, and DSA's kernel has no ashmem driver (its memfds answer the ashmem ioctls).
@@ -767,6 +941,19 @@ SERVICE_PROPS = {
     "ro.config.isolated_compilation_enabled": "false",
 }
 
+# Tells the media libraries that no service takes their metrics (MEDIA_METRICS_SERVICE). Each reads
+# it before it looks for the service; without it every program that plays or records a sound would
+# wait for a service that never comes, for seconds each time.
+MEDIA_METRICS_PROPS = {
+    "persist.media.metrics.enabled": "0",
+}
+# The platform gives the property no type of its own, and then only its own programs may read it:
+# a vendor program with a media library would take it as not set, and wait. So it gets the type of
+# the settings every program may read.
+MEDIA_METRICS_PROPERTY_CONTEXTS = {
+    name: f"{name} u:object_r:exported_config_prop:s0 exact bool" for name in MEDIA_METRICS_PROPS
+}
+
 # What a first boot does for each app's code before Android has started. The published build has
 # it compile every app that has no odex yet (verify). In this image each app has one, made for its
 # dex, its shared libraries and this boot image, and the build fails when one is missing or made
@@ -780,6 +967,15 @@ SERVICE_PROPS = {
 # Google apps sets verify again (gapps-on.prop): those files are not of this build.
 FIRST_BOOT_PROPS = {
     "pm.dexopt.first-boot": "skip",
+}
+
+# Android's start-up animation, which is drawn on the guest's whole screen. No host window shows
+# that screen, only the tasks on it, and the host has its own sign that Android is starting. The
+# program drew frame after frame beside the whole start for nobody (29 s on a PC), and at the end
+# the window manager waited 0.28 s for it to leave before it called the start finished. The
+# program knows this property itself, and ends as soon as it is started.
+BOOT_ANIMATION_PROPS = {
+    "debug.sf.nobootanimation": "1",
 }
 
 # The density of the freeform display every task window lives on, by default: a 100% monitor's.
@@ -1067,29 +1263,31 @@ OTHER_SLOT_IMAGE = "IMAGES/system_other.img"
 
 
 def removed_apexes(hwcomposer=False, power=False, gnss=False, sensors=False,
-                   camera=False):
+                   camera=False, host_wifi=False):
     """The vendor APEXes the guest must not have; Cuttlefish's composers too when DSA's
     composer replaces them, its power and health HALs when DSA's replace them, its GNSS HAL
-    when DSA's replaces it, its sensors HAL when DSA's replaces it, and its emulated cameras
-    when DSA's camera HAL lends the host's."""
+    when DSA's replaces it, its sensors HAL when DSA's replaces it, its emulated cameras
+    when DSA's camera HAL lends the host's, and the Wi-Fi HAL when Wi-Fi follows the host's."""
     return (REMOVED_APEXES + (CUTTLEFISH_COMPOSER_APEXES if hwcomposer else [])
             + (CUTTLEFISH_POWER_APEXES if power else [])
             + (CUTTLEFISH_GNSS_APEXES if gnss else [])
             + (CUTTLEFISH_SENSORS_APEXES if sensors else [])
-            + (CUTTLEFISH_CAMERA_APEXES if camera else []))
+            + (CUTTLEFISH_CAMERA_APEXES if camera else [])
+            + (WIFI_HAL_APEXES if host_wifi else []))
 
 
-def removed(name, hwcomposer=False, power=False, gnss=False, sensors=False, camera=False):
+def removed(name, hwcomposer=False, power=False, gnss=False, sensors=False, camera=False, host_wifi=False):
     """Whether a target_files member belongs to an app, a HAL or a service the guest must not have."""
     return (
         name.startswith(OTHER_SLOT_FOLDER)
         or name in REMOVED_INIT_SCRIPTS
         or name in REMOVED_SYSTEM_FILES
         or name in REMOVED_VENDOR_FILES
+        or name in REMOVED_EXAMPLE_FILES
         or any(f"/{app}/" in name for app in REMOVED_APPS)
         or any(
             name in (f"VENDOR/apex/{apex}.apex", f"VENDOR/apex/{apex}.capex")
-            for apex in removed_apexes(hwcomposer, power, gnss, sensors, camera)
+            for apex in removed_apexes(hwcomposer, power, gnss, sensors, camera, host_wifi)
         )
         or (gnss and cuttlefish_gnss_file(name))
         or (sensors and cuttlefish_sensors_file(name))
@@ -1311,6 +1509,10 @@ def vendor_vintf_problems(names, read, cmdline):
         if binary in names and instance not in declared:
             problems.append(f"no vendor manifest declares {instance[1]}.{instance[2]}/{instance[3]}, so "
                             f"servicemanager refuses {binary.rsplit('/', 1)[-1]} and it exits")
+    # A build with a Wi-Fi HAL declares one in its APEX; the image that leaves the APEX out does.
+    if WIFI_HAL_MANIFEST in names and WIFI_HAL_INSTANCE not in declared:
+        problems.append(f"{WIFI_HAL_MANIFEST} does not declare the Wi-Fi HAL, so Android's Wi-Fi asks wificond "
+                        "what the device can do and logs an error at each question")
     return problems
 
 
@@ -3420,7 +3622,7 @@ def permission_controller_edits():
 # product one too for the key attestation property, which only init and a few system services
 # may set. adbd's listening address and the USB configuration are the system's to set too.
 VENDOR_FORBIDDEN_PROPS = {*USER_PROPS, *ADB_PROPS, "sys.use_memfd", *SERVICE_PROPS,
-                          *FIRST_BOOT_PROPS, *KEY_ATTESTATION_PROPS}
+                          *MEDIA_METRICS_PROPS, *FIRST_BOOT_PROPS, *KEY_ATTESTATION_PROPS}
 VENDOR_PROP_FILES = {"VENDOR/build.prop", "ODM/etc/build.prop"}
 
 # The build's own fingerprint is AOSP's, and it stays the same however often DSA's image
@@ -3577,8 +3779,8 @@ def edit_props(text, codec2=False, vendor=False, build_tag=None, product=False, 
     with the imports of the identity the user chose. With `network`, it is the vendor build.prop
     that chooses how the VM's network adapter reaches Android (NETWORK_PROPS)."""
     props_to_apply = {**USER_PROPS, **ADB_PROPS, **GRAPHICS_PROPS, **MEMORY_PROPS, **SERVICE_PROPS,
-                      **FIRST_BOOT_PROPS, **LOADER_PROPS, **FRP_PROPS, **KEY_ATTESTATION_PROPS,
-                      **LOG_PROPS, **(CODEC2_PROPS if codec2 else {}), **(NETWORK_PROPS if network else {})}
+                      **MEDIA_METRICS_PROPS, **FIRST_BOOT_PROPS, **BOOT_ANIMATION_PROPS, **LOADER_PROPS, **FRP_PROPS,
+                      **KEY_ATTESTATION_PROPS, **LOG_PROPS, **(CODEC2_PROPS if codec2 else {}), **(NETWORK_PROPS if network else {})}
     if vendor:
         props_to_apply = {k: v for k, v in props_to_apply.items() if k not in VENDOR_FORBIDDEN_PROPS}
     out = []
@@ -3706,6 +3908,37 @@ def key_attestation_problems(names, read):
 # has not yet read the update that made the app the user just opened a foreground one.
 WIFI_RC = "SYSTEM/etc/init/wifi.rc"
 WIFI_TRACING_TRIGGER = "on property:sys.boot_completed=1 && property:sys.wifitracing.started=0"
+
+
+# Cuttlefish's init script loads kernel modules in early-init: the vendor's in the background, then
+# zram and, once the graphics card is there, vkms, each of which init waits for. The guest's
+# kernel is a program of the host with everything built in, so it takes no module: the vendor's
+# list is empty and both of the others failed at every start, after a tenth of a second each. The
+# wait for the card is only for vkms, as the script itself says; ueventd made every device by the
+# end of early-init, which init waits for on its own.
+CUTTLEFISH_RC = "VENDOR/etc/init/init.cutf_cvm.rc"
+MODULE_LOADS = (
+    re.compile(r"start vendor\.dlkm_loader"),
+    re.compile(r"exec \S+ -- /system/bin/modprobe .*\bzram\.ko\b.*"),
+    re.compile(r"wait /dev/dri/card0"),
+    re.compile(r"exec \S+ -- /vendor/bin/modprobe .*\bvkms\.ko\b.*"),
+)
+
+
+def module_loads(text):
+    """The commands of Cuttlefish's init script `text` that load kernel modules or wait to."""
+    return [line.strip() for line in text.splitlines()
+            if any(load.fullmatch(line.strip()) for load in MODULE_LOADS)]
+
+
+def edit_cuttlefish_rc(text):
+    """Returns Cuttlefish's init script without the commands that load kernel modules."""
+    loads = module_loads(text)
+    left = [load.pattern for load in MODULE_LOADS if not any(load.fullmatch(line) for line in loads)]
+    if left:
+        raise ValueError(f"{CUTTLEFISH_RC} has no command like {', '.join(left)}; check how this build "
+                         "loads its kernel modules before making the image")
+    return "".join(line for line in text.splitlines(keepends=True) if line.strip() not in loads)
 
 
 def edit_wifi_rc(text):
@@ -3904,6 +4137,19 @@ def direct_mapped_entry(uncompressed_erofs):
 # What dsa-release direct-mapped adds to image.json's "direct_mapped": the host's copy of the
 # system disk, its format, size, SHA-256 and super partition size.
 SYSTEM_DISK_KEYS = {"format": int, "bytes": int, "sha256": str, "super_bytes": int}
+# And the SHA-256 made of the hashes of the disk's pieces, which images made before it lack.
+SYSTEM_DISK_OPTIONAL_KEYS = {"pieces_sha256": str}
+
+
+def is_system_disk(disk):
+    """Whether the host takes `disk` as the description of its copy of the system disk."""
+    if not isinstance(disk, dict) or not set(SYSTEM_DISK_KEYS) <= set(disk):
+        return False
+    kinds = {**SYSTEM_DISK_KEYS, **SYSTEM_DISK_OPTIONAL_KEYS}
+    if any(k not in kinds or not isinstance(v, kinds[k]) for k, v in disk.items()):
+        return False
+    return (all(re.fullmatch(r"[0-9a-fA-F]{64}", v) for k, v in disk.items() if k.endswith("sha256"))
+            and disk["bytes"] % SYSTEM_DISK_ALIGNMENT == 0 and 0 < disk["super_bytes"] < disk["bytes"])
 
 
 def direct_mapped_fstab(text):
@@ -3951,9 +4197,7 @@ def direct_mapped_problems(names, read, entry):
                 f"{DIRECT_MAPPED_FSTAB}, so the host cannot boot the image with its disks mapped"]
     problems = []
     disk = entry.get("system_disk")
-    if disk is not None and (not isinstance(disk, dict) or set(disk) != set(SYSTEM_DISK_KEYS)
-                             or any(not isinstance(disk[k], t) for k, t in SYSTEM_DISK_KEYS.items())
-                             or len(disk["sha256"]) != 64 or disk["bytes"] % SYSTEM_DISK_ALIGNMENT):
+    if disk is not None and not is_system_disk(disk):
         problems.append(f"image.json describes the host's copy of the system disk as {disk!r}, which the "
                         "host cannot check its copy against")
     for directory in FSTAB_DIRS:
@@ -4331,6 +4575,8 @@ def display_rotation_problems(names, read):
     return problems
 # Main thread timing for the input trace (dsa-trace.rc). A system script, so init itself runs it.
 TRACE_RC = "SYSTEM/etc/init/dsa-trace.rc"
+# Says where the time of each stage of Android's start went, when dsa-trace.rc starts it.
+BOOT_RECORD = "SYSTEM/etc/dsa/boot-record.sh"
 # Quiets the serial console once boot completes, so it carries only the kernel's early boot and
 # a panic. A system script, because only init itself may write the kernel's printk levels.
 CONSOLE_RC = "SYSTEM/etc/init/dsa-console.rc"
@@ -4338,6 +4584,10 @@ SU_GUARD_RC = "SYSTEM/etc/init/dsa-su-guard.rc"
 # Has the kernel shut Android down when it is asked to power the VM off. A system script, because
 # only init itself may write what the kernel runs.
 POWER_OFF_RC = "SYSTEM/etc/init/dsa-power-off.rc"
+# Holds a wake lock of the kernel's from boot, so Android never suspends the guest. A system
+# script, because only init itself may write it.
+STAY_AWAKE_RC = "SYSTEM/etc/init/dsa-stay-awake.rc"
+STAY_AWAKE_COMMAND = "write /sys/power/wake_lock dsa_stay_awake"
 # Writes the user's adb public key, which the host passes at each boot, into a file of its own
 # before adbd can start. A system script, because only init itself may write /data/misc/adb.
 ADB_RC = "SYSTEM/etc/init/dsa-adb.rc"
@@ -4388,8 +4638,10 @@ LANGUAGE_RC = "SYSTEM/etc/init/dsa-language.rc"
 SYSTEM_FS_CONFIG = "META/filesystem_config.txt"
 TRACE_FS_CONFIG = [
     "system/etc/init/dsa-trace.rc 0 0 644 capabilities=0x0",
+    "system/etc/dsa/boot-record.sh 0 0 644 capabilities=0x0",
     "system/etc/init/dsa-console.rc 0 0 644 capabilities=0x0",
     "system/etc/init/dsa-power-off.rc 0 0 644 capabilities=0x0",
+    "system/etc/init/dsa-stay-awake.rc 0 0 644 capabilities=0x0",
     "system/etc/init/dsa-adb.rc 0 0 644 capabilities=0x0",
     "system/etc/init/dsa-language.rc 0 0 644 capabilities=0x0",
 ]
@@ -4805,6 +5057,11 @@ FRAMEWORK_JAR = framework_lock.FRAMEWORK_JAR
 BOOT_CLASS_PATH_JAVA_FILES = [FRAMEWORK_JAR]
 GPU_RESET_PROPERTY = "debug.dsa.gpu.resets"
 GPU_RESET_RULE = "(allow surfaceflinger debug_prop (property_service (set)))"
+# servicemanager, from the same build, has init end some services when the device rests and start
+# them when they are asked for. Without the rules they would run all the time, or an ended one
+# would never come back.
+ON_CALL_RULES = ["(allow servicemanager ctl_start_prop (property_service (set)))",
+                 "(allow servicemanager ctl_stop_prop (property_service (set)))"]
 
 # DSA's KeyMint, from the same Framework build: the nonsecure KeyMint service whose root key of
 # key blobs comes from the DSA host (dsa-channeld --keymint-key leaves it in
@@ -5241,6 +5498,38 @@ def framework_apex_jars(name, framework):
             for jar, holder in FRAMEWORK_APEX_JARS.items() if holder == apex and jar in (framework or {})}
 
 
+# The mouse pointer's place is said by one half and read by the other: the daemon's mouse device
+# has the absolute axes the place is on, and the framework build's libinputflinger puts the
+# pointer there. Beside the published library the new daemon's mouse never moves the pointer;
+# beside a daemon that gives distances the new library still loses the pointer's place. Each is
+# known by a text only it has: the library's line in `dumpsys input`, and the daemon's error for
+# the axes.
+INPUT_LIBRARY = "SYSTEM/lib64/libinputflinger.so"
+PLACE_MARK_LIBRARY = b"DsaPointerPlace: "
+PLACE_MARK_DAEMON = b"the mouse's place axes: "
+
+
+def pointer_place_problems(names, read):
+    """Why the guest's mouse would not put the pointer where the host's is, given the names in an
+    image's target files and a function that reads one."""
+    daemon = "VENDOR/bin/dsa-channeld"
+    missing = [name for name in (daemon, INPUT_LIBRARY) if name not in names]
+    if missing:
+        return [f"{name} is missing, so the host's mouse does not reach Android" for name in missing]
+    says = PLACE_MARK_DAEMON in read(daemon)
+    takes = PLACE_MARK_LIBRARY in read(INPUT_LIBRARY)
+    if says and not takes:
+        return [f"{INPUT_LIBRARY} does not take the place dsa-channeld's mouse says, so the pointer never "
+                "moves: make the image with the Framework build of the same source"]
+    if takes and not says:
+        return ["dsa-channeld's mouse says no place, which the image's libinputflinger.so waits for, so clicks "
+                "drift beside the pointer after a lost move: build dsa-channeld from the same source"]
+    if not says:
+        return ["neither dsa-channeld nor libinputflinger.so has the mouse that says its place, so clicks drift "
+                "beside the pointer after a lost move"]
+    return []
+
+
 def framework_entry(description, payloads=None):
     """What image.json says of the framework an image carries: each file's SHA-256 as the image
     has it, which for services.jar is the jar as image_services_jar stores it (from `payloads`,
@@ -5288,8 +5577,9 @@ def check_framework(manifest, names, read):
             continue
         data = read(name)
         if hashlib.sha256(data).hexdigest() != files.get(name):
-            problems.append(f"{name} is not the framework build's file that image.json names, so the "
-                            "image does not recover from a GPU device loss")
+            effect = ("the mouse pointer is not where the host's is" if name == INPUT_LIBRARY else
+                      "the image does not recover from a GPU device loss")
+            problems.append(f"{name} is not the framework build's file that image.json names, so {effect}")
         if elf_machine(data[:64]) != machine:
             problems.append(f"{name} is built for ELF machine {elf_machine(data[:64])}, not {arch}")
     for name in FRAMEWORK_JAVA_FILES:
@@ -5311,6 +5601,10 @@ def check_framework(manifest, names, read):
     if policy in names and GPU_RESET_RULE not in read(policy).decode(errors="replace"):
         problems.append(f"SurfaceFlinger may not set {GPU_RESET_PROPERTY}, so the apps never hear of a "
                         "GPU reset")
+    if policy in names:
+        rules = read(policy).decode(errors="replace")
+        problems += [f"the policy lacks {rule}, so servicemanager cannot end and start the services "
+                     "that run while they are used" for rule in ON_CALL_RULES if rule not in rules]
     return problems
 
 
@@ -5486,8 +5780,15 @@ WIDEVINE_IMAGES = {
     "dax": "/dev/block/by-name/dsa_widevine",
 }
 WIDEVINE_OFF_TRIGGER = "on post-fs-data && property:ro.boot.dsa.widevine=off"
-WIDEVINE_RESET = ("exec u:r:dsa_widevine_reset:s0 root root -- /vendor/bin/toybox_vendor rm -rf "
-                  "/data/vendor/mediadrm")
+# Started, not waited for: the host says "off" at every boot without the module.
+WIDEVINE_RESET = "service dsa_widevine_reset /vendor/bin/toybox_vendor rm -rf /data/vendor/mediadrm"
+WIDEVINE_RESET_OPTIONS = ["user root", "group root", "seclabel u:r:dsa_widevine_reset:s0", "disabled", "oneshot"]
+WIDEVINE_RESET_START = ["setprop init.svc.dsa_widevine_reset stopped", "start dsa_widevine_reset"]
+# Before class hal, whose DRM services are the first that could want the folder.
+WIDEVINE_FOLDER_TRIGGER = "on early-boot && property:ro.boot.dsa.widevine=off"
+WIDEVINE_FOLDER = ["wait_for_prop init.svc.dsa_widevine_reset stopped",
+                   "mkdir /data/vendor/mediadrm 0770 media mediadrm",
+                   "restorecon_recursive /data/vendor/mediadrm"]
 # What the vendor policy must label for the module's service, and the lines that label them
 # where it has none.
 WIDEVINE_HAL_TYPES = ["hal_drm_widevine", "hal_drm_widevine_exec", "mediadrm_vendor_data_file"]
@@ -5578,6 +5879,247 @@ def with_widevine_early(init_rc, fragment=None):
     return "\n".join(spliced) + "\n"
 
 
+# The trigger of what must be in place before the first zygote (dsa-cacerts.rc).
+BEFORE_ZYGOTE = "dsa-before-zygote"
+# How far the start is with the network's BPF programs, which init loads beside the zygote's preload
+# when the framework's libandroid_runtime has system_server wait for them: init says "loading"
+# from the first stage on and "loaded" once they are in place and netd is started.
+NETWORK_PROGRAMS_PROPERTY = "vendor.dsa.network_programs"
+NETWORK_PROGRAMS_PROPERTY_CONTEXT = (f"{NETWORK_PROGRAMS_PROPERTY} u:object_r:dsa_network_programs_prop:s0 "
+                                     "exact enum loading loaded")
+NETWORK_PROGRAMS_TRIGGER = "dsa-network-programs"
+NETWORK_PROGRAMS_LOADS = ["trigger load-bpf-programs", "trigger bpf-progs-loaded"]
+NETWORK_PROGRAMS_RC = f"""
+# DSA: late-init loads the network's BPF programs beside the zygote's preload, and system_server
+# waits for this property, which init sets in a stage before the zygote's.
+on early-init
+    setprop {NETWORK_PROGRAMS_PROPERTY} loading
+
+on {NETWORK_PROGRAMS_TRIGGER}
+    setprop {NETWORK_PROGRAMS_PROPERTY} loaded
+"""
+
+
+def waits_for_network_programs(runtime):
+    """Whether a libandroid_runtime has the system_server it forks wait for the network's BPF
+    programs: the framework build's names the property, the published build's does not."""
+    return runtime is not None and NETWORK_PROGRAMS_PROPERTY.encode() + b"\0" in runtime
+
+
+def with_zygote_first(init_rc, programs_later):
+    """The system's init.rc with a trigger of DSA's right before zygote-start in late-init. With
+    `programs_later`, late-init also starts the zygote before it loads the network's BPF programs
+    and starts netd: init waits for each program that does so, 1.3 seconds in all on the kernel
+    process, and nothing the zygote does needs them. Android 16 starts netd in a second trigger
+    (bpf-progs-loaded), Android 17 in the same one; both keep their order. An init.rc that has the
+    trigger already is returned as it is."""
+    lines = init_rc.splitlines()
+    if f"trigger {BEFORE_ZYGOTE}" in [line.strip() for line in lines]:
+        return init_rc
+    start = next((i for i, line in enumerate(lines) if line.strip() == "on late-init"), None)
+    if start is None:
+        raise ValueError("init.rc has no late-init, so nothing can be put before the zygote's start")
+    end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith(("on ", "service ", "import "))),
+               len(lines))
+    late = lines[start:end]
+    at = next((i for i, line in enumerate(late) if line.strip() == "trigger zygote-start"), None)
+    if at is None:
+        raise ValueError("init.rc's late-init does not start the zygote")
+    after = []
+    if programs_later:
+        after = [line for line in late[:at] if line.strip() in NETWORK_PROGRAMS_LOADS]
+        if not after:
+            raise ValueError("init.rc's late-init does not load the network's BPF programs before the zygote")
+        after.append(f"    trigger {NETWORK_PROGRAMS_TRIGGER}")
+    before = [line for line in late[:at] if line not in after]
+    late = before + [f"    trigger {BEFORE_ZYGOTE}", late[at]] + after + late[at + 1:]
+    text = "\n".join(lines[:start] + late + lines[end:]) + "\n"
+    return text + NETWORK_PROGRAMS_RC if programs_later else text
+
+
+# The programs init waits for in a row although nothing between them needs the one before: each
+# costs the start its whole time (90 to 400 ms on the kernel process). init starts them and goes
+# on, and waits right before the first line that needs what they did. Each entry: the section and
+# the line that ran the program, the service that runs it now, the lines that follow it to where
+# the wait is, and the section and line the wait goes before.
+#
+# - vold's note that this start was tried (a file under /metadata) is needed before /data mounts,
+#   which late-fs does.
+# - Telling the keystore that the early start is over is needed before code of an updatable APEX
+#   runs, which cannot be before perform_apex_config.
+# - The mainline flag files are needed by the programs of APEXes from the class path on; the
+#   derived SDK versions by the class path; ART's flags by odsign. None of vold's work on user 0's
+#   storage between them reads any of it.
+# - The snapshots of APEX data need user 0's storage, and odsign neither reads nor changes them.
+WORK_BESIDE = [
+    ("on post-fs", "exec - system system -- /system/bin/vdc checkpoint markBootAttempt",
+     "dsa_mark_boot_attempt", [], "on late-fs", None),
+    ("on post-fs-data", "exec - system system -- /system/bin/vdc keymaster earlyBootEnded",
+     "dsa_early_boot_ended", [], "on post-fs-data", "wait_for_prop apexd.status activated"),
+    ("on post-fs-data", "exec_start mainline_aconfigd_init",
+     "mainline_aconfigd_init", ["start mainline_aconfigd_socket_service"],
+     "on post-fs-data", "exec_start derive_classpath"),
+    ("on post-fs-data", "exec_start derive_sdk",
+     "derive_sdk", [], "on post-fs-data", "exec_start derive_classpath"),
+    ("on post-fs-data", "exec_start art_boot",
+     "art_boot", [], "on post-fs-data", "start odsign"),
+    ("on post-fs-data", "exec_start apexd-snapshotde",
+     "apexd-snapshotde", [], "on post-fs-data", "exec_start apexd-snapshotde"),
+]
+# Where a program can start earlier than where it was run: beside the line named here.
+WORK_EARLIER = {"art_boot": "exec_start derive_classpath", "apexd-snapshotde": "start odsign"}
+# What a waited-for wait of Android's own can be put off to: the case folding of /data/media, which
+# user 0's storage is made in.
+WAITS_LATER = [("on post-fs-data", "wait_for_prop ro.casefolding.adjusted 1", "init_user0")]
+# A removal nothing after it depends on: nothing in the guest runs virtual machines of its own.
+WORK_UNWAITED = [("on post-fs-data", "exec - virtualizationservice system -- /bin/rm -rf "
+                                     "/data/misc/virtualizationservice")]
+# BoringSSL's self tests, which mark a library as tested so that later programs skip the test, and
+# restart the device when they fail. Neither needs init to wait for them.
+SELF_TEST_RC = re.compile(r"^(SYSTEM/etc/init/hw/init\.boringssl\.\w+\.rc"
+                          r"|VENDOR/etc/(init/)?boringssl_self_test(\.\w+)?\.rc)$")
+SELF_TEST_SERVICE = re.compile(r"service (boringssl_self_test\w+) ")
+
+
+def with_self_tests_beside(rc):
+    """An init script with BoringSSL's self tests started and not waited for. exec_start made each
+    run once; their services say so themselves now. What a failed test does (reboot_on_failure)
+    holds for a started service as it did for a waited-for one."""
+    lines = []
+    for line in rc.splitlines():
+        if re.fullmatch(r"\s+exec_start boringssl_self_test\w+\s*", line):
+            line = line.replace("exec_start", "start")
+        lines.append(line)
+        if SELF_TEST_SERVICE.match(line):
+            lines.append("    oneshot")
+    return "\n".join(lines) + "\n"
+
+
+def with_work_beside(init_rc):
+    """The system's init.rc with the programs of WORK_BESIDE beside what does not need them. A
+    program this Android does not run is left out; one that has no line left to wait before is
+    refused, as its work could then come too late. Services init cannot start hold nothing up:
+    each is said to be stopped before its start (endless_waits)."""
+    lines = init_rc.splitlines()
+
+    def find(section, command, start=0):
+        inside = False
+        for index, line in enumerate(lines):
+            if line.startswith(("on ", "service ", "import ")):
+                inside = line.strip() == section
+                if inside and command is None:
+                    return index
+            elif inside and index >= start and line.strip() == command:
+                return index
+        return None
+
+    services = []
+    for section, command, service, after, wait_section, wait_command in WORK_BESIDE:
+        at = find(section, command)
+        if at is None:
+            continue
+        start = [f"    setprop init.svc.{service} stopped", f"    start {service}"]
+        wait = [f"    wait_for_prop init.svc.{service} stopped"] + [f"    {line}" for line in after]
+        for line in after:
+            moved = find(section, line, at)
+            if moved is None:
+                raise ValueError(f'init.rc has no "{line}" after "{command}"')
+            del lines[moved]
+        if command.startswith("exec - "):
+            user, group = command.split()[2:4]
+            services += ["", f"service {service} {command.split(' -- ')[1]}", f"    user {user}",
+                         f"    group {group}", "    oneshot", "    disabled"]
+        if service in WORK_EARLIER:
+            earlier = find(section, WORK_EARLIER[service])
+            if earlier is None or earlier > at:
+                raise ValueError(f'init.rc has no "{WORK_EARLIER[service]}" before "{command}"')
+            if wait_command == command:
+                lines[at:at + 1] = wait
+            else:
+                del lines[at]
+                before = find(wait_section, wait_command, at)
+                if before is None:
+                    raise ValueError(f'init.rc has no "{wait_command}" after "{command}"')
+                lines[before:before] = wait
+            lines[earlier:earlier] = start
+            continue
+        lines[at:at + 1] = start
+        before = find(wait_section, wait_command, 0 if wait_command is None else at)
+        if before is None:
+            raise ValueError(f'init.rc has no "{wait_command or wait_section}" after "{command}"')
+        before += 1 if wait_command is None else 0
+        lines[before:before] = wait
+    for section, command, until in WAITS_LATER:
+        at = find(section, command)
+        before = find(section, until, at or 0)
+        if at is not None and before is not None:
+            lines.insert(before, lines[at])
+            del lines[at]
+    for section, command in WORK_UNWAITED:
+        at = find(section, command)
+        if at is not None:
+            lines[at] = "    " + command.replace("exec ", "exec_background ", 1)
+    return "\n".join(lines + services) + "\n"
+
+
+def work_beside_problems(names, read):
+    """The programs an image's init still waits for although nothing needs them there, and waits
+    for one that would never end."""
+    problems = []
+    for name in names:
+        if SELF_TEST_RC.match(name) or name == INIT_RC:
+            text = read(name).decode(errors="replace")
+            if re.search(r"^\s+exec_start boringssl_self_test", text, re.M):
+                problems.append(f"{name} has init wait for BoringSSL's self test")
+            for section, commands in rc_sections(text):
+                if SELF_TEST_SERVICE.match(section) and "oneshot" not in commands:
+                    problems.append(f"{name} would run {section.split()[1]} again whenever it has ended")
+    if INIT_RC in names:
+        sections = rc_sections(read(INIT_RC).decode(errors="replace"))
+        commands = dict((trigger, []) for trigger, _ in sections)
+        for trigger, lines in sections:
+            commands[trigger] += lines
+        for section, command, service, *_ in WORK_BESIDE:
+            if command in commands.get(section, []):
+                problems.append(f"init.rc waits for {service} in place ({command})")
+        problems += [p for service in {entry[2] for entry in WORK_BESIDE}
+                     for p in endless_waits(INIT_RC, sections, service)]
+    return problems
+
+
+def zygote_first_problems(names, read):
+    """What an image that loads the network's BPF programs after it starts the zygote lacks for
+    system_server to wait for them."""
+    if INIT_RC not in names:
+        return []
+    sections = rc_sections(read(INIT_RC).decode(errors="replace"))
+    late = [command for trigger, commands in sections if trigger == "on late-init" for command in commands]
+    loads = [late.index(command) for command in NETWORK_PROGRAMS_LOADS if command in late]
+    if "trigger zygote-start" not in late or not loads or max(loads) < late.index("trigger zygote-start"):
+        return []
+    problems = []
+    told = f"trigger {NETWORK_PROGRAMS_TRIGGER}"
+    if told not in late or late.index(told) < max(loads):
+        problems.append(f"init.rc never says the network's BPF programs are loaded ({NETWORK_PROGRAMS_TRIGGER} after "
+                        "them in late-init), so system_server waits for ever")
+    for trigger, value in [("on early-init", "loading"), (f"on {NETWORK_PROGRAMS_TRIGGER}", "loaded")]:
+        line = f"setprop {NETWORK_PROGRAMS_PROPERTY} {value}"
+        if not any(t == trigger and line in commands for t, commands in sections):
+            problems.append(f"init.rc lacks \"{line}\" at {trigger[3:]}")
+    runtime = "SYSTEM/lib64/libandroid_runtime.so"
+    if not waits_for_network_programs(read(runtime) if runtime in names else None):
+        problems.append("init.rc starts the zygote before the network's BPF programs, but libandroid_runtime does "
+                        "not have system_server wait for them")
+    policy = "SYSTEM/etc/selinux/plat_sepolicy.cil"
+    rule = "(allow system_server dsa_network_programs_prop (file (read open getattr map)))"
+    if policy in names and rule not in read(policy).decode(errors="replace"):
+        problems.append(f"the SELinux policy lacks {rule}, so system_server cannot see the programs are loading")
+    if (VENDOR_PROPERTY_CONTEXTS in names
+            and NETWORK_PROGRAMS_PROPERTY_CONTEXT not in read(VENDOR_PROPERTY_CONTEXTS).decode().splitlines()):
+        problems.append(f"vendor_property_contexts does not give {NETWORK_PROGRAMS_PROPERTY} its type")
+    return problems
+
+
 def early_mounts_vold_unmounts(sections):
     """The mounts that the init script sections `sections` (as rc_sections gives them, all run
     before vold starts) make under /mnt where vold, when it starts, force-unmounts them: it is
@@ -5633,7 +6175,11 @@ def widevine_problems(names, read):
     if any(c.startswith("mount ") for _, commands in sections for c in commands):
         problems.append("dsa-widevine.rc mounts something after apexd-bootstrap, where apexd no longer "
                         "activates what appears in /vendor/apex")
-    if WIDEVINE_RESET not in dict(sections).get(WIDEVINE_OFF_TRIGGER, []):
+    problems += endless_waits(WIDEVINE_RC, sections)
+    if dict(sections).get(WIDEVINE_FOLDER_TRIGGER) != WIDEVINE_FOLDER:
+        problems.append("dsa-widevine.rc does not make the DRM modules' folder again before class hal")
+    if (dict(sections).get(WIDEVINE_OFF_TRIGGER) != WIDEVINE_RESET_START
+            or dict(sections).get(WIDEVINE_RESET) != WIDEVINE_RESET_OPTIONS):
         problems.append("dsa-widevine.rc does not remove the certificates a removed module kept")
     if VENDOR_SERVICE_CONTEXTS in names:
         services = read(VENDOR_SERVICE_CONTEXTS).decode(errors="replace").splitlines()
@@ -5773,6 +6319,10 @@ ADB_KEY_PROPERTY_CONTEXTS = {
 # storage. dsa-channeld.rc runs the mounts when it changes (files.cil).
 SHARES_PROPERTY = "vendor.dsa.shares"
 SHARES_PROPERTY_CONTEXT = f"{SHARES_PROPERTY} u:object_r:dsa_shares_prop:s0 exact string"
+# dsa-channeld changes this each time the host waits for the server of Android's files, which ends
+# when Android comes to rest; dsa-channeld.rc starts it again (files.cil).
+FILE_SERVER_PROPERTY = "vendor.dsa.file_server"
+FILE_SERVER_PROPERTY_CONTEXT = f"{FILE_SERVER_PROPERTY} u:object_r:dsa_file_server_prop:s0 exact uint"
 # dsa-channeld sets this to 1 when the host's config turns root elevation on for this boot and
 # to 0 when it is off; dsa-channeld.rc starts and stops the elevation helper to match (su.cil).
 ROOT_ELEVATION_PROPERTY = "vendor.dsa.root_elevation"
@@ -5982,7 +6532,8 @@ KEYMINT_KEY_CONTEXT = f"{KEYMINT_KEY_DIR}(/.*)? u:object_r:dsa_keymint_key_file:
 # The root certificates a user or administrator added to the host, among Android's system
 # certificates: a system script (as init, which alone may mount over a system folder) makes a
 # tmpfs folder, runs dsa-channeld --cacerts-setup (dsa-channeld.rc) to copy Android's two
-# certificate folders into it, and binds each copy over the original before the zygote starts.
+# certificate folders into it while init goes on, and waits for that and binds each copy over the
+# original before the zygote starts.
 # The daemon then adds the host's roots there. The folder's label lets the daemon write in it
 # and every domain read it (cacerts.cil).
 CACERTS_RC = "SYSTEM/etc/init/dsa-cacerts.rc"
@@ -5992,7 +6543,10 @@ CACERTS_CONTEXT = f"{CACERTS_DIR}(/.*)? u:object_r:dsa_cacerts_file:s0"
 CACERTS_SCRIPT = [
     "on post-fs-data",
     f"    mkdir {CACERTS_DIR} 0755 system system",
-    "    exec_start dsa_cacerts_setup",
+    "    setprop init.svc.dsa_cacerts_setup stopped",
+    "    start dsa_cacerts_setup",
+    "on dsa-before-zygote",
+    "    wait_for_prop init.svc.dsa_cacerts_setup stopped",
     f"    mount none {CACERTS_DIR}/conscrypt /apex/com.android.conscrypt/cacerts bind",
     f"    mount none {CACERTS_DIR}/system /system/etc/security/cacerts bind",
 ]
@@ -7203,6 +7757,8 @@ def update_vendor_property_contexts(text):
         lines.append(ADB_PROPERTY_CONTEXT)
     if not any(line.split()[:1] == [SHARES_PROPERTY] for line in lines):
         lines.append(SHARES_PROPERTY_CONTEXT)
+    if not any(line.split()[:1] == [FILE_SERVER_PROPERTY] for line in lines):
+        lines.append(FILE_SERVER_PROPERTY_CONTEXT)
     if not any(line.split()[:1] == [ROOT_ELEVATION_PROPERTY] for line in lines):
         lines.append(ROOT_ELEVATION_PROPERTY_CONTEXT)
     if not any(line.split()[:1] == [DNS_PROPERTY] for line in lines):
@@ -7222,7 +7778,8 @@ def update_vendor_property_contexts(text):
     if not any(line.split()[:1] == [PRINT_DOCUMENTS_PROPERTY] for line in lines):
         lines.append(PRINT_DOCUMENTS_PROPERTY_CONTEXT)
     for name, context in {**GAPPS_COMPILE_PROPERTY_CONTEXTS, **APP_MEMORY_PROPERTY_CONTEXTS,
-                          **ADB_KEY_PROPERTY_CONTEXTS}.items():
+                          **ADB_KEY_PROPERTY_CONTEXTS, **MEDIA_METRICS_PROPERTY_CONTEXTS,
+                          NETWORK_PROGRAMS_PROPERTY: NETWORK_PROGRAMS_PROPERTY_CONTEXT}.items():
         if not any(line.split()[:1] == [name] for line in lines):
             lines.append(context)
     return "\n".join(lines) + "\n"
@@ -7383,15 +7940,19 @@ GRAPHICS_MEMORY_POLICY = HERE / "sepolicy/graphics-memory.cil"
 AUDIO_POLICY = HERE / "sepolicy/audio.cil"
 ADB_POLICY = HERE / "sepolicy/adb.cil"
 KERNEL_POLICY = HERE / "sepolicy/kernel.cil"
+APP_PROGRAMS_POLICY = HERE / "sepolicy/app-programs.cil"
 HOSTED_DATA_POLICY = HERE / "sepolicy/hosted-data.cil"
 POWER_OFF_POLICY = HERE / "sepolicy/power-off.cil"
 ARM_TRANSLATION_POLICY = HERE / "sepolicy/arm-translation.cil"
 GAPPS_POLICY = HERE / "sepolicy/gapps.cil"
 APP_MEMORY_POLICY = HERE / APP_MEMORY_POLICY_FILE
 ADDONS_POLICY = HERE / "sepolicy/addons.cil"
+NETWORK_PROGRAMS_POLICY = HERE / "sepolicy/network-programs.cil"
+BOOT_TRACE_POLICY = HERE / "sepolicy/boot-trace.cil"
 WIDEVINE_POLICY = HERE / "sepolicy/widevine.cil"
 WIDEVINE_HAL_POLICY = HERE / "sepolicy/widevine-hal.cil"
 GPU_RESET_POLICY = HERE / "sepolicy/gpu-reset.cil"
+ON_CALL_POLICY = HERE / "sepolicy/on-call.cil"
 SU_POLICY = HERE / "sepolicy/su.cil"
 CACERTS_POLICY = HERE / "sepolicy/cacerts.cil"
 
@@ -7431,6 +7992,30 @@ ROOT_ELEVATION_RULES = {
     "(typetransition dsa_su shell_exec process dsa_su_root)":
         "an approved command does not run in the root domain",
 }
+
+
+# What the zygotes need to say which app each process is of, with what goes wrong without it.
+APP_PROGRAM_RULES = {
+    '(genfscon securityfs "/dsx_program" (u object_r dsa_app_program_file ((s0) (s0))))':
+        "the kernel's file for the app of the next process is not labelled, so nothing may write it",
+    "(allow zygote dsa_app_program_file (file (write open)))":
+        "the host does not know which app a process is of, so it shows none under its app's name",
+    "(allow webview_zygote dsa_app_program_file (file (write open)))":
+        "the host does not know which app a WebView renderer is of",
+}
+
+
+def app_program_policy_problems(plat_sepolicy_text):
+    """Returns what is wrong with the policy of the kernel's file for the app of the next process: a
+    rule of APP_PROGRAM_RULES it lacks, or another domain than the zygotes that may write it, which
+    could show a process as another app's."""
+    problems = [f"the SELinux policy lacks {rule}: {why}"
+                for rule, why in APP_PROGRAM_RULES.items() if rule not in plat_sepolicy_text]
+    writers = re.findall(r"\(allow\s+(\S+)\s+dsa_app_program_file\s+\(\s*file\s+\([^)]*\b(?:write|append)\b",
+                         plat_sepolicy_text)
+    for subject in sorted(set(writers) - {"zygote", "webview_zygote"}):
+        problems.append(f"{subject} may say which app a process is of, which only the zygotes may")
+    return problems
 
 
 def root_elevation_policy_problems(plat_sepolicy_text):
@@ -7588,6 +8173,24 @@ def keymint_key_problems(names, read):
     return problems
 
 
+def endless_waits(name, sections, service=r"dsa_\w+"):
+    """Returns the waits for a service of our own (or for `service`), in the sections of the script
+    `name`, that would never end if init could not start the service: init then says nothing of
+    it, so the script must have said "stopped" itself before the start."""
+    commands = [command for _, section in sections for command in section]
+    problems = []
+    for at, command in enumerate(commands):
+        waited = re.fullmatch(rf"wait_for_prop (init\.svc\.({service})) stopped", command)
+        if not waited:
+            continue
+        said = f"setprop {waited[1]} stopped"
+        start = f"start {waited[2]}"
+        if not (said in commands[:at] and start in commands[:at] and commands.index(said) < commands.index(start)):
+            problems.append(f"{name} waits for {waited[2]} without \"{said}\" before its start, so a service init "
+                            "cannot start holds the boot for ever")
+    return problems
+
+
 def cacerts_problems(names, read):
     """Returns what an image with the daemon lacks for the host's root certificates among
     Android's system certificates: the setup service, the system script that makes the tmpfs
@@ -7613,6 +8216,13 @@ def cacerts_problems(names, read):
             if line not in script:
                 problems.append(f"{CACERTS_RC} lacks \"{line.strip()}\", so the host's root certificates do not "
                                 "reach Android's system certificates before the zygote starts")
+        problems += endless_waits(CACERTS_RC, rc_sections("\n".join(script)))
+        if INIT_RC in names:
+            late = dict(rc_sections(read(INIT_RC).decode(errors="replace"))).get("on late-init", [])
+            order = [f"trigger {name}" for name in ("post-fs-data", BEFORE_ZYGOTE, "zygote-start")]
+            if [command for command in late if command in order] != order:
+                problems.append(f"{INIT_RC} does not run post-fs-data, {BEFORE_ZYGOTE} and zygote-start in that "
+                                f"order, which {CACERTS_RC} counts on to bind the copies before the zygote starts")
     contexts = (read("VENDOR/etc/selinux/vendor_file_contexts").decode().splitlines()
                 if "VENDOR/etc/selinux/vendor_file_contexts" in names else [])
     if CACERTS_CONTEXT not in contexts:
@@ -8027,6 +8637,8 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
     has_camera = camera_payloads is not None
     # DSA's KeyMint, when the framework build has it, in place of the KeyMint APEX.
     has_keymint = framework is not None and framework_has_keymint(framework)
+    # Whether Android's Wi-Fi follows the host's, and so never opens a Wi-Fi HAL.
+    host_wifi = framework is not None and WIFI_JAR in framework
     build_tag = image_build_tag([
         graphics_payload, vulkan_payload, channeld_payload, agent_payload, hwcomposer_payload,
         overlay_payload, settings_overlay_payload, *design_payloads.values(),
@@ -8111,6 +8723,8 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
             plat_patched += "\n" + ADB_POLICY.read_text()
             # The kernel thread whose devtmpfs nodes nothing uses.
             plat_patched += "\n" + KERNEL_POLICY.read_text()
+            # The zygote telling the kernel which app the next process is of.
+            plat_patched += "\n" + APP_PROGRAMS_POLICY.read_text()
             # /data on the kernel process: hosted_data labeled as ext4, over the ext4's folder.
             plat_patched += "\n" + HOSTED_DATA_POLICY.read_text()
             plat_patched += "\n" + POWER_OFF_POLICY.read_text()
@@ -8122,6 +8736,10 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
             plat_patched += "\n" + APP_MEMORY_POLICY.read_text()
             # init mounting the user's add-on disk, which those images are on.
             plat_patched += "\n" + ADDONS_POLICY.read_text()
+            # system_server waiting for the network's BPF programs.
+            plat_patched += "\n" + NETWORK_PROGRAMS_POLICY.read_text()
+            # The steps of Android's start, for a kernel program made to be tested (dsa-trace.rc).
+            plat_patched += "\n" + BOOT_TRACE_POLICY.read_text()
             # init laying a user's Widevine module over /vendor/apex, and its service's types
             # where the vendor policy has none.
             plat_patched += "\n" + WIDEVINE_POLICY.read_text()
@@ -8130,6 +8748,8 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
             if framework is not None:
                 # SurfaceFlinger telling the apps about a GPU reset.
                 plat_patched += "\n" + GPU_RESET_POLICY.read_text()
+                # servicemanager ending and starting the services that run while they are used.
+                plat_patched += "\n" + ON_CALL_POLICY.read_text()
             if channeld_payload is not None:
                 # Its rules name the domain they declare, so they go in whole.
                 plat_patched += "\n" + CHANNELD_POLICY.read_text()
@@ -8226,7 +8846,8 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
 
         # Every other variant of a module whose APEX goes: apexd would activate it instead.
         removed_variants = set(replaced_apex_variants(
-            names, zin.read, removed_apexes(has_hwcomposer, has_power, has_gnss, has_sensors, has_camera)))
+            names, zin.read,
+            removed_apexes(has_hwcomposer, has_power, has_gnss, has_sensors, has_camera, host_wifi)))
         removed_variant_stems = {apex_file_stem(name) for name in removed_variants}
         # What the published build compiled, for the apps the image keeps: compile_apps
         # compiles an app again once its dex no longer matches, and the checks hold the image
@@ -8234,7 +8855,7 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
         # ZipInfo and points it into the new archive, so a member read from zin after it is
         # copied would be looked for at the wrong place.
         prebuilt = {apk: entry for apk, entry in prebuilt_oat(names, zin.read).items()
-                    if not removed(apk, has_hwcomposer, has_power, has_gnss, has_sensors, has_camera)}
+                    if not removed(apk, has_hwcomposer, has_power, has_gnss, has_sensors, has_camera, host_wifi)}
         for info in zin.infolist():
             name = info.filename
             if name == SU_CLIENT_BINARY and su_payload is not None:
@@ -8244,7 +8865,7 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
                 continue
             if name == AOSP_XBIN_SU_BINARY and channeld_payload is not None:
                 continue
-            if (removed(name, has_hwcomposer, has_power, has_gnss, has_sensors, has_camera)
+            if (removed(name, has_hwcomposer, has_power, has_gnss, has_sensors, has_camera, host_wifi)
                     or name in removed_variants
                     or (default_apps_payloads is not None and replaced_by_default_apps(name))):
                 if name.endswith((".apk", ".apex", ".capex")):
@@ -8316,6 +8937,15 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
                     data = without_kernel_disk_entries(data.decode()).encode()
                 elif name == WIFI_RC:
                     data = edit_wifi_rc(data.decode()).encode()
+                elif name == CUTTLEFISH_RC:
+                    data = edit_cuttlefish_rc(data.decode()).encode()
+                    # Its script holds services of example programs as well.
+                    data = without_services(data.decode(), EXAMPLE_SERVICES[name]).encode()
+                elif name in EXAMPLE_SERVICES:
+                    data = without_services(data.decode(), EXAMPLE_SERVICES[name]).encode()
+                    if not data:
+                        print(f"removing {name}, which held nothing else", flush=True)
+                        continue
                 elif name == PRELOADED_CLASSES:
                     stock = data.decode()
                     data = edit_preloaded_classes(stock).encode()
@@ -8347,7 +8977,8 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
                     data = b"".join(
                         line + b"\n" for line in data.splitlines()
                         if not any(f'name="{a}.apex"' in line.decode()
-                                   for a in removed_apexes(has_hwcomposer, has_power, has_gnss, has_sensors, has_camera)
+                                   for a in removed_apexes(has_hwcomposer, has_power, has_gnss, has_sensors,
+                                                           has_camera, host_wifi)
                                    + sorted(removed_variant_stems))
                     )
                 elif name == "META/apkcerts.txt":
@@ -8425,6 +9056,8 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
                         if dxg_payloads is not None:
                             text = add_filesystem_config(text, dxg_vendor_fs_config(dxg_payloads))
                         text = add_filesystem_config(text, [VENDOR_UEVENTD_FS_CONFIG])
+                        if host_wifi:
+                            text = add_filesystem_config(text, [WIFI_HAL_MANIFEST_FS_CONFIG])
                         if otatools is not None and channeld_payload is not None:
                             text = add_filesystem_config(text, [DATA_TEMPLATE_FS_CONFIG])
                     data = text.encode()
@@ -8458,7 +9091,13 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
                 data = with_ext4_payload(data, name, otatools, Path(dest).parent)
             if name == INIT_RC:
                 # The Widevine module's image, laid over /vendor/apex before apexd-bootstrap.
-                data = with_widevine_early(data.decode()).encode()
+                data = with_work_beside(with_self_tests_beside(with_widevine_early(data.decode())))
+                # The zygote starts before the network's BPF programs are loaded, where the
+                # framework's system_server waits for them.
+                data = with_zygote_first(
+                    data, waits_for_network_programs((framework or {}).get(HOST_MEMORY_FRAMEWORK_FILE))).encode()
+            elif SELF_TEST_RC.match(name):
+                data = with_self_tests_beside(data.decode()).encode()
             info.compress_type = zipfile.ZIP_STORED
             zout.writestr(info, data)
         zout.writestr(PREBUILT_OAT_RECORD, json.dumps(prebuilt, indent=2, sort_keys=True) + "\n")
@@ -8471,9 +9110,13 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
             zout.writestr(DATA_TEMPLATE, data_template)
         zout.writestr(DISPLAY_RC, (HERE / "dsa-display.rc").read_bytes())
         zout.writestr(DISPLAY_SETTINGS, display_settings_xml())
+        if host_wifi:
+            zout.writestr(WIFI_HAL_MANIFEST, (HERE / "dsa-wifi.xml").read_bytes())
         zout.writestr(TRACE_RC, (HERE / "dsa-trace.rc").read_bytes())
+        zout.writestr(BOOT_RECORD, (HERE / "boot-record.sh").read_bytes())
         zout.writestr(CONSOLE_RC, (HERE / "dsa-console.rc").read_bytes())
         zout.writestr(POWER_OFF_RC, (HERE / "dsa-power-off.rc").read_bytes())
+        zout.writestr(STAY_AWAKE_RC, (HERE / "dsa-stay-awake.rc").read_bytes())
         zout.writestr(ADB_RC, (HERE / "dsa-adb.rc").read_bytes())
         zout.writestr(link_entry(ADB_KEYS_LINK), ADB_KEYS_FILE)
         zout.writestr(LANGUAGE_RC, (HERE / "dsa-language.rc").read_bytes())
@@ -11273,7 +11916,8 @@ def main():
                              "an x86_64 image carries as its default translator, and releases beside it")
     parser.add_argument("--framework", type=Path,
                         help="a folder from the Framework build (framework.json and the files it names): "
-                             "SurfaceFlinger, libhwui and libEGL that recover from a GPU device loss, and "
+                             "SurfaceFlinger, libhwui and libEGL that recover from a GPU device loss, "
+                             "libinputflinger, which puts the mouse pointer where the host says it is, and "
                              "DSA's KeyMint, whose root key comes from the host, built from the image's own "
                              "build for its architecture")
     parser.add_argument("--published-framework", action="store_true",
@@ -11324,6 +11968,11 @@ def main():
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir(parents=True)
     out.mkdir(parents=True, exist_ok=True)
+
+    with zipfile.ZipFile(target_files) as z:
+        problems = missing_example_parts(z.namelist(), z.read, spec["android_major"])
+    if problems:
+        raise ValueError("; ".join(problems))
 
     otatools = work / "otatools"
     with zipfile.ZipFile(inputs / spec["files"]["otatools"]["name"]) as z:

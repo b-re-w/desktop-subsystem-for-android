@@ -44,6 +44,15 @@ pub trait HttpsGet: Send + Sync {
     fn get(&self, url: &str, limit: usize) -> Result<Vec<u8>, String>;
 }
 
+impl HttpsGet for dsx_api::web::Web {
+    fn get(&self, url: &str, limit: usize) -> Result<Vec<u8>, String> {
+        let mut body = Vec::new();
+        let policy = dsx_api::web::Policy::document(limit as u64);
+        dsx_api::web::Web::get(self, url, &policy, &mut body)?;
+        Ok(body)
+    }
+}
+
 /// The SHA-256 fingerprint of a certificate as asset links write it: hex pairs, colons
 /// between them.
 pub fn fingerprint(sha256: &[u8]) -> String {

@@ -152,8 +152,9 @@
  * after its own, and each has a folder in /sys/class/net. It finds a connection and a socket for
  * datagrams among those the kernel tells of, and ends each as one program may another's: the
  * socket for datagrams then has no way out that it had. It sends the host's program an echo
- * request of ICMP as ping does, and the answer comes back. It also listens itself, and is told of who comes from elsewhere as of who comes from
- * within. Where the guest has a route of its own, the kernel goes by that and not by the host: one
+ * request of ICMP as ping does, and the answer comes back. Without that program it sends one of
+ * IPv4 and one of IPv6 to the two addresses that the host says answer. It also listens itself, and
+ * is told of who comes from elsewhere as of who comes from within. Where the guest has a route of its own, the kernel goes by that and not by the host: one
  * that says there is no way there is the program's answer, and one over a device gives the socket
  * the address that the route names. A rule of its own that forbids a user every way is the answer
  * too, and the last rule, for everything that no route took, leaves the way to the host. A
@@ -187,7 +188,8 @@
  * it removes leaves its host's file, empty, for the next file of the number. It writes a page far
  * past the end of a new file, and what is before it takes no room of the host's disk, as whoever
  * started the kernel sees in the host's folder. The ext4 is mounted
- * with `discard`, as Android's is: a block of the disk that held a file reads as zeros once the
+ * as Android's is, so that the mount starts no thread that reads the bitmaps of all its groups, which
+ * would stay in memory. With `discard`: a block of the disk that held a file reads as zeros once the
  * file is removed, as the host has its room again. tests/disk.sh makes the disk; a kernel that was
  * given none passes over the check. That disk is as a crash leaves it while its ext4 grew: the ext4
  * has the room of all of its groups, also of those that only its journal had.
@@ -418,15 +420,36 @@
 /* The seconds the token may take. On a host with nothing else to do it is far less than one. */
 #define AT_ONCE_SECONDS	10
 /*
- * What each thread of the sixth check keeps of its turns, for the failure to say: what
- * getrusage says of the thread, then its turns, its longest wait for one in time stamp counts,
- * and the processor it ended on.
+ * A thread of the sixth check reads the time stamp counter over and over. Between two looks lie some
+ * tens of counts, unless something had its processor meanwhile: it was stopped then. A stop of a
+ * millisecond or more is told from a shorter one, both by the counts of a processor of about 3 GHz:
+ * a tick of the kernel's takes some microseconds, and a turn of another program of the host's more
+ * than a millisecond.
+ */
+#define STOPPED		30000
+#define STOPPED_LONG	3000000
+/* The short stops may take one part in this many of the processors' time: 5 in a hundred. */
+#define SHORT_STOPS_PART 20
+/*
+ * What each thread of the sixth check keeps of its turns: what getrusage says of the thread, then
+ * its turns, its longest wait for one in time stamp counts, the processor it ended on, how often it
+ * was stopped shortly and for long with the counts that took, and the counts its own code ran.
  */
 #define RUSAGE_THREAD	1
 #define RECORD		256
 #define RECORD_TURNS	144
 #define RECORD_LONGEST	152
 #define RECORD_CPU	160
+#define RECORD_SHORT	168
+#define RECORD_SHORT_TIME 176
+#define RECORD_LONG	184
+#define RECORD_LONG_TIME 192
+#define RECORD_RAN	200
+/* The sums of those five over all threads, then the whole time in nanoseconds and in counts. */
+#define SUMS		5
+#define SUM_RAN		32
+#define WHOLE_NS	40
+#define WHOLE_COUNTS	48
 /* Where struct rusage has the time of user code and of the kernel, and both counts of switches. */
 #define USAGE_USER	0
 #define USAGE_KERNEL	16
@@ -798,6 +821,19 @@
 	.text
 	.globl	_start
 _start:
+	/* The kernel hands init each word of its command line that it does not know, behind the arguments. */
+	movq	(%rsp), %rax
+	leaq	16(%rsp, %rax, 8), %rsi
+1:	movq	(%rsi), %rax
+	addq	$8, %rsi
+	testq	%rax, %rax
+	jz	2f
+	movq	(%rax), %rax
+	cmpq	alone_word(%rip), %rax
+	jne	1b
+	movb	$1, alone(%rip)
+2:	xorl	%eax, %eax
+	xorl	%esi, %esi
 	cmpq	$2, (%rsp)
 	jne	1f
 	movq	16(%rsp), %rax
@@ -1025,7 +1061,8 @@ fault_after:
 	 * round them ROUNDS times, and each waits for its turn in a loop that asks the kernel for
 	 * nothing. Threads that run at the same time pass it on at once. Threads that took turns
 	 * on fewer processors would pass it only when the kernel's timer moved them, once per
-	 * time slice, and would take far longer.
+	 * time slice, and would take far longer. A host with other work takes a processor from one
+	 * of them at a time, which makes the token slow too: slow_token tells the two apart.
 	 */
 	movl	$204, %eax		/* sched_getaffinity */
 	xorl	%edi, %edi
@@ -1079,10 +1116,12 @@ fault_after:
 	orq	%rdx, %rax
 	movq	%rax, ended_count(%rip)
 	call	keep_turns
+	call	threads_ran
 	movq	ended(%rip), %rax
 	subq	began(%rip), %rax
 	cmpq	$AT_ONCE_SECONDS, %rax
-	jge	not_at_once
+	jge	slow_token
+ran_at_once:
 
 	/*
 	 * 7. /proc/cpuinfo, read whole: one processor line for each thread of the sixth check, and
@@ -3579,6 +3618,10 @@ probed_fault_after:
 	syscall
 	testq	%rax, %rax
 	jnz	data_failed
+	DATA_STEP
+	call	lazy_threads
+	testq	%rax, %rax
+	jnz	data_failed
 	/* It has more free than the one group had that it began with. */
 	movl	$137, %eax		/* statfs */
 	leaq	meta_root(%rip), %rdi
@@ -4268,6 +4311,24 @@ probed_fault_after:
 	leaq	freed_line(%rip), %rsi
 	movl	$(freed_line_end - freed_line), %edx
 	DATA_STEP
+	syscall
+	/* How much the kernel has of groups of the disk that nobody used. */
+	DATA_STEP
+	call	disk_rest_pages
+	testq	%rax, %rax
+	js	data_failed
+	leaq	failure_room(%rip), %rdi
+	leaq	rest_line(%rip), %rsi
+	movl	$(rest_line_end - rest_line), %ecx
+	rep movsb
+	call	hex
+	movb	$'\n', (%rdi)
+	incq	%rdi
+	leaq	failure_room(%rip), %rsi
+	movq	%rdi, %rdx
+	subq	%rsi, %rdx
+	movl	$1, %eax		/* write */
+	movl	$1, %edi
 	syscall
 	/*
 	 * A file is cut, and has fs-verity keep a tree of it at once: the tree goes where the part was
@@ -6709,6 +6770,11 @@ fences_done:
 	testq	%rax, %rax
 	js	check_failed
 
+	/* The sixth check found that the kernel's stops cost a busy program too much. */
+	movl	$73, %ebx
+	cmpb	$0, stops_too_long(%rip)
+	jne	failed
+
 	movl	$1, %eax		/* write */
 	movl	$1, %edi
 	leaq	line(%rip), %rsi
@@ -7538,18 +7604,24 @@ fence_status:
 #define PUT(s)	leaq s(%rip), %rsi; movl $(s##_end - s), %ecx; rep movsb
 
 /*
- * The sixth check's token took AT_ONCE_SECONDS or more. This says how long, and for each thread
- * its turns, its longest wait for one, the time the kernel counted it on a processor and its
- * switches, then what each processor did (/proc/stat), and fails with 73.
+ * Waits for the end of the sixth check's other threads, and says how long the token took and what
+ * the threads themselves saw of their processors: how long their own code ran, and how often and how
+ * long it was stopped, all threads together. The sums are in turn_sums from then on.
  *
- * Threads the kernel ran at once each have about the whole time on a processor, each on its own
- * one, and few switches they did not ask for: then the host did not run them at once. Threads
- * the kernel put on fewer processors share one, with a part of the time each and a switch they
- * did not ask for at about every turn, and a processor of /proc/stat stayed idle or busy with
- * something else meanwhile.
+ * It also says which share of the processors' time the stops took. The short ones are mostly the
+ * kernel's own tick, which every busy program pays. On a host with other work they are that work's too, so
+ * this is a figure and no more, unless "alone=1" on the kernel's command line says that the host has none.
+ * More than one part in SHORT_STOPS_PART is a fault then: the checks behind this one go on, so that they
+ * are seen too, and the end fails with 73. A tick that lasted for a millisecond or more is among the long
+ * stops, with what the host's other programs took, so on a host with other work the short ones alone may be
+ * less than the tick took.
  */
-not_at_once:
-	/* The other threads keep their records before they end: each one's end is waited for. */
+threads_ran:
+	pushq	%r12
+	pushq	%r13
+	pushq	%r14
+	pushq	%r15
+	/* They keep their records before they end. */
 	movl	$1, %r12d
 1:	cmpq	threads(%rip), %r12
 	jae	3f
@@ -7575,7 +7647,21 @@ not_at_once:
 	subq	began_count(%rip), %r14
 	jnz	5f
 	incq	%r14			/* never a division by 0 */
-5:	movl	$10, %r9d
+5:	leaq	turn_sums(%rip), %r13
+	movq	%r15, WHOLE_NS(%r13)
+	movq	%r14, WHOLE_COUNTS(%r13)
+	leaq	turn_records(%rip), %rsi
+	movq	threads(%rip), %rcx
+6:	xorl	%edx, %edx
+7:	movq	RECORD_SHORT(%rsi, %rdx, 8), %rax
+	addq	%rax, (%r13, %rdx, 8)
+	incl	%edx
+	cmpl	$SUMS, %edx
+	jb	7b
+	addq	$RECORD, %rsi
+	decq	%rcx
+	jnz	6b
+	movl	$10, %r9d
 	leaq	turn_room(%rip), %rdi
 	PUT(went_round)
 	movq	%r15, %rax
@@ -7584,7 +7670,85 @@ not_at_once:
 	movq	%r14, %rax
 	call	put_number
 	PUT(went_round_counts)
-	call	say_turns
+	movq	SUM_RAN(%r13), %rax
+	call	put_time
+	PUT(all_ran_of)
+	movq	threads(%rip), %rax
+	imulq	%r15, %rax
+	call	put_number
+	PUT(all_stopped)
+	movq	%r13, %r12
+	call	put_stops
+	PUT(share_short)
+	movq	threads(%rip), %r12
+	imulq	%r14, %r12		/* all processors' time in counts */
+	imulq	$1000, RECORD_SHORT_TIME - RECORD_SHORT(%r13), %rax
+	xorl	%edx, %edx
+	divq	%r12
+	call	put_number
+	PUT(share_long)
+	imulq	$1000, RECORD_LONG_TIME - RECORD_SHORT(%r13), %rax
+	xorl	%edx, %edx
+	divq	%r12
+	call	put_number
+	PUT(share_end)
+	imulq	$SHORT_STOPS_PART, RECORD_SHORT_TIME - RECORD_SHORT(%r13), %rax
+	cmpq	%r12, %rax
+	jbe	8f
+	cmpb	$0, alone(%rip)
+	je	8f
+	movb	$1, stops_too_long(%rip)
+	PUT(share_fault)
+8:	call	say_turns
+	popq	%r15
+	popq	%r14
+	popq	%r13
+	popq	%r12
+	ret
+
+/* Writes the rax time stamp counts at rdi in nanoseconds, by the whole time in r15 and in r14. */
+put_time:
+	mulq	%r15
+	divq	%r14
+	jmp	put_number
+
+/* Writes the stops at r12 at rdi: how many short ones, how long, how many long ones, how long. */
+put_stops:
+	movq	(%r12), %rax
+	call	put_number
+	PUT(stops_short)
+	movq	8(%r12), %rax
+	call	put_time
+	PUT(stops_and)
+	movq	16(%r12), %rax
+	call	put_number
+	PUT(stops_long)
+	movq	24(%r12), %rax
+	call	put_time
+	PUT(stops_end)
+	ret
+
+/*
+ * The sixth check's token took AT_ONCE_SECONDS or more. This says for each thread its turns, its
+ * longest wait for one, the time the kernel counted it on a processor, its switches and its stops.
+ *
+ * The threads ran at once all the same when two counts that do not know of each other say so:
+ * - The kernel's: each was on a processor for the whole time. A processor too few, or two threads on
+ *   one, leaves a whole time missing in the sum. Less than half of one may be missing.
+ * - The threads' own: their code ran for at least half of the time, all together. The kernel does
+ *   not see it when its processors take turns on fewer of the host's; the time stamps show it.
+ * The host's other programs made the token slow then, and the next check goes on. Otherwise this
+ * says what each processor did (/proc/stat), and fails with 73.
+ */
+slow_token:
+	pushq	%r12
+	pushq	%r13
+	pushq	%r14
+	pushq	%r15
+	movl	$10, %r9d
+	movq	turn_sums + WHOLE_NS(%rip), %r15
+	movq	turn_sums + WHOLE_COUNTS(%rip), %r14
+	xorl	%ebx, %ebx		/* the time the kernel counted, of all threads */
 	xorl	%r12d, %r12d
 6:	cmpq	threads(%rip), %r12
 	jae	7f
@@ -7620,6 +7784,16 @@ not_at_once:
 	imulq	$1000000, %rax, %rax
 	addq	USAGE_KERNEL + 8(%r13), %rax
 	call	put_number
+	movq	USAGE_USER(%r13), %rax
+	addq	USAGE_KERNEL(%r13), %rax
+	imulq	$1000000, %rax, %rax
+	addq	USAGE_USER + 8(%r13), %rax
+	addq	USAGE_KERNEL + 8(%r13), %rax
+	imulq	$1000, %rax, %rax
+	/* It ran on for a moment after the token was through: that makes up for no other thread. */
+	cmpq	%r15, %rax
+	cmovaq	%r15, %rax
+	addq	%rax, %rbx
 	PUT(turn_kernel)
 	movq	USAGE_ASKED(%r13), %rax
 	call	put_number
@@ -7627,14 +7801,38 @@ not_at_once:
 	movq	USAGE_FORCED(%r13), %rax
 	call	put_number
 	PUT(turn_forced)
+	pushq	%r12
+	leaq	RECORD_SHORT(%r13), %r12
+	call	put_stops
+	popq	%r12
 	call	say_turns
 	incq	%r12
 	jmp	6b
+7:	movq	threads(%rip), %rax
+	imulq	%r15, %rax
+	movq	%r15, %rcx
+	shrq	%rcx
+	subq	%rcx, %rax
+	cmpq	%rax, %rbx
+	jb	9f
+	movq	threads(%rip), %rax
+	imulq	%r14, %rax
+	shrq	%rax
+	cmpq	%rax, turn_sums + SUM_RAN(%rip)
+	jb	9f
+	leaq	turn_room(%rip), %rdi
+	PUT(slow_at_once)
+	call	say_turns
+	popq	%r15
+	popq	%r14
+	popq	%r13
+	popq	%r12
+	jmp	ran_at_once
 	/*
 	 * What each processor did since the kernel started, which is mostly this check: the
 	 * seventh check mounts /proc only after it.
 	 */
-7:	movl	$165, %eax		/* mount */
+9:	movl	$165, %eax		/* mount */
 	leaq	proc_name(%rip), %rdi
 	leaq	proc_dir(%rip), %rsi
 	leaq	proc_name(%rip), %rdx
@@ -8038,7 +8236,7 @@ forked:
 outsider:
 	leaq	peer_path(%rip), %rdi
 	call	read_whole
-	js	far_away			/* the host gave no such address */
+	js	echo_elsewhere			/* the host gave no such address */
 	cmpq	$48, %r15
 	movb	$'a', %r15b
 	jne	not_outside
@@ -8801,92 +8999,47 @@ outsider:
 	movl	$(datagrams_ended_line_end - datagrams_ended_line), %edx
 	syscall
 
-	/*
-	 * An echo request of ICMP to the host's program, as ping sends one without privileges, and
-	 * its answer. The guest lets everybody send them, as Android does.
-	 */
-	movb	$'(', %r15b
-	movl	$2, %eax		/* open */
-	leaq	ping_groups_path(%rip), %rdi
-	movl	$1, %esi		/* O_WRONLY */
-	xorl	%edx, %edx
-	syscall
-	testq	%rax, %rax
-	js	not_outside
-	movq	%rax, %r12
-	movl	$1, %eax		/* write */
-	movq	%r12, %rdi
-	leaq	ping_groups(%rip), %rsi
-	movl	$(ping_groups_end - ping_groups), %edx
-	syscall
-	cmpq	$(ping_groups_end - ping_groups), %rax
-	jne	not_outside
-	movl	$3, %eax		/* close */
-	movq	%r12, %rdi
-	syscall
-	movb	$')', %r15b
-	movl	$41, %eax		/* socket */
-	movl	$AF_INET, %edi
-	movl	$SOCK_DGRAM, %esi
-	movl	$1, %edx		/* IPPROTO_ICMP */
-	syscall
-	testq	%rax, %rax
-	js	not_outside
-	movq	%rax, %r12
+	/* An echo request of ICMP to the host's program, as ping sends one, and its answer. */
+	call	let_all_ping
 	movl	peer + 4(%rip), %eax
 	movl	%eax, ping_to + 4(%rip)
-	movb	$'=', %r15b
-	movl	$44, %eax		/* sendto */
-	movq	%r12, %rdi
-	leaq	echo_request(%rip), %rsi
-	movl	$16, %edx
-	xorl	%r10d, %r10d
-	leaq	ping_to(%rip), %r8
-	movl	$16, %r9d
-	syscall
-	cmpq	$16, %rax
-	jne	not_outside
-	movb	$'|', %r15b
-	movl	%r12d, link_wait(%rip)
-	movw	$1, link_wait + 4(%rip)	/* POLLIN */
-	movl	$7, %eax		/* poll */
-	leaq	link_wait(%rip), %rdi
-	movl	$1, %esi
-	movl	$10000, %edx
-	syscall
-	cmpq	$1, %rax
-	jne	not_outside
-	movb	$'/', %r15b
-	movl	$32, address_length(%rip)
-	movl	$45, %eax		/* recvfrom */
-	movq	%r12, %rdi
-	leaq	text(%rip), %rsi
-	movl	$64, %edx
-	xorl	%r10d, %r10d
-	leaq	address(%rip), %r8
-	leaq	address_length(%rip), %r9
-	syscall
-	cmpq	$16, %rax
-	jne	not_outside
-	/* An echo reply with the request's number and bytes, from where the request went. */
-	movb	$',', %r15b
-	cmpw	$0, text(%rip)
-	jne	not_outside
-	cmpw	$0x0100, text + 6(%rip)
-	jne	not_outside
-	movq	echo_request + 8(%rip), %rax
-	cmpq	%rax, text + 8(%rip)
-	jne	not_outside
-	movl	peer + 4(%rip), %eax
-	cmpl	%eax, address + 4(%rip)
-	jne	not_outside
-	movl	$3, %eax		/* close */
-	movq	%r12, %rdi
-	syscall
+	leaq	ping_to(%rip), %rbx
+	call	ping
 	movl	$1, %eax		/* write */
 	movl	$1, %edi
 	leaq	echoed_line(%rip), %rsi
 	movl	$(echoed_line_end - echoed_line), %edx
+	syscall
+	jmp	far_away
+
+	/* Without that program, to the two addresses that the host says answer: IPv4, then IPv6. */
+echo_elsewhere:
+	leaq	echo_path(%rip), %rdi
+	call	read_whole
+	js	far_away
+	cmpq	$44, %r15
+	movb	$'{', %r15b
+	jne	not_outside
+	movl	text + 4(%rip), %eax
+	movl	%eax, ping_to + 4(%rip)
+	movq	text + 24(%rip), %rax
+	movq	%rax, ping_to6 + 8(%rip)
+	movq	text + 32(%rip), %rax
+	movq	%rax, ping_to6 + 16(%rip)
+	call	let_all_ping
+	leaq	ping_to(%rip), %rbx
+	call	ping
+	movl	$1, %eax		/* write */
+	movl	$1, %edi
+	leaq	echoed_line(%rip), %rsi
+	movl	$(echoed_line_end - echoed_line), %edx
+	syscall
+	leaq	ping_to6(%rip), %rbx
+	call	ping
+	movl	$1, %eax		/* write */
+	movl	$1, %edi
+	leaq	echoed6_line(%rip), %rsi
+	movl	$(echoed6_line_end - echoed6_line), %edx
 	syscall
 
 	/* Another computer, for a host whose container keeps its programs from each other. */
@@ -8955,6 +9108,111 @@ far_away:
 	syscall
 1:	movl	$7, %ebx
 	jmp	failed
+
+/* The guest lets everybody send echo requests without privileges, as Android does. */
+let_all_ping:
+	movb	$'(', %r15b
+	movl	$2, %eax		/* open */
+	leaq	ping_groups_path(%rip), %rdi
+	movl	$1, %esi		/* O_WRONLY */
+	xorl	%edx, %edx
+	syscall
+	testq	%rax, %rax
+	js	not_outside
+	movq	%rax, %r12
+	movl	$1, %eax		/* write */
+	movq	%r12, %rdi
+	leaq	ping_groups(%rip), %rsi
+	movl	$(ping_groups_end - ping_groups), %edx
+	syscall
+	cmpq	$(ping_groups_end - ping_groups), %rax
+	jne	not_outside
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	syscall
+	ret
+
+/*
+ * Sends an echo request of ICMP to the address at rbx, of IPv4 or of IPv6, as ping does without
+ * privileges, and has its answer.
+ */
+ping:
+	movb	$')', %r15b
+	leaq	echo_request(%rip), %r13
+	movl	$16, %r14d
+	movl	$1, %edx		/* IPPROTO_ICMP */
+	cmpw	$AF_INET, (%rbx)
+	je	1f
+	leaq	echo6_request(%rip), %r13
+	movl	$28, %r14d
+	movl	$58, %edx		/* IPPROTO_ICMPV6 */
+1:	movl	$41, %eax		/* socket */
+	movzwl	(%rbx), %edi
+	movl	$SOCK_DGRAM, %esi
+	syscall
+	testq	%rax, %rax
+	js	not_outside
+	movq	%rax, %r12
+	movb	$'=', %r15b
+	movl	$44, %eax		/* sendto */
+	movq	%r12, %rdi
+	movq	%r13, %rsi
+	movl	$16, %edx
+	xorl	%r10d, %r10d
+	movq	%rbx, %r8
+	movl	%r14d, %r9d
+	syscall
+	cmpq	$16, %rax
+	jne	not_outside
+	movb	$'|', %r15b
+	movl	%r12d, link_wait(%rip)
+	movw	$1, link_wait + 4(%rip)	/* POLLIN */
+	movl	$7, %eax		/* poll */
+	leaq	link_wait(%rip), %rdi
+	movl	$1, %esi
+	movl	$10000, %edx
+	syscall
+	cmpq	$1, %rax
+	jne	not_outside
+	movb	$'/', %r15b
+	movl	$32, address_length(%rip)
+	movl	$45, %eax		/* recvfrom */
+	movq	%r12, %rdi
+	leaq	text(%rip), %rsi
+	movl	$64, %edx
+	xorl	%r10d, %r10d
+	leaq	address(%rip), %r8
+	leaq	address_length(%rip), %r9
+	syscall
+	cmpq	$16, %rax
+	jne	not_outside
+	/* An echo reply with the request's number and bytes, from where the request went. */
+	movb	$',', %r15b
+	cmpw	$0x0100, text + 6(%rip)
+	jne	not_outside
+	movq	8(%r13), %rax
+	cmpq	%rax, text + 8(%rip)
+	jne	not_outside
+	cmpw	$AF_INET, (%rbx)
+	jne	2f
+	cmpw	$0, text(%rip)
+	jne	not_outside
+	movl	4(%rbx), %eax
+	cmpl	%eax, address + 4(%rip)
+	jne	not_outside
+	jmp	3f
+2:	cmpw	$129, text(%rip)
+	jne	not_outside
+	movq	8(%rbx), %rax
+	cmpq	%rax, address + 8(%rip)
+	jne	not_outside
+	movq	16(%rbx), %rax
+	cmpq	%rax, address + 16(%rip)
+	jne	not_outside
+3:	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	syscall
+	ret
 
 /*
  * Asks for this computer's addresses as a C library does: all there are, and then what the network
@@ -10433,7 +10691,7 @@ bringer:
 	jnz	failed
 	movl	$9, %eax		/* mmap */
 	xorl	%edi, %edi
-	movl	$(5 * PAGE), %esi
+	movl	$(6 * PAGE), %esi
 	movl	$READ_WRITE, %edx
 	movl	$MAP_OWN, %r10d
 	movq	$-1, %r8
@@ -10444,7 +10702,7 @@ bringer:
 	js	failed
 	movq	%rax, %r13
 	movq	%r13, %rdi
-	movl	$(5 * PAGE), %edx
+	movl	$(6 * PAGE), %edx
 	movl	$(MODE_MISSING | MODE_WP), %ecx
 	movl	$UFFDIO_REGISTER, %esi
 	call	ask_uffd
@@ -10495,6 +10753,25 @@ bringer:
 	jne	check_failed
 	movl	$3, %ebx
 	cmpl	$BROUGHT, (4 * PAGE)(%r13)
+	jne	check_failed
+	/* So is a copy of a whole page of the program's own, which the kernel never has. */
+	movl	$BROUGHT, (5 * PAGE - 4)(%r13)
+	call	count_anon
+	leaq	(5 * PAGE)(%r13), %rdi
+	leaq	(4 * PAGE)(%r13), %rdx
+	movl	$PAGE, %ecx
+	movl	$UFFDIO_COPY, %esi
+	call	ask_uffd
+	movl	$4, %ebx
+	jnz	check_failed
+	movl	$1, %esi
+	call	came_to_it
+	movl	$5, %ebx
+	jne	check_failed
+	movl	$6, %ebx
+	cmpl	$BROUGHT, (5 * PAGE)(%r13)
+	jne	check_failed
+	cmpl	$BROUGHT, (6 * PAGE - 4)(%r13)
 	jne	check_failed
 
 	/* The three between are brought as zeros. Two are written before anybody asks. */
@@ -10558,7 +10835,11 @@ bringer:
 	cmpq	%rax, regions(%rip)
 	jne	failed
 
-	/* Shared memory: the file is r15. Its first page is not there, and its second is. */
+	/*
+	 * Shared memory: the file is r15. Its first and its third page are not there, and its second
+	 * is. Where the pages were stays on the stack.
+	 */
+	pushq	%r13
 	movl	$319, %eax		/* memfd_create */
 	leaq	pagemap_name(%rip), %rdi	/* any name */
 	xorl	%esi, %esi
@@ -10569,7 +10850,7 @@ bringer:
 	movq	%rax, %r15
 	movl	$77, %eax		/* ftruncate */
 	movq	%r15, %rdi
-	movl	$(2 * PAGE), %esi
+	movl	$(3 * PAGE), %esi
 	syscall
 	testq	%rax, %rax
 	jnz	failed
@@ -10583,7 +10864,7 @@ bringer:
 	jne	failed
 	movl	$9, %eax		/* mmap */
 	xorl	%edi, %edi
-	movl	$(2 * PAGE), %esi
+	movl	$(3 * PAGE), %esi
 	movl	$READ_WRITE, %edx
 	movl	$MAP_SHARED, %r10d
 	movq	%r15, %r8
@@ -10593,7 +10874,7 @@ bringer:
 	js	failed
 	movq	%rax, %r13
 	movq	%r13, %rdi
-	movl	$(2 * PAGE), %edx
+	movl	$(3 * PAGE), %edx
 	movl	$(MODE_MISSING | MODE_MINOR), %ecx
 	movl	$UFFDIO_REGISTER, %esi
 	call	ask_uffd
@@ -10627,6 +10908,25 @@ bringer:
 	movl	$140, %ebx
 	jnz	failed
 	cmpl	$BROUGHT, PAGE(%r13)
+	jne	failed
+	/* A page of the program's own that is copied to shared memory is read from the file. */
+	leaq	(2 * PAGE)(%r13), %rdi
+	movq	(%rsp), %rdx
+	addq	$(4 * PAGE), %rdx
+	movl	$PAGE, %ecx
+	movl	$UFFDIO_COPY, %esi
+	call	ask_uffd
+	jnz	failed
+	movl	$0, text + 64(%rip)
+	movl	$17, %eax		/* pread64 */
+	movq	%r15, %rdi
+	leaq	text + 64(%rip), %rsi
+	movl	$4, %edx
+	movl	$(3 * PAGE - 4), %r10d
+	syscall
+	cmpq	$4, %rax
+	jne	failed
+	cmpl	$BROUGHT, text + 64(%rip)
 	jne	failed
 	movl	$7, %ebx
 	jmp	failed
@@ -11293,27 +11593,58 @@ adds:
  * adding one. Only the thread whose turn it is writes the token. Returns when the token has
  * gone round ROUNDS times, whoever had the last turn, with the turns it had in r9 and its
  * longest wait for one in r10, in time stamp counts. The counter is read, never the kernel
- * asked: rdtsc runs in the thread's own code.
+ * asked: rdtsc runs in the thread's own code. What the thread saw of its stops goes to its record.
  */
+	.macro	LOOK
+	rdtsc
+	shlq	$32, %rdx
+	orq	%rdx, %rax
+	movq	%rax, %rdx
+	subq	%rdi, %rdx		/* since the last look */
+	movq	%rax, %rdi
+	cmpq	$STOPPED, %rdx
+	jb	.Llooked\@
+	cmpq	$STOPPED_LONG, %rdx
+	jae	.Llong\@
+	incq	%r15
+	addq	%rdx, %r12
+	jmp	.Llooked\@
+.Llong\@:
+	incq	%rbp
+	addq	%rdx, %r14
+.Llooked\@:
+	.endm
 turns:
+	pushq	%rbx
+	pushq	%rbp
+	pushq	%r12
+	pushq	%r14
+	pushq	%r15
 	movq	threads(%rip), %r11
 	imulq	$ROUNDS, %r11, %r8
 	movq	%r13, %rcx
 	xorl	%r9d, %r9d
 	xorl	%r10d, %r10d
-1:	cmpq	%r8, %rcx
-	jae	3f
+	xorl	%r15d, %r15d		/* the short stops, */
+	xorl	%r12d, %r12d		/* the counts they took, */
+	xorl	%ebp, %ebp		/* the long ones, */
+	xorl	%r14d, %r14d		/* and theirs */
 	rdtsc
 	shlq	$32, %rdx
 	orq	%rdx, %rax
-	movq	%rax, %rsi		/* when the wait for this turn began */
+	movq	%rax, %rdi		/* the last look at the counter */
+	movq	%rax, %rbx		/* the first */
+1:	cmpq	%r8, %rcx
+	jae	3f
+	LOOK
+	movq	%rdi, %rsi		/* when the wait for this turn began */
 2:	cmpq	%rcx, token(%rip)
 	je	4f
 	pause
+	LOOK
 	jmp	2b
-4:	rdtsc
-	shlq	$32, %rdx
-	orq	%rdx, %rax
+4:	LOOK
+	movq	%rdi, %rax
 	subq	%rsi, %rax
 	cmpq	%r10, %rax
 	cmovaq	%rax, %r10
@@ -11325,8 +11656,27 @@ turns:
 3:	cmpq	%r8, token(%rip)
 	je	5f
 	pause
+	LOOK
 	jmp	3b
-5:	ret
+5:	LOOK
+	movq	%r13, %rdx
+	shlq	$8, %rdx		/* RECORD bytes each */
+	leaq	turn_records(%rip), %rax
+	addq	%rax, %rdx
+	movq	%r15, RECORD_SHORT(%rdx)
+	movq	%r12, RECORD_SHORT_TIME(%rdx)
+	movq	%rbp, RECORD_LONG(%rdx)
+	movq	%r14, RECORD_LONG_TIME(%rdx)
+	subq	%rbx, %rdi
+	subq	%r12, %rdi
+	subq	%r14, %rdi
+	movq	%rdi, RECORD_RAN(%rdx)
+	popq	%r15
+	popq	%r14
+	popq	%r12
+	popq	%rbp
+	popq	%rbx
+	ret
 
 /*
  * Keeps what thread r13 had of its turns (r9 and r10, as `turns` left them) in its record, with
@@ -11967,8 +12317,16 @@ cached_pages:
 	movq	in_cache(%rip), %rax
 1:	ret
 
-/* How many pages of the first DISK_FIRST bytes of the data's disk are there, the same way. */
+/* How many pages of the data's disk after its first DISK_FIRST bytes are there, the same way. */
+disk_rest_pages:
+	movl	$DISK_FIRST, %r8d
+	xorl	%r9d, %r9d
+	jmp	1f
+/* And of those first bytes. */
 disk_pages:
+	xorl	%r8d, %r8d
+	movl	$DISK_FIRST, %r9d
+1:
 	movl	$2, %eax		/* open */
 	leaq	meta_path(%rip), %rdi
 	xorl	%esi, %esi
@@ -11977,15 +12335,97 @@ disk_pages:
 	testq	%rax, %rax
 	js	1f
 	movq	%rax, %rdi
-	movl	$DISK_FIRST, %eax
-	movq	%rax, whole_file + 8(%rip)
+	movq	%r8, whole_file(%rip)
+	movq	%r9, whole_file + 8(%rip)
 	call	cached_pages
+	movq	$0, whole_file(%rip)
 	movq	$0, whole_file + 8(%rip)
 	pushq	%rax
 	movl	$3, %eax		/* close, of the file still in rdi */
 	syscall
 	popq	%rax
 1:	ret
+
+/* Whether a thread of the kernel's has the name in lazy_name: 1 or 0 in rax, or an error. */
+lazy_threads:
+	pushq	%r12
+	pushq	%r13
+	pushq	%r14
+	pushq	%r15
+	movl	$2, %eax		/* open */
+	leaq	proc_folder(%rip), %rdi
+	movl	$O_DIRECTORY, %esi
+	xorl	%edx, %edx
+	syscall
+	testq	%rax, %rax
+	js	7f
+	movq	%rax, %r12
+1:	movl	$217, %eax		/* getdents64 */
+	movq	%r12, %rdi
+	leaq	text(%rip), %rsi
+	movl	$TEXT_SIZE, %edx
+	syscall
+	testq	%rax, %rax
+	jle	6f
+	leaq	text(%rip), %r13
+	leaq	(%r13,%rax), %r14
+2:	cmpq	%r14, %r13
+	jae	1b
+	movq	%r13, %r15
+	movzwl	16(%r13), %eax		/* d_reclen */
+	addq	%rax, %r13
+	cmpb	$'0', 19(%r15)		/* d_name */
+	jb	2b
+	cmpb	$'9', 19(%r15)
+	ja	2b
+	leaq	host_path(%rip), %rdi
+	leaq	proc_folder(%rip), %rsi
+	movl	$6, %ecx
+	rep movsb
+	leaq	19(%r15), %rsi
+3:	lodsb
+	testb	%al, %al
+	jz	4f
+	stosb
+	jmp	3b
+4:	leaq	comm_file(%rip), %rsi
+	movl	$6, %ecx
+	rep movsb
+	movl	$2, %eax		/* open */
+	leaq	host_path(%rip), %rdi
+	xorl	%esi, %esi
+	xorl	%edx, %edx
+	syscall
+	testq	%rax, %rax
+	js	2b			/* it ended meanwhile */
+	movq	%rax, %r15
+	xorl	%eax, %eax		/* read */
+	movq	%r15, %rdi
+	leaq	hex_room(%rip), %rsi
+	movl	$12, %edx
+	syscall
+	movq	%rax, %r8
+	movl	$3, %eax		/* close */
+	movq	%r15, %rdi
+	syscall
+	cmpq	$12, %r8
+	jne	2b
+	leaq	hex_room(%rip), %rsi
+	leaq	lazy_name(%rip), %rdi
+	movl	$12, %ecx
+	repe cmpsb
+	jne	2b
+	movl	$1, %eax
+6:	movq	%rax, %r13
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	syscall
+	movq	%r13, %rax
+7:	popq	%r15
+	popq	%r14
+	popq	%r13
+	popq	%r12
+	ret
 
 /*
  * How many pages the kernel has free or in the cache of files and disks, in rax; negative when it
@@ -12516,6 +12956,8 @@ peer_path:
 	.asciz	"/host/peer.addr"
 far_path:
 	.asciz	"/host/far.addr"
+echo_path:
+	.asciz	"/host/echo.addr"
 ping_groups_path:
 	.asciz	"/proc/sys/net/ipv4/ping_group_range"
 ping_groups:
@@ -12525,6 +12967,11 @@ echo_request:
 	.byte	8, 0			/* an echo request */
 	.short	0, 0			/* its sum and its identifier, which the kernel makes */
 	.byte	0, 1			/* its number */
+	.ascii	"dsx ping"
+echo6_request:
+	.byte	128, 0			/* the same of ICMPv6 */
+	.short	0, 0
+	.byte	0, 1
 	.ascii	"dsx ping"
 called:
 	.ascii	"calling\n"
@@ -12544,7 +12991,7 @@ meta_path:
 meta_root:
 	.asciz	"/meta_root"
 meta_options:
-	.asciz	"discard"
+	.asciz	"discard,noinit_itable,no_prefetch_block_bitmaps"
 freed_path:
 	.asciz	"/meta_root/freed"
 ext4_name:
@@ -12684,8 +13131,43 @@ went_round_ns:
 	.ascii	" ns, "
 went_round_ns_end:
 went_round_counts:
-	.ascii	" time stamp counts\n"
+	.ascii	" time stamp counts\ninit: check 6: the threads ran "
 went_round_counts_end:
+all_ran_of:
+	.ascii	" ns in their own code, of "
+all_ran_of_end:
+all_stopped:
+	.ascii	" ns, with "
+all_stopped_end:
+stops_short:
+	.ascii	" short stops, "
+stops_short_end:
+stops_and:
+	.ascii	" ns, and "
+stops_and_end:
+stops_long:
+	.ascii	" of a millisecond or more, "
+stops_long_end:
+stops_end:
+	.ascii	" ns\n"
+stops_end_end:
+share_short:
+	.ascii	"init: check 6: of a thousand parts of the processors' time, the short stops took "
+share_short_end:
+share_long:
+	.ascii	" and the long ones "
+share_long_end:
+share_end:
+	.ascii	"\n"
+share_end_end:
+alone_word:
+	.asciz	"alone=1"
+share_fault:
+	.ascii	"init: check 6: a fault: the short stops, as the kernel's tick, took more than 50\n"
+share_fault_end:
+slow_at_once:
+	.ascii	"init: check 6: all threads ran at once, on a host with other work\n"
+slow_at_once_end:
 turn_thread:
 	.ascii	"init: thread "
 turn_thread_end:
@@ -12711,7 +13193,7 @@ turn_asked:
 	.ascii	" switches it asked for, "
 turn_asked_end:
 turn_forced:
-	.ascii	" it did not\n"
+	.ascii	" it did not, "
 turn_forced_end:
 stat_path:
 	.asciz	"/proc/stat"
@@ -12730,6 +13212,16 @@ counts_first_end:
 counts_then:
 	.ascii	" and then 0x"
 counts_then_end:
+/* The thread by which ext4 reads the bitmaps of all groups after a mount, and clears their inodes. */
+lazy_name:
+	.ascii	"ext4lazyinit"
+proc_folder:
+	.asciz	"/proc/"
+comm_file:
+	.asciz	"/comm"
+rest_line:
+	.ascii	"init: the cache has of the disk past its first groups pages: 0x"
+rest_line_end:
 vmstat_path:
 	.asciz	"/proc/vmstat"
 file_pages_word:
@@ -13106,6 +13598,9 @@ datagrams_ended_line_end:
 echoed_line:
 	.ascii	"init: the host answered an echo request of ICMP\n"
 echoed_line_end:
+echoed6_line:
+	.ascii	"init: the host answered an echo request of ICMPv6\n"
+echoed6_line_end:
 rules_line:
 	.ascii	"init: a rule of the guest's own forbids a way, and its last rule leaves the host's\n"
 rules_line_end:
@@ -13277,6 +13772,12 @@ ping_to:
 	.short	AF_INET, 0
 	.long	0
 	.quad	0
+ping_to6:
+	.short	AF_INET6, 0
+	.long	0
+	.quad	0, 0
+	.long	0
+	.balign	8
 /* Addresses kept for documents, which no route of the guest's own leads to: port 9 of each. */
 elsewhere:
 	.short	AF_INET, 0x0900
@@ -13552,7 +14053,15 @@ turn_records:
 turn_ids:
 	.skip	MOST_THREADS * 4
 turn_room:
-	.skip	256
+	.skip	1024
+	.balign	8
+turn_sums:
+	.skip	56
+stops_too_long:
+	.skip	1
+/* The host has no other work, as the kernel's command line says. */
+alone:
+	.skip	1
 	.balign	64
 token:
 	.skip	64

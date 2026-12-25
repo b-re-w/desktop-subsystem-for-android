@@ -21,6 +21,7 @@ use dsx_process::guests::{Begins, Guests, Handing, Host, Process};
 #[cfg(not(target_os = "linux"))]
 use dsx_process::kernel::Watch;
 use dsx_process::kernel::{socket_in, Asked, Control, Controls};
+use dsx_process::named::Program;
 use dsx_process::priority::Level;
 use dsx_syscall::channel::{Call, Socket};
 use dsx_syscall::{Channel, Reply, Request};
@@ -302,6 +303,8 @@ struct Manner {
     lingers: AtomicBool,
     /// Open once the mute one was told that it ends.
     over: Gate,
+    /// What the threads were told, but for their ends.
+    told: Mutex<Vec<&'static str>>,
     /// The extended state of every thread, and how much longer than it is a thread says it is.
     state: Mutex<Vec<u8>>,
     longer: AtomicU64,
@@ -392,6 +395,7 @@ impl Host for Fake {
         queue_at: u64,
         queue_pages: u64,
         _begins: Begins,
+        _program: Option<&Program>,
     ) -> std::io::Result<FakeProcess> {
         let number = self.0.made.fetch_add(1, Ordering::SeqCst) + 1;
         let slow = self.0.slow.load(Ordering::SeqCst) == number;
@@ -404,6 +408,7 @@ impl Host for Fake {
         // SAFETY: the bell stays open for as long as this program runs.
         unsafe { theirs.rings(self.1.rings) };
         let manner = self.0.clone();
+        let queue = Changes::new(pool.clone(), queue_at, queue_pages);
         // The thread says it starts, gives and takes its extended state, and says that it did
         // whatever else it is told.
         std::thread::spawn(move || {
@@ -417,7 +422,19 @@ impl Host for Fake {
                     return;
                 }
                 let mute = manner.mute.load(Ordering::SeqCst) == number;
+                if !matches!(reply, Reply::End) {
+                    manner.told.lock().unwrap().push(reply.name());
+                }
                 request = match reply {
+                    Reply::Apply | Reply::Renew { .. } => {
+                        if !manner.lies.load(Ordering::SeqCst) {
+                            queue.take();
+                        }
+                        match reply {
+                            Reply::Apply => Request::Applied,
+                            _ => Request::Renewed,
+                        }
+                    }
                     Reply::End => {
                         if mute {
                             manner.over.open();
@@ -611,6 +628,33 @@ fn guest_in(
         })
         .collect();
     (guests, made)
+}
+
+/// Bytes of several pages that the kernel copies at once end where another process's page begins, and
+/// the kernel hears how many were done.
+#[test]
+fn nfr4_a_copy_of_many_pages_ends_before_another_processs_page() {
+    const FIRST: u64 = 16 * PAGE;
+    let manner = Arc::new(Manner::default());
+    let (guests, made) = guest(&manner, &[FIRST, FIRST + PAGE, FIRST + 3 * PAGE]);
+    let copy = |at: u64, bytes: &mut [u8], write| {
+        // SAFETY: the bytes are the caller's own.
+        unsafe { guests.own_run(at, bytes.as_mut_ptr(), bytes.len() as u64, write) }
+    };
+    let whole = PAGE as usize;
+    assert_eq!(copy(FIRST + 8, &mut vec![1; 2 * whole], true), PAGE - 8);
+    let mut second = vec![9; whole];
+    assert_eq!(copy(FIRST + PAGE, &mut second, false), PAGE);
+    assert_eq!(second, vec![0; whole], "another process's page was written");
+    let mut first = vec![9; whole];
+    assert_eq!(copy(FIRST, &mut first, false), PAGE);
+    assert_eq!((first[7], first[8], first[whole - 1]), (0, 1, 1));
+    // The page after the second's is the kernel's, and nothing is done where one is the first.
+    assert_eq!(copy(FIRST + PAGE, &mut vec![2; 3 * whole], true), PAGE);
+    assert_eq!(copy(FIRST + 2 * PAGE, &mut vec![2; 2 * whole], true), 0);
+    for (space, _) in made {
+        guests.close(space, false);
+    }
 }
 
 #[test]
@@ -993,6 +1037,79 @@ fn nfr5_a_process_that_says_it_applied_what_it_did_not_is_ended() {
     assert_eq!(counts.len(), 2, "{why}");
     assert!(counts[0] > counts[1], "{why}");
     assert_eq!(guests.owners().unwrap().of(PAGE_AT), Owner::Lost);
+}
+
+/// A new program in the process of the old one: the process applies what is queued, more than its queue
+/// holds too, and takes the new queue, with one question once all of it is queued.
+#[test]
+fn nfr4_a_process_goes_on_with_another_program_after_one_question() {
+    for unmapped in [3, 1000] {
+        let manner = Arc::new(Manner::default());
+        let (guests, made) = guest(&manner, &[16 * PAGE]);
+        let (space, thread) = made[0];
+        let next = guests.open(PAGE, 1).unwrap();
+        for page in 0..unmapped {
+            guests.unmap(space, AT + (2 + 2 * page) * PAGE, 1);
+        }
+        manner.told.lock().unwrap().clear();
+        guests.pass(space, next, thread);
+        let told = manner.told.lock().unwrap().clone();
+        let (last, before) = told.split_last().unwrap();
+        assert_eq!(*last, "Renew");
+        assert!(before.iter().all(|it| *it == "Apply"), "{told:?}");
+        assert_eq!(before.is_empty(), unmapped == 3, "{told:?}");
+        assert_eq!(manner.ended.load(Ordering::SeqCst), 0);
+        assert_eq!(guests.host_ids().get(&next), Some(&1));
+        assert_eq!(guests.host_ids().get(&space), None);
+    }
+}
+
+/// The kernel closes the thread that brought the new program and makes one for it: the host's thread
+/// is the same, and the process is asked for no other.
+#[test]
+fn nfr4_a_new_programs_first_thread_is_the_one_that_brought_it() {
+    let manner = Arc::new(Manner::default());
+    let (guests, made) = guest(&manner, &[16 * PAGE]);
+    let (space, thread) = made[0];
+    let next = guests.open(PAGE, 1).unwrap();
+    manner.calls.store(true, Ordering::SeqCst);
+    let call = |thread| {
+        let mut registers: Registers = [0; REGISTERS];
+        guests.run(0, thread, &mut registers, true, &AtomicU64::new(0))
+    };
+    guests.pass(space, next, thread);
+    assert!(guests.thread_close(thread));
+    guests.close(space, false);
+    assert_eq!(call(thread), Left::Gone);
+    let first = guests.thread_open(next).unwrap();
+    assert_ne!(first, thread);
+    assert_eq!(call(first), Left::Syscall);
+    // This process starts no thread, and one that ran its program's code is not kept.
+    assert!(guests.thread_close(first));
+    assert_eq!(guests.thread_open(next), None);
+    // The host has the process back also when its new program never ran.
+    let (guests, made) = guest(&manner, &[16 * PAGE]);
+    let (space, thread) = made[0];
+    let next = guests.open(PAGE, 1).unwrap();
+    guests.pass(space, next, thread);
+    assert!(guests.thread_close(thread));
+    guests.close(space, false);
+    guests.close(next, false);
+    assert_eq!(call(thread), Left::Gone);
+    assert!(!guests.host_ids().contains_key(&next));
+}
+
+#[test]
+fn nfr5_a_process_that_goes_on_with_another_program_and_applied_nothing_is_ended() {
+    let manner = Arc::new(Manner::default());
+    let (guests, made) = guest(&manner, &[16 * PAGE]);
+    let (space, thread) = made[0];
+    let next = guests.open(PAGE, 1).unwrap();
+    guests.unmap(space, AT + 2 * PAGE, 1);
+    manner.lies.store(true, Ordering::SeqCst);
+    guests.pass(space, next, thread);
+    assert_eq!(manner.ended.load(Ordering::SeqCst), 1);
+    assert_eq!(guests.host_ids().get(&next), None);
 }
 
 /// A process that does not answer is ended for the processor that waits for it to give up a page. The

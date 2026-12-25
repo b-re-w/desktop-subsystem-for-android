@@ -588,7 +588,6 @@ use dsa_host_core::native_abi;
 use dsa_host_core::session::{KeyMintKeyState, SessionState};
 use dsa_host_core::tasks::{AppInfo, Task};
 use dsa_host_core::touch_gestures::TouchGesturesState;
-use dsa_host_core::update::store::Fetch;
 use dsa_host_core::update::versions::{Channel, VersionReport};
 use dsa_host_core::widevine::{self, WidevineStatus};
 use dsa_host_core::widgets::{
@@ -5425,8 +5424,7 @@ pub fn describe(status: &Status) -> String {
 }
 
 fn build() -> String {
-    // The installer build sets DSA_VERSION to the release's version.
-    let version = option_env!("DSA_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"));
+    let version = version();
     format!("dsa {version}")
 }
 
@@ -5845,10 +5843,10 @@ fn install_widevine(
 ) -> Result<String, String> {
     let major = android_major(&mut client);
     let abi = widevine::guest_abi();
-    let fetch = web_fetch();
+    let fetch = dsa_host_core::update::web(version());
     let repository = std::env::var(widevine::REPOSITORY_ENV);
     let repository = repository.unwrap_or_else(|_| widevine::REPOSITORY.to_string());
-    let image = widevine::find_image(&*fetch, &repository, major, abi)?;
+    let image = widevine::find_image(&fetch, &repository, major, abi)?;
     if !invocation.yes && !agree(&widevine_notice(&image)) {
         return Err(
             "Google's image was not downloaded, and nothing was changed. dsa drm widevine \
@@ -5882,7 +5880,7 @@ fn install_widevine(
     // The download takes minutes; the connection is opened again for the install.
     drop(client);
     let work = base.join("download");
-    let taken = widevine::take_apex(&*fetch, &image, major, abi, &work, &apex, &mut progress);
+    let taken = widevine::take_apex(&fetch, &image, major, abi, &work, &apex, &mut progress);
     let installed = taken.and_then(|package| {
         let mut file = std::fs::File::open(&apex)
             .map_err(|e| format!("{} cannot be read: {e}", apex.display()))?;
@@ -6423,8 +6421,8 @@ fn install_store(
     }
     let dir = user_tmp()?.join(format!("dsa-store-{}-{}", id.code(), std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let fetch = web_fetch();
-    let result = alt_stores::download(&store, &*fetch, &dir).and_then(|paths| {
+    let fetch = dsa_host_core::update::web(version());
+    let result = alt_stores::download(&store, &fetch, &dir).and_then(|paths| {
         paths.into_iter().try_for_each(|path| {
             let mut install_as = invocation.clone();
             install_as.command = Command::Install;
@@ -6556,74 +6554,9 @@ fn android_major(client: &mut HostApiClient) -> u32 {
         .unwrap_or_else(dsa_host_core::update::versions::newest_major)
 }
 
-/// Downloads through curl, which every Linux distribution has, so the command line needs no
-/// TLS library of its own. A path or `file:` URL is read directly, for a mirror on disk.
-#[cfg(all(unix, not(target_os = "macos")))]
-struct CurlFetch;
-
-#[cfg(all(unix, not(target_os = "macos")))]
-impl Fetch for CurlFetch {
-    fn fetch(&self, url: &str, out: &mut dyn std::io::Write) -> Result<u64, String> {
-        self.fetch_as(url, None, out)
-    }
-
-    fn fetch_as(
-        &self,
-        url: &str,
-        user_agent: Option<&str>,
-        out: &mut dyn std::io::Write,
-    ) -> Result<u64, String> {
-        use std::io::Read;
-        use std::process::Stdio;
-        if !url.starts_with("https://") {
-            return dsa_host_core::update::store::FileFetch.fetch(url, out);
-        }
-        let mut command = std::process::Command::new("curl");
-        if let Some(agent) = user_agent {
-            command.arg("--user-agent").arg(agent);
-        }
-        let mut child = command
-            .args(["--fail", "--silent", "--show-error", "--location"])
-            .args(["--proto", "=https", "--proto-redir", "=https"])
-            .args(["--retry", "3", "--connect-timeout", "30", "--", url])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("curl, which downloads here, cannot run: {e}"))?;
-        let mut body = child.stdout.take().ok_or("curl gave no output")?;
-        let copied = std::io::copy(&mut body, out);
-        let mut error = String::new();
-        if let Some(mut stderr) = child.stderr.take() {
-            let _ = stderr.read_to_string(&mut error);
-        }
-        let status = child.wait();
-        let status = status.map_err(|e| format!("curl did not finish: {e}"))?;
-        if !status.success() {
-            return Err(format!("downloading {url}: {}", error.trim()));
-        }
-        copied.map_err(|e| format!("downloading {url}: {e}"))
-    }
-}
-
-/// What downloads from the web here: the platform's own HTTPS.
-fn web_fetch() -> Box<dyn Fetch> {
-    #[cfg(windows)]
-    {
-        Box::new(dsa_host_windows::https::UrlFetch::default())
-    }
-    #[cfg(target_os = "macos")]
-    {
-        Box::new(dsa_host_macos::fetch::CurlFetch)
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        Box::new(CurlFetch)
-    }
-    #[cfg(not(any(windows, unix)))]
-    {
-        Box::new(dsa_host_core::update::store::FileFetch)
-    }
+/// The version of this program. The installer build sets `DSA_VERSION` to the release's.
+fn version() -> &'static str {
+    option_env!("DSA_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"))
 }
 
 /// Asks on the terminal whether to download, after `notice`. No answer is no.
@@ -6653,10 +6586,10 @@ fn fetch_google(
         );
     }
     let major = android_major(&mut client);
-    let fetch = web_fetch();
+    let fetch = dsa_host_core::update::web(version());
     let repository = std::env::var("DSA_GOOGLE_REPOSITORY");
     let repository = repository.unwrap_or_else(|_| google::REPOSITORY.to_string());
-    let image = google::find_image(&*fetch, &repository, major)?;
+    let image = google::find_image(&fetch, &repository, major)?;
     if !invocation.yes && !agree(&google_notice(&image)) {
         return Err(
             "Google's ARM translator was not downloaded, and nothing was changed. dsa \
@@ -6690,7 +6623,7 @@ fn fetch_google(
     // The download takes minutes; the connection is opened again for the install.
     drop(client);
     let work = base.join("download");
-    let made = google::make_package(&*fetch, &image, &work, &package, &mut progress);
+    let made = google::make_package(&fetch, &image, &work, &package, &mut progress);
     let installed = made.and_then(|_| {
         let client = connect(connector, None, false, Duration::from_secs(10))?;
         install_package(invocation, client, connector, &package)
@@ -7941,7 +7874,7 @@ fn user_tmp() -> Result<std::path::PathBuf, String> {
         dsa_host_windows::paths::UserRoot::current()
             .map(|root| root.tmp())
             .ok_or_else(|| {
-                "neither LOCALAPPDATA nor USERPROFILE is set, so DSA has no folder of yours".into()
+                "Windows did not say where your folders are, so DSA has no folder of yours".into()
             })
     }
     #[cfg(unix)]

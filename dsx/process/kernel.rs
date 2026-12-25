@@ -70,6 +70,7 @@ pub(crate) fn wait_of(reply: &Reply) -> Wait {
         Reply::Names(_) => Wait::Names,
         Reply::Proxy(_) => Wait::Proxy,
         Reply::Files(_) | Reply::LetGo(_) => Wait::Files,
+        Reply::Enter { .. } | Reply::GoOutside => Wait::Registers,
     }
 }
 
@@ -149,6 +150,14 @@ impl Controls {
             control: Arc::new(Control::new(channel, child)),
             jobs: Arc::default(),
         }
+    }
+
+    /// How often the process, by any of its threads, went through its queue of changes, how many
+    /// there were, and how long it took in nanoseconds.
+    #[cfg(feature = "settle-dump")]
+    pub fn passes(&self) -> [u64; 3] {
+        use dsx_syscall::channel::counts::Work;
+        [Work::Passes, Work::Changes, Work::Applied].map(|work| self.channel.work(work))
     }
 
     /// Whether the process may still be asked.

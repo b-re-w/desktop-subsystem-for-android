@@ -136,7 +136,7 @@ use super::drop_target::{self, DropHandler};
 use super::ime::ImeWindow;
 use super::keys::{other_modifiers_held, AltTap, KeyWindow};
 use super::pointer::PointerWindow;
-use super::system_menu::{self, SystemMenuItem};
+use super::system_menu::{self, MenuCommand, SystemMenuItem};
 use super::tsf;
 use super::window_menu::{self, MenuMessage};
 use crate::app_window::AppWindowLooks;
@@ -240,7 +240,7 @@ impl<P> PresenterMap<P> {
 static LOOKS: std::sync::OnceLock<&'static AppWindowLooks> = std::sync::OnceLock::new();
 
 /// The looks of this program's windows. The windows exist only after [`start`], which sets them.
-fn looks() -> &'static AppWindowLooks {
+pub(super) fn looks() -> &'static AppWindowLooks {
     LOOKS
         .get()
         .expect("the window thread starts with the looks of its windows")
@@ -370,7 +370,7 @@ const TASK_STYLE: WINDOW_STYLE = WS_OVERLAPPEDWINDOW;
 const TASK_EX_STYLE: WINDOW_EX_STYLE = WS_EX_NOREDIRECTIONBITMAP | WS_EX_APPWINDOW;
 
 /// The resource ID of the program's icon, which the windows show.
-const ICON_ID: usize = 1;
+pub(super) const ICON_ID: usize = 1;
 
 /// The title bar band a task window shows on a monitor of `dpi` (96 is 100%), in its pixels,
 /// with its height over an app that draws its own title bar: the band a window there reports
@@ -824,11 +824,12 @@ fn run(mut setup: UiSetup, commands: Receiver<ToHost>, ready: Sender<Result<isiz
 
         let ui = UI.with(|ui| ui.borrow_mut().take());
         if let Some(mut ui) = ui {
+            // First, so no dialog loses its owner and comes to the taskbar on the way out.
+            super::overlay::close_all(&ui.setup);
             let open: Vec<i32> = ui.open.keys().copied().collect();
             for task_id in open {
                 ui.close(task_id);
             }
-            super::overlay::close_all(&ui.setup);
             ui.publish();
         }
         tsf::end_thread();
@@ -1043,10 +1044,6 @@ unsafe extern "system" fn task_window_proc(
         }
         // The guest's items of the system menu; Windows' own commands go on below.
         if message == WM_SYSCOMMAND {
-            if (wparam & 0xfff0) as u32 == super::key_mapping::MENU_COMMAND {
-                super::key_mapping::toggle_editor(hwnd as isize);
-                return 0;
-            }
             // How the move or size loop that may follow starts: an edge drag is the size
             // command only, whatever WM_SIZING Windows sends inside a title bar move.
             let command = (wparam & 0xfff0) as u32;
@@ -1057,13 +1054,20 @@ unsafe extern "system" fn task_window_proc(
                 menu_chosen(hwnd, data, item);
                 return 0;
             }
-            // The window manager turns a window that keeps its shape.
-            if command == system_menu::TURN_COMMAND {
-                (data.report)(FromHost::MenuChosen {
-                    task_id: data.task_id,
-                    action: MenuAction::Turn,
-                });
-                return 0;
+            match MenuCommand::chosen(wparam) {
+                Some(MenuCommand::KeyMapping) => {
+                    super::key_mapping::toggle_editor(hwnd as isize);
+                    return 0;
+                }
+                // The window manager turns a window that keeps its shape.
+                Some(MenuCommand::Turn) => {
+                    (data.report)(FromHost::MenuChosen {
+                        task_id: data.task_id,
+                        action: MenuAction::Turn,
+                    });
+                    return 0;
+                }
+                _ => {}
             }
         }
         // While the pointer is locked for an app's pointer capture or the key map's mouse
@@ -3455,6 +3459,7 @@ impl Ui {
                                     take_live_icon(*hwnd, data, true);
                                 }
                             }
+                            super::overlay::icon_changed();
                         } else {
                             self.log("the app's new icon is not an image; its windows keep theirs");
                         }
@@ -3554,6 +3559,9 @@ impl Ui {
         let hwnd = self.open.remove(&task_id);
         if let Some(hwnd) = hwnd {
             super::key_mapping::window_closed(hwnd as isize);
+            // A dialog of the system about the task outlives its window.
+            // SAFETY: on the windows' thread, before the window goes.
+            unsafe { super::overlay::follow_tasks(&self.open) };
         }
         close_whole(&mut ClosingTask { presenter, hwnd });
     }
@@ -3790,6 +3798,8 @@ impl Ui {
             SetForegroundWindow(hwnd);
         }
         self.open.insert(task_id, hwnd);
+        // A dialog of the system about the task that was there first is this window's now.
+        super::overlay::follow_tasks(&self.open);
     }
 }
 

@@ -27,10 +27,16 @@
 
 use std::cell::Cell;
 use std::io;
+use std::ops::{Deref, Range};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+
+use crate::asks::{Ask, Asks};
+use crate::lock_wait::Seats;
+use crate::waits::Wait;
+use dsx_memory::{Pool, PAGE};
 
 #[cfg_attr(windows, path = "time.mingw.rs")]
 #[cfg_attr(unix, path = "time.posix.rs")]
@@ -46,7 +52,7 @@ const INTERRUPT_TIMER: u64 = 1;
 /// processor busy with little else and is never ended, as the processor goes on in between. And one
 /// that the user suspended, or holds in a debugger, is ended when a processor waits for it, and only
 /// then: all of Android stands still until it answers.
-const LONG: Duration = Duration::from_secs(21);
+pub(crate) const LONG: Duration = Duration::from_secs(21);
 
 thread_local! {
     /// The processor of the kernel this host thread is. 0 until it is told otherwise.
@@ -96,18 +102,83 @@ struct Asked {
     /// When the timer's thread looks at `due` again by itself. `None` when it does not, until it is
     /// rung.
     looks: Option<Instant>,
+    /// The next tick of each processor that computes in a compartment, which it asks for there
+    /// ([`crate::asks`]): when it is, and what the processor's counter says then.
+    expects: Box<[Option<(Instant, u64)>]>,
     /// Each processor's last timer that went off.
     went_off: Box<[WentOff]>,
     /// The kernel is gone and the timer's thread ends.
     over: bool,
+    /// The processors the kernel started, and those of them that wait for an interrupt.
+    works: usize,
+    idle: usize,
 }
 
 impl Asked {
     /// `processor` asks for `due`. Whether the timer's thread has to be rung for it.
     fn ask(&mut self, processor: usize, due: Option<Instant>) -> bool {
         self.due[processor] = due;
+        self.expects[processor] = None;
         self.went_off[processor] = WentOff::Followed;
         due.is_some_and(|due| self.looks.is_none_or(|looks| due < looks))
+    }
+}
+
+/// The processors' words of waiting interrupts, side by side in whole pages of the kernel's memory
+/// that hold nothing else, so that the kernel's code reads its processor's own wherever its memory is.
+pub(crate) struct Words {
+    first: *const AtomicU64,
+    processors: usize,
+    /// The words are in it, and outlive nothing of it.
+    _memory: Arc<Pool>,
+}
+
+// SAFETY: the words are atomic, and the memory they are in is kept with them.
+unsafe impl Send for Words {}
+// SAFETY: as above.
+unsafe impl Sync for Words {}
+
+impl Words {
+    /// The words of `processors` processors, with nothing waiting, in the first pages of `free` that
+    /// share none of the host's with what is before them: `free` is memory of the kernel's that
+    /// nothing has used, and that the kernel leaves to the words.
+    pub(crate) fn first_in(
+        memory: &Arc<Pool>,
+        free: Range<u64>,
+        processors: usize,
+    ) -> io::Result<Words> {
+        // Where the host never lets memory be written and run, the code before them has whole pages
+        // of the host's.
+        let at = (free.start).next_multiple_of(memory.code_grain().unwrap_or(PAGE));
+        let len = (size_of::<AtomicU64>() * processors) as u64;
+        if at + len > free.end {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the kernel's memory has no room for its processors' words",
+            ));
+        }
+        memory.commit(at, len)?;
+        Ok(Words {
+            first: memory.address(at).cast(),
+            processors,
+            _memory: Arc::clone(memory),
+        })
+    }
+
+    /// The byte of `memory`, which they are in, behind the pages that hold them.
+    pub(crate) fn end(&self, memory: &Pool) -> u64 {
+        let end = self.as_ptr_range().end as u64 - memory.address(0) as u64;
+        end.next_multiple_of(PAGE)
+    }
+}
+
+impl Deref for Words {
+    type Target = [AtomicU64];
+
+    fn deref(&self) -> &[AtomicU64] {
+        // SAFETY: that many words are committed there, at a multiple of a page, for as long as
+        // `_memory` is; zeros are words, and all that is written there is written atomically.
+        unsafe { std::slice::from_raw_parts(self.first, self.processors) }
     }
 }
 
@@ -115,29 +186,39 @@ pub(crate) struct Shared {
     /// The interrupts that wait for each processor, one word each, side by side for the
     /// kernel to find its own by number. Set under `asked`, so that a waiting processor
     /// never misses one; taken by the kernel without it.
-    pending: Box<[AtomicU64]>,
+    pending: Words,
     asked: Mutex<Asked>,
+    /// Where the kernel's code in a compartment asks for a time.
+    asks: Option<Asks>,
     /// What the timer's thread sleeps on: rung when a processor asked for a time before the one it
     /// sleeps until, or the kernel is gone.
     changed: host::Alarm,
     /// An interrupt waits for the processor of the same number.
     raised: Box<[Condvar]>,
     noted: Box<[Noted]>,
+    /// Where processors sleep for each other's locks.
+    locks: Seats,
 }
 
 impl Shared {
-    fn new(processors: usize) -> io::Result<Shared> {
+    fn new(pending: Words, asks: Option<Asks>) -> io::Result<Shared> {
+        let processors = pending.len();
         Ok(Shared {
-            pending: (0..processors).map(|_| AtomicU64::new(0)).collect(),
+            pending,
+            asks,
             asked: Mutex::new(Asked {
                 due: vec![None; processors].into(),
+                expects: vec![None; processors].into(),
                 looks: None,
                 went_off: vec![WentOff::Followed; processors].into(),
                 over: false,
+                works: 1,
+                idle: 0,
             }),
             changed: host::Alarm::new()?,
             raised: (0..processors).map(|_| Condvar::new()).collect(),
             noted: (0..processors).map(|_| Noted(AtomicU64::new(0))).collect(),
+            locks: Seats::new(processors, host::awake, crate::start::end_holder),
         })
     }
 
@@ -161,6 +242,11 @@ impl Shared {
         &self.noted[processor].0
     }
 
+    /// Where the kernel's processors sleep for each other's locks.
+    pub(crate) fn locks(&self) -> &Seats {
+        &self.locks
+    }
+
     /// How many processors the kernel may have.
     pub(crate) fn processors(&self) -> usize {
         self.pending.len()
@@ -180,6 +266,7 @@ impl Shared {
             pending.fetch_or(interrupts, Ordering::AcqRel);
             raised.notify_all();
         }
+        self.locks.interrupted(processor);
         crate::start::interrupted(processor);
     }
 
@@ -198,20 +285,88 @@ impl Shared {
     /// is asked for by then, and sleeps on.
     pub(crate) fn timer(&self, nanoseconds: u64) {
         let due = (nanoseconds != 0).then(|| Instant::now() + Duration::from_nanos(nanoseconds));
-        if self.asked().ask(processor(), due) {
+        let mut asked = self.asked();
+        if let Some(asks) = &self.asks {
+            asks.forget(processor());
+        }
+        if asked.ask(processor(), due) {
+            drop(asked);
             self.changed.ring();
         }
     }
 
-    /// Returns when an interrupt waits for the calling thread's processor.
-    pub(crate) fn idle(&self) {
+    /// The computer slept, and the processors' counters may stand elsewhere: the timer's thread looks
+    /// anew at what was asked for by them.
+    pub(crate) fn slept(&self) {
+        if self.asks.is_some() {
+            self.changed.ring();
+        }
+    }
+
+    /// What the kernel's processors asked for in their words, if they have any, from the first word.
+    pub(crate) fn asks(&self) -> *const AtomicU64 {
+        self.asks
+            .as_ref()
+            .map_or(std::ptr::null(), |asks| asks.words())
+    }
+
+    /// Takes over what the processors asked for in their words since the last look.
+    fn take_asks(&self, asked: &mut Asked, now: Instant) {
+        let Some(asks) = &self.asks else { return };
+        asks.take(|processor, ask| {
+            let due = match ask {
+                Ask::Nothing => None,
+                Ask::After(Duration::ZERO) => Some(now),
+                // The counter was read before this, so that nothing goes off too early.
+                Ask::After(time) => Some(Instant::now() + time),
+            };
+            // This is the timer's thread, which looks right after.
+            let _ = asked.ask(processor, due);
+        });
+    }
+
+    /// The kernel starts one more processor, or could not after all. The first works from the start.
+    pub(crate) fn works(&self, more: bool) {
+        let mut asked = self.asked();
+        match more {
+            true => asked.works += 1,
+            false => asked.works -= 1,
+        }
+    }
+
+    /// Returns when an interrupt waits for the calling thread's processor. `rests` is called first when
+    /// no other processor has anything to do either, not even an interrupt it has not taken yet.
+    pub(crate) fn idle(&self, rests: impl FnOnce()) {
         let processor = processor();
         let mut asked = self.asked();
+        if self.pending[processor].load(Ordering::Acquire) != 0 {
+            return;
+        }
+        asked.idle += 1;
+        let none = || (self.pending.iter()).all(|it| it.load(Ordering::Acquire) == 0);
+        if asked.idle == asked.works && none() {
+            drop(asked);
+            rests();
+            asked = self.asked();
+        }
         while self.pending[processor].load(Ordering::Acquire) == 0 {
             asked = self.raised[processor]
                 .wait(asked)
                 .unwrap_or_else(|held| held.into_inner());
         }
+        asked.idle -= 1;
+    }
+
+    /// The next tick of `processor`, whose time came, if it runs a program's code and so asks for that tick
+    /// in the program's compartment.
+    fn next_tick(&self, processor: usize, now: Instant) -> Option<(Instant, u64)> {
+        let waits = crate::waits::told(self.noted(processor).load(Ordering::Relaxed));
+        if !matches!(waits, Some((_, Wait::Code))) {
+            return None;
+        }
+        let (tick, left) = self.asks.as_ref()?.next_tick(processor)?;
+        // The counter was read before this, so that the thread is not up too early.
+        Some((now.max(Instant::now()) + left, tick))
     }
 
     /// Raises the timer's interrupt for each processor whose time came, and says what is next. `now` is
@@ -219,17 +374,23 @@ impl Shared {
     /// counts it: a sleep of the computer holds no process up.
     fn look(&self, asked: &mut Asked, now: Instant, awake: Duration) -> Next {
         for processor in 0..asked.due.len() {
+            if asked.expects[processor].is_some_and(|(tick, _)| tick <= now) {
+                asked.expects[processor] = None;
+            }
             if asked.due[processor].is_none_or(|due| now < due) {
                 continue;
             }
             asked.due[processor] = None;
+            asked.expects[processor] = self.next_tick(processor, now);
             asked.went_off[processor] = WentOff::At(awake);
             self.pending[processor].fetch_or(INTERRUPT_TIMER, Ordering::AcqRel);
             self.raised[processor].notify_all();
+            self.locks.interrupted(processor);
             // The processor may be waiting for a thread of a guest process whose code runs.
             crate::start::interrupted(processor);
         }
-        let mut until = asked.due.iter().flatten().min().copied();
+        let ticks = asked.expects.iter().flatten().map(|&(tick, _)| tick);
+        let mut until = asked.due.iter().flatten().copied().chain(ticks).min();
         for processor in 0..asked.due.len() {
             let waits = self.noted(processor).load(Ordering::Relaxed);
             let (since, told) = match asked.went_off[processor] {
@@ -263,11 +424,18 @@ impl Shared {
     fn keep_time(&self) {
         let mut asked = self.asked();
         while !asked.over {
-            match self.look(&mut asked, Instant::now(), host::awake()) {
+            let now = Instant::now();
+            self.take_asks(&mut asked, now);
+            match self.look(&mut asked, now, host::awake()) {
                 // Said under the lock that every ask is made under: one made before was seen above,
                 // and one made after, while this thread is on its way to sleep, rings, which the
                 // alarm keeps for the sleep.
                 Next::Sleep(until) => {
+                    let sleeps = until.map(|until| until.saturating_duration_since(now));
+                    let tick = asked.expects.iter().flatten().map(|&(_, tick)| tick).min();
+                    if (self.asks.as_ref()).is_some_and(|asks| !asks.sleeps(sleeps, tick)) {
+                        continue;
+                    }
                     asked.looks = until;
                     asked = self.changed.wait(asked, &self.asked, until);
                 }
@@ -276,6 +444,7 @@ impl Shared {
                     drop(asked);
                     let interrupts = self.pending[processor].load(Ordering::Acquire);
                     crate::start::stands_still(processor, waits, interrupts, LONG);
+                    self.locks.interrupted(processor);
                     asked = self.asked();
                 }
                 Next::End(_, waits) => {
@@ -295,9 +464,11 @@ pub(crate) struct Time {
 }
 
 impl Time {
-    /// The time of a kernel with that many processors.
-    pub(crate) fn new(processors: usize) -> io::Result<Time> {
-        let shared = Arc::new(Shared::new(processors)?);
+    /// The time of a kernel whose processors have these words.
+    ///
+    /// With `asks` they ask for a time there as well.
+    pub(crate) fn new(pending: Words, asks: Option<Asks>) -> io::Result<Time> {
+        let shared = Arc::new(Shared::new(pending, asks)?);
         let keeper = std::thread::Builder::new()
             .name("kernel timer".into())
             .spawn({
@@ -334,15 +505,51 @@ impl Drop for Time {
 mod tests {
     use super::*;
 
+    /// The words of that many processors, in memory of their own.
+    fn words(processors: usize) -> Words {
+        let memory = Arc::new(Pool::create(dsx_memory::VIEW).unwrap());
+        Words::first_in(&memory, 0..memory.len(), processors).unwrap()
+    }
+
+    #[test]
+    fn x_fr33_the_words_of_waiting_interrupts_are_in_the_kernels_memory() {
+        let memory = Arc::new(Pool::create(4 * dsx_memory::VIEW).unwrap());
+        let free = dsx_memory::VIEW - 8..2 * dsx_memory::VIEW;
+        let shared = Shared::new(Words::first_in(&memory, free, 3).unwrap(), None).unwrap();
+        assert_eq!(shared.processors(), 3);
+        // They begin with the first whole page, where nothing else is.
+        assert_eq!(
+            shared.pending().cast(),
+            memory.address(dsx_memory::VIEW).cast_const()
+        );
+        shared.raise(1, 6);
+        shared.raise(3, 1);
+        let mut read = [0; 32];
+        memory.read(dsx_memory::VIEW, &mut read).unwrap();
+        assert_eq!(read[8..16], 6u64.to_le_bytes());
+        assert!(read[..8].iter().chain(&read[16..]).all(|&byte| byte == 0));
+        // The memory is there for as long as the words are.
+        drop(memory);
+        shared.raise(1, 1);
+        assert_eq!(shared.pending[1].load(Ordering::Acquire), 7);
+
+        // One page less than the words take is no room.
+        let memory = Arc::new(Pool::create(dsx_memory::VIEW).unwrap());
+        assert!(Words::first_in(&memory, memory.len() - 8..memory.len(), 2).is_err());
+    }
+
     #[test]
     fn nfr4_the_timers_thread_is_rung_only_for_a_time_before_the_one_it_looks_at() {
         let now = Instant::now();
         let at = |millis| Some(now + Duration::from_millis(millis));
         let mut asked = Asked {
             due: vec![None; 2].into(),
+            expects: vec![None; 2].into(),
             looks: None,
             went_off: vec![WentOff::Followed; 2].into(),
             over: false,
+            works: 2,
+            idle: 0,
         };
         // It sleeps for good: any time is news, and none is not.
         assert!(!asked.ask(0, None));
@@ -357,6 +564,49 @@ mod tests {
         assert_eq!(asked.due[..], [at(30), at(5)]);
     }
 
+    #[test]
+    fn x_nfr2_a_time_asked_for_by_a_word_goes_off_and_the_last_ask_counts() {
+        let counter = crate::asks::tests::counter();
+        let asks = Asks::new(words(16), counter);
+        let time = Time::new(words(2), Some(asks)).unwrap();
+        let shared = time.shared();
+        // SAFETY: the words live as long as `time`: how far the thread sleeps, and the second
+        // processor's own.
+        let (looks, word) =
+            unsafe { (&*shared.asks(), &*shared.asks().add(crate::asks::FIRST + 1)) };
+        set_processor(1);
+        for round in 0..200u64 {
+            // The thread sleeps for long, or for good, and the kernel asks as its code does.
+            if round % 2 == 0 {
+                shared.timer(40_000_000_000);
+            }
+            let began = Instant::now();
+            let soon = 50_000 + round * 1_000;
+            let due = (counter.now)() + soon;
+            word.store(due, Ordering::SeqCst);
+            if due < looks.load(Ordering::SeqCst) {
+                shared.timer(soon);
+            }
+            interrupted(&time);
+            assert!(began.elapsed() >= Duration::from_nanos(soon));
+            assert!(
+                began.elapsed() < Duration::from_secs(20),
+                "it never went off"
+            );
+        }
+        // The last word counts: a later one, and none.
+        shared.timer(5_000_000);
+        word.store((counter.now)() + 30_000_000, Ordering::SeqCst);
+        let began = Instant::now();
+        interrupted(&time);
+        assert!(began.elapsed() >= Duration::from_millis(25));
+        shared.timer(5_000_000);
+        word.store(crate::asks::NONE, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(shared.waiting().load(Ordering::Acquire), 0);
+        set_processor(0);
+    }
+
     /// What the timer's thread looks at, without the thread: the test looks, by a clock that it moves.
     struct Moved {
         shared: Shared,
@@ -367,7 +617,7 @@ mod tests {
     impl Moved {
         fn new() -> Self {
             Self {
-                shared: Shared::new(3).unwrap(),
+                shared: Shared::new(words(3), None).unwrap(),
                 now: Instant::now(),
                 awake: Duration::from_secs(1000),
             }
@@ -493,6 +743,73 @@ mod tests {
         assert_eq!(wakes, 3 + 1, "the three times, and once for all of them");
     }
 
+    /// A processor that computes in a compartment asks for each tick by a word there. The thread wakes once
+    /// for each, when it is due, and once more when the processor stopped.
+    #[test]
+    fn x_nfr2_the_timers_thread_wakes_once_for_each_tick_of_a_processor_in_a_program() {
+        use crate::asks::{FIRST, TICK as COUNTS};
+        thread_local! {
+            static COUNT: Cell<u64> = const { Cell::new(1_000_000) };
+        }
+        let counter = crate::spaces::Counter {
+            now: || COUNT.get(),
+            ..crate::asks::tests::counter()
+        };
+        let tick = TICK.as_nanos() as u64;
+        let mut it = Moved {
+            shared: Shared::new(words(3), Some(Asks::new(words(Asks::count(3)), counter))).unwrap(),
+            // Behind every reading of the host's clock that this test makes.
+            now: Instant::now() + Duration::from_secs(3600),
+            ..Moved::new()
+        };
+        let passes = |it: &mut Moved, time: Duration| {
+            it.passes(time);
+            COUNT.set(COUNT.get() + time.as_nanos() as u64);
+        };
+        // The kernel asks for a time by the word, and says when the tick after it is.
+        let word = |it: &Moved, at: usize, value: u64| {
+            (it.shared.asks.as_ref().unwrap().word(at)).store(value, Ordering::SeqCst);
+        };
+        let looks = |it: &Moved| {
+            it.shared.asks.as_ref().unwrap().take(|processor, ask| {
+                if let Ask::After(after) = ask {
+                    it.ask(processor, after);
+                }
+            });
+            it.looks()
+        };
+        word(&it, COUNTS, tick);
+        it.waits(1, OTHER);
+        let first = COUNT.get();
+        for round in 1..=100 {
+            word(&it, FIRST + 3 + 1, first + (round + 1) * tick);
+            word(&it, FIRST + 1, first + round * tick);
+            passes(&mut it, TICK);
+            assert_eq!(looks(&it), Ok(Some(TICK)), "one look for a tick");
+            let sleeps = it.shared.asked().expects[1].map(|(_, tick)| tick);
+            assert_eq!(sleeps, Some(first + (round + 1) * tick));
+            it.takes(1);
+        }
+        // The thread is late by one tick and a half: the next one it sees is the third.
+        word(&it, FIRST + 3 + 1, first + 102 * tick);
+        word(&it, FIRST + 1, first + 101 * tick);
+        passes(&mut it, TICK * 2 + TICK / 2);
+        assert_eq!(looks(&it), Ok(Some(TICK / 2)));
+        it.takes(1);
+        // The processor stopped, and asks for nothing.
+        passes(&mut it, TICK / 2);
+        assert_eq!(looks(&it), Ok(Some(LONG - TICK / 2)));
+        // One that waits for something else, or for nobody, asks in no compartment.
+        for waits in [ONE, 0] {
+            it.waits(1, waits);
+            word(&it, FIRST + 3 + 1, COUNT.get() + 2 * tick);
+            word(&it, FIRST + 1, COUNT.get() + tick);
+            passes(&mut it, TICK);
+            assert_eq!(looks(&it), Ok(Some(LONG)));
+            it.takes(1);
+        }
+    }
+
     #[test]
     fn nfr5_an_idle_processor_that_waits_in_an_interrupt_is_seen_when_anybody_works() {
         let mut it = Moved::new();
@@ -507,16 +824,66 @@ mod tests {
 
     /// Waits until the calling thread's processor has its interrupt, and takes it.
     fn interrupted(time: &Time) {
-        time.shared().idle();
+        time.shared().idle(|| {});
         assert_eq!(
             time.shared().waiting().swap(0, Ordering::AcqRel),
             INTERRUPT_TIMER
         );
     }
 
+    /// A processor that waits with nobody else at work says so, once, and not while another works or
+    /// has an interrupt to take.
+    #[test]
+    fn x_fr23_the_last_processor_that_runs_out_of_work_says_that_the_guest_rests() {
+        let time = Time::new(words(2), None).unwrap();
+        let shared = time.shared();
+        let waits = |processor: usize| {
+            set_processor(processor);
+            let mut said = false;
+            shared.idle(|| {
+                said = true;
+                shared.raise(processor, 1);
+            });
+            shared.waiting().store(0, Ordering::Release);
+            said
+        };
+        assert!(waits(0), "the kernel started no other processor");
+        shared.works(true);
+        // The second one works: only its interrupt ends the first one's wait.
+        std::thread::scope(|scope| {
+            let first = scope.spawn(|| {
+                set_processor(0);
+                let mut said = false;
+                shared.idle(|| said = true);
+                said
+            });
+            while shared.asked().idle == 0 {
+                std::thread::yield_now();
+            }
+            // One that has an interrupt to take works too, whoever waits.
+            shared.pending[0].store(2, Ordering::Release);
+            set_processor(1);
+            let raises = scope.spawn(|| {
+                while shared.asked().idle != 2 {
+                    std::thread::yield_now();
+                }
+                shared.raise(1, 1);
+                shared.raise(0, 1);
+            });
+            let mut said = false;
+            shared.idle(|| said = true);
+            assert!(!said, "the first one is about to go on");
+            assert!(!first.join().unwrap());
+            raises.join().unwrap();
+        });
+        shared.pending[0].store(0, Ordering::Release);
+        shared.pending[1].store(0, Ordering::Release);
+        assert_eq!(shared.asked().idle, 0);
+    }
+
     #[test]
     fn nfr4_a_time_goes_off_whatever_was_asked_or_taken_back_before_it() {
-        let time = Time::new(2).unwrap();
+        let time = Time::new(words(2), None).unwrap();
         // The other processor's time keeps the timer's thread asleep for long.
         set_processor(0);
         time.shared().timer(60_000_000_000);

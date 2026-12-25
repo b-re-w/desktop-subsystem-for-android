@@ -665,6 +665,54 @@ message EndDrag {
 // the host's latest text and gives it to the Android when it is next ready.
 message WatchClipboard {}
 
+// Asks for the program an app's window runs from (OpenedAppProgram). The window manager asks for
+// each installed app, for its shortcuts, and before it opens a window of an app that has none.
+message OpenAppProgram {
+  string package_name = 1;
+  // A window opens now: the process it is to be a child of is wanted too, and stays while the
+  // connection does.
+  bool for_window = 2;
+}
+
+// The answer to OpenAppProgram.
+message OpenedAppProgram {
+  // The program's file. Empty when the app has none of its own: its window runs from the installed
+  // window program.
+  string program = 1;
+  // The process the window is to be a child of, by the host's number. It is there while the
+  // connection is, and from then on while the app has a window or a process, unless somebody ends
+  // it. 0 for none.
+  uint64 parent = 2;
+  // Why there is no program or no parent, for the log.
+  string why = 3;
+  // Names the icon the program shows. The host's shell, which keeps icons by the program's file, is
+  // told when it is another than before.
+  string icon = 4;
+}
+
+// A window program that the user started says which app it is of, before it shows anything
+// (JoinedApp). The window manager says it of one it started itself, on the connection that opened
+// the app's program (OpenAppProgram).
+message JoinApp {
+  string package_name = 1;
+  // The window program's process: the caller's own, or the one it started.
+  uint32 process_id = 2;
+}
+
+// The answer to JoinApp.
+message JoinedApp {
+  // Whether the app's other processes are shown with that one. False when they run under another
+  // process already: the caller starts itself again under that one (OpenAppProgram, for_window),
+  // says so on the same connection, and ends.
+  bool together = 1;
+}
+
+// Every shortcut of the user's to the app runs the program of its present name. The service then
+// removes those of its earlier names (Done).
+message AppShortcutsFollowed {
+  string package_name = 1;
+}
+
 // Turns the connection into a shell in the caller's Android, for the host's terminal. The
 // service starts the Android first when it is stopped, and wakes it when it is frozen. After
 // the answer (Done), the client sends ShellInput, ShellResize and ShellInputEnd, and the
@@ -1937,6 +1985,9 @@ message OverlayWindow {
   // For a dialog of the system about one app's task (an app not responding): that task, whose
   // window owns the overlay's window, which is modal to it. 0 for any other.
   int32 owner_task_id = 5;
+  // Whether the window is a dialog of the system rather than an app's overlay. Its window is an
+  // ordinary one that others may cover, not one that stays above them.
+  bool system_dialog = 6;
 }
 
 // How a task's app asks to fill the screen.
@@ -2344,6 +2395,34 @@ message HostProcessMemory {
   // Were pages counted by walking each working set.
   reserved 5, 8;
   reserved "mapped_kb", "section_kb";
+}
+
+// The kernel's process asks which program the guest's processes known by a name run from
+// (GuestProgram). It asks as the first of them starts, and again for the next one once it said
+// that they ended.
+message GuestProgramQuery {
+  // What whoever made the process called it.
+  string name = 1;
+}
+
+// The service's answer to GuestProgramQuery, sent in every case.
+message GuestProgram {
+  string name = 1;
+  // The program's file. Empty when there is none of that name: the process runs from the program
+  // every other process of the guest runs from.
+  string program = 2;
+  // The process the others are to be children of, by the host's number. It is there until the last
+  // of them ended, unless somebody ends it. 0 for none.
+  uint64 parent = 3;
+  // Names this answer in GuestProgramEnded.
+  uint64 number = 4;
+  // Why there is no program, or no parent, for the log. Empty when there are both.
+  string why = 5;
+}
+
+// The kernel's process says that the last process that ran from an answer's program ended.
+message GuestProgramEnded {
+  uint64 number = 1;
 }
 
 // Asks the guest's kernel's process what the guest's memory is (KernelMemory). The process
@@ -4435,6 +4514,9 @@ message Request {
     OpenShell open_shell = 870;
     SetGuestPort set_guest_port = 880;
     WatchGuestPorts watch_guest_ports = 881;
+    OpenAppProgram open_app_program = 890;
+    JoinApp join_app = 891;
+    AppShortcutsFollowed app_shortcuts_followed = 892;
   }
 }
 
@@ -4481,6 +4563,8 @@ message Response {
     KeysPressed keys_pressed = 767;
     GraphicsMemoryGrowth graphics_memory_growth = 840;
     GraphicsMemoryPieces graphics_memory_pieces = 841;
+    OpenedAppProgram opened_app_program = 890;
+    JoinedApp joined_app = 891;
   }
 }
 
@@ -4549,6 +4633,9 @@ message Envelope {
     ListeningPorts listening_ports = 852;
     LocalhostPorts localhost_ports = 853;
     GuestPorts guest_ports = 854;
+    GuestProgramQuery guest_program_query = 855;
+    GuestProgram guest_program = 856;
+    GuestProgramEnded guest_program_ended = 857;
     ShellInput shell_input = 870;
     ShellResize shell_resize = 871;
     ShellInputEnd shell_input_end = 872;

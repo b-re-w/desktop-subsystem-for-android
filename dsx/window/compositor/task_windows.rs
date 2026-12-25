@@ -177,6 +177,8 @@ pub enum WindowChange {
     /// app moves the overlay. The window host places the window from it
     /// ([`super::overlay_windows`]). `owner_task_id` is the task whose window owns the overlay's
     /// window, for a dialog of the system about that task; 0 for any other overlay.
+    /// `system_dialog` says the overlay is a dialog of the system, about a task or none, whose
+    /// window others may cover ([`super::overlay_windows::stays_on_top`]).
     Overlay {
         task_id: i32,
         left: i32,
@@ -185,6 +187,7 @@ pub enum WindowChange {
         focusable: bool,
         touchable: bool,
         owner_task_id: i32,
+        system_dialog: bool,
     },
 }
 
@@ -315,6 +318,20 @@ impl<A: HostedApp> Overlay<A> {
         to_window_size(window_size(&self.task.bounds), self.scale())
     }
 
+    /// The name of the overlay's window. A dialog of the system without a name of its own goes
+    /// by the product's, never by a package's, since its window may be in the taskbar.
+    fn title(&self) -> String {
+        let system_dialog = self
+            .task
+            .overlay
+            .is_some_and(|overlay| overlay.system_dialog);
+        if system_dialog && self.task.label.trim().is_empty() {
+            A::guest().product.to_string()
+        } else {
+            window_title(&self.task)
+        }
+    }
+
     /// The change that tells the window where the overlay is and what it takes.
     fn place(&self) -> WindowChange {
         let overlay = self.task.overlay.unwrap_or_default();
@@ -326,6 +343,7 @@ impl<A: HostedApp> Overlay<A> {
             focusable: overlay.focusable,
             touchable: overlay.touchable,
             owner_task_id: overlay.owner_task_id,
+            system_dialog: overlay.system_dialog,
         }
     }
 
@@ -357,7 +375,7 @@ impl<A: HostedApp> Overlay<A> {
             WindowChange::Open {
                 task_id: self.task.task_id,
                 package_name: self.task.package_name.clone(),
-                title: window_title(&self.task),
+                title: self.title(),
                 width,
                 height,
                 // An overlay never opens active: it takes the focus only by the user's click.
@@ -859,8 +877,8 @@ impl<A: HostedApp, P> TaskWindows<A, P> {
             (None, true) => now.open_changes(),
             (Some(previous), true) => {
                 let mut changes = Vec::new();
-                let title = window_title(task);
-                if window_title(&previous.task) != title {
+                let title = now.title();
+                if previous.title() != title {
                     changes.push(WindowChange::Retitle { task_id, title });
                 }
                 if previous.window_size() != now.window_size()
@@ -1438,7 +1456,8 @@ impl<A: HostedApp, P> TaskWindows<A, P> {
 
     /// Where the platform reports each frame that reaches a window
     /// ([`DrawnFrames::frame_drawn`], [`DrawnFrames::frame_arrived`]): a window that has no
-    /// frame yet asks the guest for one until a frame arrives ([`TaskWindows::reconfigures`]).
+    /// frame yet asks the guest for one until a frame arrives ([`TaskWindows::reconfigures`]),
+    /// and a task given a size live outside a drag is reconfigured once its app has drawn it.
     pub fn watch_frames(&mut self, drawn: DrawnFrames) {
         self.drawn = Some(drawn);
     }
@@ -1466,17 +1485,54 @@ impl<A: HostedApp, P> TaskWindows<A, P> {
         tracked
     }
 
+    /// Notes the frames that arrived since the last look.
+    fn note_frames(&mut self) {
+        let Some(drawn) = &self.drawn else {
+            return;
+        };
+        for (task_id, size) in drawn.take_arrived() {
+            self.frame_requests.arrived(task_id);
+            if let Some(sizing) = self.sizes.get_mut(&task_id) {
+                sizing.frame_drawn(size);
+            }
+        }
+    }
+
+    /// The requests that reconfigure each task whose app has drawn the size its window gave it
+    /// live outside a drag (a maximise, a snap). The frame a task still waits for wakes the
+    /// window manager ([`DrawnFrames::await_frames`]), which asks again then.
+    pub fn drawn_reconfigures(&mut self, now: Instant) -> Vec<TaskRequest> {
+        let mut requests = Vec::new();
+        loop {
+            self.note_frames();
+            let mut awaited = BTreeMap::new();
+            for (task_id, sizing) in &mut self.sizes {
+                if self.closing.contains(task_id) || !self.tasks.contains_key(task_id) {
+                    continue;
+                }
+                requests.extend(sizing.reconfigure(now));
+                awaited.extend(sizing.awaits_frame().map(|size| (*task_id, size)));
+            }
+            // A frame that came while the tasks were looked at: nobody is woken for it.
+            if !self
+                .drawn
+                .as_ref()
+                .is_some_and(|drawn| drawn.await_frames(awaited))
+            {
+                return requests;
+            }
+        }
+    }
+
     /// The requests that ask the guest for the frame of each window that has none yet: once
     /// when the window is open and its task's display is known, and again while none arrives,
     /// a bounded number of times.
     fn frame_asks(&mut self, now: Instant) -> Vec<TaskRequest> {
         // A window manager that never says which frames arrived could not tell when to stop.
-        let Some(drawn) = &self.drawn else {
+        if self.drawn.is_none() {
             return Vec::new();
-        };
-        for task_id in drawn.take_arrived() {
-            self.frame_requests.arrived(task_id);
         }
+        self.note_frames();
         let known: BTreeSet<i32> = self
             .tasks
             .keys()
@@ -2238,7 +2294,7 @@ impl<A: HostedApp, P> TaskWindows<A, P> {
     }
 
     /// The requests that reconfigure each task for a size its window gave it live outside a
-    /// drag (a maximise, a snap), now that the task has taken it, and that give the caption
+    /// drag (a maximise, a snap), now that its app has drawn it, and that give the caption
     /// inset again, in the task's pixels, to a task whose window shows it at another scale
     /// than when its band was last given. Asked after every change to the tasks and at every
     /// tick.
@@ -2645,8 +2701,8 @@ impl<A: HostedApp, P> TaskWindows<A, P> {
                 }
                 requests.push(retry);
             }
-            requests.extend(sizing.reconfigure(now));
         }
+        requests.extend(self.drawn_reconfigures(now));
         requests
     }
 

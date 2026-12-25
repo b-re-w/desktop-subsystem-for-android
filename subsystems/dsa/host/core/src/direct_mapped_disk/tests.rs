@@ -943,13 +943,26 @@ fn nfr1_a_partial_system_disk_copy_resumes_and_a_corrupt_one_is_made_again() {
 #[test]
 fn nfr1_a_copy_with_another_hash_than_the_images_is_never_used() {
     let dir = scratch("mismatch");
-    let (source, mut expected) = image(&dir);
-    expected.sha256 = "ab".repeat(32);
+    let (source, described) = image(&dir);
     let store = Store::new(dir.join("copies"));
-    let result = store.produce("1", &source, &expected, &keep(), &mut nothing, &|| false);
-    assert!(matches!(result, Err(Failure::Mismatch(_))), "{result:?}");
-    assert!(!store.path("1").exists());
-    assert!(!store.part_path("1").exists());
+    let other = "ab".repeat(32);
+    // The hash of its pieces is what a copy is checked with, and the whole one for an image from
+    // before that.
+    let by_pieces = SystemDisk {
+        pieces_sha256: Some(other.clone()),
+        ..described.clone()
+    };
+    let whole = SystemDisk {
+        sha256: other,
+        pieces_sha256: None,
+        ..described
+    };
+    for expected in [by_pieces, whole] {
+        let result = store.produce("1", &source, &expected, &keep(), &mut nothing, &|| false);
+        assert!(matches!(result, Err(Failure::Mismatch(_))), "{result:?}");
+        assert!(!store.path("1").exists());
+        assert!(!store.part_path("1").exists());
+    }
     // Another format is not made at all.
     let (_, mut other) = image(&dir);
     other.format = FORMAT + 1;
@@ -1231,6 +1244,300 @@ fn fr14_a_boot_waiting_for_the_background_copy_neither_makes_nor_reads_it_again(
     assert_eq!(checks, 1, "{lines:#?}");
     drop(lines);
     images.stop();
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// The copy is hashed in pieces beside each other, and that hash finds what the hash of the whole
+/// disk finds; an image from before it is checked with that one.
+#[test]
+fn nfr4_the_copy_is_checked_in_pieces_and_every_byte_still_counts() {
+    let dir = scratch("pieces");
+    let (source, expected) = image(&dir);
+    let pieces = expected.pieces_sha256.clone().unwrap();
+    assert_eq!(expected.hash(), pieces);
+    let store = Store::raw(dir.join("copies"));
+    let ready = store
+        .produce("1", &source, &expected, &keep(), &mut nothing, &|| false)
+        .unwrap();
+    let data = fs::read(&ready.path).unwrap();
+    let one_by_one: Vec<u8> = data
+        .chunks(4 * MIB)
+        .flat_map(|piece| Sha256::digest(piece).to_vec())
+        .collect();
+    assert_eq!(pieces, hex(&Sha256::digest(&one_by_one)));
+    let hash = |expected: &SystemDisk| expected.hash_of(&ready.path, &mut nothing, &|| false);
+    assert_eq!(hash(&expected), Ok(pieces.clone()));
+    let mut before = expected.clone();
+    before.pieces_sha256 = None;
+    assert!(before.is_usable());
+    assert_eq!(hash(&before), Ok(expected.sha256.clone()));
+    // A byte of the first piece, of the last one, and a disk that is shorter.
+    for at in [0, data.len() - 1] {
+        let mut other = data.clone();
+        other[at] ^= 1;
+        fs::write(&ready.path, &other).unwrap();
+        assert_ne!(hash(&expected), Ok(pieces.clone()));
+    }
+    fs::write(&ready.path, &data[..data.len() - 1]).unwrap();
+    assert!(matches!(hash(&expected), Err(Failure::Mismatch(_))));
+    // An image that names something else than a hash describes no disk this host makes.
+    let mut wrong = expected.clone();
+    wrong.pieces_sha256 = Some("ab".into());
+    assert!(!wrong.is_usable());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// However a file system's copy is cut into stretches, they are the same bytes.
+#[test]
+fn nfr4_the_stretches_of_a_copy_are_the_copy() {
+    let mut dev = RawDisk::new(Cursor::new(source_erofs())).unwrap();
+    let mut reader = Reader::new(&mut dev).unwrap();
+    let plan = erofs_write::plan(&mut reader).unwrap();
+    let mut whole = Vec::new();
+    erofs_write::write(&mut reader, &plan, &mut whole, &|| false).unwrap();
+    let stretches = plan.stretches(1);
+    assert!(stretches.len() > 2);
+    // Written in any order, each where it says it is.
+    let mut apart = vec![0xffu8; whole.len()];
+    for stretch in stretches.iter().rev() {
+        let mut bytes = Vec::new();
+        erofs_write::write_stretch(&mut reader, &plan, stretch, &mut bytes, &|| false).unwrap();
+        assert_eq!(bytes.len() as u64, stretch.len);
+        put(&mut apart, stretch.offset as usize, &bytes);
+    }
+    assert!(apart == whole);
+}
+
+/// A boot that needs the copy does not wait behind the thread that makes it at the lowest
+/// priority: the thread leaves the store, and the boot goes on where it was.
+#[test]
+fn nfr4_a_boot_goes_on_with_the_copy_the_background_began() {
+    let dir = scratch("goes-on");
+    let (source, expected) = image(&dir);
+    let store = Store::raw(dir.join("copies"));
+    let asked = AtomicUsize::new(0);
+    let awaited = || asked.fetch_add(1, Ordering::Relaxed) > 3;
+    let never = || false;
+    let begun = store.produce_then(
+        "1",
+        &source,
+        &expected,
+        &keep(),
+        &mut nothing,
+        &never,
+        &awaited,
+        &|| {},
+    );
+    assert_eq!(begun, Err(Failure::Stopped));
+    let resume = fs::read_to_string(store.resume_path("1")).unwrap();
+    let resume: Resume = serde_json::from_str(&resume).unwrap();
+    assert!(resume.stretches_done > 0);
+    let mut first = None;
+    let (ready, made) = store
+        .make_unless_there(
+            "1",
+            &source,
+            &expected,
+            &keep(),
+            &mut |progress| {
+                first.get_or_insert(progress.done);
+            },
+            &never,
+            &never,
+            &|| {},
+        )
+        .unwrap();
+    assert!(made);
+    // What was done is not made again: the first it hears of is past it.
+    assert!(first.unwrap() > 2 * MIB as u64);
+    assert_eq!(sha256_of(&ready.path, expected.bytes), expected.sha256);
+    assert!(!store.part_path("1").exists());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// The copy of a downloaded image is made while the image before it is still the current one,
+/// whose copy stays until then, so no start waits for it.
+#[test]
+fn nfr4_a_downloaded_image_has_its_copy_before_it_is_current() {
+    let root = scratch("ahead");
+    let first = image_folder(&root.join("images"), "17.0.0-1-1");
+    let second = image_folder(&root.join("images"), "17.0.0-1-2");
+    let current = Arc::new(Mutex::new((String::from("17.0.0-1-1"), first.clone())));
+    let images = {
+        let current = Arc::clone(&current);
+        DirectMappedImages::start(
+            Store::raw(root.join("direct-mapped")),
+            Box::new(move || Some(current.lock().unwrap().clone())),
+            Box::new(|| Ok(())),
+            Arc::new(|_: &str| {}),
+        )
+    };
+    assert!(images.wait_checked("17.0.0-1-1", Duration::from_secs(60)));
+    images.make_ahead("17.0.0-1-2", &second);
+    let (old, _) = images.boot_disk("17.0.0-1-1", &first).unwrap();
+    let (new, _) = images.boot_disk("17.0.0-1-2", &second).unwrap();
+    assert!(old.path.exists() && new.path.exists());
+    // It becomes the current one: the other's copy goes, its own stays.
+    *current.lock().unwrap() = (String::from("17.0.0-1-2"), second.clone());
+    images.kick();
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while old.path.exists() && std::time::Instant::now() < deadline {
+        std::thread::yield_now();
+    }
+    assert!(!old.path.exists() && new.path.exists());
+    // An image whose copy cannot be made keeps nobody waiting.
+    let empty = root.join("images").join("17.0.0-1-3");
+    fs::create_dir_all(&empty).unwrap();
+    images.make_ahead("17.0.0-1-3", &empty);
+    images.stop();
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// Waits until `done`, which another thread brings about, for at most a minute.
+fn wait_until(done: impl Fn() -> bool) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while !done() {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+}
+
+/// The service of a host whose Android runs from the copies alone, over the images in `root`.
+fn one_disk_service(
+    root: &Path,
+    first: &crate::update::policy::InstalledImage,
+) -> (
+    Arc<crate::update::store::ImageStore>,
+    Arc<DirectMappedImages>,
+) {
+    let store = Arc::new(crate::update::store::ImageStore::open(root, first).unwrap());
+    let images = DirectMappedImages::start(
+        Store::raw(root.join("disks")),
+        super::worker::current_image(Some(Arc::clone(&store)), None),
+        Box::new(|| Ok(())),
+        Arc::new(|_: &str| {}),
+    );
+    images.keep_only_copies(&store);
+    (store, images)
+}
+
+fn installed_image(root: &Path, build: u64) -> (crate::update::policy::InstalledImage, PathBuf) {
+    let version = format!("17.0.0-1-{build}");
+    let dir = image_folder(&root.join("images"), &version);
+    let image = crate::update::policy::InstalledImage {
+        version,
+        android_major: 17,
+        build,
+    };
+    (image, dir)
+}
+
+/// An image has one system disk on this computer, the one Android runs from. The image before it
+/// keeps its own for as long as it may be gone back to, and both go with their image.
+#[test]
+fn nfr4_an_image_has_one_system_disk_from_when_it_is_ready_until_it_goes() {
+    use crate::update::store::image_is_usable;
+    let root = scratch("one-disk");
+    let (first, first_dir) = installed_image(&root, 1);
+    let (store, images) = one_disk_service(&root, &first);
+    wait_until(|| !first_dir.join("system.img").exists());
+    assert!(image_is_usable(&first_dir));
+    let (first_disk, _) = images.boot_disk_made(&first.version, &first_dir).unwrap();
+
+    let (second, second_dir) = installed_image(&root, 2);
+    assert!(store.adopt_bundled(&second).unwrap());
+    wait_until(|| !second_dir.join("system.img").exists());
+    let (second_disk, _) = images.boot_disk_made(&second.version, &second_dir).unwrap();
+    // The way back needs nothing made.
+    assert!(image_is_usable(&first_dir) && first_disk.path.exists());
+    images.stop();
+    drop((store, images));
+
+    // Another run of the service checks the disk that is there, and boots it.
+    let (store, images) = one_disk_service(&root, &first);
+    images.boot_disk_made(&second.version, &second_dir).unwrap();
+    // The one before an image that booted can still be gone back to.
+    store.confirm().unwrap();
+    assert!(image_is_usable(&first_dir) && first_disk.path.exists());
+
+    // It goes with its disk once another image has its place.
+    let (third, third_dir) = installed_image(&root, 3);
+    assert!(store.adopt_bundled(&third).unwrap());
+    wait_until(|| !third_dir.join("system.img").exists());
+    let (third_disk, _) = images.boot_disk_made(&third.version, &third_dir).unwrap();
+    assert!(first_disk.path.exists());
+    store.confirm().unwrap();
+    wait_until(|| !first_disk.path.exists());
+    assert!(!first_dir.exists());
+    for (dir, disk) in [(&second_dir, &second_disk), (&third_dir, &third_disk)] {
+        assert!(disk.path.exists() && image_is_usable(dir));
+    }
+    // A repair brings the compressed disk back: it goes again, and the one there stays.
+    image_folder(&root.join("images"), &third.version);
+    images.kick();
+    wait_until(|| !third_dir.join("system.img").exists());
+    assert!(third_disk.path.exists());
+    // An image whose disk is gone is not a whole one.
+    images.stop();
+    fs::remove_file(&third_disk.path).unwrap();
+    assert!(!image_is_usable(&third_dir));
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// A changed byte in the one system disk: it is not booted, the reason says so, and the image is
+/// given up, to be downloaded again.
+#[test]
+fn nfr4_a_changed_system_disk_is_refused_and_its_image_given_up() {
+    let root = scratch("one-disk-changed");
+    let (first, dir) = installed_image(&root, 1);
+    let (store, images) = one_disk_service(&root, &first);
+    wait_until(|| !dir.join("system.img").exists());
+    let (disk, _) = images.boot_disk_made(&first.version, &dir).unwrap();
+    images.stop();
+    drop((store, images));
+    let mut bytes = fs::read(&disk.path).unwrap();
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 1;
+    fs::write(&disk.path, bytes).unwrap();
+
+    let store = Arc::new(crate::update::store::ImageStore::open(&root, &first).unwrap());
+    // Nobody looks at the images but the boot.
+    let images = DirectMappedImages::start(
+        Store::raw(root.join("disks")),
+        Box::new(|| None),
+        Box::new(|| Ok(())),
+        Arc::new(|_: &str| {}),
+    );
+    images.keep_only_copies(&store);
+    let why = images.boot_disk_made(&first.version, &dir).unwrap_err();
+    assert!(crate::start_failure::is_not_verified(&why), "{why}");
+    assert!(why.contains("changed or damaged"), "{why}");
+    assert!(!disk.path.exists() && !store.has_image(&first.version));
+    assert!(store
+        .lost_because()
+        .unwrap()
+        .contains("downloads this Android again"));
+    images.stop();
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// The image an installer brought is ready before the service starts, and an older one than the
+/// computer runs is left alone.
+#[test]
+fn nfr4_an_installer_readies_the_image_it_brought() {
+    use super::worker::ready_installed_image;
+    let root = scratch("installer");
+    let disks = Store::raw(root.join("disks"));
+    let (first, first_dir) = installed_image(&root, 1);
+    ready_installed_image(&disks, &root, &first, &|_| {}).unwrap();
+    assert!(disks.path(&first.version).exists() && !first_dir.join("system.img").exists());
+    // Again, as a repair runs it: nothing to do.
+    ready_installed_image(&disks, &root, &first, &|_| {}).unwrap();
+    let (newer, _) = installed_image(&root, 3);
+    crate::update::store::ImageStore::open(&root, &newer).unwrap();
+    let (older, older_dir) = installed_image(&root, 2);
+    ready_installed_image(&disks, &root, &older, &|_| {}).unwrap();
+    assert!(!disks.path(&older.version).exists() && older_dir.join("system.img").exists());
     let _ = fs::remove_dir_all(&root);
 }
 

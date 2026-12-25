@@ -263,17 +263,22 @@ impl Records {
         );
     }
 
-    /// The records for the archive the user asks for.
+    /// The records for the archive the user asks for, opened with the user's rights.
     pub fn files(&self) -> Vec<HostFile> {
-        let found = self.with_rights(|| {
-            Ok(names(&self.folder, |name| {
-                name == LAST_END
-                    || name.starts_with(LINES)
-                    || KINDS.iter().any(|kind| name.starts_with(kind))
-            }))
+        self.with_rights(|| Ok(self.files_opened_by(|name, path| HostFile::open(name, path, None))))
+            .unwrap_or_default()
+    }
+
+    /// [`Records::files`] for a host with its own way to open a user's file: `open` gets each
+    /// one's name in the archive and where it is.
+    pub fn files_opened_by(&self, open: impl Fn(String, &Path) -> HostFile) -> Vec<HostFile> {
+        let found = names(&self.folder, |name| {
+            name == LAST_END
+                || name.starts_with(LINES)
+                || KINDS.iter().any(|kind| name.starts_with(kind))
         });
-        (found.unwrap_or_default().iter())
-            .map(|name| in_archive(&self.folder, name))
+        (found.iter())
+            .map(|name| open(format!("{IN_ARCHIVE}{name}"), &self.folder.join(name)))
             .collect()
     }
 }
@@ -295,7 +300,7 @@ fn newest_of(folder: &Path) -> Vec<HostFile> {
             reports.drain(..reports.len().saturating_sub(KEPT));
             reports
         })
-        .map(|name| in_archive(folder, &name))
+        .map(|name| HostFile::open(format!("{IN_ARCHIVE}{name}"), &folder.join(&name), None))
         .collect()
 }
 
@@ -323,14 +328,6 @@ fn end_of(console: &ConsoleFile, room: usize) -> io::Result<Vec<u8>> {
 /// for lines in.
 pub fn is_record(name: &str) -> bool {
     name.starts_with(IN_ARCHIVE)
-}
-
-fn in_archive(folder: &Path, name: &str) -> HostFile {
-    HostFile {
-        name: format!("{IN_ARCHIVE}{name}"),
-        path: folder.join(name),
-        only_user: None,
-    }
 }
 
 /// The names of the plain files in `folder` that `wanted` takes, oldest first: each begins with
@@ -515,7 +512,7 @@ mod tests {
             let files = records.files();
             let logs: Vec<String> = (files.iter())
                 .filter(|file| file.name.contains(LINES))
-                .map(|file| fs::read_to_string(&file.path).unwrap())
+                .map(|file| io::read_to_string(file.file.as_ref().unwrap()).unwrap())
                 .collect();
             logs
         };
@@ -541,7 +538,8 @@ mod tests {
         records.write_end(LastEnd::Running);
         android_writes(&records, &[&line[..], &line].concat());
         // The third keeps what nobody did, also when both are of one second.
-        fs::remove_file(&records.files()[0].path).unwrap();
+        let first = records.files()[0].name.replace(IN_ARCHIVE, "");
+        fs::remove_file(folder.0.join("crash").join(first)).unwrap();
         drop(records.begin_lines(&log).unwrap());
         assert_eq!(kept().len(), 1);
         assert_eq!(kept()[0].lines().count(), 2);
@@ -579,6 +577,6 @@ mod tests {
             "dmp",
             |_| Err(io::ErrorKind::NotFound.into()),
         );
-        assert_eq!(records.files(), []);
+        assert!(records.files().is_empty());
     }
 }

@@ -43,6 +43,10 @@
 //!   runs, `/sys` read only, where the devices are described and the control groups are, and
 //!   the sockets of the sound server, PipeWire and D-Bus, each alone and not the folder it is
 //!   in. The host's `/dev` is held where no Landlock rule reaches, for the nodes shown later.
+//! - **The folders that come and go while it runs** ([`Container::comes_and_goes`]): each is shown
+//!   in its place, in a folder of the container's own that the programs inside cannot change. The
+//!   host's folder that they are all in is held where no program inside can enter
+//!   (`contain/later.linux.rs`).
 //! - **The folders of the sockets it was let connect to**, where its programs connect, and make
 //!   sockets of their own, but read, remove and replace nothing.
 //! - **The desktop's proxy settings**, which the program that starts the container follows and
@@ -92,6 +96,9 @@ mod sockets;
 // The session of the user a container runs as, where another user started it.
 #[path = "contain/session.linux.rs"]
 mod session;
+// The folders shown and taken away while the container runs.
+#[path = "contain/later.linux.rs"]
+mod later;
 // The container's first process, as a program of its own.
 #[path = "contain/first.linux.rs"]
 mod first;
@@ -173,6 +180,8 @@ pub(crate) struct Container {
     folders: Mutex<Vec<(PathBuf, Right)>>,
     /// The program of its guest processes, once it is told of.
     guests_run: Mutex<Option<PathBuf>>,
+    /// The folders that come and go, and the containers that run which hold what they are in.
+    later: later::Later,
 }
 
 impl Container {
@@ -182,6 +191,7 @@ impl Container {
             user: User::this(),
             folders: Mutex::new(Vec::new()),
             guests_run: Mutex::new(None),
+            later: later::Later::default(),
         })
     }
 
@@ -196,6 +206,7 @@ impl Container {
             user,
             folders: Mutex::new(Vec::new()),
             guests_run: Mutex::new(None),
+            later: later::Later::default(),
         })
     }
 
@@ -218,6 +229,22 @@ impl Container {
             folders.push((folder, right));
         }
         Ok(())
+    }
+
+    pub(crate) fn comes_and_goes(&self, above: &Path) -> Result<()> {
+        self.later.below(std::fs::canonicalize(above)?)
+    }
+
+    pub(crate) fn let_in_now(&self, folder: &Path) -> Result<()> {
+        let folder = std::fs::canonicalize(folder)?;
+        self.later.show(&folder, self.user)?;
+        self.admit(&folder, Right::Write)
+    }
+
+    pub(crate) fn let_out_now(&self, folder: &Path) -> Result<()> {
+        let folder = std::fs::canonicalize(folder)?;
+        self.later.hide(&folder, self.user)?;
+        self.admit(&folder, Right::None)
     }
 
     pub(crate) fn guests_run(&self, program: &Path) -> Result<()> {
@@ -287,6 +314,7 @@ impl Container {
             inner.as_ref().map(|inner| inner.as_raw_fd()),
             proxy.as_ref(),
             session.as_ref(),
+            self.later.plan(Path::new(ROOT))?,
         )?;
         let shown = plan.session.as_ref().map(|planned| planned.shown.clone());
         let session = match (session, changes, shown) {
@@ -295,6 +323,7 @@ impl Container {
         };
         let (mut contained, group, guard) = plan.start()?;
         drop(inner);
+        self.later.runs(&contained.process)?;
         contained.outside = Some(outside::follow(
             &contained.process,
             self.user,
@@ -533,6 +562,8 @@ struct Plan {
     opener: Option<i32>,
     /// The session of the user the program runs as, where it is not the starter's.
     session: Option<session::Planned>,
+    /// The folder that those which come and go are in, where there is one.
+    later: Option<later::Planned>,
 }
 
 /// Where the new root is built: a tmpfs over the host's `/tmp`, in the container's own mount
@@ -749,6 +780,7 @@ impl Plan {
         opener: Option<i32>,
         proxy: Option<&dsx_proxy::host::Published>,
         session: Option<&session::Session>,
+        later: Option<later::Planned>,
     ) -> Result<Self> {
         let program = std::fs::canonicalize(program)?;
         let abi = landlock_abi()?;
@@ -845,6 +877,11 @@ impl Plan {
         // There whether or not the user is signed in now.
         if let Some(session) = session {
             make(session.folder(), &mut made);
+        }
+        // First of all below it, as each folder is made after the one it is in.
+        if let Some(later) = &later {
+            make(&later.above, &mut made);
+            made.sort_by_key(|path| path.components().count());
         }
         if device {
             make(Path::new(KERNEL_MEMORY), &mut made);
@@ -944,6 +981,7 @@ impl Plan {
             session: session
                 .map(|session| session.plan(root, shown))
                 .transpose()?,
+            later,
         })
     }
 
@@ -1730,6 +1768,11 @@ unsafe fn build(plan: &Plan, report: i32, group: &[u8], handoff: i32) -> ! {
                 opened.set(fd);
             }
         }
+        if let Some(later) = &plan.later {
+            if !later.open() {
+                fail(report, Step::Places);
+            }
+        }
         if libc::mount(
             c"dsx".as_ptr(),
             plan.root.as_ptr(),
@@ -1769,6 +1812,11 @@ unsafe fn build(plan: &Plan, report: i32, group: &[u8], handoff: i32) -> ! {
                         c"mode=0700".as_ptr().cast(),
                     ) != 0
                 {
+                    fail(report, Step::Root);
+                }
+            }
+            if let Some(later) = &plan.later {
+                if folder.as_bytes() == later.above_at.as_bytes() && !later.make() {
                     fail(report, Step::Root);
                 }
             }
@@ -1845,6 +1893,11 @@ unsafe fn build(plan: &Plan, report: i32, group: &[u8], handoff: i32) -> ! {
         // The host's runtime folders, which what a session gains later is shown from.
         if let Some(session) = &plan.session {
             if !session.hold() {
+                fail(report, Step::Places);
+            }
+        }
+        if let Some(later) = &plan.later {
+            if !later.hold() {
                 fail(report, Step::Places);
             }
         }
@@ -2067,6 +2120,11 @@ unsafe fn rules(plan: &Plan, report: i32, group: &[u8]) {
         // for it holds for what is shown there later too.
         if let Some(session) = &plan.session {
             add(session.folder.as_ptr(), READ_FILE | READ_DIR, report);
+        }
+        // What the folders that come and go are in, which holds only those: a rule for it holds for
+        // what is shown there later too. The host lets nobody change the folder itself.
+        if let Some(later) = &plan.later {
+            add(later.path.as_ptr(), u64::MAX, report);
         }
         add(c"/proc".as_ptr(), READ_FILE | READ_DIR, report);
         add(c"/tmp".as_ptr(), u64::MAX, report);

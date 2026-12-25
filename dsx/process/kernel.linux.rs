@@ -84,6 +84,8 @@ pub fn start_line(
         changes_pages,
         own_at: host_at,
         barriers,
+        pool_at: 0,
+        kernel: [0; crate::start::KERNEL],
         platform: Vec::new(),
     }
 }
@@ -741,6 +743,11 @@ impl crate::guests::Process for Guest {
 
     fn settle(&self) -> bool {
         Guest::settle(self)
+    }
+
+    #[cfg(feature = "settle-dump")]
+    fn passes(&self) -> [u64; 3] {
+        self.control.passes()
     }
 
     #[cfg(feature = "settle-dump")]

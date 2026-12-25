@@ -6,26 +6,30 @@
 //! a thread out of its compartment, and one on the process's control channel, to start the
 //! threads the kernel asks for, and those that answer names.
 
+#[cfg_attr(target_arch = "x86_64", path = "inside.mingwX64.rs")]
+#[cfg_attr(not(target_arch = "x86_64"), path = "inside.mingw.rs")]
+mod inside;
 #[path = "spent.mingw.rs"]
 mod spent;
 
-use super::{end_with, live, word_op, Failure, FAILED};
+use super::{end_with, live_ahead, word_op, Failure, FAILED};
 use crate::aside::Aside;
 use crate::priority::Ahead;
 use crate::registers;
 use crate::socket::HostSocket;
 use crate::Start;
-use crate::{heap, held, names, proxy};
+use crate::{heap, held, names, proxy, stack};
 use dsx_kernel::spaces::WORD_LOAD;
 use dsx_memory::file::Held;
 use dsx_memory::{AddressSpace, Change, Changes, Pool, VIEW};
-use dsx_syscall::{Channel, Compartment, Reply, Request, Stops, SyscallTrap};
+use dsx_syscall::{Channel, Compartment, Reply, Request, Stops};
+use inside::{Inside, Next};
 use spent::{clock, Applying, Asked, Passed, Spent, Timed};
 use std::collections::BTreeMap;
 use std::io::BufRead;
 use std::os::windows::io::{AsHandle, BorrowedHandle, OwnedHandle};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// A host thread runs a guest thread's code in the compartment and waits; what it needs of
@@ -58,7 +62,15 @@ pub fn main(input: impl BufRead) -> i32 {
         #[cfg(feature = "settle-dump")]
         made_of: MADE_OF.get().copied(),
     });
-    live(input, |start| run(start, (now, loaded)))
+    let ready = |kernel: [u64; crate::start::KERNEL], platform: Vec<u64>| begin(&kernel, &platform);
+    live_ahead(input, ready, |start, begun| match begun {
+        // What it took to begin was over before anybody waited.
+        Some(begun) => run(start, begun, (Instant::now(), None)),
+        None => {
+            let begun = begin(&start.kernel, &start.platform)?;
+            run(start, begun, (now, loaded))
+        }
+    })
 }
 
 /// When the C runtime ran its first initializer: the system's loader has mapped the program
@@ -265,11 +277,16 @@ struct Process {
     /// takes the queued changes and applies them under the one lock, so they are applied in
     /// the order the kernel made them.
     /// Threads that the kernel or the guest waits for have it first.
-    memory: Aside<(AddressSpace, Changes)>,
+    memory: Aside<(AddressSpace, Arc<Changes>)>,
+    /// The same queue, for a thread that only asks whether there is anything to apply.
+    queue: RwLock<Arc<Changes>>,
     /// The threads that run the guest's code, by their places in the compartment.
     seated: Mutex<BTreeMap<usize, Seated>>,
     /// The kernel's memory, which holds the queue of a next program.
     pool: Arc<Pool>,
+    /// Where it is in the kernel's process ([`Start::kernel`]).
+    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+    kernel: [u64; crate::start::KERNEL],
     /// What each thread rings when it asks that the kernel's process let go.
     bell: usize,
     /// The host had no memory for a page of the process's own, and no thread told the kernel yet.
@@ -414,6 +431,29 @@ impl Process {
         }
     }
 
+    /// Says what the process has of its own for the guest's: what its heap is made of, for a kernel
+    /// made to be tested. What its threads' stacks have the host tells whoever asks for them.
+    #[cfg(feature = "settle-dump")]
+    fn say_own(&self) {
+        let (ranges, bytes) = {
+            let memory = self.memory.last();
+            (memory.0.ranges(), memory.0.range_bytes())
+        };
+        let takes = self.compartment.takes();
+        let (blocks, heap) = heap::takes();
+        eprintln!(
+            "resident: guest process {}: {ranges} ranges in {bytes} bytes, page tables {} KiB and \
+             folded {} bytes, registers of {} threads {} bytes; the heap's blocks {} KiB of {} KiB",
+            std::process::id(),
+            takes.tables >> 10,
+            takes.folded,
+            takes.waiting,
+            takes.registers,
+            blocks >> 10,
+            heap >> 10,
+        );
+    }
+
     /// Has the process hold no pages of the files it only reads, for as long as `goes_on` says so.
     /// Its code may run meanwhile, and has a page back as it touches it.
     fn rest_files(&self, goes_on: impl Fn() -> bool) {
@@ -425,6 +465,18 @@ impl Process {
                 return;
             }
         }
+    }
+
+    /// Whether every change that the kernel queued holds for a thread that is about to run its code. It
+    /// need not have the lock then: whoever has it may still wait for threads that ran before, and says
+    /// to the kernel only after that wait that the changes are applied.
+    fn caught_up(&self) -> bool {
+        (self.queue.read().unwrap_or_else(|held| held.into_inner())).hold()
+    }
+
+    /// The queue of the next program is `changes`, for which the lock is held.
+    fn next_queue(&self, changes: &Arc<Changes>) {
+        *(self.queue.write()).unwrap_or_else(|held| held.into_inner()) = changes.clone();
     }
 
     /// Applies the changes the kernel queued, for code that runs or is about to.
@@ -445,8 +497,12 @@ impl Process {
             .then(Ahead::now)
             .flatten();
         if !cfg!(feature = "settle-dump") {
-            let applied = changes.apply(|taken| space.apply(&*self.compartment, taken));
-            self.note_refused(space);
+            let applied = changes.apply_after(|taken, asked| {
+                let applied = space.apply_after(&*self.compartment, taken, asked);
+                // Before a thread that has no need of the lock may touch such a page.
+                self.note_refused(space);
+                applied
+            });
             space.tell_idle(changes);
             applied?;
             return Ok(Passed::default());
@@ -454,15 +510,20 @@ impl Process {
         let locked = clock();
         let timed = Timed::new(&self.compartment);
         let (mut count, mut let_go, mut last) = (0, 0, None);
-        let applied = changes.apply(|taken| {
+        let mut own = spent::Given::default();
+        let applied = changes.apply_after(|taken, asked| {
             let counted = taken.inspect(|change| {
                 count += 1;
                 let_go += u64::from(matches!(change, Change::Take { .. }));
+                if let Change::MapOwn { guest, pages, .. } = change {
+                    spent::given(*guest, *pages, &mut own);
+                }
                 last = Some(*change);
             });
-            space.apply(&timed, counted)
+            let applied = space.apply_after(&timed, counted, asked);
+            self.note_refused(space);
+            applied
         });
-        self.note_refused(space);
         let named = space.tell_idle(changes);
         if let Some(began) = began.filter(|began| began.elapsed() >= Duration::from_secs(1)) {
             let (what, took) = timed.longest();
@@ -476,14 +537,21 @@ impl Process {
         }
         let passed = self.applying().applied(began, locked, count, timed);
         applied?;
-        Ok(passed.with_pieces(named, let_go))
+        Ok(passed.with_pieces(named, let_go).with_own(own))
     }
 }
 
-fn run(start: Start, (entered, loaded): (Instant, Option<Loaded>)) -> Result<i32, Failure> {
-    let line = entered.elapsed();
+/// A process with a compartment and nothing of a guest's in it: all that is the same for each.
+struct Begun {
+    compartment: Arc<Compartment>,
+    /// The thread that makes the compartment, and is the control's after that.
+    controls: std::sync::mpsc::SyncSender<(Arc<Process>, Arc<Channel>)>,
+    took: Duration,
+}
+
+fn begin(kernel: &[u64; crate::start::KERNEL], platform: &[u64]) -> Result<Begun, Failure> {
     let step = Instant::now();
-    if !Compartment::know(&start.platform) {
+    if !Compartment::know(platform) {
         return Err("the kernel's process says of this computer what no compartment has".into());
     }
     // The kernel waits for the first thread's word before it goes on with the guest process that
@@ -491,7 +559,7 @@ fn run(start: Start, (entered, loaded): (Instant, Option<Loaded>)) -> Result<i32
     // the rest here: another thread makes it from the start, and is the control's after that, for
     // the threads the kernel starts after the first. It says it waits, and the kernel's answer is
     // the next thread to start.
-    let compartment = Arc::new(Compartment::resting(SyscallTrap::Target)?);
+    let compartment = Arc::new(inside::compartment(kernel)?);
     let made = compartment.clone();
     let (controls, controlled) = std::sync::mpsc::sync_channel::<(Arc<Process>, Arc<Channel>)>(1);
     std::thread::Builder::new()
@@ -511,17 +579,36 @@ fn run(start: Start, (entered, loaded): (Instant, Option<Loaded>)) -> Result<i32
                     making.elapsed().as_micros()
                 );
             }
+            // To make the partition took more of the stack than all that comes.
+            stack::give_back();
             // Nothing comes when the process cannot start: its first thread says why and ends it.
             if let Ok((process, control)) = controlled.recv() {
                 control_loop(&process, &control)
             }
         })?;
-    let compartment_took = step.elapsed();
+    Ok(Begun {
+        compartment,
+        controls,
+        took: step.elapsed(),
+    })
+}
+
+fn run(
+    start: Start,
+    begun: Begun,
+    (entered, loaded): (Instant, Option<Loaded>),
+) -> Result<i32, Failure> {
+    let Begun {
+        compartment,
+        controls,
+        took: compartment_took,
+    } = begun;
+    let line = entered.elapsed().saturating_sub(compartment_took);
     let step = Instant::now();
     // SAFETY: the kernel's process made these handles for this process alone, and nothing
     // else here uses them.
     let pool = unsafe {
-        let pool = Pool::open(start.pool_len)?;
+        let pool = inside::pool(start.pool_at, start.pool_len, &start.kernel)?;
         // The piece that holds the queue is the first one the process has; the queue gives it
         // the others.
         pool.give(start.changes_at - start.changes_at % VIEW, start.pool)?;
@@ -542,14 +629,17 @@ fn run(start: Start, (entered, loaded): (Instant, Option<Loaded>)) -> Result<i32
     let channels = step.elapsed();
     let step = Instant::now();
     let changes = Changes::new(pool.clone(), start.changes_at, start.changes_pages);
+    let changes = Arc::new(changes);
     let process = Arc::new(Process {
         compartment,
         memory: Aside::new((
             AddressSpace::with_own(pool.clone(), (start.own_at != 0).then_some(start.own_at)),
-            changes,
+            changes.clone(),
         )),
+        queue: RwLock::new(changes),
         seated: Mutex::default(),
         pool,
+        kernel: start.kernel,
         bell: start.bell,
         refused: AtomicBool::new(false),
         applying: Mutex::default(),
@@ -666,7 +756,14 @@ fn tell_held(process: &Arc<Process>, pipe: usize) {
     let _ = std::thread::Builder::new()
         .name("files".into())
         .stack_size(HOST_STACK)
-        .spawn(move || held::tell(&process.held(), &mut pipe));
+        .spawn(move || {
+            let told = held::tell(&process.held(), &mut pipe);
+            // Whoever asked has the answer by the end of the pipe, and does not wait for this.
+            drop(pipe);
+            #[cfg(feature = "settle-dump")]
+            process.say_own();
+            told
+        });
 }
 
 /// Has the process hold no page of the files it only reads, on a thread that ends with it: the
@@ -729,6 +826,8 @@ fn thread(
             // It is as it was: the process only keeps more than it has to.
             Err(error) => eprintln!("the guest process cannot rest: {error}"),
         }
+        // Each thread that waits this long comes here once, also when others of the process work.
+        stack::give_back();
     };
     let mut request = Request::Start {
         place: seat.place() as u32,
@@ -739,6 +838,7 @@ fn thread(
     // The socket the kernel takes a handle of before it answers.
     let mut spent = Spent::new();
     let mut _made = None;
+    let mut inside = Inside::default();
     loop {
         // The kernel's process is gone: there is nothing this process can do alone.
         let kind = Asked::of(&request);
@@ -775,13 +875,33 @@ fn thread(
         }
         // Whatever comes next, the code must not run on an address space the kernel has
         // already changed.
-        let applying = clock();
-        process.apply()?.tell(&channel);
-        spent.applied(applying);
+        if matches!(reply, Reply::Apply) || !process.caught_up() {
+            let applying = clock();
+            process.apply()?.tell(&channel);
+            spent.applied(applying);
+        }
         place.over();
+        let mut next = Next::RunsOn;
         match reply {
             Reply::Return(result) => registers::set_result(thread, result)?,
-            Reply::Resume => {}
+            Reply::Resume => next = inside.answered(process, thread, true)?,
+            Reply::GoOutside => next = inside.answered(process, thread, false)?,
+            #[cfg(target_arch = "x86_64")]
+            Reply::Enter { stack, door, enter } => {
+                let door = dsx_syscall::door::Door {
+                    stack,
+                    state: door,
+                    enter,
+                };
+                let entered = inside.enter(thread, &process.kernel, door, compartment)?;
+                request = Request::Done(entered);
+                continue;
+            }
+            #[cfg(not(target_arch = "x86_64"))]
+            Reply::Enter { .. } => {
+                request = Request::Done(0);
+                continue;
+            }
             Reply::Apply => {
                 request = Request::Applied;
                 continue;
@@ -835,10 +955,14 @@ fn thread(
                 changes_pages,
             } => {
                 let _awake = compartment.awake()?;
+                // The new program's thread is this one.
+                thread.begin(registers::START, registers::START)?;
                 let mut memory = process.memory.first();
                 memory.0.clear(compartment)?;
                 // The old queue's pages are the kernel's again once this is answered.
-                memory.1 = Changes::new(process.pool.clone(), changes_at, changes_pages);
+                let changes = Changes::new(process.pool.clone(), changes_at, changes_pages);
+                memory.1 = Arc::new(changes);
+                process.next_queue(&memory.1);
                 let (space, changes) = &mut *memory;
                 space.tell_idle(changes);
                 request = Request::Renewed;
@@ -900,9 +1024,29 @@ fn thread(
             Reply::End | Reply::Exit(_) => unreachable!("a thread that ends does so above"),
         }
         let running = clock();
-        let exit = thread.run()?;
+        let asked = loop {
+            next = match next {
+                Next::RunsOn => {
+                    let exit = thread.run()?;
+                    spent::repeated(&channel, thread, &exit);
+                    inside.left(process, &channel, thread, exit)?
+                }
+                Next::Left(exit) => break process.told(registers::request(thread, exit)?),
+                Next::Piece(from) => break Request::Piece { from },
+                Next::Outside => break Request::Outside,
+            };
+        };
         spent.ran(running);
         spent::ran(&channel, thread, running);
-        request = process.told(registers::request(thread, exit)?);
+        request = asked;
+        registers::look_at_clock(thread, &request);
+        if let Request::Syscall(call) = &request {
+            crate::inputs::leave(&channel, call, |at, words| {
+                (process.memory.free()).is_some_and(|memory| memory.0.own_words(at, words))
+            });
+        }
+        if registers::wanted_whole(&request) {
+            channel.leave_frame(&registers::frame(thread)?);
+        }
     }
 }

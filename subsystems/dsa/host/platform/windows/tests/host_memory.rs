@@ -9,8 +9,13 @@ const KERNEL: &str = r"C:\Program Files\DSA\dsa-kernel.exe";
 const GUEST_PROCESS: &str = r"C:\Program Files\DSA\dsa-process.exe";
 const WINDOW_MANAGER: &str = r"C:\Program Files\DSA\dsa-wm.exe";
 const TEMPLATE: &str = r"C:\Program Files\DSA\dsa-app-window.exe";
-const CLOCK: &str = r"C:\Users\me\AppData\Local\DSA\apps\a\Clock.exe";
-const SETTINGS: &str = r"C:\Users\me\AppData\Local\DSA\apps\b\Settings.exe";
+const CLOCK: &str = r"D:\Desktop\apps\S-1-5-21-1000-2000-3000-1001\com.example.clock\Clock.exe";
+const CLOCK_PROCESS: &str =
+    r"D:\Desktop\apps\S-1-5-21-1000-2000-3000-1001\com.example.clock\process\Clock.exe";
+const CLOCK_GROUP: &str =
+    r"D:\Desktop\apps\S-1-5-21-1000-2000-3000-1001\com.example.clock\group\Clock.exe";
+const SETTINGS: &str =
+    r"D:\Desktop\apps\S-1-5-21-1000-2000-3000-1001\com.example.settings\Settings.exe";
 const EXPLORER: &str = r"C:\Windows\explorer.exe";
 
 fn process(pid: u32, image: &str, account: &str, mib: u64) -> ProcessInfo {
@@ -43,6 +48,24 @@ fn nfr1_the_window_processes_are_the_users_own() {
         None
     );
     assert_eq!(role_of(&process(14, EXPLORER, USER, 100), USER), None);
+}
+
+#[test]
+fn fr37_an_apps_window_and_its_processes_are_told_apart_under_their_one_name() {
+    let role = |image| role_of(&process(12, image, USER, 53), USER);
+    assert_eq!(role(CLOCK), Some(HostRole::AppWindow));
+    assert_eq!(role(CLOCK_PROCESS), Some(HostRole::GuestProcess));
+    assert_eq!(role(CLOCK_GROUP), Some(HostRole::AppGroup));
+    // An app whose own package is named as the folder of its processes is.
+    let odd = r"C:\DSA\apps\S-1-5-21-1000-2000-3000-1001\process\Process.exe";
+    assert_eq!(role(odd), None);
+    // A program of somebody else's in a folder of such a name.
+    assert_eq!(role(r"C:\Games\apps\chess\Chess.exe"), None);
+    assert_eq!(role("Clock.exe"), None);
+    assert_eq!(
+        role_of(&process(12, CLOCK_PROCESS, OTHER_USER, 53), USER),
+        None
+    );
 }
 
 #[test]

@@ -11,6 +11,7 @@
 #include <linux/types.h>
 
 struct hosted_mapped;
+struct hosted_run;
 struct mm_struct;
 struct page;
 struct vm_area_struct;
@@ -21,6 +22,8 @@ struct vm_area_struct;
  * that was not used yet is not attached, and one that was not written yet is attached
  * without writing. The first use or write then comes to the kernel as a fault, which is how
  * it learns of them with no processor to mark its tables.
+ *
+ * This tells of all of it again, for whoever changed what is behind an entry and not the entry.
  */
 void hosted_space_sync(struct mm_struct *mm, unsigned long start, unsigned long end);
 
@@ -36,13 +39,17 @@ bool hosted_page_attached(struct mm_struct *mm, unsigned long address, unsigned 
  * itself already, and hears of it again only with others.
  */
 void hosted_space_around(struct vm_area_struct *vma, unsigned long address, bool told);
+/* The process wrote to the page at `address`, and may write to those around it that are its alone. */
+void hosted_space_alone(struct vm_area_struct *vma, unsigned long address);
 
 /*
- * The task entered pages of a file in the tables of `mm` that the host was not told of yet
+ * The task entered pages in the tables of `mm` that the host was not told of yet
  * (thread.mapped): it is told now, in one call for pages that lie together. The caller holds the lock
  * of the address space.
  */
 void hosted_space_mapped(struct mm_struct *mm, const struct hosted_mapped *mapped);
+/* The last page of a run is there: the host is told of them all. */
+void hosted_run_end(struct mm_struct *mm, struct hosted_run *run);
 
 /*
  * The same for a fault in memory a driver gave the program whole when it was mapped: with the
@@ -54,6 +61,17 @@ bool hosted_space_given(struct vm_area_struct *vma, unsigned long address);
  * and attaches the pages of the file around it. False for other memory.
  */
 bool hosted_space_shown(struct vm_area_struct *vma, unsigned long address);
+
+/*
+ * Whether the tables hold nothing from `start` to `end`. It is what they say at a moment, with nothing
+ * held: for whoever only chooses the better of two ways by it.
+ */
+bool hosted_space_empty(struct mm_struct *mm, unsigned long start, unsigned long end);
+
+/* The kernel's code may change a program's tables in the program's compartment (asm/tlb.h). */
+#if defined(CONFIG_HOSTED_X86_64) && defined(CONFIG_HOSTED_LOCK_WAIT)
+#define HOSTED_CHANGES_INSIDE
+#endif
 
 void flush_tlb_all(void);
 void flush_tlb_mm(struct mm_struct *mm);

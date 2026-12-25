@@ -9,12 +9,12 @@ use crate::contain::Container;
 use std::ffi::c_void;
 use std::fs::File;
 use std::io::{Error, ErrorKind, Read, Result, Write};
-use std::os::windows::io::{FromRawHandle, OwnedHandle};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, IntoRawHandle, OwnedHandle};
 use std::ptr::{null, null_mut};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use windows_sys::Win32::Foundation::{
-    CloseHandle, GetLastError, LocalFree, ERROR_BROKEN_PIPE, ERROR_IO_PENDING,
+    CloseHandle, GetLastError, LocalFree, ERROR_BROKEN_PIPE, ERROR_IO_PENDING, ERROR_PIPE_BUSY,
     ERROR_PIPE_CONNECTED, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Security::Authorization::{
@@ -30,8 +30,9 @@ use windows_sys::Win32::Storage::FileSystem::{
     SECURITY_ANONYMOUS, SECURITY_SQOS_PRESENT,
 };
 use windows_sys::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId, PIPE_REJECT_REMOTE_CLIENTS,
-    PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES,
+    ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId, SetNamedPipeHandleState,
+    WaitNamedPipeW, PIPE_READMODE_MESSAGE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE,
+    PIPE_TYPE_MESSAGE, PIPE_UNLIMITED_INSTANCES,
 };
 use windows_sys::Win32::System::Threading::{
     CreateEventW, GetCurrentProcess, GetCurrentThread, OpenProcessToken, OpenThreadToken, SetEvent,
@@ -41,6 +42,8 @@ use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED
 
 /// What a pipe holds at a time each way.
 const KEPT: u32 = 16 << 10;
+/// How long a program waits, in milliseconds, for the next end of a pipe whose last one was taken.
+const BUSY_MS: u32 = 5000;
 
 /// Answers one program that opened the pipe, until it closes it.
 pub(crate) type Serve = Arc<dyn Fn(&mut Pipe) + Send + Sync>;
@@ -54,31 +57,45 @@ fn pipe_name(service: &str, container: &str) -> Vec<u16> {
     wide(&format!(r"\\.\pipe\dsx-{service}-{container}"))
 }
 
-/// Answers the programs of a container, for as long as it is kept.
-pub(crate) struct Beside {
-    stop: OwnedHandle,
-    thread: Option<JoinHandle<()>>,
+/// How what is written to a pipe comes out of it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Kind {
+    Bytes,
+    /// Each write is a message, and is read whole.
+    Messages,
 }
 
-impl Beside {
-    /// Begins `service` for the programs of `container`, with the rights of whom they run as.
-    /// Each program that opens the pipe is answered on a thread of its own with `stack` bytes
-    /// of stack. Two processes of one user may begin the same service for one container: each serves
-    /// the same pipe, and any of them answers for both. With `kernel_only` it is for the kernel's
-    /// process alone, and closed to the guest processes.
-    pub(crate) fn start(
+/// Which programs of a container may open a pipe.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Whose {
+    /// The kernel's process alone.
+    Kernels,
+    /// The guest processes, and the kernel's too.
+    Guests,
+}
+
+/// Where the programs of one container find a service, and who may open it there.
+pub(crate) struct Place {
+    name: Vec<u16>,
+    described: Described,
+    kind: Kind,
+    act: Box<Act>,
+}
+
+impl Place {
+    /// The pipe of `service` for the programs of `container` that `whose` says, made with the
+    /// rights of whom they run as.
+    pub(crate) fn of(
         container: &Container,
-        service: &'static str,
-        kernel_only: bool,
-        stack: usize,
-        serve: Serve,
+        service: &str,
+        whose: Whose,
+        kind: Kind,
     ) -> Result<Self> {
         let user = container.user()?;
         let sid = container.sid()?;
-        let name = pipe_name(service, &sid);
-        let inside = match kernel_only {
-            true => kernel_of(&sid)?,
-            false => sid,
+        let inside = match whose {
+            Whose::Kernels => &kernel_of(&sid)?,
+            Whose::Guests => &sid,
         };
         // The user and those programs alone; they run at low integrity, so the pipe
         // is open to that from below.
@@ -99,6 +116,49 @@ impl Beside {
             return Err(Error::last_os_error());
         }
         let described = Described(described);
+        let acting = container.acting()?;
+        Ok(Self {
+            name: pipe_name(service, &sid),
+            described,
+            kind,
+            act: Box::new(move |work: &mut dyn FnMut()| match &acting {
+                Some(user) => user.act(work),
+                None => {
+                    work();
+                    Ok(())
+                }
+            }),
+        })
+    }
+
+    /// A new end of the pipe, for the next program that opens it.
+    pub(crate) fn make(&self) -> Result<Pipe> {
+        let mut made = Err(Error::from(ErrorKind::Other));
+        (self.act)(&mut || made = instance(&self.name, &self.described, self.kind))?;
+        made
+    }
+}
+
+/// Answers the programs of a container, for as long as it is kept.
+pub(crate) struct Beside {
+    stop: OwnedHandle,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Beside {
+    /// Begins `service` for the programs of `container` that `whose` says, with the rights of whom
+    /// they run as.
+    /// Each program that opens the pipe is answered on a thread of its own with `stack` bytes
+    /// of stack. Two processes of one user may begin the same service for one container: each
+    /// serves the same pipe, and any of them answers for both.
+    pub(crate) fn start(
+        container: &Container,
+        service: &'static str,
+        whose: Whose,
+        stack: usize,
+        serve: Serve,
+    ) -> Result<Self> {
+        let place = Place::of(container, service, whose, Kind::Bytes)?;
         // SAFETY: an event of this process alone, owned by what is made.
         let stop = unsafe { CreateEventW(null(), 1, 0, null()) };
         if stop.is_null() {
@@ -106,24 +166,12 @@ impl Beside {
         }
         // SAFETY: just made, and owned here.
         let stop = unsafe { OwnedHandle::from_raw_handle(stop) };
-        let acting = container.acting()?;
-        let act = move |work: &mut dyn FnMut()| match &acting {
-            Some(user) => user.act(work),
-            None => {
-                work();
-                Ok(())
-            }
-        };
         // The first one is made here, so that a pipe of that name that is somebody else's is
         // known at once.
-        let mut first = Err(Error::from(ErrorKind::Other));
-        act(&mut || first = instance(&name, &described))?;
-        let first = first?;
+        let first = place.make()?;
         let waiting = Waiting {
             stop: raw(&stop),
-            name,
-            described,
-            act: Box::new(act),
+            place: Arc::new(place),
             service,
             stack,
             serve,
@@ -149,7 +197,7 @@ impl Drop for Beside {
 }
 
 fn raw(handle: &OwnedHandle) -> HANDLE {
-    std::os::windows::io::AsRawHandle::as_raw_handle(handle)
+    handle.as_raw_handle()
 }
 
 /// A security descriptor the host made from text.
@@ -157,6 +205,8 @@ struct Described(*mut c_void);
 
 // SAFETY: it is only read, by calls that may run on any thread.
 unsafe impl Send for Described {}
+// SAFETY: as above.
+unsafe impl Sync for Described {}
 
 impl Drop for Described {
     fn drop(&mut self) {
@@ -167,18 +217,22 @@ impl Drop for Described {
 
 /// A new end of the pipe for the next program that opens it. A pipe of that name that somebody
 /// else made is refused: who made it first says who else may listen and who may open it.
-fn instance(name: &[u16], described: &Described) -> Result<Pipe> {
+fn instance(name: &[u16], described: &Described, kind: Kind) -> Result<Pipe> {
     let attributes = SECURITY_ATTRIBUTES {
         nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
         lpSecurityDescriptor: described.0,
         bInheritHandle: 0,
+    };
+    let kind = match kind {
+        Kind::Bytes => PIPE_TYPE_BYTE,
+        Kind::Messages => PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE,
     };
     // SAFETY: the name ends with a zero, and the description outlives the call.
     let pipe = unsafe {
         CreateNamedPipeW(
             name.as_ptr(),
             PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
-            PIPE_TYPE_BYTE | PIPE_REJECT_REMOTE_CLIENTS,
+            kind | PIPE_REJECT_REMOTE_CLIENTS,
             PIPE_UNLIMITED_INSTANCES,
             KEPT,
             KEPT,
@@ -201,9 +255,7 @@ type Act = dyn Fn(&mut dyn FnMut()) -> Result<()> + Send + Sync;
 
 struct Waiting {
     stop: HANDLE,
-    name: Vec<u16>,
-    described: Described,
-    act: Box<Act>,
+    place: Arc<Place>,
     service: &'static str,
     stack: usize,
     serve: Serve,
@@ -218,24 +270,17 @@ impl Waiting {
     fn run(self, mut next: Pipe) {
         let Self {
             stop,
-            name,
-            described,
-            act,
+            place,
             service,
             stack,
             serve,
         } = self;
-        let act: Arc<Act> = Arc::from(act);
         loop {
             let connected = match next.connect(stop) {
                 Connected::No => return,
                 it => it,
             };
-            let mut made = Err(Error::from(ErrorKind::Other));
-            if act(&mut || made = instance(&name, &described)).is_err() {
-                return;
-            }
-            let Ok(made) = made else {
+            let Ok(made) = place.make() else {
                 return;
             };
             let mut pipe = std::mem::replace(&mut next, made);
@@ -243,12 +288,12 @@ impl Waiting {
             if connected != Connected::Yes {
                 continue;
             }
-            let (act, serve) = (act.clone(), serve.clone());
+            let (place, serve) = (place.clone(), serve.clone());
             let _ = std::thread::Builder::new()
                 .name(service.into())
                 .stack_size(stack)
                 .spawn(move || {
-                    let _ = act(&mut || serve(&mut pipe));
+                    let _ = (place.act)(&mut || serve(&mut pipe));
                 });
         }
     }
@@ -299,6 +344,11 @@ impl Pipe {
             hEvent: raw(&self.done),
             ..Default::default()
         }
+    }
+
+    /// The pipe itself, for the caller to use and to close.
+    pub(crate) fn into_raw(self) -> usize {
+        self.handle.into_raw_handle() as usize
     }
 
     /// Waits for a program to open it, or for `stop`.
@@ -449,7 +499,33 @@ pub(crate) fn container() -> Option<String> {
 /// Opens the pipe of `service` for the programs of the container `container`, when it is the
 /// user's: a pipe of that name that somebody else made hears nothing.
 pub(crate) fn open(service: &str, container: &str) -> Result<File> {
+    opened(&pipe_name(service, container), 0)
+}
+
+/// As [`open`], for a service whose pipe carries messages, as a handle that reads and writes at
+/// once and is the caller's to close.
+pub(crate) fn open_messages(service: &str, container: &str) -> Result<usize> {
     let name = pipe_name(service, container);
+    let pipe = loop {
+        match opened(&name, FILE_FLAG_OVERLAPPED) {
+            // Another program opened the end there was, and the next one is being made. The host
+            // says when it is there, which another may take first.
+            // SAFETY: the name ends with a zero.
+            Err(error)
+                if error.raw_os_error() == Some(ERROR_PIPE_BUSY as i32)
+                    && unsafe { WaitNamedPipeW(name.as_ptr(), BUSY_MS) } != 0 => {}
+            other => break other?,
+        }
+    };
+    let mode = PIPE_READMODE_MESSAGE;
+    // SAFETY: an end just opened, and the mode lives through the call.
+    if unsafe { SetNamedPipeHandleState(pipe.as_raw_handle(), &mode, null(), null()) } == 0 {
+        return Err(Error::last_os_error());
+    }
+    Ok(pipe.into_raw_handle() as usize)
+}
+
+fn opened(name: &[u16], flags: u32) -> Result<File> {
     // SAFETY: the name ends with a zero. Whoever answers is not let to act as this process.
     let pipe = unsafe {
         CreateFileW(
@@ -458,7 +534,7 @@ pub(crate) fn open(service: &str, container: &str) -> Result<File> {
             0,
             null(),
             OPEN_EXISTING,
-            SECURITY_SQOS_PRESENT | SECURITY_ANONYMOUS,
+            flags | SECURITY_SQOS_PRESENT | SECURITY_ANONYMOUS,
             null_mut(),
         )
     };

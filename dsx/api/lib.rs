@@ -25,6 +25,8 @@
 //!   knows of its apps.
 //! - [`update`]: the signed lists every update reads, checked before anything in them is
 //!   used, and the program list that names the subsystem's newest release.
+//! - [`web`]: what an address on the web holds, read the way the host says and checked as the
+//!   host checks who answers.
 //!
 //! This layer names no guest and no subsystem. What a guest has of its own (the list of its
 //! images, the words its messages say) stays in that subsystem, which builds on what is here.
@@ -40,3 +42,4 @@ pub mod settings;
 pub mod status;
 pub mod tasks;
 pub mod update;
+pub mod web;

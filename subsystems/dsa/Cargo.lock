@@ -500,6 +500,9 @@ dependencies = [
 [[package]]
 name = "dsa-exe-resources"
 version = "0.1.0"
+dependencies = [
+ "dsx-exe-resources",
+]
 
 [[package]]
 name = "dsa-ext4"
@@ -551,6 +554,13 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.1",
+]
+
+[[package]]
+name = "dsa-host-group"
+version = "0.1.0"
+dependencies = [
+ "dsa-exe-resources",
 ]
 
 [[package]]
@@ -682,6 +692,7 @@ dependencies = [
  "dsa-exe-resources",
  "dsa-host-core",
  "dsa-host-windows-base",
+ "dsx-api",
  "dsx-base",
  "dsx-files",
  "dsx-gfx-sys",
@@ -741,12 +752,14 @@ dependencies = [
  "dsx-hal",
  "dsx-process",
  "dsx-protocol",
+ "dsx-proxy",
  "dsx-transport",
  "dsx-window",
  "ed25519-dalek",
  "prost",
  "serde",
  "serde_json",
+ "sha2 0.11.1",
 ]
 
 [[package]]
@@ -758,6 +771,10 @@ dependencies = [
  "windows-sys 0.61.2",
  "zbus",
 ]
+
+[[package]]
+name = "dsx-exe-resources"
+version = "0.1.0"
 
 [[package]]
 name = "dsx-files"

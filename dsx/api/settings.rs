@@ -65,7 +65,7 @@ use serde::de::{self, DeserializeSeed, MapAccess, SeqAccess, Visitor};
 use serde::ser::SerializeStruct;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use dsx_files::file_share;
+use dsx_files::{file_share, file_write};
 use dsx_window::app_windows::{AppWindowSettings, FullScreenDefaults};
 
 use crate::update::program::ReleaseChannel;
@@ -1173,7 +1173,8 @@ pub fn user_from_text(text: &str, layout: &GuestLayout) -> Result<UserSettings, 
 }
 
 /// The shared core window layer's records of an app, as files named after each record in a
-/// folder (`.0`), read and written as the settings files are.
+/// folder (`.0`). They are written as windows close and move, and are made again the next time one
+/// does, so they do not wait for the disk as the settings files do.
 pub struct RecordsIn<'a>(pub &'a Path);
 
 impl dsx_window::records::RecordStore for RecordsIn<'_> {
@@ -1182,11 +1183,16 @@ impl dsx_window::records::RecordStore for RecordsIn<'_> {
     }
 
     fn write<T: Serialize>(&self, name: &str, value: &T) -> Result<(), String> {
-        write_json(&self.0.join(name), value)
+        let path = self.0.join(name);
+        let text = serde_json::to_string_pretty(value).expect("a record serialises");
+        file_write::replace_in_new_folder(&path, text.as_bytes(), "json.partial")
+            .map_err(|e| format!("writing {}: {e}", path.display()))
     }
 }
 
-/// Writes `value` to `path` through a file beside it, so a reader never sees half a file.
+/// Writes `value` to `path` for what a user chose: a reader never sees half a file, and it is on
+/// the disk when this returns, so a computer that loses its power has the old choice or the new
+/// one.
 pub fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
     write_text(
         path,
@@ -1194,14 +1200,10 @@ pub fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
     )
 }
 
-/// Writes `text` to `path` through a file beside it, so a reader never sees half a file.
+/// Writes `text` to `path` as [`write_json`] does.
 fn write_text(path: &Path, text: &str) -> Result<(), String> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| format!("creating {}: {e}", dir.display()))?;
-    }
-    let partial = path.with_extension("json.partial");
-    std::fs::write(&partial, text).map_err(|e| format!("writing {}: {e}", partial.display()))?;
-    std::fs::rename(&partial, path).map_err(|e| format!("replacing {}: {e}", path.display()))
+    file_write::replace_on_disk(path, text.as_bytes(), "json.partial")
+        .map_err(|e| format!("writing {}: {e}", path.display()))
 }
 
 /// A user's settings and the machine's, as a client sees them together.
@@ -1388,7 +1390,9 @@ fn keep_text(path: &Path, text: Option<&str>) -> Result<(), String> {
     match text {
         Some(text) => write_text(path, text),
         None => match std::fs::remove_file(path) {
-            Ok(()) => Ok(()),
+            // What the user took back does not return after a loss of power.
+            Ok(()) => file_write::sync_folder(path.parent().unwrap_or(Path::new("")))
+                .map_err(|e| format!("removing {}: {e}", path.display())),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(e) => Err(format!("removing {}: {e}", path.display())),
         },
@@ -1565,6 +1569,40 @@ mod tests {
             "freeze is off unless the user turns it on"
         );
         assert_eq!(store.machine(), MachineSettings::default());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The flush opens the folder to read it, and nothing else of a write does: in a folder that
+    /// can be written and not listed, a write that waits for the disk cannot say it is done.
+    #[cfg(unix)]
+    #[test]
+    fn fr17_a_choice_is_kept_only_once_its_name_is_on_the_disk() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |folder: &Path, mode: u32| {
+            std::fs::set_permissions(folder, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        let dir = scratch("on-disk");
+        let user = "S-1-5-21-1-2-3-1001";
+        let store = FileSettings::new(&dir, &GuestLayout::NONE);
+        store.set(user, &Settings::default()).unwrap();
+        store
+            .put_section(Section::User(user, "one"), Some("1"))
+            .unwrap();
+        let file = store.section_file(Section::User(user, "one")).unwrap();
+        let folder = file.parent().unwrap().to_path_buf();
+        mode(&folder, 0o300);
+        // An administrator lists every folder, so there is nothing to see here as one.
+        if std::fs::read_dir(&folder).is_err() {
+            assert!(store.set(user, &Settings::default()).is_err());
+            assert!(store
+                .put_section(Section::User(user, "one"), Some("2"))
+                .is_err());
+            assert!(store.put_section(Section::User(user, "one"), None).is_err());
+            // A window's record is made again, so it does not wait.
+            use dsx_window::records::RecordStore;
+            RecordsIn(&folder).write("window.json", &1).unwrap();
+        }
+        mode(&folder, 0o700);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

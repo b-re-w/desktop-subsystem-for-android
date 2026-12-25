@@ -1337,6 +1337,10 @@ impl OutputRecords for ServiceOutputs {
     }
 }
 
+/// The `app_id` of a dialog of the system about no app. The package has an entry of this name
+/// (`packaging/desktop`), which gives it DSA's name and icon and stays out of the app menu.
+pub const SYSTEM_DIALOG_APP_ID: &str = "io.github.thisisthepy.DSA.SystemDialog";
+
 /// What DSA's desktop is named by and opens, in the session's interface language, with the
 /// outputs recorded in the user's temporary folder.
 fn desktop_setup() -> DesktopSetup {
@@ -1346,9 +1350,11 @@ fn desktop_setup() -> DesktopSetup {
             namespace: "dsa",
             app_id: crate::shell::desktop_entry::app_id,
             widget_app_id: "io.github.thisisthepy.DSA.Widget",
+            dialog_app_id: SYSTEM_DIALOG_APP_ID,
             settings: "DSA Settings",
             model: &dsa_host_core::DISPLAY_MODEL,
             guest: dsa_host_core::IDENTITY.guest,
+            guest_model: &dsa_host_core::GUEST_MODEL,
             key_maps: &dsa_host_core::key_map::KEY_MAPS,
             open_widget_picker,
         },
@@ -1447,7 +1453,15 @@ pub fn run() -> Result<(), String> {
     };
     let mut wm = Wm::new(OwnWindowsPlatform::new(desktop, Box::new(side)));
     // A window that opens with no frame asks the guest for its task's frame until one arrives.
-    wm.watch_frames(drawn.clone());
+    // The frame a task given a size outside a drag waits for wakes the loop.
+    {
+        let to_main = Mutex::new(to_main.clone());
+        wm.watch_frames(drawn.clone(), move || {
+            if let Ok(to_main) = to_main.lock() {
+                to_main.send(Message::Look);
+            }
+        });
+    }
     let mut main = Main {
         wm,
         input,
@@ -1607,6 +1621,25 @@ pub fn one_shot(action: &str, package: &str) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn fr41_a_system_dialog_without_an_owner_is_in_the_taskbar() {
+        // One about no app is listed under DSA's name and icon, by the entry of its app ID that
+        // the package installs, which no app's window has and no app menu shows.
+        let id = super::SYSTEM_DIALOG_APP_ID;
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("packaging/desktop");
+        let entry = std::fs::read_to_string(folder.join(format!("{id}.desktop")))
+            .expect("the package has the entry of the dialog's app ID");
+        let has = |line: String| entry.lines().any(|had| had == line);
+        assert!(has(format!("Name={}", dsa_host_core::GUEST_MODEL.product)));
+        assert!(has("Icon=io.github.thisisthepy.DSA".into()));
+        assert!(has("NoDisplay=true".into()));
+        assert!(has(format!("StartupWMClass={id}")));
+        let package = dsa_host_core::compositor::window_hosts::SYSTEM_PACKAGE;
+        assert_ne!(id, crate::shell::desktop_entry::app_id(package));
+        assert!(dsa_host_core::GUEST_MODEL.dialog_shows_product(package));
+        assert!(!dsa_host_core::GUEST_MODEL.dialog_shows_product("com.example.notes"));
+    }
+
     #[test]
     fn fr25_the_run_as_arm_notices_follow_the_sessions_language() {
         use crate::interface_language::ui_language_in;

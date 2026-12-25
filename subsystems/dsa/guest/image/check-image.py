@@ -24,7 +24,8 @@ to /data or compile an app, when the files
 do not match image.json, when an arm64 image carries an ARM translation package or an x86_64
 image's default one does not match image.json or would be refused by the host, when the patched
 framework image.json names (SurfaceFlinger, libhwui and libEGL from the Framework build) is not
-in the image as built, when DSA's KeyMint from the same build, when image.json names it, is not
+in the image as built, when only one of dsa-channeld and libinputflinger has the mouse that says
+where the pointer is, when DSA's KeyMint from the same build, when image.json names it, is not
 in the image as built, would not start in the KeyMint HAL's domain or lacks a library, or runs
 beside a KeyMint APEX the kernel command line still selects, when the kernel or a DSA guest
 binary is built for another
@@ -32,7 +33,9 @@ architecture than the image's, when the ramdisk lacks the directories and links 
 first stage init needs, when the network adapter is not shown to Android as Wi-Fi with its
 address and DNS servers from DHCP, when the kernel command line, a mount table or an init script
 names a disk by its kernel name (/dev/block/sda), which follows the order the disks were
-probed in.
+probed in, when one of the example programs the image leaves out is still there or a file still
+needs it, when nothing keeps the guest from suspending, or when a property file would have
+audioserver wait for a parameter parser the image does not have.
 
 The signatures are read from the apps themselves. sign_target_files_apks copies
 META/apkcerts.txt over unchanged, so that file still names AOSP's keys after signing.
@@ -206,6 +209,11 @@ with zipfile.ZipFile(image / "signed-target_files.zip") as z:
     # Hyper-V that waits behind every tracefs write made at the same time. Wi-Fi's trace
     # instance setup made enough of them to hold lmkd's main loop past its watchdog, which
     # then killed the app just opened.
+    if make_image.CUTTLEFISH_RC in names:
+        loads = make_image.module_loads(z.read(make_image.CUTTLEFISH_RC).decode())
+        if loads:
+            problems.append(f"{make_image.CUTTLEFISH_RC} still loads kernel modules ({'; '.join(loads)}), "
+                            "which the guest's kernel takes none of, and init waits for each")
     if "SYSTEM/etc/init/wifi.rc" in names and re.search(
             r"^on property:sys\.boot_completed=1 && property:sys\.wifitracing\.started=0\s*$",
             z.read("SYSTEM/etc/init/wifi.rc").decode(), re.MULTILINE):
@@ -347,6 +355,9 @@ with zipfile.ZipFile(image / "signed-target_files.zip") as z:
             problems += make_image.memfd_sharing_problems(
                 plat_sepolicy, sharing=make_image.MEMFD_SHARING_SENSORS, to_apps=[])
 
+    # The example programs the image leaves out, and what took over from them.
+    problems += make_image.example_service_problems(names, z.read)
+
     # One declaration of each HAL instance across the vendor manifest, its fragments and the
     # active vendor APEXes, and one for every instance a DSA service registers.
     problems += make_image.vendor_vintf_problems(names, z.read, manifest["kernel_cmdline"])
@@ -386,6 +397,10 @@ with zipfile.ZipFile(image / "signed-target_files.zip") as z:
     if "META/file_contexts.bin" in names and b"dsa_channeld_exec" not in z.read("META/file_contexts.bin"):
         problems.append("META/file_contexts.bin does not label dsa-channeld, so the vendor image leaves it "
                         "vendor_file and init refuses to start it")
+    # Which app each process is of, as the zygotes alone may say.
+    if "SYSTEM/etc/selinux/plat_sepolicy.cil" in names:
+        problems += make_image.app_program_policy_problems(
+            z.read("SYSTEM/etc/selinux/plat_sepolicy.cil").decode())
     # Root elevation: the su client apps run, the elevation helper only it reaches, and the su
     # guard that hides su from every app the host did not allow.
     if "VENDOR/bin/dsa-channeld" in names:
@@ -394,6 +409,8 @@ with zipfile.ZipFile(image / "signed-target_files.zip") as z:
         problems += make_image.keymint_key_problems(names, z.read)
         # The host's root certificates among Android's system certificates.
         problems += make_image.cacerts_problems(names, z.read)
+        # The mouse's two halves, the daemon's device and the framework's input reader, of one source.
+        problems += make_image.pointer_place_problems(names, z.read)
         # The guest's DNS, answered by the host's resolver through the daemon's stub.
         problems += make_image.dns_problems(names, z.read)
 
@@ -483,6 +500,9 @@ with zipfile.ZipFile(image / "signed-target_files.zip") as z:
     problems += make_image.display_rotation_problems(names, z.read)
     if "SYSTEM/etc/init/dsa-trace.rc" not in names:
         problems.append("SYSTEM/etc/init/dsa-trace.rc is missing, so the input trace has no main thread timing")
+    for needed in ["SYSTEM/etc/dsa/boot-record.sh", "SYSTEM/bin/awk"]:
+        if needed not in names:
+            problems.append(f"{needed} is missing, so the record of Android's start stays empty")
 
     # ARM app translation: an installed package is mounted and its properties imported only
     # when the host says so at boot; without one, nothing in the image may turn a bridge on.
@@ -557,6 +577,10 @@ with zipfile.ZipFile(image / "signed-target_files.zip") as z:
     # The add-on disk the Google apps and a user's ARM translation package are mounted from.
     problems += make_image.addon_disk_problems(names, z.read)
     problems += make_image.widevine_problems(names, z.read)
+    # A zygote started before the network's BPF programs, and the system_server that waits for them.
+    problems += make_image.zygote_first_problems(names, z.read)
+    # The programs init starts beside the rest of the start, and where it waits for them.
+    problems += make_image.work_beside_problems(names, z.read)
     # Google Play sees the computer's memory, and only Google Play does.
     problems += make_image.host_memory_problems(manifest, names, z.read)
     if "SYSTEM/etc/dsa/gapps-on.prop" in names:

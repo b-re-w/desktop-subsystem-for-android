@@ -2944,6 +2944,7 @@ mod tests {
             focusable,
             touchable,
             owner_task_id: 0,
+            system_dialog: false,
         }
     }
 
@@ -2979,6 +2980,63 @@ mod tests {
         // Its frames reach its window like a task's.
         windows.apply(&frames(LYRICS, 4));
         assert_eq!(windows.task_for_display(4), Some(LYRICS));
+    }
+
+    #[test]
+    fn fr41_the_window_of_a_system_dialog_is_told_that_it_is_one() {
+        // The system's own ANR is about no task; only this tells it from an app's overlay.
+        let mut dialog = lyrics(158, 82, 508, 138);
+        dialog.package_name = "android".into();
+        if let Some(overlay) = &mut dialog.overlay {
+            overlay.system_dialog = true;
+        }
+        let changes = TaskWindows::new().apply(&TaskEvent::Updated(dialog));
+        assert!(changes.iter().any(|change| matches!(
+            change,
+            WindowChange::Overlay {
+                task_id: LYRICS,
+                owner_task_id: 0,
+                system_dialog: true,
+                ..
+            }
+        )));
+    }
+
+    #[test]
+    fn fr41_a_system_dialog_without_an_owner_is_named_in_the_taskbar() {
+        let title = |changes: &[WindowChange]| {
+            changes.iter().find_map(|change| match change {
+                WindowChange::Open { title, .. } | WindowChange::Retitle { title, .. } => {
+                    Some(title.clone())
+                }
+                _ => None,
+            })
+        };
+        let mut dialog = lyrics(158, 82, 508, 138);
+        dialog.package_name = "android".into();
+        dialog.label = " ".into();
+        if let Some(overlay) = &mut dialog.overlay {
+            overlay.system_dialog = true;
+        }
+        // A dialog without a name goes by the product's, not by the package's.
+        let mut windows = TaskWindows::new();
+        assert_eq!(
+            title(&windows.apply(&TaskEvent::Updated(dialog.clone()))).as_deref(),
+            Some("Desktop Subsystem for Android\u{2122}")
+        );
+        // One with a name goes by it, also when it comes later.
+        dialog.label = "Application Not Responding: system".into();
+        assert_eq!(
+            title(&windows.apply(&TaskEvent::Updated(dialog))).as_deref(),
+            Some("Application Not Responding: system")
+        );
+        // An app's overlay without a name keeps its app's.
+        let mut nameless = lyrics(158, 82, 508, 138);
+        nameless.label.clear();
+        assert_eq!(
+            title(&TaskWindows::new().apply(&TaskEvent::Updated(nameless))).as_deref(),
+            Some("skplanet.musicmate")
+        );
     }
 
     #[test]
@@ -3641,7 +3699,7 @@ mod tests {
         windows.apply(&updated(5, "Settings"));
         windows.apply(&frames(5, 3));
         windows.reconfigures(start);
-        drawn.frame_arrived(5);
+        drawn.frame_arrived(5, (720, 1280));
         let later = start + super::super::frame_requests::FRAME_RETRY * 2;
         assert!(frame_asks(&windows.reconfigures(later)).is_empty());
     }
@@ -3684,6 +3742,317 @@ mod tests {
         windows.apply(&frames(5, 3));
         windows.user_closed(5);
         assert!(frame_asks(&windows.reconfigures(start)).is_empty());
+    }
+
+    fn sized(size: (u32, u32), live: bool) -> TaskRequest {
+        TaskRequest::Resize {
+            task_id: 1,
+            width: size.0,
+            height: size.1,
+            live,
+        }
+    }
+
+    /// The resizes among what is asked now.
+    fn resizes_of(requests: Vec<TaskRequest>) -> Vec<TaskRequest> {
+        requests
+            .into_iter()
+            .filter(|request| matches!(request, TaskRequest::Resize { .. }))
+            .collect()
+    }
+
+    /// The resizes the window manager asks for when it looks.
+    fn asks(windows: &mut TaskWindows, now: Instant) -> Vec<TaskRequest> {
+        resizes_of(windows.reconfigures(now))
+    }
+
+    fn reports(windows: &mut TaskWindows, size: (u32, u32)) {
+        windows.apply(&TaskEvent::Updated(task(
+            1,
+            "Settings",
+            size.0 as i32,
+            size.1 as i32,
+        )));
+    }
+
+    /// A window of a 720x1280 task whose app has drawn, and where its frames are reported.
+    fn drawn_window(now: Instant) -> (TaskWindows, DrawnFrames) {
+        let drawn = DrawnFrames::new();
+        let mut windows = TaskWindows::new();
+        windows.watch_frames(drawn.clone());
+        reports(&mut windows, (720, 1280));
+        drawn.frame_drawn(1, (720, 1280));
+        assert_eq!(asks(&mut windows, now), vec![]);
+        (windows, drawn)
+    }
+
+    /// The window takes `size` outside a drag, and the guest reports the task on its way there.
+    fn placed_at(windows: &mut TaskWindows, size: (u32, u32), now: Instant) {
+        let request = windows.window_resized(1, size, now);
+        assert_eq!(request, vec![sized(size, true)]);
+        reports(windows, size);
+    }
+
+    #[test]
+    fn fr4_a_maximise_a_restore_and_a_snap_are_reconfigured_on_the_apps_first_frame_of_the_size() {
+        let now = Instant::now();
+        let (mut windows, drawn) = drawn_window(now);
+        // Maximised, restored, snapped, and let go of the snap.
+        for (held, size) in [
+            (true, (2880, 1704)),
+            (false, (720, 1280)),
+            (true, (1436, 1702)),
+            (false, (720, 1280)),
+        ] {
+            windows.window_held(1, held);
+            let before = windows.task_size(1).unwrap();
+            placed_at(&mut windows, size, now);
+            // The guest's report comes before the app has drawn: nothing goes, however long the
+            // app takes, nor for a frame it drew before.
+            assert_eq!(asks(&mut windows, now), vec![]);
+            drawn.frame_drawn(1, before);
+            assert_eq!(asks(&mut windows, now + SETTLE * 5), vec![]);
+            // Its first frame of the size sends it, once.
+            drawn.frame_drawn(1, size);
+            assert_eq!(windows.drawn_reconfigures(now), vec![sized(size, false)]);
+            drawn.frame_drawn(1, size);
+            assert_eq!(asks(&mut windows, now + SETTLE), vec![]);
+        }
+    }
+
+    #[test]
+    fn fr4_only_the_frame_a_task_waits_for_wakes_the_window_manager_and_no_timer_does() {
+        let now = Instant::now();
+        let (mut windows, drawn) = drawn_window(now);
+        let wakes = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = wakes.clone();
+        drawn.wake_for(move || {
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        });
+        let wakes = || wakes.load(std::sync::atomic::Ordering::SeqCst);
+        drawn.frame_drawn(1, (720, 1280));
+        placed_at(&mut windows, (900, 700), now);
+        assert_eq!(asks(&mut windows, now), vec![]);
+        assert_eq!(windows.next_due(), None, "nothing waits for a time");
+        drawn.frame_drawn(1, (720, 1280));
+        drawn.frame_drawn(2, (900, 700));
+        assert_eq!(wakes(), 0);
+        drawn.frame_drawn(1, (900, 700));
+        assert_eq!(wakes(), 1);
+        // A frame of another size after it does not take that one away.
+        drawn.frame_drawn(1, (720, 1280));
+        assert_eq!(
+            windows.drawn_reconfigures(now),
+            vec![sized((900, 700), false)]
+        );
+        drawn.frame_drawn(1, (900, 700));
+        assert_eq!(wakes(), 1);
+    }
+
+    #[test]
+    fn fr4_a_frame_that_comes_before_the_guests_report_reconfigures_the_task_on_the_report() {
+        let now = Instant::now();
+        let (mut windows, drawn) = drawn_window(now);
+        windows.window_resized(1, (900, 700), now);
+        drawn.frame_drawn(1, (900, 700));
+        assert_eq!(asks(&mut windows, now), vec![]);
+        reports(&mut windows, (900, 700));
+        assert_eq!(asks(&mut windows, now), vec![sized((900, 700), false)]);
+    }
+
+    #[test]
+    fn fr4_the_drop_of_an_edge_reconfigures_the_task_at_once_whatever_it_has_drawn() {
+        let now = Instant::now();
+        let (mut windows, _drawn) = drawn_window(now);
+        assert_eq!(windows.window_dragging(1, true, now), vec![]);
+        placed_at(&mut windows, (900, 700), now);
+        assert_eq!(asks(&mut windows, now), vec![]);
+        assert_eq!(
+            windows.window_dragging(1, false, now),
+            vec![sized((900, 700), false)]
+        );
+        assert_eq!(asks(&mut windows, now), vec![]);
+    }
+
+    #[test]
+    fn fr4_a_drag_that_begins_before_the_frame_ends_with_the_task_reconfigured() {
+        // The user takes the title bar of a window that was snapped a moment ago.
+        let now = Instant::now();
+        let (mut windows, drawn) = drawn_window(now);
+        placed_at(&mut windows, (900, 700), now);
+        assert_eq!(asks(&mut windows, now), vec![]);
+        assert_eq!(windows.window_dragging(1, true, now), vec![]);
+        drawn.frame_drawn(1, (900, 700));
+        assert_eq!(windows.drawn_reconfigures(now), vec![], "not under a drag");
+        assert_eq!(
+            windows.window_dragging(1, false, now),
+            vec![sized((900, 700), false)]
+        );
+        assert_eq!(asks(&mut windows, now), vec![]);
+    }
+
+    #[test]
+    fn fr4_a_move_between_monitors_reconfigures_the_task_on_the_first_frame_of_its_size() {
+        // By the title bar, or by the desktop (a key, a program): both ways of scaling.
+        for (handles, by_drag, view) in [
+            (true, true, (806, 605)),
+            (true, false, (806, 605)),
+            (false, true, (808, 607)),
+            (false, false, (808, 607)),
+        ] {
+            let case = format!("handles={handles} drag={by_drag}");
+            let now = Instant::now();
+            let drawn = DrawnFrames::new();
+            let (mut windows, mut notes) = notes_at_100(handles);
+            windows.watch_frames(drawn.clone());
+            drawn.frame_drawn(1, (400, 300));
+            assert_eq!(asks(&mut windows, now), vec![], "{case}");
+            let mut asked = Vec::new();
+            if by_drag {
+                asked.extend(windows.window_dragging(1, true, now));
+            }
+            asked.extend(windows.window_dpi(1, 192).1);
+            asked.extend(windows.window_resized(1, view, now));
+            if by_drag {
+                asked.extend(windows.window_dragging(1, false, now));
+            }
+            asked.extend(windows.reconfigures(now));
+            let resizes = resizes_of(asked);
+            let [TaskRequest::Resize {
+                width,
+                height,
+                live: true,
+                ..
+            }] = resizes[..]
+            else {
+                panic!("{case}: {resizes:?}");
+            };
+            if handles {
+                notes.density_dpi = 262;
+            }
+            notes.bounds.right = notes.bounds.left + width as i32;
+            notes.bounds.bottom = notes.bounds.top + height as i32;
+            windows.apply(&TaskEvent::Updated(notes));
+            assert_eq!(asks(&mut windows, now), vec![], "{case}");
+            drawn.frame_drawn(1, (width, height));
+            assert_eq!(
+                windows.drawn_reconfigures(now),
+                vec![sized((width, height), false)],
+                "{case}"
+            );
+            assert_eq!(asks(&mut windows, now), vec![], "{case}");
+        }
+    }
+
+    #[test]
+    fn fr4_a_size_given_just_before_a_move_between_monitors_is_still_reconfigured_for() {
+        for handles in [true, false] {
+            let now = Instant::now();
+            let drawn = DrawnFrames::new();
+            let (mut windows, mut notes) = notes_at_100(handles);
+            windows.watch_frames(drawn.clone());
+            drawn.frame_drawn(1, (400, 300));
+            windows.window_resized(1, (500, 300), now);
+            notes.bounds.right = notes.bounds.left + 500;
+            windows.apply(&TaskEvent::Updated(notes.clone()));
+            assert_eq!(asks(&mut windows, now), vec![]);
+            // Dragged there and back, at the size it had: no size is asked, only what is owed.
+            windows.window_dragging(1, true, now);
+            windows.window_dpi(1, 192);
+            windows.window_dpi(1, 96);
+            drawn.frame_drawn(1, (500, 300));
+            let mut asked = windows.window_dragging(1, false, now);
+            asked.extend(windows.reconfigures(now));
+            assert_eq!(
+                resizes_of(asked),
+                vec![sized((500, 300), false)],
+                "handles={handles}"
+            );
+        }
+    }
+
+    #[test]
+    fn fr4_an_app_that_draws_no_frame_yet_is_reconfigured_when_it_does_and_never_forgotten() {
+        let now = Instant::now();
+        let (mut windows, drawn) = drawn_window(now);
+        placed_at(&mut windows, (900, 700), now);
+        // Busy: looks and time change nothing.
+        for seconds in 0..60 {
+            let later = now + std::time::Duration::from_secs(seconds);
+            windows.tick(later);
+            assert_eq!(asks(&mut windows, later), vec![]);
+        }
+        // The window takes another size meanwhile: the frame of the newest one is waited for.
+        placed_at(&mut windows, (1000, 700), now);
+        drawn.frame_drawn(1, (900, 700));
+        assert_eq!(asks(&mut windows, now), vec![]);
+        drawn.frame_drawn(1, (1000, 700));
+        assert_eq!(asks(&mut windows, now), vec![sized((1000, 700), false)]);
+    }
+
+    #[test]
+    fn fr4_a_size_the_app_drew_last_already_is_not_waited_for() {
+        // Snapped and let go before the app drew the snapped size: it has nothing new to draw.
+        let now = Instant::now();
+        let (mut windows, _drawn) = drawn_window(now);
+        placed_at(&mut windows, (900, 700), now);
+        placed_at(&mut windows, (720, 1280), now);
+        assert_eq!(asks(&mut windows, now), vec![sized((720, 1280), false)]);
+    }
+
+    #[test]
+    fn fr4_a_size_the_guest_does_not_give_is_reconfigured_for_without_a_frame() {
+        // Never reported: as before, once the guest has had its time, at the size it kept.
+        let now = Instant::now();
+        let (mut windows, _drawn) = drawn_window(now);
+        windows.window_resized(1, (900, 700), now);
+        assert_eq!(asks(&mut windows, now), vec![]);
+        windows.tick(now + SETTLE);
+        assert_eq!(
+            asks(&mut windows, now + SETTLE),
+            vec![sized((720, 1280), false)]
+        );
+        // Reported, and then taken back: the app's last frame is of the size it kept.
+        let (mut windows, _drawn) = drawn_window(now);
+        placed_at(&mut windows, (900, 700), now);
+        assert_eq!(asks(&mut windows, now), vec![]);
+        reports(&mut windows, (720, 1280));
+        assert_eq!(asks(&mut windows, now), vec![sized((720, 1280), false)]);
+    }
+
+    #[test]
+    fn fr4_a_task_whose_frames_are_not_told_of_is_reconfigured_on_the_guests_report() {
+        let now = Instant::now();
+        let mut windows = TaskWindows::new();
+        windows.watch_frames(DrawnFrames::new());
+        reports(&mut windows, (720, 1280));
+        placed_at(&mut windows, (900, 700), now);
+        assert_eq!(asks(&mut windows, now), vec![sized((900, 700), false)]);
+    }
+
+    #[test]
+    fn fr4_an_app_that_ends_or_is_replaced_before_its_frame_leaves_nothing_behind() {
+        let now = Instant::now();
+        // It ends: nothing is asked of a task that is gone, whatever still arrives.
+        let (mut windows, drawn) = drawn_window(now);
+        placed_at(&mut windows, (900, 700), now);
+        assert_eq!(asks(&mut windows, now), vec![]);
+        windows.apply(&TaskEvent::Removed { task_id: 1 });
+        drawn.frame_drawn(1, (900, 700));
+        assert_eq!(asks(&mut windows, now), vec![]);
+        // The user closed it.
+        let (mut windows, drawn) = drawn_window(now);
+        placed_at(&mut windows, (900, 700), now);
+        windows.user_closed(1);
+        drawn.frame_drawn(1, (900, 700));
+        assert_eq!(asks(&mut windows, now), vec![]);
+        // Another activity takes the task over: its first frame of the size counts.
+        let (mut windows, drawn) = drawn_window(now);
+        placed_at(&mut windows, (900, 700), now);
+        windows.apply(&TaskEvent::Updated(task(1, "Wi-Fi", 900, 700)));
+        assert_eq!(asks(&mut windows, now), vec![]);
+        drawn.frame_drawn(1, (900, 700));
+        assert_eq!(asks(&mut windows, now), vec![sized((900, 700), false)]);
     }
 
     #[test]

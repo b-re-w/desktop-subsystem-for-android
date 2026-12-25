@@ -14,6 +14,7 @@ use std::sync::Arc;
 use crate::addon_disk::{AddonDisk, AttachedAddons};
 use crate::backup::FileAccess;
 use crate::direct_mapped_disk::worker::DirectMappedImages;
+use crate::file_write::sync_folder;
 use crate::hosted_boot::{
     self, data_disk_bytes, grown_data_bytes, prepare_contents, ADDONS_FOLDER, DATA_FILE,
     DATA_SPARE_FILE, IMAGE_FOLDER, USER_FOLDER,
@@ -102,7 +103,17 @@ impl HostedBoot {
             }),
         };
         let remake = || self.images.remake(&version, &current.dir);
-        let verified = match self.verifier.verify_remaking(&image, &remake)? {
+        let checked = self
+            .verifier
+            .verify_remaking(&image, &remake)
+            .map_err(|why| {
+                // When the image's one system disk is what is wrong, the image is downloaded again.
+                match self.images.check_refused(&version, &current.dir) {
+                    Some(lost) => crate::start_failure::not_verified(&lost),
+                    None => why,
+                }
+            })?;
+        let verified = match checked {
             CheckedBoot::AsGiven(verified) => verified,
             // The kernel reads nothing but the copy, so a copy that does not pass stops the start.
             CheckedBoot::OwnDisk { copy_problem, .. } => {
@@ -286,6 +297,9 @@ pub fn prepare_data_disk(
     }
     fs::rename(&making, &disk)
         .map_err(|why| format!("moving {} to {}: {why}", making.display(), disk.display()))?;
+    // On the disk before Android writes to it: a start that finds no disk makes a new one, and the
+    // folder of what its files hold goes with the old.
+    sync_folder(folder).map_err(|why| format!("flushing {}: {why}", folder.display()))?;
     Ok(bytes)
 }
 

@@ -62,6 +62,14 @@ if grep -Eiq 'Start-Sleep|sleep [0-9]' "$script"; then
   echo "the boot script sleeps instead of waiting for an event"
   exit 1
 fi
+# A window, closed, the renderer stops, a window: in that order, and the framework started once.
+order="$(grep -nF -e 'Invoke-Dsa launch $Package --wait-first-frame' -e '$window.CloseMainWindow()' \
+  -e '$renderer.WaitForExit($RestTimeout * 1000)' "$script" | sed -n '1,4p' | cut -d: -f2- | sed 's/^ *//' | cut -c1-24)"
+[[ "$order" == 'Invoke-Dsa launch $Packa
+if (-not $window -or -no
+if (-not $renderer.WaitF
+Invoke-Dsa launch $Packa' ]] || { echo "the boot does not open a window again after the renderer rested: $order"; exit 1; }
+grep -Fq "'Entered the Android system server!'" "$script"
 # What the image needs of the kernel, read from the console log.
 for line in 'androidboot.fstab_suffix=dsa_hosted' 'Returning avb_handle with status: Success' \
     "Failed to setup verity for '/odm'" 'Failed to create bow device' 'controller cpuset is not found' \
@@ -76,6 +84,16 @@ grep -Fq 'scripts/translator/download-package.sh "android${{ matrix.android }}" 
 grep -Fq -- '-Addon "$scratch\addon"' <<<"$boot"
 grep -Fq 'Invoke-Dsa arm-translation install $Addon' "$script"
 grep -Fq '(device (addons\d+)\): mounted' "$script"
+# The services that start beside system_server's main thread are looked for after both starts, each
+# by its name in the service manager.
+services="$root/.github/scripts/kernel-boot/services.sh"
+[[ "$(grep -c "^    Test-Services '" "$script")" -eq 2 ]]
+[[ "$(grep -c '^    services_are_there "' "$linux_script")" -eq 2 ]]
+for name in netstats netpolicy pac_proxy connectivity connectivity_native ipsec servicediscovery \
+    vpn_management vcn_management audio wifi wifiscanner wifirtt wifiaware wifip2p ethernet thread_network \
+    safety_center app_search healthconnect; do
+  grep -Eq "(^there|^    |^with [a-z._]*) ?(.* )?$name( |\$)" "$services" || { echo "nothing looks for $name"; exit 1; }
+done
 # The logs are kept when the boot fails.
 grep -Fq 'name: kernel-boot-logs-android-${{ matrix.android }}' <<<"$boot"
 grep -Fq 'if: failure()' <<<"$boot"

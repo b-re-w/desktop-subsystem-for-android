@@ -83,11 +83,33 @@ class LockTests(unittest.TestCase):
             "art": ["build/apex/Android.bp", "build/boot/Android.bp", "build/sdk/Android.bp"],
             "hardware/interfaces": ["power/aidl/default/apex/Android.bp"],
             "system/apex": ["libs/libapexsupport/tests/Android.bp"],
+            "system/libvintf": ["Android.bp"],
         }
         for version in self.lock["versions"]:
             projects = {p["path"]: p for p in version["projects"]}
             for path, files in wanted.items():
                 self.assertEqual(projects[path].get("exclude"), files, f"{version['android']} {path}")
+
+    def test_nfr1_servicemanager_links_a_stand_in_for_the_libvintf_the_image_has(self):
+        # libvintf reads the list of APEXes with a parser xsdc generates, a Java tool whose
+        # libraries the tree does not have. The image keeps the published libvintf, so the one in
+        # the tree is linked against only, and that file's functions have stand-ins.
+        for version in self.lock["versions"]:
+            projects = {p["path"]: p for p in version["projects"]}
+            self.assertIn("cmds/servicemanager", projects["frameworks/native"]["cone"], version["android"])
+            self.assertEqual(projects["packages/modules/Gki"]["cone"], ["libkver"], version["android"])
+        folder = STAND_INS / "common/system/libvintf"
+        build = (folder / "Android.bp").read_text()
+        code = "\n".join(line for line in build.splitlines() if not line.startswith("//"))
+        self.assertRegex(code, r'cc_library \{\s*name: "libvintf"')
+        self.assertRegex(code, r'cc_library_static \{\s*name: "libkernelconfigs"')
+        for gone in ("apex-info-list-tinyxml", "libapexd_flags", '"Apex.cpp"'):
+            self.assertNotIn(gone, code)
+        self.assertIn('"dsa_apex.cpp"', code)
+        stand_in = (folder / "dsa_apex.cpp").read_text()
+        for name in ("GetModifiedTime", "GetVendorVintfDirs", "GetOdmVintfDirs", "GetFrameworkVintfDirs"):
+            self.assertIn(name + "(", stand_in)
+        self.assertNotIn("system/lib64/libvintf.so", framework_lock.OUTPUTS.values())
 
     def test_nfr5_the_sdk_project_gives_only_its_flag_lists_under_a_stand_in_build_file(self):
         # The real prebuilts/sdk/Android.bp declares the prebuilt SDKs, whose API files the tree
@@ -175,7 +197,8 @@ class LockTests(unittest.TestCase):
 
     def test_nfr5_every_stand_in_replaces_a_file_the_lock_leaves_out(self):
         # build.sh stops when the checkout brings the file a stand-in replaces, so each stand-in
-        # must name a file its version's lock excludes or does not fetch.
+        # must name a file its version's lock excludes or does not fetch, or say that upstream has
+        # none: the lock then may not name it either, since the fetch stops at one it cannot take out.
         for version in self.lock["versions"]:
             projects = sorted(version["projects"], key=lambda p: -len(p["path"]))
             for root in (STAND_INS / "common", STAND_INS / version["android"]):
@@ -186,6 +209,9 @@ class LockTests(unittest.TestCase):
                     self.assertTrue(file.read_text().startswith("// Stands in for " + rel), rel)
                     project = next(p for p in projects if rel.startswith(p["path"] + "/"))
                     inside = rel[len(project["path"]) + 1:]
+                    if file.read_text().startswith(f"// Stands in for {rel}, which upstream does not have"):
+                        self.assertNotIn(inside, project.get("exclude", []), rel)
+                        continue
                     left_out = inside in project.get("exclude", []) or (
                         "patterns" in project and "/" + inside not in project["patterns"])
                     self.assertTrue(left_out, f"{version['android']} {rel}")
@@ -602,6 +628,31 @@ class NinjaInputsTests(unittest.TestCase):
             self.assertNotIn("cone", gemmlowp)
             self.assertNotIn("patterns", gemmlowp)
 
+    def test_fr5_what_libinputflinger_is_built_from_is_fetched(self):
+        # Worked out from every Android.bp of both releases before the first build: the modules
+        # libinputflinger reaches that nothing else in the tree did.
+        both = {
+            "frameworks/native": ["libs/attestation", "services/batteryservice", "services/inputflinger"],
+            "hardware/interfaces": ["input/common/aidl",
+                                    "input/processor/aidl/aidl_api/android.hardware.input.processor",
+                                    "input/processor/aidl/android"],
+            "packages/modules/StatsD": ["aidl", "flags", "lib/libkll", "lib/libstatsd_shared_definitions"],
+            "system/core": ["libstats/expresslog"],
+        }
+        only = {"android16": {}, "android17": {"frameworks/native": ["libs/attention"],
+                                               "frameworks/base": ["core/java/android/attention"]}}
+        for version in framework_lock.load()["versions"]:
+            projects = {p["path"]: p for p in version["projects"]}
+            for wanted in (both, only[version["android"]]):
+                for path, folders in wanted.items():
+                    for folder in folders:
+                        self.assertIn(folder, projects[path]["cone"], f"{version['android']} {path}")
+            for whole in ("external/libchrome", "external/libchrome-gestures", "external/libevent",
+                          "external/libpalmrejection"):
+                self.assertNotIn("cone", projects[whole], whole)
+        core = (STAND_INS / "android17/frameworks/base/core/java/Android.bp").read_text()
+        self.assertIn('name: "attentionmanager_native_aidl"', core)
+
     def test_nfr5_boringssls_go_build_tools_are_fetched(self):
         # bssl_inject_hash and the Go packages it uses, which the fifth run stopped on.
         lock = framework_lock.load()
@@ -862,7 +913,7 @@ class ServicesTests(unittest.TestCase):
         java_names = {}
         for android in ("android16", "android17"):
             java = [p for _, p in framework_lock.patch_files(android) if framework_lock.java_only(p)]
-            self.assertEqual(len(java), 29, android)
+            self.assertEqual(len(java), 39, android)
             java_names[android] = [p.name for p in java]
             native = [p for _, p in framework_lock.patch_files(android) if not framework_lock.java_only(p)]
             self.assertTrue(native, android)

@@ -43,5 +43,9 @@ windows-sys = { version = "0.61", features = [
 libc = "0.2"
 
 [target.'cfg(windows)'.dev-dependencies]
-# Which of the computer's processors are fast and which share a core, for examples/cost.rs.
-windows-sys = { version = "0.61", features = ["Win32_System_SystemInformation"] }
+# Which of the computer's processors are fast and which share a core, for examples/cost.rs, and the
+# host's clock that a process's creation is told by and the time a thread ran, for examples/start.rs.
+windows-sys = { version = "0.61", features = [
+    "Win32_System_SystemInformation",
+    "Win32_System_WindowsProgramming",
+] }

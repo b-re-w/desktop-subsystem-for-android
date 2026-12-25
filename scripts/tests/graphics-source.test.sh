@@ -8,6 +8,7 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$repo_root"
 
 uv run subsystems/dsa/graphics/test_fetch.py
+uv run subsystems/dsa/graphics/test_patch_order.py
 uv run subsystems/dsa/graphics/test_hvsocket_patch.py
 uv run subsystems/dsa/graphics/test_stream_loss_patch.py
 uv run subsystems/dsa/graphics/test_cpu_readback_patch.py

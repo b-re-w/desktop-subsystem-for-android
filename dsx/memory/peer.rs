@@ -84,6 +84,22 @@ impl Peer {
         self.0.reserve(len)
     }
 
+    /// Reserves `len` bytes of addresses in the peer for a pool ([`crate::Pool::open_at`]) and returns
+    /// where they begin.
+    #[cfg(windows)]
+    pub fn reserve_pool(&self, len: u64) -> Result<u64> {
+        let len = usize::try_from(len).map_err(|_| std::io::ErrorKind::InvalidInput)?;
+        self.0.reserve_for_views(len)
+    }
+
+    /// Takes the piece away that the peer has mapped at `address`, and says whether there was one.
+    /// Once this returns, nothing in the peer reaches its memory there, a compartment neither, and
+    /// none of the peer's threads had to run for it. The addresses stay the pool's.
+    #[cfg(windows)]
+    pub fn take_piece(&self, address: u64) -> bool {
+        self.0.take_view(address)
+    }
+
     /// Has the peer's pages from `address` for `len` bytes, inside a reservation, be there. Those
     /// that were read as zeros; those that were keep what is in them.
     #[cfg(windows)]

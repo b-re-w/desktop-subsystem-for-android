@@ -8,6 +8,11 @@ ifdef CONFIG_BPF_SYSCALL
 obj-y += bpf_maps.o
 obj-$(CONFIG_HOSTED_TEST_BPF) += bpf_maps_test.o
 endif
+# Counters of a firewall's rules that take memory for the rules there are.
+ifdef CONFIG_NETFILTER_XTABLES
+obj-y += counters.o
+obj-$(CONFIG_HOSTED_TEST_MEMORY) += counters_test.o
+endif
 # BPF's programs as code of the host's processor.
 ifdef CONFIG_BPF_JIT
 obj-y += bpf_jit.o

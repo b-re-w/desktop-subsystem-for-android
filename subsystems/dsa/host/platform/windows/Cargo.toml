@@ -15,6 +15,7 @@ gfxstream = ["dsx-gfx-sys/link"]
 
 [dependencies]
 dsa-exe-resources = { path = "resources" }
+dsx-api.workspace = true
 dsx-base.workspace = true
 dsx-files.workspace = true
 dsx-hal.workspace = true
@@ -49,7 +50,6 @@ windows-sys = { version = "0.61", features = [
     "Win32_NetworkManagement_Dns",
     # Whether the account signs in with a Microsoft account, for Android's lock (USER_INFO_24).
     "Win32_NetworkManagement_NetManagement",
-    "Win32_Networking_WinHttp",
     "Win32_Networking_WinSock",
     "Win32_Security",
     "Win32_Security_Authorization",

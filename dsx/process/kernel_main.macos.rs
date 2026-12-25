@@ -43,7 +43,7 @@ pub fn prepare() {
     unsafe { libc::signal(ASKED, libc::SIG_IGN) };
     if let Err(why) = crate::contain::follow_starter() {
         eprintln!("this run does not end with the one that started it: {why}");
-        std::process::exit(2);
+        std::process::exit(crate::exit_code::NOT_RUN.into());
     }
 }
 
@@ -68,6 +68,11 @@ pub fn name_option(names: &mut Names, option: &str, value: OsString) -> Option<(
         _ => names.app_audio = Some(value),
     }
     Some(())
+}
+
+/// Nobody says which programs the guest's processes run from: all run from the one.
+pub fn guest_programs(_names: &Names) -> Option<&str> {
+    None
 }
 
 /// The options that give the same names to the run in the container.

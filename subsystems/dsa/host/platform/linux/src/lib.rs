@@ -60,7 +60,6 @@ pub use dsa_host_vm_linux::crosvm_control;
 pub use dsa_host_vm_linux::{console, crosvm};
 #[cfg(target_os = "linux")]
 pub mod devices;
-pub mod fetch;
 #[cfg(target_os = "linux")]
 pub use dsx_hal::host_certificates::host as host_certificates;
 pub mod host_lock;

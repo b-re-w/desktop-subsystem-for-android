@@ -90,7 +90,7 @@ static struct folder *folder_of(struct super_block *sb)
 	return sb->s_fs_info;
 }
 
-bool folder_is_gone(struct inode *inode)
+static bool folder_is_gone(struct inode *inode)
 {
 	return READ_ONCE(folder_of(inode->i_sb)->gone);
 }
@@ -283,7 +283,7 @@ static struct inode *inode_for(struct super_block *sb, struct dentry *dentry,
 	}
 	learn(inode, about);
 	if (inode->i_state & I_NEW) {
-		inode->i_mapping->a_ops = &folder_pages_operations;
+		inode->i_mapping->a_ops = &shown_pages_operations;
 		if (S_ISDIR(inode->i_mode)) {
 			inode->i_op = &folder_inode_operations;
 			inode->i_fop = &folder_operations;
@@ -475,7 +475,7 @@ bool hosted_folder_open(struct file *file, unsigned long *open)
 }
 
 /* Asks the host what an open file is now, which it knows also when the file's name is gone. */
-int folder_refresh(struct file *file)
+static int folder_refresh(struct file *file)
 {
 	struct hosted_about about;
 	long answer;
@@ -577,9 +577,9 @@ static int host_fsync(struct file *file, loff_t from, loff_t to, int datasync)
 	if (folder_is_gone(inode))
 		return -EIO;
 	/* The host learns which pages programs wrote when they have them no more. */
-	if (READ_ONCE(folder_inode(inode)->written)) {
+	if (READ_ONCE(folder_inode(inode)->shown.written)) {
 		filemap_invalidate_lock(inode->i_mapping);
-		error = folder_let_go(inode, true);
+		error = shown_let_go(&folder_inode(inode)->shown, inode->i_mapping, true);
 		filemap_invalidate_unlock(inode->i_mapping);
 	}
 	return error ?: hosted_host->file_sync((unsigned long)file->private_data);
@@ -792,7 +792,7 @@ static int resize_locked(struct dentry *dentry, const struct iattr *change)
 	long answer;
 
 	/* The host shortens no file that programs have pages of. */
-	answer = folder_let_go(inode, true);
+	answer = shown_let_go(&folder_inode(inode)->shown, inode->i_mapping, true);
 	if (answer)
 		return answer;
 	if (file && (file->f_mode & FMODE_WRITE)) {
@@ -1033,8 +1033,8 @@ static int folder_shut_down(struct super_block *sb)
 
 		/* A fault that saw the folder before this has the lock shared, and is waited for. */
 		filemap_invalidate_lock(inode->i_mapping);
-		folder_let_go(inode, false);
-		if (!xa_empty(&folder_inode(inode)->pieces))
+		shown_let_go(&folder_inode(inode)->shown, inode->i_mapping, false);
+		if (!xa_empty(&folder_inode(inode)->shown.pieces))
 			answer = -EBUSY;
 		filemap_invalidate_unlock(inode->i_mapping);
 		cond_resched();
@@ -1060,6 +1060,22 @@ static long folder_ioctl(struct file *file, unsigned int command, unsigned long 
 	if (how > FOLDER_SHUTDOWN_MOST)
 		return -EINVAL;
 	return folder_shut_down(sb);
+}
+
+static long folder_shown_open(struct file *file)
+{
+	return (long)file->private_data;
+}
+
+static const struct shown_operations folder_shown = {
+	.open		= folder_shown_open,
+	.is_gone	= folder_is_gone,
+	.refresh	= folder_refresh,
+};
+
+static int folder_mmap(struct file *file, struct vm_area_struct *vma)
+{
+	return shown_mmap(&folder_inode(file_inode(file))->shown, vma);
 }
 
 static const struct inode_operations folder_inode_operations = {
@@ -1110,8 +1126,7 @@ static void folder_inode_once(void *made)
 	struct folder_inode *folder = made;
 
 	inode_init_once(&folder->inode);
-	xa_init(&folder->pieces);
-	mutex_init(&folder->showing);
+	shown_once(&folder->shown);
 }
 
 static struct inode *folder_alloc_inode(struct super_block *sb)
@@ -1120,7 +1135,7 @@ static struct inode *folder_alloc_inode(struct super_block *sb)
 
 	if (!folder)
 		return NULL;
-	folder->written = false;
+	shown_begin(&folder->shown, &folder_shown);
 	folder->recorded = false;
 	folder->read_only = false;
 	return &folder->inode;
@@ -1134,7 +1149,7 @@ static void folder_free_inode(struct inode *inode)
 static void folder_evict_inode(struct inode *inode)
 {
 	truncate_inode_pages_final(inode->i_mapping);
-	folder_let_go_at_end(inode);
+	shown_let_go_at_end(&folder_inode(inode)->shown, inode->i_mapping);
 	clear_inode(inode);
 }
 

@@ -1,0 +1,44 @@
+Subject: Zygote: let system_server wait for the network's BPF programs, not zygote
+
+init loads the BPF programs (bpfloader, then netd1shot) and starts netd before it starts zygote,
+and waits for each. On the hosted kernel that is 1.3 s in which zygote could already preload its
+classes, and zygote itself uses neither the programs nor netd: system_server is the first
+process that does (the network statistics, the connectivity service, the time in state of each
+app), several seconds later.
+
+The guest's init script therefore starts zygote first and loads the programs beside its preload,
+and says so in the property vendor.dsa.network_programs: "loading" from the first stage of the
+start, "loaded" once the programs are in place and netd is started. system_server, once forked,
+waits for the second value before any of its code runs. The wait is on the property itself
+(a futex init wakes), and it is over before it begins whenever preload takes longer than the
+load, as well as when zygote starts again later. An image whose init loads the programs first
+never says "loading", so nothing waits there.
+
+A bpfloader that fails restarts the device, as before (its reboot_on_failure).
+
+---
+diff --git a/core/jni/com_android_internal_os_Zygote.cpp b/core/jni/com_android_internal_os_Zygote.cpp
+--- a/core/jni/com_android_internal_os_Zygote.cpp
++++ b/core/jni/com_android_internal_os_Zygote.cpp
+@@ -105,6 +105,8 @@ using android::base::StringAppendF;
+ using android::base::StringPrintf;
+ using android::base::WriteStringToFile;
+ using android::base::GetBoolProperty;
++using android::base::GetProperty;
++using android::base::WaitForProperty;
+ 
+ using android::zygote::ZygoteFailure;
+ 
+@@ -2668,6 +2670,12 @@ static jint com_android_internal_os_Zygote_nativeForkSystemServer(
+                        false, nullptr, nullptr, /* is_top_app= */ false,
+                        /* pkg_data_info_list */ nullptr,
+                        /* allowlisted_data_info_list */ nullptr, false, false, false);
++      // DSA: init starts zygote before it loads the network's BPF programs and starts netd, which
++      // system_server is the first process to use.
++      constexpr char kNetworkPrograms[] = "vendor.dsa.network_programs";
++      if (GetProperty(kNetworkPrograms, "") == "loading") {
++          WaitForProperty(kNetworkPrograms, "loaded");
++      }
+   } else if (pid > 0) {
+       // The zygote process checks whether the child process has died or not.
+       ALOGI("System server process %d has been created", pid);
