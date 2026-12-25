@@ -1,0 +1,158 @@
+Pack pointers from where the image is and from where the window is
+
+diff --git a/osfmk/mach/i386/vm_param.h b/osfmk/mach/i386/vm_param.h
+index 2e79ff502f4a..a2e3a2ff8af8 100644
+--- a/osfmk/mach/i386/vm_param.h
++++ b/osfmk/mach/i386/vm_param.h
+@@ -236,9 +236,18 @@ extern "C" {
+ #endif
+ extern vm_offset_t      vm_min_kernel_address;
+ extern vm_offset_t      vm_max_kernel_address;
++/*
++ * A pointer that is packed into 31 or 32 bits is one to a zone's memory or to a global, and the host
++ * may have put the image and the window far apart. So how far a pointer is from vm_pack_image is
++ * packed where that is less than VM_PACK_IMAGE_REACH, which holds for the globals, and from
++ * vm_pack_window otherwise, from which every address in the window is that far at least.
++ */
++extern vm_offset_t      vm_pack_image;
++extern vm_offset_t      vm_pack_window;
+ #ifdef __cplusplus
+ }
+ #endif
++#define VM_PACK_IMAGE_REACH             (128UL << 20)
+ #endif /* !ASSEMBLER && !__ASSEMBLER__ */
+ #define VM_KERNEL_POINTER_SIGNIFICANT_BITS 47
+ #define VM_MIN_KERNEL_ADDRESS           vm_min_kernel_address
+diff --git a/osfmk/mach/vm_param.h b/osfmk/mach/vm_param.h
+index dd6b43f90a63..232164cc6bb6 100644
+--- a/osfmk/mach/vm_param.h
++++ b/osfmk/mach/vm_param.h
+@@ -580,6 +580,11 @@ vm_pack_pointer(vm_offset_t ptr, vm_packing_params_t params)
+ 	if (!params.vmpp_base_relative) {
+ 		return ptr >> params.vmpp_shift;
+ 	}
++#if CONFIG_HOSTED
++	if (ptr && params.vmpp_base == vm_pack_window && ptr - vm_pack_image < VM_PACK_IMAGE_REACH) {
++		return (ptr - vm_pack_image) >> params.vmpp_shift;
++	}
++#endif /* CONFIG_HOSTED */
+ 	if (ptr) {
+ 		return (ptr - params.vmpp_base) >> params.vmpp_shift;
+ 	}
+@@ -612,6 +617,12 @@ vm_unpack_pointer(vm_offset_t packed, vm_packing_params_t params)
+ 		addr >>= __WORDSIZE - params.vmpp_bits - params.vmpp_shift;
+ 		return addr ? vm_memtag_load_tag((vm_offset_t)addr) : 0;
+ 	}
++#if CONFIG_HOSTED
++	if (packed && params.vmpp_base == vm_pack_window &&
++	    packed << params.vmpp_shift < VM_PACK_IMAGE_REACH) {
++		return (packed << params.vmpp_shift) + vm_pack_image;
++	}
++#endif /* CONFIG_HOSTED */
+ 	if (packed) {
+ 		return vm_memtag_load_tag((packed << params.vmpp_shift) + params.vmpp_base);
+ 	}
+@@ -683,6 +694,11 @@ vm_verify_pointer_packable(vm_offset_t ptr, vm_packing_params_t params)
+ 	if (!params.vmpp_base_relative || ptr == 0) {
+ 		return;
+ 	}
++#if CONFIG_HOSTED
++	if (params.vmpp_base == vm_pack_window && ptr - vm_pack_image < VM_PACK_IMAGE_REACH) {
++		return;
++	}
++#endif /* CONFIG_HOSTED */
+ 	if (ptr <= params.vmpp_base || ptr > vm_packing_max_packable(params)) {
+ 		vm_packing_pointer_invalid(ptr, params);
+ 	}
+diff --git a/osfmk/vm/vm_compressor_xnu.h b/osfmk/vm/vm_compressor_xnu.h
+index 7afe53d00dd2..8390f42538d3 100644
+--- a/osfmk/vm/vm_compressor_xnu.h
++++ b/osfmk/vm/vm_compressor_xnu.h
+@@ -121,7 +121,11 @@
+ #elif defined(__x86_64__)               /* 256G from the heap start */
+ #define C_SLOT_PACKED_PTR_BITS          36
+ #define C_SLOT_PACKED_PTR_SHIFT         2
++#if CONFIG_HOSTED
++#define C_SLOT_PACKED_PTR_BASE          vm_pack_window
++#else
+ #define C_SLOT_PACKED_PTR_BASE          ((uintptr_t)KERNEL_PMAP_HEAP_RANGE_START)
++#endif
+ 
+ #define C_SLOT_C_SIZE_BITS              12
+ #define C_SLOT_C_CODEC_BITS             0 /* not used */
+diff --git a/osfmk/vm/vm_map.c b/osfmk/vm/vm_map.c
+index fd9e108e2ba1..0dd1a6dbc645 100644
+--- a/osfmk/vm/vm_map.c
++++ b/osfmk/vm/vm_map.c
+@@ -2074,11 +2074,18 @@ vm_map_relocate_early_elem(
+ 	}                                                                       \
+ })
+ 
++#if CONFIG_HOSTED
++	/* From the image, which packed pointers have at a place of its own, to the window. */
++	const vm_offset_t packed_delta = delta + vm_pack_image - vm_pack_window;
++#else
++	const vm_offset_t packed_delta = delta;
++#endif /* CONFIG_HOSTED */
++
+ #define relocate_vmn(type_t, field, shift)  ({ \
+ 	vm_map_store_node_ptr_t *__ptr = &((type_t)new_addr)->field;            \
+                                                                                 \
+ 	if (__ptr->vmsp_packed) {                                               \
+-	        __ptr->vmsp_packed += delta >> (shift);                         \
++	        __ptr->vmsp_packed += packed_delta >> (shift);                  \
+ 	}                                                                       \
+ })
+ 
+@@ -2086,7 +2093,7 @@ vm_map_relocate_early_elem(
+ 	vm_map_store_val_ptr_t *__ptr = &((type_t)new_addr)->field;             \
+                                                                                 \
+ 	if (__ptr->vmsp_packed) {                                               \
+-	        __ptr->vmsp_packed += delta >> (shift);                         \
++	        __ptr->vmsp_packed += packed_delta >> (shift);                  \
+ 	}                                                                       \
+ })
+ 
+diff --git a/osfmk/vm/vm_map_store_internal.h b/osfmk/vm/vm_map_store_internal.h
+index 4790a1fe4f2a..f6e6d850fb16 100644
+--- a/osfmk/vm/vm_map_store_internal.h
++++ b/osfmk/vm/vm_map_store_internal.h
+@@ -332,14 +332,22 @@ typedef struct vm_map_store_rsv {
+  */
+ #define VMN_PACKED_PTR_BITS         32
+ #define VMN_PACKED_PTR_SHIFT        8
++#if CONFIG_HOSTED
++#define VMN_PACKED_PTR_BASE             vm_pack_window
++#else
+ #define VMN_PACKED_PTR_BASE         ((uintptr_t)VM_MIN_KERNEL_AND_KEXT_ADDRESS)
++#endif
+ 
+ /*
+  * Packing parameters for VM map entries
+  */
+ #define VME_PACKED_PTR_BITS         31
+ #define VME_PACKED_PTR_SHIFT        6
++#if CONFIG_HOSTED
++#define VME_PACKED_PTR_BASE             vm_pack_window
++#else
+ #define VME_PACKED_PTR_BASE         ((uintptr_t)VM_MIN_KERNEL_AND_KEXT_ADDRESS)
++#endif
+ 
+ #define VM_MAP_HDR_PAGE_SHIFT(hdr)  ((hdr)->page_shift)
+ #define VM_MAP_HDR_PAGE_SIZE(hdr)   (1 << VM_MAP_HDR_PAGE_SHIFT((hdr)))
+diff --git a/osfmk/vm/vm_page.h b/osfmk/vm/vm_page.h
+index b28ed8fdd4b6..08404a577eff 100644
+--- a/osfmk/vm/vm_page.h
++++ b/osfmk/vm/vm_page.h
+@@ -619,7 +619,11 @@ extern unsigned int     vm_clump_mask, vm_clump_shift;
+ #define VM_PAGE_PACKED_ALIGNED          __attribute__((aligned(VM_PAGE_PACKED_PTR_ALIGNMENT)))
+ #define VM_PAGE_PACKED_PTR_BITS         31
+ #define VM_PAGE_PACKED_PTR_SHIFT        6
++#if CONFIG_HOSTED
++#define VM_PAGE_PACKED_PTR_BASE         vm_pack_window
++#else
+ #define VM_PAGE_PACKED_PTR_BASE         ((uintptr_t)VM_MIN_KERNEL_AND_KEXT_ADDRESS)
++#endif
+ #define VM_PAGE_PACKED_FROM_ARRAY       0x80000000
+ 
+ static inline vm_page_packed_t

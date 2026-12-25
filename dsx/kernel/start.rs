@@ -2230,14 +2230,9 @@ fn note_refusal(done: io::Result<()>) -> io::Result<()> {
 /// went past the end of one of the kernel's stacks, into memory that is something else's.
 #[cfg(windows)]
 pub(crate) fn passed_the_stack(stack: u64, here: u64) -> bool {
-    /// A kernel stack is this long, at a multiple of it in the kernel's memory.
-    const STACK: u64 = 16 << 10;
     /// What the host's handler takes itself below `here`.
     const HANDLER: u64 = 2 << 10;
-    mapped().is_some_and(|mapped| {
-        let at = stack.wrapping_sub(mapped.memory.address(0) as u64);
-        mapped.memory.holds(stack) && here.saturating_sub(HANDLER) < stack - at % STACK
-    })
+    crate::interrupt::stack_start(stack).is_some_and(|start| here.saturating_sub(HANDLER) < start)
 }
 
 /// The `length` bytes of the kernel's own at `at`, for as long as its call lasts.
@@ -4299,6 +4294,7 @@ fn run_from(
     }
     // Without it the memory might begin where the kernel destroys what is on its disks.
     let block = image.block().ok_or(ImageError::NoBlock)?;
+    let said = image.stacks();
     let span = image.span();
     let view = dsx_memory::VIEW;
     // Where each piece of the image comes from: a piece of its file, or a copy.
@@ -4419,6 +4415,14 @@ fn run_from(
         return Err(StartError::AlreadyRunning);
     }
     let map_start = mapped.window.address() as u64;
+    let Some(stacks) = crate::interrupt::stacks_in(
+        said,
+        address..address + memory.len(),
+        map_start..map_start + mapped.window.len(),
+    ) else {
+        OUTPUT.store(std::ptr::null_mut(), Ordering::Release);
+        return Err(ImageError::Stacks(said).into());
+    };
     // The kernel's first processor is this thread; it starts the others itself.
     let free = span as u64..first_files_at;
     let pending = Words::first_in(&memory, free, options.processors.max(1));
@@ -4453,7 +4457,7 @@ fn run_from(
     };
     // A processor that runs the kernel's own code is brought to its interrupts as they come.
     let interrupts = match crate::interrupt::Interrupts::new(
-        address..address + memory.len(),
+        stacks,
         address..address + span as u64,
         map_start..map_start + mapped.window.len(),
         time.shared().pending(),

@@ -1,0 +1,38 @@
+Leave a program's compartment before another thread runs
+A program's compartment runs its own thread alone, and a switch of threads touches nothing but the
+kernel's memory, which the compartment has. So the kernel goes out at the first line of a switch.
+
+diff --git a/osfmk/i386/pcb.c b/osfmk/i386/pcb.c
+index 79b94274fa7d..1fcb2ebaeeaf 100644
+--- a/osfmk/i386/pcb.c
++++ b/osfmk/i386/pcb.c
+@@ -93,6 +93,9 @@
+ #include <i386/machine_routines.h>
+ #include <i386/lapic.h> /* LAPIC_PMC_SWI_VECTOR */
+ #include <i386/seg.h>
++#if CONFIG_HOSTED
++#include <hosted/hosted.h>
++#endif
+ 
+ #if HYPERVISOR
+ #include <kern/hv_support.h>
+@@ -463,6 +466,9 @@ machine_switch_context(
+ 	thread_continue_t       continuation,
+ 	thread_t                        new)
+ {
++#if CONFIG_HOSTED
++	hosted_go_outside();
++#endif
+ 	assert(current_cpu_datap()->cpu_active_stack == old->kernel_stack);
+ 
+ #if HYPERVISOR
+@@ -2174,6 +2180,9 @@ machine_stack_handoff(thread_t old,
+ {
+ 	vm_offset_t     stack;
+ 
++#if CONFIG_HOSTED
++	hosted_go_outside();
++#endif
+ 	assert(new);
+ 	assert(old);
+ 

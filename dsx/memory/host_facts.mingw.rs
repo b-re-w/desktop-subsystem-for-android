@@ -14,6 +14,35 @@ impl super::HostFacts for ComputerFacts {
     }
 }
 
+/// What Windows holds for this process: its own memory, in its two pools, where the records of
+/// the process's views are, and the process's. The pages of its page tables are in neither pool,
+/// and Windows does not say how many they are.
+pub fn held_for_this_process() -> String {
+    use windows_sys::Win32::System::ProcessStatus::{
+        GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
+    };
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    let size = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+    let mut now = PROCESS_MEMORY_COUNTERS {
+        cb: size,
+        ..Default::default()
+    };
+    // SAFETY: a structure of `size` bytes that Windows fills in.
+    if unsafe { GetProcessMemoryInfo(GetCurrentProcess(), &mut now, size) } == 0 {
+        return format!("Windows does not say: {}", std::io::Error::last_os_error());
+    }
+    format!(
+        "nonpaged pool {} KiB (most {}), paged pool {} KiB (most {}), committed {} KiB, in \
+         memory {} KiB",
+        now.QuotaNonPagedPoolUsage / 1024,
+        now.QuotaPeakNonPagedPoolUsage / 1024,
+        now.QuotaPagedPoolUsage / 1024,
+        now.QuotaPeakPagedPoolUsage / 1024,
+        now.PagefileUsage / 1024,
+        now.WorkingSetSize / 1024,
+    )
+}
+
 /// The computer's physical memory, total and available, in KiB, or `None` when Windows
 /// cannot say.
 pub fn read_memory() -> Option<(u64, u64)> {

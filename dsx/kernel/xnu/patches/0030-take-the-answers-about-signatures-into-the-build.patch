@@ -1,0 +1,14 @@
+Take the answers about signatures into the build
+The kernel does not start without two of Apple's extensions, which are not published. The answers in their place are part of the hosted machine layer, and need the headers of the BSD side.
+
+diff --git a/bsd/conf/files.x86_64 b/bsd/conf/files.x86_64
+index 4e0eb2b779ac..0237518e9520 100644
+--- a/bsd/conf/files.x86_64
++++ b/bsd/conf/files.x86_64
+@@ -23,3 +23,6 @@ bsd/dev/i386/dis_tables.c	optional config_dtrace
+ bsd/kern/policy_check.c			optional config_macf
+ 
+ bsd/kern/bsd_stubs.c		standard
++
++# What the kernel asks the extensions that know about signatures
++osfmk/hosted/hosted_signatures.c	optional config_hosted

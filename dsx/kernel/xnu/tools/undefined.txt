@@ -1,0 +1,9 @@
+# Functions the kernel calls and nothing defines, a name to a line. link.py gives each a body
+# that says its name and ends the kernel, and refuses a name that is not here. Only functions: a
+# body is no data, so a table that Apple keeps back is defined in osfmk/hosted/.
+
+# LLVM's profile runtime. OSKext calls them for a kext that was compiled to count how often its
+# code runs, which it knows by the sections __llvm_prf_data, _names and _cnts of the kext. Without
+# all three it returns ENOTSUP before it calls one, and nothing of this project is compiled so.
+___llvm_profile_get_size_for_buffer_internal
+___llvm_profile_write_buffer_internal

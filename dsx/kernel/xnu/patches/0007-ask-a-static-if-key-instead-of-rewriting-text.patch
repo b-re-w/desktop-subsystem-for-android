@@ -1,0 +1,66 @@
+Ask a static_if key instead of rewriting text
+
+diff --git a/osfmk/x86_64/static_if.c b/osfmk/x86_64/static_if.c
+index de7d63932767..cdc49205b214 100644
+--- a/osfmk/x86_64/static_if.c
++++ b/osfmk/x86_64/static_if.c
+@@ -32,6 +32,11 @@
+ void
+ ml_static_if_entry_patch(static_if_entry_t sie, int branch)
+ {
++#if CONFIG_HOSTED
++	/* No use of static_if() makes an entry, so there is nothing to rewrite. */
++	(void)sie;
++	(void)branch;
++#else
+ 	uint8_t insn[STATIC_IF_INSN_SIZE] = { 0x0F, 0x1F, 0x44, 0x00 };
+ 	vm_offset_t patch_point = __static_if_entry_patch_point(sie);
+ 
+@@ -43,6 +48,7 @@ ml_static_if_entry_patch(static_if_entry_t sie, int branch)
+ 	}
+ 
+ 	bcopy(insn, (void *)patch_point, STATIC_IF_INSN_SIZE);
++#endif
+ }
+ 
+ void
+diff --git a/osfmk/x86_64/static_if.h b/osfmk/x86_64/static_if.h
+index e195249510da..74e134a3d179 100644
+--- a/osfmk/x86_64/static_if.h
++++ b/osfmk/x86_64/static_if.h
+@@ -50,6 +50,28 @@ struct static_if_entry {
+ 	".quad _" #n "_jump_key + %c0"                                  "\n\t" \
+ 	".popsection"
+ 
++#if CONFIG_HOSTED
++/*
++ * The text of a hosted kernel is not written after it is loaded: many processes show the
++ * same pages. So the key itself is asked, and the entry that says what to rewrite is not
++ * made. A key is enabled while its count (the first field of struct static_if_key) is not
++ * negative. A NOP goes on while the key is what it was at first and jumps when it is not;
++ * a BRANCH is the other way round.
++ */
++#define STATIC_IF_ASK(n, enabled_jumps, label) \
++	asm goto("cmpw $0, _" #n "_jump_key(%%rip)"                     "\n\t" \
++	    ".if %c0"                                                   "\n\t" \
++	    "jns %l1"                                                   "\n\t" \
++	    ".else"                                                     "\n\t" \
++	    "js %l1"                                                    "\n\t" \
++	    ".endif" \
++	    : : "i"(enabled_jumps) : "cc", "memory" : label)
++
++#define STATIC_IF_NOP(n, label) \
++	STATIC_IF_ASK(n, !__static_if_key_init_value(n), label)
++#define STATIC_IF_BRANCH(n, label) \
++	STATIC_IF_ASK(n, __static_if_key_init_value(n), label)
++#else
+ /* From "Recommended Multi-Byte Sequence of NOP Instruction" */
+ #define STATIC_IF_NOP(n, label) \
+ 	asm goto("1: .byte 0x0F,0x1F,0x44,0x00,0x00"                    "\n\t" \
+@@ -59,5 +81,6 @@ struct static_if_entry {
+ #define STATIC_IF_BRANCH(n, label) \
+ 	asm goto("1: .byte 0xE9; .long %l1 - 2f; 2:"                    "\n\t" \
+ 	    STATIC_IF_ENTRY(n) : : "i"(1) : : label)
++#endif /* CONFIG_HOSTED */
+ 
+ #endif /* _MACHINE_STATIC_IF_H */

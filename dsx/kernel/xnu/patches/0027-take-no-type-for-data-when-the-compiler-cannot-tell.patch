@@ -1,0 +1,30 @@
+Take no type for data when the compiler cannot tell
+A compiler without the type builtins gives the same answer for every type, which is data. The heap then has no type left to share its zones out to and divides by their number.
+
+diff --git a/osfmk/kern/kalloc.h b/osfmk/kern/kalloc.h
+index d491accebe9a..0d71a7fa27ed 100644
+--- a/osfmk/kern/kalloc.h
++++ b/osfmk/kern/kalloc.h
+@@ -1658,11 +1658,22 @@ kt_size(vm_size_t s1, vm_size_t s2, vm_size_t c2)
+  * allocations to be marked explicitly by the callers, by using the dedicated
+  * allocation API for shared data.
+  */
++#if DSX_XNU_TYPES_NOT_KEPT_APART
++/*
++ * The compiler cannot tell what is in a type and says data of each. A type that has only data goes
++ * to another heap and has no zones made for it, so with all of them there the heap of the others
++ * would have nothing to share its zones out to. Every type is taken as one that may have pointers.
++ */
++#define KALLOC_TYPE_ADJUST_FLAGS(flags, ...)                                 \
++	KALLOC_TYPE_CAST_FLAGS((flags | KT_CHANGED | KT_CHANGED2 |               \
++	(KALLOC_TYPE_VM_SIZE_CHECK(__VA_ARGS__)? KT_VM : 0)))
++#else
+ #define KALLOC_TYPE_ADJUST_FLAGS(flags, ...)                                 \
+ 	KALLOC_TYPE_CAST_FLAGS((flags | KT_CHANGED | KT_CHANGED2 |               \
+ 	(KALLOC_TYPE_CHECK(KT_SUMMARY_MASK_DATA, __VA_ARGS__)? KT_DATA_ONLY: 0) |\
+ 	(KALLOC_TYPE_CHECK(KT_SUMMARY_MASK_PTR, __VA_ARGS__)? KT_PTR_ARRAY: 0) | \
+ 	(KALLOC_TYPE_VM_SIZE_CHECK(__VA_ARGS__)? KT_VM : 0)))
++#endif
+ 
+ #define _KALLOC_TYPE_DEFINE(var, type, flags)                       \
+ 	__kalloc_no_kasan                                               \

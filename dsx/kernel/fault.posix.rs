@@ -402,7 +402,7 @@ const PAGE: u64 = 4096;
 /// thread's stack may be the page that keeps the next one apart, which nobody can read. The host's
 /// kernel reads it here, for which such a page is an error and no signal.
 #[cfg(target_os = "linux")]
-fn is_there(page: u64) -> bool {
+pub(super) fn is_there(page: u64) -> bool {
     let mut byte = 0u8;
     let to = libc::iovec {
         iov_base: (&raw mut byte).cast(),
@@ -417,7 +417,7 @@ fn is_there(page: u64) -> bool {
 }
 
 #[cfg(target_os = "macos")]
-fn is_there(page: u64) -> bool {
+pub(super) fn is_there(page: u64) -> bool {
     extern "C" {
         static mach_task_self_: u32;
         fn mach_vm_read_overwrite(task: u32, from: u64, size: u64, to: u64, read: *mut u64) -> i32;

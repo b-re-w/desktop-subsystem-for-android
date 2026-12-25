@@ -29,6 +29,7 @@ const SEGMENT_NOTE: u32 = 4;
 /// The note in which the kernel says what the start of its memory is a multiple of.
 const NOTE_NAME: &[u8] = b"DSX\0";
 const NOTE_BLOCK: u32 = 1;
+const NOTE_STACKS: u32 = 2;
 
 const DYNAMIC_END: u64 = 0;
 const DYNAMIC_RELOCATIONS: u64 = 7;
@@ -90,6 +91,8 @@ pub enum ImageError {
     Processor(Machine),
     /// The image does not say what its memory must begin at a multiple of ([`Image::block`]).
     NoBlock,
+    /// The words of the kernel's stacks are not where the host reads them.
+    Stacks(Stacks),
     /// The memory given to [`Image::place`] is smaller than [`Image::span`].
     TooSmall { needed: usize, given: usize },
 }
@@ -119,6 +122,13 @@ impl fmt::Display for ImageError {
                 "this kernel image does not say what its memory must begin at a multiple of: it \
                  was built before the kernel said so, and in memory that begins elsewhere it \
                  writes to wrong places of its disks. Build the kernel again",
+            ),
+            ImageError::Stacks(said) => write!(
+                f,
+                "this kernel image says that its stacks are {} bytes, {} after a multiple of that, \
+                 with the word for interrupts {} and the one for the processor {} below their end, \
+                 and this host reads other places",
+                said.size, said.after, said.interrupts_on, said.processor
             ),
             ImageError::TooSmall { needed, given } => write!(
                 f,
@@ -162,6 +172,37 @@ pub struct Image<'a> {
     span: u64,
     dynamic: Option<(u64, u64)>,
     block: Option<u64>,
+    stacks: Stacks,
+}
+
+/// Where the kernel's stacks are and what their last words say. The host finds the stack that a
+/// thread is on from its stack pointer alone, and reads there which of the kernel's processors
+/// the thread is and whether that one takes interrupts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stacks {
+    /// How long each is.
+    pub size: u64,
+    /// How far each begins after a multiple of its size, counted from where the memory they are
+    /// in begins. A kernel that keeps a page free below each stack has this one be a page.
+    pub after: u64,
+    /// How far below its end is the word that is not 0 while the processor takes interrupts.
+    pub interrupts_on: u64,
+    /// How far below its end is the word with the processor's number.
+    pub processor: u64,
+    /// Whether they are among the kernel's own mappings, and not in its memory as it lies.
+    pub mapped: bool,
+}
+
+impl Stacks {
+    /// Those of an image that says nothing of them: a Linux kernel's (`asm/stack.h`), which says the
+    /// same.
+    pub const LINUX: Stacks = Stacks {
+        size: 16 << 10,
+        after: 0,
+        interrupts_on: 16,
+        processor: 24,
+        mapped: false,
+    };
 }
 
 /// The image as it sits in memory after [`Image::place`].
@@ -206,6 +247,7 @@ impl<'a> Image<'a> {
         let mut segments = Vec::new();
         let mut dynamic = None;
         let mut block = None;
+        let mut stacks = Stacks::LINUX;
         let mut span = 0u64;
         for index in 0..count {
             let start = usize::try_from(table)
@@ -258,13 +300,24 @@ impl<'a> Image<'a> {
                         .zip(usize::try_from(file_size).ok())
                         .and_then(|(from, len)| file.get(from..from.checked_add(len)?))
                         .ok_or(ImageError::Truncated("notes"))?;
-                    if let Some(said) = block_in(notes) {
+                    if let Some([said]) = said_in(notes, NOTE_BLOCK) {
                         if !said.is_power_of_two() {
                             return Err(ImageError::NotAnImage(
                                 "its largest block of pages is no power of two",
                             ));
                         }
                         block = Some(said);
+                    }
+                    if let Some([size, after, interrupts_on, processor, mapped]) =
+                        said_in(notes, NOTE_STACKS)
+                    {
+                        stacks = Stacks {
+                            size,
+                            after,
+                            interrupts_on,
+                            processor,
+                            mapped: mapped != 0,
+                        };
                     }
                 }
                 _ => {}
@@ -293,6 +346,7 @@ impl<'a> Image<'a> {
             span,
             dynamic,
             block,
+            stacks,
         })
     }
 
@@ -311,6 +365,11 @@ impl<'a> Image<'a> {
     /// `None` for an image that says nothing, which must not be started.
     pub fn block(&self) -> Option<u64> {
         self.block
+    }
+
+    /// Where the kernel's stacks are, as the image says.
+    pub fn stacks(&self) -> Stacks {
+        self.stacks
     }
 
     /// The parts of the image, in the file's order.
@@ -488,9 +547,10 @@ impl<'a> Image<'a> {
     }
 }
 
-/// What the note about the largest block says, if it is among `notes`. A note is the sizes of its
-/// name and of what it says, its kind, the name, and what it says, each in whole words of 4 bytes.
-fn block_in(mut notes: &[u8]) -> Option<u64> {
+/// The `WORDS` words of the project's note of the kind `kind`, if it is among `notes`. A note is the
+/// sizes of its name and of what it says, its kind, the name, and what it says, each in whole
+/// words of 4 bytes.
+fn said_in<const WORDS: usize>(mut notes: &[u8], kind: u32) -> Option<[u64; WORDS]> {
     while let Some(head) = notes.get(..12) {
         let name_len = u32_at(head, 0) as usize;
         let said_at = 12usize.checked_add(name_len.checked_next_multiple_of(4)?)?;
@@ -498,8 +558,8 @@ fn block_in(mut notes: &[u8]) -> Option<u64> {
         let said_end = said_at.checked_add(said_len)?;
         let name = notes.get(12..12usize.checked_add(name_len)?)?;
         let said = notes.get(said_at..said_end)?;
-        if name == NOTE_NAME && u32_at(head, 8) == NOTE_BLOCK && said.len() == 8 {
-            return Some(u64_at(said, 0));
+        if name == NOTE_NAME && u32_at(head, 8) == kind && said.len() == 8 * WORDS {
+            return Some(std::array::from_fn(|word| u64_at(said, 8 * word)));
         }
         notes = notes.get(said_end.checked_next_multiple_of(4)?..)?;
     }

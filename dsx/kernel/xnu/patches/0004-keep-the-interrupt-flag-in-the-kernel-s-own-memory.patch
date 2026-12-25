@@ -1,0 +1,126 @@
+Keep the interrupt flag in the kernel's own memory
+
+diff --git a/osfmk/i386/machine_routines.c b/osfmk/i386/machine_routines.c
+index d7e433d380b5..e7e72ecee0e7 100644
+--- a/osfmk/i386/machine_routines.c
++++ b/osfmk/i386/machine_routines.c
+@@ -58,6 +58,9 @@
+ #include <architecture/i386/pio.h>
+ #include <i386/cpu_data.h>
+ #include <machine/machine_cpc.h>
++#if CONFIG_HOSTED
++#include <hosted/hosted.h>
++#endif
+ #if DEBUG
+ #define DBG(x...)       kprintf("DBG: " x)
+ #else
+@@ -362,6 +365,7 @@ ml_init_interrupt(void)
+ }
+ 
+ 
++#if !CONFIG_HOSTED      /* hosted/hosted_interrupts.c */
+ /* Get Interrupts Enabled */
+ boolean_t
+ ml_get_interrupts_enabled(void)
+@@ -399,6 +403,7 @@ ml_set_interrupts_enabled(boolean_t enable)
+ 
+ 	return istate;
+ }
++#endif /* !CONFIG_HOSTED */
+ 
+ /* Early Set Interrupts Enabled */
+ boolean_t
+@@ -865,15 +870,22 @@ ml_wait_max_cpus(void)
+ }
+ 
+ void
+-ml_panic_trap_to_debugger(__unused const char *panic_format_str,
+-    __unused va_list *panic_args,
++ml_panic_trap_to_debugger(const char *panic_format_str,
++    va_list *panic_args,
+     __unused unsigned int reason,
+     __unused void *ctx,
+     __unused uint64_t panic_options_mask,
+     __unused unsigned long panic_caller,
+     __unused const char *panic_initiator)
+ {
++#if CONFIG_HOSTED
++	/* What follows in the caller stops the machine with traps and interrupts between processors. */
++	hosted_panic(panic_format_str, panic_args);
++#else
++	(void)panic_format_str;
++	(void)panic_args;
+ 	return;
++#endif
+ }
+ 
+ static uint64_t
+@@ -1251,6 +1263,7 @@ cpu_kcov_data(int cpuid)
+ }
+ #endif /* CONFIG_KCOV */
+ 
++#if !CONFIG_HOSTED      /* hosted/hosted_interrupts.c */
+ void
+ kernel_preempt_check(void)
+ {
+@@ -1276,6 +1289,7 @@ kernel_preempt_check(void)
+ 		}
+ 	}
+ }
++#endif /* !CONFIG_HOSTED */
+ 
+ boolean_t
+ machine_timeout_suspended(void)
+diff --git a/osfmk/i386/pal_native.h b/osfmk/i386/pal_native.h
+index bb9f29b1fe5a..7bb4ced9129d 100644
+--- a/osfmk/i386/pal_native.h
++++ b/osfmk/i386/pal_native.h
+@@ -37,6 +37,22 @@
+ 
+ #define pal_is_usable_memory(b, t)      (TRUE)
+ 
++#if CONFIG_HOSTED
++/* The host's interrupt flag and its processor are not the kernel's: hosted/hosted_interrupts.c */
++extern void hosted_wait(void);
++extern void hosted_stop(void) __attribute__((noreturn));
++extern boolean_t ml_set_interrupts_enabled(boolean_t enable);
++
++#define pal_hlt()                       hosted_wait()
++#define pal_sti()                       ((void)ml_set_interrupts_enabled(TRUE))
++#define pal_cli()                       ((void)ml_set_interrupts_enabled(FALSE))
++
++static inline void
++pal_stop_cpu(__unused boolean_t cli)
++{
++	hosted_stop();
++}
++#else
+ #define pal_hlt()                       __asm__ volatile ("sti; hlt")
+ #define pal_sti()                       __asm__ volatile ("sti")
+ #define pal_cli()                       __asm__ volatile ("cli")
+@@ -49,6 +65,7 @@ pal_stop_cpu(boolean_t cli)
+ 	}
+ 	__asm__ volatile ( "wbinvd; hlt");
+ }
++#endif
+ 
+ #define pal_register_cache_state(t, v)
+ 
+diff --git a/pexpert/i386/pe_kprintf.c b/pexpert/i386/pe_kprintf.c
+index 199df04ead5d..37e7ae9a7316 100644
+--- a/pexpert/i386/pe_kprintf.c
++++ b/pexpert/i386/pe_kprintf.c
+@@ -133,10 +133,13 @@ kprintf(const char *fmt, ...)
+ 
+ 	if (!disable_serial_output) {
+ 		boolean_t early = FALSE;
++#if !CONFIG_HOSTED
++		/* A hosted kernel has its processor's data from its first instruction. */
+ 		uint64_t gsbase = rdmsr64(MSR_IA32_GS_BASE);
+ 		if (gsbase == EARLY_GSBASE_MAGIC || gsbase == 0) {
+ 			early = TRUE;
+ 		}
++#endif
+ 		/* If PE_kputc has not yet been initialized, don't
+ 		 * take any locks, just dump to serial */
+ 		if (!PE_kputc || early) {

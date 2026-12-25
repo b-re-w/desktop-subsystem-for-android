@@ -31,7 +31,8 @@ path = "bin/kernel.rs"
 # process says what its start was made of, and each of its threads (Windows) where its time
 # went. Asked for its memory, the kernel's process also says where the time of every guest thread
 # went since it was asked before (spent_since.rs), and once nobody looks at the guest which places in
-# its code hold its heap (Windows, heap_sites.mingw.rs). Never in a build that ships: the lines of one boot fill its console's log.
+# its code hold its heap (Windows, heap_sites.mingw.rs), and says at the kernel's halt what the host
+# holds for it. Never in a build that ships: the lines of one boot fill its console's log.
 settle-dump = ["dsx-kernel/counts", "dsx-syscall/counts"]
 # Linux only, for a kernel made to be tested on a computer without a hardware video decoder: the
 # guest is offered one whose every picture is colour bars, so the way of a decoded picture
