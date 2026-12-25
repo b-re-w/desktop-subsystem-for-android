@@ -5,13 +5,18 @@
 //! The kernel's memory is the pool, of which this process has the pieces it was given. A thread that
 //! reaches for another asks for it ([`Next::Piece`]). For everything else its registers go into
 //! the kernel's memory, and the kernel's process goes on with them ([`Next::Outside`]).
+//!
+//! A write to a page that the process does not have goes to the kernel's code in the compartment too.
+//! What that finds is a new page as a rule: it queues the change for the process, and the thread that
+//! touched the page takes it from the host itself, with nobody woken.
 
+use super::spent::{self, Touch};
 use super::{Failure, Process};
 use dsx_memory::{Pool, VIEW};
 use dsx_syscall::channel::LEFT_WORDS;
 use dsx_syscall::door::{Door, OUTSIDE};
 use dsx_syscall::inside::Kernel;
-use dsx_syscall::{Compartment, Exit, SyscallTrap, Thread};
+use dsx_syscall::{Channel, Compartment, Exit, SyscallTrap, Thread};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 /// The words of the kernel's registers are this many bytes behind the one that says where the
@@ -99,10 +104,38 @@ impl Inside {
     pub(super) fn left(
         &mut self,
         process: &Process,
-        thread: &Thread,
+        channel: &Channel,
+        thread: &mut Thread,
         exit: Exit,
     ) -> Result<Next, Failure> {
         match exit {
+            Exit::Memory {
+                address,
+                write,
+                execute,
+            } if self.door.is_some() => {
+                // The kernel's code queues what a call or a touch of any thread changed, and goes on
+                // without waiting until the process has it.
+                if !process.caught_up() {
+                    spent::touched(channel, Touch::Given);
+                    process.apply()?.tell(channel);
+                    return Ok(Next::RunsOn);
+                }
+                // All others end with what only the kernel's process has the host do: the pages of
+                // files, those that are shared, and the one page of zeros. So does one of a page that
+                // the host had no memory for.
+                let there = write && !execute && !process.refused.load(Ordering::Acquire);
+                if there && thread.touches(address, write, execute)? {
+                    spent::touched(channel, Touch::Heard);
+                    return Ok(Next::RunsOn);
+                }
+                Ok(Next::Left(exit))
+            }
+            Exit::Touched => {
+                spent::touched(channel, Touch::There);
+                process.apply()?.tell(channel);
+                Ok(Next::RunsOn)
+            }
             Exit::KernelMemory { from } => {
                 // Also when it is attached: another thread may have got it meanwhile. The kernel says
                 // no to a thread that asks for the same again, which goes nowhere with it.

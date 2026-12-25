@@ -187,6 +187,15 @@ const NO_EXECUTE: u64 = 1 << 63;
 const ADDRESS: u64 = 0x000F_FFFF_FFFF_F000;
 
 const SELECTOR_RING0_CODE: u16 = 0x08;
+/// What `syscall` gives ring 0: its code of 64 bits, and the data segment behind it.
+pub(crate) const RING0_CODE: Segment = Segment {
+    selector: SELECTOR_RING0_CODE,
+    attributes: 0xA09B,
+};
+pub(crate) const RING0_DATA: Segment = Segment {
+    selector: SELECTOR_RING0_CODE + 8,
+    attributes: 0xC093,
+};
 pub(crate) const SELECTOR_USER_DATA: u16 = 0x1B;
 pub(crate) const SELECTOR_USER_CODE: u16 = 0x23;
 
@@ -343,7 +352,7 @@ pub(crate) enum Left {
         at: u64,
         /// Whether the code was in ring 0.
         ring0: bool,
-        instruction: [u8; 2],
+        instruction: [u8; 3],
         code: u32,
         address: u64,
     },

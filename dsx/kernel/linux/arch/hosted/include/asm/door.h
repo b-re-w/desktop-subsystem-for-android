@@ -54,6 +54,8 @@ struct pt_regs;
 
 /* A call of the current task's thread (kernel/guest.c), with `regs` as the thread's. */
 void hosted_guest_syscall(struct pt_regs *regs);
+/* Its touch of `address`, which `detail` says as HOSTED_LEFT_MEMORY does (kernel/guest.c). */
+void hosted_guest_memory(struct pt_regs *regs, unsigned long address, unsigned long detail);
 
 #ifdef CONFIG_HOSTED_X86_64
 /* As the kernel begins: it reads a copy of the host's table where a compartment has none. */
@@ -70,6 +72,7 @@ bool hosted_went_outside(unsigned long irqs_on);
 void hosted_go_outside(void);
 /* The kernel's side of kernel/inside_x86_64.S. */
 struct hosted_door *hosted_inside_work(struct pt_regs *at);
+struct hosted_door *hosted_inside_touch(struct pt_regs *at, unsigned long code, unsigned long address);
 #else
 static inline void hosted_inside_begins(const struct hosted_host *host) { }
 static inline void hosted_door_open(void) { }

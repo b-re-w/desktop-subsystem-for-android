@@ -105,6 +105,10 @@ pub enum Exit {
     /// The processor raised an exception in the kernel's code. The registers it had are
     /// [`Thread::kernel_registers`].
     KernelFault { vector: u8, code: u32, address: u64 },
+    /// The kernel's code in the compartment is done with a touch ([`Thread::touches`]). The thread
+    /// is at its own code again, and what the kernel wants changed in the process's memory for that
+    /// is to be there before it is run.
+    Touched,
     /// The compartment cannot run any further, for a reason the host's hypervisor gives as its
     /// own code: the processor's state is not one it can run, or the code did something a
     /// compartment has no answer to.
@@ -477,6 +481,8 @@ impl Compartment {
             stop_owed: false,
             debug_status: 0,
             slot: None,
+            #[cfg(feature = "counts")]
+            repeats: Default::default(),
         };
         thread.begin(entry, stack)?;
         Ok(thread)
@@ -531,9 +537,48 @@ pub struct Thread<'a> {
     // Its slot, once its calls go to the kernel's code in the compartment. The page it is in lives
     // as long as the compartment, and code in the compartment writes to it too.
     slot: Option<*mut Slot>,
+    // What the instruction of its last touch repeats: see [`Thread::left_to_repeat`].
+    #[cfg(feature = "counts")]
+    repeats: std::cell::Cell<Option<Repeats>>,
+}
+
+/// What a `rep stos` or a `rep movs` does each time.
+#[cfg(feature = "counts")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Repeats {
+    copies: bool,
+    bytes: u64,
+}
+
+/// What the instruction with these first bytes repeats. One of 2 bytes each time, which has another
+/// prefix first, counts as none: nobody fills memory with it.
+#[cfg(feature = "counts")]
+fn repeats(instruction: [u8; 3]) -> Option<Repeats> {
+    let (bytes, what) = match instruction {
+        [0xF3, what @ (0xAA | 0xA4), _] => (1, what),
+        [0xF3, what @ (0xAB | 0xA5), _] => (4, what),
+        [0xF3, 0x48..=0x4F, what @ (0xAB | 0xA5)] => (8, what),
+        [0xF3, 0x40..=0x4F, what @ (0xAA | 0xA4)] => (1, what),
+        _ => return None,
+    };
+    Some(Repeats {
+        copies: what < 0xAA,
+        bytes,
+    })
 }
 
 impl Thread<'_> {
+    /// After [`Exit::Memory`]: how many bytes the instruction that touched is still to write, and
+    /// whether it copies them, where it is one that repeats.
+    #[cfg(feature = "counts")]
+    pub fn left_to_repeat(&self) -> Result<Option<(bool, u64)>, Error> {
+        let Some(it) = self.repeats.take() else {
+            return Ok(None);
+        };
+        let times = self.get(&[Reg::Rcx])?[0];
+        Ok(Some((it.copies, times.saturating_mul(it.bytes))))
+    }
+
     /// The host's part of the thread, for this package's own tests of a hypervisor.
     #[cfg(test)]
     pub(crate) fn host(&self) -> &HostThread<'_> {
@@ -641,6 +686,14 @@ impl Thread<'_> {
         if registers[x86_64::FRAME_RIP] >= x86_64::RING0_BASE {
             return Ok(None);
         }
+        if let Some(slot) = self.slot {
+            // What it was at is the kernel's process's from here on, a touch too.
+            // SAFETY: the slot is there as long as the compartment, and the code does not run.
+            unsafe {
+                let asked = &raw mut (*slot).asked;
+                asked.write_volatile(asked.read_volatile() & !door::ASKED_TOUCH);
+            }
+        }
         words[..registers.len()].copy_from_slice(&registers);
         (words[18], words[19]) = (address, code.into());
         words[20..].copy_from_slice(&self.own_bases()?);
@@ -664,17 +717,21 @@ impl Thread<'_> {
         // while this looks.
         let asked = unsafe { &raw mut (*slot).asked };
         // SAFETY: as above.
-        let took_stop = || unsafe {
-            let was = asked.read_volatile() != 0;
+        let took = || unsafe {
+            let was = asked.read_volatile();
             asked.write_volatile(0);
             was
         };
+        let took_stop = || took() & door::ASKED_STOP != 0;
         loop {
             match self.run_code()? {
                 Left::Halted { at } if at == way.left => {
                     self.finish_leaving(slot)?;
-                    if took_stop() {
-                        return Ok(Exit::Stopped);
+                    // A stop has the kernel's process look at everything, also at the touch.
+                    match took() {
+                        0 => {}
+                        door::ASKED_TOUCH => return Ok(Exit::Touched),
+                        _ => return Ok(Exit::Stopped),
                     }
                 }
                 Left::Halted { at } if at == way.gone => {
@@ -706,7 +763,7 @@ impl Thread<'_> {
                         return Ok(Exit::KernelStopped);
                     }
                     // SAFETY: as above.
-                    unsafe { asked.write_volatile(1) };
+                    unsafe { asked.write_volatile(asked.read_volatile() | door::ASKED_STOP) };
                     if way.is_leaving(at) {
                         // It may be past where it looks for that.
                         // SAFETY: as above.
@@ -745,6 +802,38 @@ impl Thread<'_> {
                 left => return self.told(left),
             }
         }
+    }
+
+    /// The thread left its own code for [`Exit::Memory`] and goes on in the kernel's code in the
+    /// compartment, which hears of the touch as the function of its [`Door`] says. Its next run is
+    /// that code's. False, with nothing changed, for a thread whose calls do not go there.
+    ///
+    /// The run ends with [`Exit::Touched`] once the kernel's code is done with it there.
+    pub fn touches(&mut self, address: u64, write: bool, execute: bool) -> Result<bool, Error> {
+        const WROTE: u64 = 1 << 1;
+        const OWN_CODE: u64 = 1 << 2;
+        const RAN: u64 = 1 << 4;
+        let Some(slot) = self.slot else {
+            return Ok(false);
+        };
+        let was = self.get(&[Reg::Rip, Reg::Rflags, Reg::Rsp])?;
+        let code = OWN_CODE | if write { WROTE } else { 0 } | if execute { RAN } else { 0 };
+        // SAFETY: the slot is there as long as the compartment, and the thread's code does not run.
+        unsafe {
+            (&raw mut (*slot).ip).write_volatile(was[0]);
+            (&raw mut (*slot).flags).write_volatile(was[1]);
+            (&raw mut (*slot).sp).write_volatile(was[2]);
+            (&raw mut (*slot).address).write_volatile(address);
+            (&raw mut (*slot).code).write_volatile(code);
+            (&raw mut (*slot).asked).write_volatile(door::ASKED_TOUCH);
+        }
+        self.set(&[
+            (Reg::Rip, Value::Word(Doorway::get().touch)),
+            (Reg::Rflags, Value::Word(door::FLAGS_FIXED)),
+            (Reg::Cs, Value::Segment(x86_64::RING0_CODE)),
+            (Reg::Ss, Value::Segment(x86_64::RING0_DATA)),
+        ])?;
+        Ok(true)
     }
 
     /// Takes the thread back to its own code as the way out of the kernel's left it in its slot.
@@ -826,7 +915,7 @@ impl Thread<'_> {
                 instruction,
                 ..
             } if self.trap == SyscallTrap::Undefined
-                && instruction == x86_64::SYSCALL_INSTRUCTION =>
+                && instruction[..2] == x86_64::SYSCALL_INSTRUCTION =>
             {
                 // The processor did not take the instruction, so the host does what it would
                 // have done to the registers the kernel reads and steps over it. The resume
@@ -847,12 +936,18 @@ impl Thread<'_> {
                 vector: 14,
                 code,
                 address,
+                #[cfg(feature = "counts")]
+                instruction,
                 ..
-            } => Ok(Exit::Memory {
-                address,
-                write: code & 0x2 != 0,
-                execute: code & 0x10 != 0,
-            }),
+            } => {
+                #[cfg(feature = "counts")]
+                self.repeats.set(repeats(instruction));
+                Ok(Exit::Memory {
+                    address,
+                    write: code & 0x2 != 0,
+                    execute: code & 0x10 != 0,
+                })
+            }
             // The hypervisor leaves the thread at a breakpoint's instruction, where running it
             // again would only meet it again. The processor puts a handler behind it.
             Left::Exception {

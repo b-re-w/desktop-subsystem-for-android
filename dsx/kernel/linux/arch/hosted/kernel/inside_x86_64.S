@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0 */
 /*
- * Where a program's system call enters the kernel's code in its compartment, and where the kernel's
+ * Where a program's system call, or its touch of memory it does not have, enters the kernel's code in its compartment, and where the kernel's
  * process goes on with one that left it (door_x86_64.c).
  */
 
@@ -11,23 +11,30 @@
 	.text
 
 /*
- * void hosted_inside(struct pt_regs *regs)
+ * void hosted_inside(struct pt_regs *regs, unsigned long code, unsigned long address)
  *
- * Called in the compartment, on the task's stack. It returns there, or, when the kernel's process
+ * Called in the compartment, on the task's stack, for a call when `code` is 0. Otherwise the program
+ * touched `address`, and `code` is the processor's error code of that. It returns there, or, when the kernel's process
  * took the call over meanwhile, to whoever called hosted_take_over(): the code is the same, and only
  * its last instructions tell the two apart. Between hosted_inside_tail and its end the call is over
  * and nothing is taken over any more.
  */
 SYM_FUNC_START(hosted_inside)
 	subq	$8, %rsp
+	testq	%rsi, %rsi
+	jne	2f
 	call	hosted_inside_work
+1:
 	addq	$8, %rsp
 SYM_INNER_LABEL(hosted_inside_tail, SYM_L_GLOBAL)
 	cmpl	$0, HOSTED_DOOR_TAKEN(%rax)
-	jne	1f
+	jne	3f
 	ret
 SYM_INNER_LABEL(hosted_inside_tail_end, SYM_L_GLOBAL)
-1:
+2:
+	call	hosted_inside_touch
+	jmp	1b
+3:
 	movq	HOSTED_DOOR_BACK(%rax), %rsp
 	popq	%r15
 	popq	%r14

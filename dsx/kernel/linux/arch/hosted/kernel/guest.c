@@ -247,15 +247,15 @@ static void guest_signals(struct pt_regs *regs)
 	restore_saved_sigmask();
 }
 
-static void guest_memory(struct pt_regs *regs, const struct hosted_left *left)
+void hosted_guest_memory(struct pt_regs *regs, unsigned long touched, unsigned long detail)
 {
-	void __user *address = (void __user *)left->address;
+	void __user *address = (void __user *)touched;
 	struct thread_struct *thread = &current->thread;
-	unsigned int access = left->detail & ~HOSTED_ACCESS_REFUSED;
+	unsigned int access = detail & ~HOSTED_ACCESS_REFUSED;
 	int error = -EFAULT;
 
 	/* The page may be mapped already, and the fault below then has the host attach it again. */
-	if (left->detail & HOSTED_ACCESS_REFUSED) {
+	if (detail & HOSTED_ACCESS_REFUSED) {
 		struct hosted_refusal refusal = {};
 
 		while (hosted_room(SZ_64K) != HOSTED_ROOM_THERE)
@@ -263,8 +263,8 @@ static void guest_memory(struct pt_regs *regs, const struct hosted_left *left)
 				return;
 	}
 	/* Outside the addresses a process has, there is nothing the kernel could bring. */
-	if (left->address >= hosted_user_start && left->address < hosted_user_end)
-		error = hosted_user_fault(left->address, access, true);
+	if (touched >= hosted_user_start && touched < hosted_user_end)
+		error = hosted_user_fault(touched, access, true);
 	if (!error)
 		return;
 	/*
@@ -272,24 +272,24 @@ static void guest_memory(struct pt_regs *regs, const struct hosted_left *left)
 	 * that found its page is none, for the handler of a later signal and for the probes, which
 	 * tell by this whether an instruction they moved had an exception of its own.
 	 */
-	hosted_note_memory_fault(thread, left->address, access, error == -EACCES);
+	hosted_note_memory_fault(thread, touched, access, error == -EACCES);
 	switch (error) {
 	case -ENOMEM:
 		pagefault_out_of_memory();
 		return;
 	case -EACCES:
 		hosted_regs_whole(current);
-		say_unhandled(regs, SIGSEGV, left->address);
+		say_unhandled(regs, SIGSEGV, touched);
 		force_sig_fault(SIGSEGV, SEGV_ACCERR, address);
 		return;
 	case -EIO:
 		hosted_regs_whole(current);
-		say_unhandled(regs, SIGBUS, left->address);
+		say_unhandled(regs, SIGBUS, touched);
 		force_sig_fault(SIGBUS, BUS_ADRERR, address);
 		return;
 	default:
 		hosted_regs_whole(current);
-		say_unhandled(regs, SIGSEGV, left->address);
+		say_unhandled(regs, SIGSEGV, touched);
 		force_sig_fault(SIGSEGV, SEGV_MAPERR, address);
 	}
 }
@@ -701,7 +701,7 @@ run:
 			break;
 		case HOSTED_LEFT_MEMORY:
 			hosted_spent_begins(&began, HOSTED_SPENT_MEMORY);
-			guest_memory(regs, &left);
+			hosted_guest_memory(regs, left.address, left.detail);
 			hosted_spent_ends(&began);
 			break;
 		case HOSTED_LEFT_FAULT:

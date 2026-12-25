@@ -138,8 +138,21 @@ pub enum Work {
     Forgot,
     Forgetting,
     Canceled,
+    /// The touches of memory that the kernel's code in the compartment heard of there, those of
+    /// them it was done with there, and the touches of what another thread had the kernel give the
+    /// process already, which only applied that. Each of the first costs two ways out of the
+    /// compartment, and one more where it is not done there.
+    Touched,
+    TouchedThere,
+    TouchedGiven,
+    /// The touches by an instruction that fills or copies memory, and how many bytes each was
+    /// still to write.
+    Filler,
+    FillerLeft,
+    Copier,
+    CopierLeft,
 }
-const WORKS: usize = 49;
+const WORKS: usize = 56;
 
 #[repr(C)]
 struct Number {

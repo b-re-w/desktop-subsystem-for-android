@@ -539,6 +539,26 @@ impl std::fmt::Display for Told<'_> {
                 count(Work::OwnedNear)
             )?;
         }
+        if count(Work::Touched) + count(Work::TouchedGiven) != 0 {
+            write!(
+                to,
+                ", touches heard in the compartment {}, {} of them done there, and {} of what was \
+                 given already",
+                count(Work::Touched),
+                count(Work::TouchedThere),
+                count(Work::TouchedGiven)
+            )?;
+        }
+        if count(Work::Filler) + count(Work::Copier) != 0 {
+            write!(
+                to,
+                ", touches by rep stos {} with {} KiB left, by rep movs {} with {} KiB left",
+                count(Work::Filler),
+                count(Work::FillerLeft) >> 10,
+                count(Work::Copier),
+                count(Work::CopierLeft) >> 10
+            )?;
+        }
         if count(Work::NamedIdle) + count(Work::LetGo) != 0 {
             let (named, let_go) = (count(Work::NamedIdle), count(Work::LetGo));
             write!(to, ", named {named} pieces idle and let go of {let_go}")?;

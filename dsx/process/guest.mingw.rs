@@ -1028,7 +1028,8 @@ fn thread(
             next = match next {
                 Next::RunsOn => {
                     let exit = thread.run()?;
-                    inside.left(process, thread, exit)?
+                    spent::repeated(&channel, thread, &exit);
+                    inside.left(process, &channel, thread, exit)?
                 }
                 Next::Left(exit) => break process.told(registers::request(thread, exit)?),
                 Next::Piece(from) => break Request::Piece { from },

@@ -4,7 +4,7 @@
 //! reads no clock for it and says nothing.
 
 use dsx_memory::{Access, Attach, Memory, Step};
-use dsx_syscall::{Channel, Compartment, Request, Thread};
+use dsx_syscall::{Channel, Compartment, Exit, Request, Thread};
 use std::cell::{Cell, RefCell};
 use std::io::Write;
 use std::time::{Duration, Instant};
@@ -214,6 +214,53 @@ pub fn ran(_channel: &Channel, _thread: &Thread<'_>, _from: Option<Instant>) {
         _channel.did(Work::Runs, 1);
         _channel.did(Work::Ran, since(_from).as_nanos() as u64);
         _channel.did(Work::LeftForHost, _thread.left_for_host());
+    }
+}
+
+/// Which way a touch of memory went that the process does not have.
+// None goes to the kernel's code on a processor for which that is not written.
+#[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+pub enum Touch {
+    /// The kernel's code in the compartment hears of it.
+    Heard,
+    /// It is done with it there.
+    There,
+    /// What was queued for the process already may be all there is to it.
+    Given,
+}
+
+/// Counts for the thread of `channel` what comes of a touch, in a build that counts.
+#[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+pub fn touched(_channel: &Channel, _way: Touch) {
+    #[cfg(feature = "settle-dump")]
+    {
+        use dsx_syscall::channel::counts::Work;
+        let work = match _way {
+            Touch::Heard => Work::Touched,
+            Touch::There => Work::TouchedThere,
+            Touch::Given => Work::TouchedGiven,
+        };
+        _channel.did(work, 1);
+    }
+}
+
+/// Counts for the thread of `channel` which instruction touched memory, where `exit` says that one
+/// did and it is one that repeats, in a build that counts.
+pub fn repeated(_channel: &Channel, _thread: &Thread<'_>, _exit: &Exit) {
+    #[cfg(all(feature = "settle-dump", target_arch = "x86_64"))]
+    {
+        use dsx_syscall::channel::counts::Work;
+        if !matches!(_exit, Exit::Memory { write: true, .. }) {
+            return;
+        }
+        if let Ok(Some((copies, left))) = _thread.left_to_repeat() {
+            let (work, bytes) = match copies {
+                false => (Work::Filler, Work::FillerLeft),
+                true => (Work::Copier, Work::CopierLeft),
+            };
+            _channel.did(work, 1);
+            _channel.did(bytes, left);
+        }
     }
 }
 
