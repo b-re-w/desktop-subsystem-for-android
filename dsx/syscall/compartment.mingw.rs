@@ -1552,8 +1552,12 @@ mod tests {
             eprintln!("skipped: this processor has too few addresses");
             return;
         };
-        // SAFETY: the memory outlives the thread's last run.
-        unsafe { compartment.attach_kernel(0, base, len as usize) }.unwrap();
+        for from in (0..len).step_by(PIECE as usize) {
+            // Each by itself: code is attached for reading alone.
+            // SAFETY: the memory outlives the thread's last run.
+            unsafe { compartment.attach_kernel(from, base.add(from as usize), PIECE as usize) }
+                .unwrap();
+        }
         let data = kernel.base + 2 * PIECE;
         let mut thread = compartment.thread(0x40_0000, 0x60_0000).unwrap();
         thread
