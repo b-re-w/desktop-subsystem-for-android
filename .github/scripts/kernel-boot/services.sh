@@ -29,7 +29,7 @@ answers() {
 }
 
 there netstats netpolicy pac_proxy connectivity connectivity_native ipsec servicediscovery \
-    vpn_management vcn_management audio
+    vpn_management vcn_management audio safety_center app_search
 with android.hardware.wifi wifi
 with android.hardware.wifi wifiscanner
 with android.hardware.wifi.rtt wifirtt
@@ -37,6 +37,10 @@ with android.hardware.wifi.aware wifiaware
 with android.hardware.wifi.direct wifip2p
 with android.hardware.ethernet ethernet
 with android.hardware.thread_network thread_network
+# Health Connect has no service on a device that says it is a PC.
+if ! pm has-feature android.hardware.type.pc > /dev/null; then
+    there healthconnect
+fi
 for service in netstats netpolicy connectivity audio; do answers "$service"; done
 if pm has-feature android.hardware.wifi > /dev/null; then answers wifi; fi
 exit $missing
