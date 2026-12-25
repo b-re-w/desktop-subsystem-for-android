@@ -17,6 +17,8 @@ mod host;
 #[cfg(target_os = "linux")]
 #[path = "networks.linux.rs"]
 mod host;
+#[cfg(target_os = "linux")]
+pub use host::wireless;
 #[cfg(target_os = "macos")]
 #[path = "networks.macos.rs"]
 mod host;

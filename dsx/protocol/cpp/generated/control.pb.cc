@@ -925,6 +925,7 @@ PROTOBUF_CONSTEXPR HostConnection::HostConnection(
     ::_pbi::ConstantInitialized): _impl_{
     /*decltype(_impl_.addresses_)*/{}
   , /*decltype(_impl_.ssid_)*/{&::_pbi::fixed_address_empty_string, ::_pbi::ConstantInitialized{}}
+  , /*decltype(_impl_.bssid_)*/{&::_pbi::fixed_address_empty_string, ::_pbi::ConstantInitialized{}}
   , /*decltype(_impl_.carrier_)*/0
   , /*decltype(_impl_.bars_)*/0u
   , /*decltype(_impl_.metered_)*/false
@@ -932,6 +933,10 @@ PROTOBUF_CONSTEXPR HostConnection::HostConnection(
   , /*decltype(_impl_.signal_known_)*/false
   , /*decltype(_impl_.proxied_)*/false
   , /*decltype(_impl_.mtu_)*/0u
+  , /*decltype(_impl_.rssi_dbm_)*/0
+  , /*decltype(_impl_.frequency_mhz_)*/0u
+  , /*decltype(_impl_.tx_mbps_)*/0u
+  , /*decltype(_impl_.rx_mbps_)*/0u
   , /*decltype(_impl_._cached_size_)*/{}} {}
 struct HostConnectionDefaultTypeInternal {
   PROTOBUF_CONSTEXPR HostConnectionDefaultTypeInternal()
@@ -24190,6 +24195,7 @@ HostConnection::HostConnection(const HostConnection& from)
   new (&_impl_) Impl_{
       decltype(_impl_.addresses_){from._impl_.addresses_}
     , decltype(_impl_.ssid_){}
+    , decltype(_impl_.bssid_){}
     , decltype(_impl_.carrier_){}
     , decltype(_impl_.bars_){}
     , decltype(_impl_.metered_){}
@@ -24197,6 +24203,10 @@ HostConnection::HostConnection(const HostConnection& from)
     , decltype(_impl_.signal_known_){}
     , decltype(_impl_.proxied_){}
     , decltype(_impl_.mtu_){}
+    , decltype(_impl_.rssi_dbm_){}
+    , decltype(_impl_.frequency_mhz_){}
+    , decltype(_impl_.tx_mbps_){}
+    , decltype(_impl_.rx_mbps_){}
     , /*decltype(_impl_._cached_size_)*/{}};
 
   _internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
@@ -24208,9 +24218,17 @@ HostConnection::HostConnection(const HostConnection& from)
     _this->_impl_.ssid_.Set(from._internal_ssid(), 
       _this->GetArenaForAllocation());
   }
+  _impl_.bssid_.InitDefault();
+  #ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
+    _impl_.bssid_.Set("", GetArenaForAllocation());
+  #endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
+  if (!from._internal_bssid().empty()) {
+    _this->_impl_.bssid_.Set(from._internal_bssid(), 
+      _this->GetArenaForAllocation());
+  }
   ::memcpy(&_impl_.carrier_, &from._impl_.carrier_,
-    static_cast<size_t>(reinterpret_cast<char*>(&_impl_.mtu_) -
-    reinterpret_cast<char*>(&_impl_.carrier_)) + sizeof(_impl_.mtu_));
+    static_cast<size_t>(reinterpret_cast<char*>(&_impl_.rx_mbps_) -
+    reinterpret_cast<char*>(&_impl_.carrier_)) + sizeof(_impl_.rx_mbps_));
   // @@protoc_insertion_point(copy_constructor:dsa.control.v1.HostConnection)
 }
 
@@ -24221,6 +24239,7 @@ inline void HostConnection::SharedCtor(
   new (&_impl_) Impl_{
       decltype(_impl_.addresses_){arena}
     , decltype(_impl_.ssid_){}
+    , decltype(_impl_.bssid_){}
     , decltype(_impl_.carrier_){0}
     , decltype(_impl_.bars_){0u}
     , decltype(_impl_.metered_){false}
@@ -24228,11 +24247,19 @@ inline void HostConnection::SharedCtor(
     , decltype(_impl_.signal_known_){false}
     , decltype(_impl_.proxied_){false}
     , decltype(_impl_.mtu_){0u}
+    , decltype(_impl_.rssi_dbm_){0}
+    , decltype(_impl_.frequency_mhz_){0u}
+    , decltype(_impl_.tx_mbps_){0u}
+    , decltype(_impl_.rx_mbps_){0u}
     , /*decltype(_impl_._cached_size_)*/{}
   };
   _impl_.ssid_.InitDefault();
   #ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
     _impl_.ssid_.Set("", GetArenaForAllocation());
+  #endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
+  _impl_.bssid_.InitDefault();
+  #ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
+    _impl_.bssid_.Set("", GetArenaForAllocation());
   #endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
 }
 
@@ -24249,6 +24276,7 @@ inline void HostConnection::SharedDtor() {
   GOOGLE_DCHECK(GetArenaForAllocation() == nullptr);
   _impl_.addresses_.~RepeatedPtrField();
   _impl_.ssid_.Destroy();
+  _impl_.bssid_.Destroy();
 }
 
 void HostConnection::SetCachedSize(int size) const {
@@ -24263,9 +24291,10 @@ void HostConnection::Clear() {
 
   _impl_.addresses_.Clear();
   _impl_.ssid_.ClearToEmpty();
+  _impl_.bssid_.ClearToEmpty();
   ::memset(&_impl_.carrier_, 0, static_cast<size_t>(
-      reinterpret_cast<char*>(&_impl_.mtu_) -
-      reinterpret_cast<char*>(&_impl_.carrier_)) + sizeof(_impl_.mtu_));
+      reinterpret_cast<char*>(&_impl_.rx_mbps_) -
+      reinterpret_cast<char*>(&_impl_.carrier_)) + sizeof(_impl_.rx_mbps_));
   _internal_metadata_.Clear<std::string>();
 }
 
@@ -24351,6 +24380,48 @@ const char* HostConnection::_InternalParse(const char* ptr, ::_pbi::ParseContext
       case 9:
         if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 72)) {
           _impl_.proxied_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint64(&ptr);
+          CHK_(ptr);
+        } else
+          goto handle_unusual;
+        continue;
+      // string bssid = 10;
+      case 10:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 82)) {
+          auto str = _internal_mutable_bssid();
+          ptr = ::_pbi::InlineGreedyStringParser(str, ptr, ctx);
+          CHK_(ptr);
+          CHK_(::_pbi::VerifyUTF8(str, nullptr));
+        } else
+          goto handle_unusual;
+        continue;
+      // sint32 rssi_dbm = 11;
+      case 11:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 88)) {
+          _impl_.rssi_dbm_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarintZigZag32(&ptr);
+          CHK_(ptr);
+        } else
+          goto handle_unusual;
+        continue;
+      // uint32 frequency_mhz = 12;
+      case 12:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 96)) {
+          _impl_.frequency_mhz_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr);
+          CHK_(ptr);
+        } else
+          goto handle_unusual;
+        continue;
+      // uint32 tx_mbps = 13;
+      case 13:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 104)) {
+          _impl_.tx_mbps_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr);
+          CHK_(ptr);
+        } else
+          goto handle_unusual;
+        continue;
+      // uint32 rx_mbps = 14;
+      case 14:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 112)) {
+          _impl_.rx_mbps_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr);
           CHK_(ptr);
         } else
           goto handle_unusual;
@@ -24445,6 +24516,40 @@ uint8_t* HostConnection::_InternalSerialize(
     target = ::_pbi::WireFormatLite::WriteBoolToArray(9, this->_internal_proxied(), target);
   }
 
+  // string bssid = 10;
+  if (!this->_internal_bssid().empty()) {
+    ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::VerifyUtf8String(
+      this->_internal_bssid().data(), static_cast<int>(this->_internal_bssid().length()),
+      ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::SERIALIZE,
+      "dsa.control.v1.HostConnection.bssid");
+    target = stream->WriteStringMaybeAliased(
+        10, this->_internal_bssid(), target);
+  }
+
+  // sint32 rssi_dbm = 11;
+  if (this->_internal_rssi_dbm() != 0) {
+    target = stream->EnsureSpace(target);
+    target = ::_pbi::WireFormatLite::WriteSInt32ToArray(11, this->_internal_rssi_dbm(), target);
+  }
+
+  // uint32 frequency_mhz = 12;
+  if (this->_internal_frequency_mhz() != 0) {
+    target = stream->EnsureSpace(target);
+    target = ::_pbi::WireFormatLite::WriteUInt32ToArray(12, this->_internal_frequency_mhz(), target);
+  }
+
+  // uint32 tx_mbps = 13;
+  if (this->_internal_tx_mbps() != 0) {
+    target = stream->EnsureSpace(target);
+    target = ::_pbi::WireFormatLite::WriteUInt32ToArray(13, this->_internal_tx_mbps(), target);
+  }
+
+  // uint32 rx_mbps = 14;
+  if (this->_internal_rx_mbps() != 0) {
+    target = stream->EnsureSpace(target);
+    target = ::_pbi::WireFormatLite::WriteUInt32ToArray(14, this->_internal_rx_mbps(), target);
+  }
+
   if (PROTOBUF_PREDICT_FALSE(_internal_metadata_.have_unknown_fields())) {
     target = stream->WriteRaw(_internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).data(),
         static_cast<int>(_internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).size()), target);
@@ -24473,6 +24578,13 @@ size_t HostConnection::ByteSizeLong() const {
     total_size += 1 +
       ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::StringSize(
         this->_internal_ssid());
+  }
+
+  // string bssid = 10;
+  if (!this->_internal_bssid().empty()) {
+    total_size += 1 +
+      ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::StringSize(
+        this->_internal_bssid());
   }
 
   // .dsa.control.v1.ConnectionCarrier carrier = 1;
@@ -24511,6 +24623,26 @@ size_t HostConnection::ByteSizeLong() const {
     total_size += ::_pbi::WireFormatLite::UInt32SizePlusOne(this->_internal_mtu());
   }
 
+  // sint32 rssi_dbm = 11;
+  if (this->_internal_rssi_dbm() != 0) {
+    total_size += ::_pbi::WireFormatLite::SInt32SizePlusOne(this->_internal_rssi_dbm());
+  }
+
+  // uint32 frequency_mhz = 12;
+  if (this->_internal_frequency_mhz() != 0) {
+    total_size += ::_pbi::WireFormatLite::UInt32SizePlusOne(this->_internal_frequency_mhz());
+  }
+
+  // uint32 tx_mbps = 13;
+  if (this->_internal_tx_mbps() != 0) {
+    total_size += ::_pbi::WireFormatLite::UInt32SizePlusOne(this->_internal_tx_mbps());
+  }
+
+  // uint32 rx_mbps = 14;
+  if (this->_internal_rx_mbps() != 0) {
+    total_size += ::_pbi::WireFormatLite::UInt32SizePlusOne(this->_internal_rx_mbps());
+  }
+
   if (PROTOBUF_PREDICT_FALSE(_internal_metadata_.have_unknown_fields())) {
     total_size += _internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).size();
   }
@@ -24536,6 +24668,9 @@ void HostConnection::MergeFrom(const HostConnection& from) {
   if (!from._internal_ssid().empty()) {
     _this->_internal_set_ssid(from._internal_ssid());
   }
+  if (!from._internal_bssid().empty()) {
+    _this->_internal_set_bssid(from._internal_bssid());
+  }
   if (from._internal_carrier() != 0) {
     _this->_internal_set_carrier(from._internal_carrier());
   }
@@ -24556,6 +24691,18 @@ void HostConnection::MergeFrom(const HostConnection& from) {
   }
   if (from._internal_mtu() != 0) {
     _this->_internal_set_mtu(from._internal_mtu());
+  }
+  if (from._internal_rssi_dbm() != 0) {
+    _this->_internal_set_rssi_dbm(from._internal_rssi_dbm());
+  }
+  if (from._internal_frequency_mhz() != 0) {
+    _this->_internal_set_frequency_mhz(from._internal_frequency_mhz());
+  }
+  if (from._internal_tx_mbps() != 0) {
+    _this->_internal_set_tx_mbps(from._internal_tx_mbps());
+  }
+  if (from._internal_rx_mbps() != 0) {
+    _this->_internal_set_rx_mbps(from._internal_rx_mbps());
   }
   _this->_internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
 }
@@ -24581,9 +24728,13 @@ void HostConnection::InternalSwap(HostConnection* other) {
       &_impl_.ssid_, lhs_arena,
       &other->_impl_.ssid_, rhs_arena
   );
+  ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr::InternalSwap(
+      &_impl_.bssid_, lhs_arena,
+      &other->_impl_.bssid_, rhs_arena
+  );
   ::PROTOBUF_NAMESPACE_ID::internal::memswap<
-      PROTOBUF_FIELD_OFFSET(HostConnection, _impl_.mtu_)
-      + sizeof(HostConnection::_impl_.mtu_)
+      PROTOBUF_FIELD_OFFSET(HostConnection, _impl_.rx_mbps_)
+      + sizeof(HostConnection::_impl_.rx_mbps_)
       - PROTOBUF_FIELD_OFFSET(HostConnection, _impl_.carrier_)>(
           reinterpret_cast<char*>(&_impl_.carrier_),
           reinterpret_cast<char*>(&other->_impl_.carrier_));
