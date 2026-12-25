@@ -1742,6 +1742,13 @@ jobs:
             tail -n 24 "$RUNNER_TEMP/tests.txt"
             exit 1
           fi
+          # Every loop device has the same queue.
+          if ! grep -a "hosted_queue: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "loop devices have a queue each, or the one they share does not work" >&2
+            grep -a "hosted_queue" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
           # Files take no more of the host's volume than it has for them, whenever it was asked last.
           if ! grep -a "hosted_taken: PASSED" "$RUNNER_TEMP/tests.txt"; then
             echo "files took of the part of the volume that is the host's" >&2

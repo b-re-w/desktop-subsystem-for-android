@@ -173,7 +173,8 @@ endif
 ifeq ($(CONFIG_BLK_DEV_LOOP)$(CONFIG_EROFS_FS)$(CONFIG_EXT4_FS),yyy)
 LDFLAGS_vmlinux += --wrap=get_tree_bdev --wrap=get_tree_bdev_flags --wrap=get_tree_nodev \
 		   --wrap=fs_dax_get_by_bdev --wrap=fs_put_dax
-# And one that nobody can write has no thread of its own for its writes, in fs/queue.c.
+# And one that nobody can write has no thread of its own for its writes, and all loop devices have
+# one queue, in fs/queue.c.
 LDFLAGS_vmlinux += --wrap=alloc_workqueue_noprof --wrap=destroy_workqueue
 endif
 endif
