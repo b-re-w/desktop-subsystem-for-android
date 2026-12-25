@@ -48,7 +48,11 @@ their `lineage-24.0` branch, and DocumentsUI to the commit each image's own AOSP
 made from (that build's `manifest_<build_id>.xml` names it), one pin per Android version, so it
 matches the framework it runs on. `apps.py` fetches a pin into `.scratch/apps/<app>/`, checks
 the commit, copies the design files from `design/` into the app, and applies
-`<app>/patches/*.patch` in order.
+`<app>/patches/*.patch` in order. The LineageOS apps' own Gradle plugin, `generatebp`, exists
+only as files in a repository, so `gradle_plugins` in `apps.json` pins that repository's commit
+and `apps.py` clones it into the app. An app whose Gradle files still leave a version open (such
+as `"+"`) after its patches is refused, because Gradle reports a server's error on such a plugin
+as "not found".
 
 ```
 uv run apps/apps.py fetch camera

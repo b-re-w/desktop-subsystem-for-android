@@ -14,3 +14,6 @@ it. The code keeps its `org.lineageos.twelve` namespace.
 - The settings screen and the album, artist, genre and playlist pages
   (`CollapsingToolbarLayoutFragment`) open with their large title folded in a window lower than
   600 dp. The settings list groups its preferences into cards, one per category.
+
+`patches/0003-pin-the-generatebp-plugin.patch` asks for version 1.31 of upstream's
+`generatebp` Gradle plugin instead of any version, from the checkout `apps.py` makes of it.

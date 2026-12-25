@@ -17,7 +17,9 @@ library of apps.json: patch-tree lays its patches over the tree once, before the
 
 Nothing upstream is kept in this repository. `fetch` clones the pinned commit into
 .scratch/apps/<app> (or --src), checks that it is the pinned one, copies DSA's design files
-(design/) into the app and applies apps/<app>/patches/*.patch in order.
+(design/) into the app and applies apps/<app>/patches/*.patch in order. A Gradle plugin that
+upstream publishes only as files in a repository (`gradle_plugins` in apps.json) is cloned at its
+own pinned commit into a folder of the app, where the app's patch looks for it.
 
 The LineageOS apps carry their own Gradle builds, so `build` runs the app's Gradle wrapper
 (`assembleRelease`) with no Android tree, against the published SDK and the Maven libraries the
@@ -171,9 +173,39 @@ def apply_patches(app, src, android=None):
                 "-d", src, "-i", patch)
 
 
+def checkout(name, url, commit, folder):
+    """Clones `commit` of `url` into `folder` and checks that it is the one checked out."""
+    run("git", "init", "-q", folder)
+    run("git", "-C", folder, "fetch", "-q", "--depth", "1", url, commit)
+    run("git", "-C", folder, "checkout", "-q", "FETCH_HEAD")
+    head = subprocess.run(["git", "-C", str(folder), "rev-parse", "HEAD"], check=True,
+                          capture_output=True, text=True).stdout.strip()
+    if head != commit:
+        raise AppsError(f"{name}: fetched {head}, but apps.json pins {commit}")
+
+
+# A quoted version, alone or at the end of a library's coordinates, that names no single version:
+# "+", "1.+", "latest.release" or a range such as "[1.0,2.0)".
+DYNAMIC_VERSION = re.compile(r"""(["'])(?:[^"'\s]*:)?(\+|\d[\w.-]*\.\+|latest\.\w+|[\[\](][^"']*,[^"']*[\[\])])\1""")
+
+
+def dynamic_versions(src, plugins=()):
+    """The lines of the Gradle files under `src` that leave a version open, as "file:line: text".
+    The folders of `plugins` are left out: they hold built plugins, whose own builds never run.
+    For an open version Gradle asks every repository for a list, and for a plugin it reports a
+    server's error as "not found". It also builds another APK once upstream publishes a version."""
+    src = Path(src)
+    files = {f for pattern in ("*.gradle", "*.gradle.kts", "*.versions.toml") for f in src.rglob(pattern)
+             if not any(f.is_relative_to(src / plugin["folder"]) for plugin in plugins)}
+    return [f"{f.relative_to(src).as_posix()}:{number}: {line.strip()}" for f in sorted(files)
+            for number, line in enumerate(f.read_text(encoding="utf-8").splitlines(), 1)
+            if DYNAMIC_VERSION.search(line)]
+
+
 def fetch(name, src=None):
-    """Clones `name` at its pinned commit into `src` (.scratch/apps/<name> by default), checks
-    the commit and applies DSA's design files and patches."""
+    """Clones `name` at its pinned commit into `src` (.scratch/apps/<name> by default), with the
+    Gradle plugins apps.json pins for it, checks the commits and applies DSA's design files and
+    patches. An app that still leaves a version open after its patches is refused."""
     app = app_entry(name)
     if app["build"]["kind"] != "gradle":
         raise AppsError(f"{name} is built inside the Android tree; use patch-tree")
@@ -182,14 +214,15 @@ def fetch(name, src=None):
         shutil.rmtree(src)
     src.mkdir(parents=True)
     commit = pinned_commit(app)
-    run("git", "init", "-q", src)
-    run("git", "-C", src, "fetch", "-q", "--depth", "1", app["url"], commit)
-    run("git", "-C", src, "checkout", "-q", "FETCH_HEAD")
-    head = subprocess.run(["git", "-C", str(src), "rev-parse", "HEAD"], check=True,
-                          capture_output=True, text=True).stdout.strip()
-    if head != commit:
-        raise AppsError(f"{name}: fetched {head}, but apps.json pins {commit}")
+    checkout(name, app["url"], commit, src)
+    plugins = app.get("gradle_plugins", [])
+    for plugin in plugins:
+        checkout(name, plugin["url"], plugin["commit"], src / plugin["folder"])
     apply_patches(app, src)
+    still_open = dynamic_versions(src, plugins)
+    if still_open:
+        raise AppsError(f"{name} asks Gradle for any version of something; pin it in a patch:\n  "
+                        + "\n  ".join(still_open))
     return src
 
 
