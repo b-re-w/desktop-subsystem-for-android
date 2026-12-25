@@ -4,26 +4,88 @@
 //! lives. What a thread needed once, to begin or to make a partition, stays for as long as it
 //! waits, and most threads of a guest wait for good.
 
+//!
+//! The thread does not take them back itself. The host's calls would run on the stack they take
+//! pages from, and how deep they go there is Windows's own matter and differs between its versions:
+//! `DiscardVirtualMemory` has had more than a page for itself. Another thread does it while this
+//! one is stopped. The stack pointer of a stopped thread says exactly what is in use, whatever the
+//! thread was in, and nothing is put on its stack until it goes on.
+
+use std::os::windows::io::{AsRawHandle, BorrowedHandle, OwnedHandle};
+use windows_sys::Win32::Foundation::HANDLE;
+use windows_sys::Win32::System::Diagnostics::Debug::{GetThreadContext, CONTEXT};
 use windows_sys::Win32::System::Memory::{
     DiscardVirtualMemory, VirtualQuery, MEMORY_BASIC_INFORMATION, MEM_COMMIT, PAGE_READWRITE,
 };
-use windows_sys::Win32::System::Threading::GetCurrentThreadStackLimits;
+use windows_sys::Win32::System::Threading::{
+    GetCurrentThread, GetCurrentThreadStackLimits, ResumeThread, SuspendThread,
+};
 
 const PAGE: usize = 4 << 10;
 
-/// What is left of the stack below this function's own: the calls it makes have theirs there.
-const BELOW: usize = 4 << 10;
+/// The stack of the thread that takes the pages back. It is there for as long as that takes.
+const OTHERS_STACK: usize = 64 << 10;
+
+/// A function on ARM64 may use this much below its stack pointer.
+#[cfg(target_arch = "aarch64")]
+const BELOW: usize = 16;
+#[cfg(target_arch = "x86_64")]
+const BELOW: usize = 0;
+
+/// The registers have to be 16 bytes aligned for the host to write them.
+#[repr(C, align(16))]
+struct Context(CONTEXT);
 
 /// Gives the host back the pages of this thread's stack that no function has now. They stay the
 /// stack's: one that is used again is a page of any contents, for which the thread faults once,
-/// in less than a microsecond.
-#[inline(never)]
+/// in less than a microsecond. Another thread is made for it, which ends before this returns. When
+/// something of it fails the stack stays as it is, which only takes memory.
 pub fn give_back() {
-    let (mut low, mut high) = (0, 0);
-    let mut there = MEMORY_BASIC_INFORMATION::default();
-    let end = ((&raw const there as usize) - BELOW) & !(PAGE - 1);
+    let mut low = 0;
+    let mut high = 0;
     // SAFETY: the call writes the two numbers.
     unsafe { GetCurrentThreadStackLimits(&mut low, &mut high) };
+    // SAFETY: the handle stands for the calling thread, for as long as this runs.
+    let me = unsafe { BorrowedHandle::borrow_raw(GetCurrentThread() as _) };
+    let Ok(me) = me.try_clone_to_owned() else {
+        return;
+    };
+    std::thread::scope(|scope| {
+        let other = std::thread::Builder::new().stack_size(OTHERS_STACK);
+        // The end of the scope waits for it.
+        let _ = other.spawn_scoped(scope, || take_back(&me, low));
+    });
+}
+
+/// Takes back the pages that `thread`, whose stack begins at `low`, has no use for. It is another
+/// thread than this one, and is stopped meanwhile. It may have been stopped while it held a lock or
+/// the heap, so nothing here takes one or allocates.
+fn take_back(thread: &OwnedHandle, low: usize) {
+    let thread: HANDLE = thread.as_raw_handle().cast();
+    // SAFETY: zeros are a value of the registers.
+    let mut context: Context = Context(unsafe { std::mem::zeroed() });
+    context.0.ContextFlags = WANTED;
+    // SAFETY: the handle has every right to its thread, which waits for this one.
+    if unsafe { SuspendThread(thread) } == u32::MAX {
+        return;
+    }
+    // SAFETY: the registers are aligned as the call needs. It waits until the thread has stopped.
+    if unsafe { GetThreadContext(thread, &mut context.0) } != 0 {
+        // SAFETY: the thread stands at that stack pointer until it is resumed below, and so
+        // nothing uses what is under it.
+        unsafe { discard(low, (pointer(&context.0) - BELOW) & !(PAGE - 1)) };
+    }
+    // SAFETY: the suspension above is undone.
+    unsafe { ResumeThread(thread) };
+}
+
+/// Discards the pages from `low` to `end` that a stack had touched.
+///
+/// # Safety
+///
+/// They are pages of a stack, and nothing uses them until this returns.
+unsafe fn discard(low: usize, end: usize) {
+    let mut there = MEMORY_BASIC_INFORMATION::default();
     let mut at = low;
     while at < end {
         // SAFETY: the call writes the structure, whose size it is told.
@@ -35,13 +97,26 @@ pub fn give_back() {
         // Below the pages that were used are those that never were, and the one that tells the
         // host that the stack grows.
         if there.State == MEM_COMMIT && there.Protect == PAGE_READWRITE {
-            // SAFETY: the pages are this thread's stack below every function that is in it, which
-            // are this one and its callers, and the call's own. No other thread uses them. One
-            // that fails leaves them as they were, which only takes memory.
+            // SAFETY: the caller's contract.
             unsafe { DiscardVirtualMemory(at as _, next.min(end) - at) };
         }
         at = next;
     }
+}
+
+/// The registers that [`take_back`] reads: those with the stack pointer among them.
+#[cfg(target_arch = "x86_64")]
+const WANTED: u32 = windows_sys::Win32::System::Diagnostics::Debug::CONTEXT_CONTROL_AMD64;
+#[cfg(target_arch = "aarch64")]
+const WANTED: u32 = windows_sys::Win32::System::Diagnostics::Debug::CONTEXT_CONTROL_ARM64;
+
+#[cfg(target_arch = "x86_64")]
+fn pointer(context: &CONTEXT) -> usize {
+    context.Rsp as usize
+}
+#[cfg(target_arch = "aarch64")]
+fn pointer(context: &CONTEXT) -> usize {
+    context.Sp as usize
 }
 
 /// How many bytes of this thread's stack are in the computer's memory.
