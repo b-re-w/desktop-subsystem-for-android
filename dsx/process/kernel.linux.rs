@@ -754,12 +754,6 @@ impl crate::guests::Process for Guest {
         super::end(&self.child, why)
     }
 
-    fn over(&self) {
-        // The kernel ends it: nothing is said of it as of one that ended by itself.
-        self.let_go.store(true, Ordering::Release);
-        super::over(&self.child)
-    }
-
     fn doing(&self) -> String {
         let mut says = self.control.doing();
         if self.handing.try_lock().is_err() {
@@ -786,6 +780,12 @@ impl crate::guests::Process for Guest {
         #[cfg(feature = "settle-dump")]
         crate::standing::tell(self.pid, self.host_at..self.host_at + self.image);
         says
+    }
+
+    fn over(&self) {
+        // The kernel ends it: nothing is said of it as of one that ended by itself.
+        self.let_go.store(true, Ordering::Release);
+        super::over(&self.child)
     }
 
     fn files_sent(&self) -> u64 {

@@ -787,12 +787,12 @@ impl crate::guests::Process for Guest {
         super::end(self.watch.child(), why)
     }
 
-    fn over(&self) {
-        super::over(self.watch.child())
-    }
-
     fn doing(&self) -> String {
         self.control.doing()
+    }
+
+    fn over(&self) {
+        super::over(self.watch.child())
     }
 
     fn stop(&self, place: u32) {

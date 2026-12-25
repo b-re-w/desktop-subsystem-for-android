@@ -321,15 +321,15 @@ pub trait Process: Send + Sync + 'static {
     /// when it ends by itself. This waits for nothing.
     fn end(&self, why: &str);
 
-    /// Ends the process, whose address space the kernel closed. Once this returns, none of its
-    /// code reads or writes its queue of changes, whose pages the kernel uses for something else.
-    fn over(&self);
-
     /// What the process is with, in words, for a report of one that does not answer. It waits for
     /// nothing.
     fn doing(&self) -> String {
         String::new()
     }
+
+    /// Ends the process, whose address space the kernel closed. Once this returns, none of its
+    /// code reads or writes its queue of changes, whose pages the kernel uses for something else.
+    fn over(&self);
 
     /// Asks the thread that said `place` in its [`Request::Start`] to leave its code. Its
     /// request is the news that it did.
