@@ -57,12 +57,22 @@ runs:
       uses: actions/cache@v4
       with:
         path: .scratch/vm-programs
-        key: linux-vm-programs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('subsystems/dsa/host/platform/linux/crosvm/**', 'dsx/hal/graphics/renderer/**', 'patches/**', '.github/scripts/linux-vm/**') }}
+        key: linux-vm-programs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('subsystems/dsa/host/platform/linux/crosvm/**', '.github/scripts/linux-vm/**') }}
 
     # Fails when anything crosvm links is GPL, LGPL or AGPL (check-licenses.py).
-    - name: Build crosvm, passt and gfxstream's renderer, and check crosvm's licences
+    - name: Build crosvm and passt, and check crosvm's licences
       shell: bash
       run: bash .github/scripts/linux-vm/build-vm-programs.sh .scratch/vm-programs
+
+    - name: Keep gfxstream's renderer between runs
+      uses: actions/cache@v4
+      with:
+        path: .scratch/renderer
+        key: linux-renderer-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('dsx/hal/graphics/renderer/**', 'patches/**', '.github/scripts/graphics/build-linux-renderer.sh') }}
+
+    - name: Build gfxstream's renderer
+      shell: bash
+      run: bash .github/scripts/graphics/build-linux-renderer.sh .scratch/renderer
 
     - name: Install the packaging tools
       shell: bash
@@ -91,7 +101,7 @@ runs:
         fi
         # gfxstream is linked into dsa-gfx from its static library; the folder is in the
         # environment of this one cargo command only.
-        DSX_GFX_BACKEND_DIR="$GITHUB_WORKSPACE/.scratch/vm-programs/gfxstream" \
+        DSX_GFX_BACKEND_DIR="$GITHUB_WORKSPACE/.scratch/renderer" \
           cargo build --release -p dsa-cli -p dsa-host-linux -p dsa-settings-linux \
             --features dsa-host-linux/gfxstream
         # Android's kernel as a program of the computer. The program of each of Android's

@@ -8,6 +8,7 @@
 
 use std::io::Write;
 use std::os::fd::{AsFd, FromRawFd, OwnedFd, RawFd};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use dsa_host_core::memory::HostRole;
@@ -115,23 +116,16 @@ fn memory(renderer: Option<&Renderer>) -> RendererProcessMemory {
     )
 }
 
-/// Serves the guest whose kernel is a program of this host, in the user's own folder: each of its
-/// graphics streams, and the graphics memory it lends the renderer whose way to take it is `set`.
-fn serve_kernel(
+/// Serves the graphics streams of the guest whose kernel is a program of this host, at their
+/// places in `folder`, for as long as the process runs. `log` hears what was not served.
+pub fn serve_streams(
     renderer: &Arc<Renderer>,
-    set: dsx_hal::lent_graphics::SetSharedMemory,
+    folder: &Path,
     log: &Arc<dyn Fn(&str) + Send + Sync>,
 ) {
-    let folder = match crate::kernel_android::own_links() {
-        Ok(folder) => folder,
-        Err(why) => {
-            log(&format!("graphics: no guest's kernel is served: {why}"));
-            return;
-        }
-    };
     for (name, port) in GRAPHICS_DEVICES {
         let (renderer, failed) = (Arc::clone(renderer), Arc::clone(log));
-        let served = UserLink::bind(&place(&folder, name)).and_then(|link| {
+        let served = UserLink::bind(&place(folder, name)).and_then(|link| {
             link.serve(
                 "dsa-gfx-stream",
                 move |stream| {
@@ -148,7 +142,18 @@ fn serve_kernel(
             ));
         }
     }
-    let memory = place(&folder, device::GRAPHICS_MEMORY);
+}
+
+/// Serves that guest in `folder`: its graphics streams, and the graphics memory it lends the
+/// renderer whose way to take it is `set`.
+fn serve_kernel(
+    renderer: &Arc<Renderer>,
+    folder: &Path,
+    set: dsx_hal::lent_graphics::SetSharedMemory,
+    log: &Arc<dyn Fn(&str) + Send + Sync>,
+) {
+    serve_streams(renderer, folder, log);
+    let memory = place(folder, device::GRAPHICS_MEMORY);
     if let Err(why) = dsa_host_unix::graphics_memory_link::serve(&memory, set, 0, Arc::clone(log)) {
         log(&format!(
             "graphics memory: host-visible memory goes through the stream: {why}"
@@ -160,6 +165,16 @@ fn serve_kernel(
 /// linked into this program (`dsx_gfx_sys::linked!`); a program built without it passes `None`,
 /// and its task windows show no frames. Never returns: the process ends with its compositor.
 pub fn run(args: &[String], renderer: Option<&'static EntryPoints>) -> ! {
+    run_in(args, renderer, crate::kernel_android::own_links())
+}
+
+/// [`run`], serving the guest in the folder `links`, or no guest's kernel for the reason there is
+/// no such folder.
+pub fn run_in(
+    args: &[String],
+    renderer: Option<&'static EntryPoints>,
+    links: Result<PathBuf, String>,
+) -> ! {
     let Some(fd) = address_from(args).and_then(|address| address.parse::<RawFd>().ok()) else {
         eprintln!(
             "dsa-gfx is the graphics renderer of Desktop Subsystem for Android; the compositor \
@@ -254,7 +269,10 @@ pub fn run(args: &[String], renderer: Option<&'static EntryPoints>) -> ! {
             gfxstream::serve_port(Arc::clone(renderer), listen.clone(), port, log.clone());
         }
         if let Some(set) = set_shared_memory {
-            serve_kernel(renderer, set, &log);
+            match &links {
+                Ok(folder) => serve_kernel(renderer, folder, set, &log),
+                Err(why) => log(&format!("graphics: no guest's kernel is served: {why}")),
+            }
         }
     }
 

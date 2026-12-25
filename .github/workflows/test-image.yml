@@ -66,7 +66,7 @@ on:
   #     - "subsystems/dsa/host/platform/linux/tests/boot_check/**"
   #     - "subsystems/dsa/host/platform/linux/tests/idle_reclaim/**"
   #     - "subsystems/dsa/host/platform/linux/tests/memory_check/**"
-  #     - ".github/scripts/linux-vm/**"
+  #     - ".github/scripts/graphics/build-linux-renderer.sh"
   #     - ".github/scripts/kernel-boot/**"
   #     - ".github/scripts/cache/prune.sh"
   #     - ".github/workflows/test-image.yml"
@@ -1053,7 +1053,7 @@ jobs:
         if: env.BOOT_IMAGE == 'true'
         working-directory: subsystems/dsa
         run: |
-          cargo build -q --release -p dsa-host-vm --bin dsa-release
+          cargo build -q --release -p dsa-host-core --bin dsa-release
           dir="$(echo target/image/*/)"
           if ! jq -e 'has("direct_mapped")' "$dir/image.json" > /dev/null; then
             echo "::notice::the image declares no direct-mapped mode, so it has no system disk for it"
@@ -1567,18 +1567,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Keep the VM programs between runs
+      - name: Keep gfxstream's renderer between runs
         uses: actions/cache@v4
         with:
-          path: .scratch/vm-programs
-          key: linux-vm-programs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('subsystems/dsa/host/platform/linux/crosvm/**', 'dsx/hal/graphics/renderer/**', 'patches/**', '.github/scripts/linux-vm/**') }}
+          path: .scratch/renderer
+          key: linux-renderer-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('dsx/hal/graphics/renderer/**', 'patches/**', '.github/scripts/graphics/build-linux-renderer.sh') }}
 
       - name: Set up uv
         uses: astral-sh/setup-uv@v5
 
-      # Of these, only gfxstream's renderer is used here.
       - name: Build gfxstream's renderer
-        run: bash .github/scripts/linux-vm/build-vm-programs.sh .scratch/vm-programs
+        run: bash .github/scripts/graphics/build-linux-renderer.sh .scratch/renderer
 
       - name: Keep the Rust build between runs
         uses: Swatinem/rust-cache@v2.9.3
@@ -1619,7 +1618,7 @@ jobs:
       - name: Build the host's programs
         working-directory: subsystems/dsa
         run: |
-          DSX_GFX_BACKEND_DIR="$GITHUB_WORKSPACE/.scratch/vm-programs/gfxstream" \
+          DSX_GFX_BACKEND_DIR="$GITHUB_WORKSPACE/.scratch/renderer" \
             cargo build --release -p dsa-cli -p dsa-host-linux --features dsa-host-linux/gfxstream
           # The media check needs a host decoder, which the runner has none of.
           features=dsx-process/settle-dump
@@ -1634,7 +1633,7 @@ jobs:
         if: env.CHECKED == 'true'
         working-directory: subsystems/dsa
         run: |
-          DSX_GFX_BACKEND_DIR="$GITHUB_WORKSPACE/.scratch/vm-programs/gfxstream" \
+          DSX_GFX_BACKEND_DIR="$GITHUB_WORKSPACE/.scratch/renderer" \
             cargo test --release -p dsa-host-linux --features gfxstream \
             --test widgets --test system_screens --test media --test graphics --test resize --test dns --test disk --test overlays --no-run \
             --message-format=json-render-diagnostics > "$RUNNER_TEMP/checks.json"

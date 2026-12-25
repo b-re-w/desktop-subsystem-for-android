@@ -763,9 +763,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .scratch/vm-programs
-          key: linux-vm-programs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('subsystems/dsa/host/platform/linux/crosvm/**', 'dsx/hal/graphics/renderer/**', 'patches/**', '.github/scripts/linux-vm/**') }}
+          key: linux-vm-programs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('subsystems/dsa/host/platform/linux/crosvm/**', '.github/scripts/linux-vm/**') }}
 
-      - name: Build crosvm, passt and gfxstream's renderer
+      - name: Build crosvm and passt
         working-directory: .
         run: bash .github/scripts/linux-vm/build-vm-programs.sh .scratch/vm-programs
 

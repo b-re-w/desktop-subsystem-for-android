@@ -35,7 +35,7 @@
 //! update off; they cannot turn on what this file leaves out.
 //!
 //! A configuration an earlier release wrote by hand may still carry keys of Android in a VM
-//! ([`VM_KEYS`]): they are read and left unused, and the service's log says so.
+//! ([`leave_out_vm_keys`]): they are read and left unused, and the service's log says so.
 //!
 //! The defaults, the update settings and the rules every host shares are in
 //! `dsa_host_core::host_config`; this module adds the keys only Windows has and resolves
@@ -52,11 +52,11 @@ use serde::Deserialize;
 use dsa_host_core::host_config::{
     check_image_sources, default_connect_timeout_secs, default_data_disk_size_gb,
     default_doze_delay_secs, default_ready_timeout_secs, default_stop_timeout_secs, default_true,
-    default_vm_name, HostConfigFile,
+    default_vm_name, leave_out_vm_keys, HostConfigFile,
 };
 pub use dsa_host_core::host_config::{
     expand_locations, HostConfigError, InstalledKernel, InstalledPackage, UpdateSettings,
-    INSTALLED_PACKAGE_FILE,
+    INSTALLED_PACKAGE_FILE, NO_KERNEL_PROCESS,
 };
 use dsa_host_core::update::policy::InstalledImage;
 use dsa_host_core::update::program_service::ProgramSettings;
@@ -125,21 +125,13 @@ pub fn profile_disk(local_app_data: &std::path::Path) -> PathBuf {
     crate::paths::UserRoot::in_local_app_data(local_app_data).android_disk()
 }
 
-/// The keys of a configuration for Android in a VM, which Android on the kernel process does
-/// not use: its memory and processors (the kernel takes the computer's as Android uses them),
-/// its ports and sockets, the memory it shared for decoded video and print documents, its
+/// The keys only this host had for Android in a VM, beside
+/// [`VM_KEYS`](dsa_host_core::host_config::VM_KEYS): the memory it shared for decoded video, its
 /// GPU, and running one VM by hand. A file that has them still starts the service.
-pub const VM_KEYS: [&str; 12] = [
-    "memory_mb",
-    "processors",
-    "page_reporting_order",
-    "control_port",
-    "log_port",
+pub const OWN_VM_KEYS: [&str; 5] = [
     "user_sid",
     "data_disk",
-    "direct_mapped_images",
     "video_shared_memory_mb",
-    "print_shared_memory_mb",
     "gpu_paravirtualization",
     "initrd",
 ];
@@ -251,10 +243,6 @@ pub struct HostConfig {
     pub package_notes: Vec<String>,
 }
 
-/// Why Android cannot start under a configuration without a kernel process.
-pub const NO_KERNEL_PROCESS: &str = "the configuration names no kernel process \
-     (kernel_process), so Android cannot start: install DSA again, which writes it";
-
 /// The programs of an Android whose kernel is a program of this host.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -286,22 +274,12 @@ fn is_web_address(location: &str) -> bool {
 }
 
 impl HostConfig {
-    /// Parses the configuration file's contents. The keys of Android in a VM ([`VM_KEYS`]) are
+    /// Parses the configuration file's contents. The keys of Android in a VM ([`leave_out_vm_keys`]) are
     /// left out, each with a line in `package_notes`.
     pub fn parse(json: &str) -> Result<HostConfig, HostConfigError> {
         let mut value: serde_json::Value =
             serde_json::from_str(json).map_err(|e| HostConfigError(e.to_string()))?;
-        let mut notes = Vec::new();
-        if let Some(keys) = value.as_object_mut() {
-            for key in VM_KEYS {
-                if keys.remove(key).is_some() {
-                    notes.push(format!(
-                        "the configuration's {key} is for Android in a VM; Android runs on the \
-                         kernel process, which does not use it"
-                    ));
-                }
-            }
-        }
+        let notes = leave_out_vm_keys(&mut value, &OWN_VM_KEYS);
         let mut config: HostConfig =
             serde_json::from_value(value).map_err(|e| HostConfigError(e.to_string()))?;
         config.package_notes = notes;

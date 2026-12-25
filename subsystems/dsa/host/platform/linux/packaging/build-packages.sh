@@ -278,7 +278,7 @@ fi
 # (installed-package.json.in).
 install -d "$stage/etc/dsa"
 fill_in() {
-    sed -e "s|@KERNEL_NAME@|$kernel_name|g" -e "s|@IMAGE_VERSION@|$image_version|g" \
+    sed -e "s|@IMAGE_VERSION@|$image_version|g" \
         -e "s|@ANDROID_MAJOR@|$image_major|g" -e "s|@BUILD@|$image_build|g" \
         -e "s|@IMAGE_LIST_URL@|$image_list_url|g" -e "s|@TRUSTED_KEY@|$trusted_key|g" \
         -e "s|@CHANNEL@|$channel|g" "$here/$1" > "$2"

@@ -27,6 +27,7 @@ use dsa_host_core::clock_trace::{ClockTrace, HostClock};
 use dsa_host_core::data_reset::TemplateDataDisk;
 use dsa_host_core::device_identity::{BootIdentity, FileDeviceIdentities, ImageBuild};
 use dsa_host_core::diagnostics::HostFile;
+use dsa_host_core::direct_mapped_disk::{DirectMappedImages, Store};
 use dsa_host_core::file_share::ShareHost;
 use dsa_host_core::handshake::ControlHandshake;
 use dsa_host_core::host_api::{NetworkStatus, PerUser, ServiceFacts, UserAndroid, UserGuests};
@@ -47,7 +48,6 @@ use dsa_host_core::window_manager::WindowManagerKeeper;
 use dsa_host_unix::paths::{Layout, UnixHostPaths};
 use dsa_host_unix::socket::UnixLocalListener;
 use dsa_host_vm::boot::{BootPlanner, MemoryInputs};
-use dsa_host_vm::direct_mapped_disk::{DirectMappedImages, Store};
 use dsa_host_vm::vm_memory::GrowthCeiling;
 use dsa_transport::Stop;
 
@@ -288,8 +288,8 @@ fn start_direct_mapped(
                 config.image_dir.as_deref(),
             )
             .ok()?;
-            let version =
-                version.or_else(|| dsa_host_vm::direct_mapped_disk::worker::image_version(&dir))?;
+            let version = version
+                .or_else(|| dsa_host_core::direct_mapped_disk::worker::image_version(&dir))?;
             Some((version, dir))
         }),
         Box::new(lower_this_thread),
@@ -380,7 +380,7 @@ pub fn create_user_android(
     let addons = addon_disk(config, user)?;
     let crosvm = match &config.crosvm {
         Some(crosvm) => crosvm.clone(),
-        None => crate::network::find_program("crosvm")
+        None => dsa_host_unix::programs::find_program("crosvm")
             .unwrap_or_else(|| PathBuf::from("/usr/lib/dsa/bin/crosvm")),
     };
     let store = settings_store(config);
@@ -484,7 +484,7 @@ pub fn create_user_android(
             // The memory the VM may grow to, which apps see as the device's memory; set by
             // this start's plan. The user's adb public key, so developer mode's adb connects
             // without a prompt the guest cannot show.
-            dsa_host_vm::bootconfig::for_boot(
+            dsa_host_core::bootconfig::for_boot(
                 &*store,
                 &user,
                 dir,
@@ -502,7 +502,7 @@ pub fn create_user_android(
     .with_verified_boot({
         // The hashes of the image's files, kept in the machine's folder, which only the
         // service writes, so each is made once per file.
-        let verifier = dsa_host_vm::verified_boot::Verifier::built_in(Some(
+        let verifier = dsa_host_core::verified_boot::Verifier::built_in(Some(
             config
                 .machine_dir
                 .join("verified-boot")
@@ -859,6 +859,11 @@ pub fn serve(config: HostConfig, build: &str, stop_signal: Stop) -> Result<(), S
     }
     if config.kernel_process.is_none() {
         check_raw_system_disk(&config, updates.as_ref(), build);
+    } else if let Some(store) = &config.images_dir {
+        let leftovers = crate::vm_leftovers::of_machine(store);
+        for note in dsa_host_core::vm_leftovers::remove(leftovers) {
+            eprintln!("{build}: {note}");
+        }
     }
     if let (Some(updates), Some(settings)) = (&updates, config.update.clone()) {
         let check = UpdateCheck {
