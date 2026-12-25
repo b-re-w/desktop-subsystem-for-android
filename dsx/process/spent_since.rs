@@ -5,13 +5,26 @@
 //! had counted when it was asked before. So whoever wants to know what one tap costs asks once,
 //! taps, and asks again: what is said then is the tap's, and what ran beside it.
 
-use dsx_syscall::channel::counts::{Counts, Sum, Work, KINDS};
+use dsx_syscall::channel::counts::{Counts, Sum, Work, KINDS, LENGTHS};
 use std::collections::BTreeMap;
 use std::fmt::Write;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 /// A thread of which less is to be said than this is only counted.
 const LITTLE: u64 = 1_000_000;
+
+/// The pages of the kernel's memory that the host was given back since this was last said, as their
+/// bytes are in a process's from then on, and how many of them the host held memory for.
+static EMPTIED: AtomicU64 = AtomicU64::new(0);
+static THERE: AtomicU64 = AtomicU64::new(0);
+
+/// Counts the pages that are about to be let go of: a page in `held` that is not 0 is there.
+pub fn emptied(held: &[u8]) {
+    let there = held.iter().filter(|&&held| held != 0).count();
+    EMPTIED.fetch_add(held.len() as u64, Ordering::Relaxed);
+    THERE.fetch_add(there as u64, Ordering::Relaxed);
+}
 
 /// A thread: its process and itself as the host numbers them, and when it began, since the host
 /// gives a number again.
@@ -92,7 +105,28 @@ impl SpentSince {
             None => "spent: since each thread began\n".to_string(),
         };
         let whole = (processes.iter()).fold(Counts::default(), |all, one| all.and(&one.2));
-        let _ = writeln!(said, "spent: all of the guest: {}", Told(&whole));
+        let _ = writeln!(
+            said,
+            "spent: all of the guest: {}",
+            Told(&whole, usize::MAX)
+        );
+        for (lengths, name) in whole.lengths.iter().zip(["calls", "touches", "other"]) {
+            let _ = write!(said, "spent: the kernel worked for {name}");
+            for (two, times) in lengths.iter().enumerate().filter(|one| *one.1 != 0) {
+                let _ = match two + 1 {
+                    LENGTHS => write!(said, " longer x{times}"),
+                    _ => write!(said, " <{}us x{times}", 1 << two),
+                };
+            }
+            said.push('\n');
+        }
+        let [pages, there] = [&EMPTIED, &THERE].map(|sum| sum.swap(0, Ordering::Relaxed));
+        let _ = writeln!(
+            said,
+            "spent: {pages} pages of the kernel's memory let go of as their bytes went to a \
+             process, {there} of them there"
+        );
+        said += &crate::spent_running::said();
         for (host, mut process, all) in processes {
             if all.busy() < LITTLE {
                 continue;
@@ -106,7 +140,7 @@ impl SpentSince {
                 "spent: process {name} (host {host}), {} threads and {} that ended: {}",
                 process.threads.len(),
                 process.ended.0,
-                Told(&all)
+                Told(&all, FEW)
             );
             process
                 .threads
@@ -124,7 +158,7 @@ impl SpentSince {
                     said,
                     "spent:   thread {number} (host {}): {}",
                     thread.host_thread,
-                    Told(thread)
+                    Told(thread, FEW)
                 );
             }
         }
@@ -132,8 +166,11 @@ impl SpentSince {
     }
 }
 
-/// Sums as a line of text. Times are in microseconds.
-struct Told<'a>(&'a Counts);
+/// How many call numbers are said of a process or a thread, those that took longest.
+const FEW: usize = 8;
+
+/// Sums as a line of text, with so many of the call numbers. Times are in microseconds.
+struct Told<'a>(&'a Counts, usize);
 
 impl std::fmt::Display for Told<'_> {
     fn fmt(&self, to: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -171,7 +208,9 @@ impl std::fmt::Display for Told<'_> {
              {} us for the lock (attached {} in {} us, detached {} in {} us, settled {} in {} \
              us, released {} in {} us; named {} pieces idle and let go of {}; pieces mapped {} in \
              {} us, unmapped {} in {} us, rested {} in {} us, own made {} in {} us, dropped {} in \
-             {} us, views made {} in {} us, gone {} in {} us; {} of all these slow, {} us);",
+             {} us, views made {} in {} us, gone {} in {} us; {} of all these slow, {} us; {} \
+             changes said nothing new; pages taken up {} times in {} us, processors told to \
+             forget {} times in {} us and {} stopped for it; {} long waits for the lock {} us);",
             count(Work::Runs),
             us(Work::Ran),
             count(Work::LeftForHost),
@@ -205,11 +244,19 @@ impl std::fmt::Display for Told<'_> {
             us(Work::Unviewing),
             count(Work::Slow),
             us(Work::Slowly),
+            count(Work::Same),
+            count(Work::Filled),
+            us(Work::Filling),
+            count(Work::Forgot),
+            us(Work::Forgetting),
+            count(Work::Canceled),
+            count(Work::LockWaits),
+            us(Work::LockWaited),
         )?;
         let mut numbers: Vec<_> = counts.numbers.iter().filter(|one| one.1 .0 != 0).collect();
         numbers.sort_by_key(|(_, (_, took))| std::cmp::Reverse(*took));
         write!(to, " by number")?;
-        for (number, (times, took)) in numbers.iter().take(8) {
+        for (number, (times, took)) in numbers.iter().take(self.1) {
             write!(to, " {number}x{times}={}us", took / 1000)?;
         }
         for (what, on) in [("asked", &counts.asked_on), ("heard", &counts.taken_on)] {
@@ -281,6 +328,9 @@ mod tests {
         assert!(second.contains(" 39x3="), "{second}");
         assert!(second.contains(", dropped 2 in 7 us,"), "{second}");
         assert!(second.contains(", 1 waited "), "{second}");
+        // The one that took 20 ms, by the length of the kernel's work.
+        assert!(second.contains("worked for calls"), "{second}");
+        assert!(second.contains(" longer x1\n"), "{second}");
         channel.close();
     }
 

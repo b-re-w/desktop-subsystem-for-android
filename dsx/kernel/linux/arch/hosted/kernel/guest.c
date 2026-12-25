@@ -34,6 +34,7 @@
 #include <asm/pass.h>
 #include <asm/processor.h>
 #include <asm/refused.h>
+#include <asm/spent.h>
 #include <asm/syscall.h>
 #include <asm/unistd.h>
 
@@ -43,7 +44,6 @@
 typedef long (*hosted_syscall_t)(unsigned long, unsigned long, unsigned long,
 				 unsigned long, unsigned long, unsigned long);
 extern const hosted_syscall_t hosted_syscalls[];
-extern const unsigned long hosted_syscall_count;
 
 void hosted_regs_whole(struct task_struct *task)
 {
@@ -530,6 +530,7 @@ void hosted_guest(void)
 {
 	struct thread_struct *thread = &current->thread;
 	struct pt_regs *regs = &thread->regs;
+	struct hosted_spent_began began;
 	struct hosted_left left;
 	bool asked = false, runs_on = false;
 	unsigned long answered = 0;
@@ -662,14 +663,20 @@ run:
 			hosted_no_syscall(regs);
 		switch (left.reason) {
 		case HOSTED_LEFT_SYSCALL:
+			hosted_spent_begins(&began, syscall_get_nr(current, regs));
 			guest_syscall(regs);
+			hosted_spent_ends(&began);
 			break;
 		case HOSTED_LEFT_MEMORY:
+			hosted_spent_begins(&began, HOSTED_SPENT_MEMORY);
 			guest_memory(regs, &left);
+			hosted_spent_ends(&began);
 			break;
 		case HOSTED_LEFT_FAULT:
+			hosted_spent_begins(&began, HOSTED_SPENT_REST);
 			hosted_regs_whole(current);
 			hosted_guest_fault(regs, &left);
+			hosted_spent_ends(&began);
 			break;
 		case HOSTED_LEFT_INTERRUPT:
 			break;

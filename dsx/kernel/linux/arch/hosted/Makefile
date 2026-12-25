@@ -119,6 +119,11 @@ endif
 # the kernel's, in kernel/ptrace.c.
 LDFLAGS_vmlinux += --wrap=task_current_syscall
 
+# A kernel made to be measured counts what these are called for, in kernel/spent.c.
+ifdef CONFIG_HOSTED_TEST_SPENT
+LDFLAGS_vmlinux += --wrap=memcpy --wrap=memset --wrap=memmove
+endif
+
 # A page that a plain get_user_pages() brought goes home when the task that took it returns to its
 # program, in mm/own.c.
 LDFLAGS_vmlinux += --wrap=iov_iter_get_pages2 --wrap=iov_iter_get_pages_alloc2

@@ -1577,6 +1577,8 @@ impl<H: Host> Guests<H> {
         (set, near): (bool, bool),
         waiting: &AtomicU64,
     ) -> Left {
+        #[cfg(feature = "settle-dump")]
+        let _asked = crate::spent_running::answers(thread);
         let Some((space, whose)) = self.thread(thread) else {
             return Left::Gone;
         };
@@ -2210,6 +2212,12 @@ impl<H: Host> Guests<H> {
     /// would be held beside the process's page for as long as the process has it.
     fn leave(&self, at: u64, pages: u64) {
         if let Some(memory) = self.memory.get() {
+            #[cfg(feature = "settle-dump")]
+            {
+                let mut held = vec![0; pages as usize];
+                memory.pages_held(at, &mut held);
+                crate::spent_since::emptied(&held);
+            }
             // A host that does not take them back holds them until they are the kernel's again.
             let _ = memory.empty(at, pages * PAGE);
         }

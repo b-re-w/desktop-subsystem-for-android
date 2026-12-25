@@ -60,7 +60,7 @@ pub struct Applying {
 
 /// The compartment's calls that are counted, and the kinds of [`Step`] after them.
 const CALLS: usize = 4;
-const STEPS: usize = 7;
+const STEPS: usize = 8;
 
 impl Applying {
     /// A pass asked for the lock at `asked`, had it at `from`, and applied `changes` changes
@@ -100,6 +100,8 @@ impl Applying {
             took,
             calls: one,
             slow: to.slow.into_inner(),
+            #[cfg(feature = "settle-dump")]
+            settling: to.to.settling(),
             ..Passed::default()
         }
     }
@@ -115,6 +117,8 @@ pub struct Passed {
     took: Duration,
     calls: [Count; CALLS + STEPS],
     slow: Count,
+    #[cfg(feature = "settle-dump")]
+    settling: dsx_syscall::Settling,
     named: u64,
     let_go: u64,
 }
@@ -151,7 +155,20 @@ impl Passed {
                 _channel.did(times, count.0);
                 _channel.did(took, ns(count.1));
             }
+            let long = if self.locked >= SLOW {
+                self.locked
+            } else {
+                Duration::ZERO
+            };
             for (work, more) in [
+                (Work::Same, self.calls[CALLS + SAME].0),
+                (Work::Filled, self.settling.filled),
+                (Work::Filling, self.settling.filling),
+                (Work::Forgot, self.settling.forgot),
+                (Work::Forgetting, self.settling.forgetting),
+                (Work::Canceled, self.settling.canceled),
+                (Work::LockWaits, u64::from(!long.is_zero())),
+                (Work::LockWaited, ns(long)),
                 (Work::Passes, 1),
                 (Work::Changes, self.changes),
                 (Work::Applied, ns(self.took)),
@@ -185,6 +202,9 @@ pub fn ran(_channel: &Channel, _thread: &Thread<'_>, _from: Option<Instant>) {
         _channel.did(Work::LeftForHost, _thread.left_for_host());
     }
 }
+
+/// Where [`Step::Same`] is among the steps.
+const SAME: usize = 7;
 
 /// A call in a pass that took longer waited for something: no such call has that much to do.
 const SLOW: Duration = Duration::from_micros(200);
@@ -255,6 +275,7 @@ impl Attach for Timed<'_> {
             Step::Drop => 4,
             Step::View => 5,
             Step::Unview => 6,
+            Step::Same => SAME,
         };
         self.count(CALLS + which, work)
     }

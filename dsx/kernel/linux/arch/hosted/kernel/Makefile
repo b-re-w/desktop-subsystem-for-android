@@ -5,6 +5,7 @@ obj-y := setup.o process.o time.o irq.o end.o ptrace.o stacktrace.o guest.o ran.
 	 pass.o pass_here.o device.o nvidia.o limits.o look.o
 obj-$(CONFIG_PSI) += pressure.o
 obj-$(CONFIG_HOSTED_TEST_PRESSURE) += pressure_test.o
+obj-$(CONFIG_HOSTED_TEST_SPENT) += spent.o
 obj-$(CONFIG_TTY) += console.o
 obj-$(CONFIG_SMP) += smp.o
 obj-$(CONFIG_CGROUPS) += freeze.o

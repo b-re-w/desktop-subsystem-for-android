@@ -629,7 +629,11 @@ impl AddressSpace {
 
     /// Attaches what of `wanted` is not at `guest` yet.
     fn put<T: Attach>(&mut self, to: &T, guest: u64, wanted: Run) -> Result<(), T::Error> {
-        for (start, run) in self.differing(guest, wanted) {
+        let differing = self.differing(guest, wanted);
+        if differing.is_empty() {
+            to.host(Step::Same, || ());
+        }
+        for (start, run) in differing {
             match run.from {
                 Source::Pool => {}
                 Source::Own => {

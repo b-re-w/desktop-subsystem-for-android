@@ -1757,6 +1757,13 @@ jobs:
             tail -n 24 "$RUNNER_TEMP/tests.txt"
             exit 1
           fi
+          # A kernel made to be measured says of each request what it was made of.
+          if ! grep -a "hosted_spent: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "the kernel did not count what a request was made of" >&2
+            grep -a "hosted_spent" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
           # Who lets go of an ended process goes on, and a kernel thread has the host end it.
           if ! grep -a "hosted_end: PASSED" "$RUNNER_TEMP/tests.txt"; then
             echo "a process's end on the host held somebody up, or never came" >&2

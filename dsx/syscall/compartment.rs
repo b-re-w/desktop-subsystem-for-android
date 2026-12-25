@@ -12,6 +12,8 @@
 
 use crate::extended::{self, Layout};
 pub use crate::partition::Error;
+#[cfg(feature = "counts")]
+pub use crate::partition::Settling;
 use crate::partition::{Hypervisor, Ways};
 use crate::x86_64::{self, Left, Reg, Value, X64};
 pub use dsx_memory::{Access, Memory};
@@ -242,6 +244,12 @@ impl Compartment {
     /// Whether the compartment rests ([`Compartment::rest`]).
     pub fn rests(&self) -> bool {
         self.host.rests()
+    }
+
+    /// What settling was made of since this was asked before.
+    #[cfg(feature = "counts")]
+    pub fn settling(&self) -> Settling {
+        self.host.settling()
     }
 
     /// How many of the host's virtual processors the compartment has. Each holds memory of the

@@ -248,6 +248,16 @@ config HOSTED_TEST_PRESSURE
 	  test program can check what the kernel says of its pressure. For a kernel that is made to
 	  be tested.
 
+config HOSTED_TEST_SPENT
+	bool "Count where the time of system calls goes"
+	select SCHED_INFO
+	help
+	  For each system call, how long its tasks ran, waited for a processor and slept, and how often
+	  and for how long they had the host reach, copy or move memory of a process, and why the host
+	  was told of changes to a process's memory. The kernel says it in its log as the host asks
+	  what the guest's memory is. It takes about 130 KiB for each processor and adds to the time of
+	  every call. For a kernel that is made to be measured.
+
 config HOSTED_TEST_DATA_CALLS
 	bool "Count what files of /data cost the host"
 	depends on HOSTED_DATA && PROC_FS && TRACEPOINTS

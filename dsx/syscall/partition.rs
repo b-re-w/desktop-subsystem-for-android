@@ -250,6 +250,22 @@ pub struct Compartment<H: Hypervisor> {
     forgets: AtomicU64,
     /// Where the one who tells waits for the threads that were inside.
     followed: (Mutex<()>, Condvar),
+    #[cfg(feature = "counts")]
+    settling: [AtomicU64; 5],
+}
+
+/// What a compartment's settling was made of since it was asked before. Times are in nanoseconds.
+#[cfg(feature = "counts")]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Settling {
+    /// The pages the hypervisor was asked to take up, by how often, and the time.
+    pub filled: u64,
+    pub filling: u64,
+    /// How often processors were told to forget, the time until none remembered, and how many
+    /// were taken out of their code for it.
+    pub forgot: u64,
+    pub forgetting: u64,
+    pub canceled: u64,
 }
 
 /// Keeps the compartment from resting.
@@ -349,7 +365,30 @@ impl<H: Hypervisor> Compartment<H> {
             seats: Seats::default(),
             forgets: AtomicU64::new(0),
             followed: (Mutex::new(()), Condvar::new()),
+            #[cfg(feature = "counts")]
+            settling: Default::default(),
         }
+    }
+
+    /// What settling was made of since this was asked before.
+    #[cfg(feature = "counts")]
+    pub fn settling(&self) -> Settling {
+        let [filled, filling, forgot, forgetting, canceled] =
+            (self.settling.each_ref()).map(|sum| sum.swap(0, Ordering::Relaxed));
+        Settling {
+            filled,
+            filling,
+            forgot,
+            forgetting,
+            canceled,
+        }
+    }
+
+    /// Counts one more of the sum at `which`, begun at `from`, in the two there.
+    #[cfg(feature = "counts")]
+    fn took(&self, which: usize, from: std::time::Instant) {
+        self.settling[which].fetch_add(1, Ordering::Relaxed);
+        self.settling[which + 1].fetch_add(from.elapsed().as_nanos() as u64, Ordering::Relaxed);
     }
 
     /// The partition, or `None` while the compartment rests.
@@ -507,7 +546,11 @@ impl<H: Hypervisor> Compartment<H> {
     pub fn fill(&self, at: u64, len: u64, write: bool) {
         let partition = self.partition();
         if let Some(partition) = &*partition {
+            #[cfg(feature = "counts")]
+            let from = std::time::Instant::now();
             partition.hypervisor.populate(at, len, write);
+            #[cfg(feature = "counts")]
+            self.took(0, from);
         }
     }
 
@@ -659,11 +702,15 @@ impl<H: Hypervisor> Compartment<H> {
         let Some(partition) = &*partition else {
             return Ok(());
         };
+        #[cfg(feature = "counts")]
+        let from = std::time::Instant::now();
         let processors = &partition.processors;
         // A thread says it is inside before it looks for a telling, so one that is not seen
         // inside here follows this one before its code runs again.
         for (index, one) in (0..).zip(processors.all()) {
             if one.behind(told) {
+                #[cfg(feature = "counts")]
+                self.settling[4].fetch_add(1, Ordering::Relaxed);
                 partition.hypervisor.cancel(index)?;
             }
         }
@@ -672,6 +719,8 @@ impl<H: Hypervisor> Compartment<H> {
         while processors.all().any(|one| one.behind(told)) {
             held = left.wait(held).unwrap_or_else(|held| held.into_inner());
         }
+        #[cfg(feature = "counts")]
+        self.took(2, from);
         Ok(())
     }
 

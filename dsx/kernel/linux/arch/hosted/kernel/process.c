@@ -96,6 +96,9 @@ int copy_thread(struct task_struct *task, const struct kernel_clone_args *args)
 		thread->whole = true;
 		thread->changed = true;
 		thread->in_syscall = false;
+#ifdef CONFIG_HOSTED_TEST_SPENT
+		thread->asks = 0;
+#endif
 		/* A new host thread has no breakpoint. */
 		memset(thread->debug_given, 0, sizeof(thread->debug_given));
 		/*

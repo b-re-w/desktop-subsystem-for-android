@@ -1360,6 +1360,42 @@ static void check_runs(void)
 	call(CLOSE, file, 0, 0, 0, 0, 0);
 }
 
+/*
+ * Much of a file read at once: to where the program's pages begin, and 32 bytes after, where each of
+ * the file's pages is in two of the program's.
+ */
+#define MIB (256 * PAGE)
+static void time_much(word rounds)
+{
+	static const char *const what[2] = { "1 MiB read from a file in memory",
+					     "... to 32 bytes past where a page begins" };
+	char *pages = map(MIB / PAGE + 1, READ_WRITE);
+	word at, turn_of, from;
+	long file;
+
+	for (at = 0; at < MIB; at++)
+		pages[at] = of_run(at);
+	file = must(call(MEMFD, (long)"much", 0, 0, 0, 0, 0), "memfd_create");
+	if (must(call(WRITE, file, (long)pages, MIB, 0, 0, 0), "write") != MIB)
+		must(-1, "a file took less than was written");
+	for (turn_of = 0; turn_of < 2; turn_of++) {
+		char *to = pages + turn_of * 32;
+
+		for (at = 0; at < rounds; at++) {
+			from = counter();
+			if (must(call(PREAD, file, (long)to, MIB, 0, 0, 0), "pread") != MIB)
+				must(-1, "a read of much was cut short");
+			took[at] = counter() - from;
+		}
+		for (at = 0; at < MIB; at++)
+			if (to[at] != of_run(at))
+				must(-1, "a read of much came with other bytes");
+		tell(what[turn_of], rounds, 100000);
+	}
+	call(CLOSE, file, 0, 0, 0, 0, 0);
+	must(call(MUNMAP, (long)pages, MIB + PAGE, 0, 0, 0, 0), "munmap");
+}
+
 /* The process's own time on a processor. */
 static word own_time(void)
 {
@@ -2388,6 +2424,7 @@ void begin(word *start)
 	time_pages(2000 / part);
 	time_copies(arguments[0], 200 / part);
 	time_file(0, ROUNDS / part);
+	time_much(200 / part);
 	time_after_fork(512 / part);
 	check_shared();
 	check_neighbours();

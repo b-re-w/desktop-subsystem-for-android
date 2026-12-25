@@ -184,6 +184,10 @@ struct thread_struct {
 	unsigned long absence;
 	u64 counted[2];
 	u64 looked;
+#ifdef CONFIG_HOSTED_TEST_SPENT
+	/* Whose time the kernel's calls of the host are counted as (kernel/spent.c), 0 for nobody's. */
+	unsigned int asks;
+#endif
 };
 
 /* What `away` is: also when the thread's time is waited for as it runs. */

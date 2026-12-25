@@ -27,6 +27,8 @@ pub enum Step {
     /// A view of a file is made, or goes.
     View,
     Unview,
+    /// Nothing: a change said what the process has already.
+    Same,
 }
 
 /// What a compartment does for an address space.

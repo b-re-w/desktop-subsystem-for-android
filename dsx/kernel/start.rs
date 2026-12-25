@@ -2003,8 +2003,22 @@ fn timer(nanoseconds: u64) {
 }
 }
 
+#[cfg(feature = "counts")]
+thread_local! {
+    static IDLED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How often the kernel's processor on the calling thread had nothing to do and waited, for a kernel
+/// made to be tested.
+#[cfg(feature = "counts")]
+pub fn idled() -> u64 {
+    IDLED.get()
+}
+
 kernel_abi! {
 fn idle() {
+    #[cfg(feature = "counts")]
+    IDLED.set(IDLED.get() + 1);
     if let Some(time) = time() {
         time.idle();
     }

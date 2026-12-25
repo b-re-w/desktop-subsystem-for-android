@@ -35,6 +35,7 @@
 #include <asm/pgtable.h>
 #include <asm/processor.h>
 #include <asm/refused.h>
+#include <asm/spent.h>
 #include <asm/state.h>
 #include <asm/tlbflush.h>
 
@@ -268,6 +269,8 @@ struct run {
 	unsigned long pages;
 	unsigned long at;
 	unsigned int access;
+	/* For hosted_spent_told(). */
+	unsigned long calls, told;
 };
 
 /*
@@ -303,6 +306,8 @@ static void run_end(struct run *run)
 {
 	if (!run->pages)
 		return;
+	run->calls++;
+	run->told += run->access ? run->pages : 0;
 	if (run->access)
 		hosted_host->space_map(run->space, run->guest, run->pages, run->at,
 				       run->access);
@@ -379,8 +384,9 @@ static void run_page(struct run *run, unsigned long address, pte_t pte)
 	run->access = access;
 }
 
-/* Whoever changed the tables calls this, and holds what keeps them in place meanwhile. */
-void hosted_space_sync(struct mm_struct *mm, unsigned long start, unsigned long end)
+/* Tells the host what the tables hold from `start` to `end` now, for the reason `why`. */
+static void sync(struct mm_struct *mm, unsigned long start, unsigned long end,
+		 enum hosted_spent_why why)
 {
 	struct run run = { .mm = mm, .space = mm->context.space };
 	unsigned long address = max(start & PAGE_MASK, hosted_user_start);
@@ -443,6 +449,13 @@ void hosted_space_sync(struct mm_struct *mm, unsigned long start, unsigned long 
 		address = next;
 	}
 	run_end(&run);
+	hosted_spent_told(why, run.calls, run.told, 0);
+}
+
+/* Whoever changed the tables calls this, and holds what keeps them in place meanwhile. */
+void hosted_space_sync(struct mm_struct *mm, unsigned long start, unsigned long end)
+{
+	sync(mm, start, end, HOSTED_SPENT_OTHER);
 }
 
 /*
@@ -523,7 +536,7 @@ static void tell(struct mm_struct *mm, unsigned long start, unsigned long end)
 	struct hosted_run *run = current->thread.run;
 
 	if (!run || mm != current->mm) {
-		hosted_space_sync(mm, start, end);
+		sync(mm, start, end, HOSTED_SPENT_FAULT);
 		return;
 	}
 	run->mapped.start = min(run->mapped.start, start);
@@ -711,7 +724,7 @@ bool hosted_space_shown(struct vm_area_struct *vma, unsigned long address)
 		if ((answer & VM_FAULT_ERROR) || !(answer & VM_FAULT_NOPAGE))
 			break;
 	}
-	hosted_space_sync(mm, start, end);
+	sync(mm, start, end, HOSTED_SPENT_FAULT);
 	return true;
 }
 
@@ -860,15 +873,26 @@ void hosted_run_end(struct mm_struct *mm, struct hosted_run *run)
 	}
 }
 
+/* Waits until no thread of the process has what the host was told is gone, wherever it runs. */
+static void settle(struct mm_struct *mm)
+{
+	u64 since = hosted_spent_now();
+
+	if (!mm->context.space)
+		return;
+	hosted_host->space_settle(mm->context.space);
+	hosted_spent_did(HOSTED_SPENT_SETTLED, since);
+}
+
 /*
  * The tables hold less than before. The caller uses the pages for something else next, so no
- * thread of the process may still have them, wherever it runs.
+ * thread of the process may still have them.
  */
-static void take_away(struct mm_struct *mm, unsigned long start, unsigned long end)
+static void take_away(struct mm_struct *mm, unsigned long start, unsigned long end,
+		      enum hosted_spent_why why)
 {
-	hosted_space_sync(mm, start, end);
-	if (mm->context.space)
-		hosted_host->space_settle(mm->context.space);
+	sync(mm, start, end, why);
+	settle(mm);
 }
 
 void flush_tlb_all(void)
@@ -928,19 +952,19 @@ void flush_tlb_mm(struct mm_struct *mm)
 	/* The host was told of what a fork changed: it only has to hold now. */
 	if (mm->context.forking == current) {
 		mm->context.forking = NULL;
-		hosted_host->space_settle(mm->context.space);
+		settle(mm);
 		return;
 	}
 	count_vm_tlb_event(NR_TLB_LOCAL_FLUSH_ALL);
-	take_away(mm, 0, TASK_SIZE);
+	take_away(mm, 0, TASK_SIZE, HOSTED_SPENT_FLUSH_ALL);
 }
 
 void flush_tlb_page(struct vm_area_struct *vma, unsigned long address)
 {
-	take_away(vma->vm_mm, address, address + PAGE_SIZE);
+	take_away(vma->vm_mm, address, address + PAGE_SIZE, HOSTED_SPENT_FLUSH_PAGE);
 }
 
 void flush_tlb_range(struct vm_area_struct *vma, unsigned long start, unsigned long end)
 {
-	take_away(vma->vm_mm, start, end);
+	take_away(vma->vm_mm, start, end, HOSTED_SPENT_FLUSH_RANGE);
 }

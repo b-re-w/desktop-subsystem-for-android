@@ -22,6 +22,7 @@
 #include <asm/own.h>
 #include <asm/pass.h>
 #include <asm/refused.h>
+#include <asm/spent.h>
 #include <asm/tlbflush.h>
 
 /* A page of the current process, held for the kernel to use: see hold_page(). */
@@ -265,9 +266,12 @@ static unsigned long copied_here(void *to, const void *from, size_t count)
 unsigned long hosted_copy_mc(void *to, const void *from, size_t count)
 {
 	bool whole = count == PAGE_SIZE;
+	u64 since = hosted_spent_now();
 	unsigned long left = 0;
 
-	if (!whole || !hosted_page_copied(to, from))
+	if (whole && hosted_page_copied(to, from))
+		hosted_spent_did(HOSTED_SPENT_COPIED, since);
+	else
 		left = copied_here(to, from, count);
 	if (whole)
 		hosted_page_copied_from(from);
@@ -296,9 +300,12 @@ static bool reached(struct held *page, unsigned long offset, void *kernel, unsig
 {
 	unsigned long at = __pa(page->at) + offset;
 	void *bytes = what == CLEAR_USER ? page_address(ZERO_PAGE(0)) : kernel;
+	u64 since = hosted_spent_now();
 
-	if (hosted_host->page_reach(at, bytes, count, what != FROM_USER))
+	if (hosted_host->page_reach(at, bytes, count, what != FROM_USER)) {
+		hosted_spent_reached(count, what != FROM_USER, since);
 		return true;
+	}
 	if (!hosted_page_bring(page->at)) {
 		page->refused = true;
 		return false;
@@ -495,10 +502,12 @@ static unsigned long user_bytes(unsigned long address, void *kernel, unsigned lo
 
 			if (pages > 1) {
 				unsigned long wanted = min(count, pages * PAGE_SIZE - offset);
+				u64 since = hosted_spent_now();
 
 				let_go(&page);
 				now = hosted_host->page_reach(__pa(page.at) + offset, kernel, wanted,
 							      write);
+				hosted_spent_reached(now, write, since);
 				let_run_go(page.at, pages, write);
 				/* What it left begins with a page to be looked at by itself. */
 				alone = now < wanted;

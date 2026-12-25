@@ -61,6 +61,7 @@
 #include <asm/own.h>
 #include <asm/records.h>
 #include <asm/refused.h>
+#include <asm/spent.h>
 #include <asm/tlbflush.h>
 
 /*
@@ -257,12 +258,15 @@ EXPORT_SYMBOL(hosted_clear_page);
 bool hosted_page_bring(const void *page)
 {
 	unsigned long at = __pa(page) & PAGE_MASK;
+	u64 since;
 
 	if (!space_of(at))
 		return true;
 	if (!part_ready(at) && !hosted_commit(at, PAGE_SIZE))
 		return false;
+	since = hosted_spent_now();
 	hosted_host->page_bring(at, current->thread.guest);
+	hosted_spent_did(HOSTED_SPENT_BROUGHT, since);
 	return true;
 }
 
@@ -792,11 +796,13 @@ void __wrap_folio_add_new_anon_rmap(struct folio *folio, struct vm_area_struct *
 {
 	unsigned long at = folio_pfn(folio) << PAGE_SHIFT;
 	unsigned long thread = current->thread.guest;
+	u64 since = hosted_spent_now();
 
 	/* Where the host does not, the page stays the kernel's, which is as right. */
 	if (hosted_host->page_owners && thread && vma->vm_mm == current->mm &&
-	    !folio_test_large(folio) && !hosted_page_elsewhere(folio_address(folio)))
-		hosted_host->page_copy(at, at, thread);
+	    !folio_test_large(folio) && !hosted_page_elsewhere(folio_address(folio)) &&
+	    hosted_host->page_copy(at, at, thread))
+		hosted_spent_did(HOSTED_SPENT_HOMED, since);
 	__real_folio_add_new_anon_rmap(folio, vma, address, flags);
 }
 
