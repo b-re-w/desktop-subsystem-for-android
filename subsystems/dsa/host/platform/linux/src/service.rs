@@ -859,6 +859,11 @@ pub fn serve(config: HostConfig, build: &str, stop_signal: Stop) -> Result<(), S
     }
     if config.kernel_process.is_none() {
         check_raw_system_disk(&config, updates.as_ref(), build);
+    } else if let Some(store) = &config.images_dir {
+        let leftovers = crate::vm_leftovers::of_machine(store);
+        for note in dsa_host_core::vm_leftovers::remove(leftovers) {
+            eprintln!("{build}: {note}");
+        }
     }
     if let (Some(updates), Some(settings)) = (&updates, config.update.clone()) {
         let check = UpdateCheck {
