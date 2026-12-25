@@ -19,7 +19,6 @@
 //! its address by DHCP, as on Windows.
 
 use std::net::Ipv4Addr;
-use std::path::{Path, PathBuf};
 
 use dsa_host_core::host_api::NetworkStatus;
 
@@ -115,6 +114,7 @@ mod running {
     use super::*;
     use std::fs::File;
     use std::os::fd::AsRawFd;
+    use std::path::{Path, PathBuf};
     use std::process::{Child, Command, Stdio};
     use std::time::{Duration, Instant};
 
