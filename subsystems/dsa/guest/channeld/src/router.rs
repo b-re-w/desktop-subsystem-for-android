@@ -1419,8 +1419,7 @@ impl Router {
             }
             Some(Body::DnsQuery(_) | Body::DnsAnswer(_)) => {
                 return Err(SendError::NotAllowed(
-                    "DNS queries go to the host on a port of their own, by the daemon alone"
-                        .to_string(),
+                    "DNS queries go to the host by the kernel, never over this channel".to_string(),
                 ))
             }
             Some(Body::AgentConnected(_)) => {

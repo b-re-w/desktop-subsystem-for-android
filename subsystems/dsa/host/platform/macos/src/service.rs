@@ -442,7 +442,6 @@ fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, S
     if let Err(why) = session.follow_host_connection(name) {
         eprintln!("{name}: Android cannot show this Mac's connection: {why}");
     }
-    session.names_are_the_processes();
     // The kernel's process plays each app's sound as that app, and hears from here which app
     // each output plays.
     session.serve_app_audio_player(take(APP_AUDIO), build);

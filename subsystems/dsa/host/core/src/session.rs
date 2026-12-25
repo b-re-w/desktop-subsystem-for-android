@@ -191,7 +191,6 @@ use crate::widgets::{
 };
 use dsx_hal::connection::Connection as HostConnection;
 
-mod dns_port;
 mod host_services;
 mod network_now;
 mod power_off;
@@ -1030,19 +1029,9 @@ struct Shared {
     boot_secret: Mutex<Option<BootSecret>>,
     /// Set when the session ends, so the log port's threads end with it.
     log_port_stop: Stop,
-    /// The guest's connections on the DNS port that passed the handshake and are still open:
-    /// while there is one, the host's resolver answers the guest's names.
-    dns_connections: AtomicUsize,
-    /// Rung after `dns_connections` changes ([`Session::ring_when_dns_changed`]).
-    dns_changed: crate::queue::Bells,
     /// Rung after the session took the guest's word that its agent came or went
     /// ([`Session::ring_when_agent_changed`]).
     agent_changed: crate::queue::Bells,
-    /// Whether the platform serves the DNS port, so the guest's names can be answered here.
-    dns_port_served: AtomicBool,
-    /// Whether each program's own host process has the host answer its names
-    /// ([`Session::names_are_the_processes`]).
-    dns_by_processes: AtomicBool,
     /// Which of the user's host folders their Android shows, which each agent that connects
     /// is told.
     file_sharing: Mutex<Sharing>,
@@ -2053,11 +2042,7 @@ impl Session {
             logs: Mutex::new(LogHub::default()),
             boot_secret: Mutex::new(None),
             log_port_stop: Stop::new(),
-            dns_connections: AtomicUsize::new(0),
-            dns_changed: crate::queue::Bells::default(),
             agent_changed: crate::queue::Bells::default(),
-            dns_port_served: AtomicBool::new(false),
-            dns_by_processes: AtomicBool::new(false),
             file_sharing: Mutex::new(Sharing::default()),
             shares_at: Mutex::new(None),
             kernel_shares: Mutex::new(None),
@@ -9328,7 +9313,7 @@ impl Worker {
                 );
             }
             Some(Body::DnsQuery(_) | Body::DnsAnswer(_)) => {
-                eprintln!("control channel: dropping a DNS message, which belongs on the DNS port");
+                eprintln!("control channel: dropping a DNS message, which no guest of this host sends");
             }
             Some(
                 body @ (Body::ListSpeechVoices(_)

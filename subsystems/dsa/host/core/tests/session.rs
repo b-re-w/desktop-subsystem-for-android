@@ -3105,6 +3105,7 @@ fn fr28_the_network_shown_is_the_hosts_connection_and_its_dns_servers() {
     session.windows_shown(true).unwrap();
     let off = wait_for_network(&session, |_| true);
     assert_eq!(off.mode, NetworkStatus::OFF, "Android does not run");
+    assert_eq!(off.dns_resolver, "", "nothing asks for a name");
     session.start();
     let mut agent = connect_agent(&mut connector, &launcher);
     assert!(session.wait_for(SessionState::Active, WAIT));
@@ -3115,6 +3116,8 @@ fn fr28_the_network_shown_is_the_hosts_connection_and_its_dns_servers() {
     let shown = wait_for_network(&session, |it| it.mode == NetworkStatus::HOST);
     assert_eq!(shown.connection, HostConnectionKind::Wired);
     assert_eq!(shown.dns_servers, ["192.0.2.53"]);
+    // Android runs, so its programs ask the host's resolver for their names.
+    assert_eq!(shown.dns_resolver, NetworkStatus::DNS_HOST);
 
     // Other servers alone are shown, and are no news to the guest: what it hears next is the
     // connection after them.

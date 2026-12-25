@@ -112,7 +112,7 @@ pub use dsx_api::settings;
 // The organization's policy moved to the shared core; it keeps its old path here.
 pub use dsx_api::org_policy;
 pub use dsx_hal::{
-    audio, boundaries, connection, dns, graphics_link, graphics_memory, graphics_state,
+    audio, boundaries, connection, graphics_link, graphics_memory, graphics_state,
     host_certificates, print, print_link, print_region, render_gpu, sensors, video, video_keyframe,
     video_layout, video_restore, video_slots,
 };

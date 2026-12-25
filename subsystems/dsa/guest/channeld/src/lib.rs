@@ -27,8 +27,6 @@
 //! [`keymint_key`] fetches KeyMint's root key from the host once each boot, for KeyMint alone.
 //! [`adb_link`] ties adbd to the host's adb where the host cannot open a socket of the guest.
 //! [`adb_key`] has init give adbd the user's adb key the host sends.
-//! [`dns_stub`] answers the guest's DNS queries with the host's resolver, and
-//! [`dns_redirect`] sets the packet filter rules that send those queries to it.
 //! [`memory_report`] says what the guest kernel's own memory is made of, when the shell asks,
 //! and [`page_cache_files`] which files the page cache holds, file by file; [`loop_devices`]
 //! says which file backs each loop device and whether it is read with direct I/O.
@@ -50,8 +48,6 @@ pub mod data_disk;
 pub mod data_fill;
 pub mod data_template;
 pub mod device_ports;
-pub mod dns_redirect;
-pub mod dns_stub;
 pub mod ext4_groups;
 pub mod gamepad;
 pub mod gapps;

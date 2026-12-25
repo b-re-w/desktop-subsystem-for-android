@@ -582,7 +582,6 @@ fn serve_android(
     if let Err(why) = session.follow_host_connection(sid) {
         eprintln!("{sid}: Android cannot show this computer's connection: {why}");
     }
-    session.names_are_the_processes();
     // The kernel's process plays each app's sound as that app in the volume mixer, and hears
     // from here which app each output plays and where its icon is. It may not read the apps'
     // programs itself: the mixer does, as the user.

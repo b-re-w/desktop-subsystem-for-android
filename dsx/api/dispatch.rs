@@ -52,8 +52,8 @@ use dsx_window::widgets::{
 use crate::client::{ranges_from_wire, ranges_to_wire, Subsystem};
 use crate::service::{
     app_full_screen_from_wire, carry_stream, error, nothing_expected, pass_on, settings_to_wire,
-    unknown_request, GuestSettingsWire, NetworkSource, NetworkStatus, NoGuestSettings, Outbox,
-    ServiceFacts, UpdateProgram,
+    unknown_request, GuestSettingsWire, NetworkStatus, NoGuestSettings, Outbox, ServiceFacts,
+    UpdateProgram,
 };
 use crate::settings::{MachineSettings, Settings, SettingsStore};
 use crate::tasks::{
@@ -184,15 +184,8 @@ pub trait UserGuest: Send + Sync {
     fn watch_links(&self) -> Option<Receiver<String>> {
         None
     }
-    /// Whether this host's resolver answers this guest's DNS queries now: `Some(false)` when
-    /// the guest runs but asks its network's DNS servers itself, `None` when it cannot be said
-    /// (the guest is not running, or this host does not answer DNS queries at all).
-    fn dns_answered_by_host(&self) -> Option<bool> {
-        None
-    }
     /// How this guest reaches the network, for one that is on the host's own and follows it.
-    /// `None` for a guest on a network that the platform's network service made, which
-    /// [`ApiService::with_network`] tells of.
+    /// `None` for one that cannot say.
     fn network(&self) -> Option<NetworkStatus> {
         None
     }
@@ -912,7 +905,6 @@ pub struct ApiService<U: ?Sized + UserGuest + 'static> {
     org_policy: Option<Arc<crate::org_policy::OrganizationPolicy>>,
     guest_version: Option<GuestVersionSource>,
     /// Reports each user's network with the settings.
-    network: Option<NetworkSource>,
     hello: types::Hello,
     handshake_timeout: Duration,
     /// Logs when each resize was handed to the guest, and how long that took.
@@ -957,7 +949,6 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
             settings: None,
             org_policy: None,
             guest_version: None,
-            network: None,
             hello: local_hello(Role::Service, build),
             handshake_timeout: Duration::from_secs(5),
             resize_trace: Mutex::new(ResizeTrace::new(
@@ -1102,12 +1093,6 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
             .as_ref()
             .map(|policy| policy.current())
             .unwrap_or_default()
-    }
-
-    /// Reports each user's network, as `source` gives it, with the settings.
-    pub fn with_network(mut self, source: NetworkSource) -> ApiService<U> {
-        self.network = Some(source);
-        self
     }
 
     /// The facts as they stand now.
@@ -3542,7 +3527,7 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
                     &self.facts_now(facts),
                     self.guest.settings_wire(),
                 );
-                wire.network = self.network_now(&peer.user, &settings);
+                wire.network = self.network_now(&peer.user);
                 self.guest
                     .settings_into(self, &peer.user, &settings, store.as_ref(), &mut wire);
                 self.touch_gestures_now(&peer.user, &mut wire);
@@ -3674,27 +3659,10 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
         response::Body::Done(types::Done {})
     }
 
-    /// The caller's network as the platform reports it, or "off" when it cannot say (no
-    /// the guest is running, so there is no network yet), with who answers its DNS queries.
-    fn network_now(&self, user: &str, settings: &Settings) -> Option<types::NetworkStatus> {
-        let own = self.guests.guest(user).ok().and_then(|it| it.network());
-        let mut status = match own {
-            Some(status) => status,
-            None => self.network.as_ref()?(user, settings).unwrap_or_else(NetworkStatus::off),
-        };
-        if status.mode != NetworkStatus::OFF && status.dns_resolver.is_empty() {
-            let answered = self
-                .guests
-                .guest(user)
-                .ok()
-                .and_then(|android| android.dns_answered_by_host());
-            status.dns_resolver = match answered {
-                Some(true) => NetworkStatus::DNS_HOST.into(),
-                Some(false) => NetworkStatus::DNS_NETWORK.into(),
-                None => String::new(),
-            };
-        }
-        Some(status.to_wire())
+    /// The caller's network, as their guest reports it.
+    fn network_now(&self, user: &str) -> Option<types::NetworkStatus> {
+        let network = self.guests.guest(user).ok()?.network()?;
+        Some(network.to_wire())
     }
 
     fn set_settings(&self, peer: &Peer, set: types::SetSettings) -> response::Body {
@@ -3917,7 +3885,7 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
                     &self.facts_now(facts),
                     self.guest.settings_wire(),
                 );
-                wire.network = self.network_now(&peer.user, &settings);
+                wire.network = self.network_now(&peer.user);
                 self.guest
                     .settings_into(self, &peer.user, &settings, store.as_ref(), &mut wire);
                 self.touch_gestures_now(&peer.user, &mut wire);

@@ -6,8 +6,8 @@
 //! resolution policy (the NRPT on Windows), a VPN's split DNS and a DNS filter apply to the
 //! guest's programs as they do to the host's own.
 //!
-//! Nothing here knows who asks or how the question came: it may be a service that answers for a
-//! whole guest, or the host process of the one program that asks.
+//! Nothing here knows who asks or how the question came: the host process of the program that asks
+//! does.
 
 pub mod system;
 pub mod wire;
@@ -84,7 +84,7 @@ pub trait HostResolver: Send + Sync {
 pub fn answer(
     query: &[u8],
     tcp: bool,
-    ask: impl FnOnce(&Message, &Question) -> Result<Message, String>,
+    ask: impl FnOnce(&Question) -> Result<Message, String>,
 ) -> Option<Vec<u8>> {
     let message = match wire::parse(query) {
         Ok(message) => message,
@@ -104,7 +104,7 @@ pub fn answer(
     } else {
         wire::udp_limit(&message)
     };
-    let response = match ask(&message, question) {
+    let response = match ask(question) {
         Ok(response) => response,
         Err(why) => {
             eprintln!(

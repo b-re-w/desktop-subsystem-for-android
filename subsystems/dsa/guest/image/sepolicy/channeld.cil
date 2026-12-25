@@ -344,30 +344,6 @@
 (allow hal_keymint_server dsa_keymint_key_file (dir (search getattr)))
 (allow hal_keymint_server dsa_keymint_key_file (file (read open getattr)))
 
-; The guest's DNS, answered by the host's resolver. The daemon listens on the loopback
-; addresses (port 5553, UDP and TCP), where the packet filter sends every DNS query a program
-; makes while the host answers, and hands each query to the host on the DNS port, which the
-; vsock rules above already cover. The address and the port carry no label of their own.
-(allow dsa_channeld self (udp_socket (create bind read write getattr setattr getopt setopt shutdown)))
-(allow dsa_channeld self (tcp_socket (create bind listen accept read write getattr setattr getopt setopt shutdown)))
-(allow dsa_channeld node (udp_socket (node_bind)))
-(allow dsa_channeld node (tcp_socket (node_bind)))
-(allow dsa_channeld port (udp_socket (name_bind)))
-(allow dsa_channeld port (tcp_socket (name_bind)))
-
-; vendor.dsa.dns (vendor_property_contexts): the daemon sets it to "on" while the host answers
-; DNS queries and to "off" when it stays unreachable. Nothing else may set it.
-(type dsa_dns_prop)
-(roletype object_r dsa_dns_prop)
-(typeattributeset property_type (dsa_dns_prop))
-(typeattributeset vendor_property_type (dsa_dns_prop))
-(allow dsa_channeld dsa_dns_prop (property_service (set)))
-(allow dsa_channeld dsa_dns_prop (file (read open getattr map)))
-(allow vendor_init dsa_dns_prop (file (read open getattr map)))
-; adb's shell reads it too, so `getprop vendor.dsa.dns` says whether the host answers rather
-; than an empty value for a refused read.
-(allow shell dsa_dns_prop (file (read open getattr map)))
-
 ; vendor.dsa.device_ports (vendor_property_contexts): the daemon counts in it each device port
 ; the host starts listening on. The HALs that reach the host's device ports (sound, cameras,
 ; sensors, video decoding) read it and wait for it to change after a failed connection, so
@@ -384,49 +360,6 @@
 (allow mediacodec dsa_device_ports_prop (file (read open getattr map)))
 (allow shell dsa_device_ports_prop (file (read open getattr map)))
 
-; The DNS redirect: init runs dsa-channeld --dns-redirect as root in this domain when
-; vendor.dsa.dns changes (dsa-channeld.rc). It reads the property and runs iptables and
-; ip6tables (system files) to fill or empty its own nat chain, dsa_dns. Those programs change
-; the packet filter through a raw socket, which needs net_admin and net_raw, and wait on the
-; packet filter's lock file (/system/etc/xtables.lock) so they never race netd. Besides the
-; UDP socket and the look at /proc below, nothing else is granted: the domain touches no file
-; but those it runs, that lock and that one /proc entry.
-(type dsa_dns_redirect)
-(roletype object_r dsa_dns_redirect)
-(typeattributeset domain (dsa_dns_redirect))
-(allow init dsa_dns_redirect (process (transition siginh rlimitinh)))
-(dontaudit init dsa_dns_redirect (process (noatsecure)))
-(allow dsa_dns_redirect dsa_channeld_exec (file (entrypoint read getattr map execute open)))
-(allow dsa_dns_redirect init (fd (use)))
-(allow dsa_dns_redirect kmsg_device (chr_file (write append getattr)))
-(allow dsa_dns_redirect kmsg_debug_device (chr_file (write append getattr)))
-(allow dsa_dns_redirect dsa_dns_prop (file (read open getattr map)))
-(allow dsa_dns_redirect system_file (dir (search getattr)))
-(allow dsa_dns_redirect system_file (file (read open getattr map execute execute_no_trans lock)))
-(allow dsa_dns_redirect system_lib_file (dir (search getattr)))
-(allow dsa_dns_redirect system_lib_file (file (read open getattr map execute)))
-(allow dsa_dns_redirect system_linker_exec (file (read open getattr map execute)))
-(allow dsa_dns_redirect self (capability (net_admin net_raw)))
-(allow dsa_dns_redirect self (rawip_socket (create getopt setopt read write)))
-; The programs' standard streams are pipes the helper reads their errors from.
-(allow dsa_dns_redirect self (fifo_file (read write getattr ioctl)))
-; iptables reads every port it is given ("--dport 53", "--to-ports 5553") through getaddrinfo,
-; numbers too, and bionic's getaddrinfo without a host name first makes a UDP socket of each
-; family, and closes it at once, to learn which families the kernel has. Refused, every rule
-; with a port failed ('Port "53" does not resolve to anything'), so the chain stayed empty and
-; OUTPUT never jumped to it. The socket is only made: nothing is sent or bound.
-(allow dsa_dns_redirect self (udp_socket (create)))
-; Before it would load a family's table module, iptables looks whether the kernel lists the
-; family's tables (/proc/<pid>/net/ip_tables_names and ip6_tables_names, labelled proc_net).
-; This kernel has them built in, so the look finds them and iptables goes on without a module.
-(allow dsa_dns_redirect proc_net (file (getattr)))
-; iptables asks the kernel to load a table's module first, which this kernel has built in.
-(dontaudit dsa_dns_redirect self (capability (sys_module)))
-(dontaudit dsa_dns_redirect kernel (system (module_request)))
-; Only when that look fails (a family whose tables the kernel lacks, which the helper reports and
-; skips) does iptables read the modprobe program's path from /proc/sys/kernel/modprobe to run it.
-; Nothing in this domain loads a module, so the read is refused without a log line.
-(dontaudit dsa_dns_redirect usermodehelper (file (read open getattr)))
 ; The memory report: dsa-channeld --memory-report, which init runs as root while developer
 ; mode is on and the shell asks, or when the daemon asks for the host's diagnostics
 ; (vendor.dsa.memory.report, dsa-channeld.rc). It reads what the guest kernel's memory is

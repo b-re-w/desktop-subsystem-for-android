@@ -1342,10 +1342,6 @@ impl UserGuest for WithProgramStatus {
         self.android.network()
     }
 
-    fn dns_answered_by_host(&self) -> Option<bool> {
-        self.android.dns_answered_by_host()
-    }
-
     fn watch_links(&self) -> Option<crate::queue::Receiver<String>> {
         self.android.watch_links()
     }

@@ -128,8 +128,6 @@ pub struct FakeGuest<P> {
     pub freeze_when_idle: Mutex<Vec<bool>>,
     /// Each word that a window manager began (`true`) or stopped watching the tasks, in order.
     pub window_manager_watching: Waited<Vec<bool>>,
-    /// Whether it says the host's resolver answers its DNS queries.
-    pub dns_answered_by_host: Mutex<Option<bool>>,
     /// Each word on file sharing (on, and the folders), in order.
     pub shared_folders: Mutex<Vec<(bool, Vec<String>)>>,
     /// The drags the host ended, and whether each was dropped.
@@ -511,7 +509,6 @@ impl<P: Default> FakeGuest<P> {
             graphics_waits: Mutex::new(Vec::new()),
             freeze_when_idle: Mutex::new(Vec::new()),
             window_manager_watching: Waited::default(),
-            dns_answered_by_host: Mutex::new(None),
             shared_folders: Mutex::new(Vec::new()),
             ended_drags: Mutex::new(Vec::new()),
             link_watchers: Mutex::new(Vec::new()),
@@ -726,10 +723,6 @@ impl<P: Send + Sync + 'static> UserGuest for FakeGuest<P> {
 
     fn network(&self) -> Option<crate::host_api::NetworkStatus> {
         self.network.lock().unwrap().clone()
-    }
-
-    fn dns_answered_by_host(&self) -> Option<bool> {
-        *self.dns_answered_by_host.lock().unwrap()
     }
 
     fn watch_links(&self) -> Option<crate::queue::Receiver<String>> {

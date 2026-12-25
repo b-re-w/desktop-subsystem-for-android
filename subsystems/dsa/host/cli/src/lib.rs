@@ -3857,7 +3857,6 @@ pub fn describe_network(report: &SettingsReport) -> String {
     };
     let mode = match network.mode.as_str() {
         NetworkStatus::HOST => "this computer's own",
-        NetworkStatus::NAT => "NAT (behind this computer)",
         NetworkStatus::OFF => "none (Android is not running)",
         other => other,
     };
@@ -3877,10 +3876,6 @@ pub fn describe_network(report: &SettingsReport) -> String {
         lines.push(format!("Addresses: {}", list(&network.addresses)));
         lines.push(match network.dns_resolver.as_str() {
             NetworkStatus::DNS_HOST => "DNS: answered by this computer's resolver".to_string(),
-            NetworkStatus::DNS_NETWORK => format!(
-                "DNS: this computer's resolver does not answer, so Android asks {}",
-                list(&network.dns_servers)
-            ),
             _ => format!("DNS servers: {}", list(&network.dns_servers)),
         });
         if !network.gateway.is_empty() {

@@ -598,8 +598,6 @@ class ImageLayoutTests(unittest.TestCase):
         "su_process.rs": ("dsa_su", "su.cil"),
         # KeyMint's root key from the host (dsa-channeld --keymint-key).
         "keymint_key.rs": ("dsa_keymint_key", "channeld.cil"),
-        # The packet filter rules that send DNS queries to the stub (dsa-channeld --dns-redirect).
-        "dns_redirect.rs": ("dsa_dns_redirect", "channeld.cil"),
         # The Google device ID helper (dsa-channeld --google-device-id). Its domain is
         # permissive, because the platform's neverallow rules forbid any rule for the file it
         # reads, so the scans below leave its source out (see the FR-32 test on the policy).
@@ -4406,7 +4404,6 @@ class GuestMemoryTests(unittest.TestCase):
             + make_image.ADB_PROPERTY_CONTEXT + "\n"
             + make_image.SHARES_PROPERTY_CONTEXT + "\n"
             + make_image.ROOT_ELEVATION_PROPERTY_CONTEXT + "\n"
-            + make_image.DNS_PROPERTY_CONTEXT + "\n"
             + make_image.DEVICE_PORTS_PROPERTY_CONTEXT + "\n"
             + make_image.GOOGLE_DEVICE_ID_PROPERTY_CONTEXT + "\n"
             + make_image.HOST_MEMORY_PROPERTY_CONTEXT + "\n"
@@ -11497,9 +11494,8 @@ class KeyMintKeyImageTests(unittest.TestCase):
             self.assertIn("chown root system /proc/bootconfig", problems[0])
 
 
-class HostDnsTests(unittest.TestCase):
-    """The guest's DNS, answered by the host's resolver: the daemon's stub, the root helper that
-    sends every DNS query to it, and the property that switches the helper."""
+class DaemonPropertyTests(unittest.TestCase):
+    """What the daemon's init script starts on, and the property others wait on."""
 
     HERE = Path(__file__).parent
     POLICY = (Path(__file__).parent / "sepolicy" / "channeld.cil").read_text()
@@ -11526,64 +11522,12 @@ class HostDnsTests(unittest.TestCase):
         end = text.find("\n\n", start)
         return [line.strip() for line in text[start:end if end >= 0 else len(text)].splitlines()]
 
-    def test_fr28_the_dns_redirect_runs_as_root_in_its_own_domain_when_the_daemon_switches_it(self):
-        rc = (self.HERE / "dsa-channeld.rc").read_text()
-        service = self._block(rc, make_image.DNS_REDIRECT_SERVICE)
-        for option in ["user root", "seclabel u:r:dsa_dns_redirect:s0", "oneshot", "disabled",
-                       "capabilities NET_ADMIN NET_RAW"]:
-            self.assertIn(option, service)
-        trigger = self._block(rc, make_image.DNS_REDIRECT_TRIGGER + "\n")
-        self.assertEqual(trigger[1:], ["start dsa_dns_redirect"])
+    def test_nfr2_the_daemons_script_triggers_on_no_services_state(self):
         # vendor_init may not read a service's state, and init drops an action that triggers
-        # on one ("unexported property trigger found: init.svc.netd"), so the redirect never ran.
-        for line in rc.splitlines():
+        # on one ("unexported property trigger found: init.svc.netd"), so it never runs.
+        for line in (self.HERE / "dsa-channeld.rc").read_text().splitlines():
             if line.startswith("on "):
                 self.assertNotIn("property:init.svc.", line)
-
-    def test_fr28_adb_shell_reads_whether_the_host_answers_dns(self):
-        # The DNS boot check reads vendor.dsa.dns with getprop; a refused read reads as "".
-        self.assertRegex(self.POLICY, r"\(allow\s+shell\s+dsa_dns_prop\s+\(\s*file\s+\(\s*read\b")
-
-    def test_fr28_only_the_daemon_switches_the_dns_redirect(self):
-        setters = re.findall(r"\(allow\s+(\S+)\s+dsa_dns_prop\s+\(\s*property_service\s+\(([^)]*)\)",
-                             self.POLICY)
-        self.assertEqual({who for who, perms in setters if "set" in perms.split()}, {"dsa_channeld"})
-        # The helper may change the packet filter, and nothing on the disk but what it runs.
-        self.assertRegex(self.POLICY, r"\(allow\s+dsa_dns_redirect\s+self\s+\(\s*capability\s+\([^)]*\bnet_admin\b")
-        self.assertNotRegex(self.POLICY, r"\(allow\s+dsa_dns_redirect\s+\S*data\S*")
-        # The daemon listens for the guest's queries on the loopback address.
-        for cls in ("udp_socket", "tcp_socket"):
-            self.assertRegex(self.POLICY, rf"\(allow\s+dsa_channeld\s+port\s+\(\s*{cls}\s+\(\s*name_bind")
-        self.assertIn(make_image.DNS_PROPERTY_CONTEXT,
-                      make_image.update_vendor_property_contexts("").splitlines())
-
-    def test_fr28_iptables_in_the_redirects_domain_may_read_a_port_and_find_the_kernels_tables(self):
-        # Development build 85: Android's iptables and ip6tables read "--dport 53" and
-        # "--to-ports 5553" through getaddrinfo, which makes a UDP socket of each family first.
-        # The domain could not make one, every rule with a port failed ('Port "53" does not
-        # resolve to anything'), the chain stayed empty and OUTPUT never jumped to it, so the
-        # guest asked its network's DNS servers. Their look for the kernel's tables
-        # (/proc/<pid>/net/ip_tables_names, proc_net) was refused too, which sent them reading
-        # the modprobe path. proc_net and usermodehelper are AOSP's public types on Android 16
-        # and 17 alike (system/sepolicy public/file.te of android16-release and
-        # android17-release), and the steps name a port on every release.
-        def rule(kind, target, cls, perm):
-            return rf"\({kind}\s+dsa_dns_redirect\s+{target}\s+\(\s*{cls}\s+\([^)]*\b{perm}\b"
-
-        supported = json.loads((Path(make_image.__file__).parents[2] / "android-versions.json").read_text())
-        for android in supported["supported_majors"]:
-            with self.subTest(android=android):
-                self.assertRegex(self.POLICY, rule("allow", "self", "udp_socket", "create"))
-                self.assertRegex(self.POLICY, rule("allow", "proc_net", "file", "getattr"))
-                # What they try only for a family whose tables the kernel lacks, and never need.
-                self.assertRegex(self.POLICY, rule("dontaudit", "usermodehelper", "file", "read"))
-        # The socket is only made and closed: nothing is sent, bound or connected through it,
-        # and nothing under /proc is opened.
-        for perm in ("bind", "connect", "write", "sendto", "name_bind"):
-            self.assertNotRegex(self.POLICY, rule("allow", r"\S+", "udp_socket", perm))
-        for perm in ("read", "open"):
-            self.assertNotRegex(self.POLICY, rule("allow", "proc_net", "file", perm))
-            self.assertNotRegex(self.POLICY, rule("allow", "usermodehelper", "file", perm))
 
     def test_fr26_the_hals_wait_on_the_daemons_count_of_the_hosts_device_ports(self):
         # The same names on every supported release: the HAL attributes and mediacodec are
@@ -11604,21 +11548,14 @@ class HostDnsTests(unittest.TestCase):
                     self.assertIn(f"(allow {reader} dsa_device_ports_prop (file (read open getattr map)))",
                                   self.POLICY)
 
-    def test_fr28_check_image_names_what_the_hosts_dns_lacks(self):
+    def test_nfr2_check_image_names_a_trigger_that_init_drops(self):
         with tempfile.TemporaryDirectory() as tmp, self._modify(Path(tmp)) as archive:
             files = {name: archive.read(name) for name in archive.namelist()}
-        self.assertEqual(make_image.dns_problems(list(files), files.__getitem__), [])
-        rc = files[make_image.CHANNELD_RC].decode()
-        files[make_image.CHANNELD_RC] = "\n".join(
-            line for line in rc.splitlines() if line != "    seclabel u:r:dsa_dns_redirect:s0").encode()
-        files[make_image.VENDOR_PROPERTY_CONTEXTS] = b""
+        self.assertEqual(make_image.vendor_trigger_problems(list(files), files.__getitem__), [])
         files[make_image.CHANNELD_RC] += b"\n\non property:sys.boot_completed=1 && property:init.svc.netd=running\n"
-        problems = make_image.dns_problems(list(files), files.__getitem__)
-        expected = ['lacks "seclabel u:r:dsa_dns_redirect:s0"', f"does not give {make_image.DNS_PROPERTY}",
-                    "unexported property trigger"]
-        for text in expected:
-            self.assertTrue(any(text in p for p in problems), (text, problems))
-        self.assertEqual(len(problems), len(expected), problems)
+        problems = make_image.vendor_trigger_problems(list(files), files.__getitem__)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("unexported property trigger", problems[0])
 
 
 class HostMemoryImageTests(unittest.TestCase):

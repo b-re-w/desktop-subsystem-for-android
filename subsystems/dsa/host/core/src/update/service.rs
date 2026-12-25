@@ -1292,10 +1292,6 @@ impl UserGuest for UpdatingAndroid {
         UserGuest::network(&*self.session)
     }
 
-    fn dns_answered_by_host(&self) -> Option<bool> {
-        UserGuest::dns_answered_by_host(&*self.session)
-    }
-
     fn watch_links(&self) -> Option<crate::queue::Receiver<String>> {
         UserGuest::watch_links(&*self.session)
     }

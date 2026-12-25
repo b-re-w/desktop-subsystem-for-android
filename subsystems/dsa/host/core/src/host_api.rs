@@ -62,8 +62,8 @@ pub use dsx_api::client::{ProgramUpdate, UNTIL_CLOSED};
 pub(crate) use dsx_api::service::error;
 use dsx_api::service::Outbox;
 pub use dsx_api::service::{
-    unknown_request, GuestSettingsWire, HostConnectionKind, NetworkSource, NetworkStatus,
-    NoGuestSettings, ServiceFacts, ServiceSettings, UpdateProgram,
+    unknown_request, GuestSettingsWire, HostConnectionKind, NetworkStatus, NoGuestSettings,
+    ServiceFacts, ServiceSettings, UpdateProgram,
 };
 use dsx_api::tasks::{shortcut_from_wire, shortcut_to_wire, GuestApp};
 // The service end of the local API is the shared core's, whatever the guest; DSA's guest is
@@ -536,10 +536,6 @@ impl UserGuest for Session {
 
     fn network(&self) -> Option<NetworkStatus> {
         Session::network(self)
-    }
-
-    fn dns_answered_by_host(&self) -> Option<bool> {
-        Session::dns_answered_by_host(self)
     }
 
     fn watch_links(&self) -> Option<Receiver<String>> {

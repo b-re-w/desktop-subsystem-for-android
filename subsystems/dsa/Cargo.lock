@@ -511,7 +511,6 @@ version = "0.1.0"
 dependencies = [
  "dsa-ext4",
  "dsa-guest-transport",
- "dsa-host-core",
  "dsx-files",
  "dsx-protocol",
  "dsx-protocol-schema",
@@ -734,7 +733,6 @@ dependencies = [
  "dsx-base",
  "dsx-kernel",
  "dsx-memory",
- "dsx-names",
  "dsx-protocol",
  "dsx-proxy",
  "dsx-transport",
