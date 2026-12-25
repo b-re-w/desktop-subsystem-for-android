@@ -1,4 +1,4 @@
-namespace Dsa.Setup
+namespace Dsx.Setup
 {
     using System;
     using System.Diagnostics;
@@ -9,7 +9,6 @@ namespace Dsa.Setup
     using System.Windows;
     using System.Windows.Interop;
     using System.Windows.Threading;
-    using Microsoft.Win32;
     using WixToolset.BootstrapperApplicationApi;
     using ErrorEventArgs = WixToolset.BootstrapperApplicationApi.ErrorEventArgs;
     using StartupEventArgs = WixToolset.BootstrapperApplicationApi.StartupEventArgs;
@@ -21,9 +20,6 @@ namespace Dsa.Setup
     /// </summary>
     internal sealed class SetupApplication : BootstrapperApplication
     {
-        /// <summary>The package's id in bundle.wxs.</summary>
-        private const string PackageId = "DsaPackage";
-
         private const int ErrorSuccess = 0;
         private const int ErrorInstallUserExit = 1602;
         private const int ErrorSuccessRebootInitiated = 1641;
@@ -67,7 +63,19 @@ namespace Dsa.Setup
         private int cacheProgress;
         private int executeProgress;
 
+        internal SetupApplication(Subsystem subsystem)
+        {
+            this.Subsystem = subsystem;
+            subsystem.Setup = this;
+        }
+
+        /// <summary>The subsystem this setup installs.</summary>
+        internal Subsystem Subsystem { get; }
+
         internal IEngine Engine => this.engine;
+
+        /// <summary>What the command line asks for.</summary>
+        internal LaunchAction RequestedAction => this.command.Action;
 
         internal Display Display => this.command.Display;
 
@@ -75,18 +83,8 @@ namespace Dsa.Setup
 
         internal string Version { get; private set; }
 
-        /// <summary>The newest Android major the release supports, or null when not known.</summary>
-        internal string AndroidMajor { get; private set; }
-
         /// <summary>The platform of the package this bundle carries: x64 or arm64.</summary>
         internal string PackageArchitecture { get; private set; }
-
-        /// <summary>Whether this is a preset setup (a17, a16) that fixes the computer to
-        /// AndroidMajor, rather than the default one that follows the newest Android.</summary>
-        internal bool AndroidPinned { get; private set; }
-
-        /// <summary>Whether the package carries an Android image (else the service downloads one).</summary>
-        internal bool BundledImage { get; private set; }
 
         internal string LayoutDirectory => this.layoutDirectory;
 
@@ -114,29 +112,9 @@ namespace Dsa.Setup
                 this.Log("could not apply the command line variables: " + e.Message);
             }
 
-            // UserDataFolder=... from the command line follows the same rules as the Options
-            // screen: a folder in this user's own profile becomes the variable form, so other
-            // users never share it.
-            var userFolder = this.ReadVariable("UserDataFolder");
-            if (!string.IsNullOrWhiteSpace(userFolder))
-            {
-                var normalized = UserDataFolder.Normalize(userFolder);
-                if (normalized == null)
-                {
-                    this.Log("UserDataFolder is not a full path or a user's folder, so it is ignored: " + userFolder);
-                    this.engine.SetVariableString("UserDataFolder", string.Empty, false);
-                }
-                else
-                {
-                    this.engine.SetVariableString("UserDataFolder", normalized, false);
-                }
-            }
-
             this.Version = this.engine.GetVariableVersion("WixBundleVersion");
-            this.AndroidMajor = this.ReadVariable("AndroidMajor");
             this.PackageArchitecture = this.ReadVariable("PackageArchitecture");
-            this.AndroidPinned = this.ReadVariable("AndroidPinned") == "1";
-            this.BundledImage = this.ReadVariable("BundledImage") == "1";
+            this.Subsystem.Started();
 
             base.OnStartup(args);
         }
@@ -161,7 +139,8 @@ namespace Dsa.Setup
 
             try
             {
-                if (this.NetFrameworkMissing())
+                var refusal = this.Subsystem.Refuses();
+                if (refusal != null)
                 {
                     // Nothing is detected, planned or offered. The full screens say what is
                     // missing and where to get it, with only a Close button; quiet and passive
@@ -171,7 +150,7 @@ namespace Dsa.Setup
                     {
                         this.window = new MainWindow(this);
                         this.window.Closed += (sender, e) => this.dispatcher.InvokeShutdown();
-                        this.window.ShowNetFrameworkNeeded();
+                        this.window.ShowRefusal(refusal);
                         this.window.Show();
                         Dispatcher.Run();
                     }
@@ -190,7 +169,7 @@ namespace Dsa.Setup
                     else
                     {
                         // The engine wants a parent window for apply even when nothing is shown.
-                        this.hiddenWindow = new HwndSource(new HwndSourceParameters("DsaSetup") { Width = 0, Height = 0, WindowStyle = 0 });
+                        this.hiddenWindow = new HwndSource(new HwndSourceParameters(Names.Setup) { Width = 0, Height = 0, WindowStyle = 0 });
                         this.parentWindow = this.hiddenWindow.Handle;
                     }
 
@@ -221,23 +200,6 @@ namespace Dsa.Setup
         }
 
         // ---- What the window asks for (on the window's thread) ----
-
-        internal string GetFolder(string variable)
-        {
-            try
-            {
-                return this.engine.FormatString(this.engine.GetVariableString(variable));
-            }
-            catch (Exception)
-            {
-                return string.Empty;
-            }
-        }
-
-        internal void SetFolder(string variable, string path)
-        {
-            this.engine.SetVariableString(variable, path, false);
-        }
 
         internal void Start(LaunchAction action)
         {
@@ -319,7 +281,7 @@ namespace Dsa.Setup
         /// install without turning it on, or cancel setup, which installs and changes nothing.
         /// The package then turns on, as the system, only the causes the user agreed to that read
         /// as off. A quiet or passive installation asks nothing and changes nothing unless the
-        /// command line says DSA_ENABLE_VIRTUALIZATION=1. The window stays responsive while the
+        /// command line sets the variable to 1. The window stays responsive while the
         /// reading finishes, and its Cancel ends setup before anything is asked.</summary>
         private void DecideVirtualization(Action next)
         {
@@ -383,75 +345,6 @@ namespace Dsa.Setup
         {
             this.engine.SetVariableString(VirtualizationOffer.Variable, value, false);
             this.Log(VirtualizationOffer.Variable + " is " + value);
-        }
-
-        /// <summary>
-        /// Whether this is the ARM64 package on an ARM64 PC without .NET Framework 4.8.1, which
-        /// the settings app and the APK Installer of this package need to start. Checked once,
-        /// before anything is detected, planned or changed. The registry is read only when the
-        /// rule applies (never for the x64 package), and once.
-        /// </summary>
-        private bool NetFrameworkMissing()
-        {
-            var action = this.command.Action.ToString();
-            if (NetFrameworkCheck.Exempt(action))
-            {
-                return false;
-            }
-
-            var package = this.PackageArchitecture;
-            if (!string.Equals(package, NetFrameworkCheck.PackageArm64, StringComparison.OrdinalIgnoreCase))
-            {
-                return false;
-            }
-
-            // The machine's own processor, from the engine's built-in variable: setup runs as an
-            // x64 program, which ARM64 Windows emulates, so its own process would say x64.
-            long? machine = null;
-            try
-            {
-                machine = this.engine.GetVariableNumeric("NativeMachine");
-            }
-            catch (Exception e)
-            {
-                this.Log("could not read the machine's processor: " + e.Message);
-            }
-
-            if (!NetFrameworkCheck.Applies(machine, package))
-            {
-                return false;
-            }
-
-            int? release = null;
-            try
-            {
-                // The 64-bit view is the machine's native one, which x64 and ARM64 programs share
-                // on ARM64 Windows.
-                using (var root = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
-                using (var key = root.OpenSubKey(NetFrameworkCheck.Key))
-                {
-                    if (key?.GetValue(NetFrameworkCheck.ValueName) is int value)
-                    {
-                        release = value;
-                    }
-                }
-            }
-            catch (Exception e)
-            {
-                this.Log("could not read the .NET Framework version: " + e.Message);
-            }
-
-            var found = release.HasValue ? release.Value.ToString(System.Globalization.CultureInfo.InvariantCulture) : "none";
-            if (!NetFrameworkCheck.Stops(machine, package, release))
-            {
-                this.Log(".NET Framework Release " + found + " is 4.8.1 or later, as the ARM64 package needs");
-                return false;
-            }
-
-            this.Log("stopped before changing anything: this ARM64 package needs .NET Framework 4.8.1 or later (Release " +
-                     NetFrameworkCheck.Release481 + " or higher under HKLM\\" + NetFrameworkCheck.Key + "), and this PC has Release " +
-                     found + ". Get it through Windows Update or from " + NetFrameworkCheck.DownloadUrl + ", then run setup again.");
-            return true;
         }
 
         /// <summary>The Cancel button or Escape on the progress screen, at any time after Install:
@@ -695,7 +588,7 @@ namespace Dsa.Setup
         protected override void OnPlanMsiPackage(PlanMsiPackageEventArgs args)
         {
             base.OnPlanMsiPackage(args);
-            if (args.PackageId == PackageId)
+            if (args.PackageId == Names.PackageId)
             {
                 // Every file of the package replaces the installed one, whatever its version
                 // ("a" of REINSTALLMODE), as the package itself asks. Burn otherwise passes
@@ -802,7 +695,7 @@ namespace Dsa.Setup
 
         protected override void OnExecutePackageBegin(ExecutePackageBeginEventArgs args)
         {
-            if (args.ShouldExecute && !string.Equals(args.PackageId, PackageId, StringComparison.Ordinal))
+            if (args.ShouldExecute && !string.Equals(args.PackageId, Names.PackageId, StringComparison.Ordinal))
             {
                 // Anything but our package is the bundle of an older version being removed.
                 this.ShowPercent(null, Text.ProgressPreviousVersion);
@@ -922,7 +815,7 @@ namespace Dsa.Setup
             {
                 if (this.PlannedAction == LaunchAction.Install)
                 {
-                    this.LaunchWindowManager();
+                    this.Subsystem.Installed();
                 }
 
                 this.window.ShowSuccess(this.PlannedAction, promptRestart);
@@ -933,34 +826,6 @@ namespace Dsa.Setup
                 this.window.ShowFailure(this.PlannedAction, cancelled ? null : this.lastError, cancelled, promptRestart);
             }
         }
-        private void LaunchWindowManager()
-        {
-            try
-            {
-                var installFolder = this.GetFolder("InstallFolder");
-                if (string.IsNullOrEmpty(installFolder))
-                {
-                    installFolder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "DSA");
-                }
-
-                var exePath = Path.Combine(installFolder, "dsa-wm.exe");
-                if (File.Exists(exePath))
-                {
-                    var startInfo = new ProcessStartInfo
-                    {
-                        FileName = exePath,
-                        UseShellExecute = true,
-                        WorkingDirectory = installFolder,
-                    };
-                    Process.Start(startInfo);
-                }
-            }
-            catch (Exception e)
-            {
-                this.Log("could not launch the window manager: " + e.Message);
-            }
-        }
-
 
         protected override void OnShutdown(ShutdownEventArgs args)
         {
@@ -1038,7 +903,7 @@ namespace Dsa.Setup
             this.dispatcher?.BeginInvoke(action);
         }
 
-        private string ReadVariable(string name)
+        internal string ReadVariable(string name)
         {
             try
             {
@@ -1050,9 +915,9 @@ namespace Dsa.Setup
             }
         }
 
-        private void Log(string message)
+        internal void Log(string message)
         {
-            this.engine.Log(LogLevel.Standard, "DsaSetup: " + message);
+            this.engine.Log(LogLevel.Standard, Names.Setup + ": " + message);
         }
     }
 }

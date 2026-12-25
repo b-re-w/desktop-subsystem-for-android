@@ -1,4 +1,4 @@
-namespace Dsa.Setup
+namespace Dsx.Setup
 {
     using System;
     using System.Collections.Generic;
@@ -10,7 +10,8 @@ namespace Dsa.Setup
 
     /// <summary>
     /// The colours of the setup window in the light and the dark theme, and the Mica backdrop
-    /// behind them. The window follows the theme Windows uses for apps, and changes with it.
+    /// behind them. The accent and the links are the subsystem's (Accent). The window follows the
+    /// theme Windows uses for apps, and changes with it.
     /// </summary>
     internal static class Palette
     {
@@ -47,6 +48,11 @@ namespace Dsa.Setup
         public static void Apply(Window window, bool dark)
         {
             foreach (var pair in dark ? Dark : Light)
+            {
+                window.Resources[pair.Key] = Frozen(pair.Value);
+            }
+
+            foreach (var pair in dark ? Accent.Dark : Accent.Light)
             {
                 window.Resources[pair.Key] = Frozen(pair.Value);
             }
@@ -118,15 +124,8 @@ namespace Dsa.Setup
             ["ButtonFillHover"] = Rgb(0xF6, 0xF6, 0xF6),
             ["ButtonFillPressed"] = Rgb(0xF5, 0xF5, 0xF5),
             ["ButtonFillDisabled"] = Argb(0x4D, 0xF9, 0xF9, 0xF9),
-            ["Accent"] = Rgb(0x0F, 0x7B, 0x4A),
-            ["AccentHover"] = Argb(0xE6, 0x0F, 0x7B, 0x4A),
-            ["AccentPressed"] = Argb(0xCC, 0x0F, 0x7B, 0x4A),
             ["AccentDisabled"] = Argb(0x37, 0, 0, 0),
-            ["AccentText"] = Colors.White,
-            ["AccentTextPressed"] = Argb(0xB3, 0xFF, 0xFF, 0xFF),
             ["ChipFill"] = Argb(0x0F, 0, 0, 0),
-            ["Link"] = Rgb(0x0F, 0x6B, 0x42),
-            ["LinkHover"] = Rgb(0x0B, 0x52, 0x33),
             ["Track"] = Argb(0x72, 0, 0, 0),
             ["Critical"] = Rgb(0xC4, 0x2B, 0x1C),
             ["CriticalText"] = Colors.White,
@@ -154,15 +153,8 @@ namespace Dsa.Setup
             ["ButtonFillHover"] = Argb(0x15, 0xFF, 0xFF, 0xFF),
             ["ButtonFillPressed"] = Argb(0x08, 0xFF, 0xFF, 0xFF),
             ["ButtonFillDisabled"] = Argb(0x0B, 0xFF, 0xFF, 0xFF),
-            ["Accent"] = Rgb(0x3D, 0xDC, 0x84),
-            ["AccentHover"] = Argb(0xE6, 0x3D, 0xDC, 0x84),
-            ["AccentPressed"] = Argb(0xCC, 0x3D, 0xDC, 0x84),
             ["AccentDisabled"] = Argb(0x28, 0xFF, 0xFF, 0xFF),
-            ["AccentText"] = Rgb(0x06, 0x30, 0x1F),
-            ["AccentTextPressed"] = Argb(0xCC, 0x06, 0x30, 0x1F),
             ["ChipFill"] = Argb(0x15, 0xFF, 0xFF, 0xFF),
-            ["Link"] = Rgb(0x5F, 0xE3, 0x9A),
-            ["LinkHover"] = Rgb(0x8C, 0xEB, 0xB6),
             ["Track"] = Argb(0x8B, 0xFF, 0xFF, 0xFF),
             ["Critical"] = Rgb(0xFF, 0x99, 0xA4),
             ["CriticalText"] = Rgb(0x2B, 0x0A, 0x0E),
@@ -203,9 +195,9 @@ namespace Dsa.Setup
             return brush;
         }
 
-        private static Color Rgb(byte r, byte g, byte b) => Color.FromRgb(r, g, b);
+        internal static Color Rgb(byte r, byte g, byte b) => Color.FromRgb(r, g, b);
 
-        private static Color Argb(byte a, byte r, byte g, byte b) => Color.FromArgb(a, r, g, b);
+        internal static Color Argb(byte a, byte r, byte g, byte b) => Color.FromArgb(a, r, g, b);
 
         private static int ReadBuild()
         {

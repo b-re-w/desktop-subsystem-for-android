@@ -1,6 +1,6 @@
 #nullable enable
 
-namespace Dsa.Setup
+namespace Dsx.Setup
 {
     /// <summary>
     /// What the setup window does for a screen reader and the keyboard, apart from the window so

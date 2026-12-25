@@ -21,6 +21,8 @@ dsx-files.workspace = true
 dsx-hal.workspace = true
 dsx-memory.workspace = true
 dsx-process.workspace = true
+# What keeps the hypervisor off, and turning it on.
+dsx-setup.workspace = true
 dsx-window.workspace = true
 # The layout of the guest's ext4, for the user's disk file after Android stops.
 dsa-ext4.workspace = true

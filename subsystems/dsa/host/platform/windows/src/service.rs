@@ -1013,27 +1013,6 @@ fn service_settings_store(config: &HostConfig, build: &str) -> Arc<dyn SettingsS
     )
 }
 
-/// Whether a hypervisor runs on this computer, as the processor tells Windows: once Hyper-V is
-/// up, Windows itself runs on it, and CPUID leaf 1 sets bit 31 of ECX (what
-/// `Win32_ComputerSystem.HypervisorPresent` reports too). It reads no service and takes no
-/// time, so the service asks it at its start and for each user's Android. `None` where the
-/// processor has no such bit to read (ARM64); the kernel's own answer at the first start says it
-/// there.
-pub fn hypervisor_present() -> Option<bool> {
-    #[cfg(target_arch = "x86_64")]
-    {
-        // SAFETY: every x86_64 processor has CPUID leaf 1. Newer toolchains take the call as
-        // safe, hence the allowance.
-        #[allow(unused_unsafe)]
-        let leaf = unsafe { std::arch::x86_64::__cpuid(1) };
-        Some(leaf.ecx & (1 << 31) != 0)
-    }
-    #[cfg(not(target_arch = "x86_64"))]
-    {
-        None
-    }
-}
-
 /// Whether this host runs by hand beside an installation rather than as the installed service.
 /// The installed service runs as SYSTEM (`S-1-5-18`), whatever its configuration says: an
 /// installation on the kernel process names a kernel process just as a host run by hand does.

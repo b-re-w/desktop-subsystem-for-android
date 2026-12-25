@@ -1,11 +1,10 @@
 //! Reading what Windows answered about its hypervisor as the host's virtualization.
+#![cfg(windows)]
 
-use dsa_host_core::host_virtualization::{
-    HostVirtualization, HypervisorLaunch, Reading, VirtualizationCause,
-};
-use dsa_host_windows::host_virtualization::{
-    interpret, log_line, options_keep_hypervisor_off, RawReadings, FEATURE_ABSENT,
-    FEATURE_DISABLED, FEATURE_ENABLED, READ_PRIVILEGES,
+use dsx_setup::virtualization::{
+    interpret, log_line, options_keep_hypervisor_off, HostVirtualization, HypervisorLaunch,
+    RawReadings, Reading, VirtualizationCause, FEATURE_ABSENT, FEATURE_DISABLED, FEATURE_ENABLED,
+    READ_PRIVILEGES,
 };
 
 /// #1065: no hypervisor ran; the firmware's virtualization and the feature were on, and the
@@ -166,7 +165,7 @@ fn fr1_windows_reads_the_feature_as_windows_hypervisor_platform_alone() {
         Reading::Known(true)
     );
     // Hyper-V's own hypervisor, or Virtual Machine Platform, starts the hypervisor but does not
-    // let dsa-kernel.exe use it: neither stands in for Windows Hypervisor Platform.
+    // let a program use it: neither stands in for Windows Hypervisor Platform.
     assert_eq!(
         feature(features(vec![
             ("HypervisorPlatform", FEATURE_DISABLED),
