@@ -33,14 +33,13 @@ pub use host::*;
 
 #[cfg(windows)]
 use crate::child::Child;
-use dsx_kernel::waits::{noted, told, Wait};
+use dsx_kernel::waits::{noted, Wait};
 use dsx_syscall::channel::Socket;
 use dsx_syscall::{Channel, Reply, Request};
 use std::collections::VecDeque;
 use std::io::{Error, ErrorKind, Result};
 #[cfg(not(windows))]
 use std::process::Child;
-use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, TryLockError};
 
 /// What is called whenever a guest process rings its bell or ends ([`crate::guests::Host::on_asked`]).
@@ -101,9 +100,6 @@ pub struct Control {
     child: Arc<Mutex<Child>>,
     /// The process's number on the host.
     process: u32,
-    /// What the control's thread was asked last ([`Wait`]), 0 before the first. For a report of a
-    /// process that does not answer, which cannot take the lock.
-    asked: AtomicU8,
 }
 
 /// What is asked on a control by nobody who waits. It gets an error when nobody can ask.
@@ -162,15 +158,14 @@ impl Controls {
                 _ => free,
             }
         }
-        let asked = told(self.control.asked.load(Ordering::Relaxed).into());
         let jobs = match self.jobs.try_lock() {
             Ok(jobs) => format!("{} wait, one is asked: {}", jobs.waiting.len(), jobs.going),
             Err(_) => "somebody holds them".into(),
         };
         format!(
-            "its control was last asked to {}, {} it, its channel is {}, and the kernel's side {}; \
-             requests that nobody waits for: {jobs}",
-            asked.map_or("do nothing", |(_, wait)| wait.says()),
+            "its control is with {}, {} it, its channel is {}, and the kernel's side {}; requests \
+             that nobody waits for: {jobs}",
+            self.channel.answer_had().unwrap_or("nothing"),
             state(&self.control.channel, "somebody has", "nobody has"),
             self.channel.stage(),
             self.channel.kernel_side(),
@@ -217,14 +212,7 @@ impl Control {
             channel: Mutex::new(channel),
             child,
             process,
-            asked: AtomicU8::new(0),
         }
-    }
-
-    /// Gives the control's thread `reply`, which it waits for.
-    fn tell(&self, control: &Channel, reply: Reply) {
-        self.asked.store(wait_of(&reply) as u8, Ordering::Relaxed);
-        control.reply(reply);
     }
 
     /// Whether the control's thread says `wanted`, once it says something.
@@ -257,7 +245,7 @@ impl Control {
         if !self.says(&control, Request::Spawned) {
             return false;
         }
-        self.tell(&control, reply);
+        control.reply(reply);
         true
     }
 
@@ -268,7 +256,7 @@ impl Control {
         if !self.says(&control, Request::Spawned) {
             return false;
         }
-        self.tell(&control, reply);
+        control.reply(reply);
         if !self.says(&control, Request::Applied) {
             return false;
         }
@@ -285,7 +273,7 @@ impl Control {
         let _waits = noted(self.process, Wait::Socket);
         let control = locked(&self.channel);
         let made = (self.says(&control, Request::Spawned))
-            .then(|| self.tell(&control, Reply::Socket(kind)))
+            .then(|| control.reply(Reply::Socket(kind)))
             .and_then(|()| made_socket(control.next(), &self.child));
         // Without an answer there is nobody to go on.
         let Some(made) = made else {
@@ -316,7 +304,7 @@ impl Control {
         if !self.said(control.next_or_after(long, &waits), Request::Spawned) {
             return false;
         }
-        self.tell(&control, Reply::Apply);
+        control.reply(Reply::Apply);
         let applies = late("asked it to apply");
         if !self.said(control.next_or_after(long, &applies), Request::Applied) {
             return false;

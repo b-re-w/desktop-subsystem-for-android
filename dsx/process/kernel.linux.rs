@@ -759,12 +759,15 @@ impl crate::guests::Process for Guest {
             Ok(channels) => {
                 let mut stand: BTreeMap<_, usize> = BTreeMap::new();
                 for channel in channels.iter().filter_map(Weak::upgrade) {
+                    let with = channel.answer_had().unwrap_or("nothing");
                     *stand
-                        .entry((channel.stage(), channel.kernel_side()))
+                        .entry((channel.stage(), with, channel.kernel_side()))
                         .or_default() += 1;
                 }
-                for ((stage, side), count) in stand {
-                    says += &format!("; {count} channel(s) {stage}, the kernel's side {side}");
+                for ((stage, with, side), count) in stand {
+                    says += &format!(
+                        "; {count} channel(s) {stage}, with {with}, the kernel's side {side}"
+                    );
                 }
             }
             Err(_) => says += "; somebody holds the list of its channels",
