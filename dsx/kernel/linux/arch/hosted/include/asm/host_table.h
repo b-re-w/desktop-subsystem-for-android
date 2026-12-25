@@ -1134,6 +1134,15 @@ struct hosted_host {
 	 * the user alone (socket_user) does not tell them apart. The kernel calls it before socket_listen.
 	 */
 	void (*socket_program)(unsigned long place, const char *group, unsigned long group_length, const char *program, unsigned long length);
+	/*
+	 * The pieces of 64 KiB of the kernel's memory that hold nothing: `count` pairs of words, where one
+	 * begins and a bit for each of its pages whose bytes are not the kernel's (page_owners). The kernel
+	 * holds those pages, and has the others, which are free, to itself. Each piece of which that is still
+	 * so is not ready any more (memory_ready): the host has back what it set aside for it, and the pages
+	 * stay whose they are. What page_bring brings into one needs memory_commit first, as in any part that
+	 * is not ready. The second word of each that went is 0 then. How many went.
+	 */
+	unsigned long (*pieces_away)(unsigned long *pieces, unsigned long count);
 };
 
 #endif

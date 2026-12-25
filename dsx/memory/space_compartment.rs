@@ -68,6 +68,25 @@ fn shown(view: &View, key: ViewKey) -> Memory {
     }
 }
 
+/// Drops `views`, each once `to` has released it. One that `to` cannot release stays mapped until
+/// the process ends, and the first failure is returned once the others are gone.
+fn unview<T: Attach>(
+    to: &T,
+    views: impl IntoIterator<Item = (ViewKey, View)>,
+) -> Result<(), T::Error> {
+    let mut done = Ok(());
+    for (key, view) in views {
+        match to.release(shown(&view, key)) {
+            Ok(()) => to.host(Step::Unview, || drop(view)),
+            Err(why) => {
+                std::mem::forget(view);
+                done = done.and(Err(why));
+            }
+        }
+    }
+    done
+}
+
 /// What is attached to one compartment, and from where.
 pub struct AddressSpace {
     pool: Arc<Pool>,
@@ -728,11 +747,7 @@ impl AddressSpace {
                 }
             }
         }
-        for (key, view) in unused {
-            to.release(shown(&view, key))?;
-            to.host(Step::Unview, || drop(view));
-        }
-        Ok(())
+        unview(to, unused)
     }
 
     /// Counts the `len` bytes at `at` of a view as attached, and makes the view if it is the
@@ -782,9 +797,8 @@ impl AddressSpace {
         // Also those that were named already: the queue they were named in is read no more.
         #[cfg(windows)]
         self.changed.extend(self.pool.given());
-        for (key, (view, _)) in std::mem::take(&mut self.views) {
-            to.release(shown(&view, key))?;
-        }
+        let views = std::mem::take(&mut self.views).into_iter();
+        unview(to, views.map(|(key, (view, _))| (key, view)))?;
         if let Some(own) = &self.own {
             to.release(own.memory())?;
             own.empty()?;

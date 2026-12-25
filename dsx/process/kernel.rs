@@ -40,7 +40,7 @@ use std::collections::VecDeque;
 use std::io::{Error, ErrorKind, Result};
 #[cfg(not(windows))]
 use std::process::Child;
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, TryLockError};
 
 /// What is called whenever a guest process rings its bell or ends ([`crate::guests::Host::on_asked`]).
 pub type Asked = Arc<OnceLock<Box<dyn Fn() + Send + Sync>>>;
@@ -154,6 +154,29 @@ impl Controls {
     /// Whether the process may still be asked.
     pub fn is_there(&self) -> bool {
         !self.channel.closed()
+    }
+
+    /// What the control is with, in words, for a report of a process that does not answer. It waits
+    /// for nothing.
+    pub fn doing(&self) -> String {
+        fn state<T>(lock: &Mutex<T>, held: &'static str, free: &'static str) -> &'static str {
+            match lock.try_lock() {
+                Err(TryLockError::WouldBlock) => held,
+                _ => free,
+            }
+        }
+        let jobs = match self.jobs.try_lock() {
+            Ok(jobs) => format!("{} wait, one is asked: {}", jobs.waiting.len(), jobs.going),
+            Err(_) => "somebody holds them".into(),
+        };
+        format!(
+            "its control is with {}, {} it, its channel is {}, and the kernel's side {}; requests \
+             that nobody waits for: {jobs}",
+            self.channel.answer_had().unwrap_or("nothing"),
+            state(&self.control.channel, "somebody has", "nobody has"),
+            self.channel.stage(),
+            self.channel.kernel_side(),
+        )
     }
 
     /// Has `job` ask once those before it did, and does not wait for it. It is called once, also when

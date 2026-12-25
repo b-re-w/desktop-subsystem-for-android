@@ -17,6 +17,9 @@
  * The pass is part of the round of reports that follows, which comes two seconds after memory was
  * freed, so what ends together makes one pass. A block that was told is marked as reporting marks
  * its own, and is passed over until it was used.
+ *
+ * What sleeping threads do not use of their kernel stacks goes in the same pass (stacks.c), and the
+ * pieces that hold nothing any more are closed after it (away.c).
  */
 
 #include <linux/atomic.h>
@@ -34,6 +37,7 @@
 #include <linux/vmstat.h>
 
 #include <asm/host.h>
+#include <asm/own.h>
 #include <asm/refused.h>
 #include <asm/report.h>
 
@@ -56,7 +60,7 @@ static atomic_long_t asked_by_ends = ATOMIC_LONG_INIT(0);
 static atomic_long_t asked_by_rest = ATOMIC_LONG_INIT(0);
 static atomic_long_t asked_by_host = ATOMIC_LONG_INIT(0);
 static struct {
-	unsigned long passes, blocks, pages, looked, last_us, longest_us;
+	unsigned long passes, blocks, pages, looked, last_us, longest_us, closed, close_us;
 } done;
 
 static void ask(atomic_long_t *by)
@@ -194,7 +198,7 @@ void hosted_small_give_back(unsigned int order)
 	struct zone *zone;
 	unsigned int at;
 	unsigned long took;
-	ktime_t start;
+	ktime_t start, closing;
 	int type;
 
 	if (!READ_ONCE(wanted))
@@ -203,6 +207,7 @@ void hosted_small_give_back(unsigned int order)
 	atomic_long_set(&ended, 0);
 	xchg(&wanted, false);
 	start = ktime_get();
+	hosted_stacks_give_back();
 	/* What the processors keep joins the rest first. */
 	drain_all_pages(NULL);
 	for_each_populated_zone(zone)
@@ -210,11 +215,19 @@ void hosted_small_give_back(unsigned int order)
 			for (type = 0; type < MIGRATE_TYPES; type++)
 				if (!is_migrate_isolate(type) && !list_told(zone, at, type))
 					goto out;
+	closing = ktime_get();
+	done.closed += hosted_away_give_back();
+	done.close_us = ktime_us_delta(ktime_get(), closing);
 out:
 	took = ktime_us_delta(ktime_get(), start);
 	done.passes++;
 	done.last_us = took;
 	done.longest_us = max(done.longest_us, took);
+}
+
+unsigned long hosted_away_closed(void)
+{
+	return READ_ONCE(done.closed);
 }
 
 #ifdef CONFIG_HOSTED_TEST_MEMORY
@@ -233,10 +246,11 @@ void hosted_small_test(void)
 static int small_show(struct seq_file *out, void *unused)
 {
 	/* The host is asked once for each block. */
-	seq_printf(out, "passes %lu\nasked_by_ends %lu\nasked_by_rest %lu\nasked_by_host %lu\nblocks %lu\npages %lu\nlooked_at %lu\nlast_us %lu\nlongest_us %lu\n",
+	seq_printf(out, "passes %lu\nasked_by_ends %lu\nasked_by_rest %lu\nasked_by_host %lu\nblocks %lu\npages %lu\nlooked_at %lu\nlast_us %lu\nlongest_us %lu\nstack_pages %lu\nclosed %lu\nclose_us %lu\nmade_again %lu\n",
 		   done.passes, atomic_long_read(&asked_by_ends), atomic_long_read(&asked_by_rest),
 		   atomic_long_read(&asked_by_host), done.blocks, done.pages, done.looked,
-		   done.last_us, done.longest_us);
+		   done.last_us, done.longest_us, hosted_stacks_given(), done.closed, done.close_us,
+		   hosted_pieces_again());
 	return 0;
 }
 

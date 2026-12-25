@@ -282,6 +282,12 @@ pub trait Process: Send + Sync + 'static {
     /// when it ends by itself. This waits for nothing.
     fn end(&self, why: &str);
 
+    /// What the process is with, in words, for a report of one that does not answer. It waits for
+    /// nothing.
+    fn doing(&self) -> String {
+        String::new()
+    }
+
     /// Ends the process, whose address space the kernel closed. Once this returns, none of its
     /// code reads or writes its queue of changes, whose pages the kernel uses for something else.
     fn over(&self);
@@ -651,6 +657,15 @@ fn done(request: &Request) -> Option<u64> {
     match request {
         Request::Done(result) => Some(*result),
         _ => None,
+    }
+}
+
+/// What `lock` guards, when nobody holds it: whoever a report is of may hold any lock.
+fn tried<T>(lock: &Mutex<T>) -> Option<MutexGuard<'_, T>> {
+    match lock.try_lock() {
+        Ok(held) => Some(held),
+        Err(TryLockError::Poisoned(held)) => Some(held.into_inner()),
+        Err(TryLockError::WouldBlock) => None,
     }
 }
 
@@ -3012,6 +3027,13 @@ impl<H: Host> Spaces for Guests<H> {
     fn bring(&self, at: u64, thread: Option<u64>) {
         if let Some(owners) = self.owners.get() {
             let _claim = self.moves.claim(at - at % PAGE, PAGE);
+            // The piece may have gone since the kernel had it made ready ([`Spaces::piece_away`]).
+            // The kernel sees that the page did not come, and has room made for it.
+            if owners.of(at) != Owner::Kernel
+                && (self.memory.get()).is_some_and(|it| at < it.len() && it.commit(at, 1).is_err())
+            {
+                return;
+            }
             self.bring_pages(owners, &[at], thread);
         }
     }
@@ -3292,6 +3314,20 @@ impl<H: Host> Spaces for Guests<H> {
                 self.applied(number);
             }
         }
+    }
+
+    fn piece_away(&self, at: u64, away: u64, close: &mut dyn FnMut()) -> bool {
+        let Some(owners) = self.owners.get() else {
+            return false;
+        };
+        // Whoever brings one of its pages, or says that the kernel's memory has it, waits for this,
+        // and finds the piece gone then.
+        let _claim = self.moves.claim(at, VIEW);
+        let goes = owners.are_away(at, away);
+        if goes {
+            close();
+        }
+        goes
     }
 
     fn drop_pages(&self, at: u64, pages: u64) {
@@ -3898,14 +3934,6 @@ impl<H: Host> Spaces for Guests<H> {
     }
 
     fn doing(&self, processor: usize) -> String {
-        // Whoever stands still may hold any of these locks.
-        fn tried<T>(lock: &Mutex<T>) -> Option<MutexGuard<'_, T>> {
-            match lock.try_lock() {
-                Ok(held) => Some(held),
-                Err(TryLockError::Poisoned(held)) => Some(held.into_inner()),
-                Err(TryLockError::WouldBlock) => None,
-            }
-        }
         let Some(running) = tried(&self.running) else {
             return "somebody holds the list of the threads that run".into();
         };
@@ -3937,6 +3965,31 @@ impl<H: Host> Spaces for Guests<H> {
             };
         }
         says
+    }
+
+    fn silent(&self, process: u32) -> String {
+        let Some(held) = tried(&self.held) else {
+            return "somebody holds the list of all".into();
+        };
+        let mut locked = 0;
+        for space in held.spaces.values() {
+            let Some(space) = tried(space) else {
+                locked += 1;
+                continue;
+            };
+            if let Some(guest) = (space.guest.as_ref()).filter(|it| it.host_id() == process) {
+                let (behind, passing) = (space.behind(), space.passing);
+                let (guest, late) = (guest.clone(), space.late.len());
+                drop(space);
+                drop(held);
+                return format!(
+                    "changes wait for it: {behind}, {late} of them for room; it goes on with \
+                     another program: {passing}; {}",
+                    guest.doing()
+                );
+            }
+        }
+        format!("no space that is not locked has it, and {locked} are locked")
     }
 
     fn end_silent(&self, process: u32) -> bool {
@@ -5458,6 +5511,40 @@ mod tests {
             pool.read(at, &mut byte).unwrap();
             assert_eq!(byte, [0xEE], "a page beside them is as it was");
         }
+    }
+
+    /// A piece goes when each page that the kernel names is a process's own, and stays when the
+    /// kernel's memory has one of them.
+    #[test]
+    fn nfr1_a_piece_goes_when_none_of_its_pages_is_in_the_kernels_memory() {
+        let pool = Arc::new(Pool::create(4 * VIEW).unwrap());
+        pool.commit(0, 2 * VIEW).unwrap();
+        pool.write(VIEW, &vec![0xEE; VIEW as usize]).unwrap();
+        let guests = Guests::with_host(PieceHost);
+        guests.begin(&pool);
+        let owners = guests.owners.get().unwrap();
+        assert!(owners.ready(VIEW));
+        let mut closed = 0;
+        let mut goes = |away| guests.piece_away(VIEW, away, &mut || closed += 1);
+        owners.set(VIEW, Owner::New);
+        let own = Owner::Space {
+            space: 1,
+            guest: 0x10_0000,
+        };
+        owners.set(VIEW + 3 * PAGE, own);
+        assert!(goes(0b1001));
+        assert!(!goes(0b1011), "the second page is the kernel's");
+        owners.double(VIEW + 3 * PAGE);
+        assert!(!goes(0b1001), "the process has the kernel's page too");
+        assert_eq!(closed, 1);
+
+        // A page that is brought after its piece went finds memory there.
+        pool.discard(VIEW, VIEW).unwrap();
+        guests.bring(VIEW, None);
+        assert_eq!(owners.of(VIEW), Owner::Kernel);
+        let mut page = [1; PAGE as usize];
+        pool.read(VIEW, &mut page).unwrap();
+        assert_eq!(page, [0; PAGE as usize]);
     }
 
     #[test]
