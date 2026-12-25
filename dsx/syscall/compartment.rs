@@ -93,8 +93,8 @@ pub struct Compartment {
     host: HostCompartment,
     trap: SyscallTrap,
     layout: Layout,
-    // The parts the hypervisor keeps in a thread's extended state: the second word of the
-    // area's header, which is the same for every thread.
+    // A thread's extended state with nothing in it, as the hypervisor lays it out: the same for
+    // every thread. Its header has the parts the hypervisor keeps.
     blank: OnceLock<Vec<u8>>,
 }
 
@@ -588,7 +588,12 @@ impl Thread<'_> {
     /// the host's: the area is too short, it names a part outside [`Thread::features`], or it
     /// sets a bit of MXCSR the processor does not know.
     pub fn set_extended(&self, standard: &[u8]) -> Result<bool, Error> {
-        let mut area = self.host.area()?;
+        // Every part that user code can name is replaced, and it cannot have changed another since the
+        // thread was made ready. So nothing of what the thread has now is needed: the hypervisor is
+        // not asked for it, which takes as long as giving it the new one.
+        let mut area = (self.compartment.blank.get())
+            .expect("every thread is made ready with a blank area")
+            .clone();
         // The processor's own word for the bits of MXCSR it knows, beside MXCSR.
         let mxcsr_mask = u32::from_le_bytes(area[28..32].try_into().expect("four bytes"));
         if !self
