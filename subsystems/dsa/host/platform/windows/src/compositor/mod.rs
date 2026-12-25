@@ -853,7 +853,11 @@ impl Compositor {
         thread::Builder::new()
             .name("dsa-wm-clipboard".into())
             .spawn(move || {
-                let (window, changes) = match clipboard::ClipboardWindow::open() {
+                let opened = clipboard::ClipboardWindow::open(
+                    clipboard::WINDOW_CLASS,
+                    clipboard::WINDOW_THREAD,
+                );
+                let (window, changes) = match opened {
                     Ok(opened) => opened,
                     Err(why) => {
                         note(
