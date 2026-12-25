@@ -523,6 +523,10 @@ fn nfr1_a_compartment_that_rests_goes_on_where_it_was() {
     assert!(compartment.rest(Duration::ZERO).unwrap());
     assert!(compartment.rests());
     assert_eq!(compartment.processors(), 0);
+    let takes = compartment.takes();
+    assert_eq!((takes.waiting, takes.tables), (1, 0));
+    assert!((1..1536).contains(&takes.registers), "{takes:?}");
+    assert!((1..256).contains(&takes.folded), "{takes:?}");
     // What is attached meanwhile does not wake it, and it rests as before.
     let mut more = Pages::new(1);
     let (bytes, len) = (more.bytes_mut().as_mut_ptr(), more.len());

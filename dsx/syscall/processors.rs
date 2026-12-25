@@ -52,7 +52,7 @@ const USED: u32 = 1 << 31;
 
 /// What a thread has beside the processors while another thread is on the one it used.
 struct Kept<S> {
-    registers: Option<Box<S>>,
+    registers: Option<S>,
     /// The thread is over: nobody comes back for anything.
     ended: bool,
 }
@@ -184,6 +184,20 @@ impl<S> Seats<S> {
     /// The thread in `place`, if there is one.
     pub fn at(&self, place: usize) -> Option<Arc<Seat<S>>> {
         self.places().seats.get(place)?.clone()
+    }
+
+    /// How many threads keep their registers themselves now, and the bytes of this process's memory
+    /// those take.
+    pub fn kept<H: Hypervisor<Saved = S>>(&self) -> (usize, usize) {
+        let places = self.places();
+        let (mut threads, mut bytes) = (0, 0);
+        for seat in places.seats.iter().flatten() {
+            if let Some(registers) = &seat.kept().registers {
+                threads += 1;
+                bytes += H::kept(registers);
+            }
+        }
+        (threads, bytes)
     }
 
     /// The thread ended: its place, and its processor if it has one of `processors`, are for
@@ -351,7 +365,7 @@ impl Processors {
         if let Some(owner) = seats.at(holder as usize) {
             let mut kept = owner.kept();
             if !kept.ended {
-                kept.registers = Some(Box::new(hypervisor.save(index)?));
+                kept.registers = Some(hypervisor.save(index)?);
             }
         }
         self.unmake(hypervisor, index)
@@ -395,7 +409,7 @@ impl Processors {
                 continue;
             };
             let registers = hypervisor.save(index)?;
-            owner.kept().registers = Some(Box::new(registers));
+            owner.kept().registers = Some(registers);
             processor.holder.store(NOBODY, Ordering::SeqCst);
         }
         // Also one whose processor another thread had taken still names it, and the next
@@ -507,7 +521,7 @@ impl Processors {
             if let Some(owner) = seats.at(holder as usize) {
                 let mut kept = owner.kept();
                 if !kept.ended {
-                    kept.registers = Some(Box::new(hypervisor.save(index)?));
+                    kept.registers = Some(hypervisor.save(index)?);
                 }
             }
             processor.holder.store(seat.place | USED, Ordering::SeqCst);
@@ -608,7 +622,7 @@ impl Processors {
         }
         match hypervisor.save(index) {
             Ok(registers) => {
-                kept.registers = Some(Box::new(registers));
+                kept.registers = Some(registers);
                 Ok(true)
             }
             Err(error) => {

@@ -6,6 +6,7 @@
 #![allow(non_upper_case_globals)]
 
 use crate::counter::{host as counter, Counter, Unsure};
+use crate::packed::{bytes_of, bytes_of_mut, Packed};
 use crate::partition::{self, Ran};
 use crate::steps::Steps;
 use crate::x86_64::{Left, Reg, Value, TOP_TABLE, X64};
@@ -333,14 +334,9 @@ struct Saved([WHV_REGISTER_VALUE; REGISTERS.len()]);
 #[repr(C, align(16))]
 struct Aligned(WHV_REGISTER_VALUE);
 
-/// A thread's registers, as the hypervisor gives them.
-pub struct Registers {
-    values: Saved,
-    area: Vec<u8>,
-}
-
-// SAFETY: plain values, which any thread may read and write.
-unsafe impl Send for Registers {}
+/// A thread's registers while another thread has its processor: the values of [`REGISTERS`], and
+/// its extended state as the hypervisor gives it.
+pub struct Registers(Packed);
 
 // SAFETY: the partition runs code only in the memory it is given.
 unsafe impl partition::Hypervisor for Partition {
@@ -517,13 +513,25 @@ unsafe impl partition::Hypervisor for Partition {
     fn save(&self, index: u32) -> Result<Registers, Error> {
         let values = self.values(index)?;
         let area = self.area(index)?;
-        Ok(Registers { values, area })
+        // SAFETY: each value began as zeros and has 16 bytes that the hypervisor wrote.
+        Ok(Registers(Packed::of(&[
+            unsafe { bytes_of(&values.0) },
+            &area,
+        ])))
     }
 
     fn put(&self, index: u32, saved: &Registers) -> Result<(), Error> {
+        let mut values = Saved([WHV_REGISTER_VALUE::default(); REGISTERS.len()]);
+        let mut area = vec![0; saved.0.len() - size_of::<Saved>()];
+        // SAFETY: any 16 bytes are a value.
+        (saved.0).put_into(&mut [unsafe { bytes_of_mut(&mut values.0) }, &mut area]);
         // Before the area: they say which parts of it there are.
-        self.set_values(index, &saved.values)?;
-        self.set_area(index, &saved.area)
+        self.set_values(index, &values)?;
+        self.set_area(index, &area)
+    }
+
+    fn kept(saved: &Registers) -> usize {
+        saved.0.bytes()
     }
 
     fn run(&self, index: u32) -> Result<Ran<Left>, Error> {
@@ -924,11 +932,16 @@ mod tests {
         let hypervisor = &held.partition().hypervisor;
         // The first may find how long an area is.
         for _ in 0..2 {
+            let area = hypervisor.area(held.index).unwrap();
+            assert!(area.len() >= 576);
+            assert_eq!(area.capacity(), area.len());
             let saved = hypervisor.save(held.index).unwrap();
-            assert!(saved.area.len() >= 576);
-            assert_eq!(saved.area.capacity(), saved.area.len());
+            // A thread that did nothing yet has few registers that are not zeros.
+            assert_eq!(saved.0.len(), size_of::<Saved>() + area.len());
+            let kept = <Partition as partition::Hypervisor>::kept(&saved);
+            assert!((1..1024).contains(&kept), "{kept} bytes");
             hypervisor.put(held.index, &saved).unwrap();
-            assert_eq!(hypervisor.area(held.index).unwrap(), saved.area);
+            assert_eq!(hypervisor.area(held.index).unwrap(), area);
         }
     }
 

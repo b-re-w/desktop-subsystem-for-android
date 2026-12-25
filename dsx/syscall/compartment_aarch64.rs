@@ -15,7 +15,7 @@
 
 use crate::aarch64::{self, Left, Reg};
 pub use crate::pages::Pages;
-pub use crate::partition::Error;
+pub use crate::partition::{Error, Takes};
 use crate::partition::{Hypervisor, Ways};
 pub use dsx_memory::{Access, Memory};
 
@@ -186,6 +186,11 @@ impl Compartment {
     /// Keeps the compartment from resting until the result goes. One that rests is made again.
     pub fn awake(&self) -> Result<Awake<'_>, Error> {
         self.host.awake().map(Awake)
+    }
+
+    /// What the compartment takes of this process's memory.
+    pub fn takes(&self) -> Takes {
+        self.host.takes()
     }
 
     /// Whether the compartment rests ([`Compartment::rest`]).
