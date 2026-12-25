@@ -1628,8 +1628,12 @@ impl<H: Host> Guests<H> {
                 .collect();
             for one in held {
                 let file = match one.file {
-                    // Only pieces there are: a process says what it likes.
-                    file::POOL => pieces.contains(&one.at).then_some(file::POOL),
+                    // Only pieces there are: a process says what it likes. Those behind the pool are
+                    // of the kernel's window.
+                    file::POOL => (pieces.contains(&one.at)
+                        || one.at % VIEW == 0
+                            && (self.memory.get()).is_some_and(|it| it.piece(one.at).is_some()))
+                    .then_some(file::POOL),
                     file => ours.get(&file).copied(),
                 };
                 if let Some(file) = file {

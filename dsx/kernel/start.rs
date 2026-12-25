@@ -87,6 +87,10 @@ pub struct Options {
     /// guest has the host's devices whose driver takes programs' memory by its address
     /// ([`crate::nvidia`]) only with one. `None` for memory that is in no file system.
     pub memory_in: Option<PathBuf>,
+    /// Whether the kernel's code also runs in the compartments of its programs, which then reach all
+    /// of its memory: it lies in one range of addresses, in pieces that each can be given. Without
+    /// it, what only the kernel's own process reads is that process's alone.
+    pub inside: bool,
     /// The kernel's command line.
     pub command_line: String,
     /// How many processors the kernel may have, at least 1: as many as the host has is
@@ -2751,7 +2755,21 @@ fn kernel_commit(address: u64, length: u64) -> u64 {
 
 kernel_abi! {
 fn kernel_free(address: u64, length: u64) -> u64 {
-    own_memory(address, length, dsx_memory::Window::discard)
+    #[cfg(windows)]
+    let free = |window: &Window, at, len| {
+        let Some(mapped) = mapped() else {
+            return Ok(());
+        };
+        let gone = window.give_back(&mapped.memory, at, len)?;
+        // The processes that have one of those pieces let go of it, as in `memory_free`.
+        if let (Some(spaces), false) = (spaces(), gone.is_empty()) {
+            spaces.pieces_gone(&gone);
+        }
+        Ok(())
+    };
+    #[cfg(not(windows))]
+    let free = Window::discard;
+    own_memory(address, length, free)
 }
 }
 
@@ -4002,12 +4020,17 @@ fn run_from(
     // page of it, which that process's own view of the pool holds as well.
     // It begins where the kernel can use it: at a multiple of the kernel's largest block.
     let (len, room) = (options.memory as u64, options.file_room as u64);
+    let map_range = options.map_range as u64;
+    let beside = |memory: Pool| Ok((memory, Window::reserve(map_range)?));
     let memory = match &options.memory_in {
         #[cfg(target_os = "linux")]
-        Some(folder) => Pool::for_kernel_in(len, room, block, folder),
-        _ => Pool::for_kernel(len, room, block),
+        Some(folder) => Pool::for_kernel_in(len, room, block, folder).and_then(beside),
+        #[cfg(windows)]
+        _ if options.inside => Pool::for_kernel_with_window(len, room, map_range, block),
+        _ => Pool::for_kernel(len, room, block).and_then(beside),
     };
-    let memory = Arc::new(memory.map_err(StartError::Memory)?);
+    let (memory, window) = memory.map_err(StartError::Memory)?;
+    let memory = Arc::new(memory);
     spaces.begin(&memory);
     let (user_start, user_end) = spaces.addresses();
     addresses_left(user_end - user_start, spaces.host_pages())?;
@@ -4031,7 +4054,7 @@ fn run_from(
         options.first_files = Vec::new();
     }
     let mapped = Mapped {
-        window: Window::reserve(options.map_range as u64).map_err(StartError::Memory)?,
+        window,
         memory: Arc::clone(&memory),
     };
     // On a host that never lets memory be written and run at once, the code is sealed once its
