@@ -97,7 +97,7 @@ enum { READ = 0, WRITE = 1, CLOSE = 3, LSEEK = 8, MMAP = 9, MUNMAP = 11, IOCTL =
        PWRITE = 18, MSYNC = 26, FSYNC = 74, FTRUNCATE = 77, FSTAT = 5, SYNC = 162, MOUNT = 165, UMOUNT = 166,
        EXIT_ALL = 231, OPENAT = 257, MKDIRAT = 258, MKNODAT = 259, UNLINKAT = 263, FALLOCATE = 285,
        RENAMEAT = 316, STATFS = 137, CLONE = 56, WAIT = 61, KILL = 62, SETRESUID = 117, CLOCK_GETTIME = 228,
-       YIELD = 24, PIPE = 293, GETDENTS = 217, SENDFILE = 40, CACHESTAT = 451, MEMFD = 319 };
+       YIELD = 24, NANOSLEEP = 35, PIPE = 293, GETDENTS = 217, SENDFILE = 40, CACHESTAT = 451, MEMFD = 319 };
 #define PAST_CACHE 040000	/* O_DIRECT */
 
 static long call(long number, long a, long b, long c, long d, long e, long f)
@@ -128,7 +128,7 @@ enum { MKNODAT = 33, MKDIRAT = 34, UNLINKAT = 35, IOCTL = 29, UMOUNT = 39, MOUNT
        FALLOCATE = 47, OPENAT = 56, CLOSE = 57, LSEEK = 62, READ = 63, WRITE = 64, PREAD = 67,
        PWRITE = 68, SYNC = 81, FSYNC = 82, FSTAT = 80, EXIT_ALL = 94, MUNMAP = 215, MMAP = 222, MSYNC = 227,
        RENAMEAT = 276, STATFS = 43, CLONE = 220, WAIT = 260, KILL = 129,
-       SETRESUID = 147, CLOCK_GETTIME = 113, YIELD = 124, PIPE = 59, GETDENTS = 61, SENDFILE = 71, CACHESTAT = 451, MEMFD = 279 };
+       SETRESUID = 147, CLOCK_GETTIME = 113, YIELD = 124, NANOSLEEP = 101, PIPE = 59, GETDENTS = 61, SENDFILE = 71, CACHESTAT = 451, MEMFD = 279 };
 #define PAST_CACHE 0200000	/* O_DIRECT */
 
 static long call(long number, long a, long b, long c, long d, long e, long f)
@@ -1826,15 +1826,19 @@ static word commits(long calls)
 
 /*
  * nfr9_what_waits_for_the_journal_is_let_go_of_by_a_sync_and_as_the_file_system_goes: a host's file is as long
- * as it was until the ext4's disk has that its file was removed or cut, and holds nothing after.
+ * as it was until the ext4's disk has that its file was removed or cut, and holds nothing after. When nobody
+ * asks for anything, the journal's own time comes: that is 5 seconds after the first change.
  */
+enum { BY_A_SYNC, AS_IT_GOES, BY_ITSELF, WAYS };
+#define JOURNALS_TIME 5000000UL
 static void run_waiting(void)
 {
+	static const word short_time[2] = { 0, 50000000 };
 	long calls = open_calls();
-	word goes, gone, cut, before;
+	word goes, gone, cut, before, began, took = 0;
 	int full;
 
-	for (goes = 0; goes < 2; goes++) {
+	for (goes = 0; goes < WAYS; goes++) {
 		make_old(RENAMED);
 		make_old(AGAIN);
 		gone = number_of(RENAMED);
@@ -1843,23 +1847,31 @@ static void run_waiting(void)
 		CHECK(host_length(gone) == OLD_SIZE && host_length(cut) == OLD_SIZE);
 		before = commits(calls);
 		tell_calls(calls, "6");
+		began = microseconds();
 		MUST(remove(RENAMED));
 		close_file(MUST(open_file(AGAIN, READ_WRITE | EMPTIED)));
 		full = host_length(gone) == OLD_SIZE && host_length(cut) == OLD_SIZE;
 		/* The journal may have had its time just then. */
 		CHECK(full || commits(calls) > before);
 		tell_calls(calls, "-");
-		if (goes) {
+		if (goes == AS_IT_GOES) {
 			unmount_both();
 			mount_both("/cp-disk");
-		} else {
+		} else if (goes == BY_A_SYNC) {
 			call(SYNC, 0, 0, 0, 0, 0, 0);
+		} else {
+			while ((host_length(gone) || host_length(cut)) && took < 3 * JOURNALS_TIME) {
+				call(NANOSLEEP, (long)short_time, 0, 0, 0, 0, 0);
+				took = microseconds() - began;
+			}
 		}
 		CHECK(!host_length(gone) && !host_length(cut));
 		MUST(remove(AGAIN));
 	}
 	close_file(calls);
 	say("init: what files of /data let go of was the host's after a sync, and after they were unmounted\n");
+	say_number("init: and when nobody asked for it, after microseconds: ", took);
+	say("\n");
 }
 
 /* Whether `one` and `other` are the same number of bytes, but for what is written beside the files. */
