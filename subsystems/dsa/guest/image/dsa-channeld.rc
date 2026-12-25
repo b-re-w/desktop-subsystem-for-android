@@ -188,7 +188,9 @@ on shutdown
 
 # Android's whole file tree, shown to the host's programs by path (\\dsx\Android on Windows):
 # dsa-channeld --guest-files reaches the host's program for it through the kernel's device
-# (/dev/host-files) and answers it until Android ends. It runs as media_rw, the storage's owner,
+# (/dev/host-files) and answers it. The host ends it when Android comes to rest with nothing of it
+# open; dsa-channeld changes vendor.dsa.file_server when a program of the host asks for a file
+# after that. One that is still ending then is started once it has. It runs as media_rw, the storage's owner,
 # in a domain of its own (files.cil), so the guest's kernel refuses the host what that user may
 # not do, and what the host saves in the storage belongs where Android's own files do. A kernel
 # without the device (a VM's) ends it at once.
@@ -202,6 +204,9 @@ service dsa_files /vendor/bin/dsa-channeld --guest-files
 
 on property:sys.boot_completed=1
     start dsa_files
+
+on property:vendor.dsa.file_server=*
+    restart dsa_files
 
 # The elevation helper, while the host's config has root elevation on for this boot:
 # dsa-channeld sets vendor.dsa.root_elevation to 1 or 0. It runs as root, which starting a

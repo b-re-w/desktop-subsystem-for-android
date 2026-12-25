@@ -420,6 +420,14 @@ pub fn create_user_android(
     .with_data_disk_key(data_disk_key)
     .with_graphics_cap(config.graphics_shared_memory_mb)
     .with_shares(Arc::clone(&shares));
+    let launcher = match guest_files {
+        // The server of its files ends then, unless a program has one open.
+        Some(files) => {
+            let (files, owner) = (Arc::clone(files), sid.to_string());
+            launcher.with_rest(Box::new(move || files.at_rest(&owner)))
+        }
+        None => launcher,
+    };
     let launcher = if config.keep_window_manager {
         let mut keeper =
             WindowManagerKeeper::new(UserWindowManager::new(sid), dsa_host_core::IDENTITY);
@@ -1226,13 +1234,21 @@ fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result
     >::new());
     let guest_files = {
         let androids = Arc::clone(&running_androids);
-        GuestFiles::new(
+        let android_of = move |sid: &str| {
+            androids
+                .get()
+                .and_then(std::sync::Weak::upgrade)
+                .and_then(|androids| androids.guest(sid).ok())
+        };
+        let asked = android_of.clone();
+        GuestFiles::until_rest(
             Box::new(move |sid: &str| {
-                androids
-                    .get()
-                    .and_then(std::sync::Weak::upgrade)
-                    .and_then(|androids| androids.guest(sid).ok())
-                    .is_some_and(|android| android.state().running())
+                android_of(sid).is_some_and(|android| android.state().running())
+            }),
+            Box::new(move |sid: &str| {
+                if let Some(android) = asked(sid) {
+                    android.device_port_listening(dsx_files::guest_view::SERVER_PORT);
+                }
             }),
             dsx_files::guest_view::START_WAIT,
         )

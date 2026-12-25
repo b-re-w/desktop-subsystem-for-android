@@ -128,6 +128,30 @@ fn fr26_a_device_port_the_host_listens_on_while_the_guest_boots_is_told_at_once(
     session.stop();
 }
 
+#[test]
+fn nfr1_the_file_view_waiting_for_the_guests_server_is_said_once_and_not_repeated() {
+    use dsx_files::guest_view::SERVER_PORT;
+    let (session, mut connector, launcher) = started();
+    session.start();
+    // Nobody hears it yet, so it is said when the daemon connects.
+    session.device_port_listening(SERVER_PORT);
+    let mut guest = daemon(&mut connector, &launcher);
+    assert_eq!(
+        ports_heard(&mut guest, Duration::from_secs(2)),
+        vec![SERVER_PORT]
+    );
+    session.device_port_listening(SERVER_PORT);
+    assert_eq!(
+        ports_heard(&mut guest, Duration::from_secs(2)),
+        vec![SERVER_PORT]
+    );
+    // A daemon that connects later is not told of a wait that is over.
+    drop(guest);
+    let mut guest = daemon(&mut connector, &launcher);
+    assert!(ports_heard(&mut guest, Duration::from_millis(300)).is_empty());
+    session.stop();
+}
+
 /// An Android that records the device ports the host says it listens on.
 #[derive(Default)]
 struct Listening {

@@ -18,6 +18,7 @@ default is x86_64. The arm64 guest runs no 32-bit ARM code, because the target h
 | `dsa-power-off.rc` | Has the kernel shut Android down, /data unmounted, when the host asks it to power the VM off |
 | `dsa-console.rc` | Quiets the serial console once boot completes, so it carries only the kernel's early boot and a panic |
 | `unavailable-features.xml` | Hardware features the VM lacks, withdrawn from the system |
+| `dsa-wifi.xml` | Declares the Wi-Fi HAL in an image whose Wi-Fi follows the host's, which leaves the HAL itself out |
 | `pc-feature.xml` | The PC feature, read only when the boot names the `pc` vendor SKU (the device identity says PC) |
 | `dsa-channeld.rc` | The service that runs the control channel daemon, and the trigger that drops the guest's caches when it asks |
 | `dsa-keymint-key.rc` | Makes the tmpfs folder for KeyMint's root key and starts the daemon's mode that fetches it from the host, on init |
@@ -318,6 +319,13 @@ aapt2 from the Android SDK's build-tools for the system screen overlays.
   the mouse pointer at the place `dsa-channeld`'s mouse says, so `check-image.py` refuses an image
   with only one of the two. `sepolicy/gpu-reset.cil` lets SurfaceFlinger tell
   the apps of a reset through `debug.dsa.gpu.resets`.
+- The same Framework build makes `servicemanager`. The published one wakes every five seconds to
+  read how many clients each service has; this one does so only while a service that ends with its
+  last client has one. It also has init end `credstore`, the identity HAL and the boot HAL when
+  the device rests (the screen has gone off, or a wake in Doze has ended) and nobody holds them,
+  and start each again when somebody asks for it. `gatekeeperd`,
+  `cameraserver` and the camera HAL run with the screen in the same way: they start when the
+  screen goes on. The build's `libcamera2ndk` waits for `cameraserver` when it does not run. `sepolicy/on-call.cil` lets it.
 - The same Framework build makes DSA's KeyMint, `dsa-keymint`. The KeyMint APEX the published
   build selects wraps every key under a fixed all-zero root key, so a copy of the guest's disk
   gives up every key on it. `dsa-keymint` is the same nonsecure KeyMint, patched to take its

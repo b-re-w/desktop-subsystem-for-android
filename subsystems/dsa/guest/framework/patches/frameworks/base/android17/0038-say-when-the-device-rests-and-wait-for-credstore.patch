@@ -1,0 +1,135 @@
+Subject: PowerManager: tell servicemanager when the device rests, and wait for credstore
+
+servicemanager ends the services that run only while they are used (frameworks/native 0039) when
+the device rests. The power manager knows when: it lets go of its display suspend blocker when the
+screen has gone off, and of its wake lock suspend blocker when an alarm's or a push's wake in Doze
+ends. It tells servicemanager at both, one way and from its handler, so nobody waits for it. If
+the screen is off as the boot completes, it tells it then. A servicemanager without the change
+does not know the call and ignores it.
+
+credstore is one of those services. The app side of the identity documents asked for it without
+waiting, and took a credstore that was not running as one that the device does not have. It waits
+now. It also keeps the object it asked for as long as the store it gave: the kernel counts who
+holds that object, and an app that keeps only a document would lose it.
+
+Applies to frameworks/base of Android 17, after 0029.
+---
+--- a/identity/java/android/security/identity/CredstoreIdentityCredentialStore.java
++++ b/identity/java/android/security/identity/CredstoreIdentityCredentialStore.java
+@@ -34,6 +34,9 @@ class CredstoreIdentityCredentialStore extends IdentityCredentialStore {
+     private static final String TAG = "CredstoreIdentityCredentialStore";
+ 
+     private Context mContext = null;
++    // DSA: credstore ends when nobody holds this, so whatever leads back to this object may be
++    // used for as long as this object is.
++    private final ICredentialStoreFactory mStoreFactory;
+     private ICredentialStore mStore = null;
+     private int mFeatureVersion;
+ 
+@@ -53,8 +56,10 @@ class CredstoreIdentityCredentialStore extends IdentityCredentialStore {
+         return 202009;
+     }
+ 
+-    private CredstoreIdentityCredentialStore(@NonNull Context context, ICredentialStore store) {
++    private CredstoreIdentityCredentialStore(@NonNull Context context,
++            ICredentialStoreFactory storeFactory, ICredentialStore store) {
+         mContext = context;
++        mStoreFactory = storeFactory;
+         mStore = store;
+         mFeatureVersion = getFeatureVersion(mContext);
+     }
+@@ -63,7 +68,7 @@ class CredstoreIdentityCredentialStore extends IdentityCredentialStore {
+             int credentialStoreType) {
+         ICredentialStoreFactory storeFactory =
+                 ICredentialStoreFactory.Stub.asInterface(
+-                    ServiceManager.getService("android.security.identity"));
++                    ServiceManager.waitForService("android.security.identity"));
+         if (storeFactory == null) {
+             // This can happen if credstore is not running or not installed.
+             return null;
+@@ -86,7 +91,7 @@ class CredstoreIdentityCredentialStore extends IdentityCredentialStore {
+             return null;
+         }
+ 
+-        return new CredstoreIdentityCredentialStore(context, credStore);
++        return new CredstoreIdentityCredentialStore(context, storeFactory, credStore);
+     }
+ 
+     private static CredstoreIdentityCredentialStore sInstanceDefault = null;
+--- a/services/core/java/com/android/server/power/PowerManagerService.java
++++ b/services/core/java/com/android/server/power/PowerManagerService.java
+@@ -87,6 +87,7 @@ import android.os.IScreenTimeoutPolicyListener;
+ import android.os.IWakeLockCallback;
+ import android.os.Looper;
+ import android.os.Message;
++import android.os.Parcel;
+ import android.os.ParcelDuration;
+ import android.os.PowerManager;
+ import android.os.PowerManager.FlagAmbientSuppression;
+@@ -134,6 +135,7 @@ import com.android.internal.annotations.VisibleForTesting;
+ import com.android.internal.app.IBatteryStats;
+ import com.android.internal.display.BrightnessSynchronizer;
+ import com.android.internal.os.BackgroundThread;
++import com.android.internal.os.BinderInternal;
+ import com.android.internal.util.DumpUtils;
+ import com.android.internal.util.FrameworkStatsLog;
+ import com.android.internal.util.LatencyTracker;
+@@ -1433,6 +1435,9 @@ public final class PowerManagerService extends SystemService
+                         now, PowerManager.USER_ACTIVITY_EVENT_OTHER, 0, Process.SYSTEM_UID);
+ 
+                 updatePowerStateLocked();
++                if (!mHoldingDisplaySuspendBlocker) {
++                    dsaTellThatTheDeviceRests();
++                }
+                 if (sQuiescent) {
+                     sleepPowerGroupLocked(mPowerGroups.get(Display.DEFAULT_DISPLAY_GROUP),
+                             mClock.uptimeMillis(),
+@@ -4303,11 +4308,15 @@ public final class PowerManagerService extends SystemService
+             mHoldingWakeLockSuspendBlocker = false;
+             if (mDsaWakeBeganInDoze && mDeviceIdleMode) {
+                 dsaTellAgentDozeWakeEnded();
++                dsaTellThatTheDeviceRests();
+             }
+         }
+         if (!needDisplaySuspendBlocker && mHoldingDisplaySuspendBlocker) {
+             mDisplaySuspendBlocker.release(HOLDING_DISPLAY_SUSPEND_BLOCKER);
+             mHoldingDisplaySuspendBlocker = false;
++            if (mBootCompleted) {
++                dsaTellThatTheDeviceRests();
++            }
+         }
+ 
+         // Enable auto-suspend if needed.
+@@ -4316,6 +4325,32 @@ public final class PowerManagerService extends SystemService
+         }
+     }
+ 
++    // DSA: what tells servicemanager that the device rests (ServiceManager::kDsaDeviceRests).
++    private static final int DSA_DEVICE_RESTS = 0x00445341;
++
++    /**
++     * DSA: tells servicemanager that the device rests: the screen has gone off, or a wake in Doze
++     * has ended. It then ends the services that run only while they are used, if nobody holds
++     * one. Whoever asks for one later has it started.
++     *
++     * It is sent one way from this service's handler, so nobody waits for it. An app's work that
++     * goes on with the screen off keeps what it holds, and what it held goes the next time.
++     */
++    private void dsaTellThatTheDeviceRests() {
++        mHandler.post(() -> {
++            final Parcel data = Parcel.obtain();
++            try {
++                data.writeInterfaceToken("android.os.IServiceManager");
++                BinderInternal.getContextObject().transact(DSA_DEVICE_RESTS, data, null,
++                        IBinder.FLAG_ONEWAY);
++            } catch (RemoteException e) {
++                Slog.w(TAG, "servicemanager did not hear that the device rests", e);
++            } finally {
++                data.recycle();
++            }
++        });
++    }
++
+     // DSA: the guest's agent, which tells the host when a wake in Doze has ended.
+     private static final String DSA_AGENT_PACKAGE = "io.github.thisisthepy.dsa.agent";
+     private static final String DSA_ACTION_DOZE_WAKE_ENDED =
