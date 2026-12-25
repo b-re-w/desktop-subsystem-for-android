@@ -110,7 +110,13 @@ fi
 
 # fr15_an_upgrade_takes_the_vms_configuration_file_away
 # dpkg leaves a configuration file the new package no longer has, unless all three scripts ask its
-# helper. The upgrade itself is run in the Linux package test.
+# helper. The upgrade itself is run in the Linux package test, for the .rpm in a bare Fedora
+# container. That has no runuser and may lack the others, so only what runs under systemd uses one.
+upgrade_check="$root/.github/scripts/release/check-linux-package-upgrade.sh"
+if sed -e '/^ *#/d' -e '/^    if service_runs; then/,/^    fi/d' "$upgrade_check" \
+    | grep -En '(^|[ (|])(runuser|su|sudo|find|ps|jq|awk) '; then
+    fail "the upgrade check uses a command a bare Fedora may not have"
+fi
 if grep -Fxq /etc/apparmor.d/dsa-vm "$scratch/conffiles"; then fail "the package still has the VM's profile"; fi
 for script in preinst postinst postrm; do
     dpkg-deb --ctrl-tarfile "$deb" | tar -xO "./$script" > "$scratch/$script"
