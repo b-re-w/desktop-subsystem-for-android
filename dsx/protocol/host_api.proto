@@ -684,9 +684,12 @@ message OpenedAppProgram {
 }
 
 // A window program that the user started says which app it is of, before it shows anything
-// (JoinedApp). The caller's own process is meant.
+// (JoinedApp). The window manager says it of one it started itself, on the connection that opened
+// the app's program (OpenAppProgram).
 message JoinApp {
   string package_name = 1;
+  // The window program's process. 0 for the caller's own.
+  uint32 process_id = 2;
 }
 
 // The answer to JoinApp.
