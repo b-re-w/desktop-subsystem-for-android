@@ -11,6 +11,14 @@
 //! A partition is made for as many processors as it may ever have, long before most of them are.
 //! So the table has it for several counts, once as a process's first and once as a later one, and
 //! with as many processes at it at the same time as a shell script or a boot has.
+//!
+//! The table after that has the set-up of a partition with one property changed at a time, and how
+//! much of it the calling thread was on a processor: which of what a compartment asks for costs
+//! time, and whether that is work or a wait. `start !properties` prints that table alone.
+
+#[cfg(windows)]
+#[path = "common/ran.rs"]
+mod ran;
 
 #[cfg(not(windows))]
 fn main() {
@@ -24,6 +32,7 @@ fn main() {
 
 #[cfg(windows)]
 mod windows {
+    use super::ran::{cycles, cycles_a_nanosecond};
     use std::io::{Read, Result};
     use std::os::windows::io::AsRawHandle;
     use std::os::windows::process::CommandExt;
@@ -31,10 +40,11 @@ mod windows {
     use std::process::{Child, Command, Stdio};
     use std::time::{Duration, Instant};
     use windows_sys::Win32::Foundation::{FILETIME, HANDLE};
+    use windows_sys::Win32::System::Hypervisor as hypervisor;
     use windows_sys::Win32::System::Hypervisor::{
         WHvCreatePartition, WHvCreateVirtualProcessor, WHvDeletePartition,
         WHvPartitionPropertyCodeProcessorCount, WHvSetPartitionProperty, WHvSetupPartition,
-        WHV_PARTITION_HANDLE,
+        WHV_PARTITION_HANDLE, WHV_PARTITION_PROPERTY_CODE,
     };
     use windows_sys::Win32::System::SystemInformation::GetSystemTimePreciseAsFileTime;
     use windows_sys::Win32::System::Threading::{
@@ -52,6 +62,8 @@ mod windows {
             ["!partition", count] => partitions(count.parse().expect("a count"), 1),
             ["!partitions", count] => partitions(count.parse().expect("a count"), ROUNDS),
             ["!started"] => started(),
+            ["!properties"] => properties().expect("the measurement"),
+            ["!with", which] => with(which.parse().expect("a row of the table")),
             _ => table(&arguments).expect("the measurement"),
         }
     }
@@ -116,6 +128,8 @@ mod windows {
             }
             tell_steps(&format!("  240, {at_once} processes at once"), steps);
         }
+
+        properties()?;
 
         println!("a process that makes its partition as its first act, from its creation on:");
         let mut said = [const { Vec::new() }; 2];
@@ -290,6 +304,139 @@ mod windows {
                 print!("{} ", step.as_nanos());
             }
             println!();
+        }
+    }
+
+    /// A property, and its value as the platform takes it.
+    type Asked = (WHV_PARTITION_PROPERTY_CODE, &'static [u8]);
+    const ON: &[u8] = &1u32.to_le_bytes();
+    const EXITS: Asked = (
+        hypervisor::WHvPartitionPropertyCodeExtendedVmExits,
+        &5u64.to_le_bytes(),
+    );
+    const EXCEPTIONS: Asked = (
+        hypervisor::WHvPartitionPropertyCodeExceptionExitBitmap,
+        &0x4000u64.to_le_bytes(),
+    );
+    /// What a partition for 240 processors is asked for besides, one row a set-up.
+    const PROPERTIES: [(&str, &[Asked]); 10] = [
+        ("nothing more", &[]),
+        ("the exits, as a compartment", &[EXITS]),
+        ("and the exceptions, as a compartment", &[EXITS, EXCEPTIONS]),
+        (
+            "a security domain of its own",
+            &[(
+                hypervisor::WHvPartitionPropertyCodeSeparateSecurityDomain,
+                ON,
+            )],
+        ),
+        (
+            "an interrupt controller",
+            &[(
+                hypervisor::WHvPartitionPropertyCodeLocalApicEmulationMode,
+                ON,
+            )],
+        ),
+        (
+            "no more of XSAVE than AVX",
+            &[(
+                hypervisor::WHvPartitionPropertyCodeProcessorXsaveFeatures,
+                &7u64.to_le_bytes(),
+            )],
+        ),
+        (
+            "no measurements by the processor",
+            &[(
+                hypervisor::WHvPartitionPropertyCodeProcessorPerfmonFeatures,
+                &0u64.to_le_bytes(),
+            )],
+        ),
+        (
+            "none of the hypervisor's own features",
+            &[(
+                hypervisor::WHvPartitionPropertyCodeSyntheticProcessorFeaturesBanks,
+                &1u128.to_le_bytes(),
+            )],
+        ),
+        (
+            "one thread of a core at a time",
+            &[(hypervisor::WHvPartitionPropertyCodeDisableSmt, ON)],
+        ),
+        (
+            "memory of the first node",
+            &[(
+                hypervisor::WHvPartitionPropertyCodePrimaryNumaNode,
+                &0u16.to_le_bytes(),
+            )],
+        ),
+    ];
+
+    fn properties() -> Result<()> {
+        let own = std::env::current_exe()?;
+        println!("WHvSetupPartition for 240 processors in a new process, asked for besides:");
+        let mut took = PROPERTIES.map(|_| [const { Vec::new() }; 2]);
+        let mut refused = PROPERTIES.map(|_| String::new());
+        for _ in 0..ROUNDS / 2 {
+            // In turns, so that whatever else the computer does meets all of them alike.
+            for (which, (took, refused)) in took.iter_mut().zip(&mut refused).enumerate() {
+                let said = said_by(&own, &["!with", &which.to_string()])?;
+                match said.strip_prefix("refused ") {
+                    Some(why) => *refused = why.trim().into(),
+                    None => {
+                        for (all, one) in took.iter_mut().zip(numbers(&said)) {
+                            all.push(one);
+                        }
+                    }
+                }
+            }
+        }
+        for (((what, _), [all, busy]), refused) in PROPERTIES.iter().zip(took).zip(refused) {
+            if !refused.is_empty() {
+                println!("  {what}: this Windows refuses it, {refused}");
+                continue;
+            }
+            tell(&format!("  {what}"), all);
+            tell("    of it on a processor", busy);
+        }
+        Ok(())
+    }
+
+    /// Sets up one partition with what row `which` asks for, and says how long that took, and how
+    /// long of it this thread ran.
+    fn with(which: usize) {
+        let mut handle: WHV_PARTITION_HANDLE = 0;
+        let count = 240u32.to_le_bytes();
+        let count = (WHvPartitionPropertyCodeProcessorCount, &count[..]);
+        let (_, asked) = PROPERTIES[which];
+        // SAFETY: the calls take the handle, and values that live across them with their sizes.
+        unsafe {
+            check("WHvCreatePartition", WHvCreatePartition(&mut handle));
+            for (property, value) in std::iter::once(count).chain(asked.iter().copied()) {
+                // Aligned as the platform's types are.
+                let mut held = [0u64; 2];
+                for (to, from) in held.iter_mut().zip(value.chunks(8)) {
+                    let mut word = [0; 8];
+                    word[..from.len()].copy_from_slice(from);
+                    *to = u64::from_le_bytes(word);
+                }
+                let size = value.len() as u32;
+                let code = WHvSetPartitionProperty(handle, property, held.as_ptr().cast(), size);
+                if code < 0 {
+                    println!("refused {code:#x}");
+                    WHvDeletePartition(handle);
+                    return;
+                }
+            }
+            let (began, ran) = (Instant::now(), cycles());
+            let code = WHvSetupPartition(handle);
+            let (took, ran) = (began.elapsed(), cycles() - ran);
+            if code < 0 {
+                println!("refused {code:#x}");
+            } else {
+                let busy = ran as f64 / cycles_a_nanosecond();
+                println!("{} {}", took.as_nanos(), busy as u64);
+            }
+            WHvDeletePartition(handle);
         }
     }
 

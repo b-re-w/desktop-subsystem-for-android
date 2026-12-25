@@ -607,6 +607,10 @@ fn nfr4_a_thread_counts_where_the_time_of_its_requests_went() {
     assert_eq!(sum(calls(Sum::Waits)), 1);
     assert!(sum(calls(Sum::Waited)) >= 29_000_000);
     assert!(sum(calls(Sum::ThreadWoken)) >= 1);
+    // The one that waited was not answered soon, and nothing was asked soon after its answer
+    // without being counted among those whose taker slept.
+    assert!(sum(calls(Sum::ThreadSoon)) < sum(calls(Sum::Asked)));
+    assert!(sum(touches(Sum::TakerSoon)) <= sum(touches(Sum::TakerWoken)));
     assert_eq!(counts.work(Work::Ran), 5);
     assert_eq!(counts.guest_thread, 4321);
     assert_eq!(counts.numbers[&gettid].0, 1);

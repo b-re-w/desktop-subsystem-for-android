@@ -11,9 +11,18 @@
 //! Then the same channel with its two sides on processors that lie near each other or far apart,
 //! which says what the host's choice of a processor for each costs a call.
 //!
+//! After that the other side works for a while before it answers, and each side waits awake for as
+//! long as it does now or twice that. Beside what a call takes then is what both sides together were
+//! on a processor for. A longer wait awake is worth it only where it takes less time and no more of
+//! the processor than the sleep and the wake it saves.
+//!
 //! Last comes work that leaves for nothing, as this program's own code and in a compartment:
 //! integer steps, and reads of one word in each page of more and more memory. The difference is
 //! what the hypervisor's second set of page tables costs each address a processor looks up.
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[path = "common/ran.rs"]
+mod ran;
 
 #[cfg(not(all(windows, target_arch = "x86_64")))]
 fn main() {
@@ -27,6 +36,7 @@ fn main() {
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod windows {
+    use super::ran::{cycles, cycles_a_nanosecond};
     use dsx_memory::Peer;
     use dsx_syscall::x86_64::{Reg, Value};
     use dsx_syscall::{Access, Call, Channel, Compartment, Exit, Pages, Request, SyscallTrap};
@@ -74,23 +84,36 @@ mod windows {
         let (page, split) = attach();
         println!("attach one page and detach it:        {page:>7.0} ns");
         println!("a private copy inside 1024 pages:     {split:>7.0} ns");
+        println!("a page that is replaced as code writes to it, the median of each part:");
+        for (what, took) in replaced() {
+            println!("{what:<37} {took:>7} ns");
+        }
         println!(
             "hand-off to another process and back: {:>7.0} ns",
             hand_off()
         );
         println!(
             "the same through a channel:           {:>7.0} ns",
-            channel(Channel::SPIN, None)
+            channel(Channel::SPIN, None, 0).0
         );
         println!(
             "a channel whose sides sleep at once:  {:>7.0} ns",
-            channel(Duration::ZERO, None)
+            channel(Duration::ZERO, None, 0).0
         );
         println!("where the two sides of a channel run:   awake   sleep at once");
         for (place, [ours, theirs]) in places() {
-            let [awake, asleep] =
-                [Channel::SPIN, Duration::ZERO].map(|spin| channel(spin, Some((ours, theirs))));
+            let [awake, asleep] = [Channel::SPIN, Duration::ZERO]
+                .map(|spin| channel(spin, Some((ours, theirs)), 0).0);
             println!("{place:<37} {awake:>7.0} {asleep:>15.0} ns");
+        }
+        println!("ns a call, and on a processor for it:    awake as now   twice as long");
+        for works in [0, 10, 20, 25, 30, 35, 40, 60, 100] {
+            let [(now, now_busy), (twice, twice_busy)] =
+                [Channel::SPIN, 2 * Channel::SPIN].map(|spin| channel(spin, None, works));
+            println!(
+                "  the other side works for {works:>3} us   {now:>7.0} {now_busy:>7.0} \
+                 {twice:>7.0} {twice_busy:>7.0}"
+            );
         }
         println!("one core's plain work, ns a step:        here   in a compartment");
         for work in WORKS {
@@ -299,9 +322,11 @@ mod windows {
         assert_ne!(done, 0, "a preferred processor");
     }
 
-    /// Nanoseconds for one call through a channel to another process and back. `on` is the CPU
-    /// set of this side and of the other.
-    fn channel(spin: Duration, on: Option<(u32, u32)>) -> f64 {
+    /// Nanoseconds for one call through a channel to another process and back, and those that both
+    /// sides together were on a processor for it. `on` is the CPU set of this side and of the other,
+    /// and `works` the microseconds the other works before it answers.
+    fn channel(spin: Duration, on: Option<(u32, u32)>, works: u64) -> (f64, f64) {
+        let rounds = if works == 0 { ROUNDS } else { ROUNDS / 20 };
         let channel = Arc::new(Channel::create(spin).expect("a channel"));
         let mut other = Command::new(std::env::current_exe().unwrap())
             .args(["serve", &spin.as_micros().to_string()])
@@ -324,23 +349,29 @@ mod windows {
         });
         let call = Call {
             number: 39,
-            arguments: [0; 6],
+            arguments: [works, 0, 0, 0, 0, 0],
             next: 0,
         };
         prefer(on.map(|(ours, _)| ours));
+        // Each answer is what the other side was on a processor for until then.
+        let mut theirs = 0;
         for _ in 0..1000 {
-            channel.call(call).expect("an answer");
+            theirs = channel.call(call).expect("an answer");
         }
-        let start = Instant::now();
-        for _ in 0..ROUNDS {
-            channel.call(call).expect("an answer");
+        let (start, ours, before) = (Instant::now(), cycles(), theirs);
+        for _ in 0..rounds {
+            theirs = channel.call(call).expect("an answer");
         }
         let elapsed = start.elapsed();
+        let busy = (cycles() - ours + theirs - before) as f64 / cycles_a_nanosecond();
         prefer(None);
         channel.close();
         let ended = watch.join().expect("the watch").expect("its end");
         assert!(ended.success(), "the other process: {ended}");
-        elapsed.as_nanos() as f64 / ROUNDS as f64
+        (
+            elapsed.as_nanos() as f64 / rounds as f64,
+            busy / rounds as f64,
+        )
     }
 
     /// The other process of [`channel`]: answers each call until the channel closes.
@@ -356,7 +387,12 @@ mod windows {
         // SAFETY: the process that made the channel gave this one the handles, for it alone.
         let channel = unsafe { Channel::open(handles, spin) }.expect("the channel");
         while let Some(Request::Syscall(call)) = channel.next() {
-            channel.answer(call.number);
+            let works = Duration::from_micros(call.arguments[0]);
+            let start = Instant::now();
+            while start.elapsed() < works {
+                std::hint::spin_loop();
+            }
+            channel.answer(cycles());
         }
     }
 
@@ -398,6 +434,80 @@ mod windows {
             split += start.elapsed();
         }
         (page, split.as_nanos() as f64 / (ROUNDS / 10) as f64)
+    }
+
+    /// Nanoseconds for each part of what a process does itself for a write to a page that its code may
+    /// only read, and that is replaced by another. A refused write takes longer than a call (above) by
+    /// what a processor takes to forget where its page tables led. Another page takes longer than the
+    /// same with other access by what the hypervisor takes to take it up.
+    fn replaced() -> Vec<(&'static str, u128)> {
+        use dsx_memory::{AddressSpace, Change, Pool, PAGE};
+        const DATA_AT: u64 = 0x60_0000;
+        const TIMES: usize = 5000;
+        // mov al, [DATA_AT]; inc al; mov [DATA_AT], al; syscall; back to the first
+        const WRITES: &[u8] = &[
+            0x8A, 0x04, 0x25, 0x00, 0x00, 0x60, 0x00, 0xFE, 0xC0, 0x88, 0x04, 0x25, 0x00, 0x00,
+            0x60, 0x00, 0x0F, 0x05, 0xEB, 0xEC,
+        ];
+        let map = |guest, at, access| Change::Map {
+            guest,
+            pages: 1,
+            at,
+            access,
+        };
+        let pool = Arc::new(Pool::create(16 * PAGE).expect("a pool"));
+        pool.commit(0, 3 * PAGE).expect("committed");
+        pool.write(0, WRITES).expect("the code");
+        let compartment = Compartment::new(SyscallTrap::Target).expect("a compartment");
+        let mut space = AddressSpace::new(pool);
+        let code = [map(CODE_AT, 0, Access::READ_EXECUTE)];
+        space.apply(&compartment, code).expect("the code's page");
+        let mut thread = compartment
+            .thread(CODE_AT, CODE_AT + 0x800)
+            .expect("a thread");
+        let mut parts: Vec<(&'static str, Vec<u128>)> = Vec::new();
+        for _ in 0..TIMES {
+            let mut part = 0;
+            let mut timed = |what, act: &mut dyn FnMut()| {
+                let start = Instant::now();
+                act();
+                let took = start.elapsed().as_nanos();
+                if parts.len() == part {
+                    parts.push((what, Vec::new()));
+                }
+                parts[part].1.push(took);
+                part += 1;
+            };
+            let refused = |exit| matches!(exit, Exit::Memory { write: true, .. });
+            let shared = [map(DATA_AT, PAGE, Access::READ)];
+            space.apply(&compartment, shared).expect("applied");
+            timed("  the page read, a write refused:", &mut || {
+                assert!(refused(thread.run().unwrap()));
+            });
+            timed("  refused once more:", &mut || {
+                assert!(refused(thread.run().unwrap()));
+            });
+            timed("  another page attached there:", &mut || {
+                let copy = [map(DATA_AT, 2 * PAGE, Access::READ_WRITE)];
+                space.apply(&compartment, copy).expect("applied");
+            });
+            timed("  the write, and a call:", &mut || {
+                assert_eq!(thread.run().unwrap(), Exit::Syscall);
+            });
+            timed("  a write there again, and a call:", &mut || {
+                assert_eq!(thread.run().unwrap(), Exit::Syscall);
+            });
+            timed("  the same page, only to be read:", &mut || {
+                let read = [map(DATA_AT, 2 * PAGE, Access::READ)];
+                space.apply(&compartment, read).expect("applied");
+            });
+        }
+        (parts.into_iter())
+            .map(|(what, mut took)| {
+                took.sort();
+                (what, took[took.len() / 2])
+            })
+            .collect()
     }
 
     /// Nanoseconds for one `syscall` to leave the compartment and the thread to be back in it.
