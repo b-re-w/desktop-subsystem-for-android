@@ -34,6 +34,13 @@ bool hosted_page_attached(struct mm_struct *mm, unsigned long address, unsigned 
  * pages around it that they hold and the process has not.
  */
 void hosted_space_around(struct vm_area_struct *vma, unsigned long address);
+
+/*
+ * filemap_map_pages(), after which the host is told of what it mapped in one call for pages that lie
+ * together, and not in one for each page.
+ */
+vm_fault_t hosted_map_pages(struct vm_fault *fault, unsigned long first, unsigned long last);
+
 /*
  * The same for a fault in memory a driver gave the program whole when it was mapped: with the
  * page, attaches every page of its table that the driver put there. False for other memory.

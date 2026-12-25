@@ -789,9 +789,36 @@ static void check_file_pages(struct vm_area_struct *vma, unsigned long address, 
 void update_mmu_cache_range(struct vm_fault *fault, struct vm_area_struct *vma,
 			    unsigned long address, pte_t *ptep, unsigned int count)
 {
+	struct hosted_mapped *mapped = current->thread.mapped;
+	unsigned long end = address + ((unsigned long)count << PAGE_SHIFT);
+
 	check_file_pages(vma, address, ptep, count);
 	hosted_code_mapped(vma, ptep, count);
-	hosted_space_sync(vma->vm_mm, address, address + ((unsigned long)count << PAGE_SHIFT));
+	if (mapped) {
+		mapped->start = min(mapped->start, address);
+		mapped->end = max(mapped->end, end);
+		return;
+	}
+	hosted_space_sync(vma->vm_mm, address, end);
+}
+
+/*
+ * The kernel maps the pages around a fault one by one, as each is a folio of its own, and would tell
+ * the host of each. The host is told once they are all in the tables. By then the lock of the table is
+ * gone, so somebody may have taken one away again: who does tells of that after changing the entry, and
+ * the entries are read here under the lock that both hold as they tell (hosted_space_sync()).
+ */
+vm_fault_t hosted_map_pages(struct vm_fault *fault, unsigned long first, unsigned long last)
+{
+	struct hosted_mapped mapped = { .start = ULONG_MAX };
+	vm_fault_t answer;
+
+	current->thread.mapped = &mapped;
+	answer = filemap_map_pages(fault, first, last);
+	current->thread.mapped = NULL;
+	if (mapped.start < mapped.end)
+		hosted_space_sync(fault->vma->vm_mm, mapped.start, mapped.end);
+	return answer;
 }
 
 /*

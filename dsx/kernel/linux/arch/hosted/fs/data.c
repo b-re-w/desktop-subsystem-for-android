@@ -120,6 +120,7 @@
 #include <asm/host.h>
 #include <asm/own.h>
 #include <asm/page.h>
+#include <asm/tlbflush.h>
 
 #include "calls_test.h"
 #include "checkpoint.h"
@@ -2140,6 +2141,10 @@ static unsigned int data_window(struct vm_fault *vmf, pgoff_t pages, pgoff_t *st
  * Reads the `count` pages of the file from `start` that its cache does not have into new pages
  * of the cache, each in the memory of the program that faulted. Returns an error when the page
  * of the fault could not be had, else 0.
+ *
+ * Pages of the file that follow each other are pages of memory that do, where there is a block of
+ * them, so that the host shows them to the program together (hosted_map_pages()). Each is a page of
+ * its own for all else, and those of a block that no page of the file needs are free again at the end.
  */
 static int data_read_window(struct vm_fault *vmf, pgoff_t start, unsigned int count)
 {
@@ -2149,8 +2154,9 @@ static int data_read_window(struct vm_fault *vmf, pgoff_t start, unsigned int co
 	struct data_inode *di = DI(inode);
 	struct folio *folios[DATA_PAGES];
 	pgoff_t at = start, end = start + count;
-	struct page *bytes;
-	unsigned int order;
+	struct page *bytes, *block = NULL;
+	unsigned int order, left = 0;
+	bool blocks;
 	int err = 0;
 	long host;
 
@@ -2165,6 +2171,7 @@ static int data_read_window(struct vm_fault *vmf, pgoff_t start, unsigned int co
 		err = host;
 		goto out;
 	}
+	blocks = order;
 	while (at < end) {
 		pgoff_t run = at;
 		unsigned int n = 0, i;
@@ -2173,16 +2180,32 @@ static int data_read_window(struct vm_fault *vmf, pgoff_t start, unsigned int co
 		for (; run < end && n < (1U << order); run++) {
 			gfp_t gfp = run == vmf->pgoff ? mapping_gfp_mask(mapping) :
 							readahead_gfp_mask(mapping);
-			struct folio *folio = filemap_alloc_folio(gfp, 0);
+			struct folio *folio;
 
+			if (!left && blocks) {
+				block = alloc_pages(readahead_gfp_mask(mapping), order);
+				/* With none now there is none for the pages after it either. */
+				blocks = block;
+				if (block) {
+					split_page(block, order);
+					left = 1U << order;
+				}
+			}
+			folio = left ? page_folio(block) : filemap_alloc_folio(gfp, 0);
 			if (!folio) {
 				failed = -ENOMEM;
 				break;
 			}
 			failed = filemap_add_folio(mapping, folio, run, gfp);
 			if (failed) {
-				folio_put(folio);
+				/* One of a block is for the next page. */
+				if (!left)
+					folio_put(folio);
 				break;
+			}
+			if (left) {
+				block++;
+				left--;
 			}
 			folios[n++] = folio;
 		}
@@ -2213,6 +2236,8 @@ static int data_read_window(struct vm_fault *vmf, pgoff_t start, unsigned int co
 		at += n;
 	}
 out:
+	while (left--)
+		__free_page(block++);
 	__free_pages(bytes, order);
 	return err;
 }
@@ -2412,7 +2437,7 @@ static vm_fault_t data_map_pages(struct vm_fault *vmf, pgoff_t start, pgoff_t en
 				return 0;
 		}
 	}
-	return filemap_map_pages(vmf, start, end);
+	return hosted_map_pages(vmf, start, end);
 }
 
 static const struct vm_operations_struct data_vm_ops = {

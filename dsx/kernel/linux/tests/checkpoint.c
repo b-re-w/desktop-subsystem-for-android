@@ -2610,7 +2610,7 @@ static word faults(void)
 /*
  * nfr4_a_mapped_file_is_there_with_a_fault_for_many_pages: `pages` pages in memory, of `file` or of nothing, each
  * touched once in order, as a program reads the files it maps when it starts. Says what each asks of the
- * kernel and of the host.
+ * kernel and of the host, which is to show the program many pages at once.
  */
 static void touch(long calls, const char *what, long file, word pages)
 {
@@ -2651,6 +2651,7 @@ static void touch(long calls, const char *what, long file, word pages)
 		return;
 	CHECK(sum);
 	CHECK(after[FAULTS] - before[FAULTS] <= pages / 4);
+	CHECK(after[SHOWS] - before[SHOWS] <= pages / 2);
 }
 
 #define PLAIN_FILE "/data/cp-plain"

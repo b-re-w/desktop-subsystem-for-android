@@ -37,6 +37,11 @@ struct perf_event;
 /* The words of a set of calls, a bit for each by its number up to 512. */
 #define HOSTED_NARROWED_WORDS	8
 
+/* From where to where a task mapped pages, and nothing while `start` is not before `end`. */
+struct hosted_mapped {
+	unsigned long start, end;
+};
+
 struct thread_struct {
 	/* Where the task's kernel stack stood when the task was switched away from. */
 	unsigned long sp;
@@ -64,6 +69,11 @@ struct thread_struct {
 	 * of movable pages it allocates meanwhile is that process's memory (mm/own.c).
 	 */
 	bool leaves_large;
+	/*
+	 * The task maps several pages of a file in one go, and the host is told of all of them
+	 * after the last (hosted_map_pages(), mm/space.c). NULL while it does not.
+	 */
+	struct hosted_mapped *mapped;
 	/* The thread left for a system call and has not run on since. */
 	bool in_syscall;
 	/* An interrupt broke the thread's own code off, and is being handled. */
