@@ -857,7 +857,6 @@ mod tests {
                 ("Pictures".into(), "/home/ann/Pictures".into()),
                 ("Videos".into(), "/home/ann/Movies".into()),
             ],
-            location: String::new(),
         }));
         // All the user has, shared or not: which of them the container is let into is the
         // setting's.

@@ -5884,7 +5884,7 @@ class BootLogTests(unittest.TestCase):
         self.assertIn('set_property("sys.powerctl", "shutdown")', main)
 
     def test_fr2_the_shared_folders_are_taken_away_before_data_is_unmounted(self):
-        # init unmounts what is on a disk; the folders' 9p mounts are inside /data, and with one
+        # init unmounts what is on a disk; the folders' mounts are inside /data, and with one
         # of them there /data stays busy.
         here = Path(__file__).parent
         rc = (here / "dsa-channeld.rc").read_text()
@@ -6097,7 +6097,9 @@ class DeveloperModeTests(unittest.TestCase):
         setters = re.findall(r"\(allow (\S+) dsa_shares_prop \(property_service \(set\)\)\)", files)
         self.assertEqual(sorted(set(setters)), ["dsa_channeld"])
         # The host's folders carry the shared storage's label, so the media provider serves them.
-        self.assertIn('(genfscon 9p "/" (u object_r media_rw_data_file ((s0) (s0))))', files)
+        self.assertIn('(genfscon hosted "/" (u object_r media_rw_data_file ((s0) (s0))))', files)
+        # The kernel has them itself: no connection of the mounting domain's carries the files.
+        self.assertNotIn("vsock_socket", files)
 
     def test_fr29_guest_files_are_served_by_the_storages_owner_with_no_way_into_app_data(self):
         # Android's whole tree goes to the host through the kernel's device for the host's

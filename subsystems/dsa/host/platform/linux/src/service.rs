@@ -779,7 +779,6 @@ mod tests {
         std::fs::create_dir_all(root.join("home")).unwrap();
         let theirs = PlainShareHost {
             folders: Vec::new(),
-            location: String::new(),
         };
         let disk = AddonDisk::new(root.join("machine/addons/1000/addons.img"), Format::Raw);
         let from = root.join("home/addons.img");

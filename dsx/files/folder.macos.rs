@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
 use super::{About, Errno, FILE, FOLDER};
-use crate::file_share::ninep::errno;
+use crate::errno;
 
 #[path = "folder_holes.posix.rs"]
 mod holes;

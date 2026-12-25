@@ -155,7 +155,7 @@ use crate::bluetooth;
 use crate::clipboard;
 use crate::clock_trace::ClockTrace;
 use crate::drag::{self, DragChunk, DragItem, DragOffer, DragOut, DragRead};
-use crate::file_share::{self, ShareHost, Sharing, SharingNow};
+use crate::file_share::Sharing;
 use crate::files::{self, FileAction, FileTransfer};
 use crate::gamepads::{GamepadEvent, GamepadRumble, GamepadTable};
 use crate::gapps::GuestGapps;
@@ -1045,12 +1045,12 @@ struct Shared {
     dns_by_processes: AtomicBool,
     /// Which of the user's host folders their Android shows, which each agent that connects
     /// is told.
-    file_sharing: SharingNow,
-    /// The host's file server once the platform serves one: its port, and the folder in the
-    /// guest's shared storage the shared folders go under.
-    share_server: Mutex<Option<(u32, String)>>,
-    /// Offers the kernel the user's folders that are shared, where its process is a program of
-    /// the host ([`Session::share_through_the_kernel`]).
+    file_sharing: Mutex<Sharing>,
+    /// The folder in the guest's shared storage the shared folders go under, once the kernel
+    /// has them ([`Session::share_through_the_kernel`]).
+    shares_at: Mutex<Option<String>>,
+    /// Offers the kernel the user's folders that are shared
+    /// ([`Session::share_through_the_kernel`]).
     kernel_shares: Mutex<Option<FollowSharing>>,
     /// The token in the address of the guest's shared storage on the host, while the host
     /// serves it.
@@ -1264,8 +1264,8 @@ pub type FollowSharing = Arc<dyn Fn(&Sharing) + Send + Sync>;
 impl Shared {
     /// What the guest is told of the shared folders, once the host serves them.
     fn file_sharing_body(&self) -> Option<Body> {
-        let (port, location) = self
-            .share_server
+        let location = self
+            .shares_at
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()?;
@@ -1276,7 +1276,8 @@ impl Shared {
             .clone();
         Some(Body::FileSharing(control::FileSharing {
             on: sharing.on,
-            port,
+            // No port of the host's serves the folders: they are the kernel's own.
+            port: 0,
             location,
             folders: if sharing.on {
                 sharing.folders
@@ -2057,8 +2058,8 @@ impl Session {
             agent_changed: crate::queue::Bells::default(),
             dns_port_served: AtomicBool::new(false),
             dns_by_processes: AtomicBool::new(false),
-            file_sharing: Arc::new(Mutex::new(Sharing::default())),
-            share_server: Mutex::new(None),
+            file_sharing: Mutex::new(Sharing::default()),
+            shares_at: Mutex::new(None),
             kernel_shares: Mutex::new(None),
             device_name: Mutex::new(None),
             display_monitors: Mutex::new(None),
@@ -2414,20 +2415,17 @@ impl Session {
         }
     }
 
-    /// Shares the user's folders through the guest's kernel, where its process is a program of
-    /// the host: the kernel uses each folder with the host's own file calls, as the user, and
-    /// the guest mounts it with the kernel's file system for the host's folders
-    /// ([`crate::hosted_boot::shared_folder`]). No file server and no connection carries the
-    /// files. `follow` offers the kernel the folders shared now and no others, now
+    /// Shares the user's folders through the guest's kernel: the kernel uses each folder with
+    /// the host's own file calls, as the user, and the guest mounts it with the kernel's file
+    /// system for the host's folders ([`crate::hosted_boot::shared_folder`]). `follow` offers the kernel the folders shared now and no others, now
     /// and after each change of the setting, before the guest is told; `location` is the folder
     /// in the guest's shared storage they go under.
     pub fn share_through_the_kernel(&self, location: String, follow: FollowSharing) {
         *self
             .shared
-            .share_server
+            .shares_at
             .lock()
-            .unwrap_or_else(|e| e.into_inner()) =
-            Some((crate::hosted_boot::KERNEL_FOLDERS, location));
+            .unwrap_or_else(|e| e.into_inner()) = Some(location);
         *self
             .shared
             .kernel_shares
@@ -2516,40 +2514,6 @@ impl Session {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
-    }
-
-    /// Serves the user's host folders to the guest on `listener` for the life of the session,
-    /// with `host` saying where each folder is and running the server with the user's rights.
-    /// Only a connection that proves it knows the running boot's secret gets in.
-    pub fn serve_file_shares(&self, listener: Box<dyn Listener>, host: Arc<dyn ShareHost>) {
-        *self
-            .shared
-            .share_server
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = Some((file_share::SHARE_PORT, host.location()));
-        let sharing = Arc::clone(&self.shared.file_sharing);
-        let secret_of = Arc::clone(&self.shared);
-        let stop_of = self.shared.log_port_stop.clone();
-        let spawned = thread::Builder::new()
-            .name("dsa-file-shares".into())
-            .spawn(move || {
-                file_share::serve_shares(
-                    listener,
-                    host,
-                    sharing,
-                    Arc::new(move || {
-                        secret_of
-                            .boot_secret
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .clone()
-                    }),
-                    stop_of,
-                )
-            });
-        if let Err(error) = spawned {
-            eprintln!("file sharing: the file server cannot be served: {error}");
-        }
     }
 
     /// Has the host's programs open the guest's whole file tree at `location`, a path every

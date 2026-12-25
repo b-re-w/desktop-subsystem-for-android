@@ -52,11 +52,6 @@ pub const DATA_FILE: &str = "data.img";
 /// The file beside [`DATA_FILE`] with the room the kernel sets aside there. While the volume is
 /// full it holds parts of that disk, so the two always go together.
 pub const DATA_SPARE_FILE: &str = "data.img.spare";
-/// What the guest's shared folders are reached by instead of a port: the guest mounts each
-/// with the kernel's own file system for the host's folders, by [`shared_folder`]. The port
-/// of the shared folders' file server, where a VM has one, is never 0.
-pub const KERNEL_FOLDERS: u32 = 0;
-
 /// The name the kernel gives the user's host folder `folder` (one of
 /// [`crate::file_share::FOLDERS`]), which the guest mounts as one of the host's folders.
 pub fn shared_folder(folder: &str) -> String {

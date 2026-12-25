@@ -46,7 +46,7 @@ use windows_sys::Win32::System::Ioctl::{
 use windows_sys::Win32::System::IO::{DeviceIoControl, IO_STATUS_BLOCK};
 
 use super::{About, Errno, FILE, FOLDER};
-use crate::file_share::ninep::errno;
+use crate::errno;
 pub(super) use crate::safe_paths::is_below;
 
 /// What a file is opened for.
