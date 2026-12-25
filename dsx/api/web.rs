@@ -16,7 +16,7 @@
 //! - An answer is a body only with the status that says so, and no longer than the caller allows.
 
 use std::fs::{File, OpenOptions};
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
@@ -163,7 +163,8 @@ impl Web {
             let mut answer = self.ask(url, &self.agent, &self.policy, have)?;
             let mut file = OpenOptions::new()
                 .create(true)
-                .append(true)
+                .truncate(false)
+                .write(true)
                 .open(to)
                 .map_err(at)?;
             if have > 0 && !answer.goes_on {
@@ -171,6 +172,7 @@ impl Web {
                 file.set_len(0).map_err(at)?;
                 have = 0;
             }
+            file.seek(SeekFrom::Start(have)).map_err(at)?;
             let mut counted = Counted {
                 file: &mut file,
                 have,
