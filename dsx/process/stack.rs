@@ -35,13 +35,18 @@ mod tests {
             let mine = std::hint::black_box([7u8; 9 << 10]);
             let first = used(100);
             #[cfg(windows)]
-            assert!(host::held() > 100 << 10);
-            give_back();
-            #[cfg(windows)]
             {
+                let before = host::held();
+                assert!(before > 100 << 10);
+                let took = host::try_give_back();
                 let held = host::held();
-                assert!(held <= 64 << 10, "{held} bytes");
+                assert!(
+                    held <= 64 << 10,
+                    "{held} bytes of {before}, and the host took {took:?}"
+                );
             }
+            #[cfg(not(windows))]
+            give_back();
             // What functions have now is as it was, and the rest is there to be used again.
             assert!(std::hint::black_box(&mine).iter().all(|&byte| byte == 7));
             assert_eq!(used(100), first);
