@@ -23,7 +23,7 @@ use dsa_host_windows_base::folder_access::make_folder_as;
 use dsx_files::safe_fs::{guard_below, make_below, read_plain_file, write_plain_file, GuardedDir};
 use sha2::{Digest, Sha256};
 
-use super::names::{folder_name, program_name, shown_name};
+use super::names::{folder_name, program_name_within, shown_name};
 use super::window::TEMPLATE_NAME;
 use super::{Note, NOTE_NAME};
 use crate::host_config::{GROUP_PROGRAM, GUEST_PROGRAM};
@@ -34,6 +34,9 @@ const LARGEST: u64 = 32 << 20;
 
 /// How many earlier files of one name can be in use at once before no more are put aside.
 const MOST_ASIDE: u32 = 64;
+
+/// The longest path that every program and every call of Windows' takes, in the units it counts.
+const LONGEST_PATH: usize = 259;
 
 /// What a file that could not be removed yet ends with.
 const ASIDE: &str = ".old";
@@ -226,6 +229,14 @@ impl<'a> Maker<'a> {
         }
     }
 
+    /// How long the name of `package`'s programs can be, with the longest path of its files.
+    fn room(&self, package: &str) -> usize {
+        let folder = Part::Process.folder(&self.folder(package));
+        let ends = format!("{}\\.exe.mui.{}{ASIDE}", mui::LANGUAGE_FOLDER, MOST_ASIDE);
+        let taken = folder.to_string_lossy().encode_utf16().count() + 1 + ends.len();
+        LONGEST_PATH.saturating_sub(taken)
+    }
+
     /// The mark of the installed program that `part` is a name of.
     fn stamp_of(&self, part: Part) -> Result<String, String> {
         let file = self.template(part);
@@ -280,7 +291,7 @@ impl<'a> Maker<'a> {
         note.window_only = said.window_only && before.as_ref().is_none_or(|it| it.window_only);
         if said.listed || !note.listed {
             note.label = shown_name(package, &said.label);
-            note.name = program_name(package, &said.label);
+            note.name = program_name_within(package, &said.label, self.room(package));
             note.listed |= said.listed;
         }
         // One that Android could not draw this time takes no other's place.

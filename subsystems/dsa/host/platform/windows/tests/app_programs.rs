@@ -203,6 +203,38 @@ fn fr37_an_apps_process_runs_from_the_program_the_kernel_starts() {
 }
 
 #[test]
+fn fr37_a_long_folder_of_dsas_leaves_every_app_its_programs() {
+    // The build's own folder may be too deep already.
+    let base = std::env::temp_dir().join(format!("dsa-deep-{}", std::process::id()));
+    let length = |path: &Path| path.to_string_lossy().encode_utf16().count();
+    // As long as the folder can be for the longest package and a name of a few letters.
+    const PACKAGE_IN_FULL: usize = 72;
+    let below = length(&user_folder(&base, SID)) - length(&base);
+    let more = 259 - 45 - PACKAGE_IN_FULL - below - length(&base) - 1;
+    let dsa = base.join("d".repeat(more));
+    std::fs::create_dir_all(&dsa).unwrap();
+    for program in PROGRAMS {
+        std::fs::copy(WINDOW_HOST, dsa.join(program)).unwrap();
+    }
+    let rules = FakeRules::default();
+    let maker = Maker::with_access(&dsa, SID, &rules, OPEN.into());
+    let package = format!("com.example.{}", "a".repeat(PACKAGE_IN_FULL - 12));
+    let said = Said {
+        package: package.clone(),
+        ..listed(&"Long name ".repeat(9), 1)
+    };
+    let programs = follow(&maker, &said);
+    for program in [&programs.window, &programs.process, &programs.group] {
+        assert!(length(&beside(program)) < 260, "{}", program.display());
+        assert_eq!(icon(program), Some(png(256, 1)));
+    }
+    // It is cut in the file's name alone.
+    let shown = app_of(&programs.window).unwrap();
+    let _ = std::fs::remove_dir_all(&base);
+    assert_eq!(shown, (package, said.label.trim().to_owned()));
+}
+
+#[test]
 fn fr37_an_app_that_changes_nothing_has_nothing_written_again() {
     let dsa = installed("same");
     let rules = FakeRules::default();

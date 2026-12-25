@@ -39,6 +39,13 @@ pub fn shown_name(package: &str, label: &str) -> String {
 
 /// The file name, without `.exe`, of the program of `package` whose name is `label`.
 pub fn program_name(package: &str, label: &str) -> String {
+    program_name_within(package, label, LONGEST_NAME)
+}
+
+/// [`program_name`] for a folder whose path leaves room for `room` characters of it.
+pub fn program_name_within(package: &str, label: &str, room: usize) -> String {
+    // One more is put after a device's name.
+    let longest = room.saturating_sub(1).clamp(1, LONGEST_NAME);
     let mut name = String::new();
     let mut length = 0;
     for c in shown_name(package, label).chars() {
@@ -46,7 +53,7 @@ pub fn program_name(package: &str, label: &str) -> String {
             continue;
         }
         length += c.len_utf16();
-        if length > LONGEST_NAME {
+        if length > longest {
             break;
         }
         name.push(c);
@@ -54,7 +61,7 @@ pub fn program_name(package: &str, label: &str) -> String {
     // Windows drops the dots and spaces at the end of a name.
     let mut name = name.trim_matches(['.', ' ']).to_owned();
     if name.is_empty() {
-        name = package.chars().take(LONGEST_NAME).collect();
+        name = package.chars().take(longest).collect();
         name.truncate(name.trim_end_matches('.').len());
     }
     let stem = name.split('.').next().unwrap_or_default().trim_end();
@@ -141,6 +148,21 @@ mod tests {
         let long = format!("a.{}", "b".repeat(200));
         assert_eq!(program_name(&long, "").len(), LONGEST_NAME);
         assert_eq!(program_name("con.example", ""), "con.example_");
+    }
+
+    #[test]
+    fn fr37_a_name_leaves_room_for_the_path_of_its_folder() {
+        for (label, room, name) in [
+            ("Personalization Services", 30, "Personalization Services"),
+            ("Personalization Services", 12, "Personaliza"),
+            // The space the cut leaves at the end goes too.
+            ("Personalization Services", 17, "Personalization"),
+            ("NUL and more", 4, "NUL_"),
+            ("", 8, "org.exa"),
+            ("Clock", 0, "C"),
+        ] {
+            assert_eq!(program_name_within(PACKAGE, label, room), name, "{label:?}");
+        }
     }
 
     #[test]
