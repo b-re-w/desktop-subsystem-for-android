@@ -110,7 +110,7 @@ enum { READ = 0, WRITE = 1, CLOSE = 3, LSEEK = 8, MMAP = 9, MUNMAP = 11, IOCTL =
        RENAMEAT = 316, STATFS = 137, CLONE = 56, WAIT = 61, KILL = 62, SETRESUID = 117, CLOCK_GETTIME = 228,
        YIELD = 24, NANOSLEEP = 35, PIPE = 293, GETDENTS = 217, SENDFILE = 40, CACHESTAT = 451, MEMFD = 319,
        GETRUSAGE = 98, GETPID = 39, READ_OTHER = 310 /* process_vm_readv */,
-       FUTEX = 202 };
+       FUTEX = 202, MADVISE = 28 };
 #define PAST_CACHE 040000	/* O_DIRECT */
 
 static long call(long number, long a, long b, long c, long d, long e, long f)
@@ -143,7 +143,7 @@ enum { MKNODAT = 33, MKDIRAT = 34, UNLINKAT = 35, IOCTL = 29, UMOUNT = 39, MOUNT
        RENAMEAT = 276, STATFS = 43, CLONE = 220, WAIT = 260, KILL = 129,
        SETRESUID = 147, CLOCK_GETTIME = 113, YIELD = 124, NANOSLEEP = 101, PIPE = 59, GETDENTS = 61, SENDFILE = 71, CACHESTAT = 451, MEMFD = 279,
        GETRUSAGE = 165, GETPID = 172, READ_OTHER = 270 /* process_vm_readv */,
-       FUTEX = 98 };
+       FUTEX = 98, MADVISE = 233 };
 #define PAST_CACHE 0200000	/* O_DIRECT */
 
 static long call(long number, long a, long b, long c, long d, long e, long f)
@@ -3260,6 +3260,78 @@ static void run_ended_parent(void)
 	say("init: a program is told of memory that went with the one that shared it\n");
 }
 
+/* A huge page, as Linux has a program's memory in, and the pages of one that are let go of. */
+#define HUGE (2UL << 20)
+#define HUGE_PAGES (HUGE / PAGE)
+#define HUGE_TRIED 3UL
+#define HUGE_GONE 100UL
+#define HUGE_GONE_END 200UL
+/* One that is never written to. */
+#define HUGE_ZEROS 300UL
+#define HUGE_SETTING "/cp-sys/kernel/mm/transparent_hugepage/hugepages-2048kB/"
+
+static void tell_file(const char *path, const char *text)
+{
+	long file = MUST(open_file(path, 1));
+	word length = 0;
+
+	while (text[length])
+		length++;
+	GIVES(call(WRITE, file, (long)text, (long)length, 0, 0, 0), length);
+	close_file(file);
+}
+
+static word number_in(const char *path)
+{
+	char text[24];
+	long file = MUST(open_file(path, 0)), got = MUST(call(READ, file, (long)text, sizeof(text), 0, 0, 0)), at;
+	word number = 0;
+
+	for (at = 0; at < got && text[at] >= '0' && text[at] <= '9'; at++)
+		number = number * 10 + (word)(text[at] - '0');
+	close_file(file);
+	return number;
+}
+
+/*
+ * nfr5_a_huge_page_that_is_split_has_the_bytes_that_are_in_its_program: a program has a huge page in its own
+ * memory and lets go of a part. The kernel splits what is left as it looks for memory, and may have the one page
+ * of zeros in place of each page that is zeros. The kernel's own memory for them is, and the program's is not.
+ */
+static void run_split(void)
+{
+	char *area = (char *)MUST(call(MMAP, 0, (HUGE_TRIED + 1) * HUGE, 3, 0x22, -1, 0));
+	char *huge = (char *)(((word)area + HUGE - 1) & ~(HUGE - 1));
+	word page, made = number_in(HUGE_SETTING "stats/anon_fault_alloc"), split;
+
+	tell_file(HUGE_SETTING "enabled", "madvise");
+	MUST(call(MADVISE, (long)huge, HUGE_TRIED * HUGE, 14, 0, 0, 0));	/* MADV_HUGEPAGE */
+	for (page = 0; page < HUGE_TRIED * HUGE_PAGES; page++)
+		if (page % HUGE_PAGES != HUGE_ZEROS)
+			*(volatile word *)(huge + page * PAGE + 8) = page + 1;
+	/* As it was. Nothing puts small pages together again from here on. */
+	tell_file(HUGE_SETTING "enabled", "inherit");
+	made = number_in(HUGE_SETTING "stats/anon_fault_alloc") - made;
+	split = number_in(HUGE_SETTING "stats/split");
+	for (page = 0; page < HUGE_TRIED * HUGE_PAGES; page += HUGE_PAGES)
+		MUST(call(MADVISE, (long)(huge + (page + HUGE_GONE) * PAGE), (HUGE_GONE_END - HUGE_GONE) * PAGE, 4,
+			  0, 0, 0));	/* MADV_DONTNEED */
+	tell_file("/proc/sys/vm/drop_caches", "2");
+	split = number_in(HUGE_SETTING "stats/split") - split;
+	say_number("init: huge pages a program had: ", made);
+	say_number(", split: ", split);
+	say("\n");
+	CHECK(made && split);
+	for (page = 0; page < HUGE_TRIED * HUGE_PAGES; page++) {
+		word of = page % HUGE_PAGES;
+
+		GIVES(*(volatile word *)(huge + page * PAGE + 8),
+		      of == HUGE_ZEROS || (of >= HUGE_GONE && of < HUGE_GONE_END) ? 0 : page + 1);
+	}
+	MUST(call(MUNMAP, (long)area, (HUGE_TRIED + 1) * HUGE, 0, 0, 0, 0));
+	say("init: a huge page that was split has the bytes its program had in it\n");
+}
+
 /* Whether `pages` has zeros from `from` to `to`, and what the file was written with elsewhere. */
 static int has_hole(const char *pages, word from, word to)
 {
@@ -3645,6 +3717,7 @@ void begin(word *start)
 	MUST(call(MKNODAT, AT_CWD, (long)"/cp-control", DEVICE, DM_CONTROL, 0, 0));
 	MUST(call(MKDIRAT, AT_CWD, (long)"/cp-sys", 0755, 0, 0, 0));
 	MUST(call(MOUNT, (long)"sysfs", (long)"/cp-sys", (long)"sysfs", 0, 0, 0));
+	run_split();
 	control = open_file("/cp-control", READ_WRITE);
 	if (control < 0)
 		leave(ANSWER);
