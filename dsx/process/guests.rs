@@ -282,6 +282,12 @@ pub trait Process: Send + Sync + 'static {
     /// when it ends by itself. This waits for nothing.
     fn end(&self, why: &str);
 
+    /// What the process is with, in words, for a report of one that does not answer. It waits for
+    /// nothing.
+    fn doing(&self) -> String {
+        String::new()
+    }
+
     /// Ends the process, whose address space the kernel closed. Once this returns, none of its
     /// code reads or writes its queue of changes, whose pages the kernel uses for something else.
     fn over(&self);
@@ -651,6 +657,15 @@ fn done(request: &Request) -> Option<u64> {
     match request {
         Request::Done(result) => Some(*result),
         _ => None,
+    }
+}
+
+/// What `lock` guards, when nobody holds it: whoever a report is of may hold any lock.
+fn tried<T>(lock: &Mutex<T>) -> Option<MutexGuard<'_, T>> {
+    match lock.try_lock() {
+        Ok(held) => Some(held),
+        Err(TryLockError::Poisoned(held)) => Some(held.into_inner()),
+        Err(TryLockError::WouldBlock) => None,
     }
 }
 
@@ -3898,14 +3913,6 @@ impl<H: Host> Spaces for Guests<H> {
     }
 
     fn doing(&self, processor: usize) -> String {
-        // Whoever stands still may hold any of these locks.
-        fn tried<T>(lock: &Mutex<T>) -> Option<MutexGuard<'_, T>> {
-            match lock.try_lock() {
-                Ok(held) => Some(held),
-                Err(TryLockError::Poisoned(held)) => Some(held.into_inner()),
-                Err(TryLockError::WouldBlock) => None,
-            }
-        }
         let Some(running) = tried(&self.running) else {
             return "somebody holds the list of the threads that run".into();
         };
@@ -3937,6 +3944,31 @@ impl<H: Host> Spaces for Guests<H> {
             };
         }
         says
+    }
+
+    fn silent(&self, process: u32) -> String {
+        let Some(held) = tried(&self.held) else {
+            return "somebody holds the list of all".into();
+        };
+        let mut locked = 0;
+        for space in held.spaces.values() {
+            let Some(space) = tried(space) else {
+                locked += 1;
+                continue;
+            };
+            if let Some(guest) = (space.guest.as_ref()).filter(|it| it.host_id() == process) {
+                let (behind, passing) = (space.behind(), space.passing);
+                let (guest, late) = (guest.clone(), space.late.len());
+                drop(space);
+                drop(held);
+                return format!(
+                    "changes wait for it: {behind}, {late} of them for room; it goes on with \
+                     another program: {passing}; {}",
+                    guest.doing()
+                );
+            }
+        }
+        format!("no space that is not locked has it, and {locked} are locked")
     }
 
     fn end_silent(&self, process: u32) -> bool {

@@ -852,6 +852,46 @@ impl Channel {
         }
     }
 
+    /// The answer that the thread is with, by its name ([`Reply::name`]): the last one, until the
+    /// thread asks again. `None` when it waits for one, or had none yet. For a report of a thread that
+    /// does not ask again; the thread's process may have written anything there.
+    pub fn answer_had(&self) -> Option<&'static str> {
+        let slot = self.slot();
+        if !matches!(slot.state.load(Ordering::SeqCst), IDLE | ANSWERED) {
+            return None;
+        }
+        Some(match slot.kind.load(Ordering::Relaxed) {
+            RETURN => "Return",
+            RESUME => "Resume",
+            APPLY => "Apply",
+            WANT_FRAME => "WantFrame",
+            SET_FRAME => "SetFrame",
+            EXIT => "Exit",
+            SPAWN => "Spawn",
+            END => "End",
+            WANT_EXTENDED => "WantExtended",
+            SET_EXTENDED => "SetExtended",
+            WANT_STATE => "WantState",
+            SET_STATE => "SetState",
+            RENEW => "Renew",
+            SOCKET => "Socket",
+            NAMES => "Names",
+            PROXY => "Proxy",
+            FILES => "Files",
+            WORD => "Word",
+            SET_DEBUG => "SetDebug",
+            SET_DEBUG_PAIRS => "SetDebugPairs",
+            SET_KEYS => "SetKeys",
+            PASS => "Pass",
+            HOST => "Host",
+            WAIT => "Wait",
+            TAKE_DESCRIPTOR => "TakeDescriptor",
+            NARROW => "Narrow",
+            RELEASE => "Release",
+            _ => return None,
+        })
+    }
+
     /// What the kernel's side does, in words, for a report of one that stands still: beside
     /// [`Channel::stage`] it tells a wait for the thread from a wake that never came.
     pub fn kernel_side(&self) -> &'static str {
