@@ -201,8 +201,12 @@ pub trait GfxBackend: Send + Sync {
     /// The GPU the renderer runs on, and whether it is the one asked for.
     fn gpu(&self) -> Option<RendererGpu>;
 
-    /// Lets go of the texture the renderer copies `display_id`'s frames into.
+    /// Lets go of the textures the renderer copies `display_id`'s frames into.
     fn forget_display(&self, display_id: u32);
+
+    /// `texture`, a handle a sink gave for `display_id`, is about to be closed: the renderer
+    /// lets go of what it imported from it.
+    fn let_go_texture(&self, display_id: u32, texture: isize);
 
     /// What the renderer holds in memory, as it counts it.
     fn memory(&self) -> Option<RendererMemory>;
@@ -507,6 +511,11 @@ impl GfxBackend for NativeBackend {
     fn forget_display(&self, display_id: u32) {
         // SAFETY: the backend takes any display ID; one it does not know is ignored.
         unsafe { (self.entry.forget_display)(display_id) }
+    }
+
+    fn let_go_texture(&self, display_id: u32, texture: isize) {
+        // SAFETY: the backend only looks the value up; one it did not import is ignored.
+        unsafe { (self.entry.let_go_texture)(display_id, texture as *mut c_void) }
     }
 
     fn memory(&self) -> Option<RendererMemory> {
@@ -852,6 +861,16 @@ impl GfxstreamAdapter {
     }
 }
 
+impl GfxstreamAdapter {
+    /// `texture`, a handle a sink gave for `display_id`, is about to be closed: the renderer
+    /// lets go of what it imported from it.
+    pub fn let_go_texture(&self, display_id: u32, texture: isize) {
+        if let Some(backend) = &self.backend {
+            backend.let_go_texture(display_id, texture);
+        }
+    }
+}
+
 impl DisplayPresenter for GfxstreamAdapter {
     fn present_displays(&self, sink: Option<Arc<dyn DisplaySink>>) -> Result<(), String> {
         let Some(backend) = &self.backend else {
@@ -1039,6 +1058,10 @@ mod tests {
     }
 
     impl GfxBackend for TestFakeBackend {
+        fn let_go_texture(&self, _: u32, _: isize) {
+            // This backend presents no displays, so it imports no texture.
+        }
+
         unsafe fn serve_stream(
             &self,
             read_cb: StreamReadFn,
@@ -1188,6 +1211,7 @@ mod tests {
     struct PresentingBackend {
         callbacks: Mutex<Option<(DisplayTargetFn, DisplayFrameFn, usize)>>,
         forgotten: Mutex<Vec<u32>>,
+        let_go: Mutex<Vec<(u32, isize)>>,
     }
 
     impl PresentingBackend {
@@ -1248,6 +1272,9 @@ mod tests {
         }
         fn forget_display(&self, display_id: u32) {
             self.forgotten.lock().unwrap().push(display_id);
+        }
+        fn let_go_texture(&self, display_id: u32, texture: isize) {
+            self.let_go.lock().unwrap().push((display_id, texture));
         }
 
         fn serve(&self, _guest: GuestAddress) {}
@@ -1318,6 +1345,16 @@ mod tests {
         DisplayPresenter::forget_display(&none, 7);
     }
 
+    #[test]
+    fn fr58_the_renderer_is_told_of_each_texture_that_is_closed() {
+        let backend = Arc::new(PresentingBackend::default());
+        let adapter = GfxstreamAdapter::with_backend(backend.clone());
+        adapter.let_go_texture(7, 0x40);
+        assert_eq!(*backend.let_go.lock().unwrap(), vec![(7, 0x40)]);
+        GfxstreamAdapter::without_backend("no renderer in this test".into())
+            .let_go_texture(7, 0x40);
+    }
+
     /// A sink that shows display 3 only, and records what it was shown.
     #[derive(Default)]
     struct RecordingSink {
@@ -1333,6 +1370,10 @@ mod tests {
             }
             self.shown.lock().unwrap().push((display_id, width, height));
             (display_id == 3).then_some(0x1234)
+        }
+        fn set(&self, display_id: u32) -> u32 {
+            // One texture for as long as the sink is there.
+            u32::from(display_id == 3)
         }
         fn frame(&self, display_id: u32, content: (u32, u32)) {
             self.framed.lock().unwrap().push((display_id, content));
@@ -1522,6 +1563,10 @@ mod tests {
     }
 
     impl GfxBackend for ReadCountingBackend {
+        fn let_go_texture(&self, _: u32, _: isize) {
+            // This backend presents no displays, so it imports no texture.
+        }
+
         unsafe fn serve_stream(
             &self,
             read_cb: StreamReadFn,

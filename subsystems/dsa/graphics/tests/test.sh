@@ -99,6 +99,11 @@ mkdir -p "$out"
 "$out/window_import_test"
 "$out/frame_crop_test"
 
+# The textures a task window's frames take turns between are imported once each.
+"$cxx" -std=c++17 -O2 -Wall -Wextra -Werror -I"$host" \
+    "$here/window_textures_test.cpp" -o "$out/window_textures_test"
+"$out/window_textures_test"
+
 "$cxx" -std=c++17 -O2 -Wall -Wextra -Werror -I"$host" \
     "$here/copy_wait_test.cpp" -o "$out/copy_wait_test"
 "$out/copy_wait_test"
