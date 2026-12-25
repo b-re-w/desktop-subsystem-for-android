@@ -9,6 +9,10 @@
  * and made anew has none either, a file of it reads as it should, and the kernel refuses to have it
  * written.
  *
+ * Then disks come and go while the kernel runs (arch/hosted/fs/disk.c, hosted_disk_later): one with files
+ * that are the host's own pages, and one that is written, removed and there again with what it held. One
+ * that is mounted or open is not removed, and a program in a PID namespace changes none.
+ *
  * It uses no library (cost.c says how it is built). It powers off when all is as it should be, and ends
  * with status 1 otherwise, at which the kernel panics.
  */
@@ -18,7 +22,11 @@ typedef unsigned int half;
 
 #define AT_CWD (-100)
 #define READ_WRITE 2
+#define EPERM 1
+#define ENOENT 2
 #define EACCES 13
+#define EBUSY 16
+#define EEXIST 17
 #define DISK 0060600
 #define DEVICE 0020600
 #define SYSTEM_DISK 0x10300	/* 259:0 */
@@ -31,10 +39,13 @@ typedef unsigned int half;
 #define READ_ONLY 1
 #define REMOUNT 32
 #define PROCESSES 2000
+#define NEW_PROCESSES 0x20000000	/* CLONE_NEWPID */
+#define SIGCHLD 17
+#define PAGE 4096
 
 #if defined(__x86_64__)
 
-enum { READ = 0, WRITE = 1, CLOSE = 3, IOCTL = 16, MOUNT = 165, UMOUNT = 166, REBOOT = 169,
+enum { READ = 0, WRITE = 1, CLOSE = 3, IOCTL = 16, CLONE = 56, WAIT = 61, FSYNC = 74, MOUNT = 165, UMOUNT = 166, REBOOT = 169,
        EXIT_ALL = 231, OPENAT = 257, MKDIRAT = 258, MKNODAT = 259 };
 
 static long call(long number, long a, long b, long c, long d, long e)
@@ -60,7 +71,7 @@ __asm__(
 #elif defined(__aarch64__)
 
 enum { IOCTL = 29, MKNODAT = 33, MKDIRAT = 34, UMOUNT = 39, MOUNT = 40, OPENAT = 56, CLOSE = 57,
-       READ = 63, WRITE = 64, EXIT_ALL = 94, REBOOT = 142 };
+       READ = 63, WRITE = 64, FSYNC = 82, EXIT_ALL = 94, REBOOT = 142, CLONE = 220, WAIT = 260 };
 
 static long call(long number, long a, long b, long c, long d, long e)
 {
@@ -224,6 +235,101 @@ static void expect(word threads, const char *when)
 	must(-1, "the threads");
 }
 
+/* Writes `text` to the file `path`, as a shell's echo does, and returns the answer. */
+static long tell(const char *path, const char *text)
+{
+	long file = must(open_file(path, 1), path), answer;
+	word length = 0;
+
+	while (text[length])
+		length++;
+	answer = call(WRITE, file, (long)text, (long)length, 0, 0);
+	call(CLOSE, file, 0, 0, 0, 0);
+	return answer;
+}
+
+#define ADD "/sys/devices/platform/hosted/add"
+#define REMOVE "/sys/devices/platform/hosted/remove"
+
+/* Makes the node `path` of the disk whose number the file `number` of /sys has. */
+static void node_of(const char *path, const char *number)
+{
+	long file = must(open_file(number, 0), number), length;
+	word part[2] = {0, 0}, at, which = 0;
+	char text[16];
+
+	length = must(call(READ, file, (long)text, sizeof(text), 0, 0), number);
+	call(CLOSE, file, 0, 0, 0, 0);
+	for (at = 0; at < (word)length && text[at] != '\n'; at++) {
+		if (text[at] == ':')
+			which = 1;
+		else
+			part[which] = part[which] * 10 + (word)(text[at] - '0');
+	}
+	must(call(MKNODAT, AT_CWD, (long)path, DISK, (long)(part[0] << 8 | part[1]), 0), path);
+}
+
+static void disks_come_and_go(void)
+{
+	static char page[PAGE] __attribute__((aligned(PAGE)));
+	long file, child;
+	int ended = -1;
+	word at;
+
+	must(call(MKDIRAT, AT_CWD, (long)"/sys", 0700, 0, 0), "a folder");
+	must(call(MKDIRAT, AT_CWD, (long)"/later", 0700, 0, 0), "a folder");
+	must(call(MOUNT, (long)"sysfs", (long)"/sys", (long)"sysfs", 0, 0), "/sys");
+
+	/* One that is read, whose files are the host's own pages. */
+	must(tell(ADD, "read later=shared/disk.erofs\n"), "a disk to add");
+	must(tell(ADD, "read later=shared/disk.erofs\n") == -EEXIST ? 0 : -1, "a name taken twice");
+	node_of("/dev/mounts-later", "/sys/block/later/dev");
+	must(call(MOUNT, (long)"/dev/mounts-later", (long)"/later", (long)"erofs", READ_ONLY,
+		  (long)"dax"), "the disk that was added");
+	file = must(open_file("/later/numbers.txt", 0), "a file of it");
+	must(call(READ, file, (long)page, sizeof(page), 0, 0) == sizeof(page) ? 0 : -1, "the file");
+	must(begins(page, "0000000\n") ? 0 : -1, "what the file holds");
+	must(tell(REMOVE, "later\n") == -EBUSY ? 0 : -1, "a mounted disk that was not to go");
+	call(CLOSE, file, 0, 0, 0, 0);
+	must(call(UMOUNT, (long)"/later", 0, 0, 0, 0), "the disk, to unmount");
+	must(tell(REMOVE, "later\n"), "the disk, to remove");
+	must(tell(REMOVE, "later\n") == -ENOENT ? 0 : -1, "a disk that is gone");
+	must(open_file("/dev/mounts-later", 0) < 0 ? 0 : -1, "the node of a disk that is gone");
+
+	/* One that is written: what it held is in the host's file once it is gone. */
+	must(tell(ADD, "grow kept=shared/later.img"), "a disk to write");
+	node_of("/dev/mounts-kept", "/sys/block/kept/dev");
+	file = must(open_file("/dev/mounts-kept", READ_WRITE), "the disk to write");
+	for (at = 0; at < PAGE; at++)
+		page[at] = (char)at;
+	must(call(WRITE, file, (long)page, PAGE, 0, 0) == PAGE ? 0 : -1, "a page to write");
+	must(tell(REMOVE, "kept") == -EBUSY ? 0 : -1, "an open disk that was not to go");
+	call(CLOSE, file, 0, 0, 0, 0);
+	must(tell(REMOVE, "kept"), "the written disk, to remove");
+	must(tell(ADD, "write again=shared/later.img"), "the same file once more");
+	node_of("/dev/mounts-again", "/sys/block/again/dev");
+	file = must(open_file("/dev/mounts-again", 0), "the disk once more");
+	memset(page, 0, PAGE);
+	must(call(READ, file, (long)page, PAGE, 0, 0) == PAGE ? 0 : -1, "the page");
+	for (at = 0; at < PAGE; at++)
+		must(page[at] == (char)at ? 0 : -1, "what was written before the disk went");
+	call(CLOSE, file, 0, 0, 0, 0);
+
+	/* The root of a system in the guest is no one to ask. */
+	child = must(call(CLONE, NEW_PROCESSES | SIGCHLD, 0, 0, 0, 0), "a program in a PID namespace");
+	if (!child) {
+		long added = tell(ADD, "read other=shared/disk.erofs");
+		long removed = tell(REMOVE, "again");
+
+		for (;;)
+			call(EXIT_ALL, added != -EPERM || removed != -EPERM, 0, 0, 0, 0);
+	}
+	must(call(WAIT, child, (long)&ended, 0, 0, 0), "the program in a PID namespace");
+	must(ended ? -1 : 0, "a program in a PID namespace changed the disks");
+	must(tell(REMOVE, "again"), "the last disk, to remove");
+	say("mounts: disks come and go while the kernel runs\n");
+}
+
 void begin(void);
 void begin(void)
 {
@@ -276,6 +382,7 @@ void begin(void)
 	must(call(UMOUNT, (long)"/written", 0, 0, 0, 0), "the ext4 of the data, to unmount");
 	expect(0, "once the one that was written is gone");
 	say("mounts: an ext4 that nobody can write has no thread of its own\n");
+	disks_come_and_go();
 	/* LINUX_REBOOT_CMD_POWER_OFF */
 	must(call(REBOOT, 0xfee1dead, 672274793, 0x4321fedc, 0, 0), "powering off");
 	must(-1, "the kernel went on");
