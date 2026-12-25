@@ -58,6 +58,34 @@ impl Container {
         self.0.admit(folder, host::Right::Write)
     }
 
+    /// Says that folders below `above` are let in and taken out while programs run
+    /// ([`Container::let_in_now`], [`Container::let_out_now`]), before the first program is started.
+    /// One below it that is let in before the start can be taken out as well.
+    ///
+    /// A program on Linux sees only what its mount namespace holds when it starts. So that
+    /// namespace holds `above` too, in a folder that no program inside can enter: only one of this
+    /// program's, which joins the namespace, shows a folder from there in its place.
+    pub fn comes_and_goes(&self, above: &Path) -> Result<()> {
+        self.0.comes_and_goes(above)
+    }
+
+    /// As [`Container::admit_writing`], for the programs that run already too: they reach `folder`
+    /// when this returns. On Linux that is a folder below the one [`Container::comes_and_goes`] was
+    /// told, and another is [`ErrorKind::Unsupported`](std::io::ErrorKind::Unsupported).
+    pub fn let_in_now(&self, folder: &Path) -> Result<()> {
+        self.0.let_in_now(folder)
+    }
+
+    /// Ends what [`Container::let_in_now`] began, or [`Container::admit_writing`] before the start,
+    /// for a folder that goes. The programs inside have let go of it before: on Linux one that is in
+    /// use stays, and this fails. A folder that a program was started with and that is not below the one
+    /// of [`Container::comes_and_goes`] is let out of the programs started from now on, and those that
+    /// run keep it until they end. Windows keeps who is let in on the folder itself and on each file below it, so there
+    /// it goes when the folder does, and goes along when it is moved: nothing is written here.
+    pub fn let_out_now(&self, folder: &Path) -> Result<()> {
+        self.0.let_out_now(folder)
+    }
+
     /// Says that the guest processes of the kernel started inside run `program`. A thread of a
     /// process that runs it, and no other, can be given a debugger's breakpoints from then on:
     /// Linux gives them only from outside the container, and this program does it. On the other
