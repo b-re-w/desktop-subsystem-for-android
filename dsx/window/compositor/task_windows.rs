@@ -1438,7 +1438,8 @@ impl<A: HostedApp, P> TaskWindows<A, P> {
 
     /// Where the platform reports each frame that reaches a window
     /// ([`DrawnFrames::frame_drawn`], [`DrawnFrames::frame_arrived`]): a window that has no
-    /// frame yet asks the guest for one until a frame arrives ([`TaskWindows::reconfigures`]).
+    /// frame yet asks the guest for one until a frame arrives ([`TaskWindows::reconfigures`]),
+    /// and a task given a size live outside a drag is reconfigured once its app has drawn it.
     pub fn watch_frames(&mut self, drawn: DrawnFrames) {
         self.drawn = Some(drawn);
     }
@@ -1466,17 +1467,54 @@ impl<A: HostedApp, P> TaskWindows<A, P> {
         tracked
     }
 
+    /// Notes the frames that arrived since the last look.
+    fn note_frames(&mut self) {
+        let Some(drawn) = &self.drawn else {
+            return;
+        };
+        for (task_id, size) in drawn.take_arrived() {
+            self.frame_requests.arrived(task_id);
+            if let Some(sizing) = self.sizes.get_mut(&task_id) {
+                sizing.frame_drawn(size);
+            }
+        }
+    }
+
+    /// The requests that reconfigure each task whose app has drawn the size its window gave it
+    /// live outside a drag (a maximise, a snap). The frame a task still waits for wakes the
+    /// window manager ([`DrawnFrames::await_frames`]), which asks again then.
+    pub fn drawn_reconfigures(&mut self, now: Instant) -> Vec<TaskRequest> {
+        let mut requests = Vec::new();
+        loop {
+            self.note_frames();
+            let mut awaited = BTreeMap::new();
+            for (task_id, sizing) in &mut self.sizes {
+                if self.closing.contains(task_id) || !self.tasks.contains_key(task_id) {
+                    continue;
+                }
+                requests.extend(sizing.reconfigure(now));
+                awaited.extend(sizing.awaits_frame().map(|size| (*task_id, size)));
+            }
+            // A frame that came while the tasks were looked at: nobody is woken for it.
+            if !self
+                .drawn
+                .as_ref()
+                .is_some_and(|drawn| drawn.await_frames(awaited))
+            {
+                return requests;
+            }
+        }
+    }
+
     /// The requests that ask the guest for the frame of each window that has none yet: once
     /// when the window is open and its task's display is known, and again while none arrives,
     /// a bounded number of times.
     fn frame_asks(&mut self, now: Instant) -> Vec<TaskRequest> {
         // A window manager that never says which frames arrived could not tell when to stop.
-        let Some(drawn) = &self.drawn else {
+        if self.drawn.is_none() {
             return Vec::new();
-        };
-        for task_id in drawn.take_arrived() {
-            self.frame_requests.arrived(task_id);
         }
+        self.note_frames();
         let known: BTreeSet<i32> = self
             .tasks
             .keys()
@@ -2238,7 +2276,7 @@ impl<A: HostedApp, P> TaskWindows<A, P> {
     }
 
     /// The requests that reconfigure each task for a size its window gave it live outside a
-    /// drag (a maximise, a snap), now that the task has taken it, and that give the caption
+    /// drag (a maximise, a snap), now that its app has drawn it, and that give the caption
     /// inset again, in the task's pixels, to a task whose window shows it at another scale
     /// than when its band was last given. Asked after every change to the tasks and at every
     /// tick.
@@ -2645,8 +2683,8 @@ impl<A: HostedApp, P> TaskWindows<A, P> {
                 }
                 requests.push(retry);
             }
-            requests.extend(sizing.reconfigure(now));
         }
+        requests.extend(self.drawn_reconfigures(now));
         requests
     }
 
