@@ -224,6 +224,7 @@ pub const GUEST_MODEL: dsx_window::guest_model::GuestModel = dsx_window::guest_m
     follows_windows: false,
     fractional_scales: false,
     apps_own_buffers: false,
+    gives_icons: false,
     types_itself: false,
     apps_decide_to_close: false,
     menu: compositor::window_menu::GuestMenu::WHOLE,

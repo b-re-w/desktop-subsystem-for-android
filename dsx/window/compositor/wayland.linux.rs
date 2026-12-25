@@ -12,6 +12,8 @@
 //! The widgets placed on the desktop are surfaces of their own on the desktop's layer
 //! (`widgets`), which the platform-neutral widget desk drives.
 
+#[path = "wayland/asked.linux.rs"]
+mod asked;
 #[path = "wayland/data.linux.rs"]
 mod data;
 #[path = "wayland/drag_files.linux.rs"]
@@ -85,11 +87,13 @@ use wayland_protocols::wp::text_input::zv3::client::{
     zwp_text_input_manager_v3::ZwpTextInputManagerV3, zwp_text_input_v3::ZwpTextInputV3,
 };
 use wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
+use wayland_protocols::xdg::activation::v1::client::xdg_activation_v1::XdgActivationV1;
 use wayland_protocols::xdg::decoration::zv1::client::{
     zxdg_decoration_manager_v1::ZxdgDecorationManagerV1,
     zxdg_toplevel_decoration_v1::ZxdgToplevelDecorationV1,
 };
 use wayland_protocols::xdg::shell::client::xdg_wm_base::{self, XdgWmBase};
+use wayland_protocols::xdg::toplevel_icon::v1::client::xdg_toplevel_icon_manager_v1::XdgToplevelIconManagerV1;
 use wayland_protocols::xdg::xdg_output::zv1::client::zxdg_output_manager_v1::ZxdgOutputManagerV1;
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::ZwlrLayerShellV1;
 
@@ -257,6 +261,11 @@ pub struct State {
     pub(crate) viewporter: Option<WpViewporter>,
     /// What says a window's scale between two whole ones; only for a guest that draws at one.
     pub(crate) fractional_scales: Option<WpFractionalScaleManagerV1>,
+    /// What brings a window to the front when its app asks.
+    pub(crate) activation: Option<XdgActivationV1>,
+    /// What takes a window's icon, for a guest that gives them, and the side the desktop wants.
+    pub(crate) icons: Option<XdgToplevelIconManagerV1>,
+    pub(crate) icon_side: Option<u32>,
     pub(crate) subcompositor: Option<WlSubcompositor>,
     /// The desktop's presentation-time protocol, which says when a frame reached the screen,
     /// and the clock its times are on (`wp_presentation`).
@@ -354,6 +363,9 @@ impl Desktop {
         let pointer_constraints = globals.bind(&qh, 1..=1, ()).ok();
         let relative_pointers = globals.bind(&qh, 1..=1, ()).ok();
         let tablet_manager = globals.bind(&qh, 1..=1, ()).ok();
+        let icons = (setup.names.guest_model.gives_icons)
+            .then(|| globals.bind(&qh, 1..=1, ()).ok())
+            .flatten();
         // Version 3 says its formats one by one, for apps that are told of them, and later ones
         // in a table.
         let apps_own_buffers = setup.names.guest_model.apps_own_buffers;
@@ -403,6 +415,9 @@ impl Desktop {
             dmabuf,
             viewporter,
             fractional_scales,
+            activation: globals.bind(&qh, 1..=1, ()).ok(),
+            icons,
+            icon_side: None,
             subcompositor,
             presentation,
             presentation_clock: None,

@@ -116,6 +116,8 @@ pub struct Window {
     /// whose toplevel is this one's parent for it ([`State::follow_owners`]).
     pub(crate) owned_by: Option<i32>,
     pub(crate) parent: Option<i32>,
+    /// How a guest that follows its windows was last told the window is shown.
+    pub(crate) place_told: Option<crate::window_words::WindowPlace>,
     /// For an overlay's window: what the window rules last said of it.
     pub(crate) overlay: Option<super::pip::OverlayAt>,
     /// Whether the app draws its own title bar, and whether the icon's cell shows the back
@@ -263,6 +265,7 @@ impl State {
                 dialog_owner: None,
                 owned_by: None,
                 parent: None,
+                place_told: None,
                 overlay: None,
                 title_bar: TitleBar::default(),
                 key_map_caption: None,
@@ -272,6 +275,7 @@ impl State {
                 band: None,
             },
         );
+        self.show_icon(task_id);
         self.key_map_opened(task_id, package);
     }
 
@@ -300,6 +304,7 @@ impl State {
             .collect();
         self.app_looks.insert(app.package_name().to_string(), look);
         for task_id in shown {
+            self.show_icon(task_id);
             self.redraw(task_id);
         }
     }
@@ -521,6 +526,10 @@ impl State {
                 }
                 self.follow_owners();
             }
+            WindowChange::Word {
+                task_id,
+                word: WindowWord::Call(call),
+            } => self.window_call(*task_id, *call),
             // The guests that say these show their windows by a desktop of their own here.
             WindowChange::Word { task_id, word } => crate::program_names::names().log(&format!(
                 "task {task_id}'s window does not carry out {word:?} on this host"
@@ -1213,6 +1222,7 @@ impl Dispatch<XdgToplevel, i32> for State {
                 let reported = window.model.configure((width, height), states(&raw));
                 let maximized_changed = window.model.states.maximized != maximized;
                 let activated_changed = window.model.states.activated != activated;
+                state.tell_place(task_id, &reported);
                 for report in &reported {
                     // Losing the activation or being minimized takes the pointer back from a
                     // pointer capture.
@@ -1321,4 +1331,20 @@ fn key_map_cells(
         },
     );
     cells_onto_band(pixels, layout.width, 0, layout.height, cover, &drawn);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lfr4_the_desktops_states_are_read_from_their_numbers() {
+        let raw: Vec<u8> = [1u32, 4, 5, 99]
+            .iter()
+            .flat_map(|state| state.to_ne_bytes())
+            .collect();
+        let read = states(&raw);
+        assert!(read.maximized && read.activated && read.tiled);
+        assert!(!read.fullscreen && !read.resizing && !read.suspended);
+    }
 }

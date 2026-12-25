@@ -62,6 +62,9 @@ pub struct GuestModel {
     /// again only once the desktop is done with it, sends each frame once, and is not trusted to
     /// say what its buffer is. Otherwise frames are in images of the product's own renderer.
     pub apps_own_buffers: bool,
+    /// Whether its windows give the desktop their app's icon. Otherwise the desktop finds it by
+    /// the app's name, in what the product installs there.
+    pub gives_icons: bool,
     /// Whether the guest types with the keyboard itself: it is told which key is down by its
     /// place and what the user's layout types, and only an input method's text comes as text.
     /// Its apps have every key then, F11 among them, which a desktop app takes for full screen
@@ -103,6 +106,7 @@ pub(crate) const TEST_GUEST: GuestModel = GuestModel {
     follows_windows: false,
     fractional_scales: false,
     apps_own_buffers: false,
+    gives_icons: false,
     types_itself: false,
     apps_decide_to_close: false,
     menu: GuestMenu::WHOLE,
