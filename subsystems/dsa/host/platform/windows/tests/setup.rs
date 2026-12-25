@@ -2,12 +2,15 @@
 
 use std::path::Path;
 
+#[cfg(windows)]
 use dsa_host_core::update::program_service::{after_setup, AfterSetup};
+#[cfg(windows)]
+use dsa_host_windows::setup::setup_outcome;
 use dsa_host_windows::setup::{
     parse_process_key, process_key, quote_argument, restart_command_line, setup_command_line,
-    setup_outcome,
 };
 
+#[cfg(windows)]
 #[test]
 fn fr15_setup_that_installed_and_asks_for_a_restart_counts_as_installed() {
     // 3010 from a setup that put the new files in place restarts the old service into them,

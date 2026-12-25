@@ -12,6 +12,7 @@
 
 use std::path::Path;
 
+#[cfg(windows)]
 pub use dsx_api::update::setup::host::setup_outcome;
 
 /// Names a running process so it can be found again after this one ends: its id, which
