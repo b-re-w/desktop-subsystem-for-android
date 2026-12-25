@@ -484,6 +484,18 @@ impl super::Channel {
         self.shared.left_asleep.store(true, Ordering::Relaxed);
     }
 
+    /// How many orders the thread that [`Channel::wakes`] names was given, by its word; 0 without one.
+    ///
+    /// [`Channel::wakes`]: super::Channel::wakes
+    pub fn orders(&self) -> u32 {
+        match self.shared.mapper.load(Ordering::Relaxed) {
+            0 => 0,
+            // SAFETY: an aligned word that is mapped for as long as the channel is used, by the
+            // contract of `Channel::wakes`.
+            word => unsafe { &*(word as *const AtomicU32) }.load(Ordering::Acquire),
+        }
+    }
+
     /// As [`Channel::wakes`], for the host thread that has the process's descriptors, which is woken by a
     /// request that [`Channel::descriptor_goes`] was said of.
     ///

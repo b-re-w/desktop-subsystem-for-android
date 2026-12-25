@@ -243,6 +243,32 @@ struct State {
     /// thread ends.
     kept: cpu::Kept,
     after: After,
+    /// Whether the kernel's process mended the thread's last fault in memory that is changed from
+    /// outside by itself, and how many orders the thread that changes the memory otherwise had been
+    /// given as the thread told of the one it is in ([`State::foretell`]).
+    mended: bool,
+    orders: Option<u32>,
+}
+
+impl State {
+    /// Before the kernel is told of `request`, a fault that came with `signal`: who changes the
+    /// process's memory sleeps on when the kernel's process needed it for nothing the last time.
+    fn foretell(&mut self, signal: i32, request: &Request) {
+        if !in_looked_after(signal, request) {
+            return;
+        }
+        if self.mended {
+            self.channel.kernel_changes();
+        }
+        self.orders = Some(self.channel.orders());
+    }
+
+    /// Once the kernel mended the fault.
+    fn learn(&mut self) {
+        if let Some(before) = self.orders.take() {
+            self.mended = self.channel.orders() == before;
+        }
+    }
 }
 
 /// Runs a guest thread on the calling host thread, over `channel`, until the kernel ends it.
@@ -274,6 +300,8 @@ pub unsafe fn enter(channel: Channel, stack_at: u64) -> After {
             entering: true,
             kept: cpu::Kept::NEW,
             after: After::Run,
+            mended: true,
+            orders: None,
         });
     }
     let alternate = libc::stack_t {
@@ -914,16 +942,16 @@ extern "C" fn on_fault(signal: i32, info: *mut libc::siginfo_t, context: *mut li
         // SAFETY: the handler's own siginfo.
         None => unsafe { trapped.fault(signal, info) },
     };
-    if kernel_mends(signal, &request) {
-        trapped.state.channel.kernel_changes();
-    }
+    trapped.state.foretell(signal, &request);
     run(process, trapped, request);
 }
 
-/// Whether the kernel's process mends the fault that `request` tells of itself: the host tells a write
-/// with SIGBUS only in memory that is changed from outside ([`dsx_memory::outside`]).
-fn kernel_mends(signal: i32, request: &Request) -> bool {
-    signal == libc::SIGBUS && matches!(request, Request::Memory { write: true, .. })
+/// Whether the fault that `request` tells of is in memory that is changed from outside
+/// ([`dsx_memory::outside`]), where the host tells one with SIGBUS. The kernel's process mends it by
+/// itself when the program's own memory goes there, and not when a file's does. A program's next fault
+/// there is mostly of the same kind as its last.
+fn in_looked_after(signal: i32, request: &Request) -> bool {
+    signal == libc::SIGBUS && matches!(request, Request::Memory { .. })
 }
 
 /// Whether `call` is one of mprotect() that changes no more than the right to write.
@@ -994,7 +1022,10 @@ fn run(process: &'static Process, mut trapped: Trapped<'_>, mut request: Request
         }
     };
     match after {
-        After::Run => back_to_guest(process, trapped.state),
+        After::Run => {
+            trapped.state.learn();
+            back_to_guest(process, trapped.state)
+        }
         After::End => {
             trapped.state.after = After::End;
             // Back where [`enter`] took the thread in, with the host's thread pointer, and the
@@ -1057,7 +1088,8 @@ fn back_to_guest(process: &Process, state: &mut State) {
 mod tests {
     use super::*;
 
-    /// The process's own thread is woken early for what the kernel's process cannot change itself.
+    /// The process's own thread is woken early for what the kernel's process cannot change itself. In
+    /// memory that is changed from outside the last fault tells which it is.
     #[test]
     fn nfr1_what_the_kernel_changes_itself_is_told_from_the_rest() {
         let memory = |write, execute| Request::Memory {
@@ -1065,10 +1097,11 @@ mod tests {
             write,
             execute,
         };
-        assert!(kernel_mends(libc::SIGBUS, &memory(true, false)));
-        assert!(!kernel_mends(libc::SIGSEGV, &memory(true, false)));
-        assert!(!kernel_mends(libc::SIGBUS, &memory(false, false)));
-        assert!(!kernel_mends(libc::SIGBUS, &memory(false, true)));
+        for (write, execute) in [(true, false), (false, false), (false, true)] {
+            let touch = memory(write, execute);
+            assert!(in_looked_after(libc::SIGBUS, &touch));
+            assert!(!in_looked_after(libc::SIGSEGV, &touch));
+        }
         let call = |number: i64, rights: i32| Call {
             number: number as u64,
             arguments: [0x1000, 0x1000, rights as u64, 0, 0, 0],
@@ -1081,6 +1114,45 @@ mod tests {
         assert!(!changes_writing(&call(mprotect, read | run)));
         assert!(!changes_writing(&call(mprotect, libc::PROT_NONE)));
         assert!(!changes_writing(&call(libc::SYS_munmap, read)));
+    }
+
+    /// Whether the thread that changes the memory is left asleep at a fault is what the last one of
+    /// the same kind needed, and no other fault says anything of it.
+    #[test]
+    fn nfr1_the_last_fault_tells_who_mends_the_next() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static ORDERS: AtomicU32 = AtomicU32::new(7);
+        let channel = Channel::create(Channel::SPIN).unwrap();
+        // SAFETY: a word of the test's own, for as long as it runs.
+        unsafe { channel.wakes(ORDERS.as_ptr() as u64) };
+        let mut state = State {
+            channel,
+            narrowed: Narrowed::NONE,
+            guest_pointer: 0,
+            host_pointer: 0,
+            entering: false,
+            kept: cpu::Kept::NEW,
+            after: After::Run,
+            mended: true,
+            orders: None,
+        };
+        let mut fault = |signal, orders: u32| {
+            let touch = Request::Memory {
+                address: 0x1000,
+                write: false,
+                execute: false,
+            };
+            state.foretell(signal, &touch);
+            ORDERS.fetch_add(orders, Ordering::Relaxed);
+            state.learn();
+            state.mended
+        };
+        assert!(fault(libc::SIGBUS, 0));
+        assert!(!fault(libc::SIGBUS, 2));
+        assert!(!fault(libc::SIGSEGV, 0));
+        assert!(!fault(libc::SIGBUS, 1));
+        assert!(fault(libc::SIGBUS, 0));
+        assert!(fault(libc::SIGSEGV, 1));
     }
 
     /// The thread that has the process's descriptors is woken for one that is there alone.
