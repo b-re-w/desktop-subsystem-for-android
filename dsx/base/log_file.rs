@@ -16,7 +16,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 
 /// The size over which a host log moves aside. With the older copy, a log keeps up to twice
@@ -160,10 +160,66 @@ fn append(path: &Path) -> io::Result<File> {
     OpenOptions::new().create(true).append(true).open(path)
 }
 
-/// The thread that takes what is written to a pipe to the service's log.
+/// How much of what was written to the pipe waits for the log's file at most.
+const WAITING_BYTES: usize = 1024 * 1024;
+
+/// Takes what is written to a pipe to a program's log.
+///
+/// Whoever writes to the pipe never waits for the log's file: a guest's kernel writes its console
+/// there. One thread only reads the pipe and another only writes the file. While the file takes
+/// nothing (a disk that hangs), up to [`WAITING_BYTES`] wait for it, and what comes after them is
+/// left out, which the log says at that place.
 pub struct LogThread {
     ending: Arc<AtomicBool>,
-    thread: thread::JoinHandle<File>,
+    reads: thread::JoinHandle<Option<File>>,
+    writes: thread::JoinHandle<()>,
+}
+
+/// What was read from the pipe and is not in the log yet.
+#[derive(Default)]
+struct Waiting {
+    bytes: Vec<u8>,
+    /// How many bytes were left out after `bytes`.
+    left_out: u64,
+    /// Nothing more comes.
+    ended: bool,
+}
+
+#[derive(Default)]
+struct Queue {
+    waiting: Mutex<Waiting>,
+    more: Condvar,
+}
+
+impl Queue {
+    fn change(&self, change: impl FnOnce(&mut Waiting)) {
+        change(&mut self.waiting.lock().unwrap_or_else(|e| e.into_inner()));
+        self.more.notify_one();
+    }
+
+    fn put(&self, read: &[u8]) {
+        self.change(|waiting| {
+            let has_room = waiting.bytes.len() + read.len() <= WAITING_BYTES;
+            if waiting.left_out == 0 && has_room {
+                waiting.bytes.extend_from_slice(read);
+            } else {
+                waiting.left_out += read.len() as u64;
+            }
+        });
+    }
+
+    /// Sleeps until something waits, and takes it. `None` when nothing more comes.
+    fn take(&self) -> Option<(Vec<u8>, u64)> {
+        let mut waiting = self.waiting.lock().unwrap_or_else(|e| e.into_inner());
+        while waiting.bytes.is_empty() && waiting.left_out == 0 {
+            if waiting.ended {
+                return None;
+            }
+            waiting = self.more.wait(waiting).unwrap_or_else(|e| e.into_inner());
+        }
+        let left_out = std::mem::take(&mut waiting.left_out);
+        Some((std::mem::take(&mut waiting.bytes), left_out))
+    }
 }
 
 impl LogThread {
@@ -176,31 +232,48 @@ impl LogThread {
         mut write: impl FnMut(&[u8]) + Send + 'static,
     ) -> io::Result<Self> {
         let ending = Arc::new(AtomicBool::new(false));
+        let queue = Arc::new(Queue::default());
+        let taken = Arc::clone(&queue);
+        let keep = move || {
+            while let Some((bytes, left_out)) = taken.take() {
+                write(&bytes);
+                if left_out != 0 {
+                    let note = "bytes are left out here: the log could not be written as fast";
+                    write(format!("\n[{left_out} {note}]\n").as_bytes());
+                }
+            }
+        };
         let ends = Arc::clone(&ending);
-        let copy = move || {
+        // A pipe that cannot be read is closed, so that whoever writes to it hears that and does
+        // not wait for room in it.
+        let read = move || {
             let mut buffer = vec![0u8; 64 * 1024];
-            loop {
+            let left = loop {
                 let read = match reader.read(&mut buffer) {
-                    Ok(0) => return reader,
+                    Ok(0) => break None,
                     Ok(read) => &buffer[..read],
                     Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                    Err(_) => return reader,
+                    Err(_) => break None,
                 };
                 let end = (ends.load(Ordering::SeqCst))
                     .then(|| read.iter().rposition(|&byte| byte == Self::END))
                     .flatten();
-                let Some(end) = end else {
-                    write(read);
-                    continue;
-                };
-                write(&read[..end]);
-                return reader;
-            }
+                queue.put(&read[..end.unwrap_or(read.len())]);
+                if end.is_some() {
+                    break Some(reader);
+                }
+            };
+            queue.change(|waiting| waiting.ended = true);
+            left
         };
-        let thread = thread::Builder::new()
-            .name("service log".into())
-            .spawn(copy)?;
-        Ok(Self { ending, thread })
+        let named = |name: &str| thread::Builder::new().name(name.into());
+        let reads = named("service log").spawn(read)?;
+        let writes = named("service log file").spawn(keep)?;
+        Ok(Self {
+            ending,
+            reads,
+            writes,
+        })
     }
 
     /// Returns once everything written to the pipe before is in the log. `pipe` is the end
@@ -215,16 +288,18 @@ impl LogThread {
             return;
         }
         // The end that is read stays open, for a thread that is writing a line right now.
-        if let Ok(reader) = self.thread.join() {
+        if let Ok(reader) = self.reads.join() {
             std::mem::forget(reader);
         }
+        let _ = self.writes.join();
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
+    use std::sync::mpsc;
+    use std::time::Duration;
 
     #[cfg(windows)]
     fn file(pipe: io::PipeReader) -> File {
@@ -256,5 +331,45 @@ mod tests {
             String::from_utf8_lossy(&kept),
             "serving\nstopping every user's Android\n"
         );
+    }
+
+    /// Writes 4 MiB to a pipe whose log is `write`, as a kernel's console does, and gives the
+    /// log's thread and the pipe once all of it is written.
+    fn written(write: impl FnMut(&[u8]) + Send + 'static) -> (LogThread, io::PipeWriter) {
+        let (reader, mut pipe) = io::pipe().unwrap();
+        let thread = LogThread::start(file(reader), write).unwrap();
+        let (done, wait) = mpsc::channel();
+        thread::spawn(move || {
+            for _ in 0..1024 {
+                pipe.write_all(&[b'k'; 4096]).unwrap();
+            }
+            done.send(pipe).unwrap();
+        });
+        let pipe = wait.recv_timeout(Duration::from_secs(30));
+        (thread, pipe.expect("the console waits for the log"))
+    }
+
+    #[test]
+    fn x_nfr7_a_console_does_not_wait_for_a_disk_that_hangs() {
+        let kept = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::clone(&kept);
+        let (hangs, wait) = mpsc::channel::<()>();
+        let (thread, mut pipe) = written(move |bytes| {
+            let _ = wait.recv();
+            log.lock().unwrap().extend_from_slice(bytes);
+        });
+        drop(hangs);
+        thread.finish(&mut pipe);
+        let kept = String::from_utf8(std::mem::take(&mut *kept.lock().unwrap())).unwrap();
+        // What the file had begun with, what waited for it, and how much did not.
+        let said = kept.bytes().filter(|&byte| byte == b'k').count();
+        assert!((64 * 1024..=2 * WAITING_BYTES).contains(&said), "{said}");
+        assert!(kept.contains("bytes are left out here"));
+    }
+
+    #[test]
+    fn x_nfr7_a_console_goes_on_when_the_logs_thread_is_gone() {
+        let (thread, mut pipe) = written(|_| panic!("the log cannot be written"));
+        thread.finish(&mut pipe);
     }
 }
