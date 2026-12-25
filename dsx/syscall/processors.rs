@@ -189,9 +189,10 @@ impl<S> Seats<S> {
     /// How many threads keep their registers themselves now, and the bytes of this process's memory
     /// those take.
     pub fn kept<H: Hypervisor<Saved = S>>(&self) -> (usize, usize) {
-        let places = self.places();
+        // The seats are not held while one of them is waited for.
+        let seats = self.places().seats.len();
         let (mut threads, mut bytes) = (0, 0);
-        for seat in places.seats.iter().flatten() {
+        for seat in (0..seats).filter_map(|place| self.at(place)) {
             if let Some(registers) = &seat.kept().registers {
                 threads += 1;
                 bytes += H::kept(registers);

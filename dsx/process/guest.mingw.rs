@@ -414,6 +414,29 @@ impl Process {
         }
     }
 
+    /// Says what the process has of its own for the guest's: what its heap is made of, for a kernel
+    /// made to be tested. What its threads' stacks have the host tells whoever asks for them.
+    #[cfg(feature = "settle-dump")]
+    fn say_own(&self) {
+        let (ranges, bytes) = {
+            let memory = self.memory.lock().unwrap_or_else(|held| held.into_inner());
+            (memory.0.ranges(), memory.0.range_bytes())
+        };
+        let takes = self.compartment.takes();
+        let (blocks, heap) = heap::takes();
+        eprintln!(
+            "resident: guest process {}: {ranges} ranges in {bytes} bytes, page tables {} KiB and \
+             folded {} bytes, registers of {} threads {} bytes; the heap's blocks {} KiB of {} KiB",
+            std::process::id(),
+            takes.tables >> 10,
+            takes.folded,
+            takes.waiting,
+            takes.registers,
+            blocks >> 10,
+            heap >> 10,
+        );
+    }
+
     /// Has the process hold no pages of the files it only reads, for as long as its compartment
     /// rests and `channel`, whose thread this is, has no answer.
     fn rest_files(&self, channel: &Channel) {
@@ -661,7 +684,14 @@ fn tell_held(process: &Arc<Process>, pipe: usize) {
     let _ = std::thread::Builder::new()
         .name("files".into())
         .stack_size(HOST_STACK)
-        .spawn(move || held::tell(&process.held(), &mut pipe));
+        .spawn(move || {
+            let told = held::tell(&process.held(), &mut pipe);
+            // Whoever asked has the answer by the end of the pipe, and does not wait for this.
+            drop(pipe);
+            #[cfg(feature = "settle-dump")]
+            process.say_own();
+            told
+        });
 }
 
 /// Starts the guest thread whose channel the kernel's process made these handles of.

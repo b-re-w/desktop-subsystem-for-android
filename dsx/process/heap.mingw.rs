@@ -23,6 +23,20 @@ pub fn give_back() {
     unsafe { give_back_of(GetProcessHeap()) };
 }
 
+/// How many bytes the blocks of this process's heap have, and how many the heap has of the host.
+#[cfg(feature = "settle-dump")]
+pub fn takes() -> (usize, usize) {
+    use windows_sys::Win32::System::Memory::{HeapSummary, HEAP_SUMMARY};
+    // SAFETY: zeros are a value of the structure, which the call fills, and the heap is there for
+    // as long as the process.
+    unsafe {
+        let mut told: HEAP_SUMMARY = std::mem::zeroed();
+        told.cb = size_of::<HEAP_SUMMARY>() as u32;
+        HeapSummary(GetProcessHeap(), 0, &mut told);
+        (told.cbAllocated, told.cbCommitted)
+    }
+}
+
 /// # Safety
 ///
 /// `heap` is a heap of this process.
