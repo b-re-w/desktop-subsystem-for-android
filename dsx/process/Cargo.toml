@@ -48,6 +48,11 @@ path = "guard_main.rs"
 name = "echo"
 test = true
 
+# Its own `main`: the devices' HALs run the program they are in again, with an argument of theirs.
+[[test]]
+name = "contain_devices"
+harness = false
+
 [dependencies]
 # The folders whose files a program beside the container opens.
 dsx-files.workspace = true
