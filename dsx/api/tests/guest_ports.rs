@@ -114,6 +114,7 @@ fn fr28_a_port_is_listed_once_for_each_owner_with_what_was_chosen() {
         host_port: port,
         taken: false,
         changeable: true,
+        shared: false,
     };
     let expected = [
         row(8080, MAPS),

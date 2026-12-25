@@ -466,8 +466,13 @@ public final class SettingsViewModel: ObservableObject {
         text.format("Network_PortTitle", port.name.isEmpty ? text.get("Network_PortUnknownApp") : port.name, String(port.port))
     }
 
-    /// Where the port is reached, or why it is not.
+    /// Where the port is reached, or why it is not, and whether the switch is for several apps.
     public func portState(_ port: PortInfo) -> String {
+        let state = portReached(port)
+        return port.changeable && port.shared ? state + "\n" + text.get("Network_PortShared") : state
+    }
+
+    private func portReached(_ port: PortInfo) -> String {
         let at = "localhost:\(port.hostPort)"
         if !port.changeable {
             return port.owner.isEmpty ? text.get("Network_PortNoApp") : text.get("Network_PortElsewhere")

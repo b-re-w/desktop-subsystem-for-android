@@ -3116,6 +3116,7 @@ fn fr28_dsa_network_shows_the_connection_the_dns_servers_and_the_listening_ports
             listening: true,
             host_port: 8080,
             changeable: true,
+            shared: true,
             ..Default::default()
         }],
         ..NetworkStatus::default()
@@ -3133,6 +3134,7 @@ fn fr28_dsa_network_shows_the_connection_the_dns_servers_and_the_listening_ports
     let port = &status["ports"][0];
     assert_eq!(port["owner"], "com.example.notes");
     assert_eq!(port["changeable"], true);
+    assert_eq!(port["shared"], true);
     // The settings app's way to open it.
     let set = |value: &str| {
         dsa(

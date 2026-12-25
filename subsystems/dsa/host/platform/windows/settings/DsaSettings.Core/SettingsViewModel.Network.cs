@@ -170,8 +170,13 @@ public sealed class PortRow : ObservableObject
         Info.Name.Length > 0 ? Info.Name : _text.Get("Network_PortUnknownApp"),
         Info.Port.ToString(CultureInfo.InvariantCulture));
 
-    /// <summary>Where the port is reached, or why it is not.</summary>
-    public string StateText => Info switch
+    /// <summary>Where the port is reached, or why it is not, and whether the switch is for several
+    /// apps.</summary>
+    public string StateText => Info is { Changeable: true, Shared: true }
+        ? State + "\n" + _text.Get("Network_PortShared")
+        : State;
+
+    private string State => Info switch
     {
         { Changeable: false, Owner: "" } => _text.Get("Network_PortNoApp"),
         { Changeable: false } => _text.Get("Network_PortElsewhere"),

@@ -1095,6 +1095,9 @@ msgstr "Die App lauscht nicht an localhost, daher kann dieser Port nicht geöffn
 msgid "It is not known which app this is, so its port cannot be opened."
 msgstr "Es ist nicht bekannt, welche App das ist, daher kann ihr Port nicht geöffnet werden."
 
+msgid "The switch is for all of these apps, as they share one Android user."
+msgstr "Der Schalter gilt für alle diese Apps, da sie sich einen Android-Benutzer teilen."
+
 msgid "Port at localhost"
 msgstr "Port unter localhost"
 

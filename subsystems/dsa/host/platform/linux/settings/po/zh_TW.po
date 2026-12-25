@@ -1095,6 +1095,9 @@ msgstr "此應用程式沒有在 localhost 上接聽，因此無法開啟此連�
 msgid "It is not known which app this is, so its port cannot be opened."
 msgstr "無法得知這是哪個應用程式，因此無法開啟其連接埠。"
 
+msgid "The switch is for all of these apps, as they share one Android user."
+msgstr "這些應用程式共用一個 Android 使用者，因此開關會套用到所有這些應用程式。"
+
 msgid "Port at localhost"
 msgstr "localhost 上的連接埠"
 

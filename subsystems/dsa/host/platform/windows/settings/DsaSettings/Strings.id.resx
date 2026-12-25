@@ -2058,6 +2058,9 @@ Untuk aplikasi yang tidak menyatakan menangani ini, Android membuat ulang layarn
   <data name="Network_PortNoApp" xml:space="preserve">
     <value>Tidak diketahui aplikasi apa ini, jadi portnya tidak dapat dibuka.</value>
   </data>
+  <data name="Network_PortShared" xml:space="preserve">
+    <value>Sakelar ini berlaku untuk semua aplikasi ini karena berbagi satu pengguna Android.</value>
+  </data>
   <data name="NetworkPortField.Text" xml:space="preserve">
     <value>Port di localhost</value>
   </data>

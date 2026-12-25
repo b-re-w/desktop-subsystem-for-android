@@ -1095,6 +1095,9 @@ msgstr "Ứng dụng không lắng nghe tại localhost nên không thể mở c
 msgid "It is not known which app this is, so its port cannot be opened."
 msgstr "Không xác định được đây là ứng dụng nào nên không thể mở cổng của nó."
 
+msgid "The switch is for all of these apps, as they share one Android user."
+msgstr "Công tắc áp dụng cho tất cả các ứng dụng này vì chúng dùng chung một người dùng Android."
+
 msgid "Port at localhost"
 msgstr "Cổng tại localhost"
 

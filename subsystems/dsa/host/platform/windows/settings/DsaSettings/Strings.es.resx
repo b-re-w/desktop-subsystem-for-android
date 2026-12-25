@@ -2058,6 +2058,9 @@ Si una aplicación no indica que lo gestiona, Android recrea su pantalla sin per
   <data name="Network_PortNoApp" xml:space="preserve">
     <value>No se sabe qué aplicación es, así que su puerto no se puede abrir.</value>
   </data>
+  <data name="Network_PortShared" xml:space="preserve">
+    <value>El interruptor vale para todas estas aplicaciones, ya que comparten un mismo usuario de Android.</value>
+  </data>
   <data name="NetworkPortField.Text" xml:space="preserve">
     <value>Puerto en localhost</value>
   </data>

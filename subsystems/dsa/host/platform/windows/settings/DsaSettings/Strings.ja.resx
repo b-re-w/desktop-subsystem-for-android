@@ -2058,6 +2058,9 @@ Android の次回起動時から適用されます。</value>
   <data name="Network_PortNoApp" xml:space="preserve">
     <value>どのアプリか分からないため、このポートは開けません。</value>
   </data>
+  <data name="Network_PortShared" xml:space="preserve">
+    <value>これらのアプリは 1 つの Android ユーザーを共有しているため、スイッチはすべてのアプリに適用されます。</value>
+  </data>
   <data name="NetworkPortField.Text" xml:space="preserve">
     <value>localhost のポート</value>
   </data>

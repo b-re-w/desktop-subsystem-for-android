@@ -222,7 +222,7 @@ public sealed partial class DsaService
         int Number(string name) => json.TryGetProperty(name, out var value) && value.TryGetInt32(out var number) ? number : 0;
         bool Is(string name) => json.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.True;
         return new PortInfo(Number("port"), String(json, "owner"), String(json, "name"), Is("listening"), Is("open"),
-            Number("host_port"), Is("taken"), Is("changeable"));
+            Number("host_port"), Is("taken"), Is("changeable"), Is("shared"));
     }
 
     /// <summary>Opens or closes a port of an app at this PC's localhost, reached there at

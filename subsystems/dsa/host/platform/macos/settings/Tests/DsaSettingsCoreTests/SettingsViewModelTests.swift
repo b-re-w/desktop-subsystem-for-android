@@ -227,9 +227,9 @@ final class SettingsViewModelTests: XCTestCase {
     }
 
     private func port(_ port: Int, owner: String = "com.example.notes", listening: Bool = true, open: Bool = false,
-                      hostPort: Int? = nil, taken: Bool = false, changeable: Bool = true) -> String {
+                      hostPort: Int? = nil, taken: Bool = false, changeable: Bool = true, shared: Bool = false) -> String {
         "{\"port\":\(port),\"owner\":\"\(owner)\",\"name\":\"\(owner.isEmpty ? "" : "Notes")\",\"listening\":\(listening),"
-            + "\"open\":\(open),\"host_port\":\(hostPort ?? port),\"taken\":\(taken),\"changeable\":\(changeable)}"
+            + "\"open\":\(open),\"host_port\":\(hostPort ?? port),\"taken\":\(taken),\"changeable\":\(changeable),\"shared\":\(shared)}"
     }
 
     private func ports(_ ports: String..., mode: String = "host") -> String {
@@ -240,11 +240,11 @@ final class SettingsViewModelTests: XCTestCase {
         let settings = await onNetwork(ports(
             port(8080), port(8081, open: true), port(8082, open: true, hostPort: 9090, taken: true),
             port(8083, listening: false, open: true), port(8084, changeable: false),
-            port(8085, owner: "", changeable: false)))
+            port(8085, owner: "", changeable: false), port(8086, shared: true)))
         XCTAssertTrue(settings.showsNetworkPorts)
         XCTAssertEqual(settings.networkPorts.map { settings.portState($0) }, [
             "Network_PortClosed", "Network_PortOpen", "Network_PortTaken", "Network_PortWaiting",
-            "Network_PortElsewhere", "Network_PortNoApp",
+            "Network_PortElsewhere", "Network_PortNoApp", "Network_PortClosed\nNetwork_PortShared",
         ])
         XCTAssertEqual(settings.networkPorts[2].hostPort, 9090)
         let none = await onNetwork(ports())

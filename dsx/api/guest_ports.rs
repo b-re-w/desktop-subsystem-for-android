@@ -139,6 +139,8 @@ pub fn rows(
             host_port: choice.at_host(port).into(),
             taken: false,
             changeable: false,
+            // For the subsystem to say, which knows whose the names are.
+            shared: false,
         }
     };
     for one in listening {

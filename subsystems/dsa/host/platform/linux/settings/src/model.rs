@@ -232,6 +232,8 @@ pub struct Port {
     pub taken: bool,
     /// Whether the user can open and close it.
     pub changeable: bool,
+    /// Whether several apps, all named, have it together.
+    pub shared: bool,
 }
 
 impl Port {
@@ -246,6 +248,7 @@ impl Port {
             host_port: number(json, "host_port"),
             taken: flag(json, "taken", false),
             changeable: flag(json, "changeable", false),
+            shared: flag(json, "shared", false),
         }
     }
 }

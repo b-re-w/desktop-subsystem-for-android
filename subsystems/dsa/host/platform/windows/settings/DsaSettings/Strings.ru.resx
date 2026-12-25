@@ -2058,6 +2058,9 @@ DSA не поставляет и не передаёт транслятор.</va
   <data name="Network_PortNoApp" xml:space="preserve">
     <value>Неизвестно, какое это приложение, поэтому его порт нельзя открыть.</value>
   </data>
+  <data name="Network_PortShared" xml:space="preserve">
+    <value>Переключатель действует для всех этих приложений, так как у них общий пользователь Android.</value>
+  </data>
   <data name="NetworkPortField.Text" xml:space="preserve">
     <value>Порт на localhost</value>
   </data>

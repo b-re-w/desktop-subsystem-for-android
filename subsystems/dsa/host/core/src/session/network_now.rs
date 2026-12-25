@@ -90,14 +90,19 @@ impl NetworkNow {
                 taken: one.localhost_taken,
             })
         });
-        guest_ports::rows(listening, &self.choices, OPEN_BY_DEFAULT, |package| {
+        let mut rows = guest_ports::rows(listening, &self.choices, OPEN_BY_DEFAULT, |package| {
             (self.apps.get(package).map(|app| app.uid))
                 .map(|uid| self.names(uid))
                 .filter(|names| !names.is_empty())
                 .or_else(|| self.apps.get(package).map(|app| app.label.clone()))
                 .or_else(|| label_of(package))
                 .unwrap_or_else(|| package.to_owned())
-        })
+        });
+        for row in &mut rows {
+            row.shared = (self.apps.get(&row.owner))
+                .is_some_and(|app| self.sharing(app.uid).nth(1).is_some());
+        }
+        rows
     }
 
     /// The rule for the kernel's process. A choice for an app the guest has not listed opens

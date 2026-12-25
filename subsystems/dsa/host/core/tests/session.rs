@@ -3722,6 +3722,8 @@ fn fr28_a_port_of_apps_that_share_a_user_names_them_all() {
         it.ports.iter().any(|row| !row.name.is_empty())
     });
     assert_eq!(shown.ports[0].name, "One, Two");
+    assert!(shown.ports[0].shared);
+    assert!(!shown.ports[1].shared);
     assert_eq!(shown.ports[0].owner, "com.example.one");
     assert_eq!(shown.ports[1].name, "");
     assert!(!shown.ports[1].changeable);

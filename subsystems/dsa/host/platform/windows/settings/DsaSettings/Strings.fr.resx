@@ -2058,6 +2058,9 @@ Pour une application qui n'indique pas gérer ce changement, Android recrée son
   <data name="Network_PortNoApp" xml:space="preserve">
     <value>On ne sait pas de quelle application il s'agit, son port ne peut donc pas être ouvert.</value>
   </data>
+  <data name="Network_PortShared" xml:space="preserve">
+    <value>L'interrupteur vaut pour toutes ces applications, car elles partagent un même utilisateur Android.</value>
+  </data>
   <data name="NetworkPortField.Text" xml:space="preserve">
     <value>Port sur localhost</value>
   </data>
