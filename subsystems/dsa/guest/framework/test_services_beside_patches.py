@@ -1,7 +1,7 @@
 """Tests for the framework patches that start services beside system_server's main thread.
 
 One patch holds the way to do it (ServicesBeside), which these tests also compile by itself and
-run: who waits for what, in which order the services end up, and what a failure does. The other
+run: what runs beside what, in which order the services end up, and what a failure does. The other
 says which services start so; the tests hold it to the steps Android has, so none is dropped."""
 
 import os
@@ -19,25 +19,21 @@ SERVER = "services/java/com/android/server/SystemServer.java"
 MANAGER = "services/core/java/com/android/server/SystemServiceManager.java"
 BESIDE = "services/core/java/com/android/server/ServicesBeside.java"
 
-# Each step that starts beside the main thread, its group, and what others ask for to get it.
+# Each step that starts beside the main thread, and its group.
 STEPS = [
-    ("network", "StartNetworkStatsService", ["Context.NETWORK_STATS_SERVICE"]),
-    ("network", "StartNetworkPolicyManagerService",
-     ["Context.NETWORK_POLICY_SERVICE", "NetworkPolicyManagerInternal.class"]),
-    ("wifi", "StartWifi", ["Context.WIFI_SERVICE"]),
-    ("wifi", "StartWifiScanning", ["Context.WIFI_SCANNING_SERVICE"]),
-    ("wifi", "StartWifiUsd", ["Context.WIFI_USD_SERVICE"]),
-    ("wifi", "StartRttService", ["Context.WIFI_RTT_RANGING_SERVICE"]),
-    ("wifi", "StartWifiAware", ["Context.WIFI_AWARE_SERVICE"]),
-    ("wifi", "StartWifiP2P", ["Context.WIFI_P2P_SERVICE"]),
-    ("network", "StartPacProxyService", ["Context.PAC_PROXY_SERVICE"]),
-    ("network", "StartConnectivityService",
-     ["Context.CONNECTIVITY_SERVICE", "Context.ETHERNET_SERVICE", "Context.IPSEC_SERVICE",
-      "Context.NSD_SERVICE", "Context.NEARBY_SERVICE", "Context.THREAD_NETWORK_SERVICE",
-      '"connectivity_native"', "Context.VCN_MANAGEMENT_SERVICE"]),
-    ("network", "StartVpnManagerService", ["Context.VPN_MANAGEMENT_SERVICE"]),
-    ("network", "StartVcnManagementService", ["Context.VCN_MANAGEMENT_SERVICE"]),
-    ("sound", "StartAudioService", ["Context.AUDIO_SERVICE", "AudioManagerInternal.class"]),
+    ("network", "StartNetworkStatsService"),
+    ("network", "StartNetworkPolicyManagerService"),
+    ("wifi", "StartWifi"),
+    ("wifi", "StartWifiScanning"),
+    ("wifi", "StartWifiUsd"),
+    ("wifi", "StartRttService"),
+    ("wifi", "StartWifiAware"),
+    ("wifi", "StartWifiP2P"),
+    ("network", "StartPacProxyService"),
+    ("network", "StartConnectivityService"),
+    ("network", "StartVpnManagerService"),
+    ("network", "StartVcnManagementService"),
+    ("sound", "StartAudioService"),
 ]
 
 # What ServicesBeside uses of Android, as little as it needs.
@@ -70,7 +66,6 @@ package com.android.server;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.atomic.AtomicReference;
 
 public class Beside {
     static void check(boolean met, String what) {
@@ -87,73 +82,36 @@ public class Beside {
         }
     }
 
-    /** Runs {@code asks} on a thread of its own and returns it once it waits. */
-    static Thread waiting(Runnable asks) throws Exception {
-        Thread asker = new Thread(asks);
-        asker.start();
-        while (asker.getState() != Thread.State.WAITING) {
-            check(asker.isAlive(), "it did not wait");
-            Thread.onSpinWait();
-        }
-        return asker;
-    }
-
-    static void whoAsksWaits() throws Exception {
+    static void groupsRunBesideEachOtherAndInOrder() {
         ServicesBeside beside = new ServicesBeside();
-        CountDownLatch go = new CountDownLatch(1);
-        CountDownLatch end = new CountDownLatch(1);
-        beside.add("a", "first", 0, () -> {
+        CountDownLatch other = new CountDownLatch(1);
+        List<String> order = new ArrayList<>();
+        // The first group ends only if the second runs beside it.
+        beside.add("a", "a1", 0, () -> {
             check("main".equals(android.os.Looper.HERE.get()), "no main looper");
-            await(go);
-            beside.added("name");
-            await(end);
-        }, "name", String.class);
-        check(!beside.awaitService("name"), "waited for a group that has not started");
+            await(other);
+            order.add("a1");
+        });
+        beside.add("b", "b1", 0, other::countDown);
+        beside.add("a", "a2", 0, () -> order.add("a2"));
         beside.start();
-        check(!beside.awaitService("another"), "waited for what no step brings");
-        AtomicReference<Boolean> named = new AtomicReference<>();
-        Thread byName = waiting(() -> named.set(beside.awaitService("name")));
-        AtomicReference<Boolean> local = new AtomicReference<>();
-        Thread byClass = waiting(() -> local.set(beside.awaitService(String.class)));
-        go.countDown();
-        // The name is there while the step is still at work, the class only after it.
-        byName.join();
-        check(named.get(), "name");
-        check(local.get() == null, "a class was there before its step was over");
-        end.countDown();
-        byClass.join();
-        check(local.get(), "class");
         beside.join();
+        check(order.equals(List.of("a1", "a2")), order.toString());
     }
 
-    static void nobodyWaitsForWhatCameAfter() throws Exception {
+    /** The main thread waits for a step that needs a lock the main thread held before. */
+    static void aStepMayTakeAnyLock() {
         ServicesBeside beside = new ServicesBeside();
-        CountDownLatch checked = new CountDownLatch(1);
-        List<String> found = new ArrayList<>();
-        beside.add("a", "first", 0, () -> {
-            check(!beside.awaitService("own"), "a step waited for itself");
-            check(!beside.awaitService("later"), "a step waited for a later one");
-            // The step waits for a thread it made, which asks for the step's own service.
-            Thread made = new Thread(() -> {
-                check(!beside.awaitService("own"), "a step's thread waited for the step");
-                found.add("made");
-            });
-            made.start();
-            try {
-                made.join();
-            } catch (InterruptedException e) {
-                throw new AssertionError(e);
+        Object lock = new Object();
+        beside.add("a", "a1", 0, () -> {
+            synchronized (lock) {
+                check(beside.startedHere() != null, "a step's thread is not known");
             }
-            checked.countDown();
-        }, "own");
-        beside.add("b", "second", 0, () -> {
-            check(beside.awaitService("own"), "a step did not wait for an earlier one");
-            found.add("second");
-        }, "later");
-        beside.start();
-        await(checked);
+        });
+        synchronized (lock) {
+            beside.start();
+        }
         beside.join();
-        check(found.equals(List.of("made", "second")), found.toString());
     }
 
     static void theServicesKeepTheirPlaces() {
@@ -175,30 +133,27 @@ public class Beside {
         check(services.equals(List.of("m0", "a1", "b1", "m1", "a2", "m2", "c1")), services.toString());
     }
 
-    static void aFailureFailsTheStart() throws Exception {
+    static void aFailureFailsTheStart() {
         ServicesBeside beside = new ServicesBeside();
-        CountDownLatch go = new CountDownLatch(1);
+        List<String> after = new ArrayList<>();
         beside.add("a", "bad", 0, () -> {
-            await(go);
             throw new IllegalStateException("no");
-        }, "bad");
-        beside.add("a", "never", 0, () -> check(false, "went on after a failure"), "never");
+        });
+        beside.add("a", "never", 0, () -> after.add("never"));
         beside.start();
-        Thread asker = waiting(() -> beside.awaitService("never"));
-        go.countDown();
-        asker.join();
         try {
             beside.join();
         } catch (RuntimeException e) {
             check(e.getMessage().contains("bad") && e.getCause() instanceof IllegalStateException, "cause");
+            check(after.isEmpty(), "went on after a failure");
             return;
         }
         check(false, "the failure was lost");
     }
 
-    public static void main(String[] args) throws Exception {
-        whoAsksWaits();
-        nobodyWaitsForWhatCameAfter();
+    public static void main(String[] args) {
+        groupsRunBesideEachOtherAndInOrder();
+        aStepMayTakeAnyLock();
         theServicesKeepTheirPlaces();
         aFailureFailsTheStart();
         System.out.println("all held");
@@ -229,9 +184,7 @@ class ServicesBesidePatchTests(unittest.TestCase):
         both = [changes(patch(android, "0051")) for android in ANDROIDS]
         self.assertEqual(set(both[0]), {
             BESIDE, MANAGER, "core/java/android/os/Looper.java",
-            "core/java/android/os/ServiceManager.java",
-            "core/java/com/android/internal/os/SystemServerClassLoaderFactory.java",
-            "core/java/com/android/server/LocalServices.java"})
+            "core/java/com/android/internal/os/SystemServerClassLoaderFactory.java"})
         self.assertEqual(both[0], both[1])
 
     def test_nfr4_nothing_waits_for_a_time(self):
@@ -249,24 +202,31 @@ class ServicesBesidePatchTests(unittest.TestCase):
                 steps = [step for step in STEPS
                          if android == "android16" or step[1] != "StartVcnManagementService"]
                 self.assertEqual(
-                    re.findall(r'startBeside\("(\w+)", "(\w+)"', added), [step[:2] for step in steps])
+                    re.findall(r'startBeside\("(\w+)", "(\w+)"', added), steps)
                 self.assertEqual(sorted(re.findall(r'traceBegin\("(\w+)"\)', removed)),
                                  sorted(step[1] for step in steps))
-                calls = re.split(r"mSystemServiceManager\.startBeside\(", added)[1:]
-                for (_, name, brings), call in zip(steps, calls):
-                    for bring in brings:
-                        self.assertIn(bring, call, name)
                 # Every service class and name that left the main thread's steps is still there.
                 for used in set(re.findall(r"\b[A-Z][A-Z0-9_]+_(?:CLASS|SERVICE)\b", removed)):
                     self.assertIn(used, added)
 
-    def test_nfr4_the_main_thread_waits_for_all_before_the_job_scheduler(self):
+    def test_nfr4_only_the_main_thread_waits_and_before_adb_which_asks_first(self):
         for android in ANDROIDS:
             text = patch(android, "0052")
             wait = text.index("+            mSystemServiceManager.waitForThoseBeside(t);")
             self.assertGreater(wait, text.rindex("startThoseBeside"))
-            self.assertIn('traceBegin("StartJobScheduler")', text[wait:])
+            # adb's step is the next one.
+            self.assertEqual(re.search(r'traceBegin\("(\w+)"\)', text[wait:])[1], "StartAdbService")
             self.assertEqual(text.count("waitForThoseBeside"), 1)
+            # No look-up waits: whoever looks may hold a lock the step needs.
+            way = changes(patch(android, "0051"))
+            self.assertEqual(sum(added.count(".wait()") for added, _ in way.values()), 1)
+            self.assertIn("mLock.wait();", way[BESIDE][0][way[BESIDE][0].index("List<Step> join()"):])
+
+    def test_nfr4_a_start_that_asks_too_early_fails_the_boot_test(self):
+        """Android writes every look-up of a service that is not there."""
+        lines = (HERE.parents[3] / ".github/scripts/kernel-boot/kernel-lines.tsv").read_text(encoding="utf-8")
+        for name in ("netstats", "netpolicy", "connectivity", "servicediscovery", "ipsec", "wifi]"):
+            self.assertIn(f"forbidden\tNo service published for: {name}\t", lines)
 
     def test_nfr4_a_start_beside_the_main_thread_leaves_what_the_main_thread_would(self):
         if shutil.which("javac") is None and not os.environ.get("CI"):
