@@ -62,7 +62,9 @@ fn quote_into(arg: &str, line: &mut String) {
 #[path = "background_process.mingw.rs"]
 pub mod host;
 #[cfg(windows)]
-pub use host::{spawn, startup_info, Background, BackgroundChild, Output};
+pub use host::{
+    pipe, spawn, start, startup_info, Background, BackgroundChild, Console, Output, Start,
+};
 
 #[cfg(test)]
 mod tests {

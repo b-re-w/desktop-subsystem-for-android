@@ -157,8 +157,10 @@ on property:sys.usb.config=none && property:vendor.dsa.adb=1
 # dsa-channeld --share-mount mounts each folder at /data/media/0/<location>/<folder> (with 9p in
 # a VM, as one of the kernel's own folders where the kernel is a program of the host) and takes
 # away the ones no longer shared. It runs as root, which mounting needs, in a domain
-# of its own (files.cil), and only once Android has finished booting, when the storage is
-# there.
+# of its own (files.cil), and only once Android has finished booting and user 0's storage is
+# open: while a screen lock keeps it encrypted, no folder can be made in it. The framework sets
+# sys.user.0.ce_available when it opens, which a boot without a lock does by itself, and
+# vendor_init may read that property on Android 16 and 17.
 service dsa_sharemount /vendor/bin/dsa-channeld --share-mount
     user root
     group root media_rw
@@ -167,7 +169,7 @@ service dsa_sharemount /vendor/bin/dsa-channeld --share-mount
     disabled
     stdio_to_kmsg
 
-on property:vendor.dsa.shares=* && property:sys.boot_completed=1
+on property:vendor.dsa.shares=* && property:sys.boot_completed=1 && property:sys.user.0.ce_available=true
     start dsa_sharemount
 
 # As Android shuts down, the shared folders go before init unmounts /data: they are mounted inside
@@ -186,7 +188,9 @@ on shutdown
 
 # Android's whole file tree, shown to the host's programs by path (\\dsx\Android on Windows):
 # dsa-channeld --guest-files reaches the host's program for it through the kernel's device
-# (/dev/host-files) and answers it until Android ends. It runs as media_rw, the storage's owner,
+# (/dev/host-files) and answers it. The host ends it when Android comes to rest with nothing of it
+# open; dsa-channeld changes vendor.dsa.file_server when a program of the host asks for a file
+# after that. One that is still ending then is started once it has. It runs as media_rw, the storage's owner,
 # in a domain of its own (files.cil), so the guest's kernel refuses the host what that user may
 # not do, and what the host saves in the storage belongs where Android's own files do. A kernel
 # without the device (a VM's) ends it at once.
@@ -200,6 +204,9 @@ service dsa_files /vendor/bin/dsa-channeld --guest-files
 
 on property:sys.boot_completed=1
     start dsa_files
+
+on property:vendor.dsa.file_server=*
+    restart dsa_files
 
 # The elevation helper, while the host's config has root elevation on for this boot:
 # dsa-channeld sets vendor.dsa.root_elevation to 1 or 0. It runs as root, which starting a

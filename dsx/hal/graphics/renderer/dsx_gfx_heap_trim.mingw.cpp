@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* Giving the free memory of the renderer's heaps back to the system, reading how much private
+/* Giving the free memory of the renderer's heap back to the system, reading how much private
  * memory the renderer has committed, and naming the renderer's own threads, on Windows. Kept
  * apart from the memory accounting so the system headers stay out of the files that include
  * gfxstream's; dsx_gfx_heap_trim.linux.cpp and dsx_gfx_heap_trim.macos.cpp do the same on the
@@ -20,24 +20,12 @@
 #include <windows.h>
 #include <psapi.h>
 
-#include <vector>
-
 void dsx_gfx_compact_heaps(void) {
-    /* Every heap of the process: the default one, the C runtime's, and those the GPU driver
-     * made. HeapCompact decommits the free blocks at their segments' ends. */
-    const DWORD count = GetProcessHeaps(0, nullptr);
-    if (count == 0) {
-        return;
-    }
-    /* Room for heaps made between the two calls. */
-    std::vector<HANDLE> heaps(count + 8);
-    const DWORD found = GetProcessHeaps(static_cast<DWORD>(heaps.size()), heaps.data());
-    if (found == 0 || found > heaps.size()) {
-        return;
-    }
-    for (DWORD i = 0; i < found; i++) {
-        HeapCompact(heaps[i], 0);
-    }
+    /* Only the process's own heap, which the C runtime allocates from too: it always has a lock, so
+     * this waits for it as an allocation does. A GPU driver or a library may have made its heap
+     * without one, Windows has no call that says so, and compacting such a heap while another
+     * thread is in it breaks it. HeapCompact decommits the heap's free pages. */
+    HeapCompact(GetProcessHeap(), 0);
 }
 
 uint64_t dsx_gfx_private_bytes(void) {

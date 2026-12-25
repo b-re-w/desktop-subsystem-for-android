@@ -17,7 +17,9 @@ use std::time::{Duration, Instant};
 
 use dsa_host_core::android_api::conformance::{FakeAndroid, FakeAndroids, RunningService};
 use dsa_host_core::android_api::AndroidService;
-use dsa_host_core::compositor::window_sizing::{density_for_dpi, min_client_size, rescale};
+use dsa_host_core::compositor::window_sizing::{
+    density_for_dpi, min_client_size, rescale, scale_between, to_task_size, to_window_size,
+};
 use dsa_host_core::compositor::FakeRenderer;
 use dsa_host_core::host_api::{HostApiService, ServiceFacts, UserAndroids, UserGuest};
 use dsa_host_core::ime::{ImeCursor, ImeEditor, ImeEvent, InputKind};
@@ -33,6 +35,7 @@ use dsa_host_windows::app_window::window::OpenWindow;
 use dsa_host_windows::app_window::{self, HostSetup};
 use dsa_host_windows::compositor::adapter::{DisplayPresenter, DisplaySink};
 use dsa_host_windows::compositor::hosts::HostLauncher;
+use dsa_host_windows::compositor::log::CompositorLogger;
 use dsa_host_windows::compositor::tasks::{serve_input, INPUT_RETRY};
 use dsa_host_windows::compositor::touch_gestures::TouchGestureSetup;
 use dsa_host_windows::compositor::{Compositor, CompositorConfig};
@@ -140,6 +143,8 @@ struct InProcessHosts {
     bell: Bell,
     /// Rung by each window host after it lists its windows, and by nothing else.
     listed: Bell,
+    /// Where the window hosts log (`None`: the test's output).
+    logger: Option<Arc<CompositorLogger>>,
 }
 
 impl HostLauncher<dsa_host_core::tasks::AppInfo> for InProcessHosts {
@@ -163,7 +168,7 @@ impl HostLauncher<dsa_host_core::tasks::AppInfo> for InProcessHosts {
             connector: Box::new(self.connector.clone()),
             input: Box::new(AsUser(self.api.clone())),
             process_id: std::process::id(),
-            logger: None,
+            logger: self.logger.clone(),
             listing,
             // On the windows' thread, after each listing: the first one hooks the thread's
             // window messages, before any test waits on a window's size.
@@ -484,6 +489,11 @@ fn start(presenter: Option<Arc<CapturingPresenter>>) -> Running {
     )
 }
 
+/// [`start`], with the window hosts logging to `logger`.
+fn start_logged(presenter: Arc<CapturingPresenter>, logger: CompositorLogger) -> Running {
+    start_all(Some(presenter), None, Some(Arc::new(logger)))
+}
+
 /// Has a crash that would end this process without a word (an access violation) leave its module,
 /// its address and a minidump in the target folder's `service-logs`, which the Installer test
 /// keeps.
@@ -505,6 +515,14 @@ fn keep_crashes() {
 fn start_with(
     presenter: Option<Arc<dyn DisplayPresenter>>,
     touch_gestures: Option<TouchGestureSetup>,
+) -> Running {
+    start_all(presenter, touch_gestures, None)
+}
+
+fn start_all(
+    presenter: Option<Arc<dyn DisplayPresenter>>,
+    touch_gestures: Option<TouchGestureSetup>,
+    logger: Option<Arc<CompositorLogger>>,
 ) -> Running {
     keep_crashes();
     let (api_listener, api_connector) = local::pair();
@@ -539,6 +557,7 @@ fn start_with(
         first_windows: Arc::clone(&first_windows),
         bell: bell.clone(),
         listed: listed.clone(),
+        logger,
     };
     let kept_api = api_connector.clone();
     let mut compositor = Compositor::with_custom_transport(
@@ -1847,6 +1866,76 @@ fn fr4_a_maximised_task_window_shows_its_task_1_to_1_without_a_new_texture_or_a_
 
     running.android.publish(TaskEvent::Removed { task_id: 1 });
     windows_of(&running, 0);
+}
+
+#[test]
+fn fr4_the_wait_for_a_frame_ends_with_a_frame_the_windows_new_scale_makes_its_size() {
+    let presenter = Arc::new(CapturingPresenter::default());
+    let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("fr4-rescaled-frame-{}.log", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let logger = CompositorLogger::open(&path).expect("the test's own log opens");
+    let running = start_logged(Arc::clone(&presenter), logger);
+    let Some(sink) = presenter.sink.lock().unwrap().clone() else {
+        eprintln!("skipping: no Direct3D 11 device on this machine");
+        return;
+    };
+    running.android.start();
+    // The task's density is not known yet, so its window shows it 1:1. Its frames may fill any
+    // monitor.
+    let mut notes = task(1, "Notes", 400, 300);
+    notes.max_width = 7680;
+    notes.max_height = 7680;
+    running.android.publish(TaskEvent::Updated(notes.clone()));
+    running.android.publish(TaskEvent::Frames {
+        task_id: 1,
+        display_id: 3,
+    });
+    let hwnd = windows_of(&running, 1)[0].hwnd;
+    running.wait_for("display 3 to reach task 1's window", || {
+        sink.target(3, 1280, 720)
+    });
+    let (width, height) = client_size(hwnd);
+    sink.frame(3, (width as u32, height as u32));
+    running.wait_for_opening(1, hwnd);
+
+    // Maximised, the window waits for a frame of its new size.
+    let before = running.android.requests.lock().unwrap().len();
+    unsafe { ShowWindow(hwnd as HWND, SW_MAXIMIZE) };
+    let (width, height) = client_size(hwnd);
+    let view = (width as u32, height as u32);
+    running.wait_for("the maximised size to reach the guest", || {
+        (resizes_since(&running, before, 1) == vec![(view, true)]).then_some(())
+    });
+
+    // The app's frame that fills the window comes while its scale is not known: 1:1, it is
+    // smaller than the window, and the wait goes on.
+    let density = density_for_dpi(unsafe { GetDpiForWindow(hwnd as HWND) }.max(96));
+    let scale = scale_between(density, density / 2);
+    let drawn = to_task_size(view, scale);
+    assert_ne!(drawn, view);
+    assert_ne!(to_window_size(drawn, (1, 1)), view);
+    sink.target(3, drawn.0, drawn.1)
+        .expect("a texture for the maximised size");
+    sink.frame(3, drawn);
+
+    // The guest says at which density the task draws: the frame on the screen fills the
+    // window, and the app has no reason to draw another.
+    notes.density_dpi = density / 2;
+    notes.bounds.right = notes.bounds.left + drawn.0 as i32;
+    notes.bounds.bottom = notes.bounds.top + drawn.1 as i32;
+    running.android.publish(TaskEvent::Updated(notes));
+
+    // The window takes its messages in order, so it had the scale before it closed. A closing
+    // window says how many of its waits ended.
+    running.android.publish(TaskEvent::Removed { task_id: 1 });
+    windows_of(&running, 0);
+    let log = std::fs::read_to_string(&path).expect("the window host's log");
+    let _ = std::fs::remove_file(&path);
+    assert!(
+        log.contains("a task window closed after 1 resizes"),
+        "the wait for the maximised size did not end with the frame that fills the window:\n{log}"
+    );
 }
 
 #[test]

@@ -233,6 +233,49 @@ fn fr51_processes_write_a_mapped_file_and_let_go_of_it_while_they_wait() {
     let _ = std::fs::remove_file(&path);
 }
 
+/// The kernel closes a process that still has a file mapped, and shortens the file right after.
+#[test]
+fn fr51_a_file_is_shortened_right_after_a_process_that_mapped_it_is_closed() {
+    if !Compartment::available() {
+        eprintln!("skipped: this computer's hypervisor is off");
+        return;
+    }
+    let path = std::env::temp_dir().join(format!("dsx-mapped-end-{}", std::process::id()));
+    std::fs::write(&path, vec![0; PAGE as usize]).unwrap();
+    let file = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .unwrap();
+    // inc qword [DATA_AT]; syscall
+    let code = [0x48, 0xFF, 0x04, 0x25, 0x00, 0x00, 0x60, 0x00, 0x0F, 0x05];
+    let pool = Arc::new(Pool::with_room(VIEW, VIEW).unwrap());
+    pool.commit(0, VIEW).unwrap();
+    pool.write(CODE, &code).unwrap();
+    let shown = Shown::new(pool.clone());
+    let guests = Guests::new(HOST.into());
+    guests.begin(&pool);
+    let mut registers: Registers = [0; REGISTERS];
+    registers[IP] = CODE_AT;
+    registers[FLAGS] = 0x202;
+    for index in 2..6 {
+        file.set_len(PAGE).unwrap();
+        assert_eq!(shown.show(1, &file, 0, VIEW, true).unwrap(), PAGE);
+        let space = guests
+            .open(index * QUEUE_PAGES * PAGE, QUEUE_PAGES)
+            .unwrap();
+        guests.map(space, CODE_AT, 1, CODE, Access::READ_EXECUTE);
+        guests.map(space, DATA_AT, 1, VIEW, Access::READ_WRITE);
+        let thread = guests.thread_open(space).unwrap();
+        let left = guests.run(0, thread, &mut registers.clone(), true, &AtomicU64::new(0));
+        assert_eq!(left, Left::Syscall);
+        guests.close(space, false);
+        shown.hide(VIEW, &guests).unwrap();
+        file.set_len(0).unwrap();
+    }
+    let _ = std::fs::remove_file(&path);
+}
+
 #[test]
 fn fr48_a_page_taken_away_is_gone_for_a_thread_that_runs_meanwhile() {
     a_page_taken_away_is_gone(0);
@@ -1284,6 +1327,94 @@ fn x_fr23_the_time_of_fifty_short_programs_in_a_row_is_said() {
             took[25].as_micros(),
             took[49].as_micros(),
             guests.made_ahead()
+        );
+    }
+}
+
+/// How long a process takes to go on with a new program, from the kernel's asking until the new
+/// program's first instruction had run, against the time of a new process for it that
+/// [`x_fr23_the_time_of_fifty_short_programs_in_a_row_is_said`] prints. The old program leaves nothing
+/// but its code behind, 100 pages of the kernel's memory, or 100 of the process's own. It only prints.
+#[test]
+fn x_fr23_the_time_of_fifty_new_programs_in_one_process_is_said() {
+    const PAGES: u64 = 100;
+    /// Behind the queues of the old program and the new one.
+    const CODE: u64 = 2 * QUEUE_PAGES * PAGE;
+    const DATA: u64 = 8 * PAGE;
+    if !Compartment::available() {
+        eprintln!("skipped: this computer's hypervisor is off");
+        return;
+    }
+    // syscall; mov ecx, 100; mov eax, DATA_AT; again: inc qword [rax]; add rax, 4096; dec ecx;
+    // jnz again; syscall
+    let code = [
+        0x0F, 0x05, 0xB9, 100, 0, 0, 0, 0xB8, 0x00, 0x00, 0x60, 0x00, 0x48, 0xFF, 0x00, 0x48, 0x05,
+        0x00, 0x10, 0x00, 0x00, 0xFF, 0xC9, 0x75, 0xF3, 0x0F, 0x05,
+    ];
+    for (left, pages, own) in [
+        ("nothing", 0, false),
+        ("100 pages of the kernel's memory", PAGES, false),
+        ("100 pages of the process's own", PAGES, true),
+    ] {
+        let pool = Arc::new(Pool::create(DATA + PAGES * PAGE).unwrap());
+        pool.commit(0, DATA + PAGES * PAGE).unwrap();
+        pool.write(CODE, &code).unwrap();
+        let guests = Guests::new(HOST.into()).with_ahead(Mode::Off);
+        guests.begin(&pool);
+        let open = |queue: u64| {
+            let at = queue * QUEUE_PAGES * PAGE;
+            pool.write(at, &[0; (QUEUE_PAGES * PAGE) as usize]).unwrap();
+            let space = guests.open(at, QUEUE_PAGES).unwrap();
+            guests.map(space, CODE_AT, 1, CODE, Access::READ_EXECUTE);
+            space
+        };
+        let nothing = AtomicU64::new(0);
+        let runs = |thread: u64, from: u64| {
+            let mut registers: Registers = [0; REGISTERS];
+            registers[IP] = from;
+            registers[FLAGS] = 0x202;
+            let left = guests.run(1, thread, &mut registers, true, &nothing);
+            assert!(matches!(left, Left::Syscall), "{left:?}");
+        };
+        let mut space = open(0);
+        let thread = guests.thread_open(space).unwrap();
+        runs(thread, CODE_AT);
+        let mut took: Vec<Duration> = (1..=50)
+            .map(|round| {
+                if pages != 0 {
+                    for page in 0..pages {
+                        let at = DATA + page * PAGE;
+                        if own {
+                            let owners = guests.owners().unwrap();
+                            assert!(owners.ready(at));
+                            owners.set(at, Owner::New);
+                        }
+                        guests.map(space, DATA_AT + page * PAGE, 1, at, Access::READ_WRITE);
+                    }
+                    runs(thread, CODE_AT + 2);
+                }
+                let next = open(round % 2);
+                let began = Instant::now();
+                guests.pass(space, next, thread);
+                runs(thread, CODE_AT);
+                let took = began.elapsed();
+                assert_eq!(guests.host_ids().len(), 1, "it has another process");
+                guests.close(space, false);
+                if own {
+                    guests.free_owners(DATA, pages * PAGE);
+                }
+                space = next;
+                took
+            })
+            .collect();
+        guests.close(space, false);
+        took.sort();
+        eprintln!(
+            "50 new programs in one process, the old one left {left}: median {} us, 90th {} us, \
+             longest {} us",
+            took[25].as_micros(),
+            took[45].as_micros(),
+            took[49].as_micros()
         );
     }
 }

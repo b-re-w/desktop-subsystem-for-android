@@ -415,8 +415,11 @@ impl<P: Platform> Manager<P> {
     }
 
     /// Where the frames that reach a window are reported: a window that opens with no frame
-    /// asks the guest for its task's frame until one arrives.
-    pub fn watch_frames(&mut self, drawn: DrawnFrames) {
+    /// asks the guest for its task's frame until one arrives, and a task given a size outside
+    /// a drag is reconfigured once its app has drawn it. That frame calls `wake`, which brings
+    /// the platform's loop a [`ManagerEvent::Look`].
+    pub fn watch_frames(&mut self, drawn: DrawnFrames, wake: impl Fn() + Send + Sync + 'static) {
+        drawn.wake_for(wake);
         self.windows.watch_frames(drawn);
     }
 
@@ -582,7 +585,7 @@ impl<P: Platform> Manager<P> {
                     self.log(&note);
                 }
                 self.guest_change(changes, now);
-                // A task that took a size its window gave it live outside a drag (a
+                // A task whose app drew a size its window gave it live outside a drag (a
                 // maximise, a snap) is reconfigured for it now, at a size it has.
                 let requests = self.windows.reconfigures(now);
                 self.request(requests);
@@ -637,8 +640,12 @@ impl<P: Platform> Manager<P> {
                 let actions = self.hosts.media(&package, media);
                 self.carry_out(actions);
             }
-            // The look this brings reads what changed.
-            ManagerEvent::Look => {}
+            // The look this brings reads what changed. A frame a task was waiting for to be
+            // reconfigured is not left to it: looks keep a pace.
+            ManagerEvent::Look => {
+                let requests = self.windows.drawn_reconfigures(now);
+                self.request(requests);
+            }
             ManagerEvent::CoversChanged => self.covers_changed = true,
             ManagerEvent::MonitorsChanged => {
                 self.caption_geometry();

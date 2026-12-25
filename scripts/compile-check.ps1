@@ -168,4 +168,8 @@ try {
     exit $code
 } finally {
     $lock.Dispose()
+    # The turn goes back here and not when the process ends: a script that runs several checks one
+    # after another would keep a place it does not use while it waits for the next.
+    $turns[$place].ReleaseMutex()
+    $turns | ForEach-Object { $_.Dispose() }
 }

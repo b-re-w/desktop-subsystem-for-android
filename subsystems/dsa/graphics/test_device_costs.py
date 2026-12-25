@@ -7,7 +7,7 @@ FLO's process, and the driver compiles the pipelines ANGLE asks for. Neither is 
 allocation, so the memory hook never counted them. The hook now notes the renderer's private
 memory when a guest process says who it is and when its device's table is filled, and around
 every pipeline it makes; the window manager's log names the growth by process. A give-back
-also trims the renderer's command pool and compacts every heap while windows are shown."""
+also trims the renderer's command pool and compacts the process's heap while windows are shown."""
 
 import unittest
 from pathlib import Path
