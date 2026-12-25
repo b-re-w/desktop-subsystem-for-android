@@ -1103,6 +1103,21 @@ def generate_bundle(workspace_dir: Path, out_dir: Path, master_notice: Path | No
     print(f"Generated licence bundle in {out_dir} with {len(crates_info)} Rust crates.")
 
 
+def crate_problems(lock_packages: list, metadata: dict, allow_list: set) -> list:
+    """What stands against shipping the crates of Cargo.lock, whichever host they are built for."""
+    pkg_by_key = {(p["name"], p["version"]): p for p in metadata["packages"]}
+    problems = []
+    for name, version in lock_packages:
+        pkg = pkg_by_key.get((name, version))
+        if not pkg:
+            problems.append(f"Package {name} {version} in Cargo.lock not found in metadata")
+            continue
+        license_expr = pkg.get("license") or "UNKNOWN"
+        if not is_allowed_expression(license_expr, allow_list):
+            problems.append(f"{name} {version} has license '{license_expr}' which is not allowed by policy")
+    return problems
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--workspace", type=Path, default=Path(__file__).resolve().parents[4])
@@ -1131,25 +1146,11 @@ def main():
     metadata = get_packages_metadata(args.workspace)
     lock_path = args.workspace / "Cargo.lock"
     lock_packages = parse_cargo_lock(lock_path)
-    pkg_by_key = {(p["name"], p["version"]): p for p in metadata["packages"]}
 
-    violating = []
-    for name, version in lock_packages:
-        pkg = pkg_by_key.get((name, version))
-        if not pkg:
-            sys.exit(f"Package {name} {version} in Cargo.lock not found in metadata")
-        license_expr = pkg.get("license") or "UNKNOWN"
-        if not is_allowed_expression(license_expr, allow_list):
-            violating.append((name, version, license_expr))
-
-    component_errors = check_components(args.workspace)
-    for problem in component_errors:
+    problems = check_components(args.workspace) + crate_problems(lock_packages, metadata, allow_list)
+    for problem in problems:
         print(f"Error: {problem}", file=sys.stderr)
-
-    if violating:
-        for n, v, lic in violating:
-            print(f"Error: {n} {v} has license '{lic}' which is not allowed by policy", file=sys.stderr)
-    if violating or component_errors:
+    if problems:
         sys.exit(1)
 
     if args.check_only:
