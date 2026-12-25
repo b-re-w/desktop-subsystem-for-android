@@ -11,6 +11,7 @@
 #include <linux/cpumask.h>
 #include <linux/init.h>
 #include <linux/jiffies.h>
+#include <linux/mm.h>
 #include <linux/nmi.h>
 #include <linux/percpu.h>
 #include <linux/pfn.h>
@@ -116,7 +117,7 @@ void __init smp_prepare_boot_cpu(void)
 			for (from = at; at < end; at += HOSTED_GRANULE)
 				if (memchr_inv(__va(at), 0, HOSTED_GRANULE))
 					break;
-			if (at > from && hosted_host->memory_free(from, at - from))
+			if (at > from && hosted_host->memory_empty(from, at - from))
 				areas_given += PFN_DOWN(at - from);
 			at += HOSTED_GRANULE;
 		}
