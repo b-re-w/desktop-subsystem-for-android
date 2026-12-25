@@ -12,7 +12,7 @@
 //! Nothing that Windows shows of the program is lost by that: a rule of its firewall for a program
 //! does not stop the program's own echo requests, and its log names no program for them.
 
-use crate::beside::{self, Kind, Place};
+use crate::beside::{self, Kind, Place, Whose};
 use crate::contain::Container;
 use dsx_kernel::echoes::Serving;
 use std::io::Result;
@@ -29,7 +29,7 @@ impl Echoes {
     /// Begins for the programs of `container`. Two kernels of one user may run in one container:
     /// each serves the same pipe, and any of them sends for both.
     pub fn start(container: &Container) -> Result<Self> {
-        let place = Place::of(container, SERVICE, Kind::Messages)?;
+        let place = Place::of(container, SERVICE, Whose::Guests, Kind::Messages)?;
         Ok(Self {
             _serving: Serving::start(move || Ok(place.make()?.into_raw()))?,
         })

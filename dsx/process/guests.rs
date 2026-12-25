@@ -383,7 +383,16 @@ pub trait Process: Send + Sync + 'static {
     /// ([`Host::file_at`]), and returns what the process calls it in a change.
     /// [`std::io::ErrorKind::WouldBlock`] when it has not taken what it was given before: it does
     /// as it applies the queued changes.
-    fn give_file(&self, file: u32) -> std::io::Result<u32>;
+    ///
+    /// The process may write to the file by it only when `write` says so, on a host whose files say
+    /// that ([`Process::files_say_who_writes`]).
+    fn give_file(&self, file: u32, write: bool) -> std::io::Result<u32>;
+
+    /// Whether a file that the process both reads and writes is given to it twice, once for each:
+    /// the first then writes nothing. Elsewhere it is given once.
+    fn files_say_who_writes(&self) -> bool {
+        false
+    }
 
     /// How often the process was sent something with [`Process::give_file`] or
     /// [`Process::take_file`], on a host where it takes these itself.
@@ -766,7 +775,7 @@ struct Space<H: Host> {
     /// Held while `passing`. Taken before the space.
     gate: Arc<Mutex<()>>,
     /// The files whose pages the process may have: the handle here, and the process's own.
-    files: BTreeMap<u32, u32>,
+    files: BTreeMap<(u32, bool), u32>,
     /// The first late change waits for the process to take the files it was given before
     /// ([`Process::give_file`]).
     files_full: bool,
@@ -1861,7 +1870,7 @@ impl<H: Host> Guests<H> {
                 continue;
             };
             let ours: BTreeMap<u32, u32> = (locked(&space).files.iter())
-                .map(|(&ours, &theirs)| (theirs, ours))
+                .map(|(&(ours, _), &theirs)| (theirs, ours))
                 .collect();
             for one in held {
                 let file = match one.file {
@@ -3259,9 +3268,10 @@ impl<H: Host> Space<H> {
         let (Some((file, at)), Some(process)) = (shown, &self.guest) else {
             return Ok(None);
         };
-        let file = match self.files.entry(file) {
+        let write = access.write && process.files_say_who_writes();
+        let file = match self.files.entry((file, write)) {
             Entry::Occupied(given) => *given.get(),
-            Entry::Vacant(place) => match process.give_file(file) {
+            Entry::Vacant(place) => match process.give_file(file, write) {
                 Ok(theirs) => *place.insert(theirs),
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                     return Err(FilesFull)
@@ -4076,7 +4086,10 @@ impl<H: Host> Spaces for Guests<H> {
             let its = locked(&its);
             let guest = (its.guest.as_ref())
                 .filter(|_| H::HOLDS_FILES_TO_ITS_END && !its.files.is_empty())?;
-            Some((End::of(&**guest), its.files.keys().copied().collect()))
+            Some((
+                End::of(&**guest),
+                its.files.keys().map(|&(file, _)| file).collect(),
+            ))
         });
         // The process ends when the last hold on it goes: its threads' and this one. That is
         // after the others can go on.
@@ -4303,20 +4316,22 @@ impl<H: Host> Spaces for Guests<H> {
                 .collect();
             (spaces, ending)
         };
-        let had: Vec<(u64, Arc<H::Process>, u32)> = (spaces.into_iter())
+        let had: Vec<_> = (spaces.into_iter())
             .filter_map(|(number, space)| {
                 let mut space = locked(&space);
-                let theirs = space.files.remove(&file)?;
+                let theirs = [false, true].map(|write| space.files.remove(&(file, write)));
+                theirs.iter().any(Option::is_some).then_some(())?;
                 Some((number, space.guest.clone()?, theirs))
             })
             .collect();
         for (space, guest, theirs) in had {
             // Also a process none of whose threads runs holds the file until it has applied the
             // changes that took the pages away.
+            let theirs = theirs.into_iter().flatten();
             if self.applied(space) {
-                guest.take_file(theirs);
+                theirs.for_each(|theirs| guest.take_file(theirs));
             } else if H::HOLDS_FILES_TO_ITS_END {
-                self.let_go_or_end(&guest, theirs);
+                theirs.for_each(|theirs| self.let_go_or_end(&guest, theirs));
             }
         }
         // They were told to end before, and have the file mapped until the host is through with that.
@@ -5431,7 +5446,7 @@ mod tests {
             Err(std::io::ErrorKind::Unsupported.into())
         }
 
-        fn give_file(&self, _file: u32) -> std::io::Result<u32> {
+        fn give_file(&self, _file: u32, _write: bool) -> std::io::Result<u32> {
             Err(std::io::ErrorKind::Unsupported.into())
         }
     }
@@ -5580,7 +5595,7 @@ mod tests {
         {
             let space = guests.space(number).unwrap();
             let mut space = locked(&space);
-            space.files = [(1, 70), (2, 71)].into();
+            space.files = [((1, false), 70), ((2, true), 71)].into();
             space.guest = Some(guest.clone());
         }
         guests.close(number, false);
@@ -5611,7 +5626,9 @@ mod tests {
         let begin = |files: &[(u32, u32)], holds: Option<Vec<file::Held>>| {
             let space = guests.space(guests.open(0, 1).unwrap()).unwrap();
             let mut space = locked(&space);
-            space.files = files.iter().copied().collect();
+            space.files = (files.iter())
+                .map(|&(ours, theirs)| ((ours, false), theirs))
+                .collect();
             space.guest = Some(Arc::new(NoProcess {
                 holds,
                 silent: silent.clone(),
@@ -5764,13 +5781,25 @@ mod tests {
         full: Mutex<bool>,
         told: Mutex<u32>,
         over: Mutex<u32>,
+        /// The files it was given and has no more.
+        taken: Mutex<Vec<u32>>,
         /// What it says when a piece is taken out of it.
         shut: Mutex<Option<bool>>,
         asked: Mutex<u32>,
     }
 
+    /// The file of a [`PieceHost`], and what a [`Holder`] calls it.
+    const FILE: u32 = 9;
+    const TO_READ: u32 = 20;
+    const TO_WRITE: u32 = 21;
+
     impl Host for PieceHost {
         type Process = Holder;
+
+        /// A file is behind the memory.
+        fn file_at(pool: &Pool, at: u64) -> Option<(u32, u64)> {
+            Some((FILE, at.checked_sub(pool.len())?))
+        }
 
         fn start(
             &self,
@@ -5833,8 +5862,17 @@ mod tests {
             Err(std::io::ErrorKind::Unsupported.into())
         }
 
-        fn give_file(&self, _file: u32) -> std::io::Result<u32> {
-            Err(std::io::ErrorKind::Unsupported.into())
+        fn give_file(&self, file: u32, write: bool) -> std::io::Result<u32> {
+            assert_eq!(file, FILE);
+            Ok(if write { TO_WRITE } else { TO_READ })
+        }
+
+        fn files_say_who_writes(&self) -> bool {
+            true
+        }
+
+        fn take_file(&self, file: u32) {
+            locked(&self.taken).push(file);
         }
 
         fn piece_to_give(&self, _pool: &Pool, piece: u64) -> Option<(usize, u64)> {
@@ -5897,6 +5935,44 @@ mod tests {
         let guest = Arc::new(Holder::default());
         space.guest = Some(guest.clone());
         (space, guest)
+    }
+
+    #[test]
+    fn x_fr2_a_process_is_given_a_file_to_write_only_when_it_writes_to_it() {
+        let (mut space, _guest) = space_with_pieces();
+        let behind = space.memory.len();
+        let mut given = |access| {
+            let change = Change::Map {
+                guest: 0x40_0000,
+                pages: 1,
+                at: behind,
+                access,
+            };
+            match space.for_process(change) {
+                Ok(Some(Change::MapFile { file, .. })) => file,
+                _ => panic!("the page is the file's"),
+            }
+        };
+        assert_eq!(given(Access::READ), TO_READ);
+        assert_eq!(given(Access::READ_EXECUTE), TO_READ);
+        assert_eq!(given(Access::READ_WRITE), TO_WRITE);
+        assert_eq!(given(Access::READ), TO_READ);
+        assert_eq!(space.files.len(), 2);
+    }
+
+    #[test]
+    fn x_fr2_a_forgotten_file_is_taken_back_however_it_was_given() {
+        let guests: &'static _ = Box::leak(Box::new(Guests::with_host(PieceHost)));
+        guests.begin(&Arc::new(Pool::create(4 * VIEW).unwrap()));
+        let guest = Arc::new(Holder::default());
+        {
+            let space = guests.space(guests.open(0, 1).unwrap()).unwrap();
+            let mut space = locked(&space);
+            space.files = [((FILE, false), TO_READ), ((FILE, true), TO_WRITE)].into();
+            space.guest = Some(guest.clone());
+        }
+        guests.forget_file(FILE);
+        assert_eq!(*locked(&guest.taken), [TO_READ, TO_WRITE]);
     }
 
     /// Where a page is in a [`Mover`] when it is at no guest address.
@@ -6010,7 +6086,7 @@ mod tests {
             Ok(())
         }
 
-        fn give_file(&self, _file: u32) -> std::io::Result<u32> {
+        fn give_file(&self, _file: u32, _write: bool) -> std::io::Result<u32> {
             Err(std::io::ErrorKind::Unsupported.into())
         }
     }
@@ -7163,7 +7239,7 @@ mod tests {
             Err(std::io::ErrorKind::Unsupported.into())
         }
 
-        fn give_file(&self, _file: u32) -> std::io::Result<u32> {
+        fn give_file(&self, _file: u32, _write: bool) -> std::io::Result<u32> {
             Err(std::io::ErrorKind::Unsupported.into())
         }
     }

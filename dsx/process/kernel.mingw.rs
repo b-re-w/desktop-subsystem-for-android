@@ -15,6 +15,7 @@ use crate::Start;
 use dsx_kernel::apart::Done;
 use dsx_kernel::links::{Fetch, Fetched, PipeEnd};
 use dsx_memory::file::Held;
+use dsx_memory::peer::Right;
 use dsx_memory::{Changes, Peer, Pool, PAGE, VIEW};
 use dsx_syscall::channel::{Names, Socket};
 use dsx_syscall::{Channel, Compartment, Reply, Request, Stops};
@@ -447,9 +448,12 @@ impl Waiting {
             control: give(&peer, &control)?,
             stops: {
                 let [marks, asked] = stops.handles();
-                [peer.give(marks)?, peer.give(asked)?]
+                [
+                    peer.give(marks, Right::MapWrite)?,
+                    peer.give(asked, Right::Wait)?,
+                ]
             },
-            bell: peer.give(bell.0.event() as usize)?,
+            bell: peer.give(bell.0.event() as usize, Right::Set)?,
             changes_at: 0,
             changes_pages: 0,
             // The addresses take no memory: the process commits a page there when it is its own.
@@ -510,7 +514,7 @@ impl Waiting {
         let (handle, made) = (self.pool)
             .piece(piece)
             .ok_or_else(|| std::io::Error::other("the queue's pages are not committed"))?;
-        self.start.pool = self.peer.give(handle)?;
+        self.start.pool = self.peer.give(handle, Right::MapWrite)?;
         (self.start.changes_at, self.start.changes_pages) = (changes_at, changes_pages);
         (self.input).write_all(self.start.to_line().as_bytes())?;
         self.steps.done("its line");
@@ -627,7 +631,7 @@ impl Guest {
     /// its view keeps the piece, until the [`dsx_memory::Change::Take`] that follows when the
     /// piece goes or the process uses it no more.
     pub fn give_piece(&self, at: u64, handle: usize, made: u64) -> Result<u64> {
-        let theirs = self.peer.give(handle)?;
+        let theirs = self.peer.give(handle, Right::MapWrite)?;
         self.pieces().give(at, made);
         Ok(theirs as u64)
     }
@@ -689,10 +693,16 @@ impl Guest {
     }
 
     /// Gives the process a handle of its own to the file that this process's `file` names
-    /// ([`dsx_memory::FileMemory::handle`]), and returns its value there.
-    pub fn give_file(&self, file: u32) -> Result<u32> {
+    /// ([`dsx_memory::FileMemory::handle`]), to read it or to `write` it too, and returns its value
+    /// there.
+    pub fn give_file(&self, file: u32, write: bool) -> Result<u32> {
+        let right = if write {
+            Right::MapWrite
+        } else {
+            Right::MapRead
+        };
         // Only the low half of a handle means anything, in a program of either width.
-        Ok(self.peer.give(file as usize)? as u32)
+        Ok(self.peer.give(file as usize, right)? as u32)
     }
 
     /// Takes back what [`Guest::give_file`] gave. The process applied the changes
@@ -706,7 +716,7 @@ impl Guest {
     /// its length in two bytes. The end comes when the process cannot answer.
     pub fn names(&self, datagrams: bool) -> Result<OwnedHandle> {
         let (ours, theirs) = names::pair()?;
-        let pipe = self.peer.give(names::value(&theirs))?;
+        let pipe = self.peer.give(names::value(&theirs), Right::Talk)?;
         if !self.control.ask(Reply::Names(Names { pipe, datagrams })) {
             return Err(std::io::ErrorKind::BrokenPipe.into());
         }
@@ -717,7 +727,7 @@ impl Guest {
     /// the kernel's end of the pipe they go over ([`dsx_kernel::links::Links::through`]).
     pub fn proxy(&self) -> Result<OwnedHandle> {
         let (ours, theirs) = names::pair()?;
-        let pipe = self.peer.give(names::value(&theirs))?;
+        let pipe = self.peer.give(names::value(&theirs), Right::Talk)?;
         if !self.control.ask(Reply::Proxy(pipe)) {
             return Err(std::io::ErrorKind::BrokenPipe.into());
         }
@@ -729,7 +739,7 @@ impl Guest {
     /// control channel, which is answered also while its compartment rests.
     pub fn held(&self) -> Result<Vec<Held>> {
         let (ours, theirs) = names::pair()?;
-        let pipe = self.peer.give(names::value(&theirs))?;
+        let pipe = self.peer.give(names::value(&theirs), Right::Talk)?;
         // The end comes when the process's own handle is closed, so there is no other.
         drop(theirs);
         if !self.control.ask(Reply::Files(pipe)) {
@@ -742,7 +752,7 @@ impl Guest {
     /// once it is through with them, or gone.
     pub fn rest_files(&self) -> Result<()> {
         let (ours, theirs) = names::pair()?;
-        let pipe = self.peer.give(names::value(&theirs))?;
+        let pipe = self.peer.give(names::value(&theirs), Right::Talk)?;
         // The end comes when the process's own handle is closed, so there is no other.
         drop(theirs);
         if !self.control.ask(Reply::LetGo(pipe)) {
@@ -832,8 +842,12 @@ impl crate::guests::Process for Guest {
         Guest::own_have(self, at)
     }
 
-    fn give_file(&self, file: u32) -> Result<u32> {
-        Guest::give_file(self, file)
+    fn give_file(&self, file: u32, write: bool) -> Result<u32> {
+        Guest::give_file(self, file, write)
+    }
+
+    fn files_say_who_writes(&self) -> bool {
+        true
     }
 
     fn held(&self) -> Result<Vec<Held>> {
@@ -938,8 +952,13 @@ impl crate::guests::Process for Guest {
     }
 }
 
-/// The process's own handles of `channel`.
+/// The process's own handles of `channel`: it sets the event the kernel sleeps on, and sleeps on
+/// the other.
 fn give(peer: &Peer, channel: &Channel) -> Result<[usize; 3]> {
     let [call, kernel, caller] = channel.handles();
-    Ok([peer.give(call)?, peer.give(kernel)?, peer.give(caller)?])
+    Ok([
+        peer.give(call, Right::MapWrite)?,
+        peer.give(kernel, Right::Set)?,
+        peer.give(caller, Right::Wait)?,
+    ])
 }

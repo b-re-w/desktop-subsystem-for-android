@@ -4,6 +4,7 @@
 //! process outside ([`Beside`]) does that thing for them, over a pipe that only the user and the
 //! programs of that one container may open.
 
+use crate::contain::host::guests::kernel_of;
 use crate::contain::Container;
 use std::ffi::c_void;
 use std::fs::File;
@@ -64,6 +65,15 @@ pub(crate) enum Kind {
     Messages,
 }
 
+/// Which programs of a container may open a pipe.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Whose {
+    /// The kernel's process alone.
+    Kernels,
+    /// The guest processes, and the kernel's too.
+    Guests,
+}
+
 /// Where the programs of one container find a service, and who may open it there.
 pub(crate) struct Place {
     name: Vec<u16>,
@@ -73,15 +83,24 @@ pub(crate) struct Place {
 }
 
 impl Place {
-    /// The pipe of `service` for the programs of `container`, made with the rights of whom they
-    /// run as.
-    pub(crate) fn of(container: &Container, service: &str, kind: Kind) -> Result<Self> {
+    /// The pipe of `service` for the programs of `container` that `whose` says, made with the
+    /// rights of whom they run as.
+    pub(crate) fn of(
+        container: &Container,
+        service: &str,
+        whose: Whose,
+        kind: Kind,
+    ) -> Result<Self> {
         let user = container.user()?;
         let sid = container.sid()?;
-        // The user and the container's programs alone; those run at low integrity, so the pipe
+        let inside = match whose {
+            Whose::Kernels => &kernel_of(&sid)?,
+            Whose::Guests => &sid,
+        };
+        // The user and those programs alone; they run at low integrity, so the pipe
         // is open to that from below.
         let rules = wide(&format!(
-            "D:P(A;;GA;;;{user})(A;;GRGW;;;{sid})S:(ML;;NW;;;LW)"
+            "D:P(A;;GA;;;{user})(A;;GRGW;;;{inside})S:(ML;;NW;;;LW)"
         ));
         let mut described: *mut c_void = null_mut();
         // SAFETY: the text ends with a zero; what is made is freed when `Described` is dropped.
@@ -127,17 +146,19 @@ pub(crate) struct Beside {
 }
 
 impl Beside {
-    /// Begins `service` for the programs of `container`, with the rights of whom they run as.
+    /// Begins `service` for the programs of `container` that `whose` says, with the rights of whom
+    /// they run as.
     /// Each program that opens the pipe is answered on a thread of its own with `stack` bytes
     /// of stack. Two processes of one user may begin the same service for one container: each
     /// serves the same pipe, and any of them answers for both.
     pub(crate) fn start(
         container: &Container,
         service: &'static str,
+        whose: Whose,
         stack: usize,
         serve: Serve,
     ) -> Result<Self> {
-        let place = Place::of(container, service, Kind::Bytes)?;
+        let place = Place::of(container, service, whose, Kind::Bytes)?;
         // SAFETY: an event of this process alone, owned by what is made.
         let stop = unsafe { CreateEventW(null(), 1, 0, null()) };
         if stop.is_null() {

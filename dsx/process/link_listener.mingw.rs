@@ -4,6 +4,7 @@
 //! program has the name already.
 
 use super::Carries;
+use crate::contain::host::guests::kernel_of;
 use crate::service_pipe::ServicePipe;
 use dsx_base::user::current_user_sid;
 use dsx_base::wait::{deadline_after, new_event, wait_until_deadline};
@@ -114,8 +115,8 @@ fn instance(place: &[u16], who: &[u16], first: bool) -> io::Result<OwnedHandle> 
 
 impl LinkListener {
     /// Listens at `place` (`\\.\pipe\<name>`), which no other program may have. `inside` is the
-    /// container whose programs may connect too, as [`crate::contain::Container::identity`]
-    /// says it.
+    /// container whose kernel's process may connect too, as [`crate::contain::Container::identity`]
+    /// says it. Its guest processes may not.
     pub fn bind(place: &str, carries: Carries, inside: Option<&str>) -> io::Result<LinkListener> {
         let place = wide(place);
         let user = current_user_sid()?;
@@ -123,7 +124,8 @@ impl LinkListener {
         // Of a program in a container Windows asks both: that its user may, and that its
         // container may. So this lets in no other user.
         if let Some(container) = inside {
-            who.push_str(&format!("(A;;{USE_PIPE:#x};;;{container})"));
+            let kernel = kernel_of(container)?;
+            who.push_str(&format!("(A;;{USE_PIPE:#x};;;{kernel})"));
         }
         let who = wide(&who);
         Ok(LinkListener {
