@@ -1827,7 +1827,7 @@ mod tests {
         /// A port that nobody has at any address, for datagrams or for connections, and that the host gives
         /// to no other test or program that asks for any port: Linux gives those one from 32768 on, Windows
         /// from 49152 on. A port that the host chose would be free for the kind it was asked for alone, and
-        /// somebody else's as soon as it is let go of.
+        /// somebody else's as soon as it is let go of. The tests of `datagrams` have those below 26000.
         fn nobodys() -> u16 {
             let taken = |port, datagrams| {
                 let how = How {
@@ -1838,7 +1838,7 @@ mod tests {
                 sockets::is_taken(Every::Ipv4.at(port), how)
                     || sockets::nobody_has(both, port, Every::Both, how).is_err()
             };
-            (20_000..32_768)
+            (26_000..32_768)
                 .find(|&port| !taken(port, true) && !taken(port, false))
                 .expect("the host has a port that nobody has")
         }

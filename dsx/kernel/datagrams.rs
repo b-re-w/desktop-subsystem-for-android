@@ -1219,8 +1219,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn fr28_a_refusal_told_to_a_datagram_that_waited_for_room_costs_neither() {
-        // A port that the host gives to nobody who asks for any, so it is free again below.
-        let peer = (20000..32768)
+        // A port that the host gives to nobody who asks for any, so it is free again below. The tests of
+        // `apart` look for theirs from 26000 on.
+        let peer = (20_000..26_000)
             .find_map(|port| UdpSocket::bind((Ipv4Addr::LOCALHOST, port)).ok())
             .unwrap();
         let at = peer.local_addr().unwrap();
