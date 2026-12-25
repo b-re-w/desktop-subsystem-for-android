@@ -7,7 +7,10 @@ client.
 
 0039: credstore, the identity HAL and the boot HAL run only while they are used: servicemanager
 has init end them when the system server says that the device rests (frameworks/base 0038) and
-nobody holds them, and start one when somebody asks for it. Whether the patches apply to the pinned source is checked by
+nobody holds them, and start one when somebody asks for it.
+
+0040: gatekeeperd is one more, which starts with the screen. The system server lets go of it when
+the device rests (frameworks/base 0040). Whether the patches apply to the pinned source is checked by
 .github/scripts/framework/check-patches.sh in the framework build; these tests check what they
 change."""
 
@@ -21,6 +24,10 @@ MAIN = "cmds/servicemanager/main.cpp"
 SOURCE = "cmds/servicemanager/ServiceManager.cpp"
 HEADER = "cmds/servicemanager/ServiceManager.h"
 POWER = "services/core/java/com/android/server/power/PowerManagerService.java"
+ON_CALL = "services/core/java/com/android/server/DsaOnCallServices.java"
+LOCK = "services/core/java/com/android/server/locksettings/LockSettingsService.java"
+BIOMETRICS = "services/core/java/com/android/server/biometrics/BiometricService.java"
+GATEKEEPER = "keystore/java/android/security/GateKeeper.java"
 CREDENTIALS = "identity/java/android/security/identity/CredstoreIdentityCredentialStore.java"
 
 
@@ -150,6 +157,43 @@ class OnCallServicesTests(unittest.TestCase):
             added = changed(patch(android, "0038", "frameworks/base"), "+")[CREDENTIALS]
             self.assertIn('ServiceManager.waitForService("android.security.identity")', added, android)
             self.assertIn("mStoreFactory = storeFactory;", added, android)
+
+
+class GatekeeperTests(unittest.TestCase):
+    def test_nfr1_gatekeeperd_starts_with_the_screen(self):
+        for android in VERSIONS:
+            source = changed(patch(android, "0040"), "+")[SOURCE]
+            self.assertIn('{"android.service.gatekeeper.IGateKeeperService", "gatekeeperd", nullptr, true},',
+                          source, android)
+            self.assertIn("if (onCall.withScreen) startOnCallService(onCall.name);", source, android)
+            base = patch(android, "0040", "frameworks/base")
+            self.assertRegex(base, r"mHoldingDisplaySuspendBlocker = true;\n\+            if \(mBootCompleted\) \{\n"
+                                   r"\+                DsaOnCallServices\.screenOn\(\);", android)
+            # Both sides use the same codes.
+            told = changed(base, "+")[ON_CALL]
+            for name, number in (("kDsaDeviceRests", "0039"), ("kDsaScreenOn", "0040")):
+                code = re.search(name + r" = (0x[0-9a-f]+);", changed(patch(android, number), "+")[HEADER])
+                self.assertIn(f"= {code[1]};", told, android)
+
+    def test_nfr1_the_system_server_lets_go_of_gatekeeperd_before_it_says_that_the_device_rests(self):
+        for android in VERSIONS:
+            files = changed(patch(android, "0040", "frameworks/base"), "+")
+            told = files[ON_CALL]
+            self.assertLess(told.index("holder.getAsBoolean()"), told.index("waitForReferences();"), android)
+            self.assertLess(told.index("waitForReferences();"), told.index("tell(DEVICE_RESTS);"), android)
+            self.assertIn("DsaOnCallServices.addHolder(mLockSettingsService::dsaLetGoOfGateKeeperService);",
+                          files[LOCK], android)
+            # The biometric service keeps none.
+            removed = changed(patch(android, "0040", "frameworks/base"), "-")[BIOMETRICS]
+            self.assertIn("IGateKeeperService mGateKeeper;", removed, android)
+
+    def test_fr35_the_screen_lock_waits_for_gatekeeperd_when_it_does_not_run(self):
+        for android in VERSIONS:
+            files = changed(patch(android, "0040", "frameworks/base"), "+")
+            self.assertIn("ServiceManager.waitForService(Context.GATEKEEPER_SERVICE)", files[GATEKEEPER], android)
+        # Android 17 took the field as it was in one place.
+        files = changed(patch("android17", "0040", "frameworks/base"), "-")
+        self.assertRegex(files[LOCK], r"(?m)^ +mGateKeeperService,$")
 
 
 if __name__ == "__main__":

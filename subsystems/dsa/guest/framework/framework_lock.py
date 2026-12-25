@@ -156,7 +156,8 @@ FRAMEWORKS_BASE_SOURCES = {
     "SYSTEM/lib64/libhwui.so": ["libs/hwui"],
     "SYSTEM/lib64/libandroid_runtime.so": ["core/jni"],
     SERVICES_JAR: ["services"],
-    FRAMEWORK_JAR: ["core/java", "graphics/java", "identity/java"],
+    FRAMEWORK_JAR: ["core/java", "graphics/java", "identity/java",
+                    "keystore/java"],
 }
 # The projects the services tree takes in part, as the native tree takes them: each holds every
 # toolchain version the platform ever used, and the build reads only the ones the lock names.
