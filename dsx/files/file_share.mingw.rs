@@ -23,6 +23,7 @@ use windows_sys::Win32::UI::Shell::{
 };
 
 use dsx_base::user::{current_user_sid, OwnedHandle};
+use dsx_base::user_folders::UserFolder;
 
 /// The folder in Android's shared storage the user's folders go under.
 pub const LOCATION: &str = crate::file_share::LOCATION;
@@ -36,6 +37,19 @@ fn known_folder(name: &str) -> Option<GUID> {
         "Music" => FOLDERID_Music,
         "Videos" => FOLDERID_Videos,
         "Desktop" => FOLDERID_Desktop,
+        _ => return None,
+    })
+}
+
+/// The same, for the user this process runs as.
+fn own_folder(name: &str) -> Option<UserFolder> {
+    Some(match name {
+        "Documents" => UserFolder::Documents,
+        "Downloads" => UserFolder::Downloads,
+        "Pictures" => UserFolder::Pictures,
+        "Music" => UserFolder::Music,
+        "Videos" => UserFolder::Videos,
+        "Desktop" => UserFolder::Desktop,
         _ => return None,
     })
 }
@@ -75,16 +89,24 @@ impl UserFolders {
     /// The user's token, or `None` when this process is the user's own (`dsa-hostd serve`
     /// run by hand), which needs none.
     fn token(&self) -> io::Result<Option<OwnedHandle>> {
-        if current_user_sid().is_ok_and(|me| me == self.sid) {
+        if self.is_this_process() {
             return Ok(None);
         }
         dsx_base::user::user_token(&self.sid).map(Some)
+    }
+
+    fn is_this_process(&self) -> bool {
+        current_user_sid().is_ok_and(|me| me == self.sid)
     }
 }
 
 impl ShareHost for UserFolders {
     fn folder(&self, name: &str) -> Option<PathBuf> {
         let id = known_folder(name)?;
+        if self.is_this_process() {
+            // Windows would go by this process's environment, which whoever started it gave it.
+            return dsx_base::user_folders::own_folder(own_folder(name)?).ok();
+        }
         let mut path = std::ptr::null_mut();
         // Where the folder is, whether or not it is there now: looking for one on another
         // computer that is off would take long, and whoever opens it finds out.
