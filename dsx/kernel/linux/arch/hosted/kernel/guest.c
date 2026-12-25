@@ -449,8 +449,11 @@ static bool open_thread(struct thread_struct *thread)
 
 	for (;;) {
 		thread->guest = hosted_host->guest_open(current->mm->context.space);
-		if (thread->guest)
+		if (thread->guest) {
+			thread->guest_mm = current->mm;
+			hosted_space_need(thread->guest_mm);
 			return hosted_host_thread_pages() && take_extended(thread);
+		}
 		while (hosted_room(length) != HOSTED_ROOM_THERE) {
 			again = false;
 			if (!hosted_refusal_step(GFP_KERNEL, 0, &refusal) ||

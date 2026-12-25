@@ -213,7 +213,9 @@
  * was there is refused, nothing waits, and /data goes back to what it was.
  * With the word "ended" or "left" the host ends the kernel once it said that a file was synced. It does
  * nothing more then, however late that is: what it had done by then would be on the disk of the next
- * kernel, such as a file with fs-verity, which cannot be emptied. With "left" it removes files first.
+ * kernel, such as a file with fs-verity, which cannot be emptied. With "left" it removes files first, and
+ * tests/checkpoint.c leaves others with pages that the host was not given yet, which it looks for as it runs
+ * in the next kernel.
  *
  * Then it checks that the kernel's own code takes interrupts: 40. two threads on two processors
  * each have the kernel make the other pass a barrier, again and again, at the same time, so that
@@ -6927,6 +6929,14 @@ checks_38:
 2:	ldrb_at	w9, given_word
 	cmp	w9, #'l'
 	b.ne	5f
+	/* And files with pages that the host was not given yet, by a program that leaves a process with them. */
+	addr	x19, unwritten_from_disk
+	DATA_STEP
+	bl	forked
+	mov	w19, #173
+	DATA_STEP
+	cmp	w0, #0x700
+	b.ne	data_failed
 	mov	w23, #LEFT_FILES
 4:	addr	x0, left_path
 	DATA_STEP
@@ -12160,6 +12170,9 @@ checkpoint_from_disk:
 	b	1f
 full_checkpoint_from_disk:
 	addr	x1, full_checkpoint_arguments
+	b	1f
+unwritten_from_disk:
+	addr	x1, unwritten_arguments
 1:	addr	x0, checkpoint_path
 	mov	x2, #0
 	call_kernel execve
@@ -12550,6 +12563,8 @@ checkpoint_path:
 	.asciz	"/image/checkpoint"
 full_word:
 	.asciz	"full"
+kept_word:
+	.asciz	"kept"
 cost_check:
 	.asciz	"check"
 /* What the host process is given for the eighteenth check. */
@@ -13426,6 +13441,8 @@ checkpoint_arguments:
 	.quad	checkpoint_path, 0
 full_checkpoint_arguments:
 	.quad	checkpoint_path, full_word, 0
+unwritten_arguments:
+	.quad	checkpoint_path, kept_word, 0
 
 	.balign	8
 /*

@@ -11,6 +11,10 @@
  *
  * A disk keeps some of its room for the system: programs are refused it, and are told of so much less. So
  * the system goes on when programs have filled the rest.
+ *
+ * What files let go of is the host's again only a while later (data.c). Who asks how much is free is told of it
+ * at once, as a disk's file system tells: Android removes files until enough is free, and would remove more
+ * than it has to. It is not given to anybody before the host has it.
  */
 
 #include <linux/errno.h>
@@ -28,6 +32,7 @@ struct limit {
 static long taken_limit(struct taken *taken, taken_ask_t ask, void *of, struct taken_answer *answer,
 			struct limit *limit)
 {
+	u64 others, all;
 	long error;
 
 	/*
@@ -38,8 +43,11 @@ static long taken_limit(struct taken *taken, taken_ask_t ask, void *of, struct t
 	error = ask(of, answer);
 	if (error)
 		return error;
-	answer->free = answer->free > HOST_KEEPS + answer->waiting ?
-		       answer->free - HOST_KEEPS - answer->waiting : 0;
+	others = HOST_KEEPS + answer->waiting;
+	all = answer->free + answer->coming;
+	answer->free = answer->free > others ? answer->free - others : 0;
+	/* What of it is not needed for the others. */
+	answer->coming = all > others ? all - others - answer->free : 0;
 	limit->all = limit->before + answer->free;
 	limit->most = limit->before + (answer->free > answer->kept ? answer->free - answer->kept : 0);
 	return 0;
@@ -57,9 +65,11 @@ long taken_look(struct taken *taken, taken_ask_t ask, void *of, struct taken_ans
 	struct limit limit;
 	long error = taken_limit(taken, ask, of, answer, &limit);
 
-	if (!error)
-		taken_go(taken, &limit, limit.before + TAKEN_STEP);
-	return error;
+	if (error)
+		return error;
+	taken_go(taken, &limit, limit.before + TAKEN_STEP);
+	answer->free += answer->coming;
+	return 0;
 }
 
 /* Takes `length` when all that is taken comes to no more than `most` then, and says what it comes to. */

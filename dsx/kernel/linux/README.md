@@ -112,15 +112,22 @@ modes, labels, extended attributes, ACLs, quotas and the keys and rules of encry
 ext4, which gets every call about them. What a regular file holds is in a file of the host's folder
 under `<path>`, named after the file's inode (`<number / 4096>/<number>`, in hexadecimal), and
 encrypted as ext4 would keep it on its own disk, with the file's key. Those files are read and
-written past the host's cache, but for a write of a part of a page, which goes through it so that
-many small writes reach the disk as one. What `read()` returns is decrypted in a page that the call takes for
+written past the host's cache, but for what a rename still has to give the host: that goes through
+it, so that the program waits for no disk. What `read()` returns is decrypted in a page that the call takes for
 its own time; a page a program maps is in that program's memory, and the kernel keeps neither. A
-fault reads ahead as the kernel does for a mapped file, into the faulting program's memory as well,
-and `/proc/self/mountstats` says how many times the host's files were read. The
+page of which only a part was written waits in the kernel's memory for the rest, until the file is
+synced or the kernel writes out what is old, so a program that writes a line at a time has each
+page encrypted and written once. At most 16 pages of a file and 16 MiB in all wait so. A
+fault reads ahead as the kernel does for a mapped file, into the faulting program's memory as well.
+`/proc/self/mountstats` says how many times the host's files were read, how many of them ext4's
+journal had on the host's disk before its own (`fs/order.c`), and how many pages wait. The
 bytes written reach the host's disk before ext4's length points at them, and the host's file of a
 removed file is emptied, for the next file of its number, once ext4's disk has the removal. After a
 crash between the two, the ext4's own list of what is not done names the files, and their host files
-are emptied, or cut, as the ext4 is mounted (`fs/left.c`).
+are emptied, or cut, as the ext4 is mounted (`fs/left.c`). Nobody asks ext4's journal for that: it
+writes a transaction out some seconds after the first change, and says so (`fs/order.c`). A write that
+finds no room has it do so at once, for all that waits. Until then `statfs()` counts the room as free, as
+ext4 does with its own: Android removes caches until enough is free, and would remove too many.
 How large `/data` is and how much is free are the host's disk's. The ext4 is mounted without
 `inlinecrypt`, and a guest's policy names the file system `hosted_data` with `fs_use_xattr`.
 

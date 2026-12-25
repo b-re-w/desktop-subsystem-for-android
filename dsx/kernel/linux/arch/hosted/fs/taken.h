@@ -36,6 +36,8 @@ struct taken_answer {
 	u64 waiting;
 	/* How much of what is free only some programs may have. */
 	u64 kept;
+	/* How many bytes files let go of that the host does not say are free yet, and will soon. */
+	u64 coming;
 };
 
 /* Asks the host. Returns an error or 0. */
@@ -43,7 +45,11 @@ typedef long (*taken_ask_t)(void *of, struct taken_answer *answer);
 /* Whether who runs now may have what is kept too. It is asked only when nothing else is left. */
 typedef bool (*taken_may_t)(void *of);
 
-/* How large the volume is, and how much of it is free for the guest, with what is kept. */
+/*
+ * How large the volume is, and how much of it is free for the guest, with what is kept and with what is
+ * coming. Who asks for more than there is without that is refused it by taken_take(), waits until it came,
+ * and asks again.
+ */
 long taken_look(struct taken *taken, taken_ask_t ask, void *of, struct taken_answer *answer);
 /* Takes room for `length` bytes: 0, -ENOSPC when the volume has no more for who runs now, or an error. */
 long taken_take(struct taken *taken, u64 length, taken_ask_t ask, taken_may_t may, void *of);

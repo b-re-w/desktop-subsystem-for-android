@@ -73,6 +73,14 @@ ifdef CONFIG_CROSS_MEMORY_ATTACH
 LDFLAGS_vmlinux += --wrap=sys_process_vm_readv --wrap=sys_process_vm_writev
 endif
 
+# A page of a process whose bytes went with another process is refused to who takes hold of it to
+# read it, in mm/own.c, and to who has it brought for a futex, in mm/uaccess.c.
+LDFLAGS_vmlinux += --wrap=get_user_pages --wrap=get_user_pages_remote \
+		   --wrap=get_user_pages_unlocked --wrap=get_user_pages_fast \
+		   --wrap=pin_user_pages --wrap=pin_user_pages_remote \
+		   --wrap=pin_user_pages_unlocked --wrap=pin_user_pages_fast \
+		   --wrap=fixup_user_fault
+
 # A page that the kernel pinned goes back to the process that maps it when the pin ends, in
 # mm/own.c, and vmsplice puts copies of a program's pages into a pipe, not the pages.
 LDFLAGS_vmlinux += --wrap=unpin_user_page --wrap=unpin_user_pages \
@@ -118,6 +126,13 @@ LDFLAGS_vmlinux += --wrap=iov_iter_get_pages2 --wrap=iov_iter_get_pages_alloc2
 # A page the kernel filled for one process, as that process first maps it, goes into the process's
 # memory: its copy of a page of a file, or one userfaultfd brings it. In mm/own.c.
 LDFLAGS_vmlinux += --wrap=folio_add_new_anon_rmap
+
+# The host's process ends as nobody uses its address space any more, not as the last hold on what the
+# kernel keeps of it goes, in mm/space.c.
+LDFLAGS_vmlinux += --wrap=exit_mmap
+
+# Who a fault is for, for the copy of a page that it makes, in mm/own.c.
+LDFLAGS_vmlinux += --wrap=handle_mm_fault
 
 # A hash table of BPF's with a value for each processor takes memory for the elements it has, and who
 # asks for its flags is told those it was made with, in net/bpf_maps.c.

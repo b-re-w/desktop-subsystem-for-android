@@ -198,15 +198,15 @@ bool given_lacking(struct given *given, unsigned long ino, unsigned long *first,
 	return lacks;
 }
 
-void given_gone(struct given *given, unsigned long ino, unsigned long first, unsigned long last,
-		bool written)
+u64 given_gone(struct given *given, unsigned long ino, unsigned long first, unsigned long last,
+	       bool written)
 {
 	struct given_file *file;
 	u64 count;
 
 	/* Mostly no file has any, and this is called with each write. */
 	if (!atomic64_read(&given->bytes))
-		return;
+		return 0;
 	mutex_lock(&given->lock);
 	file = xa_load(&given->files, ino);
 	count = file ? pages_given(file, first, last) : 0;
@@ -219,6 +219,7 @@ void given_gone(struct given *given, unsigned long ino, unsigned long first, uns
 		file_done(given, ino, file);
 	}
 	mutex_unlock(&given->lock);
+	return count << PAGE_SHIFT;
 }
 
 u64 given_writes(struct given *given, unsigned long ino)
@@ -273,16 +274,18 @@ void given_closed(struct given *given, unsigned long ino)
 	mutex_unlock(&given->lock);
 }
 
-void given_leave(struct given *given, unsigned long ino, bool removed)
+u64 given_leave(struct given *given, unsigned long ino, bool removed)
 {
 	struct given_file *file;
+	u64 bytes = 0;
 
 	if (xa_empty(&given->files))
-		return;
+		return 0;
 	mutex_lock(&given->lock);
 	file = xa_load(&given->files, ino);
 	if (file && removed) {
-		atomic64_sub(pages_given(file, 0, ULONG_MAX) << PAGE_SHIFT, &given->bytes);
+		bytes = pages_given(file, 0, ULONG_MAX) << PAGE_SHIFT;
+		atomic64_sub(bytes, &given->bytes);
 		mtree_destroy(&file->pages);
 		mt_init(&file->pages);
 		file->synced = file->writes;
@@ -292,6 +295,7 @@ void given_leave(struct given *given, unsigned long ino, bool removed)
 	if (file)
 		file_done(given, ino, file);
 	mutex_unlock(&given->lock);
+	return bytes;
 }
 
 /* -------- the names -------- */
