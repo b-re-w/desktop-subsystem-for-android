@@ -3351,10 +3351,15 @@ fn nfr1_files_are_let_go_of_again_when_a_wake_in_doze_ends() {
 fn nfr1_files_are_let_go_of_again_when_a_maintenance_window_ends() {
     let (session, mut agent, launcher) = lifecycle_session(None);
     let let_go = || launcher.0.lock().unwrap().let_go_of_unused;
+    let watch = session.watch_guest_idle();
     dozing(&session, &mut agent);
+    // The session is dozing a moment before its watchers hear of it.
+    assert_eq!(
+        watch.events.recv_timeout(WAIT).unwrap(),
+        GuestIdleEvent::DeepIdle(true)
+    );
     wait_until("the files are let go of", || let_go() == 1);
     // The window begins: its jobs are about to read what they need.
-    let watch = session.watch_guest_idle();
     send_body(&mut agent, device_idle(false));
     assert_eq!(
         watch.events.recv_timeout(WAIT).unwrap(),
