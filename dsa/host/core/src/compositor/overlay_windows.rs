@@ -464,6 +464,25 @@ pub fn stays_on_top(system_dialog: bool, owned: bool) -> bool {
     !system_dialog && !owned
 }
 
+/// The product's name as a window's title shows it, which a dialog of the system without a name
+/// of its own goes by.
+pub const PRODUCT: &str = "Desktop Subsystem for Android\u{2122}";
+
+/// Whether a dialog of the system reported under `package` shows the product's own icon in the
+/// host's window lists: it is about no app. One about an app shows that app's.
+pub fn dialog_shows_product(package: &str) -> bool {
+    package == super::window_hosts::SYSTEM_PACKAGE
+}
+
+/// Whether an overlay's window is in the host's window lists while it is open: the taskbar, the
+/// Dock or the desktop's window list, and the window switcher. Only a dialog of the system no
+/// window owns is: others may cover it ([`stays_on_top`]), and nothing else would lead back to
+/// it. One a task's window owns (`owned`) is found with that window, and an app's overlay is
+/// above every window already.
+pub fn in_window_lists(system_dialog: bool, owned: bool) -> bool {
+    system_dialog && !owned
+}
+
 /// Whether the window of a task whose ID is `task_id` takes input while the dialogs of the
 /// system whose owners are `owners` are open: not while one of them is about it, so a dialog
 /// blocks its own app's window and no other.
@@ -520,6 +539,22 @@ mod tests {
         assert!(stays_on_top(false, false));
         // The dialog of such a guest about an app's task is above that task's window only.
         assert!(!stays_on_top(false, true));
+    }
+
+    #[test]
+    fn fr41_a_system_dialog_without_an_owner_is_in_the_taskbar() {
+        assert!(in_window_lists(true, false));
+        // Not one an app's window owns, and no overlay of an app.
+        assert!(!in_window_lists(true, true));
+        assert!(!in_window_lists(false, false));
+        assert!(!in_window_lists(false, true));
+        // Whatever others may cover and nothing owns has a way back.
+        for (system_dialog, owned) in [(true, false), (true, true), (false, false)] {
+            assert_eq!(
+                in_window_lists(system_dialog, owned),
+                !stays_on_top(system_dialog, owned) && !owned
+            );
+        }
     }
 
     #[test]

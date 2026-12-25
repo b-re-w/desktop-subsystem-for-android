@@ -12,6 +12,7 @@ use std::time::Instant;
 use super::caption::{reported_tone, CaptionBand, CaptionTone};
 use super::frame_requests::FrameRequests;
 use super::manager_looks::earliest;
+use super::overlay_windows::PRODUCT;
 use super::resize_queue::DrawnFrames;
 use super::window_mode::WindowMode;
 use super::window_monitor::ClosedSize;
@@ -274,6 +275,20 @@ impl Overlay {
         to_window_size(window_size(&self.task.bounds), self.scale())
     }
 
+    /// The name of the overlay's window. A dialog of the system without a name of its own goes
+    /// by the product's, never by a package's, since its window may be in the taskbar.
+    fn title(&self) -> String {
+        let system_dialog = self
+            .task
+            .overlay
+            .is_some_and(|overlay| overlay.system_dialog);
+        if system_dialog && self.task.label.trim().is_empty() {
+            PRODUCT.to_string()
+        } else {
+            window_title(&self.task)
+        }
+    }
+
     /// The change that tells the window where the overlay is and what it takes.
     fn place(&self) -> WindowChange {
         let overlay = self.task.overlay.unwrap_or_default();
@@ -317,7 +332,7 @@ impl Overlay {
             WindowChange::Open {
                 task_id: self.task.task_id,
                 package_name: self.task.package_name.clone(),
-                title: window_title(&self.task),
+                title: self.title(),
                 width,
                 height,
                 // An overlay never opens active: it takes the focus only by the user's click.
@@ -789,8 +804,8 @@ impl TaskWindows {
             (None, true) => now.open_changes(),
             (Some(previous), true) => {
                 let mut changes = Vec::new();
-                let title = window_title(task);
-                if window_title(&previous.task) != title {
+                let title = now.title();
+                if previous.title() != title {
                     changes.push(WindowChange::Retitle { task_id, title });
                 }
                 if previous.window_size() != now.window_size()
@@ -5442,6 +5457,43 @@ mod tests {
                 ..
             }
         )));
+    }
+
+    #[test]
+    fn fr41_a_system_dialog_without_an_owner_is_named_in_the_taskbar() {
+        let title = |changes: &[WindowChange]| {
+            changes.iter().find_map(|change| match change {
+                WindowChange::Open { title, .. } | WindowChange::Retitle { title, .. } => {
+                    Some(title.clone())
+                }
+                _ => None,
+            })
+        };
+        let mut dialog = lyrics(158, 82, 508, 138);
+        dialog.package_name = "android".into();
+        dialog.label = " ".into();
+        if let Some(overlay) = &mut dialog.overlay {
+            overlay.system_dialog = true;
+        }
+        // A dialog without a name goes by the product's, not by the package's.
+        let mut windows = TaskWindows::new();
+        assert_eq!(
+            title(&windows.apply(&TaskEvent::Updated(dialog.clone()))).as_deref(),
+            Some("Desktop Subsystem for Android\u{2122}")
+        );
+        // One with a name goes by it, also when it comes later.
+        dialog.label = "Application Not Responding: system".into();
+        assert_eq!(
+            title(&windows.apply(&TaskEvent::Updated(dialog))).as_deref(),
+            Some("Application Not Responding: system")
+        );
+        // An app's overlay without a name keeps its app's.
+        let mut nameless = lyrics(158, 82, 508, 138);
+        nameless.label.clear();
+        assert_eq!(
+            title(&TaskWindows::new().apply(&TaskEvent::Updated(nameless))).as_deref(),
+            Some("skplanet.musicmate")
+        );
     }
 
     #[test]
