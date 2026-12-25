@@ -6,8 +6,11 @@ use dsx_process::contain::Container;
 use std::io::{Error, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
+use windows_sys::Win32::Security::Authorization::{SetSecurityInfo, SE_KERNEL_OBJECT};
 use windows_sys::Win32::Security::{
-    CreateRestrictedToken, ImpersonateLoggedOnUser, RevertToSelf, LUA_TOKEN, TOKEN_ALL_ACCESS,
+    CreateRestrictedToken, CreateWellKnownSid, ImpersonateLoggedOnUser, RevertToSelf,
+    WinBuiltinAdministratorsSid, DACL_SECURITY_INFORMATION, DISABLE_MAX_PRIVILEGE,
+    SECURITY_MAX_SID_SIZE, SID_AND_ATTRIBUTES, TOKEN_ALL_ACCESS,
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
@@ -15,12 +18,41 @@ use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken}
 /// administrator.
 fn ordinary<T>(work: impl FnOnce() -> T) -> T {
     let (mut own, mut token) = (null_mut(), null_mut());
+    let mut administrators = [0u32; (SECURITY_MAX_SID_SIZE as usize).div_ceil(4)];
+    let mut room = SECURITY_MAX_SID_SIZE;
     // SAFETY: this process's own token, and places of this function's. The handles stay open for
-    // the rest of the test, and this thread's rights are given back below.
+    // the rest of the test, and this thread's rights are given back below. An administrator's
+    // process is closed to the ordinary user the thread becomes, who would not find its own
+    // token, as it does in a process of its own: no list opens the token to everyone.
     unsafe {
+        let who = administrators.as_mut_ptr().cast();
+        let without = SID_AND_ATTRIBUTES {
+            Sid: who,
+            Attributes: 0,
+        };
+        let privileges = DISABLE_MAX_PRIVILEGE;
         let made = OpenProcessToken(GetCurrentProcess(), TOKEN_ALL_ACCESS, &mut own) != 0
-            && CreateRestrictedToken(own, LUA_TOKEN, 0, null(), 0, null(), 0, null(), &mut token)
-                != 0
+            && SetSecurityInfo(
+                own,
+                SE_KERNEL_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                null_mut(),
+                null_mut(),
+                null(),
+                null(),
+            ) == 0
+            && CreateWellKnownSid(WinBuiltinAdministratorsSid, null_mut(), who, &mut room) != 0
+            && CreateRestrictedToken(
+                own,
+                privileges,
+                1,
+                &without,
+                0,
+                null(),
+                0,
+                null(),
+                &mut token,
+            ) != 0
             && ImpersonateLoggedOnUser(token) != 0;
         assert!(made, "{}", Error::last_os_error());
     }
@@ -48,7 +80,8 @@ fn installed(name: &str, open: bool, program_open: bool) -> PathBuf {
     let program = folder.join("program");
     // All but changing the rights, which an owner may too unless told otherwise.
     let user = format!("{}:(OI)(CI)(RX,W,D,DC)", std::env::var("USERNAME").unwrap());
-    let own = ["/inheritance:r", "/grant"];
+    // In place of what the folder of temporary files gives the user, which is everything.
+    let own = ["/inheritance:r", "/grant:r"];
     if !program_open {
         std::fs::write(&program, "program").unwrap();
         let user = user.replace("(OI)(CI)", "");
