@@ -44,7 +44,9 @@ class AndroidKernelConfigTests(unittest.TestCase):
 
     def test_nfr1_the_kernel_that_is_a_host_process_keeps_no_second_copy_of_memory_in_zram(self):
         # Its memory is the host's, which the host compresses and pages out; the image's mount
-        # table for this kernel has no swap either (fstab.dsa_hosted).
+        # table for this kernel has no swap either (fstab.dsa_hosted). A page of shared memory is
+        # never taken away and brought back either, so a picture a program's processor wrote into a
+        # buffer of the graphics devices stays, whether the page was marked as written or not.
         options = fragment_lines(HOSTED_CONFIG)
         for option in ["SWAP", "ZRAM", "ZSMALLOC", "ZSWAP"]:
             self.assertNotIn(f"CONFIG_{option}=y", options)
@@ -162,6 +164,11 @@ class AndroidKernelConfigTests(unittest.TestCase):
         source = (arch / "kernel/memfd_ashmem.c").read_text()
         self.assertIn("case ASHMEM_GET_SIZE:", source)
         self.assertIn("security_file_ioctl(", source)
+
+    def test_fr1_shared_memory_is_a_memfd_and_there_is_no_ashmem(self):
+        options = shipped()
+        self.assertIn("CONFIG_MEMFD_CREATE=y", options)
+        self.assertNotIn("CONFIG_ASHMEM=y", options)
 
     def test_nfr1_anonymous_mappings_can_be_named_for_the_memory_measurement(self):
         # The guest Vulkan driver names its copies of host-visible memory; without this option
@@ -294,6 +301,19 @@ class AndroidKernelConfigTests(unittest.TestCase):
     def test_fr10_androids_power_service_can_hold_a_wake_lock(self):
         self.assertIn("CONFIG_PM_WAKELOCKS=y", shipped())
 
+    def test_fr10_every_wakeup_source_is_where_android_labels_them(self):
+        # Android's power service reads the statistics of every wakeup source, and the platform's
+        # policy labels /sys/devices/virtual/wakeup alone. A source that belongs to a device is
+        # below that device instead, and each read of it is refused and logged. The devices that
+        # have one are clocks and batteries, which this kernel has none of, and none is ours.
+        options = shipped()
+        for option in ["RTC_CLASS", "POWER_SUPPLY"]:
+            self.assertIn(f"# CONFIG_{option} is not set", options)
+        for source in sorted(HOSTED_ARCH.rglob("*.c")):
+            self.assertNotRegex(source.read_text(encoding="utf-8"),
+                                r"\b(device_init_wakeup|device_set_wakeup_\w+|wakeup_source_register)\(",
+                                source.name)
+
     def test_fr5_system_server_may_move_apps_between_scheduling_cgroups(self):
         # The controllers the image's cgroups.json mounts. Android's own kernel source lets
         # CAP_SYS_NICE move a task between the groups of the old form, as system_server does.
@@ -311,6 +331,84 @@ class AndroidKernelConfigTests(unittest.TestCase):
                        "IMA", "SECURITY_APPARMOR", "NF_TABLES", "VXLAN", "XDP_SOCKETS", "BLK_DEV_SR",
                        "CHR_DEV_SG", "HUGETLBFS", "FUNCTION_TRACER", "VT", "FB", "KVM"]:
             self.assertNotIn(f"CONFIG_{option}=y", options)
+
+    def test_nfr1_no_file_of_debugfs_is_kept_for_nobody(self):
+        # Each user of debugfs makes its files as it starts, and each keeps an inode and a name in
+        # memory for as long as Android runs. The build fails if an option brings it back
+        # (build.sh, check_kept). Android's tracing reads tracefs, which needs none of it.
+        options = shipped()
+        self.assertIn("# CONFIG_DEBUG_FS is not set", options)
+        self.assertIn("CONFIG_FTRACE=y", options)
+
+    def test_nfr1_nfr5_the_shipped_kernel_has_none_of_the_checks_of_a_debugging_one(self):
+        # Each costs memory or time all the while, for whoever looks for a fault in the kernel.
+        options = shipped()
+        for option in ["KASAN", "KFENCE", "DEBUG_VM", "PAGE_OWNER", "DEBUG_LIST", "PROVE_LOCKING", "LOCKDEP",
+                       "MEM_ALLOC_PROFILING", "SLUB_DEBUG_ON", "DEBUG_PAGEALLOC_ENABLE_DEFAULT"]:
+            self.assertNotIn(f"CONFIG_{option}=y", options)
+
+    def test_nfr1_the_kernel_keeps_nothing_for_nodes_of_memory_it_does_not_have(self):
+        # Its memory is one range of the host's addresses. An architecture that could have more
+        # nodes would keep lists for each of them in every slab cache.
+        self.assertNotRegex((HOSTED_ARCH / "Kconfig").read_text(), r"(?m)^\s*(config|select) \w*NUMA\b")
+
+    def test_nfr1_a_disk_the_guest_may_not_write_is_read_only_to_the_kernel_and_to_the_host(self):
+        # The system's disk and the add-ons' are files the user's other programs may hold too. A
+        # write fails in the guest, and the host's file is not even opened to be written.
+        disk = (HOSTED_ARCH / "fs" / "disk.c").read_text(encoding="utf-8").replace("\r\n", "\n")
+        self.assertIn("writable ? HOSTED_READ | HOSTED_WRITE | HOSTED_DIRECT : HOSTED_READ,", disk)
+        self.assertLess(disk.index("set_disk_ro(gendisk, !writable);"), disk.index("device_add_disk("))
+        self.assertIn('__setup("hosted_disk_writable=", writable_ask);', disk)
+
+    def test_fr27_the_kernel_uses_4k_pages_on_every_processor(self):
+        # Android's programs and apps for arm64 are built for them as those for x86_64 are. No
+        # other size is offered, so none can be chosen.
+        sizes = re.findall(r"(?m)^\s*select (HAVE_PAGE_SIZE_\w+)(.*)$", (HOSTED_ARCH / "Kconfig").read_text())
+        self.assertEqual(sizes, [("HAVE_PAGE_SIZE_4KB", "")])
+
+    def test_fr27_a_build_fails_when_the_kernel_did_not_keep_an_option(self):
+        # An option whose needs are not met is dropped without a word. build.sh looks for each line
+        # of a fragment in the configuration it made, after each fragment it adds.
+        build = (HOSTED_ARCH.parents[1] / "build.sh").read_text().replace("\r\n", "\n")
+        check = build[build.index("check_kept() {"):build.index("\n}\n", build.index("check_kept() {"))]
+        self.assertIn('grep -qxF "$option" "$out/.config" && continue', check)
+        self.assertIn("|| exit 1", check)
+        for fragment in ["$here/arch/hosted/configs/hosted.config",
+                         "$here/$DSX_KERNEL_HOST/$DSX_KERNEL_HOST.config", "$DSX_KERNEL_CONFIG"]:
+            self.assertIn(f'check_kept "{fragment}"', build)
+
+    def test_pr7_the_kernel_says_a_grant_is_held_before_it_reads_its_key_again(self):
+        # The renderer takes a grant back by its key and then reads the release slot. The kernel
+        # writes the slot and then reads the key, with a full barrier between them, so one of the
+        # two sees the other however they meet. Which program gets what is tested in a running
+        # kernel (net/graphics_memory_test.c); no test can have the two meet at will.
+        memory = (HOSTED_ARCH / "net" / "graphics_memory.c").read_text().replace("\r\n", "\n")
+
+        def body(start, end):
+            return memory[memory.index(start):memory.index(end)]
+
+        def in_order(text, *parts):
+            at = 0
+            for part in parts:
+                self.assertIn(part, text[at:])
+                at = text.index(part, at) + len(part)
+
+        in_order(body("static long gfx_bind(", "static long gfx_release_grant("),
+                 "| DSA_SLOT_BOUND);", "smp_mb();", "gfx_load(entry + DSA_GRANT_KEY_AT) != grant.key")
+        # A program's pages go before the renderer hears that it may have them back.
+        in_order(body("static void gfx_let_go(", "static u64 gfx_find("),
+                 "unmap_mapping_range(", "| DSA_SLOT_RELEASED);", "smp_mb();",
+                 "gfx_load(entry + DSA_GRANT_KEY_AT)", "schedule_work(&gfx_note_work);")
+        # A child has none of its parent's memory, and nothing looks again after a time.
+        self.assertIn("VM_DONTCOPY", body("static int gfx_mmap(", "static int gfx_open("))
+        for absent in ["msleep", "schedule_delayed_work", "mod_timer", "wait_event_timeout"]:
+            self.assertNotIn(absent, memory)
+        # What the kernel says to the renderer is what the renderer listens for.
+        header = (HOSTED_ARCH.parents[3] / "hal" / "graphics" / "include" / "dsx_graphics_memory.h").read_text()
+        for said, heard in [("DSA_GFX_NOTE_HELLO\t101", "kReleaseNotesHello = 101;"),
+                            ("DSA_GFX_NOTE_RELEASED\t0x31525344", "kReleasedNote = 0x31525344;")]:
+            self.assertIn(said, memory)
+            self.assertIn(heard, header)
 
 
 if __name__ == "__main__":

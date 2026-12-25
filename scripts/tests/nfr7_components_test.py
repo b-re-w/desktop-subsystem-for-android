@@ -47,6 +47,44 @@ source = "https://github.com/lepoco/wpfui"
 """
 
 
+def crates(**licences):
+    """Cargo.lock's list and cargo metadata's answer for made-up crates of these licences."""
+    return ([(name, "1.0.0") for name in licences],
+            {"packages": [{"name": name, "version": "1.0.0", "license": licence}
+                          for name, licence in licences.items()]})
+
+
+class CrateRule(unittest.TestCase):
+    """Cargo.lock lists the crates of every host, so the rule is one for all of them."""
+
+    def test_nfr7_crates_with_an_allowed_licence_ship(self):
+        locked, metadata = crates(one="MIT", either="MIT OR GPL-2.0-only", old="MIT/Apache-2.0",
+                                  both="(MIT OR GPL-3.0-only) AND BSD-3-Clause")
+        self.assertEqual(gl.crate_problems(locked, metadata, set(POLICY["allow"])), [])
+
+    def test_nfr7_a_crate_under_the_gpl_lgpl_or_agpl_is_refused(self):
+        for licence in ["GPL-2.0-only", "LGPL-2.1-or-later", "AGPL-3.0-only", "MIT AND GPL-3.0-or-later",
+                        "GPL-2.0-only WITH Classpath-exception-2.0"]:
+            locked, metadata = crates(thing=licence, fine="MIT")
+            problems = gl.crate_problems(locked, metadata, set(POLICY["allow"]))
+            self.assertEqual(len(problems), 1, licence)
+            self.assertIn(f"thing 1.0.0 has license '{licence}'", problems[0])
+
+    def test_nfr7_a_crate_that_names_no_licence_is_refused(self):
+        for licence in [None, ""]:
+            locked, metadata = crates(mystery=licence)
+            self.assertIn("mystery 1.0.0", gl.crate_problems(locked, metadata, set(POLICY["allow"]))[0])
+
+    def test_nfr7_a_crate_of_the_lock_that_cargo_does_not_describe_is_refused(self):
+        locked, _ = crates(gone="MIT")
+        self.assertIn("gone 1.0.0", gl.crate_problems(locked, {"packages": []}, set(POLICY["allow"]))[0])
+
+    def test_nfr7_the_projects_own_policy_allows_no_copyleft_for_a_crate(self):
+        allowed = gl.load_deny_allow_list(REPO / "subsystems/dsa")
+        self.assertIn("MIT", allowed)
+        self.assertEqual([licence for licence in allowed if "GPL" in licence], [])
+
+
 class ComponentRule(unittest.TestCase):
     def test_nfr7_permissive_licence_is_allowed(self):
         self.assertEqual(gl.component_problems(component(), POLICY), [])

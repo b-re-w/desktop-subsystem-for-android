@@ -161,5 +161,13 @@ refused "the kernel of another processor" "vmlinux of $(basename "$deb") is not 
 restore
 install -m 0755 "$loading" "$bin/dsa-process"
 refused "a dsa-process that loads libraries" "loads the computer's libraries"
+# nfr7_a_program_that_links_a_library_the_package_does_not_name_is_refused
+# Such a library would have to be shipped, under its own licence, or be missing on the user's computer.
+restore
+foreign="$(readlink -f "$(type -P bash)")"
+library="$(LC_ALL=C readelf -dW "$foreign" | sed -n 's/.*(NEEDED).*\[\(.*\)\]$/\1/p' | grep -v '^libc\.so' | head -n 1)"
+[[ -n "$library" ]] || fail "$foreign, the stand-in for such a program, links no library"
+install -m 0755 "$foreign" "$bin/dsa-kernel"
+refused "a program that links $library" "dsa-kernel of $(basename "$deb") links $library, which the package does not ask for"
 
 echo "fr48 Linux package's kernel: ok"
