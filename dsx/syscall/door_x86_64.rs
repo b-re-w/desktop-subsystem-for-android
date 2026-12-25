@@ -88,6 +88,14 @@ const BASE: u64 = RING0_BASE + ENTRY_PAGE + AT;
 
 core::arch::global_asm!(
     ".section .rdata,\"dr\"",
+    // The compiler may put what names them in another object file than this.
+    ".globl dsx_door_begin",
+    ".globl dsx_door_leave",
+    ".globl dsx_door_last",
+    ".globl dsx_door_left",
+    ".globl dsx_door_out",
+    ".globl dsx_door_gone",
+    ".globl dsx_door_end",
     ".balign 16",
     "dsx_door_begin:",
     // The processor changed neither the stack nor GS, and no page of the kernel's is there yet.
