@@ -458,7 +458,9 @@ fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, S
     if let Err(error) = std::thread::Builder::new()
         .name("dsa-guest-power".into())
         .spawn(move || {
-            dsa_host_core::power_hints::follow(hints, &user_name, |wanted| orders.perform(wanted))
+            dsa_host_core::power_hints::follow(hints, &user_name, |wanted| {
+                orders.work(wanted.into())
+            })
         })
     {
         eprintln!("{name}: power: cannot follow Android's power hints: {error}");

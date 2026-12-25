@@ -187,7 +187,8 @@
  * it removes leaves its host's file, empty, for the next file of the number. It writes a page far
  * past the end of a new file, and what is before it takes no room of the host's disk, as whoever
  * started the kernel sees in the host's folder. The ext4 is mounted
- * with `discard`, as Android's is: a block of the disk that held a file reads as zeros once the
+ * as Android's is, so that the mount starts no thread that reads the bitmaps of all its groups, which
+ * would stay in memory. With `discard`: a block of the disk that held a file reads as zeros once the
  * file is removed, as the host has its room again. tests/disk.sh makes the disk; a kernel that was
  * given none passes over the check. That disk is as a crash leaves it while its ext4 grew: the ext4
  * has the room of all of its groups, also of those that only its journal had.
@@ -3579,6 +3580,10 @@ probed_fault_after:
 	syscall
 	testq	%rax, %rax
 	jnz	data_failed
+	DATA_STEP
+	call	lazy_threads
+	testq	%rax, %rax
+	jnz	data_failed
 	/* It has more free than the one group had that it began with. */
 	movl	$137, %eax		/* statfs */
 	leaq	meta_root(%rip), %rdi
@@ -4268,6 +4273,24 @@ probed_fault_after:
 	leaq	freed_line(%rip), %rsi
 	movl	$(freed_line_end - freed_line), %edx
 	DATA_STEP
+	syscall
+	/* How much the kernel has of groups of the disk that nobody used. */
+	DATA_STEP
+	call	disk_rest_pages
+	testq	%rax, %rax
+	js	data_failed
+	leaq	failure_room(%rip), %rdi
+	leaq	rest_line(%rip), %rsi
+	movl	$(rest_line_end - rest_line), %ecx
+	rep movsb
+	call	hex
+	movb	$'\n', (%rdi)
+	incq	%rdi
+	leaq	failure_room(%rip), %rsi
+	movq	%rdi, %rdx
+	subq	%rsi, %rdx
+	movl	$1, %eax		/* write */
+	movl	$1, %edi
 	syscall
 	/*
 	 * A file is cut, and has fs-verity keep a tree of it at once: the tree goes where the part was
@@ -12009,8 +12032,16 @@ cached_pages:
 	movq	in_cache(%rip), %rax
 1:	ret
 
-/* How many pages of the first DISK_FIRST bytes of the data's disk are there, the same way. */
+/* How many pages of the data's disk after its first DISK_FIRST bytes are there, the same way. */
+disk_rest_pages:
+	movl	$DISK_FIRST, %r8d
+	xorl	%r9d, %r9d
+	jmp	1f
+/* And of those first bytes. */
 disk_pages:
+	xorl	%r8d, %r8d
+	movl	$DISK_FIRST, %r9d
+1:
 	movl	$2, %eax		/* open */
 	leaq	meta_path(%rip), %rdi
 	xorl	%esi, %esi
@@ -12019,15 +12050,97 @@ disk_pages:
 	testq	%rax, %rax
 	js	1f
 	movq	%rax, %rdi
-	movl	$DISK_FIRST, %eax
-	movq	%rax, whole_file + 8(%rip)
+	movq	%r8, whole_file(%rip)
+	movq	%r9, whole_file + 8(%rip)
 	call	cached_pages
+	movq	$0, whole_file(%rip)
 	movq	$0, whole_file + 8(%rip)
 	pushq	%rax
 	movl	$3, %eax		/* close, of the file still in rdi */
 	syscall
 	popq	%rax
 1:	ret
+
+/* Whether a thread of the kernel's has the name in lazy_name: 1 or 0 in rax, or an error. */
+lazy_threads:
+	pushq	%r12
+	pushq	%r13
+	pushq	%r14
+	pushq	%r15
+	movl	$2, %eax		/* open */
+	leaq	proc_folder(%rip), %rdi
+	movl	$O_DIRECTORY, %esi
+	xorl	%edx, %edx
+	syscall
+	testq	%rax, %rax
+	js	7f
+	movq	%rax, %r12
+1:	movl	$217, %eax		/* getdents64 */
+	movq	%r12, %rdi
+	leaq	text(%rip), %rsi
+	movl	$TEXT_SIZE, %edx
+	syscall
+	testq	%rax, %rax
+	jle	6f
+	leaq	text(%rip), %r13
+	leaq	(%r13,%rax), %r14
+2:	cmpq	%r14, %r13
+	jae	1b
+	movq	%r13, %r15
+	movzwl	16(%r13), %eax		/* d_reclen */
+	addq	%rax, %r13
+	cmpb	$'0', 19(%r15)		/* d_name */
+	jb	2b
+	cmpb	$'9', 19(%r15)
+	ja	2b
+	leaq	host_path(%rip), %rdi
+	leaq	proc_folder(%rip), %rsi
+	movl	$6, %ecx
+	rep movsb
+	leaq	19(%r15), %rsi
+3:	lodsb
+	testb	%al, %al
+	jz	4f
+	stosb
+	jmp	3b
+4:	leaq	comm_file(%rip), %rsi
+	movl	$6, %ecx
+	rep movsb
+	movl	$2, %eax		/* open */
+	leaq	host_path(%rip), %rdi
+	xorl	%esi, %esi
+	xorl	%edx, %edx
+	syscall
+	testq	%rax, %rax
+	js	2b			/* it ended meanwhile */
+	movq	%rax, %r15
+	xorl	%eax, %eax		/* read */
+	movq	%r15, %rdi
+	leaq	hex_room(%rip), %rsi
+	movl	$12, %edx
+	syscall
+	movq	%rax, %r8
+	movl	$3, %eax		/* close */
+	movq	%r15, %rdi
+	syscall
+	cmpq	$12, %r8
+	jne	2b
+	leaq	hex_room(%rip), %rsi
+	leaq	lazy_name(%rip), %rdi
+	movl	$12, %ecx
+	repe cmpsb
+	jne	2b
+	movl	$1, %eax
+6:	movq	%rax, %r13
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	syscall
+	movq	%r13, %rax
+7:	popq	%r15
+	popq	%r14
+	popq	%r13
+	popq	%r12
+	ret
 
 /*
  * How many pages the kernel has free or in the cache of files and disks, in rax; negative when it
@@ -12586,7 +12699,7 @@ meta_path:
 meta_root:
 	.asciz	"/meta_root"
 meta_options:
-	.asciz	"discard"
+	.asciz	"discard,noinit_itable,no_prefetch_block_bitmaps"
 freed_path:
 	.asciz	"/meta_root/freed"
 ext4_name:
@@ -12772,6 +12885,16 @@ counts_first_end:
 counts_then:
 	.ascii	" and then 0x"
 counts_then_end:
+/* The thread by which ext4 reads the bitmaps of all groups after a mount, and clears their inodes. */
+lazy_name:
+	.ascii	"ext4lazyinit"
+proc_folder:
+	.asciz	"/proc/"
+comm_file:
+	.asciz	"/comm"
+rest_line:
+	.ascii	"init: the cache has of the disk past its first groups pages: 0x"
+rest_line_end:
 vmstat_path:
 	.asciz	"/proc/vmstat"
 file_pages_word:

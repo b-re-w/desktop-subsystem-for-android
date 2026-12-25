@@ -539,7 +539,8 @@ call pressure_read(to: text_out, room: u64) -> u64
 call pressure_watch(full: u64, stall: u64, window: u64) -> i64
 call pressure_unwatch(watch: u64)
 /// The watches that fired since the kernel last asked, as many as `capacity` at `watches`. How
-/// many; those left over come with the next call.
+/// many; those left over come with the next call. HOSTED_PRESSURE_SHORT among them is no program's:
+/// the host's memory began to be short, which it says once each time.
 call pressure_news(watches: words_out, capacity: u64) -> u64
 /// The host's GPU render nodes that guest processes may use: the minor number of each, as many
 /// as `capacity` at `minors`. How many there are; none where the host's kernel does not carry

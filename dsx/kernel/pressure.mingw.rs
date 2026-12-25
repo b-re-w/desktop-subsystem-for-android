@@ -12,9 +12,10 @@
 //! One wait of Windows' thread pool is registered at a time, for the low object while memory is
 //! plentiful and for the high one while it is low, from the kernel's start, so the figures are
 //! there before any program asks. A watch is woken by a thread pool timer, set once to the
-//! moment its stall reaches what it asked for, and only while memory is low.
+//! moment its stall reaches what it asked for, and only while memory is low. The kernel's own
+//! ([`super::SHORT`]) needs none: it is told in the callback that memory ran low.
 
-use super::{Figures, Level, Stall};
+use super::{Figures, Level, Stall, SHORT};
 use std::ffi::c_void;
 use std::io;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -308,7 +309,7 @@ unsafe fn next(context: *mut c_void, what: For) {
     // SAFETY: as the caller promises; `Watches` keeps it until this has returned.
     let shared = unsafe { &*(context as *const Shared) };
     let now = Instant::now();
-    let ran = {
+    let (began, ran) = {
         let mut state = shared.state.lock().unwrap_or_else(PoisonError::into_inner);
         if state.wait.is_none() {
             // Unregistered meanwhile, by `Drop`, which waits for this.
@@ -318,17 +319,21 @@ unsafe fn next(context: *mut c_void, what: For) {
             For::Low => (Level::Critical, For::High),
             For::High => (Level::Normal, For::Low),
         };
-        super::tracker().level(level, now);
-        match register(std::ptr::from_ref(shared), &state, following) {
+        let began = super::tracker().level(level, now);
+        let ran = match register(std::ptr::from_ref(shared), &state, following) {
             Ok(wait) => state.wait.replace(wait),
             Err(error) => {
                 eprintln!("the guest is not told of the host's memory any more: {error}");
                 state.wait.take()
             }
-        }
+        };
+        (began, ran)
     };
     if let Some(ran) = ran {
         unregister(ran, false);
+    }
+    if began {
+        (shared.fired)(SHORT);
     }
     crate::start::memory_low(what == For::Low);
     shared.wake(now);

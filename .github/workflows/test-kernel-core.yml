@@ -1729,6 +1729,27 @@ jobs:
             tail -n 24 "$RUNNER_TEMP/tests.txt"
             exit 1
           fi
+          # The pages of files nobody used lately go when the host's memory runs short.
+          if ! grep -a "hosted_shortage: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "the kernel kept files nobody used lately, or dropped others, as the host ran short" >&2
+            grep -a "hosted_shortage" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
+          # A guest that was started to lets go of the files nothing used since it last did.
+          if ! grep -a "hosted_let_go: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "files that nothing uses stayed as nobody looked at the guest, or ones that are used went" >&2
+            grep -a "hosted_let_go" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
+          # Nor does one that was started to lets go of names alone keep those nothing used.
+          if ! grep -a "hosted_let_go_names: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "names that nothing uses stayed as nobody looked at the guest, or others went" >&2
+            grep -a "hosted_let_go_names" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
           # The pages that a journal wrote go with its commit.
           if ! grep -a "hosted_journal: PASSED" "$RUNNER_TEMP/tests.txt"; then
             echo "what a journal wrote stayed in memory, or something else went" >&2

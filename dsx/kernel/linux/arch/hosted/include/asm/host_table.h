@@ -617,7 +617,8 @@ struct hosted_host {
 	void (*pressure_unwatch)(unsigned long watch);
 	/*
 	 * The watches that fired since the kernel last asked, as many as `capacity` at `watches`. How
-	 * many; those left over come with the next call.
+	 * many; those left over come with the next call. HOSTED_PRESSURE_SHORT among them is no program's:
+	 * the host's memory began to be short, which it says once each time.
 	 */
 	unsigned long (*pressure_news)(unsigned long *watches, unsigned long capacity);
 	/*

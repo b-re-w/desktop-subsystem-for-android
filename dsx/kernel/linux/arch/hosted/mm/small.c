@@ -12,7 +12,9 @@
  *   closed, whatever else is still open;
  * - Android lets go of a wake lock, which it does each time the screen goes off;
  * - the host says that nobody looks at the guest any more (HOSTED_IRQ_LET_GO), as it does when it
- *   has the guest's processes let go of what they only keep.
+ *   has the guest's processes let go of what they only keep;
+ * - the host's memory ran short, and the kernel dropped pages of files (shortage.c). This one does not
+ *   wait for the two seconds below.
  *
  * The pass is part of the round of reports that follows, which comes two seconds after memory was
  * freed, so what ends together makes one pass. A block that was told is marked as reporting marks
@@ -57,6 +59,7 @@ static bool wanted;
 static atomic_long_t asked_by_ends = ATOMIC_LONG_INIT(0);
 static atomic_long_t asked_by_rest = ATOMIC_LONG_INIT(0);
 static atomic_long_t asked_by_host = ATOMIC_LONG_INIT(0);
+static atomic_long_t asked_by_shortage = ATOMIC_LONG_INIT(0);
 static struct {
 	unsigned long passes, blocks, pages, looked, last_us, longest_us;
 } done;
@@ -89,10 +92,17 @@ void hosted_small_ended(struct mm_struct *mm)
 		ask(&asked_by_ends);
 }
 
-/* The host says that nobody looks at the guest. With the wake lock of then it makes one pass. */
-void hosted_let_go_interrupt(void)
+/* Nobody looks at the guest any more (let_go.c). With the wake lock of then it makes one pass. */
+void hosted_small_let_go(void)
 {
 	ask(&asked_by_host);
+}
+
+/* The kernel dropped what it could, and the host waits for the memory. */
+void hosted_small_shortage(void)
+{
+	ask(&asked_by_shortage);
+	hosted_report_now();
 }
 
 #ifdef CONFIG_PM_WAKELOCKS
@@ -236,10 +246,11 @@ void hosted_small_test(void)
 static int small_show(struct seq_file *out, void *unused)
 {
 	/* The host is asked once for each block. */
-	seq_printf(out, "passes %lu\nasked_by_ends %lu\nasked_by_rest %lu\nasked_by_host %lu\nblocks %lu\npages %lu\nlooked_at %lu\nlast_us %lu\nlongest_us %lu\nstack_pages %lu\n",
+	seq_printf(out, "passes %lu\nasked_by_ends %lu\nasked_by_rest %lu\nasked_by_host %lu\nasked_by_shortage %lu\nblocks %lu\npages %lu\nlooked_at %lu\nlast_us %lu\nlongest_us %lu\nstack_pages %lu\n",
 		   done.passes, atomic_long_read(&asked_by_ends), atomic_long_read(&asked_by_rest),
-		   atomic_long_read(&asked_by_host), done.blocks, done.pages, done.looked,
-		   done.last_us, done.longest_us, hosted_stacks_given());
+		   atomic_long_read(&asked_by_host), atomic_long_read(&asked_by_shortage),
+		   done.blocks, done.pages, done.looked, done.last_us, done.longest_us,
+		   hosted_stacks_given());
 	return 0;
 }
 

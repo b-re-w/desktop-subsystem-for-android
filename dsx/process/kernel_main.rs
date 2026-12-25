@@ -67,8 +67,9 @@
 //! until it does, all are with `--localhost` and none is without it.
 //!
 //! With `--orders` the input is not the console's: each line of it is an order of whoever started
-//! this program ([`crate::orders`]), to have the guest's programs rest and go on, to have them
-//! work faster or save power, and to have the guest, or the kernel alone, write everything and end.
+//! this program ([`crate::orders`]), to have the guest's programs rest and go on, to have them work
+//! faster or save power, to have the guest let go of what it does not use, to say which app the user
+//! opens, and to have the guest, or the kernel alone, write everything and end.
 //!
 //! The guest's sound, microphone, video codecs, cameras and sensors are this program's own: the
 //! guest reaches them as `audio`, `video`, `camera` and `sensors`, and this program uses the

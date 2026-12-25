@@ -4070,6 +4070,20 @@ class GuestMemoryTests(unittest.TestCase):
         self.assertEqual(sorted(command[5:-1]), sorted(flags))
         self.assertEqual(command[-1], "checkpoint=commit")
 
+    def test_nfr1_a_mount_of_data_reads_nothing_about_groups_nobody_used(self):
+        # A mount of an ext4 otherwise has the kernel read the bitmap of every group and keep three
+        # pages of each. fs_mgr hands ext4 every option it has no name for, on Android 16 and 17
+        # alike, so the mount table is the one place that says it. hosted_data has no such option.
+        fstab = (Path(make_image.__file__).with_name("fstab.dsa")).read_text()
+        option = "no_prefetch_block_bitmaps"
+        for name, table, mounts in (
+                ("the VM's", fstab, "/data"),
+                ("the direct-mapped mode's", make_image.direct_mapped_fstab(fstab), "/data"),
+                ("the kernel process's", make_image.hosted_fstab(fstab), make_image.HOSTED_DATA_LOWER)):
+            with self.subTest(table=name):
+                entries = [line.split() for line in table.splitlines() if line and not line.startswith("#")]
+                self.assertEqual([e[1] for e in entries if option in e[3].split(",")], [mounts])
+
     def test_fr51_data_on_the_kernel_process_is_hosted_data_over_userdatas_ext4(self):
         # The kernel's /data keeps names and attributes in userdata's ext4 and what each file
         # holds in a host file of its own (the user's disk folder's contents), so a file's bytes

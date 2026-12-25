@@ -323,6 +323,13 @@ inside)
       exit 1
     fi
   done
+  # The guest's data was as large as the host's disk when it was mounted here: more than a thousand
+  # groups, which would be three pages each if the mount had the kernel read about all of them.
+  rest=$(sed -n 's/.*the cache has of the disk past its first groups pages: 0x\([0-9a-f]*\).*/\1/p' "$said" | head -n 1)
+  if [ -z "$rest" ] || [ "$((0x$rest))" -gt 512 ]; then
+    echo "the kernel has pages of groups of the disk that nobody used: ${rest:+0x}${rest:-no number}" >&2
+    exit 1
+  fi
   ;;
 *)
   echo "usage: first-program.sh first|again|left|inside <output> [shared folder], or cut|torn <kernel out> <shared folder>" >&2

@@ -13,7 +13,7 @@
 //! they asked for, by a dispatch timer that is set once for that moment, and only while the
 //! pressure is not normal.
 
-use super::{Figures, Level, Stall, Tracker};
+use super::{Figures, Level, Stall, Tracker, SHORT};
 use std::ffi::c_void;
 use std::io;
 use std::time::Instant;
@@ -269,8 +269,12 @@ extern "C" fn pressure_changed(context: *mut c_void) {
     let data = unsafe { dispatch_source_get_data(shared.pressure) };
     crate::start::memory_low(level_of(data) != Level::Normal);
     shared.wake(now, |tracker| {
-        tracker.level(level_of(data), now);
-        tracker.met(None, now)
+        let began = tracker.level(level_of(data), now);
+        let mut due = tracker.met(None, now);
+        if began {
+            due.insert(0, SHORT);
+        }
+        due
     });
 }
 

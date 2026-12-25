@@ -194,7 +194,8 @@
  * it removes leaves its host's file, empty, for the next file of the number. It writes a page far
  * past the end of a new file, and what is before it takes no room of the host's disk, as whoever
  * started the kernel sees in the host's folder. The ext4 is mounted
- * with `discard`, as Android's is: a block of the disk that held a file reads as zeros once the
+ * as Android's is, so that the mount starts no thread that reads the bitmaps of all its groups, which
+ * would stay in memory. With `discard`: a block of the disk that held a file reads as zeros once the
  * file is removed, as the host has its room again. tests/disk.sh makes the disk; a kernel that was
  * given none passes over the check. That disk is as a crash leaves it while its ext4 grew: the ext4
  * has the room of all of its groups, also of those that only its journal had.
@@ -6914,6 +6915,9 @@ checks_38:
 	DATA_STEP
 	call_kernel mount
 	cbnz	x0, data_failed
+	DATA_STEP
+	bl	lazy_threads
+	cbnz	x0, data_failed
 	/* It has more free than the one group had that it began with. */
 	addr	x0, meta_root
 	addr	x1, text
@@ -7548,6 +7552,24 @@ checks_38:
 	addr	x1, freed_line
 	ldr	x2, =(freed_line_end - freed_line)
 	DATA_STEP
+	call_kernel write
+	/* How much the kernel has of groups of the disk that nobody used. */
+	DATA_STEP
+	bl	disk_rest_pages
+	cmp	x0, #0
+	b.lt	data_failed
+	mov	x23, x0
+	addr	x7, failure_room
+	addr	x1, rest_line
+	ldr	x2, =(rest_line_end - rest_line)
+	bl	copy
+	mov	x0, x23
+	bl	hex
+	mov	w9, #'\n'
+	strb	w9, [x7], #1
+	addr	x1, failure_room
+	sub	x2, x7, x1
+	mov	x0, #1
 	call_kernel write
 	/*
 	 * A file is cut, and has fs-verity keep a tree of it at once: the tree goes where the part was
@@ -8274,9 +8296,16 @@ cached_pages:
 	ldr_at	x0, in_cache
 1:	ret
 
-/* How many pages of the first DISK_FIRST bytes of the data's disk are there, the same way. */
+/* How many pages of the data's disk after its first DISK_FIRST bytes are there, the same way. */
+disk_rest_pages:
+	mov	x4, #DISK_FIRST
+	mov	x5, #0
+	b	1f
+/* And of those first bytes. */
 disk_pages:
-	stp	x29, x30, [sp, #-16]!
+	mov	x4, #0
+	mov	x5, #DISK_FIRST
+1:	stp	x29, x30, [sp, #-16]!
 	mov	x0, #AT_FDCWD
 	addr	x1, meta_path
 	mov	x2, #0
@@ -8284,18 +8313,93 @@ disk_pages:
 	call_kernel openat
 	tbnz	x0, #63, 1f
 	str	x0, [sp, #-16]!
-	mov	x9, #DISK_FIRST
 	addr	x10, whole_file
-	str	x9, [x10, #8]
+	stp	x4, x5, [x10]
 	bl	cached_pages
 	addr	x10, whole_file
-	str	xzr, [x10, #8]
+	stp	xzr, xzr, [x10]
 	ldr	x9, [sp]
 	str	x0, [sp]
 	mov	x0, x9
 	call_kernel close
 	ldr	x0, [sp], #16
 1:	ldp	x29, x30, [sp], #16
+	ret
+
+/* Whether a thread of the kernel's has the name in lazy_name: 1 or 0 in x0, or an error. */
+lazy_threads:
+	stp	x29, x30, [sp, #-48]!
+	stp	x20, x21, [sp, #16]
+	stp	x22, x23, [sp, #32]
+	mov	x0, #AT_FDCWD
+	addr	x1, proc_folder
+	mov	x2, #O_DIRECTORY
+	mov	x3, #0
+	call_kernel openat
+	tbnz	x0, #63, 7f
+	mov	x20, x0
+1:	mov	x0, x20
+	addr	x1, text
+	mov	x2, #TEXT_SIZE
+	call_kernel getdents64
+	cmp	x0, #0
+	b.le	6f
+	addr	x21, text
+	add	x22, x21, x0
+2:	cmp	x21, x22
+	b.hs	1b
+	mov	x23, x21
+	ldrh	w9, [x21, #16]		/* d_reclen */
+	add	x21, x21, x9
+	ldrb	w9, [x23, #19]		/* d_name */
+	sub	w9, w9, #'0'
+	cmp	w9, #9
+	b.hi	2b
+	addr	x7, host_path
+	addr	x1, proc_folder
+	mov	x2, #6
+	bl	copy
+	add	x1, x23, #19
+3:	ldrb	w9, [x1], #1
+	cbz	w9, 4f
+	strb	w9, [x7], #1
+	b	3b
+4:	addr	x1, comm_file
+	mov	x2, #6
+	bl	copy
+	mov	x0, #AT_FDCWD
+	addr	x1, host_path
+	mov	x2, #0
+	mov	x3, #0
+	call_kernel openat
+	tbnz	x0, #63, 2b		/* it ended meanwhile */
+	mov	x23, x0
+	addr	x1, hex_room
+	mov	x2, #12
+	call_kernel read
+	mov	x5, x0
+	mov	x0, x23
+	call_kernel close
+	cmp	x5, #12
+	b.ne	2b
+	addr	x1, hex_room
+	addr	x2, lazy_name
+	ldr	x9, [x1]
+	ldr	x10, [x2]
+	cmp	x9, x10
+	b.ne	2b
+	ldr	w9, [x1, #8]
+	ldr	w10, [x2, #8]
+	cmp	w9, w10
+	b.ne	2b
+	mov	x0, #1
+6:	mov	x21, x0
+	mov	x0, x20
+	call_kernel close
+	mov	x0, x21
+7:	ldp	x20, x21, [sp, #16]
+	ldp	x22, x23, [sp, #32]
+	ldp	x29, x30, [sp], #48
 	ret
 
 /*
@@ -12793,7 +12897,7 @@ meta_path:
 meta_root:
 	.asciz	"/meta_root"
 meta_options:
-	.asciz	"discard"
+	.asciz	"discard,noinit_itable,no_prefetch_block_bitmaps"
 freed_path:
 	.asciz	"/meta_root/freed"
 ext4_name:
@@ -12926,6 +13030,16 @@ fault_called_end:
 data_failure:
 	.ascii	"init: /data failed at line 0x"
 data_failure_end:
+/* The thread by which ext4 reads the bitmaps of all groups after a mount, and clears their inodes. */
+lazy_name:
+	.ascii	"ext4lazyinit"
+proc_folder:
+	.asciz	"/proc/"
+comm_file:
+	.asciz	"/comm"
+rest_line:
+	.ascii	"init: the cache has of the disk past its first groups pages: 0x"
+rest_line_end:
 vmstat_path:
 	.asciz	"/proc/vmstat"
 file_pages_word:
