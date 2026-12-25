@@ -239,6 +239,56 @@ class DefaultAppsTests(unittest.TestCase):
         for option in ("repository.max.tentatives", "network.retry.max.attempts"):
             self.assertIn(f"-Dorg.gradle.internal.{option}=8", asked[0])
 
+    def fetched(self, app, files):
+        """Fetches `app` from an upstream that holds `files`, with no network: git is answered here."""
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        src = Path(folder.name) / "app"
+        cloned = []
+
+        def checkout(name, url, commit, target):
+            cloned.append((url, commit, target.relative_to(src).as_posix()))
+            if target == src:
+                for file, text in files.items():
+                    (src / file).parent.mkdir(parents=True, exist_ok=True)
+                    (src / file).write_text(text)
+
+        with mock.patch.object(apps, "checkout", checkout), \
+                mock.patch.object(apps, "apply_patches", lambda app, src: None):
+            apps.fetch(app, src)
+        return cloned
+
+    def test_fr42_an_app_that_leaves_a_plugins_version_open_is_not_built(self):
+        for file, text in (
+                ("build.gradle.kts", 'id("org.lineageos.generatebp") version "+" apply false\n'),
+                ("gradle/libs.versions.toml", 'generateBp = "+"\n'),
+                ("app/build.gradle", "id 'com.example.plugin' version '1.+'\n"),
+                ("build.gradle", "classpath 'com.example:plugin:latest.release'\n"),
+                ("settings.gradle.kts", 'id("com.example.plugin") version "[1.0,2.0)"\n')):
+            with self.subTest(file=file), self.assertRaises(apps.AppsError) as refused:
+                self.fetched("music", {file: "\n" + text})
+            self.assertIn(f"{file}:2: {text.strip()}", str(refused.exception))
+
+    def test_fr42_an_app_that_names_each_version_is_built(self):
+        self.fetched("music", {
+            "build.gradle.kts": 'id("org.lineageos.generatebp") version "1.31" apply false\n'
+                                'val name = "a" + "b"\nlistOf("x, y", "(a)")\n',
+            "gradle/libs.versions.toml": 'generateBp = "1.31"\nmaterial = "1.14.0-alpha09"\n',
+            # The plugin's checkout holds its own sources too, which are never built.
+            ".dsa/gradle-generatebp/build.gradle.kts": 'id("com.example.plugin") version "+"\n'})
+
+    def test_fr42_the_generatebp_plugin_comes_from_a_pinned_checkout_at_a_pinned_version(self):
+        users = {app["name"]: app["gradle_plugins"] for app in self.manifest["apps"] if "gradle_plugins" in app}
+        self.assertEqual({"gallery", "camera", "music", "calculator", "recorder"}, set(users))
+        for name, (plugin,) in users.items():
+            with self.subTest(app=name):
+                self.assertRegex(plugin["commit"], SHA)
+                self.assertIn((plugin["url"], plugin["commit"], plugin["folder"]), self.fetched(name, {}))
+                text = "".join(p.read_text() for p in apps.patches(name))
+                self.assertIn(f'+        maven("./{plugin["folder"]}/.m2")', text)
+                self.assertRegex(text, r'(?m)^-.*raw\.githubusercontent\.com/lineage-next/gradle-generatebp/')
+                self.assertRegex(text, r'(?m)^\+.*(generatebp"\) version|generateBp =) "\d+\.\d+"')
+
     def test_fr42_each_app_has_its_own_place_in_the_image(self):
         places = [a["image"] for a in self.manifest["apps"]]
         self.assertEqual(len(places), len(set(places)))

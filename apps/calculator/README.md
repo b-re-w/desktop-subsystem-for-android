@@ -10,3 +10,6 @@ buttons, sheets and dialogs take the same corners as the other apps.
 
 The calculator has no list and no title area (its top is the display of the expression), so
 the card and the large title rules do not apply to it.
+
+`patches/0002-pin-the-generatebp-plugin.patch` asks for version 1.31 of upstream's
+`generatebp` Gradle plugin instead of any version, from the checkout `apps.py` makes of it.
