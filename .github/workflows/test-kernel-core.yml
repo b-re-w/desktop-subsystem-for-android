@@ -1764,6 +1764,13 @@ jobs:
             tail -n 24 "$RUNNER_TEMP/tests.txt"
             exit 1
           fi
+          # The kernel's code inside a program uses the program's memory only there, and closes it.
+          if ! grep -a "hosted_direct: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "a program's memory is used where it is not, or stays open" >&2
+            grep -a "hosted_direct" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
           # Pages that mremap moved come back to their process together.
           if ! grep -a "hosted_move: PASSED" "$RUNNER_TEMP/tests.txt"; then
             echo "each page that was moved comes back with a fault of its own" >&2
