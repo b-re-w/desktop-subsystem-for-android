@@ -61,6 +61,20 @@ void __init hosted_inside_begins(const struct hosted_host *host)
 	if (!host->inside)
 		return;
 	table = *host;
+	/*
+	 * The host may keep the holder of a lock from running once that is a program's thread, and whoever
+	 * waits for the lock would spin until it runs again. No thread enters then, and each call leaves its
+	 * compartment.
+	 */
+	if (IS_ENABLED(CONFIG_SMP) && !IS_ENABLED(CONFIG_HOSTED_LOCK_WAIT)) {
+		static const char spins[] =
+			"hosted: this kernel's locks spin, so its code stays out of the compartments (CONFIG_HOSTED_LOCK_WAIT)\n";
+
+		host->print(spins, sizeof(spins) - 1);
+		table.inside = 0;
+		hosted_host = &table;
+		return;
+	}
 	outside = (const unsigned long *)host;
 	hosted_host = &table;
 	asm("cpuid" : "+a" (a), "=b" (b), "+c" (c), "=d" (d));
