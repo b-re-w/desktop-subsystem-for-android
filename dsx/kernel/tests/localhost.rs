@@ -9,6 +9,7 @@ use dsx_kernel::listens::{AtLocalhost, Listening, Program, Told};
 use dsx_kernel::localhost::{Every, Localhost, Nothing, Owner, Rule, Rules};
 use std::io::Read;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
+use std::ops::Range;
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -78,10 +79,18 @@ fn own_address() -> IpAddr {
     from.local_addr().unwrap().ip()
 }
 
-/// A port that nobody has.
+/// A port that nobody has, for connections or for datagrams, and that no other test of this program
+/// is given: they run beside each other. The host gives the ones it chooses itself, for sockets that
+/// ask for any, from 32768 on, so none of those gets this one meanwhile.
 fn free() -> u16 {
-    let listener = TcpListener::bind((EVERY_IPV4, 0)).unwrap();
-    listener.local_addr().unwrap().port()
+    static PORTS: Mutex<Range<u16>> = Mutex::new(20011..32768);
+    let nobody_has = |port: &u16| {
+        [EVERY_IPV4, IPV4, EVERY, IPV6].into_iter().all(|ip| {
+            TcpListener::bind((ip, *port)).is_ok() && UdpSocket::bind((ip, *port)).is_ok()
+        })
+    };
+    let port = PORTS.lock().unwrap().find(nobody_has);
+    port.expect("nobody has one of the ports")
 }
 
 /// The user's rule: the port of the host's for each of the guest's users.
