@@ -11,6 +11,7 @@ use dsx_kernel::spaces::{
     Left, Registers, SocketKind, Spaces, State, Told, Waited, FLAGS, IP, REGISTERS,
 };
 use dsx_memory::{Access, Pool, PAGE, VIEW};
+use dsx_process::ahead::Mode;
 use dsx_process::guests::{Guests, KernelMemory};
 use dsx_syscall::Compartment;
 use std::sync::atomic::AtomicU64;
@@ -1209,4 +1210,80 @@ fn nfr1_a_process_that_waits_gives_back_its_own_page_that_was_freed() {
         "the process keeps the page"
     );
     guest.guests.close(space, false);
+}
+
+/// Runs `count` programs one after another, each a process of its own that a program in the space
+/// `maker` makes and that ends with its first call, and gives how long each took from the kernel's
+/// beginning of it until its first instruction had run.
+fn short_programs(guests: &Guests, pool: &Pool, maker: u64, count: usize) -> Vec<Duration> {
+    // syscall
+    pool.write(CODE, &[0x0F, 0x05]).unwrap();
+    let nothing = AtomicU64::new(0);
+    (0..count)
+        .map(|_| {
+            pool.write(0, &[0; (QUEUE_PAGES * PAGE) as usize]).unwrap();
+            let began = Instant::now();
+            let space = guests.open(0, QUEUE_PAGES).unwrap();
+            guests.begins(space, maker, None);
+            guests.map(space, CODE_AT, 1, CODE, Access::READ_EXECUTE);
+            let thread = guests.thread_open(space).unwrap();
+            let mut registers: Registers = [0; REGISTERS];
+            registers[IP] = CODE_AT;
+            registers[FLAGS] = 0x202;
+            let left = guests.run(1, thread, &mut registers, true, &nothing);
+            let took = began.elapsed();
+            assert!(matches!(left, Left::Syscall), "{left:?}");
+            guests.thread_close(thread);
+            guests.close(space, false);
+            // The queue's pages are the next one's once the host has ended the process.
+            while guests.leaving() {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            took
+        })
+        .collect()
+}
+
+#[test]
+fn x_fr23_a_process_made_ahead_runs_the_program_it_is_told_of() {
+    if !Compartment::available() {
+        eprintln!("skipped: this computer's hypervisor is off");
+        return;
+    }
+    let pool = Arc::new(Pool::create(16 * PAGE).unwrap());
+    pool.commit(0, 4 * PAGE).unwrap();
+    let guests = Guests::new(HOST.into());
+    guests.begin(&pool);
+    short_programs(&guests, &pool, u64::MAX, 4);
+    let counts = guests.made_ahead();
+    assert_eq!((counts.used, counts.begun), (2, 2), "{counts:?}");
+    guests.rests();
+    assert_eq!(guests.made_ahead().wrong, 1);
+}
+
+/// How long 50 short programs in a row take to start, with their processes made ahead and without. It
+/// only prints: a computer that does something else meanwhile takes longer.
+#[test]
+fn x_fr23_the_time_of_fifty_short_programs_in_a_row_is_said() {
+    if !Compartment::available() {
+        eprintln!("skipped: this computer's hypervisor is off");
+        return;
+    }
+    for mode in [Mode::Off, Mode::Begun, Mode::All] {
+        let pool = Arc::new(Pool::create(16 * PAGE).unwrap());
+        pool.commit(0, 4 * PAGE).unwrap();
+        let guests = Guests::new(HOST.into()).with_ahead(mode);
+        guests.begin(&pool);
+        let mut took = short_programs(&guests, &pool, u64::MAX, 50);
+        let whole: Duration = took.iter().sum();
+        took.sort();
+        eprintln!(
+            "50 short programs in a row, made ahead {mode:?}: {} us in all, median {} us, longest \
+             {} us, {:?}",
+            whole.as_micros(),
+            took[25].as_micros(),
+            took[49].as_micros(),
+            guests.made_ahead()
+        );
+    }
 }

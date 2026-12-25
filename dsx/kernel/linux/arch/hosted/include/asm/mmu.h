@@ -74,6 +74,11 @@ typedef struct {
 	unsigned long vdso;
 	/* What the host was last told the process is (mm/state.c), HOSTED_STATE_FRONT at first. */
 	unsigned long state;
+	/*
+	 * Whether the host has a process ready for the next child of the program's, and is to hear
+	 * when the program waits without one (mm/space.c).
+	 */
+	bool ahead;
 #ifdef CONFIG_HOSTED_PROGRAM_NAMES
 	/* The name the process goes by for the host (kernel/program.c), or NULL. */
 	struct hosted_program_name *name;

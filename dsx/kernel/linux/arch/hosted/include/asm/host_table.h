@@ -1143,6 +1143,19 @@ struct hosted_host {
 	 * error: the process runs from the program every other one runs from.
 	 */
 	unsigned long (*space_program)(unsigned long space, const char *name, unsigned long length);
+	/*
+	 * The process of the new `space` is to have a process of its own on the host, which guest_open asks
+	 * for later. The program of the space `maker` makes it, and it goes by `name`, `length` bytes, none
+	 * for one without a name. The host may start that process from now on, while the kernel does the
+	 * rest. 1 when it also has one for the next that `maker` makes: the kernel calls space_waits then.
+	 */
+	unsigned long (*space_begins)(unsigned long space, unsigned long maker, const char *name, unsigned long length);
+	/*
+	 * The program of the space `maker` waits for something and has no child: the host lets go of what it
+	 * has for the next one, if it still has it. Called with interrupts off, from the scheduler. It waits
+	 * for nothing.
+	 */
+	void (*space_waits)(unsigned long maker);
 };
 
 #endif

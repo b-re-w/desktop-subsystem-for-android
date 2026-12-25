@@ -389,6 +389,140 @@ unsafe extern "system" fn ended(
     unsafe { CloseThreadpoolWait(wait) };
 }
 
+/// The host process of a guest process that was not told yet which one it is. It ends when this goes.
+pub struct Waiting {
+    pool: Arc<Pool>,
+    channel: Arc<Channel>,
+    control: Arc<Channel>,
+    stops: Stops,
+    bell: Bell,
+    tie: Tie,
+    peer: Peer,
+    /// Where its line is written ([`Start`]).
+    input: File,
+    /// Its own handles of what every guest process has, and what else its line says of these.
+    start: Start,
+    watch: Watch,
+    pid: u32,
+    steps: Steps,
+}
+
+impl Waiting {
+    /// Starts one as [`Guest::start_under`] does. With `ahead` it is told so: it makes its compartment
+    /// and waits for whatever comes next, which may take any time.
+    pub fn start(
+        above: Option<&Above>,
+        program: &Path,
+        pool: &Arc<Pool>,
+        asked: &Asked,
+        ahead: bool,
+    ) -> Result<Self> {
+        let mut steps = Steps::new();
+        let channel = Arc::new(Channel::create(Channel::SPIN)?);
+        let control = Arc::new(Channel::create(Channel::SPIN)?);
+        let stops = Stops::create()?;
+        let bell = Bell::new(asked)?;
+        steps.done("channels");
+        // It is tied as it starts: at no moment could it go on alone, and when this fails below it
+        // ends, as it was not told what it is.
+        let tie = Tie::new()?;
+        let above = above.map(|above| &above.0);
+        let (child, mut input) = child::start(program, crate::crash::for_guests(), above, &tie.0)?;
+        steps.done("host process");
+        let platform = Compartment::platform().map_err(std::io::Error::other)?;
+        if ahead {
+            input.write_all(crate::start::ahead_line(&platform).as_bytes())?;
+        }
+        let pid = child.id();
+        let peer = Peer::of(&child)?;
+        let start = Start {
+            pool: 0,
+            pool_len: pool.len(),
+            channel: give(&peer, &channel)?,
+            control: give(&peer, &control)?,
+            stops: {
+                let [marks, asked] = stops.handles();
+                [peer.give(marks)?, peer.give(asked)?]
+            },
+            bell: peer.give(bell.0.event() as usize)?,
+            changes_at: 0,
+            changes_pages: 0,
+            // The addresses take no memory: the process commits a page there when it is its own.
+            own_at: peer.reserve(pool.len())?,
+            barriers: 0,
+            platform,
+        };
+        steps.done("handles");
+        // When the process ends, for whatever reason, no thread of the kernel that waits for
+        // a request of one of its threads must wait for ever.
+        let watch = Watch::start(child, &[&channel, &control], asked)?;
+        steps.done("watch");
+        Ok(Self {
+            pool: pool.clone(),
+            channel,
+            control,
+            stops,
+            bell,
+            tie,
+            peer,
+            input,
+            start,
+            watch,
+            pid,
+            steps,
+        })
+    }
+
+    /// Keeps `held` until the process has ended.
+    pub fn keep(&self, held: Box<dyn Send + Sync>) {
+        self.watch.keep(held)
+    }
+
+    /// The host's number of the process.
+    pub fn host_id(&self) -> u32 {
+        self.pid
+    }
+
+    /// Has the process be the one whose queue of changes is in `changes_pages` committed, zeroed pages
+    /// of the pool from `changes_at`. An error when it is not there any more.
+    pub fn begin(mut self, changes_at: u64, changes_pages: u64) -> Result<Guest> {
+        // One that waited may have ended, and its last handles still take what is written.
+        if locked(self.watch.child()).try_wait()?.is_some() {
+            return Err(std::io::ErrorKind::BrokenPipe.into());
+        }
+        let piece = changes_at - changes_at % VIEW;
+        if changes_at % VIEW + changes_pages * PAGE > VIEW {
+            return Err(std::io::Error::other(
+                "a guest process's queue of changes is not inside one piece of the pool",
+            ));
+        }
+        let (handle, made) = (self.pool)
+            .piece(piece)
+            .ok_or_else(|| std::io::Error::other("the queue's pages are not committed"))?;
+        self.start.pool = self.peer.give(handle)?;
+        (self.start.changes_at, self.start.changes_pages) = (changes_at, changes_pages);
+        (self.input).write_all(self.start.to_line().as_bytes())?;
+        self.steps.done("its line");
+        let mut pieces = Pieces::default();
+        pieces.give(piece, made);
+        Ok(Guest {
+            steps: self.steps.text,
+            channel: self.channel,
+            changes: Changes::new(self.pool, changes_at, changes_pages),
+            peer: Arc::new(self.peer),
+            pid: self.pid,
+            own_at: self.start.own_at,
+            pieces: Mutex::new(pieces),
+            _left: None,
+            _tie: self.tie,
+            control: Controls::new(self.control, self.watch.child().clone()),
+            stops: self.stops,
+            _bell: self.bell,
+            watch: self.watch,
+        })
+    }
+}
+
 impl Guest {
     /// Starts `program`, the host process of a guest process, over `pool`. The process's
     /// queue of changes is in `changes_pages` committed, zeroed pages of the pool from
@@ -421,51 +555,7 @@ impl Guest {
         changes_pages: u64,
         asked: &Asked,
     ) -> Result<Self> {
-        let mut steps = Steps::new();
-        let channel = Arc::new(Channel::create(Channel::SPIN)?);
-        let control = Arc::new(Channel::create(Channel::SPIN)?);
-        let stops = Stops::create()?;
-        let bell = Bell::new(asked)?;
-        steps.done("channels");
-        // It is tied as it starts: at no moment could it go on alone.
-        let tie = Tie::new()?;
-        let above = above.map(|above| &above.0);
-        let (mut child, input) = child::start(program, crate::crash::for_guests(), above, &tie.0)?;
-        steps.done("host process");
-        let pid = child.id();
-        let line = (&*channel, &*control, &stops, &bell);
-        let handed = hand_over(&child, input, pool, line, changes_at, changes_pages);
-        let (peer, own_at, queue_piece) = match handed {
-            Ok(handed) => handed,
-            Err(error) => {
-                // A process that was not told what it is has nothing to run.
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(error);
-            }
-        };
-        // When the process ends, for whatever reason, no thread of the kernel that waits for
-        // a request of one of its threads must wait for ever.
-        steps.done("handles");
-        let watch = Watch::start(child, &[&channel, &control], asked)?;
-        steps.done("watch");
-        let mut pieces = Pieces::default();
-        pieces.give(queue_piece.0, queue_piece.1);
-        Ok(Self {
-            steps: steps.text,
-            channel,
-            changes: Changes::new(pool.clone(), changes_at, changes_pages),
-            peer: Arc::new(peer),
-            pid,
-            own_at,
-            pieces: Mutex::new(pieces),
-            _left: None,
-            _tie: tie,
-            control: Controls::new(control, watch.child().clone()),
-            stops,
-            _bell: bell,
-            watch,
-        })
+        Waiting::start(above, program, pool, asked, false)?.begin(changes_at, changes_pages)
     }
 
     /// The process, counted in `ends` from when the kernel lets go of it until it ended.
@@ -828,45 +918,4 @@ impl crate::guests::Process for Guest {
 fn give(peer: &Peer, channel: &Channel) -> Result<[usize; 3]> {
     let [call, kernel, caller] = channel.handles();
     Ok([peer.give(call)?, peer.give(kernel)?, peer.give(caller)?])
-}
-
-/// Gives the new process its handles and tells it what they are.
-fn hand_over(
-    child: &Child,
-    mut input: File,
-    pool: &Pool,
-    (channel, control, stops, bell): (&Channel, &Channel, &Stops, &Bell),
-    changes_at: u64,
-    changes_pages: u64,
-) -> Result<(Peer, u64, (u64, u64))> {
-    let peer = Peer::of(child)?;
-    // The addresses take no memory: the process commits a page there when it is its own.
-    let own_at = peer.reserve(pool.len())?;
-    let piece = changes_at - changes_at % VIEW;
-    if changes_at % VIEW + changes_pages * PAGE > VIEW {
-        return Err(std::io::Error::other(
-            "a guest process's queue of changes is not inside one piece of the pool",
-        ));
-    }
-    let (handle, made) = pool
-        .piece(piece)
-        .ok_or_else(|| std::io::Error::other("the queue's pages are not committed"))?;
-    let start = Start {
-        pool: peer.give(handle)?,
-        pool_len: pool.len(),
-        channel: give(&peer, channel)?,
-        control: give(&peer, control)?,
-        stops: {
-            let [marks, asked] = stops.handles();
-            [peer.give(marks)?, peer.give(asked)?]
-        },
-        bell: peer.give(bell.0.event() as usize)?,
-        changes_at,
-        changes_pages,
-        own_at,
-        barriers: 0,
-        platform: Compartment::platform().map_err(std::io::Error::other)?,
-    };
-    input.write_all(start.to_line().as_bytes())?;
-    Ok((peer, own_at, (piece, made)))
 }

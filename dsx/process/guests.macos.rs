@@ -25,6 +25,9 @@ impl Host for ThisHost {
     const OWN_UNPLACED: bool = false;
     const OWN_SLOTS: bool = true;
 
+    /// How long a process takes this host was not measured yet. Until it is, none is made ahead.
+    const MAKES_AHEAD: bool = false;
+
     fn start(
         &self,
         pool: &Arc<Pool>,

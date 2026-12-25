@@ -38,6 +38,31 @@ pub struct Start {
     pub platform: Vec<u64>,
 }
 
+/// How the line begins that a process reads before its [`Start`], if it is made before the guest has
+/// anything for it to run.
+const AHEAD: &str = "ahead";
+
+/// That line. The process gets a compartment ready with nothing in it, and then reads the next line,
+/// which is its [`Start`]. `platform` is as [`Start::platform`].
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn ahead_line(platform: &[u64]) -> String {
+    let mut line = AHEAD.to_owned();
+    for word in platform {
+        line.push_str(&format!(" {word}"));
+    }
+    line.push('\n');
+    line
+}
+
+/// The platform in what [`ahead_line`] wrote. `None` when the line is anything else.
+pub(crate) fn from_ahead_line(line: &str) -> Option<Vec<u64>> {
+    let mut words = line.split_ascii_whitespace();
+    if words.next() != Some(AHEAD) {
+        return None;
+    }
+    words.map(|word| word.parse().ok()).collect()
+}
+
 impl Start {
     /// The line that carries this to the new process.
     pub fn to_line(&self) -> String {
@@ -99,7 +124,19 @@ impl Start {
 
 #[cfg(test)]
 mod tests {
-    use super::Start;
+    use super::{ahead_line, from_ahead_line, Start};
+
+    #[test]
+    fn x_fr23_the_line_of_a_process_made_ahead_is_no_start() {
+        for platform in [vec![], vec![0x410F_D4F0, 40]] {
+            let line = ahead_line(&platform);
+            assert_eq!(from_ahead_line(&line), Some(platform));
+            assert_eq!(Start::from_line(&line), None);
+        }
+        for other in ["", "\n", "1 2 3\n", "ahead x\n", "aheads 1\n"] {
+            assert_eq!(from_ahead_line(other), None, "{other:?}");
+        }
+    }
 
     #[test]
     fn fr48_a_start_survives_the_way_through_a_line() {

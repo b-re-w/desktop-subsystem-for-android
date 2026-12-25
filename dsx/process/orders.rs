@@ -29,7 +29,7 @@ pub mod code {
 }
 
 /// One order, and the line that says it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Order {
     /// The guest's programs rest, each where it is, until [`Order::GoOn`].
     Rest,
@@ -39,6 +39,9 @@ pub enum Order {
     LetGo,
     /// The guest works this fast from now on.
     Work(Speed),
+    /// The user opened the app whose processes go by this name, or without one a program that runs
+    /// from every other's: its process is made while the guest hears of it, if none runs.
+    Opens(Option<String>),
     /// The guest shuts itself down, as at the end of the input with `--power-button`, but with the
     /// input there for [`Order::End`].
     PowerOff,
@@ -48,12 +51,14 @@ pub enum Order {
 
 impl Order {
     /// The line, with its end.
-    pub fn line(self) -> String {
+    pub fn line(&self) -> String {
         match self {
             Order::Rest => "rest\n".to_owned(),
             Order::GoOn => "go on\n".to_owned(),
             Order::LetGo => "let go\n".to_owned(),
             Order::Work(speed) => format!("work {}\n", speed.name()),
+            Order::Opens(None) => "opens\n".to_owned(),
+            Order::Opens(Some(name)) => format!("opens {name}\n"),
             Order::PowerOff => "power off\n".to_owned(),
             Order::End => "end\n".to_owned(),
         }
@@ -67,7 +72,12 @@ impl Order {
             "let go" => Some(Order::LetGo),
             "power off" => Some(Order::PowerOff),
             "end" => Some(Order::End),
-            line => Speed::parse(line.strip_prefix("work ")?).map(Order::Work),
+            "opens" => Some(Order::Opens(None)),
+            line => match line.split_once(' ')? {
+                ("work", speed) => Speed::parse(speed).map(Order::Work),
+                ("opens", name) if !name.is_empty() => Some(Order::Opens(Some(name.to_owned()))),
+                _ => None,
+            },
         }
     }
 }
@@ -85,13 +95,16 @@ mod tests {
             Order::Work(Speed::Full),
             Order::Work(Speed::Usual),
             Order::Work(Speed::Frugal),
+            Order::Opens(None),
+            Order::Opens(Some("com.example.app".to_owned())),
             Order::PowerOff,
             Order::End,
         ] {
-            assert_eq!(Order::parse(&order.line()), Some(order));
             assert!(order.line().ends_with('\n'));
+            assert_eq!(Order::parse(&order.line()), Some(order));
         }
         assert_eq!(Order::parse("work hard"), None);
+        assert_eq!(Order::parse("opens "), None);
         assert_eq!(Order::parse(""), None);
     }
 }

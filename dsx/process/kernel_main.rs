@@ -81,6 +81,10 @@
 //! which the guest only reads, such as the one a driver's libraries are in; `--device <path>`
 //! names a node of the host's driver that the kernel serves a device of the guest's from.
 //!
+//! Host processes are made before the guest asks for them where that saves it a wait
+//! ([`crate::ahead`]). The variable `DSX_PROCESS_AHEAD` in this program's environment turns that off,
+//! to measure what it brings: `off` for all of it, `begun` for those that are guesses.
+//!
 //! With `--inside` it starts itself again in the host's container of that name, which lets
 //! the kernel and its guest processes read the folders of this program, of the guest program
 //! and of the image, read and write the folders given with `--folder`, and reach nothing else of
@@ -737,6 +741,7 @@ fn take_orders(guests: &'static crate::guests::Guests) {
                 guests.rest();
             }
             Some(Order::Work(speed)) => guests.work(speed),
+            Some(Order::Opens(name)) => guests.opens(name.as_deref()),
             Some(Order::PowerOff) => dsx_kernel::start::ask_power_off(),
             Some(Order::End) => dsx_kernel::start::ask_end(),
             None => eprintln!("an order this program does not know: {}", line.trim_end()),
@@ -935,7 +940,8 @@ pub fn run(program: &Kernel<'_>) -> u32 {
     let programs_place = host::guest_programs(&names).map(str::to_owned);
     devices.serve(&build, names);
     // The guests live as long as the process, as does what tells of their memory.
-    let guests: &'static Guests = Box::leak(Box::new(Guests::new(guest_program)));
+    let guests = Guests::new(guest_program).with_ahead(crate::ahead::Mode::asked());
+    let guests: &'static Guests = Box::leak(Box::new(guests));
     guests.begin_work();
     // What is typed for this process goes to the kernel's console, as it comes, or is an order.
     // The thread waits in the read and ends with the input; the process does not wait for it.

@@ -47,6 +47,7 @@ pub use host::*;
 mod moves;
 
 use self::moves::{Claim, Moves};
+use crate::ahead::{Ahead, Counts, Mode};
 use crate::kernel::wait_of;
 use crate::named::{Named, Program};
 use crate::priority::{Level, Speed};
@@ -150,6 +151,21 @@ pub trait Host: Send + Sync + 'static {
         program: Option<&Program>,
     ) -> std::io::Result<Self::Process>;
 
+    /// Whether a process is made before the guest asks for it ([`crate::ahead`]). It is where making
+    /// one takes the host much longer than starting the thread that makes it.
+    const MAKES_AHEAD: bool = false;
+
+    /// Starts a process like [`Host::start`], with the same rights and in the same container, that
+    /// waits to be told what of `pool` is its own. There is nothing of a guest's in it. What this
+    /// gives ends it when dropped.
+    fn ahead(
+        &self,
+        _pool: &Arc<Pool>,
+        _program: Option<Arc<crate::named::Running>>,
+    ) -> std::io::Result<Ready<Self::Process>> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
     /// The file whose page the byte `at` of `pool` is, by the handle the kernel's process has
     /// of it, and where in the file. `None` when that byte is no file's.
     fn file_at(_pool: &Pool, _at: u64) -> Option<(u32, u64)> {
@@ -240,6 +256,10 @@ pub trait Host: Send + Sync + 'static {
     /// As [`Spaces::on_ended`].
     fn on_ended(&self, _ended: Box<dyn Fn() + Send + Sync>) {}
 }
+
+/// A host process that waits ([`Host::ahead`]): given what [`Host::start`] is besides the pool and the
+/// program, it is what that gives. An error when it is not there any more.
+pub type Ready<P> = Box<dyn FnOnce(u64, u64, Begins) -> std::io::Result<P> + Send>;
 
 /// How far a thread is that was asked for a socket of its process's ([`Process::socket_said`]).
 pub enum Handing {
@@ -1301,9 +1321,9 @@ pub struct InMemory {
 /// since callers for other processes look at every space, and so is everything else here.
 pub struct Guests<H: Host = ThisHost> {
     /// The kernel's memory.
-    memory: OnceLock<Arc<Pool>>,
+    memory: Arc<OnceLock<Arc<Pool>>>,
     /// What starts the guest processes.
-    host: H,
+    host: Arc<H>,
     held: Mutex<Held<H>>,
     /// The thread whose code runs on each of the kernel's processors now, for an interrupt
     /// of that processor to take out of it.
@@ -1321,6 +1341,8 @@ pub struct Guests<H: Host = ThisHost> {
     queues: Arc<Queues>,
     /// Which program each process that goes by a name runs from.
     named: Arc<Named>,
+    /// The processes that are made before the kernel asks for them.
+    ahead: Arc<Ahead<Ready<H::Process>>>,
     /// Where every process keeps its own pages, on a host whose processes keep them side by side
     /// ([`Host::OWN_SLOTS`]).
     places: OnceLock<Arc<Mutex<Places>>>,
@@ -1346,11 +1368,28 @@ pub struct Guests<H: Host = ThisHost> {
     bursts: crate::spent_since::Bursts,
 }
 
+/// The processes that `host` makes ahead over `memory`.
+fn makes_ahead<H: Host>(
+    mode: Mode,
+    host: &Arc<H>,
+    memory: &Arc<OnceLock<Arc<Pool>>>,
+    named: &Arc<Named>,
+) -> Arc<Ahead<Ready<H::Process>>> {
+    let mode = if H::MAKES_AHEAD { mode } else { Mode::Off };
+    let (host, memory) = (host.clone(), memory.clone());
+    Ahead::new(mode, named.clone(), move |program| {
+        // One that cannot be made is made when it is asked for, which says why it cannot.
+        host.ahead(memory.get()?, program).ok()
+    })
+}
+
 impl<H: Host> Guests<H> {
     /// Guest processes that `host` starts.
     pub fn with_host(host: H) -> Self {
+        let (host, memory, named) = (Arc::new(host), Arc::default(), Arc::default());
         Self {
-            memory: OnceLock::new(),
+            ahead: makes_ahead(Mode::All, &host, &memory, &named),
+            memory,
             host,
             held: Mutex::default(),
             running: Mutex::default(),
@@ -1359,7 +1398,7 @@ impl<H: Host> Guests<H> {
             own_pieces: Mutex::default(),
             aways: Arc::new(Aways::new()),
             queues: Arc::default(),
-            named: Arc::default(),
+            named,
             places: OnceLock::new(),
             speed: Mutex::default(),
             asking: Mutex::default(),
@@ -1372,6 +1411,28 @@ impl<H: Host> Guests<H> {
             #[cfg(feature = "settle-dump")]
             bursts: Default::default(),
         }
+    }
+
+    /// The same with only what `mode` says made ahead, before the kernel starts.
+    pub fn with_ahead(mut self, mode: Mode) -> Self {
+        self.ahead = makes_ahead(mode, &self.host, &self.memory, &self.named);
+        self
+    }
+
+    /// The user opened the app whose processes go by `name`, or without one a program that runs from
+    /// every other's: if none of its processes runs, one is made while the guest hears of it.
+    pub fn opens(&self, name: Option<&str>) {
+        let number = {
+            let mut held = self.held();
+            held.made += 1;
+            held.made
+        };
+        self.ahead.opens(name, number);
+    }
+
+    /// How many processes were made ahead.
+    pub fn made_ahead(&self) -> Counts {
+        self.ahead.counts()
     }
 
     /// Which programs the processes run from.
@@ -1396,8 +1457,18 @@ impl<H: Host> Guests<H> {
             }
         }
         let said = locked(&self.spent).say(threads, names);
+        let counts = self.ahead.counts();
         // In one write: guest processes write to the same console.
-        eprint!("{said}{}{}", self.reached.say(), self.bursts.say());
+        eprintln!(
+            "{said}{}{}processes ahead: {} guessed, {} used, {} wrong; {} made as the kernel began \
+             them",
+            self.reached.say(),
+            self.bursts.say(),
+            counts.made,
+            counts.used,
+            counts.wrong,
+            counts.begun
+        );
     }
 
     /// Keeps what the thread of `known`, which ends, spent since it was last said.
@@ -3575,6 +3646,7 @@ impl<H: Host> Spaces for Guests<H> {
             held.threads = left;
             (gone, held.spaces.remove(&space))
         };
+        self.ahead.closes(space);
         self.named.forget(space);
         #[cfg(feature = "settle-dump")]
         for (_, known) in gone.0.values() {
@@ -3915,6 +3987,7 @@ impl<H: Host> Spaces for Guests<H> {
             known.renewed = true;
         }
         drop((known, old, next, gate));
+        self.ahead.passes(from, to);
         self.let_go_homed(to, homed);
     }
 
@@ -3950,7 +4023,10 @@ impl<H: Host> Spaces for Guests<H> {
                     let start = |own: Option<&Program>| {
                         (self.host).start(&memory, queue_at, queue_pages, begins, own)
                     };
-                    let guest = match (start(own), own) {
+                    // One that is gone meanwhile leaves this as if there had been none.
+                    let ready = (self.ahead.take(space, program.as_ref()))
+                        .and_then(|ready| ready(queue_at, queue_pages, begins).ok());
+                    let guest = match (ready.map_or_else(|| start(own), Ok), own) {
                         (Ok(guest), _) => guest,
                         (Err(why), Some(own)) if own.above.is_some() => {
                             // What it was to be a child of may have ended just now. The kernel has
@@ -4302,7 +4378,35 @@ impl<H: Host> Spaces for Guests<H> {
     }
 
     fn on_named(&self, told: Box<dyn Fn() + Send + Sync>) {
-        self.named.on_answer(told);
+        let ahead = self.ahead.clone();
+        self.named.on_answer(Box::new(move || {
+            // The kernel asks for the process then: it is being made by that time.
+            ahead.answered();
+            told()
+        }));
+    }
+
+    fn begins(&self, space: u64, maker: u64, name: Option<&str>) -> bool {
+        self.ahead.begins(space, maker, name)
+    }
+
+    fn waits(&self, maker: u64) {
+        self.ahead.waits(maker);
+    }
+
+    fn rests(&self) {
+        if !self.ahead.guesses() {
+            return;
+        }
+        // The code of threads that were let go runs with no processor of the kernel's.
+        let runs = (locked(&self.aways.held).threads.values()).any(|it| it.runs && !it.asked);
+        if !runs {
+            self.ahead.rests();
+        }
+    }
+
+    fn memory_low(&self, low: bool) {
+        self.ahead.low(low);
     }
 
     fn registers(&self, thread: u64, registers: &mut Registers) -> Told {
@@ -5793,6 +5897,99 @@ mod tests {
         assert_eq!((begins[0].barriers, begins[1].barriers), (0, 1 << 4));
     }
 
+    /// A host that says what it was asked for and starts nothing that lives.
+    #[derive(Default)]
+    struct MadeAhead {
+        /// Those it made ahead that are there now.
+        there: Arc<AtomicU64>,
+        /// Where the queue of each is that was given to a process.
+        begun: Arc<Mutex<Vec<u64>>>,
+        started: Mutex<Vec<u64>>,
+    }
+
+    impl Host for MadeAhead {
+        type Process = NoProcess;
+
+        fn start(
+            &self,
+            _pool: &Arc<Pool>,
+            queue_at: u64,
+            _queue_pages: u64,
+            _begins: Begins,
+            _program: Option<&Program>,
+        ) -> std::io::Result<NoProcess> {
+            locked(&self.started).push(queue_at);
+            Err(std::io::ErrorKind::Unsupported.into())
+        }
+
+        const MAKES_AHEAD: bool = true;
+
+        fn ahead(
+            &self,
+            _pool: &Arc<Pool>,
+            _program: Option<Arc<crate::named::Running>>,
+        ) -> std::io::Result<Ready<NoProcess>> {
+            struct There(Arc<AtomicU64>);
+            impl Drop for There {
+                fn drop(&mut self) {
+                    self.0.fetch_sub(1, Ordering::SeqCst);
+                }
+            }
+            self.there.fetch_add(1, Ordering::SeqCst);
+            let (it, begun) = (There(self.there.clone()), self.begun.clone());
+            Ok(Box::new(move |queue_at, _, _| {
+                locked(&begun).push(queue_at);
+                drop(it);
+                // It ended while it waited.
+                Err(std::io::ErrorKind::BrokenPipe.into())
+            }))
+        }
+    }
+
+    #[test]
+    fn x_fr23_a_process_made_ahead_that_ended_is_replaced_by_one_made_on_request() {
+        let guests = Guests::with_host(MadeAhead::default());
+        let pool = Arc::new(Pool::create(4 * VIEW).unwrap());
+        assert!(guests.memory.set(pool).is_ok());
+        let maker = guests.open(0, 1).unwrap();
+        for child in 1..=4u64 {
+            let space = guests.open(child * PAGE, 1).unwrap();
+            guests.begins(space, maker, None);
+            assert_eq!(guests.thread_open(space), None);
+            // Each was made for it, was given its own queue, and failed: it is asked for as ever.
+            let queues: Vec<_> = (1..=child).map(|child| child * PAGE).collect();
+            assert_eq!(*locked(&guests.host.begun), queues);
+            assert_eq!(*locked(&guests.host.started), queues);
+            guests.close(space, false);
+        }
+        let counts = guests.made_ahead();
+        assert_eq!((counts.made, counts.used, counts.begun), (3, 2, 2));
+        // At rest none is left.
+        guests.rests();
+        while guests.host.there.load(Ordering::SeqCst) != 0 {
+            std::thread::yield_now();
+        }
+        assert_eq!(guests.made_ahead().wrong, 1);
+        // One that nobody announced is made as it is asked for, and so with this turned off.
+        let space = guests.open(8 * PAGE, 1).unwrap();
+        assert_eq!(guests.thread_open(space), None);
+        assert_eq!(locked(&guests.host.begun).len(), 4);
+        let guests = Guests::with_host(MadeAhead::default()).with_ahead(Mode::Off);
+        assert!(!guests.begins(2, 1, None));
+        guests.opens(Some("app"));
+        assert_eq!(guests.made_ahead(), Counts::default());
+    }
+
+    #[test]
+    fn x_fr23_a_host_that_starts_processes_fast_makes_none_ahead() {
+        let guests = Guests::with_host(AskedToStart::default());
+        for space in 2..8 {
+            assert!(!guests.begins(space, 1, None));
+        }
+        guests.opens(None);
+        assert_eq!(guests.made_ahead(), Counts::default());
+    }
+
     /// What a driver of the host's may hold is by page: whoever had the page last, its memory
     /// leaves the pool before the kernel has it back. Pages of programs that have no such driver
     /// keep their memory, as before.
@@ -6208,6 +6405,7 @@ mod tests {
             _queue_at: u64,
             _queue_pages: u64,
             _begins: Begins,
+            _program: Option<&Program>,
         ) -> std::io::Result<Shifter> {
             Err(std::io::ErrorKind::Unsupported.into())
         }
