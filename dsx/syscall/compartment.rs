@@ -126,8 +126,6 @@ pub struct Compartment {
     blank: OnceLock<Vec<u8>>,
     // Where the guest's kernel is, in a compartment that has a place for it.
     inside: Option<Inside>,
-    // Its page tables. The hypervisor has them for as long as the compartment exists.
-    _kernel_tables: Option<Pages>,
     // The slots of its threads, a page for as many as one holds, made when the first of them
     // needs it.
     slots: Mutex<BTreeMap<usize, Pages>>,
@@ -193,36 +191,33 @@ impl Compartment {
             let at = x86_64::ENTRY_PAGE;
             host.attach(at, tables.fixed(at), x86_64::PAGE as usize, false)?;
         }
-        let kernel_tables = match &inside {
-            Some(inside) => {
-                let bytes = inside.tables();
-                let mut pages = Pages::new(bytes.len());
-                pages.bytes_mut().copy_from_slice(&bytes);
-                // SAFETY: the compartment keeps the pages for longer than its host's part.
-                unsafe { host.attach(inside::TOP, pages.start, pages.len(), true)? };
-                let tables = &mut host.ways().tables;
-                let (at, code) = door::instructions();
-                let (segments_at, segments) = door::segments();
-                let entry = Inside::slots_entry(bytes.len()).to_le_bytes();
-                for (to, what) in [
-                    (x86_64::ENTRY_PAGE + at as u64, code),
-                    (x86_64::ENTRY_PAGE + segments_at as u64, &segments),
-                    (x86_64::RING0_TABLE + 8, &entry[..]),
-                ] {
-                    // SAFETY: both are within the fixed pages, which no thread uses yet.
-                    unsafe { tables.fixed(to).copy_from(what.as_ptr(), what.len()) };
-                }
-                Some(pages)
+        if let Some(inside) = &inside {
+            let bytes = inside.tables();
+            let mut pages = Pages::new(bytes.len());
+            pages.bytes_mut().copy_from_slice(&bytes);
+            // SAFETY: the compartment keeps the pages for longer than its host's part.
+            unsafe { host.attach(inside::TOP, pages.start, pages.len(), true)? };
+            let tables = &mut host.ways().tables;
+            let (at, code) = door::instructions();
+            let (segments_at, segments) = door::segments();
+            let entry = Inside::slots_entry(bytes.len()).to_le_bytes();
+            for (to, what) in [
+                (x86_64::ENTRY_PAGE + at as u64, code),
+                (x86_64::ENTRY_PAGE + segments_at as u64, &segments),
+                (x86_64::RING0_TABLE + 8, &entry[..]),
+            ] {
+                // SAFETY: both are within the fixed pages, which no thread uses yet.
+                unsafe { tables.fixed(to).copy_from(what.as_ptr(), what.len()) };
             }
-            None => None,
-        };
+            // Kept with the fixed pages.
+            tables.show_in(pages, Inside::own_table(bytes.len()));
+        }
         Ok(Compartment {
             host,
             trap,
             layout: Layout::of_this_processor(),
             blank: OnceLock::new(),
             inside,
-            _kernel_tables: kernel_tables,
             slots: Mutex::default(),
             pieces: Mutex::default(),
         })

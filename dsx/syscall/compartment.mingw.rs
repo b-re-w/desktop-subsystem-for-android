@@ -1207,6 +1207,54 @@ mod tests {
         enter_kernel(&thread, &kernel, kernel.base + DATA);
         assert_eq!(thread.run().unwrap(), Exit::Fault { vector: 13 });
     }
+
+    #[test]
+    fn x_fr33_the_kernels_code_has_the_programs_memory_with_the_programs_rights() {
+        // mov rax, [rbx]; inc rax; mov [rbx], rax; hlt
+        const ADDS: &[u8] = &[0x48, 0x8B, 0x03, 0x48, 0xFF, 0xC0, 0x48, 0x89, 0x03, 0xF4];
+        const WINDOW: u64 = 0xFFFF_8000_0000_0000;
+        let Some(_turn) = hypervisor() else {
+            return;
+        };
+        let (kernel, mut pieces) = kernel_with(ADDS);
+        let compartment = crate::Compartment::resting_with(kernel.clone());
+        let Some(compartment) = compartment.unwrap() else {
+            eprintln!("skipped: this processor has too few addresses");
+            return;
+        };
+        let mut thread = compartment.thread(0x40_0000, 0x60_0000).unwrap();
+        let memory = pieces[0].bytes_mut().as_mut_ptr();
+        // SAFETY: the piece outlives the thread's last run.
+        unsafe { compartment.attach_kernel(0, memory, PIECE as usize) }.unwrap();
+        let mut data = Pages::new(4096);
+        let len = data.len();
+        let refused = |address, write| Exit::Memory {
+            address,
+            write,
+            execute: false,
+        };
+        // A low address, one in the middle, and one where programs have their stacks.
+        for (count, at) in (0u64..).zip([0x60_0000, 0x7123_4567_8000, 0x7FFF_1234_5000]) {
+            enter_kernel(&thread, &kernel, WINDOW + at);
+            assert_eq!(thread.run().unwrap(), refused(WINDOW + at, false));
+            for (access, sum) in [(Access::READ_WRITE, count + 1), (Access::READ, count + 1)] {
+                // SAFETY: as above.
+                unsafe { compartment.attach(at, data.bytes_mut().as_mut_ptr(), len, access) }
+                    .unwrap();
+                enter_kernel(&thread, &kernel, WINDOW + at);
+                let left = thread.run().unwrap();
+                match access.write {
+                    true => assert_eq!(left, Exit::Fault { vector: 13 }),
+                    false => assert_eq!(left, refused(WINDOW + at, true)),
+                }
+                assert_eq!(word(&data, 0), sum);
+            }
+            compartment.detach(at, len).unwrap();
+            enter_kernel(&thread, &kernel, WINDOW + at);
+            assert_eq!(thread.run().unwrap(), refused(WINDOW + at, false));
+        }
+    }
+
     /// The value a place in the kernel's data starts with, `at` bytes from where that begins.
     fn word(pages: &Pages, at: usize) -> u64 {
         u64::from_le_bytes(pages.bytes()[at..at + 8].try_into().unwrap())

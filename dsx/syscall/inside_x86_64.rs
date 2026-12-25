@@ -14,7 +14,7 @@
 //! for each compartment, however much memory the kernel has.
 
 use crate::door::{SLOT, SLOTS, SLOT_COUNT};
-use crate::x86_64::{PAGE, RING0_TABLE, TABLES_END};
+use crate::x86_64::{PAGE, TABLES_END};
 use std::ops::Range;
 
 /// The kernel's memory is attached in pieces of this size, as its process has it.
@@ -25,6 +25,7 @@ pub(crate) const TOP: u64 = 1 << 20;
 
 const PRESENT: u64 = 1;
 const WRITABLE: u64 = 1 << 1;
+const USER: u64 = 1 << 2;
 const ACCESSED: u64 = 1 << 5;
 const DIRTY: u64 = 1 << 6;
 const LARGE: u64 = 1 << 7;
@@ -119,16 +120,25 @@ impl Inside {
 
     /// The kernel's page tables, the top one first, which are at [`TOP`] of the compartment.
     ///
-    /// The top one has the entry for the fixed pages that the process's has: the way between the two
-    /// is there in both.
+    /// The fixed pages are where the process's tables have them too: the way between the two is there
+    /// in both.
     ///
-    /// The last two lead ring 0 to the threads' slots ([`crate::door`]), and are for the table of the
-    /// fixed pages.
+    /// The entry behind the kernel's half has a table of its own ([`Inside::own_table`]): it leads to
+    /// the fixed pages and to the threads' slots ([`crate::door`]), and further up to the end of the
+    /// process's memory ([`crate::tables::Tables::show_in`]). The last two tables lead to the slots, and
+    /// are for the process's table of the fixed pages too.
     pub(crate) fn tables(&self) -> Vec<u8> {
         let mut tables = vec![[0u64; 512]];
         self.fill(&mut tables, 0, 0, 0);
-        tables[0][511] = RING0_TABLE | PRESENT | WRITABLE | ACCESSED;
-        let last = TOP + (tables.len() as u64 + 1) * PAGE;
+        // What is the process's there is told apart below: this entry allows ring 3 its use, so that
+        // the processor still knows such a page as the process's.
+        let own = TOP + tables.len() as u64 * PAGE;
+        tables[0][511] = own | PRESENT | WRITABLE | USER | ACCESSED;
+        let last = own + 2 * PAGE;
+        let mut fixed = [0u64; 512];
+        fixed[0] = PRESENT | ACCESSED | DIRTY | LARGE;
+        fixed[1] = (own + PAGE) | PRESENT | WRITABLE | ACCESSED;
+        tables.push(fixed);
         let mut slots = [[0u64; 512]; 2];
         slots[0][0] = last | PRESENT | WRITABLE | ACCESSED;
         for page in 0..SLOT_COUNT as u64 * SLOT / PAGE {
@@ -141,6 +151,11 @@ impl Inside {
             .flatten()
             .flat_map(|entry| entry.to_le_bytes())
             .collect()
+    }
+
+    /// Where the table for the last entry of the top one is, in kernel's tables of `len` bytes.
+    pub(crate) fn own_table(len: usize) -> usize {
+        len - 3 * PAGE as usize
     }
 
     /// The entry for the table of the fixed pages that leads to the slots, in kernel's tables of `len`
