@@ -8,6 +8,8 @@
 #include <linux/fs.h>
 #include <linux/mm.h>
 #include <linux/atomic.h>
+#include <linux/cleanup.h>
+#include <linux/cpumask.h>
 #include <linux/errno.h>
 #include <linux/fs.h>
 #include <linux/kdev_t.h>
@@ -16,6 +18,7 @@
 #include <linux/mm_types.h>
 #include <linux/pagemap.h>
 #include <linux/pgtable.h>
+#include <linux/rcupdate.h>
 #include <linux/rmap.h>
 #include <linux/sched.h>
 #include <linux/sched/mm.h>
@@ -29,7 +32,9 @@
 #include <linux/vmstat.h>
 #include <linux/workqueue.h>
 
+#include <asm/door.h>
 #include <asm/host.h>
+#include <asm/inside.h>
 #include <asm/mmu_context.h>
 #include <asm/own.h>
 #include <asm/pass.h>
@@ -40,6 +45,7 @@
 #include <asm/refused.h>
 #include <asm/spent.h>
 #include <asm/state.h>
+#include <asm/tlb.h>
 #include <asm/tlbflush.h>
 #include <asm/touched.h>
 
@@ -1011,13 +1017,53 @@ void hosted_run_end(struct mm_struct *mm, struct hosted_run *run)
 	}
 }
 
+#ifdef HOSTED_CHANGES_INSIDE
+/*
+ * Whether what was queued for the process can wait until its thread, which is in the compartment for this
+ * call, is about to run the program again. That is so when the call has no use for the program's memory
+ * after it, and no processor runs another thread of the process.
+ *
+ * A thread that a processor begins to run after this looked at that one has everything done that is queued
+ * before its program goes on, as every thread does that comes from the kernel. The queue was written
+ * before this looks, and the processor says whom it runs before the thread looks at the queue, with a full
+ * barrier in both: so this finds the thread, or the thread finds the change. Where calls go past the kernel
+ * its processors do not say who runs.
+ */
+static bool settles_itself(struct mm_struct *mm)
+{
+	struct hosted_door *door = &current->thread.door;
+	unsigned int cpu;
+
+	if (!hosted_is_inside() || !door->changes_only || mm != current->mm || hosted_host->passes)
+		return false;
+	smp_mb();
+	if (atomic_read(&mm->mm_users) != 1) {
+		guard(rcu)();
+		for_each_online_cpu(cpu) {
+			struct task_struct *task = cpu_curr_snapshot(cpu);
+
+			if (task != current && READ_ONCE(task->mm) == mm)
+				return false;
+		}
+	}
+	WRITE_ONCE(door->owes, 1);
+	return true;
+}
+#else
+static bool settles_itself(struct mm_struct *mm)
+{
+	return false;
+}
+#endif
+
 /* Waits until no thread of the process has what the host was told is gone, wherever it runs. */
 static void settle(struct mm_struct *mm)
 {
-	u64 since = hosted_spent_now();
+	u64 since;
 
-	if (!mm->context.space)
+	if (!mm->context.space || settles_itself(mm))
 		return;
+	since = hosted_spent_now();
 	hosted_host->space_settle(mm->context.space);
 	hosted_spent_did(HOSTED_SPENT_SETTLED, since);
 }
@@ -1049,6 +1095,78 @@ static void not_written(struct mm_struct *mm, unsigned long start, unsigned long
 	hosted_host->space_read_only(mm->context.space, start, (end - start) >> PAGE_SHIFT);
 	spin_unlock(&mm->context.lock);
 }
+
+#ifdef HOSTED_CHANGES_INSIDE
+/* In `lost`: more than an access. */
+#define ENTRY_OTHER	(1U << 31)
+
+/*
+ * The most that the host may have of the page of an entry. It has what it was told last, which the mark
+ * says is this entry. Without the mark the entry changed since: the kernel tells of a right that it takes
+ * away, but not always of a page that it only counts as not used or not written any more.
+ */
+static unsigned int had_most(pte_t pte)
+{
+	unsigned int access = HOSTED_ACCESS_READ;
+
+	if (!(pte_val(pte) & _PAGE_PRESENT))
+		return 0;
+	if (pte_val(pte) & _PAGE_TOLD)
+		return access_of(pte);
+	if (pte_write(pte))
+		access |= HOSTED_ACCESS_WRITE;
+	if (pte_exec(pte))
+		access |= HOSTED_ACCESS_EXECUTE;
+	return access;
+}
+
+/*
+ * What a call changed is only ever added to, until the next one begins: something else that the task does
+ * in the middle of it, as to look for memory, makes it more and never less.
+ */
+bool hosted_entry_changed(pte_t was, pte_t is)
+{
+	struct hosted_door *door = &current->thread.door;
+	unsigned int had, has;
+
+	if (!hosted_host->inside)
+		return true;
+	had = had_most(was);
+	has = access_of(is);
+	door->lost |= had & ~has;
+	door->gained |= has & ~had;
+	if (pte_pfn(was) == pte_pfn(is))
+		return had != has;
+	door->lost |= ENTRY_OTHER;
+	return true;
+}
+
+void hosted_entry_gone(void)
+{
+	current->thread.door.lost |= ENTRY_OTHER;
+}
+
+bool hosted_space_not_written(struct mm_struct *mm, unsigned long start, unsigned long end)
+{
+	const struct hosted_door *door = &current->thread.door;
+	bool queued;
+
+	if (!hosted_is_inside() || mm != current->mm || !mm->context.space || door->gained ||
+	    door->lost != HOSTED_ACCESS_WRITE)
+		return false;
+	start = max(start & PAGE_MASK, hosted_user_start);
+	end = min(PAGE_ALIGN(end), TASK_SIZE);
+	if (start >= end)
+		return false;
+	/* As not_written(). */
+	spin_lock(&mm->context.lock);
+	queued = hosted_queue_read_only(mm, start, (end - start) >> PAGE_SHIFT);
+	spin_unlock(&mm->context.lock);
+	if (queued)
+		settle(mm);
+	return queued;
+}
+#endif
 
 /* Whether no table has an entry from `address` to `end`, or to where `next` is set to. */
 static bool empty(struct mm_struct *mm, unsigned long address, unsigned long end,

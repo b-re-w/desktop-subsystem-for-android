@@ -109,6 +109,9 @@ pub enum Exit {
     /// is at its own code again, and what the kernel wants changed in the process's memory for that
     /// is to be there before it is run.
     Touched,
+    /// The same at the end of a call that changed the process's memory: the thread is at its own code,
+    /// and the changes that the kernel queued are to hold before it is run.
+    Changed,
     /// The compartment cannot run any further, for a reason the host's hypervisor gives as its
     /// own code: the processor's state is not one it can run, or the code did something a
     /// compartment has no answer to.
@@ -693,11 +696,13 @@ impl Thread<'_> {
             return Ok(None);
         }
         if let Some(slot) = self.slot {
-            // What it was at is the kernel's process's from here on, a touch too.
+            // What it was at is the kernel's process's from here on, a touch too, and so is what a call
+            // changed.
             // SAFETY: the slot is there as long as the compartment, and the code does not run.
             unsafe {
                 let asked = &raw mut (*slot).asked;
-                asked.write_volatile(asked.read_volatile() & !door::ASKED_TOUCH);
+                let over = door::ASKED_TOUCH | door::ASKED_CHANGES;
+                asked.write_volatile(asked.read_volatile() & !over);
             }
         }
         words[..registers.len()].copy_from_slice(&registers);
@@ -736,7 +741,8 @@ impl Thread<'_> {
                     // A stop has the kernel's process look at everything, also at the touch.
                     match took() {
                         0 => {}
-                        door::ASKED_TOUCH => return Ok(Exit::Touched),
+                        door::ASKED_CHANGES => return Ok(Exit::Changed),
+                        asked if asked & door::ASKED_STOP == 0 => return Ok(Exit::Touched),
                         _ => return Ok(Exit::Stopped),
                     }
                 }

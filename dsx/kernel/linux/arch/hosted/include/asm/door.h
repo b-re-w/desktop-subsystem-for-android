@@ -47,7 +47,29 @@ struct hosted_door {
 	 * meanwhile: the thread leaves, and is done with the lock in the kernel's process.
 	 */
 	unsigned int turn;
+	/*
+	 * The call took something of the program's memory away, which nobody else's code has: the thread
+	 * leaves its compartment at the end of the call, and its process does it before the program goes
+	 * on. Only what ends in the compartment looks at this: the kernel's process has a thread do so
+	 * anyway before it runs on.
+	 */
+	unsigned int owes;
+	/* The call reads and writes nothing of the program's memory after it changed that (`owes`). */
+	bool changes_only;
+	/*
+	 * What the pages of a program's lost or gained by the call so far, as HOSTED_ACCESS_* of what the
+	 * host knows, and in `lost` a bit for what is more than that (mm/space.c).
+	 */
+	unsigned int lost, gained;
 };
+
+/*
+ * What the host keeps of the thread, for its way in and out, begins at GS while the kernel's code runs in
+ * the compartment. This word of it has the thread leave before the program goes on: the host has the same
+ * in its door_x86_64.rs (Slot::asked, ASKED_CHANGES).
+ */
+#define HOSTED_SLOT_ASKED	88
+#define HOSTED_ASKED_CHANGES	4
 
 /* The host reads it there. */
 #define HOSTED_DOOR_TURN	(8 + 8 * HOSTED_DOOR_WORDS + 16)

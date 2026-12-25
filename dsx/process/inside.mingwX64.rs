@@ -151,6 +151,12 @@ impl Inside {
                 process.apply()?.tell(channel);
                 Ok(Next::RunsOn)
             }
+            // What a call took away, with no other thread of the process running: nobody is waited for,
+            // and the kernel's process hears nothing of it.
+            Exit::Changed => {
+                process.apply()?.tell(channel);
+                Ok(Next::RunsOn)
+            }
             // An interrupt waits for the kernel's processor that runs the thread. The kernel's code takes
             // it on this thread, and the kernel's process goes on with what that cannot do there:
             // another task, a signal.

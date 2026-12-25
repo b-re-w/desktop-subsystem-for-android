@@ -46,10 +46,13 @@ pub const OUTSIDE_WORDS: usize = 20;
 /// The length of the kernel's `struct pt_regs`.
 pub const REGISTERS_LEN: u64 = 21 * 8;
 
+/// The kernel's own words of what the two have in common.
+const KERNELS_DOOR: &str = include_str!("../kernel/linux/arch/hosted/include/asm/door.h");
+
 /// Where the kernel's code notes how far it is with its work, from [`Door::stack`]: a word near the end
 /// of the kernel stack. The kernel says where both are.
 pub(crate) const NOTE: u64 = {
-    let door = include_str!("../kernel/linux/arch/hosted/include/asm/door.h");
+    let door = KERNELS_DOOR;
     let stack = include_str!("../kernel/linux/arch/hosted/include/asm/stack.h");
     let from_end = said(stack, "HOSTED_STACK_NOTE");
     assert!(
@@ -163,6 +166,9 @@ pub(crate) const INTERRUPTED: u64 = 1 << 63;
 /// and the host has something to do in the thread's process before its code goes on.
 pub(crate) const ASKED_STOP: u64 = 1;
 pub(crate) const ASKED_TOUCH: u64 = 2;
+/// The kernel's code set it (`inside_x86_64.S`): a call took something of the process's memory away,
+/// and no other thread's code runs, so the thread does it itself before its own code goes on.
+pub(crate) const ASKED_CHANGES: u64 = said(KERNELS_DOOR, "HOSTED_ASKED_CHANGES");
 
 /// The length of a slot, and where the slots are: in the compartment, and for ring 0.
 pub(crate) const SLOT: u64 = size_of::<Slot>() as u64;
@@ -173,6 +179,12 @@ pub(crate) const SLOT_COUNT: usize = ((crate::inside::TOP - SLOTS) / SLOT) as us
 pub(crate) const SLOTS_IN_PAGE: usize = (PAGE / SLOT) as usize;
 
 const _: () = assert!(crate::stop::PLACES <= SLOT_COUNT);
+// The kernel's code writes it there.
+const _: () = assert!(
+    std::mem::offset_of!(Slot, asked) as u64 == said(KERNELS_DOOR, "HOSTED_SLOT_ASKED"),
+    "the kernel writes elsewhere that a thread is to leave"
+);
+const _: () = assert!(ASKED_CHANGES & (ASKED_STOP | ASKED_TOUCH) == 0);
 // What `iretq` takes begins where `here` says.
 const _: () = assert!(std::mem::offset_of!(Slot, ip) == 0);
 

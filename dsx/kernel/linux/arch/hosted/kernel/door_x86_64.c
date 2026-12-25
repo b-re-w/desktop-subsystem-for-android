@@ -146,7 +146,8 @@ static bool changes_outside(const struct pt_regs *regs)
 		       !nothing_in(PAGE_ALIGN(start), PAGE_ALIGN(brk) - PAGE_ALIGN(start));
 	case __NR_mprotect:
 	case __NR_pkey_mprotect:
-		return !nothing_in(start, length);
+		/* What stays there to be read is changed in the compartment (mm/space.c). */
+		return !(regs->dx & PROT_READ) && !nothing_in(start, length);
 	case __NR_mremap:
 		return (regs->r10 & MREMAP_FIXED) || !nothing_in(start, length);
 	case __NR_madvise:
@@ -259,12 +260,25 @@ static struct hosted_door *ends(struct pt_regs *at)
 	return &thread->door;
 }
 
+/* The start of it: nothing changed yet. */
+static void begins(bool changes_only)
+{
+	struct hosted_door *door = &current->thread.door;
+
+	door->owes = 0;
+	door->changes_only = changes_only;
+	door->lost = 0;
+	door->gained = 0;
+}
+
 /* One call. */
 asmlinkage __visible struct hosted_door *hosted_inside_work(struct pt_regs *at)
 {
 	struct pt_regs *regs = &current->thread.regs;
+	long number = at->orig_ax;
 
 	*regs = *at;
+	begins(number == __NR_mprotect || number == __NR_pkey_mprotect);
 	local_irq_enable();
 	if (begins_outside(regs) || (read_thread_flags() & WATCHED))
 		hosted_go_outside();
@@ -299,6 +313,7 @@ asmlinkage __visible struct hosted_door *hosted_inside_touch(struct pt_regs *at,
 	struct pt_regs *regs = &current->thread.regs;
 
 	*regs = *at;
+	begins(false);
 	if (code == HOSTED_INSIDE_INTERRUPT) {
 		take_interrupts(&current->thread);
 		return ends(at);
