@@ -7,6 +7,9 @@
  * brought reads as zeros, and its piece is ready again. A piece with one page of the kernel's among
  * them stays, and so does what is in that page.
  *
+ * The host refuses each of the freed pages when it is told of it alone. That ends no pass: the pieces
+ * around them are closed all the same.
+ *
  * The pages are those of one block of 2 MiB. The allocator gives single pages from the smallest free
  * blocks first, and one below 64 KiB is free only because somebody else has another page of its piece.
  * The tests before this one leave thousands of those, and none of their pieces may go.
@@ -36,7 +39,7 @@ static bool __init ready(void *page)
 static int __init away_test(void)
 {
 	unsigned int at, order = HOSTED_READY_SHIFT - PAGE_SHIFT;
-	unsigned long kept = 0, were = 0, stay = 0;
+	unsigned long kept = 0, were = 0, stay = 0, refused;
 	struct page *block;
 	struct folio *mixed;
 	void *one = NULL;
@@ -74,7 +77,9 @@ static int __init away_test(void)
 		kept++;
 		were += hosted_page_elsewhere(page_address(own[at])) && ready(page_address(own[at]));
 	}
+	hosted_small_test_refuse(block);
 	hosted_small_test();
+	refused = hosted_small_test_refuse(NULL);
 	for (at = 0; at < PAGES; at++) {
 		if (!own[at])
 			continue;
@@ -90,9 +95,9 @@ static int __init away_test(void)
 		beside = ready(folio_address(mixed)) &&
 			 *(unsigned long *)folio_address(mixed) == WRITTEN;
 	/* The kernel may have taken some of the freed pages before the pass. */
-	pr_info("hosted_away: %s: of %lu pages of processes %lu had a piece ready, and %lu after the pass (%lu pieces closed; brought again %d, one beside the kernel's page stays %d)\n",
-		kept && were == kept && stay * 4 <= kept && again && beside ? "PASSED" : "FAILED",
-		kept, were, stay, hosted_away_closed(), again, beside);
+	pr_info("hosted_away: %s: of %lu pages of processes %lu had a piece ready, and %lu after the pass (%lu pieces closed, %lu blocks refused; brought again %d, one beside the kernel's page stays %d)\n",
+		kept && were == kept && stay * 4 <= kept && refused && again && beside ? "PASSED" : "FAILED",
+		kept, were, stay, hosted_away_closed(), refused, again, beside);
 	for (at = 0; at < PAGES; at++)
 		if (own[at])
 			__free_page(own[at]);
