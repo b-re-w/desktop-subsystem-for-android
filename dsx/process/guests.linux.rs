@@ -8,6 +8,7 @@ use crate::clock::HostClock;
 use crate::debug;
 use crate::kernel::{start_line, Asked, Guest};
 use crate::layout::{self, Layout};
+use crate::named::Program;
 use dsx_kernel::spaces::NARROWED_WORDS;
 use dsx_memory::{Pool, Room};
 use dsx_syscall::pass::{self, Instruction, List, Processor};
@@ -56,8 +57,14 @@ impl Host for ThisHost {
     // A page is at the guest's address, or on the shelf when something else is there.
     const OWN_MOVES: bool = true;
 
+    const OWN_COPIES: bool = true;
+
     // A process maps the whole pool, and its thread has its state in the frame of a signal.
     const STATE_IN_POOL: bool = true;
+
+    /// A process takes this host 0.4 to 1.7 ms, which is no more than the kernel's own part of a start:
+    /// one that waits would cost its memory and bring nothing.
+    const MAKES_AHEAD: bool = false;
 
     fn start(
         &self,
@@ -65,6 +72,8 @@ impl Host for ThisHost {
         queue_at: u64,
         queue_pages: u64,
         begins: Begins,
+        // Every process of this host is a run of the one program.
+        _program: Option<&Program>,
     ) -> Result<Guest> {
         let image = self
             .image

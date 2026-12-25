@@ -14,6 +14,13 @@ bool hosted_page_bring(const void *page);
 unsigned long hosted_pieces_again(void);
 
 /*
+ * Has the host copy the page at `from`, whose bytes are in the running process's memory, to the
+ * one at `to`, which is new and that process's own as well, where the task fills such pages.
+ * False when it does not, or the page is for something else: the caller copies then.
+ */
+bool hosted_page_filled(void *to, const void *from);
+
+/*
  * Whether the bytes of the page at `page` went with the process that had them, which the host or its
  * user can end at any time. hosted_page_elsewhere() says then that the page is not the kernel's, and
  * what is in it is nothing it held, also after hosted_page_here(). A page of a file of hosted_data has
@@ -115,5 +122,11 @@ void hosted_look_home_end(void);
  * a page of the process's never serves another while the driver may hold it. See mm/own.c.
  */
 int hosted_space_held(void);
+
+/*
+ * For the test of mm/away.c, in a kernel with CONFIG_HOSTED_TEST_MEMORY: the page, which the caller
+ * has, is a new one of a process's.
+ */
+void hosted_own_test_new(void *page);
 
 #endif

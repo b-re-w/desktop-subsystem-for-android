@@ -37,19 +37,17 @@ use dsa_host_core::guest_refresh;
 /// More than any real record.
 const MAX_RECORD_BYTES: u64 = 4096;
 
-/// Opens the plain record file `path` in the user's DSA folder `local_app_data`, refusing links and hard links
-/// in the user's folder.
-fn open_record(local_app_data: &Path, path: &Path) -> Option<std::fs::File> {
+/// Opens the plain record file `path` in a user's DSA folder, refusing links and hard links
+/// there: what is read is the file that was checked.
+fn open_record(path: &Path) -> Option<std::fs::File> {
     #[cfg(windows)]
     {
-        let root = crate::paths::UserRoot::from_dir(local_app_data);
-        if std::fs::symlink_metadata(root.dir()).is_ok() {
-            crate::safe_fs::guard_files(root.dir(), &[path]).ok()?;
-        }
+        crate::safe_fs::open_to_read(path).ok().flatten()
     }
     #[cfg(not(windows))]
-    let _ = local_app_data;
-    std::fs::File::open(path).ok()
+    {
+        std::fs::File::open(path).ok()
+    }
 }
 
 /// Where the monitors are recorded, in a user's DSA folder.
@@ -67,7 +65,7 @@ pub fn recorded_display(local_app_data: &Path) -> Option<(u32, u32)> {
 /// them when it starts Android and each time a task's window opens, when the guest's display
 /// grows if they need more of it.
 pub fn recorded_monitors(local_app_data: &Path) -> Option<Vec<Monitor>> {
-    let file = open_record(local_app_data, &record_path(local_app_data))?;
+    let file = open_record(&record_path(local_app_data))?;
     let mut text = String::new();
     file.take(MAX_RECORD_BYTES).read_to_string(&mut text).ok()?;
     Some(parse_record(&text))
@@ -91,7 +89,7 @@ pub fn refresh_record_path(local_app_data: &Path) -> PathBuf {
 /// The refresh rate of the fastest monitor recorded in the user's DSA folder `local_app_data`, in hertz, when
 /// there is a record with a rate in it.
 pub fn recorded_refresh(local_app_data: &Path) -> Option<u32> {
-    let file = open_record(local_app_data, &refresh_record_path(local_app_data))?;
+    let file = open_record(&refresh_record_path(local_app_data))?;
     let mut text = String::new();
     file.take(MAX_RECORD_BYTES).read_to_string(&mut text).ok()?;
     guest_refresh::parse_record(&text)
@@ -116,7 +114,7 @@ pub fn density_record_path(local_app_data: &Path) -> PathBuf {
 /// The density Android starts at for the main monitor recorded in the user's DSA folder `local_app_data`: that
 /// monitor's, or a 100% monitor's when there is no record.
 pub fn recorded_density(local_app_data: &Path) -> u32 {
-    let dpi = open_record(local_app_data, &density_record_path(local_app_data)).and_then(|file| {
+    let dpi = open_record(&density_record_path(local_app_data)).and_then(|file| {
         let mut text = String::new();
         file.take(MAX_RECORD_BYTES).read_to_string(&mut text).ok()?;
         parse_density_record(&text)

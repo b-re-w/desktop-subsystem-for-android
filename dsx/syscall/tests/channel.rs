@@ -2,7 +2,7 @@
 #![cfg(any(windows, target_os = "macos", target_os = "linux"))]
 
 use dsx_syscall::channel::{FRAME, STATE};
-use dsx_syscall::{Call, Channel, Reply, Request, DEBUG_PAIRS, KEYS};
+use dsx_syscall::{Call, Channel, Frame, Reply, Request, DEBUG_PAIRS, KEYS};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -607,6 +607,10 @@ fn nfr4_a_thread_counts_where_the_time_of_its_requests_went() {
     assert_eq!(sum(calls(Sum::Waits)), 1);
     assert!(sum(calls(Sum::Waited)) >= 29_000_000);
     assert!(sum(calls(Sum::ThreadWoken)) >= 1);
+    // The one that waited was not answered soon, and nothing was asked soon after its answer
+    // without being counted among those whose taker slept.
+    assert!(sum(calls(Sum::ThreadSoon)) < sum(calls(Sum::Asked)));
+    assert!(sum(touches(Sum::TakerSoon)) <= sum(touches(Sum::TakerWoken)));
     assert_eq!(counts.work(Work::Ran), 5);
     assert_eq!(counts.guest_thread, 4321);
     assert_eq!(counts.numbers[&gettid].0, 1);
@@ -630,6 +634,27 @@ fn fr48_a_threads_extended_state_goes_through_its_channel_whole() {
     for more in [STATE as u64 + 1, u64::MAX] {
         assert_eq!(channel.state_left(more), None);
     }
+}
+
+#[test]
+fn nfr4_registers_left_beside_a_request_are_there_until_it_is_answered() {
+    let channel = Arc::new(Channel::create(Channel::SPIN).unwrap());
+    let there = channel.clone();
+    let frame: Frame = std::array::from_fn(|index| index as u64 * 3 + 1);
+    let thread = std::thread::spawn(move || {
+        there.leave_frame(&frame);
+        assert_eq!(there.call(call(1)), Some(0));
+        // The next one leaves none.
+        assert_eq!(there.call(call(2)), Some(0));
+    });
+    for left in [Some(frame), None] {
+        assert!(matches!(channel.next(), Some(Request::Syscall(_))));
+        assert_eq!(channel.frame_left(), left);
+        // As often as it is asked.
+        assert_eq!(channel.frame_left(), left);
+        channel.answer(0);
+    }
+    thread.join().unwrap();
 }
 
 #[test]

@@ -152,8 +152,9 @@
  * after its own, and each has a folder in /sys/class/net. It finds a connection and a socket for
  * datagrams among those the kernel tells of, and ends each as one program may another's: the
  * socket for datagrams then has no way out that it had. It sends the host's program an echo
- * request of ICMP as ping does, and the answer comes back. It also listens itself, and is told of who comes from elsewhere as of who comes from
- * within. Where the guest has a route of its own, the kernel goes by that and not by the host: one
+ * request of ICMP as ping does, and the answer comes back. Without that program it sends one of
+ * IPv4 and one of IPv6 to the two addresses that the host says answer. It also listens itself, and
+ * is told of who comes from elsewhere as of who comes from within. Where the guest has a route of its own, the kernel goes by that and not by the host: one
  * that says there is no way there is the program's answer, and one over a device gives the socket
  * the address that the route names. A rule of its own that forbids a user every way is the answer
  * too, and the last rule, for everything that no route took, leaves the way to the host. A
@@ -187,7 +188,8 @@
  * it removes leaves its host's file, empty, for the next file of the number. It writes a page far
  * past the end of a new file, and what is before it takes no room of the host's disk, as whoever
  * started the kernel sees in the host's folder. The ext4 is mounted
- * with `discard`, as Android's is: a block of the disk that held a file reads as zeros once the
+ * as Android's is, so that the mount starts no thread that reads the bitmaps of all its groups, which
+ * would stay in memory. With `discard`: a block of the disk that held a file reads as zeros once the
  * file is removed, as the host has its room again. tests/disk.sh makes the disk; a kernel that was
  * given none passes over the check. That disk is as a crash leaves it while its ext4 grew: the ext4
  * has the room of all of its groups, also of those that only its journal had.
@@ -3579,6 +3581,10 @@ probed_fault_after:
 	syscall
 	testq	%rax, %rax
 	jnz	data_failed
+	DATA_STEP
+	call	lazy_threads
+	testq	%rax, %rax
+	jnz	data_failed
 	/* It has more free than the one group had that it began with. */
 	movl	$137, %eax		/* statfs */
 	leaq	meta_root(%rip), %rdi
@@ -4268,6 +4274,24 @@ probed_fault_after:
 	leaq	freed_line(%rip), %rsi
 	movl	$(freed_line_end - freed_line), %edx
 	DATA_STEP
+	syscall
+	/* How much the kernel has of groups of the disk that nobody used. */
+	DATA_STEP
+	call	disk_rest_pages
+	testq	%rax, %rax
+	js	data_failed
+	leaq	failure_room(%rip), %rdi
+	leaq	rest_line(%rip), %rsi
+	movl	$(rest_line_end - rest_line), %ecx
+	rep movsb
+	call	hex
+	movb	$'\n', (%rdi)
+	incq	%rdi
+	leaq	failure_room(%rip), %rsi
+	movq	%rdi, %rdx
+	subq	%rsi, %rdx
+	movl	$1, %eax		/* write */
+	movl	$1, %edi
 	syscall
 	/*
 	 * A file is cut, and has fs-verity keep a tree of it at once: the tree goes where the part was
@@ -8038,7 +8062,7 @@ forked:
 outsider:
 	leaq	peer_path(%rip), %rdi
 	call	read_whole
-	js	far_away			/* the host gave no such address */
+	js	echo_elsewhere			/* the host gave no such address */
 	cmpq	$48, %r15
 	movb	$'a', %r15b
 	jne	not_outside
@@ -8801,92 +8825,47 @@ outsider:
 	movl	$(datagrams_ended_line_end - datagrams_ended_line), %edx
 	syscall
 
-	/*
-	 * An echo request of ICMP to the host's program, as ping sends one without privileges, and
-	 * its answer. The guest lets everybody send them, as Android does.
-	 */
-	movb	$'(', %r15b
-	movl	$2, %eax		/* open */
-	leaq	ping_groups_path(%rip), %rdi
-	movl	$1, %esi		/* O_WRONLY */
-	xorl	%edx, %edx
-	syscall
-	testq	%rax, %rax
-	js	not_outside
-	movq	%rax, %r12
-	movl	$1, %eax		/* write */
-	movq	%r12, %rdi
-	leaq	ping_groups(%rip), %rsi
-	movl	$(ping_groups_end - ping_groups), %edx
-	syscall
-	cmpq	$(ping_groups_end - ping_groups), %rax
-	jne	not_outside
-	movl	$3, %eax		/* close */
-	movq	%r12, %rdi
-	syscall
-	movb	$')', %r15b
-	movl	$41, %eax		/* socket */
-	movl	$AF_INET, %edi
-	movl	$SOCK_DGRAM, %esi
-	movl	$1, %edx		/* IPPROTO_ICMP */
-	syscall
-	testq	%rax, %rax
-	js	not_outside
-	movq	%rax, %r12
+	/* An echo request of ICMP to the host's program, as ping sends one, and its answer. */
+	call	let_all_ping
 	movl	peer + 4(%rip), %eax
 	movl	%eax, ping_to + 4(%rip)
-	movb	$'=', %r15b
-	movl	$44, %eax		/* sendto */
-	movq	%r12, %rdi
-	leaq	echo_request(%rip), %rsi
-	movl	$16, %edx
-	xorl	%r10d, %r10d
-	leaq	ping_to(%rip), %r8
-	movl	$16, %r9d
-	syscall
-	cmpq	$16, %rax
-	jne	not_outside
-	movb	$'|', %r15b
-	movl	%r12d, link_wait(%rip)
-	movw	$1, link_wait + 4(%rip)	/* POLLIN */
-	movl	$7, %eax		/* poll */
-	leaq	link_wait(%rip), %rdi
-	movl	$1, %esi
-	movl	$10000, %edx
-	syscall
-	cmpq	$1, %rax
-	jne	not_outside
-	movb	$'/', %r15b
-	movl	$32, address_length(%rip)
-	movl	$45, %eax		/* recvfrom */
-	movq	%r12, %rdi
-	leaq	text(%rip), %rsi
-	movl	$64, %edx
-	xorl	%r10d, %r10d
-	leaq	address(%rip), %r8
-	leaq	address_length(%rip), %r9
-	syscall
-	cmpq	$16, %rax
-	jne	not_outside
-	/* An echo reply with the request's number and bytes, from where the request went. */
-	movb	$',', %r15b
-	cmpw	$0, text(%rip)
-	jne	not_outside
-	cmpw	$0x0100, text + 6(%rip)
-	jne	not_outside
-	movq	echo_request + 8(%rip), %rax
-	cmpq	%rax, text + 8(%rip)
-	jne	not_outside
-	movl	peer + 4(%rip), %eax
-	cmpl	%eax, address + 4(%rip)
-	jne	not_outside
-	movl	$3, %eax		/* close */
-	movq	%r12, %rdi
-	syscall
+	leaq	ping_to(%rip), %rbx
+	call	ping
 	movl	$1, %eax		/* write */
 	movl	$1, %edi
 	leaq	echoed_line(%rip), %rsi
 	movl	$(echoed_line_end - echoed_line), %edx
+	syscall
+	jmp	far_away
+
+	/* Without that program, to the two addresses that the host says answer: IPv4, then IPv6. */
+echo_elsewhere:
+	leaq	echo_path(%rip), %rdi
+	call	read_whole
+	js	far_away
+	cmpq	$44, %r15
+	movb	$'{', %r15b
+	jne	not_outside
+	movl	text + 4(%rip), %eax
+	movl	%eax, ping_to + 4(%rip)
+	movq	text + 24(%rip), %rax
+	movq	%rax, ping_to6 + 8(%rip)
+	movq	text + 32(%rip), %rax
+	movq	%rax, ping_to6 + 16(%rip)
+	call	let_all_ping
+	leaq	ping_to(%rip), %rbx
+	call	ping
+	movl	$1, %eax		/* write */
+	movl	$1, %edi
+	leaq	echoed_line(%rip), %rsi
+	movl	$(echoed_line_end - echoed_line), %edx
+	syscall
+	leaq	ping_to6(%rip), %rbx
+	call	ping
+	movl	$1, %eax		/* write */
+	movl	$1, %edi
+	leaq	echoed6_line(%rip), %rsi
+	movl	$(echoed6_line_end - echoed6_line), %edx
 	syscall
 
 	/* Another computer, for a host whose container keeps its programs from each other. */
@@ -8955,6 +8934,111 @@ far_away:
 	syscall
 1:	movl	$7, %ebx
 	jmp	failed
+
+/* The guest lets everybody send echo requests without privileges, as Android does. */
+let_all_ping:
+	movb	$'(', %r15b
+	movl	$2, %eax		/* open */
+	leaq	ping_groups_path(%rip), %rdi
+	movl	$1, %esi		/* O_WRONLY */
+	xorl	%edx, %edx
+	syscall
+	testq	%rax, %rax
+	js	not_outside
+	movq	%rax, %r12
+	movl	$1, %eax		/* write */
+	movq	%r12, %rdi
+	leaq	ping_groups(%rip), %rsi
+	movl	$(ping_groups_end - ping_groups), %edx
+	syscall
+	cmpq	$(ping_groups_end - ping_groups), %rax
+	jne	not_outside
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	syscall
+	ret
+
+/*
+ * Sends an echo request of ICMP to the address at rbx, of IPv4 or of IPv6, as ping does without
+ * privileges, and has its answer.
+ */
+ping:
+	movb	$')', %r15b
+	leaq	echo_request(%rip), %r13
+	movl	$16, %r14d
+	movl	$1, %edx		/* IPPROTO_ICMP */
+	cmpw	$AF_INET, (%rbx)
+	je	1f
+	leaq	echo6_request(%rip), %r13
+	movl	$28, %r14d
+	movl	$58, %edx		/* IPPROTO_ICMPV6 */
+1:	movl	$41, %eax		/* socket */
+	movzwl	(%rbx), %edi
+	movl	$SOCK_DGRAM, %esi
+	syscall
+	testq	%rax, %rax
+	js	not_outside
+	movq	%rax, %r12
+	movb	$'=', %r15b
+	movl	$44, %eax		/* sendto */
+	movq	%r12, %rdi
+	movq	%r13, %rsi
+	movl	$16, %edx
+	xorl	%r10d, %r10d
+	movq	%rbx, %r8
+	movl	%r14d, %r9d
+	syscall
+	cmpq	$16, %rax
+	jne	not_outside
+	movb	$'|', %r15b
+	movl	%r12d, link_wait(%rip)
+	movw	$1, link_wait + 4(%rip)	/* POLLIN */
+	movl	$7, %eax		/* poll */
+	leaq	link_wait(%rip), %rdi
+	movl	$1, %esi
+	movl	$10000, %edx
+	syscall
+	cmpq	$1, %rax
+	jne	not_outside
+	movb	$'/', %r15b
+	movl	$32, address_length(%rip)
+	movl	$45, %eax		/* recvfrom */
+	movq	%r12, %rdi
+	leaq	text(%rip), %rsi
+	movl	$64, %edx
+	xorl	%r10d, %r10d
+	leaq	address(%rip), %r8
+	leaq	address_length(%rip), %r9
+	syscall
+	cmpq	$16, %rax
+	jne	not_outside
+	/* An echo reply with the request's number and bytes, from where the request went. */
+	movb	$',', %r15b
+	cmpw	$0x0100, text + 6(%rip)
+	jne	not_outside
+	movq	8(%r13), %rax
+	cmpq	%rax, text + 8(%rip)
+	jne	not_outside
+	cmpw	$AF_INET, (%rbx)
+	jne	2f
+	cmpw	$0, text(%rip)
+	jne	not_outside
+	movl	4(%rbx), %eax
+	cmpl	%eax, address + 4(%rip)
+	jne	not_outside
+	jmp	3f
+2:	cmpw	$129, text(%rip)
+	jne	not_outside
+	movq	8(%rbx), %rax
+	cmpq	%rax, address + 8(%rip)
+	jne	not_outside
+	movq	16(%rbx), %rax
+	cmpq	%rax, address + 16(%rip)
+	jne	not_outside
+3:	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	syscall
+	ret
 
 /*
  * Asks for this computer's addresses as a C library does: all there are, and then what the network
@@ -10433,7 +10517,7 @@ bringer:
 	jnz	failed
 	movl	$9, %eax		/* mmap */
 	xorl	%edi, %edi
-	movl	$(5 * PAGE), %esi
+	movl	$(6 * PAGE), %esi
 	movl	$READ_WRITE, %edx
 	movl	$MAP_OWN, %r10d
 	movq	$-1, %r8
@@ -10444,7 +10528,7 @@ bringer:
 	js	failed
 	movq	%rax, %r13
 	movq	%r13, %rdi
-	movl	$(5 * PAGE), %edx
+	movl	$(6 * PAGE), %edx
 	movl	$(MODE_MISSING | MODE_WP), %ecx
 	movl	$UFFDIO_REGISTER, %esi
 	call	ask_uffd
@@ -10495,6 +10579,25 @@ bringer:
 	jne	check_failed
 	movl	$3, %ebx
 	cmpl	$BROUGHT, (4 * PAGE)(%r13)
+	jne	check_failed
+	/* So is a copy of a whole page of the program's own, which the kernel never has. */
+	movl	$BROUGHT, (5 * PAGE - 4)(%r13)
+	call	count_anon
+	leaq	(5 * PAGE)(%r13), %rdi
+	leaq	(4 * PAGE)(%r13), %rdx
+	movl	$PAGE, %ecx
+	movl	$UFFDIO_COPY, %esi
+	call	ask_uffd
+	movl	$4, %ebx
+	jnz	check_failed
+	movl	$1, %esi
+	call	came_to_it
+	movl	$5, %ebx
+	jne	check_failed
+	movl	$6, %ebx
+	cmpl	$BROUGHT, (5 * PAGE)(%r13)
+	jne	check_failed
+	cmpl	$BROUGHT, (6 * PAGE - 4)(%r13)
 	jne	check_failed
 
 	/* The three between are brought as zeros. Two are written before anybody asks. */
@@ -10558,7 +10661,11 @@ bringer:
 	cmpq	%rax, regions(%rip)
 	jne	failed
 
-	/* Shared memory: the file is r15. Its first page is not there, and its second is. */
+	/*
+	 * Shared memory: the file is r15. Its first and its third page are not there, and its second
+	 * is. Where the pages were stays on the stack.
+	 */
+	pushq	%r13
 	movl	$319, %eax		/* memfd_create */
 	leaq	pagemap_name(%rip), %rdi	/* any name */
 	xorl	%esi, %esi
@@ -10569,7 +10676,7 @@ bringer:
 	movq	%rax, %r15
 	movl	$77, %eax		/* ftruncate */
 	movq	%r15, %rdi
-	movl	$(2 * PAGE), %esi
+	movl	$(3 * PAGE), %esi
 	syscall
 	testq	%rax, %rax
 	jnz	failed
@@ -10583,7 +10690,7 @@ bringer:
 	jne	failed
 	movl	$9, %eax		/* mmap */
 	xorl	%edi, %edi
-	movl	$(2 * PAGE), %esi
+	movl	$(3 * PAGE), %esi
 	movl	$READ_WRITE, %edx
 	movl	$MAP_SHARED, %r10d
 	movq	%r15, %r8
@@ -10593,7 +10700,7 @@ bringer:
 	js	failed
 	movq	%rax, %r13
 	movq	%r13, %rdi
-	movl	$(2 * PAGE), %edx
+	movl	$(3 * PAGE), %edx
 	movl	$(MODE_MISSING | MODE_MINOR), %ecx
 	movl	$UFFDIO_REGISTER, %esi
 	call	ask_uffd
@@ -10627,6 +10734,25 @@ bringer:
 	movl	$140, %ebx
 	jnz	failed
 	cmpl	$BROUGHT, PAGE(%r13)
+	jne	failed
+	/* A page of the program's own that is copied to shared memory is read from the file. */
+	leaq	(2 * PAGE)(%r13), %rdi
+	movq	(%rsp), %rdx
+	addq	$(4 * PAGE), %rdx
+	movl	$PAGE, %ecx
+	movl	$UFFDIO_COPY, %esi
+	call	ask_uffd
+	jnz	failed
+	movl	$0, text + 64(%rip)
+	movl	$17, %eax		/* pread64 */
+	movq	%r15, %rdi
+	leaq	text + 64(%rip), %rsi
+	movl	$4, %edx
+	movl	$(3 * PAGE - 4), %r10d
+	syscall
+	cmpq	$4, %rax
+	jne	failed
+	cmpl	$BROUGHT, text + 64(%rip)
 	jne	failed
 	movl	$7, %ebx
 	jmp	failed
@@ -11967,8 +12093,16 @@ cached_pages:
 	movq	in_cache(%rip), %rax
 1:	ret
 
-/* How many pages of the first DISK_FIRST bytes of the data's disk are there, the same way. */
+/* How many pages of the data's disk after its first DISK_FIRST bytes are there, the same way. */
+disk_rest_pages:
+	movl	$DISK_FIRST, %r8d
+	xorl	%r9d, %r9d
+	jmp	1f
+/* And of those first bytes. */
 disk_pages:
+	xorl	%r8d, %r8d
+	movl	$DISK_FIRST, %r9d
+1:
 	movl	$2, %eax		/* open */
 	leaq	meta_path(%rip), %rdi
 	xorl	%esi, %esi
@@ -11977,15 +12111,97 @@ disk_pages:
 	testq	%rax, %rax
 	js	1f
 	movq	%rax, %rdi
-	movl	$DISK_FIRST, %eax
-	movq	%rax, whole_file + 8(%rip)
+	movq	%r8, whole_file(%rip)
+	movq	%r9, whole_file + 8(%rip)
 	call	cached_pages
+	movq	$0, whole_file(%rip)
 	movq	$0, whole_file + 8(%rip)
 	pushq	%rax
 	movl	$3, %eax		/* close, of the file still in rdi */
 	syscall
 	popq	%rax
 1:	ret
+
+/* Whether a thread of the kernel's has the name in lazy_name: 1 or 0 in rax, or an error. */
+lazy_threads:
+	pushq	%r12
+	pushq	%r13
+	pushq	%r14
+	pushq	%r15
+	movl	$2, %eax		/* open */
+	leaq	proc_folder(%rip), %rdi
+	movl	$O_DIRECTORY, %esi
+	xorl	%edx, %edx
+	syscall
+	testq	%rax, %rax
+	js	7f
+	movq	%rax, %r12
+1:	movl	$217, %eax		/* getdents64 */
+	movq	%r12, %rdi
+	leaq	text(%rip), %rsi
+	movl	$TEXT_SIZE, %edx
+	syscall
+	testq	%rax, %rax
+	jle	6f
+	leaq	text(%rip), %r13
+	leaq	(%r13,%rax), %r14
+2:	cmpq	%r14, %r13
+	jae	1b
+	movq	%r13, %r15
+	movzwl	16(%r13), %eax		/* d_reclen */
+	addq	%rax, %r13
+	cmpb	$'0', 19(%r15)		/* d_name */
+	jb	2b
+	cmpb	$'9', 19(%r15)
+	ja	2b
+	leaq	host_path(%rip), %rdi
+	leaq	proc_folder(%rip), %rsi
+	movl	$6, %ecx
+	rep movsb
+	leaq	19(%r15), %rsi
+3:	lodsb
+	testb	%al, %al
+	jz	4f
+	stosb
+	jmp	3b
+4:	leaq	comm_file(%rip), %rsi
+	movl	$6, %ecx
+	rep movsb
+	movl	$2, %eax		/* open */
+	leaq	host_path(%rip), %rdi
+	xorl	%esi, %esi
+	xorl	%edx, %edx
+	syscall
+	testq	%rax, %rax
+	js	2b			/* it ended meanwhile */
+	movq	%rax, %r15
+	xorl	%eax, %eax		/* read */
+	movq	%r15, %rdi
+	leaq	hex_room(%rip), %rsi
+	movl	$12, %edx
+	syscall
+	movq	%rax, %r8
+	movl	$3, %eax		/* close */
+	movq	%r15, %rdi
+	syscall
+	cmpq	$12, %r8
+	jne	2b
+	leaq	hex_room(%rip), %rsi
+	leaq	lazy_name(%rip), %rdi
+	movl	$12, %ecx
+	repe cmpsb
+	jne	2b
+	movl	$1, %eax
+6:	movq	%rax, %r13
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	syscall
+	movq	%r13, %rax
+7:	popq	%r15
+	popq	%r14
+	popq	%r13
+	popq	%r12
+	ret
 
 /*
  * How many pages the kernel has free or in the cache of files and disks, in rax; negative when it
@@ -12516,6 +12732,8 @@ peer_path:
 	.asciz	"/host/peer.addr"
 far_path:
 	.asciz	"/host/far.addr"
+echo_path:
+	.asciz	"/host/echo.addr"
 ping_groups_path:
 	.asciz	"/proc/sys/net/ipv4/ping_group_range"
 ping_groups:
@@ -12525,6 +12743,11 @@ echo_request:
 	.byte	8, 0			/* an echo request */
 	.short	0, 0			/* its sum and its identifier, which the kernel makes */
 	.byte	0, 1			/* its number */
+	.ascii	"dsx ping"
+echo6_request:
+	.byte	128, 0			/* the same of ICMPv6 */
+	.short	0, 0
+	.byte	0, 1
 	.ascii	"dsx ping"
 called:
 	.ascii	"calling\n"
@@ -12544,7 +12767,7 @@ meta_path:
 meta_root:
 	.asciz	"/meta_root"
 meta_options:
-	.asciz	"discard"
+	.asciz	"discard,noinit_itable,no_prefetch_block_bitmaps"
 freed_path:
 	.asciz	"/meta_root/freed"
 ext4_name:
@@ -12730,6 +12953,16 @@ counts_first_end:
 counts_then:
 	.ascii	" and then 0x"
 counts_then_end:
+/* The thread by which ext4 reads the bitmaps of all groups after a mount, and clears their inodes. */
+lazy_name:
+	.ascii	"ext4lazyinit"
+proc_folder:
+	.asciz	"/proc/"
+comm_file:
+	.asciz	"/comm"
+rest_line:
+	.ascii	"init: the cache has of the disk past its first groups pages: 0x"
+rest_line_end:
 vmstat_path:
 	.asciz	"/proc/vmstat"
 file_pages_word:
@@ -13106,6 +13339,9 @@ datagrams_ended_line_end:
 echoed_line:
 	.ascii	"init: the host answered an echo request of ICMP\n"
 echoed_line_end:
+echoed6_line:
+	.ascii	"init: the host answered an echo request of ICMPv6\n"
+echoed6_line_end:
 rules_line:
 	.ascii	"init: a rule of the guest's own forbids a way, and its last rule leaves the host's\n"
 rules_line_end:
@@ -13277,6 +13513,12 @@ ping_to:
 	.short	AF_INET, 0
 	.long	0
 	.quad	0
+ping_to6:
+	.short	AF_INET6, 0
+	.long	0
+	.quad	0, 0
+	.long	0
+	.balign	8
 /* Addresses kept for documents, which no route of the guest's own leads to: port 9 of each. */
 elsewhere:
 	.short	AF_INET, 0x0900

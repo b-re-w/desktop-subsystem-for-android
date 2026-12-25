@@ -143,6 +143,8 @@ pub trait TestGuest: Send + 'static {
     }
 
     fn let_go_of_unused(&mut self) {}
+
+    fn app_opens(&mut self, _package: &str) {}
 }
 
 impl<T: TestGuest> GuestLauncher for T {
@@ -276,5 +278,9 @@ impl<T: TestGuest> GuestLauncher for T {
 
     fn let_go_of_unused(&mut self) {
         TestGuest::let_go_of_unused(self)
+    }
+
+    fn app_opens(&mut self, package: &str) {
+        TestGuest::app_opens(self, package)
     }
 }

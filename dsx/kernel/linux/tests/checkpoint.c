@@ -101,6 +101,9 @@ typedef unsigned int half;
 #define ONCE_TOUCHED 1		/* MLOCK_ONFAULT */
 #define SIGBUS 7
 #define SIGKILL 9
+#define SIGSTOP 19
+/* Has a wait tell of a process that stopped as well (WUNTRACED). */
+#define OR_STOPPED 2
 #define SIGCHLD 17
 
 #if defined(__x86_64__)
@@ -1920,6 +1923,47 @@ static void run_renames(void)
 	close_file(calls);
 }
 
+/* -------- a file with a hole that is written -------- */
+
+/*
+ * nfr4_a_write_to_blocks_that_a_file_with_holes_has_asks_the_ext4_for_none: the ext4 keeps room for what is
+ * written first, and once.
+ */
+#define HOLED "/data/cp-holed"
+#define PAST_HOLE 64UL
+#define EACH_ONCE 16UL
+static void run_holed(void)
+{
+	static const char *const asked[] = { "7: ", "ext4:", " kept ", 0 };
+	long calls = open_calls(), file = MUST(open_file(HOLED, READ_WRITE | MADE | EMPTIED));
+	word at;
+
+	/* The pages before these are a hole. */
+	write_all(file, PAST_HOLE * PAGE, (PAST_HOLE + EACH_ONCE) * PAGE);
+	MUST(call(FSYNC, file, 0, 0, 0, 0, 0));
+	tell_calls(calls, "7");
+	for (at = 0; at < EACH_ONCE; at++)
+		write_changed(file, (PAST_HOLE + at) * PAGE, PAGE);
+	tell_calls(calls, "-");
+	CHECK(counted(calls, asked) == 0);
+	tell_calls(calls, "7");
+	for (at = 0; at < EACH_ONCE; at++)
+		write_changed(file, at * PAGE, PAGE);
+	tell_calls(calls, "-");
+	CHECK(counted(calls, asked) == EACH_ONCE);
+	MUST(call(FSYNC, file, 0, 0, 0, 0, 0));
+	CHECK(starts_zero(file, EACH_ONCE * PAGE, PAGE));
+	CHECK(call(PREAD, file, (long)bytes, EACH_ONCE * PAGE, 0, 0, 0) == (long)(EACH_ONCE * PAGE));
+	for (at = 0; at < EACH_ONCE * PAGE; at++)
+		CHECK(bytes[at] == CHANGED);
+	CHECK(call(PREAD, file, (long)bytes, EACH_ONCE * PAGE, PAST_HOLE * PAGE, 0, 0) == (long)(EACH_ONCE * PAGE));
+	for (at = 0; at < EACH_ONCE * PAGE; at++)
+		CHECK(bytes[at] == CHANGED);
+	close_file(file);
+	MUST(remove(HOLED));
+	close_file(calls);
+}
+
 /* -------- what waits for the journal -------- */
 
 /* How many commits the kernel counted since it was told of the sixth part first. */
@@ -2728,8 +2772,8 @@ static word faults(void)
  * nfr4_a_mapped_file_is_there_with_a_fault_for_many_pages: `pages` pages in memory, of `file` or of nothing, each
  * touched once in order, as a program reads the files it maps when it starts. Says what each asks of the
  * kernel and of the host, which is to show the program each page once, and with `together` many at once. With
- * BY_ANOTHER another program has the pages in its own memory: each is brought from there as it is touched, with a fault
- * for it alone. That is once for a page, whoever maps it after that. With WRITTEN the program reads a word
+ * BY_ANOTHER another program has the pages in its own memory: those around a page that is touched are brought from
+ * there with it. That is once for a page, whoever maps it after that. With WRITTEN the program reads a word
  * of each page and writes it, as the linker does with what a library has relocations in: it gets a page of its own
  * for each, and the file's page is copied where it is. The kernel has none of them in its memory for that.
  */
@@ -2780,8 +2824,10 @@ static void touch(long calls, const char *what, long file, word pages, int toget
 	if (file < 0)
 		return;
 	CHECK(sum);
-	if (together == BY_ANOTHER)
+	if (together == BY_ANOTHER) {
+		CHECK(after[FAULTS] - before[FAULTS] <= pages / 8 + 4);
 		return;
+	}
 	if (together >= WRITTEN) {
 		CHECK(after[BRINGS] == before[BRINGS]);
 		CHECK(after[COPIES] - before[COPIES] >= pages);
@@ -3034,12 +3080,20 @@ static void have_all(long file, int go, int ready, int how)
 		call(READ, never[0], (long)&done, 1, 0, 0, 0);
 }
 
-/* Has the host end `process`. Nothing in the kernel is told: see calls_test.c. */
+/*
+ * Has the host end `process`, a child of this one. Nothing in the kernel is told: see calls_test.c. The child is
+ * stopped by then. One that still ran its own code would have the kernel hear of the end at once, let go of all it
+ * mapped, and drop the pages of its files from the cache while whoever calls this looks at them.
+ */
 static void end_on_host(long calls, long process)
 {
 	char what[24] = "e";
 	word length = 1;
+	int status;
 
+	MUST(call(KILL, process, SIGSTOP, 0, 0, 0, 0));
+	CHECK(call(WAIT, process, (long)&status, OR_STOPPED, 0, 0, 0) == process);
+	CHECK(status == (SIGSTOP << 8 | 0x7f));
 	put_number(what + 1, (word)process);
 	while (what[length])
 		length++;
@@ -3711,6 +3765,7 @@ void begin(word *start)
 		run_under_fuse();
 	}
 	run_rewrites();
+	run_holed();
 	run_renames();
 	run_no_room();
 	run_locked();

@@ -5,12 +5,12 @@
 //! devices at) and the names its own devices are shown under; it starts the program in its
 //! container and reads its console. The rest is here, so every host starts the kernel alike.
 
-use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
-use dsx_process::orders::Order;
+/// What the kernel is told while it runs, as every subsystem tells it.
+pub use dsx_process::orders::KernelOrders;
 use dsx_process::priority::Speed;
 
 use crate::bootconfig::CMDLINE_FLAG;
@@ -171,69 +171,14 @@ pub fn arguments(start: &KernelStart<'_>) -> Vec<String> {
     arguments
 }
 
-/// The input of the kernel's program while it runs, which every clone writes to: each line is an
-/// order ([`dsx_process::orders`]), and its end is the machine's power button.
-#[derive(Clone, Default)]
-pub struct KernelOrders(Arc<Mutex<Option<Box<dyn Write + Send>>>>);
-
-impl KernelOrders {
-    fn lock(&self) -> MutexGuard<'_, Option<Box<dyn Write + Send>>> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    /// A kernel starts that reads `input`.
-    pub fn begin(&self, input: impl Write + Send + 'static) {
-        *self.lock() = Some(Box::new(input));
-    }
-
-    /// Ends the input: a kernel that still runs has the image shut Android down, as a VM's
-    /// shutdown driver does. Says whether there was one.
-    pub fn end(&self) -> bool {
-        self.lock().take().is_some()
-    }
-
-    fn give(&self, order: Order) -> Result<(), String> {
-        let mut input = self.lock();
-        let input = input.as_mut().ok_or("Android's kernel does not run")?;
-        (input.write_all(order.line().as_bytes()))
-            .and_then(|()| input.flush())
-            .map_err(|why| format!("Android's kernel does not take orders: {why}"))
-    }
-
-    /// Has the image shut Android down, as a VM's shutdown driver does. The input stays there for
-    /// [`KernelOrders::write_and_end`].
-    pub fn power_off(&self) -> Result<(), String> {
-        self.give(Order::PowerOff)
-    }
-
-    /// Has the kernel write what it holds to Android's disks and power off by itself.
-    pub fn write_and_end(&self) -> Result<(), String> {
-        self.give(Order::End)
-    }
-
-    /// Has every program of Android's rest where it is.
-    pub fn freeze(&self) -> Result<(), String> {
-        self.give(Order::Rest)
-    }
-
-    /// Lets them go on.
-    pub fn thaw(&self) -> Result<(), String> {
-        self.give(Order::GoOn)
-    }
-
-    /// Has no process of Android's hold a page of a file it only reads, until it touches it again,
-    /// and the kernel's process give back what it does not use.
-    pub fn let_go(&self) -> Result<(), String> {
-        self.give(Order::LetGo)
-    }
-
-    /// Has Android work as `performance` says, by the priority the host gives its processes.
-    pub fn perform(&self, performance: Performance) -> Result<(), String> {
-        self.give(Order::Work(match performance {
+/// Android works as `performance` says by the priority the host gives its processes.
+impl From<Performance> for Speed {
+    fn from(performance: Performance) -> Speed {
+        match performance {
             Performance::Full => Speed::Full,
             Performance::Normal => Speed::Usual,
             Performance::Efficient => Speed::Frugal,
-        }))
+        }
     }
 }
 
@@ -423,62 +368,15 @@ mod tests {
         );
     }
 
-    /// What was written to a kernel's input.
-    #[derive(Clone, Default)]
-    struct Input(Arc<Mutex<Vec<u8>>>);
-
-    impl Write for Input {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
     #[test]
-    fn fr10_nfr1_freezing_thawing_and_letting_go_are_orders_the_kernel_reads() {
-        let (orders, input) = (KernelOrders::default(), Input::default());
-        assert!(orders.freeze().is_err(), "no kernel runs");
-        orders.begin(input.clone());
-        orders.freeze().unwrap();
-        orders.clone().thaw().unwrap();
-        orders.let_go().unwrap();
-        orders.perform(Performance::Efficient).unwrap();
-        let written = String::from_utf8(input.0.lock().unwrap().clone()).unwrap();
-        let read: Vec<_> = written.lines().map(Order::parse).collect();
-        assert_eq!(
-            read,
-            [
-                Some(Order::Rest),
-                Some(Order::GoOn),
-                Some(Order::LetGo),
-                Some(Order::Work(Speed::Frugal))
-            ]
-        );
-        assert!(orders.end());
-        assert!(!orders.end());
-        assert!(orders.thaw().is_err());
-        // The kernel saw the end of its input: nothing holds it any longer.
-        assert_eq!(Arc::strong_count(&input.0), 1);
-    }
-
-    /// A kernel that was asked to power off can still be told to write and end, as its input is
-    /// there until it has ended.
-    #[test]
-    fn fr2_powering_off_and_ending_are_two_orders() {
-        let (orders, input) = (KernelOrders::default(), Input::default());
-        assert!(orders.power_off().is_err(), "no kernel runs");
-        assert!(orders.write_and_end().is_err(), "no kernel runs");
-        orders.begin(input.clone());
-        orders.power_off().unwrap();
-        orders.write_and_end().unwrap();
-        let written = String::from_utf8(input.0.lock().unwrap().clone()).unwrap();
-        let read: Vec<_> = written.lines().map(Order::parse).collect();
-        assert_eq!(read, [Some(Order::PowerOff), Some(Order::End)]);
-        assert!(orders.end(), "the input was still there");
+    fn fr10_android_works_as_fast_as_the_power_hints_want() {
+        for (wanted, speed) in [
+            (Performance::Full, Speed::Full),
+            (Performance::Normal, Speed::Usual),
+            (Performance::Efficient, Speed::Frugal),
+        ] {
+            assert_eq!(Speed::from(wanted), speed);
+        }
     }
 
     #[test]

@@ -406,12 +406,13 @@ call echo_send(link: u64, thread: u64, echo: echo, bytes: bytes, length: u64) ->
 call echo_receive(link: u64, echo: echo_out, to: bytes_out, room: u64) -> i64
 /// The bytes of a page that one process alone uses, where the host keeps them: in that
 /// process's memory (page_owners). page_reach reads (`write` 0) or writes `length` bytes
-/// at `bytes`, of the kernel's own, from byte `at` of the kernel's memory, inside one page.
+/// at `bytes`, of the kernel's own, from byte `at` of the kernel's memory. It says how many it
+/// did, the first ones, which end with a page when they are not all of them.
 /// page_copy puts a copy of the page at `from` into the page at `to`, which the kernel just
 /// took for the process of the guest thread `thread` alone, in that process's memory: `to` is
 /// its own from then on. With `thread` 0 the copy is for the process whose own page `from`
-/// is (the kernel moves the page). Both return 0 when the host did not, and the kernel
-/// brings the page and does it itself. Either may be called with any lock held.
+/// is (the kernel moves the page), and it returns 1. Both return 0 when the host did not, and the
+/// kernel brings the page and does it itself. Either may be called with any lock held.
 call page_reach(at: u64, bytes: bytes_out, length: u64, write: u64) -> u64
 call page_copy(to: u64, from: u64, thread: u64) -> u64
 /// page_copy_for is page_copy for the address space `space` (mm->context.space), whose
@@ -538,7 +539,8 @@ call pressure_read(to: text_out, room: u64) -> u64
 call pressure_watch(full: u64, stall: u64, window: u64) -> i64
 call pressure_unwatch(watch: u64)
 /// The watches that fired since the kernel last asked, as many as `capacity` at `watches`. How
-/// many; those left over come with the next call.
+/// many; those left over come with the next call. HOSTED_PRESSURE_SHORT among them is no program's:
+/// the host's memory began to be short, which it says once each time.
 call pressure_news(watches: words_out, capacity: u64) -> u64
 /// The host's GPU render nodes that guest processes may use: the minor number of each, as many
 /// as `capacity` at `minors`. How many there are; none where the host's kernel does not carry
@@ -909,6 +911,21 @@ value localhost u64
 /// root itself. Where the guest is several systems that share the kernel, each has such a group, and
 /// the user alone (socket_user) does not tell them apart. The kernel calls it before socket_listen.
 call socket_program(place: u64, group: text, group_length: u64, program: text, length: u64)
+/// The process of `space`, which has no process on the host yet, goes by `name`, `length` bytes that
+/// whoever made it gave. 0 when the host knows which program it runs such a process from, and
+/// guest_open does so then. 1 while it asks for that: it sets HOSTED_IRQ_PROGRAM in the first
+/// processor's word once it knows, and this is called again. A name the host has no program for is no
+/// error: the process runs from the program every other one runs from.
+call space_program(space: u64, name: text, length: u64) -> u64
+/// The process of the new `space` is to have a process of its own on the host, which guest_open asks
+/// for later. The program of the space `maker` makes it, and it goes by `name`, `length` bytes, none
+/// for one without a name. The host may start that process from now on, while the kernel does the
+/// rest. 1 when it also has one for the next that `maker` makes: the kernel calls space_waits then.
+call space_begins(space: u64, maker: u64, name: text, length: u64) -> u64
+/// The program of the space `maker` waits for something and has no child: the host lets go of what it
+/// has for the next one, if it still has it. Called with interrupts off, from the scheduler. It waits
+/// for nothing.
+call space_waits(maker: u64)
 /// The pieces of 64 KiB of the kernel's memory that hold nothing: `count` pairs of words, where one
 /// begins and a bit for each of its pages whose bytes are not the kernel's (page_owners). The kernel
 /// holds those pages, and has the others, which are free, to itself. Each piece of which that is still

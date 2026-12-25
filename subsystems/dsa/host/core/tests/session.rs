@@ -98,6 +98,7 @@ struct Guest {
     volume_watch: Option<VolumeChanged>,
     /// How many times the guest was to let go of what it does not use.
     let_go_of_unused: usize,
+    opened: Vec<String>,
     /// Whether the guest is a VM that can power itself off, and why its hypervisor cannot ask
     /// it, if it cannot.
     can_power_off: bool,
@@ -375,6 +376,10 @@ impl TestGuest for FakeLauncher {
     fn let_go_of_unused(&mut self) {
         self.0.lock().unwrap().let_go_of_unused += 1;
         changed().ring();
+    }
+
+    fn app_opens(&mut self, package: &str) {
+        self.0.lock().unwrap().opened.push(package.to_owned());
     }
 
     fn explain_stall(&mut self, _stall: GuestStall) -> Option<String> {
@@ -2477,6 +2482,29 @@ fn fr3_closing_a_task_and_launching_an_app_reach_the_guest() {
 }
 
 #[test]
+fn x_fr23_the_launcher_hears_of_each_app_the_user_opens_and_of_nothing_else() {
+    let (session, mut agent, launcher) = active_session();
+    let requests = [
+        TaskRequest::Launch {
+            package_name: "com.example.clock".into(),
+        },
+        TaskRequest::Close { task_id: 7 },
+        TaskRequest::LaunchShortcut {
+            package_name: "com.example.chat".into(),
+            shortcut_id: "new-chat".into(),
+        },
+    ];
+    for request in requests {
+        session.request(request).expect("the request is sent");
+        agent
+            .recv(Some(WAIT))
+            .expect("the request reaches the guest");
+    }
+    let opened = launcher.0.lock().unwrap().opened.clone();
+    assert_eq!(opened, ["com.example.clock", "com.example.chat"]);
+}
+
+#[test]
 fn fr7_the_window_manager_hears_that_an_app_was_opened() {
     // `dsa launch` and the APK Installer's Open bring a task the app has forward in Android,
     // which no task event says; a window of it that never showed opens when this is heard.
@@ -3323,10 +3351,15 @@ fn nfr1_files_are_let_go_of_again_when_a_wake_in_doze_ends() {
 fn nfr1_files_are_let_go_of_again_when_a_maintenance_window_ends() {
     let (session, mut agent, launcher) = lifecycle_session(None);
     let let_go = || launcher.0.lock().unwrap().let_go_of_unused;
+    let watch = session.watch_guest_idle();
     dozing(&session, &mut agent);
+    // The session is dozing a moment before its watchers hear of it.
+    assert_eq!(
+        watch.events.recv_timeout(WAIT).unwrap(),
+        GuestIdleEvent::DeepIdle(true)
+    );
     wait_until("the files are let go of", || let_go() == 1);
     // The window begins: its jobs are about to read what they need.
-    let watch = session.watch_guest_idle();
     send_body(&mut agent, device_idle(false));
     assert_eq!(
         watch.events.recv_timeout(WAIT).unwrap(),

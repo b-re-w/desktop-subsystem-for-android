@@ -67,8 +67,9 @@
 //! until it does, all are with `--localhost` and none is without it.
 //!
 //! With `--orders` the input is not the console's: each line of it is an order of whoever started
-//! this program ([`crate::orders`]), to have the guest's programs rest and go on, to have them
-//! work faster or save power, and to have the guest, or the kernel alone, write everything and end.
+//! this program ([`crate::orders`]), to have the guest's programs rest and go on, to have them work
+//! faster or save power, to have the guest let go of what it does not use, to say which app the user
+//! opens, and to have the guest, or the kernel alone, write everything and end.
 //!
 //! The guest's sound, microphone, video codecs, cameras and sensors are this program's own: the
 //! guest reaches them as `audio`, `video`, `camera` and `sensors`, and this program uses the
@@ -80,6 +81,10 @@
 //! `--system-folder <name>=<path>` names a folder of the host's own system for the guest to mount,
 //! which the guest only reads, such as the one a driver's libraries are in; `--device <path>`
 //! names a node of the host's driver that the kernel serves a device of the guest's from.
+//!
+//! Host processes are made before the guest asks for them where that saves it a wait
+//! ([`crate::ahead`]). The variable `DSX_PROCESS_AHEAD` in this program's environment turns that off,
+//! to measure what it brings: `off` for all of it, `begun` for those that are guesses.
 //!
 //! With `--inside` it starts itself again in the host's container of that name, which lets
 //! the kernel and its guest processes read the folders of this program, of the guest program
@@ -106,6 +111,7 @@ use dsx_kernel::links::{Keeper, Program};
 use dsx_kernel::start::EVERY_DRIVE;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// What the kernel's program was started with.
 pub struct Command {
@@ -352,8 +358,9 @@ struct Reaches<'a> {
     /// Nodes of the host's drivers.
     nodes: &'a [PathBuf],
     /// Where the host's service answers that says which app each output plays, that is told where
-    /// the guest's programs listen, and that says which of their ports are at localhost.
-    services: [Option<&'a str>; 3],
+    /// the guest's programs listen, that says which of their ports are at localhost, and that says
+    /// which program the guest's processes of a name run from.
+    services: [Option<&'a str>; 4],
     /// Where the host's program that offers folders answers, and who runs it.
     offered: Option<(&'a str, Keeper)>,
     /// Whether the host's programs reach the guest's servers at localhost.
@@ -601,6 +608,79 @@ fn answer_kernel_memory(
     }
 }
 
+/// Has the service at `place` say which program the guest's processes of a name run from
+/// ([`crate::named`]), and hear when the last of them ended. The thread sleeps until a process of a
+/// name starts that has no other, or ended.
+fn ask_guest_programs(
+    place: String,
+    connect: devices::ConnectService,
+    build: String,
+    named: &Arc<crate::named::Named>,
+) {
+    use crate::named::{Program, Running};
+    use dsx_protocol::guest_programs::{ask, Said, Sayings};
+    let log = |line: &str| eprintln!("{line}");
+    let sayings = Sayings::default();
+    named.asks({
+        let sayings = sayings.clone();
+        move |name| sayings.say(Said::Wants(name.to_owned()))
+    });
+    let answers = named.clone();
+    let says = sayings.clone();
+    let spawned = std::thread::Builder::new()
+        .name("kernel guest programs".into())
+        .stack_size(256 << 10)
+        .spawn(move || {
+            match connect(&place) {
+                Ok(connection) => {
+                    let mut answered = |answer: dsx_protocol::host_api::types::GuestProgram| {
+                        if !answer.why.is_empty() {
+                            let how = match answer.program.is_empty() {
+                                true => "runs from the program of every other process",
+                                false => "is shown one process at a time",
+                            };
+                            log(&format!("{} {how}: {}", answer.name, answer.why));
+                        }
+                        let running = (!answer.program.is_empty()).then(|| {
+                            let above = (answer.parent != 0).then(|| {
+                                let id = u32::try_from(answer.parent).unwrap_or_default();
+                                crate::above::Above::open(id).inspect_err(|why| {
+                                    log(&format!(
+                                        "{}: its processes are shown one by one: {why}",
+                                        answer.name
+                                    ))
+                                })
+                            });
+                            let program = Program {
+                                file: answer.program.into(),
+                                above: above.and_then(Result::ok).map(Arc::new),
+                            };
+                            let says = says.clone();
+                            Running::new(program, move || {
+                                says.say(Said::Ended(answer.number));
+                            })
+                        });
+                        answers.answered(&answer.name, running);
+                    };
+                    ask(connection, &build, &says, &mut answered, &log);
+                }
+                Err(why) => {
+                    log(&format!(
+                        "guest programs: the service cannot be reached, so every process runs from \
+                         the one program: {why}"
+                    ));
+                    says.end();
+                }
+            }
+            answers.unanswered();
+        });
+    if let Err(why) = spawned {
+        log(&format!("guest programs: no thread to ask for them: {why}"));
+        sayings.end();
+        named.unanswered();
+    }
+}
+
 /// Tells the service at `place` where the guest's programs listen for connections: what the
 /// returned function is given, now and each time it changed. It runs on a thread of the kernel's,
 /// so it only leaves the news for a thread that sleeps until there is any.
@@ -662,6 +742,7 @@ fn take_orders(guests: &'static crate::guests::Guests) {
                 guests.rest();
             }
             Some(Order::Work(speed)) => guests.work(speed),
+            Some(Order::Opens(name)) => guests.opens(name.as_deref()),
             Some(Order::PowerOff) => dsx_kernel::start::ask_power_off(),
             Some(Order::End) => dsx_kernel::start::ask_end(),
             None => eprintln!("an order this program does not know: {}", line.trim_end()),
@@ -670,7 +751,7 @@ fn take_orders(guests: &'static crate::guests::Guests) {
 }
 
 /// The whole life of the kernel's process that `program` names: the code it is to end with.
-pub fn run(program: &Kernel<'_>) -> u32 {
+pub fn run(program: &Kernel<'_>, test_words: &str) -> u32 {
     use crate::guests::Guests;
     use dsx_kernel::start::{host_refused, run_image, Connect, Ended, Options, StartError};
     use std::io::Write;
@@ -748,6 +829,7 @@ pub fn run(program: &Kernel<'_>) -> u32 {
                     names.app_audio.as_deref(),
                     names.listening_ports.as_deref(),
                     names.kernel_memory.as_deref(),
+                    host::guest_programs(&names),
                 ],
                 offered: (offered.as_ref()).map(|(place, keeper)| (place.as_str(), *keeper)),
                 localhost,
@@ -773,6 +855,10 @@ pub fn run(program: &Kernel<'_>) -> u32 {
         .first()
         .map(|line| line.to_string_lossy().into_owned())
         .unwrap_or_default();
+    let command_line = match cfg!(feature = "settle-dump") {
+        true => format!("{command_line} {test_words}"),
+        false => command_line,
+    };
     let read = |path: &std::ffi::OsStr| {
         std::fs::read(path).map_err(|why| format!("{}: {why}", path.to_string_lossy()))
     };
@@ -848,17 +934,28 @@ pub fn run(program: &Kernel<'_>) -> u32 {
         }),
         last_lines,
     };
+    #[cfg(feature = "settle-dump")]
+    let mut marks = crate::spent_since::Marks::default();
+    #[cfg(feature = "settle-dump")]
+    let (marked, spent_at) = std::sync::mpsc::channel::<String>();
     // Each piece is written through at once, so what the kernel said last is not lost if it
     // takes the process down.
     let mut show = |text: &[u8]| {
+        // The kernel writes this and has to go on, so another thread looks.
+        #[cfg(feature = "settle-dump")]
+        for mark in marks.of(text) {
+            let _ = marked.send(mark);
+        }
         let mut out = std::io::stdout().lock();
         let _ = out.write_all(text);
         let _ = out.flush();
     };
     let memory_place = names.kernel_memory.clone();
+    let programs_place = host::guest_programs(&names).map(str::to_owned);
     devices.serve(&build, names);
     // The guests live as long as the process, as does what tells of their memory.
-    let guests: &'static Guests = Box::leak(Box::new(Guests::new(guest_program)));
+    let guests = Guests::new(guest_program).with_ahead(crate::ahead::Mode::asked());
+    let guests: &'static Guests = Box::leak(Box::new(guests));
     guests.begin_work();
     // What is typed for this process goes to the kernel's console, as it comes, or is an order.
     // The thread waits in the read and ends with the input; the process does not wait for it.
@@ -874,17 +971,34 @@ pub fn run(program: &Kernel<'_>) -> u32 {
             }
         })
         .ok();
+    if let Some(place) = programs_place {
+        ask_guest_programs(place, connect.clone(), build.clone(), guests.named());
+    }
     if let Some(place) = memory_place {
         answer_kernel_memory(place, connect, build, move || kernel_memory(guests), rules);
     }
-    host::tell_memory_when_asked(Box::new(move || {
-        #[cfg(feature = "settle-dump")]
+    #[cfg(feature = "settle-dump")]
+    let say_spent = move || {
         guests.say_spent(|| {
             let told = dsx_kernel::start::census(CENSUS_WAIT).unwrap_or_default();
             (told.processes.into_iter())
                 .map(|process| (process.space, (process.pid, process.name)))
                 .collect()
-        });
+        })
+    };
+    #[cfg(feature = "settle-dump")]
+    std::thread::Builder::new()
+        .name("kernel spent marks".into())
+        .spawn(move || {
+            for mark in spent_at {
+                eprintln!("spent: until {mark}");
+                say_spent();
+            }
+        })
+        .ok();
+    host::tell_memory_when_asked(Box::new(move || {
+        #[cfg(feature = "settle-dump")]
+        say_spent();
         let held = guests.memory();
         eprintln!(
             "memory: the kernel's own {} KiB, shared with guest processes {} KiB, \

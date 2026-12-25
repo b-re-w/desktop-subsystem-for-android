@@ -38,6 +38,7 @@
 //!   how the system's display language picks one.
 //! - [`ui_text`]: the words every host shows itself, in each of those languages.
 //! - `user` (Windows): the host's users, their tokens and the sessions they are signed in to.
+//! - `user_folders` (Windows): where a user's own folders are, whoever started the program.
 //! - `wait` (Windows): timed waits on kernel objects that never end before their deadline.
 
 pub mod app_bundle;
@@ -80,6 +81,9 @@ pub mod ui_text;
 #[cfg(windows)]
 #[path = "user.mingw.rs"]
 pub mod user;
+#[cfg(windows)]
+#[path = "user_folders.mingw.rs"]
+pub mod user_folders;
 #[cfg(windows)]
 #[path = "wait.mingw.rs"]
 pub mod wait;

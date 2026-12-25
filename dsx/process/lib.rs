@@ -6,6 +6,7 @@
 //! out. The host sees an ordinary process: its memory, its processor time and its name are
 //! the guest process's own.
 //!
+//! - `ahead`: which host processes are made before the guest asks for them, and when they go.
 //! - [`awake`]: the time the computer was awake, which a guest's time follows.
 //! - `console`: the terminal a command line runs in: its size, raw input, and its keys and
 //!   size changes carried to a shell in the guest.
@@ -15,6 +16,8 @@
 //! - `debug`: a guest thread's breakpoints and watchpoints, on Linux.
 //! - [`devices`]: the guest's sound, video codecs, cameras and sensors, which the kernel's
 //!   process serves through the host's own interfaces.
+//! - `echoes`: the echo requests of ICMP that a guest's programs send, sent beside the container on
+//!   a host that lets no program in one send them.
 //! - [`ended`]: whether the host ended a process, from the code it left.
 //! - [`follower`]: what the host programs that follow a guest share: the wait for the service
 //!   to be reachable again, the connection that runs both ways, and their threads.
@@ -46,6 +49,16 @@
 //! - [`Start`]: what the kernel's process hands a guest process when it starts it.
 //! - [`tie`]: a guest process's life, tied to the kernel's process.
 
+pub mod above;
+#[cfg(any(
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+pub mod ahead;
 #[cfg(all(
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64")
@@ -85,6 +98,9 @@ pub(crate) mod debug;
     target_os = "macos"
 ))]
 pub mod devices;
+#[cfg(windows)]
+#[path = "echoes.mingw.rs"]
+pub mod echoes;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod ended;
 pub mod follower;
@@ -112,6 +128,17 @@ mod heap;
 mod held;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod hypervisor;
+#[cfg(any(
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+#[cfg_attr(windows, path = "input.mingw.rs")]
+#[cfg_attr(unix, path = "input.posix.rs")]
+mod input;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod kernel;
 #[cfg(any(
@@ -139,6 +166,15 @@ pub mod link_listener;
 pub mod localhost;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod localhost_ports;
+#[cfg(any(
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+pub mod named;
 #[cfg(any(
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
     all(
@@ -207,6 +243,11 @@ mod socket;
     all(target_os = "macos", target_arch = "aarch64")
 ))]
 mod spent_since;
+#[cfg(any(
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+mod stack;
 mod start;
 pub mod terminal;
 #[cfg(any(windows, target_os = "macos"))]

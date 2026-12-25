@@ -11,7 +11,8 @@
 //! among the container's own names ([`tell_memory_when_asked`]).
 //! `--kernel-memory` is the pipe of the host's service that asks what the guest's memory is, when
 //! the user's memory is counted. `--listening-ports` is the pipe of the host's service that is told
-//! where the guest's programs listen for connections.
+//! where the guest's programs listen for connections. `--guest-programs` is the pipe of the host's
+//! service that says which program the processes that go by a name of their own run from.
 //!
 //! Those pipes have to be the host's own service's, which is LocalSystem's. A subsystem whose
 //! service is a program of the user's names that user with `--service-user <SID>`: the pipes then
@@ -30,6 +31,7 @@ pub const NAME_OPTIONS: &[&str] = &[
     "--app-audio",
     "--listening-ports",
     "--kernel-memory",
+    "--guest-programs",
     "--service-user",
 ];
 
@@ -37,7 +39,8 @@ pub const NAME_OPTIONS: &[&str] = &[
 pub const NAME_USAGE: &str = "[--guest-name <name>] [--sound-name <name>] \
                               [--sound-identity <text>] [--app-audio <place>] \
                               [--listening-ports <place>] \
-                              [--kernel-memory <place>] [--service-user <SID>]";
+                              [--kernel-memory <place>] [--guest-programs <place>] \
+                              [--service-user <SID>]";
 
 /// The video decoders and the cameras ask a child of this program what this computer has.
 pub fn child_answer(given: &[OsString]) -> Option<String> {
@@ -61,6 +64,7 @@ pub fn names() -> Names {
         app_audio: None,
         listening_ports: None,
         kernel_memory: None,
+        guest_programs: None,
         service_user: None,
     }
 }
@@ -74,10 +78,16 @@ pub fn name_option(names: &mut Names, option: &str, value: OsString) -> Option<(
         "--sound-identity" => names.sound_identity = value,
         "--listening-ports" => names.listening_ports = Some(value),
         "--kernel-memory" => names.kernel_memory = Some(value),
+        "--guest-programs" => names.guest_programs = Some(value),
         "--service-user" => names.service_user = Some(value),
         _ => names.app_audio = Some(value),
     }
     Some(())
+}
+
+/// Where the service says which programs the guest's processes run from.
+pub fn guest_programs(names: &Names) -> Option<&str> {
+    names.guest_programs.as_deref()
 }
 
 /// The options that give the same names to the run in the container.
@@ -99,6 +109,9 @@ pub fn name_arguments(names: &Names) -> Vec<String> {
     if let Some(place) = &names.kernel_memory {
         given.extend(["--kernel-memory".to_owned(), place.clone()]);
     }
+    if let Some(place) = &names.guest_programs {
+        given.extend(["--guest-programs".to_owned(), place.clone()]);
+    }
     if let Some(user) = &names.service_user {
         given.extend(["--service-user".to_owned(), user.clone()]);
     }
@@ -118,7 +131,8 @@ pub fn read_by_devices(_names: &Names) -> Option<&Path> {
 }
 
 /// Runs `run` while a proxy that asks who the user is hears it from here, with the user's
-/// rights, and with `localhost` while listeners for the guest's servers are made here.
+/// rights, with the echo requests of the guest's programs sent from here, and with `localhost` while
+/// listeners for the guest's servers are made here.
 pub fn while_inside(
     container: &Container,
     localhost: bool,
@@ -128,6 +142,7 @@ pub fn while_inside(
     let _listeners = localhost
         .then(|| crate::localhost::Listeners::start(container))
         .transpose()?;
+    let _echoes = crate::echoes::Echoes::start(container)?;
     run()
 }
 

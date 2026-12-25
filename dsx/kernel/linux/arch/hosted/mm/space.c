@@ -16,11 +16,16 @@
 #include <linux/mm_types.h>
 #include <linux/pagemap.h>
 #include <linux/pgtable.h>
+#include <linux/rmap.h>
 #include <linux/sched.h>
 #include <linux/sched/mm.h>
+#include <linux/sched/signal.h>
+#include <linux/ksm.h>
 #include <linux/slab.h>
 #include <linux/spinlock.h>
 #include <linux/string.h>
+#include <linux/swap.h>
+#include <linux/userfaultfd_k.h>
 #include <linux/vmstat.h>
 #include <linux/workqueue.h>
 
@@ -30,9 +35,49 @@
 #include <asm/pass.h>
 #include <asm/pgtable.h>
 #include <asm/processor.h>
+#include <asm/program.h>
 #include <asm/refused.h>
 #include <asm/state.h>
 #include <asm/tlbflush.h>
+
+/*
+ * Tells the host of a process that is to have one of its own there: a copy of its maker's, or a new
+ * program of a child that shares its maker's memory. The host makes that process while the kernel does
+ * the rest. Any other new program goes on in the process it has.
+ */
+static void space_begins(struct task_struct *task, struct mm_struct *mm)
+{
+	struct mm_struct *maker = current->mm;
+	unsigned long length;
+	const char *name;
+
+	if (!maker || maker == mm || !maker->context.space)
+		return;
+	if (task == current && (!current->vfork_done || atomic_read(&maker->mm_users) == 1))
+		return;
+	name = hosted_program_name(mm, &length);
+	WRITE_ONCE(maker->context.ahead,
+		   hosted_host->space_begins(mm->context.space, maker->context.space, name, length));
+}
+
+/*
+ * The processor goes on with another task than `from`, whose program the host has a process ready for
+ * the next child of. When the task waits for something and has no child, that is not what a program does
+ * that starts one after another. One that stops for less, such as a page of a file, cannot be woken
+ * by a signal meanwhile, and one that shares its maker's memory is no maker itself. Called with
+ * interrupts off.
+ */
+void hosted_space_waits(struct task_struct *from)
+{
+	struct mm_struct *mm = from->mm;
+
+	if (!(READ_ONCE(from->__state) & TASK_INTERRUPTIBLE) || from->vfork_done)
+		return;
+	if (!list_empty(&from->children) || !thread_group_empty(from))
+		return;
+	WRITE_ONCE(mm->context.ahead, false);
+	hosted_host->space_waits(mm->context.space);
+}
 
 int init_new_context(struct task_struct *task, struct mm_struct *mm)
 {
@@ -48,9 +93,13 @@ int init_new_context(struct task_struct *task, struct mm_struct *mm)
 	mm->context.host_at = 0;
 	mm->context.vdso = 0;
 	mm->context.state = HOSTED_STATE_FRONT;
+	mm->context.ahead = false;
+	hosted_program_begin(task, mm);
 	mm->context.queue = __get_free_pages(GFP_KERNEL | __GFP_ZERO, HOSTED_QUEUE_ORDER);
-	if (!mm->context.queue)
+	if (!mm->context.queue) {
+		hosted_program_end(mm);
 		return -ENOMEM;
+	}
 	mm->context.space = hosted_host->space_open(__pa(mm->context.queue),
 						    1UL << HOSTED_QUEUE_ORDER);
 	if (mm->context.space) {
@@ -62,10 +111,12 @@ int init_new_context(struct task_struct *task, struct mm_struct *mm)
 		 */
 		if (mm->context.barriers)
 			hosted_host->space_barriers(mm->context.space, mm->context.barriers);
+		space_begins(task, mm);
 		return 0;
 	}
 	free_pages(mm->context.queue, HOSTED_QUEUE_ORDER);
 	mm->context.queue = 0;
+	hosted_program_end(mm);
 	return -ENOMEM;
 }
 
@@ -230,6 +281,7 @@ void __wrap_exit_mmap(struct mm_struct *mm)
 void destroy_context(struct mm_struct *mm)
 {
 	space_over(mm);
+	hosted_program_end(mm);
 }
 
 /*
@@ -509,6 +561,23 @@ int pmdp_test_and_clear_young(struct vm_area_struct *vma, unsigned long address,
 }
 #endif
 
+/*
+ * The host is told of pages from `start` to `end` that the tables hold now, or once the run is whole
+ * that the task is bringing. Until then a page of it is one that the host does not know of: it comes
+ * to the kernel as another thread of the process touches it, and the host is told of it alone.
+ */
+static void tell(struct mm_struct *mm, unsigned long start, unsigned long end)
+{
+	struct hosted_run *run = current->thread.run;
+
+	if (!run || mm != current->mm) {
+		hosted_space_sync(mm, start, end);
+		return;
+	}
+	run->mapped.start = min(run->mapped.start, start);
+	run->mapped.end = max(run->mapped.end, end);
+}
+
 static bool unused(pte_t pte)
 {
 	return (pte_val(pte) & _PAGE_PRESENT) && !pte_young(pte);
@@ -574,7 +643,74 @@ void hosted_space_around(struct vm_area_struct *vma, unsigned long address, bool
 	}
 	if (told && to - from == PAGE_SIZE)
 		return;
-	hosted_space_sync(mm, from, to);
+	tell(mm, from, to);
+}
+
+/*
+ * A process that starts others writes to the pages it has when it forks once more after each child
+ * has ended: they are its alone again, with nothing to copy, and each came to the kernel as a fault of its
+ * own only to be told so. The process wrote to the page at `address` now, so those around it that are
+ * its alone too may be written as well. That is what do_wp_page() finds of each at its own fault. No
+ * page comes to be by it, and none that another process has, or that anybody else holds, is changed.
+ */
+void hosted_space_alone(struct vm_area_struct *vma, unsigned long address)
+{
+	unsigned long start = max(ALIGN_DOWN(address, AROUND), vma->vm_start);
+	unsigned long end = min(ALIGN_DOWN(address, AROUND) + AROUND, vma->vm_end);
+	unsigned long from = ULONG_MAX, to = 0, at;
+	struct mm_struct *mm = vma->vm_mm;
+	pmd_t *pmd = table_of(mm, address);
+	pte_t *first, *pte;
+	bool drained = false;
+	spinlock_t *lock;
+
+	/* Code goes the way that has the processor see what was written to it. */
+	if ((vma->vm_flags & (VM_WRITE | VM_SHARED | VM_EXEC)) != VM_WRITE || !vma->anon_vma)
+		return;
+	/* Somebody asks which pages the process writes. */
+	if (userfaultfd_wp(vma) ||
+	    (IS_ENABLED(CONFIG_MEM_SOFT_DIRTY) && !(vma->vm_flags & VM_SOFTDIRTY)))
+		return;
+	first = pmd ? pte_offset_map_lock(mm, pmd, start, &lock) : NULL;
+	if (!first)
+		return;
+	for (pte = first, at = start; at < end; at += PAGE_SIZE, pte++) {
+		pte_t entry = ptep_get(pte);
+		struct folio *folio;
+		struct page *page;
+
+		if (!(pte_val(entry) & _PAGE_PRESENT) || !pte_young(entry) || pte_write(entry))
+			continue;
+		page = vm_normal_page(vma, at, entry);
+		if (!page)
+			continue;
+		folio = page_folio(page);
+		if (!folio_test_anon(folio) || folio_test_ksm(folio) || folio_test_large(folio))
+			continue;
+		if (!PageAnonExclusive(page)) {
+			/* A new page is held until its processor puts it into the lists with others. */
+			if (!drained && folio_ref_count(folio) > 1 && !folio_test_lru(folio)) {
+				lru_add_drain();
+				drained = true;
+			}
+			if (folio_ref_count(folio) != 1 || !folio_trylock(folio))
+				continue;
+			/* As wp_can_reuse_anon_folio(): asked again with the lock. */
+			if (folio_ref_count(folio) == 1) {
+				folio_move_anon_rmap(folio, vma);
+				SetPageAnonExclusive(page);
+			}
+			folio_unlock(folio);
+			if (!PageAnonExclusive(page))
+				continue;
+		}
+		set_pte(pte, pte_mkwrite(pte_mkdirty(entry), vma));
+		from = min(from, at);
+		to = at + PAGE_SIZE;
+	}
+	pte_unmap_unlock(first, lock);
+	if (from < to)
+		tell(mm, from, to);
 }
 
 /*
@@ -722,7 +858,7 @@ static void entered(struct mm_struct *mm, unsigned long start, unsigned long end
 {
 	struct thread_struct *thread = &current->thread;
 
-	hosted_space_sync(mm, start, end);
+	tell(mm, start, end);
 	if (thread->touched && thread->touched >= start && thread->touched < end && mm == current->mm)
 		thread->touched_told = true;
 }
@@ -753,6 +889,23 @@ void hosted_space_mapped(struct mm_struct *mm, const struct hosted_mapped *mappe
 {
 	if (mapped->start < mapped->end)
 		entered(mm, mapped->start, mapped->end);
+}
+
+/*
+ * The tables may have changed since a page of the run came, as by a fork or an unmapping of another
+ * thread's: what they hold now is what the host is told, as in hosted_space_mapped().
+ */
+void hosted_run_end(struct mm_struct *mm, struct hosted_run *run)
+{
+	if (run->mapped.start < run->mapped.end) {
+		mmap_read_lock(mm);
+		hosted_space_sync(mm, run->mapped.start, run->mapped.end);
+		mmap_read_unlock(mm);
+	}
+	while (run->left) {
+		run->left--;
+		__free_page(run->pages++);
+	}
 }
 
 /*

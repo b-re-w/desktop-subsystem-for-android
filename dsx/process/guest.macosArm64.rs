@@ -249,6 +249,8 @@ fn thread(process: &Process, channel: Channel) -> Result<Option<i32>, Failure> {
             // It is as it was: the process only keeps more than it has to.
             eprintln!("the guest process cannot rest: {error}");
         }
+        // Each thread that waits this long comes here once, also when others of the process work.
+        crate::stack::give_back();
     };
     let mut request = Request::Start {
         place: thread.place() as u32,
@@ -327,6 +329,8 @@ fn thread(process: &Process, channel: Channel) -> Result<Option<i32>, Failure> {
                 changes_pages,
             } => {
                 let _awake = compartment.awake()?;
+                // The new program's thread is this one.
+                thread.begin(registers::START, registers::START)?;
                 let mut memory = process
                     .memory
                     .lock()
@@ -394,5 +398,8 @@ fn thread(process: &Process, channel: Channel) -> Result<Option<i32>, Failure> {
         }
         let exit = thread.run()?;
         request = registers::request(&thread, exit)?;
+        if registers::wanted_whole(&request) {
+            channel.leave_frame(&registers::frame(&thread)?);
+        }
     }
 }

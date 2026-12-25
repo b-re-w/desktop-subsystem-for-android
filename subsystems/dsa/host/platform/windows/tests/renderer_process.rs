@@ -317,6 +317,11 @@ impl DisplaySink for Window {
         texture.as_ref().map(SharedTexture::handle)
     }
 
+    fn set(&self, _display_id: u32) -> u32 {
+        // One texture at a time: each one made is a set of its own.
+        self.made.load(Ordering::SeqCst) as u32
+    }
+
     fn frame(&self, display_id: u32, _content: (u32, u32)) {
         if display_id == DISPLAY {
             self.shown.fetch_add(1, Ordering::SeqCst);

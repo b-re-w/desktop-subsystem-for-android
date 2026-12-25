@@ -62,10 +62,12 @@ function Wait-Minutes([double]$Minutes, [string]$Why) {
 
 # The DSA processes on this PC this user may read: name, ID, working set and private bytes.
 function Get-DsaProcesses {
-    $apps = Join-Path $env:LOCALAPPDATA 'DSA\apps'
+    # An app's window and processes run from apps\<user>\<package> of DSA's program folder.
+    $user = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $apps = "*\apps\$user\*"
     Get-Process | Where-Object {
         $_.ProcessName -like 'dsa-*' -or
-            $(try { $_.Path -and $_.Path -like (Join-Path $apps '*') } catch { $false })
+            $(try { $_.Path -like $apps } catch { $false })
     } | ForEach-Object {
         [pscustomobject][ordered]@{
             name = $_.ProcessName

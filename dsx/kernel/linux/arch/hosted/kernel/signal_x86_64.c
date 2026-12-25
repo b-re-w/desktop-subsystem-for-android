@@ -79,6 +79,11 @@ int hosted_signal_frame(struct ksignal *signal, struct pt_regs *regs)
 	if (length < EXTENDED_LEGACY + EXTENDED_HEADER ||
 	    length > HOSTED_EXTENDED_MOST - FP_XSTATE_MAGIC2_SIZE)
 		goto out;
+	/*
+	 * The first two parts always count, as in every frame of Linux: a handler that changes a control
+	 * word there does not look at the header. The host writes out the values of one that has none.
+	 */
+	*(u64 *)(area + EXTENDED_LEGACY) |= EXTENDED_FIRST_PARTS;
 	said = said_of(area);
 	memset(said, 0, sizeof(*said));
 	said->magic1 = FP_XSTATE_MAGIC1;

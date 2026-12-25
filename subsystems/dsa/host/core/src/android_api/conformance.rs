@@ -205,6 +205,10 @@ impl AndroidUser for FakeAndroid {
             device_id: String::new(),
         })
     }
+    fn app_programs(&self) -> Option<std::sync::Arc<dyn crate::app_programs::AppPrograms>> {
+        None
+    }
+
     fn set_localhost_ports(&self, choices: dsx_api::guest_ports::Choices) {
         *self.localhost_ports.lock().unwrap() = choices;
     }

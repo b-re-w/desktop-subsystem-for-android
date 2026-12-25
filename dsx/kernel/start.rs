@@ -2049,7 +2049,11 @@ fn timer(nanoseconds: u64) {
 kernel_abi! {
 fn idle() {
     if let Some(time) = time() {
-        time.idle();
+        time.idle(|| {
+            if let Some(spaces) = spaces() {
+                spaces.rests();
+            }
+        });
     }
 }
 }
@@ -2839,6 +2843,68 @@ fn space_close(space: u64, shared: u64) -> u64 {
 }
 }
 
+/// The interrupt that tells the kernel that the host knows more of its programs
+/// ([`space_program`]). Its first processor takes it.
+const IRQ_PROGRAM: u64 = 524288;
+
+/// The longest name a process goes by, in bytes.
+const NAME_ROOM: u64 = 255;
+
+kernel_abi! {
+fn space_program(space: u64, name: *const u8, length: u64) -> u64 {
+    let (Some(spaces), Some(space)) = (spaces(), space.checked_sub(1)) else {
+        return 0;
+    };
+    if length > NAME_ROOM {
+        return 0;
+    }
+    // SAFETY: the kernel passes that many bytes of its own, which stay during the call.
+    let name = unsafe { std::slice::from_raw_parts(name, length as usize) };
+    // No program has a name that is no text.
+    u64::from(!std::str::from_utf8(name).map_or(true, |name| spaces.named(space, name)))
+}
+}
+
+kernel_abi! {
+fn space_begins(space: u64, maker: u64, name: *const u8, length: u64) -> u64 {
+    let (Some(spaces), Some(space), Some(maker)) =
+        (spaces(), space.checked_sub(1), maker.checked_sub(1))
+    else {
+        return 0;
+    };
+    let name = match length {
+        0 => None,
+        1..=NAME_ROOM => {
+            // SAFETY: the kernel passes that many bytes of its own, which stay during the call.
+            let name = unsafe { std::slice::from_raw_parts(name, length as usize) };
+            std::str::from_utf8(name).ok()
+        }
+        _ => None,
+    };
+    // One that goes by what no program has is not known here: it is no process without a name.
+    if name.is_none() && length != 0 {
+        return 0;
+    }
+    u64::from(spaces.begins(space, maker, name))
+}
+}
+
+kernel_abi! {
+fn space_waits(maker: u64) {
+    if let (Some(spaces), Some(maker)) = (spaces(), maker.checked_sub(1)) {
+        spaces.waits(maker);
+    }
+}
+}
+
+/// The host's memory runs `low`, or does no more ([`Spaces::memory_low`]).
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+pub(crate) fn memory_low(low: bool) {
+    if let Some(spaces) = spaces() {
+        spaces.memory_low(low);
+    }
+}
+
 /// The interrupt that tells the kernel that queues of closed spaces are its own again
 /// ([`queues_free`]). Its first processor takes it.
 const IRQ_QUEUE: u64 = 131072;
@@ -2899,7 +2965,7 @@ fn page_reach(at: u64, bytes: *mut u8, length: u64, write: u64) -> u64 {
     ready(bytes, length);
     // SAFETY: the kernel passes `length` bytes of its own at `bytes`, for reading or writing as
     // `write` says.
-    u64::from(unsafe { spaces.own_bytes(at, bytes, length, write != 0) })
+    unsafe { spaces.own_run(at, bytes, length, write != 0) }
 }
 }
 
@@ -3677,6 +3743,9 @@ fn processor_start(processor: u64, entry: u64) -> u64 {
     if table == 0 || processor == 0 || processor >= count as u64 {
         return 0;
     }
+    if let Some(time) = time() {
+        time.works(true);
+    }
     let spawned = std::thread::Builder::new()
         .name(format!("kernel processor {processor}"))
         .spawn(move || {
@@ -3698,7 +3767,12 @@ fn processor_start(processor: u64, entry: u64) -> u64 {
             processor_threads().push(thread);
             1
         }
-        Err(_) => 0,
+        Err(_) => {
+            if let Some(time) = time() {
+                time.works(false);
+            }
+            0
+        }
     }
 }
 }
@@ -4255,6 +4329,10 @@ fn run_from(
     spaces.on_free_queue(Box::new({
         let time = time.share();
         move || time.raise(0, IRQ_QUEUE)
+    }));
+    spaces.on_named(Box::new({
+        let time = time.share();
+        move || time.raise(0, IRQ_PROGRAM)
     }));
     spaces.on_ended(Box::new({
         let time = time.share();

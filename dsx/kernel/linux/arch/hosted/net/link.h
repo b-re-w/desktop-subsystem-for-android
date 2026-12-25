@@ -104,8 +104,6 @@ int hosted_link_error(struct sock *sk, unsigned long link);
  */
 struct link_shared;
 int hosted_link_connect(const char *name, struct socket **made);
-/* Whether the host's program `name` is there to connect to, as far as the host knows. */
-bool hosted_link_present(const char *name);
 struct link_shared *hosted_link_share(struct socket *sock, unsigned long count);
 struct page *hosted_link_piece(struct link_shared *shared, unsigned long index);
 void hosted_link_unshare(struct link_shared *shared);

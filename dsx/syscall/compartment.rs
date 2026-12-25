@@ -11,7 +11,8 @@
 //! turns is the same on every processor ([`crate::partition`]).
 
 use crate::extended::{self, Layout};
-pub use crate::partition::Error;
+pub use crate::pages::Pages;
+pub use crate::partition::{Error, Takes};
 use crate::partition::{Hypervisor, Ways};
 use crate::x86_64::{self, Left, Reg, Value, X64};
 pub use dsx_memory::{Access, Memory};
@@ -93,8 +94,8 @@ pub struct Compartment {
     host: HostCompartment,
     trap: SyscallTrap,
     layout: Layout,
-    // The parts the hypervisor keeps in a thread's extended state: the second word of the
-    // area's header, which is the same for every thread.
+    // A thread's extended state with nothing in it, as the hypervisor lays it out: the same for
+    // every thread. Its header has the parts the hypervisor keeps.
     blank: OnceLock<Vec<u8>>,
 }
 
@@ -239,6 +240,11 @@ impl Compartment {
         self.host.awake().map(Awake)
     }
 
+    /// What the compartment takes of this process's memory.
+    pub fn takes(&self) -> Takes {
+        self.host.takes()
+    }
+
     /// Whether the compartment rests ([`Compartment::rest`]).
     pub fn rests(&self) -> bool {
         self.host.rests()
@@ -275,18 +281,9 @@ impl Compartment {
         entry: u64,
         stack: u64,
     ) -> Result<Thread<'a>, Error> {
-        // A thread's area with nothing in it, as long as the hypervisor's own: the first
-        // thread's, cleared. Every thread of the compartment has the same layout.
-        let blank = match self.blank.get() {
-            Some(blank) => blank,
-            None => {
-                let mut area = host.area()?;
-                assert!(extended::clear(&mut area), "an area has its header");
-                self.blank.get_or_init(|| area)
-            }
-        };
+        let blank = self.blank(&host)?;
         let (_, held) = extended::header(blank).expect("an area has its header");
-        let thread = Thread {
+        let mut thread = Thread {
             host,
             compartment: self,
             features: held & extended::USER,
@@ -295,35 +292,19 @@ impl Compartment {
             stop_owed: false,
             debug_status: 0,
         };
-        thread.host.set_area(blank).inspect_err(|_| {
-            eprintln!(
-                "the hypervisor refused a new thread's extended state: {}",
-                extended::described(blank)
-            );
-        })?;
-        let start = x86_64::user_start(
-            entry,
-            stack,
-            self.trap == SyscallTrap::Target,
-            thread.features,
-        );
-        // No breakpoint either: whatever the processor held is another thread's.
-        let cleared: Vec<(Reg, Value)> = x86_64::FRAME
-            .iter()
-            .chain(&x86_64::DEBUG)
-            .filter(|register| !start.iter().any(|(set, _)| set == *register))
-            .map(|&register| {
-                let value = if register == Reg::Dr7 {
-                    x86_64::DR7_FIXED
-                } else {
-                    0
-                };
-                (register, Value::Word(value))
-            })
-            .collect();
-        thread.set(&start)?;
-        thread.set(&cleared)?;
+        thread.begin(entry, stack)?;
         Ok(thread)
+    }
+
+    /// A thread's area with nothing in it, as long as the hypervisor's own: that of `host`, the
+    /// first thread, cleared. Every thread of the compartment has the same layout.
+    fn blank(&self, host: &HostThread<'_>) -> Result<&[u8], Error> {
+        if let Some(blank) = self.blank.get() {
+            return Ok(blank);
+        }
+        let mut area = host.area()?;
+        assert!(extended::clear(&mut area), "an area has its header");
+        Ok(self.blank.get_or_init(|| area))
     }
 }
 
@@ -375,6 +356,49 @@ impl Thread<'_> {
     /// one exists. It is what [`Compartment::stop`] takes.
     pub fn place(&self) -> usize {
         self.host.place()
+    }
+
+    /// The thread is as a new one from here on, with nothing left of what it ran before: it starts
+    /// at `entry` as [`Compartment::thread`] says.
+    pub fn begin(&mut self, entry: u64, stack: u64) -> Result<(), Error> {
+        (self.in_target, self.stop_owed, self.debug_status) = (false, false, 0);
+        let blank = self.compartment.blank(&self.host)?;
+        self.host.set_area(blank).inspect_err(|_| {
+            eprintln!(
+                "the hypervisor refused a new thread's extended state: {}",
+                extended::described(blank)
+            );
+        })?;
+        let start = x86_64::user_start(
+            entry,
+            stack,
+            self.trap == SyscallTrap::Target,
+            self.features,
+        );
+        // No breakpoint either: whatever the processor held is another thread's.
+        let cleared: Vec<(Reg, Value)> = x86_64::FRAME
+            .iter()
+            .chain(&x86_64::DEBUG)
+            .filter(|register| !start.iter().any(|(set, _)| set == *register))
+            .map(|&register| {
+                let value = if register == Reg::Dr7 {
+                    x86_64::DR7_FIXED
+                } else {
+                    0
+                };
+                (register, Value::Word(value))
+            })
+            .collect();
+        self.set(&start)?;
+        self.set(&cleared)
+    }
+
+    /// The code asked its kernel for the time. A program does that while the processor says nothing
+    /// of its counter, as [`crate::counter`] describes: from its next run on it says it, if the
+    /// host can tell. It is found out only now since it takes the host longer than most other parts
+    /// of a process's start, and many programs never ask.
+    pub fn wants_clock(&self) {
+        self.host.wants_clock();
     }
 
     /// Runs the thread until it leaves the compartment, and says why it left.
@@ -588,7 +612,12 @@ impl Thread<'_> {
     /// the host's: the area is too short, it names a part outside [`Thread::features`], or it
     /// sets a bit of MXCSR the processor does not know.
     pub fn set_extended(&self, standard: &[u8]) -> Result<bool, Error> {
-        let mut area = self.host.area()?;
+        // Every part that user code can name is replaced, and it cannot have changed another since the
+        // thread was made ready. So nothing of what the thread has now is needed: the hypervisor is
+        // not asked for it, which takes as long as giving it the new one.
+        let mut area = (self.compartment.blank.get())
+            .expect("every thread is made ready with a blank area")
+            .clone();
         // The processor's own word for the bits of MXCSR it knows, beside MXCSR.
         let mxcsr_mask = u32::from_le_bytes(area[28..32].try_into().expect("four bytes"));
         if !self
@@ -643,57 +672,6 @@ impl Thread<'_> {
         Ok(())
     }
 }
-
-/// Page aligned host memory, zeroed, for attaching to a compartment.
-pub struct Pages {
-    start: *mut u8,
-    layout: std::alloc::Layout,
-}
-
-impl Pages {
-    /// `len` bytes, rounded up to whole pages.
-    pub fn new(len: usize) -> Self {
-        let page = x86_64::PAGE as usize;
-        let len = len.div_ceil(page).max(1) * page;
-        let layout = std::alloc::Layout::from_size_align(len, page).expect("a page aligned layout");
-        // SAFETY: the layout has a size above zero.
-        let start = unsafe { std::alloc::alloc_zeroed(layout) };
-        if start.is_null() {
-            std::alloc::handle_alloc_error(layout);
-        }
-        Pages { start, layout }
-    }
-
-    pub fn len(&self) -> usize {
-        self.layout.size()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        false
-    }
-
-    pub fn bytes(&self) -> &[u8] {
-        // SAFETY: the allocation is `len` bytes and initialised (zeroed).
-        unsafe { std::slice::from_raw_parts(self.start, self.layout.size()) }
-    }
-
-    pub fn bytes_mut(&mut self) -> &mut [u8] {
-        // SAFETY: as above, and `self` is borrowed for writing.
-        unsafe { std::slice::from_raw_parts_mut(self.start, self.layout.size()) }
-    }
-}
-
-impl Drop for Pages {
-    fn drop(&mut self) {
-        // SAFETY: `start` came from `alloc_zeroed` with this layout.
-        unsafe { std::alloc::dealloc(self.start, self.layout) }
-    }
-}
-
-// SAFETY: the memory is owned and has no thread affinity.
-unsafe impl Send for Pages {}
-// SAFETY: a shared reference only reads the memory, as a shared slice does.
-unsafe impl Sync for Pages {}
 
 impl dsx_memory::Attach for Compartment {
     type Error = Error;

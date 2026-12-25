@@ -1383,6 +1383,7 @@ jobs:
             'dsa-app-window.exe' = 'DSA app window'
             'dsa-kernel.exe' = 'Kernel for Android™'
             'dsa-process.exe' = 'Process host for Android™'
+            'dsa-app.exe' = 'DSA app group'
           }
           foreach ($name in $expected.Keys) {
             $info = (Get-Item "$env:PROGRAM_DIR\$name").VersionInfo
@@ -1394,6 +1395,22 @@ jobs:
           }
           $display = (Get-Service DsaHost).DisplayName
           if ($display -cne 'Desktop Subsystem for Android™ Service') { throw "the service is called '$display'" }
+
+      # The program each running app has one of, as it ships: it waits for the end of its input.
+      - name: fr37_the_parent_of_an_apps_processes_is_small_and_ends_with_its_input
+        run: |
+          $start = [System.Diagnostics.ProcessStartInfo]::new("$env:PROGRAM_DIR\dsa-app.exe")
+          $start.RedirectStandardInput = $true
+          $start.UseShellExecute = $false
+          $parent = [System.Diagnostics.Process]::Start($start)
+          if ($parent.WaitForExit(2000)) { throw "it ended with $($parent.ExitCode) while its input was open" }
+          $parent.Refresh()
+          $kib = [math]::Round($parent.PrivateMemorySize64 / 1KB)
+          Write-Host "it commits $kib KiB, and has $($parent.Threads.Count) threads"
+          if ($kib -gt 1024) { throw "it commits $kib KiB, more than the 1024 an app's may" }
+          $parent.StandardInput.Close()
+          if (-not $parent.WaitForExit(10000)) { $parent.Kill(); throw 'it did not end with its input' }
+          if ($parent.ExitCode -ne 0) { throw "it ended with $($parent.ExitCode)" }
 
       - name: fr3_window_manager_installed_and_registered
         run: |
@@ -1984,7 +2001,7 @@ jobs:
           # hand, all dated after they were made.
           $program = $env:REPLACE_PROGRAM_DIR
           New-Item -ItemType Directory -Force "$program\settings", "$program\licenses", "$program\kernel" | Out-Null
-          foreach ($name in 'dsa-hostd.exe', 'dsa-wm.exe', 'dsa-gfx.exe', 'dsa-app-window.exe', 'dsa.exe', 'dsa-kernel.exe', 'dsa-process.exe') {
+          foreach ($name in 'dsa-hostd.exe', 'dsa-wm.exe', 'dsa-gfx.exe', 'dsa-app-window.exe', 'dsa.exe', 'dsa-kernel.exe', 'dsa-process.exe', 'dsa-app.exe') {
             Copy-Item "subsystems\dsa\target\$env:RUST_TARGET\release\$name" "$program\$name"
           }
           Copy-Item subsystems\dsa\target\installer\settings-app\DsaSettings.exe "$program\settings\DsaSettings.exe"
@@ -2428,7 +2445,7 @@ jobs:
           $kernel = Get-ChildItem -Recurse -File real-admin -Filter vmlinux | Where-Object { $_.Directory.Name -eq 'kernel' } | Select-Object -First 1
           if (-not $kernel) { throw "the real package has no kernel\vmlinux" }
           if ((Get-FileHash $kernel.FullName).Hash -ne (Get-FileHash $env:KERNEL).Hash) { throw "the package's kernel is not the one built for it" }
-          foreach ($name in 'dsa-kernel.exe', 'dsa-process.exe') {
+          foreach ($name in 'dsa-kernel.exe', 'dsa-process.exe', 'dsa-app.exe') {
             if (-not (Get-ChildItem -Recurse -File real-admin -Filter $name)) { throw "the real package has no $name" }
           }
           if (Get-ChildItem -Recurse -File real-admin | Where-Object { $_.Name -in 'bzImage', 'Image' }) { throw "the real package still carries a VM's kernel" }

@@ -6,6 +6,7 @@
 #include <linux/futex.h>
 #include <linux/irqflags.h>
 #include <linux/mm.h>
+#include <linux/page_ref.h>
 #include <linux/pgtable.h>
 #include <linux/printk.h>
 #include <linux/sched/mm.h>
@@ -21,6 +22,7 @@
 #include <asm/own.h>
 #include <asm/pass.h>
 #include <asm/refused.h>
+#include <asm/tlbflush.h>
 
 /* A page of the current process, held for the kernel to use: see hold_page(). */
 struct held {
@@ -295,6 +297,8 @@ static bool reached(struct held *page, unsigned long offset, void *kernel, unsig
 	unsigned long at = __pa(page->at) + offset;
 	void *bytes = what == CLEAR_USER ? page_address(ZERO_PAGE(0)) : kernel;
 
+	if (what == FROM_USER && count == PAGE_SIZE && hosted_page_filled(kernel, page->at))
+		return true;
 	if (hosted_host->page_reach(at, bytes, count, what != FROM_USER))
 		return true;
 	if (!hosted_page_bring(page->at)) {
@@ -308,6 +312,119 @@ static bool reached(struct held *page, unsigned long offset, void *kernel, unsig
 	if (what == FROM_USER)
 		return copied(kernel, page->at + offset, count);
 	return copied(page->at + offset, bytes, count);
+}
+
+/* As many bytes as one call of the host's copies. */
+#define RUN	(64UL << 10)
+
+/*
+ * Holds the pages of the process's own memory from the one `page` holds, on which the kernel is to
+ * reach in one call of the host's for the `count` bytes from `address`, as hold_page() would hold each:
+ * they lie side by side in the kernel's memory as they do for the process. The caller has the lock of
+ * their table, and may let go of it then: the host's call takes longer for many pages than for one, and
+ * nobody has to wait for that who wants another page of the table. Returns how many there are, and
+ * holds none when it is that one alone.
+ *
+ * While it is held, a page that is read stays this page: nobody else gets it meanwhile. One that is
+ * written is held as for a device: a fork meanwhile gives the child a copy at once, and the bytes go to
+ * this process's page and to no other's. One that is unmapped meanwhile is free after the call.
+ */
+static unsigned long hold_run(const struct held *page, unsigned long address, unsigned long count,
+			      bool write)
+{
+	struct mm_struct *mm = current->mm;
+	unsigned long first = address & PAGE_MASK;
+	unsigned long end = min(first + RUN, PAGE_ALIGN(address + count));
+	unsigned long pages = 0, at;
+	struct folio *folio;
+	pmd_t table;
+	pte_t *pte;
+
+	table = pmdp_get(pmd_offset(pud_offset(p4d_offset(pgd_offset(mm, first), first), first), first));
+	/* The pages of one large page are few, and each is found alone. */
+	if (pmd_none(table) || pmd_leaf(table))
+		return 1;
+	end = pmd_addr_end(first, end);
+	pte = pte_offset_kernel(&table, first);
+	for (at = first; at < end; at += PAGE_SIZE, pte++, pages++) {
+		pte_t entry = ptep_get(pte);
+
+		if (!(pte_val(entry) & _PAGE_PRESENT) || pte_special(entry) || !pte_young(entry) ||
+		    (write && !(pte_write(entry) && pte_dirty(entry))) ||
+		    pte_pfn(entry) != virt_to_pfn(page->at) + pages ||
+		    !hosted_page_elsewhere(page->at + (at - first)))
+			break;
+	}
+	if (pages < 2)
+		return 1;
+	if (write && !mm_flags_test(MMF_HAS_PINNED, mm))
+		mm_flags_set(MMF_HAS_PINNED, mm);
+	for (at = 0; at < pages; at++) {
+		folio = virt_to_folio(page->at + at * PAGE_SIZE);
+		if (!write) {
+			folio_get(folio);
+		} else if (folio_has_pincount(folio)) {
+			folio_ref_inc(folio);
+			atomic_inc(&folio->_pincount);
+		} else {
+			folio_ref_add(folio, GUP_PIN_COUNTING_BIAS);
+		}
+	}
+	return pages;
+}
+
+static void let_run_go(void *first, unsigned long pages, bool write)
+{
+	unsigned long at;
+
+	for (at = 0; at < pages; at++) {
+		struct folio *folio = virt_to_folio(first + at * PAGE_SIZE);
+
+		if (!write) {
+			folio_put(folio);
+		} else if (folio_has_pincount(folio)) {
+			atomic_dec(&folio->_pincount);
+			folio_put(folio);
+		} else {
+			folio_put_refs(folio, GUP_PIN_COUNTING_BIAS);
+		}
+	}
+}
+
+/*
+ * The page at `address` is not there, and the kernel writes `count` bytes from there: has it be there
+ * as hosted_user_fault() does, and the pages after it too, so that the host hears of all of them at once
+ * and the bytes go to them at once. Each would be asked for next. One that cannot be there is asked for
+ * again as the bytes come to it.
+ */
+static int fault_run(unsigned long address, unsigned long count)
+{
+	unsigned long first = address & PAGE_MASK;
+	unsigned long end = min(first + RUN, PAGE_ALIGN(address + count));
+	struct hosted_run run = { .mapped.start = ULONG_MAX };
+	struct mm_struct *mm = current->mm;
+	unsigned long at;
+	int error;
+
+	if (!mm)
+		return -EFAULT;
+	current->thread.run = &run;
+	run.wanted = (end - first) >> PAGE_SHIFT;
+	error = hosted_user_fault(address, HOSTED_ACCESS_WRITE, false);
+	for (at = first + PAGE_SIZE; !error && at < end; at += PAGE_SIZE) {
+		struct held page;
+
+		if (hold_page(&page, at, true, false)) {
+			let_go(&page);
+			continue;
+		}
+		run.wanted = (end - at) >> PAGE_SHIFT;
+		if (hosted_user_fault(at, HOSTED_ACCESS_WRITE, false))
+			break;
+	}
+	current->thread.run = NULL;
+	hosted_run_end(mm, &run);
+	return error;
 }
 
 /*
@@ -346,8 +463,12 @@ static unsigned long device_bytes(unsigned long address, void *kernel, unsigned 
 static unsigned long user_bytes(unsigned long address, void *kernel, unsigned long count,
 				int what)
 {
+	/* A call of the host's for one page takes longer than its bytes. Who may not wait asks for few. */
+	bool runs = what != CLEAR_USER && hosted_host->page_owners && !faulthandler_disabled();
 	bool write = what != FROM_USER;
 	struct hosted_refusal refusal = {};
+	/* The host did not reach this page with others. */
+	bool alone = false;
 
 	/* A tag in the address (ARM64's top byte) is no part of where the memory is. */
 	address = untagged_addr(address);
@@ -358,8 +479,10 @@ static unsigned long user_bytes(unsigned long address, void *kernel, unsigned lo
 		bool done, rest;
 
 		if (!hold_page(&page, address, write, false)) {
-			if (!hosted_user_fault(address, write ? HOSTED_ACCESS_WRITE :
-								HOSTED_ACCESS_READ, false))
+			if (!(runs && write && now < count ?
+				      fault_run(address, count) :
+				      hosted_user_fault(address, write ? HOSTED_ACCESS_WRITE :
+									 HOSTED_ACCESS_READ, false)))
 				continue;
 			now = device_bytes(address, kernel, count, what);
 			if (!now)
@@ -369,6 +492,25 @@ static unsigned long user_bytes(unsigned long address, void *kernel, unsigned lo
 			count -= now;
 			continue;
 		}
+		if (runs && !alone && page.elsewhere && page.lock && now < count) {
+			unsigned long pages = hold_run(&page, address, count, write);
+
+			if (pages > 1) {
+				unsigned long wanted = min(count, pages * PAGE_SIZE - offset);
+
+				let_go(&page);
+				now = hosted_host->page_reach(__pa(page.at) + offset, kernel, wanted,
+							      write);
+				let_run_go(page.at, pages, write);
+				/* What it left begins with a page to be looked at by itself. */
+				alone = now < wanted;
+				address += now;
+				kernel += now;
+				count -= now;
+				continue;
+			}
+		}
+		alone = false;
 		if (page.elsewhere)
 			done = reached(&page, offset, kernel, now, what);
 		else if (what == FROM_USER)

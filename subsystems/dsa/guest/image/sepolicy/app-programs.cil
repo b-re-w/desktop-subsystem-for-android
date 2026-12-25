@@ -1,0 +1,19 @@
+; Desktop Subsystem for Android (DSA)
+; Which app a process is of, as the zygote tells the kernel before it forks one, and the kernel the
+; host, which runs the process from the app's own program: /sys/kernel/security/dsx_program/child on
+; securityfs, which init mounts during early boot.
+;
+; What is written there decides under whose name and whose firewall rules a process is on the host,
+; so the zygote alone may write it, and the WebView zygote, which forks the renderers of the apps
+; that show web content. No app runs in either domain: a process leaves it before any code of the
+; app's does. The kernel also asks the writer to be root, or one that root let.
+(type dsa_app_program_file)
+(roletype object_r dsa_app_program_file)
+(typeattributeset fs_type (dsa_app_program_file))
+(genfscon securityfs "/dsx_program" (u object_r dsa_app_program_file ((s0) (s0))))
+(allow zygote securityfs (dir (search)))
+(allow zygote dsa_app_program_file (dir (search)))
+(allow zygote dsa_app_program_file (file (write open)))
+(allow webview_zygote securityfs (dir (search)))
+(allow webview_zygote dsa_app_program_file (dir (search)))
+(allow webview_zygote dsa_app_program_file (file (write open)))

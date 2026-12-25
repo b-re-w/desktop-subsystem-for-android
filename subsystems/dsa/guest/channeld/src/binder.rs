@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use crate::aidl;
 use crate::held_calls::{HeldCalls, Way};
 use crate::router::{
-    agent_caller, bluetooth_hal_caller, Delivery, Listener, ListenerId, Peer, Router, SendError,
+    agent_caller, bluetooth_hal_caller, Delivery, Listener, ListenerId, Peer, Router,
 };
 
 /// The Bluetooth HAL's instance. servicemanager has it registered from when the HAL starts
@@ -59,7 +59,6 @@ const STATUS_UNKNOWN_TRANSACTION: binder_status_t = -74; // -EBADMSG
 const EX_NONE: binder_exception_t = 0;
 const EX_ILLEGAL_ARGUMENT: binder_exception_t = -3;
 const EX_NULL_POINTER: binder_exception_t = -4;
-const EX_ILLEGAL_STATE: binder_exception_t = -5;
 const FLAG_ONEWAY: u32 = 0x01;
 /// What a vendor process's generated code adds to each call: check the callee's stability
 /// against the vendor's level rather than the system library's own.
@@ -631,10 +630,6 @@ unsafe fn transact(
                 .mouse(peer, kind, x, y, buttons, wheel, hwheel)
             {
                 Ok(()) => write_status(ndk, output, None),
-                // The agent reads the pointer's place and gives it: an IllegalStateException.
-                Err(error @ SendError::Unplaced(_)) => {
-                    write_status(ndk, output, Some((EX_ILLEGAL_STATE, &error.to_string())))
-                }
                 Err(error) => {
                     write_status(ndk, output, Some((EX_ILLEGAL_ARGUMENT, &error.to_string())))
                 }
