@@ -5,7 +5,7 @@ obj-$(CONFIG_HOSTED_ARM64) += maccess_arm64.o code_arm64.o
 obj-$(CONFIG_HOSTED_TEST_MEMORY) += lists_test.o records_test.o report_test.o refused_test.o
 obj-$(CONFIG_HOSTED_TEST_MEMORY) += small_test.o table_test.o end_test.o move_test.o
 ifdef CONFIG_HOSTED_X86_64
-obj-$(CONFIG_HOSTED_TEST_MEMORY) += direct_test.o
+obj-$(CONFIG_HOSTED_TEST_MEMORY) += direct_test_x86_64.o
 endif
 obj-$(CONFIG_CROSS_MEMORY_ATTACH) += process_vm.o
 obj-$(CONFIG_PAGE_REPORTING) += lists.o report.o small.o

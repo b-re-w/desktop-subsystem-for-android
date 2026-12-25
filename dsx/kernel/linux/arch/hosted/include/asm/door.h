@@ -3,7 +3,7 @@
 #define _ASM_HOSTED_DOOR_H
 
 /*
- * The way of a program's thread into the kernel's code in its own compartment (kernel/inside.c). It
+ * The way of a program's thread into the kernel's code in its own compartment (kernel/door_x86_64.c). It
  * is made of memory of the kernel's alone, so the kernel's process goes on from there with whatever
  * the thread did not finish.
  */
