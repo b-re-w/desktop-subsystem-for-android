@@ -5679,6 +5679,156 @@ def with_zygote_first(init_rc, programs_later):
     return text + NETWORK_PROGRAMS_RC if programs_later else text
 
 
+# The programs init waits for in a row although nothing between them needs the one before: each
+# costs the start its whole time (90 to 400 ms on the kernel process). init starts them and goes
+# on, and waits right before the first line that needs what they did. Each entry: the section and
+# the line that ran the program, the service that runs it now, the lines that follow it to where
+# the wait is, and the section and line the wait goes before.
+#
+# - vold's note that this start was tried (a file under /metadata) is needed before /data mounts,
+#   which late-fs does.
+# - Telling the keystore that the early start is over is needed before code of an updatable APEX
+#   runs, which cannot be before perform_apex_config.
+# - The mainline flag files are needed by the programs of APEXes from the class path on; the
+#   derived SDK versions by the class path; ART's flags by odsign. None of vold's work on user 0's
+#   storage between them reads any of it.
+# - The snapshots of APEX data need user 0's storage, and odsign neither reads nor changes them.
+WORK_BESIDE = [
+    ("on post-fs", "exec - system system -- /system/bin/vdc checkpoint markBootAttempt",
+     "dsa_mark_boot_attempt", [], "on late-fs", None),
+    ("on post-fs-data", "exec - system system -- /system/bin/vdc keymaster earlyBootEnded",
+     "dsa_early_boot_ended", [], "on post-fs-data", "wait_for_prop apexd.status activated"),
+    ("on post-fs-data", "exec_start mainline_aconfigd_init",
+     "mainline_aconfigd_init", ["start mainline_aconfigd_socket_service"],
+     "on post-fs-data", "exec_start derive_classpath"),
+    ("on post-fs-data", "exec_start derive_sdk",
+     "derive_sdk", [], "on post-fs-data", "exec_start derive_classpath"),
+    ("on post-fs-data", "exec_start art_boot",
+     "art_boot", [], "on post-fs-data", "start odsign"),
+    ("on post-fs-data", "exec_start apexd-snapshotde",
+     "apexd-snapshotde", [], "on post-fs-data", "exec_start apexd-snapshotde"),
+]
+# Where a program can start earlier than where it was run: beside the line named here.
+WORK_EARLIER = {"art_boot": "exec_start derive_classpath", "apexd-snapshotde": "start odsign"}
+# What a waited-for wait of Android's own can be put off to: the case folding of /data/media, which
+# user 0's storage is made in.
+WAITS_LATER = [("on post-fs-data", "wait_for_prop ro.casefolding.adjusted 1", "init_user0")]
+# A removal nothing after it depends on: nothing in the guest runs virtual machines of its own.
+WORK_UNWAITED = [("on post-fs-data", "exec - virtualizationservice system -- /bin/rm -rf "
+                                     "/data/misc/virtualizationservice")]
+# BoringSSL's self tests, which mark a library as tested so that later programs skip the test, and
+# restart the device when they fail. Neither needs init to wait for them.
+SELF_TEST_RC = re.compile(r"^(SYSTEM/etc/init/hw/init\.boringssl\.\w+\.rc"
+                          r"|VENDOR/etc/(init/)?boringssl_self_test(\.\w+)?\.rc)$")
+SELF_TEST_SERVICE = re.compile(r"service (boringssl_self_test\w+) ")
+
+
+def with_self_tests_beside(rc):
+    """An init script with BoringSSL's self tests started and not waited for. exec_start made each
+    run once; their services say so themselves now. What a failed test does (reboot_on_failure)
+    holds for a started service as it did for a waited-for one."""
+    lines = []
+    for line in rc.splitlines():
+        if re.fullmatch(r"\s+exec_start boringssl_self_test\w+\s*", line):
+            line = line.replace("exec_start", "start")
+        lines.append(line)
+        if SELF_TEST_SERVICE.match(line):
+            lines.append("    oneshot")
+    return "\n".join(lines) + "\n"
+
+
+def with_work_beside(init_rc):
+    """The system's init.rc with the programs of WORK_BESIDE beside what does not need them. A
+    program this Android does not run is left out; one that has no line left to wait before is
+    refused, as its work could then come too late. Services init cannot start hold nothing up:
+    each is said to be stopped before its start (endless_waits)."""
+    lines = init_rc.splitlines()
+
+    def find(section, command, start=0):
+        inside = False
+        for index, line in enumerate(lines):
+            if line.startswith(("on ", "service ", "import ")):
+                inside = line.strip() == section
+                if inside and command is None:
+                    return index
+            elif inside and index >= start and line.strip() == command:
+                return index
+        return None
+
+    services = []
+    for section, command, service, after, wait_section, wait_command in WORK_BESIDE:
+        at = find(section, command)
+        if at is None:
+            continue
+        start = [f"    setprop init.svc.{service} stopped", f"    start {service}"]
+        wait = [f"    wait_for_prop init.svc.{service} stopped"] + [f"    {line}" for line in after]
+        for line in after:
+            moved = find(section, line, at)
+            if moved is None:
+                raise ValueError(f'init.rc has no "{line}" after "{command}"')
+            del lines[moved]
+        if command.startswith("exec - "):
+            user, group = command.split()[2:4]
+            services += ["", f"service {service} {command.split(' -- ')[1]}", f"    user {user}",
+                         f"    group {group}", "    oneshot", "    disabled"]
+        if service in WORK_EARLIER:
+            earlier = find(section, WORK_EARLIER[service])
+            if earlier is None or earlier > at:
+                raise ValueError(f'init.rc has no "{WORK_EARLIER[service]}" before "{command}"')
+            if wait_command == command:
+                lines[at:at + 1] = wait
+            else:
+                del lines[at]
+                before = find(wait_section, wait_command, at)
+                if before is None:
+                    raise ValueError(f'init.rc has no "{wait_command}" after "{command}"')
+                lines[before:before] = wait
+            lines[earlier:earlier] = start
+            continue
+        lines[at:at + 1] = start
+        before = find(wait_section, wait_command, 0 if wait_command is None else at)
+        if before is None:
+            raise ValueError(f'init.rc has no "{wait_command or wait_section}" after "{command}"')
+        before += 1 if wait_command is None else 0
+        lines[before:before] = wait
+    for section, command, until in WAITS_LATER:
+        at = find(section, command)
+        before = find(section, until, at or 0)
+        if at is not None and before is not None:
+            lines.insert(before, lines[at])
+            del lines[at]
+    for section, command in WORK_UNWAITED:
+        at = find(section, command)
+        if at is not None:
+            lines[at] = "    " + command.replace("exec ", "exec_background ", 1)
+    return "\n".join(lines + services) + "\n"
+
+
+def work_beside_problems(names, read):
+    """The programs an image's init still waits for although nothing needs them there, and waits
+    for one that would never end."""
+    problems = []
+    for name in names:
+        if SELF_TEST_RC.match(name) or name == INIT_RC:
+            text = read(name).decode(errors="replace")
+            if re.search(r"^\s+exec_start boringssl_self_test", text, re.M):
+                problems.append(f"{name} has init wait for BoringSSL's self test")
+            for section, commands in rc_sections(text):
+                if SELF_TEST_SERVICE.match(section) and "oneshot" not in commands:
+                    problems.append(f"{name} would run {section.split()[1]} again whenever it has ended")
+    if INIT_RC in names:
+        sections = rc_sections(read(INIT_RC).decode(errors="replace"))
+        commands = dict((trigger, []) for trigger, _ in sections)
+        for trigger, lines in sections:
+            commands[trigger] += lines
+        for section, command, service, *_ in WORK_BESIDE:
+            if command in commands.get(section, []):
+                problems.append(f"init.rc waits for {service} in place ({command})")
+        problems += [p for service in {entry[2] for entry in WORK_BESIDE}
+                     for p in endless_waits(INIT_RC, sections, service)]
+    return problems
+
+
 def zygote_first_problems(names, read):
     """What an image that loads the network's BPF programs after it starts the zygote lacks for
     system_server to wait for them."""
@@ -7732,14 +7882,14 @@ def keymint_key_problems(names, read):
     return problems
 
 
-def endless_waits(name, sections):
-    """Returns the waits for a service of our own, in the sections of the script `name`, that would
-    never end if init could not start the service: init then says nothing of it, so the script
-    must have said "stopped" itself before the start."""
+def endless_waits(name, sections, service=r"dsa_\w+"):
+    """Returns the waits for a service of our own (or for `service`), in the sections of the script
+    `name`, that would never end if init could not start the service: init then says nothing of
+    it, so the script must have said "stopped" itself before the start."""
     commands = [command for _, section in sections for command in section]
     problems = []
     for at, command in enumerate(commands):
-        waited = re.fullmatch(r"wait_for_prop (init\.svc\.(dsa_\w+)) stopped", command)
+        waited = re.fullmatch(rf"wait_for_prop (init\.svc\.({service})) stopped", command)
         if not waited:
             continue
         said = f"setprop {waited[1]} stopped"
@@ -8631,11 +8781,13 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
                 data = with_ext4_payload(data, name, otatools, Path(dest).parent)
             if name == INIT_RC:
                 # The Widevine module's image, laid over /vendor/apex before apexd-bootstrap.
-                data = with_widevine_early(data.decode())
+                data = with_work_beside(with_self_tests_beside(with_widevine_early(data.decode())))
                 # The zygote starts before the network's BPF programs are loaded, where the
                 # framework's system_server waits for them.
                 data = with_zygote_first(
                     data, waits_for_network_programs((framework or {}).get(HOST_MEMORY_FRAMEWORK_FILE))).encode()
+            elif SELF_TEST_RC.match(name):
+                data = with_self_tests_beside(data.decode()).encode()
             info.compress_type = zipfile.ZIP_STORED
             zout.writestr(info, data)
         zout.writestr(PREBUILT_OAT_RECORD, json.dumps(prebuilt, indent=2, sort_keys=True) + "\n")

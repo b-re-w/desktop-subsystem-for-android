@@ -564,6 +564,8 @@ with zipfile.ZipFile(image / "signed-target_files.zip") as z:
     problems += make_image.widevine_problems(names, z.read)
     # A zygote started before the network's BPF programs, and the system_server that waits for them.
     problems += make_image.zygote_first_problems(names, z.read)
+    # The programs init starts beside the rest of the start, and where it waits for them.
+    problems += make_image.work_beside_problems(names, z.read)
     # Google Play sees the computer's memory, and only Google Play does.
     problems += make_image.host_memory_problems(manifest, names, z.read)
     if "SYSTEM/etc/dsa/gapps-on.prop" in names:

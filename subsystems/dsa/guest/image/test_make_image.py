@@ -9501,6 +9501,123 @@ on late-init
     trigger boot
 """
 
+    # The lines of Android 17's init.rc around the programs it waits for, and the ones Android 16
+    # has in their place.
+    WAITED_17 = """\
+service boringssl_self_test64 /system/bin/boringssl_self_test64
+    reboot_on_failure reboot,boringssl-self-check-failed
+    user nobody
+
+on post-fs
+    exec - system system -- /system/bin/vdc checkpoint markBootAttempt
+    mount rootfs rootfs / remount bind ro nodev
+
+on late-fs
+    class_start early_hal
+
+on late-fs
+    setprop bootreceiver.enable ${bootreceiver.enable:-1}
+
+on post-fs-data
+    exec - system system -- /system/bin/vdc checkpoint prepareCheckpoint
+    exec - system system -- /system/bin/vdc keymaster earlyBootEnded
+    load_persist_props
+    restart apexd
+    exec - virtualizationservice system -- /bin/rm -rf /data/misc/virtualizationservice
+    mkdir /data/misc/virtualizationservice 0771 system system
+    start casefolding_remover
+    wait_for_prop ro.casefolding.adjusted 1
+    mount tmpfs tmpfs /data_mirror nodev noexec nosuid mode=0700,uid=0,gid=1000
+    wait_for_prop apexd.status activated
+    wait_for_prop keystore.module_hash.sent true
+    perform_apex_config
+    start system_aconfigd_socket_service
+    exec_start mainline_aconfigd_init
+    start mainline_aconfigd_socket_service
+    mkdir /data/misc/bootanim 0755 system system
+    exec_start derive_sdk
+    init_user0
+    restorecon --recursive --skip-ce /data
+    exec_start derive_classpath
+    load_exports /data/system/environ/classpath
+    exec_start art_boot
+    start odsign
+    wait_for_prop odsign.key.done 1
+    setprop keystore.boot_level 1000000000
+    exec_start apexd-snapshotde
+    setprop persist.sys.fuse true
+"""
+    WAITED_16 = WAITED_17.replace(
+        "    start casefolding_remover\n    wait_for_prop ro.casefolding.adjusted 1\n",
+        "    exec - media_rw media_rw -- /system/bin/chattr +F /data/media\n").replace(
+        "    start system_aconfigd_socket_service\n",
+        "    exec_start system_aconfigd_mainline_init\n    start system_aconfigd_socket_service\n")
+
+    def test_nfr4_init_waits_for_a_program_only_where_its_work_is_needed(self):
+        for android, rc in {"17": self.WAITED_17, "16": self.WAITED_16}.items():
+            with self.subTest(android=android):
+                sections = make_image.rc_sections(make_image.with_work_beside(rc))
+                self.assertEqual(sections[1], ("on post-fs", [
+                    "setprop init.svc.dsa_mark_boot_attempt stopped", "start dsa_mark_boot_attempt",
+                    "mount rootfs rootfs / remount bind ro nodev"]))
+                # /data mounts in a vendor script's late-fs, which runs after init.rc's own.
+                self.assertEqual(sections[2], ("on late-fs", [
+                    "wait_for_prop init.svc.dsa_mark_boot_attempt stopped", "class_start early_hal"]))
+                early = ["setprop init.svc.dsa_early_boot_ended stopped", "start dsa_early_boot_ended",
+                         "load_persist_props", "restart apexd",
+                         "exec_background - virtualizationservice system -- /bin/rm -rf "
+                         "/data/misc/virtualizationservice",
+                         "mkdir /data/misc/virtualizationservice 0771 system system"]
+                fold = {"17": ["start casefolding_remover"],
+                        "16": ["exec - media_rw media_rw -- /system/bin/chattr +F /data/media"]}
+                flags = {"17": [], "16": ["exec_start system_aconfigd_mainline_init"]}
+                folded = {"17": ["wait_for_prop ro.casefolding.adjusted 1"], "16": []}
+                self.assertEqual(sections[4][1], [
+                    "exec - system system -- /system/bin/vdc checkpoint prepareCheckpoint", *early, *fold[android],
+                    "mount tmpfs tmpfs /data_mirror nodev noexec nosuid mode=0700,uid=0,gid=1000",
+                    # No code of an updatable APEX runs before the keystore knows.
+                    "wait_for_prop init.svc.dsa_early_boot_ended stopped",
+                    "wait_for_prop apexd.status activated", "wait_for_prop keystore.module_hash.sent true",
+                    "perform_apex_config", *flags[android], "start system_aconfigd_socket_service",
+                    "setprop init.svc.mainline_aconfigd_init stopped", "start mainline_aconfigd_init",
+                    "mkdir /data/misc/bootanim 0755 system system",
+                    "setprop init.svc.derive_sdk stopped", "start derive_sdk",
+                    *folded[android], "init_user0", "restorecon --recursive --skip-ce /data",
+                    "wait_for_prop init.svc.mainline_aconfigd_init stopped", "start mainline_aconfigd_socket_service",
+                    "wait_for_prop init.svc.derive_sdk stopped",
+                    "setprop init.svc.art_boot stopped", "start art_boot",
+                    "exec_start derive_classpath", "load_exports /data/system/environ/classpath",
+                    "wait_for_prop init.svc.art_boot stopped",
+                    "setprop init.svc.apexd-snapshotde stopped", "start apexd-snapshotde",
+                    "start odsign", "wait_for_prop odsign.key.done 1",
+                    "setprop keystore.boot_level 1000000000",
+                    "wait_for_prop init.svc.apexd-snapshotde stopped", "setprop persist.sys.fuse true"])
+                self.assertEqual(sections[5:], [
+                    ("service dsa_mark_boot_attempt /system/bin/vdc checkpoint markBootAttempt",
+                     ["user system", "group system", "oneshot", "disabled"]),
+                    ("service dsa_early_boot_ended /system/bin/vdc keymaster earlyBootEnded",
+                     ["user system", "group system", "oneshot", "disabled"])])
+                made = make_image.with_self_tests_beside(make_image.with_work_beside(rc)).encode()
+                self.assertEqual(make_image.work_beside_problems([make_image.INIT_RC], lambda _: made), [])
+                self.assertEqual(len(make_image.work_beside_problems([make_image.INIT_RC], lambda _: rc.encode())),
+                                 len(make_image.WORK_BESIDE) + 1)
+        with self.assertRaises(ValueError):
+            make_image.with_work_beside(self.WAITED_17.replace("    start odsign\n", ""))
+
+    def test_nfr4_boringssls_self_tests_hold_nothing_up_and_still_restart_a_failing_device(self):
+        vendor = ("on early-init && property:ro.product.cpu.abilist64=*\n"
+                  "    exec_start boringssl_self_test64_vendor\n"
+                  "service boringssl_self_test64_vendor /vendor/bin/boringssl_self_test64\n"
+                  "    reboot_on_failure reboot,boringssl-self-check-failed\n")
+        self.assertEqual(make_image.rc_sections(make_image.with_self_tests_beside(vendor)), [
+            ("on early-init && property:ro.product.cpu.abilist64=*", ["start boringssl_self_test64_vendor"]),
+            # Without oneshot init would start it again for ever: exec_start used to add it.
+            ("service boringssl_self_test64_vendor /vendor/bin/boringssl_self_test64",
+             ["oneshot", "reboot_on_failure reboot,boringssl-self-check-failed"])])
+        for name in ["SYSTEM/etc/init/hw/init.boringssl.zygote64.rc",
+                     "VENDOR/etc/boringssl_self_test.zygote64.rc", "VENDOR/etc/init/boringssl_self_test.rc"]:
+            self.assertTrue(make_image.SELF_TEST_RC.match(name), name)
+
     def test_nfr4_the_zygote_starts_beside_the_networks_programs(self):
         android_16 = self.ANDROID_17_INIT_RC.replace(
             "    trigger load-bpf-programs\n", "    trigger load-bpf-programs\n    trigger bpf-progs-loaded\n")
@@ -9700,8 +9817,8 @@ on late-init
     def test_fr37_the_image_splices_widevine_into_init_rc(self):
         with tempfile.TemporaryDirectory() as tmp, self._modify(Path(tmp)) as archive:
             init_rc = archive.read(make_image.INIT_RC).decode()
-        self.assertEqual(init_rc, make_image.with_zygote_first(
-            make_image.with_widevine_early(self.ANDROID_17_INIT_RC), False))
+        self.assertEqual(init_rc, make_image.with_zygote_first(make_image.with_work_beside(
+            make_image.with_self_tests_beside(make_image.with_widevine_early(self.ANDROID_17_INIT_RC))), False))
         self.assertIn(make_image.WIDEVINE_OVERLAY, init_rc)
 
     def test_fr37_the_image_carries_widevines_policy_ahead_of_any_install(self):
