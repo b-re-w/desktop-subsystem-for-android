@@ -1526,6 +1526,24 @@ jobs:
             exit 1
           fi
 
+      # Two files of one volume written at once by two threads, with the calls the kernel's process makes
+      # and no kernel: whether the host alone has them wait for a tick of its clock, and in which ways.
+      # The volumes are the one the runs above are on, the system's, and the fresh one of the step before.
+      - name: Say what the host takes for two files written at once
+        if: ${{ !cancelled() }}
+        working-directory: dsx
+        run: |
+          fltmc.exe instances || true
+          cargo build -q -p dsx-files --example overlap
+          places=()
+          for place in "$RUNNER_TEMP" C:/ W:/; do
+            if [ -d "$place" ]; then
+              mkdir -p "$place/overlap"
+              places+=("$place/overlap")
+            fi
+          done
+          ../.github/scripts/kernel/timed.sh 600 target/debug/examples/overlap.exe "${places[@]}"
+
       # The same, with the kernel's process and the guest processes in the host's container,
       # which refuses them the user's files. What goes in and comes out is as before.
       # The memory is as much as a whole system is given, so what grows with it is seen too.

@@ -19,7 +19,8 @@
  *     checkpoint's mark.
  *
  * First a file's pages are made zeros while the ext4 takes no change, so that has to wait. Who reads the
- * file, or changes what the ext4 has no part in, does not wait with it.
+ * file, or changes what the ext4 has no part in, does not wait with it. The same of the first change after a
+ * checkpoint began, which waits until the ext4 has the checkpoint's mark.
  *
  * Given a word after its own name, it is on a volume of the host that has little left for the guest, and
  * first checks that what a file lets go of can be written again at once, though the host has it back only
@@ -655,15 +656,123 @@ static void put_kept(void)
 
 /* -------- the runs -------- */
 
+static void write_all(long file, word at, word end)
+{
+	memset(bytes, CHANGED, sizeof(bytes));
+	while (at < end) {
+		word one = end - at < sizeof(bytes) ? end - at : sizeof(bytes);
+
+		write_at(file, at, one);
+		at += one;
+	}
+}
+
+/* Whether what `file` holds from `at` on is all as it was written. */
+static int all_changed(long file, word at)
+{
+	long got;
+
+	while ((got = MUST(call(PREAD, file, (long)bytes, sizeof(bytes), (long)at, 0, 0))) > 0) {
+		word i;
+
+		for (i = 0; i < (word)got; i++)
+			if (bytes[i] != CHANGED)
+				return 0;
+		at += (word)got;
+	}
+	return 1;
+}
+
+/* -------- what waits for the ext4 -------- */
+
+#define HELD "/data/cp-held"
+#define HELD_SIZE (16 * PAGE)
+
+/* Whether the process `process` waits in the kernel for something that no signal ends. */
+static int waits(long process)
+{
+	char path[32] = "/proc/", *end = path + 6;
+	char stat[128];
+	long file, length;
+
+	put_number(end, (word)process);
+	while (*end)
+		end++;
+	memcpy(end, "/stat", 6);
+	file = MUST(open_file(path, 0));
+	length = MUST(call(READ, file, (long)stat, sizeof(stat), 0, 0, 0));
+	close_file(file);
+	/* Its number, its name in brackets, and then this. */
+	while (length > 0 && stat[length - 1] != ')')
+		length--;
+	/* It did not end: then it waited for nothing. */
+	CHECK(length > 0 && stat[length + 1] != 'Z');
+	return stat[length + 1] == 'D';
+}
+
+/*
+ * The ext4 is frozen, and another process changes `file` in the way `mode` says. That has to wait for the
+ * ext4 before anything of the file is changed. What the file holds is read meanwhile. If it were locked for as
+ * long, this process would wait for it, and never let the ext4 go on.
+ */
+static long change_frozen(long ext4, long file, long mode, word at, word length)
+{
+	long other;
+
+	MUST(call(IOCTL, ext4, FIFREEZE, 0, 0, 0, 0));
+	other = MUST(call(CLONE, SIGCHLD, 0, 0, 0, 0, 0));
+	if (!other) {
+		MUST(call(FALLOCATE, file, mode, (long)at, (long)length, 0, 0));
+		leave(0);
+	}
+	while (!waits(other))
+		call(YIELD, 0, 0, 0, 0, 0, 0);
+	CHECK(all_changed(file, 0));
+	return other;
+}
+
+/* The ext4 goes on, and so does the process `other`, to its end. */
+static void thaw(long ext4, long other)
+{
+	int status = 0;
+
+	MUST(call(IOCTL, ext4, FITHAW, 0, 0, 0, 0));
+	CHECK(call(WAIT, other, (long)&status, 0, 0, 0, 0) == other && status == 0);
+}
+
+/* Whether the page at `at` has zeros in its first `zeros` bytes, and then what was written. */
+static int starts_zero(long file, word at, word zeros)
+{
+	word i;
+
+	CHECK(call(PREAD, file, (long)bytes, PAGE, (long)at, 0, 0) == (long)PAGE);
+	for (i = 0; i < PAGE; i++)
+		if (bytes[i] != (i < zeros ? 0 : CHANGED))
+			return 0;
+	return 1;
+}
+
 static void run(void)
 {
-	long file;
+	long file, ext4, other;
 
 	make_files();
+	file = MUST(open_file(HELD, READ_WRITE | MADE | EMPTIED));
+	write_all(file, 0, HELD_SIZE);
+	done_with(file);
 
 	/* 1. */
 	begin_checkpoint();
 	CHECK(!there(KEPT));
+	/* The first change has the ext4 marked before it. */
+	file = MUST(open_file(HELD, READ_WRITE));
+	ext4 = MUST(open_file("/meta_root", 0));
+	other = change_frozen(ext4, file, PUNCH_HOLE, PAGE, 100);
+	thaw(ext4, other);
+	CHECK(starts_zero(file, PAGE, 100));
+	close_file(ext4);
+	done_with(file);
+	CHECK(there(KEPT));
 	change_files();
 	check_changed();
 	CHECK(there(KEPT));
@@ -677,6 +786,10 @@ static void run(void)
 	mount_both("/cp-disk");
 	check_before();
 	CHECK(!there(KEPT));
+	file = MUST(open_file(HELD, READ_WRITE));
+	CHECK(all_changed(file, 0));
+	done_with(file);
+	MUST(remove(HELD));
 
 	/* 2. */
 	begin_checkpoint();
@@ -839,33 +952,6 @@ static word free_pages(void)
 #define PIECE (16 * PAGE)
 
 /* Writes the bytes from `at` up to `end` of `file`, each write of which has to do all it is asked. */
-static void write_all(long file, word at, word end)
-{
-	memset(bytes, CHANGED, sizeof(bytes));
-	while (at < end) {
-		word one = end - at < sizeof(bytes) ? end - at : sizeof(bytes);
-
-		write_at(file, at, one);
-		at += one;
-	}
-}
-
-/* Whether what `file` holds from `at` on is all as it was written. */
-static int all_changed(long file, word at)
-{
-	long got;
-
-	while ((got = MUST(call(PREAD, file, (long)bytes, sizeof(bytes), (long)at, 0, 0))) > 0) {
-		word i;
-
-		for (i = 0; i < (word)got; i++)
-			if (bytes[i] != CHANGED)
-				return 0;
-		at += (word)got;
-	}
-	return 1;
-}
-
 /* The other process: it writes the start of the file that is cut, until it is ended. */
 static void write_shared(void)
 {
@@ -1448,41 +1534,11 @@ static void run_full(void)
 
 /* -------- a hole that waits for the ext4 -------- */
 
-#define HELD "/data/cp-held"
-#define HELD_SIZE (16 * PAGE)
-
-/* Whether the process `process` waits in the kernel for something that no signal ends. */
-static int waits(long process)
-{
-	char path[32] = "/proc/", *end = path + 6;
-	char stat[128];
-	long file, length;
-
-	put_number(end, (word)process);
-	while (*end)
-		end++;
-	memcpy(end, "/stat", 6);
-	file = MUST(open_file(path, 0));
-	length = MUST(call(READ, file, (long)stat, sizeof(stat), 0, 0, 0));
-	close_file(file);
-	/* Its number, its name in brackets, and then this. */
-	while (length > 0 && stat[length - 1] != ')')
-		length--;
-	/* It did not end: then it waited for nothing. */
-	CHECK(length > 0 && stat[length + 1] != 'Z');
-	return stat[length + 1] == 'D';
-}
-
-/*
- * Before the host lets go of the pages, the ext4 has to have the file's name on its disk. It is frozen here,
- * so the other process waits for that until it is not. If it had the file locked meanwhile, this process
- * would wait for it, and never let the ext4 go on.
- */
+/* Before the host lets go of pages, the ext4 has to have the file's name on its disk. */
 static void run_held(void)
 {
 	long file, ext4 = MUST(open_file("/meta_root", 0)), other, olds[8];
-	int status = 0;
-	word count = 0, i;
+	word count = 0, at;
 	char name[64];
 
 	/* A file with a number that an earlier one had may find that one's name still there: then another. */
@@ -1499,27 +1555,13 @@ static void run_held(void)
 		close_file(olds[--count]);
 	write_all(file, 0, HELD_SIZE);
 	MUST(call(FSYNC, file, 0, 0, 0, 0, 0));
-	MUST(call(IOCTL, ext4, FIFREEZE, 0, 0, 0, 0));
-	other = MUST(call(CLONE, SIGCHLD, 0, 0, 0, 0, 0));
-	if (!other) {
-		MUST(call(FALLOCATE, file, ZERO_RANGE, 0, HELD_SIZE, 0, 0));
-		leave(0);
-	}
-	while (!waits(other))
-		call(YIELD, 0, 0, 0, 0, 0, 0);
-	CHECK(all_changed(file, 0));
+	other = change_frozen(ext4, file, ZERO_RANGE, 0, HELD_SIZE);
 	/* A part of a page: the ext4 keeps its block, and is told nothing. */
 	MUST(call(FALLOCATE, file, PUNCH_HOLE, PAGE, 100, 0, 0));
-	CHECK(call(PREAD, file, (long)bytes, PAGE, PAGE, 0, 0) == (long)PAGE);
-	for (i = 0; i < PAGE; i++)
-		CHECK(bytes[i] == (i < 100 ? 0 : CHANGED));
-	MUST(call(IOCTL, ext4, FITHAW, 0, 0, 0, 0));
-	CHECK(call(WAIT, other, (long)&status, 0, 0, 0, 0) == other && status == 0);
-	for (i = 0; i < HELD_SIZE; i++) {
-		if (i % PAGE == 0)
-			CHECK(call(PREAD, file, (long)bytes, PAGE, (long)i, 0, 0) == (long)PAGE);
-		CHECK(bytes[i % PAGE] == 0);
-	}
+	CHECK(starts_zero(file, PAGE, 100));
+	thaw(ext4, other);
+	for (at = 0; at < HELD_SIZE; at += PAGE)
+		CHECK(starts_zero(file, at, PAGE));
 	close_file(ext4);
 	close_file(file);
 	MUST(remove(HELD));

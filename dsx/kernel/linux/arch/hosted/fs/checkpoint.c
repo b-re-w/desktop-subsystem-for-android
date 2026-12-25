@@ -328,10 +328,9 @@ static int checkpoint_start(struct checkpoint *now)
 	return 0;
 }
 
-int checkpoint_lasts(struct checkpoint *now)
+int checkpoint_look(struct checkpoint *now)
 {
-	unsigned int nofs;
-	int error = 0, state;
+	int state;
 
 	if (!now)
 		return 0;
@@ -342,8 +341,20 @@ int checkpoint_lasts(struct checkpoint *now)
 	state = hosted_bow_state(now->of.ext4->s_bdev);
 	if (state < 0)
 		return state;
-	if (state == BOW_TRIM)
-		return 0;
+	return state == BOW_TRIM ? 0 : CHECKPOINT_FIRST;
+}
+
+int checkpoint_lasts(struct checkpoint *now)
+{
+	int error = checkpoint_look(now), state;
+	unsigned int nofs;
+
+	if (error != CHECKPOINT_FIRST)
+		return error;
+	error = 0;
+	state = hosted_bow_state(now->of.ext4->s_bdev);
+	if (state < 0)
+		return state;
 	nofs = memalloc_nofs_save();
 	mutex_lock(&now->lock);
 	if (!now->lasts && !now->over) {
@@ -458,7 +469,7 @@ static void made_note(struct checkpoint *now, loff_t length)
 int checkpoint_gather(struct checkpoint *now, unsigned long ino, unsigned long open, loff_t pos,
 		      loff_t length, bool given)
 {
-	int error = checkpoint_lasts(now);
+	int error = checkpoint_look(now);
 	u64 index = pos >> PAGE_SHIFT, end;
 	struct kept_file *file;
 	unsigned int nofs;
@@ -516,7 +527,7 @@ int checkpoint_keep(struct checkpoint *now, unsigned long ino, unsigned long ope
 
 int checkpoint_take(struct checkpoint *now, unsigned long ino, loff_t pos)
 {
-	int error = checkpoint_lasts(now);
+	int error = checkpoint_look(now);
 	struct kept_file *file;
 	bool kept;
 
@@ -551,7 +562,7 @@ void checkpoint_made(struct checkpoint *now, unsigned long ino)
 
 bool checkpoint_may_cut(struct checkpoint *now, unsigned long ino)
 {
-	int lasts = checkpoint_lasts(now);
+	int lasts = checkpoint_look(now);
 
 	return !lasts || (lasts > 0 && xa_is_value(xa_load(&now->files, ino)));
 }
