@@ -1,0 +1,545 @@
+Subject: SystemServiceManager: let services start beside system_server's main thread
+
+system_server starts its services one after the other on its main thread, about 150 of them,
+while other processors have nothing to do. A group of steps can now run beside it, in order, on a
+thread that ends with the group.
+
+What the services and those who use them find stays as it was:
+
+- Whoever asks ServiceManager or LocalServices for a service such a step brings waits, on the
+  event that it is there, where the main thread's own order had it there already. No null is
+  returned that was not before. A step, and any thread it made while it runs, does not wait for
+  what came after it in that order: it found nothing then either. So two groups cannot wait for
+  each other.
+- The main thread waits for all groups before the next boot phase, and the services then have
+  the places they had, so every phase and every user reaches them in the same order.
+- A step's thread has the main thread's looper, so a Handler or a listener made without one
+  belongs to the main thread as before.
+- A step that fails fails the start, as on the main thread.
+
+Each step keeps its name in the log and the trace, under the tag for work beside the main
+thread. Only system_server is changed: no other process sets what ServiceManager asks. No
+service uses it yet.
+
+Both versions make the same change. Applies to frameworks/base at
+94b4c163b7dfe5ce3607f7bb8456f9573f7de57d (Android 17).
+
+---
+diff --git a/core/java/android/os/Looper.java b/core/java/android/os/Looper.java
+--- a/core/java/android/os/Looper.java
++++ b/core/java/android/os/Looper.java
+@@ -173,6 +173,16 @@ public final class Looper {
+         }
+     }
+ 
++    /**
++     * DSA: gives this thread, which runs a part of the main thread's start beside it and no looper
++     * of its own, the main thread's: what a Handler made here without one is given.
++     *
++     * @hide
++     */
++    public static void takeMainLooper() {
++        sThreadLocal.set(getMainLooper());
++    }
++
+     /**
+      * Returns the application's main looper, which lives in the main thread of the application.
+      */
+diff --git a/core/java/android/os/ServiceManager.java b/core/java/android/os/ServiceManager.java
+--- a/core/java/android/os/ServiceManager.java
++++ b/core/java/android/os/ServiceManager.java
+@@ -153,7 +153,11 @@ public final class ServiceManager {
+             if (service != null) {
+                 return service;
+             } else {
+-                return Binder.allowBlocking(rawGetService(name));
++                service = rawGetService(name);
++                if (service == null && awaited(name)) {
++                    service = rawGetService(name);
++                }
++                return Binder.allowBlocking(service);
+             }
+         } catch (RemoteException e) {
+             Log.e(TAG, "error in getService", e);
+@@ -224,6 +228,10 @@ public final class ServiceManager {
+             int dumpPriority) {
+         try {
+             getIServiceManager().addService(name, service, allowIsolated, dumpPriority);
++            final java.util.function.Consumer<String> added = sAdded;
++            if (added != null) {
++                added.accept(name);
++            }
+         } catch (RemoteException e) {
+             Log.e(TAG, "error in addService", e);
+         }
+@@ -241,8 +249,13 @@ public final class ServiceManager {
+             if (service != null) {
+                 return service;
+             } else {
+-                return Binder.allowBlocking(
+-                        getIServiceManager().checkService2(name).getServiceWithMetadata().service);
++                service = getIServiceManager().checkService2(name).getServiceWithMetadata().service;
++                if (service == null && awaited(name)) {
++                    service =
++                            getIServiceManager().checkService2(name).getServiceWithMetadata()
++                                    .service;
++                }
++                return Binder.allowBlocking(service);
+             }
+         } catch (RemoteException e) {
+             Log.e(TAG, "error in checkService", e);
+@@ -387,6 +400,28 @@ public final class ServiceManager {
+         }
+     }
+ 
++    /** DSA: waits for a service that is about to be there, and says whether it waited. */
++    private static volatile java.util.function.Predicate<String> sAwaiter;
++    /** DSA: told each name this process has given the service manager. */
++    private static volatile java.util.function.Consumer<String> sAdded;
++
++    /**
++     * DSA: has {@code awaiter} asked about each service that is not there, only in the process
++     * that starts it: system_server, while it starts services on several threads.
++     *
++     * @hide
++     */
++    public static void setAwaiter(java.util.function.Predicate<String> awaiter,
++            java.util.function.Consumer<String> added) {
++        sAwaiter = awaiter;
++        sAdded = added;
++    }
++
++    private static boolean awaited(String name) {
++        final java.util.function.Predicate<String> awaiter = sAwaiter;
++        return awaiter != null && awaiter.test(name);
++    }
++
+     private static IBinder rawGetService(String name) throws RemoteException {
+         final long start = sStatLogger.getTime();
+ 
+diff --git a/core/java/com/android/internal/os/SystemServerClassLoaderFactory.java b/core/java/com/android/internal/os/SystemServerClassLoaderFactory.java
+--- a/core/java/com/android/internal/os/SystemServerClassLoaderFactory.java
++++ b/core/java/com/android/internal/os/SystemServerClassLoaderFactory.java
+@@ -59,7 +59,8 @@ public final class SystemServerClassLoaderFactory {
+      *
+      * @hide for internal use only
+      */
+-    public static PathClassLoader getOrCreateClassLoader(
++    // DSA: services start on several threads.
++    public static synchronized PathClassLoader getOrCreateClassLoader(
+             String path, ClassLoader parent, boolean isTestOnly) {
+         PathClassLoader pathClassLoader = sLoadedPaths.get(path);
+         if (pathClassLoader != null) {
+diff --git a/core/java/com/android/server/LocalServices.java b/core/java/com/android/server/LocalServices.java
+--- a/core/java/com/android/server/LocalServices.java
++++ b/core/java/com/android/server/LocalServices.java
+@@ -36,6 +36,14 @@ public final class LocalServices {
+     private static final ArrayMap<Class<?>, Object> sLocalServiceObjects =
+             new ArrayMap<Class<?>, Object>();
+ 
++    /** DSA: waits for a service that is about to be there, and says whether it waited. */
++    private static volatile java.util.function.Predicate<Class<?>> sAwaiter;
++
++    /** DSA: has {@code awaiter} asked about each service that is not there. */
++    public static void setAwaiter(java.util.function.Predicate<Class<?>> awaiter) {
++        sAwaiter = awaiter;
++    }
++
+     /**
+      * Returns a local service instance that implements the specified interface.
+      *
+@@ -44,9 +52,18 @@ public final class LocalServices {
+      */
+     @SuppressWarnings("unchecked")
+     public static <T> T getService(Class<T> type) {
++        T service;
+         synchronized (sLocalServiceObjects) {
+-            return (T) sLocalServiceObjects.get(type);
++            service = (T) sLocalServiceObjects.get(type);
++        }
++        // DSA: outside the lock, which the thread that brings the service needs.
++        final java.util.function.Predicate<Class<?>> awaiter = sAwaiter;
++        if (service == null && awaiter != null && awaiter.test(type)) {
++            synchronized (sLocalServiceObjects) {
++                service = (T) sLocalServiceObjects.get(type);
++            }
+         }
++        return service;
+     }
+ 
+     /**
+diff --git a/services/core/java/com/android/server/ServicesBeside.java b/services/core/java/com/android/server/ServicesBeside.java
+new file mode 100644
+--- /dev/null
++++ b/services/core/java/com/android/server/ServicesBeside.java
+@@ -0,0 +1,260 @@
++/*
++ * Desktop Subsystem for Android (DSA)
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *      http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++package com.android.server;
++
++import android.annotation.NonNull;
++import android.annotation.Nullable;
++import android.os.Looper;
++import android.os.Process;
++import android.util.Slog;
++
++import com.android.internal.annotations.GuardedBy;
++import com.android.server.utils.TimingsTraceAndSlog;
++
++import java.util.ArrayList;
++import java.util.HashMap;
++import java.util.HashSet;
++import java.util.LinkedHashMap;
++import java.util.List;
++import java.util.Map;
++import java.util.Set;
++
++/**
++ * Steps of system_server's start that run beside its main thread, each group of steps in order on
++ * a thread of its own that ends with them.
++ *
++ * <p>Whoever asks for a service that such a step brings waits until it is there, so nobody finds
++ * less than when the main thread took every step itself. A step that asks for what came after it
++ * in that order does not wait: it found nothing then either. So no two groups wait for each other.
++ */
++final class ServicesBeside {
++    private static final String TAG = "ServicesBeside";
++
++    // What changes in a step and in a group does so under mLock.
++
++    /** One step, in the place it had when the main thread took it. */
++    static final class Step {
++        final String name;
++        final Runnable start;
++        final Group group;
++        /** Where its services belong among those the main thread starts. */
++        final int place;
++        final int order;
++        final List<SystemService> started = new ArrayList<>();
++        boolean done;
++
++        Step(String name, Runnable start, Group group, int place, int order) {
++            this.name = name;
++            this.start = start;
++            this.group = group;
++            this.place = place;
++            this.order = order;
++        }
++    }
++
++    private static final class Group {
++        final String name;
++        final List<Step> steps = new ArrayList<>();
++        /** Holds the group's thread, and every thread its steps make. */
++        final ThreadGroup threads;
++        Thread thread;
++        /** The step it is at. */
++        Step at;
++        boolean ended;
++        Throwable failure;
++
++        Group(String name) {
++            this.name = name;
++            this.threads = new ThreadGroup("start-" + name);
++        }
++    }
++
++    private final Object mLock = new Object();
++    @GuardedBy("mLock")
++    private final List<Step> mSteps = new ArrayList<>();
++    @GuardedBy("mLock")
++    private final Map<String, Group> mGroups = new LinkedHashMap<>();
++    /** What each step brings: a name of the service manager, or a class of the local services. */
++    @GuardedBy("mLock")
++    private final Map<Object, Step> mBrings = new HashMap<>();
++    /** The names the service manager has been given since the first group started. */
++    @GuardedBy("mLock")
++    private final Set<String> mAdded = new HashSet<>();
++
++    /** Adds a step after all that were added before, to the end of {@code group}. */
++    void add(@NonNull String group, @NonNull String name, int place, @NonNull Runnable start,
++            Object... brings) {
++        synchronized (mLock) {
++            final Group its = mGroups.computeIfAbsent(group, Group::new);
++            if (its.thread != null) {
++                throw new IllegalStateException(group + " has started without " + name);
++            }
++            final Step step = new Step(name, start, its, place, mSteps.size());
++            its.steps.add(step);
++            mSteps.add(step);
++            for (Object bring : brings) {
++                mBrings.put(bring, step);
++            }
++        }
++    }
++
++    /** Starts the groups that have not started yet. */
++    void start() {
++        synchronized (mLock) {
++            for (Group group : mGroups.values()) {
++                if (group.thread == null) {
++                    group.thread = new Thread(
++                            group.threads, () -> run(group), "start-" + group.name);
++                    group.thread.start();
++                }
++            }
++        }
++    }
++
++    private void run(Group group) {
++        Process.setThreadPriority(Process.THREAD_PRIORITY_FOREGROUND);
++        // Handlers and listeners the steps make without a looper belong to the main thread's.
++        Looper.takeMainLooper();
++        final TimingsTraceAndSlog t = TimingsTraceAndSlog.newAsyncLog();
++        Throwable failure = null;
++        try {
++            for (Step step : group.steps) {
++                synchronized (mLock) {
++                    group.at = step;
++                }
++                t.traceBegin(step.name);
++                step.start.run();
++                t.traceEnd();
++                synchronized (mLock) {
++                    step.done = true;
++                    mLock.notifyAll();
++                }
++            }
++        } catch (Throwable e) {
++            Slog.e(TAG, "Failure in " + group.at.name, e);
++            failure = e;
++        }
++        synchronized (mLock) {
++            group.failure = failure;
++            group.ended = true;
++            mLock.notifyAll();
++        }
++    }
++
++    /** Where the services this thread starts go, or null for a thread that runs no step. */
++    @Nullable
++    List<SystemService> startedHere() {
++        synchronized (mLock) {
++            for (Group group : mGroups.values()) {
++                if (group.thread == Thread.currentThread()) {
++                    return group.at.started;
++                }
++            }
++            return null;
++        }
++    }
++
++    /**
++     * The step this thread belongs to while its group is at work: the step may wait for any
++     * thread it made, so such a thread must not wait for it, or for what comes after it.
++     */
++    @GuardedBy("mLock")
++    @Nullable
++    private Step stepOfThisThread() {
++        final ThreadGroup here = Thread.currentThread().getThreadGroup();
++        for (Group group : mGroups.values()) {
++            if (!group.ended && here != null && group.threads.parentOf(here)) {
++                return group.at;
++            }
++        }
++        return null;
++    }
++
++    /** Tells those who wait for {@code name} that the service manager has it. */
++    void added(String name) {
++        synchronized (mLock) {
++            mAdded.add(name);
++            mLock.notifyAll();
++        }
++    }
++
++    /**
++     * Waits for {@code asked} if a step brings it, and says whether it did: then it is worth
++     * looking for again.
++     *
++     * <p>A name of the service manager is there once it is added, not only when its step is over:
++     * the rest of the step may itself need a manager of it that the asking thread is making. A
++     * class of the local services is there when its step is over, since a service may add it
++     * before it has set itself up.
++     */
++    boolean awaitService(Object asked) {
++        synchronized (mLock) {
++            final Step step = mBrings.get(asked);
++            if (step == null || step.group.thread == null) {
++                return false;
++            }
++            final Step asking = stepOfThisThread();
++            if (asking != null && asking.order <= step.order) {
++                return false;
++            }
++            final Condition there = () ->
++                    step.done || step.group.ended || mAdded.contains(asked);
++            if (!there.isMet()) {
++                Slog.i(TAG, Thread.currentThread().getName() + " waits for " + step.name);
++                waitUntil(there);
++            }
++            return true;
++        }
++    }
++
++    /**
++     * Waits for every group, and gives their steps in order.
++     *
++     * @throws RuntimeException if a step failed, as it did on the main thread.
++     */
++    @NonNull
++    List<Step> join() {
++        synchronized (mLock) {
++            for (Group group : mGroups.values()) {
++                waitUntil(() -> group.ended);
++                if (group.failure != null) {
++                    throw new RuntimeException("Failed to start " + group.at.name, group.failure);
++                }
++            }
++            return mSteps;
++        }
++    }
++
++    private interface Condition {
++        boolean isMet();
++    }
++
++    @GuardedBy("mLock")
++    private void waitUntil(Condition condition) {
++        boolean interrupted = false;
++        while (!condition.isMet()) {
++            try {
++                mLock.wait();
++            } catch (InterruptedException e) {
++                interrupted = true;
++            }
++        }
++        if (interrupted) {
++            Thread.currentThread().interrupt();
++        }
++    }
++}
+diff --git a/services/core/java/com/android/server/SystemServiceManager.java b/services/core/java/com/android/server/SystemServiceManager.java
+--- a/services/core/java/com/android/server/SystemServiceManager.java
++++ b/services/core/java/com/android/server/SystemServiceManager.java
+@@ -26,6 +26,7 @@ import android.content.pm.PackageInfo;
+ import android.content.pm.PackageManager;
+ import android.content.pm.UserInfo;
+ import android.os.Environment;
++import android.os.ServiceManager;
+ import android.os.SystemClock;
+ import android.os.Trace;
+ import android.os.UserHandle;
+@@ -112,6 +113,9 @@ public final class SystemServiceManager implements Dumpable {
+     private List<SystemService> mServices;
+     private Set<String> mServiceClassnames;
+ 
++    // DSA: the steps that run beside the main thread now, or null.
++    @Nullable private volatile ServicesBeside mBeside;
++
+     private int mCurrentPhase = -1;
+ 
+     private UserManagerInternal mUserManagerInternal;
+@@ -265,16 +269,23 @@ public final class SystemServiceManager implements Dumpable {
+ 
+     @android.ravenwood.annotation.RavenwoodKeep
+     public void startService(@NonNull final SystemService service) {
+-        // Check if already started
+-        String className = service.getClass().getName();
+-        if (mServiceClassnames.contains(className)) {
+-            Slog.i(TAG, "Not starting an already started service " + className);
+-            return;
+-        }
+-        mServiceClassnames.add(className);
++        final ServicesBeside beside = mBeside;
++        final List<SystemService> startedBeside = beside == null ? null : beside.startedHere();
++        if (startedBeside != null) {
++            // DSA: the main thread's lists are its own until it waits for this thread.
++            startedBeside.add(service);
++        } else {
++            // Check if already started
++            String className = service.getClass().getName();
++            if (mServiceClassnames.contains(className)) {
++                Slog.i(TAG, "Not starting an already started service " + className);
++                return;
++            }
++            mServiceClassnames.add(className);
+ 
+-        // Register it.
+-        mServices.add(service);
++            // Register it.
++            mServices.add(service);
++        }
+ 
+         // Start it.
+         long time = SystemClock.elapsedRealtime();
+@@ -287,6 +298,55 @@ public final class SystemServiceManager implements Dumpable {
+         warnIfTooLong(SystemClock.elapsedRealtime() - time, service, "onStart");
+     }
+ 
++    /**
++     * DSA: adds {@code start} to {@code group}, whose steps run in order beside the main thread
++     * once {@link #startThoseBeside} is called. Whoever asks for a service in {@code brings}, a
++     * name of the service manager or a class of the local services, waits until it is there. The
++     * main thread waits for all of them in {@link #waitForThoseBeside}, before the next boot phase.
++     */
++    void startBeside(@NonNull String group, @NonNull String name, @NonNull Runnable start,
++            Object... brings) {
++        if (mBeside == null) {
++            final ServicesBeside beside = new ServicesBeside();
++            mBeside = beside;
++            ServiceManager.setAwaiter(beside::awaitService, beside::added);
++            LocalServices.setAwaiter(beside::awaitService);
++        }
++        mBeside.add(group, name, mServices.size(), start, brings);
++    }
++
++    /** DSA: starts the groups of {@link #startBeside} that have not started. */
++    void startThoseBeside() {
++        if (mBeside != null) {
++            mBeside.start();
++        }
++    }
++
++    /**
++     * DSA: waits for the groups of {@link #startBeside}. Their services are then in the places
++     * they have when the main thread starts them all, so each boot phase and each user reaches
++     * the services in the same order.
++     */
++    void waitForThoseBeside(@NonNull TimingsTraceAndSlog t) {
++        final ServicesBeside beside = mBeside;
++        if (beside == null) {
++            return;
++        }
++        t.traceBegin("WaitForServicesBeside");
++        final List<ServicesBeside.Step> steps = beside.join();
++        for (int i = steps.size() - 1; i >= 0; i--) {
++            final ServicesBeside.Step step = steps.get(i);
++            mServices.addAll(step.place, step.started);
++            for (SystemService service : step.started) {
++                mServiceClassnames.add(service.getClass().getName());
++            }
++        }
++        mBeside = null;
++        ServiceManager.setAwaiter(null, null);
++        LocalServices.setAwaiter(null);
++        t.traceEnd();
++    }
++
+     /** Disallow starting new services after this call. */
+     @android.ravenwood.annotation.RavenwoodKeep
+     public void sealStartedServices() {
